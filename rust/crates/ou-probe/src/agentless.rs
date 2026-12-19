@@ -1,6 +1,7 @@
 //! Agentless and auxiliary probe pollers covering the full Node probe polling contract:
 //! - SNMP trap receiver sync (`POST /probe/snmp-trap/receiver`)
-//! - Packet capture capability reporting & work (`POST /probe/packet-capture/{capability,list,response/ingest}`)
+//! - Packet capture capability reporting & work (`POST /probe/packet-capture/{capability,list,response/ingest}`),
+//!   run by [`crate::packet_capture`]
 //! - Network discovery scans (`POST /probe/discovery-scan/{list,result}`)
 //! - Agentless host collection & connection tests (`POST /probe/host/{work,collection,test}`)
 //! - Data Observability table-health collection (`POST /probe/data-observability/{work,result}`)
@@ -20,29 +21,21 @@ use crate::config::ProbeConfig;
 use crate::discovery::{
     execute_and_report_discovery_scan, expand_scan_targets_bounded, DiscoveryRunOverrides,
 };
-use crate::interface_addresses::{is_valid_capture_interface_name, list_capture_interfaces};
 use crate::monitors::MonitorExecutor;
+use crate::packet_capture::PacketCaptures;
 use crate::pending_work::{ProbePendingWorkFeature, ProbePendingWorkGate};
 use crate::server_busy::{
     ServerBusyTracker, WORK_DATA_OBSERVABILITY, WORK_DATA_SECURITY, WORK_DISCOVERY_SCANS,
-    WORK_HOST, WORK_OPENSTACK, WORK_OPENSTACK_CHECKS, WORK_PACKET_CAPTURES, WORK_STORAGE_ARRAY,
-    WORK_VMWARE, WORK_XCP_NG,
+    WORK_HOST, WORK_OPENSTACK, WORK_OPENSTACK_CHECKS, WORK_STORAGE_ARRAY, WORK_VMWARE, WORK_XCP_NG,
 };
-use base64::Engine as _;
 use chrono::{SecondsFormat, Utc};
 use futures::stream::{self, StreamExt};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sqlx::{Connection as _, PgConnection, Row as _};
-use std::collections::{BTreeMap, BTreeSet};
-use std::process::Stdio;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::io::AsyncReadExt as _;
-use tokio::sync::oneshot;
-
-/// Maximum concurrent packet captures allowed on one probe (`PACKET_CAPTURE_PROBE_CONCURRENCY`).
-pub const PACKET_CAPTURE_PROBE_CONCURRENCY: usize = 2;
 
 /// Reserved probe setting prefixes that Data Security / Data Observability jobs may never read.
 const RESERVED_PROBE_ENV_PREFIXES: [&str; 6] = [
@@ -64,7 +57,7 @@ pub struct AgentlessCoordinator {
     pending_work: ProbePendingWorkGate,
     server_busy: ServerBusyTracker,
     running_discovery_scans: Arc<Mutex<BTreeSet<String>>>,
-    running_packet_captures: Arc<Mutex<BTreeMap<String, oneshot::Sender<()>>>>,
+    packet_captures: PacketCaptures,
     running_host_ids: Arc<Mutex<BTreeSet<String>>>,
     running_vmware_ids: Arc<Mutex<BTreeSet<String>>>,
     running_xcp_ng_ids: Arc<Mutex<BTreeSet<String>>>,
@@ -83,6 +76,13 @@ impl AgentlessCoordinator {
         pending_work: ProbePendingWorkGate,
         server_busy: ServerBusyTracker,
     ) -> Self {
+        let packet_captures = PacketCaptures::new(
+            config.packet_capture.clone(),
+            client.clone(),
+            pending_work.clone(),
+            server_busy.clone(),
+            Duration::from_millis(config.api_request_timeout_ms),
+        );
         Self {
             config,
             client,
@@ -90,7 +90,7 @@ impl AgentlessCoordinator {
             pending_work,
             server_busy,
             running_discovery_scans: Arc::default(),
-            running_packet_captures: Arc::default(),
+            packet_captures,
             running_host_ids: Arc::default(),
             running_vmware_ids: Arc::default(),
             running_xcp_ng_ids: Arc::default(),
@@ -141,152 +141,21 @@ impl AgentlessCoordinator {
         self.client.sync_snmp_trap_receiver(payload).await
     }
 
-    /// Reports packet capture capability (`POST /probe/packet-capture/capability`).
-    pub async fn report_packet_capture_capability_once(&self) -> Result<Value, ProbeClientError> {
-        let limits = json!({
-            "maxDurationInSeconds": self.config.packet_capture_max_duration_seconds,
-            "maxFileSizeInMb": self.config.packet_capture_max_file_size_mb,
-            "maxConcurrentCaptures": PACKET_CAPTURE_PROBE_CONCURRENCY,
-        });
-        let capability = if !self.config.packet_capture_enabled {
-            json!({
-                "isEnabled": false,
-                "isToolAvailable": false,
-                "interfaces": [],
-                "limits": limits,
-            })
-        } else {
-            let tool_version = detect_tcpdump_version().await;
-            let interfaces: Vec<Value> = list_capture_interfaces()
-                .await
-                .into_iter()
-                .map(|iface| {
-                    let mut obj = json!({
-                        "name": iface.name,
-                        "addresses": iface.addresses,
-                    });
-                    if let Some(is_up) = iface.is_up {
-                        obj["isUp"] = Value::Bool(is_up);
-                    }
-                    if let Some(is_loopback) = iface.is_loopback {
-                        obj["isLoopback"] = Value::Bool(is_loopback);
-                    }
-                    obj
-                })
-                .collect();
-            let mut obj = json!({
-                "isEnabled": true,
-                "isToolAvailable": tool_version.is_some(),
-                "interfaces": interfaces,
-                "limits": limits,
-            });
-            if let Some(ver) = tool_version {
-                obj["toolVersion"] = Value::String(ver);
-            }
-            obj
-        };
-        self.client
-            .report_packet_capture_capability(capability)
-            .await
+    /// The packet captures this probe runs ([`crate::packet_capture`]).
+    pub fn packet_captures(&self) -> &PacketCaptures {
+        &self.packet_captures
     }
 
-    /// Polls `POST /probe/packet-capture/list`, honors `stopPacketCaptureIds`, and executes
-    /// claimed packet captures when `PROBE_PACKET_CAPTURE_ENABLED=true`.
+    /// Reports what this probe can capture on (`POST /probe/packet-capture/capability`).
+    pub async fn report_packet_capture_capability_once(&self) -> Result<Value, ProbeClientError> {
+        self.packet_captures.report_capability_once().await
+    }
+
+    /// One tick of the packet captures (`POST /probe/packet-capture/list`): stops the running
+    /// captures the answer names and starts the new ones, each in a task of its own. Returns how
+    /// many captures were handed out.
     pub async fn poll_packet_captures_once(&self, now_ms: u64) -> Result<usize, ProbeClientError> {
-        if !self.config.packet_capture_enabled {
-            return Ok(0);
-        }
-        let running_ids: Vec<String> = self
-            .running_packet_captures
-            .lock()
-            .keys()
-            .cloned()
-            .collect();
-        if !self.pending_work.should_poll(
-            ProbePendingWorkFeature::PacketCaptures,
-            !running_ids.is_empty(),
-            None,
-            now_ms,
-        ) {
-            return Ok(0);
-        }
-        if self.server_busy.is_backing_off(WORK_PACKET_CAPTURES) {
-            return Ok(0);
-        }
-        self.pending_work
-            .mark_polled(ProbePendingWorkFeature::PacketCaptures, now_ms);
-
-        let limit = PACKET_CAPTURE_PROBE_CONCURRENCY.saturating_sub(running_ids.len());
-        let body = match self.client.fetch_packet_captures(limit, &running_ids).await {
-            Ok(b) => b,
-            Err(err) if ServerBusyTracker::is_busy_error(&err) => {
-                self.server_busy.note(WORK_PACKET_CAPTURES, &err);
-                return Ok(0);
-            }
-            Err(err) => return Err(err),
-        };
-
-        // Stop captures cancelled from the dashboard.
-        if let Some(stops) = body.get("stopPacketCaptureIds").and_then(Value::as_array) {
-            let mut guard = self.running_packet_captures.lock();
-            for stop_id in stops.iter().filter_map(Value::as_str) {
-                if let Some(tx) = guard.remove(stop_id) {
-                    let _ = tx.send(());
-                }
-            }
-        }
-
-        let jobs = body
-            .get("packetCaptures")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        let count = jobs.len();
-        for job in jobs {
-            let Some(job_id) = job
-                .get("id")
-                .and_then(Value::as_str)
-                .map(ToString::to_string)
-            else {
-                continue;
-            };
-            let (stop_tx, stop_rx) = oneshot::channel();
-            let slot_state = {
-                let mut guard = self.running_packet_captures.lock();
-                if guard.len() >= PACKET_CAPTURE_PROBE_CONCURRENCY {
-                    0u8
-                } else if guard.contains_key(&job_id) {
-                    1u8
-                } else {
-                    guard.insert(job_id.clone(), stop_tx);
-                    2u8
-                }
-            };
-            if slot_state == 0 {
-                if let Err(err) = self
-                    .client
-                    .ingest_packet_capture_result(json!({
-                        "packetCaptureId": job_id,
-                        "status": "Failed",
-                        "statusMessage": format!("The probe is already running {PACKET_CAPTURE_PROBE_CONCURRENCY} captures."),
-                    }))
-                    .await
-                {
-                    tracing::warn!(packet_capture_id = %job_id, error = %err, "failed to report packet capture concurrency refusal");
-                }
-                continue;
-            }
-            if slot_state == 1 {
-                continue;
-            }
-
-            let report = run_packet_capture_job(&job, &self.config, stop_rx).await;
-            self.running_packet_captures.lock().remove(&job_id);
-            if let Err(err) = self.client.ingest_packet_capture_result(report).await {
-                tracing::warn!(packet_capture_id = %job_id, error = %err, "failed to report packet capture");
-            }
-        }
-        Ok(count)
+        Ok(self.packet_captures.poll_once(now_ms).await)
     }
 
     /// Polls `POST /probe/discovery-scan/list`, runs full Node-parity subnet discovery scans
@@ -896,297 +765,6 @@ pub fn expand_scan_targets(raw: &str, max_hosts: usize) -> Vec<String> {
     expand_scan_targets_bounded(raw, max_hosts)
 }
 
-async fn detect_tcpdump_version() -> Option<String> {
-    let out = tokio::time::timeout(
-        Duration::from_secs(3),
-        tokio::process::Command::new("tcpdump")
-            .arg("--version")
-            .output(),
-    )
-    .await
-    .ok()?
-    .ok()?;
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    text.lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .map(ToString::to_string)
-}
-
-const PCAP_GLOBAL_HEADER_LEN: usize = 24;
-const PCAP_RECORD_HEADER_LEN: usize = 16;
-const MAX_TCPDUMP_STDERR_BYTES: usize = 8192;
-
-/// Parses a standard libpcap buffer, counting whole packets and trimming cleanly
-/// at the last whole packet under `max_bytes` so the resulting file opens in Wireshark.
-/// Returns `None` if `bytes` does not begin with a recognized 24-byte libpcap header.
-fn trim_pcap_to_whole_packets(bytes: &[u8], max_bytes: usize) -> Option<(&[u8], usize, bool)> {
-    if bytes.len() < PCAP_GLOBAL_HEADER_LEN {
-        return None;
-    }
-    let magic = [bytes[0], bytes[1], bytes[2], bytes[3]];
-    let little_endian = match magic {
-        [0xd4, 0xc3, 0xb2, 0xa1] | [0x4d, 0x3c, 0xb2, 0xa1] => true,
-        [0xa1, 0xb2, 0xc3, 0xd4] | [0xa1, 0xb2, 0x3c, 0x4d] => false,
-        _ => return None,
-    };
-
-    let limit = max_bytes.max(PCAP_GLOBAL_HEADER_LEN).min(bytes.len());
-    let mut offset = PCAP_GLOBAL_HEADER_LEN;
-    let mut packet_count = 0usize;
-    let mut hit_size_limit = false;
-
-    while offset + PCAP_RECORD_HEADER_LEN <= bytes.len() {
-        let len_bytes = [
-            bytes[offset + 8],
-            bytes[offset + 9],
-            bytes[offset + 10],
-            bytes[offset + 11],
-        ];
-        let incl_len = if little_endian {
-            u32::from_le_bytes(len_bytes) as usize
-        } else {
-            u32::from_be_bytes(len_bytes) as usize
-        };
-        let Some(next_offset) = offset
-            .checked_add(PCAP_RECORD_HEADER_LEN)
-            .and_then(|n| n.checked_add(incl_len))
-        else {
-            break;
-        };
-        if next_offset > bytes.len() {
-            break;
-        }
-        if next_offset > limit {
-            hit_size_limit = true;
-            break;
-        }
-        offset = next_offset;
-        packet_count += 1;
-    }
-
-    if bytes.len() > limit {
-        hit_size_limit = true;
-    }
-
-    Some((&bytes[..offset], packet_count, hit_size_limit))
-}
-
-async fn run_packet_capture_job(
-    job: &Value,
-    config: &ProbeConfig,
-    stop_rx: oneshot::Receiver<()>,
-) -> Value {
-    run_packet_capture_with_program("tcpdump", job, config, stop_rx).await
-}
-
-async fn run_packet_capture_with_program(
-    program: &str,
-    job: &Value,
-    config: &ProbeConfig,
-    stop_rx: oneshot::Receiver<()>,
-) -> Value {
-    let id = job
-        .get("id")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string();
-    let iface = job
-        .get("interfaceName")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or_default();
-    if !is_valid_capture_interface_name(iface) {
-        return json!({
-            "packetCaptureId": id,
-            "status": "Failed",
-            "statusMessage": "Invalid capture interface name.",
-        });
-    }
-    let duration_secs = job
-        .get("maxDurationInSeconds")
-        .or_else(|| job.get("durationInSeconds"))
-        .and_then(Value::as_u64)
-        .unwrap_or(30)
-        .clamp(
-            1,
-            u64::from(config.packet_capture_max_duration_seconds).max(1),
-        );
-    let probe_max_bytes = u64::from(config.packet_capture_max_file_size_mb).max(1) * 1024 * 1024;
-    let max_bytes = job
-        .get("maxFileSizeInBytes")
-        .and_then(Value::as_u64)
-        .map(|requested| requested.clamp(1, probe_max_bytes))
-        .unwrap_or(probe_max_bytes);
-    let max_packets = job
-        .get("maxPackets")
-        .and_then(Value::as_u64)
-        .filter(|&n| n > 0);
-
-    let tmp_path =
-        std::env::temp_dir().join(format!("ou-pcap-{}-{}.pcap", id, uuid::Uuid::new_v4()));
-    let mut cmd = tokio::process::Command::new(program);
-    cmd.args(["-U", "-s", "262144", "-i", iface, "-w"])
-        .arg(&tmp_path)
-        .args(["-G", &duration_secs.to_string(), "-W", "1"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    if let Some(limit) = max_packets {
-        cmd.args(["-c", &limit.to_string()]);
-    }
-    if let Some(bpf) = job
-        .get("bpfFilter")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        cmd.arg("--").arg(bpf);
-    }
-
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(err) => {
-            return json!({
-                "packetCaptureId": id,
-                "status": "Failed",
-                "statusMessage": format!("Could not start {program}: {err}"),
-            });
-        }
-    };
-
-    let stderr_handle = child.stderr.take().map(|pipe| {
-        tokio::spawn(async move {
-            let mut buf = Vec::new();
-            let mut limited = pipe.take(MAX_TCPDUMP_STDERR_BYTES as u64);
-            let _ = limited.read_to_end(&mut buf).await;
-            String::from_utf8_lossy(&buf).trim().to_string()
-        })
-    });
-
-    enum CaptureExit {
-        StoppedFromDashboard,
-        CleanExit,
-        NonZeroExit(Option<i32>),
-        WaitError(String),
-        TimedOut,
-    }
-
-    let exit_outcome = tokio::select! {
-        _ = stop_rx => {
-            let _ = child.kill().await;
-            let _ = child.wait().await;
-            CaptureExit::StoppedFromDashboard
-        }
-        status = tokio::time::timeout(Duration::from_secs(duration_secs + 5), child.wait()) => {
-            match status {
-                Ok(Ok(exit)) if exit.success() => CaptureExit::CleanExit,
-                Ok(Ok(exit)) => CaptureExit::NonZeroExit(exit.code()),
-                Ok(Err(err)) => {
-                    let _ = child.kill().await;
-                    CaptureExit::WaitError(err.to_string())
-                }
-                Err(_) => {
-                    let _ = child.kill().await;
-                    let _ = child.wait().await;
-                    CaptureExit::TimedOut
-                }
-            }
-        }
-    };
-
-    let stderr_text = match stderr_handle {
-        Some(handle) => handle.await.unwrap_or_default(),
-        None => String::new(),
-    };
-    let read_res = tokio::fs::read(&tmp_path).await;
-    let _ = tokio::fs::remove_file(&tmp_path).await;
-
-    let bytes = match read_res {
-        Ok(b) => b,
-        Err(err) => {
-            let detail = if !stderr_text.is_empty() {
-                stderr_text
-            } else {
-                format!("Packet capture produced no readable capture file: {err}")
-            };
-            return json!({
-                "packetCaptureId": id,
-                "status": "Failed",
-                "statusMessage": detail,
-            });
-        }
-    };
-
-    // Non-zero tcpdump exit or OS wait error must report Failed unless we were explicitly stopped.
-    match &exit_outcome {
-        CaptureExit::NonZeroExit(code) => {
-            let detail = if !stderr_text.is_empty() {
-                stderr_text
-            } else if let Some(c) = code {
-                format!("{program} failed with exit code {c}.")
-            } else {
-                format!("{program} terminated unexpectedly.")
-            };
-            return json!({
-                "packetCaptureId": id,
-                "status": "Failed",
-                "statusMessage": detail,
-            });
-        }
-        CaptureExit::WaitError(err) => {
-            let detail = if !stderr_text.is_empty() {
-                stderr_text
-            } else {
-                format!("Packet capture process error: {err}")
-            };
-            return json!({
-                "packetCaptureId": id,
-                "status": "Failed",
-                "statusMessage": detail,
-            });
-        }
-        CaptureExit::StoppedFromDashboard | CaptureExit::CleanExit | CaptureExit::TimedOut => {}
-    }
-
-    let max_bytes_usize = usize::try_from(max_bytes).unwrap_or(usize::MAX);
-    let Some((pcap_slice, packet_count, hit_size_limit)) =
-        trim_pcap_to_whole_packets(&bytes, max_bytes_usize)
-    else {
-        let detail = if !stderr_text.is_empty() {
-            stderr_text
-        } else {
-            "Packet capture produced no valid pcap file.".to_string()
-        };
-        return json!({
-            "packetCaptureId": id,
-            "status": "Failed",
-            "statusMessage": detail,
-        });
-    };
-
-    let end_reason = match exit_outcome {
-        CaptureExit::StoppedFromDashboard => "StoppedFromDashboard",
-        _ if hit_size_limit => "FileSizeLimitReached",
-        _ if max_packets.is_some_and(|limit| packet_count as u64 >= limit) => "PacketLimitReached",
-        CaptureExit::CleanExit | CaptureExit::TimedOut => "DurationReached",
-        CaptureExit::NonZeroExit(_) | CaptureExit::WaitError(_) => "CaptureToolStopped",
-    };
-
-    json!({
-        "packetCaptureId": id,
-        "status": "Completed",
-        "endReason": end_reason,
-        "packetCount": packet_count,
-        "fileSizeInBytes": pcap_slice.len(),
-        "pcapBase64": base64::engine::general_purpose::STANDARD.encode(pcap_slice),
-    })
-}
-
 fn execute_host_collection(job: &Value, host_id: &str) -> Value {
     let start = Instant::now();
     let settings_version = job.get("settingsVersion").cloned().unwrap_or(json!(1));
@@ -1488,6 +1066,7 @@ mod tests {
     };
     use ou_config::EnvSource;
     use parking_lot::Mutex;
+    use std::collections::BTreeMap;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -1920,12 +1499,14 @@ mod tests {
         let coord =
             AgentlessCoordinator::new(cfg, client, exec, ProbePendingWorkGate::new(), busy.clone());
 
-        // First call hits HTTP 429 and enters backoff; immediate second call skips HTTP.
+        // Packet captures note the busy answer but do not wait it out: their list request is
+        // also what keeps the running captures alive on the server (`FetchPacketCaptures.ts`).
         assert_eq!(coord.poll_packet_captures_once(1_000).await?, 0);
         assert_eq!(coord.poll_packet_captures_once(2_000).await?, 0);
-        assert_eq!(counters.packet_captures.load(Ordering::SeqCst), 1);
-        assert!(busy.is_backing_off(WORK_PACKET_CAPTURES));
+        assert_eq!(counters.packet_captures.load(Ordering::SeqCst), 2);
+        assert!(busy.is_backing_off(crate::server_busy::WORK_PACKET_CAPTURES));
 
+        // Every other fetch hits HTTP 429 and enters backoff; the immediate second call skips HTTP.
         assert_eq!(coord.poll_discovery_scans_once(1_000).await?, 0);
         assert_eq!(coord.poll_discovery_scans_once(2_000).await?, 0);
         assert_eq!(counters.discovery_scans.load(Ordering::SeqCst), 1);
@@ -2120,72 +1701,5 @@ mod tests {
         );
 
         Ok(())
-    }
-
-    #[tokio::test]
-    async fn packet_capture_fails_honestly_when_tool_exits_nonzero_or_writes_no_file() -> TestResult
-    {
-        let env = EnvSource::from_pairs([
-            ("ONEUPTIME_URL", "http://127.0.0.1:9999"),
-            ("PROBE_ID", "probe-pcap"),
-            ("PROBE_KEY", "a-strong-random-key-pcap-12345"),
-            ("PROBE_PACKET_CAPTURE_ENABLED", "true"),
-        ]);
-        let cfg = ProbeConfig::from_env(&env, None)?;
-        let (_tx, rx) = oneshot::channel();
-        // `false` exits with code 1 without producing a pcap file.
-        let job = json!({
-            "id": "pcap-fail-1",
-            "interfaceName": "eth0",
-            "maxDurationInSeconds": 2,
-        });
-        let report = run_packet_capture_with_program("false", &job, &cfg, rx).await;
-        assert_eq!(
-            report["status"],
-            json!("Failed"),
-            "non-zero exit without pcap must report Failed, never Completed: {report}"
-        );
-        assert!(report.get("pcapBase64").is_none());
-
-        // `true` exits 0 without writing any pcap file -> must ALSO report Failed.
-        let (_tx2, rx2) = oneshot::channel();
-        let report_empty = run_packet_capture_with_program("true", &job, &cfg, rx2).await;
-        assert_eq!(
-            report_empty["status"],
-            json!("Failed"),
-            "missing pcap file must report Failed, never Completed: {report_empty}"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn pcap_trimmer_counts_whole_packets_and_rejects_non_pcap_bytes() {
-        assert!(trim_pcap_to_whole_packets(b"not a pcap", 1024).is_none());
-
-        // Build a valid little-endian libpcap header (24 bytes) + 2 packets of 4 bytes each.
-        let mut buf = Vec::new();
-        buf.extend_from_slice(&[0xd4, 0xc3, 0xb2, 0xa1]); // magic LE
-        buf.extend_from_slice(&[0x02, 0x00, 0x04, 0x00]); // v2.4
-        buf.extend_from_slice(&[0u8; 16]); // zone, sigfigs, snaplen, network
-        for payload in [[1u8, 2, 3, 4], [5u8, 6, 7, 8]] {
-            buf.extend_from_slice(&0u32.to_le_bytes()); // ts_sec
-            buf.extend_from_slice(&0u32.to_le_bytes()); // ts_usec
-            buf.extend_from_slice(&4u32.to_le_bytes()); // incl_len
-            buf.extend_from_slice(&4u32.to_le_bytes()); // orig_len
-            buf.extend_from_slice(&payload);
-        }
-        // Full buffer: 24 + 2*(16+4) = 64 bytes, 2 packets.
-        let (full_slice, count, hit_limit) =
-            trim_pcap_to_whole_packets(&buf, 1024).unwrap_or((&[], 0, false));
-        assert_eq!(full_slice.len(), 64);
-        assert_eq!(count, 2);
-        assert!(!hit_limit);
-
-        // Size limit of 50 bytes must cut cleanly after packet 1 (44 bytes).
-        let (trimmed, count_trimmed, hit_limit_trimmed) =
-            trim_pcap_to_whole_packets(&buf, 50).unwrap_or((&[], 0, false));
-        assert_eq!(trimmed.len(), 44);
-        assert_eq!(count_trimmed, 1);
-        assert!(hit_limit_trimmed);
     }
 }

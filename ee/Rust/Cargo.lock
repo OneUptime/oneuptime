@@ -3340,6 +3340,7 @@ dependencies = [
  "quick-xml",
  "rand 0.8.8",
  "reqwest",
+ "rustix",
  "rustls",
  "rustls-pki-types",
  "serde",
