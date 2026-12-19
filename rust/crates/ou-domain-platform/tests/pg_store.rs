@@ -750,7 +750,12 @@ async fn rows_the_store_writes_are_the_rows_node_reads() -> TestResult {
             .err(),
         store.list_member_project_ids(&project).await.err(),
         store
-            .list_user_shift_schedules(&project, &[project.clone()], Utc::now(), Utc::now())
+            .list_user_shift_schedules(
+                &project,
+                std::slice::from_ref(&project),
+                Utc::now(),
+                Utc::now(),
+            )
             .await
             .err(),
         store.find_short_link("short123").await.err(),
