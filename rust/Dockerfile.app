@@ -179,6 +179,9 @@ FROM ${RUST_IMAGE} AS binary
 
 WORKDIR /src
 RUN apt-get update -qq && apt-get install -y -qq pkg-config libssl-dev && rm -rf /var/lib/apt/lists/*
+# The telemetry write-ahead log's directory (TELEMETRY_WAL_DIR), which the
+# runtime stage gives the nonroot user (#14872).
+RUN mkdir -p /var/lib/oneuptime/telemetry-wal
 COPY rust/ ./rust/
 WORKDIR /src/rust
 ARG CARGO_BUILD_JOBS=8
@@ -260,6 +263,11 @@ LABEL org.opencontainers.image.revision="${GIT_SHA}"
 LABEL org.opencontainers.image.version="${APP_VERSION}"
 
 COPY --from=binary /usr/local/bin/oneuptime-healthcheck /usr/local/bin/oneuptime-healthcheck
+
+# Where Docker Compose mounts the telemetry-wal volume (TELEMETRY_WAL_DIR), the
+# nonroot user's: a new volume takes the ownership of the directory it is
+# mounted on, so the app can write its telemetry write-ahead log there (#14872).
+COPY --from=binary --chown=65532:65532 /var/lib/oneuptime /var/lib/oneuptime
 
 # pg_dump and pg_restore 16, 17 and 18, with their libraries.
 COPY --from=postgres-tools /out/ /
