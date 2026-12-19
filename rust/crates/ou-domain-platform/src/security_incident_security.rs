@@ -346,7 +346,7 @@ fn summary_select() -> Map<String, Value> {
 }
 
 /// A text a row holds, or the value a typed one wraps (`{ "_type": "Color", "value": ... }`).
-fn text_of<'a>(value: Option<&'a Value>) -> Option<&'a str> {
+fn text_of(value: Option<&Value>) -> Option<&str> {
     let value = value?;
     value
         .as_str()
