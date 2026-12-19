@@ -3,6 +3,7 @@
 use crate::common::{router, send, send_json, HttpResponse, TestResult};
 use axum::http::{Method, StatusCode};
 use axum::Router;
+use ou_ai::ProjectLlm;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::trial_features::{NothingHeldBack, TrialFeatureGate};
 use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
@@ -50,6 +51,14 @@ impl Platform {
     ) -> TestResult<Option<Self>> {
         Self::start_composed(None, Arc::new(NothingHeldBack), |state| {
             state.with_bi_transport(transport)
+        })
+        .await
+    }
+
+    /// The platform of a server whose OneUptime AI is `llm`: a test's scripted model.
+    pub async fn start_with_ai(llm: Arc<dyn ProjectLlm>) -> TestResult<Option<Self>> {
+        Self::start_composed(None, Arc::new(NothingHeldBack), |state| {
+            state.with_project_llm(llm)
         })
         .await
     }

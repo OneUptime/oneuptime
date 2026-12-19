@@ -59,8 +59,9 @@ pub(crate) fn workspace_user_groups(context: &Context<'_>) -> WorkspaceUserGroup
 /// The routes on `context`'s PostgreSQL, telling callers apart with `auth`,
 /// with their rate limits counted and their connect flows' OAuth states kept
 /// in `cache` (Valkey in HA mode, [`ou_cache::LocalCacheBackend`] in
-/// single-node mode), imported queries converted through `project_llm`, and
-/// what the state was built with ([`PlatformDomainState::wiring`]).
+/// single-node mode), imported queries converted - and what a person asks
+/// OneUptime AI to write, written - through `project_llm`, and what the state
+/// was built with ([`PlatformDomainState::wiring`]).
 pub fn router<C>(
     context: &Context<'_>,
     auth: Arc<dyn AuthResolver>,
@@ -147,11 +148,12 @@ where
     .with_security_connections(SecurityConnections::new(stores))
     // A decided playbook step's approval messages are drawn again in Slack and Microsoft Teams.
     .with_workspace_messaging(Arc::new(context.database.workspace_messaging()));
-    // OneUptime AI converts an imported dashboard's query through the project's model.
+    // OneUptime AI converts an imported dashboard's query, and writes up a security case's
+    // exposure when a person asks, through the project's model.
     let state = match project_llm {
-        Some(llm) => {
-            state.with_import_query_converter(Arc::new(LiveImportQueryConverter::new(llm)))
-        }
+        Some(llm) => state
+            .with_import_query_converter(Arc::new(LiveImportQueryConverter::new(Arc::clone(&llm))))
+            .with_project_llm(llm),
         None => state,
     };
     let wiring = state.wiring();

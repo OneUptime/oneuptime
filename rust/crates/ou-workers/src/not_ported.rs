@@ -166,7 +166,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "DataSecurity:AssessExposure",
         14516,
-        "Starts a Critical exposure's assessment on its security case, which plain code works out each time it is read, but reads none of the store's own access logs for the window and has OneUptime AI write none of it up, both of which Node did.",
+        "Starts a Critical exposure's assessment on its security case, which plain code works out each time it is read, and has OneUptime AI write it up as the project's Data Security AI rules allow, but reads none of the store's own access logs for the window, which Node did before the write-up.",
     ),
     not_run(
         "DataSecurity:DecideDataTypes",
