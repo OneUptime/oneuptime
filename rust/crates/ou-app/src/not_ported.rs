@@ -154,13 +154,9 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/data-security-issue/:id/explain",
             "POST /api/data-security-issue/:id/fix-plan",
             "POST /api/data-security-issue/:id/fix-with-ai",
-            "POST /api/data-security/ai-input",
             "POST /api/data-security/audit-evidence",
             "POST /api/data-security/audit-evidence/draft",
             "POST /api/data-security/audit-evidence/edit",
-            "POST /api/data-security/compliance",
-            "POST /api/data-security/resource-compliance",
-            "POST /api/data-security/resource-scope",
             "POST /api/data-store-finding/:id/drop-metric",
             "POST /api/data-store-finding/:id/drop-metric-impact",
             "POST /api/data-store-finding/:id/occurrences",
@@ -210,14 +206,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/ai-insight/deploy-regression-revert",
         ],
         issue: 14466,
-    },
-    NotPortedRoute {
-        answer: "Production reviews of pull requests are not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/code-task/review-again/:taskId",
-            "POST /api/code-task/review-pull-request/:repositoryId",
-        ],
-        issue: 14464,
     },
     NotPortedRoute {
         answer: "Reading an incident's security cases is not served by this OneUptime server yet.",
@@ -316,13 +304,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::Partial,
         issue: 14524,
         missing: "Started following a linked fix at once: took a telemetry leak's baseline, set a pull request merged already waiting for the deploy that ships it and checked it, and said on the issue's timeline that OneUptime follows it to production.",
-    },
-    NotPortedHook {
-        table: "SecurityBlock",
-        when: &[When::Create],
-        gap: Gap::Partial,
-        issue: 14511,
-        missing: "Refused a block of a domain, URL or file OneUptime protects by itself - its own host, an endpoint product's service, a host a monitor checks, a status page's domain, a verified domain, a cloud DNS name or zone, the empty file's hash; only the Protected Entities list holds those.",
     },
     NotPortedHook {
         table: "SecurityBlockCloudWaf",

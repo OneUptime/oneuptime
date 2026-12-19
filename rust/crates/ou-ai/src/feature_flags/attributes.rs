@@ -15,15 +15,15 @@ use ou_sandbox::js::utf16::{utf16_len, utf16_slice};
 use ou_sandbox::js::value::number_to_js_string;
 use serde_json::{Map, Value};
 
-use crate::caller::js_trim;
+use ou_model_hooks::js::trim as js_trim;
 
-pub(super) const FEATURE_FLAG_KEY_ATTRIBUTE: &str = "feature_flag.key";
+pub const FEATURE_FLAG_KEY_ATTRIBUTE: &str = "feature_flag.key";
 const FEATURE_FLAG_VARIANT_ATTRIBUTE: &str = "feature_flag.variant";
 const FEATURE_FLAG_RESULT_VARIANT_ATTRIBUTE: &str = "feature_flag.result.variant";
 const FEATURE_FLAG_RESULT_VALUE_ATTRIBUTE: &str = "feature_flag.result.value";
 const FEATURE_FLAG_PROVIDER_NAME_ATTRIBUTE: &str = "feature_flag.provider.name";
 const FEATURE_FLAG_LEGACY_PROVIDER_NAME_ATTRIBUTE: &str = "feature_flag.provider_name";
-pub(super) const FEATURE_FLAGS_MAP_ATTRIBUTE: &str = "feature_flags";
+pub const FEATURE_FLAGS_MAP_ATTRIBUTE: &str = "feature_flags";
 const FEATURE_FLAGS_PREFIX: &str = "feature_flags.";
 
 /// The span events of a flag's evaluation: OpenTelemetry's former name and its current one.
@@ -31,7 +31,7 @@ const FEATURE_FLAG_SPAN_EVENT_NAMES: [&str; 2] = ["feature_flag", "feature_flag.
 
 /// The attribute keys a record that carries a flag has one of
 /// (`FEATURE_FLAG_CLICKHOUSE_ATTRIBUTE_KEYS`).
-pub(super) const FEATURE_FLAG_CLICKHOUSE_ATTRIBUTE_KEYS: [&str; 7] = [
+pub const FEATURE_FLAG_CLICKHOUSE_ATTRIBUTE_KEYS: [&str; 7] = [
     FEATURE_FLAG_KEY_ATTRIBUTE,
     FEATURE_FLAG_VARIANT_ATTRIBUTE,
     FEATURE_FLAG_RESULT_VARIANT_ATTRIBUTE,
@@ -56,30 +56,30 @@ const MAX_FLATTENED_VALUE_LENGTH: usize = MAX_FEATURE_FLAG_VARIANT_LENGTH * 4;
 
 /// One flag's variant, as a record carries it (`FeatureFlagEvaluation`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Evaluation {
-    pub(super) flag_key: String,
-    pub(super) variant: String,
-    pub(super) provider_name: Option<String>,
+pub struct Evaluation {
+    pub flag_key: String,
+    pub variant: String,
+    pub provider_name: Option<String>,
 }
 
 /// What a variant's cohort measured (`FeatureFlagVariantMetrics`).
 #[derive(Debug, Clone, Default, PartialEq)]
-pub(super) struct VariantMetrics {
-    pub(super) variant: String,
-    pub(super) span_count: u64,
-    pub(super) error_span_count: u64,
-    pub(super) p99_latency_ms: f64,
-    pub(super) exception_count: u64,
+pub struct VariantMetrics {
+    pub variant: String,
+    pub span_count: u64,
+    pub error_span_count: u64,
+    pub p99_latency_ms: f64,
+    pub exception_count: u64,
     /// Only when it had a RUM session.
-    pub(super) rum_session_count: Option<u64>,
-    pub(super) rum_error_session_count: Option<u64>,
-    pub(super) sample_trace_id: Option<String>,
-    pub(super) provider_name: Option<String>,
+    pub rum_session_count: Option<u64>,
+    pub rum_error_session_count: Option<u64>,
+    pub sample_trace_id: Option<String>,
+    pub provider_name: Option<String>,
 }
 
 impl VariantMetrics {
     /// Its spans and RUM sessions together: how much it was used.
-    pub(super) fn volume(&self) -> u64 {
+    pub fn volume(&self) -> u64 {
         self.span_count + self.rum_session_count.unwrap_or(0)
     }
 
@@ -112,7 +112,7 @@ impl VariantMetrics {
 }
 
 // The floors, ratios and deltas a regression has to pass (`DEFAULT_FEATURE_FLAG_COHORT_THRESHOLDS`):
-// the tool asks for no other sensitivity, so a ratio is held to as it is written.
+// the ratios, and a delta against a baseline of none, times the comparison's sensitivity.
 const MIN_SPANS_PER_VARIANT: u64 = 50;
 const MIN_ERRORS_IN_SUSPECT: u64 = 10;
 const ERROR_RATE_RATIO: f64 = 2.0;
@@ -129,14 +129,14 @@ const RUM_ERROR_RATE_MIN_DELTA_POINTS: f64 = 5.0;
 
 /// A flag's verdict (`FeatureFlagComparisonVerdict`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Verdict {
+pub enum Verdict {
     Regression,
     Healthy,
     InsufficientData,
 }
 
 impl Verdict {
-    pub(super) fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             Self::Regression => "regression",
             Self::Healthy => "healthy",
@@ -145,51 +145,66 @@ impl Verdict {
     }
 }
 
-/// How a variant regressed against the baseline (`FeatureFlagVariantRegression`).
+/// How a variant regressed against the baseline (`FeatureFlagVariantRegression`): the rates
+/// to six decimals, the latencies and their delta to two, as Node kept them.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct Regression {
-    pub(super) suspect_variant: String,
-    pub(super) signals: Vec<&'static str>,
-    pub(super) reasons: Vec<String>,
-    pub(super) summary: String,
-    pub(super) suspect_metrics: VariantMetrics,
-    pub(super) baseline_metrics: VariantMetrics,
-    pub(super) p99_baseline_ms: f64,
-    pub(super) p99_suspect_ms: f64,
-    pub(super) severity_score: f64,
+pub struct Regression {
+    pub suspect_variant: String,
+    pub baseline_variant: String,
+    pub signals: Vec<&'static str>,
+    pub reasons: Vec<String>,
+    pub summary: String,
+    pub suspect_metrics: VariantMetrics,
+    pub baseline_metrics: VariantMetrics,
+    pub error_rate_baseline: f64,
+    pub error_rate_suspect: f64,
+    pub p99_baseline_ms: f64,
+    pub p99_suspect_ms: f64,
+    /// None when the baseline's p99 was 0.
+    pub p99_ratio: Option<f64>,
+    pub p99_delta_ms: f64,
+    pub exception_rate_baseline: f64,
+    pub exception_rate_suspect: f64,
+    /// Only when the cohort had a RUM session.
+    pub rum_error_rate_baseline: Option<f64>,
+    pub rum_error_rate_suspect: Option<f64>,
+    pub severity_score: f64,
 }
 
 /// One flag's variants compared (`FeatureFlagCohortComparison`).
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct Comparison {
-    pub(super) flag_key: String,
-    pub(super) provider_name: Option<String>,
-    pub(super) service_id: Option<String>,
-    pub(super) service_name: Option<String>,
-    pub(super) verdict: Verdict,
-    pub(super) baseline_variant: Option<String>,
-    pub(super) variants: Vec<VariantMetrics>,
-    pub(super) regressions: Vec<Regression>,
-    pub(super) explanation: String,
+pub struct Comparison {
+    pub flag_key: String,
+    pub provider_name: Option<String>,
+    pub service_id: Option<String>,
+    pub service_name: Option<String>,
+    pub verdict: Verdict,
+    pub baseline_variant: Option<String>,
+    pub variants: Vec<VariantMetrics>,
+    pub regressions: Vec<Regression>,
+    pub explanation: String,
 }
 
 /// What a flag is compared from (`CompareFeatureFlagVariantsInput`).
 #[derive(Debug, Clone, Default)]
-pub(super) struct CompareInput {
-    pub(super) flag_key: String,
-    pub(super) variants: Vec<VariantMetrics>,
-    pub(super) provider_name: Option<String>,
-    pub(super) service_id: Option<String>,
-    pub(super) service_name: Option<String>,
+pub struct CompareInput {
+    pub flag_key: String,
+    pub variants: Vec<VariantMetrics>,
+    pub provider_name: Option<String>,
+    pub service_id: Option<String>,
+    pub service_name: Option<String>,
+    /// What the ratios are multiplied by (`sensitivityMultiplier`): the detector's tuning; at
+    /// most 1, or no number, holds them as they are written.
+    pub sensitivity_multiplier: f64,
 }
 
 /// `compareAscii`: JavaScript's `<` on two strings, which compares their UTF-16 units.
-pub(super) fn compare_ascii(a: &str, b: &str) -> Ordering {
+pub fn compare_ascii(a: &str, b: &str) -> Ordering {
     a.encode_utf16().cmp(b.encode_utf16())
 }
 
 /// JavaScript's `Math.round`.
-pub(super) fn js_round(value: f64) -> f64 {
+pub fn js_round(value: f64) -> f64 {
     (value + 0.5).floor()
 }
 
@@ -422,7 +437,7 @@ fn deduplicate(evaluations: Vec<Evaluation>) -> Vec<Evaluation> {
 /// `extractFeatureFlagsFromAttributes`: the evaluations an attribute map holds - OpenTelemetry's
 /// one flag (`feature_flag.key` and its variant), `feature_flags.<key>` attributes, and a JSON
 /// `feature_flags` map.
-pub(super) fn evaluations_in_attributes(attributes: &Value) -> Vec<Evaluation> {
+pub fn evaluations_in_attributes(attributes: &Value) -> Vec<Evaluation> {
     let flat = flatten_attributes(attributes);
     if flat.entries.is_empty() {
         return Vec::new();
@@ -524,7 +539,7 @@ fn evaluations_in_span_events(events: &Value) -> Vec<Evaluation> {
 
 /// `extractFeatureFlagsFromSpan`: a span's evaluations, of its attributes and of its events, each
 /// (flag, variant) once; an event that names no provider takes the span's.
-pub(super) fn evaluations_in_span(attributes: &Value, events: &Value) -> Vec<Evaluation> {
+pub fn evaluations_in_span(attributes: &Value, events: &Value) -> Vec<Evaluation> {
     let mut all = evaluations_in_attributes(attributes);
     let mut from_events = evaluations_in_span_events(events);
     if !from_events.is_empty() && is_truthy(attributes) {
@@ -552,7 +567,7 @@ fn is_truthy(value: &Value) -> bool {
 
 /// `computeLatencyPercentileMs`: the nearest-rank percentile of durations sorted from the
 /// shortest, to the hundredth.
-pub(super) fn latency_percentile_ms(sorted_ms: &[f64], percentile: f64) -> f64 {
+pub fn latency_percentile_ms(sorted_ms: &[f64], percentile: f64) -> f64 {
     let Some(last) = sorted_ms.len().checked_sub(1) else {
         return 0.0;
     };
@@ -577,8 +592,8 @@ fn fixed_one(value: f64) -> String {
     }
 }
 
-/// `formatFlagRatePercent`.
-fn format_rate_percent(rate: f64) -> String {
+/// `formatFlagRatePercent`: a rate as a percentage, to the hundredth under 1%, else the tenth.
+pub fn format_rate_percent(rate: f64) -> String {
     let percent = rate.max(0.0) * 100.0;
     if percent == 0.0 {
         return "0%".to_owned();
@@ -590,7 +605,7 @@ fn format_rate_percent(rate: f64) -> String {
 }
 
 /// `formatFlagLatencyMs`: a latency kept on one line with its unit, a no-break space between them.
-fn format_latency_ms(ms: f64) -> String {
+pub fn format_latency_ms(ms: f64) -> String {
     if ms < 1000.0 {
         return format!("{}\u{a0}ms", number_to_js_string(js_round(ms)));
     }
@@ -686,7 +701,11 @@ type Signal = (&'static str, String, f64);
 
 /// The span checks of `candidate` against `baseline`: its error rate, its p99 latency and its
 /// exceptions per span.
-fn span_signals(candidate: &VariantMetrics, baseline: &VariantMetrics) -> Vec<Signal> {
+fn span_signals(
+    candidate: &VariantMetrics,
+    baseline: &VariantMetrics,
+    sensitivity: f64,
+) -> Vec<Signal> {
     let mut signals = Vec::new();
     let written = number_to_js_string;
 
@@ -694,9 +713,14 @@ fn span_signals(candidate: &VariantMetrics, baseline: &VariantMetrics) -> Vec<Si
     let error_suspect = candidate.error_rate();
     let error_delta = round_to((error_suspect - error_baseline) * 100.0, 2);
     let error_ratio = (error_baseline > 0.0).then(|| round_to(error_suspect / error_baseline, 2));
+    let error_delta_needed = if error_baseline == 0.0 {
+        ERROR_RATE_MIN_DELTA_POINTS * sensitivity
+    } else {
+        ERROR_RATE_MIN_DELTA_POINTS
+    };
     if candidate.error_span_count >= MIN_ERRORS_IN_SUSPECT
-        && error_suspect >= error_baseline * ERROR_RATE_RATIO
-        && error_delta >= ERROR_RATE_MIN_DELTA_POINTS
+        && error_suspect >= error_baseline * (ERROR_RATE_RATIO * sensitivity)
+        && error_delta >= error_delta_needed
     {
         signals.push((
             "error_rate",
@@ -719,9 +743,10 @@ fn span_signals(candidate: &VariantMetrics, baseline: &VariantMetrics) -> Vec<Si
     let p99_ratio = (p99_baseline > 0.0).then(|| round_to(p99_suspect / p99_baseline, 2));
     let slower = match p99_baseline > 0.0 {
         true => {
-            p99_suspect >= p99_baseline * P99_LATENCY_RATIO && p99_delta >= P99_LATENCY_MIN_DELTA_MS
+            p99_suspect >= p99_baseline * (P99_LATENCY_RATIO * sensitivity)
+                && p99_delta >= P99_LATENCY_MIN_DELTA_MS
         }
-        false => p99_suspect >= P99_LATENCY_MIN_DELTA_MS,
+        false => p99_suspect >= P99_LATENCY_MIN_DELTA_MS * sensitivity,
     };
     if slower {
         // `(p99Ratio || 2)`: no ratio, or none to speak of, counts as twice as slow.
@@ -744,9 +769,14 @@ fn span_signals(candidate: &VariantMetrics, baseline: &VariantMetrics) -> Vec<Si
     let exception_delta = round_to((exception_suspect - exception_baseline) * 100.0, 2);
     let exception_ratio =
         (exception_baseline > 0.0).then(|| round_to(exception_suspect / exception_baseline, 2));
+    let exception_delta_needed = if exception_baseline == 0.0 {
+        EXCEPTION_RATE_MIN_DELTA_POINTS * sensitivity
+    } else {
+        EXCEPTION_RATE_MIN_DELTA_POINTS
+    };
     if candidate.exception_count >= MIN_EXCEPTIONS_IN_SUSPECT
-        && exception_suspect >= exception_baseline * EXCEPTION_RATE_RATIO
-        && exception_delta >= EXCEPTION_RATE_MIN_DELTA_POINTS
+        && exception_suspect >= exception_baseline * (EXCEPTION_RATE_RATIO * sensitivity)
+        && exception_delta >= exception_delta_needed
     {
         signals.push((
             "exception_rate",
@@ -765,7 +795,11 @@ fn span_signals(candidate: &VariantMetrics, baseline: &VariantMetrics) -> Vec<Si
 }
 
 /// The RUM check of `candidate` against `baseline`: its sessions with an error.
-fn rum_signal(candidate: &VariantMetrics, baseline: &VariantMetrics) -> Option<Signal> {
+fn rum_signal(
+    candidate: &VariantMetrics,
+    baseline: &VariantMetrics,
+    sensitivity: f64,
+) -> Option<Signal> {
     let both_have_sessions = [candidate, baseline]
         .iter()
         .all(|variant| variant.rum_session_count.unwrap_or(0) >= MIN_RUM_SESSIONS_PER_VARIANT);
@@ -776,9 +810,14 @@ fn rum_signal(candidate: &VariantMetrics, baseline: &VariantMetrics) -> Option<S
     let rum_suspect = candidate.rum_error_rate()?;
     let delta = round_to((rum_suspect - rum_baseline) * 100.0, 2);
     let errored = candidate.rum_error_session_count.unwrap_or(0);
+    let delta_needed = if rum_baseline == 0.0 {
+        RUM_ERROR_RATE_MIN_DELTA_POINTS * sensitivity
+    } else {
+        RUM_ERROR_RATE_MIN_DELTA_POINTS
+    };
     if errored < MIN_RUM_ERROR_SESSIONS_IN_SUSPECT
-        || rum_suspect < rum_baseline * RUM_ERROR_RATE_RATIO
-        || delta < RUM_ERROR_RATE_MIN_DELTA_POINTS
+        || rum_suspect < rum_baseline * (RUM_ERROR_RATE_RATIO * sensitivity)
+        || delta < delta_needed
     {
         return None;
     }
@@ -801,14 +840,20 @@ fn rum_signal(candidate: &VariantMetrics, baseline: &VariantMetrics) -> Option<S
 /// `compareFeatureFlagVariants`: one flag's variants, each compared with the baseline - span
 /// error rate, p99 latency, exceptions per span and RUM error sessions - past the sample floors,
 /// the ratios and the absolute deltas.
-pub(super) fn compare_variants(input: CompareInput) -> Comparison {
+pub fn compare_variants(input: CompareInput) -> Comparison {
     let CompareInput {
         flag_key,
         mut variants,
         provider_name,
         service_id,
         service_name,
+        sensitivity_multiplier,
     } = input;
+    let sensitivity = if sensitivity_multiplier.is_finite() && sensitivity_multiplier > 1.0 {
+        sensitivity_multiplier
+    } else {
+        1.0
+    };
     let flag_key = sanitize_str(&flag_key, MAX_FEATURE_FLAG_KEY_LENGTH)
         .unwrap_or_else(|| "unknown-flag".to_owned());
     // The busiest first, then by name.
@@ -866,9 +911,9 @@ pub(super) fn compare_variants(input: CompareInput) -> Comparison {
     for candidate in eligible.iter().filter(|v| v.variant != baseline.variant) {
         let mut found = Vec::new();
         if baseline_has_spans && candidate.span_count >= MIN_SPANS_PER_VARIANT {
-            found.extend(span_signals(candidate, &baseline));
+            found.extend(span_signals(candidate, &baseline, sensitivity));
         }
-        found.extend(rum_signal(candidate, &baseline));
+        found.extend(rum_signal(candidate, &baseline, sensitivity));
         if found.is_empty() {
             continue;
         }
@@ -883,13 +928,24 @@ pub(super) fn compare_variants(input: CompareInput) -> Comparison {
             "Feature flag \"{flag}\" variant \"{suspect_name}\" regressed vs baseline \"{base_name}\": {}.",
             reasons.join("; ")
         );
+        let p99_baseline = baseline.p99_latency_ms.max(0.0);
+        let p99_suspect = candidate.p99_latency_ms.max(0.0);
         regressions.push(Regression {
             suspect_variant: candidate.variant.clone(),
+            baseline_variant: baseline.variant.clone(),
             signals,
             reasons,
             summary,
-            p99_baseline_ms: round_to(baseline.p99_latency_ms.max(0.0), 2),
-            p99_suspect_ms: round_to(candidate.p99_latency_ms.max(0.0), 2),
+            error_rate_baseline: round_to(baseline.error_rate(), 6),
+            error_rate_suspect: round_to(candidate.error_rate(), 6),
+            p99_baseline_ms: round_to(p99_baseline, 2),
+            p99_suspect_ms: round_to(p99_suspect, 2),
+            p99_ratio: (p99_baseline > 0.0).then(|| round_to(p99_suspect / p99_baseline, 2)),
+            p99_delta_ms: round_to(p99_suspect - p99_baseline, 2),
+            exception_rate_baseline: round_to(baseline.exception_rate(), 6),
+            exception_rate_suspect: round_to(candidate.exception_rate(), 6),
+            rum_error_rate_baseline: baseline.rum_error_rate().map(|rate| round_to(rate, 6)),
+            rum_error_rate_suspect: candidate.rum_error_rate().map(|rate| round_to(rate, 6)),
             severity_score: round_to(severity, 2),
             suspect_metrics: candidate.clone(),
             baseline_metrics: baseline.clone(),

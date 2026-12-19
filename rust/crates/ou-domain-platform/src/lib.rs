@@ -16,6 +16,7 @@
 //!   and `StatusAPI` / `VersionAPI` (`ical_shortlink_import_ops`).
 
 pub mod caller;
+pub mod connect_callback;
 pub mod custom_domain_readiness;
 pub mod dashboards_integrations;
 pub mod data_observability;
@@ -66,6 +67,7 @@ pub mod security_connections;
 pub mod security_data;
 pub mod security_data_hooks;
 pub mod security_detection;
+pub mod security_entity_risk;
 pub mod security_event_alerting;
 pub mod security_event_dedupe;
 pub mod security_event_forward;
@@ -78,6 +80,7 @@ pub mod security_playbook_blocklist;
 pub mod security_playbook_decision;
 pub mod security_protected_addresses;
 pub mod security_protected_entities;
+pub mod security_protected_indicators;
 pub mod security_sensitive_files;
 pub mod security_signals;
 pub mod security_telemetry_scan;
@@ -90,6 +93,7 @@ mod served_route;
 pub mod service_map_details;
 pub mod sigma_clickhouse;
 pub mod sigma_correlations;
+pub mod slack_connect;
 pub mod slo;
 pub mod slo_evaluator;
 pub mod slo_feed;
@@ -112,6 +116,7 @@ pub mod telemetry_field_readers;
 mod telemetry_reads;
 #[cfg(feature = "testing")]
 pub mod testing;
+pub mod threat_intel;
 pub mod tool_import;
 pub mod topology;
 pub mod unserved;

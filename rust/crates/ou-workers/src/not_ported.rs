@@ -98,16 +98,6 @@ pub const fn partial(job: &'static str, issue: u32, missing: &'static str) -> No
 
 /// The jobs this server does less of than Node did, sorted by name.
 pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
-    not_run(
-        "AIAgent:FindPullRequestsToReviewInProduction",
-        14464,
-        "Polled GitLab, Forgejo and Gitea for pull requests and queued production reviews; nothing here asks a code host.",
-    ),
-    not_run(
-        "AIAgent:ReviewPullRequestsInProduction",
-        14464,
-        "Ran the due AI reviews of pull requests against production and posted them; nothing here runs them.",
-    ),
     partial(
         "AIAgent:SyncPullRequestStates",
         14464,
@@ -121,17 +111,17 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "AIInsight:ScanForInsights",
         14466,
-        "Files new and rising exceptions, exceptions without a stack trace, trace latency regressions, error log spikes, regressions right after a deploy, AI calls' bad answers, tool loops and cost regressions, spikes of user frustration, Core Web Vitals regressions and product funnel drops in RUM apps, metric and data drift, slow code in profiles, slow, failing and untraced operations in traces, error, missing and noisy logs, and high-cardinality metrics, histograms whose buckets do not fit and services missing metrics or request metrics, and opens on its own the pull requests the telemetry products' AI rules and AI Insights' fix switch let it open; Node also ran 1 other detector over feature flags, answered a regression right after a deploy with a revert pull request, a rollback proposal or a comment on the offending pull request, and ranked and correlated what it filed.",
+        "Files new and rising exceptions, exceptions without a stack trace, trace latency regressions, error log spikes, regressions right after a deploy or behind a feature flag, AI calls' bad answers, tool loops and cost regressions, spikes of user frustration, Core Web Vitals regressions and product funnel drops in RUM apps, metric and data drift, slow code in profiles, slow, failing and untraced operations in traces, error, missing and noisy logs, and high-cardinality metrics, histograms whose buckets do not fit and services missing metrics or request metrics - every detector Node ran - and opens on its own the pull requests the telemetry products' AI rules and AI Insights' fix switch let it open; Node also answered a regression right after a deploy with a revert pull request, a rollback proposal or a comment on the offending pull request, and ranked and correlated what it filed.",
     ),
     partial(
         "AutoRemediation:VerifyRemediations",
         14507,
-        "Starts no follow-up round on a cluster or a resource after a fix of commands that did not help; opens no lasting pull request for a kubectl change a GitOps controller put back.",
+        "Starts no follow-up round on a cluster or a resource after a fix of commands that did not help.",
     ),
     partial(
         "CloudConnection:Read",
         14927,
-        "Signs in to AWS, Azure or Google Cloud, records the connection's status and reads what its accounts, and on AWS its resources, cost (Cost Explorer, Cost Management, the BigQuery billing export), and an AWS account's - or every account of an AWS Organization's - resources, key metrics and the metrics people added to them from CloudWatch, and an Azure connection's resources from Resource Manager and their key metrics and the metrics people added to them from Azure Monitor - in regional batches, asked again while Azure is busy, and leaving out for a day the metrics Azure said it does not serve - and a Google Cloud connection's projects' resources, key metrics and the metrics people added to them from Cloud Monitoring - split by a label for each resource's busiest values, learned by PromQL - and every resource of an Azure connection's subscriptions with its tags, properties, relationships and endpoints from Resource Graph, and of a Google Cloud connection's projects from Cloud Asset Inventory, and of an AWS account's from Cloud Control and its services' own lists, ties the project's apps to the resources they run as, keeps on each resource the readings that say whether it is well, keeps what changed in the accounts - CloudTrail and AWS Health, the Azure Activity Log, Google Cloud's audit log and Service Health - as change events, each written once and filed under the resource it names, reads, of the resources they read, the metrics their clouds deprecate that a monitor or a chart still reads, and once a day keeps the ways to spend less their cloud recommends - AWS Cost Optimization Hub, Azure Advisor, Google Cloud's Recommender - in step, with each account's summary of them and of what its commitments cover; Node also left out of what a read writes the metrics an AWS or Azure stream, or a collector reading a Service Bus or Event Hubs namespace's queues, delivers in its place, so none was written twice, marked the changes OneUptime AI or OneUptime's own AWS session made (#15657), kept the accounts' audit records as security events while the project's Cloud audit logs were on (#15658), listed the accounts' commitments themselves, as the rows their alerts are judged on (#15767), worked out OneUptime's own right-sizing from the resources' metrics (#15768), and had OneUptime AI propose the ways to spend less a project lets it make (#15769).",
+        "Signs in to AWS, Azure or Google Cloud, records the connection's status and reads what its accounts, and on AWS its resources, cost (Cost Explorer, Cost Management, the BigQuery billing export), and an AWS account's - or every account of an AWS Organization's - resources, key metrics and the metrics people added to them from CloudWatch, and an Azure connection's resources from Resource Manager and their key metrics and the metrics people added to them from Azure Monitor - in regional batches, asked again while Azure is busy, and leaving out for a day the metrics Azure said it does not serve - and a Google Cloud connection's projects' resources, key metrics and the metrics people added to them from Cloud Monitoring - split by a label for each resource's busiest values, learned by PromQL - and every resource of an Azure connection's subscriptions with its tags, properties, relationships and endpoints from Resource Graph, and of a Google Cloud connection's projects from Cloud Asset Inventory, and of an AWS account's from Cloud Control and its services' own lists, ties the project's apps to the resources they run as, keeps on each resource the readings that say whether it is well, keeps what changed in the accounts - CloudTrail and AWS Health, the Azure Activity Log, Google Cloud's audit log and Service Health - as change events, each written once and filed under the resource it names, reads, of the resources they read, the metrics their clouds deprecate that a monitor or a chart still reads, leaves out of what it writes the metrics an Azure connection's event hubs, or a collector reading a Service Bus or Event Hubs namespace's queues, deliver in its place, and once a day keeps the ways to spend less their cloud recommends - AWS Cost Optimization Hub, Azure Advisor, Google Cloud's Recommender - in step, with each account's summary of them and of what its commitments cover; Node also left out of what a read writes the metrics an AWS account's metric stream delivers in its place (#15723), so none was written twice, marked the changes OneUptime AI or OneUptime's own AWS session made (#15657), kept the accounts' audit records as security events while the project's Cloud audit logs were on (#15658), listed the accounts' commitments themselves, as the rows their alerts are judged on (#15767), worked out OneUptime's own right-sizing from the resources' metrics (#15768), and had OneUptime AI propose the ways to spend less a project lets it make (#15769).",
     ),
     not_run(
         "DataObservability:CheckBiRefreshes",
@@ -142,11 +132,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "DataObservability:CollectDueStores",
         14516,
         "Collects PostgreSQL, MySQL and MariaDB databases with their checks, but records the other engines Node read (SQL Server, Redshift, Snowflake, BigQuery, ClickHouse, Databricks, Athena, Oracle, MongoDB, Dataverse) and buckets' watched paths as not collected.",
-    ),
-    partial(
-        "DataObservability:CountWatchedTables",
-        14516,
-        "Counts each project's watched tables with billing on, and keeps the count where no price is named; where the watched tables' price is named, it tells the payment provider nothing of their cost, which Node reported, and keeps no count.",
     ),
     partial(
         "DataObservability:DiscoverTableUsage",
@@ -319,16 +304,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Handed due cases to the AI agent; nothing here does.",
     ),
     partial(
-        "SecurityEntityRisk:RecomputeProject",
-        14511,
-        "Only does what SecurityEntityRisk:Refresh does, for the project whose list of what matters changed.",
-    ),
-    partial(
-        "SecurityEntityRisk:Refresh",
-        14511,
-        "Decays risk scores only; Node also kept the risk history, forgot entities quiet for 30 days and matched criticality by rule.",
-    ),
-    partial(
         "SecurityEvents:EraseUsers",
         14511,
         "Blanks a user in the security events only; Node also rewrote the vault token and the user's alerts, incidents, fingerprints and threat-intel stamps.",
@@ -341,22 +316,17 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "SecurityEvents:PollSecurityEventConnections",
         14511,
-        "Of the alerts CrowdSec and NeuVector send through their connection (never polled, as in Node), a ban CrowdSec took on one of the project's own addresses is not told, and none is stamped with threat intel.",
-    ),
-    partial(
-        "SecurityEvents:RunSecurityEventConnection",
-        14511,
-        "What an import or a poll stores is not stamped with threat intel.",
+        "Of the alerts CrowdSec and NeuVector send through their connection (never polled, as in Node), a ban CrowdSec took on one of the project's own addresses is not told.",
     ),
     partial(
         "SecurityEvents:ScanLogsForSecurityEvents",
         14511,
-        "Reads SSH, sudo, Kubernetes audit, CloudTrail, CEF, LEEF, Palo Alto, FortiGate, Cisco ASA and web attack lines with Node's cursor, but not Windows, Google Cloud, Azure or OpenStack lines, and does not follow a line into its traced request, name what a scrub rule hid, trust the project's own load balancers, stamp threat intel, or store once what another way reads.",
+        "Reads SSH, sudo, Kubernetes audit, CloudTrail, CEF, LEEF, Palo Alto, FortiGate, Cisco ASA and web attack lines with Node's cursor, but not Windows, Google Cloud, Azure or OpenStack lines, and does not follow a line into its traced request, name what a scrub rule hid, trust the project's own load balancers, or store once what another way reads.",
     ),
     partial(
         "SecurityEvents:ScanTelemetryForSecurityEvents",
         14511,
-        "Reads traces, network flows, the audit log and session replay with Node's cursors, but not traffic with addresses a threat intel feed knows, and does not stamp threat intel, follow a request into its trace, name what a scrub rule hid or trust the project's own load balancers; cloud audit logs are not read for security events.",
+        "Reads traces, network flows, the audit log and session replay with Node's cursors, but not traffic with addresses a threat intel feed knows, and does not follow a request into its trace, name what a scrub rule hid or trust the project's own load balancers; cloud audit logs are not read for security events.",
     ),
     partial(
         "SecurityPlaybooks:RunPlaybook",
@@ -364,14 +334,9 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Takes the steps that change the case (assign, priority, status, note, labels, tasks), check threat intel, look up entity activity, page on-call and declare an incident (the alert or incident not yet linked to the hosts, clusters and services the case names), post a status page announcement, email people, post to Slack or Microsoft Teams, send a webhook, run a workflow, and Stop, with approvals, conditions and continue-on-failure, but not OneUptime AI's hold of a page, and fails every other step saying it does not take it yet: containment and its undo in Okta, CrowdStrike, Defender, NeuVector, Entra ID, Google Workspace and cloud data stores, address blocks, data store owners, runbooks, evidence and Fix with AI.",
     ),
     partial(
-        "ThreatIntel:MatchThreatIntelIndicators",
-        14511,
-        "Creates cases and detections only, ignoring the feed's flags; Node also created alerts, incidents, findings and risk as each feed asked.",
-    ),
-    not_run(
         "ThreatIntel:PollThreatIntelFeeds",
         14511,
-        "Polled TAXII with sign-in, cursor and pages, plain lists, Google SecOps and CrowdSec; the job here wrote indicator types Node never reads and duplicated indicators.",
+        "Polls TAXII collections and lists at an address as Node did; Google SecOps and CrowdSec feeds are not read: each says so on its page, and holds no indicators.",
     ),
 ];
 

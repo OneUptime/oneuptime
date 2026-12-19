@@ -30,7 +30,7 @@ use super::asset_facts::{
 use super::check_planner::PlannedDataCheck;
 use super::check_rules::is_query_check_type;
 use super::check_sql::{build_data_check_statement, DataCheckTarget};
-use super::collection::{database_connection_refusal, DatabaseHostGuard};
+use super::collection::{database_connection_approval, DatabaseHostGuard};
 use super::js::decimal_column_value;
 use super::table_health::read_check_values;
 use crate::data_security::kinds::environment;
@@ -290,11 +290,9 @@ impl StagingTableComparison {
         if checks.is_empty() {
             return Ok(Vec::new());
         }
-        if let Some(refusal) =
-            database_connection_refusal(self.guard.as_ref(), engine, connection_string).await
-        {
-            return Err(refusal);
-        }
+        // The session dials the addresses the guard approved, never the host names again.
+        let approved =
+            database_connection_approval(self.guard.as_ref(), engine, connection_string).await?;
         let mut planned: Vec<PlannedDataCheck> = Vec::new();
         let mut answers: Vec<(String, ProductionReviewDataStagingCheckJson)> = Vec::new();
         for check in &checks {
@@ -370,7 +368,7 @@ impl StagingTableComparison {
             }
             answers.push((id.to_string(), answer));
         }
-        for result in read_check_values(engine, connection_string, &planned).await? {
+        for result in read_check_values(engine, connection_string, &approved, &planned).await? {
             if let Some((_, answer)) = answers.iter_mut().find(|(id, _)| *id == result.check_id) {
                 answer.staging = result.values.first().map(|value| value.value);
                 if result.error.is_some() {

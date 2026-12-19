@@ -13,9 +13,12 @@
 //! there, and its result says what it skipped. The events keep the time they happened and are
 //! filed under one service a kind ("OneUptime Traces").
 //!
-//! Not here yet: traffic with the addresses threat intel feeds know and threat intel's stamps on
-//! each event, following a request into its trace, naming what a Hash scrub rule hid (the
-//! vaults) and what the project's ingestion budgets refused.
+//! Each event an indicator of the project's threat intel feeds names is stamped with it
+//! (`crate::threat_intel::enricher`) before it is stored.
+//!
+//! Not here yet: traffic with the addresses threat intel feeds know, following a request into
+//! its trace, naming what a Hash scrub rule hid (the vaults) and what the project's ingestion
+//! budgets refused.
 //! Cloud audit logs are read as a cloud account's logs are collected, not by this scan.
 
 pub mod probes;
@@ -531,6 +534,12 @@ impl Store<'_> {
         let Some(service) = &self.service else {
             return Ok(Vec::new());
         };
+        crate::threat_intel::enricher::enrich_normalized_events(
+            self.clickhouse,
+            self.project_id,
+            &mut events,
+        )
+        .await;
         let rows: Vec<Value> = events
             .iter()
             .map(|event| build_security_event_row(event, self.project_id, service, now))
