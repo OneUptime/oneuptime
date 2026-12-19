@@ -25,7 +25,9 @@ fn node_file(name: &str) -> TestResult<String> {
 fn between<'a>(text: &'a str, start: &str, end: &str) -> TestResult<&'a str> {
     let from = text.find(start).ok_or_else(|| format!("no {start}"))?;
     let rest = &text[from..];
-    let to = rest.find(end).ok_or_else(|| format!("no {end} after {start}"))?;
+    let to = rest
+        .find(end)
+        .ok_or_else(|| format!("no {end} after {start}"))?;
     Ok(&rest[..to])
 }
 
@@ -89,11 +91,7 @@ fn node() -> TestResult<Node> {
         "\n}",
     )?);
     let rollup = node_file("NotificationEmailRollupCategory.ts")?;
-    let categories = enum_values(between(
-        &rollup,
-        "export enum RollupCategory",
-        "\n}",
-    )?);
+    let categories = enum_values(between(&rollup, "export enum RollupCategory", "\n}")?);
     let value_of = |name: &str| -> TestResult<String> {
         Ok(categories
             .get(name)

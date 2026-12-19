@@ -13,6 +13,9 @@ use uuid::Uuid;
 
 use crate::email_log::clip_text;
 use crate::email_templates::EmailEnvelope;
+/// The category (`RollupCategory`'s stored value) an email of a
+/// `UserNotificationSetting.eventType` rolls up in, from Node's table.
+pub use crate::rollup_category::rollup_category_for_event;
 use crate::router::alt_callbacks::{
     parse_telephony_provider_kind, project_call_sms_config_to_alternative_config,
 };
@@ -22,9 +25,6 @@ use crate::voice_sms::{
     write_code_for_call, AlternativeProviderConfig, CallAndSmsGatewayClient, TelephonyProviderKind,
     TwilioClient, TwimlStep,
 };
-/// The category (`RollupCategory`'s stored value) an email of a
-/// `UserNotificationSetting.eventType` rolls up in, from Node's table.
-pub use crate::rollup_category::rollup_category_for_event;
 
 const GLOBAL_CONFIG_ID: Uuid = Uuid::nil();
 

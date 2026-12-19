@@ -395,7 +395,9 @@ pub fn rollup_category_label(category: &str) -> &'static str {
             .find(|(category, _)| *category == wanted)
             .map(|(_, label)| *label)
     };
-    label_of(category).or_else(|| label_of(OTHER)).unwrap_or("Other")
+    label_of(category)
+        .or_else(|| label_of(OTHER))
+        .unwrap_or("Other")
 }
 
 /// Where a category's section comes in a rollup email: its place in
