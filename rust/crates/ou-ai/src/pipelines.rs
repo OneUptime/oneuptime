@@ -342,44 +342,77 @@ impl AutoMergeEligibilityGate {
     }
 }
 
-/// Enforces a per-repository ceiling on simultaneously open AI code-fix pull requests.
-#[derive(Debug)]
-pub struct OpenPullRequestCap {
-    max_open_prs: usize,
-    open_by_repo: RwLock<HashMap<String, usize>>,
+/// What a repository's open pull request cap decides (`OpenPullRequestCapDecision`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OpenPullRequestCapDecision {
+    /// Whether the run may open another AI fix pull request.
+    pub allowed: bool,
+    /// The repository's cap: `None` is no cap, and 0 or less pauses AI fix pull requests.
+    pub limit: Option<i32>,
+    /// The cap pauses AI fix pull requests outright (0 or less).
+    pub paused: bool,
+    /// The repository's open AI fix pull requests (0 when they were not counted).
+    pub open_count: usize,
 }
 
+/// A repository's cap on its open AI fix pull requests (Node's `OpenPullRequestCap`): its own
+/// **Max Open Fix Pull Requests**, decided at the repository-token gate
+/// ([`OpenPullRequestCap::evaluate`]). Unset is no cap, as every AI limit is off until someone
+/// sets it, and 0 pauses AI fix pull requests for the repository.
+#[derive(Debug, Clone, Copy)]
+pub struct OpenPullRequestCap;
+
 impl OpenPullRequestCap {
-    /// Creates a cap allowing at most `max_open_prs` concurrent AI PRs per repository.
-    pub fn new(max_open_prs: usize) -> Self {
-        Self {
-            max_open_prs: max_open_prs.max(1),
-            open_by_repo: RwLock::new(HashMap::new()),
+    /// What a repository's cap `configured_limit` decides with `open_count` AI fix pull requests
+    /// open (`OpenPullRequestCap.evaluate`): unset is no cap; 0 or less pauses AI fix pull
+    /// requests; a number lets one more open while fewer than it are.
+    pub fn evaluate(
+        configured_limit: Option<i32>,
+        open_count: usize,
+    ) -> OpenPullRequestCapDecision {
+        let Some(limit) = configured_limit else {
+            return OpenPullRequestCapDecision {
+                allowed: true,
+                limit: None,
+                paused: false,
+                open_count,
+            };
+        };
+        if limit <= 0 {
+            return OpenPullRequestCapDecision {
+                allowed: false,
+                limit: Some(limit),
+                paused: true,
+                open_count,
+            };
+        }
+        OpenPullRequestCapDecision {
+            allowed: usize::try_from(limit).is_ok_and(|limit| open_count < limit),
+            limit: Some(limit),
+            paused: false,
+            open_count,
         }
     }
 
-    /// Reserves a slot for `repo_key`, returning `false` if already at cap.
-    pub fn try_reserve(&self, repo_key: &str) -> bool {
-        let mut guard = self.open_by_repo.write();
-        let count = guard.entry(repo_key.to_string()).or_insert(0);
-        if *count >= self.max_open_prs {
-            return false;
+    /// What the run is told when `decision` lets no pull request open for the repository
+    /// `repository_name` (`OpenPullRequestCap.describeRejection`): the setting that decides it,
+    /// and what frees a slot.
+    pub fn describe_rejection(
+        decision: &OpenPullRequestCapDecision,
+        repository_name: &str,
+    ) -> String {
+        if decision.paused {
+            return format!(
+                "AI fix pull requests are blocked for repository {repository_name} \u{2014} its \"Max Open Fix Pull Requests\" setting is 0. Raise or unset the setting on the repository's Settings page to allow AI fix pull requests again."
+            );
         }
-        *count += 1;
-        true
-    }
-
-    /// Releases a closed/merged PR slot for `repo_key`.
-    pub fn release(&self, repo_key: &str) {
-        let mut guard = self.open_by_repo.write();
-        if let Some(count) = guard.get_mut(repo_key) {
-            *count = count.saturating_sub(1);
-        }
-    }
-
-    /// Returns the configured maximum number of simultaneously open AI PRs per repository.
-    pub fn max_open_prs(&self) -> usize {
-        self.max_open_prs
+        let limit = decision
+            .limit
+            .map_or_else(|| "null".to_string(), |limit| limit.to_string());
+        format!(
+            "Repository {repository_name} is at its open AI fix pull request cap ({} open of a maximum {limit}). Review and merge or close the open AI pull requests to free a slot, or raise the \"Max Open Fix Pull Requests\" setting on the repository's Settings page, or clear it for no cap.",
+            decision.open_count
+        )
     }
 }
 
@@ -571,8 +604,6 @@ pub struct AiState {
     pub agentic_runner: Arc<AgenticStepRunner>,
     /// Subject-level investigation concurrency lock.
     pub subject_lock: Arc<InvestigationSubjectLock>,
-    /// Per-repository open PR cap for code-fix tasks.
-    pub pr_cap: Arc<OpenPullRequestCap>,
     /// Default provider configuration used when a request omits one.
     pub default_provider: LLMProviderConfig,
     /// Pluggable persistence backend for AI pipelines (in-memory for tests, PostgreSQL for production).
@@ -772,7 +803,6 @@ impl AiState {
             observability_executor: obs,
             agentic_runner,
             subject_lock: Arc::new(InvestigationSubjectLock::new()),
-            pr_cap: Arc::new(OpenPullRequestCap::new(5)),
             default_provider,
             pipeline_store,
             auth_resolver: None,
@@ -5958,29 +5988,28 @@ async fn code_fix_get_repository_token(
         .link_run_to_repository(&run.id, &repo.id)
         .await?;
 
+    // The repository's own cap (`OpenPullRequestCap.checkForRepository`): unset is no cap and
+    // 0 pauses, neither of which needs the count.
     if !is_cap_exempt(&state, &run, &repo.id).await? {
-        let configured_limit = repo
-            .max_open_fix_pull_requests
-            .and_then(|n| usize::try_from(n).ok())
-            .unwrap_or_else(|| state.pr_cap.max_open_prs());
-        if configured_limit == 0 {
-            return Err(AiError::BadData(format!(
-                "Automated fix pull requests are paused for repository '{}/{}'.",
-                repo.organization_name, repo.repository_name
-            )));
-        }
-        let open_count = state
-            .pipeline_store
-            .count_open_pull_requests_for_repo(
-                Some(&run.project_id),
-                &repo.organization_name,
-                &repo.repository_name,
-            )
-            .await?;
-        if open_count >= configured_limit {
-            return Err(AiError::BadData(format!(
-                "open pull request cap reached for repository '{}/{}' ({open_count}/{configured_limit})",
-                repo.organization_name, repo.repository_name
+        let configured_limit = repo.max_open_fix_pull_requests;
+        let uncounted = OpenPullRequestCap::evaluate(configured_limit, 0);
+        let decision = if uncounted.paused || uncounted.limit.is_none() {
+            uncounted
+        } else {
+            let open_count = state
+                .pipeline_store
+                .count_open_pull_requests_for_repo(
+                    Some(&run.project_id),
+                    &repo.organization_name,
+                    &repo.repository_name,
+                )
+                .await?;
+            OpenPullRequestCap::evaluate(configured_limit, open_count)
+        };
+        if !decision.allowed {
+            return Err(AiError::BadData(OpenPullRequestCap::describe_rejection(
+                &decision,
+                &format!("{}/{}", repo.organization_name, repo.repository_name),
             )));
         }
     }
