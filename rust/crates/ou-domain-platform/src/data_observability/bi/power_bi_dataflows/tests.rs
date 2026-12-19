@@ -605,7 +605,7 @@ async fn power_bis_refusal_is_kept_as_why_a_429_stops_the_reads_exports_and_keep
 #[tokio::test]
 async fn no_more_than_a_reads_share_at_once_and_none_past_the_hours_limit() {
     let many: Vec<PowerQueryDataflowEntity> = (0..100)
-        .map(|at| entity(Some(&format!("df-{at}")), None, "Orders"))
+        .map(|at| entity(Some(format!("df-{at}").as_str()), None, "Orders"))
         .collect();
     let exporting = Exporter::default();
     read_with(&many, &HashMap::new(), &[], &exporting).await;
