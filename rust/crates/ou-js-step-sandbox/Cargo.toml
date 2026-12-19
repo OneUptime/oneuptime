@@ -1,0 +1,20 @@
+[package]
+name = "ou-js-step-sandbox"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# What keeps a global Runner's JavaScript step from the Runner and from every
+# other step (Node's packages/Runner/Utils/JavaScriptSandbox/Native): the
+# launcher the Runner's image installs setuid root, its step side and the
+# no-network filter (rust/bins/oneuptime-runner/src/bin), and what the Runner
+# reads of them (ou-runbook's js_step_process). Its system calls go through
+# rustix and seccompiler, so it holds no `unsafe` of its own, and it depends on
+# nothing else: the launcher runs as root, so it links as little as it can.
+[lints]
+workspace = true
+
+[dependencies]
+libc.workspace = true
+rustix = { workspace = true, features = ["fs", "net", "stdio", "thread"] }
+seccompiler.workspace = true

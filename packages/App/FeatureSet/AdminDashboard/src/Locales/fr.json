@@ -4605,7 +4605,7 @@
   "Invoice": "Facture",
   "Invoices": "Factures",
   "Runs JavaScript steps as its own user: let its container switch users (allowPrivilegeEscalation, SETUID and SETGID).": "Exécute les étapes JavaScript sous son propre utilisateur : laissez son conteneur changer d'utilisateur (allowPrivilegeEscalation, SETUID et SETGID).",
-  "Runs JavaScript steps as its own user: run its container as the image's own user, node.": "Exécute les étapes JavaScript sous son propre utilisateur : exécutez son conteneur sous l'utilisateur de l'image, node.",
+  "Runs JavaScript steps as its own user: run its container as the image's own user, nonroot.": "Exécute les étapes JavaScript sous son propre utilisateur : exécutez son conteneur sous l'utilisateur de l'image, nonroot.",
   "Runs JavaScript steps as its own user: run the Runner image, not its sources.": "Exécute les étapes JavaScript sous son propre utilisateur : exécutez l'image de l'agent Runbook, pas ses sources.",
   "Runs JavaScript steps as its own user: its sandbox check failed, and its log says why.": "Exécute les étapes JavaScript sous son propre utilisateur : sa vérification du bac à sable a échoué, et son journal dit pourquoi.",
   "JavaScript steps share its network: let its container use seccomp, as Docker's and Kubernetes' default profiles do.": "Les étapes JavaScript partagent son réseau : laissez son conteneur utiliser seccomp, comme le font les profils par défaut de Docker et Kubernetes.",

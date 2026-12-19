@@ -60,7 +60,7 @@ const NOTICE_COLUMNS: [&str; 8] = [
 
 /// `toOpenStackNoticeRecipient`: a notice as the service reads it, its webhook's address and
 /// what its preview showed decrypted.
-fn recipient_of(row: &PgRow) -> NoticeRecipient {
+pub fn recipient_of(row: &PgRow) -> NoticeRecipient {
     let text = |column: &str| {
         row.get(column)
             .and_then(Value::as_str)

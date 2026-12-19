@@ -11,6 +11,7 @@ workspace = true
 chrono.workspace = true
 ou-kubernetes.workspace = true
 ou-markdown.workspace = true
+ou-monitor-text.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
