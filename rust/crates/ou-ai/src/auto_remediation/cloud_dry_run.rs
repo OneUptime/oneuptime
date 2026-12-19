@@ -381,7 +381,7 @@ fn is_the_change(step: &PlanCommand, change: &PlanCommand) -> bool {
 /// What marking a fix's changes found.
 enum Marked {
     /// Each change is marked as being checked.
-    Marked(Suggestion, Vec<PlanCommand>),
+    Marked(Box<Suggestion>, Vec<PlanCommand>),
     /// Nothing to mark, or no longer the time to: what to answer.
     Answer(Start),
 }
@@ -411,7 +411,7 @@ async fn mark(pool: &PgPool, id: Uuid, now: DateTime<Utc>) -> Result<Marked, sql
     }
     stored_plan::write(&mut transaction, id, &plan).await?;
     transaction.commit().await?;
-    Ok(Marked::Marked(fix, changes))
+    Ok(Marked::Marked(Box::new(fix), changes))
 }
 
 /// Writes `dry_run` on `change` of the fix `id`, as its plan stands now and while it still waits
