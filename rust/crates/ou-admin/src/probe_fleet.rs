@@ -106,6 +106,8 @@ const DISAGREEMENT_WINDOW_MINUTES: i64 = 10;
 const DISAGREEMENT_MIN_FAILED_SHARE: f64 = 0.8;
 /// Across at least this many monitors (`PROBE_DISAGREEMENT_MIN_MONITORS`).
 const DISAGREEMENT_MIN_MONITORS: u64 = 10;
+/// The longest release a copy's report is read with (`MAX_REPORTED_PROBE_VERSION_LENGTH`).
+const MAX_VERSION_LENGTH: usize = 100;
 /// The standalone quickstart's probe-1 (`QUICKSTART_PROBE_CONFIG_ENV_PREFIX`).
 const QUICKSTART_PROBE_CONFIG_ENV_PREFIX: &str = "GLOBAL_PROBE_1";
 /// The most copies a finding names (`PROBE_REPLICA_DEGRADED_NAMED_REPLICAS`).
@@ -176,6 +178,10 @@ pub struct ReplicaDiagnostics {
     pub playwright_error: Option<String>,
     pub dev_shm_free_bytes: Option<u64>,
     pub egress: Option<Egress>,
+    /// The release it said it runs (`reportedVersion`).
+    pub reported_version: Option<String>,
+    /// How long it had run when it reported (`uptimeSeconds`).
+    pub uptime_seconds: u64,
 }
 
 /// A kind of trouble a copy has (`ProbeReplicaIssueKind`).
@@ -393,6 +399,8 @@ pub fn parse_replica(raw: &Value, now: DateTime<Utc>) -> Option<ReplicaDiagnosti
             value => whole(value),
         },
         egress: egress_of(record.get("egress")),
+        reported_version: bounded_text(record.get("reportedVersion"), MAX_VERSION_LENGTH),
+        uptime_seconds: number("uptimeSeconds"),
         instance_id,
     })
 }
