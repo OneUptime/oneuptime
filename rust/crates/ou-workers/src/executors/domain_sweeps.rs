@@ -21,6 +21,7 @@ use crate::cron::{HandlerError, WorkerJobContext};
 use crate::execution::JobDeadline;
 use crate::executors::domain_jobs;
 use crate::executors::support::{failed, ExecutorDeps};
+use crate::not_ported;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use sqlx::Row;
@@ -423,7 +424,10 @@ impl DomainJobExecutor for DomainSweepsExecutor {
                     .await?
             }
 
-            // SecurityCases (7; CheckResponseSteps and CheckResponseStepsNow are not run yet)
+            // SecurityCases (9; CheckResponseSteps and CheckResponseStepsNow are not run yet)
+            "SecurityCases:CheckResponseSteps" | "SecurityCases:CheckResponseStepsNow" => {
+                return Err(not_run_here(spec.name));
+            }
             "SecurityCases:ReviewAiHolds" => {
                 review_security_case_ai_holds(&self.deps, &ctx.deadline).await?
             }
@@ -1964,4 +1968,17 @@ async fn check_security_case_response_targets(
     .map_err(failed)?;
 
     Ok(ack.rows_affected().saturating_add(contain.rows_affected()))
+}
+
+/// A job the not-ported register says is not run (it is never scheduled or taken), run anyway:
+/// it does nothing and refuses, in the register's words and with the issue that tracks it, rather
+/// than write what it did not do.
+fn not_run_here(job: &str) -> HandlerError {
+    HandlerError::Failed(match not_ported::not_ported_job(job) {
+        Some(entry) => format!(
+            "{job} is not run by this OneUptime server yet (#{}): {}",
+            entry.issue, entry.missing
+        ),
+        None => format!("{job} is not run by this OneUptime server yet."),
+    })
 }
