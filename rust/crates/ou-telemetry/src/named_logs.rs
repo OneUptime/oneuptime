@@ -4,8 +4,8 @@
 //! (`OTelIngestService.telemetryServiceFromName`, `getLogProcessingContext`, `buildLogRow`).
 
 use crate::auth::BudgetSignal;
-use crate::drop_filter_drops::DropFilterSignal;
 use crate::correlation::{entity_key, EntityType};
+use crate::drop_filter_drops::DropFilterSignal;
 use crate::entity_registry::{extract_registry_entities, reconcile_entities_in_pg};
 use crate::otlp_codec::{format_retention_date, LogItemV3, ScalarEntityKeys};
 use crate::otlp_http::{count_dropped, OtlpIngestService, ProjectPipelineConfig};
