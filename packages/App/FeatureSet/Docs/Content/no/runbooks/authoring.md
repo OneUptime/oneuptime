@@ -74,7 +74,7 @@ Bruk det til det bare et menneske kan kontrollere eller gjøre: "Bekreft i lastb
 
 ### JavaScript
 
-Et stykke JavaScript som kjører i en `isolated-vm`-sandkasse på en [runbook-agent](/docs/runbooks/agents), ikke på OneUptime Worker: på en av dine egne, eller på en [global Runner](/docs/runbooks/agents#globale-runnere) når trinnet ikke velger noen.
+Et stykke JavaScript som kjører i JavaScript-sandkassen på en [runbook-agent](/docs/runbooks/agents), ikke på OneUptime Worker: på en av dine egne, eller på en [global Runner](/docs/runbooks/agents#globale-runnere) når trinnet ikke velger noen.
 
 | Felt | Hva det gjør | Standard |
 | --- | --- | --- |

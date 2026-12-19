@@ -66,6 +66,7 @@ pub mod security_connections;
 pub mod security_data;
 pub mod security_data_hooks;
 pub mod security_detection;
+pub mod security_entity_risk;
 pub mod security_event_alerting;
 pub mod security_event_dedupe;
 pub mod security_event_forward;

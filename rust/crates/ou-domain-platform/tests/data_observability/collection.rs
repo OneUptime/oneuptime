@@ -474,6 +474,97 @@ async fn a_postgresql_store_is_claimed_collected_and_checked_as_node_did() -> Te
     Ok(())
 }
 
+/// A guard that approves one name, at the addresses it was given: a name no DNS answers for.
+#[derive(Debug)]
+struct ApprovedAt {
+    name: &'static str,
+    addresses: Vec<std::net::IpAddr>,
+}
+
+#[async_trait]
+impl DatabaseHostGuard for ApprovedAt {
+    async fn refusal(&self, host: &str) -> Option<String> {
+        (host != self.name).then(|| format!("{host} is not approved"))
+    }
+
+    async fn approved_addresses(&self, host: &str) -> Result<Vec<std::net::IpAddr>, String> {
+        match self.refusal(host).await {
+            Some(refusal) => Err(refusal),
+            None => Ok(self.addresses.clone()),
+        }
+    }
+}
+
+/// The collection dials the address the egress guard approved, never the store's host name
+/// again (#14974): a store named by a host no DNS answers for is collected at the addresses its
+/// guard approved for that name, the test database's.
+#[tokio::test]
+async fn a_store_is_collected_at_the_address_its_guard_approved_never_by_its_name_again(
+) -> TestResult {
+    let Some((_db, pool)) = database().await? else {
+        return Ok(());
+    };
+    let Some(customer) = TestPgDatabase::create_empty().await? else {
+        return Ok(());
+    };
+    let customer_pool = customer.connect().await?;
+    run_on(
+        &customer_pool,
+        &["CREATE TABLE orders (id INT PRIMARY KEY)"],
+    )
+    .await?;
+    let mut url = url::Url::parse(customer.url())?;
+    // `postgres://` is no special scheme, so the URL keeps an IPv4 address (`127.0.0.1`, as CI
+    // names the test database) as the text it is, like a name: a name's addresses are DNS's.
+    let addresses: Vec<std::net::IpAddr> = match url.host() {
+        Some(url::Host::Ipv4(ip)) => vec![ip.into()],
+        Some(url::Host::Ipv6(ip)) => vec![ip.into()],
+        Some(url::Host::Domain(host)) => match host.parse::<std::net::IpAddr>() {
+            Ok(ip) => vec![ip],
+            Err(_) => tokio::net::lookup_host((host, 0))
+                .await?
+                .map(|found| found.ip())
+                .collect(),
+        },
+        None => return Err("the test database's URL names no host".into()),
+    };
+    url.set_host(Some("warehouse.invalid"))?;
+
+    let project_id = Uuid::new_v4();
+    project(&pool, project_id).await?;
+    let store_id = store(&pool, project_id, "PostgreSQL", Some(url.as_str())).await?;
+    let service = service(&pool);
+    let writer = RecordingWriter::default();
+    let guard = ApprovedAt {
+        name: "warehouse.invalid",
+        addresses,
+    };
+    let ctx = CollectionContext {
+        pool: &pool,
+        service: &service,
+        writer: &writer,
+        watched_tables: &NoWatchedTableLimit,
+        guard: &guard,
+        encryption_secret: SECRET,
+        previous_encryption_secret: None,
+    };
+    let collected = collect_store(&ctx, project_id, store_id).await?;
+    let state = store_state(&pool, store_id).await?;
+    assert!(
+        collected.is_some(),
+        "{:?}",
+        state.try_get::<Option<String>, _>("tableHealthMessage")?
+    );
+    let assets: i64 = sqlx::query_scalar(
+        r#"SELECT count(*) FROM "DataAsset" WHERE "dataStoreId" = $1 AND name = 'orders'"#,
+    )
+    .bind(store_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(assets, 1);
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_store_on_the_loopback_is_refused_and_its_password_never_said() -> TestResult {
     let Some((_db, pool)) = database().await? else {

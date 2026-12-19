@@ -40,6 +40,7 @@ use ou_cache::CacheBackend;
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::telephony_config::build_notification_sms;
 use ou_notifications::whatsapp_templates::{build_whatsapp_template_message, WhatsAppTemplateId};
+use ou_runtime::app_metrics::notification::{count_shift_reminder, ShiftReminderOutcome};
 use ou_tz::Tz;
 use ou_workers::user_notifications::{
     NotificationAbout, NotificationChannelsScope, SendUserNotificationRequest,
@@ -783,6 +784,7 @@ pub(crate) async fn deliver(
     match deps.notifications.send_user_notification(&request).await {
         Ok(summary) => {
             if !summary.setting_found {
+                count_shift_reminder(ShiftReminderOutcome::MissingSettings);
                 tracing::warn!(
                     user_id = %user_id,
                     project_id = %project_id,
@@ -1024,11 +1026,13 @@ async fn sweep_user(
             // Never "starts in 15 minutes" after it started.
             if shift.start <= now {
                 stats.skipped_late = stats.skipped_late.saturating_add(1);
+                count_shift_reminder(ShiftReminderOutcome::SkippedLate);
                 continue;
             }
             // A schedule no policy pages from pages nobody.
             if shift.policies.is_empty() {
                 stats.skipped_no_policy = stats.skipped_no_policy.saturating_add(1);
+                count_shift_reminder(ShiftReminderOutcome::SkippedNoPolicy);
                 continue;
             }
             send_regular_reminder(
@@ -1074,6 +1078,7 @@ async fn send_regular_reminder(
     });
     if covered_by_catch_up {
         stats.skipped_already_sent = stats.skipped_already_sent.saturating_add(1);
+        count_shift_reminder(ShiftReminderOutcome::SkippedAlreadySent);
         return Ok(());
     }
     let key = ClaimKey {
@@ -1084,22 +1089,31 @@ async fn send_regular_reminder(
         kind: LedgerKind::Reminder,
     };
     let claim_id = match claim(deps.pool, project_id, key, ledger, now).await? {
-        Claim::Claimed(id) | Claim::Reclaimed(id) => id,
+        Claim::Claimed(id) => id,
+        // A claim a stopped worker left, taken over (`reclaimed`).
+        Claim::Reclaimed(id) => {
+            count_shift_reminder(ShiftReminderOutcome::ClaimRetry);
+            id
+        }
         Claim::AlreadySent => {
             stats.skipped_already_sent = stats.skipped_already_sent.saturating_add(1);
+            count_shift_reminder(ShiftReminderOutcome::SkippedAlreadySent);
             return Ok(());
         }
         Claim::InFlight => {
             stats.skipped_in_flight = stats.skipped_in_flight.saturating_add(1);
+            count_shift_reminder(ShiftReminderOutcome::SkippedInFlight);
             return Ok(());
         }
         Claim::Collision => {
             stats.claim_collisions = stats.claim_collisions.saturating_add(1);
+            count_shift_reminder(ShiftReminderOutcome::ClaimCollision);
             return Ok(());
         }
     };
     if yield_to_concurrent_sibling(deps.pool, project_id, &key, claim_id, now, ledger).await {
         stats.claim_collisions = stats.claim_collisions.saturating_add(1);
+        count_shift_reminder(ShiftReminderOutcome::ClaimCollision);
         return Ok(());
     }
     let reader = Reader::of(
@@ -1119,8 +1133,10 @@ async fn send_regular_reminder(
     .await
     {
         stats.sent = stats.sent.saturating_add(1);
+        count_shift_reminder(ShiftReminderOutcome::Sent);
     } else {
         stats.send_failures = stats.send_failures.saturating_add(1);
+        count_shift_reminder(ShiftReminderOutcome::SendFailed);
     }
     Ok(())
 }
@@ -1453,6 +1469,7 @@ async fn send_catch_ups(
         };
         if yield_to_concurrent_sibling(deps.pool, project_id, &key, claim_id, now, ledger).await {
             stats.claim_collisions = stats.claim_collisions.saturating_add(1);
+            count_shift_reminder(ShiftReminderOutcome::ClaimCollision);
             continue;
         }
         let reader = Reader::of(
@@ -1475,6 +1492,7 @@ async fn send_catch_ups(
             continue;
         }
         stats.catch_ups_sent = stats.catch_ups_sent.saturating_add(1);
+        count_shift_reminder(ShiftReminderOutcome::CatchUpSent);
         // The shift is theirs again: a later change gives a fresh notice.
         if let Some(row) = reassigned.filter(|_| taken_back_later) {
             delete_ledger_row(deps.pool, row.id).await?;
@@ -1593,6 +1611,7 @@ async fn send_reassigned_notices(
             continue;
         }
         stats.reassigned_sent = stats.reassigned_sent.saturating_add(1);
+        count_shift_reminder(ShiftReminderOutcome::ReassignedSent);
     }
     Ok(())
 }
