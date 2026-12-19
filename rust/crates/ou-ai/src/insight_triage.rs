@@ -10,9 +10,12 @@
 //! - A triage that did not finish is tried again from the insight's page.
 //!
 //! - A new one starts by itself: for what AI Insights looks for, and for what a telemetry
-//!   product's own AI looks for, as that product's AI rules say ([`start_waiting_triages`]).
+//!   product's own AI looks for, as that product's AI rules say ([`start_waiting_triages`]) -
+//!   and whenever the pull request the product's rules open on their own waits for its verdict.
 //!
-//! What Node did with a code fault - a fix's pull request by itself - is not done here (#14466).
+//! A product's pull requests that wait for the verdict open on their own once it is in
+//! ([`crate::code_fix::telemetry_ai_routing`]); what Node did with AI Insights' own code faults -
+//! a fix's pull request by itself - is not done here (#14466).
 
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
@@ -27,12 +30,13 @@ use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
-use crate::ai_rules::{telemetry_rules, telemetry_work, RuleService, TelemetryRule};
+use crate::ai_rules::{telemetry_rules, telemetry_work, RuleFix, RuleService, TelemetryRule};
 use crate::investigation_card::{database, AiRunRefusal, CardError, AI_OFF};
 use crate::investigation_report::{did_not_finish, iso_date, TERMINAL_RUN_STATUSES};
 use crate::investigation_start::InvestigationStarter;
 use crate::pipelines::{accessible_insight, authenticate_user, AiState};
 use crate::run_queue::{send_to_workers, INSUFFICIENT_AI_BALANCE, PROVIDER_MISSING};
+use crate::telemetry_ai::lanes::{FixVerdict, TelemetryAiLane};
 
 /// What a triage is told it is (`PREVENTIVE_TRIAGE_FRAMING`).
 const FRAMING: &str = "IMPORTANT — this is PREVENTIVE TRIAGE, not an incident investigation: NO incident or alert exists and nobody has been paged. A deterministic statistical sensor (no AI involved) watched this project's telemetry and filed the finding described below, with the evidence it computed. Your job:
@@ -392,7 +396,10 @@ impl Switches {
         Ok(sqlx::query(
             r#"SELECT COALESCE("enableAi", TRUE) AS "enableAi", "enableAiInsights",
                       "enableProfileInsights", "enableTraceInsights", "enableExceptionInsights",
-                      "enableLogInsights", "enableMetricInsights"
+                      "enableLogInsights", "enableMetricInsights",
+                      "enableAutomaticProfileRemediation", "enableAutomaticTraceRemediation",
+                      "enableAutomaticExceptionRemediation", "enableAutomaticLogRemediation",
+                      "enableAutomaticMetricRemediation"
                  FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
         )
         .bind(project_id)
@@ -403,6 +410,23 @@ impl Switches {
 
     fn is_on(&self, switch: &str) -> Result<bool, sqlx::Error> {
         self.0.try_get(switch)
+    }
+
+    /// Whether the product working on an insight of this type opens its pull requests on its
+    /// own: its insights switch and its fix switch both on (`isFixOn`).
+    fn is_fix_on(&self, insight_type: &str) -> Result<bool, sqlx::Error> {
+        let Some(lane) = TelemetryAiLane::of_insight_type(insight_type) else {
+            return Ok(false);
+        };
+        let definition = lane.definition();
+        Ok(self
+            .0
+            .try_get::<Option<bool>, _>(definition.insights_switch_column)?
+            == Some(true)
+            && self
+                .0
+                .try_get::<Option<bool>, _>(definition.fix_switch_column)?
+                == Some(true))
     }
 
     /// Who works on an insight of this type (`getLaneWorkingOn`).
@@ -545,7 +569,7 @@ pub async fn start_waiting_triages(
     let now = Utc::now();
     let waiting = sqlx::query(
         r#"SELECT i."_id", i."insightType", i."telemetryServiceId", i."firstSeenAt", i."lastSeenAt",
-                  i."triageAiRunId" IS NOT NULL AS "isStarted",
+                  i."triageAiRunId" IS NOT NULL AS "isStarted", i."fixAiRunId" IS NOT NULL AS "hasFix",
                   (SELECT COUNT(*) FROM "AIRun" r
                     WHERE r."triggeredByAiInsightId" = i."_id" AND r."runType" = 'Investigation'
                       AND r.status IN ('Error', 'Cancelled', 'Stale')) AS "failed",
@@ -599,12 +623,19 @@ pub async fn start_waiting_triages(
                         .into_iter()
                         .collect(),
                 };
-                let Some(work) = telemetry_work(rules, &service) else {
+                let Some(work) =
+                    telemetry_work(rules, &service, switches.is_fix_on(&insight_type)?)
+                else {
                     continue;
                 };
                 let first_seen: DateTime<Utc> = insight.try_get("firstSeenAt")?;
                 let is_waiting = now - first_seen < Duration::minutes(i64::from(work.wait_minutes));
-                if !work.investigate || is_waiting {
+                // A pull request the rules open on their own that waits for the verdict has
+                // the problem investigated, whatever the rules say of investigating it.
+                let needs_verdict = work.fix == RuleFix::WithoutAsking
+                    && !insight.try_get::<bool, _>("hasFix")?
+                    && FixVerdict::of(&insight_type, false, None) != FixVerdict::NotNeeded;
+                if !(work.investigate || needs_verdict) || is_waiting {
                     continue;
                 }
                 work.llm_provider_id

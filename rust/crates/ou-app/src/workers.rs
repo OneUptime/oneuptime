@@ -368,12 +368,21 @@ pub async fn start_with_auth(
     let runbook_signing_key = crate::keys::token_signing_key(&pool, env)
         .await
         .map_err(|err| format!("the background jobs cannot start: {err}"))?;
-    let ai_service =
-        crate::features::build_ai_service_for_composition(composition, &runbook_signing_key);
+    let ai_parts =
+        crate::features::build_ai_parts_for_composition(composition, &runbook_signing_key);
+    let ai_service = Arc::clone(&ai_parts.ai_service);
     let runbook_step_executor = crate::features::runbook_step_executor_on(Arc::clone(&ai_service));
-    // The Profiler's reads the insight scan finds slow code with, built before the resolver is
-    // handed to the runbooks.
+    // The Profiler's reads the insight scan finds slow code with, and Code's state it opens the
+    // products' automatic pull requests through, built before the resolver is handed to the
+    // runbooks.
     let insight_scan_reads = insight_scan_telemetry(composition, Arc::clone(&auth_resolver));
+    let insight_scan_code = crate::features::code_tasks_for_composition(
+        composition,
+        Arc::clone(&auth_resolver),
+        &ai_parts,
+        Arc::clone(&insight_scan_reads),
+        server_products.clone(),
+    );
     let pg_runbook = PgRunbookServerState::with_store(
         runbook_store,
         runbook_step_executor,
@@ -480,6 +489,8 @@ pub async fn start_with_auth(
             // The Profiles lane reads slow code with the Profiler's own reads, as OneUptime,
             // once an hour for each project, claimed in the cache.
             .with_telemetry_reads(Arc::clone(&insight_scan_reads))
+            // The products' pull requests their AI rules open on their own, through Code.
+            .with_code_fixes(insight_scan_code)
             .with_look_claims(composition.datastores.atomic_cache()),
         }),
     );
@@ -1290,7 +1301,7 @@ impl DomainJobExecutor for AiInsightScanExecutor {
         let text = match &summary.skipped {
             Some(reason) => format!("{}: nothing scanned: {reason}", spec.name),
             None => format!(
-                "{}: scanned {} projects{}; created {}, refreshed {}, routed {}, triages started {}, suppressed {}, dropped by the cap {}",
+                "{}: scanned {} projects{}; created {}, refreshed {}, routed {}, triages started {}, pull requests opened {}, suppressed {}, dropped by the cap {}",
                 spec.name,
                 summary.projects_scanned,
                 if summary.stopped_early {
@@ -1302,6 +1313,7 @@ impl DomainJobExecutor for AiInsightScanExecutor {
                 summary.refreshed,
                 summary.routed,
                 summary.triages,
+                summary.fixes,
                 summary.suppressed,
                 summary.dropped_by_cap
             ),

@@ -37,7 +37,9 @@ use super::{
     METRIC_MISSING_REQUEST_METRICS, TRACE_FAILING_OPERATION, TRACE_MISSING_TRACING,
     TRACE_SLOW_OPERATION,
 };
+use crate::code_fix::telemetry_ai_routing::start_waiting_fixes;
 use crate::code_task::telemetry::TelemetryReads;
+use crate::code_task::CodeTaskApiState;
 use crate::insight_triage::start_waiting_triages;
 use crate::investigation_start::InvestigationStarter;
 use crate::service::ProjectLlm;
@@ -210,6 +212,8 @@ pub struct InsightScanSummary {
     pub routed: u64,
     /// The triages started.
     pub triages: u64,
+    /// The pull requests OneUptime AI opened on its own.
+    pub fixes: u64,
     /// Whether the run stopped before every project was reached.
     pub stopped_early: bool,
 }
@@ -223,6 +227,7 @@ impl InsightScanSummary {
         self.dropped_by_cap += project.dropped_by_cap;
         self.routed += project.routed;
         self.triages += project.triages;
+        self.fixes += project.fixes;
     }
 }
 
@@ -241,6 +246,8 @@ pub struct ProjectScanSummary {
     pub routed: u64,
     /// The triages started.
     pub triages: u64,
+    /// The pull requests OneUptime AI opened on its own.
+    pub fixes: u64,
 }
 
 /// The `AIInsight:ScanForInsights` job.
@@ -256,6 +263,9 @@ pub struct InsightScanner {
     telemetry: Option<Arc<dyn TelemetryReads>>,
     /// Where a lane's look is claimed for a project's period; without it the clock decides.
     look_claims: Option<Arc<dyn AtomicCacheBackend>>,
+    /// Code's state: with it, OneUptime AI opens the pull requests the products' AI rules let
+    /// it open on its own.
+    code: Option<Arc<CodeTaskApiState>>,
 }
 
 impl std::fmt::Debug for InsightScanner {
@@ -287,6 +297,7 @@ impl InsightScanner {
             cache,
             project_llm: None,
             telemetry: None,
+            code: None,
             look_claims: None,
         }
     }
@@ -310,6 +321,14 @@ impl InsightScanner {
     #[must_use]
     pub fn with_project_llm(mut self, project_llm: Arc<dyn ProjectLlm>) -> Self {
         self.project_llm = Some(project_llm);
+        self
+    }
+
+    /// Opens, through Code, the pull requests the products' AI rules let OneUptime AI open on
+    /// its own.
+    #[must_use]
+    pub fn with_code_fixes(mut self, code: Arc<CodeTaskApiState>) -> Self {
+        self.code = Some(code);
         self
     }
 
@@ -491,6 +510,16 @@ impl InsightScanner {
                     project_id = %project.id,
                     error = %error,
                     "AI Insights: could not start the triages that wait; the next scan starts them"
+                ),
+            }
+        }
+        if let Some(code) = &self.code {
+            match start_waiting_fixes(code, project.id).await {
+                Ok(sweep) => summary.fixes = sweep.fixes_started,
+                Err(error) => tracing::error!(
+                    project_id = %project.id,
+                    error = %error,
+                    "AI: could not open the pull requests that wait; the next scan opens them"
                 ),
             }
         }

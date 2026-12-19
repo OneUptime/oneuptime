@@ -14,6 +14,11 @@
 //!
 //! The suggestion ([`suggestion`]) is decided by the gates the create route
 //! ([`create_fix_task`]) enforces, in the same order.
+//!
+//! OneUptime opens the same pull requests on its own when the Exceptions product's AI rules say
+//! so ([`start_on_its_own`]): an exception's only once the investigation found a fault of the
+//! code or an expected error, and only for an exception with a frame of the application's own
+//! code that no one declined OneUptime AI's fixes of.
 
 use ou_code_host::allowance::{CodeRepositoryAllowance, EVERY_CODE_REPOSITORY};
 use ou_code_host::task_type::CodeFixTaskType;
@@ -31,13 +36,19 @@ use super::telemetry_ai_fix::{
     TelemetryAiFixBlocker, TelemetryAiFixOfferInput, TelemetryAiFixRepository,
     TelemetryAiFixSuggestion,
 };
+use super::telemetry_ai_routing::{
+    daily_share_skip, fix_on_its_way, has_allowed_repository, pull_request_cap,
+    repository_to_fix_in, AutomaticFix, FixSkip,
+};
+use crate::ai_rules::TelemetryWork;
 use crate::code_task::access::{select_of, table, text_at, uuid_at, Repository};
 use crate::code_task::context::{ContextBuilder, ContextInput, MAX_NOTE_LENGTH};
 use crate::code_task::readiness::{ExceptionTrace, Readiness, ReadinessCheck};
 use crate::code_task::{start_task, CodeTaskApiState, StartedTask, TurnLinks};
 use crate::governance::AI_DISABLED_MESSAGE;
 use crate::insight_scan::exception_text::{
-    person_exception_fix_kind, slice_utf16, ExceptionInsightKind,
+    automatic_exception_fix_kind, person_exception_fix_kind, read_own_code, slice_utf16,
+    ExceptionInsightKind,
 };
 use crate::insight_scan::stack_traces::{
     build_stack_trace_evidence_note, build_stack_trace_request_message, StackTraceEvidence,
@@ -562,6 +573,7 @@ async fn create_exception_task(
             ExceptionFixAsked {
                 ai_insight_id: Some(finding.id),
                 repository_id: asked.repository_id,
+                llm_provider_id: None,
             },
         )
         .await
@@ -625,6 +637,176 @@ async fn create_stack_trace_task(
         },
     )
     .await
+}
+
+/// `startOrSkip`: the pull request OneUptime opens on its own for an exception finding, as the
+/// Exceptions product's AI rules decided (`work`) - the exception's own AI task for a new or
+/// rising exception, a request in Code for a service's missing stack traces - written as
+/// OneUptime's own, with the rules' LLM provider. The task about the finding already on its way
+/// is its fix. Skipped, to be looked at again on the next scan, while the day's share is used
+/// up or a gate of the fix says not yet.
+pub(crate) async fn start_on_its_own(
+    code: &CodeTaskApiState,
+    finding: &LaneFinding,
+    project_id: Uuid,
+    work: &TelemetryWork,
+) -> Result<AutomaticFix, DbError> {
+    let Some(kind) = ExceptionInsightKind::of_insight_type(&finding.insight_type) else {
+        return Ok(AutomaticFix::Skipped(FixSkip::NoEvidence));
+    };
+    if let Some(skip) = daily_share_skip(code, project_id).await? {
+        return Ok(AutomaticFix::Skipped(skip));
+    }
+    if let Some(on_its_way) = fix_on_its_way(code, project_id, finding).await? {
+        return Ok(on_its_way);
+    }
+    match kind {
+        ExceptionInsightKind::MissingStackTrace => {
+            start_stack_trace_fix(code, finding, project_id, work).await
+        }
+        ExceptionInsightKind::New | ExceptionInsightKind::Rising => {
+            start_exception_fix(code, finding, project_id, work).await
+        }
+    }
+}
+
+/// `startExceptionFix`: a new or rising exception's own AI task, by the investigation's
+/// verdict, in the repository its code is in of those the rules allow - every gate of the
+/// exception's own tasks checked again as it is made. As OneUptime: no person asked, so a pull
+/// request a person closed unmerged keeps the exception's fixes paused.
+async fn start_exception_fix(
+    code: &CodeTaskApiState,
+    finding: &LaneFinding,
+    project_id: Uuid,
+    work: &TelemetryWork,
+) -> Result<AutomaticFix, DbError> {
+    let skipped = |skip: FixSkip| Ok(AutomaticFix::Skipped(skip));
+    let Some(exception_id) = finding.telemetry_exception_id else {
+        return skipped(FixSkip::NoEvidence);
+    };
+    let root = InteractionProps::root();
+    let Some(exception) = read_exception(code, &root, project_id, exception_id).await else {
+        return skipped(FixSkip::ExceptionClosed);
+    };
+    if exception.is_resolved || exception.is_archived {
+        return skipped(FixSkip::ExceptionClosed);
+    }
+    if exception.is_fix_declined {
+        return skipped(FixSkip::Declined);
+    }
+    let Some(fix_kind) = automatic_exception_fix_kind(finding.classification.as_deref()) else {
+        return skipped(FixSkip::NoVerdict);
+    };
+    if read_own_code(exception.stack_trace.as_deref())
+        .own_code_frames
+        .is_empty()
+    {
+        return skipped(FixSkip::NotOwnCode);
+    }
+    if !has_allowed_repository(code, project_id, &work.repositories).await? {
+        return skipped(FixSkip::NoRepository);
+    }
+    let service_name = finding.service_name();
+    let resolved = match code
+        .fix_readiness()
+        .resolve_for_run(
+            project_id,
+            trace_of(&exception, finding),
+            (!service_name.is_empty()).then_some(service_name),
+            &work.repositories,
+        )
+        .await
+    {
+        Ok(resolved) => resolved,
+        Err(error) => {
+            tracing::debug!(
+                "AI: could not tell which repository holds an exception's code: {error}"
+            );
+            None
+        }
+    };
+    let Some(repository_id) = resolved else {
+        return skipped(FixSkip::RepositoryNotFound);
+    };
+    match pull_request_cap(code.pool(), repository_id).await? {
+        None => return skipped(FixSkip::NoRepository),
+        Some(false) => return skipped(FixSkip::AtPullRequestCap),
+        Some(true) => {}
+    }
+    let Some(fixes) = code.exception_fixes() else {
+        return skipped(FixSkip::Refused(
+            "this server does not start an exception's own AI tasks".to_string(),
+        ));
+    };
+    let started = fixes
+        .start_asked(
+            &root,
+            &exception,
+            fix_kind.task_type(),
+            ExceptionFixAsked {
+                ai_insight_id: Some(finding.id),
+                repository_id: Some(repository_id),
+                llm_provider_id: work.llm_provider_id,
+            },
+        )
+        .await;
+    match started {
+        Ok(task_id) => Ok(AutomaticFix::Started(task_id)),
+        // The exception's own gates said no - its readiness (a provider, a Runner online), a
+        // task for it or for an exception like it already on its way: looked at again.
+        Err(DbError::BadData(message) | DbError::NotAuthorized(message)) => {
+            skipped(FixSkip::Refused(message))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// `startStackTraceFix`: a service's missing stack traces, as a request in Code in the
+/// repository named like the service, of those the rules allow.
+async fn start_stack_trace_fix(
+    code: &CodeTaskApiState,
+    finding: &LaneFinding,
+    project_id: Uuid,
+    work: &TelemetryWork,
+) -> Result<AutomaticFix, DbError> {
+    let Some(evidence) = stack_trace_evidence(finding) else {
+        return Ok(AutomaticFix::Skipped(FixSkip::NoEvidence));
+    };
+    if !has_allowed_repository(code, project_id, &work.repositories).await? {
+        return Ok(AutomaticFix::Skipped(FixSkip::NoRepository));
+    }
+    let Some(repository_id) =
+        resolve_service_repository(code, project_id, finding.service_name(), &work.repositories)
+            .await
+    else {
+        return Ok(AutomaticFix::Skipped(FixSkip::RepositoryNotFound));
+    };
+    let repository = match repository_to_fix_in(code, project_id, repository_id).await? {
+        Ok(repository) => repository,
+        Err(skip) => return Ok(AutomaticFix::Skipped(skip)),
+    };
+    let root = InteractionProps::root();
+    let context = build_stack_trace_context(code, &root, project_id, &evidence).await?;
+    let message = build_stack_trace_request_message(&evidence, finding.service_name(), true);
+    let task_id = start_task(
+        code,
+        project_id,
+        StartedTask {
+            user_id: None,
+            repository_id: repository.id,
+            message: &message,
+            context,
+            ai_insight_id: Some(finding.id),
+            holds_to: &[],
+            base_branch: None,
+            links: TurnLinks {
+                llm_provider_id: work.llm_provider_id,
+                ..TurnLinks::default()
+            },
+        },
+    )
+    .await?;
+    Ok(AutomaticFix::Started(task_id))
 }
 
 #[cfg(test)]

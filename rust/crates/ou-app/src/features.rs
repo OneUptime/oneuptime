@@ -3575,6 +3575,23 @@ pub(crate) fn build_ai_service_for_composition(
     composition: &Composition,
     signing_key: &TokenSigningKey,
 ) -> Arc<ou_ai::AiService> {
+    build_ai_parts_for_composition(composition, signing_key).ai_service
+}
+
+/// What the background jobs' AI is made of: its stores, its usage and billing, and the AI
+/// service on them.
+pub(crate) struct AiParts {
+    pub(crate) store: Arc<ou_ai::store::pg::PgAiStore>,
+    pub(crate) usage: ou_ai::usage::AiUsage,
+    pub(crate) billing: ou_ai::billing::AiBilling,
+    pub(crate) ai_service: Arc<ou_ai::AiService>,
+}
+
+/// [`build_ai_service_for_composition`], with the parts it is made of.
+pub(crate) fn build_ai_parts_for_composition(
+    composition: &Composition,
+    signing_key: &TokenSigningKey,
+) -> AiParts {
     let store = Arc::new(ou_ai::store::pg::PgAiStore::new(
         composition.datastores.postgres.clone(),
         composition.database.service(),
@@ -3621,11 +3638,93 @@ pub(crate) fn build_ai_service_for_composition(
         .with_operator_slack_webhook(operator_slack_webhook)
         .with_atomic_cache(composition.datastores.atomic_cache());
     let llm: Arc<dyn ou_ai::LlmCompletionBackend> = Arc::new(ou_ai::LLMClient::new());
-    Arc::new(
-        ou_ai::AiService::new(store.clone(), store.clone(), store, usage, billing, llm)
-            .with_notifier(notifier)
-            .with_dashboard_url(Some(dashboard_url)),
+    let ai_service = Arc::new(
+        ou_ai::AiService::new(
+            store.clone(),
+            store.clone(),
+            store.clone(),
+            usage.clone(),
+            billing.clone(),
+            llm,
+        )
+        .with_notifier(notifier)
+        .with_dashboard_url(Some(dashboard_url)),
+    );
+    AiParts {
+        store,
+        usage,
+        billing,
+        ai_service,
+    }
+}
+
+/// Code's state for the background jobs (#14466): what the insight scan opens the pull
+/// requests the telemetry products' AI rules let it open on its own through - Code's gate, its
+/// repositories read with the server's own readers, an exception's own AI tasks - built as the
+/// API's Code state is, on the background jobs' AI.
+pub(crate) fn code_tasks_for_composition(
+    composition: &Composition,
+    resolver: Arc<dyn AuthResolver>,
+    ai: &AiParts,
+    telemetry: Arc<dyn ou_ai::code_task::telemetry::TelemetryReads>,
+    server_products: ou_db_pg::server_products::ServerProducts,
+) -> Arc<ou_ai::code_task::CodeTaskApiState> {
+    let keeps_tokens_off_global_runners = crate::billing_enabled(&composition.env)
+        || composition
+            .env
+            .get_non_empty("GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY")
+            .is_some_and(|value| value.trim().eq_ignore_ascii_case("true"));
+    let code_hosts = || {
+        ou_ai::code_fix::pull_request_opener::CodeHosts::guarded(
+            composition.database.service(),
+            code_hosts_block_private_addresses(&composition.env, &mut Vec::new()),
+        )
+    };
+    let github = github_app(&composition.env).map(Arc::new);
+    let mut readers = ou_ai::code_task::RepositoryReaders::new(composition.database.service())
+        .with_code_hosts(code_hosts());
+    if let Some(app) = &github {
+        readers = readers.with_github_app(Arc::clone(app));
+    }
+    let readiness = Arc::new(
+        CodeFixReadiness::new(
+            composition.database.service(),
+            composition.datastores.postgres.clone(),
+            ai.store.clone(),
+            ai.store.clone(),
+            ai.billing.clone(),
+            keeps_tokens_off_global_runners,
+        )
+        .with_readers(readers),
+    );
+    let exception_fixes = ou_ai::code_fix::exception_fix::ExceptionFixes::new(
+        composition.database.service(),
+        composition.datastores.postgres.clone(),
+        Arc::clone(&ai.ai_service) as Arc<dyn ou_ai::ProjectLlm>,
+        readiness,
+    );
+    let mut code = ou_ai::code_task::CodeTaskApiState::new(
+        resolver,
+        composition.database.service(),
+        composition.datastores.postgres.clone(),
+        ai.store.clone(),
+        ai.store.clone(),
+        ai.usage.clone(),
+        ai.billing.clone(),
     )
+    .with_server_products(server_products)
+    .with_task_locks(ou_cache::redis_semaphore::Semaphore::from_backend(
+        composition.datastores.cache.as_deref(),
+    ))
+    .with_connection_tokens_kept_off_global_runners(keeps_tokens_off_global_runners)
+    .with_code_hosts(code_hosts())
+    .with_telemetry(telemetry)
+    .with_exception_fixes(exception_fixes)
+    .with_clickhouse(composition.datastores.clickhouse.clone());
+    if let Some(app) = github {
+        code = code.with_github_app(app);
+    }
+    Arc::new(code)
 }
 
 /// The redaction a model is shown text with (Node's `ToolResultSerializer.redact(text).text`), the

@@ -14,6 +14,9 @@
 //! ([`create_fix_task`]) enforces, in the same order: AI on; the finding open, readable, with
 //! evidence to fix by and no fix linked; no task about it on its way; a repository the person
 //! may ask in; and what Code's gate says for it.
+//!
+//! OneUptime opens the same request on its own when the lane's AI rules say so
+//! ([`start_on_its_own`], `startOrSkip`), as its own task, in a repository the rules allow.
 
 use ou_code_host::allowance::CodeRepositoryAllowance;
 use ou_db_pg::{DbError, InteractionProps};
@@ -27,6 +30,11 @@ use super::telemetry_ai_fix::{
     TelemetryAiFixBlocker, TelemetryAiFixOfferInput, TelemetryAiFixRepository,
     TelemetryAiFixSuggestion,
 };
+use super::telemetry_ai_routing::{
+    daily_share_skip, fix_on_its_way, has_allowed_repository, repository_to_fix_in, AutomaticFix,
+    FixSkip,
+};
+use crate::ai_rules::TelemetryWork;
 use crate::code_task::access::Repository;
 use crate::code_task::context::{ContextBuilder, ContextInput, MAX_NOTE_LENGTH};
 use crate::code_task::readiness::ExceptionTrace;
@@ -76,9 +84,14 @@ pub(crate) trait RequestLane: Sync {
     /// (`*_FIX_INSIGHT_NOT_FOUND_MESSAGE`).
     fn not_found_message(&self) -> &'static str;
 
-    /// The request a finding of the lane asks for, as a person asks it - none when it holds no
-    /// evidence to fix by (`getEvidence`, `buildContext`, `build*FixRequestMessage`).
-    fn request_of(&self, finding: &LaneFinding) -> Option<FindingRequest>;
+    /// The request a finding of the lane asks for, as a person asks it or as OneUptime asks it
+    /// on its own - none when it holds no evidence to fix by (`getEvidence`, `buildContext`,
+    /// `build*FixRequestMessage`).
+    fn request_of(
+        &self,
+        finding: &LaneFinding,
+        is_started_by_oneuptime: bool,
+    ) -> Option<FindingRequest>;
 }
 
 fn bad(message: &str) -> DbError {
@@ -98,7 +111,7 @@ async fn read_finding(
     let insight_types = lane.lane().definition().insight_types;
     let finding = read_lane_finding(code, person, project_id, insight_id, insight_types).await?;
     Ok(finding.and_then(|finding| {
-        let request = lane.request_of(&finding)?;
+        let request = lane.request_of(&finding, false)?;
         Some((finding, request))
     }))
 }
@@ -337,4 +350,75 @@ pub(crate) async fn create_fix_task(
     .await?;
     link_insight(code.pool(), project_id, finding.id, task_id).await?;
     Ok(task_id)
+}
+
+/// `startOrSkip`: the fix OneUptime opens on its own for a finding of the lane, as its AI rules
+/// decided (`work`) - a Code task in the repository that holds its code, of the ones the rules
+/// allow, written as OneUptime's own (no person asked) with the rules' LLM provider. The task
+/// about the finding already on its way is its fix. Skipped, to be looked at again on the next
+/// scan, while the day's share is used up, no repository the rules allow is connected or holds
+/// the code for certain, Code's gate says no, or the repository is at its cap.
+pub(crate) async fn start_on_its_own(
+    code: &CodeTaskApiState,
+    lane: &dyn RequestLane,
+    finding: &LaneFinding,
+    project_id: Uuid,
+    work: &TelemetryWork,
+) -> Result<AutomaticFix, DbError> {
+    let Some(request) = lane.request_of(finding, true) else {
+        return Ok(AutomaticFix::Skipped(FixSkip::NoEvidence));
+    };
+    if let Some(skip) = daily_share_skip(code, project_id).await? {
+        return Ok(AutomaticFix::Skipped(skip));
+    }
+    if let Some(on_its_way) = fix_on_its_way(code, project_id, finding).await? {
+        return Ok(on_its_way);
+    }
+    if !has_allowed_repository(code, project_id, &work.repositories).await? {
+        return Ok(AutomaticFix::Skipped(FixSkip::NoRepository));
+    }
+    let service_name = finding.service_name();
+    let resolved = match code
+        .fix_readiness()
+        .resolve_for_run(
+            project_id,
+            ExceptionTrace::reported(request.stack_trace.as_deref()),
+            (!service_name.is_empty()).then_some(service_name),
+            &work.repositories,
+        )
+        .await
+    {
+        Ok(resolved) => resolved,
+        Err(error) => {
+            tracing::debug!("AI: could not tell which repository holds a finding's code: {error}");
+            None
+        }
+    };
+    let Some(repository_id) = resolved else {
+        return Ok(AutomaticFix::Skipped(FixSkip::RepositoryNotFound));
+    };
+    let repository = match repository_to_fix_in(code, project_id, repository_id).await? {
+        Ok(repository) => repository,
+        Err(skip) => return Ok(AutomaticFix::Skipped(skip)),
+    };
+    let context = build_context(code, &InteractionProps::root(), project_id, &request).await?;
+    let task_id = start_task(
+        code,
+        project_id,
+        StartedTask {
+            user_id: None,
+            repository_id: repository.id,
+            message: &request.message,
+            context,
+            ai_insight_id: Some(finding.id),
+            holds_to: &[],
+            base_branch: None,
+            links: TurnLinks {
+                llm_provider_id: work.llm_provider_id,
+                ..TurnLinks::default()
+            },
+        },
+    )
+    .await?;
+    Ok(AutomaticFix::Started(task_id))
 }
