@@ -11,9 +11,12 @@
 //! Each query fails alone: what it feeds is not judged, and the check says
 //! what could not be read and why.
 //!
-//! Two of Node's findings are not looked for here: the inserts ClickHouse
-//! refused, by their reason, which the writers do not record yet, and the
-//! telemetry kept past its retention. This check never says either is gone.
+//! - telemetry kept past its retention, read from every replica's
+//!   `system.parts` (`crate::clickhouse_retention`).
+//!
+//! One of Node's findings is not looked for here: the inserts ClickHouse
+//! refused, by their reason, which the writers do not record yet. This
+//! check never says it is gone.
 
 use std::fmt::Display;
 
@@ -23,7 +26,11 @@ use ou_db_ch::ClickHouseClient;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::health_catalogue::{catalogue, finding, FindingBuilder, HealthFinding};
+use crate::clickhouse_retention::{
+    format_tables, read_retention_backlog, retention_commands, RetentionBacklog,
+    RETENTION_NOT_APPLIED,
+};
+use crate::health_catalogue::{catalogue, finding, format_bytes, FindingBuilder, HealthFinding};
 use crate::status_health::InstallationHealthLevel;
 use crate::text::scrub_message;
 
@@ -31,13 +38,14 @@ use crate::text::scrub_message;
 pub const CLICKHOUSE_HEALTH_CHECK: &str = "clickhouse-health";
 
 /// The findings the check can find, by kind.
-pub const CLICKHOUSE_HEALTH_FINDINGS: [&str; 6] = [
+pub const CLICKHOUSE_HEALTH_FINDINGS: [&str; 7] = [
     "clickhouse-insert-backpressure",
     "clickhouse-failed-mutations",
     "clickhouse-too-many-parts",
     "clickhouse-replicas-read-only",
     "clickhouse-keeper-unreachable",
     "clickhouse-distribution-queue",
+    RETENTION_NOT_APPLIED,
 ];
 
 /// The mark a process leaves in Valkey while ClickHouse refuses its inserts
@@ -101,7 +109,7 @@ pub struct PartsOfPartition {
 }
 
 /// ClickHouse's health, as it was read (`ClickhouseDoctorHealthSnapshot`).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ClickhouseHealthSnapshot {
     /// The processes that write telemetry are held back.
     pub is_insert_backpressure_active: bool,
@@ -115,6 +123,9 @@ pub struct ClickhouseHealthSnapshot {
     pub distribution_queue: Option<DistributionQueue>,
     /// The sessions with Keeper.
     pub keeper: Option<KeeperSessions>,
+    /// The telemetry kept past its retention; `None` where it was not read,
+    /// or the cluster could not be asked.
+    pub retention: Option<RetentionBacklog>,
     /// What could not be read, each with why.
     pub unread: Vec<String>,
 }
@@ -200,9 +211,11 @@ async fn first_row_across_replicas<T: for<'de> Deserialize<'de>>(
     system_table: &str,
     sql_of: impl Fn(&str) -> String,
 ) -> Result<Option<T>, String> {
+    // No setting of its own: a read-only query may change none, and one that
+    // tried was refused every time, so only the replica asked was read. A
+    // replica that does not answer fails the read across them, as in Node.
     let across = format!("clusterAllReplicas('{}', {system_table})", literal(cluster));
-    let sql = format!("{} SETTINGS skip_unavailable_shards = 1", sql_of(&across));
-    match first_row(client, &sql).await {
+    match first_row(client, &sql_of(&across)).await {
         Ok(row) => Ok(row),
         Err(err) => {
             tracing::debug!(error = %err, system_table, "Reading a ClickHouse system table on the replica asked alone.");
@@ -312,7 +325,7 @@ pub async fn read_clickhouse_health(
          WHERE active AND database = '{database}' \
          GROUP BY table, partition ORDER BY parts DESC LIMIT 1"
     );
-    let (failed, parts, replicas, queue, keeper, backpressure) = tokio::join!(
+    let (failed, parts, replicas, queue, keeper, backpressure, retention) = tokio::join!(
         first_row::<Failed>(
             client,
             "SELECT countIf(latest_fail_reason != '') AS failed FROM system.mutations",
@@ -327,6 +340,8 @@ pub async fn read_clickhouse_health(
                 None => Ok(None),
             }
         },
+        // One read of system.parts; unread is unknown, never "on time" (#12779).
+        read_retention_backlog(client, cluster, chrono::Utc::now()),
     );
     let mut unread = Vec::new();
     ClickhouseHealthSnapshot {
@@ -349,6 +364,8 @@ pub async fn read_clickhouse_health(
         replicas: read_or_say(replicas, "the replicated tables", &mut unread),
         distribution_queue: read_or_say(queue, "the distributed insert queue", &mut unread),
         keeper: read_or_say(keeper, "the Keeper session", &mut unread),
+        retention: read_or_say(retention, "the telemetry past its retention", &mut unread)
+            .flatten(),
         unread,
     }
 }
@@ -474,6 +491,23 @@ pub fn clickhouse_health_findings(
                     "files",
                     catalogue.plural("clickhouseQueuedFiles", queue.failing_files),
                 ),
+        );
+    }
+    // Telemetry kept past its retention: what retention should have freed (#12779).
+    if let Some((retention, (materialize, drop))) = snapshot
+        .retention
+        .as_ref()
+        .filter(|retention| retention.bytes > 0.0)
+        .and_then(|retention| Some((retention, retention_commands(retention)?)))
+    {
+        let bytes = |bytes: f64| format_bytes(bytes.clamp(0.0, 9_007_199_254_740_991.0) as u64);
+        findings.push(
+            of(RETENTION_NOT_APPLIED, false)
+                .value("bytes", bytes(retention.bytes))
+                .value("tables", format_tables(retention, bytes))
+                .value("drop", drop)
+                .value("materialize", materialize)
+                .guide_path(catalogue.guide("clickhouseRetention")),
         );
     }
     findings.into_iter().map(FindingBuilder::build).collect()
@@ -608,5 +642,63 @@ mod tests {
         assert_eq!(table_name("a b"), None);
         assert_eq!(count(&Value::String("12".to_string())), 12);
         assert_eq!(count(&Value::Null), 0);
+    }
+
+    #[test]
+    fn telemetry_kept_past_its_retention_is_worth_a_look_with_what_frees_it() {
+        use crate::clickhouse_retention::RetentionBacklogTable;
+        let backlog = RetentionBacklog {
+            bytes: 202_000_000_000.0,
+            tables: vec![RetentionBacklogTable {
+                table: "LogItemV3Local".to_string(),
+                bytes: 202_000_000_000.0,
+                partitions: 6,
+                oldest_partition_id: "20261112".to_string(),
+                newest_partition_id: "20261117".to_string(),
+            }],
+            table_count: 2,
+            database: "oneuptime".to_string(),
+            cluster: "oneuptime".to_string(),
+        };
+        let snapshot = ClickhouseHealthSnapshot {
+            retention: Some(backlog),
+            ..ClickhouseHealthSnapshot::default()
+        };
+        assert_eq!(
+            found(&snapshot),
+            vec![(
+                RETENTION_NOT_APPLIED.to_string(),
+                InstallationHealthLevel::Warn
+            )]
+        );
+        let said = clickhouse_health_findings(&snapshot, KIND);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert_eq!(said[0].id, RETENTION_NOT_APPLIED);
+        assert_eq!(said[0].level, InstallationHealthLevel::Warn);
+        assert!(
+            said[0].sentence.starts_with("ClickHouse still keeps 202"),
+            "{}",
+            said[0].sentence
+        );
+        assert!(said[0]
+            .sentence
+            .contains("in these tables and partitions: Log 202"));
+        assert!(said[0].sentence.contains(", 2026-11-12 – 2026-11-17; …."));
+        assert!(said[0].fix_sentence.as_deref().is_some_and(|fix| fix.contains(
+            "ALTER TABLE oneuptime.LogItemV3Local ON CLUSTER 'oneuptime' MATERIALIZE TTL IN PARTITION ID '20261112'"
+        )));
+        // Nothing past: nothing said.
+        let none = RetentionBacklog {
+            bytes: 0.0,
+            tables: Vec::new(),
+            table_count: 0,
+            database: "oneuptime".to_string(),
+            cluster: "oneuptime".to_string(),
+        };
+        assert!(found(&ClickhouseHealthSnapshot {
+            retention: Some(none),
+            ..ClickhouseHealthSnapshot::default()
+        })
+        .is_empty());
     }
 }

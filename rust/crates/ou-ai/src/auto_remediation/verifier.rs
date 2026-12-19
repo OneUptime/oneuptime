@@ -866,21 +866,28 @@ async fn undo(
             .await
             .and_then(|undone| undone.status.map(|_| undone.summary)),
         // Its changes are undone by the undo tools its servers name; the note no longer says
-        // that nothing was undone (`rollBackMcpAndFollowUp`).
+        // that nothing was undone. Once the undo settled, OneUptime AI tries again through the
+        // servers, proposing what it finds (`rollBackMcpAndFollowUp`,
+        // `triggerCompensatingFollowUp`).
         SuggestionType::McpToolCalls => {
-            let undone = undo_mcp_changes(services, suggestion).await;
-            match undone {
-                Some(undone)
-                    if !matches!(
-                        undone.outcome,
-                        RollbackOutcome::AlreadyAttempted | RollbackOutcome::NoRollbackConfigured
-                    ) =>
-                {
-                    let note = without_nothing_was_undone(&outcome.note);
-                    add_to_note(&services.pool, suggestion, &note, &undone.summary).await;
-                }
-                _ => {}
+            let Some(undone) = undo_mcp_changes(services, suggestion).await else {
+                return;
+            };
+            if undone.outcome == RollbackOutcome::AlreadyAttempted {
+                return;
             }
+            if undone.outcome != RollbackOutcome::NoRollbackConfigured {
+                let note = without_nothing_was_undone(&outcome.note);
+                add_to_note(&services.pool, suggestion, &note, &undone.summary).await;
+            }
+            crate::fix_rules::start_follow_up_mcp_fix(
+                &services.pool,
+                suggestion.project_id,
+                suggestion.auto_remediation_rule_id,
+                suggestion.incident_id,
+                suggestion.alert_id,
+            )
+            .await;
             return;
         }
     };

@@ -76,7 +76,7 @@ impl StrandedReport {
 
 /// How a stranded fix was settled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Settled {
+pub(super) enum Settled {
     /// It changed nothing.
     NothingDone,
     /// It had already changed something.
@@ -166,8 +166,9 @@ async fn read_stranded(
         .collect()
 }
 
-/// Settles one stranded fix, and says so once it is this call that did.
-async fn settle(
+/// Settles one stranded fix, and says so once it is this call that did. A fix's own run settles
+/// one an earlier attempt of it left half made this way too (`settleInterruptedFix`).
+pub(super) async fn settle(
     services: &RemediationServices,
     suggestion: &Suggestion,
     reason: &str,
@@ -200,6 +201,7 @@ async fn settle(
                             &[why],
                         )),
                         command_plan: Some(plan.to_json()),
+                        mcp_tool_call_plan: None,
                         verify_until: Some(suggestion.verification_deadline(now)),
                     },
                     FixNote::told(said(
@@ -252,6 +254,7 @@ async fn settle(
                             &[why],
                         )),
                         command_plan: None,
+                        mcp_tool_call_plan: None,
                         verify_until: Some(suggestion.verification_deadline(now)),
                     },
                     FixNote::told(said(
