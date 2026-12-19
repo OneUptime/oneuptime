@@ -261,7 +261,7 @@ impl AiInput<'_> {
             "dataSecurityIssueId": issue_id.to_string(),
             "issueTitle": title,
             "system": prompt.instructions,
-            "data": prompt.data.to_json(),
+            "data": prompt.data.to_value(),
             "fixRequest": request.text,
             "aiContextCharacterCount": ai_context.map_or(0, |context| {
                 context.parts.iter().map(|part| part.text.chars().count()).sum::<usize>()
