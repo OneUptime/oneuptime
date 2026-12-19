@@ -1,8 +1,12 @@
-//! The jobs of the security responses (`Workers/Jobs/SecurityPlaybooks`): one playbook run's turn
-//! (`SecurityPlaybooks:RunPlaybook`), and the pass that keeps runs from waiting forever
-//! (`SecurityPlaybooks:RecoverRuns`).
+//! The jobs of the security responses (`Workers/Jobs/SecurityPlaybooks` and
+//! `Workers/Jobs/SecurityAutomaticResponse`): one playbook run's turn
+//! (`SecurityPlaybooks:RunPlaybook`), the pass that keeps runs from waiting forever
+//! (`SecurityPlaybooks:RecoverRuns`), and one automatic response decision
+//! (`SecurityAutomaticResponse:Decide`).
 
+use crate::automatic_response::run_decision;
 use crate::playbook::engine::{execute_run, recover_runs, RECOVER_RUNS_JOB, RUN_PLAYBOOK_JOB};
+use ou_domain_platform::security_automatic_response::decide::DECIDE_JOB;
 use async_trait::async_trait;
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
@@ -18,7 +22,7 @@ pub const NO_RUN_MESSAGE: &str = "A valid security playbook run ID is required."
 pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &ExecutorDeps) {
     let executor: Arc<dyn DomainJobExecutor> =
         Arc::new(SecurityResponseExecutor { deps: deps.clone() });
-    for job in [RUN_PLAYBOOK_JOB, RECOVER_RUNS_JOB] {
+    for job in [RUN_PLAYBOOK_JOB, RECOVER_RUNS_JOB, DECIDE_JOB] {
         registry.register_job(job, Arc::clone(&executor));
     }
 }
@@ -73,6 +77,13 @@ impl DomainJobExecutor for SecurityResponseExecutor {
                         "Queued {} playbook run(s) again and failed {} a worker had left",
                         recovered.queued, recovered.ended
                     ),
+                })
+            }
+            DECIDE_JOB => {
+                let summary = run_decision(&self.deps, ctx).await?;
+                Ok(JobExecutionResult {
+                    records_processed: 1,
+                    summary,
                 })
             }
             other => Err(HandlerError::Failed(format!(

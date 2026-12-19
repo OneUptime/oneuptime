@@ -55,6 +55,7 @@ pub mod rule_run_permission;
 pub mod scrub_rule_helpers;
 pub mod scrub_rule_readers;
 pub mod security_arrivals;
+pub mod security_automatic_response;
 pub mod security_blocklist_feed_health;
 mod security_case_event_evidence;
 pub mod security_case_ingest;
@@ -648,7 +649,6 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
         "SecurityBlocklist:ExpireSecurityBlocks",
         "SecurityAutomaticResponse:RecordBlocksTakingHold",
         "SecurityAutomaticResponse:LiftOnDoubt",
-        "SecurityAutomaticResponse:Decide",
         "SecurityAutomaticResponse:FinishTrials",
     ] {
         registry.register_job(job_name, Arc::clone(&playbooks_blocks));

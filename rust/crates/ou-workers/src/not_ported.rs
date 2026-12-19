@@ -256,12 +256,12 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "DetectionRules:EvaluateDetectionRules",
         14511,
-        "Its alerts and incidents are not linked to the records their entities name, and its new cases are neither screened by automatic response policies nor triaged by OneUptime AI.",
+        "Its alerts and incidents are not linked to the records their entities name, and its new cases are not triaged by OneUptime AI.",
     ),
     partial(
         "DetectionRules:EvaluateRealTime",
         14511,
-        "Has EvaluateDetectionRules's gaps: the records its alerts and incidents name, automatic response policies and AI triage.",
+        "Has EvaluateDetectionRules's gaps: the records its alerts and incidents name and AI triage.",
     ),
     partial(
         "InstanceHealth:RecordFindings",
@@ -272,11 +272,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "OpenStack:RefreshUsage",
         15514,
         "Works out each project's usage, the Spend page and what could be reclaimed, and raises budget alerts, as Node did; the labels and owners the rules on an OpenStack project or domain add to a project budget's alert are not added.",
-    ),
-    not_run(
-        "SecurityAutomaticResponse:Decide",
-        14511,
-        "Decided whether to block an attacker automatically; nothing here decides it.",
     ),
     not_run(
         "SecurityAutomaticResponse:FinishTrials",

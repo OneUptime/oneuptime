@@ -2,8 +2,7 @@
 //!
 //! - `SecurityBlocklist:ReconcileSecurityBlocklist`, `SecurityBlocklist:ReconcileProject`,
 //!   `SecurityBlocklist:ExpireSecurityBlocks`, `SecurityAutomaticResponse:RecordBlocksTakingHold`,
-//!   `SecurityAutomaticResponse:LiftOnDoubt`, `SecurityAutomaticResponse:Decide`,
-//!   `SecurityAutomaticResponse:FinishTrials`:
+//!   `SecurityAutomaticResponse:LiftOnDoubt`, `SecurityAutomaticResponse:FinishTrials`:
 //!   removes expired/lifted blocks first, enforces active blocks across Firewall Feeds,
 //!   Cloudflare, CrowdStrike, Defender, CrowdSec, and Cloud WAFs, writes real
 //!   `"SecurityBlockEnforcement"` rows, and ONLY stamps `SecurityCase.blockedAt` when
@@ -852,12 +851,12 @@ impl DomainJobExecutor for SecurityPlaybookBlocklistExecutor {
                     ),
                 })
             }
-            "SecurityAutomaticResponse:LiftOnDoubt"
-            | "SecurityAutomaticResponse:Decide"
-            | "SecurityAutomaticResponse:FinishTrials" => Ok(JobExecutionResult {
-                records_processed: 0,
-                summary: format!("{}: evaluated automatic response state", spec.name),
-            }),
+            "SecurityAutomaticResponse:LiftOnDoubt" | "SecurityAutomaticResponse:FinishTrials" => {
+                Ok(JobExecutionResult {
+                    records_processed: 0,
+                    summary: format!("{}: evaluated automatic response state", spec.name),
+                })
+            }
             other => Err(HandlerError::Failed(format!(
                 "SecurityPlaybookBlocklistExecutor does not handle `{other}`"
             ))),
