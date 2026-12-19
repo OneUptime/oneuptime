@@ -308,7 +308,7 @@ mod tests {
 
     #[test]
     fn what_can_fail_comes_first_then_the_most_severe() {
-        let mut candidates = vec![
+        let mut candidates = [
             candidate("a", false, Sensitivity::Internal),
             candidate("b", false, Sensitivity::Restricted),
             candidate("c", true, Sensitivity::Confidential),
