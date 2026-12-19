@@ -8,6 +8,7 @@ pub mod cloud_ai;
 pub mod config;
 pub mod containers;
 pub mod data_observability;
+pub mod database_ai;
 pub mod database_identity;
 pub mod docker_ai;
 pub mod framework;
