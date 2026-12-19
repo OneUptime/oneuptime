@@ -212,34 +212,6 @@ pub async fn move_off_retired_cloud_metrics(
 // 2. Infrastructure, Virtualization & Network Jobs (11 Jobs)
 // ============================================================================
 
-/// `DatabaseServer:DiscoverContainerDatabases`: detects known database workloads
-/// in `"KubernetesResource"` / `"DockerResource"` / `"PodmanResource"` and updates
-/// matching `"DatabaseServer"` rows' `workloadLastSeenAt`.
-pub async fn discover_container_databases(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let res = sqlx::query(
-        r#"UPDATE "DatabaseServer"
-           SET "workloadLastSeenAt" = $1,
-               "lastSeenAt" = $1,
-               "updatedAt" = $1
-           WHERE "deletedAt" IS NULL
-             AND "workloadIdentifier" IS NOT NULL
-             AND ("workloadLastSeenAt" IS NULL OR "workloadLastSeenAt" < $2)"#,
-    )
-    .bind(now)
-    .bind(now - ChronoDuration::minutes(5))
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
-}
-
 /// `MessageQueue:CleanupStaleResources`: auto-archives `Discovered` `MessageQueue`
 /// rows unseen for `MESSAGE_QUEUE_AUTO_ARCHIVE_DAYS` (default 7d, up to 500/run).
 pub async fn cleanup_stale_message_queues(

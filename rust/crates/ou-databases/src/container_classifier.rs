@@ -219,15 +219,18 @@ struct SplitImageReference {
 /// `/^[a-z0-9._/-]+$/`.
 fn is_image_repository(text: &str) -> bool {
     !text.is_empty()
-        && text
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"._/-".contains(&byte))
+        && text.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"._/-".contains(&byte)
+        })
 }
 
 /// `/^(?:sha256:)?[0-9a-f]{12,64}$/`: a bare image id names no repository.
 fn is_bare_image_id(text: &str) -> bool {
     let hex = text.strip_prefix("sha256:").unwrap_or(text);
-    (12..=64).contains(&hex.len()) && hex.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    (12..=64).contains(&hex.len())
+        && hex
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// `/^(?:rhel\d*|rhscl|sclorg|centos\d*|fedora)$/`.
@@ -237,7 +240,9 @@ fn is_software_collection_namespace(segment: &str) -> bool {
             .strip_prefix(prefix)
             .is_some_and(|rest| rest.bytes().all(|byte| byte.is_ascii_digit()))
     };
-    digits_after("rhel") || digits_after("centos") || ["rhscl", "sclorg", "fedora"].contains(&segment)
+    digits_after("rhel")
+        || digits_after("centos")
+        || ["rhscl", "sclorg", "fedora"].contains(&segment)
 }
 
 /// `/^(?:rhel\d+|el\d+|centos\d+|c\d+s|ubi\d+|fedora)$/`.
@@ -259,16 +264,26 @@ fn is_software_collection_platform(part: &str) -> bool {
 /// `<engine>-<1-4 digits>[-<platform>]` (`parseSoftwareCollectionBasename`).
 fn parse_software_collection_basename(basename: &str) -> Option<(String, String)> {
     let mut parts: Vec<&str> = basename.split('-').collect();
-    if parts.len() > 2 && parts.last().is_some_and(|last| is_software_collection_platform(last)) {
+    if parts.len() > 2
+        && parts
+            .last()
+            .is_some_and(|last| is_software_collection_platform(last))
+    {
         parts.pop();
     }
     let [engine, digits] = parts.as_slice() else {
         return None;
     };
     // `/^[a-z][a-z0-9]*$/` and `/^\d{1,4}$/`.
-    let is_engine = engine.bytes().next().is_some_and(|byte| byte.is_ascii_lowercase())
-        && engine.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit());
-    let is_version = (1..=4).contains(&digits.len()) && digits.bytes().all(|byte| byte.is_ascii_digit());
+    let is_engine = engine
+        .bytes()
+        .next()
+        .is_some_and(|byte| byte.is_ascii_lowercase())
+        && engine
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit());
+    let is_version =
+        (1..=4).contains(&digits.len()) && digits.bytes().all(|byte| byte.is_ascii_digit());
     (is_engine && is_version).then(|| (engine.to_string(), digits.to_string()))
 }
 
@@ -379,7 +394,9 @@ fn split_image_reference(image: Option<&str>) -> Option<SplitImageReference> {
 }
 
 fn basename_of(repository: &str) -> &str {
-    repository.rsplit_once('/').map_or(repository, |(_, name)| name)
+    repository
+        .rsplit_once('/')
+        .map_or(repository, |(_, name)| name)
 }
 
 fn repository_matches(repository: &str, entry: &str) -> bool {
@@ -391,7 +408,9 @@ fn repository_matches(repository: &str, entry: &str) -> bool {
 }
 
 fn matches_any(repository: &str, entries: &[&str]) -> bool {
-    entries.iter().any(|entry| repository_matches(repository, entry))
+    entries
+        .iter()
+        .any(|entry| repository_matches(repository, entry))
 }
 
 /// `normalizeImageRepository`: the image's repository path without registry host, `library/`,
@@ -419,7 +438,12 @@ fn percona_postgresql_version(tag: &str) -> Option<String> {
             continue;
         }
         let mut end = start + 3;
-        let digits = |at: usize| bytes[at..].iter().take_while(|byte| byte.is_ascii_digit()).count();
+        let digits = |at: usize| {
+            bytes[at..]
+                .iter()
+                .take_while(|byte| byte.is_ascii_digit())
+                .count()
+        };
         let whole = digits(end);
         if whole == 0 {
             continue;
@@ -446,7 +470,12 @@ fn percona_postgresql_version(tag: &str) -> Option<String> {
 fn tag_version(tag: &str) -> Option<String> {
     let text = tag.strip_prefix('v').unwrap_or(tag);
     let bytes = text.as_bytes();
-    let digits = |at: usize| bytes[at..].iter().take_while(|byte| byte.is_ascii_digit()).count();
+    let digits = |at: usize| {
+        bytes[at..]
+            .iter()
+            .take_while(|byte| byte.is_ascii_digit())
+            .count()
+    };
     let mut end = digits(0);
     if end == 0 {
         return None;
@@ -749,8 +778,15 @@ fn role_from(value: Option<&str>) -> Option<&'static str> {
     if ["primary", "master"].contains(&normalized.as_str()) {
         return Some("primary");
     }
-    if ["replica", "replicas", "read", "secondary", "slave", "standby"]
-        .contains(&normalized.as_str())
+    if [
+        "replica",
+        "replicas",
+        "read",
+        "secondary",
+        "slave",
+        "standby",
+    ]
+    .contains(&normalized.as_str())
     {
         return Some("replica");
     }
@@ -809,7 +845,11 @@ pub fn database_workload_name_label_values() -> &'static [String] {
                 values.insert(chart.to_lowercase());
             }
         }
-        for name in ["percona-xtradb-cluster", "percona-server", "percona-server-mongodb"] {
+        for name in [
+            "percona-xtradb-cluster",
+            "percona-server",
+            "percona-server-mongodb",
+        ] {
             values.insert(name.to_string());
         }
         values.into_iter().collect()
@@ -913,7 +953,10 @@ fn crunchy(labels: &Map<String, Value>) -> Rule {
     if role
         .as_deref()
         .is_some_and(|role| ["pgbouncer", "pgadmin"].contains(&role.to_lowercase().as_str()))
-        || has_label(labels, "postgres-operator.crunchydata.com/pgbackrest-dedicated")
+        || has_label(
+            labels,
+            "postgres-operator.crunchydata.com/pgbackrest-dedicated",
+        )
         || has_label(labels, "postgres-operator.crunchydata.com/pgadmin")
     {
         return Rule::Skip;
@@ -1138,7 +1181,10 @@ const OPERATOR_RULES: [fn(&Map<String, Value>) -> Rule; 10] = [
 fn read_ports(declared: Option<&Value>) -> Vec<u16> {
     let mut ports: Vec<u16> = Vec::new();
     for entry in declared.and_then(Value::as_array).into_iter().flatten() {
-        let Some(port) = entry.as_object().and_then(|entry| entry.get("containerPort")) else {
+        let Some(port) = entry
+            .as_object()
+            .and_then(|entry| entry.get("containerPort"))
+        else {
             continue;
         };
         // `Number.isInteger(port) && port >= 1 && port <= 65535`.
@@ -1230,7 +1276,10 @@ fn resolve_owner_workload(
         "daemonset" => ("DaemonSet".to_string(), name.clone()),
         "replicaset" => {
             let hash = label_value(labels, "pod-template-hash");
-            let suffix = hash.as_ref().map(|hash| format!("-{hash}")).unwrap_or_default();
+            let suffix = hash
+                .as_ref()
+                .map(|hash| format!("-{hash}"))
+                .unwrap_or_default();
             if hash.is_some() && name.ends_with(&suffix) && name.len() > suffix.len() {
                 return (
                     "Deployment".to_string(),
@@ -1273,7 +1322,9 @@ fn tolerates_unknown_neighbour(
 fn is_finished(pod: &Value) -> bool {
     pod.get("phase")
         .and_then(Value::as_str)
-        .is_some_and(|phase| ["succeeded", "failed"].contains(&js_trim(phase).to_lowercase().as_str()))
+        .is_some_and(|phase| {
+            ["succeeded", "failed"].contains(&js_trim(phase).to_lowercase().as_str())
+        })
 }
 
 fn text_field(value: &Value, key: &str) -> String {
@@ -1312,7 +1363,10 @@ pub fn classify_kubernetes_pod(
     }
     let owner = owners.first();
     let empty = Map::new();
-    let labels = pod.get("labels").and_then(Value::as_object).unwrap_or(&empty);
+    let labels = pod
+        .get("labels")
+        .and_then(Value::as_object)
+        .unwrap_or(&empty);
     let containers = read_containers(pod);
     let headless_service_name = owner
         .filter(|(kind, _)| kind.to_lowercase() == "statefulset")
@@ -1364,7 +1418,10 @@ pub fn classify_kubernetes_pod(
             })
             .or_else(|| {
                 servers.iter().find(|container| {
-                    matches!(container.classification, ImageClassification::Database { .. })
+                    matches!(
+                        container.classification,
+                        ImageClassification::Database { .. }
+                    )
                 })
             })
             .or_else(|| {
@@ -1423,8 +1480,10 @@ pub fn classify_kubernetes_pod(
 
     // 2. Container images: the first database container that runs a server.
     let database_container = containers.iter().find(|container| {
-        matches!(container.classification, ImageClassification::Database { .. })
-            && !container.non_server
+        matches!(
+            container.classification,
+            ImageClassification::Database { .. }
+        ) && !container.non_server
     })?;
     let ImageClassification::Database { system } = database_container.classification else {
         return None;
@@ -1466,10 +1525,7 @@ pub fn classify_kubernetes_pod(
         pod_name,
         container_name: database_container.name.clone(),
         version: parse_image_version(image.as_deref()),
-        evidence: vec![format!(
-            "image:{}",
-            image.as_deref().unwrap_or("null")
-        )],
+        evidence: vec![format!("image:{}", image.as_deref().unwrap_or("null"))],
         image,
         ports: database_container.ports.clone(),
         operator: None,
@@ -1485,7 +1541,10 @@ pub fn classify_kubernetes_pooler_pod(pod: &Value) -> Option<KubernetesPoolerSer
         return None;
     }
     let empty = Map::new();
-    let labels = pod.get("labels").and_then(Value::as_object).unwrap_or(&empty);
+    let labels = pod
+        .get("labels")
+        .and_then(Value::as_object)
+        .unwrap_or(&empty);
     let cluster = label_value(labels, "cnpg.io/cluster")?;
     let pooler = label_value(labels, "cnpg.io/poolerName")?;
     Some(KubernetesPoolerService {
@@ -1554,17 +1613,20 @@ pub fn group_kubernetes_database_candidates(
         let Some(first) = sorted.first().copied() else {
             continue;
         };
-        let system = pick_most_specific_database_system(
-            sorted.iter().map(|member| member.system.as_str()),
-        )
-        .unwrap_or_else(|| first.system.clone());
+        let system =
+            pick_most_specific_database_system(sorted.iter().map(|member| member.system.as_str()))
+                .unwrap_or_else(|| first.system.clone());
         // Image and version describe the engine the group is shown as.
         let running: Vec<&KubernetesDatabaseCandidate> = sorted
             .iter()
             .copied()
             .filter(|member| member.system == system)
             .collect();
-        let pool = if running.is_empty() { &sorted } else { &running };
+        let pool = if running.is_empty() {
+            &sorted
+        } else {
+            &running
+        };
         let representative = pool
             .iter()
             .find(|member| member.role == Some("primary"))
@@ -1620,9 +1682,12 @@ pub fn group_kubernetes_database_candidates(
             image: representative.image.clone(),
             version: representative.version.clone(),
             ports,
-            operator: sorted
-                .iter()
-                .find_map(|member| member.operator.clone().filter(|operator| !operator.is_empty())),
+            operator: sorted.iter().find_map(|member| {
+                member
+                    .operator
+                    .clone()
+                    .filter(|operator| !operator.is_empty())
+            }),
             service_names,
             headless_service_name: sorted.iter().find_map(|member| {
                 member
@@ -1752,13 +1817,18 @@ pub const CONTAINER_CLASSIFIER_LABEL_KEYS: &[&str] = &[
 ];
 
 fn container_label_value(labels: &Map<String, Value>, key: &str) -> Option<String> {
-    label_value(labels, &format!("{CONTAINER_LABEL_RESOURCE_ATTRIBUTE_PREFIX}{key}"))
-        .or_else(|| label_value(labels, key))
+    label_value(
+        labels,
+        &format!("{CONTAINER_LABEL_RESOURCE_ATTRIBUTE_PREFIX}{key}"),
+    )
+    .or_else(|| label_value(labels, key))
 }
 
 fn has_container_label(labels: &Map<String, Value>, key: &str) -> bool {
-    has_label(labels, &format!("{CONTAINER_LABEL_RESOURCE_ATTRIBUTE_PREFIX}{key}"))
-        || has_label(labels, key)
+    has_label(
+        labels,
+        &format!("{CONTAINER_LABEL_RESOURCE_ATTRIBUTE_PREFIX}{key}"),
+    ) || has_label(labels, key)
 }
 
 /// `isEphemeralOrManagedContainer`: Testcontainers runs, `docker compose run` one-offs and
@@ -1857,7 +1927,9 @@ pub fn classify_container(container: &Value) -> Option<ContainerDatabaseClassifi
     };
     let (workload_kind, workload_name) = container_workload(&container_name, labels);
     Some(ContainerDatabaseClassification {
-        system: describe(system).map_or(system, |known| known.system).to_string(),
+        system: describe(system)
+            .map_or(system, |known| known.system)
+            .to_string(),
         workload_kind,
         workload_name,
         container_name,

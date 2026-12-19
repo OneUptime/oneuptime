@@ -163,10 +163,9 @@ const SCRIPT_UTILITIES: &[&str] = &[
     "chown", "continue", "cp", "curl", "cut", "date", "declare", "dirname", "do", "done", "echo",
     "elif", "else", "envsubst", "esac", "exit", "export", "expr", "false", "fi", "for", "getent",
     "grep", "gzip", "head", "hostname", "id", "if", "in", "install", "jq", "kill", "ln", "local",
-    "ls", "mkdir", "mktemp", "mv", "nslookup", "printf", "pwd", "read", "readonly", "return",
-    "rm", "sed", "seq", "set", "shift", "shopt", "sort", "tee", "test", "then", "touch", "tr",
-    "trap", "typeset", "ulimit", "umask", "uniq", "unset", "until", "wait", "wc", "wget",
-    "while",
+    "ls", "mkdir", "mktemp", "mv", "nslookup", "printf", "pwd", "read", "readonly", "return", "rm",
+    "sed", "seq", "set", "shift", "shopt", "sort", "tee", "test", "then", "touch", "tr", "trap",
+    "typeset", "ulimit", "umask", "uniq", "unset", "until", "wait", "wc", "wget", "while",
 ];
 
 const SHELL_PROGRAMS: &[&str] = &["ash", "bash", "dash", "sh", "zsh"];
@@ -491,9 +490,7 @@ fn reduce_program_command(argv: &[Value], expressions: &Expressions) -> Vec<Opti
         return Vec::new();
     };
     if !expressions.shell_program.is_match(name.as_str()) {
-        let has_sentinel = argv
-            .iter()
-            .any(|word| word.as_str() == Some(SENTINEL_FLAG));
+        let has_sentinel = argv.iter().any(|word| word.as_str() == Some(SENTINEL_FLAG));
         return if has_sentinel {
             vec![Some(name), Some(SENTINEL_FLAG.to_string())]
         } else {
@@ -552,10 +549,7 @@ fn role_of_reduced_command(
     expressions: &Expressions,
 ) -> ContainerCommandRole {
     // A gap (null) ends what can be trusted about the command line.
-    let words: Vec<&str> = reduced
-        .iter()
-        .map_while(|word| word.as_deref())
-        .collect();
+    let words: Vec<&str> = reduced.iter().map_while(|word| word.as_deref()).collect();
     let Some(first) = words.first() else {
         // Neither command nor args: the image's entrypoint, i.e. the server.
         return ContainerCommandRole::Server;
@@ -726,15 +720,16 @@ fn program_command_projection_sql(argv: &str, known_words: &str) -> String {
         (REDIRECTION_SOURCE, " "),
         (assignment.as_str(), "\\1"),
     ];
-    let cleaned_script = steps
-        .iter()
-        .fold("w.word".to_string(), |expression, (source, replacement)| {
-            format!(
-                "regexp_replace({expression}, {}, {}, 'g')",
-                sql_literal(source),
-                sql_literal(replacement)
-            )
-        });
+    let cleaned_script =
+        steps
+            .iter()
+            .fold("w.word".to_string(), |expression, (source, replacement)| {
+                format!(
+                    "regexp_replace({expression}, {}, {}, 'g')",
+                    sql_literal(source),
+                    sql_literal(replacement)
+                )
+            });
     let shell_program = sql_literal(SHELL_PROGRAM_SOURCE);
     let shell_option = sql_literal(SHELL_OPTION_SOURCE);
     let command_word = sql_literal(&command_word_source());
@@ -805,8 +800,14 @@ mod tests {
             (json!(["psql", "-h", "db"]), "client"),
             (json!(["sleep", "infinity"]), "keep-alive"),
             (json!(["bash"]), "keep-alive"),
-            (json!(["redis-server", "/etc/sentinel.conf", "--sentinel"]), "companion"),
-            (json!(["sh", "-c", "until pg_isready; do sleep 1; done; echo ok"]), "client"),
+            (
+                json!(["redis-server", "/etc/sentinel.conf", "--sentinel"]),
+                "companion",
+            ),
+            (
+                json!(["sh", "-c", "until pg_isready; do sleep 1; done; echo ok"]),
+                "client",
+            ),
             (json!(["sh", "-c", "exec postgres"]), "server"),
             (json!(["bash", "/start.sh"]), "server"),
             (json!(["tini", "--", "redis-cli", "ping"]), "client"),

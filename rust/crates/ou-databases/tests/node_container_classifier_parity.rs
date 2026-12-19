@@ -10,9 +10,9 @@
 use ou_databases::container_classifier::{
     attach_pooler_services, classify_container, classify_image, classify_kubernetes_pod,
     classify_kubernetes_pooler_pod, database_workload_name_label_values,
-    group_kubernetes_database_candidates, has_database_workload_labels,
-    normalize_image_repository, parse_image_version, pick_most_specific_database_system,
-    KubernetesDatabaseCandidate, KubernetesPoolerService, DATABASE_OPERATOR_LABEL_KEYS,
+    group_kubernetes_database_candidates, has_database_workload_labels, normalize_image_repository,
+    parse_image_version, pick_most_specific_database_system, KubernetesDatabaseCandidate,
+    KubernetesPoolerService, DATABASE_OPERATOR_LABEL_KEYS,
 };
 use ou_databases::container_command::{
     classify_container_command, container_command_known_words, container_command_projection_sql,
@@ -40,7 +40,12 @@ fn agree(what: &str, wrong: Vec<String>) -> TestResult {
     Err(format!(
         "{} {what} differ from Node's:\n{}",
         wrong.len(),
-        wrong.iter().take(15).cloned().collect::<Vec<_>>().join("\n")
+        wrong
+            .iter()
+            .take(15)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n")
     )
     .into())
 }
@@ -70,15 +75,27 @@ fn command_lines_are_read_as_node_read_them() -> TestResult {
     let node = fixture()?;
     let mut wrong = Vec::new();
     for case in list(&node, "commands") {
-        let role = classify_container_command(Some(&case[0]), Some(&case[1]).filter(|args| !args.is_null()));
+        let role = classify_container_command(
+            Some(&case[0]),
+            Some(&case[1]).filter(|args| !args.is_null()),
+        );
         if role.as_str() != case[2].as_str().unwrap_or_default() {
-            wrong.push(format!("{} / {}: ours {}, node {}", case[0], case[1], role.as_str(), case[2]));
+            wrong.push(format!(
+                "{} / {}: ours {}, node {}",
+                case[0],
+                case[1],
+                role.as_str(),
+                case[2]
+            ));
         }
         if !case[3].is_null() {
             let argv = case[0].as_array().cloned().unwrap_or_default();
             let ours = json!(reduce_container_command(&argv));
             if ours != case[3] {
-                wrong.push(format!("reduced {}: ours {ours}, node {}", case[0], case[3]));
+                wrong.push(format!(
+                    "reduced {}: ours {ours}, node {}",
+                    case[0], case[3]
+                ));
             }
         }
     }
@@ -168,14 +185,24 @@ fn candidates_are_grouped_as_node_grouped_them() -> TestResult {
             .map(|pooler| KubernetesPoolerService {
                 system: pooler["system"].as_str().unwrap_or_default().to_string(),
                 namespace: pooler["namespace"].as_str().unwrap_or_default().to_string(),
-                cluster_name: pooler["clusterName"].as_str().unwrap_or_default().to_string(),
-                service_name: pooler["serviceName"].as_str().unwrap_or_default().to_string(),
+                cluster_name: pooler["clusterName"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+                service_name: pooler["serviceName"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
             })
             .collect();
-        let groups = attach_pooler_services(group_kubernetes_database_candidates(&candidates), &poolers);
+        let groups =
+            attach_pooler_services(group_kubernetes_database_candidates(&candidates), &poolers);
         let ours = Value::Array(groups.iter().map(|group| group.to_json()).collect());
         if ours != case["groups"] {
-            wrong.push(format!("groups {index}:\n  ours: {ours}\n  node: {}", case["groups"]));
+            wrong.push(format!(
+                "groups {index}:\n  ours: {ours}\n  node: {}",
+                case["groups"]
+            ));
         }
     }
     agree("groups", wrong)
@@ -212,7 +239,10 @@ fn the_constants_and_the_projection_are_nodes() -> TestResult {
             .collect();
         let ours = json!(pick_most_specific_database_system(systems.iter().copied()));
         if ours != case[1] {
-            wrong.push(format!("most specific of {}: ours {ours}, node {}", case[0], case[1]));
+            wrong.push(format!(
+                "most specific of {}: ours {ours}, node {}",
+                case[0], case[1]
+            ));
         }
     }
     for case in list(&node, "hasWorkloadLabels") {
