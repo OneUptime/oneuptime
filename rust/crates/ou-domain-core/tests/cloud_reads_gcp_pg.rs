@@ -832,3 +832,133 @@ async fn a_split_promql_cannot_rank_is_learned_from_the_hours_list_said_and_reme
     assert_eq!(codes_written(&imported).len(), 10);
     Ok(())
 }
+
+/// The publish operations Google deprecates (`PUBSUB_PUBLISH_OPERATIONS_METRIC`).
+const PUBLISH_OPERATIONS: &str = "pubsub.googleapis.com/topic/send_message_operation_count";
+
+/// A Metrics monitor of the project whose one query reads `metric_name` of what `attributes`
+/// match, split by `group_by`.
+async fn add_metrics_monitor(
+    w: &World,
+    metric_name: &str,
+    attributes: Value,
+    group_by: Value,
+) -> TestResult {
+    let status_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "MonitorStatus" (version, "projectId", name, slug, color, priority, "isOperationalState")
+           VALUES (1, $1, 'Operational', 'operational', '#10b981', 1, TRUE) RETURNING _id"#,
+    )
+    .bind(w.project_id)
+    .fetch_one(&w.pool)
+    .await?;
+    let steps = json!({
+        "_type": "MonitorSteps",
+        "value": {
+            "monitorStepsInstanceArray": [{
+                "_type": "MonitorStep",
+                "value": {
+                    "id": "step-1",
+                    "metricMonitor": {
+                        "metricViewConfig": {
+                            "queryConfigs": [{
+                                "metricAliasData": { "metricVariable": "a" },
+                                "metricQueryData": {
+                                    "filterData": {
+                                        "metricName": metric_name,
+                                        "attributes": attributes,
+                                        "aggegationType": "Sum",
+                                    },
+                                    "groupByAttributeKeys": group_by,
+                                },
+                            }],
+                            "formulaConfigs": [],
+                        },
+                    },
+                    "monitorCriteria": { "_type": "MonitorCriteria", "value": { "monitorCriteriaInstanceArray": [] } },
+                },
+            }],
+        },
+    });
+    sqlx::query(
+        r#"INSERT INTO "Monitor" (version, "projectId", name, slug, "monitorType", "currentMonitorStatusId", "monitorSteps")
+           VALUES (1, $1, 'Orders published', $2, 'Metrics', $3, $4)"#,
+    )
+    .bind(w.project_id)
+    .bind(format!("orders-{}", Uuid::new_v4().simple()))
+    .bind(status_id)
+    .bind(steps)
+    .execute(&w.pool)
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_monitor_still_on_pub_sub_s_publish_operations_keeps_them_read_of_its_topic() -> TestResult
+{
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let now = time("2026-12-18T10:07:30Z");
+    let w = world(pool, now).await?;
+    // Split by its response code, which what replaces it has not: the move leaves it as it
+    // is, so the read keeps reading it, of the topic it names alone.
+    add_metrics_monitor(
+        &w,
+        PUBLISH_OPERATIONS,
+        json!({
+            "resource.gcp.resource_type": "pubsub_topic",
+            "resource.project_id": PROJECT,
+            "resource.topic_id": "orders",
+        }),
+        json!(["metric.response_code"]),
+    )
+    .await?;
+    let pulled = w.read(now).await?;
+    assert_eq!(pulled.last_error, None, "{:?}", pulled.summary);
+    let filters = w.fake.filters.lock().clone();
+    let asked: Vec<&String> = filters
+        .iter()
+        .filter(|filter| filter.contains(PUBLISH_OPERATIONS))
+        .collect();
+    assert_eq!(asked.len(), 1, "{filters:?}");
+    assert_eq!(
+        asked[0],
+        &format!(
+            "metric.type=\"{PUBLISH_OPERATIONS}\" AND resource.type=\"pubsub_topic\" AND resource.labels.project_id=\"{PROJECT}\" AND resource.labels.topic_id=\"orders\""
+        )
+    );
+    let rate = w
+        .fake
+        .queries
+        .lock()
+        .iter()
+        .find(|query| {
+            query
+                .get("filter")
+                .is_some_and(|filter| filter.contains(PUBLISH_OPERATIONS))
+        })
+        .and_then(|query| query.get("aggregation.perSeriesAligner").cloned());
+    assert_eq!(rate.as_deref(), Some("ALIGN_RATE"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_monitor_on_a_metric_nobody_deprecates_reads_nothing_more() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let now = time("2026-12-18T10:07:30Z");
+    let w = world(pool, now).await?;
+    add_metrics_monitor(
+        &w,
+        "pubsub.googleapis.com/topic/message_sizes_count",
+        json!({ "resource.project_id": PROJECT, "resource.topic_id": "orders" }),
+        json!([]),
+    )
+    .await?;
+    w.read(now).await?;
+    let filters = w.fake.filters.lock().clone();
+    assert!(
+        !filters
+            .iter()
+            .any(|filter| filter.contains("pubsub.googleapis.com")),
+        "{filters:?}"
+    );
+    Ok(())
+}
