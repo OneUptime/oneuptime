@@ -40,7 +40,7 @@ HTTP या प्राइवेट-CA HTTPS के माध्यम से �
 
 ## नेटिव SMPP v3.4
 
-OneUptime के प्योर-Node SMPP v3.4 ट्रांसीवर क्लाइंट का उपयोग करके सीधे आंतरिक एंटरप्राइज़ SMSC, प्राइवेट LTE/5G कोर या कैरियर MPLS बाइंड से कनेक्ट करें:
+OneUptime के SMPP v3.4 ट्रांसीवर क्लाइंट का उपयोग करके सीधे आंतरिक एंटरप्राइज़ SMSC, प्राइवेट LTE/5G कोर या कैरियर MPLS बाइंड से कनेक्ट करें:
 
 - कस्टम आंतरिक CA PEM सत्यापन के साथ TCP (डिफ़ॉल्ट पोर्ट `2775`) और TLS (डिफ़ॉल्ट पोर्ट `2776`) का समर्थन करता है।
 - स्वचालित रूप से GSM-7 और UCS-2 Unicode एन्कोडिंग तय करता है और लंबे अलर्ट को मल्टी-पार्ट UDH कॉनकैटिनेटेड सेगमेंट्स में विभाजित करता है।
@@ -57,7 +57,7 @@ OneUptime के प्योर-Node SMPP v3.4 ट्रांसीवर क�
 
 ## ऑफ़लाइन SIP वॉइस गेटवे
 
-स्टैंडअलोन **SIP वॉइस गेटवे** (`packages/SipVoiceGateway`) किसी भी ऑन-प्रेमिस SIP PBX (Wazo Platform, Asterisk, FreePBX, Cisco CUCM, Avaya Aura, 3CX, FreeSWITCH, Kamailio) को बिना किसी क्लाउड TTS या CPaaS कॉल के पूरी तरह इंटरैक्टिव OneUptime वॉइस प्रदाता में बदल देता है:
+स्टैंडअलोन **SIP वॉइस गेटवे** (`rust/crates/ou-sip-gateway`) किसी भी ऑन-प्रेमिस SIP PBX (Wazo Platform, Asterisk, FreePBX, Cisco CUCM, Avaya Aura, 3CX, FreeSWITCH, Kamailio) को बिना किसी क्लाउड TTS या CPaaS कॉल के पूरी तरह इंटरैक्टिव OneUptime वॉइस प्रदाता में बदल देता है:
 
 - **सिग्नलिंग:** RFC 2617 MD5 और RFC 7616 SHA-256 Digest प्रमाणीकरण के साथ UDP, TCP या TLS पर RFC 3261 SIP।
 - **मीडिया:** RFC 3550 8 kHz G.711 PCMU (`PT 0`) और PCMA (`PT 8`) RTP स्ट्रीमिंग।

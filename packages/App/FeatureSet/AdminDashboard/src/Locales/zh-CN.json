@@ -4605,7 +4605,7 @@
   "Invoice": "发票",
   "Invoices": "发票列表",
   "Runs JavaScript steps as its own user: let its container switch users (allowPrivilegeEscalation, SETUID and SETGID).": "以自己的用户运行 JavaScript 步骤：让它的容器可以切换用户（allowPrivilegeEscalation、SETUID 和 SETGID）。",
-  "Runs JavaScript steps as its own user: run its container as the image's own user, node.": "以自己的用户运行 JavaScript 步骤：以镜像自己的用户 node 运行它的容器。",
+  "Runs JavaScript steps as its own user: run its container as the image's own user, nonroot.": "以自己的用户运行 JavaScript 步骤：以镜像自己的用户 nonroot 运行它的容器。",
   "Runs JavaScript steps as its own user: run the Runner image, not its sources.": "以自己的用户运行 JavaScript 步骤：运行 Runner 镜像，而不是它的源码。",
   "Runs JavaScript steps as its own user: its sandbox check failed, and its log says why.": "以自己的用户运行 JavaScript 步骤：它的沙箱检查失败了，原因见它的日志。",
   "JavaScript steps share its network: let its container use seccomp, as Docker's and Kubernetes' default profiles do.": "JavaScript 步骤共用它的网络：让它的容器使用 seccomp，就像 Docker 和 Kubernetes 的默认配置一样。",
