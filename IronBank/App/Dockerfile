@@ -43,14 +43,17 @@ USER root
 # copied from the release (PGDG's libpq.so.5 is copied from the release below
 # because Debian 12's libpq5 is PostgreSQL 15 and lacks PG 17/18 symbols); and
 # numeric nonroot 65532:65532 matching rust/Dockerfile.app's distroless
-# nonroot user. Iron Bank's pipeline reaches Debian's repositories through its
-# proxy and nothing else.
+# nonroot user, with the telemetry write-ahead log's directory
+# (TELEMETRY_WAL_DIR) its own, as there. Iron Bank's pipeline reaches Debian's
+# repositories through its proxy and nothing else.
 RUN apt-get update \
     && apt-get upgrade -y \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates libgssapi-krb5-2 libldap-2.5-0 liblz4-1 libzstd1 \
     && update-ca-certificates \
     && groupadd --gid 65532 --system nonroot \
     && useradd --uid 65532 --gid 65532 --system --no-create-home --shell /usr/sbin/nologin nonroot \
+    && mkdir -p /var/lib/oneuptime/telemetry-wal \
+    && chown -R 65532:65532 /var/lib/oneuptime \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 

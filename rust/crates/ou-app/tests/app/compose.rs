@@ -298,7 +298,22 @@ async fn the_all_role_mounts_what_has_real_stores_on_its_stack() -> TestResult {
     assert!(mounted_names
         .iter()
         .any(|name| name.starts_with("ou_ai::build_app_pipelines_router")));
-    assert!(server.routes.otlp_service().is_some());
+    // Its telemetry log is in a directory of TELEMETRY_WAL_DIR of its own, which a server that
+    // starts once this one stops takes over (#14872).
+    let wal_root = env
+        .get("TELEMETRY_WAL_DIR")
+        .ok_or("TELEMETRY_WAL_DIR is set")?;
+    assert_eq!(
+        server
+            .routes
+            .otlp_service()
+            .ok_or("the OTLP service runs")?
+            .wal_writer
+            .wal()
+            .config()
+            .dir,
+        std::path::Path::new(wal_root).join("replica-1")
+    );
     // In Community Edition with PostgreSQL, ClickHouse, Valkey and the image's files,
     // ZERO core routers remain unmounted: only AI credit charging waits for Enterprise billing.
     let not_mounted_entries = info["notMounted"]
