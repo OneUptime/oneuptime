@@ -1,6 +1,9 @@
 //! The routes nginx and outside monitors ask the app, as the Node app's
 //! tests hold them.
 
+mod clickhouse_disk_forecast;
+mod clickhouse_insert_refusals;
+mod clickhouse_retention;
 mod custom_domain_allowed;
 mod datastore_health;
 mod datastore_versions;
@@ -9,6 +12,7 @@ mod global_probes_behind;
 mod ingress_certificates;
 mod live_updates_behind_the_named_proxy;
 mod migrations_health;
+mod postgres_session_and_disk;
 mod process_ends;
 mod realtime_connections;
 mod server_setup_backups;

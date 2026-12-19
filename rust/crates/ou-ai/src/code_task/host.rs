@@ -23,6 +23,7 @@ use parking_lot::Mutex;
 use uuid::Uuid;
 
 use super::access::Repository;
+use crate::change_code::CodeToolRepository;
 use crate::code_fix::pull_request_opener::CodeHosts;
 
 /// How long a repository's list of files is kept (`TREE_CACHE_SECONDS`).
@@ -32,7 +33,7 @@ const TREE_KEPT_FOR: Duration = Duration::from_secs(60 * 60);
 const MAX_TREES_KEPT: usize = 64;
 
 /// A repository's files, by path.
-pub(crate) type Tree = Arc<Vec<String>>;
+pub type Tree = Arc<Vec<String>>;
 
 /// The lists of files read lately, so a page that asks for the same repositories again asks
 /// no Git server. Whoever reads one was let into the repository first.
@@ -61,6 +62,15 @@ impl TreeCache {
         }
         trees.insert(key, (Instant::now(), tree));
     }
+}
+
+/// A file of a repository, as a code tool reads it (`CodeHostFileContent`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeFile {
+    /// Its text.
+    pub content: String,
+    /// What it was read at: the commit asked for, or the branch.
+    pub reference: String,
 }
 
 /// Why a repository could not be read, for whoever runs the server: the person is told to try
@@ -172,6 +182,83 @@ impl RepositoryReaders {
         })
     }
 
+    /// The reader of a code tool's `repository` (`getRepositoryReader`), or why there is none.
+    async fn code_tool_reader(
+        &self,
+        project_id: Uuid,
+        repository: &CodeToolRepository,
+    ) -> Result<HostReader<'_>, String> {
+        let read = Repository {
+            id: repository.id,
+            name: repository.name.clone(),
+            repository_hosted_at: Some(repository.hosted_at.as_str().to_string()),
+            organization_name: repository.organization_name.clone(),
+            repository_name: repository.repository_name.clone(),
+            main_branch_name: repository.main_branch_name.clone(),
+            repository_url: repository.repository_url.clone(),
+            ..Repository::default()
+        };
+        self.reader(project_id, &read).await.map_err(|why| {
+            tracing::debug!(repository = %repository.id, %why, "a repository's code was not read");
+            format!(
+                "OneUptime cannot read the code of {} right now: it is not connected, or its host's files are not read.",
+                repository.full_name()
+            )
+        })
+    }
+
+    /// `readRepositoryTreePaths`: the files on `repository`'s main branch, read once an hour.
+    pub async fn code_tree(
+        &self,
+        project_id: Uuid,
+        repository: &CodeToolRepository,
+    ) -> Result<Tree, String> {
+        let branch = repository.main_branch_name.as_deref().unwrap_or("main");
+        let mut reader = self.code_tool_reader(project_id, repository).await?;
+        reader.tree(branch).await.map_err(|why| {
+            format!(
+                "The files of {} were not read: {why}",
+                repository.full_name()
+            )
+        })
+    }
+
+    /// `readRepositoryFile`: the file at `path` of `repository` - at `commit_sha` when it is a
+    /// commit there that has it, else on `branch` - or none where there is no such file, it is
+    /// a folder, or it is binary.
+    pub async fn code_file(
+        &self,
+        project_id: Uuid,
+        repository: &CodeToolRepository,
+        branch: &str,
+        path: &str,
+        commit_sha: Option<&str>,
+    ) -> Result<Option<CodeFile>, String> {
+        let mut reader = self.code_tool_reader(project_id, repository).await?;
+        if let Some(sha) = commit_sha {
+            match reader.file_text(sha, path).await {
+                Ok(Some(content)) => {
+                    return Ok(Some(CodeFile {
+                        content,
+                        reference: sha.to_string(),
+                    }))
+                }
+                Ok(None) => {}
+                Err(why) => {
+                    tracing::debug!(%why, "a file was not read at its commit; reading it on its branch");
+                }
+            }
+        }
+        let read = reader
+            .file_text(branch, path)
+            .await
+            .map_err(|why| format!("{path} of {} was not read: {why}", repository.full_name()))?;
+        Ok(read.map(|content| CodeFile {
+            content,
+            reference: branch.to_string(),
+        }))
+    }
+
     async fn github_reader(
         &self,
         project_id: Uuid,
@@ -213,6 +300,19 @@ impl HostReader<'_> {
         match &mut self.host {
             Host::GitHub(reader) => reader.has_branch(name).await.map_err(not_read),
             Host::Connection(api) => api.has_branch(name).await.map_err(not_read),
+        }
+    }
+
+    /// The text of the file at `path` on `reference`, a branch or a commit (`getFileContent`):
+    /// none when there is no such file, it is a folder, or it is binary.
+    pub(crate) async fn file_text(
+        &mut self,
+        reference: &str,
+        path: &str,
+    ) -> Result<Option<String>, NotRead> {
+        match &mut self.host {
+            Host::GitHub(reader) => reader.file_text(reference, path).await.map_err(not_read),
+            Host::Connection(api) => api.file_text(reference, path).await.map_err(not_read),
         }
     }
 
