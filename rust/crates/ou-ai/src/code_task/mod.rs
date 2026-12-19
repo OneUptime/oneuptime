@@ -44,8 +44,9 @@ pub(crate) mod present;
 pub(crate) mod pull_requests;
 pub mod readiness;
 pub(crate) mod reads;
-mod revert;
+pub(crate) mod revert;
 mod round_two;
+pub use round_two::AutomaticRoundTwo;
 mod routes;
 pub(crate) mod runner;
 mod runners;
@@ -90,7 +91,8 @@ use crate::code_fix::live::CodeTaskLive;
 use crate::code_fix::pull_request_opener::CodeHosts;
 use crate::store::{LlmProviderStore, ProjectAiStore};
 use crate::usage::AiUsage;
-pub use host::RepositoryReaders;
+pub use host::{CodeFile, RepositoryReaders, Tree};
+pub use source_links::match_frame_to_repository_path;
 use telemetry::TelemetryReads;
 
 pub use access::{
@@ -367,6 +369,27 @@ impl CodeTaskApiState {
         resource: ou_code_host::declared_code::DeclaredResource<'_>,
     ) -> Result<Vec<ou_code_host::declared_code::DeclaredCodeOwnerCandidate>, DbError> {
         declared_code_owner::find_candidates(self, project_id, declared, resource).await
+    }
+
+    /// The second round OneUptime starts on its own for the fix `pull_request_id`, newly
+    /// regressed in production, when the project opted in for its lane
+    /// (`FixRegressionFollowUp.triggerAutomaticRound2Fix`): what it did, and why not when it
+    /// did not. Never failing.
+    pub async fn start_automatic_round_two(
+        &self,
+        project_llm: &dyn crate::ProjectLlm,
+        project_id: Uuid,
+        pull_request_id: Uuid,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> round_two::AutomaticRoundTwo {
+        round_two::trigger_automatic_round_two_fix(
+            self,
+            project_llm,
+            project_id,
+            pull_request_id,
+            now,
+        )
+        .await
     }
 
     /// Starts a task in Code for `props` in the repository `repository_id`, asking `message`,

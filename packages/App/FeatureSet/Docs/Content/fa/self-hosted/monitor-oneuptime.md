@@ -397,7 +397,7 @@ PostgreSQL، ClickHouse و Valkey خود OneUptime. `db.system.name` پایگا�
 
 ### Valkey، کش‌ها و قفل‌ها
 
-This release records the reconnections to Valkey and whether it is connected, the lookups of the cache every server shares, and the locks and permits, and not yet the in-memory caches' lookups and `oneuptime.cache.eviction.count`. `oneuptime.cache.rule_set.generation.count` stays empty: a Rust server keeps no project's rules between the incidents and alerts it creates, reading them each time, so no generation of them starts.
+این نسخه اتصال‌های دوباره به Valkey و وصل بودن یا نبودن به آن، جستجوهای کشی که همهٔ سرورها در آن شریک‌اند، و قفل‌ها و مجوزها را ثبت می‌کند، و هنوز جستجوهای کش‌های درون‌حافظه‌ای و `oneuptime.cache.eviction.count` را ثبت نمی‌کند. `oneuptime.cache.rule_set.generation.count` خالی می‌ماند: یک سرور Rust قواعد هیچ پروژه‌ای را میان حادثه‌ها و هشدارهایی که می‌سازد نگه نمی‌دارد و هر بار آن‌ها را می‌خواند، پس هیچ نسلی از آن‌ها آغاز نمی‌شود.
 
 | متریک | نوع | واحد | ویژگی‌ها | آنچه می‌سنجد |
 | --- | --- | --- | --- | --- |

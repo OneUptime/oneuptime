@@ -461,7 +461,11 @@ fn web_pki_roots_and(extra: Vec<CertificateDer<'static>>) -> Arc<RootCertStore> 
 }
 
 /// Per-request TLS options matching Node's `https.Agent` TLS configuration.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+///
+/// Its `Debug` says which certificates and keys it holds - how many, or whether there is one -
+/// and never what they are: a client's private key, a PKCS#12 bundle and a passphrase stay out
+/// of every log that formats it, and so out of a [`crate::client::PinnedRequest`]'s.
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct TlsOptions {
     /// Custom root CA certificate PEM bundle(s) (`ca`). When `Some`, replaces
     /// the default root store (an empty or unparsable bundle trusts nothing).
@@ -490,6 +494,30 @@ pub struct TlsOptions {
     /// `Some(name)` overrides the TLS server name and certificate identity check
     /// while keeping SSRF validation and pinned IP dialing on the original URL.
     pub servername: Option<String>,
+}
+
+impl std::fmt::Debug for TlsOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let alpn: Vec<String> = self
+            .alpn_protocols
+            .iter()
+            .map(|protocol| String::from_utf8_lossy(protocol).into_owned())
+            .collect();
+        f.debug_struct("TlsOptions")
+            .field("ca_pems", &self.ca_pems.as_ref().map(Vec::len))
+            .field("cert_pems", &self.cert_pems.len())
+            .field("key_pems", &self.key_pems.len())
+            .field("pfx", &self.pfx.is_some())
+            .field("passphrase", &self.passphrase.is_some())
+            .field("ciphers", &self.ciphers)
+            .field("min_version", &self.min_version)
+            .field("max_version", &self.max_version)
+            .field("secure_protocol", &self.secure_protocol)
+            .field("honor_cipher_order", &self.honor_cipher_order)
+            .field("alpn_protocols", &alpn)
+            .field("servername", &self.servername)
+            .finish()
+    }
 }
 
 /// The TLS config of a client of its own that trusts `roots` and applies
@@ -1401,5 +1429,69 @@ mod tests {
             );
             assert!(!cfg.enable_sni);
         }
+    }
+
+    /// Formatting the options, alone or in a pinned request, names how many certificates and keys
+    /// they hold and never what any of them is (#15126).
+    #[test]
+    fn debug_never_prints_a_key_a_bundle_or_a_passphrase() {
+        let key = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-----END PRIVATE KEY-----";
+        let certificate =
+            "-----BEGIN CERTIFICATE-----\nMIIDazCCAlOgAwIBAgIUCERTCERT\n-----END CERTIFICATE-----";
+        let options = TlsOptions {
+            ca_pems: Some(vec![certificate.to_string(), certificate.to_string()]),
+            cert_pems: vec![certificate.to_string()],
+            key_pems: vec![key.to_string()],
+            pfx: Some(b"PFXBUNDLEBYTES".to_vec()),
+            passphrase: Some("correct-horse-battery".to_string()),
+            ciphers: Some("TLS_AES_128_GCM_SHA256".to_string()),
+            min_version: Some("TLSv1.2".to_string()),
+            alpn_protocols: vec![b"h2".to_vec()],
+            servername: Some("api.example.com".to_string()),
+            ..TlsOptions::default()
+        };
+        let request = crate::client::PinnedRequest {
+            method: http::Method::GET,
+            url: "https://api.example.com/",
+            resolved_ips: Vec::new(),
+            headers: http::HeaderMap::new(),
+            body: None,
+            certificate_check: CertificateCheck::default(),
+            tls_options: options.clone(),
+        };
+        let compact = [format!("{options:?}"), format!("{request:?}")];
+        let pretty = format!("{options:#?}");
+        for printed in compact.iter().chain([&pretty]) {
+            for secret in [
+                "PRIVATE KEY",
+                "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC",
+                "MIIDazCCAlOgAwIBAgIUCERTCERT",
+                "PFXBUNDLEBYTES",
+                "80, 70, 88",
+                "correct-horse-battery",
+            ] {
+                assert!(!printed.contains(secret), "{secret} in {printed}");
+            }
+        }
+        for printed in &compact {
+            for said in [
+                "ca_pems: Some(2)",
+                "cert_pems: 1",
+                "key_pems: 1",
+                "pfx: true",
+                "passphrase: true",
+                "ciphers: Some(\"TLS_AES_128_GCM_SHA256\")",
+                "min_version: Some(\"TLSv1.2\")",
+                "alpn_protocols: [\"h2\"]",
+                "servername: Some(\"api.example.com\")",
+            ] {
+                assert!(printed.contains(said), "{said} not in {printed}");
+            }
+        }
+        let none = format!("{:?}", TlsOptions::default());
+        assert!(
+            none.contains("ca_pems: None") && none.contains("pfx: false"),
+            "{none}"
+        );
     }
 }

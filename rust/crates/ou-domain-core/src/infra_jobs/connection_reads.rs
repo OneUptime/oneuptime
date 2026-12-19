@@ -12,14 +12,15 @@ use crate::cloud_costs::accounts::{
 };
 use crate::cloud_costs::lane::{run_costs, CostLane};
 use crate::cloud_costs::records::ReadBudget;
-use crate::cloud_parity::{normalize_cloud_provider, read_cloud_added_metrics};
+use crate::cloud_parity::{normalize_cloud_provider, read_cloud_added_metrics, CloudAddedMetric};
 use crate::cloud_reads::aws_read::{
     read_aws, AwsReadAsk, CloudReadResult, CLOUD_READ_MAX_DURATION, CLOUD_READ_MAX_REQUESTS,
 };
 use crate::cloud_reads::azure_read::{is_read_type, load_known, read_subscriptions, AzureReadAsk};
+use crate::cloud_reads::changes::ChangeSink;
 use crate::cloud_reads::gcp_read::{read_projects, GcpReadAsk};
 use crate::cloud_reads::lanes::{
-    run_inventory, InventoryLaneOutcome, LaneAsk, CLOUD_READ_DEADLINE,
+    run_changes, run_inventory, InventoryLaneOutcome, LaneAsk, CLOUD_READ_DEADLINE,
 };
 use crate::cloud_reads::readings;
 use crate::cloud_reads::resource_sync::{self, load_held, resource_budget_warning, SyncResult};
@@ -697,6 +698,29 @@ struct AwsRead {
     synced: SyncResult,
 }
 
+/// What a read keeps reading of a deprecated metric for what still reads it
+/// (`CloudConnectionPullRunner.findRetiredReads`): none for a provider that reads neither; a
+/// lookup that fails reads none this time, and is logged - the read itself goes on.
+async fn find_retired_reads(
+    pool: &PgPool,
+    project_id: Uuid,
+    provider: Option<&str>,
+    now: DateTime<Utc>,
+) -> Vec<CloudAddedMetric> {
+    match crate::retired_cloud_metrics::project_reads::shared()
+        .find(pool, project_id, provider, now)
+        .await
+    {
+        Ok(reads) => reads,
+        Err(error) => {
+            tracing::error!(
+                "CloudConnectionPullRunner: could not tell which deprecated metrics project {project_id} still reads: {error}"
+            );
+            Vec::new()
+        }
+    }
+}
+
 /// The read itself: the connection's service, its resources, the account's metrics, the
 /// resources kept, and the metrics handed to the ingest. A refused credential, or metrics the
 /// ingest would not take, fail it - the read state is then kept as it was, so the next read
@@ -724,8 +748,11 @@ async fn run_aws_read(
         .map_err(|error| store_failure("The connection's resources could not be read", error))?;
     let budget = ReadBudget::new(CLOUD_READ_MAX_REQUESTS, CLOUD_READ_MAX_DURATION);
     let state = pull_state_of(connection.row);
-    // What people added to the reads, beyond the key metrics.
-    let added_metrics = read_cloud_added_metrics(
+    let provider = normalize_cloud_provider(connection.provider);
+    // What people added to the reads, beyond the key metrics - and a deprecated metric a monitor
+    // or a chart of the project still reads, of the resources it reads, as an addition of its
+    // own until it is moved (`CloudRetiredMetricReads`, #9739's gap).
+    let mut added_metrics = read_cloud_added_metrics(
         connection
             .row
             .try_get::<Option<Value>, _>("addedMetrics")
@@ -733,7 +760,7 @@ async fn run_aws_read(
             .flatten()
             .as_ref(),
     );
-    let provider = normalize_cloud_provider(connection.provider);
+    added_metrics.extend(find_retired_reads(pool, connection.project_id, provider, now).await);
     let read = if provider == Some("gcp") {
         read_projects(GcpReadAsk {
             clouds,
@@ -743,6 +770,7 @@ async fn run_aws_read(
             connection_id: &connection_key,
             now,
             budget: &budget,
+            added_metrics: &added_metrics,
         })
         .await?
     } else if provider == Some("azure") {
@@ -900,6 +928,22 @@ async fn read_resources_connection(
         warnings.push(resource_budget_warning());
     }
 
+    // What changed, after the inventory: a just-listed resource is matched.
+    let sink = ChangeSink {
+        pool,
+        claims: reading.deps.claims.as_deref(),
+        clickhouse: reading.deps.clickhouse.as_ref(),
+    };
+    let changes = match run_changes(&lane, &sink, &mut state).await {
+        Ok(changes) => changes,
+        Err(error) => {
+            let kind = failure_kind_word(error.kind);
+            record_failed_read(pool, connection, &error.message, kind, started, now).await?;
+            return Ok(());
+        }
+    };
+    warnings.extend(changes.warnings.iter().cloned());
+
     keep_read_accounts(pool, reading, connection, &read, &synced, &inventory, now).await;
 
     // What the accounts cost, on its own slower beat, once the accounts are known.
@@ -959,7 +1003,7 @@ async fn read_resources_connection(
         "archivedResources": synced.archived_resources
             + listed.map_or(0, |listed| listed.archived_resources),
         "pointsWritten": read.points_written,
-        "changesRecorded": 0,
+        "changesRecorded": changes.recorded,
         "requestCount": read.request_count,
         "warnings": warnings,
         "durationMs": u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),

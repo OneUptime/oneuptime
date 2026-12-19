@@ -9,6 +9,7 @@
 mod baseline;
 mod change_details;
 mod changes;
+mod code;
 mod feature_flags;
 mod gates;
 mod harness;
