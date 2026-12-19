@@ -336,6 +336,7 @@ async fn each_incident_and_alert_created_is_counted_by_who_created_it() -> TestR
         &service,
         "Alert",
         json!({
+            "projectId": PROJECT,
             "title": "Checkout is slow",
             "alertSeverityId": ALERT_SEVERITY,
             "monitorId": monitor.to_string(),
