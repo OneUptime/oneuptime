@@ -49,12 +49,15 @@ const LATER_SHA: &str = "ffeeddccbbaa99887766554433221100ffeeddcc";
 const EARLIER_SHA: &str = "0011223344556677889900aabbccddeeff001122";
 
 /// The tables the checks read.
-const CLICKHOUSE_TABLES: [&str; 5] = [
+const CLICKHOUSE_TABLES: [&str; 8] = [
     "ChangeEventV1",
     "ExceptionItemV3",
     "SpanItemV3",
     "LogItemV3",
     "SloHistory",
+    "MetricItemV3",
+    "KubernetesCostAllocationV1",
+    "CloudCostV1",
 ];
 
 fn precise(at: DateTime<Utc>) -> String {
@@ -2422,6 +2425,495 @@ async fn an_error_patterns_fix_is_regressed_while_its_lines_keep_coming_and_a_ra
         (
             Some("Unverifiable"),
             Some("The error log pattern appeared 2 times in the 7 days before the fix merged: too rarely to compare after deploy.")
+        )
+    );
+    Ok(())
+}
+
+impl Harness {
+    /// One gauge point of the checkout service's metric `name` at each of `times`, the i-th
+    /// with the attributes `attributes(i)`.
+    async fn gauge_points(
+        &self,
+        name: &str,
+        times: &[DateTime<Utc>],
+        attributes: impl Fn(usize) -> Value,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let lines: String = times
+            .iter()
+            .enumerate()
+            .map(|(index, time)| {
+                format!(
+                    "{}\n",
+                    json!({
+                        "_id": Uuid::new_v4().to_string(),
+                        "projectId": self.project_id.to_string(),
+                        "primaryEntityId": self.service_id.to_string(),
+                        "primaryEntityType": "Service",
+                        "name": name,
+                        "time": precise(*time),
+                        "timeUnixNano": time.timestamp_nanos_opt().unwrap_or_default(),
+                        "metricPointType": "Gauge",
+                        "value": 1.0,
+                        "attributes": attributes(index),
+                        "entityKeys": [],
+                        "retentionDate": to_the_second(*time + Duration::days(30)),
+                        "createdAt": to_the_second(*time),
+                    })
+                )
+            })
+            .collect();
+        self.clickhouse
+            .insert_json_each_row_bytes("MetricItemV3Local", lines.as_bytes())
+            .await?;
+        Ok(())
+    }
+
+    /// A merged fix of the metric insight of `insight_type` with `evidence`, watched for its
+    /// metrics.
+    async fn metric_fix(
+        &self,
+        insight_type: &str,
+        evidence: Value,
+        merged_ago: Duration,
+    ) -> Result<(Uuid, Uuid), Box<dyn std::error::Error>> {
+        let insight_id = self.insight(insight_type, evidence).await?;
+        let run_id = self.run("CodeRequest", None, Some(insight_id)).await?;
+        let fix_id = self
+            .merged_fix(
+                Some(run_id),
+                merged_ago,
+                Some("MetricHealth"),
+                Some(FIX_SHA),
+            )
+            .await?;
+        Ok((fix_id, insight_id))
+    }
+}
+
+/// A high-cardinality attribute's fix, watched over equal days: its distinct values in the day
+/// before the merge against the latest day since the deploy - a day earlier still full of them
+/// is not read - fallen by half is verified and resolves the insight.
+#[tokio::test]
+async fn a_high_cardinality_attributes_fix_is_verified_when_its_latest_day_has_half_the_values(
+) -> TestResult {
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    let now = Utc::now();
+    let merged_ago = Duration::days(3);
+    let merged_at = now - merged_ago;
+    let (fix_id, insight_id) = h
+        .metric_fix(
+            "MetricHighCardinality",
+            json!({ "metric": {
+                "kind": "HighCardinality", "serviceId": h.service_id.to_string(),
+                "shape": "Attribute", "metricName": "orders.count", "attributeKey": "user.id",
+            } }),
+            merged_ago,
+        )
+        .await?;
+    // The day before the merge: 200 points, each of its own user. The week before that is not
+    // the baseline's.
+    h.gauge_points(
+        "orders.count",
+        &spread(merged_at, 1, 200),
+        |index| json!({ "user.id": format!("user-{index}"), "region": "eu" }),
+    )
+    .await?;
+    h.gauge_points(
+        "orders.count",
+        &spread(merged_at - Duration::days(1), 5, 300),
+        |index| json!({ "user.id": format!("old-{index}") }),
+    )
+    .await?;
+    let deployed_at = merged_at + Duration::hours(1);
+    h.change(
+        deployed_at,
+        Some(h.service_id),
+        json!({ "vcs.ref.head.revision": FIX_SHA, "service.version": "2.3.2" }),
+    )
+    .await?;
+    // Since the deploy, before the latest day: 300 users still. The latest day: 150 points of
+    // 10 users.
+    h.gauge_points(
+        "orders.count",
+        &spread(now - Duration::hours(26), 1, 300),
+        |index| json!({ "user.id": format!("late-{index}") }),
+    )
+    .await?;
+    h.gauge_points(
+        "orders.count",
+        &spread(now, 1, 150),
+        |index| json!({ "user.id": format!("user-{}", index % 10) }),
+    )
+    .await?;
+
+    let report = h.verify(&h.verifier()).await?;
+    assert_eq!((report.checked, report.failed), (1, 0), "{report:?}");
+    let row = h.fix_row(fix_id).await?;
+    assert_eq!(
+        row.production_status.as_deref(),
+        Some("Verified"),
+        "{row:?}"
+    );
+    let summary = row.production_summary.unwrap_or_default();
+    assert!(
+        summary.starts_with(
+            "Attribute \"user.id\" on metric \"orders.count\" fell from 200 to 10 distinct values in the "
+        ) && summary.ends_with(" since version 2.3.2 shipped the fix."),
+        "{summary}"
+    );
+    let baseline = row.baseline.unwrap_or_default();
+    let kept = &baseline["metricHealth"];
+    assert_eq!(kept["kind"], json!("HighCardinalityAttribute"));
+    assert_eq!(kept["metricName"], json!("orders.count"));
+    assert_eq!(kept["attributeKey"], json!("user.id"));
+    assert_eq!(kept["baselineValue"], json!(200.0));
+    assert_eq!(kept["sampleCount"], json!(200.0));
+    assert_eq!(kept["insightId"], json!(insight_id.to_string()));
+    assert_eq!(h.insight_status(insight_id).await?, "Resolved");
+    Ok(())
+}
+
+/// A missing request metrics fix, watched by the service's spans: spans arriving since the
+/// deploy with no request metric among its metrics is regressed and reopens the insight; a
+/// service that handled too little before the merge cannot be told about.
+#[tokio::test]
+async fn a_missing_request_metrics_fix_is_regressed_while_spans_arrive_without_them() -> TestResult
+{
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    let now = Utc::now();
+    let merged_ago = Duration::days(3);
+    let merged_at = now - merged_ago;
+    let service = h.service_id.to_string();
+    let (fix_id, insight_id) = h
+        .metric_fix(
+            "MetricMissingRequestMetrics",
+            json!({ "metric": { "kind": "MissingRequestMetrics", "serviceId": service } }),
+            merged_ago,
+        )
+        .await?;
+    h.spans("GET /orders", merged_at - Duration::days(2), 150, 0)
+        .await?;
+    let deployed_at = merged_at + Duration::hours(1);
+    h.change(
+        deployed_at,
+        Some(h.service_id),
+        json!({ "vcs.ref.head.revision": FIX_SHA, "service.version": "2.3.2" }),
+    )
+    .await?;
+    h.spans("GET /orders", now - Duration::hours(12), 120, 0)
+        .await?;
+    // A metric since, but no request metric.
+    h.gauge_points(
+        "process.cpu.utilization",
+        &spread(now, 1, 20),
+        |_| json!({}),
+    )
+    .await?;
+
+    let report = h.verify(&h.verifier()).await?;
+    assert_eq!((report.checked, report.failed), (1, 0), "{report:?}");
+    let row = h.fix_row(fix_id).await?;
+    assert_eq!(
+        row.production_status.as_deref(),
+        Some("Regressed"),
+        "{row:?}"
+    );
+    let summary = row.production_summary.unwrap_or_default();
+    assert!(
+        summary.starts_with("The service handled 120 spans in the ")
+            && summary.ends_with(
+                " since version 2.3.2 shipped the fix with no request metrics arriving, so the fix did not emit them."
+            ),
+        "{summary}"
+    );
+    assert_eq!(
+        row.baseline.unwrap_or_default()["metricHealth"]["sampleCount"],
+        json!(150.0)
+    );
+    assert_eq!(h.insight_status(insight_id).await?, "ActionRequired");
+    Ok(())
+}
+
+/// An outside pull request registered for a metric check must name what its kind needs, and
+/// an insight that is not a metric problem cannot be verified.
+#[tokio::test]
+async fn a_metric_fix_that_names_nothing_to_measure_cannot_be_verified() -> TestResult {
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    let merged_ago = Duration::days(3);
+    let (not_metric, _) = h
+        .metric_fix(
+            "LogErrorPattern",
+            json!({ "metric": { "serviceId": h.service_id.to_string() } }),
+            merged_ago,
+        )
+        .await?;
+    let (no_key, _) = h
+        .metric_fix(
+            "MetricHighCardinality",
+            json!({ "metric": {
+                "kind": "HighCardinality", "serviceId": h.service_id.to_string(),
+                "shape": "Attribute", "metricName": "orders.count",
+            } }),
+            merged_ago,
+        )
+        .await?;
+
+    let report = h.verify(&h.verifier()).await?;
+    assert_eq!((report.checked, report.failed), (2, 0), "{report:?}");
+    let row = h.fix_row(not_metric).await?;
+    assert_eq!(
+        (
+            row.production_status.as_deref(),
+            row.production_summary.as_deref()
+        ),
+        (
+            Some("Unverifiable"),
+            Some(
+                "The insight this fix was opened for is not a metric problem that can be verified."
+            )
+        )
+    );
+    let row = h.fix_row(no_key).await?;
+    assert_eq!(
+        (row.production_status.as_deref(), row.production_summary.as_deref()),
+        (
+            Some("Unverifiable"),
+            Some("The high-cardinality insight names no metric or attribute key to watch in production.")
+        )
+    );
+    Ok(())
+}
+
+impl Harness {
+    /// A right-sizing fix of the shop's checkout-api workload, linked to the checkout service,
+    /// merged `merged_ago` ago.
+    async fn cost_fix(&self, merged_ago: Duration) -> Result<Uuid, Box<dyn std::error::Error>> {
+        let run_id = self.run("FixCostOptimization", None, None).await?;
+        sqlx::query(r#"UPDATE "AIRun" SET "taskContext" = $2 WHERE "_id" = $1"#)
+            .bind(run_id)
+            .bind(json!({ "costOptimizationFix": {
+                "targetKind": "KubernetesWorkload",
+                "title": "Right-size checkout-api",
+                "request": "Lower checkout-api's CPU request to 1 core.",
+                "resourceName": "checkout-api",
+                "clusterName": "prod",
+                "namespace": "shop",
+                "controllerKind": "Deployment",
+                "controllerName": "checkout-api",
+                "containerName": "api",
+                "serviceId": self.service_id.to_string(),
+                "sizing": { "currentCpuCores": 2, "recommendedCpuCores": 1 },
+                "expectedSavingsPercent": 40,
+            } }))
+            .execute(&self.pool)
+            .await?;
+        self.merged_fix(
+            Some(run_id),
+            merged_ago,
+            Some("CostOptimization"),
+            Some(FIX_SHA),
+        )
+        .await
+    }
+
+    /// One hour's cost allocation of shop/checkout-api's api container at each of `times`,
+    /// requesting `cpu` cores and costing `cost`.
+    async fn allocations(
+        &self,
+        times: &[DateTime<Utc>],
+        cpu: f64,
+        cost: f64,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let lines: String = times
+            .iter()
+            .map(|time| {
+                format!(
+                    "{}\n",
+                    json!({
+                        "_id": Uuid::new_v4().to_string(),
+                        "projectId": self.project_id.to_string(),
+                        "kubernetesClusterId": "",
+                        "clusterName": "prod",
+                        "windowStart": precise(*time),
+                        "windowEnd": precise(*time + Duration::hours(1)),
+                        "namespace": "shop",
+                        "controllerKind": "Deployment",
+                        "controllerName": "checkout-api",
+                        "podName": "checkout-api-7d9f-x2",
+                        "containerName": "api",
+                        "cpuCoreRequestAverage": cpu,
+                        "cpuCost": cost,
+                        "ramCost": 0.0,
+                        "totalCost": cost,
+                        "currency": "USD",
+                        "isCostAdjustment": false,
+                        "retentionDate": to_the_second(*time + Duration::days(30)),
+                        "createdAt": to_the_second(*time),
+                    })
+                )
+            })
+            .collect();
+        self.clickhouse
+            .insert_json_each_row_bytes("KubernetesCostAllocationV1Local", lines.as_bytes())
+            .await?;
+        Ok(())
+    }
+
+    /// A log line of the checkout service's api container saying it was OOMKilled, at each of
+    /// `times`.
+    async fn oom_killed(&self, times: &[DateTime<Utc>]) -> Result<(), Box<dyn std::error::Error>> {
+        let lines: String = times
+            .iter()
+            .map(|time| {
+                format!(
+                    "{}\n",
+                    json!({
+                        "_id": Uuid::new_v4().to_string(),
+                        "projectId": self.project_id.to_string(),
+                        "primaryEntityId": self.service_id.to_string(),
+                        "primaryEntityType": "OpenTelemetry",
+                        "time": precise(*time),
+                        "timeUnixNano": time.timestamp_nanos_opt().unwrap_or_default(),
+                        "severityText": "Error",
+                        "body": "Container api in pod checkout-api-7d9f-x2 was OOMKilled",
+                        "attributes": {
+                            "resource.k8s.namespace.name": "shop",
+                            "resource.k8s.container.name": "api",
+                        },
+                        "retentionDate": to_the_second(*time + Duration::days(30)),
+                        "createdAt": to_the_second(*time),
+                    })
+                )
+            })
+            .collect();
+        self.clickhouse
+            .insert_json_each_row_bytes("LogItemV3Local", lines.as_bytes())
+            .await?;
+        Ok(())
+    }
+}
+
+/// A right-sizing fix, watched by its workload's cost: cheaper since the deploy by more than
+/// the 10% it needs, with no OOMKill and its service's p99 as it was, is verified - its baseline
+/// kept as Node keeps it.
+#[tokio::test]
+async fn a_right_sizing_is_verified_when_its_workload_costs_less_and_nothing_broke() -> TestResult {
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    let now = Utc::now();
+    let merged_ago = Duration::days(3);
+    let merged_at = now - merged_ago;
+    let fix_id = h.cost_fix(merged_ago).await?;
+    // The week before the merge: 48 hours of 2 cores at $1 an hour.
+    h.allocations(&spread(merged_at, 7, 48), 2.0, 1.0).await?;
+    h.spans("GET /checkout", merged_at - Duration::days(2), 100, 0)
+        .await?;
+    h.change(
+        merged_at + Duration::hours(1),
+        Some(h.service_id),
+        json!({ "vcs.ref.head.revision": FIX_SHA, "service.version": "2.3.2" }),
+    )
+    .await?;
+    // Since: 1 core, at $0.60 an hour; the p99 as it was.
+    h.allocations(&spread(now, 2, 24), 1.0, 0.6).await?;
+    h.spans("GET /checkout", now - Duration::hours(12), 100, 0)
+        .await?;
+
+    let report = h.verify(&h.verifier()).await?;
+    assert_eq!((report.checked, report.failed), (1, 0), "{report:?}");
+    let row = h.fix_row(fix_id).await?;
+    assert_eq!(
+        row.production_status.as_deref(),
+        Some("Verified"),
+        "{row:?}"
+    );
+    let summary = row.production_summary.unwrap_or_default();
+    assert!(
+        summary.starts_with("Verified savings for \"shop/checkout-api (api)\": monthly cost fell ")
+            && summary.contains(" since version 2.3.2 shipped the right-sizing change, ")
+            && summary
+                .ends_with(", with zero OOMKills and no CPU throttling or p99 latency regression."),
+        "{summary}"
+    );
+    let baseline = row.baseline.unwrap_or_default();
+    let kept = &baseline["costOptimization"];
+    assert_eq!(kept["kind"], json!("KubernetesWorkload"));
+    assert_eq!(kept["targetName"], json!("checkout-api"));
+    assert_eq!(kept["namespace"], json!("shop"));
+    assert_eq!(kept["containerName"], json!("api"));
+    assert_eq!(kept["serviceId"], json!(h.service_id.to_string()));
+    assert_eq!(kept["expectedSavingsPercent"], json!(40.0));
+    assert_eq!(kept["costSampleCount"], json!(48.0));
+    assert_eq!(kept["baselineCpuRequestCores"], json!(2.0));
+    assert_eq!(kept["baselineOomKillCount"], json!(0.0));
+    assert_eq!(kept["baselineLatencySpanCount"], json!(100.0));
+    // 48 dollars over the week's 168 hours, over a month's 730.
+    let monthly = kept["baselineMonthlyCostUsd"].as_f64().unwrap_or_default();
+    assert!((monthly - 48.0 * 730.0 / 168.0).abs() < 1e-6, "{monthly}");
+    Ok(())
+}
+
+/// A cheaper workload that is OOMKilled since the deploy is regressed, its OOMKills told
+/// first; a task that carries no right-sizing context cannot be verified.
+#[tokio::test]
+async fn a_right_sizing_whose_workload_is_oomkilled_is_regressed_and_one_without_a_target_cannot_be_told(
+) -> TestResult {
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    let now = Utc::now();
+    let merged_ago = Duration::days(3);
+    let merged_at = now - merged_ago;
+    let fix_id = h.cost_fix(merged_ago).await?;
+    let bare_run = h.run("FixCostOptimization", None, None).await?;
+    let bare = h
+        .merged_fix(
+            Some(bare_run),
+            merged_ago,
+            Some("CostOptimization"),
+            Some(FIX_SHA),
+        )
+        .await?;
+    h.allocations(&spread(merged_at, 7, 48), 2.0, 1.0).await?;
+    h.change(
+        merged_at + Duration::hours(1),
+        Some(h.service_id),
+        json!({ "vcs.ref.head.revision": FIX_SHA, "service.version": "2.3.2" }),
+    )
+    .await?;
+    h.allocations(&spread(now, 2, 24), 1.0, 0.6).await?;
+    h.oom_killed(&[now - Duration::hours(30), now - Duration::hours(6)])
+        .await?;
+
+    let report = h.verify(&h.verifier()).await?;
+    assert_eq!((report.checked, report.failed), (2, 0), "{report:?}");
+    let row = h.fix_row(fix_id).await?;
+    assert_eq!(
+        row.production_status.as_deref(),
+        Some("Regressed"),
+        "{row:?}"
+    );
+    let summary = row.production_summary.unwrap_or_default();
+    assert!(
+        summary.starts_with(
+            "Reliability guardrail regressed for \"shop/checkout-api (api)\" after version 2.3.2 shipped the right-sizing change: 2 OOMKills observed after deploy (against 0 before merge). (Monthly cost fell "
+        ),
+        "{summary}"
+    );
+    let row = h.fix_row(bare).await?;
+    assert_eq!(
+        (row.production_status.as_deref(), row.production_summary.as_deref()),
+        (
+            Some("Unverifiable"),
+            Some("The task that opened this right-sizing PR carries no cost optimization target context, so realized savings cannot be verified.")
         )
     );
     Ok(())

@@ -352,8 +352,12 @@ pub async fn start_with_auth(
     )
     .with_known_keys(known_keys, key_secrets.clone());
 
-    let workflow_engine =
-        crate::workflow::engine_with_env(&composition.datastores, &composition.database, env);
+    let workflow_engine = crate::workflow::engine_with_env(
+        &composition.datastores,
+        &composition.database,
+        &composition.config,
+        env,
+    );
     let workflow_executor = Arc::new(WorkflowJobExecutor::new(workflow_engine));
 
     let runbook_limits: Arc<dyn RateLimitStore> = Arc::new(CacheRateLimitStore::new(app_cache));
