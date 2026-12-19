@@ -40,6 +40,7 @@ pub mod metric_catalog;
 pub mod metric_rows;
 pub mod mobile_app_telemetry;
 pub mod oldest_key_map;
+pub mod openstack_log_defaults;
 pub mod otlp_codec;
 pub mod otlp_grpc;
 pub mod otlp_http;

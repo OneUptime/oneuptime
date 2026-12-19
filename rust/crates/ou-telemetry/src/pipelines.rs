@@ -6,6 +6,7 @@
 //! `O(n)` runtime immune to catastrophic backtracking even on 16 MiB single-line
 //! log payloads.
 
+use crate::openstack_log_defaults::{OPENSTACK_DEFAULTS_NAME_PREFIX, OPENSTACK_DEFAULT_DROP_FILTERS};
 use crate::otlp_codec::{
     compute_is_entry_span, format_ch_datetime, LogItemV3, MetricItemV3, ScrubRuleValueCountV1,
     SpanItemV3,
@@ -571,16 +572,14 @@ pub struct CompiledDropFilter {
     pub keeps_security_events_lines: bool,
 }
 
-const OPENSTACK_DEFAULT_QUERIES: &[&str] = &[
-    "openstack.log.level = 'DEBUG'",
-    "openstack.log.noise = 'health-check'",
-    "openstack.event.importance = 'routine'",
-];
-
-/// Returns `true` when `rule` matches one of OneUptime's default OpenStack drop filters.
+/// Returns `true` when `rule` matches one of OneUptime's default OpenStack drop filters
+/// ([`crate::openstack_log_defaults::OPENSTACK_DEFAULT_DROP_FILTERS`]): its name and its query.
 pub fn is_openstack_default_drop_filter(rule: &DropFilterRule) -> bool {
     let q = rule.filter_query.trim();
-    rule.name.starts_with("OpenStack: ") && OPENSTACK_DEFAULT_QUERIES.contains(&q)
+    rule.name.starts_with(OPENSTACK_DEFAULTS_NAME_PREFIX)
+        && OPENSTACK_DEFAULT_DROP_FILTERS
+            .iter()
+            .any(|filter| filter.filter_query == q)
 }
 
 /// Fast security-log prefilter detector preserving security-relevant log lines
