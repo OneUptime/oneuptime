@@ -27,12 +27,6 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::Utc;
-use ou_admin::server_setup_backups::{
-    evaluate_backups, read_backup_schedule, read_backup_script_run, read_last_backup,
-    read_restore_drills, restore_checks_json, with_restore_checks, BackupFacts, BackupsCheck,
-    BackupsStatus, BACKUPS_FEATURE,
-};
-use ou_auth::HttpProtocol;
 use ou_base_api::session_token::is_uuid_text;
 use ou_base_api::HEADER_PROJECT_ID;
 use ou_config::EnvSource;
@@ -54,9 +48,6 @@ use ou_notifications::voice_sms::{
     CallAndSmsGatewayClient, CallAndSmsGatewayEvent, GatewayPayloadInput, TelephonyProviderKind,
 };
 use ou_notifications::webhook_address::mask_webhook_address;
-use ou_notifications::workspace_app_health::{
-    summarize, workspace_app_statuses, WorkspaceAppState, WorkspaceAppStatus,
-};
 use ou_wire::{deserialize_value, ObjectType, WireValue, HEADER_TENANT_ID};
 use ou_workers::executors::server_alert_card::{
     destination_from_input, destination_problem, destination_server_problem, destination_to_stored,
@@ -1034,11 +1025,11 @@ fn build_server_channel_status(
 /// Where the server's email, SMS, calls and push stand
 /// (`ServerSendingStatus.getStatusesFrom`), as Settings > Emails and the server
 /// setup checklist both read them.
-struct ServerChannelStatuses {
-    email: Value,
-    sms: Value,
-    call: Value,
-    push: Value,
+pub(crate) struct ServerChannelStatuses {
+    pub(crate) email: Value,
+    pub(crate) sms: Value,
+    pub(crate) call: Value,
+    pub(crate) push: Value,
 }
 
 /// Each of the server's own channels. Whether one is set up follows its
@@ -1046,7 +1037,7 @@ struct ServerChannelStatuses {
 /// it: `email_configured` and `twilio_configured` say whether the server can
 /// send, which a channel set up but refused before it ever sent cannot. That
 /// channel is failing, in the provider's words, never "not set up".
-fn server_channel_statuses(cfg: &GlobalConfigState) -> ServerChannelStatuses {
+pub(crate) fn server_channel_statuses(cfg: &GlobalConfigState) -> ServerChannelStatuses {
     let health = cfg.server_sending_health.as_ref();
     ServerChannelStatuses {
         email: build_server_channel_status(
@@ -1093,9 +1084,20 @@ async fn global_config_sending_status(
         }
         None => None,
     };
+    // The global probes, and how many report (`getGlobalProbesStatus`): none
+    // while there is none, or where they are not read.
+    let global_probes = match state.store.pg_pool() {
+        Some(pool) => crate::setup_checklist::read_global_probes(pool)
+            .await
+            .unwrap_or_else(|err| {
+                tracing::warn!(error = %err, "Could not read the global probes for the sending status.");
+                None
+            }),
+        None => None,
+    };
     Ok(Json(json!({
         "channels": [email, sms, call, push],
-        "globalProbes": Value::Null,
+        "globalProbes": global_probes.map(crate::setup_checklist::GlobalProbesStatus::to_json),
         "health": health,
         "emailConfigured": cfg.email_configured,
         "twilioConfigured": cfg.twilio_configured,
@@ -1270,573 +1272,6 @@ async fn global_config_clear_saved_sign_in_settings(
     Ok(Json(json!({ "peopleCleared": people_cleared })))
 }
 
-/// Allowed admin choice per setup checklist check ID (`SERVER_SETUP_CHECKS`).
-fn allowed_setup_choice(check_id: &str) -> Option<Option<&'static str>> {
-    match check_id {
-        "email"
-        | "https"
-        | "master-admin-two-factor"
-        | "outage-notifications"
-        | "global-runners"
-        | "browser-push"
-        | "slack-and-microsoft-teams"
-        | "ai-provider"
-        | "single-sign-on" => Some(None),
-        "signups" | "sms-and-calls" | "probes" | "update-checks" => Some(Some("skipped")),
-        "backups" => Some(Some("confirmed")),
-        _ => None,
-    }
-}
-
-/// A check's status from where one of the server's channels stands
-/// (`ServerSetupChecklistUtil.channelStatus`).
-fn channel_check_status(channel: &Value) -> &'static str {
-    match channel["state"].as_str() {
-        Some("not-set-up") => "not-set-up",
-        Some("untested") => "untested",
-        Some("failing") => "failing",
-        _ => "done",
-    }
-}
-
-/// The time a failing channel's check says (`getFailingTime`): since when it
-/// fails - or, while it fails because its credentials were refused, when they
-/// were checked (#12949).
-fn failing_time(channel: &Value) -> Value {
-    match channel
-        .get("credentialsCheckedAt")
-        .filter(|at| at.is_string())
-    {
-        Some(checked_at) if channel["isCredentialsRefused"] == json!(true) => checked_at.clone(),
-        _ => channel["failingSince"].clone(),
-    }
-}
-
-/// A channel's status with what takes it, as a check's `channels` hold it.
-fn with_sent_through(channel: &Value, sent_through: Option<&str>) -> Value {
-    let mut channel = channel.clone();
-    if let Some(entry) = channel.as_object_mut() {
-        entry.insert("sentThrough".to_string(), json!(sent_through));
-    }
-    channel
-}
-
-/// What a channel check says beside its status (`ServerSetupChecklistUtil.result`).
-#[derive(Default)]
-struct ChannelCheck {
-    time: Value,
-    sent_through: Option<String>,
-    reason: Option<String>,
-    is_undelivered: bool,
-    is_credentials_refused: bool,
-    channels: Vec<Value>,
-    tests: Vec<&'static str>,
-    /// False when the check's choice would change nothing now: SMS and calls
-    /// once one of them is set up.
-    is_choice_applicable: bool,
-}
-
-/// The email check (`evaluateEmail`): where the server's email stands, with
-/// since when it fails or when it last worked, what takes it, and why it fails
-/// or what its settings miss.
-fn email_check(email: &Value, sent_through: Option<&str>) -> (&'static str, ChannelCheck) {
-    let status = channel_check_status(email);
-    let text = |key: &str| email[key].as_str().map(str::to_string);
-    let check = ChannelCheck {
-        time: if status == "failing" {
-            failing_time(email)
-        } else {
-            email["lastWorkedAt"].clone()
-        },
-        sent_through: sent_through.map(str::to_string),
-        reason: match status {
-            "failing" => text("lastFailure"),
-            "not-set-up" => text("setUpProblem"),
-            _ => None,
-        },
-        is_undelivered: false,
-        is_credentials_refused: email["isCredentialsRefused"] == json!(true),
-        channels: vec![with_sent_through(email, sent_through)],
-        tests: if status == "not-set-up" {
-            Vec::new()
-        } else {
-            vec!["email"]
-        },
-        is_choice_applicable: true,
-    };
-    (status, check)
-}
-
-/// SMS and calls, as one check (`evaluateSmsAndCalls`): each that is set up
-/// has to have worked since its settings were saved. Failing wins, then
-/// untested. Nothing set up is open - unless an admin chose to do without
-/// them, which applies only while nothing is.
-fn sms_and_calls_check(
-    sms: &Value,
-    call: &Value,
-    sent_through: (&str, &str),
-    is_skipped: bool,
-) -> (&'static str, ChannelCheck) {
-    let channels = vec![
-        with_sent_through(sms, Some(sent_through.0)),
-        with_sent_through(call, Some(sent_through.1)),
-    ];
-    let set_up: Vec<&Value> = channels
-        .iter()
-        .filter(|channel| channel["state"] != json!("not-set-up"))
-        .collect();
-    let tests: Vec<&'static str> = set_up
-        .iter()
-        .map(|channel| {
-            if channel["channel"] == json!("sms") {
-                "sms"
-            } else {
-                "call"
-            }
-        })
-        .collect();
-    if set_up.is_empty() {
-        let status = if is_skipped { "skipped" } else { "not-set-up" };
-        return (
-            status,
-            ChannelCheck {
-                channels,
-                is_choice_applicable: true,
-                ..ChannelCheck::default()
-            },
-        );
-    }
-    if let Some(first) = set_up
-        .iter()
-        .find(|channel| channel["state"] == json!("failing"))
-    {
-        let check = ChannelCheck {
-            time: failing_time(first),
-            sent_through: first["sentThrough"].as_str().map(str::to_string),
-            reason: first["lastFailure"].as_str().map(str::to_string),
-            is_undelivered: first["isUndelivered"] == json!(true),
-            is_credentials_refused: first["isCredentialsRefused"] == json!(true),
-            channels: channels.clone(),
-            tests,
-            is_choice_applicable: false,
-        };
-        return ("failing", check);
-    }
-    let is_untested = set_up
-        .iter()
-        .any(|channel| channel["state"] == json!("untested"));
-    (
-        if is_untested { "untested" } else { "done" },
-        ChannelCheck {
-            channels: channels.clone(),
-            tests,
-            is_choice_applicable: false,
-            ..ChannelCheck::default()
-        },
-    )
-}
-
-/// The Slack and Microsoft Teams check (`evaluateWorkspaceApps`): not set
-/// up while neither app is; failing while either is refused, or set up in
-/// part, since the first failure began; done once each that is set up has
-/// worked with the settings it runs with, and not checked yet until then.
-/// Optional: it never brings the Dashboard's card back.
-fn workspace_apps_check(apps: &[WorkspaceAppStatus]) -> (&'static str, ChannelCheck) {
-    let summary = summarize(apps);
-    let status = match summary.state {
-        WorkspaceAppState::NotSetUp => "not-set-up",
-        WorkspaceAppState::Untested => "untested",
-        WorkspaceAppState::Failing => "failing",
-        WorkspaceAppState::Working => "done",
-    };
-    (
-        status,
-        ChannelCheck {
-            time: summary.time.map_or(Value::Null, Value::String),
-            is_choice_applicable: true,
-            ..ChannelCheck::default()
-        },
-    )
-}
-
-/// Builds Node's `ServerSetupChecklistAnswer` (`{ checks, openRequired, isHiddenForReader }`)
-/// from the current `GlobalConfigState`, `CoreDomainConfig`, and reader user ID.
-async fn build_setup_checklist_answer(
-    state: &CoreDomainState,
-    reader_user_id: Option<&str>,
-) -> Result<Value, DomainError> {
-    let cfg = state.store.get_global_config().await?;
-    let raw_choices = cfg
-        .server_setup_choices_raw
-        .as_ref()
-        .and_then(Value::as_object);
-    let choice_entry = |id: &str| -> Option<Value> {
-        if let Some(entry) = raw_choices
-            .and_then(|o| o.get("choices"))
-            .and_then(Value::as_object)
-            .and_then(|m| m.get(id))
-            .and_then(Value::as_object)
-        {
-            if let Some(kind) = entry.get("kind").and_then(Value::as_str) {
-                return Some(json!({
-                    "kind": kind,
-                    "at": entry.get("at").and_then(Value::as_str).unwrap_or("2026-01-01T00:00:00.000Z"),
-                    "byUserId": entry.get("byUserId").and_then(Value::as_str),
-                }));
-            }
-        }
-        cfg.setup_checklist_choices.get(id).map(|kind| {
-            json!({
-                "kind": kind,
-                "at": iso_millis(state.now_ms()).unwrap_or_else(|| "2026-01-01T00:00:00.000Z".to_string()),
-                "byUserId": Value::Null,
-            })
-        })
-    };
-
-    let make_check = |id: &str,
-                      tier: &str,
-                      is_done: bool,
-                      status_override: Option<&str>,
-                      reason: Option<&str>,
-                      tests: Vec<&str>|
-     -> (Value, bool) {
-        let allowed = allowed_setup_choice(id).flatten();
-        let choice = choice_entry(id);
-        let choice_kind = choice
-            .as_ref()
-            .and_then(|c| c.get("kind"))
-            .and_then(Value::as_str);
-        let status = if let Some(ov) = status_override {
-            ov
-        } else if is_done {
-            "done"
-        } else {
-            choice_kind.unwrap_or("not-set-up")
-        };
-        let is_finished = matches!(status, "done" | "skipped" | "confirmed");
-        let row = json!({
-            "id": id,
-            "tier": tier,
-            "status": status,
-            "isFinished": is_finished,
-            "time": Value::Null,
-            "sentThrough": Value::Null,
-            "reason": if is_done { None } else { reason },
-            "channels": [],
-            "choice": choice,
-            "canChoose": if is_done { None } else { allowed },
-            "tests": tests,
-        });
-        (row, is_finished)
-    };
-
-    // Email, and SMS and calls, as their channels stand (`evaluateEmail`,
-    // `evaluateSmsAndCalls`): what Settings > Emails says of them.
-    let statuses = server_channel_statuses(&cfg);
-    let (email_status, email_row) = email_check(&statuses.email, cfg.email_sent_through.as_deref());
-    let is_sms_skipped = choice_entry("sms-and-calls")
-        .as_ref()
-        .and_then(|choice| choice.get("kind"))
-        .and_then(Value::as_str)
-        == Some("skipped");
-    let (sms_status, sms_row) = sms_and_calls_check(
-        &statuses.sms,
-        &statuses.call,
-        (
-            cfg.sms_sent_through.as_deref().unwrap_or("Twilio"),
-            cfg.call_sent_through.as_deref().unwrap_or("Twilio"),
-        ),
-        is_sms_skipped,
-    );
-    // The Slack and Microsoft Teams apps the server runs with, each where it
-    // stands (`evaluateWorkspaceApps`, #12944).
-    let workspace_apps = workspace_app_statuses(
-        &state.config.slack_app,
-        &state.config.microsoft_teams_app,
-        cfg.slack_app_health.as_ref(),
-        cfg.microsoft_teams_app_health.as_ref(),
-    );
-    let (apps_status, apps_row) = workspace_apps_check(&workspace_apps);
-    let mut channel_checks = HashMap::from([
-        ("email", (email_status, email_row)),
-        ("sms-and-calls", (sms_status, sms_row)),
-        ("slack-and-microsoft-teams", (apps_status, apps_row)),
-    ]);
-    // A channel check as Node's `ServerSetupChecklistUtil.result` makes one: a
-    // choice is shown only while the check stands on it, and offered while the
-    // check is open and the choice would count, or to undo it.
-    let channel_row = |id: &str, tier: &str, status: &str, check: ChannelCheck| -> (Value, bool) {
-        let is_finished = matches!(status, "done" | "skipped" | "confirmed");
-        let choice = choice_entry(id).filter(|_| matches!(status, "skipped" | "confirmed"));
-        let can_choose = if choice.is_some() || (!is_finished && check.is_choice_applicable) {
-            allowed_setup_choice(id).flatten()
-        } else {
-            None
-        };
-        let mut row = json!({
-            "id": id,
-            "tier": tier,
-            "status": status,
-            "isFinished": is_finished,
-            "time": check.time,
-            "sentThrough": check.sent_through,
-            "reason": check.reason,
-            "channels": check.channels,
-            "choice": choice,
-            "canChoose": can_choose,
-            "tests": check.tests,
-        });
-        if let Some(row) = row.as_object_mut() {
-            if check.is_undelivered && status == "failing" {
-                row.insert("isUndelivered".to_string(), json!(true));
-            }
-            if check.is_credentials_refused && status == "failing" {
-                row.insert("isCredentialsRefused".to_string(), json!(true));
-            }
-        }
-        (row, is_finished)
-    };
-
-    // Backups (`evaluateBackups`), with what restoring them proved
-    // (`withRestoreChecks`); a fact that could not be read is said so.
-    let mut unreadable: Vec<&'static str> = Vec::new();
-    let backups_check_row = {
-        let confirmed_at = choice_entry("backups")
-            .filter(|choice| choice.get("kind").and_then(Value::as_str) == Some("confirmed"))
-            .and_then(|choice| {
-                choice
-                    .get("at")
-                    .and_then(Value::as_str)
-                    .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
-                    .map(|at| at.with_timezone(&Utc))
-            });
-        let facts = backup_facts_of(state, &cfg, confirmed_at, &mut unreadable).await;
-        // The clock the confirmation is dated by.
-        let now = chrono::DateTime::from_timestamp_millis(state.now_ms()).unwrap_or_else(Utc::now);
-        let check = with_restore_checks(evaluate_backups(&facts, now), &facts, now);
-        backups_row(&check, &facts, &state.config, choice_entry("backups"))
-    };
-    let https_done = state.config.http_protocol == HttpProtocol::Https;
-    let signups_done = cfg.disable_signup;
-    let outage_done = !cfg.server_alert_destinations.is_empty();
-    let push_done = !cfg.disable_push_notifications;
-
-    let mut checks = Vec::new();
-    let mut open_required = Vec::new();
-
-    for (id, tier, done, status_ov, reason, tests) in [
-        ("email", "required", false, None, None, vec![]),
-        (
-            "https",
-            "required",
-            https_done,
-            None,
-            if https_done {
-                None
-            } else {
-                Some("HTTP_PROTOCOL is not set to https.")
-            },
-            vec![],
-        ),
-        ("signups", "required", signups_done, None, None, vec![]),
-        ("sms-and-calls", "recommended", false, None, None, vec![]),
-        ("probes", "recommended", false, None, None, vec![]),
-        ("backups", "recommended", false, None, None, vec![]),
-        ("update-checks", "recommended", false, None, None, vec![]),
-        (
-            "outage-notifications",
-            "recommended",
-            outage_done,
-            None,
-            None,
-            vec![],
-        ),
-        ("browser-push", "optional", push_done, None, None, vec![]),
-        (
-            "slack-and-microsoft-teams",
-            "optional",
-            false,
-            None,
-            None,
-            vec![],
-        ),
-        ("ai-provider", "optional", false, None, None, vec![]),
-        (
-            "single-sign-on",
-            "optional",
-            cfg.require_sso_for_login,
-            None,
-            None,
-            vec![],
-        ),
-    ] {
-        let (mut row, is_finished) = match channel_checks.remove(id) {
-            Some((status, check)) => channel_row(id, tier, status, check),
-            None if id == "backups" => backups_check_row.clone(),
-            None => make_check(id, tier, done, status_ov, reason, tests),
-        };
-        // Each app, where it stands and why it fails: what the row says under
-        // it, and OneUptime Health's findings.
-        if id == "slack-and-microsoft-teams" {
-            if let Some(row) = row.as_object_mut() {
-                row.insert(
-                    "workspaceApps".to_string(),
-                    Value::Array(
-                        workspace_apps
-                            .iter()
-                            .map(WorkspaceAppStatus::to_json)
-                            .collect(),
-                    ),
-                );
-            }
-        }
-        if tier == "required" && !is_finished {
-            open_required.push(id.to_string());
-        }
-        checks.push(row);
-    }
-
-    let is_hidden_for_reader = match reader_user_id {
-        Some(uid) => {
-            raw_choices
-                .and_then(|o| o.get("hiddenBy"))
-                .and_then(Value::as_object)
-                .and_then(|m| m.get(uid))
-                .and_then(Value::as_object)
-                .and_then(|entry| entry.get("openRequired"))
-                .and_then(Value::as_array)
-                .is_some_and(|saved| {
-                    open_required
-                        .iter()
-                        .all(|req_id| saved.iter().any(|v| v.as_str() == Some(req_id.as_str())))
-                })
-                || cfg.setup_checklist_hidden
-        }
-        None => false,
-    };
-
-    let mut answer = json!({
-        "checks": checks,
-        "openRequired": open_required,
-        "isHiddenForReader": is_hidden_for_reader,
-    });
-    // The facts that could not be read, taken as not set up (#12759).
-    if let (false, Some(answer)) = (unreadable.is_empty(), answer.as_object_mut()) {
-        answer.insert("unreadable".to_string(), json!(unreadable));
-    }
-    Ok(answer)
-}
-
-/// What the Backups step reads (`ServerSetupChecklist.readFacts`): the last
-/// run `npm run backup`, or a Kubernetes install's own backups, told the
-/// server of; the last backup the server made, its schedule and its restore
-/// drills, where it keeps them; and a master admin's confirmation. What
-/// could not be read is added to `unreadable` in Node's words, and taken as
-/// none.
-async fn backup_facts_of(
-    state: &CoreDomainState,
-    cfg: &GlobalConfigState,
-    confirmed_at: Option<chrono::DateTime<Utc>>,
-    unreadable: &mut Vec<&'static str>,
-) -> BackupFacts {
-    let is_enterprise = state.enterprise_features.is_enterprise_edition();
-    let is_licensed = state.enterprise_features.is_feature_active(BACKUPS_FEATURE);
-    let mut facts = BackupFacts {
-        last_script_backup: read_backup_script_run(cfg.backup_script_last_run.as_ref()),
-        has_scheduled_backups: is_enterprise,
-        confirmed_at,
-        ..BackupFacts::default()
-    };
-    let Some(pool) = state.store.pg_pool() else {
-        return facts;
-    };
-    let (last_backup, schedule, restore_drills) = tokio::join!(
-        read_last_backup(pool),
-        read_backup_schedule(pool, is_enterprise, is_licensed),
-        read_restore_drills(pool, is_enterprise, is_licensed),
-    );
-    facts.last_backup = read_or_none(last_backup, "the last backup", unreadable);
-    facts.schedule = read_or_none(schedule, "the backup schedule", unreadable);
-    facts.restore_drills = read_or_none(restore_drills, "the restore drills", unreadable);
-    facts
-}
-
-/// A fact the checklist read, or none when it could not be read, which
-/// `unreadable` then names (`ServerSetupChecklist.orDefault`, #12759).
-fn read_or_none<T>(
-    read: Result<Option<T>, sqlx::Error>,
-    what: &'static str,
-    unreadable: &mut Vec<&'static str>,
-) -> Option<T> {
-    read.unwrap_or_else(|err| {
-        tracing::warn!(error = %err, "Server setup checklist could not read {what}.");
-        unreadable.push(what);
-        None
-    })
-}
-
-/// The Backups step as the checklist answers it (`result` with
-/// `withBackupFacts`): its status, when, why it fails, the choice to confirm
-/// the server is backed up while it would count, and what the Admin
-/// Dashboard's lines under it read.
-fn backups_row(
-    check: &BackupsCheck,
-    facts: &BackupFacts,
-    config: &crate::state::CoreDomainConfig,
-    choice: Option<Value>,
-) -> (Value, bool) {
-    let status = check.status.as_str();
-    let is_finished = check.is_finished();
-    // A choice is shown only while the step stands on it, and offered while
-    // the step is open and the choice would count, or to undo it.
-    let choice = choice.filter(|_| check.status == BackupsStatus::Confirmed);
-    let can_choose =
-        (choice.is_some() || (!is_finished && check.is_choice_applicable)).then_some("confirmed");
-    let mut row = json!({
-        "id": "backups",
-        "tier": "recommended",
-        "status": status,
-        "isFinished": is_finished,
-        "time": check.time.map(|at| at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
-        "sentThrough": Value::Null,
-        "reason": check.reason.map(str::to_string).or_else(|| check.error.clone()),
-        "channels": [],
-        "choice": choice,
-        "canChoose": can_choose,
-        "tests": [],
-        "hasScheduledBackups": facts.has_scheduled_backups,
-        "installKind": ou_admin::health_catalogue::install_kind_name(config.install_kind),
-    });
-    if let Some(row) = row.as_object_mut() {
-        if let Some(made_by) = check.made_by {
-            row.insert("backupMadeBy".to_string(), json!(made_by.as_str()));
-        }
-        if check.is_refused_for_room {
-            row.insert("backupRefused".to_string(), json!("no-room"));
-        }
-        if let Some(offsite) = check.offsite {
-            row.insert("backupOffsite".to_string(), json!(offsite.as_str()));
-        }
-        if let Some(stop) = check.schedule_stop {
-            row.insert("backupScheduleStop".to_string(), json!(stop.as_str()));
-        }
-        if let Some(next) = check.next_backup_at {
-            row.insert(
-                "nextBackupAt".to_string(),
-                json!(next.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
-            );
-        }
-        if let Some(said) = check.restore_checks.as_ref().and_then(restore_checks_json) {
-            row.insert("restoreChecks".to_string(), said);
-        }
-        if check.is_restore_unproven {
-            row.insert("isRestoreUnproven".to_string(), json!(true));
-        }
-    }
-    (row, is_finished)
-}
-
 async fn global_config_setup_checklist(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
@@ -1844,7 +1279,10 @@ async fn global_config_setup_checklist(
 ) -> Result<Json<Value>, DomainError> {
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     assert_master_admin_or_master_api_key(&props)?;
-    let answer = build_setup_checklist_answer(&state, props.user_id.as_deref()).await?;
+    let answer = state
+        .setup_checklist()
+        .answer(props.user_id.as_deref())
+        .await?;
     Ok(Json(answer))
 }
 
@@ -1864,7 +1302,7 @@ async fn global_config_setup_checklist_choice(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| DomainError::BadData("Unknown setup checklist check.".to_string()))?;
-    let allowed = allowed_setup_choice(check)
+    let allowed = crate::setup_checklist::allowed_setup_choice(check)
         .ok_or_else(|| DomainError::BadData("Unknown setup checklist check.".to_string()))?;
     let choice_val = payload.get("choice");
     let new_choice: Option<&str> = match choice_val {
@@ -1921,7 +1359,10 @@ async fn global_config_setup_checklist_choice(
     }
     cfg.server_setup_choices_raw = Some(Value::Object(raw));
     state.store.set_global_config(cfg).await?;
-    let answer = build_setup_checklist_answer(&state, props.user_id.as_deref()).await?;
+    let answer = state
+        .setup_checklist()
+        .answer(props.user_id.as_deref())
+        .await?;
     Ok(Json(answer))
 }
 
@@ -1942,7 +1383,7 @@ async fn global_config_setup_checklist_hide(
         .get("hidden")
         .and_then(Value::as_bool)
         .unwrap_or(true);
-    let current = build_setup_checklist_answer(&state, Some(&user_id)).await?;
+    let current = state.setup_checklist().answer(Some(&user_id)).await?;
     let open_required = current
         .get("openRequired")
         .cloned()
@@ -1978,7 +1419,7 @@ async fn global_config_setup_checklist_hide(
     raw.insert("hiddenBy".to_string(), Value::Object(hidden_by));
     cfg.server_setup_choices_raw = Some(Value::Object(raw));
     state.store.set_global_config(cfg).await?;
-    let answer = build_setup_checklist_answer(&state, Some(&user_id)).await?;
+    let answer = state.setup_checklist().answer(Some(&user_id)).await?;
     Ok(Json(answer))
 }
 

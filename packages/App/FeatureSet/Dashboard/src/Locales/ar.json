@@ -70250,9 +70250,9 @@
   "Sent Once Key": "مفتاح الإرسال لمرة واحدة",
   "Sent To": "المُرسَل إليهم",
   "The emails an enterprise license's customer was sent, and what they did on their license page.": "الرسائل التي أُرسلت إلى عميل ترخيص المؤسسة، وما فعله على صفحة ترخيصه.",
-  "This server does not read company AI tools yet, so no conversation arrives from these tools.": "لا يقرأ هذا الخادم أدوات الذكاء الاصطناعي للشركة بعد، لذا لا تصل أي محادثة من هذه الأدوات.",
+  "This server reads Claude Enterprise so far; no conversation arrives yet from Microsoft 365 Copilot.": "يقرأ هذا الخادم حتى الآن Claude Enterprise؛ ولا تصل بعد أي محادثة من Microsoft 365 Copilot.",
   "This server reads OpenAI, Anthropic, Azure OpenAI, Google Vertex AI and Amazon Bedrock accounts so far; no usage or cost arrives yet from the others.": "يقرأ هذا الخادم حتى الآن حسابات OpenAI وAnthropic وAzure OpenAI وGoogle Vertex AI وAmazon Bedrock؛ ولا يصل بعد أي استخدام أو تكلفة من الحسابات الأخرى.",
-  "What your people ask the AI tools your company pays for, as conversations by person. Only Project Owners and Project Admins can read them, unless you choose otherwise. No AI tool is read on this server yet.": "ما يسأله موظفوك لأدوات الذكاء الاصطناعي التي تدفع شركتك مقابلها، كمحادثات حسب الشخص. ولا يمكن قراءتها إلا لمالكي المشروع ومسؤولي المشروع، ما لم تختر غير ذلك. لا يقرأ هذا الخادم أي أداة ذكاء اصطناعي بعد.",
+  "What your people ask the AI tools your company pays for, as conversations by person. Only Project Owners and Project Admins can read them, unless you choose otherwise.": "ما يسأله موظفوك لأدوات الذكاء الاصطناعي التي تدفع شركتك مقابلها، كمحادثات حسب الشخص. ولا يمكن قراءتها إلا لمالكي المشروع ومسؤولي المشروع، ما لم تختر غير ذلك.",
   "So far this server looks only for new and rising exceptions, error log spikes, slowdowns and drift, not yet for regressions or other problems.": "حتى الآن يبحث هذا الخادم فقط عن الاستثناءات الجديدة والمتزايدة والارتفاعات المفاجئة في سجلات الأخطاء والتباطؤات والانحرافات، ولا يبحث بعد عن التراجعات أو غيرها من المشكلات.",
   "Blocked Email Domains": "نطاقات البريد الإلكتروني المحظورة",
   "What each account used and what it cost, by day, model, project, key and person.": "ما استخدمه كل حساب وتكلفته، حسب اليوم والنموذج والمشروع والمفتاح والشخص."

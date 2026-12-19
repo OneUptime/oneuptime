@@ -70250,9 +70250,9 @@
   "Sent Once Key": "防重複寄送鍵",
   "Sent To": "寄送至",
   "The emails an enterprise license's customer was sent, and what they did on their license page.": "Enterprise 授權的客戶收到的郵件，以及客戶在授權頁面上的操作。",
-  "This server does not read company AI tools yet, so no conversation arrives from these tools.": "此伺服器尚不讀取公司的 AI 工具，因此這些工具不會傳入任何對話。",
+  "This server reads Claude Enterprise so far; no conversation arrives yet from Microsoft 365 Copilot.": "此伺服器目前讀取 Claude Enterprise；Microsoft 365 Copilot 尚未傳入任何對話。",
   "This server reads OpenAI, Anthropic, Azure OpenAI, Google Vertex AI and Amazon Bedrock accounts so far; no usage or cost arrives yet from the others.": "此伺服器目前讀取 OpenAI、Anthropic、Azure OpenAI、Google Vertex AI 和 Amazon Bedrock 帳戶；其他帳戶尚未傳入使用量或成本。",
-  "What your people ask the AI tools your company pays for, as conversations by person. Only Project Owners and Project Admins can read them, unless you choose otherwise. No AI tool is read on this server yet.": "你的員工向公司付費的 AI 工具提出的問題，以依人員的對話形式呈現。除非你另行選擇，否則只有專案擁有者與專案管理員可以閱讀。此伺服器尚不讀取任何 AI 工具。",
+  "What your people ask the AI tools your company pays for, as conversations by person. Only Project Owners and Project Admins can read them, unless you choose otherwise.": "你的員工向公司付費的 AI 工具提出的問題，以依人員的對話形式呈現。除非你另行選擇，否則只有專案擁有者與專案管理員可以閱讀。",
   "So far this server looks only for new and rising exceptions, error log spikes, slowdowns and drift, not yet for regressions or other problems.": "目前此伺服器只尋找新出現和激增的例外、錯誤日誌峰值、變慢和漂移，尚不尋找回歸或其他問題。",
   "Blocked Email Domains": "已封鎖的電子郵件網域",
   "What each account used and what it cost, by day, model, project, key and person.": "每個帳戶的使用量與成本，依日、模型、專案、金鑰和人員統計。"

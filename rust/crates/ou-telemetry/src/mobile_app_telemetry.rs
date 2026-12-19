@@ -1,5 +1,5 @@
 //! The install a mobile app's telemetry happened on (#9716, #9924): Node's
-//! `Types/Rum/MobileAppTelemetry.ts`, the part ingest writes.
+//! `Types/Rum/MobileAppTelemetry.ts`, the part ingest writes and the reads that count installs.
 //!
 //! OpenTelemetry Android 1.1 and later set `app.installation.id` on the resource, a UUID kept for
 //! as long as the app stays installed; opentelemetry-swift sets `device.id`, the device's
@@ -22,6 +22,12 @@ pub const STORED_APP_INSTALL_ATTRIBUTES: [&str; 2] = [
     STORED_APP_INSTALLATION_ID_ATTRIBUTE,
     STORED_DEVICE_ID_ATTRIBUTE,
 ];
+
+/// A row's install, as ClickHouse reads it from a span's, log's or exception's attributes: its
+/// `app.installation.id`, else its `device.id`, `''` for none (Node's `STORED_APP_INSTALL_SQL`).
+/// Constant keys, so it is written into statements as it is.
+pub const STORED_APP_INSTALL_SQL: &str = "if(attributes['resource.app.installation.id'] != '', \
+     attributes['resource.app.installation.id'], attributes['resource.device.id'])";
 
 /// The install a row's stored attributes name: its `app.installation.id`, else its `device.id`,
 /// verbatim, or `""` when it names neither (Node's `readStoredAppInstall`).
@@ -83,6 +89,21 @@ mod tests {
         assert_eq!(
             read_stored_app_install(&map(&[("app.installation.id", "install-1")])),
             ""
+        );
+    }
+
+    #[test]
+    fn clickhouse_reads_the_install_from_the_keys_ingest_writes_it_under() {
+        // Node's template, `if(attributes['${STORED_APP_INSTALLATION_ID_ATTRIBUTE}'] != '',
+        // attributes['${STORED_APP_INSTALLATION_ID_ATTRIBUTE}'],
+        // attributes['${STORED_DEVICE_ID_ATTRIBUTE}'])`, filled in.
+        assert_eq!(
+            STORED_APP_INSTALL_SQL,
+            format!(
+                "if(attributes['{STORED_APP_INSTALLATION_ID_ATTRIBUTE}'] != '', \
+                 attributes['{STORED_APP_INSTALLATION_ID_ATTRIBUTE}'], \
+                 attributes['{STORED_DEVICE_ID_ATTRIBUTE}'])"
+            )
         );
     }
 

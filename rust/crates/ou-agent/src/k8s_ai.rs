@@ -29,7 +29,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 use tokio::process::Command;
@@ -1249,6 +1249,9 @@ pub struct K8sAiCollector {
     result_retry_base_delay: Duration,
     service_account_override: Option<ServiceAccountPaths>,
     kubectl_binary_override: Option<String>,
+    /// Where the commands' private job directories go, and are swept from (a test's own, so
+    /// one test's start-up sweep never removes another's running job).
+    job_dir_tmp_override: Option<PathBuf>,
 }
 
 impl Default for K8sAiCollector {
@@ -1267,6 +1270,7 @@ impl K8sAiCollector {
             result_retry_base_delay: Duration::from_secs(1),
             service_account_override: None,
             kubectl_binary_override: None,
+            job_dir_tmp_override: None,
         }
     }
 
@@ -1282,6 +1286,9 @@ impl K8sAiCollector {
         self.heartbeat_interval_override = Some(heartbeat_interval);
         self.job_heartbeat_interval = poll_interval.max(Duration::from_millis(20));
         self.result_retry_base_delay = Duration::from_millis(10);
+        // A test's own temporary directory holds its jobs: the collector sweeps the job
+        // directories it finds at start-up and shutdown, and another test's would be among them.
+        self.job_dir_tmp_override = sa.token.parent().map(Path::to_path_buf);
         self.service_account_override = Some(sa);
         self.kubectl_binary_override = Some(kubectl_binary.into());
         self
@@ -1409,7 +1416,10 @@ impl Collector for K8sAiCollector {
                 .as_deref()
                 .unwrap_or("kubectl")
                 .to_string(),
-            tmp_dir: std::env::temp_dir(),
+            tmp_dir: self
+                .job_dir_tmp_override
+                .clone()
+                .unwrap_or_else(std::env::temp_dir),
             spawn_path: ctx
                 .env
                 .get_non_empty("PATH")
@@ -3019,7 +3029,7 @@ mod tests {
         let fake_kubectl = dir.path().join("kubectl-slow-and-fast");
         write_script(
             &fake_kubectl,
-            "#!/bin/sh\nfor a in \"$@\"; do\n  if [ \"$a\" = \"slow-pod\" ]; then sleep 5; echo slow-done; exit 0; fi\n  if [ \"$a\" = \"--client\" ]; then echo '{\"clientVersion\":{\"gitVersion\":\"v1.31.2\"}}'; exit 0; fi\ndone\necho fast-ok\n",
+            "#!/bin/sh\nfor a in \"$@\"; do\n  if [ \"$a\" = \"slow-pod\" ]; then sleep 120; echo slow-done; exit 0; fi\n  if [ \"$a\" = \"--client\" ]; then echo '{\"clientVersion\":{\"gitVersion\":\"v1.31.2\"}}'; exit 0; fi\ndone\necho fast-ok\n",
         )?;
 
         let claim_n = Arc::new(AtomicUsize::new(0));
@@ -3027,6 +3037,8 @@ mod tests {
         let result_fast_n = Arc::new(AtomicUsize::new(0));
         let result_slow_seen = Arc::new(AtomicUsize::new(0));
         let reg_posture = Arc::new(Mutex::new(Value::Null));
+        let slow_result_body = Arc::new(Mutex::new(String::new()));
+        let slow_result_seen_body = Arc::clone(&slow_result_body);
 
         let (cn, hsn, rfn, rss, rp) = (
             Arc::clone(&claim_n),
@@ -3061,7 +3073,8 @@ mod tests {
                                     "jobId": "job-slow",
                                     "origin": "AiInvestigation",
                                     "stepType": "Kubectl",
-                                    "timeoutInMs": 15000,
+                                    // Longer than the test waits: only the stop ends it.
+                                    "timeoutInMs": 120000,
                                     "payload": {
                                         "clusterIdentifier": "prod-stop",
                                         "args": ["get", "pod", "slow-pod"]
@@ -3102,11 +3115,13 @@ mod tests {
             )
             .route(
                 "/kubernetes-ai-agent-ingest/job/{id}/result",
-                post(move |axum::extract::Path(id): axum::extract::Path<String>| {
+                post(move |axum::extract::Path(id): axum::extract::Path<String>, body: axum::body::Bytes| {
                     let rfn = Arc::clone(&rfn);
                     let rss = Arc::clone(&rss);
+                    let slow_result = Arc::clone(&slow_result_seen_body);
                     async move {
                         if id == "job-slow" {
+                            *slow_result.lock() = String::from_utf8_lossy(&body).chars().take(400).collect();
                             rss.fetch_add(1, Ordering::SeqCst);
                             return (axum::http::StatusCode::OK, axum::Json(json!({"ok": true})));
                         }
@@ -3159,20 +3174,29 @@ mod tests {
             .with_job_heartbeat_interval(Duration::from_millis(40));
         let (tx, rx) = watch::channel(false);
         let h = tokio::spawn(async move { col.run(ctx, rx).await });
-        for _ in 0..150 {
-            if result_fast_n.load(Ordering::SeqCst) >= 2 {
-                break;
-            }
+        // The event itself, however long a loaded machine takes to get there: the fast job's second
+        // result attempt. Jobs run one at a time, so by then the slow job has ended - stopped at its
+        // second renewal, or not, which the assertions below say.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+        while result_fast_n.load(Ordering::SeqCst) < 2 && tokio::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
         tx.send(true)?;
         joined(h).await??;
 
+        let counts = format!(
+            "claims {}, slow job heartbeats {}, slow job results {} ({}), fast job result attempts {}",
+            claim_n.load(Ordering::SeqCst),
+            hb_slow_n.load(Ordering::SeqCst),
+            result_slow_seen.load(Ordering::SeqCst),
+            slow_result_body.lock(),
+            result_fast_n.load(Ordering::SeqCst)
+        );
         // Stopped slow job renewed lease, was killed early, and never submitted a stale result.
-        assert!(hb_slow_n.load(Ordering::SeqCst) >= 2);
-        assert_eq!(result_slow_seen.load(Ordering::SeqCst), 0);
+        assert!(hb_slow_n.load(Ordering::SeqCst) >= 2, "{counts}");
+        assert_eq!(result_slow_seen.load(Ordering::SeqCst), 0, "{counts}");
         // Fast job retried result submission after 503 and succeeded on attempt 2.
-        assert_eq!(result_fast_n.load(Ordering::SeqCst), 2);
+        assert_eq!(result_fast_n.load(Ordering::SeqCst), 2, "{counts}");
         // Posture included kubectlVersion, agentChartVersion, and aiSettings.
         let reg_body = reg_posture.lock().clone();
         assert_eq!(reg_body["posture"]["kubectlVersion"], "v1.31.2");

@@ -25,7 +25,7 @@ use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use ou_db_pg::session_audit::{SessionAuditAction, SessionAuditEvent, SessionOwner};
-use ou_db_pg::{find_table, AuditEmitter, AuditEvent, SignInSettingsClearedAudit};
+use ou_db_pg::{find_table, AuditEmitter, AuditEvent, AuditUpdate, SignInSettingsClearedAudit};
 use ou_ee::governance::{
     build_pg_admin_health_router, build_pg_audit_export_router, build_pg_custom_channel_router,
     build_pg_help_and_support_router, build_pg_session_length_router,
@@ -325,6 +325,88 @@ async fn pg_audit_log_recorder_clickhouse_and_session_timeout_job() -> TestResul
         .await?;
     assert_eq!(ch_rows.len(), 4);
 
+    // An Update a write made for a person round the database's hooks - a merge of exceptions -
+    // records only the columns it names, one only OneUptime writes among them
+    // (`AuditLogRecorder.recordUpdate` with `includeColumns`).
+    let exception_id = Uuid::new_v4().to_string();
+    let survivor_id = Uuid::new_v4().to_string();
+    let merged_into =
+        |id: Value| Map::from_iter([("mergedIntoTelemetryExceptionId".to_string(), id)]);
+    let merge = AuditUpdate {
+        event: AuditEvent {
+            table_name: "TelemetryException".to_string(),
+            operation: "update".to_string(),
+            record_id: exception_id.clone(),
+            tenant_id: Some(project_id.to_string()),
+            user_id: Some(user_id.to_string()),
+            actor_type: "User".to_string(),
+            actor_id: Some(user_id.to_string()),
+            api_key_name: None,
+            mcp_client_name: None,
+            workflow_name: None,
+        },
+        before: merged_into(Value::Null),
+        after: merged_into(json!(survivor_id)),
+        include_columns: vec!["mergedIntoTelemetryExceptionId".to_string()],
+    };
+    assert!(recorder.record_update_event(&merge, now).await?);
+    // Through the trait, as the merge routes record it: the unmerge's entry.
+    recorder
+        .record_update(AuditUpdate {
+            before: merged_into(json!(survivor_id)),
+            after: merged_into(Value::Null),
+            ..merge.clone()
+        })
+        .await;
+    // Nothing changed: no entry.
+    let unchanged = AuditUpdate {
+        after: merge.before.clone(),
+        ..merge.clone()
+    };
+    assert!(!recorder.record_update_event(&unchanged, now).await?);
+    // A column only OneUptime writes is left out unless the write names it.
+    let counted = AuditUpdate {
+        before: Map::from_iter([("occuranceCount".to_string(), json!(1))]),
+        after: Map::from_iter([("occuranceCount".to_string(), json!(2))]),
+        include_columns: Vec::new(),
+        ..merge.clone()
+    };
+    assert!(!recorder.record_update_event(&counted, now).await?);
+    assert!(
+        recorder
+            .record_update_event(
+                &AuditUpdate {
+                    include_columns: vec!["occuranceCount".to_string()],
+                    ..counted
+                },
+                now,
+            )
+            .await?
+    );
+    let merge_rows: Vec<Value> = ch
+        .query_json_rows(&format!(
+            "SELECT action, userId, changes FROM {AUDIT_LOG_CH_TABLE} WHERE projectId = '{project_id}' AND resourceId = '{exception_id}' ORDER BY createdAt, changes"
+        ))
+        .await?;
+    assert_eq!(merge_rows.len(), 3, "{merge_rows:?}");
+    let changes_of = |row: &Value| -> Value {
+        serde_json::from_str(row["changes"].as_str().unwrap_or("[]")).unwrap_or(Value::Null)
+    };
+    let all_changes: Vec<Value> = merge_rows.iter().map(changes_of).collect();
+    assert!(merge_rows
+        .iter()
+        .all(|row| row["action"] == "Update" && row["userId"] == json!(user_id.to_string())));
+    for expected in [
+        json!([{"field": "mergedIntoTelemetryExceptionId", "oldValue": null, "newValue": survivor_id}]),
+        json!([{"field": "mergedIntoTelemetryExceptionId", "oldValue": survivor_id, "newValue": null}]),
+        json!([{"field": "occuranceCount", "oldValue": 1, "newValue": 2}]),
+    ] {
+        assert!(
+            all_changes.contains(&expected),
+            "{expected} in {all_changes:?}"
+        );
+    }
+
     // Link user to both the disabled project and soft-deleted project to cover ineligible & missing project skips.
     for extra_pid in [disabled_project_id, deleted_project_id] {
         sqlx::query(
@@ -473,7 +555,19 @@ async fn pg_audit_log_recorder_clickhouse_and_session_timeout_job() -> TestResul
         workflow_name: None,
     };
     assert!(closed_rec.record_event(&err_ev, now).await.is_err());
-    closed_rec.emit_audit(err_ev).await;
+    closed_rec.emit_audit(err_ev.clone()).await;
+    // An update it cannot record is logged, and the write it records goes on.
+    closed_rec
+        .record_update(AuditUpdate {
+            event: err_ev,
+            before: Map::from_iter([("mergedIntoTelemetryExceptionId".to_string(), Value::Null)]),
+            after: Map::from_iter([(
+                "mergedIntoTelemetryExceptionId".to_string(),
+                json!(Uuid::new_v4().to_string()),
+            )]),
+            include_columns: Vec::new(),
+        })
+        .await;
 
     // Unlicensed self-hosted recorder skips recording and session ending.
     let unlic_rec = PgAuditLogRecorder::new(
