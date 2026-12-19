@@ -81,6 +81,19 @@ impl MailTransports for ToMailbox {
 }
 
 /// What a policy recorded of one decision.
+/// An action as the test reads it back: value, outcome, whether a trial run, duration, prior
+/// blocks, detail, when paged, and its block.
+type ActionRow = (
+    String,
+    String,
+    bool,
+    Option<String>,
+    Option<i32>,
+    Option<String>,
+    Option<chrono::DateTime<Utc>>,
+    Option<Uuid>,
+);
+
 #[derive(Debug, Clone, PartialEq)]
 struct Action {
     value: String,
@@ -427,16 +440,7 @@ impl World {
 
     /// What `policy` recorded, the oldest first.
     async fn actions(&self, policy: Uuid) -> TestResult<Vec<Action>> {
-        let rows: Vec<(
-            String,
-            String,
-            bool,
-            Option<String>,
-            Option<i32>,
-            Option<String>,
-            Option<chrono::DateTime<Utc>>,
-            Option<Uuid>,
-        )> = sqlx::query_as(
+        let rows: Vec<ActionRow> = sqlx::query_as(
             r#"SELECT "value", "outcome", "isTrialRun", "duration", "priorBlockCount", "detail",
                           "pagedAt", "securityPlaybookRunId"
                    FROM "SecurityAutomaticResponseAction"
