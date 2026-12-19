@@ -1163,6 +1163,8 @@ pub fn read_held_before(
                         data_type_id: &named.id,
                         location: at,
                         service_id: Some(&service_id),
+                        is_found_by_context: None,
+                        is_found_by_model: None,
                     },
                 ) {
                     held.masked_by = Some(utf16_prefix(&rule.name, 200).to_string());
@@ -1185,6 +1187,8 @@ pub fn read_held_before(
                     data_type_id: &named.id,
                     location: &replay_location,
                     service_id: None,
+                    is_found_by_context: None,
+                    is_found_by_model: None,
                 },
             ) {
                 held.masked_by = Some(utf16_prefix(&rule.name, 200).to_string());

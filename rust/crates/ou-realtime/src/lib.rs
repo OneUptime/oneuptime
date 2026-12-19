@@ -39,8 +39,8 @@ pub use collaborative_document::{
     PostmortemMentionsByAuthor, MAX_BLOCK_COMPARISONS, MAX_HEADING_LEVEL, MIN_HEADING_LEVEL,
 };
 pub use events::{
-    realtime_events_on, sends_realtime_event, RealtimeEventsOn, RealtimeModelEventEmitter,
-    REALTIME_EVENT_MODELS,
+    realtime_events_on, sends_realtime_event, ReadersBeforeWrite, RealtimeEventsOn,
+    RealtimeModelEventEmitter, BEFORE_WRITE_DECISION_TIMEOUT, REALTIME_EVENT_MODELS,
 };
 pub use postmortem::{
     adds_content, adds_content_beyond, empty_note_document, is_known_to_document,
