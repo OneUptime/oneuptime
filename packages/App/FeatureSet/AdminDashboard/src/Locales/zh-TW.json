@@ -4612,6 +4612,7 @@
   "JavaScript steps share its network: run the Runner image, not its sources.": "JavaScript 步驟共用它的網路：執行 Runner 映像，而不是它的原始碼。",
   "JavaScript steps share its network: its network filter's check failed, and its log says why.": "JavaScript 步驟共用它的網路：它的網路過濾器檢查失敗了，原因見它的日誌。",
   "Runs JavaScript steps as its own user and on its network: run the Runner image, not its sources.": "以自己的使用者並在它的網路上執行 JavaScript 步驟：執行 Runner 映像，而不是它的原始碼。",
+  "Runs no JavaScript step: it holds file descriptors it inherited without close-on-exec. Start it from a process that hands it none, as Docker and Kubernetes do.": "不執行任何 JavaScript 步驟：它持有在沒有 close-on-exec 的情況下繼承的檔案描述元。請從不向其傳遞任何描述元的程序啟動它，就像 Docker 和 Kubernetes 那樣。",
   "Keep for at most": "最長保留時間",
   "New projects delete after": "新專案多久後刪除",
   "Longer than the limit above.": "超過上方設定的上限。",

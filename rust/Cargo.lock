@@ -2730,6 +2730,7 @@ dependencies = [
 name = "ou-databases"
 version = "18.8.0"
 dependencies = [
+ "chrono",
  "flate2",
  "regex-automata",
  "serde_json",
@@ -2973,6 +2974,7 @@ dependencies = [
  "ou-model-hooks",
  "ou-monitor",
  "ou-notifications",
+ "ou-runtime",
  "ou-sandbox",
  "ou-schema-ir",
  "ou-security",
@@ -3668,6 +3670,7 @@ dependencies = [
  "quick-xml",
  "rand 0.8.8",
  "reqwest",
+ "rustix",
  "rustls",
  "rustls-pki-types",
  "serde",

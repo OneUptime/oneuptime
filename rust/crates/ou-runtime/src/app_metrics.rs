@@ -2635,7 +2635,7 @@ pub mod notification {
     pub static ON_CALL_POLICY_START_FAILURE_COUNT: Metric = counter(
         "oneuptime.on_call.policy_start.failure.count",
         "1",
-        &["on_call.page.role"],
+        &["on_call.page.role", TRIGGER_TYPE],
         "Number of on-call policies a new incident, alert or episode was to page whose run could not be started, so the policy paged nobody about it. Partitioned by the kind of record and by whether the policy pages as responders or observers.",
     );
     pub static CREATE_CHAIN_UNFINISHED_AT_SHUTDOWN_COUNT: Metric = counter(
@@ -2689,17 +2689,14 @@ pub mod notification {
     ];
 
     /// Those this release does not record yet: how long after their trigger or due time the
-    /// pages went out, and the on-call work around them.
-    pub static NOT_RECORDED: [&Metric; 8] = [
-        &TIME_TO_SEND,
-        &SEND_LAG,
-        &ON_CALL_POLICY_START_FAILURE_COUNT,
-        &CREATE_CHAIN_UNFINISHED_AT_SHUTDOWN_COUNT,
-        &SCHEDULED_MAINTENANCE_STATE_CHANGE_FAILURE_COUNT,
-        &ON_CALL_SHIFT_REMINDERS,
-        &ON_CALL_CALENDAR_RENDER_DURATION,
-        &ON_CALL_CALENDAR_RENDER_EVENTS,
-    ];
+    /// pages went out.
+    pub static NOT_RECORDED: [&Metric; 2] = [&TIME_TO_SEND, &SEND_LAG];
+
+    /// Those a Rust server has nothing to record of: before it answers a create, it has run the
+    /// record's rules, written its on-call policies' runs and queued the job that opens its
+    /// channels, which runs even if that server stops, so nothing a create sets off is lost when a
+    /// server stops.
+    pub static NO_COUNTERPART: [&Metric; 1] = [&CREATE_CHAIN_UNFINISHED_AT_SHUTDOWN_COUNT];
 
     /// The kind of record that calls for notifications (`NotificationTriggerType`).
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2720,6 +2717,86 @@ pub mod notification {
                 Self::AlertEpisode => "alert_episode",
             }
         }
+    }
+
+    /// How an on-call shift reminder or change notice went (`ShiftReminderOutcome`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum ShiftReminderOutcome {
+        Sent,
+        SkippedLate,
+        SkippedAlreadySent,
+        SkippedInFlight,
+        SkippedNoPolicy,
+        ClaimCollision,
+        ClaimRetry,
+        SendFailed,
+        MissingSettings,
+        CatchUpSent,
+        ReassignedSent,
+    }
+
+    impl ShiftReminderOutcome {
+        /// As `oneuptime.oncall_shift_reminder.outcome` says it.
+        pub const fn as_str(self) -> &'static str {
+            match self {
+                Self::Sent => "sent",
+                Self::SkippedLate => "skipped_late",
+                Self::SkippedAlreadySent => "skipped_already_sent",
+                Self::SkippedInFlight => "skipped_in_flight",
+                Self::SkippedNoPolicy => "skipped_no_policy",
+                Self::ClaimCollision => "claim_collision",
+                Self::ClaimRetry => "claim_retry",
+                Self::SendFailed => "send_failed",
+                Self::MissingSettings => "missing_settings",
+                Self::CatchUpSent => "catch_up_sent",
+                Self::ReassignedSent => "reassigned_sent",
+            }
+        }
+    }
+
+    /// Records an on-call calendar feed built on a cache miss: how long it took to work out the
+    /// shifts and write the body, and how many events it holds (`recordMetrics`). `feed_kind` is
+    /// `user`, `schedule` or `project` (`getKindSegment`).
+    pub fn record_calendar_render(feed_kind: &str, took: std::time::Duration, events: usize) {
+        let attributes = [("oneuptime.oncall_calendar.feed_kind", feed_kind)];
+        ON_CALL_CALENDAR_RENDER_DURATION.record(took.as_secs_f64() * 1000.0, &attributes);
+        ON_CALL_CALENDAR_RENDER_EVENTS.record(events as f64, &attributes);
+    }
+
+    /// Counts one on-call shift reminder or change notice by how it went
+    /// (`OnCallShiftReminderRunner.recordMetric`).
+    pub fn count_shift_reminder(outcome: ShiftReminderOutcome) {
+        ON_CALL_SHIFT_REMINDERS.add(
+            1.0,
+            &[("oneuptime.oncall_shift_reminder.outcome", outcome.as_str())],
+        );
+    }
+
+    /// Counts one on-call policy a new record was to page whose run could not be started, so it
+    /// paged nobody about it (`OnCallPolicyStartFailures.report`): by whether the policy pages
+    /// as observers or responders, and the kind of record.
+    pub fn count_policy_start_failure(is_observer: bool, kind: Option<TriggerType>) {
+        let mut attributes = vec![(
+            "on_call.page.role",
+            if is_observer { "observer" } else { "responder" },
+        )];
+        if let Some(kind) = kind {
+            attributes.push((TRIGGER_TYPE, kind.as_str()));
+        }
+        ON_CALL_POLICY_START_FAILURE_COUNT.add(1.0, &attributes);
+    }
+
+    /// Counts one scheduled maintenance event the worker could not move into its ongoing or
+    /// ended state when its time came; it is tried again on the next run
+    /// (`ScheduledMaintenanceStateChangeFailures`). `to_ongoing` says which move it was.
+    pub fn count_maintenance_state_change_failure(to_ongoing: bool) {
+        SCHEDULED_MAINTENANCE_STATE_CHANGE_FAILURE_COUNT.add(
+            1.0,
+            &[(
+                "scheduled_maintenance.state_change",
+                if to_ongoing { "ongoing" } else { "ended" },
+            )],
+        );
     }
 
     /// Counts one record created that notifies people (`recordTrigger`): by its kind, whether
@@ -3651,6 +3728,46 @@ mod tests {
     }
 
     #[test]
+    fn a_policy_run_that_never_started_and_a_maintenance_move_that_failed_are_counted() {
+        notification::count_policy_start_failure(true, Some(notification::TriggerType::Alert));
+        notification::count_policy_start_failure(false, None);
+        assert_eq!(
+            notification::ON_CALL_POLICY_START_FAILURE_COUNT.sum_of(&[
+                ("on_call.page.role", "observer"),
+                ("notification.trigger.type", "alert"),
+            ]),
+            1.0
+        );
+        assert_eq!(
+            notification::ON_CALL_POLICY_START_FAILURE_COUNT
+                .sum_of(&[("on_call.page.role", "responder")]),
+            1.0
+        );
+        notification::count_shift_reminder(notification::ShiftReminderOutcome::CatchUpSent);
+        assert_eq!(
+            notification::ON_CALL_SHIFT_REMINDERS
+                .sum_of(&[("oneuptime.oncall_shift_reminder.outcome", "catch_up_sent")]),
+            1.0
+        );
+        notification::record_calendar_render("schedule", std::time::Duration::from_millis(40), 12);
+        let schedule = [("oneuptime.oncall_calendar.feed_kind", "schedule")];
+        assert_eq!(
+            notification::ON_CALL_CALENDAR_RENDER_DURATION.sum_of(&schedule),
+            40.0
+        );
+        assert_eq!(
+            notification::ON_CALL_CALENDAR_RENDER_EVENTS.sum_of(&schedule),
+            12.0
+        );
+        notification::count_maintenance_state_change_failure(false);
+        assert_eq!(
+            notification::SCHEDULED_MAINTENANCE_STATE_CHANGE_FAILURE_COUNT
+                .sum_of(&[("scheduled_maintenance.state_change", "ended")]),
+            1.0
+        );
+    }
+
+    #[test]
     fn a_record_that_notifies_people_is_counted_by_its_kind_source_and_monitor_type() {
         notification::count_trigger(
             notification::TriggerType::Alert,
@@ -3702,6 +3819,7 @@ mod tests {
                 let named = note.contains(&format!("`{}`", metric.name));
                 let left_out = notification::NOT_RECORDED
                     .iter()
+                    .chain(notification::NO_COUNTERPART.iter())
                     .any(|not_recorded| not_recorded.name == metric.name);
                 assert_eq!(named, left_out, "{language}: {}\n{note}", metric.name);
             }

@@ -112,7 +112,7 @@ impl VariantMetrics {
 }
 
 // The floors, ratios and deltas a regression has to pass (`DEFAULT_FEATURE_FLAG_COHORT_THRESHOLDS`):
-// the tool asks for no other sensitivity, so a ratio is held to as it is written.
+// the ratios, and a delta against a baseline of none, times the comparison's sensitivity.
 const MIN_SPANS_PER_VARIANT: u64 = 50;
 const MIN_ERRORS_IN_SUSPECT: u64 = 10;
 const ERROR_RATE_RATIO: f64 = 2.0;
@@ -193,6 +193,9 @@ pub struct CompareInput {
     pub provider_name: Option<String>,
     pub service_id: Option<String>,
     pub service_name: Option<String>,
+    /// What the ratios are multiplied by (`sensitivityMultiplier`): the detector's tuning; at
+    /// most 1, or no number, holds them as they are written.
+    pub sensitivity_multiplier: f64,
 }
 
 /// `compareAscii`: JavaScript's `<` on two strings, which compares their UTF-16 units.
@@ -698,7 +701,11 @@ type Signal = (&'static str, String, f64);
 
 /// The span checks of `candidate` against `baseline`: its error rate, its p99 latency and its
 /// exceptions per span.
-fn span_signals(candidate: &VariantMetrics, baseline: &VariantMetrics) -> Vec<Signal> {
+fn span_signals(
+    candidate: &VariantMetrics,
+    baseline: &VariantMetrics,
+    sensitivity: f64,
+) -> Vec<Signal> {
     let mut signals = Vec::new();
     let written = number_to_js_string;
 
@@ -706,9 +713,14 @@ fn span_signals(candidate: &VariantMetrics, baseline: &VariantMetrics) -> Vec<Si
     let error_suspect = candidate.error_rate();
     let error_delta = round_to((error_suspect - error_baseline) * 100.0, 2);
     let error_ratio = (error_baseline > 0.0).then(|| round_to(error_suspect / error_baseline, 2));
+    let error_delta_needed = if error_baseline == 0.0 {
+        ERROR_RATE_MIN_DELTA_POINTS * sensitivity
+    } else {
+        ERROR_RATE_MIN_DELTA_POINTS
+    };
     if candidate.error_span_count >= MIN_ERRORS_IN_SUSPECT
-        && error_suspect >= error_baseline * ERROR_RATE_RATIO
-        && error_delta >= ERROR_RATE_MIN_DELTA_POINTS
+        && error_suspect >= error_baseline * (ERROR_RATE_RATIO * sensitivity)
+        && error_delta >= error_delta_needed
     {
         signals.push((
             "error_rate",
@@ -731,9 +743,10 @@ fn span_signals(candidate: &VariantMetrics, baseline: &VariantMetrics) -> Vec<Si
     let p99_ratio = (p99_baseline > 0.0).then(|| round_to(p99_suspect / p99_baseline, 2));
     let slower = match p99_baseline > 0.0 {
         true => {
-            p99_suspect >= p99_baseline * P99_LATENCY_RATIO && p99_delta >= P99_LATENCY_MIN_DELTA_MS
+            p99_suspect >= p99_baseline * (P99_LATENCY_RATIO * sensitivity)
+                && p99_delta >= P99_LATENCY_MIN_DELTA_MS
         }
-        false => p99_suspect >= P99_LATENCY_MIN_DELTA_MS,
+        false => p99_suspect >= P99_LATENCY_MIN_DELTA_MS * sensitivity,
     };
     if slower {
         // `(p99Ratio || 2)`: no ratio, or none to speak of, counts as twice as slow.
@@ -756,9 +769,14 @@ fn span_signals(candidate: &VariantMetrics, baseline: &VariantMetrics) -> Vec<Si
     let exception_delta = round_to((exception_suspect - exception_baseline) * 100.0, 2);
     let exception_ratio =
         (exception_baseline > 0.0).then(|| round_to(exception_suspect / exception_baseline, 2));
+    let exception_delta_needed = if exception_baseline == 0.0 {
+        EXCEPTION_RATE_MIN_DELTA_POINTS * sensitivity
+    } else {
+        EXCEPTION_RATE_MIN_DELTA_POINTS
+    };
     if candidate.exception_count >= MIN_EXCEPTIONS_IN_SUSPECT
-        && exception_suspect >= exception_baseline * EXCEPTION_RATE_RATIO
-        && exception_delta >= EXCEPTION_RATE_MIN_DELTA_POINTS
+        && exception_suspect >= exception_baseline * (EXCEPTION_RATE_RATIO * sensitivity)
+        && exception_delta >= exception_delta_needed
     {
         signals.push((
             "exception_rate",
@@ -777,7 +795,11 @@ fn span_signals(candidate: &VariantMetrics, baseline: &VariantMetrics) -> Vec<Si
 }
 
 /// The RUM check of `candidate` against `baseline`: its sessions with an error.
-fn rum_signal(candidate: &VariantMetrics, baseline: &VariantMetrics) -> Option<Signal> {
+fn rum_signal(
+    candidate: &VariantMetrics,
+    baseline: &VariantMetrics,
+    sensitivity: f64,
+) -> Option<Signal> {
     let both_have_sessions = [candidate, baseline]
         .iter()
         .all(|variant| variant.rum_session_count.unwrap_or(0) >= MIN_RUM_SESSIONS_PER_VARIANT);
@@ -788,9 +810,14 @@ fn rum_signal(candidate: &VariantMetrics, baseline: &VariantMetrics) -> Option<S
     let rum_suspect = candidate.rum_error_rate()?;
     let delta = round_to((rum_suspect - rum_baseline) * 100.0, 2);
     let errored = candidate.rum_error_session_count.unwrap_or(0);
+    let delta_needed = if rum_baseline == 0.0 {
+        RUM_ERROR_RATE_MIN_DELTA_POINTS * sensitivity
+    } else {
+        RUM_ERROR_RATE_MIN_DELTA_POINTS
+    };
     if errored < MIN_RUM_ERROR_SESSIONS_IN_SUSPECT
-        || rum_suspect < rum_baseline * RUM_ERROR_RATE_RATIO
-        || delta < RUM_ERROR_RATE_MIN_DELTA_POINTS
+        || rum_suspect < rum_baseline * (RUM_ERROR_RATE_RATIO * sensitivity)
+        || delta < delta_needed
     {
         return None;
     }
@@ -820,7 +847,13 @@ pub fn compare_variants(input: CompareInput) -> Comparison {
         provider_name,
         service_id,
         service_name,
+        sensitivity_multiplier,
     } = input;
+    let sensitivity = if sensitivity_multiplier.is_finite() && sensitivity_multiplier > 1.0 {
+        sensitivity_multiplier
+    } else {
+        1.0
+    };
     let flag_key = sanitize_str(&flag_key, MAX_FEATURE_FLAG_KEY_LENGTH)
         .unwrap_or_else(|| "unknown-flag".to_owned());
     // The busiest first, then by name.
@@ -878,9 +911,9 @@ pub fn compare_variants(input: CompareInput) -> Comparison {
     for candidate in eligible.iter().filter(|v| v.variant != baseline.variant) {
         let mut found = Vec::new();
         if baseline_has_spans && candidate.span_count >= MIN_SPANS_PER_VARIANT {
-            found.extend(span_signals(candidate, &baseline));
+            found.extend(span_signals(candidate, &baseline, sensitivity));
         }
-        found.extend(rum_signal(candidate, &baseline));
+        found.extend(rum_signal(candidate, &baseline, sensitivity));
         if found.is_empty() {
             continue;
         }

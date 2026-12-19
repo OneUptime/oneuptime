@@ -306,7 +306,7 @@ impl InsightDetector for MetricDriftDetector {
                 .map_err(|error| error.to_string())?;
             rows.extend(to_drift_rows(&read, week));
         }
-        Ok(evaluate_metric_drift(&rows, 1.0)
+        Ok(evaluate_metric_drift(&rows, ctx.sensitivity_multiplier)
             .iter()
             .map(metric_drift_candidate)
             .collect())
