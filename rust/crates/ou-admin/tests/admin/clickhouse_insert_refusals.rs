@@ -206,6 +206,8 @@ async fn an_insert_with_a_password_clickhouse_does_not_take_is_said_with_how_to_
     config.username = url.username().to_string();
     config.password = format!("not-{}", Uuid::new_v4().simple());
     let refused_client = ClickHouseClient::new(config)?;
+    // The client Health reads ClickHouse with: its insert checks run only where it has one.
+    let client = Arc::new(client_on("default")?.ok_or("ClickHouse")?);
     let valkey = Arc::new(ValkeyCacheBackend::connect(&valkey_url).await?);
     let key = format!(
         "ou-admin-test:{}:clickhouse-insert-refusals",
@@ -239,6 +241,7 @@ async fn an_insert_with_a_password_clickhouse_does_not_take_is_said_with_how_to_
         ] {
             let report = PgInstallationHealthFindings::new(pool.clone())
                 .with_install_kind(kind)
+                .with_clickhouse(Arc::clone(&client))
                 .with_cache(Arc::clone(&valkey) as Arc<dyn CacheBackend>)
                 .with_insert_refusals_key(&key)
                 .evaluate_detailed()
