@@ -2794,6 +2794,21 @@ async fn a_request_held_to_a_plan_that_cannot_be_told_is_refused_as_node_refuses
         "kept"
     );
 
+    // A plan changed on this server is read again at once (`forgetCurrentPlan`): the next
+    // request is held to the new plan, here refused as the project has none.
+    resolver.forget_current_plan(NO_PLAN_PROJECT).await;
+    let node = plan_refusal(&answers, NO_PLAN_PROJECT)?;
+    let answer = authenticate_request(&resolver, &request_in(NO_PLAN_PROJECT, Some(&alice))?).await;
+    assert_eq!(refused(answer)?, node);
+    run(
+        &pool,
+        r#"UPDATE "Project" SET "paymentProviderPlanId" = 'plan_scale_monthly' WHERE "_id" = 'b0000000-0000-4000-8000-000000000001'"#,
+    )
+    .await?;
+    resolver.forget_current_plan(&ACME.to_uppercase()).await;
+    let props = authenticate_request(&resolver, &request_in(ACME, Some(&alice))?).await?;
+    assert_eq!(props.current_plan, Some(ou_db_pg::PlanType::Scale));
+
     // Billing off: no plan is read, and none refuses.
     let billing_off = PgAuthResolver::with_signing_key(
         pool.clone(),

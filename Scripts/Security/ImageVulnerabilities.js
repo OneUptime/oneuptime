@@ -162,7 +162,7 @@ const PRODUCT_IMAGES = Object.freeze({
   probe: "rust/Dockerfile.probe",
   "browser-runner": "packages/BrowserRunner/Dockerfile.tpl",
   runner: "rust/Dockerfile.runner",
-  "sip-voice-gateway": "packages/SipVoiceGateway/Dockerfile.tpl",
+  "sip-voice-gateway": "rust/Dockerfile.sip-voice-gateway",
   "docker-agent": "agents/DockerAgent/Dockerfile.tpl",
   "podman-agent": "agents/PodmanAgent/Dockerfile.tpl",
   agent: "rust/Dockerfile.oneuptime-agent",

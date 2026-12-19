@@ -304,6 +304,21 @@ impl Endpoints {
         }
     }
 
+    /// IAM's one global endpoint of the partition `region` is in (Node's `getIamEndpoint`):
+    /// IAM answers at no Region's own host.
+    pub fn aws_iam(&self, region: &str) -> String {
+        match &self.local_base {
+            Some(base) => format!("{base}/aws/iam/{region}/"),
+            None if region.starts_with("us-gov-") => {
+                "https://iam.us-gov.amazonaws.com/".to_string()
+            }
+            None if region.starts_with("cn-") => {
+                "https://iam.cn-north-1.amazonaws.com.cn/".to_string()
+            }
+            None => "https://iam.amazonaws.com/".to_string(),
+        }
+    }
+
     /// Where Microsoft Entra ID hands out a token, for the cloud the connection names.
     pub fn azure_login(&self, us_government: bool) -> String {
         match &self.local_base {

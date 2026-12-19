@@ -352,8 +352,12 @@ pub async fn start_with_auth(
     )
     .with_known_keys(known_keys, key_secrets.clone());
 
-    let workflow_engine =
-        crate::workflow::engine_with_env(&composition.datastores, &composition.database, env);
+    let workflow_engine = crate::workflow::engine_with_env(
+        &composition.datastores,
+        &composition.database,
+        &composition.config,
+        env,
+    );
     let workflow_executor = Arc::new(WorkflowJobExecutor::new(workflow_engine));
 
     let runbook_limits: Arc<dyn RateLimitStore> = Arc::new(CacheRateLimitStore::new(app_cache));
@@ -437,11 +441,15 @@ pub async fn start_with_auth(
             Arc::new(composition.database.workspace_messaging()),
         ),
     );
+    // The projects' MCP servers, as OneUptime AI's runs and fixes reach them.
+    let external_mcp =
+        crate::features::external_mcp_access(env, &composition.datastores, &composition.database);
     crate::remediation_jobs::register_executors(
         &mut executors,
         &deps,
         server_products.clone(),
         format!("{}/dashboard", composition.config.base_url()),
+        external_mcp.clone(),
     );
     // The queue of OneUptime AI's runs, and what waits for its turn in it.
     let run_queue: Arc<dyn DomainJobExecutor> = Arc::new(AiRunQueueExecutor {
@@ -471,7 +479,7 @@ pub async fn start_with_auth(
             .with_project_llm(Arc::clone(&ai_service) as Arc<dyn ProjectLlm>)
             // The Profiles lane reads slow code with the Profiler's own reads, as OneUptime,
             // once an hour for each project, claimed in the cache.
-            .with_telemetry_reads(insight_scan_reads)
+            .with_telemetry_reads(Arc::clone(&insight_scan_reads))
             .with_look_claims(composition.datastores.atomic_cache()),
         }),
     );
@@ -526,7 +534,11 @@ pub async fn start_with_auth(
     executors.register_job(
         VERIFY_FIXES_IN_PRODUCTION_JOB_NAME,
         Arc::new(VerifyFixesInProductionExecutor {
-            verifier: fix_production_verifier(composition, code_hosts.clone()),
+            verifier: fix_production_verifier(
+                composition,
+                code_hosts.clone(),
+                Arc::clone(&insight_scan_reads),
+            ),
         }),
     );
     // A run started from GitHub is answered in its thread, as the OneUptime GitHub App; one
@@ -633,7 +645,8 @@ pub async fn start_with_auth(
     )
     .with_product_name(deps.branding.product_name().await)
     .with_clickhouse(ai_clickhouse.clone())
-    .with_server_products(server_products.clone());
+    .with_server_products(server_products.clone())
+    .with_external_mcp(Some(external_mcp.clone()));
     register_live_ai_investigation_consumer(
         &runtime,
         QueuedRunServices {
@@ -646,11 +659,7 @@ pub async fn start_with_auth(
                     composition.config.base_url()
                 ))),
             ),
-            external_mcp: Some(crate::features::external_mcp_access(
-                env,
-                &composition.datastores,
-                &composition.database,
-            )),
+            external_mcp: Some(external_mcp),
             // An investigation that blames the code queues its fix pull request through the
             // model service, where the project lets OneUptime AI open it on its own.
             model_service: Some(composition.database.service()),
@@ -794,6 +803,12 @@ fn executor_deps_watching(
             ou_workers::executors::workspace_app_health::HealthWorkspaceApps::new(
                 composition.datastores.postgres.clone(),
                 |name| composition.env.get(name).map(str::to_string),
+            ),
+        )))
+        .with_device_poll_capacity(Some(Arc::new(
+            ou_domain_core::probe_capacity_health::HealthDevicePollCapacity::new(
+                composition.datastores.postgres.clone(),
+                Some(Arc::clone(&cache)),
             ),
         ))),
     );
@@ -1448,11 +1463,13 @@ fn pull_request_sync(
 }
 
 /// The production checks of merged AI fixes, comparing commits on GitHub as the OneUptime
-/// GitHub App and on the other hosts through `code_hosts`, keeping a regressed fix's lesson in
-/// the shared cache, and announcing a decided fix where MCP is served.
+/// GitHub App and on the other hosts through `code_hosts`, measuring a profile fix's function
+/// with `profiles` (the Profiler's reads, as OneUptime), keeping a regressed fix's lesson in the
+/// shared cache, and announcing a decided fix where MCP is served.
 fn fix_production_verifier(
     composition: &Composition,
     code_hosts: CodeHosts,
+    profiles: Arc<dyn ou_ai::code_task::telemetry::TelemetryReads>,
 ) -> FixProductionVerifier {
     let mut verifier = FixProductionVerifier::new(
         composition.datastores.postgres.clone(),
@@ -1460,6 +1477,7 @@ fn fix_production_verifier(
         composition.datastores.clickhouse.clone(),
     )
     .with_code_hosts(code_hosts)
+    .with_profiles(profiles)
     .with_lessons(ou_ai::code_fix::lessons::capture::LessonCapture::new(
         ou_ai::code_fix::lessons::store::LessonStore::new(composition.datastores.cache_backend()),
         composition.datastores.postgres.clone(),

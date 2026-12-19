@@ -283,50 +283,31 @@ pub async fn cleanup_stale_message_queues(
     Ok(res.rows_affected())
 }
 
-/// `OpenStack:SendProjectNotices`; `OpenStack:RefreshCapacity` and `OpenStack:RefreshUsage` are
+/// `OpenStack:RefreshCapacity`, `OpenStack:RefreshUsage` and `OpenStack:SendProjectNotices`,
 /// refused here, being a domain crate's.
 pub async fn run_openstack_job(
-    deps: &ExecutorDeps,
     job_name: &str,
     deadline: &JobDeadline,
 ) -> Result<u64, HandlerError> {
     if deadline.has_passed() {
         return Ok(0);
     }
-    let now = Utc::now();
     match job_name {
-        // Worked out by `ou_domain_core::infra_jobs::openstack_capacity` and `openstack_usage`,
-        // which the server registers over this one (`RUN_BY_A_DOMAIN_CRATE`).
+        // Run by `ou_domain_core::infra_jobs::openstack_capacity`, `openstack_usage` and
+        // `openstack_notices_send`, which the server registers over this one
+        // (`RUN_BY_A_DOMAIN_CRATE`).
         "OpenStack:RefreshCapacity" => Err(HandlerError::Failed(
             "OpenStack:RefreshCapacity is run by ou_domain_core's capacity refresh, which this process did not register.".to_string(),
         )),
         "OpenStack:RefreshUsage" => Err(HandlerError::Failed(
             "OpenStack:RefreshUsage is run by ou_domain_core's usage refresh, which this process did not register.".to_string(),
         )),
-        _ => {
-            // OpenStack:SendProjectNotices
-            let notices: Vec<(Uuid, Uuid, Option<String>)> = sqlx::query_as(
-                r#"SELECT "_id", "projectId", "email"
-                   FROM "OpenStackProjectNotice"
-                   WHERE "deletedAt" IS NULL
-                     AND "isEnabled" = TRUE
-                     AND "email" IS NOT NULL
-                   ORDER BY "_id" ASC
-                   LIMIT 50"#,
-            )
-            .fetch_all(&deps.pool)
-            .await
-            .map_err(failed)?;
-            let mut processed = 0u64;
-            for (nid, _pid, _email) in notices {
-                let key = format!("openstack-notice:{nid}:{}", now.format("%Y%m%d"));
-                if deps.cache.get(&key).await.ok().flatten().is_none() {
-                    let _ = deps.cache.set(&key, "1".to_string(), DAY_TTL).await;
-                    processed += 1;
-                }
-            }
-            Ok(processed)
-        }
+        "OpenStack:SendProjectNotices" => Err(HandlerError::Failed(
+            "OpenStack:SendProjectNotices is run by ou_domain_core's project notice sender, which this process did not register.".to_string(),
+        )),
+        other => Err(HandlerError::Failed(format!(
+            "{other} is not an OpenStack job."
+        ))),
     }
 }
 
@@ -560,12 +541,9 @@ pub async fn run_data_security_job(
     let data = ctx.payload.get("data").unwrap_or(&ctx.payload);
 
     match job_name {
-        "DataSecurity:ScanTelemetry"
-        | "DataSecurity:ProposeStoreOwners"
-        | "DataSecurity:DraftRecordsOfProcessing" => {
+        "DataSecurity:ScanTelemetry" | "DataSecurity:DraftRecordsOfProcessing" => {
             let target_job = match job_name {
                 "DataSecurity:ScanTelemetry" => "DataSecurity:ScanProjectTelemetry",
-                "DataSecurity:ProposeStoreOwners" => "DataSecurity:ProposeProjectStoreOwners",
                 _ => "DataSecurity:DraftRecords",
             };
             let projects: Vec<Uuid> = sqlx::query_scalar(

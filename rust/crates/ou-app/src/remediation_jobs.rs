@@ -11,6 +11,7 @@ use chrono::Utc;
 use ou_ai::adaptive_autonomy::{self, AutonomyServices};
 use ou_ai::auto_remediation::approved_plan::run_approved_plan;
 use ou_ai::auto_remediation::{stranded, verifier, RemediationServices};
+use ou_ai::external_mcp::toolkit::ExternalMcpAccess;
 use ou_ai::remediation::RUN_APPROVED_PLAN_JOB;
 use ou_ai::store::pg::PgAiStore;
 use ou_db_pg::server_products::ServerProducts;
@@ -47,6 +48,7 @@ pub fn register_executors(
     deps: &ExecutorDeps,
     products: ServerProducts,
     dashboard_url: String,
+    external_mcp: ExternalMcpAccess,
 ) {
     executors.register_job(
         adaptive_autonomy::JOB_NAME,
@@ -58,6 +60,7 @@ pub fn register_executors(
     let stores = Stores {
         deps: deps.clone(),
         products,
+        external_mcp,
     };
     executors.register_job(
         stranded::JOB_NAME,
@@ -73,6 +76,8 @@ pub fn register_executors(
 struct Stores {
     deps: ExecutorDeps,
     products: ServerProducts,
+    /// What a fix of changes through MCP servers is made and undone through.
+    external_mcp: ExternalMcpAccess,
 }
 
 impl Stores {
@@ -90,6 +95,7 @@ impl Stores {
         .with_product_name(deps.branding.product_name().await)
         .with_clickhouse(telemetry)
         .with_server_products(self.products.clone())
+        .with_external_mcp(Some(self.external_mcp.clone()))
     }
 }
 

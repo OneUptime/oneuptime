@@ -1119,8 +1119,160 @@ fn resolve_group_fingerprint_with(
 // 4. Span & Log Exception Extraction (Pre-Scrub Fingerprint, Post-Scrub Storage)
 // ============================================================================
 
+/// The attribute an `exception` event declares whose problem it is in (Node's `error.class`,
+/// `Types/Telemetry/ErrorClass.ts`).
+pub const ERROR_CLASS_ATTRIBUTE: &str = "error.class";
+
+/// The classes of failure that file no Issue (Node's `NON_ACTIONABLE_ERROR_CLASSES`): the
+/// expected consequence of invalid input, and an intentional check doing its job, such as a
+/// credential correctly refused. Every other value - `code-fault`, `infrastructure`, `unknown`,
+/// one this does not know - and none at all stays an Issue, so an emitter cannot silence itself
+/// by accident.
+pub const NON_ACTIONABLE_ERROR_CLASSES: [&str; 2] = ["user-error", "expected-denial"];
+
+/// Whether a declared `error.class` says the exception is no defect (Node's
+/// `isNonActionableErrorClass`): only a string naming one of [`NON_ACTIONABLE_ERROR_CLASSES`].
+pub fn is_non_actionable_error_class(value: Option<&str>) -> bool {
+    value.is_some_and(|class| NON_ACTIONABLE_ERROR_CLASSES.contains(&class))
+}
+
+/// Whether a span event, as a span row keeps it (`name`, `attributes`), is an `exception` its
+/// span files an Issue for: one whose emitter declared it no defect is not (Node's
+/// `getSpanEvents`). The span's `hasException` reads the same.
+pub fn is_reported_exception_event(event: &serde_json::Value) -> bool {
+    event.get("name").and_then(serde_json::Value::as_str) == Some("exception")
+        && !is_non_actionable_error_class(
+            event
+                .get("attributes")
+                .and_then(|attributes| attributes.get(ERROR_CLASS_ATTRIBUTE))
+                .and_then(serde_json::Value::as_str),
+        )
+}
+
+/// The keys of an `exception` event that become its occurrence's own columns, the only ones its
+/// attributes leave out (Node's `PROMOTED_EXCEPTION_ATTRIBUTE_KEYS`): anything else the emitter
+/// attached - notably `exception.code`, an HTTP status or a SQLSTATE - is kept.
+pub const PROMOTED_EXCEPTION_ATTRIBUTE_KEYS: [&str; 4] = [
+    "exception.message",
+    "exception.stacktrace",
+    "exception.type",
+    "exception.escaped",
+];
+
+/// How deep a map in an event's attribute is flattened under its key, as a span's own attributes
+/// are; one nested deeper is kept as its JSON text.
+const MAX_EVENT_ATTRIBUTE_DEPTH: usize = 8;
+
+/// An event's attributes with each map flattened under its key (`db` holding `system` is
+/// `db.system`), as Node's `TelemetryUtil.getAttributes` read an event's attributes: a key the
+/// record leaves empty is no key.
+fn flatten_event_attributes(
+    attributes: Option<&serde_json::Map<String, serde_json::Value>>,
+) -> BTreeMap<String, &serde_json::Value> {
+    fn insert<'a>(
+        flat: &mut BTreeMap<String, &'a serde_json::Value>,
+        key: String,
+        value: &'a serde_json::Value,
+        depth: usize,
+    ) {
+        match value {
+            serde_json::Value::Object(entries) if depth < MAX_EVENT_ATTRIBUTE_DEPTH => {
+                for (child, child_value) in entries {
+                    if !child.is_empty() {
+                        insert(flat, format!("{key}.{child}"), child_value, depth + 1);
+                    }
+                }
+            }
+            _ => {
+                flat.insert(key, value);
+            }
+        }
+    }
+    let mut flat = BTreeMap::new();
+    for (key, value) in attributes.into_iter().flatten() {
+        if !key.is_empty() {
+            insert(&mut flat, key.clone(), value, 0);
+        }
+    }
+    flat
+}
+
+/// A number as a stored attribute writes it: an integer's digits, a double as its shortest text.
+fn json_number_text(number: &serde_json::Number) -> String {
+    if let Some(int) = number.as_i64() {
+        int.to_string()
+    } else if let Some(uint) = number.as_u64() {
+        uint.to_string()
+    } else {
+        number
+            .as_f64()
+            .map_or_else(|| number.to_string(), |double| double.to_string())
+    }
+}
+
+/// An event attribute's value as a `Map(String, String)` keeps it, as a span's own attributes
+/// are written (`AnyValue::to_attr_string`): a list as its JSON text, nothing as `""`.
+fn event_attribute_text(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::Null => String::new(),
+        serde_json::Value::String(text) => text.clone(),
+        serde_json::Value::Bool(flag) => flag.to_string(),
+        serde_json::Value::Number(number) => json_number_text(number),
+        serde_json::Value::Array(_) | serde_json::Value::Object(_) => value.to_string(),
+    }
+}
+
+/// The attributes an exception found in a span keeps (Node's `exceptionAttributes` and
+/// `collectSpanExceptions`): its `exception` event's own, as the rules left them, less the keys
+/// promoted to their own columns ([`PROMOTED_EXCEPTION_ATTRIBUTE_KEYS`]); the install the span's
+/// resource names (#9716), which an event never holds, so a mobile app's crash-free installs
+/// count the installs of its crashes as they count their sessions; and where it was found, a
+/// span, billed with Traces (#6590), written over whatever the event put under the key, so only
+/// the logs ingest can mark an occurrence as found in a log. None of the span's own: the span
+/// keeps them.
+fn span_exception_attributes(
+    event: &BTreeMap<String, &serde_json::Value>,
+    span: &SpanItemV3,
+) -> BTreeMap<String, String> {
+    let mut attributes: BTreeMap<String, String> = event
+        .iter()
+        .filter(|(key, _)| !PROMOTED_EXCEPTION_ATTRIBUTE_KEYS.contains(&key.as_str()))
+        .map(|(key, value)| (key.clone(), event_attribute_text(value)))
+        .collect();
+    with_app_installation_id(&mut attributes, &span.attributes);
+    attributes.insert(
+        EXCEPTION_SOURCE_ATTRIBUTE.to_string(),
+        EXCEPTION_SOURCE_SPAN.to_string(),
+    );
+    attributes
+}
+
+/// The user an exception found in a span happened to (Node's `readExceptionUserId([event,
+/// span])`): named on its event first, then on its span, then on their resources. An event's
+/// value names a user as Node's `toExceptionUserId` reads one - a string, or a number as its
+/// digits; a flag, a list or a map names nobody.
+fn span_exception_user_id(
+    event: &BTreeMap<String, &serde_json::Value>,
+    span: &SpanItemV3,
+) -> String {
+    let mut named = BTreeMap::new();
+    for prefix in ["", "resource."] {
+        for key in EXCEPTION_USER_ID_ATTRIBUTE_KEYS {
+            let key = format!("{prefix}{key}");
+            let text = match event.get(&key) {
+                Some(serde_json::Value::String(text)) => text.clone(),
+                Some(serde_json::Value::Number(number)) => json_number_text(number),
+                _ => continue,
+            };
+            named.insert(key, text);
+        }
+    }
+    read_exception_user_id(&[&named, &span.attributes])
+}
+
 /// Extracts `ExceptionItemV3` rows together with their [`OccurrenceFingerprints`]
-/// from span `"exception"` events (ignoring `"fault"` events).
+/// from span `"exception"` events (ignoring `"fault"` events, and an `exception` its emitter
+/// declared no defect, [`is_reported_exception_event`]).
 /// `pre_scrub_events` provides the pre-scrub exception text for fingerprinting while
 /// `span.events` provides the post-scrub text for storage, and populates `parsedFrames`
 /// using the full 9-language [`parse_stack_trace`] parser.
@@ -1136,6 +1288,13 @@ pub fn extract_exceptions_with_fingerprints_from_span(
         let Some(obj) = ev.as_object() else { continue };
         let name = obj.get("name").and_then(|v| v.as_str()).unwrap_or("");
         if name != "exception" {
+            continue;
+        }
+        // An emitter can declare that this exception is no defect - invalid input it rejected,
+        // a credential it correctly refused - and it files no Issue. Read as the event arrived,
+        // before any rule, as the span's `hasException` is.
+        let arrived_event = pre_scrub_events.and_then(|evs| evs.get(idx)).unwrap_or(ev);
+        if !is_reported_exception_event(arrived_event) {
             continue;
         }
         let stored_attrs = obj.get("attributes").and_then(|v| v.as_object());
@@ -1183,14 +1342,8 @@ pub fn extract_exceptions_with_fingerprints_from_span(
                     .or_else(|| v.as_str().and_then(|s| s.parse::<bool>().ok()))
             });
 
-        // Where it was found: a span, billed with Traces (#6590). Written over whatever the
-        // emitter put under the key, so only the logs ingest can mark an occurrence as found in
-        // a log.
-        let mut attributes = span.attributes.clone();
-        attributes.insert(
-            EXCEPTION_SOURCE_ATTRIBUTE.to_string(),
-            EXCEPTION_SOURCE_SPAN.to_string(),
-        );
+        let event_attributes = flatten_event_attributes(stored_attrs);
+        let attributes = span_exception_attributes(&event_attributes, span);
         let attribute_keys: Vec<String> = attributes.keys().cloned().collect();
 
         let row = ExceptionItemV3 {
@@ -1209,27 +1362,14 @@ pub fn extract_exceptions_with_fingerprints_from_span(
             trace_id: Some(span.trace_id.clone()),
             span_id: Some(span.span_id.clone()),
             session_id: span.session_id.clone(),
-            user_id: span
-                .attributes
-                .get("user.id")
-                .or_else(|| span.attributes.get("enduser.id"))
-                .cloned()
-                .unwrap_or_default(),
+            user_id: span_exception_user_id(&event_attributes, span),
             duplicate_of: String::new(),
             fingerprint: fps.primary_fingerprint.clone(),
             span_name: span.name.clone(),
-            release: span
-                .attributes
-                .get("resource.service.version")
-                .or_else(|| span.attributes.get("service.version"))
-                .cloned(),
-            environment: span
-                .attributes
-                .get("resource.deployment.environment.name")
-                .or_else(|| span.attributes.get("deployment.environment.name"))
-                .or_else(|| span.attributes.get("resource.deployment.environment"))
-                .or_else(|| span.attributes.get("deployment.environment"))
-                .cloned(),
+            // The span's resource's, as Node read them: never a version or an environment the
+            // span sets on itself.
+            release: read_resource_release(&span.attributes),
+            environment: read_deployment_environment(&span.attributes, "resource."),
             parsed_frames,
             attributes,
             attribute_keys,
@@ -1709,19 +1849,8 @@ pub fn finish_log_exception(
         duplicate_of: String::new(),
         fingerprint: fps.primary_fingerprint.clone(),
         span_name: None,
-        release: post_scrub_log
-            .attributes
-            .get("resource.service.version")
-            .cloned(),
-        environment: post_scrub_log
-            .attributes
-            .get("resource.deployment.environment.name")
-            .or_else(|| {
-                post_scrub_log
-                    .attributes
-                    .get("resource.deployment.environment")
-            })
-            .cloned(),
+        release: read_resource_release(&post_scrub_log.attributes),
+        environment: read_deployment_environment(&post_scrub_log.attributes, "resource."),
         parsed_frames: Some(parsed_frames),
         attributes,
         attribute_keys,
@@ -1829,6 +1958,38 @@ pub fn mark_crash_repeat(
     *fingerprints = first.fingerprints_of_repeat(fingerprints);
     row.fingerprint = fingerprints.primary_fingerprint.clone();
     stored_only.clear();
+}
+
+/// The keys a resource names its deployment environment under, the current convention's first:
+/// OpenTelemetry renamed `deployment.environment` to `deployment.environment.name` (semantic
+/// conventions 1.27), and an SDK sends one or the other (Node's
+/// `DEPLOYMENT_ENVIRONMENT_ATTRIBUTE_KEYS`, `Utils/Telemetry/DeploymentEnvironment.ts`).
+pub const DEPLOYMENT_ENVIRONMENT_ATTRIBUTE_KEYS: [&str; 2] =
+    ["deployment.environment.name", "deployment.environment"];
+
+/// The deployment environment a resource reports, from attributes whose keys carry `prefix`
+/// (`resource.` on a stored row): the first key holding a non-blank value, trimmed, or `None`
+/// (Node's `readDeploymentEnvironment`). A blank new key falls through to the old one.
+pub fn read_deployment_environment(
+    attributes: &BTreeMap<String, String>,
+    prefix: &str,
+) -> Option<String> {
+    DEPLOYMENT_ENVIRONMENT_ATTRIBUTE_KEYS
+        .iter()
+        .find_map(|key| {
+            let value = js_trim(attributes.get(&format!("{prefix}{key}"))?);
+            (!value.is_empty()).then(|| value.to_string())
+        })
+}
+
+/// The release an exception happened in: its resource's `service.version`, as a stored row keeps
+/// it, or `None` when it names none (Node's `resourceAttributes["resource.service.version"] ||
+/// ""`). A version the span or the record sets on itself is no release.
+pub fn read_resource_release(attributes: &BTreeMap<String, String>) -> Option<String> {
+    attributes
+        .get("resource.service.version")
+        .filter(|version| !version.is_empty())
+        .cloned()
 }
 
 /// The attributes an occurrence names its user in, the first one it carries winning
