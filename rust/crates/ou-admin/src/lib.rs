@@ -37,6 +37,7 @@ pub mod capacity_plan;
 pub mod certificate_order_failures;
 pub mod certificates;
 pub mod clickhouse_health;
+pub mod clickhouse_retention;
 pub mod clickhouse_schema;
 pub mod clock;
 pub mod clock_skew;

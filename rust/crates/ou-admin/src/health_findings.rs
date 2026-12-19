@@ -3635,7 +3635,11 @@ mod tests {
             assert_eq!(check_of_finding(kind), Some(check));
         }
         // What Node's checks alone found is found by none of this release's.
-        assert_eq!(check_of_finding("retention-not-applied"), None);
+        assert_eq!(check_of_finding("clickhouse-inserts-refused"), None);
+        assert_eq!(
+            check_of_finding("retention-not-applied"),
+            Some(CLICKHOUSE_HEALTH_CHECK)
+        );
         assert_eq!(check_of_finding("update-available"), Some("version"));
     }
 
