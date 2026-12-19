@@ -16,6 +16,7 @@ use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
 use ou_db_pg::DbError;
+use ou_i18n::ServerTranslator;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
@@ -54,6 +55,66 @@ pub const INCOMING_CALL_POLICY_OFF_MESSAGE: &str = "Sorry, this service is curre
 /// Message spoken when advancing from one unanswered responder to the next.
 pub const INCOMING_CALL_NEXT_ENGINEER_MESSAGE: &str =
     "Connecting you to the next available engineer.";
+
+/// The no-one-available message a new policy is stored with
+/// (`STORED_INCOMING_CALL_NO_ONE_AVAILABLE_MESSAGE`): OneUptime's words, not the
+/// team's, so a call says them in the policy's language.
+pub const STORED_INCOMING_CALL_NO_ONE_AVAILABLE_MESSAGE: &str =
+    "We are sorry, but no on-call engineer is currently available. Please try again later or contact support.";
+
+/// OneUptime's own messages (`ONEUPTIME_INCOMING_CALL_MESSAGES`): a policy
+/// message that is one of them is said in the call's language.
+pub const ONEUPTIME_INCOMING_CALL_MESSAGES: [&str; 6] = [
+    DEFAULT_INCOMING_CALL_GREETING_MESSAGE,
+    DEFAULT_INCOMING_CALL_NO_ANSWER_MESSAGE,
+    DEFAULT_INCOMING_CALL_NO_ONE_AVAILABLE_MESSAGE,
+    STORED_INCOMING_CALL_NO_ONE_AVAILABLE_MESSAGE,
+    INCOMING_CALL_POLICY_OFF_MESSAGE,
+    INCOMING_CALL_NEXT_ENGINEER_MESSAGE,
+];
+
+/// Whether `message` is one of OneUptime's own (`isOneUptimeIncomingCallMessage`).
+pub fn is_oneuptime_incoming_call_message(message: Option<&str>) -> bool {
+    let words = message.unwrap_or_default().trim();
+    !words.is_empty() && ONEUPTIME_INCOMING_CALL_MESSAGES.contains(&words)
+}
+
+/// What a call says for one of a policy's messages (`getIncomingCallMessageWords`
+/// with `getCallTranslator(language)`): the team's own words as stored; else
+/// OneUptime's - the message kept, or `default_message` while it is empty -
+/// worded in `language` from the server's locales.
+pub fn incoming_call_message_words(
+    message: Option<&str>,
+    default_message: &str,
+    language: &str,
+) -> String {
+    match message.filter(|m| !m.is_empty()) {
+        Some(own) if !is_oneuptime_incoming_call_message(Some(own)) => own.to_owned(),
+        stored => {
+            let english = stored.map_or(default_message, str::trim);
+            let worded = ServerTranslator::plain(Some(language)).translate_text(english);
+            if worded.is_empty() {
+                english.to_owned()
+            } else {
+                worded
+            }
+        }
+    }
+}
+
+/// The language Twilio speaks a policy's greetings in
+/// (`getIncomingCallGreetingSpeech(...).language`): the policy's, when a
+/// voice speaks it, else English.
+fn twilio_greeting_language(policy_language: Option<&str>) -> String {
+    let language = policy_language.unwrap_or_default().trim();
+    let spoken = language != "en"
+        && greeting_voice(Some(language)).is_some_and(|voice| voice.reader_language == language);
+    if spoken {
+        language.to_owned()
+    } else {
+        "en".to_owned()
+    }
+}
 
 /// Default ring timeout in seconds (`DEFAULT_INCOMING_CALL_RING_SECONDS`).
 pub const DEFAULT_INCOMING_CALL_RING_SECONDS: i32 = 20;
@@ -1229,6 +1290,35 @@ impl IncomingCallAnswerFormat {
         }
     }
 
+    /// The language the provider speaks the policy's greetings in
+    /// (`getGreetingLanguage`): Twilio's, the policy's when it has a voice of
+    /// it, else English; Vonage's and Plivo's, the policy's, else `en-US`; the
+    /// SIP voice gateway's, the policy's, else its own voice language.
+    fn greeting_language(&self, policy_language: Option<&str>) -> String {
+        match self {
+            Self::Twiml => twilio_greeting_language(policy_language),
+            Self::SipGatewayActions { language } => sip_language(policy_language, language).to_owned(),
+            Self::VonageNcco | Self::PlivoXml { .. } => {
+                sip_language(policy_language, DEFAULT_PROVIDER_GREETING_LANGUAGE).to_owned()
+            }
+        }
+    }
+
+    /// What the call says for one of the policy's messages (`getSpokenMessage`),
+    /// in the language the provider speaks its greetings in.
+    fn spoken(
+        &self,
+        message: Option<&str>,
+        default_message: &str,
+        policy_language: Option<&str>,
+    ) -> String {
+        incoming_call_message_words(
+            message,
+            default_message,
+            &self.greeting_language(policy_language),
+        )
+    }
+
     /// Hangs up, saying `message` first when there is one.
     fn hangup(&self, message: Option<&str>, language: Option<&str>) -> Response {
         match self {
@@ -2137,10 +2227,12 @@ pub(crate) async fn handle_incoming_call_voice(
                 },
             )
             .await;
-        return answer.hangup(
-            Some(INCOMING_CALL_POLICY_OFF_MESSAGE),
+        let policy_off = answer.spoken(
+            None,
+            INCOMING_CALL_POLICY_OFF_MESSAGE,
             policy.greeting_language.as_deref(),
         );
+        return answer.hangup(Some(&policy_off), policy.greeting_language.as_deref());
     }
 
     let first =
@@ -2175,12 +2267,12 @@ pub(crate) async fn handle_incoming_call_voice(
                 "No on-call engineer was available to answer.",
             )
             .await;
-        let msg = policy
-            .no_one_available_message
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or(DEFAULT_INCOMING_CALL_NO_ONE_AVAILABLE_MESSAGE);
-        return answer.hangup(Some(msg), policy.greeting_language.as_deref());
+        let msg = answer.spoken(
+            policy.no_one_available_message.as_deref(),
+            DEFAULT_INCOMING_CALL_NO_ONE_AVAILABLE_MESSAGE,
+            policy.greeting_language.as_deref(),
+        );
+        return answer.hangup(Some(&msg), policy.greeting_language.as_deref());
     };
 
     if first_rule.order != 1 {
@@ -2213,11 +2305,11 @@ pub(crate) async fn handle_incoming_call_voice(
         }
     };
 
-    let greeting = policy
-        .greeting_message
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or(DEFAULT_INCOMING_CALL_GREETING_MESSAGE);
+    let greeting = answer.spoken(
+        policy.greeting_message.as_deref(),
+        DEFAULT_INCOMING_CALL_GREETING_MESSAGE,
+        policy.greeting_language.as_deref(),
+    );
     let callback_url =
         dial_status_callback_url(&state.twilio_public_base_url, &call_log.id, &item.id);
     let from_number = call_log
@@ -2227,7 +2319,7 @@ pub(crate) async fn handle_incoming_call_voice(
     let ring_seconds = incoming_call_ring_seconds(first_rule.escalate_after_seconds);
 
     answer.greeting_and_dial(
-        greeting,
+        &greeting,
         &responder.phone_number,
         from_number,
         ring_seconds,
@@ -2569,12 +2661,12 @@ async fn handle_incoming_call_dial_status_inner(
             "Every escalation rule went unanswered.",
         )
         .await;
-    let no_answer_msg = policy
-        .no_answer_message
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or(DEFAULT_INCOMING_CALL_NO_ANSWER_MESSAGE);
-    answer.hangup(Some(no_answer_msg), policy.greeting_language.as_deref())
+    let no_answer_msg = answer.spoken(
+        policy.no_answer_message.as_deref(),
+        DEFAULT_INCOMING_CALL_NO_ANSWER_MESSAGE,
+        policy.greeting_language.as_deref(),
+    );
+    answer.hangup(Some(&no_answer_msg), policy.greeting_language.as_deref())
 }
 
 /// The dialled responder's call as Twilio (`DialCallStatus`, `CallStatus`) or the SIP voice
@@ -2646,8 +2738,13 @@ async fn dial_next_responder(
         .unwrap_or("");
     let ring_seconds = incoming_call_ring_seconds(rule.escalate_after_seconds);
 
-    answer.greeting_and_dial(
+    let next_engineer = answer.spoken(
+        None,
         INCOMING_CALL_NEXT_ENGINEER_MESSAGE,
+        policy.greeting_language.as_deref(),
+    );
+    answer.greeting_and_dial(
+        &next_engineer,
         &responder.phone_number,
         from_number,
         ring_seconds,
@@ -3029,5 +3126,72 @@ mod tests {
             IncomingCallAuthOutcome::Verified
         );
         Ok(())
+    }
+
+    /// OneUptime's own messages are said in the language each provider speaks the policy's
+    /// greetings in (`getSpokenMessage`), the team's own words as written.
+    #[test]
+    fn oneuptimes_words_are_said_in_the_language_each_provider_greets_in() {
+        let greeting = "Bitte warten Sie, während wir Sie mit dem Bereitschaftsingenieur verbinden.";
+        let stored = "Es tut uns leid, aber derzeit ist kein Bereitschaftsingenieur erreichbar. Bitte versuchen Sie es später erneut oder wenden Sie sich an den Support.";
+        for answer in [
+            IncomingCallAnswerFormat::Twiml,
+            IncomingCallAnswerFormat::VonageNcco,
+            IncomingCallAnswerFormat::PlivoXml { voice: None },
+            IncomingCallAnswerFormat::SipGatewayActions {
+                language: "en-US".to_owned(),
+            },
+        ] {
+            let say = |message: Option<&str>, default: &str, language: Option<&str>| {
+                answer.spoken(message, default, language)
+            };
+            // An emptied greeting, and none at all: OneUptime's, in German.
+            for emptied in [None, Some("")] {
+                assert_eq!(
+                    say(emptied, DEFAULT_INCOMING_CALL_GREETING_MESSAGE, Some("de")),
+                    greeting,
+                    "{answer:?}"
+                );
+            }
+            // The message a new policy is stored with is OneUptime's too.
+            assert_eq!(
+                say(
+                    Some(STORED_INCOMING_CALL_NO_ONE_AVAILABLE_MESSAGE),
+                    DEFAULT_INCOMING_CALL_NO_ONE_AVAILABLE_MESSAGE,
+                    Some(" de ")
+                ),
+                stored,
+                "{answer:?}"
+            );
+            // The team's own words: as written.
+            assert_eq!(
+                say(
+                    Some("Hallo, hier ist das SRE-Team."),
+                    DEFAULT_INCOMING_CALL_GREETING_MESSAGE,
+                    Some("de")
+                ),
+                "Hallo, hier ist das SRE-Team.",
+                "{answer:?}"
+            );
+            // No language: English.
+            assert_eq!(
+                say(None, INCOMING_CALL_NEXT_ENGINEER_MESSAGE, None),
+                INCOMING_CALL_NEXT_ENGINEER_MESSAGE,
+                "{answer:?}"
+            );
+        }
+        // Twilio speaks only a language it has a voice of (`getIncomingCallGreetingSpeech`).
+        assert_eq!(
+            IncomingCallAnswerFormat::Twiml.spoken(None, INCOMING_CALL_POLICY_OFF_MESSAGE, Some("de-DE")),
+            INCOMING_CALL_POLICY_OFF_MESSAGE
+        );
+        // The SIP voice gateway speaks its own voice language when the policy names none.
+        assert_eq!(
+            IncomingCallAnswerFormat::SipGatewayActions {
+                language: "de".to_owned()
+            }
+            .spoken(None, DEFAULT_INCOMING_CALL_GREETING_MESSAGE, None),
+            greeting
+        );
     }
 }
