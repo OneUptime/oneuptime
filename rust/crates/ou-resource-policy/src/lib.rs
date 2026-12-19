@@ -17,6 +17,7 @@ pub mod docker_engine;
 pub mod docker_swarm;
 pub mod govc;
 pub mod host;
+pub mod openstack;
 pub mod policy;
 pub mod proxmox;
 pub mod types;

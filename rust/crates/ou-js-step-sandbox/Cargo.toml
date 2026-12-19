@@ -14,7 +14,10 @@ license.workspace = true
 [lints]
 workspace = true
 
-[dependencies]
+# The three programs are Linux's alone: built for another system they refuse
+# to run, link nothing, and seccompiler builds nowhere else (the workspace is
+# checked on macOS too).
+[target.'cfg(target_os = "linux")'.dependencies]
 libc.workspace = true
 rustix = { workspace = true, features = ["fs", "net", "stdio", "thread"] }
 seccompiler.workspace = true
