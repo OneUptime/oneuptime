@@ -200,6 +200,11 @@ pub struct NotDeliveredLevel {
 /// `OnCallDutyPolicyRunEnding.ts`).
 pub const RUN_NOBODY_NOTIFIED_MESSAGE: &str = "Execution completed, but no one was notified: no escalation rule of this policy had anybody to page. This policy's owners should add responders to its escalation rules, or check who is on call in its schedules.";
 
+/// How a run ends that went through everything it had to page with nobody acknowledging: a
+/// policy's run past its last rule, and a direct page whose pages are over
+/// (`ON_CALL_POLICY_RUN_WENT_THROUGH_EVERY_RULE_MESSAGE`, `OnCallDutyPolicyRunEnding.ts`).
+pub const RUN_WENT_THROUGH_EVERY_RULE_MESSAGE: &str = "Execution completed.";
+
 /// The line of a level passed over for a later one picked to page
 /// (`ON_CALL_LEVEL_SKIPPED_BY_ESCALATION_TIMELINE_MESSAGE`).
 pub const LEVEL_SKIPPED_BY_ESCALATION_MESSAGE: &str =
@@ -1923,7 +1928,7 @@ impl EscalationEngine {
         } else if log.is_test_page {
             "Test ended: it went through every escalation level and nobody acknowledged it."
         } else {
-            "Execution completed."
+            RUN_WENT_THROUGH_EVERY_RULE_MESSAGE
         };
         Ok((OnCallDutyPolicyStatus::ExecutionCompleted, message))
     }

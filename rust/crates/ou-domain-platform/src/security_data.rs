@@ -759,6 +759,14 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
             "/security-block/check",
             post(crate::security_block_check::post_check),
         )
+        .route(
+            "/security-block/destinations",
+            post(crate::security_block_reads::post_destinations),
+        )
+        .route(
+            "/security-block/for-values",
+            post(crate::security_block_reads::post_for_values),
+        )
         .merge(refusing_each(
             "/security-block",
             MethodFilter::POST,
@@ -3815,11 +3823,7 @@ const BLOCKLIST_READ: Unserved = Unserved::thrown(
 
 /// `SecurityBlockAPI`'s routes this server does not serve yet (`/security-block/check` is
 /// [`crate::security_block_check`]).
-static SECURITY_BLOCK_ACTIONS: [(&str, Unserved); 3] = [
-    ("destinations", BLOCKLIST_READ),
-    ("for-values", BLOCKLIST_READ),
-    ("repeat-offenders", BLOCKLIST_READ),
-];
+static SECURITY_BLOCK_ACTIONS: [(&str, Unserved); 1] = [("repeat-offenders", BLOCKLIST_READ)];
 
 /// `SecurityBlockCloudWafAPI`'s routes, each of which may change where the
 /// blocklist is enforced.

@@ -10,14 +10,15 @@ use crate::node_rows::{ContentRead, NodeRow};
 use crate::security_protected_addresses::{ProtectedAddressGroup, ProtectedAddresses};
 use crate::state::{
     ActiveFormPrivateUserSession, AttachmentHolder, AttachmentOwner, CalendarFeedKind,
-    CalendarFeedRecord, CalendarShiftEvent, DashboardRecord, DataSourceRecord, FormFollowUpDetail,
-    FormFollowUpRecord, FormFollowerRecord, FormRecord, FormSecuritySettings, HashedSecret,
-    NoticeRecipient, PlatformConfig, PlatformStore, PlaybookRunStatus, ScheduledMaintenanceRecord,
-    SecurityBlocklistFeedRecord, SecurityCaseRecord, SecurityPlaybookRunRecord, ShortLinkRecord,
-    SloBurnRateRuleRecord, SloErrorBudgetPolicyTierRecord, SloRecord, StatusPageBadgeRecord,
-    StatusPageContent, StatusPageDomainRecord, StatusPageMasterPageRecord, StatusPageRecord,
-    StatusPageSubscriberFull, StatusPageSubscriberPolicy, StatusPageSubscriberRecord, StoreResult,
-    StoredFile, SubscriberMessageTemplate, UnsubscribedSubscriberOutcome,
+    CalendarFeedRecord, CalendarFeedSchedule, CalendarShiftEvent, DashboardRecord,
+    DataSourceRecord, FormFollowUpDetail, FormFollowUpRecord, FormFollowerRecord, FormRecord,
+    FormSecuritySettings, HashedSecret, NoticeRecipient, PlatformConfig, PlatformStore,
+    PlaybookRunStatus, ScheduledMaintenanceRecord, SecurityBlocklistFeedRecord, SecurityCaseRecord,
+    SecurityPlaybookRunRecord, ShortLinkRecord, SloBurnRateRuleRecord,
+    SloErrorBudgetPolicyTierRecord, SloRecord, StatusPageBadgeRecord, StatusPageContent,
+    StatusPageDomainRecord, StatusPageMasterPageRecord, StatusPageRecord, StatusPageSubscriberFull,
+    StatusPageSubscriberPolicy, StatusPageSubscriberRecord, StoreResult, StoredFile,
+    SubscriberMessageTemplate, UnsubscribedSubscriberOutcome,
 };
 use crate::topology::{
     TopologyCollectionRequest, TopologyCollectionSearchRequest,
@@ -1300,6 +1301,10 @@ impl PlatformStore for PgPlatformStore {
         self.pg_upsert_calendar_feed(feed).await
     }
 
+    async fn record_calendar_feed_fetch(&self, fetched: &CalendarFeedRecord) -> StoreResult<()> {
+        self.pg_record_calendar_feed_fetch(fetched).await
+    }
+
     async fn list_calendar_shifts(
         &self,
         project_id: &str,
@@ -1307,6 +1312,17 @@ impl PlatformStore for PgPlatformStore {
         schedule_id: Option<&str>,
     ) -> StoreResult<Vec<CalendarShiftEvent>> {
         self.pg_list_calendar_shifts(project_id, user_id, schedule_id)
+            .await
+    }
+
+    async fn list_calendar_feed_schedules(
+        &self,
+        feed: &CalendarFeedRecord,
+        schedule_filter: Option<&str>,
+        window_start: DateTime<Utc>,
+        window_end: DateTime<Utc>,
+    ) -> StoreResult<Vec<CalendarFeedSchedule>> {
+        self.pg_list_calendar_feed_schedules(feed, schedule_filter, window_start, window_end)
             .await
     }
 
