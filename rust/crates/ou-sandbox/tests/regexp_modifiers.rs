@@ -92,3 +92,15 @@ fn a_malformed_modifier_group_is_no_regular_expression() {
         );
     }
 }
+
+#[test]
+fn a_modifier_groups_i_folds_case_as_the_expressions_u_flag_says() {
+    // Without `u`, JavaScript folds no other letter onto an ASCII one: the Kelvin sign is no `k`
+    // (#15696); with it, Unicode's folding makes it one.
+    assert_eq!(found("(?i:k)", "", "\u{212A}"), None);
+    assert_eq!(
+        found("(?i:k)", "u", "\u{212A}").as_deref(),
+        Some("\u{212A}")
+    );
+    assert_eq!(found("(?-i:k)", "iu", "\u{212A}"), None);
+}
