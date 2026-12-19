@@ -10,6 +10,7 @@
 
 use super::setup::ScanSetup;
 use super::sql_server::SqlServerSession;
+use crate::data_observability::collection::ApprovedHosts;
 use crate::data_observability::table_health::{
     connection_secrets, open_session, sanitize_error_message,
 };
@@ -190,13 +191,19 @@ ORDER BY ORDINAL_POSITION
 LIMIT 500";
 
 impl Session {
-    async fn open(engine: &str, connection_string: &str) -> Result<Self, String> {
+    /// A session of the store: PostgreSQL and MySQL at the addresses the egress guard approved
+    /// (`approved`), never by the host names again; SQL Server by its host.
+    async fn open(
+        engine: &str,
+        connection_string: &str,
+        approved: &ApprovedHosts,
+    ) -> Result<Self, String> {
         if engine == "sqlserver" {
             return SqlServerSession::open(connection_string)
                 .await
                 .map(|session| Self::SqlServer(Box::new(session)));
         }
-        open_session(engine, connection_string)
+        open_session(engine, connection_string, approved)
             .await
             .map(Self::Sql)
             .map_err(|error| error.0)
@@ -408,6 +415,7 @@ fn warn(warnings: &mut Vec<String>, message: String) {
 pub async fn sample_database(
     engine: &str,
     connection_string: &str,
+    approved: &ApprovedHosts,
     exclusions: &[String],
     setup: &ScanSetup,
 ) -> Result<ContentScanResult, String> {
@@ -424,7 +432,7 @@ pub async fn sample_database(
             vec!["The scan reached its time limit before it could connect.".to_string()];
         return Ok(result);
     }
-    let mut session = Session::open(engine, connection_string)
+    let mut session = Session::open(engine, connection_string, approved)
         .await
         .map_err(|error| {
             format!(

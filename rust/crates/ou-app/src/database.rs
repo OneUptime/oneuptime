@@ -63,7 +63,9 @@ use ou_domain_incidents::policy_runs::undelivered_level::{
     UndeliveredLevels, UndeliveredLevelsRelay,
 };
 use ou_domain_platform::security_case_pull_request_follower::ShippedLinkDeploysRelay;
-use ou_model_hooks::{DashboardUrl, ModelHookDeps, PrivateUserInvitationsRelay};
+use ou_model_hooks::{
+    DashboardUrl, ModelHookDeps, PrivateUserInvitationsRelay, StatusPageSubscriberMessagesRelay,
+};
 use ou_notifications::playbook_approval::ApprovalSigningKey;
 use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
 use ou_realtime::{RealtimeBus, RealtimeModelEventEmitter};
@@ -1537,6 +1539,9 @@ pub struct AppDatabase {
     /// What counts and sends a new private user's invitation: filled once the identity routes,
     /// whose mail and counts it uses, are built.
     private_user_invitations: PrivateUserInvitationsRelay,
+    /// What sends a status page subscriber created through the API its confirmation or welcome:
+    /// filled once the status page domain is built.
+    status_page_subscriber_messages: StatusPageSubscriberMessagesRelay,
     relays: HookRelays,
     /// The key a playbook step's approval buttons are signed under, once the installation's token
     /// signing key is loaded.
@@ -1581,9 +1586,11 @@ impl AppDatabase {
         // it reads is built, below.
         let workspace_messaging = WorkspaceMessagingRelay::new();
         let private_user_invitations = PrivateUserInvitationsRelay::new();
+        let status_page_subscriber_messages = StatusPageSubscriberMessagesRelay::new();
         let deps = model_hook_deps(env, datastores)
             .with_workspace_messaging(workspace_messaging.clone())
-            .with_private_user_invitations(private_user_invitations.clone());
+            .with_private_user_invitations(private_user_invitations.clone())
+            .with_status_page_subscriber_messages(status_page_subscriber_messages.clone());
         let billing_enabled = deps.billing_enabled;
         let billing_relay = BillingProviderRelay::new();
         let billing_settings = BillingSettings::new(
@@ -1758,6 +1765,7 @@ impl AppDatabase {
             billing_provider: billing_relay,
             workspace_messaging,
             private_user_invitations,
+            status_page_subscriber_messages,
             relays,
             approval_signing_key,
             trial_gate,
@@ -1910,5 +1918,11 @@ impl AppDatabase {
     /// identity routes to fill.
     pub fn private_user_invitations(&self) -> PrivateUserInvitationsRelay {
         self.private_user_invitations.clone()
+    }
+
+    /// Where the status page subscribers' hooks find what sends a new subscriber its
+    /// confirmation or welcome, for the status page domain to fill.
+    pub fn status_page_subscriber_messages(&self) -> StatusPageSubscriberMessagesRelay {
+        self.status_page_subscriber_messages.clone()
     }
 }

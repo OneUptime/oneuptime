@@ -4,8 +4,11 @@
 use std::sync::Arc;
 
 use chrono::{DateTime, Duration, Utc};
+use ou_ai::adaptive_autonomy::detectors::{DetectorTuning, Tuned, TuningAction};
+use ou_ai::adaptive_autonomy::kept::Kept;
 use ou_ai::code_task::telemetry::{LogLine, LogSearch, TelemetryReads, TraceSpan};
 use ou_ai::insight_scan::InsightScanner;
+use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{DbError, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
 use serde_json::{json, Value};
@@ -3645,5 +3648,271 @@ async fn ai_insights_files_product_funnel_drops_of_saved_funnels_and_flows() -> 
 
     let again = scanner.scan_all_projects(&never_out_of_time).await;
     assert_eq!((again.created, again.refreshed), (0, 2), "{again:?}");
+    Ok(())
+}
+
+/// AI Insights' feature flag regressions read the spans of the last hour that carry an
+/// OpenTelemetry `feature_flag.*` evaluation in ClickHouse, compare each flag's variants of each
+/// service, and file the variant that fails, slows and throws against the flag's control - and
+/// nothing for a flag whose variants fare alike (#14466 finding 6).
+#[tokio::test]
+async fn ai_insights_files_the_feature_flag_variant_that_regressed_a_service() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, clickhouse) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    let project_id = seed_project(&pool, true, false).await?;
+    let checkout = seed_service(&pool, project_id, "checkout-api").await?;
+    let now = Utc::now();
+    let mut spans = Vec::new();
+    let flagged = |flag: &str, variant: &str| {
+        json!({
+            "feature_flag.key": flag,
+            "feature_flag.variant": variant,
+            "feature_flag.provider.name": "launchdarkly",
+        })
+    };
+    let mut first_failure: Option<String> = None;
+    for index in 0..200_i64 {
+        // checkout-v2's control: 2 of 200 requests fail, 150 ms.
+        let trace_id = format!("{:032x}", 10_000 + index);
+        spans.push(span_row(SpanSeed {
+            project_id,
+            service_id: checkout,
+            trace_id: &trace_id,
+            span_id: format!("off-{index}"),
+            parent_span_id: None,
+            name: "POST /checkout",
+            kind: "SPAN_KIND_SERVER",
+            start: now - Duration::minutes(50) + Duration::seconds(index * 12),
+            duration_ms: 150,
+            status_code: if index % 100 == 0 { 2 } else { 1 },
+            status_message: "",
+            events: json!([]),
+            attributes: flagged("checkout-v2", "false"),
+        }));
+        // Its new variant: 40 fail, 30 throw, 900 ms.
+        let failed = index < 40;
+        let trace_id = format!("{:032x}", 20_000 + index);
+        if failed && first_failure.is_none() {
+            first_failure = Some(trace_id.clone());
+        }
+        spans.push(span_row(SpanSeed {
+            project_id,
+            service_id: checkout,
+            trace_id: &trace_id,
+            span_id: format!("on-{index}"),
+            parent_span_id: None,
+            name: "POST /checkout",
+            kind: "SPAN_KIND_SERVER",
+            start: now - Duration::minutes(50) + Duration::seconds(index * 12),
+            duration_ms: 900,
+            status_code: if failed { 2 } else { 1 },
+            status_message: "",
+            events: if index < 30 {
+                json!([{
+                    "name": "exception",
+                    "time": ch_time(now),
+                    "timeUnixNano": 0,
+                    "attributes": { "exception.type": "TypeError", "exception.message": "cart is undefined" },
+                }])
+            } else {
+                json!([])
+            },
+            attributes: flagged("checkout-v2", "true"),
+        }));
+        // dark-mode: both variants fare alike.
+        for (offset, variant) in [(30_000, "on"), (40_000, "off")] {
+            let trace_id = format!("{:032x}", offset + index);
+            spans.push(span_row(SpanSeed {
+                project_id,
+                service_id: checkout,
+                trace_id: &trace_id,
+                span_id: format!("dark-{variant}-{index}"),
+                parent_span_id: None,
+                name: "GET /",
+                kind: "SPAN_KIND_SERVER",
+                start: now - Duration::minutes(45) + Duration::seconds(index * 10),
+                duration_ms: 80,
+                status_code: 1,
+                status_message: "",
+                events: json!([]),
+                attributes: flagged("dark-mode", variant),
+            }));
+        }
+    }
+    clickhouse
+        .insert_json_each_row_bytes("SpanItemV3", ndjson(&spans).as_bytes())
+        .await?;
+
+    let scanner = InsightScanner::new(
+        pool.clone(),
+        Some(clickhouse.clone()),
+        products(&pool, ""),
+        None,
+    );
+    let summary = scanner.scan_all_projects(&never_out_of_time).await;
+    let rows = insights(&pool, project_id).await?;
+    let filed: Vec<String> = rows
+        .iter()
+        .filter_map(|row| row.try_get::<String, _>("fingerprint").ok())
+        .collect();
+    assert_eq!(summary.created, 1, "{summary:?} {filed:?}");
+    let regression = rows.first().ok_or("no feature flag regression filed")?;
+    assert_eq!(
+        regression.try_get::<String, _>("insightType")?,
+        "FeatureFlagRegression"
+    );
+    assert_eq!(
+        regression.try_get::<String, _>("fingerprint")?,
+        format!("feature-flag-regression:{checkout}:checkout-v2:true")
+    );
+    assert_eq!(
+        regression.try_get::<String, _>("title")?,
+        "Feature flag \"checkout-v2\" (true) regressed checkout-api"
+    );
+    assert_eq!(regression.try_get::<String, _>("severity")?, "High");
+    assert_eq!(regression.try_get::<String, _>("status")?, "ActionRequired");
+    assert_eq!(
+        regression.try_get::<Option<Uuid>, _>("telemetryServiceId")?,
+        Some(checkout)
+    );
+    let evidence: Value = regression.try_get("evidence")?;
+    let flag = &evidence["featureFlagRegression"];
+    assert_eq!(flag["serviceId"], json!(checkout.to_string()));
+    assert_eq!(flag["flagKey"], "checkout-v2");
+    assert_eq!(flag["providerName"], "launchdarkly");
+    assert_eq!(flag["suspectVariant"], "true");
+    assert_eq!(flag["baselineVariant"], "false");
+    assert_eq!(
+        flag["signals"],
+        json!(["error_rate", "p99_latency", "exception_rate"])
+    );
+    assert_eq!(
+        flag["reasons"],
+        json!([
+            "span error rate 1% -> 20% (+19 pp, 20x, 40/200 spans)",
+            "p99 latency 150\u{a0}ms -> 900\u{a0}ms (+750\u{a0}ms, 6x)",
+            "exception rate 0% -> 15% (+15 pp, 30 exceptions)",
+        ])
+    );
+    assert_eq!(
+        flag["suspect"],
+        json!({
+            "variant": "true",
+            "spanCount": 200,
+            "errorSpanCount": 40,
+            "errorRatePercent": 20,
+            "p99LatencyMs": 900,
+            "exceptionCount": 30,
+            "exceptionRatePercent": 15,
+        })
+    );
+    assert_eq!(flag["baseline"]["errorRatePercent"], 1);
+    assert_eq!(flag["variantCount"], 2);
+    // The suspect's failed request read last stands for it: its earliest.
+    assert_eq!(flag["sampleTraceId"], json!(first_failure));
+    let detail: String = regression.try_get("detailMarkdown")?;
+    assert!(
+        detail.starts_with(
+            "**Feature flag `checkout-v2` degraded checkout-api for variant `true`**\n\n- Flag: `checkout-v2`\n- Suspect variant: `true` vs baseline `false`\n- Provider: `launchdarkly`\n- Window: "
+        ),
+        "{detail}"
+    );
+    assert!(
+        detail.contains("| Spans | 200 | 200 |\n| Span error rate | 1% | 20% |\n| p99 latency | 150\u{a0}ms | 900\u{a0}ms |\n| Exceptions | 0 (0%) | 30 (15%) |"),
+        "{detail}"
+    );
+    Ok(())
+}
+
+/// People's verdicts on what a detector filed tune it (`AI:EvaluateAdaptiveAutonomy` keeps each
+/// detector's tuning in the shared cache): the scan runs no detector they silenced and files no
+/// finding they silenced, as Node's scan read `getAllDetectorTunings` (#14466 finding 6).
+#[tokio::test]
+async fn the_scan_runs_each_detector_as_peoples_verdicts_tuned_it() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = seed_project(&pool, true, false).await?;
+    let service_id = seed_service(&pool, project_id, "checkout").await?;
+    let now = Utc::now();
+    seed_exception(
+        &pool,
+        ExceptionSeed {
+            project_id,
+            entity_id: service_id,
+            message: "order 9876543 not found",
+            fingerprint: "fp-tuned",
+            count: 5,
+            first_seen_at: now - Duration::hours(2),
+            error_class: "code-fault",
+            merged_into: None,
+        },
+    )
+    .await?;
+    let cache = Arc::new(LocalCacheBackend::new(1_000));
+    let kept = Kept(cache.as_ref());
+    let tuned = |is_silenced: bool, silenced_findings: Vec<String>| Tuned {
+        tuning: DetectorTuning {
+            bar: 1.5,
+            is_silenced,
+            silenced_findings,
+            dismissed_share: Some(0.9),
+            verdicts: 30,
+            evaluated_at: Some(now),
+            last_verdict_at: Some(now),
+            raised_at: Some(now),
+        },
+        action: TuningAction::Silenced,
+        has_changed: true,
+    };
+    let scanner = InsightScanner::new(
+        pool.clone(),
+        None,
+        products(&pool, ""),
+        Some(Arc::clone(&cache) as Arc<dyn CacheBackend>),
+    );
+
+    // People dismissed nearly all it filed: the detector does not run.
+    kept.keep_detector_tuning(project_id, "NewException", &tuned(true, Vec::new()))
+        .await;
+    let silenced = scanner.scan_all_projects(&never_out_of_time).await;
+    assert_eq!(silenced.created, 0, "{silenced:?}");
+    assert!(insights(&pool, project_id).await?.is_empty());
+
+    // Nobody judged it: it files the new exception.
+    kept.keep_detector_tuning(
+        project_id,
+        "NewException",
+        &Tuned {
+            tuning: DetectorTuning {
+                bar: 1.0,
+                ..DetectorTuning::default()
+            },
+            action: TuningAction::Baseline,
+            has_changed: true,
+        },
+    )
+    .await;
+    let filed = scanner.scan_all_projects(&never_out_of_time).await;
+    assert_eq!(filed.created, 1, "{filed:?}");
+    let rows = insights(&pool, project_id).await?;
+    let fingerprint: String = rows
+        .first()
+        .ok_or("nothing filed")?
+        .try_get("fingerprint")?;
+
+    // People dismissed that finding again and again: it is not filed again, though the
+    // detector runs.
+    sqlx::query(r#"DELETE FROM "AIInsight" WHERE "projectId" = $1"#)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+    kept.keep_detector_tuning(
+        project_id,
+        "NewException",
+        &tuned(false, vec![fingerprint.clone()]),
+    )
+    .await;
+    let quiet = scanner.scan_all_projects(&never_out_of_time).await;
+    assert_eq!(quiet.created, 0, "{quiet:?}");
+    assert!(insights(&pool, project_id).await?.is_empty());
     Ok(())
 }

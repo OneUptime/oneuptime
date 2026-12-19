@@ -39,7 +39,7 @@ pub const ERROR_LOG_SEVERITIES: [&str; 2] = ["Error", "Fatal"];
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ErrorLogSpikeDecision {
     /// Recent at least [`ERROR_LOG_SPIKE_MIN_RECENT_COUNT`] and at least
-    /// [`ERROR_LOG_SPIKE_MIN_MULTIPLIER`] times usual.
+    /// [`ERROR_LOG_SPIKE_MIN_MULTIPLIER`] times usual, that times the detector's tuning.
     pub is_spike: bool,
     /// Recent against `max(usual, 1)` an hour.
     pub multiplier: f64,
@@ -51,17 +51,24 @@ pub struct ErrorLogSpikeDecision {
     pub baseline_hourly_average: f64,
 }
 
-/// Node's `ErrorLogSpikeDetector.evaluateSpike`, at the baseline thresholds.
+/// Node's `ErrorLogSpikeDetector.evaluateSpike`: the multiplier to reach is raised by
+/// `sensitivity_multiplier` (the detector's tuning), when that is above 1.
 pub fn evaluate_error_log_spike(
     recent_count: u64,
     prior_window_count: u64,
+    sensitivity_multiplier: f64,
 ) -> ErrorLogSpikeDecision {
+    let sensitivity = if sensitivity_multiplier.is_finite() && sensitivity_multiplier > 1.0 {
+        sensitivity_multiplier
+    } else {
+        1.0
+    };
     let baseline_hourly_average =
         prior_window_count as f64 / ERROR_LOG_SPIKE_BASELINE_WINDOW_HOURS as f64;
     let multiplier = recent_count as f64 / baseline_hourly_average.max(1.0);
     ErrorLogSpikeDecision {
         is_spike: recent_count >= ERROR_LOG_SPIKE_MIN_RECENT_COUNT
-            && multiplier >= ERROR_LOG_SPIKE_MIN_MULTIPLIER,
+            && multiplier >= ERROR_LOG_SPIKE_MIN_MULTIPLIER * sensitivity,
         multiplier,
         severity: if multiplier >= ERROR_LOG_SPIKE_HIGH_SEVERITY_MULTIPLIER {
             SEVERITY_HIGH
@@ -306,7 +313,7 @@ impl InsightDetector for ErrorLogSpikeDetector {
             recent_start - ChronoDuration::hours(ERROR_LOG_SPIKE_BASELINE_WINDOW_HOURS);
 
         let (recent, prior) = read_split_counts(ctx, baseline_start, recent_start).await?;
-        let decision = evaluate_error_log_spike(recent, prior);
+        let decision = evaluate_error_log_spike(recent, prior, ctx.sensitivity_multiplier);
         if !decision.is_spike {
             return Ok(Vec::new());
         }
@@ -342,22 +349,33 @@ mod tests {
 
     #[test]
     fn a_log_spike_is_a_hundred_lines_three_times_the_usual_rate() {
-        assert!(!evaluate_error_log_spike(99, 0).is_spike);
-        let spike = evaluate_error_log_spike(100, 0);
+        assert!(!evaluate_error_log_spike(99, 0, 1.0).is_spike);
+        let spike = evaluate_error_log_spike(100, 0, 1.0);
         assert!(spike.is_spike);
         assert_eq!(spike.severity, SEVERITY_HIGH);
         // 50 an hour usually: 150 is 3x (Medium), 149 is not a spike.
         assert_eq!(
-            evaluate_error_log_spike(150, 1200).severity,
+            evaluate_error_log_spike(150, 1200, 1.0).severity,
             SEVERITY_MEDIUM
         );
-        assert!(evaluate_error_log_spike(150, 1200).is_spike);
-        assert!(!evaluate_error_log_spike(149, 1200).is_spike);
+        assert!(evaluate_error_log_spike(150, 1200, 1.0).is_spike);
+        assert!(!evaluate_error_log_spike(149, 1200, 1.0).is_spike);
+    }
+
+    #[test]
+    fn a_detector_held_to_a_higher_bar_needs_a_bigger_spike() {
+        // 150 against 50 an hour is 3x: a spike at the baseline bar, not at one and a half times
+        // it, where 4.5x is.
+        assert!(!evaluate_error_log_spike(150, 1200, 1.5).is_spike);
+        assert!(evaluate_error_log_spike(225, 1200, 1.5).is_spike);
+        // A bar below 1, or none, is the baseline's.
+        assert!(evaluate_error_log_spike(150, 1200, 0.5).is_spike);
+        assert!(evaluate_error_log_spike(150, 1200, f64::NAN).is_spike);
     }
 
     #[test]
     fn a_spike_files_one_insight_a_service_or_one_for_the_project() {
-        let decision = evaluate_error_log_spike(400, 240);
+        let decision = evaluate_error_log_spike(400, 240, 1.0);
         let project = error_log_spike_candidates(&decision, 240, &[]);
         assert_eq!(project.len(), 1);
         assert_eq!(project[0].fingerprint, "error-log-spike:project");
