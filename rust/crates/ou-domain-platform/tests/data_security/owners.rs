@@ -129,14 +129,25 @@ async fn bucket(
                    'Object storage', 'Production', 'us-east-1', {sensitivity},
                    '{{"team": "payments", "env": "prod"}}', {first_seen}, 'User', '{user}')"#
         ),
+    ])
+    .await?;
+    used_by(h, store, api).await?;
+    Ok(store)
+}
+
+/// The service `api` seen using the store in traces - again, when the store had a use before.
+/// An evaluation reads the service map, which holds no spans here, and removes the traced uses it
+/// no longer sees.
+async fn used_by(h: &Harness, store: Uuid, api: Uuid) -> TestResult {
+    h.run(&[
+        &format!(r#"DELETE FROM "DataStoreAccess" WHERE "dataStoreId" = '{store}'"#),
         &format!(
             r#"INSERT INTO "DataStoreAccess" ("version", "projectId", "dataStoreId", "accessKey", "principal",
                    "principalName", "principalType", "accessLevel", "isSeenInTraces", "lastUsedAt")
                VALUES (1, '{{project}}', '{store}', 'traced:{api}', '{api}', 'api', 'Service', 'Read', true, now())"#
         ),
     ])
-    .await?;
-    Ok(store)
+    .await
 }
 
 /// The jobs of `name` queued so far, what each is about.
@@ -182,6 +193,7 @@ async fn a_sensitive_store_with_no_owner_gets_owners_proposed_when_its_issue_ope
     let people = people(&h).await?;
     let store = bucket(&h, "invoices", Some("Restricted"), "now()", people).await?;
     evaluate_project(&h.deps, h.project, chrono::Utc::now()).await?;
+    used_by(&h, store, people.1).await?;
     let issue = no_owner_issue(&h, store).await?;
     let jobs = h.take_jobs().await?;
     assert!(
