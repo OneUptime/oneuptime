@@ -63,7 +63,6 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     // #14511: the Security product's routes that refuse (ou_app::not_ported).
     ("POST", "/api/detection-rule/draft-with-ai", "#14511"),
     ("POST", "/api/detection-rule/retrohunt", "#14511"),
-    ("POST", "/api/security-automatic-response-policy/overview", "#14511"),
     ("POST", "/api/security-block-cloud-waf/candidates", "#14511"),
     ("POST", "/api/security-block-cloud-waf/check-access", "#14511"),
     ("POST", "/api/security-block-cloud-waf/{}/check", "#14511"),

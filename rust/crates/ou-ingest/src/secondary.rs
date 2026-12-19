@@ -33,7 +33,9 @@ use crate::secondary_decoders::{
     try_decode_firehose_otlp10_metrics, wrap_scope_logs,
 };
 use crate::secondary_stores::{DedupClaimOutcome, DedupNamespace};
-use crate::telemetry_writer::{telemetry_writer_insert, telemetry_writer_shed_rate};
+use crate::telemetry_writer::{
+    telemetry_wal_handoff, telemetry_writer_insert, telemetry_writer_shed_rate,
+};
 use crate::wire::{
     capture_request_id, decode_body_http, decode_http_body, extract_bearer_token, gunzip_bounded,
     header_str, is_gzip_magic, json_error, json_refusal, json_refusal_with_retry_after,
@@ -378,6 +380,7 @@ pub fn router_with_mqtt(state: TelemetryState, mqtt_broker: Arc<MqttBroker>) -> 
 
     let writer_insert = Router::new()
         .route("/telemetry-writer/insert", post(telemetry_writer_insert))
+        .route("/telemetry-writer/handoff", post(telemetry_wal_handoff))
         .layer(axum::middleware::from_fn_with_state(
             key_store.clone(),
             authorize_cluster_key_middleware,

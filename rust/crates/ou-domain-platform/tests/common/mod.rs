@@ -12,6 +12,8 @@ use chrono::{DateTime, Utc};
 use http_body_util::BodyExt as _;
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
 use ou_db_pg::{PlanType, UserPermission, UserTenantAccessPermission};
+use ou_domain_incidents::policy_runs::shift_materializer::MaterializedShift;
+use ou_domain_platform::oncall_calendar_feed::ScheduleSegments;
 use ou_domain_platform::state::*;
 use ou_domain_platform::testing::TwinStore;
 use ou_domain_platform::topology::{
@@ -226,6 +228,49 @@ pub fn bearer(user_id: &str) -> &'static str {
     };
     let token = resolver().sign_user_jwt(&claims).unwrap_or_default();
     leak(format!("Bearer {token}"))
+}
+
+/// A schedule `name` of `project_id` as the in-memory store keeps it, its shifts as worked out
+/// over any window: each of `shifts` someone's (their id, their name) from a start to an end.
+pub fn schedule_segments(
+    project_id: &str,
+    schedule_id: Uuid,
+    name: &str,
+    shifts: &[(&str, &str, DateTime<Utc>, DateTime<Utc>)],
+    last_modified_at: DateTime<Utc>,
+) -> ScheduleSegments {
+    let project = Uuid::parse_str(project_id).unwrap_or_default();
+    ScheduleSegments {
+        schedule_id: schedule_id.to_string(),
+        schedule_name: name.to_string(),
+        schedule_timezone: None,
+        project_id: project_id.to_string(),
+        shift_config_version: 0,
+        last_modified_at,
+        truncated: false,
+        shifts: shifts
+            .iter()
+            .map(|(user_id, user_name, start, end)| MaterializedShift {
+                project_id: project,
+                schedule_id,
+                schedule_name: name.to_string(),
+                schedule_timezone: None,
+                user_id: (*user_id).to_string(),
+                user_name: (*user_name).to_string(),
+                start: *start,
+                end: *end,
+                layer_id: None,
+                layer_name: None,
+                override_of: None,
+                policy_variant_of: None,
+                policies: Vec::new(),
+                last_modified_at,
+                shift_config_version: 0,
+            })
+            .collect(),
+        envelope: Vec::new(),
+        envelope_truncated: false,
+    }
 }
 
 /// A project owner's session in `project_id`.
@@ -774,16 +819,30 @@ impl PlatformStore for ScriptedStore {
             .await
     }
 
-    async fn list_calendar_feed_schedules(
+    async fn read_calendar_feed_facts(
         &self,
         feed: &CalendarFeedRecord,
         schedule_filter: Option<&str>,
         window_start: DateTime<Utc>,
         window_end: DateTime<Utc>,
-    ) -> StoreResult<Vec<CalendarFeedSchedule>> {
-        self.gate("list_calendar_feed_schedules")?;
+    ) -> StoreResult<CalendarFeedFacts> {
+        self.gate("read_calendar_feed_facts")?;
         self.inner
-            .list_calendar_feed_schedules(feed, schedule_filter, window_start, window_end)
+            .read_calendar_feed_facts(feed, schedule_filter, window_start, window_end)
+            .await
+    }
+
+    async fn materialize_calendar_schedules(
+        &self,
+        project_id: &str,
+        schedules: &[CalendarFeedSchedule],
+        window_start: DateTime<Utc>,
+        window_end: DateTime<Utc>,
+        now: DateTime<Utc>,
+    ) -> StoreResult<Vec<ScheduleSegments>> {
+        self.gate("materialize_calendar_schedules")?;
+        self.inner
+            .materialize_calendar_schedules(project_id, schedules, window_start, window_end, now)
             .await
     }
 

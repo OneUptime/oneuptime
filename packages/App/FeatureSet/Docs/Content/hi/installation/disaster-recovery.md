@@ -48,6 +48,8 @@ Docker Compose हर डेटा स्टोर को प्रोजेक�
 
 कुंजियाँ किसी वॉल्यूम पर नहीं होतीं: चार्ट उन्हें `<release>-secrets` Secret में रखता है, जब तक आप उन्हें अपनी वैल्यू में सेट न करें। `helm uninstall` उस Secret और वॉल्यूम को वहीं छोड़ देता है, और नेमस्पेस हटाने से दोनों हट जाते हैं। कुंजियों की एक कॉपी क्लस्टर के बाहर रखें: [अपनी कुंजियाँ सँभालकर रखें](/docs/installation/kubernetes#अपनी-कुंजियाँ-सँभालकर-रखें) देखें।
 
+The telemetry the app's and the ingest's pods accepted and have not yet written to ClickHouse is on no volume either: a Deployment's pods keep no disk. As a pod stops while ClickHouse is away, it hands those rows to another pod of its Deployment, which keeps them in its own log and writes them to ClickHouse once it can. A pod that stops with no other running, or that is stopped before it is done, loses them.
+
 ## बैकअप कितना खो सकता है
 
 रीस्टोर उस पल को वापस लाता है जब उसका बैकअप लिया गया था, और उसके बाद लिखा गया सब खो देता है: दो बैकअप के बीच का समय वह है जितना आप खो सकते हैं, यानी आपका रिकवरी पॉइंट। रीस्टोर में कितना समय लगता है, यानी आपका रिकवरी समय, यह डेटा के आकार और आपकी डिस्क पर निर्भर करता है।

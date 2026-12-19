@@ -48,6 +48,8 @@ De chart bewaart elke datastore op een PersistentVolumeClaim, waarbij `<release>
 
 De sleutels staan niet op een volume: de chart bewaart ze in het Secret `<release>-secrets`, tenzij u ze in uw waarden instelt. `helm uninstall` laat dat Secret en de volumes staan, en de namespace verwijderen verwijdert beide. Bewaar een kopie van de sleutels buiten het cluster: zie [Uw sleutels bewaren](/docs/installation/kubernetes#uw-sleutels-bewaren).
 
+The telemetry the app's and the ingest's pods accepted and have not yet written to ClickHouse is on no volume either: a Deployment's pods keep no disk. As a pod stops while ClickHouse is away, it hands those rows to another pod of its Deployment, which keeps them in its own log and writes them to ClickHouse once it can. A pod that stops with no other running, or that is stopped before it is done, loses them.
+
 ## Hoeveel een back-up kan verliezen
 
 Terugzetten brengt het moment terug waarop de back-up werd gemaakt, en verliest wat daarna is geschreven: de tijd tussen twee back-ups is hoeveel u kunt verliezen, uw herstelpunt. Hoe lang terugzetten duurt, uw hersteltijd, hangt af van de grootte van de gegevens en van uw schijven.

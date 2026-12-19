@@ -48,6 +48,8 @@ Docker Compose는 각 데이터 저장소를 프로젝트 이름을 딴 Docker �
 
 키는 볼륨에 있지 않습니다. 값에 직접 설정하지 않았다면 차트가 `<release>-secrets` Secret에 보관합니다. `helm uninstall`은 그 Secret과 볼륨을 그대로 두지만, 네임스페이스를 삭제하면 둘 다 삭제됩니다. 키의 사본을 클러스터 밖에 보관하세요. [키 보관하기](/docs/installation/kubernetes#키-보관하기)를 참고하세요.
 
+The telemetry the app's and the ingest's pods accepted and have not yet written to ClickHouse is on no volume either: a Deployment's pods keep no disk. As a pod stops while ClickHouse is away, it hands those rows to another pod of its Deployment, which keeps them in its own log and writes them to ClickHouse once it can. A pod that stops with no other running, or that is stopped before it is done, loses them.
+
 ## 백업으로 잃을 수 있는 양
 
 복원은 백업을 만든 시점으로 되돌리며, 그 뒤에 쓰인 것은 잃습니다. 두 백업 사이의 시간이 잃을 수 있는 양, 즉 복구 시점입니다. 복원에 걸리는 시간, 즉 복구 시간은 데이터 크기와 디스크에 따라 달라집니다.

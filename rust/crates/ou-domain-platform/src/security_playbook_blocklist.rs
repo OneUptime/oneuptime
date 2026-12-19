@@ -695,40 +695,6 @@ pub async fn expire_security_blocks(
     Ok(rows.len() as u64)
 }
 
-/// Stamps `SecurityCase.blockedAt` and `timeToBlockInSeconds` ONLY when at least
-/// one `"SecurityBlockEnforcement"` row for an active block on the case has
-/// `state = 'Applied'` (`#14476` Finding 2 — never stamps without real enforcement!).
-pub async fn record_blocks_taking_hold(pool: &PgPool) -> Result<u64, String> {
-    let res = sqlx::query(
-        r#"UPDATE "SecurityCase" sc
-           SET "blockedAt" = applied."firstAppliedAt",
-               "timeToBlockInSeconds" = GREATEST(
-                   0,
-                   EXTRACT(EPOCH FROM (applied."firstAppliedAt" - COALESCE(sc."firstDetectedAt", sc."createdAt")))::int
-               ),
-               "updatedAt" = NOW()
-           FROM (
-               SELECT sb."securityCaseId", MIN(sbe."appliedAt") AS "firstAppliedAt"
-               FROM "SecurityBlock" sb
-               JOIN "SecurityBlockEnforcement" sbe
-                 ON sbe."securityBlockId" = sb."_id" AND sbe."deletedAt" IS NULL
-               WHERE sb."deletedAt" IS NULL
-                 AND sb."securityCaseId" IS NOT NULL
-                 AND sb."state" = 'Active'
-                 AND sbe."state" = 'Applied'
-                 AND sbe."appliedAt" IS NOT NULL
-               GROUP BY sb."securityCaseId"
-           ) applied
-           WHERE sc."_id" = applied."securityCaseId"
-             AND sc."deletedAt" IS NULL
-             AND sc."blockedAt" IS NULL"#,
-    )
-    .execute(pool)
-    .await
-    .map_err(|err| format!("Failed to record blocks taking hold: {err}"))?;
-    Ok(res.rows_affected())
-}
-
 async fn insert_case_feed(
     pool: &PgPool,
     project_id: Uuid,
