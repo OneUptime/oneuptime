@@ -22,12 +22,13 @@ use ou_ai::code_fix::fix_pull_request_read::{
 use ou_ai::code_fix::lessons::capture::LessonCapture;
 use ou_ai::code_fix::lessons::model::{LessonCategory, LessonSource};
 use ou_ai::code_fix::lessons::store::LessonStore;
+use ou_ai::code_task::telemetry::{LogLine, LogSearch, TelemetryReads, TraceSpan};
 use ou_ai::store::{AiPipelineStore, AiRunRecord, PgAiPipelinesStore};
 use ou_ai::{ClosedLoopEventNotification, ClosedLoopEventPublisher, GitHubApp};
 use ou_cache::LocalCacheBackend;
 use ou_code_host::pull_request_state::PullRequestState;
 use ou_db_ch::ClickHouseClient;
-use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{DbError, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
@@ -1866,6 +1867,222 @@ async fn an_open_incident_keeps_a_fix_watched_and_a_subject_without_a_monitor_ca
             Some("Unverifiable"),
             Some("The incident or alert this fix was opened for no longer exists, so whether it happens again cannot be watched.")
         )
+    );
+    Ok(())
+}
+
+/// The Profiler's answers, as the Profile check reads them: CPU samples and the function's focus,
+/// one figure for the week before the merge and one since the deploy - told apart by when each
+/// window starts - and every window it was asked for.
+struct FakeProfiles {
+    merged_at: DateTime<Utc>,
+    /// The function's own share before the merge and since the deploy, 0-100, and the samples
+    /// of each window.
+    before: (f64, u64),
+    since: (f64, u64),
+    asked: Mutex<Vec<Value>>,
+}
+
+#[async_trait]
+impl TelemetryReads for FakeProfiles {
+    async fn trace_spans(
+        &self,
+        _props: &InteractionProps,
+        _project_id: Uuid,
+        _trace_id: &str,
+        _limit: u32,
+    ) -> Result<Vec<TraceSpan>, DbError> {
+        Ok(Vec::new())
+    }
+
+    async fn log_lines(
+        &self,
+        _props: &InteractionProps,
+        _project_id: Uuid,
+        _search: &LogSearch,
+    ) -> Result<Vec<LogLine>, DbError> {
+        Ok(Vec::new())
+    }
+
+    async fn profile_types(
+        &self,
+        props: &InteractionProps,
+        _project_id: Uuid,
+        body: &Value,
+    ) -> Result<Value, DbError> {
+        assert!(props.is_root, "the check reads profiles as OneUptime");
+        let (_, samples) = self.window_of(body);
+        Ok(json!({ "profileTypes": [
+            { "profileType": "cpu", "unit": "nanoseconds", "sampleCount": samples.to_string(), "profileCount": 4 },
+        ] }))
+    }
+
+    async fn function_focus(
+        &self,
+        _props: &InteractionProps,
+        _project_id: Uuid,
+        body: &Value,
+    ) -> Result<Value, DbError> {
+        self.asked.lock().push(body.clone());
+        let (share, samples) = self.window_of(body);
+        // Its own time, of a window of 1000.
+        let own = share * 10.0;
+        Ok(json!({
+            "functionName": "parse", "fileName": "src/parse.ts", "lineNumber": 12,
+            "selfValue": own, "totalValue": own, "sampleCount": (samples as f64 * share / 100.0) as u64,
+            "windowTotal": 1000, "windowSampleCount": samples, "truncated": false,
+            "callees": { "functionName": "parse", "fileName": "src/parse.ts", "selfValue": own, "totalValue": own, "children": [] },
+            "callers": { "children": [] },
+        }))
+    }
+}
+
+impl FakeProfiles {
+    fn window_of(&self, body: &Value) -> (f64, u64) {
+        let start = body["startTime"]
+            .as_str()
+            .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
+            .map(|at| at.with_timezone(&Utc));
+        match start {
+            Some(start) if start >= self.merged_at => self.since,
+            _ => self.before,
+        }
+    }
+}
+
+/// A profile fix, watched by its function's own-code share: a quarter lower since the deploy
+/// is verified and resolves its insight, no lower is regressed and reopens it, a thin week
+/// before the merge cannot be compared with.
+#[tokio::test]
+async fn a_profile_fix_is_verified_when_its_functions_share_falls_by_a_quarter_and_regressed_when_not(
+) -> TestResult {
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    let now = Utc::now();
+    let merged_ago = Duration::days(3);
+    let merged_at = now - merged_ago;
+    let evidence = json!({ "profile": {
+        "functionName": "parse", "fileName": "src/parse.ts", "profileType": "cpu", "category": "cpu",
+    } });
+    let harness = &h;
+    let profile_fix = |insight_id: Uuid| async move {
+        let run_id = harness.run("CodeRequest", None, Some(insight_id)).await?;
+        harness
+            .merged_fix(Some(run_id), merged_ago, Some("Profile"), Some(FIX_SHA))
+            .await
+    };
+    h.change(
+        merged_at + Duration::hours(1),
+        Some(h.service_id),
+        json!({ "vcs.ref.head.revision": FIX_SHA, "service.version": "2.3.2" }),
+    )
+    .await?;
+    let verify = |before: (f64, u64), since: (f64, u64)| {
+        let profiles = Arc::new(FakeProfiles {
+            merged_at,
+            before,
+            since,
+            asked: Mutex::new(Vec::new()),
+        });
+        (
+            h.verifier()
+                .with_profiles(Arc::clone(&profiles) as Arc<dyn TelemetryReads>),
+            profiles,
+        )
+    };
+
+    // 40% before, 10% since: verified, and its insight resolved.
+    let faster_insight = h.insight("ProfileHotspot", evidence.clone()).await?;
+    let faster = profile_fix(faster_insight).await?;
+    let (verifier, profiles) = verify((40.0, 1000), (10.0, 1500));
+    let report = h.verify(&verifier).await?;
+    assert_eq!((report.checked, report.failed), (1, 0), "{report:?}");
+    let row = h.fix_row(faster).await?;
+    assert_eq!(
+        row.production_status.as_deref(),
+        Some("Verified"),
+        "{row:?}"
+    );
+    let summary = row.production_summary.unwrap_or_default();
+    assert!(
+        summary.starts_with("\"parse\"'s share of CPU time fell from 40% to 10% in the ")
+            && summary.ends_with(" since version 2.3.2 shipped the fix (1,500 samples)."),
+        "{summary}"
+    );
+    let baseline = row.baseline.unwrap_or_default();
+    assert_eq!(
+        baseline["profile"],
+        json!({
+            "serviceId": h.service_id.to_string(),
+            "functionName": "parse",
+            "fileName": "src/parse.ts",
+            "profileType": "cpu",
+            "category": "cpu",
+            "insightId": faster_insight.to_string(),
+            "ownShare": 40.0,
+            "windowSampleCount": 1000.0,
+            "functionSampleCount": 400.0,
+            "from": baseline["profile"]["from"].clone(),
+            "to": baseline["profile"]["to"].clone(),
+        })
+    );
+    assert_eq!(h.insight_status(faster_insight).await?, "Resolved");
+    // The function was read in the service, of the CPU kind, before the merge and since.
+    let asked = profiles.asked.lock().clone();
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    for body in &asked {
+        assert_eq!(body["serviceIds"], json!([h.service_id.to_string()]));
+        assert_eq!(body["functionName"], json!("parse"));
+        assert_eq!(body["fileName"], json!("src/parse.ts"));
+        assert_eq!(body["profileTypes"], json!(["cpu"]));
+    }
+
+    // 40% before, 45% since: regressed, and its insight back in front of people.
+    let slower_insight = h.insight("ProfileHotspot", evidence.clone()).await?;
+    let slower = profile_fix(slower_insight).await?;
+    let (verifier, _) = verify((40.0, 1000), (45.0, 1500));
+    h.verify(&verifier).await?;
+    let row = h.fix_row(slower).await?;
+    assert_eq!(
+        row.production_status.as_deref(),
+        Some("Regressed"),
+        "{row:?}"
+    );
+    assert!(row
+        .production_summary
+        .unwrap_or_default()
+        .starts_with("\"parse\" still takes 45% of CPU time in the "));
+    assert_eq!(h.insight_status(slower_insight).await?, "ActionRequired");
+
+    // A week of 150 samples before the merge: nothing to compare with, before any deploy.
+    let thin_insight = h.insight("ProfileHotspot", evidence).await?;
+    let thin = profile_fix(thin_insight).await?;
+    let (verifier, _) = verify((40.0, 150), (10.0, 1500));
+    h.verify(&verifier).await?;
+    let row = h.fix_row(thin).await?;
+    assert_eq!(
+        (row.production_status.as_deref(), row.production_summary.as_deref()),
+        (
+            Some("Unverifiable"),
+            Some("The service recorded 150 profile samples in the 7 days before the fix merged: too few to measure \"parse\"'s share of CPU time against.")
+        )
+    );
+
+    // A fix whose task names no profile insight cannot be measured.
+    let unnamed = h
+        .merged_fix(
+            Some(h.run("CodeRequest", None, None).await?),
+            merged_ago,
+            Some("Profile"),
+            Some(FIX_SHA),
+        )
+        .await?;
+    let (verifier, _) = verify((40.0, 1000), (10.0, 1500));
+    h.verify(&verifier).await?;
+    assert_eq!(
+        h.fix_row(unnamed).await?.production_summary.as_deref(),
+        Some("The task that opened this fix names no profile insight, so the function it optimized cannot be measured.")
     );
     Ok(())
 }

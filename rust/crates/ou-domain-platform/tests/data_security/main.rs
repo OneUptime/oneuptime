@@ -6,6 +6,7 @@ mod ai;
 mod discovery;
 mod evaluation;
 mod grouping;
+mod owners;
 mod registry;
 mod rules;
 mod support;

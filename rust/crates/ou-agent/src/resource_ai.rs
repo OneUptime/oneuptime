@@ -40,7 +40,6 @@ use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{watch, Semaphore};
 use tracing::{debug, info, warn};
 
@@ -2538,317 +2537,6 @@ pub async fn execute_proxmox_api_command(
     }
 }
 
-/// What a database command runs: one operation of Node's db catalog, as the policy read it
-/// (`parse_database_command`, the same reading that tiered it), on the engine `DATABASE_SYSTEM`
-/// names, refused before anything runs when the engine lacks it (Node's
-/// `getDatabaseEngineRefusal`). Never SQL or a database command the model wrote.
-///
-/// Node's executor ran every operation of the catalog through each engine's driver. This one
-/// runs the reads it has always carried - over Redis' own protocol, and through psql or mysql
-/// where the agent has them - and refuses the rest, the two session changes included, before
-/// anything is sent.
-pub async fn execute_database_command(
-    env: &EnvSource,
-    cmd: &GuardedCommand,
-) -> ResourceCommandExecutionResult {
-    let refused = |reason: String| ResourceCommandExecutionResult {
-        success: false,
-        exit_code: -1,
-        stdout: String::new(),
-        stderr: String::new(),
-        truncated: false,
-        error: Some(redact_output(
-            AiResourceType::DatabaseServer,
-            ou_resource_policy::database::DATABASE_PROGRAM,
-            &format!(
-                "{}: {reason}",
-                refusal_prefix(Some(AiResourceType::DatabaseServer))
-            ),
-        )),
-    };
-    let command = match ou_resource_policy::database::parse_database_command(&cmd.argv) {
-        Ok(command) => command,
-        Err(reason) => {
-            return refused(format!(
-                "its db translation refuses \"{}\": {reason}.",
-                cmd.display_command
-            ))
-        }
-    };
-    // The engine, as Node's agent and the collector name it (DATABASE_SYSTEM); the agent's own
-    // older names still read.
-    let Some(system) = env
-        .get_non_empty("DATABASE_SYSTEM")
-        .or_else(|| env.get_non_empty("ONEUPTIME_AI_DATABASE_ENGINE"))
-        .or_else(|| env.get_non_empty("DATABASE_ENGINE"))
-    else {
-        return refused("DATABASE_SYSTEM is not set. Set it in the .env file the AI agent shares with the Database Agent (or the agent container's environment) to the database engine (postgresql, mysql, mariadb, redis, valkey, mongodb, ...), the same value the collector uses.".to_string());
-    };
-    if let Some(reason) =
-        ou_resource_policy::database::get_database_engine_refusal(&command, &system)
-    {
-        return refused(format!("{reason}."));
-    }
-    let Some(engine) = ou_resource_policy::database::parse_database_engine(&system) else {
-        return refused(format!(
-            "DATABASE_SYSTEM=\"{system}\" names no engine it knows."
-        ));
-    };
-    let operation = command.operation.name;
-    let limit = match command.flag("limit") {
-        Some(ou_resource_policy::database::DatabaseParamValue::Number(limit)) => Some(*limit),
-        _ => None,
-    };
-    // Only --limit is applied here: a filter this executor would not apply is refused rather than
-    // ignored, so what it prints is always what the command asked.
-    let unapplied = command.flags.iter().find(|(name, _)| *name != "limit");
-    let not_carried = || {
-        refused(format!(
-            "this agent does not run \"{}\" on {} yet, so nothing was run.",
-            cmd.display_command,
-            engine.display_name()
-        ))
-    };
-    if unapplied.is_some() {
-        return not_carried();
-    }
-
-    let endpoint = env
-        .get_non_empty("DATABASE_ENDPOINT")
-        .or_else(|| env.get_non_empty("ONEUPTIME_AI_DATABASE_ENDPOINT"))
-        .unwrap_or_else(|| "127.0.0.1".to_string());
-    let username = env
-        .get_non_empty("ONEUPTIME_AI_DATABASE_USERNAME")
-        .or_else(|| env.get_non_empty("DATABASE_USERNAME"))
-        .unwrap_or_default();
-    let password = env
-        .get_non_empty("ONEUPTIME_AI_DATABASE_PASSWORD")
-        .or_else(|| env.get_non_empty("DATABASE_PASSWORD"))
-        .unwrap_or_default();
-    let database = env
-        .get_non_empty("ONEUPTIME_AI_DATABASE_NAME")
-        .or_else(|| env.get_non_empty("DATABASE_NAME"))
-        .unwrap_or_default();
-    let tls_mode = env
-        .get_non_empty("ONEUPTIME_AI_DATABASE_TLS_MODE")
-        .or_else(|| env.get_non_empty("DATABASE_TLS_MODE"));
-    let ca_file = env
-        .get_non_empty("ONEUPTIME_AI_DATABASE_CA_FILE")
-        .or_else(|| env.get_non_empty("DATABASE_CA_FILE"));
-    let timeout = Duration::from_millis(cmd.timeout_in_ms.clamp(1_000, 300_000));
-    let argument = command.argument.as_ref().map(|value| match value {
-        ou_resource_policy::database::DatabaseParamValue::Number(number) => number.to_string(),
-        ou_resource_policy::database::DatabaseParamValue::Word(word) => word.clone(),
-    });
-
-    match engine {
-        ou_resource_policy::database::DatabaseEngine::Redis => {
-            let addr = if endpoint.contains(':') {
-                endpoint.clone()
-            } else {
-                format!("{endpoint}:6379")
-            };
-            let slowlog_count = limit.unwrap_or(20).to_string();
-            let resp_cmd: Vec<&str> = match (operation, argument.as_deref()) {
-                ("ping", _) => vec!["PING"],
-                ("version", _) => vec!["INFO", "server"],
-                ("sessions", _) => vec!["CLIENT", "LIST"],
-                ("replication", _) => vec!["INFO", "replication"],
-                ("connections", _) => vec!["INFO", "clients"],
-                ("slowlog", _) => vec!["SLOWLOG", "GET", slowlog_count.as_str()],
-                ("info", None) => vec!["INFO"],
-                // A section the policy and the engine check both read as one of Redis'.
-                ("info", Some(section)) => vec!["INFO", section],
-                ("memory", _) => vec!["MEMORY", "STATS"],
-                ("keyspace", _) => vec!["INFO", "keyspace"],
-                // A setting by its exact name, never a credential (the policy refuses those).
-                ("settings", Some(name)) => vec!["CONFIG", "GET", name],
-                _ => return not_carried(),
-            };
-            if operation == "sessions" && limit.is_some() {
-                return not_carried();
-            }
-            execute_redis_resp_command(&addr, &username, &password, &resp_cmd, timeout).await
-        }
-        ou_resource_policy::database::DatabaseEngine::PostgreSql => {
-            let (host, port) = endpoint
-                .rsplit_once(':')
-                .map_or((endpoint.as_str(), "5432"), |(h, p)| (h, p));
-            let rows = limit.unwrap_or(ou_resource_policy::database::DATABASE_DEFAULT_ROW_LIMIT);
-            let sql = match operation {
-                "ping" => "SELECT 1;".to_string(),
-                "version" => "SELECT version(), current_setting('server_version');".to_string(),
-                "sessions" => format!("SELECT pid, usename, datname, state, wait_event_type, wait_event, left(query, 200) AS query FROM pg_stat_activity WHERE pid <> pg_backend_pid() ORDER BY backend_start DESC LIMIT {rows};"),
-                "locks" => format!("SELECT pid, locktype, mode, granted, relation::regclass FROM pg_locks WHERE NOT granted LIMIT {rows};"),
-                "replication" => "SELECT * FROM pg_stat_replication;".to_string(),
-                _ => return not_carried(),
-            };
-            let mut extra_env = vec![
-                ("PGHOST".to_string(), host.to_string()),
-                ("PGPORT".to_string(), port.to_string()),
-            ];
-            if !username.is_empty() {
-                extra_env.push(("PGUSER".to_string(), username));
-            }
-            if !password.is_empty() {
-                extra_env.push(("PGPASSWORD".to_string(), password));
-            }
-            if !database.is_empty() {
-                extra_env.push(("PGDATABASE".to_string(), database));
-            }
-            if let Some(mode) = tls_mode {
-                extra_env.push(("PGSSLMODE".to_string(), mode));
-            }
-            if let Some(ca) = ca_file {
-                extra_env.push(("PGSSLROOTCERT".to_string(), ca));
-            }
-            // Every statement in a read-only session.
-            extra_env.push((
-                "PGOPTIONS".to_string(),
-                "-c default_transaction_read_only=on".to_string(),
-            ));
-            let args = vec!["-X".to_string(), "-c".to_string(), sql];
-            run_command_with_env(
-                AiResourceType::DatabaseServer,
-                "psql",
-                &args,
-                &extra_env,
-                timeout,
-                "db",
-            )
-            .await
-        }
-        ou_resource_policy::database::DatabaseEngine::MySql => {
-            let (host, port) = endpoint
-                .rsplit_once(':')
-                .map_or((endpoint.as_str(), "3306"), |(h, p)| (h, p));
-            let sql = match operation {
-                "ping" => "SELECT 1;",
-                "version" => "SELECT VERSION(), @@version_comment;",
-                "sessions" if limit.is_none() => "SHOW FULL PROCESSLIST;",
-                "replication" => "SHOW REPLICA STATUS\\G",
-                _ => return not_carried(),
-            };
-            let mut args = vec![
-                format!("--host={host}"),
-                format!("--port={port}"),
-                "-e".to_string(),
-                sql.to_string(),
-            ];
-            if !username.is_empty() {
-                args.push(format!("--user={username}"));
-            }
-            if let Some(ca) = ca_file {
-                args.push(format!("--ssl-ca={ca}"));
-            }
-            let mut extra_env = Vec::new();
-            if !password.is_empty() {
-                extra_env.push(("MYSQL_PWD".to_string(), password));
-            }
-            run_command_with_env(
-                AiResourceType::DatabaseServer,
-                "mysql",
-                &args,
-                &extra_env,
-                timeout,
-                "db",
-            )
-            .await
-        }
-        // mongosh takes a password only on its command line, where every process on the machine
-        // can read it: nothing runs on MongoDB until the agent speaks its protocol itself.
-        ou_resource_policy::database::DatabaseEngine::MongoDb => not_carried(),
-    }
-}
-
-fn encode_resp_array(parts: &[&str]) -> Vec<u8> {
-    let mut out = format!("*{}\r\n", parts.len()).into_bytes();
-    for p in parts {
-        out.extend_from_slice(format!("${}\r\n{p}\r\n", p.len()).as_bytes());
-    }
-    out
-}
-
-async fn execute_redis_resp_command(
-    addr: &str,
-    username: &str,
-    password: &str,
-    cmd_parts: &[&str],
-    timeout: Duration,
-) -> ResourceCommandExecutionResult {
-    let res = tokio::time::timeout(timeout, async {
-        let mut stream = tokio::net::TcpStream::connect(addr)
-            .await
-            .map_err(|e| format!("failed to connect to Redis/Valkey at {addr}: {e}"))?;
-        if !password.is_empty() {
-            let auth_wire = if username.is_empty() {
-                encode_resp_array(&["AUTH", password])
-            } else {
-                encode_resp_array(&["AUTH", username, password])
-            };
-            stream
-                .write_all(&auth_wire)
-                .await
-                .map_err(|e| format!("failed writing AUTH: {e}"))?;
-            let mut auth_buf = [0u8; 512];
-            let n = stream
-                .read(&mut auth_buf)
-                .await
-                .map_err(|e| format!("failed reading AUTH response: {e}"))?;
-            let auth_text = String::from_utf8_lossy(&auth_buf[..n]);
-            if auth_text.starts_with('-') {
-                return Err(format!("Redis/Valkey AUTH failed: {}", auth_text.trim()));
-            }
-        }
-        stream
-            .write_all(&encode_resp_array(cmd_parts))
-            .await
-            .map_err(|e| format!("failed writing command: {e}"))?;
-        let mut buf = vec![0u8; 64 * 1024];
-        let n = stream
-            .read(&mut buf)
-            .await
-            .map_err(|e| format!("failed reading response: {e}"))?;
-        Ok::<String, String>(String::from_utf8_lossy(&buf[..n]).to_string())
-    })
-    .await;
-
-    match res {
-        Ok(Ok(text)) => redacted_exec_result(
-            AiResourceType::DatabaseServer,
-            "db",
-            true,
-            0,
-            &text,
-            "",
-            None,
-        ),
-        Ok(Err(err)) => {
-            let err_copy = err.clone();
-            redacted_exec_result(
-                AiResourceType::DatabaseServer,
-                "db",
-                false,
-                1,
-                "",
-                &err_copy,
-                Some(err),
-            )
-        }
-        Err(_) => ResourceCommandExecutionResult {
-            success: false,
-            exit_code: 124,
-            stdout: String::new(),
-            stderr: String::new(),
-            truncated: false,
-            error: Some(format!(
-                "Redis/Valkey command timed out after {}ms",
-                timeout.as_millis()
-            )),
-        },
-    }
-}
-
 /// Executes guarded commands across all 13 `AiResourceType` variants with real drivers,
 /// credential env mapping, container `nsenter` support, and native API clients.
 pub async fn execute_resource_guarded_command(
@@ -2883,7 +2571,9 @@ pub async fn execute_resource_guarded_command(
         }
         AiResourceType::ProxmoxCluster => execute_proxmox_api_command(env, guarded).await,
         AiResourceType::XcpNgPool => crate::xcp_ng_ai::execute(config, env, guarded).await,
-        AiResourceType::DatabaseServer => execute_database_command(env, guarded).await,
+        AiResourceType::DatabaseServer => {
+            crate::database_ai::execute_database_command(env, guarded).await
+        }
         AiResourceType::Host => {
             let use_nsenter = program_override.is_none()
                 && env
@@ -6630,145 +6320,6 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
-    async fn a_database_command_runs_only_the_catalog_operation_its_policy_read(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        // A Redis that records each command it is sent.
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let address = listener.local_addr()?.to_string();
-        let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-        let recorded = Arc::clone(&seen);
-        let server = tokio::spawn(async move {
-            while let Ok((mut stream, _)) = listener.accept().await {
-                let mut buffer = vec![0u8; 4096];
-                let Ok(read) = stream.read(&mut buffer).await else {
-                    continue;
-                };
-                let words: Vec<String> = String::from_utf8_lossy(&buffer[..read])
-                    .split("\r\n")
-                    .filter(|line| {
-                        !line.is_empty() && !line.starts_with('*') && !line.starts_with('$')
-                    })
-                    .map(str::to_string)
-                    .collect();
-                recorded.lock().push(words.join(" "));
-                let _ = stream.write_all(b"+OK\r\n").await;
-            }
-        });
-        let env = EnvSource::from_pairs([
-            ("DATABASE_SYSTEM", "valkey"),
-            ("DATABASE_ENDPOINT", address.as_str()),
-        ]);
-        let run = |command: &str| {
-            let argv: Vec<String> = command.split(' ').map(str::to_string).collect();
-            let policy = evaluate_resource_argv(AiResourceType::DatabaseServer, &argv);
-            GuardedCommand {
-                resource_type: AiResourceType::DatabaseServer,
-                program: "db".to_string(),
-                args: policy.args.clone(),
-                argv: std::iter::once("db".to_string())
-                    .chain(policy.args.iter().cloned())
-                    .collect(),
-                tier: policy.tier,
-                display_command: policy.display_command.clone(),
-                policy,
-                timeout_in_ms: 5_000,
-            }
-        };
-        for (command, sent) in [
-            ("db ping", "PING"),
-            ("db info memory", "INFO memory"),
-            ("db slowlog --limit=5", "SLOWLOG GET 5"),
-            (
-                "db settings maxmemory-policy",
-                "CONFIG GET maxmemory-policy",
-            ),
-            ("db current-ops", "CLIENT LIST"),
-        ] {
-            let outcome = execute_database_command(&env, &run(command)).await;
-            assert!(outcome.success, "{command}: {outcome:?}");
-            assert_eq!(
-                seen.lock().last().map(String::as_str),
-                Some(sent),
-                "{command}"
-            );
-        }
-        let before = seen.lock().len();
-        // What Redis lacks, what this agent does not run yet (the session changes included), and
-        // a filter it would not apply: refused, nothing sent.
-        for (command, said) in [
-            ("db table-sizes", "db table-sizes is not available on Redis"),
-            (
-                "db info wiredTiger",
-                "\"wiredTiger\" is not a SECTION on Redis",
-            ),
-            (
-                "db sessions --state idle",
-                "--state is not available for db sessions on Redis",
-            ),
-            (
-                "db sessions --user app",
-                "this agent does not run \"db sessions --user app\" on Redis yet",
-            ),
-            (
-                "db terminate-session 42",
-                "this agent does not run \"db terminate-session 42\" on Redis yet",
-            ),
-            (
-                "db settings",
-                "this agent does not run \"db settings\" on Redis yet",
-            ),
-        ] {
-            let outcome = execute_database_command(&env, &run(command)).await;
-            assert_eq!(outcome.exit_code, -1, "{command}: {outcome:?}");
-            assert!(
-                outcome.error.as_deref().is_some_and(|error| error
-                    .starts_with("Refused by the Database AI agent: ")
-                    && error.contains(said)),
-                "{command}: {outcome:?}"
-            );
-        }
-        // A command the policy would refuse never reaches an engine either.
-        let mut forced = run("db ping");
-        forced.argv = ["db", "eval", "redis.call('FLUSHALL')"]
-            .iter()
-            .map(|word| (*word).to_string())
-            .collect();
-        let outcome = execute_database_command(&env, &forced).await;
-        assert!(
-            outcome
-                .error
-                .as_deref()
-                .is_some_and(|error| error.contains("its db translation refuses")),
-            "{outcome:?}"
-        );
-        // MongoDB, and no engine at all: nothing runs.
-        let mongo = EnvSource::from_pairs([
-            ("DATABASE_SYSTEM", "mongodb"),
-            ("DATABASE_PASSWORD", "hunter2"),
-        ]);
-        let outcome = execute_database_command(&mongo, &run("db ping")).await;
-        assert!(
-            outcome
-                .error
-                .as_deref()
-                .is_some_and(|error| error.contains("on MongoDB yet")),
-            "{outcome:?}"
-        );
-        let outcome = execute_database_command(&EnvSource::new(), &run("db ping")).await;
-        assert!(
-            outcome
-                .error
-                .as_deref()
-                .is_some_and(|error| error.contains("DATABASE_SYSTEM is not set.")),
-            "{outcome:?}"
-        );
-        assert_eq!(seen.lock().len(), before, "{:?}", seen.lock());
-        server.abort();
-        Ok(())
-    }
-
     #[test]
     fn an_openstack_agent_needs_its_own_write_credential_and_a_named_fix_mode() {
         let credential = [
@@ -7474,6 +7025,32 @@ mod tests {
         let cluster = &seen.otlp_metrics[0]["resourceMetrics"][0]["resource"]["attributes"][0];
         assert_eq!(cluster["key"], "proxmox.cluster.name");
         assert_eq!(cluster["value"]["stringValue"], "host-1");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_agent_removes_the_job_directories_an_earlier_run_left_behind(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let orphan = spawn_sandbox::create_job_dir_in(&spawn_sandbox::job_dir_parent())?;
+        let orphan_path = orphan.path().to_path_buf();
+        // A command of an earlier run of the agent, which stopped before the command ended.
+        std::mem::forget(orphan);
+        let (base, state) = start_loop_fake(false).await?;
+        let (tx, rx) = watch::channel(false);
+        let run = tokio::spawn(run_resource_ai_loop(
+            "resource-ai",
+            loop_config(&base),
+            loop_ctx(EnvSource::new())?,
+            rx,
+        ));
+        wait_until(|| !state.lock().register_bodies.is_empty()).await?;
+        tx.send(true)?;
+        joined(run).await??;
+        assert!(
+            !orphan_path.exists(),
+            "{} was left behind",
+            orphan_path.display()
+        );
         Ok(())
     }
 

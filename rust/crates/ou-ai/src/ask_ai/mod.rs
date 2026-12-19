@@ -10,16 +10,18 @@
 //!   project's [`crate::service::ProjectLlm`]. The shared thread under an incident's or alert's
 //!   investigation is answered by it too ([`crate::investigation_thread`]).
 //! - `actions`: what a conversation's permission mode lets Ask AI change for the person - the
-//!   setup actions ([`crate::setup_actions`]) - each left on the answer's card for the person to
-//!   approve or deny before it runs, and the decisions that resume the turn.
+//!   setup actions and `create_workflow` ([`crate::setup_actions`]) - each left on the answer's
+//!   card for the person to approve or deny before it runs, or, for `create_workflow` in
+//!   Auto-run, run at once; and the decisions that resume the turn.
 //! - `prompt`, `history`, `page_context`, `tools`, `test_page` and `store`: what the model is
 //!   told, what it is shown of earlier messages, the page a question is asked on, the tools a
 //!   person is offered, a test page sent from an answer, and the rows.
 //!
 //! What this server does not do yet, and says so rather than pretend: of the changes Node's Ask
-//! AI made, only the setup actions ported here are offered (no incident, alert, note,
-//! investigation, code or workflow change); it runs no command on the infrastructure, draws no
-//! chart or card, and does not compact a long conversation.
+//! AI made, only the setup actions ported here and building a workflow are offered (no
+//! incident, alert, note, investigation or code change, and no change to a workflow that
+//! exists); it runs no command on the infrastructure, draws no chart or card, and does not
+//! compact a long conversation.
 
 pub mod actions;
 pub mod history;

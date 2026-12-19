@@ -38,6 +38,7 @@ use sqlx::{PgPool, Row as _};
 use url::Url;
 use uuid::Uuid;
 
+use crate::address_check::{AddressCheckProxy, AddressCheckStore};
 use crate::clickhouse_health::{
     clickhouse_health_findings, read_clickhouse_health, ClickhouseHealthSnapshot,
     CLICKHOUSE_HEALTH_CHECK, CLICKHOUSE_HEALTH_FINDINGS,
@@ -52,6 +53,7 @@ use crate::custom_channels::{
 };
 use crate::datastore_failure::{Datastore, DatastoreFailure};
 use crate::datastore_ping::{ping, ping_postgres};
+use crate::datastore_versions::{datastore_version_findings, read_clickhouse_version, versions_of};
 use crate::delivery_ledger::{
     facts as delivery_facts, notification_delivery_findings, DeliveryFacts, DeliveryLedger,
     NOTIFICATION_DELIVERY_CHECK, ON_CALL_PAGES_FAILING,
@@ -63,6 +65,10 @@ use crate::enterprise_license::{
 use crate::extended_channels::{
     extended_sending_channel_findings, ExtendedChannelFacts, ExtendedChannelSource,
     EXTENDED_SENDING_CHANNELS_CHECK, EXTENDED_SENDING_CHANNEL_FAILING,
+};
+use crate::global_probe_release::{
+    global_probe_release_findings, read_global_probe_releases, release_since, ReplicaRelease,
+    GLOBAL_PROBE_RELEASE,
 };
 use crate::global_probes_disconnected::{is_left_behind, monitors_of_probes};
 use crate::health_catalogue::{
@@ -92,7 +98,7 @@ use crate::process_health::{process_findings, ProcessFleet, PROCESSES_CHECK, PRO
 use crate::process_registry::{read_fleet, ProcessRegistryKeys};
 use crate::read_replica::{read_replica_finding, POSTGRES_READ_REPLICA};
 use crate::realtime_connections::{
-    read_realtime_connections, realtime_connection_findings, RealtimeConnections,
+    read_realtime_connections, realtime_connection_findings_behind, RealtimeConnections,
     RealtimeConnectionsKeys, REALTIME_CONNECTIONS_CHECK, REALTIME_CONNECTIONS_FINDINGS,
 };
 use crate::receiving_history::{
@@ -156,6 +162,12 @@ const QUEUE_PRIORITY_ORDER: &[&str] = &[
     "RecordCreatedFollowUp",
     "MonitorIngest",
 ];
+
+/// The audit log's queue (`AUDIT_LOG_WRITE_QUEUE_NAME`): its failed jobs hold
+/// entries ClickHouse never stored, kept nowhere else.
+const AUDIT_LOG_WRITE_QUEUE: &str = "AuditLogWrite";
+/// Audit log entries ClickHouse did not store (`AuditLogEntriesNotStored`).
+pub const AUDIT_LOG_ENTRIES_NOT_STORED: &str = "audit-log-entries-not-stored";
 
 /// The longest reason of a failed job a finding quotes.
 const MAX_REASON_LENGTH: usize = 300;
@@ -230,6 +242,7 @@ const CHECK_OF_FINDING: &[(&str, &str)] = &[
     (UPGRADE_STUCK, "migrations"),
     (CLICKHOUSE_SCHEMA_DRIFT, "migrations"),
     ("queue-backlog", "queues"),
+    (AUDIT_LOG_ENTRIES_NOT_STORED, "queues"),
     ("background-jobs-failing", "queue-job-failures"),
     ("no-queue-workers", "queue-workers"),
     ("scheduled-jobs-overdue", "queue-workers"),
@@ -255,6 +268,7 @@ const CHECK_OF_FINDING: &[(&str, &str)] = &[
     ("clock-skew-unchecked", CLOCKS_CHECK),
     ("global-probe-disconnected", "global-probes"),
     (PROBE_WORK_REFUSED, "global-probes"),
+    (GLOBAL_PROBE_RELEASE, "global-probes"),
     ("shipped-encryption-secret", "runtime-config"),
     // This release's server turns nothing off for NODE_TLS_REJECT_UNAUTHORIZED.
     ("insecure-tls-bypass", "runtime-config"),
@@ -701,7 +715,9 @@ pub struct PgInstallationHealthFindings {
     valkey_readings_key: String,
     telemetry_refusals_keys: TelemetryRefusalsKeys,
     realtime_connections_keys: RealtimeConnectionsKeys,
+    address_check: Option<AddressCheckStore>,
     network_check: Option<NetworkCheckStore>,
+    datastore_versions_read_on: Option<chrono::NaiveDate>,
 }
 
 impl std::fmt::Debug for PgInstallationHealthFindings {
@@ -753,8 +769,25 @@ impl PgInstallationHealthFindings {
             valkey_readings_key: COUNTER_READINGS_KEY.to_string(),
             telemetry_refusals_keys: TelemetryRefusalsKeys::default(),
             realtime_connections_keys: RealtimeConnectionsKeys::default(),
+            address_check: None,
             network_check: None,
+            datastore_versions_read_on: None,
         }
+    }
+
+    /// The day the datastores' versions are judged on, for their end of
+    /// life: today, unless a test says otherwise.
+    pub fn with_datastore_versions_read_on(mut self, day: chrono::NaiveDate) -> Self {
+        self.datastore_versions_read_on = Some(day);
+        self
+    }
+
+    /// Where the last address check is kept (`AddressCheckStore`): Valkey, and
+    /// the process that ran it. The proxy it named is the one whose fix the live
+    /// updates finding says. Without one, it is read from Valkey alone.
+    pub fn with_address_check_store(mut self, store: AddressCheckStore) -> Self {
+        self.address_check = Some(store);
+        self
     }
 
     /// Where the last Network check is kept: Valkey, and the process that
@@ -1083,7 +1116,9 @@ impl PgInstallationHealthFindings {
             processes,
             telemetry_refusals,
             realtime_connections,
+            last_address_check,
             network_check,
+            clickhouse_version,
         ) = tokio::join!(
             Box::pin(async {
                 let cache = self.cache.as_ref()?;
@@ -1256,6 +1291,16 @@ impl PgInstallationHealthFindings {
                 };
                 Some(within_deadline(read).await)
             }),
+            // What the last address check found, while it is fresh (#12976): a
+            // fact read beside the checks, within the deadline, and none when it
+            // is not there (`addressCheckRead`).
+            Box::pin(async {
+                let store = self
+                    .address_check
+                    .clone()
+                    .unwrap_or_else(|| AddressCheckStore::new(self.cache.clone()));
+                within_deadline(store.read(Utc::now())).await.ok().flatten()
+            }),
             // What the last Network check found (#12778): a fact read beside
             // the checks, within the deadline, and none when it is not there.
             Box::pin(async {
@@ -1265,9 +1310,36 @@ impl PgInstallationHealthFindings {
                     .unwrap_or_else(|| NetworkCheckStore::new(self.cache.clone()));
                 within_deadline(store.read(Utc::now())).await.ok().flatten()
             }),
+            // What ClickHouse says it runs (#12893): a fact read beside the
+            // checks, within the deadline, and none when it does not say.
+            Box::pin(async {
+                let client = self
+                    .clickhouse
+                    .as_deref()
+                    .filter(|_| clickhouse.reachable)?;
+                within_deadline(read_clickhouse_version(client))
+                    .await
+                    .ok()
+                    .flatten()
+            }),
         );
         self.judge_postgres_health(&mut checks, postgres_health);
         self.judge_clickhouse_health(&mut checks, clickhouse_health);
+        // The datastores' versions against those OneUptime runs on (#12893):
+        // Valkey's from the INFO its health was read from.
+        let valkey_version = match &valkey_health {
+            Some(Ok(Ok((info, _)))) => info.valkey_version.clone(),
+            _ => None,
+        };
+        let versions = versions_of(
+            postgres.server_version.as_deref(),
+            clickhouse_version.as_deref(),
+            valkey_version.as_deref(),
+            self.datastore_versions_read_on,
+        );
+        for found in datastore_version_findings(&versions, self.install_kind) {
+            checks.push(found);
+        }
         // Health's own reading of Valkey's memory, which the telemetry refusals read too.
         let own_valkey_memory = match &valkey_health {
             Some(Ok(Ok((info, _)))) => Some(TelemetryQueueValkeyMemory {
@@ -1282,7 +1354,11 @@ impl PgInstallationHealthFindings {
             own_valkey_memory,
             valkey.reachable,
         );
-        self.judge_realtime_connections(&mut checks, realtime_connections);
+        self.judge_realtime_connections(
+            &mut checks,
+            realtime_connections,
+            last_address_check.and_then(|result| result.proxy),
+        );
         // The hosts the last Network check could not reach (`networkFindings`).
         for found in network_findings(network_check.as_ref(), self.install_kind) {
             checks.push(found);
@@ -1314,6 +1390,22 @@ impl PgInstallationHealthFindings {
             Ok(Err(err)) => checks.failed(GLOBAL_RUNNERS_CHECK, err),
             Err(reason) => checks.not_run(GLOBAL_RUNNERS_CHECK, reason),
         }
+        // What the global probes' releases are judged by (#12772): each copy's
+        // release, and since when this server's release runs here.
+        let replica_releases: BTreeMap<String, Vec<ReplicaRelease>> = match &probe_fleet {
+            Some(Ok(Ok(fleet))) => fleet
+                .iter()
+                .map(|probe| {
+                    let replicas = probe.replicas.iter().map(ReplicaRelease::of).collect();
+                    (probe.probe_id.clone(), replicas)
+                })
+                .collect(),
+            _ => BTreeMap::new(),
+        };
+        let server_release_since = match &processes {
+            Some(Ok(Ok(fleet))) => release_since(&fleet.running, &self.app_version),
+            _ => None,
+        };
         self.judge_processes(&mut checks, processes);
         self.judge_delivery(&mut checks, delivery);
         self.judge_probe_fleet(&mut checks, probe_fleet);
@@ -1350,6 +1442,8 @@ impl PgInstallationHealthFindings {
             self.judge_scheduled_jobs(&mut checks, scheduled_jobs, &queues);
             let workers = self.check_workers().await;
             let probes = self.check_probes(&mut checks).await;
+            self.check_probe_releases(&mut checks, &replica_releases, server_release_since)
+                .await;
             self.check_version(&mut checks, upgrade.as_ref()).await;
             self.check_enterprise_license(&mut checks).await;
             (migrations, queues, workers, probes)
@@ -2187,10 +2281,13 @@ impl PgInstallationHealthFindings {
         &self,
         checks: &mut Checks,
         read: Option<Result<Result<RealtimeConnections, String>, UncheckedReason>>,
+        proxy: Option<AddressCheckProxy>,
     ) {
         match read {
             Some(Ok(Ok(connections))) => {
-                for found in realtime_connection_findings(&connections, self.install_kind) {
+                for found in
+                    realtime_connection_findings_behind(&connections, self.install_kind, proxy)
+                {
                     checks.push(found);
                 }
             }
@@ -2537,8 +2634,39 @@ impl PgInstallationHealthFindings {
         if let Some(found) = failing {
             checks.push(found);
         }
+        if let Some(found) = self.audit_log_entries_finding().await {
+            checks.push(found);
+        }
 
         status
+    }
+
+    /// Audit log entries ClickHouse did not store (#12933,
+    /// `auditLogEntryFindings`): while the audit log's queue keeps failed
+    /// jobs, each holding one entry or more that is stored nowhere else.
+    /// Worth a look: OneUptime works, but the audit log misses them until a
+    /// master admin retries them. Nothing is said where the count was not
+    /// read.
+    async fn audit_log_entries_finding(&self) -> Option<HealthFinding> {
+        let kept: i64 =
+            sqlx::query_scalar(r#"SELECT COUNT(*) FROM "ou_job_dead_letters" WHERE "queue" = $1"#)
+                .bind(AUDIT_LOG_WRITE_QUEUE)
+                .fetch_one(&self.pool)
+                .await
+                .ok()?;
+        let kept = u64::try_from(kept).ok().filter(|kept| *kept > 0)?;
+        let catalogue = catalogue();
+        Some(
+            finding(
+                AUDIT_LOG_ENTRIES_NOT_STORED,
+                InstallationHealthLevel::Warn,
+                self.install_kind,
+            )
+            .plural("entries", catalogue.plural("auditLogEntries", kept))
+            .admin_path(self.queues_admin_path(catalogue.admin_path("overview")))
+            .guide_path(catalogue.guide("auditLogEntriesNotStored"))
+            .build(),
+        )
     }
 
     /// Background Queues, on the Enterprise Edition; the page of every
@@ -2770,6 +2898,34 @@ impl PgInstallationHealthFindings {
     /// still reports, the one stopped longest first, with what it leaves of
     /// its monitors (`globalProbeDisconnectedFindings`). While none reports,
     /// the server setup checklist says so, as it always did.
+    /// The connected global probes on another release than the server's, or
+    /// whose replicas run different ones (`globalProbeReleaseFindings`),
+    /// read within the deadline under the `global-probes` check.
+    async fn check_probe_releases(
+        &self,
+        checks: &mut Checks,
+        replicas: &BTreeMap<String, Vec<ReplicaRelease>>,
+        since: Option<DateTime<Utc>>,
+    ) {
+        match within_deadline(read_global_probe_releases(&self.pool)).await {
+            Ok(Ok(probes)) => {
+                let found = global_probe_release_findings(
+                    &self.app_version,
+                    since,
+                    Utc::now(),
+                    &probes,
+                    |probe_id| replicas.get(probe_id).cloned().unwrap_or_default(),
+                    self.install_kind,
+                );
+                for found in found {
+                    checks.push(found);
+                }
+            }
+            Ok(Err(err)) => checks.failed("global-probes", err),
+            Err(reason) => checks.not_run("global-probes", reason),
+        }
+    }
+
     async fn check_probes(&self, checks: &mut Checks) -> ProbeFleetHealthStatus {
         // The App replicas that still answer most probe requests for work
         // busy, from the views they write to Valkey (`probeWorkFindings`).
