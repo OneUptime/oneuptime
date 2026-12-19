@@ -219,16 +219,20 @@ async fn read_stores(pool: &PgPool, project_id: Uuid) -> Result<Vec<RecordStore>
         .map_err(db)
 }
 
+/// A flow as the record reads it: its kind, its source store, its destination store, its
+/// service and where it goes.
+type FlowRow = (
+    String,
+    Option<Uuid>,
+    Option<Uuid>,
+    Option<Uuid>,
+    Option<String>,
+);
+
 /// `readFlows`: the project's flows a record reads - what its recipients and transfers are
 /// worked out from.
 pub async fn read_flows(pool: &PgPool, project_id: Uuid) -> Result<Vec<RecordFlowInput>, DbError> {
-    let rows: Vec<(
-        String,
-        Option<Uuid>,
-        Option<Uuid>,
-        Option<Uuid>,
-        Option<String>,
-    )> = sqlx::query_as(
+    let rows: Vec<FlowRow> = sqlx::query_as(
         r#"SELECT "kind", "sourceDataStoreId", "destinationDataStoreId", "serviceId",
                       "destination"
                FROM "DataSecurityFlow"

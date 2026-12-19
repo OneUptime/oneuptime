@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 /// The row of `store` in a record.
-fn row_of<'a>(record: &'a Value, store: Uuid) -> TestResult<&'a Value> {
+fn row_of(record: &Value, store: Uuid) -> TestResult<&Value> {
     record["rows"]
         .as_array()
         .and_then(|rows| {
@@ -247,9 +247,7 @@ async fn one_store_s_row_carries_its_facts_and_a_store_the_reader_may_not_read_i
                            '{{"facts": [{{"id": "F1", "key": "store", "kind": "StoreHolds", "sensitivity": "Restricted"}}]}}'),
                           ('{keys}', 1, '{{project}}', 'vault', 'b', 'PostgreSQL', '["Secrets and credentials"]', NULL)"#
             ),
-            &format!(
-                r#"UPDATE "Project" SET "enableAutomaticDataSecurityAi" = true WHERE "_id" = '{{project}}'"#
-            ),
+            r#"UPDATE "Project" SET "enableAutomaticDataSecurityAi" = true WHERE "_id" = '{project}'"#,
         ])
         .await?;
     let (status, record) = platform
