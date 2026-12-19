@@ -747,14 +747,13 @@ export const AI_INSIGHTS_SWITCHES: Array<
       "Every 15 minutes, OneUptime looks for spikes, new errors, slowdowns and drift in your telemetry and files each one as an insight.",
     ),
     /*
-     * What the server's scan does not look for yet (#14466): new and rising
-     * exceptions, latency regressions, error log spikes, regressions right
-     * after a deploy or behind a feature flag, metric and data drift, and AI
-     * calls' bad answers, tool loops and cost regressions are (ou-ai's
-     * insight_scan); RUM and funnel regressions are not.
+     * What the server's scan does not look for yet (#14466): of Node's
+     * detectors, the RUM and funnel regressions do not run (ou-ai's
+     * insight_scan, NOT_PORTED_INSIGHT_TYPES). A note is a switch
+     * description: at most 150 characters (ShortDescriptionsGuard).
      */
     note: translationKey(
-      "So far this server looks only for new and rising exceptions, error log spikes, slowdowns, drift, regressions after a deploy or behind a feature flag, bad AI answers, looping AI agents and rising AI costs, not yet for other regressions or problems.",
+      "This server does not yet look for regressions in Real User Monitoring or in funnels.",
     ),
   },
   {
