@@ -767,11 +767,10 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
             "/security-block/for-values",
             post(crate::security_block_reads::post_for_values),
         )
-        .merge(refusing_each(
-            "/security-block",
-            MethodFilter::POST,
-            &SECURITY_BLOCK_ACTIONS,
-        ))
+        .route(
+            "/security-block/repeat-offenders",
+            post(crate::security_repeat_offenders_route::post_repeat_offenders),
+        )
         .route(
             "/security-block-cloud-waf/candidates",
             refusing(MethodFilter::POST, &CLOUD_WAF),
@@ -3806,24 +3805,6 @@ static AUTOMATIC_RESPONSE_OVERVIEW: Unserved = Unserved::thrown(
     ],
     "Reading automatic response policies is not served by this OneUptime server yet.",
 );
-
-/// `SecurityBlockAPI`'s reads of where the blocklist is enforced.
-const BLOCKLIST_READ: Unserved = Unserved::thrown(
-    &[
-        Check::SignedIn,
-        Check::ProductOn(ProductKey::SecurityEvents),
-        Check::Principal,
-        Check::CanRead(
-            "SecurityBlock",
-            "Reading where the blocklist is enforced takes a role that can read the blocklist.",
-        ),
-    ],
-    "Reading where the blocklist is enforced is not served by this OneUptime server yet.",
-);
-
-/// `SecurityBlockAPI`'s routes this server does not serve yet (`/security-block/check` is
-/// [`crate::security_block_check`]).
-static SECURITY_BLOCK_ACTIONS: [(&str, Unserved); 1] = [("repeat-offenders", BLOCKLIST_READ)];
 
 /// `SecurityBlockCloudWafAPI`'s routes, each of which may change where the
 /// blocklist is enforced.
