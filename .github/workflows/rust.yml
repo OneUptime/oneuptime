@@ -274,11 +274,35 @@ jobs:
       # with it (run 50349318935 ended so, with nothing to say what filled
       # it). So the free space is watched: under 3 GB the tests are stopped,
       # and the step says so and what holds the disk, while there is room to.
+      #
+      # The tests run without the runner's own GITHUB_* variables, as on a
+      # developer's machine. The Runner's code agent hides from what it writes
+      # every value of its process's environment that may be a credential, as
+      # Node's SecretRedactor did, and GITHUB_REPOSITORY_OWNER is "OneUptime":
+      # its tests that read the agent's words came out as
+      # "[redacted:GITHUB_REPOSITORY_OWNER]" (run 50398707619).
+      #
+      # Nor with the descriptors GitHub's runner hands every process a step
+      # starts: two pipes without close-on-exec (fds 142 and 145 in run
+      # 50464587797), which every test process inherited. A global Runner's
+      # JavaScript step refuses to run beside any descriptor but its standard
+      # streams (ou-js-step-sandbox's step side, exit 70) and a Runner holds
+      # none, so oneuptime-runner's javascript_sandbox tests failed here only.
       - name: Run the tests with coverage (cargo-llvm-cov nextest)
         working-directory: rust
         env:
           LLVM_PROFILE_FILE_NAME: rust-%4m.profraw
         run: |
+          for name in $(compgen -e | grep '^GITHUB_'); do
+            unset "$name"
+          done
+          for info in /proc/$$/fdinfo/*; do
+            fd="${info##*/}"
+            flags="$(sed -n 's/^flags:[[:space:]]*//p' "$info" 2>/dev/null || true)"
+            if [ "$fd" -gt 2 ] && [ -n "$flags" ] && [ $(( 8#$flags & 8#2000000 )) -eq 0 ]; then
+              eval "exec $fd>&-"
+            fi
+          done
           (
             while sleep 20; do
               free_kb="$(df --output=avail -k / | tail -n 1 | tr -d '[:space:]')"

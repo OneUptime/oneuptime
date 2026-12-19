@@ -16,25 +16,27 @@
 //!    a stack trace; a slow operation's p99 ([`performance`]); the incidents or alerts the
 //!    monitors of an investigated incident or alert raise ([`recurrence`]); a slow function's
 //!    own-code share of its service's profiles ([`profile`]); whether what a telemetry
-//!    improvement adds arrives ([`telemetry_fix`]); a log problem's lines ([`log_fix`]). A fix
+//!    improvement adds arrives ([`telemetry_fix`]); a log problem's lines ([`log_fix`]); a
+//!    metric problem's data points ([`metric_fix`]); a right-sizing's cost, against its
+//!    workload's OOMKills, CPU throttling and p99 ([`cost_fix`]). A fix
 //!    whose target passed while the service got worse is regressed
 //!    ([`super::side_effect_guard`]).
 //! 3. Verified, regressed or unverifiable is final. A verified exception fix resolves the
 //!    exception and a regressed one reopens it, and the insight that asked for the fix is
-//!    resolved or put back in front of people. A regressed fix teaches its repository not to
-//!    repeat it ([`crate::code_fix::lessons::capture`]), so the next fix there is told.
+//!    resolved or put back in front of people. The merged pull request is told the verdict - as
+//!    much of it as the repository may show ([`after_verdict`]). A regressed fix teaches its
+//!    repository not to repeat it ([`crate::code_fix::lessons::capture`]), so the next fix there
+//!    is told, costs its lane the autonomy it earned in its repository, and - where the project
+//!    opted in for its lane - gets its second round on its own
+//!    ([`crate::code_task::CodeTaskApiState::start_automatic_round_two`]).
 //!
 //! Each fix is checked on its own: one failing call or read never stops the others, and a fix
 //! that could not be checked, or that a run had no time left for, is checked again next time.
 //!
 //! Not ported yet (the job's entry in `ou_workers::not_ported`): the checks of the other
-//! recipes (a metric, a frontend's UX, a cost right-sizing, an AI app's LLM quality, a telemetry
-//! leak and a store's configuration) - a fix Node watched with one of them is left as it is,
-//! never decided here; the pull requests people
-//! link to Data Security issues as their fixes; and what follows a decided fix in Node - the
-//! comment on its pull request and the second-round fix of a regressed one
-//! (`FixRegressionFollowUp`), and the autonomy a regressed fix costs
-//! (`AutoMergeEligibilityGate`).
+//! recipes (a frontend's UX, an AI app's LLM quality, a telemetry leak and a store's
+//! configuration) - a fix Node watched with one of them is left as it is, never decided here;
+//! and the pull requests people link to Data Security issues as their fixes.
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -82,13 +84,19 @@ use crate::recent_changes::{
 };
 use crate::AiError;
 
+mod after_verdict;
+mod cost_fix;
 mod log_fix;
+mod metric_fix;
 mod performance;
 mod profile;
 mod recurrence;
 mod telemetry_fix;
 
+pub use after_verdict::{demotion_record, VerdictCommentResult, VERDICT_COMMENT_DEDUPE_NAMESPACE};
+pub use cost_fix::{read_cost_fix_context, CostFixContext, CostOptimizationFixBaseline};
 pub use log_fix::LogPatternFixBaseline;
+pub use metric_fix::MetricHealthFixBaseline;
 pub use performance::PerformanceFixBaseline;
 pub use profile::ProfileFixBaseline;
 pub use recurrence::RecurrenceFixBaseline;
@@ -372,6 +380,20 @@ pub struct ExternalWatch {
     pub target_log_pattern: Option<String>,
     #[serde(default)]
     pub target_log_search_text: Option<String>,
+    /// The metric problem a metric fix it watches is for (`MetricHealthFixKind`).
+    #[serde(default)]
+    pub target_metric_kind: Option<String>,
+    #[serde(default)]
+    pub target_metric_name: Option<String>,
+    #[serde(default)]
+    pub target_metric_attribute_key: Option<String>,
+    #[serde(default)]
+    pub target_metric_name_pattern: Option<String>,
+    #[serde(default)]
+    pub target_metric_bucket_problem: Option<String>,
+    /// A drifted metric's healthy mean.
+    #[serde(default)]
+    pub target_metric_target_value: Option<f64>,
     /// `Spans`, `Logs`: what a telemetry improvement it watches adds to.
     #[serde(default)]
     pub target_telemetry_signals: Option<Vec<Value>>,
@@ -450,6 +472,8 @@ struct FixInsight {
     telemetry_service_id: Option<Uuid>,
     telemetry_exception_id: Option<Uuid>,
     service_name: Option<String>,
+    /// The metric a Metrics lane insight is about.
+    metric_name: Option<String>,
     evidence: Option<Value>,
 }
 
@@ -564,6 +588,18 @@ pub struct FixProductionVerifier {
     known_compares: Arc<Mutex<KnownCompares>>,
     /// What a profile fix's function is measured with: the Profiler's reads, as OneUptime.
     profiles: Option<Arc<dyn TelemetryReads>>,
+    /// Where a regressed fix's demotion is kept, and a verdict comment's fence let go.
+    cache: Option<Arc<dyn ou_cache::CacheBackend>>,
+    /// Where a verdict comment's fence is taken, once for every replica.
+    atomic_cache: Option<Arc<dyn ou_cache::AtomicCacheBackend>>,
+    /// The Dashboard's address, a verdict comment's links start with.
+    dashboard_url: Option<String>,
+    /// Code's tasks, and the project's AI limits, a regressed fix's second round is started
+    /// with when the project opted in.
+    round_two: Option<(
+        Arc<crate::code_task::CodeTaskApiState>,
+        Arc<dyn crate::ProjectLlm>,
+    )>,
 }
 
 impl std::fmt::Debug for FixProductionVerifier {
@@ -692,7 +728,45 @@ impl FixProductionVerifier {
             lessons: None,
             known_compares: Arc::new(Mutex::new(KnownCompares::default())),
             profiles: None,
+            cache: None,
+            atomic_cache: None,
+            dashboard_url: None,
+            round_two: None,
         }
+    }
+
+    /// A regressed fix gets its second round on its own - in a project that opted in for its
+    /// lane - started with Code's tasks `code_tasks` within the project's AI limits
+    /// `project_llm` reads.
+    pub fn with_round_two(
+        mut self,
+        code_tasks: Arc<crate::code_task::CodeTaskApiState>,
+        project_llm: Arc<dyn crate::ProjectLlm>,
+    ) -> Self {
+        self.round_two = Some((code_tasks, project_llm));
+        self
+    }
+
+    /// A regressed fix's demotion is kept in `cache`, where the Closed Loop page reads it, and
+    /// a verdict comment's fence let go there.
+    pub fn with_cache(mut self, cache: Arc<dyn ou_cache::CacheBackend>) -> Self {
+        self.cache = Some(cache);
+        self
+    }
+
+    /// A verdict comment's fence is taken in `atomic_cache`, once for every replica.
+    pub fn with_atomic_cache(
+        mut self,
+        atomic_cache: Arc<dyn ou_cache::AtomicCacheBackend>,
+    ) -> Self {
+        self.atomic_cache = Some(atomic_cache);
+        self
+    }
+
+    /// A verdict comment links to the fix's task under the Dashboard at `dashboard_url`.
+    pub fn with_dashboard_url(mut self, dashboard_url: impl Into<String>) -> Self {
+        self.dashboard_url = Some(dashboard_url.into());
+        self
     }
 
     /// A profile fix's function is measured with `profiles` - the Profiler's reads, as
@@ -825,6 +899,14 @@ impl FixProductionVerifier {
                 self.verify_log_fix(fix, run).await?;
                 Ok(Checked::Checked)
             }
+            Some(FixProductionCheck::MetricHealth) => {
+                self.verify_metric_fix(fix, run).await?;
+                Ok(Checked::Checked)
+            }
+            Some(FixProductionCheck::CostOptimization) => {
+                self.verify_cost_fix(fix, run).await?;
+                Ok(Checked::Checked)
+            }
             Some(check) => {
                 tracing::debug!(
                     "Fix verification: fix pull request {} is watched with the {} check, which this server does not run yet; it is left as it is.",
@@ -908,7 +990,7 @@ impl FixProductionVerifier {
     ) -> Result<Option<FixInsight>, AiError> {
         let row = sqlx::query(
             r#"SELECT "_id", "insightType", "telemetryServiceId", "telemetryExceptionId",
-                      "serviceName", "evidence"
+                      "serviceName", "metricName", "evidence"
                FROM "AIInsight" WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
         )
         .bind(insight_id)
@@ -922,6 +1004,7 @@ impl FixProductionVerifier {
             telemetry_service_id: row.try_get("telemetryServiceId").ok().flatten(),
             telemetry_exception_id: row.try_get("telemetryExceptionId").ok().flatten(),
             service_name: text_column(&row, "serviceName"),
+            metric_name: text_column(&row, "metricName"),
             evidence: row.try_get("evidence").ok().flatten(),
         }))
     }
@@ -2214,8 +2297,23 @@ impl FixProductionVerifier {
                 fix.deployed_commit_sha = Some(sha);
             }
         }
+        let is_newly_decided = status_changed
+            && matches!(
+                verdict.status,
+                FixProductionStatus::Verified | FixProductionStatus::Regressed
+            );
+        if is_newly_decided {
+            self.after_verdict(fix, &verdict, deploy, run.now).await;
+        }
         if status_changed && verdict.status == FixProductionStatus::Regressed {
             self.keep_regression_lesson(fix, &verdict, run.now).await;
+            let summary = Some(verdict.summary.as_str())
+                .filter(|summary| !summary.is_empty())
+                .or(fix.production_summary.as_deref())
+                .unwrap_or_default()
+                .to_string();
+            self.record_regression_demotion(fix, &summary, run.now)
+                .await;
         }
         let is_decided = matches!(
             verdict.status,

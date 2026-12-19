@@ -7,7 +7,11 @@
 //!   home Region, where their metrics are too.
 //! - A type listed inside another (an ECS service inside its cluster) is listed in each parent
 //!   the Region has, up to [`MAX_PARENTS_PER_REGION`].
-//! - Load balancers learn what they send to from the Region's target groups.
+//! - Load balancers learn what they send to from the Region's target groups, and what they pass
+//!   on for Security Events: their target groups' client IP preservation, the interfaces they
+//!   reach their targets from and their subnets' ranges.
+//! - A type its service lists itself ([`super::aws_service_listings`]) is listed by it: classic
+//!   load balancers, EKS clusters, WAF web ACLs and the rest.
 //! - A Region the account has not opted in to answers as an unknown credential: it is skipped
 //!   with a warning, as the metrics skip it - only the home Region speaks for the credential.
 //!
@@ -17,10 +21,16 @@
 //! once, with what to do, and the rest of the inventory goes on.
 
 use super::aws_inventory_catalog::{
-    add_load_balancer_edges, add_nat_gateway_addresses, build_item, is_plumbing, partition_of,
-    AwsContext, AwsType, ListedResource, AWS_INVENTORY_TYPES, ELASTIC_IP, TARGET_GROUP,
+    add_load_balancer_edges, add_load_balancer_interface_facts, add_nat_gateway_addresses,
+    add_pass_on_load_balancer_facts, build_item, is_plumbing, partition_of, AwsContext, AwsType,
+    ListedResource, AWS_INVENTORY_TYPES, CLASSIC_LOAD_BALANCER, ELASTIC_IP, ELBV2_LOAD_BALANCER,
+    NAT_GATEWAY, SUBNET, TARGET_GROUP,
 };
 use super::aws_read::{configured_regions, settings_for_account};
+use super::aws_service_listings::{
+    add_target_group_attributes, list_load_balancer_interfaces, list_nat_gateway_public_ips,
+    list_with, InterfaceListing,
+};
 use super::inventory::{CompleteListing, InventoryAccount, InventoryItem, InventoryResult};
 use crate::cloud_costs::aws::{
     is_organization, organization_accounts, send_json, sts_region, JsonCall,
@@ -213,10 +223,6 @@ async fn list_region(
         if outcome.budget_spent {
             break;
         }
-        // A type the service lists itself is not listed here.
-        if candidate.lister.is_some() {
-            continue;
-        }
         let listed: Result<(Vec<ListedResource>, bool), ReadError> = match candidate.parent {
             Some((parent_type, model_of)) => {
                 let parents = listed_by_type.get(parent_type).cloned().unwrap_or_default();
@@ -258,9 +264,15 @@ async fn list_region(
                     None => Ok((resources, complete)),
                 }
             }
-            None => list_cloud_control(clouds, keys, region, candidate.type_name, None, budget)
-                .await
-                .map(|listing| (listing.resources, listing.complete)),
+            // A type its service lists itself, else Cloud Control.
+            None => match candidate.lister {
+                Some(lister) => list_with(lister, clouds, keys, region, budget)
+                    .await
+                    .map(|listing| (listing.resources, listing.complete)),
+                None => list_cloud_control(clouds, keys, region, candidate.type_name, None, budget)
+                    .await
+                    .map(|listing| (listing.resources, listing.complete)),
+            },
         };
         match listed {
             Ok((resources, complete)) => {
@@ -307,7 +319,46 @@ async fn list_region(
         }
     }
 
-    // What the load balancers send to, and the NAT gateways' addresses, read across the types.
+    // Whether each Network Load Balancer's target groups keep the client's address: Cloud
+    // Control lists none of their attributes. A read the budget stops leaves the rest without.
+    if !outcome.budget_spent {
+        if let Some(groups) = listed_by_type
+            .get_mut(TARGET_GROUP)
+            .filter(|groups| !groups.is_empty())
+        {
+            add_target_group_attributes(clouds, keys, region, groups, budget).await?;
+        }
+    }
+    let has = |types: &[&str]| {
+        outcome
+            .items
+            .iter()
+            .any(|item| types.contains(&item.resource.resource_type.as_str()))
+    };
+    // The interfaces the Region's load balancers reach their targets from: one listing for the
+    // Region, only where it has a load balancer.
+    let interfaces = if has(&[ELBV2_LOAD_BALANCER, CLASSIC_LOAD_BALANCER]) && !outcome.budget_spent
+    {
+        list_load_balancer_interfaces(clouds, keys, region, budget).await?
+    } else {
+        InterfaceListing::default()
+    };
+    // A NAT gateway's public addresses from DescribeNatGateways, when Elastic IPs could not be
+    // listed (a role set up before they were).
+    let public_ips = if has(&[NAT_GATEWAY])
+        && !outcome
+            .listed_types
+            .iter()
+            .any(|listed| listed == ELASTIC_IP)
+        && !outcome.budget_spent
+    {
+        Some(list_nat_gateway_public_ips(clouds, keys, region, budget).await?)
+    } else {
+        None
+    };
+
+    // What the load balancers send to and pass on, and the NAT gateways' addresses, read across
+    // the types.
     let sources: Vec<Option<&ListedResource>> = item_sources
         .iter()
         .map(|(type_name, index)| {
@@ -319,9 +370,21 @@ async fn list_region(
     let empty = Vec::new();
     let target_groups = listed_by_type.get(TARGET_GROUP).unwrap_or(&empty);
     let elastic_ips = listed_by_type.get(ELASTIC_IP).unwrap_or(&empty);
+    let subnets = listed_by_type.get(SUBNET).unwrap_or(&empty);
     let mut items = std::mem::take(&mut outcome.items);
+    add_load_balancer_interface_facts(&mut items, &sources, &interfaces);
     add_load_balancer_edges(&mut items, &sources, target_groups, &context);
-    add_nat_gateway_addresses(&mut items, &sources, elastic_ips, None);
+    add_nat_gateway_addresses(&mut items, &sources, elastic_ips, public_ips.as_ref());
+    add_pass_on_load_balancer_facts(
+        &mut items,
+        &sources,
+        target_groups,
+        outcome
+            .listed_types
+            .iter()
+            .any(|listed| listed == TARGET_GROUP),
+        subnets,
+    );
     outcome.items = items;
     Ok(outcome)
 }
@@ -475,7 +538,7 @@ async fn account_alias(
 }
 
 /// The Regions the account's metrics were found in, from the read state's active pairs.
-fn active_regions(state: &Map<String, Value>) -> Vec<String> {
+pub(super) fn active_regions(state: &Map<String, Value>) -> Vec<String> {
     let mut regions: Vec<String> = Vec::new();
     for pair in state
         .get("activePairs")

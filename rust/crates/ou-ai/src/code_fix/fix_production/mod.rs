@@ -9,6 +9,10 @@
 //! - [`recurrence_verdict`]: the Recurrence check's decisions (`RecurrenceFixVerdict`).
 //! - [`profile_verdict`]: the Profile check's decisions (`ProfileFixVerdict`).
 //! - [`log_verdict`]: the LogPattern check's decisions (`LogFixVerdict`).
+//! - [`metric_verdict`]: the MetricHealth check's decisions (`MetricFixVerdict`).
+//! - [`cost_verdict`]: the CostOptimization check's decisions (`CostOptimizationFixVerdict`).
+//! - [`follow_up`]: what follows a verdict, decided: the comment on the pull request and
+//!   whether a second round starts on its own (`FixRegressionFollowUp`).
 //! - [`feed`]: what a decided check says on an incident's or an alert's feed
 //!   (`FixProductionFeed`).
 //! - [`telemetry`]: what the checks read of a service's telemetry (`FixProductionTelemetry`).
@@ -19,8 +23,11 @@
 //!   (`FixProductionVerifier`).
 
 pub mod check;
+pub mod cost_verdict;
 pub mod feed;
+pub mod follow_up;
 pub mod log_verdict;
+pub mod metric_verdict;
 pub mod performance_verdict;
 pub mod picker;
 pub mod profile_verdict;

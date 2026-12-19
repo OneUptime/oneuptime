@@ -136,6 +136,8 @@ pub struct ActionDeps {
     pub products: Option<ServerProducts>,
     /// Where the server is reached (`<protocol>://<host>`).
     pub public_origin: Option<String>,
+    /// What the project's plan holds a setup to before its card is shown.
+    pub plan_limits: crate::setup_actions::plan_limits::PlanLimits,
 }
 
 impl std::fmt::Debug for ActionDeps {
@@ -220,6 +222,8 @@ struct Tally {
     failure: Option<String>,
     /// The actions the turn proposed, ran or refused, as its answer keeps them.
     tool_actions: ToolActions,
+    /// The cards the turn's actions left (`state.widgets`), each tied to its citation.
+    widgets: Vec<Value>,
 }
 
 /// A turn being answered.
@@ -296,11 +300,12 @@ impl Turn {
     /// Shows the answer's citations and actions so far, and where it stands
     /// (`persistMessageProgress`).
     async fn save_progress_as(&self, status: &str) {
-        let (citations, tool_actions) = {
+        let (citations, tool_actions, widgets) = {
             let tally = self.tally.lock();
             (
                 Value::Array(tally.citations.clone()),
                 tally.tool_actions.to_json(),
+                Value::Array(tally.widgets.clone()),
             )
         };
         if let Err(error) = self
@@ -310,6 +315,7 @@ impl Turn {
                 self.request.assistant_message_id,
                 citations,
                 tool_actions,
+                widgets,
                 status,
             )
             .await
@@ -356,6 +362,8 @@ impl Turn {
             billing_enabled: deps.billing_enabled,
             products: deps.products.clone(),
             public_origin: deps.public_origin.clone(),
+            plan_limits: deps.plan_limits.clone(),
+            is_outside_chat: false,
         })
     }
 }
@@ -783,10 +791,19 @@ impl TurnTools {
                 "bytesSentToLlm": bytes_sent,
                 "redactionCount": redacted.redaction_count,
             }));
+            // The card it left, tied to its citation (`widget.citationId`).
+            let widget_id = result.card.as_ref().map(|card| {
+                let widget_id = format!("W{}", tally.widgets.len() + 1);
+                tally.widgets.push(card.to_widget(&widget_id, &citation_id));
+                widget_id
+            });
             if let Some(id) = &call_id {
                 tally
                     .tool_actions
                     .set_status(id, ActionStatus::Executed, Some(&label));
+                if let Some(widget_id) = &widget_id {
+                    tally.tool_actions.set_widget(id, widget_id);
+                }
             }
             let framed = frame(&citation_id, row_count, &text);
             (citation_id, framed, bytes_sent, is_truncated)
@@ -1113,7 +1130,7 @@ async fn run_loop(
             .unwrap_or_else(|| "The answer could not be finished.".to_string()));
     }
 
-    let (mut counts, manifest, citations, egress, last_stop_reason, tool_actions) = {
+    let (mut counts, manifest, citations, egress, last_stop_reason, tool_actions, widgets) = {
         let tally = turn.tally.lock();
         (
             tally.counts,
@@ -1122,6 +1139,7 @@ async fn run_loop(
             tally.egress.clone(),
             tally.last_stop_reason,
             tally.tool_actions.to_json(),
+            Value::Array(tally.widgets.clone()),
         )
     };
     // The loop also counts the calls it refused before they reached a tool.
@@ -1165,6 +1183,7 @@ async fn run_loop(
             &content,
             Value::Array(citations),
             tool_actions,
+            widgets,
         )
         .await
         .map_err(|error| failure_text(&error))?;
@@ -1216,7 +1235,7 @@ async fn pause(
             "totalCostInUSDCents": counts.total_cost_in_usd_cents,
             "eventSequence": tally.event_sequence,
             "citations": tally.citations,
-            "widgets": [],
+            "widgets": tally.widgets,
             "toolActions": tally.tool_actions.to_json(),
             "egressToolEntries": tally.egress,
             "startedAtMs": Utc::now().timestamp_millis(),
@@ -1431,6 +1450,7 @@ fn restore_paused(turn: &Turn, state: &Value) -> Option<PausedTurn> {
         .and_then(|sequence| i32::try_from(sequence).ok())
         .unwrap_or(0);
     tally.citations = list("citations");
+    tally.widgets = list("widgets");
     tally.egress = list("egressToolEntries");
     tally.tool_actions = ToolActions::from_json(state.get("toolActions"));
     Some(PausedTurn {

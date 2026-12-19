@@ -2143,6 +2143,7 @@ dependencies = [
  "http",
  "hyper",
  "ou-base-api",
+ "ou-billing",
  "ou-cache",
  "ou-code-host",
  "ou-config",
@@ -2454,6 +2455,7 @@ name = "ou-config"
 version = "18.8.0"
 dependencies = [
  "serde",
+ "serde_json",
  "thiserror",
 ]
 
@@ -2600,6 +2602,7 @@ dependencies = [
  "ou-billing",
  "ou-cache",
  "ou-code-host",
+ "ou-command-redaction",
  "ou-config",
  "ou-crypto",
  "ou-db-ch",
@@ -2612,6 +2615,7 @@ dependencies = [
  "ou-model-hooks",
  "ou-notifications",
  "ou-openstack",
+ "ou-resource-policy",
  "ou-schema-ir",
  "ou-security",
  "ou-telemetry",
@@ -3018,6 +3022,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-js-step-sandbox"
+version = "18.8.0"
+dependencies = [
+ "libc",
+ "rustix",
+ "seccompiler",
+]
+
+[[package]]
 name = "ou-kubectl-policy"
 version = "18.8.0"
 dependencies = [
@@ -3120,6 +3133,7 @@ dependencies = [
  "ou-http-kit",
  "ou-kubectl-policy",
  "ou-markdown",
+ "ou-resource-policy",
  "ou-runtime",
  "ou-sandbox",
  "ou-schema-ir",
@@ -3256,6 +3270,7 @@ dependencies = [
  "chrono",
  "ou-kubernetes",
  "ou-markdown",
+ "ou-monitor-text",
  "serde",
  "serde_json",
 ]
@@ -3384,6 +3399,7 @@ name = "ou-resource-policy"
 version = "18.8.0"
 dependencies = [
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -3408,6 +3424,7 @@ dependencies = [
  "ou-db-pg",
  "ou-http-kit",
  "ou-jobs",
+ "ou-js-step-sandbox",
  "ou-kubectl-policy",
  "ou-markdown",
  "ou-model-hooks",
@@ -3420,6 +3437,7 @@ dependencies = [
  "rand 0.8.8",
  "regex-automata",
  "reqwest",
+ "rustix",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -4391,6 +4409,15 @@ dependencies = [
  "pbkdf2",
  "salsa20",
  "sha2 0.10.9",
+]
+
+[[package]]
+name = "seccompiler"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a4ae55de56877481d112a559bbc12667635fdaf5e005712fd4e2b2fa50ffc884"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

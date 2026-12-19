@@ -9,12 +9,17 @@ use ou_db_pg::DbError;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
+use super::cards::{
+    checked_every_minutes, ActionCard, CardFact, LinePart, ADDRESS_FACT, MONITOR_KIND,
+    MONITOR_SET_UP, OPENS_ALERTS_FOR_TEAM,
+};
 use super::monitor_records::{
     build_monitor_steps, destination_of, is_ip, is_valid_hostname, monitoring_interval_for_minutes,
     parse_website_address, read_check_every_minutes, HostDestination, MetricOperator,
     MonitorStepsPlan, RecordWords, StepTarget, WebsiteMonitorSeeds, DEFAULT_CHECK_EVERY_MINUTES,
     DEFAULT_SSL_WARNING_DAYS,
 };
+use super::plan_limits::{monitor_plan_refused, read_monitor_plan_refusal};
 use super::reads::{
     create_with_free_name, describe_monitor_price, read_as_person, read_monitor_seeds,
     read_setup_records_language, row_id, LIMIT_PER_PROJECT,
@@ -22,7 +27,7 @@ use super::reads::{
 use super::words::{json_text, number, text, CardWords, Sentence};
 use super::{
     arg_bool, arg_number, arg_optional_number, arg_string, create_permissions, ActionFailure,
-    ActionResult, Prepared, SetupAction, SetupActionContext, SetupRefusal,
+    ActionResult, Prepared, SetupAction, SetupActionContext, SetupRefusal, ToolRefusal,
 };
 
 /// The tool's name.
@@ -628,8 +633,15 @@ impl SetupAction for SetUpMonitor {
         ctx: &SetupActionContext,
     ) -> Option<SetupRefusal> {
         // Unreadable now: running it says what went wrong.
-        match read_monitor_plan(args, ctx).await {
-            Ok(PlanReading::Refused(refusal)) => Some(refusal),
+        if let Ok(PlanReading::Refused(refusal)) = read_monitor_plan(args, ctx).await {
+            return Some(refusal);
+        }
+        // The plan's room, for the whole plan.
+        match read_monitor_plan_refusal(ctx).await {
+            Ok(Some(refusal)) => Some(SetupRefusal {
+                told_model: monitor_plan_refused(&refusal),
+                refusal: Some(ToolRefusal::Plan),
+            }),
             _ => None,
         }
     }
@@ -689,7 +701,37 @@ impl SetupAction for SetUpMonitor {
                 "type": "MonitorView",
                 "params": { "monitorId": monitor_id.to_string() }
             })),
+            card: Some(monitor_card(&plan, &monitor_name, monitor_id)),
         })
+    }
+}
+
+/// The card a monitor leaves once it is set up (Node's `WidgetBuilder.actionCard` of
+/// `set_up_monitor`): how often it is checked, that a metric or log monitor opens alerts for the
+/// team unless it opens incidents, and what it checks.
+fn monitor_card(plan: &MonitorPlan, monitor_name: &str, monitor_id: Uuid) -> ActionCard {
+    let mut line = vec![LinePart::Sentence(checked_every_minutes(
+        plan.check_every_minutes,
+    ))];
+    if matches!(plan.kind, SetupMonitorKind::Metric | SetupMonitorKind::Log) && !plan.open_incident
+    {
+        line.push(LinePart::Sentence(Sentence::plain(OPENS_ALERTS_FOR_TEAM)));
+    }
+    ActionCard {
+        title: MONITOR_SET_UP,
+        heading: monitor_name.to_string(),
+        kind: MONITOR_KIND,
+        line,
+        facts: Some(if plan.target_display.is_empty() {
+            Vec::new()
+        } else {
+            vec![CardFact::text(ADDRESS_FACT, &plan.target_display)]
+        }),
+        link: Some(json!({
+            "type": "MonitorView",
+            "params": { "monitorId": monitor_id.to_string() }
+        })),
+        test_page: None,
     }
 }
 

@@ -80,6 +80,7 @@ async fn postgresql_the_clocks_and_the_receiving_record_are_checked() -> TestRes
                 source: PostgresVolumeSource::Chart,
             }),
             is_behind_pgbouncer: false,
+            session: None,
         });
     let report = evaluator.evaluate_detailed().await;
     let found = |id: &str| {
@@ -353,6 +354,7 @@ async fn a_part_that_cannot_be_read_is_said_and_the_rest_is_judged() -> TestResu
                     source: PostgresVolumeSource::External,
                 }),
                 is_behind_pgbouncer: false,
+                session: None,
             })
             .evaluate_detailed()
             .await;

@@ -1,8 +1,10 @@
 //! The project's MCP servers in a run or an answer of OneUptime AI (Node's `McpRunToolkit`,
 //! `McpInvestigationTools` and `ChatMcpAccess`, #14466): `list_mcp_tools` says what each
-//! server offers, `call_mcp_tool` calls one tool of one server - only a tool that only reads,
-//! as its server marks it or as a Project Admin did while the tool is as it was then. Any other
-//! is refused before anything is sent: nothing here asks a person to approve a call.
+//! server offers, `call_mcp_tool` calls one tool of one server - a tool that only reads, as its
+//! server marks it or as a Project Admin did while the tool is as it was then. Any other is
+//! refused before anything is sent, except in a fix, whose change handler decides what becomes
+//! of it: recorded for a person's approval, or made (#14877). Nothing here asks a person to
+//! approve a call.
 //!
 //! What a server returns, its tools' names and descriptions too, reaches the model as data from
 //! outside OneUptime, without the server's own sign-in in it.
@@ -10,6 +12,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use ou_db_pg::table_permission::{check_model_permissions, ModelPermissions};
 use ou_db_pg::{find_table, DatabaseRequestType, InteractionProps};
 use serde_json::{json, Map, Value};
@@ -28,6 +31,7 @@ use crate::ask_ai::page_context::{collapse_white_space, utf16_prefix};
 use crate::external_mcp_tools::{
     external_mcp_tool_read_only_status, ExternalMcpServerTool, ExternalMcpToolReadOnlyStatus,
 };
+use crate::llm::LLMToolDefinition;
 use crate::prompt_text::field as prompt_field;
 
 /// The tool that says what the servers offer (`LIST_MCP_TOOLS_TOOL_NAME`).
@@ -83,24 +87,69 @@ pub enum McpPurpose {
     Investigation,
     /// An answer to a person, in Ask AI or under an investigation (`"chat"`).
     Answer,
+    /// A fix (`"remediation"`): a tool that may change something goes to its change handler.
+    Remediation,
 }
 
 impl McpPurpose {
     /// "cannot be used ..." (`describeWhereOnlyReads`).
     const fn only_reads(self) -> &'static str {
         match self {
-            Self::Investigation => "while investigating",
+            Self::Investigation | Self::Remediation => "while investigating",
             Self::Answer => "in this conversation",
         }
     }
 
-    /// Why a tool that may change something is refused.
+    /// Why a tool that may change something is refused: a fix with no change handler only
+    /// reads, as an investigation does.
     const fn refusal(self) -> &'static str {
         match self {
-            Self::Investigation => "an investigation only reads",
+            Self::Investigation | Self::Remediation => "an investigation only reads",
             Self::Answer => "OneUptime AI only reads on this server",
         }
     }
+}
+
+/// One call of a tool that may change something, as a fix's change handler is asked about it
+/// (`McpToolCallRequest`).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct McpChangeRequest {
+    /// The server.
+    pub(crate) server_id: Uuid,
+    /// The server as the run names it.
+    pub(crate) server_name: String,
+    /// The tool, by its name on the server.
+    pub(crate) tool_name: String,
+    /// What the call sends: the arguments the tool takes.
+    pub(crate) arguments: Map<String, Value>,
+}
+
+/// What a fix does with one (`McpChangeDecision`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum McpChangeDecision {
+    /// Nothing is sent; OneUptime AI is told this instead.
+    NotRun(String),
+    /// It is sent now, and the handler is told how it went under this ticket.
+    Run(usize),
+}
+
+/// How a change that was sent went (`McpChangeOutcome`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct McpChangeOutcome {
+    /// Whether the server said it failed, or no answer came.
+    pub(crate) is_error: bool,
+    /// What it answered, without the server's sign-in, or why the call failed.
+    pub(crate) text: String,
+}
+
+/// What a fix does with a tool that may change something (`McpChangeHandler`): record it for a
+/// person's approval, or make it.
+#[async_trait]
+pub(crate) trait McpChangeHandler: Send + Sync + std::fmt::Debug {
+    /// What becomes of `request`.
+    async fn decide(&self, request: McpChangeRequest) -> McpChangeDecision;
+    /// How the change `ticket` went, once it was sent.
+    async fn finished(&self, ticket: usize, outcome: McpChangeOutcome);
 }
 
 /// The servers a run may use (`ExternalMcpServerAllowance`).
@@ -149,6 +198,8 @@ pub struct McpRunToolkit {
     project_id: Uuid,
     purpose: McpPurpose,
     servers: Vec<RunServer>,
+    /// For a fix: what becomes of a call that may change something.
+    change_handler: Option<Arc<dyn McpChangeHandler>>,
 }
 
 /// The servers a conversation may use for the person asking, and what its prompt says of them
@@ -433,16 +484,51 @@ impl McpRunToolkit {
             project_id,
             purpose,
             servers,
+            change_handler: None,
         }))
     }
 
-    fn labels(&self) -> String {
-        let labels: Vec<&str> = self
-            .servers
+    /// The toolkit, for a fix whose changes `handler` decides.
+    pub(crate) fn with_change_handler(mut self, handler: Arc<dyn McpChangeHandler>) -> Self {
+        self.change_handler = Some(handler);
+        self
+    }
+
+    /// The servers as the run names them, in order.
+    fn server_labels(&self) -> Vec<&str> {
+        self.servers
             .iter()
             .map(|server| server.label.as_str())
-            .collect();
-        labels.join(", ")
+            .collect()
+    }
+
+    /// `call_mcp_tool` as a fix is offered it (`buildCallTool`): any tool of the servers, a
+    /// change decided by the fix.
+    pub(crate) fn fix_call_tool(&self) -> LLMToolDefinition {
+        let labels = self.server_labels();
+        LLMToolDefinition {
+            name: CALL_MCP_TOOL.to_string(),
+            description: format!("Call one tool of one of the project's external MCP servers ({}). Pass the server's name, the tool's name exactly as {LIST_MCP_TOOLS} gives it, and its arguments as a JSON object that follows the tool's schema.", labels.join(", ")),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "server": {"type": "string", "description": "The server's name.", "enum": labels},
+                    "tool": {"type": "string", "description": "The tool's name."},
+                    "arguments": {"type": "object", "description": "The tool's arguments, as its input schema describes them. Use {} for a tool that takes none."},
+                    "rationale": {"type": "string", "description": "One sentence on what you expect this call to tell you or change - shown to people on the incident, alert or conversation. Never sent to the server."},
+                },
+                "required": ["server", "tool"],
+            }),
+        }
+    }
+
+    fn labels(&self) -> String {
+        self.server_labels().join(", ")
+    }
+
+    /// Whether `tool` is listed: a fix sees every tool, as its changes are its to decide.
+    fn shows(&self, tool: &KnownTool) -> bool {
+        self.purpose == McpPurpose::Remediation || tool.only_reads()
     }
 
     /// What the prompt says of the servers (`buildPersonaAddendum`).
@@ -450,7 +536,7 @@ impl McpRunToolkit {
         let mut lines = vec![
             SECTION_HEADING.to_string(),
             match self.purpose {
-                McpPurpose::Investigation => "You can also use the tools of these MCP servers outside OneUptime, set up by this project's admins:",
+                McpPurpose::Investigation | McpPurpose::Remediation => "You can also use the tools of these MCP servers outside OneUptime, set up by this project's admins:",
                 McpPurpose::Answer => "This project's admins connected these MCP servers outside OneUptime, and you can read with their tools for the person asking:",
             }
             .to_string(),
@@ -465,6 +551,7 @@ impl McpRunToolkit {
         lines.push(format!("Call {LIST_MCP_TOOLS} to see a server's tools and their arguments, then {CALL_MCP_TOOL} to use one. Use them when they can answer what OneUptime's own data cannot - the cloud resources, deployments or services behind the signal."));
         lines.push(match self.purpose {
             McpPurpose::Investigation => "This is an investigation: use only tools marked [reads only]. Never try to change anything through them.",
+            McpPurpose::Remediation => "Tools marked [reads only] are for working out the fix. A tool marked [may change something] makes the fix; OneUptime decides from the rule whether it runs now or waits for a person's approval, and tells you which.",
             McpPurpose::Answer => "Use only tools marked [reads only]: a tool that may change something cannot be used here. Say so when the person asks for one.",
         }.to_string());
         lines.push("Send a tool only the arguments its schema takes, with only what the call needs: never a password, a token, an API key or any other secret, nor anything about a person the call does not need.".to_string());
@@ -574,7 +661,7 @@ impl McpRunToolkit {
         for server in targets {
             match self.tools_of(server).await {
                 Ok((tools, left_out)) => {
-                    count += tools.iter().filter(|tool| tool.only_reads()).count();
+                    count += tools.iter().filter(|tool| self.shows(tool)).count();
                     sections.push(self.describe(&server.label, &tools, left_out));
                 }
                 Err(why) => {
@@ -592,7 +679,7 @@ impl McpRunToolkit {
 
     /// One server's section of the list.
     fn describe(&self, label: &str, tools: &[KnownTool], left_out: usize) -> String {
-        let shown: Vec<&KnownTool> = tools.iter().filter(|tool| tool.only_reads()).collect();
+        let shown: Vec<&KnownTool> = tools.iter().filter(|tool| self.shows(tool)).collect();
         let hidden = tools.len() - shown.len();
         let mut lines = vec![format!("## {label}")];
         if tools.is_empty() {
@@ -613,8 +700,13 @@ impl McpRunToolkit {
                     format!(" - {}", collapse_white_space(&text))
                 })
                 .unwrap_or_default();
+            let marker = if tool.only_reads() {
+                "[reads only]"
+            } else {
+                "[may change something]"
+            };
             lines.push(format!(
-                "- {} [reads only]{description}\n  arguments: {}",
+                "- {} {marker}{description}\n  arguments: {}",
                 shown_name(&tool.description.name),
                 truncate(
                     &to_value(&tool.description.input_schema).to_string(),
@@ -645,7 +737,8 @@ impl McpRunToolkit {
     }
 
     /// `call_mcp_tool` (`callTool`): one tool that only reads, called with the arguments its
-    /// schema takes.
+    /// schema takes - or, in a fix, one that may change something, as its change handler
+    /// decides.
     async fn call(&self, arguments: &Map<String, Value>) -> ToolExecutionOutcome {
         let text = |name: &str| {
             arguments
@@ -704,7 +797,11 @@ impl McpRunToolkit {
                 truncate(tool_name, 100)
             ));
         };
-        if !tool.only_reads() {
+        let handler = self
+            .change_handler
+            .as_ref()
+            .filter(|_| self.purpose == McpPurpose::Remediation);
+        if !tool.only_reads() && handler.is_none() {
             let what = if tool.status == ExternalMcpToolReadOnlyStatus::MarkLapsed {
                 "was marked read-only by a Project Admin, but its server has changed it since, so it may change something"
             } else {
@@ -715,10 +812,31 @@ impl McpRunToolkit {
                 self.purpose.refusal()
             ));
         }
-        let sent = arguments_taken(&to_value(&tool.description.input_schema), &given);
-        let Some(sent) = parse(&Value::Object(sent).to_string(), MAX_ANSWER_DEPTH) else {
+        let taken = arguments_taken(&to_value(&tool.description.input_schema), &given);
+        let Some(sent) = parse(&Value::Object(taken.clone()).to_string(), MAX_ANSWER_DEPTH) else {
             return failed("Error: the arguments could not be read. Adjust them.".to_string());
         };
+        // A change goes to the fix first: recorded for approval, or recorded and then made.
+        let mut ticket: Option<(&Arc<dyn McpChangeHandler>, usize)> = None;
+        if let (false, Some(handler)) = (tool.only_reads(), handler) {
+            let request = McpChangeRequest {
+                server_id: server.server.id,
+                server_name: label.clone(),
+                tool_name: tool_name.to_string(),
+                arguments: taken,
+            };
+            match handler.decide(request).await {
+                McpChangeDecision::NotRun(text) => {
+                    return ToolExecutionOutcome {
+                        success: true,
+                        text,
+                        row_count: Some(0),
+                        error_message: None,
+                    }
+                }
+                McpChangeDecision::Run(number) => ticket = Some((handler, number)),
+            }
+        }
         let timeout_ms =
             read_tool_call_timeout_ms(server.server.tool_call_timeout_in_seconds.as_ref())
                 .unwrap_or(self.access.settings.timeouts.call_ms);
@@ -734,13 +852,27 @@ impl McpRunToolkit {
         let (result, secrets) = match answered {
             Ok(answered) => answered,
             Err(why) => {
+                if let Some((handler, number)) = ticket {
+                    let outcome = McpChangeOutcome {
+                        is_error: true,
+                        text: why.clone(),
+                    };
+                    handler.finished(number, outcome).await;
+                }
                 return failed(format!(
                     "Error: calling {tool_name} on {label} failed: {why}"
-                ))
+                ));
             }
         };
         let (is_error, text) = read_result(&result);
         let text = redact_with(&text, &secrets, usize::MAX);
+        if let Some((handler, number)) = ticket {
+            let outcome = McpChangeOutcome {
+                is_error,
+                text: text.clone(),
+            };
+            handler.finished(number, outcome).await;
+        }
         let opening = if is_error {
             format!("{tool_name} on {label} reported an error")
         } else {

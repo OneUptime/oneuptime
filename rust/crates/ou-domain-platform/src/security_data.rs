@@ -855,9 +855,10 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
             "/data-security-issue-group/{id}/{action}",
             refusing_actions(MethodFilter::POST, &ISSUE_GROUP_ACTIONS),
         )
+        // OneUptime AI's proposals, approved, dismissed or undone by a person.
         .route(
             "/data-security-ai-proposal/{id}/{action}",
-            refusing_actions(MethodFilter::POST, &AI_PROPOSAL_ACTIONS),
+            post(crate::data_security::ai::proposal_routes::proposal_action),
         )
         .route(
             "/data-security-actions/run",
@@ -4247,7 +4248,7 @@ pub(crate) const DS_SIMILAR: Unserved = data_security_route!(
 );
 
 /// `AI_PROPOSAL_PERMISSIONS`.
-const DS_AI_PROPOSAL: Unserved = data_security_route!(
+pub(crate) const DS_AI_PROPOSAL: Unserved = data_security_route!(
     "ProjectOwner",
     "ProjectAdmin",
     "SecurityAdmin",
@@ -4257,11 +4258,10 @@ const DS_AI_PROPOSAL: Unserved = data_security_route!(
 );
 
 /// `/data-security/:action`.
-static DATA_SECURITY_ACTIONS: [(&str, Unserved); 7] = [
+static DATA_SECURITY_ACTIONS: [(&str, Unserved); 6] = [
     ("compliance", DS_READ),
     ("resource-scope", DS_READ),
     ("resource-compliance", DS_READ),
-    ("record-of-processing", DS_READ),
     ("ai-input", DS_READ),
     ("audit-evidence", DS_READ_ISSUES),
     ("issue-groups", DS_READ_ISSUES),
@@ -4276,8 +4276,7 @@ static IMPACT_ASSESSMENT_ACTIONS: [(&str, Unserved); 2] =
     [("draft", DS_OPERATE), ("edit", DS_OPERATE)];
 
 /// `/data-store/:id/:action`.
-static DATA_STORE_ACTIONS: [(&str, Unserved); 5] = [
-    ("record-field", DS_OPERATE),
+static DATA_STORE_ACTIONS: [(&str, Unserved); 4] = [
     ("draft-record", DS_OPERATE),
     ("respond", DS_OPERATE),
     ("response-actions", DS_READ),
@@ -4384,13 +4383,6 @@ static ISSUE_GROUP_ACTIONS: [(&str, Unserved); 2] = [
             DATA_SECURITY_NOT_SERVED,
         ),
     ),
-];
-
-/// `/data-security-ai-proposal/:id/:action`.
-static AI_PROPOSAL_ACTIONS: [(&str, Unserved); 3] = [
-    ("approve", DS_AI_PROPOSAL),
-    ("dismiss", DS_AI_PROPOSAL),
-    ("undo", DS_AI_PROPOSAL),
 ];
 
 /// `EXPOSURE_ASSESSMENT_READ_PERMISSIONS`: `/security-case/:id/exposure-assessment`.

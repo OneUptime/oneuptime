@@ -16,7 +16,8 @@
 
 use super::input::{is_valid_uuid, Prompt};
 use ou_ai::governance::{
-    AI_DATA_SECURITY_ISSUE_ANALYSIS_FEATURE, AI_DATA_SECURITY_STORE_OWNERS_FEATURE,
+    AI_DATA_SECURITY_ISSUE_ANALYSIS_FEATURE, AI_DATA_SECURITY_ISSUE_GROUP_NAME_FEATURE,
+    AI_DATA_SECURITY_PULL_REQUEST_REVIEW_FEATURE, AI_DATA_SECURITY_STORE_OWNERS_FEATURE,
 };
 use ou_ai::{AiLogRequest, AiLogResponse, ProjectLlm};
 use ou_db_pg::DbError;
@@ -30,6 +31,10 @@ pub enum Feature {
     AnalyzeIssue,
     /// Who owns a store that has no owners (`ProposeStoreOwners`).
     ProposeStoreOwners,
+    /// A group of issues one mistake made, named (`NameIssueGroup`).
+    NameIssueGroup,
+    /// OneUptime AI's read of a pull request's Sensitive data section (`ReviewPullRequests`).
+    ReviewPullRequests,
 }
 
 impl Feature {
@@ -38,6 +43,8 @@ impl Feature {
         match self {
             Self::AnalyzeIssue => AI_DATA_SECURITY_ISSUE_ANALYSIS_FEATURE,
             Self::ProposeStoreOwners => AI_DATA_SECURITY_STORE_OWNERS_FEATURE,
+            Self::NameIssueGroup => AI_DATA_SECURITY_ISSUE_GROUP_NAME_FEATURE,
+            Self::ReviewPullRequests => AI_DATA_SECURITY_PULL_REQUEST_REVIEW_FEATURE,
         }
     }
 
@@ -45,8 +52,8 @@ impl Feature {
     /// (`DATA_SECURITY_FAST_MODEL_FEATURES`).
     pub const fn uses_fast_model(self) -> bool {
         match self {
-            Self::AnalyzeIssue => false,
-            Self::ProposeStoreOwners => true,
+            Self::AnalyzeIssue | Self::ReviewPullRequests => false,
+            Self::ProposeStoreOwners | Self::NameIssueGroup => true,
         }
     }
 }
@@ -83,14 +90,38 @@ pub fn picked_provider(picked: &str) -> Option<Uuid> {
     Uuid::parse_str(picked).ok()
 }
 
+/// What bounds a call that is part of an AI run (`aiRunId`, `requestTimeoutInMs`,
+/// `requestRetries`): a pull request's production review. None of it, for every other call.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RunBounds {
+    /// The run the call is part of: its AI Logs row then names it.
+    pub ai_run_id: Option<Uuid>,
+    /// How long one request may take.
+    pub request_timeout_in_ms: Option<u64>,
+    /// How often a failed request is sent again.
+    pub request_retries: Option<u32>,
+}
+
 /// `DataSecurityAiCall.ask`.
 pub async fn ask(llm: &dyn ProjectLlm, call: CallRequest<'_>) -> Result<AiLogResponse, DbError> {
+    ask_within(llm, call, RunBounds::default()).await
+}
+
+/// `DataSecurityAiCall.ask`, of a call that is part of an AI run and bounded as it says.
+pub async fn ask_within(
+    llm: &dyn ProjectLlm,
+    call: CallRequest<'_>,
+    bounds: RunBounds,
+) -> Result<AiLogResponse, DbError> {
     let mut request = AiLogRequest::new(
         call.project_id,
         call.feature.label(),
         call.prompt.messages(),
     );
     request.user_id = call.user_id;
+    request.ai_run_id = bounds.ai_run_id;
+    request.request_timeout_in_ms = bounds.request_timeout_in_ms;
+    request.request_retries = bounds.request_retries;
     request.llm_provider_id = picked_provider(call.rule_picked_provider_id);
     request.store_content_previews = false;
     request.store_error_details = false;
@@ -121,5 +152,16 @@ mod tests {
             "AI Data Security Store Owners"
         );
         assert!(Feature::ProposeStoreOwners.uses_fast_model());
+        assert_eq!(
+            Feature::NameIssueGroup.label(),
+            "AI Data Security Issue Group Name"
+        );
+        assert!(Feature::NameIssueGroup.uses_fast_model());
+        assert!(!Feature::AnalyzeIssue.uses_fast_model());
+        assert_eq!(
+            Feature::ReviewPullRequests.label(),
+            "AI Data Security Pull Request Review"
+        );
+        assert!(!Feature::ReviewPullRequests.uses_fast_model());
     }
 }

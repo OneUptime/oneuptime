@@ -5,6 +5,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod ai_proposals;
 mod alerts;
 mod bi;
 mod checks_and_badges;
@@ -14,6 +15,7 @@ mod lineage;
 mod pages;
 mod products;
 mod reconciliations;
+mod records;
 mod stores;
 mod support;
 mod table_page;
