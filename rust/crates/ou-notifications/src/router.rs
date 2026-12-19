@@ -1620,6 +1620,78 @@ fn sms_log_of(
     }
 }
 
+/// What Node's `TelegramService` and `WhatsAppService` log instead of a sensitive message.
+const SENSITIVE_MESSAGE_PLACEHOLDER: &str = "This message is sensitive and is not logged";
+
+/// The `TelegramLog` or `WhatsAppLog` row of a message a send route was posted, with what the
+/// body says it is about: `text` as logged (the placeholder for a sensitive one).
+fn message_log_of(
+    body: &Value,
+    to: &str,
+    text: &str,
+    status: &str,
+    status_message: String,
+) -> stores::NewMessageLog {
+    let is_sensitive = body
+        .get("isSensitive")
+        .or_else(|| body.get("is_sensitive"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let sms = sms_log_of(body, to, None, String::new(), status, None, None, None);
+    stores::NewMessageLog {
+        project_id: sms.project_id,
+        to: to.to_owned(),
+        from: None,
+        message_text: if is_sensitive {
+            SENSITIVE_MESSAGE_PLACEHOLDER.to_owned()
+        } else {
+            text.to_owned()
+        },
+        status: status.to_owned(),
+        status_message: Some(status_message),
+        provider_message_id: None,
+        cost_in_usd_cents: 0,
+        user_on_call_log_timeline_id: sms.user_on_call_log_timeline_id,
+        incident_id: sms.incident_id,
+        alert_id: sms.alert_id,
+        monitor_id: body_wire_str(body, &["monitorId", "monitor_id"]),
+        scheduled_maintenance_id: sms.scheduled_maintenance_id,
+        status_page_id: sms.status_page_id,
+        status_page_announcement_id: sms.status_page_announcement_id,
+        user_id: sms.user_id,
+        team_id: sms.team_id,
+        on_call_duty_policy_id: sms.on_call_duty_policy_id,
+        on_call_duty_policy_escalation_rule_id: sms.on_call_duty_policy_escalation_rule_id,
+        on_call_duty_policy_schedule_id: sms.on_call_duty_policy_schedule_id,
+    }
+}
+
+/// Which log a message is kept in.
+#[derive(Clone, Copy)]
+enum MessageLog {
+    Telegram,
+    WhatsApp,
+}
+
+/// Keeps `record` in the project's Telegram or WhatsApp log, as Node's services kept every
+/// message they were given; a log that cannot be written is said in the server's log.
+async fn keep_message_log(
+    state: &NotificationRouterState,
+    log: MessageLog,
+    record: &stores::NewMessageLog,
+) {
+    let Some(store) = &state.data_store else {
+        return;
+    };
+    let written = match log {
+        MessageLog::Telegram => store.create_telegram_log(record).await,
+        MessageLog::WhatsApp => store.create_whatsapp_log(record).await,
+    };
+    if let Err(error) = written {
+        tracing::error!(%error, "Failed to write the message's log");
+    }
+}
+
 /// The answer to an SMS `held` back for its project, its log written first as Node's
 /// `SmsService` wrote it: the status and why, at no cost.
 #[allow(clippy::too_many_arguments)]
@@ -3560,15 +3632,18 @@ async fn handle_telegram_send(
     )
     .await
     {
+        if let Some((status, why)) = send_checks::held_log(&held) {
+            let log = message_log_of(&body, &to, &text, status, why.to_owned());
+            keep_message_log(&state, MessageLog::Telegram, &log).await;
+        }
         return send_checks::held_answer(&held, None, &mut delivery, &request_id);
     }
+    let not_sent = |why: &str| message_log_of(&body, &to, &text, "Error", why.to_owned());
     let Some(client) = &state.telegram_client else {
         delivery.end_as_sent(false);
-        return answers::exception_answer(
-            ExceptionCode::BadDataException,
-            "Telegram bot is not configured on this server.",
-            &request_id,
-        );
+        let why = "Telegram bot is not configured on this server.";
+        keep_message_log(&state, MessageLog::Telegram, &not_sent(why)).await;
+        return answers::exception_answer(ExceptionCode::BadDataException, why, &request_id);
     };
     let mut bot_token = state
         .telegram_bot_token
@@ -3583,11 +3658,9 @@ async fn handle_telegram_send(
     }
     let Some(bot_token) = bot_token else {
         delivery.end_as_sent(false);
-        return answers::exception_answer(
-            ExceptionCode::BadDataException,
-            "Telegram bot token is not configured.",
-            &request_id,
-        );
+        let why = "Telegram bot token is not configured.";
+        keep_message_log(&state, MessageLog::Telegram, &not_sent(why)).await;
+        return answers::exception_answer(ExceptionCode::BadDataException, why, &request_id);
     };
 
     let parse_mode = body_wire_str(&body, &["parseMode", "parse_mode"]);
@@ -3600,21 +3673,38 @@ async fn handle_telegram_send(
         .send(
             &bot_token,
             &TelegramMessage {
-                to,
-                body: text,
+                to: to.clone(),
+                body: text.clone(),
                 parse_mode,
                 disable_web_page_preview,
             },
         )
         .await
     {
-        Ok(_msg_id) => {
+        Ok(message_id) => {
+            // `Sent`, by the id Telegram gave it, at what it costs where it is paid for.
+            let mut log = message_log_of(
+                &body,
+                &to,
+                &text,
+                "Sent",
+                format!("Message ID: {message_id}"),
+            );
+            log.provider_message_id = Some(message_id.to_string());
+            log.cost_in_usd_cents = if should_charge && send_checks::project_of(&body).is_some() {
+                cost_cents
+            } else {
+                0
+            };
+            keep_message_log(&state, MessageLog::Telegram, &log).await;
             delivery.end_as_sent(true);
             // Paid in one statement, from whatever the balance is now (`payForSentMessage`).
             send_checks::charge_for_project(&state, &body, cost_cents, should_charge).await;
             (StatusCode::OK, Json(json!({}))).into_response()
         }
         Err(e) => {
+            let log = message_log_of(&body, &to, &text, "Error", e.to_string());
+            keep_message_log(&state, MessageLog::Telegram, &log).await;
             delivery.set_failure_reason(crate::messaging_push::telegram_failure_reason(&e));
             delivery.end_as_sent(false);
             provider_failure(&headers, &e)
@@ -4144,13 +4234,14 @@ async fn handle_whatsapp_send(
     }
     // Past the block, the Notification service's `WhatsAppService` sends it through Meta.
     delivery.set_provider(DeliveryProvider::MetaWhatsApp);
+    let logged_text =
+        body_wire_str(&body, &["templateText", "template_text", "body"]).unwrap_or_default();
+    let not_sent = |why: &str| message_log_of(&body, &to, &logged_text, "Error", why.to_owned());
     let Some(client) = &state.whatsapp_client else {
         delivery.end_as_sent(false);
-        return answers::exception_answer(
-            ExceptionCode::BadDataException,
-            "WhatsApp is not configured on this server.",
-            &request_id,
-        );
+        let why = "WhatsApp is not configured on this server.";
+        keep_message_log(&state, MessageLog::WhatsApp, &not_sent(why)).await;
+        return answers::exception_answer(ExceptionCode::BadDataException, why, &request_id);
     };
     let mut access_token = state
         .whatsapp_access_token
@@ -4174,11 +4265,9 @@ async fn handle_whatsapp_send(
     }
     let (Some(access_token), Some(phone_number_id)) = (access_token, phone_number_id) else {
         delivery.end_as_sent(false);
-        return answers::exception_answer(
-            ExceptionCode::BadDataException,
-            "WhatsApp credentials are not configured.",
-            &request_id,
-        );
+        let why = "WhatsApp credentials are not configured.";
+        keep_message_log(&state, MessageLog::WhatsApp, &not_sent(why)).await;
+        return answers::exception_answer(ExceptionCode::BadDataException, why, &request_id);
     };
     // Held to the project's switch and balance, as the Notification service's `WhatsAppService`
     // held it once it had the account to send with.
@@ -4193,6 +4282,11 @@ async fn handle_whatsapp_send(
     )
     .await
     {
+        if let Some((status, why)) = send_checks::held_log(&held) {
+            let mut log = message_log_of(&body, &to, &logged_text, status, why.to_owned());
+            log.from = Some(phone_number_id.clone());
+            keep_message_log(&state, MessageLog::WhatsApp, &log).await;
+        }
         return send_checks::held_answer(&held, None, &mut delivery, &request_id);
     }
 
@@ -4270,6 +4364,9 @@ async fn handle_whatsapp_send(
             (StatusCode::OK, Json(json!({}))).into_response()
         }
         Err(e) => {
+            let mut log = message_log_of(&body, &to, &template_text, "Error", e.to_string());
+            log.from = Some(phone_number_id.clone());
+            keep_message_log(&state, MessageLog::WhatsApp, &log).await;
             delivery.set_failure_reason(crate::messaging_push::whatsapp_failure_reason(&e));
             delivery.end_as_sent(false);
             provider_failure(&headers, &e)
