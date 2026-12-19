@@ -134,6 +134,7 @@ fn a_taken_name_or_value_is_bad_data_with_its_message() {
         message: "A monitor with this name exists.".to_string(),
         key_columns: vec!["name".to_string()],
         constraint: None,
+        taken_by: None,
     };
     assert_eq!(
         DomainError::from(taken),
@@ -144,6 +145,7 @@ fn a_taken_name_or_value_is_bad_data_with_its_message() {
         key_columns: vec!["slug".to_string()],
         constraint: None,
         field: Some("slug".to_string()),
+        taken_by: None,
     };
     assert_eq!(
         DomainError::from(value),
@@ -1221,6 +1223,8 @@ fn execution_log(id: &str, created_at: chrono::DateTime<Utc>) -> ExecutionLogRec
         execute_next_escalation_rule_in_minutes: 0,
         walks_escalation: false,
         is_observer_page: false,
+        triggered_by_workflow_id: None,
+        triggered_by_workflow_name: None,
     }
 }
 

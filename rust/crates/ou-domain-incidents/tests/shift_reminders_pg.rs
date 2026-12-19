@@ -26,6 +26,7 @@ use ou_notifications::email_settings::{
 };
 use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
+use ou_runtime::app_metrics::notification::ON_CALL_SHIFT_REMINDERS;
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
 use ou_workers::executors::support::ExecutorDeps;
 use ou_workers::not_ported::NOT_PORTED_JOBS;
@@ -182,9 +183,44 @@ async fn sweep_at(
         public_base_url: &public_base_url,
         cache: Some(cache),
     };
+    let before = reminder_outcomes();
     let stats = run_shift_reminder_sweep(&reminders, now, &|| false).await?;
     assert_eq!(stats.errors, 0, "{stats:?}");
+    // Each reminder is counted by how it went, as the sweep tells it
+    // (`OnCallShiftReminderRunner.recordMetric`). The counts are this process's, and nextest runs
+    // each test in a process of its own.
+    let counted: Vec<f64> = reminder_outcomes()
+        .iter()
+        .zip(before)
+        .map(|(after, before)| after - before)
+        .collect();
+    let told = [
+        stats.sent,
+        stats.skipped_late,
+        stats.skipped_already_sent,
+        stats.skipped_in_flight,
+        stats.skipped_no_policy,
+        stats.claim_collisions,
+        stats.send_failures,
+    ];
+    assert_eq!(counted, told.map(|count| count as f64), "{stats:?}");
     Ok(stats.sent)
+}
+
+/// What `oncall_shift_reminders` holds so far of each outcome a sweep tells.
+fn reminder_outcomes() -> [f64; 7] {
+    [
+        "sent",
+        "skipped_late",
+        "skipped_already_sent",
+        "skipped_in_flight",
+        "skipped_no_policy",
+        "claim_collision",
+        "send_failed",
+    ]
+    .map(|outcome| {
+        ON_CALL_SHIFT_REMINDERS.sum_of(&[("oneuptime.oncall_shift_reminder.outcome", outcome)])
+    })
 }
 
 async fn exec(pool: &PgPool, sql: &'static str, ids: &[Uuid]) -> TestResult {

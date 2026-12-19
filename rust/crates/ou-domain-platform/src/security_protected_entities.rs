@@ -81,7 +81,7 @@ fn is_domain_at_or_under(domain: &str, parent: &str) -> bool {
 
 /// Whether blocking `value` would reach a protected domain (`matchesProtectedDomain`): a block of
 /// a domain reaches the names under it, one of a URL only its host.
-fn matches_domain(entry: &str, value: &str) -> bool {
+pub(crate) fn matches_domain(entry: &str, value: &str) -> bool {
     let Some(entry) = normalize_domain(entry) else {
         return false;
     };

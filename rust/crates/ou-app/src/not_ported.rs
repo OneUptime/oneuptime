@@ -117,13 +117,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Checking an address is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-block/check",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
         answer: "Cloud WAFs are not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-block-cloud-waf/:cloudWafId/check",
@@ -138,10 +131,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         answer: "Data Observability is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/data-observability/alerts/:id/explanation",
-            "POST /api/data-observability/bi-connections/:id/refresh-alert",
-            "POST /api/data-observability/bi-connections/:id/sync",
-            "POST /api/data-observability/checks/suggest",
-            "POST /api/data-observability/watched-tables",
         ],
         issue: 14516,
     },
@@ -158,14 +147,9 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/data-security-issue/:id/explain",
             "POST /api/data-security-issue/:id/fix-plan",
             "POST /api/data-security-issue/:id/fix-with-ai",
-            "POST /api/data-security/ai-input",
             "POST /api/data-security/audit-evidence",
             "POST /api/data-security/audit-evidence/draft",
             "POST /api/data-security/audit-evidence/edit",
-            "POST /api/data-security/compliance",
-            "POST /api/data-security/issue-groups",
-            "POST /api/data-security/resource-compliance",
-            "POST /api/data-security/resource-scope",
             "POST /api/data-store-finding/:id/drop-metric",
             "POST /api/data-store-finding/:id/drop-metric-impact",
             "POST /api/data-store-finding/:id/occurrences",
@@ -177,12 +161,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/data-store/:id/impact-assessment/edit",
             "POST /api/data-store/:id/respond",
             "POST /api/data-store/:id/response-actions",
-            "POST /api/security-case/:caseId/exposure-assessment",
-            "POST /api/security-case/:caseId/exposure-assessment/assess",
-            "POST /api/security-case/:caseId/exposure-assessment/draft",
-            "POST /api/security-case/:caseId/exposure-assessment/edit",
-            "POST /api/security-case/:caseId/exposure-assessment/held-for",
-            "POST /api/security-case/:caseId/exposure-assessment/people",
             "POST /api/security-case/:caseId/exposure-assessment/read-logs",
         ],
         issue: 14516,
@@ -209,25 +187,11 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Importing values into a watchlist is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-watchlist/import",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
         answer: "Lifting CrowdSec's bans is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-event-connection/:connectionId/crowdsec/lift-ban",
         ],
         issue: 14511,
-    },
-    NotPortedRoute {
-        answer: "Loading evidence again for someone who may read only part of it is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/ai-investigation/evidence",
-        ],
-        issue: 14462,
     },
     NotPortedRoute {
         answer: "Opening a revert pull request for a deploy regression is not served by this OneUptime server yet.",
@@ -237,38 +201,9 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14466,
     },
     NotPortedRoute {
-        answer: "Production reviews of pull requests are not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/code-task/review-again/:taskId",
-            "POST /api/code-task/review-pull-request/:repositoryId",
-        ],
-        issue: 14464,
-    },
-    NotPortedRoute {
-        answer: "Reading a list from its address is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-watchlist/read-now",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
-        answer: "Reading an incident's security cases is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-case/incident-security",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
         answer: "Reading automatic response policies is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-automatic-response-policy/overview",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
-        answer: "Reading how far an erasure has got is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-user-erasure-request/progress",
         ],
         issue: 14511,
     },
@@ -287,7 +222,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/security-case-context/story",
             "POST /api/security-case/connections",
             "POST /api/security-case/connections/telemetry",
-            "POST /api/security-case/entity-activity",
             "POST /api/security-case/resource-security",
             "POST /api/security-case/resource-security-scope",
         ],
@@ -299,13 +233,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/security-block/destinations",
             "POST /api/security-block/for-values",
             "POST /api/security-block/repeat-offenders",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
-        answer: "Reading which rules read a watchlist is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-watchlist/readers",
         ],
         issue: 14511,
     },
@@ -331,14 +258,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        // The Enterprise Edition's Open in OneUptime: nobody is signed in.
-        answer: "Signing in from Vercel is not served by this OneUptime server yet.",
-        routes: &[
-            "GET /identity/vercel/sso",
-        ],
-        issue: 15042,
-    },
-    NotPortedRoute {
         answer: "Triaging a security case with OneUptime AI is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-case/:caseId/ai-triage/start",
@@ -359,25 +278,25 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         ],
         issue: 14511,
     },
+    NotPortedRoute {
+        answer: "What reads an added metric is not served by this OneUptime server yet.",
+        routes: &[
+            "POST /api/cloud-connection/resource-metrics/:cloudResourceId/readers",
+        ],
+        issue: 15682,
+    },
+    NotPortedRoute {
+        answer: "Why a key metric did not report is not served by this OneUptime server yet.",
+        routes: &[
+            "POST /api/cloud-connection/resource-metrics/:cloudResourceId/unreported",
+        ],
+        issue: 15682,
+    },
 ];
 
 /// The tables whose Node service did something on a create, update, delete
 /// or read that this server does not do, wholly or in part, sorted by table.
 pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
-    NotPortedHook {
-        table: "AlertVideoCall",
-        when: &[When::Create],
-        gap: Gap::Partial,
-        issue: 14887,
-        missing: "Said in the alert's feed and channels that a video call started, with its Join button and who or which rule started it.",
-    },
-    NotPortedHook {
-        table: "CephCluster",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 15134,
-        missing: "Refused an AI allowlist entry its AI agent never runs as a change.",
-    },
     NotPortedHook {
         table: "DataSecurityIssuePullRequest",
         when: &[When::Create],
@@ -386,67 +305,11 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Started following a linked fix at once: took a telemetry leak's baseline, set a pull request merged already waiting for the deploy that ships it and checked it, and said on the issue's timeline that OneUptime follows it to production.",
     },
     NotPortedHook {
-        table: "DatabaseServer",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 15134,
-        missing: "Refused an AI allowlist entry its AI agent never runs as a change.",
-    },
-    NotPortedHook {
-        table: "DockerHost",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 15134,
-        missing: "Refused an AI allowlist entry its AI agent never runs as a change.",
-    },
-    NotPortedHook {
-        table: "DockerSwarmCluster",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 15134,
-        missing: "Refused an AI allowlist entry its AI agent never runs as a change.",
-    },
-    NotPortedHook {
-        table: "Host",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 15134,
-        missing: "Refused an AI allowlist entry its AI agent never runs as a change.",
-    },
-    NotPortedHook {
-        table: "IncidentVideoCall",
-        when: &[When::Create, When::Delete],
-        gap: Gap::Partial,
-        issue: 14887,
-        missing: "Said in the incident's feed and channels that a video call started, with its Join button and who or which rule started it, and took back what was posted of a deleted call.",
-    },
-    NotPortedHook {
-        table: "OpenStackCloud",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 15134,
-        missing: "Refused an AI allowlist entry its AI agent never runs as a change.",
-    },
-    NotPortedHook {
-        table: "PodmanHost",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 15134,
-        missing: "Refused an AI allowlist entry its AI agent never runs as a change.",
-    },
-    NotPortedHook {
-        table: "ProxmoxCluster",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 15134,
-        missing: "Refused an AI allowlist entry its AI agent never runs as a change.",
-    },
-    NotPortedHook {
-        table: "SecurityBlock",
-        when: &[When::Create],
+        table: "SecurityAutomaticResponsePolicy",
+        when: &[When::Update],
         gap: Gap::Partial,
         issue: 14511,
-        missing: "Refused a block of a domain, URL or file OneUptime protects by itself - its own host, an endpoint product's service, a host a monitor checks, a status page's domain, a verified domain, a cloud DNS name or zone, the empty file's hash; only the Protected Entities list holds those.",
+        missing: "Ran the Rule Library's rules a ready policy acts on in real time once it was turned into its trial run or on, adding those the project had not got; here the project's rules stay as it left them.",
     },
     NotPortedHook {
         table: "SecurityBlockCloudWaf",
@@ -460,21 +323,7 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         when: &[When::Create],
         gap: Gap::Partial,
         issue: 14524,
-        missing: "Matched a pull request that was merged already when it was linked to the deploy that shipped it, and said on the case's timeline that OneUptime follows it to its deploy and then checks the attack is turned away.",
-    },
-    NotPortedHook {
-        table: "VMwareVCenter",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 15134,
-        missing: "Refused an AI allowlist entry its AI agent never runs as a change.",
-    },
-    NotPortedHook {
-        table: "XcpNgPool",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 15134,
-        missing: "Refused an AI allowlist entry its AI agent never runs as a change.",
+        missing: "Said on the case's timeline that OneUptime then checks the attack is turned away; a case's steps are not checked on this server yet.",
     },
 ];
 

@@ -10,9 +10,10 @@ tests:
   # and ClickHouse itself, for as long as they take (#12920): /status/live
   # answers meanwhile, so the probes restart nothing, /status/ready answers
   # 503 with the one it waits for and why, and its log says so each round,
-  # with the setting to check. The ingress's certificate sidecar connects
-  # until PostgreSQL answers, with its status server up meanwhile
-  # (Nginx/Utils/PostgresConnection.ts).
+  # with the setting to check. The ingress's certificate sidecar,
+  # oneuptime-ingress, connects until PostgreSQL answers, with its status
+  # server up meanwhile (connect_until_connected,
+  # rust/crates/ou-ingress/src/from_database.rs).
   #
   # An image older than 18.5.0 does neither: its process exits. Such images
   # run under this chart where a registry publishes OneUptime's images

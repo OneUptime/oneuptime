@@ -74,7 +74,7 @@ Utilisez-la pour ce que seul un humain peut vérifier ou faire : « Confirmer da
 
 ### JavaScript
 
-Un extrait de JavaScript, exécuté dans un bac à sable `isolated-vm` sur un [agent Runbook](/docs/runbooks/agents), pas sur le Worker OneUptime : sur l'un des vôtres, ou sur un [agent Runbook global](/docs/runbooks/agents#agents-runbook-globaux) quand l'étape n'en choisit aucun.
+Un extrait de JavaScript, exécuté dans le bac à sable JavaScript d'un [agent Runbook](/docs/runbooks/agents), pas sur le Worker OneUptime : sur l'un des vôtres, ou sur un [agent Runbook global](/docs/runbooks/agents#agents-runbook-globaux) quand l'étape n'en choisit aucun.
 
 | Champ | Ce qu'il fait | Valeur par défaut |
 | --- | --- | --- |

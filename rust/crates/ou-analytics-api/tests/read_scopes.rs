@@ -785,6 +785,108 @@ async fn a_request_across_projects_reads_each_project_in_its_own_scope() -> Test
     Ok(())
 }
 
+/// The branch of a query read across projects that reads `project`'s rows.
+fn branch_of<'a>(query: &'a Map<String, Value>, project: &str) -> Result<&'a Value, String> {
+    query[QUERY_OR_GROUPS_KEY]
+        .as_array()
+        .and_then(|branches| {
+            branches
+                .iter()
+                .find(|branch| branch["projectId"] == project)
+        })
+        .ok_or_else(|| format!("no branch reads {project}: {query:?}"))
+}
+
+/// A read across projects holds each project to its own grants alone, whatever the order of
+/// the projects: Node's `addTenantScopeToQuery` shared one query among them, so a project took
+/// the filters of the projects before it (#14003) - narrowed in one project, a person read
+/// nothing more in a project that let them read everything; with Owned grants in both, the
+/// second matched no resource.
+#[tokio::test]
+async fn a_project_read_across_projects_never_takes_the_filters_of_the_projects_before_it(
+) -> TestResult {
+    let log = table("LogItemV3")?;
+    let scopes = ReadScopes::new(Arc::new(NamingStore::default()));
+
+    // Narrowed by a label in the first project, allowed everything in the second.
+    let caller = scopes
+        .scope_to_table(
+            member_across(vec![
+                (P, vec![labelled("ReadTelemetryServiceLog", &[L1])]),
+                (P2, vec![allow("ProjectMember")]),
+            ]),
+            log,
+            OperationKind::Read,
+        )
+        .await?;
+    assert_eq!(caller.project_scopes[P2].readable_resource_ids, None);
+    let narrowed = shortened(
+        caller.project_scopes[P]
+            .readable_resource_ids
+            .as_deref()
+            .unwrap_or_default(),
+    );
+    assert!(!narrowed.is_empty());
+    assert!(narrowed.iter().all(|id| id.ends_with("|P")), "{narrowed:?}");
+    let mut query = Map::new();
+    authorize_and_scope_query(&caller, log, OperationKind::Read, &mut query, &[])?;
+    let whole = branch_of(&query, P2)?;
+    assert!(whole.get("primaryEntityId").is_none(), "{whole}");
+    let first = branch_of(&query, P)?;
+    assert_eq!(first["primaryEntityId"]["_type"], "Includes");
+
+    // Owned grants in both projects, through teams of each: each project reads the resources
+    // it owns, and only those.
+    let caller = scopes
+        .scope_to_table(
+            member_across(vec![
+                (P, vec![owned("ReadTelemetryServiceLog", Some(T1))]),
+                (P2, vec![owned("ReadTelemetryServiceLog", Some(T2))]),
+            ]),
+            log,
+            OperationKind::Read,
+        )
+        .await?;
+    // Each project's own id aside (its own rows), every resource read is one it owns.
+    let projects = [(P, "P", "|P", "teams=T1"), (P2, "P2", "|P2", "teams=T2")];
+    for (project, own, suffix, team) in projects {
+        let read = shortened(
+            caller.project_scopes[project]
+                .readable_resource_ids
+                .as_deref()
+                .unwrap_or_default(),
+        );
+        let owned: Vec<&String> = read.iter().filter(|id| id.as_str() != own).collect();
+        assert!(!owned.is_empty(), "{project}");
+        assert!(
+            owned
+                .iter()
+                .all(|id| id.ends_with(suffix) && (id.contains("user=U") || id.contains(team))),
+            "{project}: {read:?}"
+        );
+    }
+    let mut query = Map::new();
+    authorize_and_scope_query(&caller, log, OperationKind::Read, &mut query, &[])?;
+    for (project, own, suffix, _) in projects {
+        let branch = branch_of(&query, project)?;
+        let ids: Vec<String> = branch["primaryEntityId"]["value"]
+            .as_array()
+            .ok_or_else(|| format!("{project}'s branch names no resources: {branch}"))?
+            .iter()
+            .filter_map(Value::as_str)
+            .map(short)
+            .collect();
+        assert!(!ids.is_empty(), "{project}");
+        assert!(
+            ids.iter()
+                .filter(|id| id.as_str() != own)
+                .all(|id| id.ends_with(suffix)),
+            "{project}: {ids:?}"
+        );
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_lookup_that_failed_fails_the_read() -> TestResult {
     let scopes = ReadScopes::new(Arc::new(FailingStore));

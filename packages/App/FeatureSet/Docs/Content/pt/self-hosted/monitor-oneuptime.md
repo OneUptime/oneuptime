@@ -336,7 +336,7 @@ Cada atributo guarda um de poucos valores, como o nome de uma fila ou o padrão 
 
 Uma métrica aparece quando o OneUptime a registra pela primeira vez: a de uma sonda só nas sondas, e a de uma tarefa quando uma tarefa roda.
 
-This release records the tables of HTTP requests; background jobs and queues; scheduled jobs; Valkey, caches and locks; health checks, logs and faults; telemetry ingestion; probes; live updates; workflows, runbooks, the runner and AI; and sign-ins, limits, billing and integrations, but for what the note above each leaves out. It does not record the other tables yet, so their metrics, and the panels and alerts that read them, stay empty: databases, and notifications and on-call. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
+This release records the tables of HTTP requests; background jobs and queues; scheduled jobs; Valkey, caches and locks; health checks, logs and faults; telemetry ingestion; probes; notifications and on-call; live updates; workflows, runbooks, the runner and AI; and sign-ins, limits, billing and integrations, but for what the note above each leaves out. It does not record the other tables yet, so their metrics, and the panels and alerts that read them, stay empty: databases. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
 
 ### Requisições HTTP
 
@@ -539,6 +539,8 @@ As sondas registram estas, exceto as métricas `probe.scheduling.*`, `probe.disp
 
 O que cada métrica `notification.*` conta, e os valores dos atributos dela, estão em [Métricas de entrega de notificações](/docs/self-hosted/notification-delivery-metrics).
 
+This release records the incidents, alerts and episodes that call for notifications, the notifications handed to providers and how the providers said they ended, the on-call policies that could not start and the maintenance events that could not move on time, the on-call shift reminders and calendar feeds, and not yet how long after their trigger or the time they were due they went out: `notification.time_to_send` and `notification.send.lag`. `oneuptime.create_chain.unfinished_at_shutdown.count` stays empty: before a Rust server answers a create, it has run the record's rules, written its on-call policies' runs and queued the job that opens its channels, which runs even if that server stops, so nothing a create sets off is lost when a server stops. A post into a Slack, Microsoft Teams, Mattermost or Matrix channel is counted but not timed, and an on-call page sent to a custom channel does not say which channel it went to.
+
 | Métrica | Tipo | Unidade | Atributos | O que mede |
 | --- | --- | --- | --- | --- |
 | `notification.trigger.count` | Contador | `1` | `notification.trigger.type`, `notification.trigger.source`, `monitor.type` | Incidentes, alertas e episódios criados que notificam pessoas |
@@ -548,7 +550,7 @@ O que cada métrica `notification.*` conta, e os valores dos atributos dela, est
 | `notification.send.lag` | Histograma | `ms` | `notification.channel`, `notification.schedule`, `notification.trigger.type`, `notification.custom_channel.id`, `notification.custom_channel.name` | Quanto tempo depois do seu vencimento uma notificação enviada mais tarde chegou ao seu provedor |
 | `notification.delivery.count` | Contador | `1` | `notification.channel`, `notification.provider`, `notification.provider.config`, `notification.on_call_page`, `outcome` | Como terminaram as notificações que os provedores aceitaram, como eles informam |
 | `notification.delivery.duration` | Histograma | `ms` | `notification.channel`, `notification.provider`, `notification.provider.config`, `notification.on_call_page`, `outcome` | Quanto tempo depois de o seu provedor aceitá-la cada uma terminou |
-| `oneuptime.on_call.policy_start.failure.count` | Contador | `1` | `on_call.page.role` | Políticas de plantão que um novo incidente, alerta ou episódio deveria acionar e que não puderam começar, então ninguém foi acionado |
+| `oneuptime.on_call.policy_start.failure.count` | Contador | `1` | `on_call.page.role`, `notification.trigger.type` | Políticas de plantão que um novo incidente, alerta ou episódio deveria acionar e que não puderam começar, então ninguém foi acionado |
 | `oneuptime.create_chain.unfinished_at_shutdown.count` | Contador | `1` | `notification.trigger.type` | Incidentes, alertas e episódios cujas regras, acionamentos e canais ainda rodavam quando um servidor parou |
 | `oneuptime.scheduled_maintenance.state_change.failure.count` | Contador | `1` | `scheduled_maintenance.state_change` | Eventos de manutenção que não puderam começar ou terminar no horário; cada um é tentado de novo |
 | `oncall_shift_reminders` | Contador | `1` | `oneuptime.oncall_shift_reminder.outcome` | Lembretes de turno de plantão e avisos de mudança, por resultado |
@@ -559,7 +561,7 @@ O que cada métrica `notification.*` conta, e os valores dos atributos dela, est
 
 As páginas que as pessoas têm abertas acompanham os registros que mostram por meio de atualizações ao vivo.
 
-This release records the pages connected and what they follow, the requests to follow records, the connections by transport, and the changes queued, told and dropped, and not yet who could read a record before a write: `oneuptime.realtime.before_write.decision.duration` and `oneuptime.realtime.before_write.decision.skipped.count`. `oneuptime.realtime.cluster.rpc.duration` and `oneuptime.realtime.cluster.rpc.timeout.count` stay empty: a Rust server asks the other servers nothing about who follows a change, it sends each change to them all, and each tells its own pages.
+This release records the pages connected and what they follow, the requests to follow records, the connections by transport, the changes queued, told and dropped, and how long a write waited to learn who could read its records before it. `oneuptime.realtime.cluster.rpc.duration` and `oneuptime.realtime.cluster.rpc.timeout.count` stay empty: a Rust server does not look for the pages listening on the other servers. It sends each change to them all, and each tells its own pages; before a write that may take a record away from someone, it asks them all who among their own pages could read it.
 
 | Métrica | Tipo | Unidade | Atributos | O que mede |
 | --- | --- | --- | --- | --- |
@@ -601,7 +603,7 @@ This release records the workflow runs and components, the runbook runs and step
 
 ### Logins, limites, cobrança e integrações
 
-This release records the sign-in attempts and the requests the rate limits refused, and not yet `oneuptime.connection_read.due_unclaimed`, `oneuptime.license.sync.count`, `oneuptime.billing.webhook.count`, `oneuptime.billing.metered_report.count`, `oneuptime.billing.metered_report.pass.count`, `oneuptime.billing.metered_report.pass.duration`, `oneuptime.billing.metered_report.pass.projects_left` and `oneuptime.marketplace.usage_report.count`.
+This release records the sign-in attempts, the requests the rate limits refused and the integrations a minute's run left due for a read, and not yet `oneuptime.license.sync.count`, `oneuptime.billing.webhook.count`, `oneuptime.billing.metered_report.count`, `oneuptime.billing.metered_report.pass.count`, `oneuptime.billing.metered_report.pass.duration`, `oneuptime.billing.metered_report.pass.projects_left` and `oneuptime.marketplace.usage_report.count`.
 
 | Métrica | Tipo | Unidade | Atributos | O que mede |
 | --- | --- | --- | --- | --- |

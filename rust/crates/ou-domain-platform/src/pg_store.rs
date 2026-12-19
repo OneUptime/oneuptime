@@ -12,12 +12,12 @@ use crate::state::{
     ActiveFormPrivateUserSession, AttachmentHolder, AttachmentOwner, CalendarFeedKind,
     CalendarFeedRecord, CalendarShiftEvent, DashboardRecord, DataSourceRecord, FormFollowUpDetail,
     FormFollowUpRecord, FormFollowerRecord, FormRecord, FormSecuritySettings, HashedSecret,
-    PlatformConfig, PlatformStore, PlaybookRunStatus, ScheduledMaintenanceRecord,
+    NoticeRecipient, PlatformConfig, PlatformStore, PlaybookRunStatus, ScheduledMaintenanceRecord,
     SecurityBlocklistFeedRecord, SecurityCaseRecord, SecurityPlaybookRunRecord, ShortLinkRecord,
     SloBurnRateRuleRecord, SloErrorBudgetPolicyTierRecord, SloRecord, StatusPageBadgeRecord,
     StatusPageContent, StatusPageDomainRecord, StatusPageMasterPageRecord, StatusPageRecord,
     StatusPageSubscriberFull, StatusPageSubscriberPolicy, StatusPageSubscriberRecord, StoreResult,
-    StoredFile, UnsubscribedSubscriberOutcome,
+    StoredFile, SubscriberMessageTemplate, UnsubscribedSubscriberOutcome,
 };
 use crate::topology::{
     TopologyCollectionRequest, TopologyCollectionSearchRequest,
@@ -918,6 +918,16 @@ impl PlatformStore for PgPlatformStore {
             .await
     }
 
+    async fn get_subscriber_message_template(
+        &self,
+        status_page_id: &str,
+        event_type: &str,
+        method: &str,
+    ) -> StoreResult<Option<SubscriberMessageTemplate>> {
+        self.pg_get_subscriber_message_template(status_page_id, event_type, method)
+            .await
+    }
+
     async fn signed_in_status_page_reader(
         &self,
         status_page_id: &str,
@@ -937,13 +947,21 @@ impl PlatformStore for PgPlatformStore {
             .await
     }
 
-    async fn find_status_page_owner_emails(
+    async fn find_status_page_notice_recipients(
         &self,
         status_page_id: &str,
         creator_user_id: Option<&str>,
-    ) -> StoreResult<Vec<String>> {
-        self.pg_find_status_page_owner_emails(status_page_id, creator_user_id)
+    ) -> StoreResult<Vec<NoticeRecipient>> {
+        self.pg_find_status_page_notice_recipients(status_page_id, creator_user_id)
             .await
+    }
+
+    async fn find_user_name_or_email(&self, user_id: &str) -> StoreResult<Option<String>> {
+        self.pg_find_user_name_or_email(user_id).await
+    }
+
+    async fn find_status_page_name(&self, status_page_id: &str) -> StoreResult<Option<String>> {
+        self.pg_find_status_page_name(status_page_id).await
     }
 
     async fn get_scheduled_maintenance(
@@ -1168,6 +1186,10 @@ impl PlatformStore for PgPlatformStore {
         feed: SecurityBlocklistFeedRecord,
     ) -> StoreResult<SecurityBlocklistFeedRecord> {
         self.pg_hold_blocklist_feed_to_protections(feed).await
+    }
+
+    fn protected_addresses(&self) -> Option<Arc<ProtectedAddresses>> {
+        Some(Arc::clone(&self.protected_addresses))
     }
 
     async fn list_automatic_protections(

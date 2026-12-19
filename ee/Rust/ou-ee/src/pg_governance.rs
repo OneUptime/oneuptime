@@ -9,12 +9,12 @@
 
 use crate::admin_health_clickhouse::DEFAULT_CLICKHOUSE_CLUSTER_NAME;
 use crate::audit_export::{
-    build_session_audit_changes, build_test_export_record, decrypt_json_secrets,
-    deliver_audit_export_batch, deliver_audit_export_batch_with_retries, export_backoff_minutes,
-    format_export_record, infer_root_resource_column, is_audit_reported_column,
-    is_audit_secret_column, is_audit_table_exempt, is_operation_excluded_from_audit,
-    limit_audit_value, looks_like_secret_name, merge_secret_overrides,
-    resource_name_columns_for_table, AUDIT_NAME_LIKE_COLUMNS,
+    build_session_audit_changes, build_sign_in_failure_changes, build_test_export_record,
+    decrypt_json_secrets, deliver_audit_export_batch, deliver_audit_export_batch_with_retries,
+    export_backoff_minutes, format_export_record, infer_root_resource_column,
+    is_audit_reported_column, is_audit_secret_column, is_audit_table_exempt,
+    is_operation_excluded_from_audit, limit_audit_value, looks_like_secret_name,
+    merge_secret_overrides, resource_name_columns_for_table, AUDIT_NAME_LIKE_COLUMNS,
 };
 use crate::caller::{thrown, with_callers, Caller, EeAuth, NOT_YOUR_PROJECTS_DATA};
 use crate::governance::{
@@ -33,6 +33,7 @@ use crate::help_and_support::{
 use crate::license::{EnterpriseFeature, LicenseProvider};
 use crate::pg_billing::BillingMailer;
 use crate::session_length::parse_session_length_preview;
+use crate::session_length_change::{past_length_conditions, LIVE_SESSIONS_SQL};
 use crate::team_compliance::{evaluate_team_compliance_pg, TeamComplianceStatusJson};
 use crate::{admin_health, admin_health_clickhouse, admin_query_console};
 use async_trait::async_trait;
@@ -50,7 +51,7 @@ use ou_cache::redis_semaphore::{HeldLock, LockRequest, Semaphore};
 use ou_cache::{CacheBackend, ValkeyCacheBackend};
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
-use ou_db_pg::session_audit::{SessionAuditEvent, SessionOwner};
+use ou_db_pg::session_audit::{SessionAuditEvent, SessionOwner, SignInFailureAuditEvent};
 use ou_db_pg::{
     find_table, project_people, AuditEmitter, AuditEvent, AuditUpdate, DbError, HookContext,
     HookRegistryError, ModelHooks, OnDelete, OnUpdate, PgHookRegistry, PgService, PgServiceConfig,
@@ -1025,6 +1026,52 @@ impl PgAuditLogRecorder {
         Ok(count)
     }
 
+    /// Records failed sign-ins to existing accounts (`AuditLogRecorder.recordSignInFailures`,
+    /// issue #6788), each filed as a sign-in is: in every project the account's person is a
+    /// member of that records audit logs, whether or not it stores system events, and nowhere
+    /// else. The entry is about the attempt - a Sign-In Attempt, by the attempt's id, which every
+    /// project's entry about it shares - named by the device it came from, rolling up to the
+    /// account; its actor is the account. How many entries it wrote.
+    pub async fn record_people_s_sign_in_failures(
+        &self,
+        events: &[SignInFailureAuditEvent],
+        now: DateTime<Utc>,
+    ) -> Result<u64, String> {
+        let mut rows = Vec::new();
+        for event in events {
+            let projects = self.recording_projects_of(event.user_id, now).await?;
+            // Read only once one of their projects records it.
+            if projects.is_empty() {
+                continue;
+            }
+            let (name, email) = self.lookup_user(event.user_id).await;
+            let user_id = event.user_id.to_string();
+            for (project_id, retention_days) in projects {
+                let changes = Value::Array(build_sign_in_failure_changes(event, project_id));
+                rows.push(serde_json::json!({
+                    "_id": Uuid::now_v7().to_string(),
+                    "projectId": project_id.to_string(),
+                    "resourceType": "Sign-In Attempt",
+                    "resourceId": event.attempt_id.to_string(),
+                    "resourceName": event.device.as_deref().unwrap_or("Unknown device"),
+                    "rootResourceType": "User",
+                    "rootResourceId": user_id,
+                    "action": "SignInFailed",
+                    "userId": user_id,
+                    "userName": name,
+                    "userEmail": email,
+                    "userType": "User",
+                    "changes": changes.to_string(),
+                    "createdAt": format_ch_datetime(now),
+                    "retentionDate": format_ch_datetime(now + ChronoDuration::days(retention_days)),
+                }));
+            }
+        }
+        let count = rows.len() as u64;
+        self.write_audit_rows(&rows).await?;
+        Ok(count)
+    }
+
     /// Records an event of a session (Node's `AuditLogRecorder.recordSessionEvents` and
     /// `recordStatusPageSessionEvents`): a person's in every project they are a member of that
     /// records audit logs, a status page reader's in the status page's project alone - whether or
@@ -1218,6 +1265,13 @@ impl AuditEmitter for PgAuditLogRecorder {
         let recorded = self.record_people_s_sign_in_settings_cleared(events, Utc::now());
         if let Err(err) = recorded.await {
             tracing::warn!(%err, "AuditLog: failed to record cleared sign-in settings");
+        }
+    }
+
+    async fn record_sign_in_failures(&self, events: Vec<SignInFailureAuditEvent>) {
+        let recorded = self.record_people_s_sign_in_failures(&events, Utc::now());
+        if let Err(err) = recorded.await {
+            tracing::warn!(%err, "AuditLog: failed to record failed sign-ins");
         }
     }
 
@@ -2087,9 +2141,10 @@ impl PgGovernanceStore {
     }
 
     /// Previews how many distinct users would be signed out by `lengths` against live
-    /// `"UserSession"` rows using the PostgreSQL database clock (`NOW()`), evaluating
-    /// session lengths (`createdAt`), idle timeouts (`COALESCE("lastActiveAt", "createdAt")`),
-    /// and standard vs SSO (`additionalInfo->>'isGlobalLogin' = 'false'`) rules.
+    /// `"UserSession"` rows using the PostgreSQL database clock (`NOW()`), and whether
+    /// `caller_session_id` (else any session of `caller_user_id`) is among their sessions
+    /// (`countPeoplePastLengths`): the sessions a save of `lengths` ends at once, selected by the
+    /// same conditions ([`crate::session_length_change::past_length_conditions`]).
     pub async fn preview_session_length_with_lengths(
         &self,
         lengths: &SessionLengths,
@@ -2099,48 +2154,37 @@ impl PgGovernanceStore {
         let Some(effective) = lengths.limits() else {
             return Ok((0, false));
         };
-        let row: (i64, bool) = sqlx::query_as(
+        let conditions = past_length_conditions(&effective);
+        let past: Vec<String> = (1..)
+            .zip(&conditions)
+            .map(|(placeholder, condition)| format!("({})", condition.sql(placeholder)))
+            .collect();
+        let (past, session, user) = (past.join(" OR "), past.len() + 1, past.len() + 2);
+        let sql = format!(
             r#"SELECT
                    COUNT(DISTINCT "userId")::bigint,
                    COALESCE(
                        BOOL_OR(
                            CASE
-                               WHEN $5::uuid IS NOT NULL THEN _id = $5::uuid
-                               WHEN $6::uuid IS NOT NULL THEN "userId" = $6::uuid
+                               WHEN ${session}::uuid IS NOT NULL THEN _id = ${session}::uuid
+                               WHEN ${user}::uuid IS NOT NULL THEN "userId" = ${user}::uuid
                                ELSE false
                            END
                        ),
                        false
                    )
                FROM "UserSession"
-               WHERE "deletedAt" IS NULL
-                 AND "isRevoked" = false
-                 AND "refreshTokenExpiresAt" > NOW()
-                 AND (
-                     (
-                         ("additionalInfo" ->> 'isGlobalLogin') IS DISTINCT FROM 'false'
-                         AND (
-                             ($1::int IS NOT NULL AND "createdAt" <= NOW() - make_interval(mins => $1::int))
-                             OR ($2::int IS NOT NULL AND COALESCE("lastActiveAt", "createdAt") <= NOW() - make_interval(mins => $2::int))
-                         )
-                     )
-                     OR (
-                         ("additionalInfo" ->> 'isGlobalLogin') = 'false'
-                         AND (
-                             ($3::int IS NOT NULL AND "createdAt" <= NOW() - make_interval(mins => $3::int))
-                             OR ($4::int IS NOT NULL AND COALESCE("lastActiveAt", "createdAt") <= NOW() - make_interval(mins => $4::int))
-                         )
-                     )
-                 )"#,
-        )
-        .bind(effective.standard.length_in_minutes.map(|v| v as i32))
-        .bind(effective.standard.idle_timeout_in_minutes.map(|v| v as i32))
-        .bind(effective.sso.length_in_minutes.map(|v| v as i32))
-        .bind(effective.sso.idle_timeout_in_minutes.map(|v| v as i32))
-        .bind(caller_session_id)
-        .bind(caller_user_id)
-        .fetch_one(&self.pool)
-        .await?;
+               WHERE {LIVE_SESSIONS_SQL} AND ({past})"#
+        );
+        let mut query = sqlx::query_as::<_, (i64, bool)>(sqlx::AssertSqlSafe(sql.as_str()));
+        for condition in &conditions {
+            query = query.bind(condition.bound_minutes());
+        }
+        let row = query
+            .bind(caller_session_id)
+            .bind(caller_user_id)
+            .fetch_one(&self.pool)
+            .await?;
         Ok((usize::try_from(row.0.max(0)).unwrap_or(0), row.1))
     }
 

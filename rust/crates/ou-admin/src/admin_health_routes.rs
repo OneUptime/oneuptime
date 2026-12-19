@@ -50,11 +50,9 @@ use serde_json::{json, Value};
 use sqlx::{PgPool, Row as _};
 use uuid::Uuid;
 
-use crate::admin_health::build_admin_health_summary;
 use crate::answers::{exception_answer, request_id};
 use crate::delivery_ledger;
 use crate::master_admin_auth::MasterAdminPrincipal;
-use crate::read_replica::read_replica_diagnostics;
 use crate::receiving_history;
 use crate::scheduled_jobs::{scheduled_jobs_answer, ScheduledJobsUnread};
 use crate::AdminState;
@@ -89,16 +87,7 @@ fn install_kind_from_state(state: &AdminState) -> &'static str {
     if install_kind != ou_config::setup::InstallKind::Unknown {
         return crate::health_catalogue::install_kind_name(install_kind);
     }
-    let snap = state.config_snapshot();
-    if snap
-        .rows
-        .iter()
-        .any(|r| r.name == "KUBERNETES_SERVICE_HOST" && r.value.is_some())
-    {
-        "kubernetes"
-    } else {
-        "docker-compose"
-    }
+    "docker-compose"
 }
 
 fn parse_u64_json(v: &Value) -> u64 {
@@ -382,7 +371,7 @@ pub(crate) async fn handle_get_clickhouse_mutations(State(state): State<AdminSta
 
 /// What the Migrations page reads, as the Node release answers it
 /// (`getMigrationStatus`): see [`crate::migration_status`].
-async fn collect_migrations(state: &AdminState) -> Value {
+pub(crate) async fn collect_migrations(state: &AdminState) -> Value {
     crate::migration_status::collect_migration_status(state).await
 }
 
@@ -504,7 +493,7 @@ pub(crate) struct FindingsHistoryQuery {
 
 /// The record of what needed attention, in Node's shape
 /// (`readInstallationHealthHistory`).
-async fn read_findings_history(
+pub(crate) async fn read_findings_history(
     state: &AdminState,
     days: i64,
     timezone: (String, ou_tz::Tz),
@@ -716,7 +705,7 @@ pub(crate) async fn handle_get_probe_replicas(State(state): State<AdminState>) -
 // 8. Versions (`GET /api/admin/health/versions`) & Processes (`running-processes`, `processes`)
 // ---------------------------------------------------------------------------
 
-async fn collect_versions(state: &AdminState) -> Value {
+pub(crate) async fn collect_versions(state: &AdminState) -> Value {
     let now = Utc::now().to_rfc3339();
     let app_version = state.app_version().to_string();
     let install_kind = install_kind_from_state(state);
@@ -819,7 +808,7 @@ pub(crate) async fn handle_get_versions(State(state): State<AdminState>) -> Resp
 
 /// Every OneUptime process that says it runs, as the Node release answers
 /// it (`getFleetProcesses`): see [`crate::fleet_processes`].
-async fn collect_running_processes(state: &AdminState) -> Value {
+pub(crate) async fn collect_running_processes(state: &AdminState) -> Value {
     crate::fleet_processes::collect_running_processes(state).await
 }
 
@@ -1191,7 +1180,7 @@ async fn collect_delivery(state: &AdminState) -> delivery_ledger::DeliveryAnswer
 
 /// What the support bundle keeps of delivery (`getDeliveryBundle`): the same
 /// answer, and each of the last 24 hours' counts by the hour, the oldest first.
-async fn collect_delivery_bundle(state: &AdminState) -> Value {
+pub(crate) async fn collect_delivery_bundle(state: &AdminState) -> Value {
     let now = Utc::now();
     let read = match state.delivery_ledger() {
         Some(ledger) => ledger.read(now).await.map_err(|err| {
@@ -1222,7 +1211,7 @@ pub(crate) async fn handle_get_delivery(State(state): State<AdminState>) -> Resp
 
 /// When OneUptime was not receiving data in the last `days`, and the
 /// telemetry it accepted and lost, or that its records could not be read.
-async fn collect_receiving(state: &AdminState, days: i64) -> Value {
+pub(crate) async fn collect_receiving(state: &AdminState, days: i64) -> Value {
     let Some(pool) = state.postgres_pool() else {
         return receiving_history::unchecked_json(days);
     };
@@ -1332,26 +1321,20 @@ pub(crate) async fn handle_get_scheduled_jobs(State(state): State<AdminState>) -
 // 14. Visitor Addresses (`GET /api/admin/health/visitor-addresses`)
 // ---------------------------------------------------------------------------
 
-pub(crate) async fn handle_get_visitor_addresses(State(state): State<AdminState>) -> Response {
-    let trusted_hops = state
-        .config_snapshot()
-        .rows
-        .iter()
-        .find(|r| r.name == "TRUST_PROXY_HOPS")
-        .and_then(|r| r.value.as_deref())
-        .and_then(|v| v.parse::<u32>().ok())
-        .unwrap_or(1);
-
-    // The addresses people sign in from are not counted by this release yet:
-    // said as not checked, never as none that several people share.
-    json_ok(json!({
-        "checked": false,
-        "windowDays": 7,
-        "minimumPeople": 3,
-        "trustedProxyHops": trusted_hops,
-        "addressCount": 0,
-        "addresses": [],
-    }))
+/// The private addresses several people signed in from in the last 30 days,
+/// how many there are and the most shared of them (`getSharedVisitorAddresses`),
+/// as the support bundle's `visitorAddresses` holds them.
+pub(crate) async fn handle_get_visitor_addresses(
+    State(state): State<AdminState>,
+    headers: HeaderMap,
+) -> Response {
+    match crate::support_bundle::visitor_addresses(&state, Utc::now()).await {
+        Ok(report) => json_ok(report),
+        Err(err) => {
+            tracing::error!("Could not read the visitor addresses: {err}");
+            server_error(&headers, "The visitor addresses could not be read.")
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1389,7 +1372,7 @@ async fn read_within<T, E: std::fmt::Display>(
 /// address check this request ran (`address`), else the last one, HOST's
 /// certificate, the visitor addresses and the custom domains, each within its
 /// time; none runs a check.
-async fn read_network_page(
+pub(crate) async fn read_network_page(
     state: &AdminState,
     network: Option<crate::network_check::NetworkCheckResult>,
     address: Option<crate::address_check::AddressCheckResult>,
@@ -1601,91 +1584,10 @@ pub(crate) async fn handle_post_network(
 // 16. Support Bundle (`GET` & `POST /api/admin/health/support-bundle`)
 // ---------------------------------------------------------------------------
 
-async fn build_support_bundle(state: &AdminState) -> Value {
-    let health = build_admin_health_summary(state).await;
-    let config = state.config_answer();
-    let migrations = collect_migrations(state).await;
-    let ch_capacity = collect_clickhouse_capacity(state).await;
-    let ch_mutations = collect_clickhouse_mutations(state).await;
-    let running_processes = collect_running_processes(state).await;
-    // Every server process, and the boots that ended in the last day, without
-    // the settings' fingerprints, which never leave the server.
-    let processes = collect_processes(state).await;
-    let fleet = collect_fleet(state).await;
-    let versions = collect_versions(state).await;
-    let queue_failures = collect_queue_failures(state).await;
-    let job_failures = collect_job_failures(state).await;
-    let delivery = collect_delivery_bundle(state).await;
-    let receiving = collect_receiving(state, 30).await;
-    // The last 30 days, counted in UTC; whoever saved settings named by their
-    // id alone: the bundle leaves the server.
-    let findings_history = read_findings_history(
-        state,
-        crate::health_history::DEFAULT_DAYS,
-        crate::health_history::history_timezone(None),
-        false,
-    )
-    .await
-    .ok()
-    .and_then(|answer| serde_json::to_value(answer).ok())
-    .unwrap_or(Value::Null);
-    let instance_health_logs = collect_instance_health_logs(state, 100).await;
-    // PostgreSQL's read replica: whether it answers, the reads it failed and where the reads it
-    // could serve went (Node's `postgresReadReplica`).
-    let read_replica = read_replica_diagnostics(state.read_replica()).await;
-
-    let (backup_last_run, host_checks) = match state.postgres_pool() {
-        Some(pool) => {
-            let db_backup: Option<Value> = sqlx::query_scalar(
-                r#"SELECT "backupScriptLastRun" FROM "GlobalConfig" WHERE "deletedAt" IS NULL LIMIT 1"#,
-            )
-            .fetch_optional(pool)
-            .await
-            .ok()
-            .flatten();
-            let db_host_checks: Option<Value> = sqlx::query_scalar(
-                r#"SELECT "hostChecks" FROM "GlobalConfig" WHERE "deletedAt" IS NULL LIMIT 1"#,
-            )
-            .fetch_optional(pool)
-            .await
-            .ok()
-            .flatten();
-            (
-                db_backup.or_else(|| state.last_backup_run()),
-                db_host_checks.unwrap_or_else(|| json!(state.host_checks_snapshot())),
-            )
-        }
-        None => (state.last_backup_run(), json!(state.host_checks_snapshot())),
-    };
-
-    json!({
-        "generatedAt": Utc::now().to_rfc3339(),
-        "version": state.app_version(),
-        "runtime": "rust",
-        "installKind": install_kind_from_state(state),
-        "configuration": config,
-        "installationHealth": health,
-        "migrations": migrations,
-        "clickhouseCapacity": ch_capacity,
-        "clickhouseMutations": ch_mutations,
-        "postgresReadReplica": read_replica,
-        "runningProcesses": running_processes,
-        "processes": processes,
-        "fleet": fleet,
-        "versions": versions,
-        "queueFailures": queue_failures,
-        "jobFailures": job_failures,
-        "delivery": delivery,
-        "receiving": receiving,
-        "findingsHistory": findings_history,
-        "instanceHealthLogs": instance_health_logs["logs"],
-        "backupScriptLastRun": backup_last_run,
-        "hostChecks": host_checks,
-    })
-}
-
+/// The support bundle ([`crate::support_bundle`]): every section the Support
+/// Bundle page lists, as Node's held them.
 pub(crate) async fn handle_support_bundle(State(state): State<AdminState>) -> Response {
-    json_ok(build_support_bundle(&state).await)
+    json_ok(crate::support_bundle::build(&state).await)
 }
 
 // ---------------------------------------------------------------------------

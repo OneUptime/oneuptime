@@ -100,6 +100,27 @@ pub(crate) fn normalize_path(raw: &str) -> Option<String> {
     is_file.then(|| within.join("/"))
 }
 
+/// `matchFrameToRepositoryPath`: where in a repository's files `tree` a frame's file is, the
+/// frame naming it as the running process saw it (`/app/src/billing/charge.ts`): its path once
+/// its container prefix is taken off, when that is one of `tree`'s, else the one file of `tree`
+/// whose path ends with it. None for a library's or the runtime's file, and when none or
+/// several end so: a path that may be the wrong file is worse than none.
+pub fn match_frame_to_repository_path(raw: &str, tree: &[String]) -> Option<String> {
+    if tree.is_empty() {
+        return None;
+    }
+    let normalized = normalize_path(raw)?;
+    if tree.contains(&normalized) {
+        return Some(normalized);
+    }
+    let within = format!("/{normalized}");
+    let mut ending = tree.iter().filter(|path| path.ends_with(&within));
+    match (ending.next(), ending.next()) {
+        (Some(only), None) => Some(only.clone()),
+        _ => None,
+    }
+}
+
 /// A repository's files, by the name each ends with.
 struct Files<'a> {
     by_name: HashMap<&'a str, Vec<&'a str>>,
@@ -408,6 +429,46 @@ mod tests {
         ] {
             assert_eq!(normalize_path(raw).as_deref(), path, "{raw}");
         }
+    }
+
+    #[test]
+    fn a_frames_file_is_the_one_path_of_the_repository_it_ends() {
+        let tree: Vec<String> = [
+            "services/pay/src/billing/charge.ts",
+            "src/index.ts",
+            "web/src/index.ts",
+            "README.md",
+        ]
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+        for (raw, path) in [
+            // The repository's own path wins outright.
+            ("/app/src/index.ts", Some("src/index.ts")),
+            // Else the one file whose path ends with it.
+            ("/srv/pay/src/billing/charge.ts", None),
+            (
+                "/app/billing/charge.ts",
+                Some("services/pay/src/billing/charge.ts"),
+            ),
+            ("charge.ts", Some("services/pay/src/billing/charge.ts")),
+            ("/home/node/web/src/index.ts", Some("web/src/index.ts")),
+            // Two end with it: not guessed at.
+            ("/var/task/index.ts", None),
+            ("/home/node/x/index.ts", None),
+            ("/app/node_modules/express/index.js", None),
+            ("/app/src/gone.ts", None),
+        ] {
+            assert_eq!(
+                match_frame_to_repository_path(raw, &tree).as_deref(),
+                path,
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            match_frame_to_repository_path("/app/src/index.ts", &[]),
+            None
+        );
     }
 
     #[test]

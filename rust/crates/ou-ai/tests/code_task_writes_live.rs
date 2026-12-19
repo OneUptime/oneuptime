@@ -7,9 +7,10 @@
 //! turn that cannot be tried again, Code switched off, and too many Try again presses. A merged
 //! fix production showed made things worse, reverted by a task its Runner takes
 //! (`/api/ai-agent-task-pull-request/revert-pull-request`), or fixed again in a second round told
-//! what the first changed and what production showed (`retry-regressed-fix`). And what this
-//! server does not do yet, which says so past Node's checks: production reviews of pull requests
-//! (`review-pull-request`, `review-again`).
+//! what the first changed and what production showed (`retry-regressed-fix`). And a pull
+//! request's production review asked for, by its number or again (`review-pull-request`,
+//! `review-again`): queued for the review jobs, or - on a server composed without them - said
+//! past Node's checks that it is not done here.
 
 use std::sync::Arc;
 
@@ -17,7 +18,7 @@ use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode};
 use axum::Router;
-use chrono::{Duration, Utc};
+use chrono::{Duration, TimeZone, Utc};
 use http_body_util::BodyExt;
 use ou_ai::billing::{AiBilling, RechargeGuard};
 use ou_ai::code_fix::live::CodeTaskLive;
@@ -36,10 +37,15 @@ use ou_ai::code_task::{
     CODE_TASK_TRY_AGAIN_EXCEPTION_RESOLVED_MESSAGE, CODE_TASK_TRY_AGAIN_FIX_ON_ITS_WAY_MESSAGE,
     CODE_TASK_TRY_AGAIN_INVESTIGATION_MOVED_MESSAGE, CODE_TASK_TRY_AGAIN_MAY_HAVE_WRITTEN_MESSAGE,
     CODE_TASK_TRY_AGAIN_NOT_IN_CODE_MESSAGE, CODE_TASK_TRY_AGAIN_ONLY_FAILED_MESSAGE,
-    CODE_TASK_TRY_AGAIN_TOO_MANY_MESSAGE,
+    CODE_TASK_TRY_AGAIN_TOO_MANY_MESSAGE, EXTERNAL_PR_NOT_FOUND_MESSAGE,
+    EXTERNAL_REPO_NOT_FOUND_MESSAGE, EXTERNAL_REPO_WRITE_REFUSED_MESSAGE,
 };
 use ou_ai::daily_usage::AiDailyUsageCounter;
-use ou_ai::production_review::ask::PRODUCTION_REVIEWS_NOT_SERVED_MESSAGE;
+use ou_ai::production_review::ask::{ProductionReviewAsk, PRODUCTION_REVIEWS_NOT_SERVED_MESSAGE};
+use ou_ai::production_review::github_trigger::ProductionReviewGitHubTrigger;
+use ou_ai::production_review::host::ProductionReviewHosts;
+use ou_ai::production_review::poller::ProductionReviewPoller;
+use ou_ai::production_review::queue::ProductionReviewQueue;
 use ou_ai::store::pg::PgAiStore;
 use ou_ai::store::{AiPipelineStore, CodeFixClaimer, CodeWorkerKind, PgAiPipelinesStore};
 use ou_ai::usage::AiUsage;
@@ -49,7 +55,12 @@ use ou_ai::{
     LlmType,
 };
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
-use ou_cache::LocalCacheBackend;
+use ou_cache::redis_semaphore::Semaphore;
+use ou_cache::{CacheBackend, LocalCacheBackend};
+use ou_code_host::linked_pull_requests::{
+    LinkedPullRequestReadProblem, LinkedPullRequestState, LinkedPullRequestStates, LinkedRepository,
+};
+use ou_code_host::pull_request_state::PullRequestState;
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{
     DbError, InteractionProps, PgService, PgServiceConfig, PlanType, RecordingRealtimeEmitter,
@@ -257,6 +268,71 @@ struct FakeGitHub {
     asked: Arc<parking_lot::Mutex<Vec<String>>>,
     /// Answers 404 for pull request #42 while set.
     hides_pull_request: Arc<std::sync::atomic::AtomicBool>,
+    /// Whether acme/web can be written to: its default branch, its files' versions, branches,
+    /// blobs, trees, commits and pull requests.
+    serves_writes: bool,
+    /// What it was sent to write: the method, the path and the body.
+    sent: Arc<parking_lot::Mutex<Vec<(String, String, Value)>>>,
+}
+
+/// A file's answer of GitHub's contents API.
+fn github_file(content: &str, sha: &str) -> Value {
+    json!({
+        "type": "file",
+        "encoding": "base64",
+        "content": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, content),
+        "sha": sha,
+    })
+}
+
+/// What acme/web answers when it can be written to, for the revert of #42's merge commit.
+fn github_write(method: &str, asked: &str) -> Option<Value> {
+    let merged = format!("/repos/acme/web/contents/src/cart.ts?ref={MERGED_FIX_SHA}");
+    let before = format!("/repos/acme/web/contents/src/cart.ts?ref={MERGED_FIX_SHA}~1");
+    Some(match (method, asked) {
+        ("GET", "/repos/acme/web") => {
+            json!({ "default_branch": "main", "private": true, "visibility": "private" })
+        }
+        ("GET", "/repos/acme/web/branches/main") => {
+            json!({ "name": "main", "commit": { "sha": "base-sha" }, "protected": false })
+        }
+        ("GET", path) if path == merged => {
+            github_file("const total = cart.sum() ?? 0;\n", "blob-merged")
+        }
+        ("GET", path) if path == before => {
+            github_file("const total = cart.sum();\n", "blob-before")
+        }
+        ("GET", "/repos/acme/web/contents/src/cart.ts?ref=main") => {
+            github_file("const total = cart.sum() ?? 0;\n", "blob-merged")
+        }
+        ("GET", path)
+            if path.starts_with("/repos/acme/web/contents/src/cart.ts?ref=oneuptime-revert-") =>
+        {
+            github_file("const total = cart.sum() ?? 0;\n", "blob-merged")
+        }
+        ("POST", "/repos/acme/web/git/refs") => json!({ "ref": "refs/heads/new" }),
+        ("GET", path) if path.starts_with("/repos/acme/web/git/ref/heads/oneuptime-revert-") => {
+            json!({ "object": { "sha": "base-sha" } })
+        }
+        ("GET", "/repos/acme/web/git/commits/base-sha") => {
+            json!({ "tree": { "sha": "base-tree" } })
+        }
+        ("GET", "/repos/acme/web/git/trees/base-tree?recursive=1") => json!({
+            "tree": [{ "path": "src/cart.ts", "mode": "100644", "type": "blob", "sha": "blob-merged" }],
+            "truncated": false,
+        }),
+        ("POST", "/repos/acme/web/git/blobs") => json!({ "sha": "blob-reverted" }),
+        ("POST", "/repos/acme/web/git/trees") => json!({ "sha": "tree-reverted" }),
+        ("POST", "/repos/acme/web/git/commits") => json!({ "sha": "commit-reverted" }),
+        ("PATCH", path) if path.starts_with("/repos/acme/web/git/refs/heads/oneuptime-revert-") => {
+            json!({ "object": { "sha": "commit-reverted" } })
+        }
+        ("POST", "/repos/acme/web/pulls") => json!({
+            "id": 9100, "number": 77, "html_url": "https://github.com/acme/web/pull/77",
+            "title": "Revert \"Fix the checkout crash\" (#42)",
+        }),
+        _ => return None,
+    })
 }
 
 impl FakeGitHub {
@@ -266,9 +342,20 @@ impl FakeGitHub {
             axum::extract::State(github): axum::extract::State<FakeGitHub>,
             method: Method,
             uri: axum::http::Uri,
+            body: axum::body::Bytes,
         ) -> (StatusCode, axum::Json<Value>) {
             let asked = uri.path_and_query().map_or("", |asked| asked.as_str());
             github.asked.lock().push(asked.to_string());
+            if github.serves_writes {
+                if let Some(answer) = github_write(method.as_str(), asked) {
+                    github.sent.lock().push((
+                        method.to_string(),
+                        asked.to_string(),
+                        serde_json::from_slice(&body).unwrap_or(Value::Null),
+                    ));
+                    return (StatusCode::OK, axum::Json(answer));
+                }
+            }
             let hides_pull_request = github
                 .hides_pull_request
                 .load(std::sync::atomic::Ordering::SeqCst);
@@ -310,6 +397,18 @@ impl FakeGitHub {
                 }),
                 ("POST", "/app/installations/4242/access_tokens") => {
                     json!({ "token": "ghs-code" })
+                }
+                ("GET", "/repos/acme/web/pulls/12") => json!({
+                    "number": 12,
+                    "title": "Faster checkout",
+                    "state": "open",
+                    "html_url": "https://github.com/acme/web/pull/12",
+                    "user": { "login": "octo" },
+                    "head": { "ref": "faster-checkout", "sha": "ccc", "repo": { "full_name": "acme/web" } },
+                    "base": { "ref": "main" },
+                }),
+                ("GET", "/repos/acme/web/collaborators/octo/permission") => {
+                    json!({ "permission": "write" })
                 }
                 ("GET", "/repos/acme/web/branches?per_page=100") => {
                     json!([{ "name": "develop" }, { "name": "main" }, { "name": "bad..name" }])
@@ -1447,7 +1546,160 @@ async fn stopping_a_task_stops_its_turns_at_work() -> TestResult {
 }
 
 #[tokio::test]
-async fn production_reviews_say_this_server_does_not_do_them_yet_and_a_fixs_follow_ups_name_one(
+async fn a_pull_request_is_reviewed_by_its_number_and_again_by_whoever_may_ask_ai() -> TestResult {
+    let github = FakeGitHub::default();
+    let app = Arc::new(github.serve().await?);
+    let h = ou_testkit::or_skip!(
+        harness_with(|state, service, pool| {
+            let hosts = ProductionReviewHosts::new(Arc::clone(&service))
+                .with_github_app(Arc::clone(&app), Some("oneuptime".to_string()));
+            let queue = ProductionReviewQueue::new(pool.clone(), Semaphore::in_process());
+            let trigger =
+                ProductionReviewGitHubTrigger::new(pool.clone(), Arc::clone(&app), queue.clone());
+            let poller = ProductionReviewPoller::new(
+                pool,
+                hosts.clone(),
+                queue.clone(),
+                Arc::new(LocalCacheBackend::new(100)) as Arc<dyn CacheBackend>,
+            );
+            state
+                .with_github_app(Arc::clone(&app))
+                .with_production_reviews(ProductionReviewAsk::new(
+                    service,
+                    hosts,
+                    queue,
+                    Some(trigger),
+                    poller,
+                ))
+        })
+        .await?
+    );
+    let review = format!("/code-task/review-pull-request/{REPO_WEB}");
+    let before = h.count_runs().await?;
+
+    // Past Node's checks, the pull request as GitHub has it: one it does not know, and one
+    // that is closed, said plainly.
+    let (status, body) = h.post(&review, &h.viewer, json!({ "number": 12 })).await?;
+    assert_eq!(
+        (status, body["error"].clone()),
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            json!(CODE_TASK_REVIEW_PULL_REQUEST_REFUSED_MESSAGE)
+        )
+    );
+    for (number, said) in [
+        (99, "There is no pull request #99 in this repository."),
+        (42, "The pull request is closed, so it was not reviewed."),
+    ] {
+        let (status, body) = h
+            .post(&review, &h.owner, json!({ "number": number }))
+            .await?;
+        assert_eq!(
+            (status, body["error"].clone()),
+            (StatusCode::BAD_REQUEST, json!(said))
+        );
+    }
+    assert_eq!(h.count_runs().await?, before);
+
+    // An open one is queued for the review jobs now: its author can write, so its next pushes
+    // are reviewed on their own.
+    let (status, body) = h
+        .post(&review, &h.owner, json!({ "number": "#12" }))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let task_id = body["taskId"].as_str().ok_or("no task")?.to_string();
+    assert_eq!(h.count_runs().await?, before + 1);
+    let run = h.run(&task_id).await?;
+    assert_eq!(
+        (
+            text(&run, "status").as_deref(),
+            text(&run, "codeFixTaskType").as_deref(),
+            text(&run, "codeRepositoryId").as_deref(),
+            text(&run, "userId").as_deref(),
+            text(&run, "title").as_deref(),
+        ),
+        (
+            Some("Queued"),
+            Some("GitHubPullRequestProductionReview"),
+            Some(REPO_WEB),
+            Some(OWNER),
+            Some("Faster checkout"),
+        )
+    );
+    let context: Value = run.try_get("taskContext")?;
+    assert_eq!(
+        (
+            &context["github"]["pullRequestNumber"],
+            &context["github"]["installationId"],
+            &context["productionReview"]["trigger"],
+            &context["productionReview"]["headSha"],
+            &context["productionReview"]["isAuthorTrusted"],
+            &context["productionReview"]["requestNumber"],
+        ),
+        (
+            &json!(12),
+            &json!("4242"),
+            &json!("OneUptime"),
+            &json!("ccc"),
+            &json!(true),
+            &json!(1),
+        ),
+        "{context}"
+    );
+
+    // Asked again: the same task, asked once more - by whoever may ask AI in its repository.
+    let again = format!("/code-task/review-again/{task_id}");
+    let (status, body) = h.post(&again, &h.viewer, json!({})).await?;
+    assert_eq!(
+        (status, body["error"].clone()),
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            json!(CODE_TASK_REVIEW_AGAIN_REFUSED_MESSAGE)
+        )
+    );
+    let (status, body) = h.post(&again, &h.owner, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({ "taskId": task_id }));
+    assert_eq!(h.count_runs().await?, before + 1);
+    let context: Value = h.run(&task_id).await?.try_get("taskContext")?;
+    assert_eq!(
+        (
+            &context["productionReview"]["requestNumber"],
+            &context["productionReview"]["trigger"],
+            &context["github"]["pullRequestNumber"],
+        ),
+        (&json!(2), &json!("OneUptime"), &json!(12)),
+        "{context}"
+    );
+
+    // A repository whose installation is not the project's any more is not reached.
+    sqlx::query(
+        r#"UPDATE "Project" SET "gitHubAppInstallationId" = '5151' WHERE "_id" = $1::uuid"#,
+    )
+    .bind(PROJ)
+    .execute(&h.pool)
+    .await?;
+    let (status, body) = h.post(&again, &h.owner, json!({})).await?;
+    assert_eq!(
+        (status, body["error"].clone()),
+        (
+            StatusCode::BAD_REQUEST,
+            json!("AI can only work in a GitHub repository connected through the GitHub App, and this one is not. Connect GitHub again from Code.")
+        )
+    );
+    let (status, body) = h.post(&review, &h.owner, json!({ "number": 12 })).await?;
+    assert_eq!(
+        (status, body["error"].clone()),
+        (
+            StatusCode::BAD_REQUEST,
+            json!("This repository is no longer connected to the project through the GitHub App.")
+        )
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn production_reviews_say_a_server_without_them_does_not_do_them_and_a_fixs_follow_ups_name_one(
 ) -> TestResult {
     let h = ou_testkit::or_skip!(harness().await?);
     let refusal = |status: StatusCode, words: &str| (status, json!(words));
@@ -3155,5 +3407,1211 @@ async fn the_repository_that_declares_a_resource_is_the_one_its_code_is_named_af
         )
         .await?;
     assert_eq!(ou_code_host::declared_code::best(&candidates), None);
+    Ok(())
+}
+
+/// The project's AI, on, with a daily limit reached or not: nothing here calls a model.
+#[derive(Debug)]
+struct DailyLimit(bool);
+
+#[async_trait::async_trait]
+impl ou_ai::ProjectLlm for DailyLimit {
+    async fn assert_project_ai_enabled(&self, _project_id: Uuid) -> Result<(), ou_db_pg::DbError> {
+        Ok(())
+    }
+
+    async fn reached_project_daily_limit(&self, _project_id: Uuid) -> bool {
+        self.0
+    }
+
+    async fn execute_with_logging(
+        &self,
+        _request: ou_ai::AiLogRequest,
+    ) -> Result<ou_ai::AiLogResponse, ou_db_pg::DbError> {
+        Err(ou_db_pg::DbError::BadData(
+            "no model is asked in this test".to_string(),
+        ))
+    }
+}
+
+/// A regressed fix gets its second round on its own only in a project that opted in for its
+/// lane, within its daily AI limits: started as OneUptime, marked automatic on the run and on
+/// the fix, and never twice.
+#[tokio::test]
+async fn a_regressed_fix_gets_one_second_round_on_its_own_where_its_project_opted_in() -> TestResult
+{
+    const PULL_REQUEST: &str = "c0de1000-0000-4000-8000-0000000000d7";
+    const FIX_RUN: &str = "c0de1000-0000-4000-8000-0000000000d8";
+    let (_ch, clickhouse) = ou_testkit::or_skip!(
+        ou_db_ch::testing::fresh_clickhouse_tables(&["ExceptionItemV3"]).await?
+    );
+    let github = FakeGitHub::default();
+    let app = Arc::new(github.serve().await?);
+    let h = ou_testkit::or_skip!(
+        harness_with(|state, _, _| state
+            .with_github_app(Arc::clone(&app))
+            .with_clickhouse(clickhouse.clone()))
+        .await?
+    );
+    let now = Utc::now();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO "AIRun" ("_id", "projectId", "runType", "codeFixTaskType", "status", "codeRepositoryId", "title", "taskContext", "createdAt", "updatedAt", "version")
+           VALUES ('{FIX_RUN}', '{PROJ}', 'CodeFix', 'FixException', 'Completed', '{REPO_WEB}', 'Fix the checkout crash',
+                   '{{"request": {{"message": "Fix it", "context": []}}}}', now() - interval '3 days', now(), 1);"#
+    )))
+    .execute(&h.pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "AIAgentTaskPullRequest" ("_id", "version", "projectId", "codeRepositoryId",
+               "aiRunId", "title", "pullRequestUrl", "pullRequestNumber", "pullRequestState",
+               "mergeCommitSha", "baseRefName", "productionCheck", "productionStatus",
+               "productionSummary", "productionBaseline", "deployedVersion")
+           VALUES ($1::uuid, 1, $2::uuid, $3::uuid, $4::uuid, 'Fix the checkout crash',
+               'https://github.com/acme/web/pull/42', 42, 'merged', $5, 'main', 'Exception',
+               'Regressed', 'It happened 18 times since the deploy.',
+               '{"exception": {"baselineOccurrences": 40}}', '3.1.0')"#,
+    )
+    .bind(PULL_REQUEST)
+    .bind(PROJ)
+    .bind(REPO_WEB)
+    .bind(FIX_RUN)
+    .bind(MERGED_FIX_SHA)
+    .execute(&h.pool)
+    .await?;
+    let pull_request = Uuid::parse_str(PULL_REQUEST)?;
+    let project = Uuid::parse_str(PROJ)?;
+    let opt_in = |on: bool| {
+        sqlx::query(
+            r#"UPDATE "Project" SET "enableAutomaticExceptionRemediation" = $2 WHERE "_id" = $1::uuid"#,
+        )
+        .bind(PROJ)
+        .bind(on)
+    };
+
+    // Not opted in: nothing is started, and the reason is Node's.
+    opt_in(false).execute(&h.pool).await?;
+    let refused = h
+        .state
+        .start_automatic_round_two(&DailyLimit(false), project, pull_request, now)
+        .await;
+    assert_eq!(
+        (
+            refused.enqueued,
+            refused.outcome.as_str(),
+            refused.reason.as_str()
+        ),
+        (
+            false,
+            "round2-not-opted-in",
+            "Automatic follow-up fixes are off for this project lane (strict opt-in)."
+        )
+    );
+
+    // Opted in, a daily limit reached: nothing either.
+    opt_in(true).execute(&h.pool).await?;
+    let limited = h
+        .state
+        .start_automatic_round_two(&DailyLimit(true), project, pull_request, now)
+        .await;
+    assert_eq!(
+        limited.outcome.as_str(),
+        "round2-daily-budget-exceeded",
+        "{limited:?}"
+    );
+
+    // Opted in, within its limits: one second round, as OneUptime.
+    let started = h
+        .state
+        .start_automatic_round_two(&DailyLimit(false), project, pull_request, now)
+        .await;
+    assert!(started.enqueued, "{started:?}");
+    let run_id = started.ai_run_id.ok_or("no run")?;
+    let row = sqlx::query(
+        r#"SELECT "userId", "codeFixTaskType", "taskContext" FROM "AIRun" WHERE "_id" = $1"#,
+    )
+    .bind(run_id)
+    .fetch_one(&h.pool)
+    .await?;
+    let created_by: Option<Uuid> = sqlx::Row::try_get(&row, "userId")?;
+    assert_eq!(created_by, None);
+    let context: Value = sqlx::Row::try_get(&row, "taskContext")?;
+    assert_eq!(
+        context["regressionFollowUp"]["trigger"],
+        json!("automatic"),
+        "{context}"
+    );
+    assert_eq!(
+        context["regressionFollowUp"]["originalPullRequestId"],
+        json!(PULL_REQUEST)
+    );
+    let baseline: Value = sqlx::query_scalar(
+        r#"SELECT "productionBaseline" FROM "AIAgentTaskPullRequest" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(PULL_REQUEST)
+    .fetch_one(&h.pool)
+    .await?;
+    assert_eq!(baseline["round2FollowUp"]["trigger"], json!("automatic"));
+    assert_eq!(
+        baseline["round2FollowUp"]["aiRunId"],
+        json!(run_id.to_string())
+    );
+    // The baseline the check kept stays.
+    assert_eq!(baseline["exception"]["baselineOccurrences"], json!(40));
+
+    // Never twice.
+    let again = h
+        .state
+        .start_automatic_round_two(&DailyLimit(false), project, pull_request, now)
+        .await;
+    assert!(!again.enqueued, "{again:?}");
+    assert_eq!(again.outcome.as_str(), "round2-max-attempts-reached");
+    Ok(())
+}
+
+/// A pull request OneUptime follows is asked after by its row, its address, or its repository and
+/// number, and told where it is on its way to a production verdict - as Node's
+/// `getPullRequestVerdict` told it, its baseline kept to how it is watched and where its verdict
+/// was posted. A caller is asked for credentials and a project first, on both routes; an address
+/// no repository they may read holds, one another repository holds, and a pull request OneUptime
+/// does not follow are refused as Node refused them.
+#[tokio::test]
+async fn a_followed_pull_requests_verdict_is_read_by_its_row_address_or_number() -> TestResult {
+    const MERGED: &str = "c0de1000-0000-4000-8000-0000000000c7";
+    const OPEN: &str = "c0de1000-0000-4000-8000-0000000000c8";
+    const SHA: &str = "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b";
+    const SUMMARY: &str = "No service-wide error, latency, exception, or SLO regression detected in the 27 hours since version v2.5.0 shipped this pull request.";
+    let h = ou_testkit::or_skip!(harness().await?);
+    sqlx::query(
+        r#"INSERT INTO "AIAgentTaskPullRequest" ("_id", "version", "projectId", "codeRepositoryId",
+               "title", "pullRequestUrl", "pullRequestNumber", "pullRequestState", "mergeCommitSha",
+               "mergedAt", "deployedAt", "deployedVersion", "deployedCommitSha", "productionCheck",
+               "productionStatus", "productionStatusAt", "productionSummary", "productionBaseline")
+           VALUES ($1::uuid, 1, $2::uuid, $3::uuid, 'Fix the checkout crash',
+               'https://github.com/acme/web/pull/42', 42, 'merged', $4,
+               '2026-12-06T10:00:00.123456Z', '2026-12-06T12:00:00Z', 'v2.5.0', $4, 'Telemetry',
+               'Verified', '2026-12-07T15:00:00Z', $5,
+               '{"externalWatch": {"registeredByExternalAgent": true, "mode": "DeployGuardrail",
+                  "productionCheck": "Telemetry", "postVerdictComment": true,
+                  "registeredAt": "2026-12-06T09:00:00.000Z"},
+                 "verdictComment": {"status": "Verified", "commentId": 123,
+                  "commentUrl": "https://github.com/acme/web/pull/42#issuecomment-123",
+                  "posting": "Review", "postedAt": "2026-12-07T15:00:00.000Z"},
+                 "telemetry": {"baselineErrorCount": 40}}')"#,
+    )
+    .bind(MERGED)
+    .bind(PROJ)
+    .bind(REPO_WEB)
+    .bind(SHA)
+    .bind(SUMMARY)
+    .execute(&h.pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "AIAgentTaskPullRequest" ("_id", "version", "projectId", "codeRepositoryId",
+               "title", "pullRequestNumber", "pullRequestState", "productionCheck")
+           VALUES ($1::uuid, 1, $2::uuid, $3::uuid, 'Retry the payment call', 7, 'open',
+               'Exception')"#,
+    )
+    .bind(OPEN)
+    .bind(PROJ)
+    .bind(REPO_API)
+    .execute(&h.pool)
+    .await?;
+    let path = "/ai-agent-task-pull-request/get-production-verdict";
+    let verified = json!({
+        "pullRequestId": MERGED,
+        "codeRepositoryId": REPO_WEB,
+        "pullRequestNumber": 42,
+        "pullRequestUrl": "https://github.com/acme/web/pull/42",
+        "pullRequestState": "merged",
+        "status": "Verified",
+        "productionStatus": "Verified",
+        "productionCheck": "Telemetry",
+        "watchMode": "DeployGuardrail",
+        "productionSummary": SUMMARY,
+        "mergedAt": "2026-12-06T10:00:00.123Z",
+        "mergeCommitSha": SHA,
+        "deployedAt": "2026-12-06T12:00:00.000Z",
+        "deployedVersion": "v2.5.0",
+        "deployedCommitSha": SHA,
+        "productionCheckedAt": "2026-12-07T15:00:00.000Z",
+        "verdictCommentUrl": "https://github.com/acme/web/pull/42#issuecomment-123",
+        "isFinal": true,
+    });
+
+    // By its row, its address (its files' page, without its scheme), or its repository and
+    // number - for its owner, and for a viewer of the project.
+    for (token, asked) in [
+        (&h.owner, json!({ "pullRequestId": MERGED })),
+        (&h.viewer, json!({ "pullRequestId": MERGED })),
+        (
+            &h.owner,
+            json!({ "pullRequestUrl": "github.com/acme/web/pull/42/files" }),
+        ),
+        (
+            &h.owner,
+            json!({ "pullRequestUrl": "https://github.com/acme/web/pull/42", "codeRepositoryId": REPO_WEB, "pullRequestNumber": "42" }),
+        ),
+        (
+            &h.owner,
+            json!({ "codeRepositoryId": REPO_WEB, "pullRequestNumber": 42 }),
+        ),
+    ] {
+        let (status, body) = h.post(path, token, asked.clone()).await?;
+        assert_eq!(status, StatusCode::OK, "{asked}: {body}");
+        assert_eq!(body, verified, "{asked}");
+    }
+
+    // An open pull request no deploy has reached is not started.
+    let (status, body) = h
+        .post(
+            path,
+            &h.owner,
+            json!({ "codeRepositoryId": REPO_API, "pullRequestNumber": 7 }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body,
+        json!({
+            "pullRequestId": OPEN,
+            "codeRepositoryId": REPO_API,
+            "pullRequestNumber": 7,
+            "pullRequestState": "open",
+            "status": "NotStarted",
+            "productionCheck": "Exception",
+            "isFinal": false,
+        })
+    );
+
+    // What Node refused.
+    for (asked, status, refusal) in [
+        (
+            json!({}),
+            StatusCode::BAD_REQUEST,
+            "Provide pullRequestId, pullRequestUrl, or both codeRepositoryId and pullRequestNumber.",
+        ),
+        (
+            json!({ "pullRequestId": "nope" }),
+            StatusCode::BAD_REQUEST,
+            "'pullRequestId' must be a valid UUID.",
+        ),
+        (
+            json!({ "pullRequestUrl": "https://github.com/acme/web/issues/42" }),
+            StatusCode::BAD_REQUEST,
+            "Invalid pullRequestUrl. Expected a GitHub (/pull/<number>), GitLab (/-/merge_requests/<number>), or Forgejo/Gitea (/pulls/<number>) URL.",
+        ),
+        (
+            json!({ "pullRequestUrl": "https://github.com/acme/web/pull/42", "pullRequestNumber": 7 }),
+            StatusCode::BAD_REQUEST,
+            "The pullRequestNumber (7) does not match pullRequestUrl (#42).",
+        ),
+        (
+            json!({ "pullRequestUrl": "https://github.com/acme/web/pull/42", "codeRepositoryId": REPO_API }),
+            StatusCode::BAD_REQUEST,
+            "Pull request URL (acme/web#42) does not match connected repository acme/api.",
+        ),
+        (
+            json!({ "pullRequestUrl": "https://github.com/acme/mobile/pull/42" }),
+            StatusCode::NOT_FOUND,
+            EXTERNAL_REPO_NOT_FOUND_MESSAGE,
+        ),
+        (
+            json!({ "pullRequestUrl": "https://gitlab.com/acme/web/-/merge_requests/42" }),
+            StatusCode::NOT_FOUND,
+            EXTERNAL_REPO_NOT_FOUND_MESSAGE,
+        ),
+        (
+            json!({ "codeRepositoryId": REPO_WEB, "pullRequestNumber": 43 }),
+            StatusCode::NOT_FOUND,
+            EXTERNAL_PR_NOT_FOUND_MESSAGE,
+        ),
+        (
+            json!({ "pullRequestId": RUNNER }),
+            StatusCode::NOT_FOUND,
+            EXTERNAL_PR_NOT_FOUND_MESSAGE,
+        ),
+        (
+            json!([1, 2]),
+            StatusCode::BAD_REQUEST,
+            "Request body must be a JSON object.",
+        ),
+    ] {
+        let (answered, body) = h.post(path, &h.owner, asked.clone()).await?;
+        assert_eq!(answered, status, "{asked}: {body}");
+        assert_eq!(body["error"], json!(refusal), "{asked}");
+    }
+
+    // A caller with no credentials is asked for them, as Node's `assertTenantScoped` asked -
+    // on both routes.
+    for path in [path, "/ai-agent-task-pull-request/watch-pull-request"] {
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri(path)
+            .header(HEADER_PROJECT_ID, PROJ)
+            .header("content-type", "application/json")
+            .body(Body::from(json!({ "pullRequestId": MERGED }).to_string()))?;
+        let (status, _, body) = send(&h.code, request).await?;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}: {body}");
+    }
+
+    // Registering one refuses a body that is not an object, as Node did.
+    let (status, body) = h
+        .post(
+            "/ai-agent-task-pull-request/watch-pull-request",
+            &h.owner,
+            json!([1, 2]),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"], json!("Request body must be a JSON object."));
+    Ok(())
+}
+
+/// A pull request's state, as its host would answer it: #13 closed without merging, #14 not on
+/// the host, #15 merged as `MERGED_FIX_SHA`.
+#[derive(Debug)]
+struct FakeHostPullRequests;
+
+#[async_trait::async_trait]
+impl LinkedPullRequestStates for FakeHostPullRequests {
+    async fn read_state(
+        &self,
+        _repository: &LinkedRepository,
+        number: i64,
+    ) -> Result<LinkedPullRequestState, LinkedPullRequestReadProblem> {
+        match number {
+            13 => Ok(LinkedPullRequestState {
+                state: PullRequestState::Closed,
+                merge_commit_sha: None,
+                merged_at: None,
+            }),
+            15 => Ok(LinkedPullRequestState {
+                state: PullRequestState::Merged,
+                merge_commit_sha: Some(MERGED_FIX_SHA.to_string()),
+                merged_at: Utc.with_ymd_and_hms(2026, 12, 6, 10, 0, 0).single(),
+            }),
+            14 => Err(LinkedPullRequestReadProblem::NotFound),
+            _ => Err(LinkedPullRequestReadProblem::ReadFailed(
+                "unreachable".to_string(),
+            )),
+        }
+    }
+}
+
+/// A pull request OneUptime AI did not open is registered to be followed to a production
+/// verdict, as Node's `watchPullRequest` registered it: by a person who may ask AI in its
+/// repository, for what they may read, its watch kept in `productionBaseline.externalWatch`.
+/// Registered again, the same row is updated - merged now, its watch waits for its deploy - and
+/// what else its baseline holds is kept. Its host's word counts: a closed one is refused, one
+/// the host does not have is not found, and a merged one is registered as merged.
+#[tokio::test]
+async fn an_outside_pull_request_is_registered_for_its_production_verdict_and_updated_again(
+) -> TestResult {
+    const SERVICE: &str = "c0de1000-0000-4000-8000-0000000000d9";
+    let h = ou_testkit::or_skip!(
+        harness_with(|state, _, _| state.with_linked_pull_requests(Arc::new(FakeHostPullRequests)))
+            .await?
+    );
+    sqlx::query(
+        r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug")
+           VALUES ($1::uuid, 1, $2::uuid, 'checkout', 'checkout-watch')"#,
+    )
+    .bind(SERVICE)
+    .bind(PROJ)
+    .execute(&h.pool)
+    .await?;
+    let path = "/ai-agent-task-pull-request/watch-pull-request";
+
+    // Registered: open, its deploy's health watched for the service.
+    let asked = json!({
+        "pullRequestUrl": "https://github.com/acme/web/pull/77",
+        "serviceId": SERVICE,
+        "source": "claude-code",
+    });
+    let (status, body) = h.post(path, &h.owner, asked.clone()).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let id = body["pullRequestId"]
+        .as_str()
+        .ok_or("pullRequestId")?
+        .to_string();
+    assert_eq!(
+        body,
+        json!({
+            "pullRequestId": id,
+            "codeRepositoryId": REPO_WEB,
+            "pullRequestNumber": 77,
+            "pullRequestUrl": "https://github.com/acme/web/pull/77",
+            "pullRequestState": "open",
+            "status": "NotStarted",
+            "productionCheck": "Telemetry",
+            "watchMode": "DeployGuardrail",
+            "postVerdictComment": true,
+            "alreadyRegistered": false,
+        })
+    );
+    let row = sqlx::query(
+        r#"SELECT "title", "pullRequestState", "productionCheck", "productionBaseline",
+                  "repoOrganizationName", "repoName", "createdByUserId"::text AS "createdBy",
+                  "nextSyncAt" IS NOT NULL AS "syncs", "aiRunId" IS NULL AS "outside"
+           FROM "AIAgentTaskPullRequest" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&id)
+    .fetch_one(&h.pool)
+    .await?;
+    assert_eq!(text(&row, "title").as_deref(), Some("acme/web#77"));
+    assert_eq!(text(&row, "pullRequestState").as_deref(), Some("open"));
+    assert_eq!(text(&row, "productionCheck").as_deref(), Some("Telemetry"));
+    assert_eq!(text(&row, "repoOrganizationName").as_deref(), Some("acme"));
+    assert_eq!(text(&row, "repoName").as_deref(), Some("web"));
+    assert_eq!(text(&row, "createdBy").as_deref(), Some(OWNER));
+    assert!(row.try_get::<bool, _>("syncs")?);
+    assert!(row.try_get::<bool, _>("outside")?);
+    let watch = json_at(&row, "productionBaseline")["externalWatch"].clone();
+    assert!(watch["registeredAt"]
+        .as_str()
+        .is_some_and(|at| at.ends_with('Z')));
+    assert_eq!(
+        watch,
+        json!({
+            "registeredByExternalAgent": true,
+            "postVerdictComment": true,
+            "registeredAt": watch["registeredAt"],
+            "registeredBySource": "claude-code",
+            "registeredByUserId": OWNER,
+            "targetServiceId": SERVICE,
+            "mode": "DeployGuardrail",
+            "productionCheck": "Telemetry",
+        })
+    );
+
+    // Registered again, merged now: the same row, waiting for its deploy, what else its
+    // baseline held kept.
+    sqlx::query(
+        r#"UPDATE "AIAgentTaskPullRequest"
+           SET "productionBaseline" = "productionBaseline" || '{"verdictComment": {"commentId": 9}}'
+           WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&id)
+    .execute(&h.pool)
+    .await?;
+    let (status, body) = h
+        .post(
+            path,
+            &h.owner,
+            json!({
+                "codeRepositoryId": REPO_WEB,
+                "pullRequestNumber": "77",
+                "serviceId": SERVICE,
+                "title": "Retry the payment call",
+                "mergeCommitSha": MERGED_FIX_SHA,
+                "postVerdictComment": false,
+            }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let merged_at = body["mergedAt"].as_str().ok_or("mergedAt")?.to_string();
+    assert_eq!(
+        body,
+        json!({
+            "pullRequestId": id,
+            "codeRepositoryId": REPO_WEB,
+            "pullRequestNumber": 77,
+            "pullRequestUrl": "https://github.com/acme/web/pull/77",
+            "pullRequestState": "merged",
+            "status": "WaitingForDeploy",
+            "productionStatus": "AwaitingDeploy",
+            "productionCheck": "Telemetry",
+            "watchMode": "DeployGuardrail",
+            "postVerdictComment": false,
+            "alreadyRegistered": true,
+            "productionSummary": "Merged. Waiting for a recorded deploy of the service that contains the fix.",
+            "mergedAt": merged_at,
+            "mergeCommitSha": MERGED_FIX_SHA,
+        })
+    );
+    let row = sqlx::query(
+        r#"SELECT "title", "pullRequestState", "productionStatus", "mergeCommitSha",
+                  "productionBaseline", (SELECT COUNT(*) FROM "AIAgentTaskPullRequest"
+                  WHERE "pullRequestNumber" = 77) AS "rows"
+           FROM "AIAgentTaskPullRequest" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&id)
+    .fetch_one(&h.pool)
+    .await?;
+    assert_eq!(row.try_get::<i64, _>("rows")?, 1);
+    assert_eq!(
+        text(&row, "title").as_deref(),
+        Some("Retry the payment call")
+    );
+    assert_eq!(text(&row, "pullRequestState").as_deref(), Some("merged"));
+    assert_eq!(
+        text(&row, "productionStatus").as_deref(),
+        Some("AwaitingDeploy")
+    );
+    assert_eq!(
+        text(&row, "mergeCommitSha").as_deref(),
+        Some(MERGED_FIX_SHA)
+    );
+    let baseline = json_at(&row, "productionBaseline");
+    assert_eq!(baseline["verdictComment"], json!({ "commentId": 9 }));
+    assert_eq!(
+        baseline["externalWatch"]["postVerdictComment"],
+        json!(false)
+    );
+
+    // The host's word: closed, not there, merged.
+    let (status, body) = h
+        .post(
+            path,
+            &h.owner,
+            json!({ "pullRequestUrl": "https://github.com/acme/web/pull/13", "serviceId": SERVICE }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(
+        body["error"],
+        json!("This pull request is closed without merging and cannot be watched in production.")
+    );
+    let (status, body) = h
+        .post(
+            path,
+            &h.owner,
+            json!({ "pullRequestUrl": "https://github.com/acme/web/pull/14", "serviceId": SERVICE }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(
+        body["error"],
+        json!("Pull request #14 was not found on the code host, or this repository's connection cannot access it.")
+    );
+    let (status, body) = h
+        .post(
+            path,
+            &h.owner,
+            json!({ "pullRequestUrl": "https://github.com/acme/web/pull/15", "incidentId": INCIDENT_ONE }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["pullRequestState"], json!("merged"));
+    assert_eq!(body["status"], json!("WaitingForDeploy"));
+    assert_eq!(body["productionCheck"], json!("Recurrence"));
+    assert_eq!(body["mergeCommitSha"], json!(MERGED_FIX_SHA));
+    assert_eq!(body["mergedAt"], json!("2026-12-06T10:00:00.000Z"));
+    let carried: Value = sqlx::query_scalar(
+        r#"SELECT "carriedIncidentIds" FROM "AIAgentTaskPullRequest" WHERE "pullRequestNumber" = 15"#,
+    )
+    .fetch_one(&h.pool)
+    .await?;
+    assert_eq!(carried, json!([INCIDENT_ONE]));
+
+    // What Node refused.
+    for (token, asked, status, refusal) in [
+        (
+            &h.viewer,
+            json!({ "pullRequestUrl": "https://github.com/acme/web/pull/78", "serviceId": SERVICE }),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            EXTERNAL_REPO_WRITE_REFUSED_MESSAGE.to_string(),
+        ),
+        (
+            &h.owner,
+            json!({ "pullRequestUrl": "https://github.com/acme/web/pull/78", "incidentId": RUNNER }),
+            StatusCode::NOT_FOUND,
+            "Incident not found in this project, or you do not have access to it.".to_string(),
+        ),
+        (
+            &h.owner,
+            json!({ "pullRequestUrl": "https://github.com/acme/web/pull/78" }),
+            StatusCode::BAD_REQUEST,
+            "Specify what to verify: exceptionId/exceptionFingerprint, serviceId (for deploy guardrails, performance, profile, log, metric, or telemetry), incidentId/alertId/monitorIds, or insightId.".to_string(),
+        ),
+        (
+            &h.owner,
+            json!({ "pullRequestUrl": "https://github.com/acme/web/pull/78", "monitorIds": [RUNNER] }),
+            StatusCode::NOT_FOUND,
+            "One or more monitors were not found in this project, or you do not have access to them.".to_string(),
+        ),
+        (
+            &h.owner,
+            json!({ "pullRequestUrl": "https://github.com/acme/mobile/pull/78", "serviceId": SERVICE }),
+            StatusCode::NOT_FOUND,
+            EXTERNAL_REPO_NOT_FOUND_MESSAGE.to_string(),
+        ),
+    ] {
+        let (answered, body) = h.post(path, token, asked.clone()).await?;
+        assert_eq!(answered, status, "{asked}: {body}");
+        assert_eq!(body["error"], json!(refusal), "{asked}");
+    }
+    let rows: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "AIAgentTaskPullRequest" WHERE "pullRequestNumber" IN (13, 14, 78)"#,
+    )
+    .fetch_one(&h.pool)
+    .await?;
+    assert_eq!(rows, 0);
+    Ok(())
+}
+
+/// A regressed fix whose merge commit only modified a file nobody changed since is reverted
+/// through GitHub's API at once, with no Runner: the file written back as it was before the
+/// commit, in one commit on a branch of its own held to the file as it was read, the branch moved
+/// as a fast-forward only, and its pull request opened telling what production showed - the
+/// repository being private. A second click answers the same pull request.
+#[tokio::test]
+async fn a_small_regressed_fix_is_reverted_through_githubs_api_with_no_runner() -> TestResult {
+    const PULL_REQUEST: &str = "c0de1000-0000-4000-8000-0000000000f5";
+    const BRANCH: &str = "oneuptime-revert-pr-42-1a2b3c4";
+    let github = FakeGitHub {
+        serves_writes: true,
+        ..FakeGitHub::default()
+    };
+    let app = Arc::new(github.serve().await?);
+    let h = ou_testkit::or_skip!(
+        harness_with(|state, _, _| state
+            .with_github_app(Arc::clone(&app))
+            .with_dashboard_url("https://oneuptime.example/dashboard"))
+        .await?
+    );
+    sqlx::query(
+        r#"INSERT INTO "AIAgentTaskPullRequest" ("_id", "version", "projectId", "codeRepositoryId",
+               "title", "pullRequestUrl", "pullRequestNumber", "pullRequestState", "mergeCommitSha",
+               "baseRefName", "productionCheck", "productionStatus", "productionSummary",
+               "productionBaseline", "deployedVersion")
+           VALUES ($1::uuid, 1, $2::uuid, $3::uuid, 'Fix the checkout crash',
+               'https://github.com/acme/web/pull/42', 42, 'merged', $4, 'main', 'Exception',
+               'Regressed', 'It happened 18 times since the deploy; token glpat-secret1234567890 leaked',
+               '{"exception": {"baselineOccurrences": 40}}', '3.1.0')"#,
+    )
+    .bind(PULL_REQUEST)
+    .bind(PROJ)
+    .bind(REPO_WEB)
+    .bind(MERGED_FIX_SHA)
+    .execute(&h.pool)
+    .await?;
+    let path = "/ai-agent-task-pull-request/revert-pull-request";
+    let asked = json!({ "pullRequestId": PULL_REQUEST });
+    let runs_before = h.count_runs().await?;
+
+    let (status, body) = h.post(path, &h.owner, asked.clone()).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body,
+        json!({
+            "mode": "Opened",
+            "alreadyExisted": false,
+            "branchName": BRANCH,
+            "pullRequestUrl": "https://github.com/acme/web/pull/77",
+            "pullRequestNumber": 77,
+            "commitSha": "commit-reverted",
+        })
+    );
+    // No task was started: nothing for a Runner to do.
+    assert_eq!(h.count_runs().await?, runs_before);
+    let sent = github.sent.lock().clone();
+    let of = |method: &str, path: &str| {
+        sent.iter()
+            .filter(|(m, p, _)| m == method && p.as_str() == path)
+            .map(|(_, _, body)| body.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        of("POST", "/repos/acme/web/git/refs"),
+        [json!({ "ref": format!("refs/heads/{BRANCH}"), "sha": "base-sha" })]
+    );
+    // The file as it was before the commit, in one blob.
+    let blobs = of("POST", "/repos/acme/web/git/blobs");
+    assert_eq!(blobs.len(), 1, "{blobs:?}");
+    let written = base64::Engine::decode(
+        &base64::engine::general_purpose::STANDARD,
+        blobs[0]["content"].as_str().unwrap_or_default(),
+    )?;
+    assert_eq!(String::from_utf8(written)?, "const total = cart.sum();\n");
+    assert_eq!(
+        of("POST", "/repos/acme/web/git/trees"),
+        [json!({
+            "base_tree": "base-tree",
+            "tree": [{ "path": "src/cart.ts", "mode": "100644", "type": "blob", "sha": "blob-reverted" }],
+        })]
+    );
+    assert_eq!(
+        of("POST", "/repos/acme/web/git/commits"),
+        [json!({
+            "message": format!("Revert \"Fix the checkout crash\" (#42)\n\nThis reverts commit {MERGED_FIX_SHA}."),
+            "tree": "tree-reverted",
+            "parents": ["base-sha"],
+        })]
+    );
+    assert_eq!(
+        of("PATCH", &format!("/repos/acme/web/git/refs/heads/{BRANCH}")),
+        [json!({ "sha": "commit-reverted", "force": false })]
+    );
+    let opened = of("POST", "/repos/acme/web/pulls");
+    assert_eq!(opened.len(), 1, "{opened:?}");
+    assert_eq!(opened[0]["base"], json!("main"));
+    assert_eq!(opened[0]["head"], json!(BRANCH));
+    assert_eq!(
+        opened[0]["title"],
+        json!("Revert \"Fix the checkout crash\" (#42)")
+    );
+    let description = opened[0]["body"].as_str().unwrap_or_default();
+    assert!(
+        description.starts_with(&format!(
+            "### OneUptime: Revert regressed pull request #42\n\nReverts commit `{MERGED_FIX_SHA}` after production verification marked the merged fix as regressed.\n\nOriginal pull request: [#42](https://github.com/acme/web/pull/42)\n\n**Why this revert was opened**\n- **Deployed version:** `3.1.0`\n- **Production verdict:** It happened 18 times since the deploy"
+        )),
+        "{description}"
+    );
+    assert!(
+        !description.contains("glpat-secret1234567890"),
+        "{description}"
+    );
+    // A fix of no run links to no task, and a private repository's notice says nothing more.
+    assert!(!description.contains("<sub>"), "{description}");
+    // The fix keeps the pull request opened, beside what its checks measured.
+    let baseline: Value = sqlx::query_scalar(
+        r#"SELECT "productionBaseline" FROM "AIAgentTaskPullRequest" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(PULL_REQUEST)
+    .fetch_one(&h.pool)
+    .await?;
+    assert_eq!(baseline["exception"], json!({ "baselineOccurrences": 40 }));
+    assert_eq!(baseline["revert"]["mode"], json!("Opened"));
+    assert_eq!(baseline["revert"]["branchName"], json!(BRANCH));
+    assert_eq!(
+        baseline["revert"]["pullRequestUrl"],
+        json!("https://github.com/acme/web/pull/77")
+    );
+    assert_eq!(baseline["revert"]["pullRequestNumber"], json!(77));
+    assert_eq!(baseline["revert"]["commitSha"], json!("commit-reverted"));
+    assert_eq!(baseline["revert"]["triggeredByUserId"], json!(OWNER));
+
+    // Clicked again: the same pull request, and nothing written.
+    let writes_before = github.sent.lock().len();
+    let (status, body) = h.post(path, &h.owner, asked).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["alreadyExisted"], json!(true));
+    assert_eq!(
+        body["pullRequestUrl"],
+        json!("https://github.com/acme/web/pull/77")
+    );
+    assert_eq!(github.sent.lock().len(), writes_before);
+    Ok(())
+}
+
+/// The token the GitLab and Forgejo here take, built when the test runs.
+fn code_host_token() -> String {
+    ["glpat", "revert", "token", "2468"].join("-")
+}
+
+/// The commit the merged fix's file was last changed by, as GitLab names it.
+const FIX_FILE_LAST_COMMIT: &str = "9f8e7d6c5b4a39281706f5e4d3c2b1a098765432";
+
+/// The commit OneUptime's revert is made as.
+const REVERT_COMMIT_SHA: &str = "abcdefabcdefabcdefabcdefabcdefabcdefabcd";
+
+/// A GitLab and a Forgejo on one port, each with the repository acme/shop: the merged fix's
+/// commit, its file `src/cart.ts` before and after it and on `main`, branches made, a commit of
+/// whole files and a merge or pull request opened - and every write kept.
+#[derive(Clone, Default)]
+struct FakeCodeHost {
+    writes: Arc<parking_lot::Mutex<Vec<(String, String, Value)>>>,
+}
+
+impl FakeCodeHost {
+    async fn serve(&self) -> Result<String, Box<dyn std::error::Error>> {
+        async fn answer(
+            axum::extract::State(host): axum::extract::State<FakeCodeHost>,
+            method: Method,
+            uri: axum::http::Uri,
+            headers: HeaderMap,
+            body: axum::body::Bytes,
+        ) -> (StatusCode, axum::Json<Value>) {
+            let header = |name: &str| {
+                headers
+                    .get(name)
+                    .and_then(|value| value.to_str().ok())
+                    .unwrap_or_default()
+                    .to_string()
+            };
+            if header("private-token") != code_host_token()
+                && header("authorization") != format!("token {}", code_host_token())
+            {
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    axum::Json(json!({ "message": "401 Unauthorized" })),
+                );
+            }
+            let base = format!("http://{}", header("host"));
+            let asked = uri
+                .path_and_query()
+                .map_or("", |asked| asked.as_str())
+                .replace("%7E", "~");
+            let file = |content: &str, blob: &str, last: &str| {
+                json!({
+                    "type": "file", "encoding": "base64", "blob_id": blob, "sha": blob,
+                    "last_commit_id": last,
+                    "content": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, content),
+                })
+            };
+            let merged = file(
+                "const total = cart.sum() ?? 0;\n",
+                "blob-merged",
+                MERGED_FIX_SHA,
+            );
+            let before = file(
+                "const total = cart.sum();\n",
+                "blob-before",
+                FIX_FILE_LAST_COMMIT,
+            );
+            let gitlab_file = "/api/v4/projects/101/repository/files/src%2Fcart.ts?ref=";
+            let forgejo_file = "/api/v1/repos/acme/shop/contents/src/cart.ts?ref=";
+            let file_at = |reference: &str| {
+                if reference == format!("{MERGED_FIX_SHA}~1") {
+                    Some(before.clone())
+                } else if reference == MERGED_FIX_SHA
+                    || reference == "main"
+                    || reference.starts_with("oneuptime-revert-")
+                {
+                    Some(merged.clone())
+                } else {
+                    None
+                }
+            };
+            if matches!(method, Method::POST) {
+                host.writes.lock().push((
+                    method.to_string(),
+                    asked.clone(),
+                    serde_json::from_slice(&body).unwrap_or(Value::Null),
+                ));
+            }
+            let found = match (method.as_str(), asked.as_str()) {
+                // GitLab.
+                ("GET", "/api/v4/projects/101") => Some(json!({
+                    "id": 101, "path": "shop", "path_with_namespace": "acme/shop",
+                    "namespace": { "full_path": "acme" }, "default_branch": "main",
+                    "visibility": "private", "web_url": format!("{base}/acme/shop"),
+                })),
+                ("GET", path)
+                    if path
+                        == format!("/api/v4/projects/101/repository/commits/{MERGED_FIX_SHA}") =>
+                {
+                    Some(json!({
+                        "id": MERGED_FIX_SHA, "title": "Fix the checkout crash",
+                        "message": "Fix the checkout crash\n\nSee merge request acme/shop!42",
+                        "author_name": "Ada",
+                    }))
+                }
+                ("GET", path)
+                    if path.starts_with(&format!(
+                        "/api/v4/projects/101/repository/commits/{MERGED_FIX_SHA}/diff"
+                    )) =>
+                {
+                    Some(json!([{
+                        "old_path": "src/cart.ts", "new_path": "src/cart.ts",
+                        "diff": "@@ -1 +1 @@\n-const total = cart.sum();\n+const total = cart.sum() ?? 0;\n",
+                    }]))
+                }
+                ("GET", "/api/v4/projects/101/repository/branches/main") => Some(json!({
+                    "name": "main", "commit": { "id": FIX_FILE_LAST_COMMIT }, "protected": true,
+                })),
+                ("GET", path) if path.starts_with(gitlab_file) => {
+                    file_at(&path[gitlab_file.len()..])
+                }
+                ("POST", "/api/v4/projects/101/repository/branches") => {
+                    Some(json!({ "name": "made" }))
+                }
+                ("POST", "/api/v4/projects/101/repository/commits") => Some(json!({
+                    "id": REVERT_COMMIT_SHA,
+                    "web_url": format!("{base}/acme/shop/-/commit/{REVERT_COMMIT_SHA}"),
+                })),
+                ("POST", "/api/v4/projects/101/merge_requests") => Some(json!({
+                    "id": 5077, "iid": 77, "state": "opened",
+                    "web_url": format!("{base}/acme/shop/-/merge_requests/77"),
+                })),
+                // Forgejo.
+                ("GET", "/api/v1/repos/acme/shop") => Some(json!({
+                    "id": 7, "name": "shop", "full_name": "acme/shop",
+                    "owner": { "login": "acme", "visibility": "public" },
+                    "default_branch": "main", "private": true,
+                    "permissions": { "push": true },
+                })),
+                ("GET", path)
+                    if path.starts_with(&format!(
+                        "/api/v1/repos/acme/shop/git/commits/{MERGED_FIX_SHA}?"
+                    )) =>
+                {
+                    Some(json!({
+                        "sha": MERGED_FIX_SHA,
+                        "commit": { "message": "Fix the checkout crash (#42)", "author": { "name": "Ada" } },
+                        "files": [{ "filename": "src/cart.ts", "status": "modified" }],
+                    }))
+                }
+                ("GET", "/api/v1/repos/acme/shop/branches/main") => Some(json!({
+                    "name": "main", "commit": { "id": FIX_FILE_LAST_COMMIT }, "protected": false,
+                })),
+                ("GET", path) if path.starts_with(forgejo_file) => {
+                    file_at(&path[forgejo_file.len()..])
+                }
+                ("POST", "/api/v1/repos/acme/shop/branches") => Some(json!({ "name": "made" })),
+                ("POST", "/api/v1/repos/acme/shop/contents") => Some(json!({
+                    "commit": {
+                        "sha": REVERT_COMMIT_SHA,
+                        "html_url": format!("{base}/acme/shop/commit/{REVERT_COMMIT_SHA}"),
+                    },
+                })),
+                ("POST", "/api/v1/repos/acme/shop/pulls") => Some(json!({
+                    "id": 9077, "number": 77, "state": "open",
+                    "html_url": format!("{base}/acme/shop/pulls/77"),
+                })),
+                _ => None,
+            };
+            match found {
+                Some(found) if method == Method::POST => (StatusCode::CREATED, axum::Json(found)),
+                Some(found) => (StatusCode::OK, axum::Json(found)),
+                None => (
+                    StatusCode::NOT_FOUND,
+                    axum::Json(json!({ "message": "404 Not Found" })),
+                ),
+            }
+        }
+        let router = Router::new().fallback(answer).with_state(self.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let address = listener.local_addr()?;
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        Ok(format!("http://{address}"))
+    }
+
+    /// What was posted to `path`.
+    fn posted(&self, path: &str) -> Vec<Value> {
+        self.writes
+            .lock()
+            .iter()
+            .filter(|(_, asked, _)| asked == path)
+            .map(|(_, _, body)| body.clone())
+            .collect()
+    }
+}
+
+/// A regressed fix on GitLab and on Forgejo whose merge commit only modified a file nobody changed
+/// since is reverted through the host's API at once, through the repository's connection, with no
+/// Runner: a branch of its own made from `main`, one commit writing the file back as it was before
+/// the commit - held on GitLab to the last commit that changed it, on Forgejo to its blob - and
+/// the merge or pull request opened, telling what production showed, the repository being
+/// private.
+#[tokio::test]
+async fn a_small_regressed_fix_on_gitlab_or_forgejo_is_reverted_through_its_api_with_no_runner(
+) -> TestResult {
+    use base64::Engine as _;
+    const BRANCH: &str = "oneuptime-revert-pr-42-1a2b3c4";
+    let host = FakeCodeHost::default();
+    let base = host.serve().await?;
+    let h = ou_testkit::or_skip!(
+        harness_with(|state, service, _| state
+            .with_code_hosts(ou_ai::code_fix::pull_request_opener::CodeHosts::new(
+                service,
+                Arc::new(ou_code_host::hosts::http::UnguardedTransportForTests),
+            ))
+            .with_dashboard_url("https://oneuptime.example/dashboard"))
+        .await?
+    );
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(h.pool.clone(), None)),
+        PgServiceConfig::default(),
+    );
+    let table = ou_db_pg::metadata::find_table("CodeRepositoryConnection").ok_or("no table")?;
+    for (provider, pull_request, before_content) in [
+        (
+            "GitLab",
+            "c0de1000-0000-4000-8000-0000000000f6",
+            "const total = cart.sum();\n",
+        ),
+        (
+            "Forgejo",
+            "c0de1000-0000-4000-8000-0000000000f7",
+            "const total = cart.sum();\n",
+        ),
+    ] {
+        let (connection, repository) = (Uuid::new_v4(), Uuid::new_v4());
+        service
+            .create(
+                table,
+                json!({
+                    "_id": connection.to_string(),
+                    "projectId": PROJ,
+                    "provider": provider,
+                    "hostUrl": base,
+                    "accountLogin": "oneuptime-bot",
+                    "credentials": json!({ "token": code_host_token(), "username": "oneuptime-bot" }).to_string(),
+                    "isReachableFromServer": true,
+                })
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+                &InteractionProps::root(),
+                Vec::new(),
+            )
+            .await?;
+        sqlx::query(
+            r#"INSERT INTO "CodeRepository" ("_id", "version", "projectId", "name", "slug",
+                   "repositoryHostedAt", "organizationName", "repositoryName", "mainBranchName",
+                   "codeRepositoryConnectionId", "repositoryUrl", "gitLabProjectId", "runnerId")
+               VALUES ($1, 1, $2::uuid, 'shop', $3, $4, 'acme', 'shop', 'main', $5, $6, $7, $8::uuid)"#,
+        )
+        .bind(repository)
+        .bind(PROJ)
+        .bind(format!("shop-{repository}"))
+        .bind(provider)
+        .bind(connection)
+        .bind(format!("{base}/acme/shop"))
+        .bind((provider == "GitLab").then_some("101"))
+        .bind(RUNNER)
+        .execute(&h.pool)
+        .await?;
+        let (term_url, mark) = if provider == "GitLab" {
+            (format!("{base}/acme/shop/-/merge_requests"), "!")
+        } else {
+            (format!("{base}/acme/shop/pulls"), "#")
+        };
+        sqlx::query(
+            r#"INSERT INTO "AIAgentTaskPullRequest" ("_id", "version", "projectId", "codeRepositoryId",
+                   "title", "pullRequestUrl", "pullRequestNumber", "pullRequestState", "mergeCommitSha",
+                   "baseRefName", "productionCheck", "productionStatus", "productionSummary",
+                   "deployedVersion")
+               VALUES ($1::uuid, 1, $2::uuid, $3, 'Fix the checkout crash', $4, 42, 'merged', $5,
+                   'main', 'Exception', 'Regressed', 'It happened 18 times since the deploy', '3.1.0')"#,
+        )
+        .bind(pull_request)
+        .bind(PROJ)
+        .bind(repository)
+        .bind(format!("{term_url}/42"))
+        .bind(MERGED_FIX_SHA)
+        .execute(&h.pool)
+        .await?;
+        let runs_before = h.count_runs().await?;
+
+        let (status, body) = h
+            .post(
+                "/ai-agent-task-pull-request/revert-pull-request",
+                &h.owner,
+                json!({ "pullRequestId": pull_request }),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{provider}: {body}");
+        assert_eq!(
+            body,
+            json!({
+                "mode": "Opened",
+                "alreadyExisted": false,
+                "branchName": BRANCH,
+                "pullRequestUrl": format!("{term_url}/77"),
+                "pullRequestNumber": 77,
+                "commitSha": REVERT_COMMIT_SHA,
+            }),
+            "{provider}"
+        );
+        // No task was started: nothing for a Runner to do.
+        assert_eq!(h.count_runs().await?, runs_before, "{provider}");
+        let title = format!("Revert \"Fix the checkout crash\" ({mark}42)");
+        let message = format!("{title}\n\nThis reverts commit {MERGED_FIX_SHA}.");
+        let content = base64::engine::general_purpose::STANDARD.encode(before_content);
+        let (opened, description) = if provider == "GitLab" {
+            assert_eq!(
+                host.posted("/api/v4/projects/101/repository/branches"),
+                [json!({ "branch": BRANCH, "ref": "main" })]
+            );
+            // Held to the last commit that changed the file, as it was read on the new branch.
+            assert_eq!(
+                host.posted("/api/v4/projects/101/repository/commits"),
+                [json!({
+                    "branch": BRANCH,
+                    "commit_message": message,
+                    "actions": [{
+                        "action": "update", "file_path": "src/cart.ts", "content": content,
+                        "encoding": "base64", "last_commit_id": MERGED_FIX_SHA,
+                    }],
+                })]
+            );
+            let opened = host.posted("/api/v4/projects/101/merge_requests");
+            assert_eq!(opened.len(), 1, "{opened:?}");
+            assert_eq!(opened[0]["source_branch"], json!(BRANCH));
+            assert_eq!(opened[0]["target_branch"], json!("main"));
+            let description = opened[0]["description"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            (opened[0].clone(), description)
+        } else {
+            assert_eq!(
+                host.posted("/api/v1/repos/acme/shop/branches"),
+                [
+                    json!({ "new_branch_name": BRANCH, "old_ref_name": "main", "old_branch_name": "main" })
+                ]
+            );
+            // Held to the blob it replaces, as it was read on the new branch.
+            assert_eq!(
+                host.posted("/api/v1/repos/acme/shop/contents"),
+                [json!({
+                    "branch": BRANCH,
+                    "message": message,
+                    "files": [{
+                        "operation": "update", "path": "src/cart.ts", "content": content,
+                        "sha": "blob-merged",
+                    }],
+                })]
+            );
+            let opened = host.posted("/api/v1/repos/acme/shop/pulls");
+            assert_eq!(opened.len(), 1, "{opened:?}");
+            assert_eq!(opened[0]["head"], json!(BRANCH));
+            assert_eq!(opened[0]["base"], json!("main"));
+            let description = opened[0]["body"].as_str().unwrap_or_default().to_string();
+            (opened[0].clone(), description)
+        };
+        assert_eq!(opened["title"], json!(title), "{provider}");
+        // A link's text that starts with "!" keeps it as text, not an image's mark.
+        let (term, link_label) = if provider == "GitLab" {
+            ("merge request", "\\!42")
+        } else {
+            ("pull request", "#42")
+        };
+        assert!(
+            description.starts_with(&format!(
+                "### OneUptime: Revert regressed {term} {mark}42\n\nReverts commit `{MERGED_FIX_SHA}` after production verification marked the merged fix as regressed.\n\nOriginal {term}: [{link_label}]({term_url}/42)\n\n**Why this revert was opened**\n- **Deployed version:** `3.1.0`\n- **Production verdict:** It happened 18 times since the deploy"
+            )),
+            "{provider}: {description}"
+        );
+        // The fix keeps the revert, and a second click answers it again.
+        let baseline: Value = sqlx::query_scalar(
+            r#"SELECT "productionBaseline" FROM "AIAgentTaskPullRequest" WHERE "_id" = $1::uuid"#,
+        )
+        .bind(pull_request)
+        .fetch_one(&h.pool)
+        .await?;
+        assert_eq!(baseline["revert"]["mode"], json!("Opened"), "{provider}");
+        assert_eq!(
+            baseline["revert"]["branchName"],
+            json!(BRANCH),
+            "{provider}"
+        );
+        assert_eq!(
+            baseline["revert"]["pullRequestUrl"],
+            json!(format!("{term_url}/77")),
+            "{provider}"
+        );
+        assert_eq!(
+            baseline["revert"]["commitSha"],
+            json!(REVERT_COMMIT_SHA),
+            "{provider}"
+        );
+        let writes_before = host.writes.lock().len();
+        let (status, again) = h
+            .post(
+                "/ai-agent-task-pull-request/revert-pull-request",
+                &h.owner,
+                json!({ "pullRequestId": pull_request }),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{provider}: {again}");
+        assert_eq!(again["alreadyExisted"], json!(true), "{provider}");
+        assert_eq!(host.writes.lock().len(), writes_before, "{provider}");
+    }
     Ok(())
 }

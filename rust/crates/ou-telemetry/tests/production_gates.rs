@@ -533,7 +533,6 @@ async fn valkey_queue_shedder_and_clickhouse_backpressure_integration() -> TestR
             retry_after_seconds: 30,
             refresh_interval: Duration::from_secs(10),
             stale_after: Duration::from_secs(60),
-            shed_on_clickhouse_backpressure: true,
             ..QueueShedderSettings::default()
         },
     );
@@ -594,12 +593,12 @@ async fn valkey_queue_shedder_and_clickhouse_backpressure_integration() -> TestR
     let ttl: i64 = client.ttl(TELEMETRY_INSERT_BACKPRESSURE_KEY).await?;
     assert!(ttl > 60 && ttl <= 120, "unexpected backpressure TTL: {ttl}");
 
-    // Shedder sees active ClickHouse backpressure on refresh and sheds bulk signals when enabled.
+    // The shedder refuses nothing for it, as Node's never did: OneUptime
+    // Health says ClickHouse pushes back (clickhouse-insert-backpressure).
     shedder.refresh().await;
-    assert!(shedder.is_clickhouse_backpressure_active());
     assert!(shedder
         .check_shed(&project_b, BudgetSignal::Metrics)
-        .is_some());
+        .is_none());
 
     // Throttle prevents immediate rewrite within 10s.
     assert!(!bp.record().await);

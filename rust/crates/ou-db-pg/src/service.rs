@@ -4,6 +4,7 @@
 //! (`read_replica`), async `PgHooks` (and the `ModelHooks` of `hooks`), and Audit / Workflow / Realtime emitters.
 
 use crate::access_changes::{AccessChange, AccessChangeAnnouncer, AccessChangeRelay};
+use crate::creator_owner::is_owned_by_creator_first;
 use crate::encrypted_json::{decrypt_json, encrypt_json, encrypted_fields, is_encrypted_json};
 use crate::file_references;
 use crate::heap_future::boxed;
@@ -19,7 +20,7 @@ use crate::metadata::{
     target_table_of, ListOrderSpec, OwnerTableRegistry,
 };
 use crate::project_references::{self, refusal_message};
-use crate::props::{DatabaseRequestType, DbError, InteractionProps};
+use crate::props::{DatabaseRequestType, DbError, InteractionProps, TakenBy};
 use crate::query::{
     compile_capped_count, compile_count_by_group, compile_delete, compile_insert,
     compile_m2m_batch_read, compile_paged_find_with_sort_keys, compile_update, decode_bytea_value,
@@ -40,11 +41,12 @@ use crate::record_privacy::{
 use crate::related_columns::filter_conditions;
 use crate::relation_id;
 use crate::rule_emptied_limits;
-use crate::session_audit::SessionAuditEvent;
+use crate::session_audit::{SessionAuditEvent, SignInFailureAuditEvent};
 use crate::table_permission::column_write_refusal;
 use crate::unique_constraints::{
-    normalize_unique_name_key, unique_column_by_specs, unique_columns_together_specs,
-    unique_when_required_spec, UniqueColumnBySpec,
+    is_numbers_taken_name, normalize_unique_name_key, numbered_name, unique_column_by_specs,
+    unique_columns_together_specs, unique_when_required_spec, UniqueColumnBySpec,
+    FREE_NAME_ATTEMPTS,
 };
 use async_trait::async_trait;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, SecondsFormat, Utc};
@@ -424,6 +426,7 @@ impl PostgresErrorTranslator {
                 key_columns,
                 constraint,
                 field: None,
+                taken_by: None,
             });
         }
         let fields = key_columns
@@ -442,6 +445,7 @@ impl PostgresErrorTranslator {
                 message,
                 key_columns,
                 constraint,
+                taken_by: None,
             });
         }
         // Any other value, naming the field when the index holds one beside the project.
@@ -455,6 +459,7 @@ impl PostgresErrorTranslator {
             key_columns,
             constraint,
             field,
+            taken_by: None,
         })
     }
 
@@ -1009,6 +1014,12 @@ pub trait AuditEmitter: Send + Sync {
     /// log says where.
     async fn record_sign_in_settings_cleared(&self, _events: &[SignInSettingsClearedAudit]) {}
 
+    /// Records failed sign-ins to existing accounts in every project each account's person is a
+    /// member of (`AuditLogService.recordSignInFailures`, issue #6788). Nowhere, unless an
+    /// edition with an audit log says where. Never fails: an entry that cannot be written is
+    /// logged.
+    async fn record_sign_in_failures(&self, _events: Vec<SignInFailureAuditEvent>) {}
+
     /// Records an Update a write OneUptime made for a person round the database's hooks - a
     /// merge of exceptions, written with raw SQL - once it has committed (Node's
     /// `AuditLogService.recordUpdate`): each column `after` holds, from its value in `before` to
@@ -1041,6 +1052,7 @@ pub struct AuditUpdate {
 pub struct RecordingAuditEmitter {
     events: Mutex<Vec<AuditEvent>>,
     session_events: Mutex<Vec<SessionAuditEvent>>,
+    sign_in_failures: Mutex<Vec<SignInFailureAuditEvent>>,
     updates: Mutex<Vec<AuditUpdate>>,
 }
 
@@ -1053,6 +1065,11 @@ impl RecordingAuditEmitter {
     /// Returns a snapshot of every session event recorded.
     pub fn session_events(&self) -> Vec<SessionAuditEvent> {
         self.session_events.lock().clone()
+    }
+
+    /// Returns a snapshot of every failed sign-in recorded.
+    pub fn sign_in_failures(&self) -> Vec<SignInFailureAuditEvent> {
+        self.sign_in_failures.lock().clone()
     }
 
     /// Returns a snapshot of every Update recorded with its columns.
@@ -1069,6 +1086,10 @@ impl AuditEmitter for RecordingAuditEmitter {
 
     async fn record_session_events(&self, events: Vec<SessionAuditEvent>) {
         self.session_events.lock().extend(events);
+    }
+
+    async fn record_sign_in_failures(&self, events: Vec<SignInFailureAuditEvent>) {
+        self.sign_in_failures.lock().extend(events);
     }
 
     async fn record_update(&self, update: AuditUpdate) {
@@ -1203,10 +1224,10 @@ pub struct RealtimeEvent {
     pub tenant_id: Option<String>,
 }
 
-/// What a realtime emitter decided, before a delete's `DELETE` ran, about who may hear of it
-/// (Node's `Realtime.snapshotReadAccess`): opaque to `PgService`, which hands it back with the
-/// delete's events. The emitter downcasts it to its own type.
-pub type RealtimeDeleteDecision = Arc<dyn std::any::Any + Send + Sync>;
+/// What a realtime emitter decided, before a write ran, about who may hear of it (Node's
+/// `Realtime.snapshotReadAccess`): opaque to `PgService`, which hands it back with the write's
+/// events. The emitter downcasts it to its own type.
+pub type RealtimeWriteDecision = Arc<dyn std::any::Any + Send + Sync>;
 
 /// Async realtime event emitter trait.
 #[async_trait]
@@ -1225,7 +1246,7 @@ pub trait RealtimeEventEmitter: Send + Sync {
         table: &'static PgTableDescriptor,
         rows: &[PgRow],
         props: &InteractionProps,
-    ) -> Option<RealtimeDeleteDecision> {
+    ) -> Option<RealtimeWriteDecision> {
         let _ = (table, rows, props);
         None
     }
@@ -1236,7 +1257,36 @@ pub trait RealtimeEventEmitter: Send + Sync {
     async fn emit_realtime_delete(
         &self,
         event: RealtimeEvent,
-        decision: Option<RealtimeDeleteDecision>,
+        decision: Option<RealtimeWriteDecision>,
+    ) {
+        let _ = decision;
+        self.emit_realtime(event).await;
+    }
+
+    /// Node's `getRealtimeAccessBeforeUpdate`: asked by an update before its `UPDATE`, with the
+    /// rows it is about to change by project (`ids_by_tenant`) and the columns it writes
+    /// (`written`). An emitter that tells the update decides who among
+    /// the pages listening could read the rows before it - when the write names a column some
+    /// read of the table may be narrowed by ([`crate::read_narrowing`]), as it may then take a
+    /// row away from someone. What it decides comes back with each of the update's events
+    /// (`emit_realtime_update`). The update waits for it: an emitter bounds it itself, as Node's
+    /// `BEFORE_WRITE_DECISION_TIMEOUT_IN_MS` does. By default nothing is decided.
+    async fn decide_before_update(
+        &self,
+        table: &'static PgTableDescriptor,
+        ids_by_tenant: &[(String, Vec<String>)],
+        written: &[String],
+    ) -> Option<RealtimeWriteDecision> {
+        let _ = (table, ids_by_tenant, written);
+        None
+    }
+
+    /// An update's event, one per row it changed, with what `decide_before_update` decided for
+    /// the update. By default it is told as any other event (`emit_realtime`).
+    async fn emit_realtime_update(
+        &self,
+        event: RealtimeEvent,
+        decision: Option<RealtimeWriteDecision>,
     ) {
         let _ = decision;
         self.emit_realtime(event).await;
@@ -4679,8 +4729,14 @@ impl PgService {
         }
 
         // Enforce @UniqueColumnBy, @UniqueColumnsTogether, and Project.requireUniqueNames
-        // (#14405 Finding 1).
+        // (#14405 Finding 1). A name OneUptime picked for the person is numbered first, when
+        // it is taken (`RequiredUniqueNames`, `numbersTakenName`).
         if !on_create.create_by.props.ignore_hooks {
+            if is_numbers_taken_name(&on_create.create_by.misc_data_props) {
+                let props = on_create.create_by.props.clone();
+                let data = &mut on_create.create_by.data;
+                boxed(|| self.number_taken_name(table, data, &props, None)).await?;
+            }
             boxed(|| {
                 self.check_unique_constraints_for_row(
                     table,
@@ -4695,6 +4751,10 @@ impl PgService {
 
         // UserAttribution, stamped once the record's checks have passed
         let props = on_create.create_by.props.clone();
+        // Node's `isOwnedByCreatorFirst`: a create the caller's permission let through only as one
+        // they will own, of a kind with owner rows of its own, makes them its owner before
+        // anything else happens to it, or is undone (`creator_owner`).
+        let is_owned_by_creator_first = is_owned_by_creator_first(table, &props);
         self.stamp_attribution(table, &mut on_create.create_by.data, &props, true);
         let _ = self.stamp_switch_attribution(table, &mut on_create.create_by.data, &props);
 
@@ -4762,6 +4822,12 @@ impl PgService {
         // Hold `RecordsBeingCreated` until after `on-create` workflow emission so updates
         // performed inside `on_create_success` mark `is_part_of_create = true` (#14146).
         let _creating_guard = CreateInProgressGuard::start(table.table_name, &record_id);
+        // Its creator's own, before anything else: or the create is undone (Node's
+        // `makeCreatorOwnerOrUndo`).
+        if is_owned_by_creator_first {
+            boxed(|| self.make_creator_owner_or_undo(table, record_id_uuid, &persisted, &props))
+                .await?;
+        }
         let tenant_id = Self::event_tenant_id(table, &persisted, &props);
         // Best-effort ShownImages + PublishedImages (`#14421` Finding 7) and
         // ProjectUsageChanged on first product record (`#14486` Finding 8).
@@ -4800,6 +4866,11 @@ impl PgService {
                     return Err(error);
                 }
             }
+        }
+        // Node's `autoOwnerOnCreate`: its creator one of its owners, once its hooks are done,
+        // best effort (a create its owning relied on made them one already, above).
+        if !props.ignore_hooks && !is_owned_by_creator_first {
+            boxed(|| self.auto_owner_on_create(table, record_id_uuid, &persisted, &props)).await;
         }
         let starts_workflows = table.workflow_create && on_create.starts_workflows;
         boxed(|| {
@@ -5281,6 +5352,34 @@ impl PgService {
     }
 
     /// Fetches a single record by primary key `_id` (falling back from replica to primary if absent).
+    /// `NameTakenBy.getHolder`: who holds a taken name or value - whether it is archived - with
+    /// its id where `props` may read it (`mayRead`: OneUptime itself may; anyone else when a read
+    /// of the record by its id, with their own props, finds it). A holder that cannot be read is
+    /// never named.
+    pub async fn taken_by(
+        &self,
+        table: &'static PgTableDescriptor,
+        id: Option<&str>,
+        is_archived: bool,
+        props: &InteractionProps,
+    ) -> TakenBy {
+        let readable = match id.and_then(|id| Uuid::parse_str(id).ok()) {
+            None => false,
+            Some(_) if props.is_root => true,
+            Some(uuid) => {
+                let select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
+                matches!(
+                    self.find_one_by_id(table, uuid, Some(&select), props).await,
+                    Ok(Some(_))
+                )
+            }
+        };
+        TakenBy {
+            is_archived,
+            id: id.filter(|_| readable).map(str::to_string),
+        }
+    }
+
     pub async fn find_one_by_id(
         &self,
         table: &'static PgTableDescriptor,
@@ -5921,6 +6020,16 @@ impl PgService {
         }
 
         let branches = narrowed(branches, &on_update.update_by.narrowed_by);
+        // A record OneUptime renames for the person takes the next free numbered name when its
+        // own is taken (`RequiredUniqueNames.holdNameOnUpdate`, `numbersTakenName`).
+        if let Some(row_id) = single_pk_lookup_id(&branches)
+            .filter(|_| is_numbers_taken_name(&on_update.update_by.misc_data_props))
+            .filter(|_| !on_update.update_by.props.ignore_hooks)
+        {
+            let props = on_update.update_by.props.clone();
+            let data = &mut on_update.update_by.data;
+            boxed(|| self.number_taken_name(table, data, &props, Some(row_id))).await?;
+        }
         let updated_ids =
             boxed(|| self.write_update(table, &branches, &on_update.update_by, statement)).await?;
 
@@ -6028,6 +6137,10 @@ impl PgService {
             .mark_write(props, table.table_name, &[])
             .await;
         let record_tenants = self.tenants_of_ids(table, &update_row_ids).await;
+        // Who could read the rows before the write, while they still read as they were: an
+        // update may take one away from someone, whose open page is then told too.
+        let readers_before =
+            boxed(|| self.decide_realtime_before_update(table, &update_row_ids, update_by)).await;
         type RowChangeReport = (Uuid, Option<(PgRow, Option<String>, WorkflowUpdateMeta)>);
         let mut updated_ids = Vec::with_capacity(rows.len());
         let mut row_change_reports: Vec<RowChangeReport> = Vec::with_capacity(rows.len());
@@ -6173,8 +6286,15 @@ impl PgService {
                     .await;
                 }
             }
-            boxed(|| self.emit_realtime(table, DatabaseRequestType::Update, &record_id, tenant_id))
-                .await;
+            boxed(|| {
+                self.emit_realtime_with(
+                    table,
+                    (DatabaseRequestType::Update, readers_before.clone()),
+                    &record_id,
+                    tenant_id,
+                )
+            })
+            .await;
         }
         Ok(updated_ids)
     }
@@ -6399,6 +6519,14 @@ impl PgService {
             .snapshot_published_images_before_delete(table, &ids)
             .await;
 
+        // Who could read the rows before they are gone (Node's `getRealtimeAccessBeforeDelete`):
+        // once deleted, no read finds them, so a page is told of the delete on that account.
+        let readers_before = if hard_delete {
+            None
+        } else {
+            boxed(|| self.decide_realtime_before_delete(table, &ids, &pre_delete_snapshots, props))
+                .await
+        };
         let compiled = compile_delete(table, &branches, hard_delete, props)?;
         // A rule limited to these rows alone is switched off first, with a note of why, and put
         // back if the DELETE fails: the database takes a deleted row out of every rule's list,
@@ -6472,7 +6600,7 @@ impl PgService {
                 self.emit_post_write_events(
                     table,
                     (DatabaseRequestType::Delete, table.workflow_delete),
-                    &id.to_string(),
+                    (&id.to_string(), readers_before.clone()),
                     &snapshot,
                     props,
                 )
@@ -7138,7 +7266,7 @@ impl PgService {
                 scope_vals.push((scope_col, val));
             }
 
-            if let Some(archived_conflict) = self
+            if let Some((archived_conflict, holder_id)) = self
                 .find_unique_column_conflict(
                     table,
                     spec.column,
@@ -7163,6 +7291,10 @@ impl PgService {
                         message: msg,
                         key_columns: vec![spec.column.to_string()],
                         constraint: None,
+                        taken_by: Some(Box::new(
+                            self.taken_by(table, holder_id.as_deref(), archived_conflict, props)
+                                .await,
+                        )),
                     });
                 }
                 let msg = if archived_conflict {
@@ -7178,6 +7310,10 @@ impl PgService {
                     key_columns: vec![spec.column.to_string()],
                     constraint: None,
                     field: Some(spec.column.to_string()),
+                    taken_by: Some(Box::new(
+                        self.taken_by(table, holder_id.as_deref(), archived_conflict, props)
+                            .await,
+                    )),
                 });
             }
         }
@@ -7225,7 +7361,7 @@ impl PgService {
                     if !norm_key.is_empty()
                         && self.project_requires_unique_names(&project_id).await?
                     {
-                        if let Some(is_archived) = self
+                        if let Some((is_archived, holder_id)) = self
                             .find_required_unique_name_conflict(
                                 table,
                                 req_spec.column,
@@ -7247,6 +7383,10 @@ impl PgService {
                                 message: msg,
                                 key_columns: vec![req_spec.column.to_string()],
                                 constraint: None,
+                                taken_by: Some(Box::new(
+                                    self.taken_by(table, holder_id.as_deref(), is_archived, props)
+                                        .await,
+                                )),
                             });
                         }
                     }
@@ -7407,16 +7547,16 @@ impl PgService {
         scope_vals: &[(&str, Option<String>)],
         exclude_id: Option<Uuid>,
         has_archived: bool,
-    ) -> Result<Option<bool>, DbError> {
+    ) -> Result<Option<(bool, Option<String>)>, DbError> {
         if let Some(pool) = self.executor.primary_pool() {
             let tbl = quote_table_ident(table.table_name)?;
             let col_q = quote_ident(column)?;
             let mut sql = if has_archived {
                 format!(
-                    r#"SELECT COALESCE("isArchived", false) FROM {tbl} WHERE "deletedAt" IS NULL"#
+                    r#"SELECT COALESCE("isArchived", false), "_id"::text FROM {tbl} WHERE "deletedAt" IS NULL"#
                 )
             } else {
-                format!(r#"SELECT false FROM {tbl} WHERE "deletedAt" IS NULL"#)
+                format!(r#"SELECT false, "_id"::text FROM {tbl} WHERE "deletedAt" IS NULL"#)
             };
             let mut binds: Vec<String> = Vec::new();
             let idx = binds.len() + 1;
@@ -7446,7 +7586,7 @@ impl PgService {
                 binds.push(ex.to_string());
             }
             sql.push_str(" ORDER BY 1 ASC LIMIT 1");
-            let mut q = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(sql));
+            let mut q = sqlx::query_as::<_, (bool, String)>(sqlx::AssertSqlSafe(sql));
             for b in binds {
                 q = q.bind(b);
             }
@@ -7454,7 +7594,7 @@ impl PgService {
                 .fetch_optional(pool)
                 .await
                 .map_err(|e| DbError::Database(e.to_string()))?;
-            return Ok(row);
+            return Ok(row.map(|(archived, id)| (archived, Some(id))));
         }
 
         // In-memory fallback
@@ -7489,7 +7629,7 @@ impl PgService {
                 false,
             )
             .await?;
-        let mut saw_archived = false;
+        let mut archived_holder: Option<Option<String>> = None;
         for row in found.rows {
             if let Some(ex) = exclude_id {
                 if row
@@ -7513,13 +7653,14 @@ impl PgService {
                     .get("isArchived")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
+                let id = row.get("_id").and_then(relation_id::read);
                 if !is_arch {
-                    return Ok(Some(false));
+                    return Ok(Some((false, id)));
                 }
-                saw_archived = true;
+                archived_holder.get_or_insert(id);
             }
         }
-        Ok(saw_archived.then_some(true))
+        Ok(archived_holder.map(|id| (true, id)))
     }
 
     async fn has_unique_together_conflict(
@@ -7613,6 +7754,62 @@ impl PgService {
             .unwrap_or(false))
     }
 
+    /// Numbers a name OneUptime picked for the person when another record of its kind in a
+    /// project that requires unique names has it (`RequiredUniqueNames.holdAndRefuseIfTaken`
+    /// with `numbersTakenName`): the name, then "name 2" and on, the first that is free written
+    /// into `data` - up to [`FREE_NAME_ATTEMPTS`] of them. When none is free the name stays, and
+    /// the check that follows refuses it as any taken name is refused. OneUptime's own writes
+    /// are trusted, as the check trusts them.
+    async fn number_taken_name(
+        &self,
+        table: &'static PgTableDescriptor,
+        data: &mut PgRow,
+        props: &InteractionProps,
+        exclude_id: Option<Uuid>,
+    ) -> Result<(), DbError> {
+        let Some(spec) = unique_when_required_spec(table.table_name).filter(|_| !props.is_root)
+        else {
+            return Ok(());
+        };
+        let Some(name) = data.get(spec.column).and_then(unique_scalar_to_string) else {
+            return Ok(());
+        };
+        let project_id =
+            read_unique_scope_value(data, "projectId").or_else(|| props.normalized_tenant_id());
+        let Some(project_id) = project_id.filter(|_| !normalize_unique_name_key(&name).is_empty())
+        else {
+            return Ok(());
+        };
+        if !self.project_requires_unique_names(&project_id).await? {
+            return Ok(());
+        }
+        let max_length = find_column(table, spec.column)
+            .and_then(|column| column.length)
+            .and_then(|length| length.parse::<usize>().ok());
+        let has_archived = find_column(table, "isArchived").is_some();
+        for number in 1..=FREE_NAME_ATTEMPTS {
+            let candidate = numbered_name(&name, number, max_length);
+            let key = normalize_unique_name_key(&candidate);
+            let conflict = self
+                .find_required_unique_name_conflict(
+                    table,
+                    spec.column,
+                    &project_id,
+                    &key,
+                    exclude_id,
+                    has_archived,
+                )
+                .await?;
+            if conflict.is_none() {
+                if number > 1 {
+                    data.insert(spec.column.to_string(), Value::String(candidate));
+                }
+                return Ok(());
+            }
+        }
+        Ok(())
+    }
+
     async fn find_required_unique_name_conflict(
         &self,
         table: &'static PgTableDescriptor,
@@ -7621,20 +7818,20 @@ impl PgService {
         norm_key: &str,
         exclude_id: Option<Uuid>,
         has_archived: bool,
-    ) -> Result<Option<bool>, DbError> {
+    ) -> Result<Option<(bool, Option<String>)>, DbError> {
         if let Some(pool) = self.executor.primary_pool() {
             let tbl = quote_table_ident(table.table_name)?;
             let col_q = quote_ident(column)?;
             let mut sql = if has_archived {
                 format!(
-                    r#"SELECT COALESCE("isArchived", false) FROM {tbl}
+                    r#"SELECT COALESCE("isArchived", false), "_id"::text FROM {tbl}
                        WHERE "deletedAt" IS NULL
                          AND "projectId"::text = $1
                          AND lower(btrim(regexp_replace({col_q}::text, '\s+', ' ', 'g'))) = $2"#
                 )
             } else {
                 format!(
-                    r#"SELECT false FROM {tbl}
+                    r#"SELECT false, "_id"::text FROM {tbl}
                        WHERE "deletedAt" IS NULL
                          AND "projectId"::text = $1
                          AND lower(btrim(regexp_replace({col_q}::text, '\s+', ' ', 'g'))) = $2"#
@@ -7642,13 +7839,13 @@ impl PgService {
             };
             let q = if let Some(ex) = exclude_id {
                 sql.push_str(r#" AND "_id"::text != $3 ORDER BY 1 ASC LIMIT 1"#);
-                sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(sql))
+                sqlx::query_as::<_, (bool, String)>(sqlx::AssertSqlSafe(sql))
                     .bind(project_id)
                     .bind(norm_key)
                     .bind(ex.to_string())
             } else {
                 sql.push_str(" ORDER BY 1 ASC LIMIT 1");
-                sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(sql))
+                sqlx::query_as::<_, (bool, String)>(sqlx::AssertSqlSafe(sql))
                     .bind(project_id)
                     .bind(norm_key)
             };
@@ -7656,7 +7853,7 @@ impl PgService {
                 .fetch_optional(pool)
                 .await
                 .map_err(|e| DbError::Database(e.to_string()))?;
-            return Ok(row);
+            return Ok(row.map(|(archived, id)| (archived, Some(id))));
         }
 
         let mut query = Map::new();
@@ -7675,7 +7872,7 @@ impl PgService {
         let found = self
             .find_by(table, query, Some(&sel), None, 0, 10_000, &root, false)
             .await?;
-        let mut saw_archived = false;
+        let mut archived_holder: Option<Option<String>> = None;
         for row in found.rows {
             if let Some(ex) = exclude_id {
                 if row
@@ -7694,13 +7891,14 @@ impl PgService {
                     .get("isArchived")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
+                let id = row.get("_id").and_then(relation_id::read);
                 if !is_arch {
-                    return Ok(Some(false));
+                    return Ok(Some((false, id)));
                 }
-                saw_archived = true;
+                archived_holder.get_or_insert(id);
             }
         }
-        Ok(saw_archived.then_some(true))
+        Ok(archived_holder.map(|id| (true, id)))
     }
 
     fn protect_write_columns(
@@ -8108,7 +8306,7 @@ impl PgService {
         &self,
         table: &PgTableDescriptor,
         (op, starts_workflows): (DatabaseRequestType, bool),
-        record_id: &str,
+        (record_id, readers_before): (&str, Option<RealtimeWriteDecision>),
         row: &PgRow,
         props: &InteractionProps,
     ) {
@@ -8123,7 +8321,33 @@ impl PgService {
             row,
         )
         .await;
-        self.emit_realtime(table, op, record_id, tenant_id).await;
+        self.emit_realtime_with(table, (op, readers_before), record_id, tenant_id)
+            .await;
+    }
+
+    /// Node's `getRealtimeAccessBeforeDelete`: who could read the rows `ids` before this delete,
+    /// asked of the realtime emitter before the `DELETE`, with each row's project as read before
+    /// it (`snapshots`).
+    async fn decide_realtime_before_delete(
+        &self,
+        table: &'static PgTableDescriptor,
+        ids: &[Uuid],
+        snapshots: &HashMap<Uuid, PgRow>,
+        props: &InteractionProps,
+    ) -> Option<RealtimeWriteDecision> {
+        let rt = self.config.realtime_emitter.as_ref()?;
+        if ids.is_empty() {
+            return None;
+        }
+        let rows: Vec<PgRow> = ids
+            .iter()
+            .map(|id| {
+                let mut row = snapshots.get(id).cloned().unwrap_or_default();
+                row.insert("_id".to_string(), Value::String(id.to_string()));
+                row
+            })
+            .collect();
+        rt.decide_before_delete(table, &rows, props).await
     }
 
     /// Node's `updateColumnsByIdWithoutHooks`: OneUptime's own write of a record's columns, made
@@ -8556,6 +8780,20 @@ impl PgService {
         record_id: &str,
         tenant_id: Option<String>,
     ) {
+        self.emit_realtime_with(table, (op, None), record_id, tenant_id)
+            .await;
+    }
+
+    /// `emit_realtime`, with what the realtime emitter decided before the write about who could
+    /// read its rows then (`decide_before_update`, `decide_before_delete`), if it decided
+    /// anything.
+    async fn emit_realtime_with(
+        &self,
+        table: &PgTableDescriptor,
+        (op, decision): (DatabaseRequestType, Option<RealtimeWriteDecision>),
+        record_id: &str,
+        tenant_id: Option<String>,
+    ) {
         // The table's reads in the project are the primary's for a while, marked before a page
         // open on it hears of the change and reads it again (Node's `markTableWrite`, in
         // `onTriggerRealtime`). Nothing without a read replica.
@@ -8566,14 +8804,45 @@ impl PgService {
                 .await;
         }
         if let Some(ref rt) = self.config.realtime_emitter {
-            rt.emit_realtime(RealtimeEvent {
+            let event = RealtimeEvent {
                 table_name: table.table_name.to_string(),
                 event_type: op.verb().to_string(),
                 record_id: record_id.to_string(),
                 tenant_id,
-            })
-            .await;
+            };
+            match (op, decision) {
+                (DatabaseRequestType::Update, Some(decision)) => {
+                    rt.emit_realtime_update(event, Some(decision)).await;
+                }
+                (DatabaseRequestType::Delete, Some(decision)) => {
+                    rt.emit_realtime_delete(event, Some(decision)).await;
+                }
+                _ => rt.emit_realtime(event).await,
+            }
         }
+    }
+
+    /// Node's `getRealtimeAccessBeforeUpdate`: who could read the rows `ids` before this update,
+    /// asked of the realtime emitter before the `UPDATE` while the rows still read as they were.
+    /// The rows' events go to the project the update's events name.
+    async fn decide_realtime_before_update(
+        &self,
+        table: &'static PgTableDescriptor,
+        ids: &[Uuid],
+        update_by: &UpdateBy,
+    ) -> Option<RealtimeWriteDecision> {
+        let rt = self.config.realtime_emitter.as_ref()?;
+        if ids.is_empty() || update_by.data.is_empty() && update_by.list_changes.is_none() {
+            return None;
+        }
+        let tenant_id = Self::event_tenant_id(table, &update_by.data, &update_by.props)?;
+        let mut written: Vec<String> = update_by.data.keys().cloned().collect();
+        if let Some(changes) = &update_by.list_changes {
+            written.extend(changes.keys().cloned());
+        }
+        let ids_by_tenant = [(tenant_id, ids.iter().map(Uuid::to_string).collect())];
+        rt.decide_before_update(table, &ids_by_tenant, &written)
+            .await
     }
 
     /// Best-effort post-create media (`ShownImages`, `PublishedImages`) and
@@ -10437,6 +10706,7 @@ mod tests {
                 message: "A Docker Swarm Cluster with the same Project Id, Name already exists. Please use different values and try again.".to_string(),
                 key_columns: vec!["projectId".to_string(), "name".to_string()],
                 constraint: Some("IDX_40b32e922dac4f79635e71494e".to_string()),
+                taken_by: None,
             }
         );
         // A value beside the project names its field.
@@ -13300,6 +13570,141 @@ mod tests {
                 .check_moved_private_parent(notes, &update_by, &branches())
                 .await?;
         }
+        Ok(())
+    }
+
+    /// An update asks the realtime emitter, before its `UPDATE`, who could read its rows - with
+    /// the rows by project and the columns it writes - and each of its events carries what the
+    /// emitter decided; a delete asks before its `DELETE`, with each row's id and project read
+    /// while they are there, and each of its events carries the answer too (Node's
+    /// `getRealtimeAccessBeforeUpdate` and `getRealtimeAccessBeforeDelete`, #15590).
+    #[tokio::test]
+    async fn a_write_asks_the_realtime_emitter_who_could_read_its_rows_before_it(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        /// What an update asked: its rows by project, and the columns it writes.
+        type UpdateAsked = (Vec<(String, Vec<String>)>, Vec<String>);
+
+        #[derive(Default)]
+        struct Deciding {
+            updates_asked: Mutex<Vec<UpdateAsked>>,
+            deletes_asked: Mutex<Vec<Vec<PgRow>>>,
+            told: Mutex<Vec<(String, String, Option<String>)>>,
+        }
+
+        fn said(decision: Option<&RealtimeWriteDecision>) -> Option<String> {
+            decision
+                .and_then(|decision| decision.downcast_ref::<String>())
+                .cloned()
+        }
+
+        #[async_trait]
+        impl RealtimeEventEmitter for Deciding {
+            async fn emit_realtime(&self, event: RealtimeEvent) {
+                self.told
+                    .lock()
+                    .push((event.event_type, event.record_id, None));
+            }
+
+            async fn decide_before_update(
+                &self,
+                _table: &'static PgTableDescriptor,
+                ids_by_tenant: &[(String, Vec<String>)],
+                written: &[String],
+            ) -> Option<RealtimeWriteDecision> {
+                self.updates_asked
+                    .lock()
+                    .push((ids_by_tenant.to_vec(), written.to_vec()));
+                Some(Arc::new("asked before the update".to_string()))
+            }
+
+            async fn emit_realtime_update(
+                &self,
+                event: RealtimeEvent,
+                decision: Option<RealtimeWriteDecision>,
+            ) {
+                self.told
+                    .lock()
+                    .push((event.event_type, event.record_id, said(decision.as_ref())));
+            }
+
+            async fn decide_before_delete(
+                &self,
+                _table: &'static PgTableDescriptor,
+                rows: &[PgRow],
+                _props: &InteractionProps,
+            ) -> Option<RealtimeWriteDecision> {
+                self.deletes_asked.lock().push(rows.to_vec());
+                Some(Arc::new("asked before the delete".to_string()))
+            }
+
+            async fn emit_realtime_delete(
+                &self,
+                event: RealtimeEvent,
+                decision: Option<RealtimeWriteDecision>,
+            ) {
+                self.told
+                    .lock()
+                    .push((event.event_type, event.record_id, said(decision.as_ref())));
+            }
+        }
+
+        const INCIDENT: &str = "44444444-4444-4444-8444-444444444444";
+        let exec = Arc::new(InMemoryPgExecutor::new());
+        let deciding = Arc::new(Deciding::default());
+        let config = PgServiceConfig {
+            realtime_emitter: Some(deciding.clone()),
+            ..PgServiceConfig::default()
+        };
+        let service = PgService::new(exec.clone(), config);
+        let incident = find_pg_table("Incident").ok_or("Incident")?;
+        exec.seed_row(
+            "Incident",
+            row_of(json!({"_id": INCIDENT, "projectId": P1, "title": "Primary down"})),
+        );
+        let owner = tenant_props(P1, vec![UserPermission::allow("ProjectOwner")]);
+        let id = Uuid::parse_str(INCIDENT)?;
+
+        service
+            .update_one_by_id(
+                incident,
+                id,
+                row_of(json!({"isPrivate": true})),
+                None,
+                &owner,
+            )
+            .await?;
+        assert_eq!(
+            *deciding.updates_asked.lock(),
+            vec![(
+                vec![(P1.to_string(), vec![INCIDENT.to_string()])],
+                vec!["isPrivate".to_string()]
+            )]
+        );
+
+        service
+            .delete_one_by_id(incident, id, false, &owner)
+            .await?;
+        let asked = deciding.deletes_asked.lock().clone();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0].len(), 1);
+        assert_eq!(asked[0][0].get("_id"), Some(&json!(INCIDENT)));
+        assert_eq!(asked[0][0].get("projectId"), Some(&json!(P1)));
+
+        assert_eq!(
+            *deciding.told.lock(),
+            vec![
+                (
+                    "update".to_string(),
+                    INCIDENT.to_string(),
+                    Some("asked before the update".to_string())
+                ),
+                (
+                    "delete".to_string(),
+                    INCIDENT.to_string(),
+                    Some("asked before the delete".to_string())
+                ),
+            ]
+        );
         Ok(())
     }
 

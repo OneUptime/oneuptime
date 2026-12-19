@@ -43,6 +43,51 @@ pub fn normalize_unique_name_key(value: &str) -> String {
         .to_lowercase()
 }
 
+/// The misc data of a write whose name OneUptime picked for the person (`NUMBERS_TAKEN_NAME_KEY`):
+/// a name taken in a project that requires unique names is numbered rather than refused.
+pub const NUMBERS_TAKEN_NAME_KEY: &str = "numbersTakenName";
+
+/// How many names such a write tries, its own included, before it is refused as any taken name
+/// is (`FREE_NAME_ATTEMPTS`).
+pub const FREE_NAME_ATTEMPTS: u32 = 10;
+
+/// Whether a write's misc data asks for a taken name to be numbered (`isNumbersTakenName`).
+pub fn is_numbers_taken_name(misc_data: &serde_json::Map<String, serde_json::Value>) -> bool {
+    misc_data.get(NUMBERS_TAKEN_NAME_KEY) == Some(&serde_json::Value::Bool(true))
+}
+
+/// A name as it reads (`normalizeName`): every run of white space one space, none around it.
+pub fn normalize_name(value: &str) -> String {
+    value.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The `number`th name a name OneUptime picked tries (`getNumberedName`): the name itself first,
+/// then the name and its number, keeping to `max_length` by giving up the end of its words,
+/// never its number. Lengths are counted as JavaScript counts them.
+pub fn numbered_name(name: &str, number: u32, max_length: Option<usize>) -> String {
+    if number <= 1 {
+        return name.to_string();
+    }
+    let suffix = format!(" {number}");
+    let base = normalize_name(name);
+    let units = |text: &str| text.encode_utf16().count();
+    match max_length {
+        Some(max) if units(&base) + units(&suffix) > max => {
+            let keep = max.saturating_sub(units(&suffix)).max(1);
+            let mut kept_units = 0;
+            let cut: String = base
+                .chars()
+                .take_while(|c| {
+                    kept_units += c.len_utf16();
+                    kept_units <= keep
+                })
+                .collect();
+            format!("{}{suffix}", cut.trim())
+        }
+        _ => format!("{base}{suffix}"),
+    }
+}
+
 /// All `@UniqueColumnBy` rules from Node's database models.
 pub const UNIQUE_COLUMN_BY_SPECS: &[UniqueColumnBySpec] = &[
     UniqueColumnBySpec {

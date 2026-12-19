@@ -1217,7 +1217,7 @@ async fn retention_resolution_precedence_and_otlp_per_severity_and_per_status_ov
     // 1. Unit checks for all 7 fallback tiers + maxTelemetryRetentionInDays cap.
     let res_cfg = json!({
         "logs": { "default": 30, "bySeverity": { "Error": 90, "Debug": 7 } },
-        "traces": { "byStatus": { "Error": 60 } }
+        "traces": { "byStatus": { "2": 60 } }
     });
     let proj_cfg = json!({
         "logs": { "default": 20, "bySeverity": { "Warning": 25 } },
@@ -1302,8 +1302,23 @@ async fn retention_resolution_precedence_and_otlp_per_severity_and_per_status_ov
     );
     assert_eq!(log_severity_retention_bucket("ERROR", 17), "Error");
     assert_eq!(log_severity_retention_bucket("DEBUG", 5), "Debug");
-    assert_eq!(span_status_retention_bucket(2), "Error");
-    assert_eq!(span_status_retention_bucket(1), "Ok");
+    // Keyed as Node's `SpanStatus` numbers, as the retention form saves them.
+    assert_eq!(span_status_retention_bucket(2), "2");
+    assert_eq!(span_status_retention_bucket(1), "1");
+    assert_eq!(span_status_retention_bucket(0), "0");
+    assert_eq!(span_status_retention_bucket(7), "");
+    assert_eq!(
+        resolve_telemetry_retention_days(
+            TelemetryPillar::Traces,
+            Some(span_status_retention_bucket(2)),
+            Some(&res_cfg),
+            Some(14),
+            None,
+            None,
+            None,
+        ),
+        60
+    );
 
     // 2. Live Postgres OTLP test with PgPipelineConfigProvider + Service.telemetryRetentionConfig
     //    and Project.maxTelemetryRetentionInDays!
@@ -1406,6 +1421,241 @@ async fn retention_resolution_precedence_and_otlp_per_severity_and_per_status_ov
     assert!(
         (37..=39).contains(&diff_days),
         "expected ~38 days difference (45 - 7), got {diff_days} ({retentions:?})"
+    );
+    Ok(())
+}
+
+/// A trace retention by status, as the Enterprise retention form saves it (keyed by Node's
+/// `SpanStatus` numbers, `{"2": 90}` for Error), counts for the spans of that status ingested
+/// through the OTLP route, and the others get the traces' default (#15717).
+#[tokio::test]
+async fn a_trace_retention_by_status_counts_as_the_retention_form_saves_it() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let (project_id,): (String,) = sqlx::query_as(
+        r#"INSERT INTO "Project" (version, name, slug, "defaultTelemetryRetentionInDays") VALUES (1, 'Spans', 'spans-1', 20) RETURNING _id::text"#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Service" ("projectId", name, slug, "telemetryServiceName", "telemetryRetentionConfig", version) VALUES ($1::uuid, 'checkout', 'checkout', 'checkout', $2, 1)"#,
+    )
+    .bind(&project_id)
+    .bind(json!({ "traces": { "default": 5, "byStatus": { "2": 90 } } }))
+    .execute(&pool)
+    .await?;
+
+    let dir = tempfile::tempdir()?;
+    let shared = Arc::new(LocalCacheBackend::new(1_000));
+    let keys = Arc::new(InMemoryKeyStore::new());
+    keys.insert_policy(
+        SERVER_TOKEN,
+        key(&project_id, TelemetryIngestionKeyType::Server),
+    );
+    let wal = Arc::new(WalBatchWriter::open(WalBatcherConfig::new(
+        WalConfig::new(dir.path().join("wal")),
+    ))?);
+    let app = build_otlp_http_router(Arc::new(OtlpIngestService {
+        switch: Arc::new(TelemetryIngestionSwitch::new(false)),
+        key_lookup: keys,
+        rpm_limiter: Arc::new(InMemoryRpmLimiter::new()),
+        shedder: Arc::new(InMemoryQueueShedder::new()),
+        budget_gate: Arc::new(InMemoryBudgetGate::new()),
+        scrub_store: Arc::new(InMemoryScrubRuleStore::new()),
+        pipeline_config: Arc::new(PgPipelineConfigProvider::new(
+            pool.clone(),
+            Arc::new(TelemetryConfigVersions::new(
+                Some(shared.clone()),
+                None,
+                Arc::new(SystemClock),
+            )),
+            Arc::new(SystemClock),
+        )),
+        wal_writer: wal.clone(),
+        encryption_secret: "test-secret".into(),
+        max_wire_bytes: 1024 * 1024,
+        max_decompressed_bytes: 2 * 1024 * 1024,
+        service_resolver: Arc::new(TelemetryServiceResolver::new(
+            Arc::new(PgTelemetryServiceStore::new(pool.clone())),
+            shared,
+        )),
+    }));
+    let spans = json!({
+        "resourceSpans": [{
+            "resource": { "attributes": [text("service.name", "checkout")] },
+            "scopeSpans": [{
+                "spans": [
+                    { "traceId": "11".repeat(16), "spanId": "22".repeat(8), "name": "failed",
+                      "startTimeUnixNano": "100", "endTimeUnixNano": "200", "status": { "code": 2 } },
+                    { "traceId": "11".repeat(16), "spanId": "33".repeat(8), "name": "fine",
+                      "startTimeUnixNano": "100", "endTimeUnixNano": "200", "status": { "code": 1 } }
+                ]
+            }]
+        }]
+    });
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/otlp/v1/traces")
+                .header(HEADER_ONEUPTIME_TOKEN, SERVER_TOKEN)
+                .header("content-type", "application/json")
+                .body(Body::from(spans.to_string()))?,
+        )
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    wal.flush_all_to_wal().await?;
+
+    let mut kept = Vec::new();
+    for rec in wal.wal().read_pending().await? {
+        if rec.table != "SpanItemV3" {
+            continue;
+        }
+        for line in rec.payload.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
+            let row: Value = serde_json::from_slice(line)?;
+            let until = chrono::NaiveDateTime::parse_from_str(
+                row["retentionDate"].as_str().unwrap_or_default(),
+                "%Y-%m-%d %H:%M:%S",
+            )?
+            .and_utc();
+            let days = (until - chrono::Utc::now()).num_hours() as f64 / 24.0;
+            kept.push((
+                row["name"].as_str().unwrap_or_default().to_string(),
+                days.round() as i64,
+            ));
+        }
+    }
+    kept.sort();
+    assert_eq!(kept, [("failed".to_string(), 90), ("fine".to_string(), 5)]);
+    Ok(())
+}
+
+/// Telemetry retention overrides are an Enterprise feature (`telemetry-retention`): while it is
+/// not active - the Community Edition, or a license that lapsed - a row ingested for a service
+/// with its own retention, by severity and flat, gets the project's default retention alone, as
+/// Node's `applyRetentionOverrideEdition` gave it; the overrides count again once it is active.
+#[tokio::test]
+async fn without_telemetry_retention_every_row_gets_the_projects_default_retention() -> TestResult {
+    #[derive(Debug)]
+    struct Licensed(bool);
+    impl ou_db_pg::enterprise_features::EnterpriseFeatures for Licensed {
+        fn is_feature_active(&self, feature: &str) -> bool {
+            self.0 && feature == ou_telemetry::retention_edition::TELEMETRY_RETENTION_FEATURE
+        }
+    }
+
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let (project_id,): (String,) = sqlx::query_as(
+        r#"INSERT INTO "Project" (version, name, slug, "defaultTelemetryRetentionInDays", "telemetryRetentionConfig") VALUES (1, 'Lapsed', 'lapsed-1', 20, '{"logs":{"default":60}}') RETURNING _id::text"#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Service" ("projectId", name, slug, "telemetryServiceName", "retainTelemetryDataForDays", "telemetryRetentionConfig", version) VALUES ($1::uuid, 'billing', 'billing', 'billing', 25, $2, 1)"#,
+    )
+    .bind(&project_id)
+    .bind(json!({ "logs": { "default": 30, "bySeverity": { "Error": 90, "Debug": 7 } } }))
+    .execute(&pool)
+    .await?;
+
+    let dir = tempfile::tempdir()?;
+    let shared = Arc::new(LocalCacheBackend::new(1_000));
+    let keys = Arc::new(InMemoryKeyStore::new());
+    keys.insert_policy(
+        SERVER_TOKEN,
+        key(&project_id, TelemetryIngestionKeyType::Server),
+    );
+    let wal = Arc::new(WalBatchWriter::open(WalBatcherConfig::new(
+        WalConfig::new(dir.path().join("wal")),
+    ))?);
+    let app = build_otlp_http_router(Arc::new(OtlpIngestService {
+        switch: Arc::new(TelemetryIngestionSwitch::new(false)),
+        key_lookup: keys,
+        rpm_limiter: Arc::new(InMemoryRpmLimiter::new()),
+        shedder: Arc::new(InMemoryQueueShedder::new()),
+        budget_gate: Arc::new(InMemoryBudgetGate::new()),
+        scrub_store: Arc::new(InMemoryScrubRuleStore::new()),
+        pipeline_config: Arc::new(PgPipelineConfigProvider::new(
+            pool.clone(),
+            Arc::new(TelemetryConfigVersions::new(
+                Some(shared.clone()),
+                None,
+                Arc::new(SystemClock),
+            )),
+            Arc::new(SystemClock),
+        )),
+        wal_writer: wal.clone(),
+        encryption_secret: "test-secret".into(),
+        max_wire_bytes: 1024 * 1024,
+        max_decompressed_bytes: 2 * 1024 * 1024,
+        service_resolver: Arc::new(TelemetryServiceResolver::new(
+            Arc::new(PgTelemetryServiceStore::new(pool.clone())),
+            shared,
+        )),
+    }));
+    let batch = || {
+        json!({
+            "resourceLogs": [{
+                "resource": { "attributes": [text("service.name", "billing")] },
+                "scopeLogs": [{
+                    "logRecords": [
+                        { "severityNumber": 5, "severityText": "DEBUG", "body": { "stringValue": "dbg" } },
+                        { "severityNumber": 17, "severityText": "ERROR", "body": { "stringValue": "err" } }
+                    ]
+                }]
+            }]
+        })
+        .to_string()
+        .into_bytes()
+    };
+    // The days from now each row is kept, by its body, for the rows written since `skip`.
+    let kept_days = |skip: usize| {
+        let wal = Arc::clone(&wal);
+        async move {
+            wal.flush_all_to_wal().await?;
+            let mut kept = Vec::new();
+            for rec in wal.wal().read_pending().await? {
+                if rec.table != "LogItemV3" {
+                    continue;
+                }
+                for line in rec.payload.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
+                    let row: Value = serde_json::from_slice(line)?;
+                    let until = chrono::NaiveDateTime::parse_from_str(
+                        row["retentionDate"].as_str().unwrap_or_default(),
+                        "%Y-%m-%d %H:%M:%S",
+                    )?
+                    .and_utc();
+                    let days = (until - chrono::Utc::now()).num_hours() as f64 / 24.0;
+                    kept.push((
+                        row["body"].as_str().unwrap_or_default().to_string(),
+                        days.round() as i64,
+                    ));
+                }
+            }
+            Ok::<_, Box<dyn std::error::Error>>(kept.into_iter().skip(skip).collect::<Vec<_>>())
+        }
+    };
+
+    // A license that lapsed: the project's default, 20 days, for both.
+    ou_telemetry::retention_edition::install(Some(Arc::new(Licensed(false))));
+    let (st, _, _) = post_logs(&app, SERVER_TOKEN, &[], batch()).await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        kept_days(0).await?,
+        [("dbg".to_string(), 20), ("err".to_string(), 20)]
+    );
+
+    // Licensed: the service's retention by severity, 7 and 90 days.
+    ou_telemetry::retention_edition::install(Some(Arc::new(Licensed(true))));
+    let (st, _, _) = post_logs(&app, SERVER_TOKEN, &[], batch()).await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        kept_days(2).await?,
+        [("dbg".to_string(), 7), ("err".to_string(), 90)]
     );
     Ok(())
 }

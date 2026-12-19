@@ -86,6 +86,8 @@ export const GLOBAL_RUNNER_SANDBOX_COPY: Record<
     "JavaScript steps share its network: its network filter's check failed, and its log says why.",
   [GlobalRunnerSandboxShortfall.NotInstalled]:
     "Runs JavaScript steps as its own user and on its network: run the Runner image, not its sources.",
+  [GlobalRunnerSandboxShortfall.InheritedDescriptors]:
+    "Runs no JavaScript step: it holds file descriptors it inherited without close-on-exec. Start it from a process that hands it none, as Docker and Kubernetes do.",
 };
 
 /*

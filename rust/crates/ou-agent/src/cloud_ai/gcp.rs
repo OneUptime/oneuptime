@@ -138,6 +138,28 @@ pub async fn project_number(run: &CloudCommandRun) -> Result<String, CloudError>
     Ok(number)
 }
 
+/// The region of the Cloud Run service it runs as, or `None` when it is not on Cloud Run (a VM
+/// has a zone instead) or the metadata server does not say (`getRegion`).
+pub async fn region(run: &CloudCommandRun) -> Option<String> {
+    let value = read_metadata_text(run, "instance/region").await.ok()?;
+    let region = value.rsplit('/').next().unwrap_or_default();
+    is_region(region).then(|| region.to_string())
+}
+
+/// `us-central1` (`REGION_PATTERN`: `^[a-z]+-[a-z]+[0-9]{1,2}$`).
+fn is_region(text: &str) -> bool {
+    let Some((area, rest)) = text.split_once('-') else {
+        return false;
+    };
+    let digits = rest.bytes().rev().take_while(u8::is_ascii_digit).count();
+    let letters = &rest[..rest.len() - digits];
+    !area.is_empty()
+        && area.bytes().all(|byte| byte.is_ascii_lowercase())
+        && (1..=2).contains(&digits)
+        && !letters.is_empty()
+        && letters.bytes().all(|byte| byte.is_ascii_lowercase())
+}
+
 /// Its service account (`getServiceAccountEmail`).
 pub async fn service_account_email(run: &CloudCommandRun) -> Result<String, CloudError> {
     let email = read_metadata_text(run, "instance/service-accounts/default/email").await?;

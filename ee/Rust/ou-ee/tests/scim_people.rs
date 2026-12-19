@@ -15,6 +15,7 @@ use ou_ee::license::{
 };
 use ou_ee::scim::{
     build_pg_scim_identity_router, PgScimApiState, PgScimStore, ScimConnectionConfig,
+    SCIM_INTERNAL_ERROR_MESSAGE,
 };
 use ou_testkit::TestPgDatabase;
 use scim::{service, Refreshed};
@@ -827,23 +828,84 @@ async fn the_log_has_every_request() -> TestResult {
     Ok(())
 }
 
-/// A write the database fails is answered as a failure, and nothing is said to be done.
+/// A write the database fails is answered as a failure, and nothing is said to be done. The
+/// identity provider is told Node's sentence for a failure nobody expected, never what the
+/// database said - for a request on its own and for an operation of a Bulk request, of a
+/// project's connection and of a status page's.
 #[tokio::test]
 async fn a_membership_that_could_not_be_written_fails_the_request() -> TestResult {
     let Some(scene) = Scene::new(Setup::default()).await? else {
         return Ok(());
     };
+    let said = "the database refuses this row";
     for sql in [
-        r#"CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'no'; END $$"#,
-        r#"CREATE TRIGGER refuse_members BEFORE INSERT ON "TeamMember" FOR EACH ROW EXECUTE FUNCTION refuse()"#,
+        format!("CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION '{said}'; END $$"),
+        r#"CREATE TRIGGER refuse_members BEFORE INSERT ON "TeamMember" FOR EACH ROW EXECUTE FUNCTION refuse()"#.to_string(),
+        r#"CREATE TRIGGER refuse_readers BEFORE INSERT ON "StatusPagePrivateUser" FOR EACH ROW EXECUTE FUNCTION refuse()"#.to_string(),
     ] {
-        sqlx::query(sql).execute(&scene.pool).await?;
+        sqlx::query(sqlx::AssertSqlSafe(sql)).execute(&scene.pool).await?;
     }
     let user = json!({ "userName": "ada@acme.test" });
-    let (status, answer) = scene.ask(Method::POST, "Users", Some(user)).await?;
+    let (status, answer) = scene.ask(Method::POST, "Users", Some(user.clone())).await?;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{answer}");
+    assert_eq!(answer["detail"], SCIM_INTERNAL_ERROR_MESSAGE);
+    assert!(!answer.to_string().contains(said), "{answer}");
     let (_, found) = scene.ask(Method::GET, "Users", None).await?;
     assert_eq!(found["totalResults"], 0);
+
+    let bulk = json!({
+        "schemas": ["urn:ietf:params:scim:api:messages:2.0:BulkRequest"],
+        "Operations": [{ "method": "POST", "path": "/Users", "bulkId": "ada", "data": user }],
+    });
+    let failed_operation = |answer: &Value| {
+        let operation = &answer["Operations"][0];
+        assert_eq!(operation["bulkId"], "ada", "{answer}");
+        assert_eq!(operation["status"], "500", "{answer}");
+        assert_eq!(operation["response"]["detail"], SCIM_INTERNAL_ERROR_MESSAGE);
+        assert!(!answer.to_string().contains(said), "{answer}");
+    };
+    let (status, answer) = scene.ask(Method::POST, "Bulk", Some(bulk.clone())).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    failed_operation(&answer);
+
+    // A status page's connection, adding a reader the same way.
+    let (page, connection) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query(
+        r#"INSERT INTO "StatusPage" (_id, version, "projectId", name, slug) VALUES ($1, 1, $2, 'Status', $3)"#,
+    )
+    .bind(page)
+    .bind(scene.project)
+    .bind(page.to_string())
+    .execute(&scene.pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "StatusPageSCIM"
+           (_id, version, "projectId", "statusPageId", name, "bearerToken", "autoProvisionUsers", "autoDeprovisionUsers")
+           VALUES ($1, 1, $2, $3, 'Okta', $4, true, true)"#,
+    )
+    .bind(connection)
+    .bind(scene.project)
+    .bind(page)
+    .bind(ScimConnectionConfig::hash_secret(BEARER))
+    .execute(&scene.pool)
+    .await?;
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri(format!("/status-page-scim/v2/{connection}/Bulk"))
+        .header("authorization", format!("Bearer {BEARER}"))
+        .header("content-type", "application/scim+json")
+        .body(Body::from(bulk.to_string()))?;
+    let answered = scene.app.clone().oneshot(request).await?;
+    assert_eq!(answered.status(), StatusCode::OK);
+    let bytes = answered.into_body().collect().await?.to_bytes();
+    failed_operation(&serde_json::from_slice(&bytes)?);
+    let readers: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "StatusPagePrivateUser" WHERE "statusPageId" = $1"#,
+    )
+    .bind(page)
+    .fetch_one(&scene.pool)
+    .await?;
+    assert_eq!(readers, 0);
     Ok(())
 }
 

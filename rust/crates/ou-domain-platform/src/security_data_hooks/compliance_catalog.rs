@@ -2,76 +2,11 @@
 //! (Node's `Types/DataSecurity/ComplianceFramework`, `ComplianceRequirementCatalog`,
 //! `DataStoreResource` and `Types/Kubernetes/Compliance/*` at `9d77202ce4e`): the data
 //! frameworks and their requirements, a Kubernetes cluster's own frameworks and the controls
-//! each is scored on, and the objects a cluster's finding names.
+//! each is scored on, and the objects a cluster's finding names. The data frameworks and their
+//! requirements are scored by Data Security's [`compliance`], whose catalog this reads.
 
 use crate::data_observability::js::is_js_white_space;
-
-/// The data frameworks Data Security scores (`ALL_COMPLIANCE_FRAMEWORKS`).
-pub const COMPLIANCE_FRAMEWORKS: [&str; 9] = [
-    "GDPR",
-    "CCPA",
-    "HIPAA",
-    "PCI DSS",
-    "SOC 2",
-    "ISO 27001",
-    "NIST CSF",
-    "LGPD",
-    "DPDP",
-];
-
-/// Each data framework's requirements, as the catalog names them (`COMPLIANCE_REQUIREMENTS`).
-pub const COMPLIANCE_REQUIREMENTS: [(&str, &str); 50] = [
-    ("GDPR", "Art. 5(1)(c)"),
-    ("GDPR", "Art. 5(1)(e)"),
-    ("GDPR", "Art. 25"),
-    ("GDPR", "Art. 28"),
-    ("GDPR", "Art. 30"),
-    ("GDPR", "Art. 32"),
-    ("GDPR", "Arts. 44-49"),
-    ("CCPA", "1798.100(c)"),
-    ("CCPA", "1798.150"),
-    ("HIPAA", "164.308(a)(4)"),
-    ("HIPAA", "164.308(a)(7)"),
-    ("HIPAA", "164.312(a)(1)"),
-    ("HIPAA", "164.312(a)(2)(iv)"),
-    ("HIPAA", "164.312(b)"),
-    ("HIPAA", "164.312(e)(1)"),
-    ("PCI DSS", "3.3.1"),
-    ("PCI DSS", "3.4.1"),
-    ("PCI DSS", "3.5.1"),
-    ("PCI DSS", "4.2.1"),
-    ("PCI DSS", "7.2"),
-    ("PCI DSS", "7.2.4"),
-    ("PCI DSS", "8.3.2"),
-    ("PCI DSS", "10.2"),
-    ("SOC 2", "A1.2"),
-    ("SOC 2", "CC6.1"),
-    ("SOC 2", "CC6.2"),
-    ("SOC 2", "CC6.7"),
-    ("SOC 2", "CC7.2"),
-    ("ISO 27001", "A.5.9"),
-    ("ISO 27001", "A.5.12"),
-    ("ISO 27001", "A.5.15"),
-    ("ISO 27001", "A.5.18"),
-    ("ISO 27001", "A.5.34"),
-    ("ISO 27001", "A.8.11"),
-    ("ISO 27001", "A.8.12"),
-    ("ISO 27001", "A.8.13"),
-    ("ISO 27001", "A.8.15"),
-    ("ISO 27001", "A.8.24"),
-    ("NIST CSF", "ID.AM-07"),
-    ("NIST CSF", "PR.AA-05"),
-    ("NIST CSF", "PR.DS-01"),
-    ("NIST CSF", "PR.DS-02"),
-    ("NIST CSF", "PR.DS-11"),
-    ("NIST CSF", "DE.CM-09"),
-    ("LGPD", "Art. 6"),
-    ("LGPD", "Art. 33"),
-    ("LGPD", "Art. 46"),
-    ("DPDP", "Sec. 8(5)"),
-    ("DPDP", "Sec. 8(7)"),
-    ("DPDP", "Sec. 16"),
-];
+use crate::data_security::compliance::{self, resource_kind};
 
 /// A Kubernetes cluster's own frameworks (`ALL_KUBERNETES_COMPLIANCE_FRAMEWORKS`).
 pub const KUBERNETES_COMPLIANCE_FRAMEWORKS: [&str; 4] = [
@@ -171,24 +106,26 @@ pub const KUBERNETES_OBJECT_NAME_MAX_LENGTH: usize = 253;
 
 /// The resources a compliance setting is for (`ALL_DATA_STORE_RESOURCE_KINDS`).
 pub const DATA_STORE_RESOURCE_KINDS: [&str; 6] = [
-    "KubernetesCluster",
-    "DockerHost",
-    "PodmanHost",
-    "DatabaseServer",
-    "CloudResource",
-    "Service",
+    resource_kind::KUBERNETES_CLUSTER,
+    resource_kind::DOCKER_HOST,
+    resource_kind::PODMAN_HOST,
+    resource_kind::DATABASE_SERVER,
+    resource_kind::CLOUD_RESOURCE,
+    resource_kind::SERVICE,
 ];
 
-/// `isComplianceFramework`.
+/// `isComplianceFramework`: one of the data frameworks Data Security scores
+/// ([`compliance::FRAMEWORKS`]).
 pub fn is_compliance_framework(value: &str) -> bool {
-    COMPLIANCE_FRAMEWORKS.contains(&value)
+    compliance::framework_info(value).is_some()
 }
 
-/// `isRequirementOf`: whether a requirement is one the data framework is scored on.
+/// `isRequirementOf`: whether a requirement is one the data framework is scored on
+/// ([`compliance::REQUIREMENTS`]).
 pub fn is_requirement_of(framework: &str, requirement: &str) -> bool {
-    COMPLIANCE_REQUIREMENTS
+    compliance::REQUIREMENTS
         .iter()
-        .any(|(of, named)| *of == framework && *named == requirement)
+        .any(|info| info.framework == framework && info.requirement == requirement)
 }
 
 /// `isKubernetesComplianceFramework`.

@@ -27,6 +27,9 @@ ou-auth.workspace = true
 ou-base-api.workspace = true
 ou-billing.workspace = true
 ou-cache.workspace = true
+# What a live read of a cloud account prints is masked as an agent's output is
+# (cloud_live_reads).
+ou-command-redaction.workspace = true
 ou-code-host.workspace = true
 ou-config.workspace = true
 ou-crypto.workspace = true
@@ -37,7 +40,10 @@ ou-i18n.workspace = true
 ou-jobs.workspace = true
 ou-kubernetes.workspace = true
 ou-openstack.workspace = true
+# The cloud catalog a live read of a cloud account is read with (cloud_live_reads).
+ou-resource-policy.workspace = true
 ou-markdown.workspace = true
+ou-runtime.workspace = true
 ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
 ou-notifications = { version = "18.8.0", path = "../ou-notifications" }
 ou-schema-ir.workspace = true
