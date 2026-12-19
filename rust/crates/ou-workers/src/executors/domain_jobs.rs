@@ -130,115 +130,19 @@ async fn notify_project_members(
 }
 
 // ============================================================================
-// 1. Cloud & CloudStream (4 Jobs)
+// 1. Cloud & CloudStream
 //
 // `Cloud:EvaluateCloudBudgets` and `Cloud:EvaluateCloudCommitments` run in
 // `ou-domain-core` (`cloud_budgets`), the `CloudSavings` jobs in
 // `ou-domain-core` (`cloud_savings`), `Cloud:WatchCloudTags` in
-// `ou-domain-core` (`cloud_tags`) and `Cloud:MakeCloudCostGroups` in
-// `ou-domain-core` (`cloud_cost_groups`).
+// `ou-domain-core` (`cloud_tags`), `Cloud:MakeCloudCostGroups` in
+// `ou-domain-core` (`cloud_cost_groups`) and `Cloud:MoveOffRetiredCloudMetrics`
+// in `ou-domain-core` (`retired_cloud_metrics`).
 // ============================================================================
-
-/// `Cloud:MoveOffRetiredCloudMetrics`: paginates `Metrics` monitors in bounded
-/// batches (never full-table scanning all monitor types) and upgrades deprecated
-/// Azure Cosmos DB `ServerSideLatency` references (`#14409` Finding 4).
-pub async fn move_off_retired_cloud_metrics(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let mut updated_total = 0u64;
-    let mut after_id: Option<Uuid> = None;
-    loop {
-        if deadline.has_passed() {
-            break;
-        }
-        let candidates: Vec<(Uuid, Option<Value>)> = sqlx::query_as(
-            r#"SELECT "_id", "monitorSteps"
-               FROM "Monitor"
-               WHERE "deletedAt" IS NULL
-                 AND "monitorType" = 'Metrics'
-                 AND ($1::uuid IS NULL OR "_id" > $1)
-               ORDER BY "_id" ASC
-               LIMIT $2"#,
-        )
-        .bind(after_id)
-        .bind(BATCH_LIMIT)
-        .fetch_all(&deps.pool)
-        .await
-        .map_err(failed)?;
-        if candidates.is_empty() {
-            break;
-        }
-        let page_len = candidates.len();
-        after_id = candidates.last().map(|(id, _)| *id);
-
-        let matching_ids: Vec<Uuid> = candidates
-            .into_iter()
-            .filter_map(|(id, steps)| {
-                let text = steps?.to_string();
-                (text.contains("ServerSideLatency") && !text.contains("ServerSideLatencyGateway"))
-                    .then_some(id)
-            })
-            .collect();
-
-        if !matching_ids.is_empty() {
-            let res = sqlx::query(
-                r#"UPDATE "Monitor"
-                   SET "monitorSteps" = replace("monitorSteps"::text, 'ServerSideLatency', 'ServerSideLatencyGateway')::jsonb,
-                       "updatedAt" = NOW()
-                   WHERE "_id" = ANY($1::uuid[])
-                     AND "deletedAt" IS NULL
-                     AND "monitorSteps"::text LIKE '%ServerSideLatency%'
-                     AND "monitorSteps"::text NOT LIKE '%ServerSideLatencyGateway%'"#,
-            )
-            .bind(&matching_ids)
-            .execute(&deps.pool)
-            .await
-            .map_err(failed)?;
-            updated_total = updated_total.saturating_add(res.rows_affected());
-        }
-
-        if i64::try_from(page_len).unwrap_or(0) < BATCH_LIMIT {
-            break;
-        }
-    }
-    Ok(updated_total)
-}
 
 // ============================================================================
 // 2. Infrastructure, Virtualization & Network Jobs (11 Jobs)
 // ============================================================================
-
-/// `DatabaseServer:DiscoverContainerDatabases`: detects known database workloads
-/// in `"KubernetesResource"` / `"DockerResource"` / `"PodmanResource"` and updates
-/// matching `"DatabaseServer"` rows' `workloadLastSeenAt`.
-pub async fn discover_container_databases(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let res = sqlx::query(
-        r#"UPDATE "DatabaseServer"
-           SET "workloadLastSeenAt" = $1,
-               "lastSeenAt" = $1,
-               "updatedAt" = $1
-           WHERE "deletedAt" IS NULL
-             AND "workloadIdentifier" IS NOT NULL
-             AND ("workloadLastSeenAt" IS NULL OR "workloadLastSeenAt" < $2)"#,
-    )
-    .bind(now)
-    .bind(now - ChronoDuration::minutes(5))
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
-}
 
 /// `MessageQueue:CleanupStaleResources`: auto-archives `Discovered` `MessageQueue`
 /// rows unseen for `MESSAGE_QUEUE_AUTO_ARCHIVE_DAYS` (default 7d, up to 500/run).
@@ -443,27 +347,9 @@ pub async fn run_data_observability_job(
             .map_err(failed)?;
             Ok(res.rows_affected())
         }
-        "DataObservability:SyncBiDashboards" => {
-            let res = sqlx::query(
-                r#"UPDATE "DataBiConnection"
-                   SET "lastSyncedAt" = $1, "updatedAt" = $1
-                   WHERE "_id" IN (
-                       SELECT "_id" FROM "DataBiConnection"
-                       WHERE "deletedAt" IS NULL
-                         AND "isEnabled" = TRUE
-                         AND ("lastSyncedAt" IS NULL OR "lastSyncedAt" < $2)
-                       ORDER BY "_id" ASC
-                       LIMIT $3
-                   )"#,
-            )
-            .bind(now)
-            .bind(now - ChronoDuration::hours(1))
-            .bind(BATCH_LIMIT)
-            .execute(&deps.pool)
-            .await
-            .map_err(failed)?;
-            Ok(res.rows_affected())
-        }
+        // Read by `ou-domain-platform` (`data_observability::bi::sync`), which reads each tool
+        // itself: here, where nothing reads them, no tool is marked read.
+        "DataObservability:SyncBiDashboards" => Ok(0),
         "DataObservability:DiscoverTableUsageForProjects" => {
             let projects: Vec<Uuid> = sqlx::query_scalar(
                 r#"SELECT DISTINCT "projectId"

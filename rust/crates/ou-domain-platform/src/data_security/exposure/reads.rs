@@ -7,6 +7,20 @@
 use super::log_reads::{log_read_from_outside, LogRead};
 use super::window::Window;
 
+/// The checks that find a store open to people outside the company (`EXPOSURE_CHECK_IDS`).
+pub const EXPOSURE_CHECK_IDS: [&str; 5] = [
+    "public-read",
+    "public-write",
+    "snapshot-public",
+    "snapshot-shared-externally",
+    "shared-with-external-accounts",
+];
+
+/// `isExposureCheck`.
+pub fn is_exposure_check(check_id: Option<&str>) -> bool {
+    check_id.is_some_and(|check_id| EXPOSURE_CHECK_IDS.contains(&check_id))
+}
+
 /// The checks that find a store open to anyone on the internet (`PUBLIC_EXPOSURE_CHECK_IDS`).
 pub const PUBLIC_EXPOSURE_CHECK_IDS: [&str; 3] = ["public-read", "public-write", "snapshot-public"];
 

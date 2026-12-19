@@ -2,7 +2,7 @@
 //! and `FixProductionReportUtil`): the summary a list row and a conversation's header show,
 //! each turn of a conversation with its steps, and where a task came from.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 use ou_code_host::task_type::CodeFixTaskType;
@@ -16,6 +16,7 @@ use super::access::{ids_query, select_of, table, text_at, uuid_at};
 use super::reads::{ChangeStats, Event, PullRequest, Turn};
 use crate::code_fix::types::{CodeTaskRetry, CodeTaskRetryFacts, TransientAIFailure};
 use crate::daily_limits::to_iso_string;
+use crate::production_review::read_filter;
 use crate::redaction::ToolResultSerializer;
 
 /// The longest a list row's reply is (`MAX_CODE_TASK_SUMMARY_REPLY_LENGTH`).
@@ -1544,88 +1545,103 @@ pub(crate) fn work_milliseconds(turns: &[Turn]) -> i64 {
         .sum()
 }
 
-/// Whether a production review's report is one the reader may read as it is
-/// (`ProductionReviewReadFilter.keepOutcome` keeps it whole): it names no incident they may
-/// not read, and no production fact of Data Security's they may not read. A report that would
-/// be cut is withheld whole, with the summary written from it, as this server does not write
-/// the cut report's summary.
+/// `CodeTaskPresenter.keepReviewsForReader`: the production reviews `turns` hold, each held to
+/// the incidents the reader may read now and to whether they may read Data Security, in place
+/// (`ProductionReviewReadFilter`) - every incident they list asked of the incidents as the
+/// reader, in one read. A review's sentence is written in its host's words, read from
+/// `task_context` - the task's, for its turns - or each turn's own. Turns that hold no review are
+/// not read for.
 pub(crate) async fn keep_reviews_for_reader(
     db: &PgService,
     project_id: Uuid,
-    turns: &mut [Turn],
+    turns: &mut [&mut Turn],
+    task_context: Option<&Value>,
     props: &InteractionProps,
 ) {
-    if props.is_root || props.is_master_admin {
+    let reviewing: Vec<usize> = turns
+        .iter()
+        .enumerate()
+        .filter(|(_, turn)| review_of(turn).is_some())
+        .map(|(index, _)| index)
+        .collect();
+    if reviewing.is_empty() {
         return;
     }
-    for turn in turns.iter_mut() {
-        let Some(report) = turn
-            .task_outcome
-            .as_ref()
-            .and_then(|outcome| outcome.get("productionReview"))
-            .filter(|report| is_truthy(report))
-        else {
-            continue;
-        };
-        if review_is_readable(db, project_id, report, props).await {
-            continue;
-        }
-        if let Some(Value::Object(outcome)) = turn.task_outcome.as_mut() {
-            outcome.remove("productionReview");
-            outcome.remove("summary");
+    let (readable, can_read_data_security) = {
+        let reports: Vec<Option<&Value>> = reviewing
+            .iter()
+            .map(|index| review_of(turns[*index]))
+            .collect();
+        (
+            read_readable_incident_ids(db, project_id, &reports, props).await,
+            can_read_data_security(db, project_id, &reports, props).await,
+        )
+    };
+    for index in reviewing {
+        let turn = &mut *turns[index];
+        let term = read_filter::term(task_context.or(turn.task_context.as_ref()));
+        if let Some(outcome) = turn.task_outcome.as_mut() {
+            read_filter::keep_outcome(outcome, &readable, term, can_read_data_security);
         }
     }
 }
 
-/// Whether the reader reads all of `report` (see [`keep_reviews_for_reader`]).
-async fn review_is_readable(
+/// `ProductionReviewReadFilter.readReadableIncidentIds`: of the incidents `reports` list, the
+/// ones the reader may read now, by id in lower case - read as the reader, every incident in one
+/// read, so whatever narrows their reads narrows this too, and an incident that is gone is read
+/// by no one. Every one for root. None when the incidents could not be read: what is not known
+/// to be theirs to read is left out.
+async fn read_readable_incident_ids(
     db: &PgService,
     project_id: Uuid,
-    report: &Value,
+    reports: &[Option<&Value>],
     props: &InteractionProps,
-) -> bool {
-    let mut incident_ids: Vec<Uuid> = report
-        .get("incidents")
-        .and_then(|incidents| incidents.get("items"))
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|item| item.get("incidentId").and_then(Value::as_str))
-                .filter_map(|id| Uuid::parse_str(id).ok())
-                .collect()
-        })
-        .unwrap_or_default();
-    incident_ids.sort();
-    incident_ids.dedup();
-    let has_invalid_incident = report
-        .get("incidents")
-        .and_then(|incidents| incidents.get("items"))
-        .and_then(Value::as_array)
-        .is_some_and(|items| {
-            items.iter().any(|item| {
-                item.get("incidentId")
-                    .and_then(Value::as_str)
-                    .is_none_or(|id| Uuid::parse_str(id).is_err())
-            })
-        });
-    if has_invalid_incident {
-        return false;
-    }
-    if !incident_ids.is_empty() {
-        let readable =
-            read_subjects(db, "Incident", project_id, &incident_ids, &["_id"], props).await;
-        if readable.len() != incident_ids.len() {
-            return false;
+) -> HashSet<String> {
+    let mut ids: Vec<Uuid> = Vec::new();
+    for report in reports {
+        for id in read_filter::incident_ids(*report) {
+            if let Ok(id) = Uuid::parse_str(&id) {
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
         }
     }
-    let knows_production = report
-        .get("sensitiveData")
-        .and_then(|section| section.get("points"))
-        .and_then(Value::as_array)
-        .is_some_and(|points| points.iter().any(|point| point.get("production").is_some()));
-    if !knows_production {
+    if ids.is_empty() {
+        return HashSet::new();
+    }
+    if props.is_root || props.is_master_admin {
+        return ids.iter().map(Uuid::to_string).collect();
+    }
+    read_subjects(db, "Incident", project_id, &ids, &["_id"], props)
+        .await
+        .into_keys()
+        .map(|id| id.to_string())
+        .collect()
+}
+
+/// `ProductionReviewReadFilter.canReadDataSecurity`: whether the reader may read Data Security's
+/// findings - what production knows of a review's Sensitive data points - read as the reader in
+/// one read. Root may; a review that knows nothing of production asks nothing; what cannot be
+/// read is not known to be theirs.
+async fn can_read_data_security(
+    db: &PgService,
+    project_id: Uuid,
+    reports: &[Option<&Value>],
+    props: &InteractionProps,
+) -> bool {
+    if props.is_root || props.is_master_admin {
         return true;
+    }
+    let knows_production = reports.iter().any(|report| {
+        report
+            .and_then(|report| report.get("sensitiveData"))
+            .and_then(|section| section.get("points"))
+            .and_then(Value::as_array)
+            .is_some_and(|points| points.iter().any(|point| point.get("production").is_some()))
+    });
+    if !knows_production {
+        return false;
     }
     let Ok(table) = table("DataStoreFinding") else {
         return false;
@@ -1644,6 +1660,14 @@ async fn review_is_readable(
     )
     .await
     .is_ok()
+}
+
+/// The review a turn ended with (`taskOutcome.productionReview`), when it holds one.
+fn review_of(turn: &Turn) -> Option<&Value> {
+    turn.task_outcome
+        .as_ref()
+        .and_then(|outcome| outcome.get("productionReview"))
+        .filter(|report| is_truthy(report))
 }
 
 #[cfg(test)]

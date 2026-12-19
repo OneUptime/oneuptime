@@ -6,6 +6,7 @@ pub mod connection_shares;
 pub mod datastores;
 pub mod js;
 pub mod limits;
+pub mod settings_list;
 pub mod settings_read;
 pub mod setup;
 
@@ -617,6 +618,49 @@ pub fn parse_int_env_var(
     default
 }
 
+/// Node's `parseNumberEnvVar(name, default, { min })`: a number written as a number - `1.5`,
+/// `0.25`, `1e3` - from `min` up. Unset or blank is `default`; anything else keeps `default`,
+/// with Node's warning, as does a number below `min`.
+pub fn parse_number_env_var(
+    env: &EnvSource,
+    name: &str,
+    default: f64,
+    min: f64,
+    warnings: &mut Vec<ConfigWarning>,
+) -> f64 {
+    let Some(raw) = env.get(name).filter(|raw| !js::trim(raw).is_empty()) else {
+        return default;
+    };
+    let value = js::number(raw);
+    let reason = if !value.is_finite() {
+        "expected a number".to_string()
+    } else if value < min {
+        format!("must be at least {}", js_number_text(min))
+    } else {
+        return value;
+    };
+    push_warning(
+        warnings,
+        ConfigWarning {
+            key: name.to_string(),
+            message: format!(
+                "Invalid environment variable {name}=\"{raw}\" ({reason}). Falling back to default {}.",
+                js_number_text(default)
+            ),
+        },
+    );
+    default
+}
+
+/// A number as JavaScript's `String(value)` writes it in a message: `100`, `0.25`.
+fn js_number_text(value: f64) -> String {
+    if value.fract() == 0.0 && value.abs() < 1e21 {
+        format!("{}", value as i64)
+    } else {
+        format!("{value}")
+    }
+}
+
 /// How many checked monitors a project on the Free plan may have
 /// (`ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN`, Node's
 /// `AllowedActiveMonitorCountInFreePlan`): an integer from 0, else 10, with
@@ -1098,6 +1142,55 @@ fn lossy(text: &OsStr) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A number setting is read as Node's `parseNumberEnvVar` reads it: a number from its
+    /// minimum, else its default with Node's warning; unset or blank, its default quietly.
+    #[test]
+    fn a_number_setting_is_a_number_from_its_minimum_else_its_default() {
+        let env = EnvSource::from_pairs([
+            ("PRICE", " 0.25 "),
+            ("BLANK", "  "),
+            ("WORDS", "cheap"),
+            ("BELOW", "-1"),
+            ("EXPONENT", "1e3"),
+        ]);
+        let mut warnings = Vec::new();
+        assert_eq!(
+            parse_number_env_var(&env, "PRICE", 1.0, 0.0, &mut warnings),
+            0.25
+        );
+        assert_eq!(
+            parse_number_env_var(&env, "EXPONENT", 1.0, 0.0, &mut warnings),
+            1000.0
+        );
+        assert_eq!(
+            parse_number_env_var(&env, "BLANK", 1.0, 0.0, &mut warnings),
+            1.0
+        );
+        assert_eq!(
+            parse_number_env_var(&env, "UNSET", 0.5, 0.0, &mut warnings),
+            0.5
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(
+            parse_number_env_var(&env, "WORDS", 100.0, 0.0, &mut warnings),
+            100.0
+        );
+        assert_eq!(
+            parse_number_env_var(&env, "BELOW", 0.25, 0.0, &mut warnings),
+            0.25
+        );
+        assert_eq!(
+            warnings
+                .iter()
+                .map(|warning| warning.message.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "Invalid environment variable WORDS=\"cheap\" (expected a number). Falling back to default 100.",
+                "Invalid environment variable BELOW=\"-1\" (must be at least 0). Falling back to default 0.25.",
+            ]
+        );
+    }
 
     /// The release a process says it runs: `APP_VERSION` as the image sets
     /// it, trimmed, else the crates' own version - never an empty one.

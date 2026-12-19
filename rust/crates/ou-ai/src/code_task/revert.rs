@@ -321,6 +321,30 @@ fn merged(lists: &[&[String]]) -> Vec<String> {
     ids
 }
 
+/// Whether the merged fix `pull_request_id` carries a private incident or alert, and the task
+/// its run is a turn of (the privacy read of `FixRegressionFollowUp.postProductionVerdictComment`):
+/// what the pull request lists, and - when it lists none - what its run carries, names in its
+/// request and was started for.
+pub(crate) async fn fix_privacy(
+    pool: &sqlx::PgPool,
+    project_id: Uuid,
+    pull_request_id: Uuid,
+) -> Result<(bool, Option<Uuid>), DbError> {
+    let Some(fix) = read_fix(pool, project_id, pull_request_id).await? else {
+        return Ok((false, None));
+    };
+    let listed = !fix.carried_incident_ids.is_empty() || !fix.carried_alert_ids.is_empty();
+    let run = match (fix.ai_run_id, listed) {
+        (Some(ai_run_id), false) => read_original_run(pool, project_id, ai_run_id).await?,
+        _ => None,
+    };
+    let (incidents, alerts) = collect_carried_records(&fix, run.as_ref());
+    Ok((
+        !incidents.is_empty() || !alerts.is_empty(),
+        run.and_then(|run| run.code_task_id),
+    ))
+}
+
 /// What a revert of `fix` carries (`collectCarriedRecords`): what the pull request lists, what
 /// its run lists, names in its request and was started for. A second round carries the same.
 pub(super) fn collect_carried_records(
@@ -451,7 +475,7 @@ pub(crate) async fn create_revert_pull_request(
     }
 
     // 2. All of it, as the server.
-    let fix = read_fix(state, project_id, pull_request_id)
+    let fix = read_fix(state.pool(), project_id, pull_request_id)
         .await?
         .ok_or_else(|| DbError::NotFound(REVERT_PULL_REQUEST_NOT_FOUND_MESSAGE.to_string()))?;
     if fix.pull_request_state.as_deref() != Some("merged") {
@@ -488,7 +512,7 @@ pub(crate) async fn create_revert_pull_request(
     // 5. Of two clicks at once, one makes it.
     let lock_key = format!("{REVERT_PR_LOCK_NAMESPACE}-{project_id}:{pull_request_id}");
     if !acquire_lock(state, &lock_key).await {
-        let fresh = read_fix(state, project_id, pull_request_id).await?;
+        let fresh = read_fix(state.pool(), project_id, pull_request_id).await?;
         let evidence = fresh.as_ref().and_then(RevertedFix::revert_evidence);
         if let Some(existing) = existing_revert(state, project_id, evidence).await? {
             return Ok(existing);
@@ -497,7 +521,7 @@ pub(crate) async fn create_revert_pull_request(
     }
     let made = async {
         let original_run = match fix.ai_run_id {
-            Some(ai_run_id) => read_original_run(state, project_id, ai_run_id).await?,
+            Some(ai_run_id) => read_original_run(state.pool(), project_id, ai_run_id).await?,
             None => None,
         };
         let (carried_incidents, carried_alerts) =
@@ -633,14 +657,14 @@ fn revert_note(
 
 /// The merged fix `pull_request_id` of the project, as the server reads it.
 pub(super) async fn read_fix(
-    state: &CodeTaskApiState,
+    pool: &sqlx::PgPool,
     project_id: Uuid,
     pull_request_id: Uuid,
 ) -> Result<Option<RevertedFix>, DbError> {
     let Some(row) = sqlx::query(REVERTED_FIX_SQL)
         .bind(pull_request_id)
         .bind(project_id)
-        .fetch_optional(state.pool())
+        .fetch_optional(pool)
         .await
         .map_err(failed)?
     else {
@@ -670,14 +694,14 @@ pub(super) async fn read_fix(
 
 /// One run of the project, as the revert reads it.
 async fn read_run_row(
-    state: &CodeTaskApiState,
+    pool: &sqlx::PgPool,
     project_id: Uuid,
     run_id: Uuid,
 ) -> Result<Option<OriginalRun>, DbError> {
     let Some(row) = sqlx::query(ORIGINAL_RUN_SQL)
         .bind(run_id)
         .bind(project_id)
-        .fetch_optional(state.pool())
+        .fetch_optional(pool)
         .await
         .map_err(failed)?
     else {
@@ -704,11 +728,11 @@ async fn read_run_row(
 /// turn the insight and Data Security issue it does not name, and carries what that one carries,
 /// names in its request and was started for.
 async fn read_original_run(
-    state: &CodeTaskApiState,
+    pool: &sqlx::PgPool,
     project_id: Uuid,
     ai_run_id: Uuid,
 ) -> Result<Option<OriginalRun>, DbError> {
-    Ok(read_run_and_first_turn(state, project_id, ai_run_id)
+    Ok(read_run_and_first_turn(pool, project_id, ai_run_id)
         .await?
         .map(|(mut run, first_turn)| {
             if let Some(first_turn) = first_turn {
@@ -720,15 +744,15 @@ async fn read_original_run(
 
 /// The run `ai_run_id` of the project and, when it is a reply, its task's first turn.
 pub(super) async fn read_run_and_first_turn(
-    state: &CodeTaskApiState,
+    pool: &sqlx::PgPool,
     project_id: Uuid,
     ai_run_id: Uuid,
 ) -> Result<Option<(OriginalRun, Option<OriginalRun>)>, DbError> {
-    let Some(run) = read_run_row(state, project_id, ai_run_id).await? else {
+    let Some(run) = read_run_row(pool, project_id, ai_run_id).await? else {
         return Ok(None);
     };
     let first_turn = match run.code_task_id.filter(|task_id| *task_id != ai_run_id) {
-        Some(task_id) => read_run_row(state, project_id, task_id).await?,
+        Some(task_id) => read_run_row(pool, project_id, task_id).await?,
         None => None,
     };
     Ok(Some((run, first_turn)))
