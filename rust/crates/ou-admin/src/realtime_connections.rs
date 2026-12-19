@@ -38,6 +38,8 @@ use ou_cache::{CacheBackend, CacheError, ValkeyCacheBackend};
 use ou_config::setup::InstallKind;
 use parking_lot::Mutex;
 
+use crate::address_check::AddressCheckProxy;
+use crate::address_check_findings::{proxy_fix, ProxyFixKind};
 use crate::health_catalogue::{catalogue, finding, HealthFinding};
 use crate::status_health::InstallationHealthLevel;
 
@@ -504,12 +506,22 @@ pub async fn read_realtime_connections(
 /// (`realtimeConnectionFindings`, `liveUpdatesLongPollingFindings`). Past
 /// [`REALTIME_CONNECTION_ERRORS_WARN_COUNT`] refused in the last hour, worth
 /// a look, with the reason behind most of them when one is; a day of
-/// connections none of which had a WebSocket, worth a look. The proxy fix
-/// is the one for any proxy: this release does not read which proxy the
-/// last address check named yet (#15383).
+/// connections none of which had a WebSocket, worth a look, with the fix
+/// for any proxy.
 pub fn realtime_connection_findings(
     connections: &RealtimeConnections,
     install_kind: InstallKind,
+) -> Vec<HealthFinding> {
+    realtime_connection_findings_behind(connections, install_kind, None)
+}
+
+/// [`realtime_connection_findings`], the long-polling finding's fix the one of
+/// `proxy`, the proxy the last address check named, when it named one
+/// (`getProxyFix(ProxyFixKind.WebSocket, facts.addressCheck?.proxy)`, #15383).
+pub fn realtime_connection_findings_behind(
+    connections: &RealtimeConnections,
+    install_kind: InstallKind,
+    proxy: Option<AddressCheckProxy>,
 ) -> Vec<HealthFinding> {
     let catalogue = catalogue();
     let mut findings = Vec::new();
@@ -547,18 +559,27 @@ pub fn realtime_connection_findings(
     }
     let transports = &connections.transports;
     if transports.is_long_polling_only() {
+        let mut built = finding(
+            LIVE_UPDATES_LONG_POLLING_ONLY,
+            InstallationHealthLevel::Warn,
+            install_kind,
+        );
+        if proxy.is_some() {
+            // Node asked for it without the install kind: never the quickstart's own words.
+            built = built.fix(&proxy_fix(
+                ProxyFixKind::WebSocket,
+                proxy,
+                InstallKind::Unknown,
+            ));
+        }
         findings.push(
-            finding(
-                LIVE_UPDATES_LONG_POLLING_ONLY,
-                InstallationHealthLevel::Warn,
-                install_kind,
-            )
-            .value("path", REALTIME_PATH)
-            .plural(
-                "connections",
-                catalogue.plural("liveUpdatesConnections", transports.polling),
-            )
-            .build(),
+            built
+                .value("path", REALTIME_PATH)
+                .plural(
+                    "connections",
+                    catalogue.plural("liveUpdatesConnections", transports.polling),
+                )
+                .build(),
         );
     }
     findings
@@ -727,5 +748,43 @@ mod tests {
             .is_some_and(|fix| fix.starts_with(
                 "Have the proxy pass on the Upgrade and Connection headers for /realtime/"
             )));
+    }
+
+    /// Behind the proxy the last address check named, the fix is that proxy's
+    /// (`getProxyFix(ProxyFixKind.WebSocket, facts.addressCheck?.proxy)`, #15383):
+    /// on the quickstart too, as Node asked it without the install kind.
+    #[test]
+    fn a_day_of_long_polling_behind_a_named_proxy_says_that_proxy_s_fix() {
+        let connections = RealtimeConnections {
+            errors: RealtimeConnectionErrorCounts::default(),
+            transports: RealtimeTransportCounts {
+                polling: 12,
+                counted_hours: 30,
+                ..RealtimeTransportCounts::default()
+            },
+        };
+        for install_kind in [
+            InstallKind::DockerCompose,
+            InstallKind::DockerComposeQuickstart,
+        ] {
+            let found = realtime_connection_findings_behind(
+                &connections,
+                install_kind,
+                Some(AddressCheckProxy::Nginx),
+            );
+            assert_eq!(found.len(), 1);
+            assert_eq!(
+                found[0].fix_sentence.as_deref(),
+                Some("In Nginx, add proxy_set_header Upgrade $http_upgrade; and proxy_set_header Connection \"upgrade\"; with proxy_http_version 1.1; where it passes requests on to OneUptime, then reload Nginx."),
+                "{install_kind:?}"
+            );
+        }
+        // No proxy named: the fix for any proxy, as before.
+        let any =
+            realtime_connection_findings_behind(&connections, InstallKind::DockerCompose, None);
+        assert_eq!(
+            any[0].fix_sentence,
+            realtime_connection_findings(&connections, InstallKind::DockerCompose)[0].fix_sentence
+        );
     }
 }
