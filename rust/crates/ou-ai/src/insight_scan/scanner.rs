@@ -18,6 +18,7 @@ use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use super::data_drift::{DataDriftDetector, DATA_DRIFT_LOOK};
+use super::deploys::DeployRegressionDetector;
 use super::error_logs::ErrorLogSpikeDetector;
 use super::exceptions::{ExceptionSpikeDetector, NewExceptionDetector};
 use super::lane_look::{LookKindDetector, SharedLook};
@@ -140,6 +141,7 @@ impl ScannedProject {
             detectors.push(Box::new(ExceptionSpikeDetector));
             detectors.push(Box::new(TraceLatencyRegressionDetector));
             detectors.push(Box::new(ErrorLogSpikeDetector));
+            detectors.push(Box::new(DeployRegressionDetector));
             // Two weeks of every series: read once a day, not every scan.
             if is_due(METRIC_DRIFT_LOOK) {
                 detectors.push(Box::new(MetricDriftDetector));
@@ -534,6 +536,7 @@ impl InsightScanner {
             project_id: project.id,
             now,
             telemetry: self.telemetry.as_deref(),
+            cache: self.look_claims.as_deref(),
         };
         let mut candidates: Vec<InsightCandidate> = Vec::new();
         for detector in project.detectors(&is_due) {
@@ -759,6 +762,7 @@ mod tests {
                 "ExceptionSpike",
                 "TraceLatencyRegression",
                 "ErrorLogSpike",
+                "DeployRegression",
                 "MetricDrift",
                 "DataDrift",
                 "ExceptionMissingStackTrace"
@@ -771,6 +775,7 @@ mod tests {
                 "ExceptionSpike",
                 "TraceLatencyRegression",
                 "ErrorLogSpike",
+                "DeployRegression",
                 "MetricDrift",
                 "DataDrift"
             ]
@@ -792,7 +797,8 @@ mod tests {
                 "NewException",
                 "ExceptionSpike",
                 "TraceLatencyRegression",
-                "ErrorLogSpike"
+                "ErrorLogSpike",
+                "DeployRegression"
             ]
         );
         // Metric drift at 05:00 UTC, data drift an hour later: two looks, each claimed once.
