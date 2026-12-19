@@ -25,7 +25,7 @@ use ou_domain_platform::data_observability::watched_tables::{
     watched_tables_cost_in_cents, WatchedTableBilling, WatchedTablePricing,
 };
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor};
-use ou_workers::executors::ExecutorDeps;
+use ou_workers::ExecutorDeps;
 use sqlx::PgPool;
 use std::sync::Arc;
 use uuid::Uuid;
