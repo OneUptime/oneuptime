@@ -3721,16 +3721,20 @@ mod tests {
         Arc<tokio::sync::Notify>,
         Arc<Mutex<Vec<CapturedEmail>>>,
     ) {
-        let (notifier, gate, sent, _) = held_notifier_with_store();
-        (notifier, gate, sent)
+        let held = held_mail();
+        (held.notifier, held.gate, held.sent)
     }
 
-    fn held_notifier_with_store() -> (
-        LiveSubscriberNotifier,
-        Arc<tokio::sync::Notify>,
-        Arc<Mutex<Vec<CapturedEmail>>>,
-        Arc<CapturingStore>,
-    ) {
+    /// A live notifier whose mail server holds every email until `gate` lets it go, the emails
+    /// it took, and the store their logs are written to.
+    struct HeldMail {
+        notifier: LiveSubscriberNotifier,
+        gate: Arc<tokio::sync::Notify>,
+        sent: Arc<Mutex<Vec<CapturedEmail>>>,
+        store: Arc<CapturingStore>,
+    }
+
+    fn held_mail() -> HeldMail {
         let mut smtp_row = Map::new();
         smtp_row.insert("_id".to_string(), json!("smtp-held"));
         smtp_row.insert("hostname".to_string(), json!("smtp.acme.test"));
@@ -3771,12 +3775,12 @@ mod tests {
             EmailRenderSettings::default(),
             "https://oneuptime.test/admin".to_string(),
         ));
-        (
-            LiveSubscriberNotifier::with_mail_service(mail),
+        HeldMail {
+            notifier: LiveSubscriberNotifier::with_mail_service(mail),
             gate,
             sent,
             store,
-        )
+        }
     }
 
     /// Lets the held mail server take its emails, and waits until it took `count`.
@@ -4017,7 +4021,12 @@ mod tests {
     /// #15845: the notice is the `SimpleMessage` email, to each teammate with their user id.
     #[tokio::test]
     async fn the_team_s_notice_is_a_simple_message_to_each_teammate() {
-        let (notifier, gate, sent, store) = held_notifier_with_store();
+        let HeldMail {
+            notifier,
+            gate,
+            sent,
+            store,
+        } = held_mail();
         let notice = TeamUnsubscribeNotice {
             recipients: vec![
                 NoticeRecipient {
