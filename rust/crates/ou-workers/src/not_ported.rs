@@ -126,7 +126,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "AutoRemediation:VerifyRemediations",
         14507,
-        "Starts no follow-up round on a cluster or a resource after a fix of commands that did not help; opens no lasting pull request for a kubectl change a GitOps controller put back.",
+        "Starts no follow-up round on a cluster or a resource after a fix of commands that did not help.",
     ),
     partial(
         "CloudConnection:Read",

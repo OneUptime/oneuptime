@@ -7,6 +7,7 @@
 mod approval;
 mod autonomy;
 mod commands;
+mod lasting_fix;
 mod mcp_round;
 mod plan;
 mod queue;
