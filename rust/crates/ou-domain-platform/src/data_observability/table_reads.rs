@@ -372,6 +372,25 @@ pub async fn table_dashboards(
     scope: &ReadScope<'_>,
     asset_id: Uuid,
 ) -> Result<Vec<Value>, DbError> {
+    dashboards_of(pool, scope.project_id, asset_id, Some((service, scope))).await
+}
+
+/// The same dashboards, read as OneUptime (`DataTableDashboards.find` with no reader): for a
+/// production review, whose reader is decided where the review is read.
+pub async fn table_dashboards_as_oneuptime(
+    pool: &PgPool,
+    project_id: Uuid,
+    asset_id: Uuid,
+) -> Result<Vec<Value>, DbError> {
+    dashboards_of(pool, project_id, asset_id, None).await
+}
+
+async fn dashboards_of(
+    pool: &PgPool,
+    project_id: Uuid,
+    asset_id: Uuid,
+    reader: Option<(&PgService, &ReadScope<'_>)>,
+) -> Result<Vec<Value>, DbError> {
     // Each table down the lineage, with the nearest name it was reached by.
     let mut via: HashMap<Uuid, Option<String>> = HashMap::from([(asset_id, None)]);
     let mut frontier = vec![asset_id];
@@ -388,7 +407,7 @@ pub async fn table_dashboards(
                ORDER BY l."lastSeenAt" DESC, l."_id" ASC
                LIMIT $3"#,
         )
-        .bind(scope.project_id)
+        .bind(project_id)
         .bind(&frontier)
         .bind(MAX_DOWNSTREAM_TABLES as i64)
         .fetch_all(pool)
@@ -401,10 +420,11 @@ pub async fn table_dashboards(
             .collect();
         // Of the tables reached, the ones the reader may read: the walk goes on through those
         // alone.
-        let readable = if scope.is_whole_project() {
-            None
-        } else {
-            Some(scope.readable_tables(service, &reached).await?)
+        let readable = match reader {
+            Some((service, scope)) if !scope.is_whole_project() => {
+                Some(scope.readable_tables(service, &reached).await?)
+            }
+            _ => None,
         };
         let mut next = Vec::new();
         for (id, key, name) in edges {
@@ -440,7 +460,7 @@ pub async fn table_dashboards(
            ORDER BY d."name" ASC, d."_id" ASC
            LIMIT $3"#,
     )
-    .bind(scope.project_id)
+    .bind(project_id)
     .bind(&tables)
     .bind(MAX_TABLE_DASHBOARDS)
     .fetch_all(pool)
