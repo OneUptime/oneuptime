@@ -28,6 +28,7 @@
 //! Google Cloud is read here ([`gcp`]); AWS and Azure accounts are refused, saying so, until
 //! their readers are ported.
 
+pub mod azure;
 pub mod format;
 pub mod gcp;
 
@@ -173,11 +174,14 @@ impl From<CloudError> for LiveReadFailure {
     }
 }
 
+/// What recognises a failure that means the cloud has no such resource, and says so.
+pub type NotFoundRecogniser<'a> = Option<&'a (dyn Fn(&CloudError) -> Option<String> + Sync)>;
+
 /// `callCloud`: one call of a read, made - a refused permission becomes a failure that names the
 /// permission the call needs, and a failure `not_found` recognises becomes a not-found one.
 pub fn called<T>(
     permission: &str,
-    not_found: Option<&dyn Fn(&CloudError) -> Option<String>>,
+    not_found: NotFoundRecogniser<'_>,
     result: Result<T, ReadError>,
 ) -> Result<T, LiveReadFailure> {
     match result {
@@ -543,7 +547,7 @@ fn setup_hint(provider: Option<CloudProvider>) -> &'static str {
     match provider {
         Some(CloudProvider::Gcp) => gcp::GCP_LIVE_READ_SETUP_HINT,
         Some(CloudProvider::Aws) => "Run the AWS connection's setup command again: it adds the read permissions OneUptime AI's live reads use.",
-        Some(CloudProvider::Azure) => "Run the Azure connection's setup command again: it gives the connection the Reader and Monitoring Reader roles OneUptime AI's live reads use.",
+        Some(CloudProvider::Azure) => azure::AZURE_LIVE_READ_SETUP_HINT,
         None => "Run the cloud connection's setup command again: it adds the read permissions live reads use.",
     }
 }
@@ -819,7 +823,17 @@ pub async fn run(deps: &LiveReadDeps, request: &LiveReadRequest) -> LiveReadOutc
                 gcp::read(&deps.clouds, &settings, &target, &budget, now, &mut secrets).await
             }
         }
-        CloudProvider::Aws | CloudProvider::Azure => Err(LiveReadFailure::Refused(format!(
+        CloudProvider::Azure => {
+            let named =
+                crate::cloud_savings::cloud::split_list(&settings.config_text("subscriptionIds"));
+            let served = target.account_id.to_lowercase();
+            if !named.is_empty() && !named.iter().any(|id| id.to_lowercase() == served) {
+                Err(not_read_by_connection(&target.account_id, "subscription"))
+            } else {
+                azure::read(&deps.clouds, &settings, &target, &budget, now, &mut secrets).await
+            }
+        }
+        CloudProvider::Aws => Err(LiveReadFailure::Refused(format!(
             "OneUptime does not read {} accounts live yet, so nothing was read.",
             provider.name()
         ))),
