@@ -12,7 +12,9 @@
 //! repository gets silence, never a comment, so the integration is no comment-poster any
 //! account can drive; and only one run works on a command of a conversation at a time.
 //!
-//! Not served here yet, and answered so: a review against production.
+//! A pull request that opened or changed is reviewed against production on its own when its
+//! repository has Production Review on and its author (and whoever did it) can write; one is
+//! reviewed when someone who can write asks with `@oneuptime production review`.
 
 use ou_code_host::ci_status::CodeHostCiSummary;
 use ou_code_host::github::command::{
@@ -39,6 +41,9 @@ use super::github_runs::Enqueued;
 use super::{CodeWebhooks, WebhookOutcome};
 use crate::code_fix::fix_pull_request_read::{FixPullRequestRead, FixPullRequestRow, RunTaskTypes};
 use crate::code_fix::github_run_reply::build_run_url;
+use crate::production_review::host::{is_bot_login, ONEUPTIME_BRANCH_PREFIX};
+use crate::production_review::queue::{ProductionReviewRequest, ReviewedHost};
+use crate::production_review::report::ProductionReviewTrigger;
 use crate::AiError;
 
 /// What people type after the "@" on every host (`DEFAULT_CODE_HOST_MENTION_HANDLE`).
@@ -104,6 +109,8 @@ struct HostRepository {
     organization_name: String,
     repository_name: String,
     commands_enabled: bool,
+    /// Production Review is on (`isProductionReviewEnabled`).
+    production_review_enabled: bool,
 }
 
 /// What a user may do in the repository (`AuthorWriteAccess`).
@@ -349,7 +356,7 @@ impl CodeWebhooks {
     ) -> Result<Option<HostRepository>, AiError> {
         let row = sqlx::query(
             r#"SELECT cr."_id", cr."projectId", p."name" AS "projectName", cr."organizationName",
-                      cr."repositoryName", cr."isGitHubCommandsEnabled"
+                      cr."repositoryName", cr."isGitHubCommandsEnabled", cr."isProductionReviewEnabled"
                FROM "CodeRepository" cr
                INNER JOIN "Project" p ON p."_id" = cr."projectId" AND p."deletedAt" IS NULL
                WHERE cr."_id" = $1 AND cr."deletedAt" IS NULL"#,
@@ -374,6 +381,9 @@ impl CodeWebhooks {
                 commands_enabled: row
                     .try_get::<Option<bool>, _>("isGitHubCommandsEnabled")?
                     .unwrap_or(true),
+                production_review_enabled: row
+                    .try_get::<Option<bool>, _>("isProductionReviewEnabled")?
+                    == Some(true),
             })
         })
         .transpose()
@@ -493,14 +503,7 @@ impl CodeWebhooks {
             return Ok(WebhookOutcome::handled("unsupported-on-surface"));
         }
         match command.command_type {
-            GitHubCommandType::ProductionReview => {
-                let reason = format!(
-                    "This OneUptime server cannot review a {term} against production yet. Ask me to review it instead, and I will review the code."
-                );
-                Ok(context
-                    .refuse(&reason, "production-review-not-served")
-                    .await)
-            }
+            GitHubCommandType::ProductionReview => self.request_production_review(context).await,
             GitHubCommandType::Help => {
                 context
                     .reply(&reply_composer::help(handle, term, false))
@@ -644,21 +647,215 @@ impl CodeWebhooks {
         repository: HostRepository,
         event: PullRequestEvent,
     ) -> Result<WebhookOutcome, AiError> {
-        match event.action {
+        // One of OneUptime AI's pull requests is recorded first (`recordFixPullRequestEvent`).
+        // One that cannot be goes on to the production review all the same: the sweep reads
+        // the pull request within a day.
+        let fix = match event.action {
             PullRequestAction::Closed
             | PullRequestAction::Merged
-            | PullRequestAction::Synchronize => {
-                self.on_fix_pull_request_event(delivery.provider, &repository, &event)
-                    .await
-            }
-            PullRequestAction::ReviewRequested => {
-                self.on_review_requested(delivery, repository, event).await
-            }
-            PullRequestAction::Opened
-            | PullRequestAction::Reopened
-            | PullRequestAction::ReadyForReview
-            | PullRequestAction::Other => Ok(WebhookOutcome::not_handled("not-tracked")),
+            | PullRequestAction::Synchronize => match self
+                .on_fix_pull_request_event(delivery.provider, &repository, &event)
+                .await
+            {
+                Ok(fix) => Some(fix),
+                Err(error) => {
+                    tracing::error!(
+                        "Could not record {} pull request event against AI agent pull requests: {error}",
+                        delivery.provider.label()
+                    );
+                    None
+                }
+            },
+            _ => None,
+        };
+        if event.action == PullRequestAction::ReviewRequested {
+            return self.on_review_requested(delivery, repository, event).await;
         }
+        let review = self
+            .review_changed_pull_request(delivery.provider, &repository, &event)
+            .await?;
+        if review.handled {
+            return Ok(review);
+        }
+        Ok(fix.filter(|fix| fix.handled).unwrap_or(review))
+    }
+
+    /// `handlePullRequestProductionReview`: a pull request that opened, reopened, was pushed to
+    /// or was marked ready, reviewed against production on its own - when it is open and not a
+    /// draft, not a fork's, not a bot's nor OneUptime's own, its repository has Production Review
+    /// on, and its author, and whoever did it, can write. GitLab's server must say so; Forgejo's
+    /// and Gitea's may not say what their token cannot ask.
+    async fn review_changed_pull_request(
+        &self,
+        provider: CodeHostProvider,
+        repository: &HostRepository,
+        event: &PullRequestEvent,
+    ) -> Result<WebhookOutcome, AiError> {
+        if !matches!(
+            event.action,
+            PullRequestAction::Opened
+                | PullRequestAction::Reopened
+                | PullRequestAction::Synchronize
+                | PullRequestAction::ReadyForReview
+        ) {
+            return Ok(WebhookOutcome::not_handled("action-not-reviewed"));
+        }
+        if !event.is_open || event.head_sha.is_empty() {
+            return Ok(WebhookOutcome::not_handled("pull-request-not-open"));
+        }
+        if event.is_draft {
+            return Ok(WebhookOutcome::not_handled("pull-request-draft"));
+        }
+        if event.is_from_fork {
+            return Ok(WebhookOutcome::not_handled("pull-request-from-fork"));
+        }
+        if event.sender.is_bot
+            || event.author.is_bot
+            || is_bot_login(Some(&event.sender.login))
+            || is_bot_login(Some(&event.author.login))
+        {
+            return Ok(WebhookOutcome::not_handled("bot-or-unknown-author"));
+        }
+        if !repository.production_review_enabled {
+            return Ok(WebhookOutcome::not_handled("production-review-off"));
+        }
+        let Some(queue) = self.production_reviews.as_ref() else {
+            return Ok(WebhookOutcome::not_handled("production-review-not-served"));
+        };
+        let Some(mut api) = self.connection_api(repository.id).await? else {
+            return Ok(WebhookOutcome::not_handled("repository-not-reachable"));
+        };
+        let is_own = api.account_login.as_deref().is_some_and(|login| {
+            !event.author.login.is_empty()
+                && event.author.login.to_lowercase() == login.to_lowercase()
+        }) && event
+            .head_ref_name
+            .to_lowercase()
+            .starts_with(ONEUPTIME_BRANCH_PREFIX);
+        if is_own {
+            return Ok(WebhookOutcome::not_handled("own-pull-request"));
+        }
+        let author = if event.author.id.is_some() || !event.author.login.is_empty() {
+            &event.author
+        } else {
+            &event.sender
+        };
+        let says_no = |access: WriteAccess| {
+            access == WriteAccess::Cannot
+                || (access == WriteAccess::NotSaid && provider.kind() == CodeRepositoryType::GitLab)
+        };
+        if says_no(write_access(&mut api, author).await) {
+            return Ok(WebhookOutcome::not_handled("author-cannot-write"));
+        }
+        let is_different_sender = matches!(
+            (event.sender.id.as_deref(), author.id.as_deref()),
+            (Some(sender), Some(by)) if !sender.is_empty() && !by.is_empty() && sender != by
+        ) || (!event.sender.login.is_empty()
+            && !author.login.is_empty()
+            && event.sender.login.to_lowercase() != author.login.to_lowercase());
+        if is_different_sender && says_no(write_access(&mut api, &event.sender).await) {
+            return Ok(WebhookOutcome::not_handled("sender-cannot-write"));
+        }
+        let requested_by = [&event.sender.login, &event.author.login]
+            .into_iter()
+            .find(|login| !login.is_empty())
+            .cloned();
+        let run = queue
+            .request(&ProductionReviewRequest {
+                project_id: repository.project_id,
+                code_repository_id: repository.id,
+                pull_request_number: u64::try_from(event.number).unwrap_or(0),
+                pull_request_title: event.title.clone(),
+                head_sha: event.head_sha.clone(),
+                is_from_fork: false,
+                trigger: ProductionReviewTrigger::PullRequestChanged,
+                is_author_trusted: true,
+                requested_by_login: requested_by,
+                requested_by_user_id: None,
+                is_immediate: false,
+                host: ReviewedHost::CodeHost {
+                    provider: provider.kind(),
+                    pull_request_url: web_address(event.html_url.as_deref()),
+                },
+            })
+            .await
+            .map_err(database_error)?;
+        Ok(WebhookOutcome {
+            ai_run_id: Some(run.id),
+            ..WebhookOutcome::handled("production-review-queued")
+        })
+    }
+
+    /// `requestProductionReview`: a review against production of the pull request someone who
+    /// can write asked one for, now - any pull request, which is never reviewed on its own
+    /// unless its author is trusted.
+    async fn request_production_review(
+        &self,
+        mut context: HostCommand<'_>,
+    ) -> Result<WebhookOutcome, AiError> {
+        let term = context.term();
+        let Some(queue) = self.production_reviews.as_ref() else {
+            let reason = format!(
+                "This OneUptime server cannot review a {term} against production yet. Ask me to review it instead, and I will review the code."
+            );
+            return Ok(context
+                .refuse(&reason, "production-review-not-served")
+                .await);
+        };
+        let pull_request = context.pull_request().await?;
+        let page = web_address(Some(&pull_request.html_url)).or(context.conversation_url.clone());
+        if !pull_request.is_open {
+            context.conversation_url = page;
+            let reason =
+                format!("This {term} is already closed, so there is nothing for me to review.");
+            return Ok(context.refuse(&reason, "pull-request-not-open").await);
+        }
+        let is_same_author = !pull_request.author_login.is_empty()
+            && pull_request.author_login.to_lowercase() == context.sender_login.to_lowercase();
+        let is_author_trusted = is_same_author
+            || (!is_bot_login(Some(&pull_request.author_login))
+                && write_access(
+                    &mut context.api,
+                    &WebhookActor {
+                        id: Some(pull_request.author_id.clone()).filter(|id| !id.is_empty()),
+                        login: pull_request.author_login.clone(),
+                        is_bot: is_bot_login(Some(&pull_request.author_login)),
+                    },
+                )
+                .await
+                    == WriteAccess::Can);
+        let run = queue
+            .request(&ProductionReviewRequest {
+                project_id: context.repository.project_id,
+                code_repository_id: context.repository.id,
+                pull_request_number: u64::try_from(context.number).unwrap_or(0),
+                pull_request_title: pull_request.title.clone(),
+                head_sha: pull_request.head_sha.clone(),
+                is_from_fork: pull_request.is_from_fork,
+                trigger: ProductionReviewTrigger::GitHubCommand,
+                is_author_trusted,
+                requested_by_login: Some(context.sender_login.clone()),
+                requested_by_user_id: None,
+                is_immediate: true,
+                host: ReviewedHost::CodeHost {
+                    provider: context.provider.kind(),
+                    pull_request_url: page,
+                },
+            })
+            .await
+            .map_err(database_error)?;
+        tracing::info!(
+            "Queued immediate production review ({}) from a command on {}/{}{}{}.",
+            run.id,
+            context.repository.organization_name,
+            context.repository.repository_name,
+            conversation_prefix(context.provider.kind(), context.surface),
+            context.number
+        );
+        Ok(WebhookOutcome {
+            ai_run_id: Some(run.id),
+            ..WebhookOutcome::handled("production-review-queued")
+        })
     }
 
     /// A review asked of the connection's account (`handleReviewRequestedEvent`).

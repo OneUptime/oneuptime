@@ -16,11 +16,12 @@
 //! asked of GitHub, never read from the payload - is answered; a bot never is, which is also
 //! what keeps the App from answering itself.
 //!
-//! Not served here yet, and answered so: a review against production
-//! (`ProductionReviewQueue`), on its own for a pull request that opened or changed, or asked
-//! with `@oneuptime production review`.
+//! - a pull request that opened or changed is reviewed against production on its own when
+//!   [`ProductionReviewGitHubTrigger`] says so, and one is reviewed when someone who can write
+//!   asks with `@oneuptime production review` (`ProductionReviewQueue`).
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -46,6 +47,9 @@ use crate::code_fix::ci_repair::{CheckEvent, CheckFailure, CiRepairOutcome};
 use crate::code_fix::fix_pull_request_read::{FixPullRequestRead, FixPullRequestRow, RunTaskTypes};
 use crate::code_fix::github_run_reply::build_run_url;
 use crate::code_fix::pull_request_sync::GITHUB_PULL_REQUEST_READ_INTERVAL_MINUTES;
+use crate::production_review::github_trigger::ProductionReviewGitHubTrigger;
+use crate::production_review::queue::{ProductionReviewRequest, ReviewedHost};
+use crate::production_review::report::ProductionReviewTrigger;
 use crate::AiError;
 
 /// The label that hands an issue to the App when the repository names no other
@@ -56,8 +60,13 @@ pub const DEFAULT_GITHUB_TRIGGER_LABEL: &str = "oneuptime";
 const APP_SLUG_CACHE_KEY: &str = "github-app-slug";
 const APP_SLUG_CACHED_FOR: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// What a person reads who asks for a review against production.
+/// What a person reads who asks for a review against production of a server that reviews none:
+/// one without the queue reviews are asked on.
 pub const PRODUCTION_REVIEW_NOT_SERVED_MESSAGE: &str = "This OneUptime server cannot review a pull request against production yet. Ask me to review it instead, and I will review the code.";
+
+/// What a person reads who asks for a review of a pull request that is closed.
+const PRODUCTION_REVIEW_PULL_REQUEST_CLOSED_MESSAGE: &str =
+    "This pull request is already closed, so there is nothing for me to review.";
 
 /// What a person reads whose pull request is closed already.
 const PULL_REQUEST_CLOSED_MESSAGE: &str =
@@ -518,12 +527,7 @@ impl CodeWebhooks {
             return Ok(WebhookOutcome::handled("unsupported-on-surface"));
         }
         if command.command_type == GitHubCommandType::ProductionReview {
-            return Ok(context
-                .refuse(
-                    PRODUCTION_REVIEW_NOT_SERVED_MESSAGE,
-                    "production-review-not-served",
-                )
-                .await);
+            return self.request_production_review(&context).await;
         }
         if command.command_type.is_conversational() {
             return self
@@ -817,6 +821,92 @@ impl CodeWebhooks {
             .is_some_and(|slug| login.to_lowercase() == bot_login(&slug))
     }
 
+    /// `requestProductionReview`: a review against production of the pull request someone who
+    /// can write asked one for, now - any pull request, a fork's, a bot's or anyone's, which is
+    /// never reviewed on its own. Its author's next pushes are reviewed on their own only when
+    /// the author is trusted as the trigger trusts one.
+    async fn request_production_review(
+        &self,
+        context: &Command<'_>,
+    ) -> Result<WebhookOutcome, AiError> {
+        let (Some(queue), Some(app)) = (self.production_reviews.as_ref(), self.github_app.as_ref())
+        else {
+            return Ok(context
+                .refuse(
+                    PRODUCTION_REVIEW_NOT_SERVED_MESSAGE,
+                    "production-review-not-served",
+                )
+                .await);
+        };
+        let pull_request = context
+            .writer
+            .pull_request(context.number)
+            .await
+            .map_err(|error| AiError::Internal(error.to_string()))?;
+        if pull_request.state != "open" {
+            return Ok(context
+                .refuse(
+                    PRODUCTION_REVIEW_PULL_REQUEST_CLOSED_MESSAGE,
+                    "pull-request-not-open",
+                )
+                .await);
+        }
+        let Asker {
+            installation_id,
+            organization_name,
+            repository_name,
+            login,
+        } = &context.asker;
+        let trigger =
+            ProductionReviewGitHubTrigger::new(self.pool.clone(), Arc::clone(app), queue.clone());
+        let is_author_trusted = pull_request.author_login.to_lowercase() == login.to_lowercase()
+            || (!is_bot_login(&pull_request.author_login)
+                && trigger
+                    .can_write(
+                        installation_id,
+                        organization_name,
+                        repository_name,
+                        &pull_request.author_login,
+                    )
+                    .await);
+        let run = queue
+            .request(&ProductionReviewRequest {
+                project_id: context.repository.project_id,
+                code_repository_id: context.repository.id,
+                pull_request_number: u64::try_from(context.number).unwrap_or(0),
+                pull_request_title: pull_request.title.clone(),
+                head_sha: pull_request.head_sha.clone(),
+                is_from_fork: pull_request.is_from_fork(organization_name, repository_name),
+                trigger: ProductionReviewTrigger::GitHubCommand,
+                is_author_trusted,
+                requested_by_login: Some(login.clone()),
+                requested_by_user_id: None,
+                is_immediate: true,
+                host: ReviewedHost::GitHub {
+                    installation_id: installation_id.clone(),
+                    organization_name: organization_name.clone(),
+                    repository_name: repository_name.clone(),
+                },
+            })
+            .await
+            .map_err(database_error)?;
+        if let Some(comment) = context.trigger_comment {
+            context
+                .writer
+                .add_reaction_to_comment(
+                    context.number,
+                    comment.id,
+                    comment.kind,
+                    GitHubReaction::Eyes,
+                )
+                .await;
+        }
+        Ok(WebhookOutcome {
+            ai_run_id: Some(run.id),
+            ..WebhookOutcome::handled("production-review-queued")
+        })
+    }
+
     /// A pull request that changed, or a review requested from the App's bot user
     /// (`handlePullRequestEvent`).
     async fn on_pull_request(
@@ -825,7 +915,40 @@ impl CodeWebhooks {
         payload: &Value,
     ) -> Result<WebhookOutcome, AiError> {
         if action_of(payload) != "review_requested" {
-            return self.on_fix_pull_request_changed(payload).await;
+            // One of OneUptime AI's pull requests is recorded first; then the pull request may
+            // be reviewed against production on its own.
+            let recorded = self.on_fix_pull_request_changed(payload).await;
+            let (Some(queue), Some(app)) =
+                (self.production_reviews.as_ref(), self.github_app.as_ref())
+            else {
+                return recorded;
+            };
+            // A delivery that cannot be recorded goes on to the review all the same
+            // (`recordFixPullRequestEvent`): the sweep reads the pull request within a day, as
+            // it does one whose delivery never arrives.
+            let fix = match recorded {
+                Ok(fix) => Some(fix).filter(|fix| fix.handled),
+                Err(error) => {
+                    tracing::error!("Could not record a GitHub pull request event against OneUptime's AI agent pull requests; the next sync reads it: {error}");
+                    None
+                }
+            };
+            let review = ProductionReviewGitHubTrigger::new(
+                self.pool.clone(),
+                Arc::clone(app),
+                queue.clone(),
+            )
+            .on_pull_request_changed(payload)
+            .await
+            .map_err(database_error)?;
+            return Ok(match fix {
+                Some(fix) if !review.handled => fix,
+                _ => WebhookOutcome {
+                    handled: review.handled,
+                    outcome: review.outcome.to_string(),
+                    ai_run_id: review.ai_run_id,
+                },
+            });
         }
         let Some(number) = number_of(payload.get("pull_request")) else {
             return Ok(WebhookOutcome::not_handled("no-pull-request-number"));
