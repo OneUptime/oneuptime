@@ -70253,7 +70253,7 @@
   "This server reads Claude Enterprise so far; no conversation arrives yet from Microsoft 365 Copilot.": "此伺服器目前讀取 Claude Enterprise；Microsoft 365 Copilot 尚未傳入任何對話。",
   "This server reads OpenAI, Anthropic, Azure OpenAI, Google Vertex AI and Amazon Bedrock accounts so far; no usage or cost arrives yet from the others.": "此伺服器目前讀取 OpenAI、Anthropic、Azure OpenAI、Google Vertex AI 和 Amazon Bedrock 帳戶；其他帳戶尚未傳入使用量或成本。",
   "What your people ask the AI tools your company pays for, as conversations by person. Only Project Owners and Project Admins can read them, unless you choose otherwise.": "你的員工向公司付費的 AI 工具提出的問題，以依人員的對話形式呈現。除非你另行選擇，否則只有專案擁有者與專案管理員可以閱讀。",
-  "So far this server looks only for new and rising exceptions, error log spikes, slowdowns and drift, not yet for regressions or other problems.": "目前此伺服器只尋找新出現和激增的例外、錯誤日誌峰值、變慢和漂移，尚不尋找回歸或其他問題。",
+  "So far this server looks only for new and rising exceptions, error log spikes, slowdowns, drift and regressions after a deploy, not yet for other regressions or problems.": "目前此伺服器只尋找新出現和激增的例外、錯誤日誌峰值、變慢、漂移以及部署後的回歸，尚不尋找其他回歸或問題。",
   "Blocked Email Domains": "已封鎖的電子郵件網域",
   "What each account used and what it cost, by day, model, project, key and person.": "每個帳戶的使用量與成本，依日、模型、專案、金鑰和人員統計。"
 }
