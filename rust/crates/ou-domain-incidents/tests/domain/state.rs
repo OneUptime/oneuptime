@@ -1223,6 +1223,8 @@ fn execution_log(id: &str, created_at: chrono::DateTime<Utc>) -> ExecutionLogRec
         execute_next_escalation_rule_in_minutes: 0,
         walks_escalation: false,
         is_observer_page: false,
+        triggered_by_workflow_id: None,
+        triggered_by_workflow_name: None,
     }
 }
 

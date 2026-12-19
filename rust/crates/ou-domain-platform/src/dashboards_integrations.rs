@@ -24,6 +24,7 @@ use crate::public_dashboard_lists::{
 };
 use crate::request_transport::is_https_request;
 use crate::slack_connect;
+use crate::slack_settings;
 use crate::state::{
     verify_and_upgrade_master_password, CallerPrincipal, DashboardRecord, DataSourceQueryRequest,
     PlatformDomainState, SloStatus,
@@ -44,7 +45,7 @@ use axum::body::Bytes;
 use axum::extract::{Path, Query, RawQuery, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post, put};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
@@ -67,7 +68,6 @@ use ou_http_kit::client::{send_pinned_request_direct, RetryConfig};
 use ou_http_kit::ssrf::SsrfPolicy;
 use ou_model_hooks::state_order;
 use ou_notifications::custom_channel::webhook_ssrf_policy_from_process_env;
-use ou_notifications::slack::{build_slack_blocks, SlackBlockInput, SlackClient};
 use ou_security::{PublicDashboardRateLimit, PublicDashboardRateLimitBucket};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -249,8 +249,8 @@ pub fn api_routes() -> Router<Arc<PlatformDomainState>> {
         .route("/slack/workspaces", get(slack_list_workspaces))
         .route("/slack/default-workspace", put(slack_set_default_workspace))
         .route("/slack/channels", get(slack_list_channels))
-        .route("/slack/get-all-channels", get(slack_list_channels))
-        .route("/slack/channel-cache", delete(slack_clear_channel_cache))
+        .route("/slack/get-all-channels", get(slack_channel_cache))
+        .route("/slack/channel-cache", put(slack_replace_channel_cache))
         .route("/slack/channels/test", post(slack_test_channel))
         // -- MicrosoftTeamsAPI (admin consent, sign-in, teams, channels, chats, #14449 F1) --
         .route("/microsoft-teams/app-manifest-zip", get(teams_app_manifest))
@@ -4707,14 +4707,7 @@ pub(crate) fn platform_origin(state: &PlatformDomainState) -> String {
     format!("{scheme}://{host}")
 }
 
-fn env_non_empty(key: &str) -> Option<String> {
-    std::env::var(key)
-        .ok()
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-}
-
-fn decrypt_platform_secret(state: &PlatformDomainState, raw: &str) -> String {
+pub(crate) fn decrypt_platform_secret(state: &PlatformDomainState, raw: &str) -> String {
     decrypt_with_rotation(
         raw.trim(),
         &state.config.encryption_secret,
@@ -4907,42 +4900,7 @@ async fn slack_list_workspaces(
     if let Some(refused) = workspace_callers::MEMBER.refuse_caller(&headers, &Value::Null) {
         return refused;
     }
-    let (project_id, _) = match extract_project_and_user_from_headers(&headers) {
-        Ok(ids) => ids,
-        Err(resp) => return resp,
-    };
-    let Some(pool) = state.store.pg_pool() else {
-        return Json(json!({ "workspaces": [] })).into_response();
-    };
-    let rows = sqlx::query(
-        r#"SELECT "_id", "workspaceProjectId", "miscData", "createdAt"
-           FROM "WorkspaceProjectAuthToken"
-           WHERE "projectId" = $1 AND "workspaceType" = 'Slack' AND "deletedAt" IS NULL
-           ORDER BY "createdAt" ASC"#,
-    )
-    .bind(project_id)
-    .fetch_all(pool)
-    .await
-    .unwrap_or_default();
-    let workspaces: Vec<Value> = rows
-        .into_iter()
-        .map(|row| {
-            let id: Uuid = row.try_get("_id").unwrap_or_default();
-            let team_id: String = row.try_get("workspaceProjectId").unwrap_or_default();
-            let misc: Value = row
-                .try_get::<Option<Value>, _>("miscData")
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| json!({}));
-            json!({
-                "id": id.to_string(),
-                "teamId": team_id,
-                "teamName": misc.get("teamName").and_then(Value::as_str).unwrap_or(&team_id),
-                "isDefault": misc.get("isDefault").and_then(Value::as_bool).unwrap_or(false),
-            })
-        })
-        .collect();
-    Json(json!({ "workspaces": workspaces })).into_response()
+    slack_settings::workspaces(&state, &headers).await
 }
 
 async fn slack_set_default_workspace(
@@ -4955,32 +4913,7 @@ async fn slack_set_default_workspace(
     {
         return refused;
     }
-    let (project_id, _) = match extract_project_and_user_from_headers(&headers) {
-        Ok(ids) => ids,
-        Err(resp) => return resp,
-    };
-    let payload = parse_json_body(&body);
-    let Some(team_id) = payload
-        .get("teamId")
-        .or_else(|| payload.get("workspaceProjectId"))
-        .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
-    else {
-        return json_error_response(StatusCode::BAD_REQUEST, "teamId is required.");
-    };
-    if let Some(pool) = state.store.pg_pool() {
-        let _ = sqlx::query(
-            r#"UPDATE "WorkspaceProjectAuthToken"
-               SET "miscData" = COALESCE("miscData", '{}'::jsonb) || jsonb_build_object('isDefault', ("workspaceProjectId" = $2)),
-                   "updatedAt" = NOW()
-               WHERE "projectId" = $1 AND "workspaceType" = 'Slack' AND "deletedAt" IS NULL"#,
-        )
-        .bind(project_id)
-        .bind(team_id)
-        .execute(pool)
-        .await;
-    }
-    Json(json!({ "success": true, "teamId": team_id })).into_response()
+    slack_settings::set_default_workspace(&state, &headers, &parse_json_body(&body)).await
 }
 
 async fn slack_list_channels(
@@ -4990,80 +4923,30 @@ async fn slack_list_channels(
     if let Some(refused) = workspace_callers::MEMBER.refuse_caller(&headers, &Value::Null) {
         return refused;
     }
-    let (project_id, _) = match extract_project_and_user_from_headers(&headers) {
-        Ok(ids) => ids,
-        Err(resp) => return resp,
-    };
-    let Some(pool) = state.store.pg_pool() else {
-        return Json(json!({ "channels": [] })).into_response();
-    };
-    let raw_token: Option<String> = sqlx::query_scalar(
-        r#"SELECT "authToken" FROM "WorkspaceProjectAuthToken"
-           WHERE "projectId" = $1 AND "workspaceType" = 'Slack' AND "deletedAt" IS NULL
-           ORDER BY COALESCE(("miscData"->>'isDefault')::boolean, false) DESC, "createdAt" DESC
-           LIMIT 1"#,
-    )
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten();
-    let Some(raw) = raw_token else {
-        return json_error_response(
-            StatusCode::BAD_REQUEST,
-            "Slack is not connected for this project.",
-        );
-    };
-    let bot_token = decrypt_platform_secret(&state, &raw);
-    let api_base =
-        env_non_empty("SLACK_API_BASE_URL").unwrap_or_else(|| "https://slack.com/api".to_owned());
-    let url = format!(
-        "{}/conversations.list?types=public_channel,private_channel&exclude_archived=true&limit=200",
-        api_base.trim_end_matches('/')
-    );
-    let policy = webhook_ssrf_policy_from_process_env();
-    match pinned_json_call(&policy, Method::GET, &url, Some(&bot_token), None, None).await {
-        Ok((st, val))
-            if st.is_success() && val.get("ok").and_then(Value::as_bool) == Some(true) =>
-        {
-            let channels: Vec<Value> = val
-                .get("channels")
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|c| {
-                            let id = c.get("id")?.as_str()?;
-                            let name = c.get("name")?.as_str()?;
-                            Some(json!({ "id": id, "name": name }))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            Json(json!({ "channels": channels })).into_response()
-        }
-        Ok((_, val)) => json_error_response(
-            StatusCode::BAD_REQUEST,
-            format!(
-                "Slack conversations.list failed: {}",
-                val.get("error")
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown")
-            ),
-        ),
-        Err(err) => json_error_response(StatusCode::BAD_REQUEST, err),
-    }
+    slack_settings::channels(&state, &headers).await
 }
 
-async fn slack_clear_channel_cache(headers: RequestHeaders) -> Response {
+async fn slack_channel_cache(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+) -> Response {
+    if let Some(refused) = workspace_callers::MEMBER.refuse_caller(&headers, &Value::Null) {
+        return refused;
+    }
+    slack_settings::channel_cache(&state, &headers).await
+}
+
+async fn slack_replace_channel_cache(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+    body: Bytes,
+) -> Response {
     if let Some(refused) =
         workspace_callers::SLACK_CHANNEL_CACHE.refuse_caller(&headers, &Value::Null)
     {
         return refused;
     }
-    if let Err(resp) = extract_project_and_user_from_headers(&headers) {
-        return resp;
-    }
-    Json(json!({ "cleared": true })).into_response()
+    slack_settings::replace_channel_cache(&state, &headers, &parse_json_body(&body)).await
 }
 
 async fn slack_test_channel(
@@ -5074,60 +4957,7 @@ async fn slack_test_channel(
     if let Some(refused) = workspace_callers::TEST_SEND.refuse_caller(&headers, &Value::Null) {
         return refused;
     }
-    let (project_id, _) = match extract_project_and_user_from_headers(&headers) {
-        Ok(ids) => ids,
-        Err(resp) => return resp,
-    };
-    let payload = parse_json_body(&body);
-    let Some(channel) = payload
-        .get("channelId")
-        .or_else(|| payload.get("channelName"))
-        .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
-    else {
-        return json_error_response(StatusCode::BAD_REQUEST, "channelId is required.");
-    };
-    let Some(pool) = state.store.pg_pool() else {
-        return json_error_response(
-            StatusCode::BAD_REQUEST,
-            "Slack is not connected for this project.",
-        );
-    };
-    let raw_token: Option<String> = sqlx::query_scalar(
-        r#"SELECT "authToken" FROM "WorkspaceProjectAuthToken"
-           WHERE "projectId" = $1 AND "workspaceType" = 'Slack' AND "deletedAt" IS NULL
-           ORDER BY COALESCE(("miscData"->>'isDefault')::boolean, false) DESC, "createdAt" DESC
-           LIMIT 1"#,
-    )
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten();
-    let Some(raw) = raw_token else {
-        return json_error_response(
-            StatusCode::BAD_REQUEST,
-            "Slack is not connected for this project.",
-        );
-    };
-    let bot_token = decrypt_platform_secret(&state, &raw);
-    let api_base =
-        env_non_empty("SLACK_API_BASE_URL").unwrap_or_else(|| "https://slack.com/api".to_owned());
-    let slack = SlackClient::new(&api_base, api_base.contains("slack.com"));
-    let empty_uploads = HashMap::new();
-    let text = "This is a test notification from OneUptime.";
-    let built = build_slack_blocks(
-        &[SlackBlockInput::Markdown(text.to_owned())],
-        &empty_uploads,
-        false,
-    );
-    match slack
-        .chat_post_message(&bot_token, channel, text, &built, None)
-        .await
-    {
-        Ok(res) => Json(json!({ "ok": true, "sent": true, "ts": res.ts })).into_response(),
-        Err(err) => json_error_response(StatusCode::BAD_REQUEST, err.to_string()),
-    }
+    slack_settings::send_test(&state, &headers, &parse_json_body(&body)).await
 }
 
 // ---------- Microsoft Teams Connect / Settings / Channels ----------

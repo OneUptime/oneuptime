@@ -69,6 +69,7 @@ pub(crate) mod sign_in_clearing;
 pub mod state;
 pub mod telemetry_ingestion_budget;
 pub mod telemetry_ingestion_budget_metrics;
+pub mod telemetry_search;
 pub mod telemetry_usage;
 pub mod users;
 pub mod welcome_checklist;
