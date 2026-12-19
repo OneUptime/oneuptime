@@ -1,0 +1,923 @@
+//! What changed in a connection's accounts, kept as change events (`CloudChangeRecorder`,
+//! `CloudResourceIndex`, `getCloudChangeTitle`).
+//!
+//! Each change a cloud's activity log or health feed gives ([`CloudChange`]) becomes one
+//! `ChangeEventV1` row, written once:
+//!
+//! - A change is claimed in the shared cache by its project, cloud, account and event id for
+//!   three days before it is written, so two reads that overlap (each starts twenty minutes
+//!   before the last one stopped) never write it twice. A claim the cache cannot answer writes
+//!   the change: a repeat is better than a change left out.
+//! - It is filed under the Cloud Resource it names, found by every name the cloud gives it
+//!   ([`ResourceIndex`]), and under the account's `CloudAccount` row.
+//! - What cannot be written is handed back ([`RecordOutcome::unwritten`]) and its claims let go,
+//!   so the lane reads that stretch again.
+//!
+//! Not ported here: Node marked a change OneUptime AI made (`CloudAiChangeAttribution`) and one
+//! made in the session OneUptime signs in to an AWS role with (`OneUptimeAwsSessions`). Without
+//! them the change is recorded as anyone's, as Node recorded it when it could not tell.
+
+use chrono::{DateTime, Utc};
+use ou_cache::AtomicCacheBackend;
+use ou_db_ch::change_events::{
+    build_change_event_db_row, ParsedChangeEventEntry, DEFAULT_CHANGE_EVENT_RETENTION_IN_DAYS,
+    MAX_CHANGE_EVENT_DESCRIPTION_LENGTH, MAX_CHANGE_EVENT_TITLE_LENGTH,
+};
+use ou_db_ch::ClickHouseClient;
+use ou_model_hooks::js;
+use serde_json::Value;
+use sqlx::{PgPool, Row};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::time::Duration;
+use uuid::Uuid;
+
+/// How many rows one write sends (`WRITE_BATCH_SIZE`).
+const WRITE_BATCH_SIZE: usize = 200;
+/// The most resources a project's account is matched against (`LIMIT_MAX`).
+const INDEX_MAX_RESOURCES: i64 = 10_000;
+/// The claims' namespace in the shared cache (`CLOUD_CHANGE_CLAIM_NAMESPACE`).
+pub const CLOUD_CHANGE_CLAIM_NAMESPACE: &str = "cloud-change-recorded";
+/// How long a claim is kept (`CLOUD_CHANGE_CLAIM_SECONDS`): longer than any read looks back.
+pub const CLOUD_CHANGE_CLAIM: Duration = Duration::from_secs(3 * 24 * 60 * 60);
+/// The most resource ids a change keeps (`CLOUD_CHANGE_RESOURCE_IDS_KEPT`).
+pub const CLOUD_CHANGE_RESOURCE_IDS_KEPT: usize = 20;
+const CLOUD_CHANGE_RESOURCE_ID_MAX_LENGTH: usize = 300;
+
+/// The attribute keys a cloud change writes (`ChangeEventAttribute`).
+pub mod attribute {
+    pub const SOURCE: &str = "oneuptime.change.source";
+    pub const STATUS: &str = "oneuptime.change.status";
+    pub const RESOURCE_TYPE: &str = "oneuptime.resource.type";
+    pub const RESOURCE_ID: &str = "oneuptime.resource.id";
+    pub const CLOUD_PROVIDER: &str = "cloud.provider";
+    pub const CLOUD_ACCOUNT_ID: &str = "cloud.account.id";
+    pub const CLOUD_REGION: &str = "cloud.region";
+    pub const CLOUD_RESOURCE_ID: &str = "cloud.resource_id";
+    pub const CLOUD_RESOURCE_IDS: &str = "oneuptime.cloud.resource_ids";
+    pub const CLOUD_RESOURCE_NAME: &str = "oneuptime.cloud.resource_name";
+    pub const CLOUD_OPERATION: &str = "oneuptime.cloud.operation";
+    pub const CLOUD_ACTOR: &str = "oneuptime.cloud.actor";
+    pub const CLOUD_EVENT_ID: &str = "oneuptime.cloud.event_id";
+    pub const CLOUD_GRANTS_ACCESS: &str = "oneuptime.cloud.grants_access";
+    pub const CLOUD_CHANGES_POSTURE: &str = "oneuptime.cloud.changes_posture";
+    pub const CLOUD_ACCOUNT_RECORD_ID: &str = "oneuptime.cloud_account.id";
+}
+
+/// Whether a change is something someone did, or the provider's own event about the account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChangeKind {
+    /// A call the activity log recorded.
+    Change,
+    /// An AWS Health, Azure Service or Resource Health, or Google Cloud Service Health event.
+    Health,
+}
+
+/// A resource a change touched, as its log names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TouchedResource {
+    pub id: String,
+    pub resource_type: Option<String>,
+}
+
+/// One change a cloud's activity log or health feed gave (`CloudChange`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct CloudChange {
+    pub kind: ChangeKind,
+    /// `aws`, `azure` or `gcp`.
+    pub provider: String,
+    pub account_id: String,
+    /// The Region it happened in; "" for a global service.
+    pub region: String,
+    pub time: DateTime<Utc>,
+    /// The cloud's own id of the event: what a change is written once by.
+    pub event_id: String,
+    /// What was called ("ec2:RunInstances"), or the health event's type.
+    pub operation: String,
+    /// Who did it: an IAM user or role, an Azure caller, a Google principal.
+    pub actor: String,
+    /// Whether it gave someone outside access (a snapshot shared), when the log says.
+    pub grants_access: Option<bool>,
+    /// Whether it changed how a resource is protected (a table's encryption), when it says.
+    pub changes_posture: Option<bool>,
+    pub resources: Vec<TouchedResource>,
+    pub failed: bool,
+    /// A health event's own title and description, as the provider wrote them.
+    pub title: Option<String>,
+    pub description: Option<String>,
+}
+
+const SCALING_WORDS: [&str; 7] = [
+    "setdesiredcapacity",
+    "updateautoscalinggroup",
+    "putscalingpolicy",
+    "executepolicy",
+    "scale",
+    "resize",
+    "setinstancehealth",
+];
+
+const DEPLOY_WORDS: [&str; 9] = [
+    "updatefunctioncode",
+    "publishversion",
+    "createdeployment",
+    "registertaskdefinition",
+    "updateservice",
+    "deploy",
+    "/deployments/write",
+    "createrevision",
+    "replaceservice",
+];
+
+const ROLLBACK_WORDS: [&str; 2] = ["rollback", "revert"];
+
+/// The change event's type (`classifyCloudChange`): a health event is the provider's, else a
+/// rollback, a scaling, a deployment or a change of configuration, by what was called.
+pub fn classify(change: &CloudChange) -> &'static str {
+    if change.kind == ChangeKind::Health {
+        return "provider-event";
+    }
+    let operation = change.operation.to_lowercase();
+    if ROLLBACK_WORDS.iter().any(|word| operation.contains(word)) {
+        return "rollback";
+    }
+    if SCALING_WORDS.iter().any(|word| operation.contains(word)) {
+        return "scaling";
+    }
+    if DEPLOY_WORDS.iter().any(|word| operation.contains(word)) {
+        return "deployment";
+    }
+    "config-change"
+}
+
+/// `clamp`: trimmed, and cut to `max` UTF-16 units with an ellipsis.
+pub fn clamp(text: &str, max: usize) -> String {
+    let trimmed = js::trim(text);
+    if js::length(trimmed) <= max {
+        return trimmed.to_string();
+    }
+    format!(
+        "{}…",
+        js::slice(trimmed, max.saturating_sub(1)).trim_end_matches(js::is_space)
+    )
+}
+
+/// The ids of the resources a change touched, each once, lower-cased, one a line
+/// (`getCloudChangeResourceIds`): what a resource's page finds its changes by.
+pub fn resource_ids(change: &CloudChange) -> String {
+    let mut ids: Vec<String> = Vec::new();
+    for resource in &change.resources {
+        let id = js::trim(&resource.id).to_lowercase();
+        let id = collapse_line_breaks(&id);
+        let id = js::slice(&id, CLOUD_CHANGE_RESOURCE_ID_MAX_LENGTH).to_string();
+        if !id.is_empty() && !ids.contains(&id) {
+            ids.push(id);
+        }
+        if ids.len() >= CLOUD_CHANGE_RESOURCE_IDS_KEPT {
+            break;
+        }
+    }
+    ids.join("\n")
+}
+
+/// `.replace(/[\r\n]+/g, " ")`.
+fn collapse_line_breaks(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut in_break = false;
+    for c in text.chars() {
+        if c == '\r' || c == '\n' {
+            if !in_break {
+                out.push(' ');
+            }
+            in_break = true;
+        } else {
+            out.push(c);
+            in_break = false;
+        }
+    }
+    out
+}
+
+/// A cloud change's title (`getCloudChangeTitle`, in English): "{operation} on {resource}",
+/// "Failed: …" when it failed, the operation alone when it names no resource.
+pub fn change_title(operation: &str, resource: &str, failed: bool) -> String {
+    let operation = js::trim(operation);
+    let resource = js::trim(resource);
+    match (resource.is_empty(), failed) {
+        (true, false) => operation.to_string(),
+        (true, true) => format!("Failed: {operation}"),
+        (false, false) => format!("{operation} on {resource}"),
+        (false, true) => format!("Failed: {operation} on {resource}"),
+    }
+}
+
+/// An AWS Health event type in words (`describeAwsHealthEventType`):
+/// "AWS_EC2_INSTANCE_SCHEDULED_RETIREMENT" is "EC2 instance scheduled retirement".
+pub fn describe_aws_health_event_type(code: &str) -> String {
+    let mut words: Vec<&str> = code.split('_').filter(|word| !word.is_empty()).collect();
+    if words.first() == Some(&"AWS") {
+        words.remove(0);
+    }
+    if words.is_empty() {
+        return code.to_string();
+    }
+    let service = words.remove(0).to_string();
+    std::iter::once(service)
+        .chain(words.iter().map(|word| word.to_lowercase()))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// A Cloud Resource a change is filed under: its row and its name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexEntry {
+    pub id: Uuid,
+    pub name: String,
+}
+
+/// A Cloud Resource as the index knows it (`CloudIndexedResource`).
+#[derive(Debug, Clone)]
+pub struct IndexedResource {
+    pub id: Uuid,
+    pub name: String,
+    pub provider_resource_id: String,
+    pub resource_type: String,
+}
+
+/// The last segment of an ARN, an ARM id or a resource name (`lastSegment`).
+fn last_segment(value: &str) -> &str {
+    let cut = match (value.rfind('/'), value.rfind(':')) {
+        (Some(slash), Some(colon)) => Some(slash.max(colon)),
+        (slash, colon) => slash.or(colon),
+    };
+    match cut {
+        Some(at) if at + 1 < value.len() => &value[at + 1..],
+        _ => value,
+    }
+}
+
+/// The Cloud Resources of one account, by every name a change may give them
+/// (`CloudResourceIndex`): the provider id whole, its last segment with its type, its last
+/// segment alone, and for Google Cloud the full name without its service. A short name two
+/// resources answer to is never guessed, and two resources of different types are never the
+/// same one.
+#[derive(Debug, Default)]
+pub struct ResourceIndex {
+    by_key: HashMap<String, IndexEntry>,
+    ambiguous: HashSet<String>,
+}
+
+impl ResourceIndex {
+    pub fn new(rows: &[IndexedResource]) -> Self {
+        let mut index = Self::default();
+        for row in rows {
+            let id = js::trim(&row.provider_resource_id).to_lowercase();
+            if id.is_empty() {
+                continue;
+            }
+            let entry = IndexEntry {
+                id: row.id,
+                name: row.name.clone(),
+            };
+            index.add(id.clone(), &entry);
+            index.add(
+                format!("{}|{}", row.resource_type.to_lowercase(), last_segment(&id)),
+                &entry,
+            );
+            index.add(format!("|{}", last_segment(&id)), &entry);
+            if let Some(rest) = id.strip_prefix("//") {
+                if let Some(service_end) = rest.find('/') {
+                    if service_end + 2 > 0 {
+                        index.add(rest[service_end + 1..].to_string(), &entry);
+                    }
+                }
+            }
+        }
+        index
+    }
+
+    fn add(&mut self, key: String, entry: &IndexEntry) {
+        if let Some(existing) = self.by_key.get(&key) {
+            if existing.id != entry.id {
+                self.ambiguous.insert(key);
+                return;
+            }
+        }
+        self.by_key.insert(key, entry.clone());
+    }
+
+    /// The resource a change's resource names, if one alone answers to it (`find`).
+    pub fn find(&self, resource: &TouchedResource) -> Option<&IndexEntry> {
+        let id = js::trim(&resource.id).to_lowercase();
+        if id.is_empty() {
+            return None;
+        }
+        let mut keys = vec![id.clone()];
+        if let Some(resource_type) = resource.resource_type.as_deref().filter(|t| !t.is_empty()) {
+            keys.push(format!(
+                "{}|{}",
+                resource_type.to_lowercase(),
+                last_segment(&id)
+            ));
+        }
+        keys.push(format!("|{}", last_segment(&id)));
+        keys.iter()
+            .filter(|key| !self.ambiguous.contains(*key))
+            .find_map(|key| self.by_key.get(key))
+    }
+}
+
+/// One change as a change event (`buildCloudChangeEntry`).
+pub fn build_entry(
+    change: &CloudChange,
+    resource: Option<&IndexEntry>,
+    account_record_id: Option<Uuid>,
+) -> ParsedChangeEventEntry {
+    let subject = resource
+        .map(|resource| resource.name.clone())
+        .filter(|name| !name.is_empty())
+        .or_else(|| change.resources.first().map(|first| first.id.clone()))
+        .unwrap_or_default();
+    let place = if change.region.is_empty() {
+        change.account_id.clone()
+    } else {
+        format!("{} ({})", change.account_id, change.region)
+    };
+    let health = change.kind == ChangeKind::Health;
+    let title = if health {
+        change
+            .title
+            .clone()
+            .filter(|title| !title.is_empty())
+            .unwrap_or_else(|| change.operation.clone())
+    } else {
+        change_title(&change.operation, &subject, change.failed)
+    };
+    let description = if health {
+        change
+            .description
+            .clone()
+            .filter(|description| !description.is_empty())
+            .unwrap_or_else(|| {
+                format!(
+                    "{}, published by the cloud provider for account {place}.",
+                    change.operation
+                )
+            })
+    } else {
+        let actor = if change.actor.is_empty() {
+            "Someone"
+        } else {
+            change.actor.as_str()
+        };
+        let verb = if change.failed { "tried to run" } else { "ran" };
+        let on = if change.resources.is_empty() {
+            String::new()
+        } else {
+            format!(
+                ", on {}",
+                change
+                    .resources
+                    .iter()
+                    .take(5)
+                    .map(|resource| resource.id.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        };
+        format!(
+            "{actor} {verb} {} in account {place}{on}.",
+            change.operation
+        )
+    };
+
+    let mut attributes: BTreeMap<String, String> = BTreeMap::new();
+    let mut put = |key: &str, value: String| {
+        attributes.insert(key.to_string(), value);
+    };
+    put(
+        attribute::SOURCE,
+        if health { "cloud-health" } else { "cloud" }.to_string(),
+    );
+    put(attribute::CLOUD_PROVIDER, change.provider.clone());
+    put(attribute::CLOUD_ACCOUNT_ID, change.account_id.clone());
+    put(attribute::CLOUD_OPERATION, clamp(&change.operation, 300));
+    put(attribute::CLOUD_EVENT_ID, clamp(&change.event_id, 300));
+    if !health {
+        put(
+            attribute::STATUS,
+            if change.failed { "failed" } else { "succeeded" }.to_string(),
+        );
+    }
+    if !change.region.is_empty() {
+        put(attribute::CLOUD_REGION, change.region.clone());
+    }
+    if !change.actor.is_empty() {
+        put(attribute::CLOUD_ACTOR, clamp(&change.actor, 300));
+    }
+    if let Some(first) = change
+        .resources
+        .first()
+        .filter(|first| !first.id.is_empty())
+    {
+        put(attribute::CLOUD_RESOURCE_ID, clamp(&first.id, 1000));
+    }
+    let ids = resource_ids(change);
+    if !ids.is_empty() {
+        put(attribute::CLOUD_RESOURCE_IDS, ids);
+    }
+    if !health {
+        if let Some(grants) = change.grants_access {
+            put(attribute::CLOUD_GRANTS_ACCESS, grants.to_string());
+        }
+        if let Some(posture) = change.changes_posture {
+            put(attribute::CLOUD_CHANGES_POSTURE, posture.to_string());
+        }
+    }
+    if let Some(resource) = resource {
+        put(attribute::RESOURCE_TYPE, "CloudResource".to_string());
+        put(attribute::RESOURCE_ID, resource.id.to_string());
+        if !health && !resource.name.is_empty() {
+            put(attribute::CLOUD_RESOURCE_NAME, clamp(&resource.name, 300));
+        }
+    }
+    if let Some(account) = account_record_id {
+        put(attribute::CLOUD_ACCOUNT_RECORD_ID, account.to_string());
+    }
+
+    ParsedChangeEventEntry {
+        time: Some(change.time),
+        event_type: classify(change).to_string(),
+        title: clamp(&title, MAX_CHANGE_EVENT_TITLE_LENGTH),
+        description: clamp(&description, MAX_CHANGE_EVENT_DESCRIPTION_LENGTH),
+        attributes,
+    }
+}
+
+/// A change's claim in the shared cache (`getCloudChangeClaimKey`, under its namespace).
+pub fn claim_key(project_id: Uuid, change: &CloudChange) -> String {
+    format!(
+        "{CLOUD_CHANGE_CLAIM_NAMESPACE}-{project_id}:{}:{}:{}",
+        change.provider,
+        change.account_id.to_lowercase(),
+        change.event_id
+    )
+}
+
+/// What a recording did (`CloudChangeRecordOutcome`).
+#[derive(Debug, Default)]
+pub struct RecordOutcome {
+    pub recorded: usize,
+    pub already_recorded: usize,
+    /// The event ids of what could not be written: read again.
+    pub unwritten: Vec<String>,
+}
+
+/// Where the changes go: the shared cache that claims them, and ClickHouse.
+#[derive(Clone, Copy)]
+pub struct ChangeSink<'a> {
+    pub pool: &'a PgPool,
+    pub claims: Option<&'a dyn AtomicCacheBackend>,
+    pub clickhouse: Option<&'a ClickHouseClient>,
+}
+
+impl std::fmt::Debug for ChangeSink<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChangeSink")
+            .field("has_claims", &self.claims.is_some())
+            .field("has_clickhouse", &self.clickhouse.is_some())
+            .finish()
+    }
+}
+
+/// `claim`: true when this read claimed it, false when another already had, `None` when it
+/// has no event id or the cache cannot answer.
+async fn claim(sink: &ChangeSink<'_>, project_id: Uuid, change: &CloudChange) -> Option<bool> {
+    if change.event_id.is_empty() {
+        return None;
+    }
+    let claims = sink.claims?;
+    claims
+        .set_if_absent(
+            &claim_key(project_id, change),
+            "1".to_string(),
+            CLOUD_CHANGE_CLAIM,
+        )
+        .await
+        .ok()
+}
+
+/// A change to write, and whether this read holds its claim.
+#[derive(Debug, Clone, Copy)]
+struct Pending<'c> {
+    change: &'c CloudChange,
+    claimed: bool,
+}
+
+/// `release`: the claims this read holds of what it could not write, let go.
+async fn release(sink: &ChangeSink<'_>, project_id: Uuid, pending: &[Pending<'_>]) {
+    let Some(claims) = sink.claims else {
+        return;
+    };
+    for entry in pending.iter().filter(|entry| entry.claimed) {
+        // Its value is always "1": letting go of it is deleting it, as Node's `deleteKey` did.
+        let _ = claims
+            .delete_if_value(&claim_key(project_id, entry.change), "1")
+            .await;
+    }
+}
+
+/// The resources of one account the changes are matched against (`loadIndex`).
+async fn load_index(
+    pool: &PgPool,
+    project_id: Uuid,
+    provider: &str,
+    account_id: &str,
+) -> Result<ResourceIndex, sqlx::Error> {
+    let rows = sqlx::query(
+        r#"SELECT "_id", "name", "providerResourceId", "cloudResourceType" FROM "CloudResource"
+           WHERE "projectId" = $1 AND "cloudProvider" = $2
+             AND LOWER("cloudAccountId") = LOWER(TRIM($3)) AND "deletedAt" IS NULL
+           ORDER BY "createdAt" ASC, "_id" ASC
+           LIMIT $4"#,
+    )
+    .bind(project_id)
+    .bind(provider)
+    .bind(account_id)
+    .bind(INDEX_MAX_RESOURCES)
+    .fetch_all(pool)
+    .await?;
+    let mut resources = Vec::with_capacity(rows.len());
+    for row in rows {
+        let provider_resource_id: Option<String> = row.try_get("providerResourceId")?;
+        let Some(provider_resource_id) = provider_resource_id.filter(|id| !id.is_empty()) else {
+            continue;
+        };
+        resources.push(IndexedResource {
+            id: row.try_get("_id")?,
+            name: row
+                .try_get::<Option<String>, _>("name")?
+                .unwrap_or_default(),
+            provider_resource_id,
+            resource_type: row
+                .try_get::<Option<String>, _>("cloudResourceType")?
+                .unwrap_or_default(),
+        });
+    }
+    Ok(ResourceIndex::new(&resources))
+}
+
+/// The account's `CloudAccount` row (`CloudAccountService.findAccount`).
+async fn find_account(
+    pool: &PgPool,
+    project_id: Uuid,
+    provider: &str,
+    account_id: &str,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"SELECT "_id" FROM "CloudAccount"
+           WHERE "projectId" = $1 AND "provider" = $2
+             AND LOWER("accountId") = LOWER(TRIM($3)) AND "deletedAt" IS NULL
+           LIMIT 1"#,
+    )
+    .bind(project_id)
+    .bind(provider)
+    .bind(account_id)
+    .fetch_optional(pool)
+    .await
+}
+
+/// Each change as its row, filed under its resource and its account, account by account
+/// (`buildRows`).
+async fn build_rows<'c>(
+    pool: &PgPool,
+    project_id: Uuid,
+    provider: &str,
+    pending: &[Pending<'c>],
+    now: DateTime<Utc>,
+) -> Result<Vec<(Pending<'c>, Value)>, sqlx::Error> {
+    let mut accounts: Vec<&str> = Vec::new();
+    for entry in pending {
+        if !accounts.contains(&entry.change.account_id.as_str()) {
+            accounts.push(&entry.change.account_id);
+        }
+    }
+    let mut rows = Vec::with_capacity(pending.len());
+    for account_id in accounts {
+        let index = load_index(pool, project_id, provider, account_id).await?;
+        let account = find_account(pool, project_id, provider, account_id).await?;
+        for entry in pending
+            .iter()
+            .filter(|entry| entry.change.account_id == account_id)
+        {
+            let resource = entry
+                .change
+                .resources
+                .iter()
+                .find_map(|touched| index.find(touched));
+            let row = build_change_event_db_row(
+                &build_entry(entry.change, resource, account),
+                &project_id.to_string(),
+                None,
+                DEFAULT_CHANGE_EVENT_RETENTION_IN_DAYS,
+                None,
+                now,
+            );
+            rows.push((*entry, row));
+        }
+    }
+    Ok(rows)
+}
+
+/// `CloudChangeRecorder.record`: the changes, each written once. Never fails: what could not be
+/// written is handed back.
+pub async fn record(
+    sink: &ChangeSink<'_>,
+    project_id: Uuid,
+    provider: &str,
+    changes: &[CloudChange],
+    now: DateTime<Utc>,
+) -> RecordOutcome {
+    let mut outcome = RecordOutcome::default();
+    if changes.is_empty() {
+        return outcome;
+    }
+    let mut pending: Vec<Pending<'_>> = Vec::new();
+    for change in changes {
+        match claim(sink, project_id, change).await {
+            Some(false) => outcome.already_recorded += 1,
+            Some(true) => pending.push(Pending {
+                change,
+                claimed: true,
+            }),
+            None => pending.push(Pending {
+                change,
+                claimed: false,
+            }),
+        }
+    }
+    let give_back = |outcome: &mut RecordOutcome, rest: &[Pending<'_>]| {
+        outcome
+            .unwritten
+            .extend(rest.iter().map(|entry| entry.change.event_id.clone()));
+    };
+    let built = match sink.clickhouse {
+        None => Err("ClickHouse is not configured".to_string()),
+        Some(_) => build_rows(sink.pool, project_id, provider, &pending, now)
+            .await
+            .map_err(|error| error.to_string()),
+    };
+    let (Some(clickhouse), Ok(entries)) = (sink.clickhouse, built.as_ref()) else {
+        let error = built.err().unwrap_or_default();
+        tracing::error!("Cloud changes of project {project_id} could not be recorded: {error}");
+        release(sink, project_id, &pending).await;
+        give_back(&mut outcome, &pending);
+        return outcome;
+    };
+    for (batch_index, batch) in entries.chunks(WRITE_BATCH_SIZE).enumerate() {
+        let mut payload = Vec::new();
+        for (_, row) in batch {
+            if serde_json::to_writer(&mut payload, row).is_ok() {
+                payload.push(b'\n');
+            }
+        }
+        if let Err(error) = clickhouse
+            .insert_json_each_row_bytes("ChangeEventV1", &payload)
+            .await
+        {
+            tracing::error!("Cloud changes of project {project_id} could not be recorded: {error}");
+            let rest: Vec<Pending<'_>> = entries[batch_index * WRITE_BATCH_SIZE..]
+                .iter()
+                .map(|(entry, _)| *entry)
+                .collect();
+            release(sink, project_id, &rest).await;
+            give_back(&mut outcome, &rest);
+            break;
+        }
+        outcome.recorded += batch.len();
+    }
+    outcome
+}
+
+/// What Node's change modules made of the same inputs (at `9d77202ce4e`, by a script run against
+/// them): the parity tests' fixture.
+#[cfg(test)]
+pub(crate) const fn tests_fixture() -> &'static str {
+    include_str!("fixtures/node_cloud_changes.json")
+}
+
+/// A change as Node's JSON of it, and back: for the parity tests of the readers.
+#[cfg(test)]
+pub(crate) mod json {
+    use super::{ChangeKind, CloudChange, TouchedResource};
+    use chrono::{DateTime, SecondsFormat, Utc};
+    use serde_json::{json, Map, Value};
+
+    fn text(value: &Value, key: &str) -> String {
+        value
+            .get(key)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    }
+
+    /// Node's `CloudChange` as JSON (`JSON.stringify`): what is undefined is left out.
+    pub fn to_json(change: &CloudChange) -> Value {
+        let mut object = Map::new();
+        object.insert(
+            "kind".to_string(),
+            json!(match change.kind {
+                ChangeKind::Change => "change",
+                ChangeKind::Health => "health",
+            }),
+        );
+        object.insert("provider".to_string(), json!(change.provider));
+        object.insert("accountId".to_string(), json!(change.account_id));
+        object.insert("region".to_string(), json!(change.region));
+        object.insert(
+            "time".to_string(),
+            json!(change.time.to_rfc3339_opts(SecondsFormat::Millis, true)),
+        );
+        object.insert("eventId".to_string(), json!(change.event_id));
+        object.insert("operation".to_string(), json!(change.operation));
+        object.insert("actor".to_string(), json!(change.actor));
+        if let Some(grants) = change.grants_access {
+            object.insert("grantsAccess".to_string(), json!(grants));
+        }
+        if let Some(posture) = change.changes_posture {
+            object.insert("changesPosture".to_string(), json!(posture));
+        }
+        object.insert(
+            "resources".to_string(),
+            Value::Array(
+                change
+                    .resources
+                    .iter()
+                    .map(|resource| match &resource.resource_type {
+                        Some(resource_type) => json!({ "id": resource.id, "type": resource_type }),
+                        None => json!({ "id": resource.id }),
+                    })
+                    .collect(),
+            ),
+        );
+        object.insert("failed".to_string(), json!(change.failed));
+        if let Some(title) = &change.title {
+            object.insert("title".to_string(), json!(title));
+        }
+        if let Some(description) = &change.description {
+            object.insert("description".to_string(), json!(description));
+        }
+        Value::Object(object)
+    }
+
+    /// A change from Node's JSON of it.
+    pub fn from_json(value: &Value) -> CloudChange {
+        CloudChange {
+            kind: if text(value, "kind") == "health" {
+                ChangeKind::Health
+            } else {
+                ChangeKind::Change
+            },
+            provider: text(value, "provider"),
+            account_id: text(value, "accountId"),
+            region: text(value, "region"),
+            time: DateTime::parse_from_rfc3339(&text(value, "time"))
+                .map(|time| time.with_timezone(&Utc))
+                .unwrap_or_default(),
+            event_id: text(value, "eventId"),
+            operation: text(value, "operation"),
+            actor: text(value, "actor"),
+            grants_access: value.get("grantsAccess").and_then(Value::as_bool),
+            changes_posture: value.get("changesPosture").and_then(Value::as_bool),
+            resources: value
+                .get("resources")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .map(|resource| TouchedResource {
+                    id: text(resource, "id"),
+                    resource_type: resource
+                        .get("type")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                })
+                .collect(),
+            failed: value
+                .get("failed")
+                .and_then(Value::as_bool)
+                .unwrap_or_default(),
+            title: value
+                .get("title")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            description: value
+                .get("description")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+        }
+    }
+
+    /// Node's answer for a reader's input, `null` for none.
+    pub fn or_null(change: Option<CloudChange>) -> Value {
+        change.as_ref().map_or(Value::Null, to_json)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::json::from_json;
+    use super::*;
+    use serde_json::json;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    const NODE: &str = super::tests_fixture();
+
+    #[test]
+    fn a_change_becomes_the_change_event_node_made_of_it() -> TestResult {
+        let node: Value = serde_json::from_str(NODE)?;
+        let resource = IndexEntry {
+            id: Uuid::parse_str("6f9619ff-8b86-d011-b42d-00c04fc964ff")?,
+            name: "web-1".to_string(),
+        };
+        let account = Uuid::parse_str("0b6f4a6e-7d0a-4b8e-9d3c-1f2e3d4c5b6a")?;
+        let entries = node["entries"].as_array().ok_or("no entries")?;
+        assert_eq!(entries.len(), 24);
+        for case in entries {
+            let change = from_json(&case["change"]);
+            let entry = build_entry(
+                &change,
+                (case["withResource"] == true).then_some(&resource),
+                (case["withAccount"] == true).then_some(account),
+            );
+            let made = json!({
+                "time": entry.time.map(|time| time.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
+                "eventType": entry.event_type,
+                "title": entry.title,
+                "description": entry.description,
+                "attributes": entry.attributes,
+            });
+            assert_eq!(made, case["entry"], "{}", case["change"]);
+        }
+        for case in node["classify"].as_array().ok_or("no classify")? {
+            let change = CloudChange {
+                kind: if case[1] == "health" {
+                    ChangeKind::Health
+                } else {
+                    ChangeKind::Change
+                },
+                operation: case[0].as_str().unwrap_or_default().to_string(),
+                ..from_json(&json!({}))
+            };
+            assert_eq!(classify(&change), case[2], "{}", case[0]);
+        }
+        let many = from_json(&node["resourceIds"]["change"]);
+        assert_eq!(resource_ids(&many), node["resourceIds"]["ids"]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_change_finds_the_resource_node_found_and_never_guesses() -> TestResult {
+        let node: Value = serde_json::from_str(NODE)?;
+        let rows: Vec<IndexedResource> = node["index"]["rows"]
+            .as_array()
+            .ok_or("no rows")?
+            .iter()
+            .map(|row| -> Result<IndexedResource, uuid::Error> {
+                Ok(IndexedResource {
+                    id: Uuid::parse_str(row["id"].as_str().unwrap_or_default())?,
+                    name: row["name"].as_str().unwrap_or_default().to_string(),
+                    provider_resource_id: row["providerResourceId"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string(),
+                    resource_type: row["type"].as_str().unwrap_or_default().to_string(),
+                })
+            })
+            .collect::<Result<_, _>>()?;
+        let index = ResourceIndex::new(&rows);
+        for case in node["index"]["finds"].as_array().ok_or("no finds")? {
+            let touched = TouchedResource {
+                id: case[0]["id"].as_str().unwrap_or_default().to_string(),
+                resource_type: case[0]["type"].as_str().map(str::to_string),
+            };
+            let found = index.find(&touched).map(|entry| entry.id.to_string());
+            assert_eq!(json!(found), case[1], "{}", case[0]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_title_and_a_health_type_read_as_nodes() -> TestResult {
+        let node: Value = serde_json::from_str(NODE)?;
+        for case in node["healthCodes"].as_array().ok_or("no codes")? {
+            assert_eq!(
+                describe_aws_health_event_type(case[0].as_str().unwrap_or_default()),
+                case[1]
+            );
+        }
+        assert_eq!(change_title(" op ", "", false), "op");
+        assert_eq!(change_title("op", " ", true), "Failed: op");
+        assert_eq!(clamp(&"é".repeat(10), 5), "éééé…");
+        Ok(())
+    }
+}
