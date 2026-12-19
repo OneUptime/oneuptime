@@ -1576,6 +1576,30 @@ fn row_to_json_string(map: &Map<String, Value>) -> Value {
 
 // ---------- 1. CloudConnectionHooks ----------
 
+/// The connection's setting that lets it block addresses in its cloud's WAFs
+/// (`WAF_BLOCKLIST_FIELD_KEY`): "off", "rule" or "code".
+const WAF_BLOCKLIST_FIELD_KEY: &str = "wafBlocklist";
+
+/// `isCloudConnectionWafBlocklistOn`: either way of turning it on.
+fn is_waf_blocklist_on(value: Option<&Value>) -> bool {
+    matches!(value.and_then(Value::as_str), Some("rule" | "code"))
+}
+
+/// `doesCloudConnectionWafBlocklistAddRule`: only "rule", the one choice whose setup command lets
+/// OneUptime add its rule to each web ACL.
+fn does_waf_blocklist_add_rule(value: Option<&Value>) -> bool {
+    value.and_then(Value::as_str) == Some("rule")
+}
+
+/// The setting as its cloud's form names it (`getWafBlocklistSettingTitle`).
+fn waf_blocklist_setting_title(provider: &str) -> &'static str {
+    match provider {
+        "azure" => "Block addresses in Azure WAF",
+        "gcp" => "Block addresses in Cloud Armor",
+        _ => "Block addresses in AWS WAF",
+    }
+}
+
 struct CloudConnectionHooks;
 
 fn validate_and_derive_cloud(
@@ -1771,6 +1795,7 @@ impl ModelHooks for CloudConnectionHooks {
 
         let stored_cfg = parse_json_object(current.get("config"), "stored config")?;
         let stored_sec = parse_json_object(current.get("secrets"), "stored secrets")?;
+        let waf_before = stored_cfg.get(WAF_BLOCKLIST_FIELD_KEY).cloned();
         let mut merged_cfg = if touches_cfg {
             let inc = parse_json_object(update_by.data.get("config"), "config")?;
             merge_settings_json(&stored_cfg, &inc)
@@ -1786,24 +1811,35 @@ impl ModelHooks for CloudConnectionHooks {
 
         if touches_cfg || touches_sec {
             validate_and_derive_cloud(norm_stored, &mut merged_cfg, &merged_sec)?;
-            // Refuse turning off wafBlocklist if SecurityBlockCloudWaf rows reference this connection.
-            if merged_cfg.get("wafBlocklist") == Some(&Value::Bool(false)) {
-                if let Some(pool) = ctx.service.primary_pool() {
-                    let count: i64 = sqlx::query_scalar(
-                        r#"SELECT COUNT(*)::bigint FROM "SecurityBlockCloudWaf"
-                           WHERE "cloudConnectionId" = $1 AND "deletedAt" IS NULL"#,
-                    )
-                    .bind(id)
-                    .fetch_one(pool)
-                    .await
-                    .unwrap_or(0);
-                    if count > 0 {
-                        return Err(DbError::BadData(
-                            "Remove WAF blocklists using this cloud connection before turning WAF blocklist support off."
-                                .to_string(),
-                        ));
-                    }
-                }
+            // A connection that enforces the blocklist in a WAF keeps the setting that lets it
+            // (`CloudConnectionService.onBeforeUpdate`): turned off, or on AWS no longer adding the
+            // rule itself, OneUptime's rules would stay in its WAFs, kept by nobody.
+            let waf_after = merged_cfg.get(WAF_BLOCKLIST_FIELD_KEY);
+            let project_id = current
+                .get("projectId")
+                .and_then(ou_db_pg::relation_id::read)
+                .unwrap_or_default();
+            if is_waf_blocklist_on(waf_before.as_ref()) && !is_waf_blocklist_on(waf_after) {
+                crate::hooks::refuse_while_enforcing_blocklist(
+                    ctx.service,
+                    &project_id,
+                    &id.to_string(),
+                    Some(norm_stored),
+                    &format!("turn off {}", waf_blocklist_setting_title(norm_stored)),
+                )
+                .await?;
+            } else if norm_stored == "aws"
+                && does_waf_blocklist_add_rule(waf_before.as_ref())
+                && !does_waf_blocklist_add_rule(waf_after)
+            {
+                crate::hooks::refuse_while_enforcing_blocklist(
+                    ctx.service,
+                    &project_id,
+                    &id.to_string(),
+                    None,
+                    "pick \"On, and I add the rule in code\"",
+                )
+                .await?;
             }
             update_by
                 .data
@@ -1880,32 +1916,6 @@ impl ModelHooks for CloudConnectionHooks {
             }
         }
         Ok(())
-    }
-
-    async fn on_before_delete(
-        &self,
-        ctx: HookContext<'_>,
-        delete_by: DeleteBy,
-    ) -> Result<OnDelete, DbError> {
-        if let Some(pool) = ctx.service.primary_pool() {
-            if let Some(id) = extract_uuid_value(delete_by.query.get("_id")) {
-                let count: i64 = sqlx::query_scalar(
-                    r#"SELECT COUNT(*)::bigint FROM "SecurityBlockCloudWaf"
-                       WHERE "cloudConnectionId" = $1 AND "deletedAt" IS NULL"#,
-                )
-                .bind(id)
-                .fetch_one(pool)
-                .await
-                .unwrap_or(0);
-                if count > 0 {
-                    return Err(DbError::BadData(
-                        "This cloud connection is used by a WAF blocklist and cannot be deleted."
-                            .to_string(),
-                    ));
-                }
-            }
-        }
-        Ok(OnDelete::new(delete_by))
     }
 }
 
