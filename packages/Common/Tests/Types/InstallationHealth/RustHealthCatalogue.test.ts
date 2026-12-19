@@ -713,7 +713,8 @@ const catalogue: () => Record<string, unknown> = (): Record<
           usageWithSlot: INSTALLATION_HEALTH_POSTGRES_DISK_WORDS.usageWithSlot,
           // A write PostgreSQL refused for its full disk, and PostgreSQL stopped after one (postgres_health.rs).
           refused: INSTALLATION_HEALTH_POSTGRES_DISK_WORDS.refused,
-          refusedWithSlot: INSTALLATION_HEALTH_POSTGRES_DISK_WORDS.refusedWithSlot,
+          refusedWithSlot:
+            INSTALLATION_HEALTH_POSTGRES_DISK_WORDS.refusedWithSlot,
           stopped: INSTALLATION_HEALTH_POSTGRES_DISK_WORDS.stopped,
           chartFix: INSTALLATION_HEALTH_POSTGRES_DISK_FIXES.chart,
           cnpgFix: INSTALLATION_HEALTH_POSTGRES_DISK_FIXES.cnpg,
@@ -817,7 +818,10 @@ const catalogue: () => Record<string, unknown> = (): Record<
         installWords(INSTALLATION_HEALTH_POSTGRES_DISK_FIXES.external),
       ],
       // PostgreSQL's full disk where the size of its volume is not known (postgres_health.rs).
-      ["postgresDiskFull", installWords(INSTALLATION_HEALTH_POSTGRES_DISK_FULL_FIX)],
+      [
+        "postgresDiskFull",
+        installWords(INSTALLATION_HEALTH_POSTGRES_DISK_FULL_FIX),
+      ],
       [
         "valkeyNoMemoryLimit",
         installWords({

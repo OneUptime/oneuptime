@@ -6,7 +6,8 @@
 use crate::email::{sign_aws_sigv4, EmailError};
 use crate::messaging_push::{non_redirecting_client, NeverReachedRetry};
 use crate::smpp_snpp::{
-    send_smpp_sms, send_snpp_page, SmppSendRequest, SnppSendRequest, DEFAULT_SNPP_PORT,
+    send_smpp_sms, send_snpp_page, SmppSendRequest, SmppSettings, SnppSendRequest,
+    DEFAULT_SNPP_PORT,
 };
 use aws_lc_rs::hmac;
 use aws_lc_rs::rand::SystemRandom;
@@ -2762,6 +2763,8 @@ pub struct AlternativeProviderConfig {
     pub custom_ca_pem: Option<String>,
     /// Whether TLS certificate verification is enforced (default `true`; set `Some(false)` for self-signed private gateways).
     pub reject_unauthorized: Option<bool>,
+    /// An SMPP account's settings beyond its server, credentials and sender (#15515).
+    pub smpp: SmppSettings,
 }
 
 impl Default for AlternativeProviderConfig {
@@ -2785,6 +2788,7 @@ impl Default for AlternativeProviderConfig {
             timeout_ms: None,
             custom_ca_pem: None,
             reject_unauthorized: None,
+            smpp: SmppSettings::default(),
         }
     }
 }
@@ -2813,6 +2817,7 @@ impl std::fmt::Debug for AlternativeProviderConfig {
             .field("timeout_ms", &self.timeout_ms)
             .field("has_custom_ca_pem", &self.custom_ca_pem.is_some())
             .field("reject_unauthorized", &self.reject_unauthorized)
+            .field("smpp", &self.smpp)
             .finish()
     }
 }
@@ -3300,11 +3305,12 @@ impl AlternativeTelephonyDispatcher {
                         use_tls: cfg.use_tls || scheme_tls,
                         system_id: cfg.api_key.clone(),
                         password: cfg.api_secret.clone().unwrap_or_default(),
-                        system_type: cfg.region_or_plan.clone().unwrap_or_default(),
                         source_addr: cfg.from.clone(),
                         dest_addr: to.to_owned(),
                         message: fitted,
-                        timeout: Duration::from_secs(20),
+                        settings: cfg.smpp.clone(),
+                        custom_ca_pem: cfg.custom_ca_pem.clone(),
+                        reject_unauthorized: cfg.reject_unauthorized != Some(false),
                     },
                     self.smpp_receipts.clone(),
                     if on_project_account {
@@ -3328,6 +3334,12 @@ impl AlternativeTelephonyDispatcher {
                 }
                 let (host, port, scheme_tls) =
                     parse_tcp_endpoint(&cfg.base_url, DEFAULT_SNPP_PORT, "SNPP")?;
+                // A port that is no integer from 1 to 65535 is written as 0 (`isValidPort`).
+                if port == 0 {
+                    return Err(TelephonyError::Validation(
+                        "SNPP: Port must be an integer between 1 and 65535.".to_owned(),
+                    ));
+                }
                 let resp = send_snpp_page(
                     &self.ssrf_policy,
                     &SnppSendRequest {

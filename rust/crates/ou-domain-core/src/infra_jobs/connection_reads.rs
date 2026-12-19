@@ -17,9 +17,10 @@ use crate::cloud_reads::aws_read::{
     read_aws, AwsReadAsk, CloudReadResult, CLOUD_READ_MAX_DURATION, CLOUD_READ_MAX_REQUESTS,
 };
 use crate::cloud_reads::azure_read::{is_read_type, load_known, read_subscriptions, AzureReadAsk};
+use crate::cloud_reads::changes::ChangeSink;
 use crate::cloud_reads::gcp_read::{read_projects, GcpReadAsk};
 use crate::cloud_reads::lanes::{
-    run_inventory, InventoryLaneOutcome, LaneAsk, CLOUD_READ_DEADLINE,
+    run_changes, run_inventory, InventoryLaneOutcome, LaneAsk, CLOUD_READ_DEADLINE,
 };
 use crate::cloud_reads::readings;
 use crate::cloud_reads::resource_sync::{self, load_held, resource_budget_warning, SyncResult};
@@ -927,6 +928,22 @@ async fn read_resources_connection(
         warnings.push(resource_budget_warning());
     }
 
+    // What changed, after the inventory: a just-listed resource is matched.
+    let sink = ChangeSink {
+        pool,
+        claims: reading.deps.claims.as_deref(),
+        clickhouse: reading.deps.clickhouse.as_ref(),
+    };
+    let changes = match run_changes(&lane, &sink, &mut state).await {
+        Ok(changes) => changes,
+        Err(error) => {
+            let kind = failure_kind_word(error.kind);
+            record_failed_read(pool, connection, &error.message, kind, started, now).await?;
+            return Ok(());
+        }
+    };
+    warnings.extend(changes.warnings.iter().cloned());
+
     keep_read_accounts(pool, reading, connection, &read, &synced, &inventory, now).await;
 
     // What the accounts cost, on its own slower beat, once the accounts are known.
@@ -986,7 +1003,7 @@ async fn read_resources_connection(
         "archivedResources": synced.archived_resources
             + listed.map_or(0, |listed| listed.archived_resources),
         "pointsWritten": read.points_written,
-        "changesRecorded": 0,
+        "changesRecorded": changes.recorded,
         "requestCount": read.request_count,
         "warnings": warnings,
         "durationMs": u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),

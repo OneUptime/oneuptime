@@ -1196,7 +1196,7 @@ pub async fn whoami(
     account_id: &str,
     random_id: &str,
 ) -> Result<Vec<String>, CloudError> {
-    let region = read_aws_region(env);
+    let region = super::posture::agent_aws_region(env);
     let what = "who the agent is (STS GetCallerIdentity)";
     let base = base_credentials(env, run)
         .await
