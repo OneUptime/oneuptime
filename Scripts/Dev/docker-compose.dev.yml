@@ -234,6 +234,9 @@ volumes:
   valkey:
   # Per-start auth key shared between probe-1 and browser-runner.
   browser-runner-key:
+  # The telemetry the app has accepted and not yet written to ClickHouse
+  # (TELEMETRY_WAL_DIR, #14872).
+  telemetry-wal:
 
 networks:
   oneuptime:

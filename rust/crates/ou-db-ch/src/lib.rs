@@ -22,6 +22,7 @@ pub mod telemetry_writer;
 pub mod testing;
 pub mod tls;
 pub mod wal;
+pub mod wal_claim;
 
 pub use change_events::{
     append_change_event_to_buffer, build_change_event_db_row, build_deployment_status_change_entry,
@@ -108,6 +109,7 @@ pub use wal::{
     IngestBuffer, LocalDiskWal, WalConfig, WalRecord, DEFAULT_WAL_MAX_DEAD_LETTER_BYTES,
     DEFAULT_WAL_MAX_SEGMENT_BYTES, DEFAULT_WAL_MAX_TOTAL_BYTES,
 };
+pub use wal_claim::{claim_wal_dir, WalDirClaim, WAL_REPLICA_DIR_PREFIX};
 
 /// Compresses `bytes` using standard gzip (RFC 1952).
 pub fn gzip_compress(bytes: &[u8]) -> Result<Vec<u8>, std::io::Error> {

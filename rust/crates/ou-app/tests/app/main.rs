@@ -33,6 +33,7 @@ mod public_pages;
 mod realtime;
 mod remediation_jobs;
 mod support;
+mod telemetry_wal;
 mod tool_import;
 mod wiring;
 mod workers;
