@@ -356,3 +356,72 @@ fn a_server_reads_whether_it_checks_for_updates_and_on_which_channel() {
     assert_eq!(config.update_channel, ReleaseChannel::Stable);
     assert!(warnings.is_empty(), "{warnings:?}");
 }
+
+/// What is wrong with the call voice's settings, as the setup checklist
+/// says it beside SMS and calls (Node's `readCallVoice` and
+/// `readLetProjectsChooseCallVoice`, #11064, #11462): a voice OneUptime does
+/// not offer, and a switch that is neither true nor false, or set on a
+/// server that bills its projects for calls. A voice it offers, and true or
+/// false in any case, say nothing.
+#[test]
+fn the_call_voices_settings_say_what_is_wrong_with_them() {
+    let mut warnings = Vec::new();
+    let problems = |pairs: &[(&str, &str)]| {
+        CoreDomainConfig::for_server(server(), &env_of(pairs), &mut Vec::new()).call_voice_problems
+    };
+    assert!(problems(&[]).is_empty());
+    assert!(problems(&[
+        ("GLOBAL_TWILIO_CALL_VOICE", " Polly.Joanna-Neural "),
+        ("GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE", " TRUE "),
+    ])
+    .is_empty());
+    assert_eq!(
+        problems(&[
+            ("GLOBAL_TWILIO_CALL_VOICE", "Polly.Joanna"),
+            ("GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE", "yes"),
+        ]),
+        [
+            "GLOBAL_TWILIO_CALL_VOICE: \"Polly.Joanna\" is not a voice OneUptime offers, so calls speak with your Twilio account's default voice. Set it to one of Polly.Joanna-Neural, Polly.Matthew-Neural, Polly.Amy-Neural, Polly.Brian-Neural, Google.en-US-Neural2-F, Google.en-US-Neural2-J, or leave it empty to choose the voice in the Admin Dashboard.",
+            "GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE: \"yes\" is neither true nor false, so projects speak with the server's voice until it is fixed. Set it to true or false, or leave it empty to set Let projects choose their call voice in the Admin Dashboard.",
+        ]
+    );
+    let billed = CoreDomainConfig::for_server(
+        server(),
+        &env_of(&[
+            ("BILLING_ENABLED", "true"),
+            ("GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE", "true"),
+        ]),
+        &mut warnings,
+    );
+    assert_eq!(
+        billed.call_voice_problems,
+        ["GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE is set, but this server bills its projects for calls, as OneUptime Cloud does: projects never choose the voice of their calls through its Twilio account, so the variable is ignored. Remove it."]
+    );
+}
+
+/// Which of the VAPID keys the environment sets (Node's
+/// `VapidKeys.readEnvironment`): both, neither, or one without the other,
+/// whitespace aside.
+#[test]
+fn the_browser_push_keys_are_both_neither_or_one() {
+    use ou_domain_core::state::BrowserPushKeys;
+    let keys = |pairs: &[(&str, &str)]| {
+        CoreDomainConfig::for_server(server(), &env_of(pairs), &mut Vec::new()).browser_push_keys
+    };
+    assert_eq!(keys(&[]), BrowserPushKeys::Neither);
+    assert_eq!(
+        keys(&[("VAPID_PUBLIC_KEY", " "), ("VAPID_PRIVATE_KEY", "")]),
+        BrowserPushKeys::Neither
+    );
+    assert_eq!(
+        keys(&[("VAPID_PUBLIC_KEY", "BPublic")]),
+        BrowserPushKeys::One
+    );
+    assert_eq!(
+        keys(&[
+            ("VAPID_PUBLIC_KEY", "BPublic"),
+            ("VAPID_PRIVATE_KEY", "private")
+        ]),
+        BrowserPushKeys::Both
+    );
+}
