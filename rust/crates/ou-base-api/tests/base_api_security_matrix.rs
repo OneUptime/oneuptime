@@ -1709,6 +1709,99 @@ async fn get_list_supports_post_and_get_with_pagination(
 }
 
 #[tokio::test]
+async fn base_api_get_list_reads_the_sorts_list_widgets_send(
+) -> Result<(), Box<dyn std::error::Error>> {
+    get_list_reads_the_sorts_list_widgets_send(&InMemory::new("harness-jwt-secret")).await
+}
+
+/// The orders the Dashboard's list widgets send when a viewer sorts a column (#15417,
+/// `DashboardWidgetSorts`): through a relation of one record by its own field, and
+/// `{ direction, nulls }`, read; a relation of many records refused, saying what to send.
+async fn get_list_reads_the_sorts_list_widgets_send(
+    ids: &dyn Identities,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let Harness {
+        app, key: key_s, ..
+    } = harness(ids).await?;
+    for title in ["b", "c", "a"] {
+        let (st, _) = req_json(
+            &app,
+            Method::POST,
+            "/api/incident",
+            &[("apikey", &key_s)],
+            Some(json!({"data": {"title": title}})),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK);
+    }
+    for (path, sort) in [
+        // Any text column Z to A, the records that hold none last.
+        (
+            "/api/incident/get-list",
+            json!({"title": {"direction": "DESC", "nulls": "LAST"}}),
+        ),
+        // An incident list by state and by severity: their places in the project's lists.
+        (
+            "/api/incident/get-list",
+            json!({"currentIncidentState": {"order": "ASC"}, "title": "ASC"}),
+        ),
+        (
+            "/api/incident/get-list",
+            json!({"incidentSeverity": {"order": {"direction": "DESC", "nulls": "LAST"}}}),
+        ),
+        // A monitor list by status, worst first.
+        (
+            "/api/monitor/get-list",
+            json!({"currentMonitorStatus": {"priority": {"direction": "DESC", "nulls": "LAST"}}}),
+        ),
+        // A Kubernetes list by cluster.
+        (
+            "/api/kubernetes-resource/get-list",
+            json!({"kubernetesCluster": {"name": "ASC"}}),
+        ),
+    ] {
+        let (st, body) = req_json(
+            &app,
+            Method::POST,
+            path,
+            &[("apikey", &key_s)],
+            Some(json!({"sort": sort})),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK, "{path} {sort}: {body}");
+    }
+    let (_, titles) = req_json(
+        &app,
+        Method::POST,
+        "/api/incident/get-list",
+        &[("apikey", &key_s)],
+        Some(json!({"select": {"title": true}, "sort": {"title": {"direction": "DESC", "nulls": "LAST"}}})),
+    )
+    .await?;
+    let titles: Vec<&str> = titles["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| row["title"].as_str())
+        .collect();
+    assert_eq!(titles, ["c", "b", "a"]);
+    let (st, refused) = req_json(
+        &app,
+        Method::POST,
+        "/api/incident/get-list",
+        &[("apikey", &key_s)],
+        Some(json!({"sort": {"labels": {"name": "ASC"}}})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        refused["error"],
+        "Incidents cannot be sorted by \"labels\": it holds a list of Labels for each Incident, and a list of records cannot order a list, as it has no one value to sort by. Sort by a field that holds one value, as in { \"createdAt\": \"DESC\" }."
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn base_api_get_list_rejects_limit_over_10000_and_negative_skip(
 ) -> Result<(), Box<dyn std::error::Error>> {
     get_list_rejects_limit_over_10000_and_negative_skip(&InMemory::new("harness-jwt-secret")).await
@@ -2637,6 +2730,7 @@ async fn the_router_scenarios_hold_over_pg_auth_resolver() -> Result<(), Box<dyn
         &pool,
         create_and_fields_left_out_header,
         get_list_supports_post_and_get_with_pagination,
+        get_list_reads_the_sorts_list_widgets_send,
         get_list_rejects_limit_over_10000_and_negative_skip,
         get_list_capped_count_up_to,
         count_and_count_by_group_routes,

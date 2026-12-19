@@ -38,6 +38,8 @@ use ou_http_kit::client::{send_pinned_request, RetryConfig};
 use ou_http_kit::ssrf::{
     classify_ip, is_forbidden_hostname, is_private_hostname, AddressTier, SsrfPolicy,
 };
+use ou_i18n::dates::write_digits;
+use ou_i18n::ServerTranslator;
 use ou_notifications::email_log::EmailAbout;
 use ou_notifications::email_senders::{
     send_confirm_status_page_subscription, send_manage_status_page_subscription,
@@ -52,11 +54,10 @@ use ou_notifications::email_settings::{
 use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::{EmailEnvelope, EmailRenderSettings};
 use ou_notifications::smtp_egress::EgressPolicy;
-use ou_notifications::voice_sms::{
-    build_call_and_sms_gateway_payload, CallAndSmsGatewayClient, CallAndSmsGatewayEvent,
-    GatewayPayloadInput, TwilioClient,
-};
+use ou_notifications::telephony_config::to_gsm7_message;
 use ou_security::subscriber_messages::{phone_line, webhook_address};
+use ou_security::{count_rate_limit_refusal, count_rate_limit_unavailable, RateLimitGranularity};
+use ou_workers::user_notifications::{ChannelDispatcher, NotificationAbout};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -206,27 +207,79 @@ pub const UNPAID_SUBSCRIPTION_MESSAGE: &str =
 // Production SubscriberNotifier backed by `ou_notifications::MailService`
 // ============================================================================
 
-/// Production [`SubscriberNotifier`] sending emails via [`MailService`], SMS via
-/// Call & SMS Gateway / Twilio when configured, and Slack / Microsoft Teams / generic
-/// webhooks via SSRF-checked pinned HTTP requests (never failing the caller if
-/// delivery cannot complete, mirroring Node's best-effort async dispatch).
+/// Production [`SubscriberNotifier`] sending emails via [`MailService`], texts through the
+/// page's own Call & SMS config or the server's settings ([`ChannelDispatcher::send_sms`]), and
+/// Slack / Microsoft Teams / generic webhooks via SSRF-checked pinned HTTP requests (never
+/// failing the caller if delivery cannot complete, mirroring Node's best-effort async dispatch).
 #[derive(Debug)]
 pub struct LiveSubscriberNotifier {
     mail_service: Option<Arc<MailService>>,
-    twilio_client: Option<TwilioClient>,
-    sms_gateway_client: Option<CallAndSmsGatewayClient>,
+    /// What a phone subscriber's texts go out through, as Node's `SmsService.sendSms`: the
+    /// project's SMS log, its balance charged on a billed install, and OneUptime Health >
+    /// Delivery told on whose settings each went. None without a database.
+    sms_dispatcher: Option<ChannelDispatcher>,
 }
 
-/// Counts a subscriber's SMS - a confirmation, a welcome, a link to manage the subscription -
-/// for OneUptime Health > Delivery, as Node's `SmsService` counted every SMS: on the server's
-/// own settings, for the page's project; sent, or failed with its provider's code when it said
-/// one.
-fn count_subscriber_sms(project_id: &str, went_out: bool, failure_reason: Option<String>) {
-    let mut dispatch =
-        ou_delivery_ledger::DeliveryDispatch::start(ou_delivery_ledger::DeliveryChannel::Sms)
-            .for_project(Some(project_id));
-    dispatch.set_failure_reason(failure_reason);
-    dispatch.end_as_sent(went_out);
+/// Node's `SubscriberSmsText.confirmSubscription`: the link that confirms the subscription
+/// last, so a phone shows it whole.
+const CONFIRM_SUBSCRIPTION_SMS: &str = "Confirm your subscription to {{statusPageName}} by text message within {{hours}} hours. Not you? Ignore this and you will not be subscribed. {{confirmationUrl}}";
+
+/// Node's `SubscriberSmsText.subscribed`: the welcome, with the unsubscribe link.
+const SUBSCRIBED_SMS: &str = "You have been subscribed to {{statusPageName}}. To unsubscribe, click on the link: {{unsubscribeUrl}}";
+
+/// Node's `SubscriberSmsText.manageSubscription`: the link to manage the subscription.
+const MANAGE_SUBSCRIPTION_SMS: &str = "You have selected to manage your subscription for the status page: {{statusPageName}}. You can manage your subscription here: {{manageUrl}}";
+
+/// A phone subscriber's own text, as Node wrote it: OneUptime's words in the subscriber's
+/// language (`writeInLanguage`), in GSM-7's characters but for its links
+/// (`writeDefaultSubscriberSms`).
+fn subscriber_sms_text(message: &SubscriberNotificationMessage) -> String {
+    let translator = ServerTranslator::for_reader(message.language.as_deref());
+    let text = match message.kind {
+        SubscriberNotificationKind::Confirmation => {
+            let hours = write_digits(
+                &CONFIRMATION_LINK_TTL_HOURS.to_string(),
+                translator.language(),
+            );
+            translator.translate_template(
+                CONFIRM_SUBSCRIPTION_SMS,
+                &[
+                    ("statusPageName", message.page_title.as_str()),
+                    ("hours", hours.as_str()),
+                    ("confirmationUrl", message.action_url.as_str()),
+                ],
+            )
+        }
+        SubscriberNotificationKind::Subscribed => translator.translate_template(
+            SUBSCRIBED_SMS,
+            &[
+                ("statusPageName", message.page_title.as_str()),
+                ("unsubscribeUrl", message.unsubscribe_url.as_str()),
+            ],
+        ),
+        SubscriberNotificationKind::ManageSubscriptionLink => translator.translate_template(
+            MANAGE_SUBSCRIPTION_SMS,
+            &[
+                ("statusPageName", message.page_title.as_str()),
+                ("manageUrl", message.action_url.as_str()),
+            ],
+        ),
+    };
+    to_gsm7_message(&text)
+}
+
+/// Whom a subscriber's text is about, for its SMS log and its count: the page's project and
+/// the page, and the page's own Call & SMS config, which it goes out through - else the
+/// server's settings, never the project's default config.
+fn subscriber_sms_about(message: &SubscriberNotificationMessage) -> NotificationAbout {
+    let id = |raw: &str| Uuid::parse_str(raw.trim()).ok();
+    NotificationAbout {
+        project_id: id(&message.project_id),
+        status_page_id: id(&message.status_page_id),
+        project_call_sms_config_id: message.call_sms_config_id.as_deref().and_then(id),
+        is_to_status_page_subscriber: true,
+        ..NotificationAbout::default()
+    }
 }
 
 impl LiveSubscriberNotifier {
@@ -235,9 +288,16 @@ impl LiveSubscriberNotifier {
     pub fn with_mail_service(mail_service: Arc<MailService>) -> Self {
         Self {
             mail_service: Some(mail_service),
-            twilio_client: None,
-            sms_gateway_client: None,
+            sms_dispatcher: None,
         }
+    }
+
+    /// Sends a phone subscriber's texts through `dispatcher`: the page's own Call & SMS config
+    /// or the server's settings, as every text a status page sends.
+    #[must_use]
+    pub fn with_sms_dispatcher(mut self, dispatcher: ChannelDispatcher) -> Self {
+        self.sms_dispatcher = Some(dispatcher);
+        self
     }
 
     /// Returns the shared production `MailService` if configured.
@@ -245,61 +305,25 @@ impl LiveSubscriberNotifier {
         self.mail_service.clone()
     }
 
-    /// Builds a production notifier backed by `pool` and server email/SMS env vars.
+    /// Builds a production notifier backed by `pool` and the server's email settings, whose
+    /// texts go out through the page's own Call & SMS config or the server's settings - the
+    /// environment's, else Admin Dashboard > Settings' - with the status callbacks addressed to
+    /// `public_base_url` (`{HTTP_PROTOCOL}://{HOST}`).
     pub fn from_env(
         pool: Option<PgPool>,
         env: &EnvSource,
         is_billing_enabled: bool,
         host: &str,
+        public_base_url: &str,
     ) -> Self {
-        let twilio_client = match (
-            env.get_non_empty("GLOBAL_TWILIO_ACCOUNT_SID"),
-            env.get_non_empty("GLOBAL_TWILIO_AUTH_TOKEN"),
-            env.get_non_empty("GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER"),
-        ) {
-            (Some(sid), Some(token), Some(from)) => Some(TwilioClient::new(sid, token, from, None)),
-            _ => None,
-        };
-        let sms_gateway_client = if env
-            .get_non_empty("GLOBAL_SMS_PROVIDER")
-            .is_some_and(|p| p.trim().eq_ignore_ascii_case("gateway"))
-        {
-            let cfg_obj = env
-                .get_non_empty("GLOBAL_SMS_PROVIDER_CONFIG_JSON")
-                .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
-            let sec_obj = env
-                .get_non_empty("GLOBAL_SMS_PROVIDER_SECRETS_JSON")
-                .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
-            let str_from = |obj: Option<&Value>, keys: &[&str]| -> Option<String> {
-                let map = obj?.as_object()?;
-                keys.iter()
-                    .find_map(|k| map.get(*k).and_then(Value::as_str))
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-            };
-            match (
-                str_from(cfg_obj.as_ref(), &["url", "gatewayUrl", "endpointUrl"]),
-                str_from(
-                    sec_obj.as_ref(),
-                    &["secret", "gatewaySecret", "authSecret", "apiKey"],
-                ),
-            ) {
-                (Some(url), Some(secret)) => Some(CallAndSmsGatewayClient::new(url, secret)),
-                _ => None,
-            }
-        } else {
-            None
-        };
         let Some(pool) = pool else {
             return Self {
                 mail_service: None,
-                twilio_client,
-                sms_gateway_client,
+                sms_dispatcher: None,
             };
         };
         let service = Arc::new(PgService::new(
-            Arc::new(SqlxPgExecutor::new(pool, None)),
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
             PgServiceConfig::default(),
         ));
         let mut env_map = BTreeMap::new();
@@ -315,7 +339,7 @@ impl LiveSubscriberNotifier {
             server_support_email: None,
             year: None,
         };
-        let mail = MailService::new(
+        let mail = Arc::new(MailService::new(
             Arc::new(PgEmailStore::new(service)),
             Arc::new(ProviderMailTransports::new(
                 Arc::new(LocalCacheBackend::new(1024)),
@@ -324,80 +348,52 @@ impl LiveSubscriberNotifier {
             reading,
             render_settings,
             format!("https://{host}/admin"),
+        ));
+        // The owners are told by email when the project's SMS is off or its balance too low.
+        let sms_dispatcher = ChannelDispatcher::new(
+            pool,
+            Some(Arc::clone(&mail)),
+            env,
+            is_billing_enabled,
+            public_base_url,
         );
         Self {
-            mail_service: Some(Arc::new(mail)),
-            twilio_client,
-            sms_gateway_client,
+            mail_service: Some(mail),
+            sms_dispatcher: Some(sms_dispatcher),
         }
     }
 
-    async fn send_sms_message(&self, message: &SubscriberNotificationMessage) {
-        let text = match message.kind {
-            SubscriberNotificationKind::Confirmation => format!(
-                "Confirm your subscription to {} (link expires in {} hours). If you did not subscribe, ignore this message: {}",
-                message.page_title, CONFIRMATION_LINK_TTL_HOURS, message.action_url
-            ),
-            SubscriberNotificationKind::Subscribed => format!(
-                "You have been subscribed to {}. Unsubscribe: {}",
-                message.page_title, message.unsubscribe_url
-            ),
-            SubscriberNotificationKind::ManageSubscriptionLink => format!(
-                "Manage your subscription to {}: {}",
-                message.page_title, message.action_url
-            ),
+    /// One text to a phone subscriber about its own subscription (Node's `sendText`): through
+    /// the page's own Call & SMS config, else the server's settings, written to the project's
+    /// SMS log and charged to its balance on a billed install when the server's account sends
+    /// it. Not waited for: a text that cannot be sent is in the SMS log, saying why, and never
+    /// fails the subscription.
+    fn send_sms_message(&self, message: &SubscriberNotificationMessage) {
+        let Some(dispatcher) = self.sms_dispatcher.clone() else {
+            // No database to send it with: failed, as Node's `SmsService` failed with nothing
+            // to send through.
+            let mut dispatch = ou_delivery_ledger::DeliveryDispatch::start(
+                ou_delivery_ledger::DeliveryChannel::Sms,
+            )
+            .for_project(Some(message.project_id.as_str()));
+            dispatch.end_as_sent(false);
+            return;
         };
-        if let Some(ref gateway) = self.sms_gateway_client {
-            let payload = build_call_and_sms_gateway_payload(&GatewayPayloadInput {
-                event: CallAndSmsGatewayEvent::Sms,
-                id: Uuid::new_v4().to_string(),
-                sent_at: Utc::now(),
-                to: Some(message.destination.clone()),
-                message: text.clone(),
-                is_sensitive: false,
-                project: Some((message.project_id.clone(), String::new())),
-                actions: None,
-                in_language: None,
-                status_callback_url: None,
-            });
-            let outcome = gateway.send(CallAndSmsGatewayEvent::Sms, &payload).await;
-            count_subscriber_sms(
-                &message.project_id,
-                outcome.delivered,
-                outcome
-                    .status_code
-                    .and_then(ou_delivery_ledger::reason::of_http_status),
-            );
-            if !outcome.delivered {
+        let text = subscriber_sms_text(message);
+        let about = subscriber_sms_about(message);
+        let to = message.destination.clone();
+        let subscriber_id = message.subscriber_id.clone();
+        tokio::spawn(async move {
+            let outcome = dispatcher.send_sms(&to, &text, &about).await;
+            if !outcome.sent {
                 tracing::warn!(
-                    subscriber_id = %message.subscriber_id,
-                    detail = %outcome.message,
-                    "Status page subscriber SMS gateway delivery did not succeed"
+                    subscriber_id = %subscriber_id,
+                    status = %outcome.log_status,
+                    detail = %outcome.status_message,
+                    "A status page subscriber's text was not sent"
                 );
             }
-            return;
-        }
-        if let Some(ref twilio) = self.twilio_client {
-            let sent = twilio.send_sms(&message.destination, &text, None).await;
-            count_subscriber_sms(
-                &message.project_id,
-                sent.is_ok(),
-                sent.as_ref()
-                    .err()
-                    .and_then(ou_notifications::voice_sms::telephony_failure_reason),
-            );
-            if let Err(err) = sent {
-                tracing::warn!(
-                    error = %err,
-                    subscriber_id = %message.subscriber_id,
-                    "Status page subscriber SMS delivery failed"
-                );
-            }
-            return;
-        }
-        // Nothing to send it with: failed, as Node's `SmsService` threw when the server had
-        // no Twilio account or gateway.
-        count_subscriber_sms(&message.project_id, false, None);
+        });
     }
 
     async fn send_webhook_message(&self, message: &SubscriberNotificationMessage) {
@@ -526,7 +522,7 @@ impl SubscriberNotifier for LiveSubscriberNotifier {
     async fn send_subscriber_message(&self, message: SubscriberNotificationMessage) {
         match message.channel.as_str() {
             "sms" => {
-                self.send_sms_message(&message).await;
+                self.send_sms_message(&message);
                 return;
             }
             "slack" | "microsoft-teams" | "webhook" => {
@@ -1217,34 +1213,40 @@ async fn enforce_subscriber_rate_limit(
         .filter(|s| !s.is_empty())
         .unwrap_or("unknown");
     let client_key = format!("public-msg:{kind}:client:{ip_segment}");
-    if let Ok(count) = state
+    match state
         .rate_limit_store
         .increment_by(&client_key, 1, limits.client_window_secs)
         .await
     {
-        if count > per_client {
+        Ok(count) if count > per_client => {
+            count_rate_limit_refusal("client", RateLimitGranularity::Address);
             return Err(PlatformError::TooManyRequests {
                 message: "Too many subscription requests. Please try again later.".to_string(),
                 retry_after_secs: limits.client_window_secs,
             });
         }
+        Ok(_) => {}
+        Err(_) => count_rate_limit_unavailable(),
     }
     let mut hasher = Sha256::new();
     hasher.update(contact_canonical.trim().to_ascii_lowercase().as_bytes());
     let contact_hash = hex::encode(hasher.finalize());
     let contact_key = format!("public-msg:{kind}:contact:{contact_hash}");
-    if let Ok(count) = state
+    match state
         .rate_limit_store
         .increment_by(&contact_key, 1, limits.contact_window_secs)
         .await
     {
-        if count > per_contact {
+        Ok(count) if count > per_contact => {
+            count_rate_limit_refusal("contact", RateLimitGranularity::Fixed);
             return Err(PlatformError::TooManyRequests {
                 message: "Too many subscription requests for this contact. Please try again later."
                     .to_string(),
                 retry_after_secs: limits.contact_window_secs,
             });
         }
+        Ok(_) => {}
+        Err(_) => count_rate_limit_unavailable(),
     }
     Ok(())
 }
@@ -1653,6 +1655,7 @@ async fn create_from_sign_up(
                 logo_url,
                 is_public_status_page: policy.is_public_status_page,
                 smtp_config_id: policy.smtp_config_id.clone(),
+                call_sms_config_id: policy.call_sms_config_id.clone(),
                 footer_text: policy.custom_footer_text.clone(),
             })
             .await;
@@ -1675,6 +1678,7 @@ async fn create_from_sign_up(
                 logo_url,
                 is_public_status_page: policy.is_public_status_page,
                 smtp_config_id: policy.smtp_config_id.clone(),
+                call_sms_config_id: policy.call_sms_config_id.clone(),
                 footer_text: policy.custom_footer_text.clone(),
             })
             .await;
@@ -1838,6 +1842,7 @@ pub(crate) async fn manage_subscription(
                     logo_url: logo_url.clone(),
                     is_public_status_page: policy.is_public_status_page,
                     smtp_config_id: policy.smtp_config_id.clone(),
+                    call_sms_config_id: policy.call_sms_config_id.clone(),
                     footer_text: policy.custom_footer_text.clone(),
                 })
                 .await;
@@ -1930,6 +1935,7 @@ pub(crate) async fn confirm_subscription(
                         logo_url,
                         is_public_status_page: policy.is_public_status_page,
                         smtp_config_id: policy.smtp_config_id,
+                        call_sms_config_id: policy.call_sms_config_id,
                         footer_text: policy.custom_footer_text,
                     })
                     .await;
@@ -2310,7 +2316,7 @@ pub(crate) async fn update_subscription(
 
 #[cfg(test)]
 mod tests {
-    use super::LiveSubscriberNotifier;
+    use super::{subscriber_sms_text, LiveSubscriberNotifier};
     use crate::state::{
         SubscriberNotificationKind, SubscriberNotificationMessage, SubscriberNotifier,
     };
@@ -2329,7 +2335,6 @@ mod tests {
     use ou_notifications::email_store::EmailStore;
     use ou_notifications::email_templates::EmailRenderSettings;
     use ou_notifications::notification_records::NotificationRecords;
-    use ou_notifications::voice_sms::TwilioClient;
     use parking_lot::Mutex;
     use serde_json::{json, Map};
     use std::sync::Arc;
@@ -2505,6 +2510,7 @@ mod tests {
                     logo_url: Some("https://cdn.acme.test/logo.png".to_string()),
                     is_public_status_page: true,
                     smtp_config_id: Some(smtp_id.to_string()),
+                    call_sms_config_id: None,
                     footer_text: Some("Acme Status Footer".to_string()),
                 })
                 .await;
@@ -2554,30 +2560,111 @@ mod tests {
         assert!(sent[2].body.contains("https://status.acme.test/manage/2"));
     }
 
-    /// A Twilio stand-in on `127.0.0.1` that answers every request with `status` and `body`.
-    async fn fake_twilio(
-        status: u16,
-        body: &'static str,
-    ) -> Result<String, Box<dyn std::error::Error>> {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let base = format!("http://{}", listener.local_addr()?);
-        let status = axum::http::StatusCode::from_u16(status)?;
-        let answer = move || async move {
-            let json = [(axum::http::header::CONTENT_TYPE, "application/json")];
-            (status, json, body)
-        };
-        tokio::spawn(async move {
-            let _ = axum::serve(listener, axum::Router::new().fallback(answer)).await;
-        });
-        Ok(base)
+    fn phone_message(
+        kind: SubscriberNotificationKind,
+        page_title: &str,
+        language: Option<&str>,
+    ) -> SubscriberNotificationMessage {
+        SubscriberNotificationMessage {
+            kind,
+            project_id: "0c1f0b55-35a5-4d58-9c39-4d4d3f6bb6a1".to_string(),
+            status_page_id: "6d4b1d62-6b34-4c38-9b9b-1d2a4f0e4c10".to_string(),
+            subscriber_id: "sub-1".to_string(),
+            page_title: page_title.to_string(),
+            channel: "sms".to_string(),
+            destination: "+14155550100".to_string(),
+            action_url: "https://status.acme.test/confirm/1?verification-token=abc".to_string(),
+            unsubscribe_url: "https://status.acme.test/unsubscribe/1-abc".to_string(),
+            language: language.map(str::to_string),
+            status_page_url: "https://status.acme.test".to_string(),
+            logo_url: None,
+            is_public_status_page: true,
+            smtp_config_id: None,
+            call_sms_config_id: Some("a3a1f9a8-7f26-4d0e-8d43-3f3b1c2d9e77".to_string()),
+            footer_text: None,
+        }
     }
 
-    /// A subscriber's SMS is counted for OneUptime Health > Delivery as Node's `SmsService`
-    /// counted it (#14868): on the server's own settings, for the page's project; sent,
-    /// failed with Twilio's code, or failed with none to send it with. Keys of this test's
-    /// own in the Valkey every test shares, taken out after.
+    /// A phone subscriber's own texts are written in Node's words (`SubscriberSmsText`), in
+    /// the subscriber's language, in GSM-7's characters but for their links
+    /// (`writeDefaultSubscriberSms`): a curly apostrophe in the page's name goes out as `'`.
+    #[test]
+    fn a_subscriber_s_texts_are_written_in_node_s_words() {
+        assert_eq!(
+            subscriber_sms_text(&phone_message(
+                SubscriberNotificationKind::Confirmation,
+                "Acme\u{2019}s Status",
+                None,
+            )),
+            "Confirm your subscription to Acme's Status by text message within 24 hours. Not you? Ignore this and you will not be subscribed. https://status.acme.test/confirm/1?verification-token=abc"
+        );
+        assert_eq!(
+            subscriber_sms_text(&phone_message(
+                SubscriberNotificationKind::Subscribed,
+                "Acme Status",
+                None,
+            )),
+            "You have been subscribed to Acme Status. To unsubscribe, click on the link: https://status.acme.test/unsubscribe/1-abc"
+        );
+        let mut manage = phone_message(
+            SubscriberNotificationKind::ManageSubscriptionLink,
+            "Acme Status",
+            None,
+        );
+        manage.action_url = "https://status.acme.test/update-subscription/1/abc".to_string();
+        assert_eq!(
+            subscriber_sms_text(&manage),
+            "You have selected to manage your subscription for the status page: Acme Status. You can manage your subscription here: https://status.acme.test/update-subscription/1/abc"
+        );
+        // In the subscriber's own language.
+        assert_eq!(
+            subscriber_sms_text(&phone_message(
+                SubscriberNotificationKind::Subscribed,
+                "Acme Status",
+                Some("de"),
+            )),
+            "Sie haben Acme Status abonniert. Zum Abbestellen öffnen Sie diesen Link: https://status.acme.test/unsubscribe/1-abc"
+        );
+    }
+
+    /// A subscriber's text is about the page's project and the page, and goes out through the
+    /// page's own Call & SMS config - else the server's, never the project's default.
+    #[test]
+    fn a_subscriber_s_text_names_the_page_and_its_own_sms_config() {
+        let message = phone_message(SubscriberNotificationKind::Confirmation, "Acme", None);
+        let about = super::subscriber_sms_about(&message);
+        assert_eq!(
+            about.project_id.map(|id| id.to_string()).as_deref(),
+            Some("0c1f0b55-35a5-4d58-9c39-4d4d3f6bb6a1")
+        );
+        assert_eq!(
+            about.status_page_id.map(|id| id.to_string()).as_deref(),
+            Some("6d4b1d62-6b34-4c38-9b9b-1d2a4f0e4c10")
+        );
+        assert_eq!(
+            about
+                .project_call_sms_config_id
+                .map(|id| id.to_string())
+                .as_deref(),
+            Some("a3a1f9a8-7f26-4d0e-8d43-3f3b1c2d9e77")
+        );
+        assert!(about.is_to_status_page_subscriber);
+        assert!(about.user_on_call_log_timeline_id.is_none());
+        let without = SubscriberNotificationMessage {
+            call_sms_config_id: None,
+            ..message
+        };
+        let about = super::subscriber_sms_about(&without);
+        assert!(about.project_call_sms_config_id.is_none());
+        assert!(about.is_to_status_page_subscriber);
+    }
+
+    /// Without a database there is nothing to send a subscriber's text with: counted as failed
+    /// for OneUptime Health > Delivery, as Node's `SmsService` failed with nothing to send
+    /// through. Keys of this test's own in the Valkey every test shares, taken out after.
     #[tokio::test]
-    async fn a_subscriber_s_sms_is_counted() -> Result<(), Box<dyn std::error::Error>> {
+    async fn a_subscriber_s_text_with_nothing_to_send_it_is_counted_failed(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let Some(url) = ou_testkit::service_url("OU_TEST_VALKEY_URL")? else {
             return Ok(());
         };
@@ -2585,43 +2672,23 @@ mod tests {
         let prefix = format!("ou-domain-platform-test:{}:", uuid::Uuid::new_v4());
         let ledger = DeliveryLedger::new(Arc::clone(&valkey)).with_prefix(&prefix);
         ou_delivery_ledger::install(ledger.clone());
-        let project_id = uuid::Uuid::new_v4().to_string();
-        let taking = fake_twilio(201, r#"{"sid":"SM1","status":"queued"}"#).await?;
-        let refusing =
-            fake_twilio(400, r#"{"code":21610,"message":"Unsubscribed recipient"}"#).await?;
-        for base in [Some(taking), Some(refusing), None] {
-            let notifier = LiveSubscriberNotifier {
-                mail_service: None,
-                twilio_client: base
-                    .map(|base| TwilioClient::new("AC1", "token", "+15550001111", Some(base))),
-                sms_gateway_client: None,
-            };
-            notifier
-                .send_subscriber_message(SubscriberNotificationMessage {
-                    kind: SubscriberNotificationKind::Confirmation,
-                    project_id: project_id.clone(),
-                    status_page_id: "sp-1".to_string(),
-                    subscriber_id: "sub-1".to_string(),
-                    page_title: "Acme Cloud Status".to_string(),
-                    channel: "sms".to_string(),
-                    destination: "+14155550100".to_string(),
-                    action_url: "https://status.acme.test/confirm/1".to_string(),
-                    unsubscribe_url: "https://status.acme.test/unsubscribe/1".to_string(),
-                    language: None,
-                    status_page_url: "https://status.acme.test".to_string(),
-                    logo_url: None,
-                    is_public_status_page: true,
-                    smtp_config_id: None,
-                    footer_text: None,
-                })
-                .await;
-        }
+        let notifier = LiveSubscriberNotifier {
+            mail_service: None,
+            sms_dispatcher: None,
+        };
+        notifier
+            .send_subscriber_message(phone_message(
+                SubscriberNotificationKind::Confirmation,
+                "Acme Cloud Status",
+                None,
+            ))
+            .await;
 
         // Counted without being waited for.
         let mut read = LedgerRead::default();
         for _ in 0..50 {
             read = ledger.read(chrono::Utc::now()).await?;
-            if read.hours.iter().map(|count| count.count).sum::<u64>() >= 3 {
+            if read.hours.iter().map(|count| count.count).sum::<u64>() >= 1 {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -2635,24 +2702,12 @@ mod tests {
             let key = ledger.failed_projects_key(DeliveryChannel::Sms, config);
             valkey.delete(&key).await?;
         }
-        let mut fields: Vec<(String, u64)> = read
+        let fields: Vec<(String, u64)> = read
             .hours
             .iter()
             .map(|count| (count.key.to_field(), count.count))
             .collect();
-        fields.sort();
-        assert_eq!(
-            fields,
-            vec![
-                ("sms|server|0|failed|".to_string(), 1),
-                ("sms|server|0|failed|twilio:21610".to_string(), 1),
-                ("sms|server|0|sent|".to_string(), 1),
-            ]
-        );
-        let failed = read.projects.iter().find(|projects| {
-            projects.channel == DeliveryChannel::Sms && projects.config == DeliveryConfig::Server
-        });
-        assert_eq!(failed.map(|projects| projects.last_day), Some(1));
+        assert_eq!(fields, vec![("sms|server|0|failed|".to_string(), 1)]);
         Ok(())
     }
 }

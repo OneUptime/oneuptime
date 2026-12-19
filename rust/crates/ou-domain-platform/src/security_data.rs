@@ -6,10 +6,11 @@
 //! `DataObservabilityAPI`, `DataSecurityAPI`, and `DataSourceAPI` (100,000-char
 //! query cap + <=100 serviceIds / <=100 seriesLabels narrowing).
 
+use crate::custom_domain_readiness::no_cache_json;
 use crate::dashboards_integrations::dashboard_pg_service;
 use crate::security_connections;
 use crate::security_data_hooks::network_address_block::{
-    self, contains_block, parse as parse_address_block, AddressFamily,
+    self, contains_block, parse as parse_address_block, AddressFamily, NetworkAddressBlock,
 };
 use crate::security_data_hooks::security_blocklist_jobs::SECURITY_BLOCKLIST_RECONCILE_JOB;
 use crate::security_data_hooks::security_case::RUN_PLAYBOOK_JOB_NAME;
@@ -17,6 +18,7 @@ use crate::security_data_hooks::security_record_hooks::{
     blocklist_feed_secret_hint, generate_blocklist_feed_secret,
 };
 use crate::security_playbook_decision::{decide_step, StepDecision};
+use crate::security_protected_addresses::ProtectedAddressGroup;
 use crate::state::{
     BlocklistFeedEntry, CallerPrincipal, DataSourceQueryRequest, DataSourceRecord,
     PlatformDomainState, PlaybookRunStatus, PlaybookStepTarget, SecurityBlocklistFeedRecord,
@@ -24,12 +26,14 @@ use crate::state::{
 };
 use crate::telemetry_reads::service_filter_of;
 use crate::unserved::{
-    refusing, refusing_actions, refusing_each, Check, Holding, Model, Permissions, Unserved,
+    first_refusal, refusing, refusing_actions, refusing_each, Check, Holding, Model, Permissions,
+    Unserved,
 };
 use crate::{
     assert_authenticated_project_member, assert_authenticated_project_principal, assert_can_write,
     assert_table_permission, caller_reads_in_project, PlatformError, RequestHeaders,
 };
+use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -42,7 +46,6 @@ use md5::{Digest as _, Md5};
 use ou_analytics_api::scope::TelemetryServiceFilter;
 use ou_analytics_api::AnalyticsApiError;
 use ou_crypto::{legacy_hash_bare, timing_safe_equal};
-use ou_db_ch::{ChParamType, ClickHouseClient, QuerySettings, Statement};
 use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::trial_features::{assert_may_use, TrialHeldBackFeature};
 use ou_db_pg::{find_table, DatabaseRequestType};
@@ -150,8 +153,6 @@ pub fn hash_blocklist_secret(secret: &str, encryption_secret: &str) -> String {
 pub const BLOCKLIST_EMPTY_IPV4_PLACEHOLDER: &str = "192.0.2.1";
 /// Documentation address placed in an empty IPv6-only plain blocklist (RFC 3849).
 pub const BLOCKLIST_EMPTY_IPV6_PLACEHOLDER: &str = "2001:db8::1";
-/// Maximum number of security events attached to a case in a single `add-events` request.
-pub const SECURITY_CASE_EVENT_EVIDENCE_MAX_PER_ADD: usize = 100;
 
 /// Generates a cryptographically random 64-character lowercase hex blocklist feed secret
 /// (`PresentedKey.generate()`).
@@ -194,18 +195,23 @@ pub fn blocklist_source_ip_allows(entries: &[String], client_ip: Option<&str>) -
         .any(|allowed| contains_block(allowed, &client_block))
 }
 
-fn entry_is_protected(entry: &BlocklistFeedEntry, protected: &HashSet<String>) -> bool {
-    if protected.contains(&entry.address) {
-        return true;
-    }
+/// What a feed holds its entries to, read once for every entry it serves.
+fn protected_blocks(protected: &HashSet<String>) -> Vec<NetworkAddressBlock> {
+    protected
+        .iter()
+        .filter_map(|value| parse_address_block(value))
+        .collect()
+}
+
+/// Whether an entry touches a protected address or range: a range that holds one, or an address
+/// one holds (`filterProtectedSecurityBlocklistFeedEntries`).
+fn entry_is_protected(entry: &BlocklistFeedEntry, protected: &[NetworkAddressBlock]) -> bool {
     let Some(entry_block) = parse_address_block(&entry.address) else {
         return false;
     };
-    protected.iter().any(|prot| {
-        parse_address_block(prot).is_some_and(|pblock| {
-            contains_block(&pblock, &entry_block) || contains_block(&entry_block, &pblock)
-        })
-    })
+    protected
+        .iter()
+        .any(|block| contains_block(block, &entry_block) || contains_block(&entry_block, block))
 }
 
 fn entry_matches_family(entry: &BlocklistFeedEntry, family: Option<&str>) -> bool {
@@ -274,10 +280,11 @@ pub fn render_blocklist_feed_for_family(
     with_comments: bool,
     family: Option<&str>,
 ) -> String {
+    let protected = protected_blocks(protected);
     let active: Vec<&BlocklistFeedEntry> = entries
         .iter()
         .filter(|e| {
-            e.active && !entry_is_protected(e, protected) && entry_matches_family(e, family)
+            e.active && !entry_is_protected(e, &protected) && entry_matches_family(e, family)
         })
         .collect();
 
@@ -683,7 +690,7 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         )
         .route(
             "/security-case-evidence/add-events",
-            post(security_case_evidence_add_events),
+            post(crate::security_case_event_evidence::post_add_events),
         )
         // -- SecurityPlaybookRunAPI --
         .route(
@@ -773,7 +780,7 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         )
         .route(
             "/security-protected-entity/automatic",
-            refusing(MethodFilter::POST, &AUTOMATIC_PROTECTIONS),
+            post(automatic_protections),
         )
         .route(
             "/security-trusted-proxies/automatic",
@@ -2121,307 +2128,42 @@ async fn security_case_evidence_file(
 /// Attaches copies of real ClickHouse `SecurityEventItemV1` rows to a `SecurityCase`
 /// WITHOUT ever deleting or modifying existing event or file evidence (`#14475` Finding 3).
 /// Returns Node's exact `{ added, alreadyOnCase, notFound }` response.
-async fn security_case_evidence_add_events(
-    State(state): State<Arc<PlatformDomainState>>,
-    headers: RequestHeaders,
-    Json(body): Json<Value>,
-) -> Result<Json<Value>, PlatformError> {
-    let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
-    state
-        .assert_product_is_on(ProductKey::SecurityEvents)
-        .await?;
-    assert_can_write(&principal)?;
-    assert_table_permission(
-        &principal,
-        "SecurityCaseEvidence",
-        DatabaseRequestType::Create,
-        "Adding evidence to a security case takes a role that can work security cases.",
-    )?;
+/// What keeping events on a case answers for a case that is not there and for one the person
+/// asking cannot read: the same (`SECURITY_CASE_EVENTS_CASE_NOT_FOUND`).
+pub const SECURITY_CASE_EVENTS_CASE_NOT_FOUND: &str =
+    "This case was not found. It may have been deleted, or be one you cannot see.";
 
-    let case_id = body
-        .get("securityCaseId")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| PlatformError::BadData("securityCaseId is required.".to_string()))?;
-
-    // Always verify the target security case exists before inspecting events so a
-    // missing case returns 404 even when the payload has no events.
-    if state.store.pg_pool().is_none()
-        && state
-            .store
-            .get_security_case(&project_id, case_id)
-            .await?
-            .is_none()
-    {
-        return Err(PlatformError::NotFound(
-            "Security case not found.".to_string(),
-        ));
-    }
-
-    let raw_events = body
-        .get("events")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-
-    if let Some(pool) = state.store.pg_pool() {
-        let (Ok(project_uuid), Ok(case_uuid)) = (
-            Uuid::parse_str(project_id.trim()),
-            Uuid::parse_str(case_id.trim()),
-        ) else {
-            return Err(PlatformError::NotFound(
-                "Security case not found.".to_string(),
-            ));
-        };
-        let exists: bool = sqlx::query_scalar(
-            r#"SELECT EXISTS(
-                   SELECT 1 FROM "SecurityCase"
-                   WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
-               )"#,
-        )
-        .bind(case_uuid)
-        .bind(project_uuid)
-        .fetch_one(pool)
-        .await
-        .map_err(|e| PlatformError::Internal(e.to_string()))?;
-        if !exists {
-            return Err(PlatformError::NotFound(
-                "Security case not found.".to_string(),
-            ));
+/// Whether the person asking reads the case `case_id` of the project, as any read of a case
+/// asks (`SecurityCaseService.findOneBy` with their props): a case the person cannot read is
+/// answered as one that is not there.
+pub(crate) async fn reads_security_case(
+    state: &PlatformDomainState,
+    headers: &RequestHeaders,
+    project_id: &str,
+    case_id: Uuid,
+) -> Result<bool, PlatformError> {
+    match (state.store.pg_pool(), find_table("SecurityCase")) {
+        (Some(pool), Some(table)) => {
+            // The read is the project's: its props name the project as their tenant.
+            let select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
+            Ok(dashboard_pg_service(pool, state)
+                .find_one_by_id(table, case_id, Some(&select), headers.props()?)
+                .await
+                .map_err(|refused| PlatformError::Thrown {
+                    code: refused.exception_code(),
+                    message: refused.to_string(),
+                })?
+                .is_some())
         }
+        _ => Ok(headers
+            .principal()
+            .is_some_and(|caller| caller.may("SecurityCase", DatabaseRequestType::Read))
+            && state
+                .store
+                .get_security_case(project_id, &case_id.to_string())
+                .await?
+                .is_some()),
     }
-
-    if raw_events.is_empty() {
-        return Ok(Json(json!({
-            "caseId": case_id,
-            "added": [],
-            "alreadyOnCase": [],
-            "notFound": [],
-            "addedCount": 0,
-        })));
-    }
-    if raw_events.len() > SECURITY_CASE_EVENT_EVIDENCE_MAX_PER_ADD {
-        return Err(PlatformError::BadData(format!(
-            "Keep at most {SECURITY_CASE_EVENT_EVIDENCE_MAX_PER_ADD} events on a case at a time."
-        )));
-    }
-
-    let requested_uids: Vec<String> = raw_events
-        .iter()
-        .filter_map(|ev| {
-            ev.get("eventUid")
-                .or_else(|| ev.get("uid"))
-                .or_else(|| ev.get("id"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string)
-        })
-        .collect();
-
-    if requested_uids.is_empty() {
-        return Err(PlatformError::BadData(
-            "Each event must include an eventUid.".to_string(),
-        ));
-    }
-
-    let Some(pool) = state.store.pg_pool() else {
-        return Err(PlatformError::ServiceUnavailable {
-            message:
-                "Adding security event evidence requires live PostgreSQL and ClickHouse storage."
-                    .to_string(),
-            retry_after_secs: None,
-        });
-    };
-
-    let (Ok(project_uuid), Ok(case_uuid)) = (
-        Uuid::parse_str(project_id.trim()),
-        Uuid::parse_str(case_id.trim()),
-    ) else {
-        return Err(PlatformError::NotFound(
-            "Security case not found.".to_string(),
-        ));
-    };
-
-    let case_exists: bool = sqlx::query_scalar(
-        r#"SELECT EXISTS(
-               SELECT 1 FROM "SecurityCase"
-               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
-           )"#,
-    )
-    .bind(case_uuid)
-    .bind(project_uuid)
-    .fetch_one(pool)
-    .await
-    .map_err(|e| PlatformError::Internal(e.to_string()))?;
-
-    if !case_exists {
-        return Err(PlatformError::NotFound(
-            "Security case not found.".to_string(),
-        ));
-    }
-
-    let ch = state
-        .config
-        .clickhouse
-        .as_ref()
-        .and_then(|cfg| ClickHouseClient::new(cfg.clone()).ok())
-        .ok_or_else(|| PlatformError::ServiceUnavailable {
-            message: "Security event storage is not reachable from this server, so events cannot be copied to the case yet."
-                .to_string(),
-            retry_after_secs: None,
-        })?;
-
-    // Check which eventUids are already preserved on this case (append-only!).
-    let existing_uids: Vec<String> = sqlx::query_scalar(
-        r#"SELECT "eventUid" FROM "SecurityCaseEvidence"
-           WHERE "projectId" = $1
-             AND "securityCaseId" = $2
-             AND "kind" = 'Event'
-             AND "eventUid" = ANY($3)
-             AND "deletedAt" IS NULL"#,
-    )
-    .bind(project_uuid)
-    .bind(case_uuid)
-    .bind(&requested_uids)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| PlatformError::Internal(e.to_string()))?;
-    let mut kept_uids: HashSet<String> = existing_uids.into_iter().collect();
-
-    // Fetch real events from ClickHouse SecurityEventItemV1 (scoped to projectId).
-    let mut stmt = Statement::from_sql(
-        "SELECT eventUid, time, categoryUid, categoryName, classUid, className, activityName, \
-         severityId, severityName, statusName, message, vendorName, productName, \
-         ruleId, ruleName, mitreTactics, mitreTechniques, \
-         principalUser, principalHost, principalIp, principalProcess, \
-         processName, processPath, processCommandLine, \
-         targetUser, targetHost, targetIp, targetPort, targetResource, \
-         observables, traceId, spanId, sessionId, requestOutcome, attributes \
-         FROM ",
-    );
-    stmt.push_identifier(ch.database());
-    stmt.push_sql(".SecurityEventItemV1 WHERE projectId = ");
-    stmt.push_param(ChParamType::String, project_id.clone());
-    stmt.push_sql(" AND eventUid IN (");
-    for (idx, uid) in requested_uids.iter().enumerate() {
-        if idx > 0 {
-            stmt.push_sql(", ");
-        }
-        stmt.push_param(ChParamType::String, uid.clone());
-    }
-    stmt.push_sql(") LIMIT ");
-    stmt.push_param(
-        ChParamType::UInt64,
-        (SECURITY_CASE_EVENT_EVIDENCE_MAX_PER_ADD as u64).to_string(),
-    );
-
-    let ch_rows = ch
-        .query_statement_json_values(&stmt, &QuerySettings::interactive())
-        .await
-        .map_err(|err| {
-            tracing::warn!(%err, project_id, case_id, "Failed to read SecurityEventItemV1 from ClickHouse");
-            PlatformError::ServiceUnavailable {
-                message: "OneUptime could not read security events from ClickHouse right now."
-                    .to_string(),
-                retry_after_secs: None,
-            }
-        })?;
-
-    let mut ch_by_uid: HashMap<String, Value> = HashMap::new();
-    for row in ch_rows {
-        if let Some(uid) = row.get("eventUid").and_then(Value::as_str) {
-            ch_by_uid.entry(uid.to_string()).or_insert(row);
-        }
-    }
-
-    let actor_user_id = principal
-        .user_id
-        .as_deref()
-        .and_then(|s| Uuid::parse_str(s).ok());
-    let mut added: Vec<String> = Vec::new();
-    let mut already_on_case: Vec<String> = Vec::new();
-    let mut not_found: Vec<String> = Vec::new();
-
-    for uid in &requested_uids {
-        if kept_uids.contains(uid) {
-            already_on_case.push(uid.clone());
-            continue;
-        }
-        let Some(snapshot) = ch_by_uid.get(uid) else {
-            not_found.push(uid.clone());
-            continue;
-        };
-
-        let ev_name = snapshot
-            .get("message")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                snapshot
-                    .get("className")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-            })
-            .unwrap_or("Security Event");
-        let ev_name_trunc: String = ev_name.chars().take(500).collect();
-        let ev_desc = snapshot
-            .get("message")
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty());
-        let ev_time: Option<DateTime<Utc>> = snapshot
-            .get("time")
-            .and_then(|v| ou_db_ch::parse_datetime_value(v).ok());
-
-        sqlx::query(
-            r#"INSERT INTO "SecurityCaseEvidence" (
-                   "_id", "projectId", "securityCaseId", "kind", "name", "description",
-                   "eventUid", "eventTime", "eventSnapshot", "createdByUserId",
-                   "version", "createdByActorType", "createdAt", "updatedAt"
-               )
-               VALUES ($1, $2, $3, 'Event', $4, $5, $6, $7, $8, $9, 1, 'User', NOW(), NOW())"#,
-        )
-        .bind(Uuid::new_v4())
-        .bind(project_uuid)
-        .bind(case_uuid)
-        .bind(&ev_name_trunc)
-        .bind(ev_desc)
-        .bind(uid)
-        .bind(ev_time)
-        .bind(snapshot)
-        .bind(actor_user_id)
-        .execute(pool)
-        .await
-        .map_err(|e| PlatformError::Internal(e.to_string()))?;
-
-        kept_uids.insert(uid.clone());
-        added.push(uid.clone());
-    }
-
-    if !added.is_empty() {
-        write_case_feed_pg(
-            pool,
-            project_uuid,
-            case_uuid,
-            "EvidenceAdded",
-            &format!(
-                "Attached {} security event(s) as preserved evidence.",
-                added.len()
-            ),
-            actor_user_id,
-        )
-        .await;
-    }
-
-    Ok(Json(json!({
-        "caseId": case_id,
-        "added": added,
-        "alreadyOnCase": already_on_case,
-        "notFound": not_found,
-        "addedCount": added.len(),
-    })))
 }
 
 // ============================================================================
@@ -3271,15 +3013,6 @@ async fn handle_blocklist_feed_fetch(
         .into_response();
     }
 
-    // Protected address availability check -> 503 + Retry-After: 60
-    if feed.protection_check_unavailable {
-        return PlatformError::ServiceUnavailable {
-            message: "OneUptime could not check the blocklist against your protected addresses, so it served nothing new. Your firewall keeps the list it has; it is tried again in a minute.".to_string(),
-            retry_after_secs: Some(BLOCKLIST_FEED_RETRY_AFTER_SECS),
-        }
-        .into_response();
-    }
-
     // Read feed family from PostgreSQL (or ?family= query override), honoring CheckPoint -> IPv4.
     let feed_family: Option<String> =
         if let Some(q_fam) = query.get("family").filter(|s| !s.trim().is_empty()) {
@@ -3308,6 +3041,24 @@ async fn handle_blocklist_feed_fetch(
         } else {
             None
         };
+
+    // What the project blocks now, of the family the feed serves, held to everything the project
+    // protects as it is served - read only now that the fetch is let in. When what would protect
+    // an entry cannot be read: 503 with Retry-After, and the firewall keeps the list it has.
+    let mut feed = feed;
+    feed.entries
+        .retain(|entry| entry_matches_family(entry, feed_family.as_deref()));
+    let feed = match state.store.hold_blocklist_feed_to_protections(feed).await {
+        Ok(feed) => feed,
+        Err(err) => return err.into_response(),
+    };
+    if feed.protection_check_unavailable {
+        return PlatformError::ServiceUnavailable {
+            message: "OneUptime could not check the blocklist against your protected addresses, so it served nothing new. Your firewall keeps the list it has; it is tried again in a minute.".to_string(),
+            retry_after_secs: Some(BLOCKLIST_FEED_RETRY_AFTER_SECS),
+        }
+        .into_response();
+    }
 
     let with_comments = query
         .get("comments")
@@ -3365,12 +3116,13 @@ async fn handle_blocklist_feed_fetch(
                 .get(header::USER_AGENT)
                 .and_then(|v| v.to_str().ok())
                 .map(|s| s.chars().take(500).collect::<String>());
+            let protected = protected_blocks(&feed.protected_addresses);
             let served_entries: Vec<&str> = feed
                 .entries
                 .iter()
                 .filter(|e| {
                     e.active
-                        && !entry_is_protected(e, &feed.protected_addresses)
+                        && !entry_is_protected(e, &protected)
                         && entry_matches_family(e, feed_family.as_deref())
                 })
                 .map(|e| e.address.as_str())
@@ -4196,6 +3948,55 @@ static AUTOMATIC_PROTECTIONS: Unserved = Unserved::thrown(
     "Reading what OneUptime protects is not served by this OneUptime server yet.",
 );
 
+/// `SecurityProtectedEntityAPI`'s `/security-protected-entity/automatic`: what OneUptime protects
+/// of the project by itself, source by source, read as the caller reads
+/// (`SecurityProtectedAddresses.listAutomaticProtections`): a kind of record they may not read is
+/// listed as not read. Asks what Node's route asks first; a store that reads none of it answers
+/// that it is not served.
+async fn automatic_protections(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+    body: Bytes,
+) -> Response {
+    let body: Value = serde_json::from_slice(&body).unwrap_or_default();
+    let no_params = HashMap::new();
+    if let Some(refused) = first_refusal(
+        AUTOMATIC_PROTECTIONS.checks,
+        AUTOMATIC_PROTECTIONS.envelope,
+        &state,
+        &headers,
+        &no_params,
+        &body,
+    )
+    .await
+    {
+        return refused;
+    }
+    let props = match headers.props() {
+        Ok(props) => props.clone(),
+        Err(refused) => return refused.into_response(),
+    };
+    let project_id = props.normalized_tenant_id().unwrap_or_default();
+    match state
+        .store
+        .list_automatic_protections(&project_id, &props)
+        .await
+    {
+        Ok(Some(groups)) => no_cache_json(json!({
+            "groups": groups
+                .iter()
+                .map(ProtectedAddressGroup::to_json)
+                .collect::<Vec<_>>(),
+        })),
+        Ok(None) => {
+            AUTOMATIC_PROTECTIONS
+                .answer_with_state(&state, &headers, &no_params, &body)
+                .await
+        }
+        Err(error) => error.into_response(),
+    }
+}
+
 /// `SecurityTrustedProxiesAPI`'s `/security-trusted-proxies/automatic`.
 static AUTOMATIC_TRUSTED_PROXIES: Unserved = Unserved::thrown(
     &[
@@ -4467,7 +4268,7 @@ const DS_OCCURRENCES: Unserved = data_security_route!(
 );
 
 /// `APPLY_TO_SIMILAR_PERMISSIONS`.
-const DS_SIMILAR: Unserved = data_security_route!(
+pub(crate) const DS_SIMILAR: Unserved = data_security_route!(
     "ProjectOwner",
     "ProjectAdmin",
     "SecurityAdmin",
@@ -4486,11 +4287,10 @@ const DS_AI_PROPOSAL: Unserved = data_security_route!(
 );
 
 /// `/data-security/:action`.
-static DATA_SECURITY_ACTIONS: [(&str, Unserved); 7] = [
+static DATA_SECURITY_ACTIONS: [(&str, Unserved); 6] = [
     ("compliance", DS_READ),
     ("resource-scope", DS_READ),
     ("resource-compliance", DS_READ),
-    ("record-of-processing", DS_READ),
     ("ai-input", DS_READ),
     ("audit-evidence", DS_READ_ISSUES),
     ("issue-groups", DS_READ_ISSUES),
@@ -4505,24 +4305,20 @@ static IMPACT_ASSESSMENT_ACTIONS: [(&str, Unserved); 2] =
     [("draft", DS_OPERATE), ("edit", DS_OPERATE)];
 
 /// `/data-store/:id/:action`.
-static DATA_STORE_ACTIONS: [(&str, Unserved); 6] = [
-    ("record-field", DS_OPERATE),
+static DATA_STORE_ACTIONS: [(&str, Unserved); 4] = [
     ("draft-record", DS_OPERATE),
     ("respond", DS_OPERATE),
-    ("declared", DS_READ),
     ("response-actions", DS_READ),
     ("impact-assessment", DS_READ_ISSUES),
 ];
 
 /// `/data-store-finding/:id/:action`.
-static DATA_STORE_FINDING_ACTIONS: [(&str, Unserved); 7] = [
+static DATA_STORE_FINDING_ACTIONS: [(&str, Unserved); 5] = [
     ("scrub", DS_SCRUB),
     ("scrub-impact", DS_SCRUB),
     ("drop-metric-impact", DS_DROP_METRIC),
     ("drop-metric", DS_DROP_METRIC),
     ("occurrences", DS_OCCURRENCES),
-    ("similar", DS_SIMILAR),
-    ("apply-to-similar", DS_SIMILAR),
 ];
 
 /// `fix-with-ai` on a Data Security issue: starts a task in Code too.

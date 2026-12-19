@@ -19,6 +19,10 @@ hex.workspace = true
 # The keyed fingerprints of the settings every process must share (process_registry.rs).
 hmac.workspace = true
 http.workspace = true
+# The address check: HTTP/1.1 and HTTP/2 requests on connections of its own (address_check.rs).
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
 ou-base-api.workspace = true
 ou-cache.workspace = true
 ou-config.workspace = true
@@ -54,8 +58,9 @@ uuid.workspace = true
 x509-parser.workspace = true
 
 [dev-dependencies]
-http-body-util.workspace = true
 log.workspace = true
+# A clock a test moves itself: the kept answer's deadlines (stored_answer.rs).
+tokio = { workspace = true, features = ["test-util"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
 rcgen.workspace = true

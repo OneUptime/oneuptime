@@ -236,17 +236,40 @@ fn write_tool(
     }
 }
 
-/// One of OneUptime AI's setup actions, as Node offered it: its description and schema
-/// (`crate::setup_actions`).
+/// One of OneUptime AI's actions, as Node offered it: its description and schema
+/// (`crate::setup_actions`). A setup action asks for approval in every mode.
 fn setup_tool(action: &dyn crate::setup_actions::SetupAction) -> AiToolMetadata {
     AiToolMetadata {
         name: action.name().to_string(),
         description: action.description().to_string(),
         is_mutation: true,
-        setup_action: true,
-        always_asks_approval: true,
+        setup_action: action.is_setup_action(),
+        always_asks_approval: action.is_setup_action(),
         run_only: false,
         input_schema: action.input_schema(),
+    }
+}
+
+/// One of the reads OneUptime AI writes a workflow's draft with, as Node offered it
+/// (`crate::setup_actions::workflow`).
+fn workflow_read_tool(name: &str) -> AiToolMetadata {
+    let definition = crate::setup_actions::workflow::read_definitions()
+        .into_iter()
+        .find(|definition| definition.name == name);
+    AiToolMetadata {
+        name: name.to_string(),
+        description: definition
+            .as_ref()
+            .map(|definition| definition.description.clone())
+            .unwrap_or_default(),
+        is_mutation: false,
+        setup_action: false,
+        always_asks_approval: false,
+        run_only: false,
+        input_schema: definition.map_or_else(
+            || json!({ "type": "object", "properties": {} }),
+            |definition| definition.input_schema,
+        ),
     }
 }
 
@@ -432,15 +455,8 @@ pub fn build_all_tool_metadata() -> Vec<AiToolMetadata> {
             "limit": {"type": "integer"},
             "skip": {"type": "integer"}
         }), &[]),
-        read_tool("find_workflow_components", "Search OneUptime workflow trigger and action component definitions.", json!({
-            "query": {"type": "string"},
-            "trigger": {"type": "boolean"},
-            "componentIds": {"type": "array", "items": {"type": "string"}}
-        }), &[]),
-        read_tool("check_workflow_draft", "Validate a draft workflow graph (steps and connections) before saving.", json!({
-            "steps": {"type": "array"},
-            "connections": {"type": "array"}
-        }), &["steps"]),
+        workflow_read_tool(crate::setup_actions::workflow::FIND_WORKFLOW_COMPONENTS),
+        workflow_read_tool(crate::setup_actions::workflow::CHECK_WORKFLOW_DRAFT),
         read_tool("query_probes", "List monitoring probes, connection statuses, versions, and assigned monitors.", json!({
             "limit": {"type": "integer"},
             "includeGlobalProbes": {"type": "boolean"}
@@ -791,12 +807,7 @@ pub fn build_all_tool_metadata() -> Vec<AiToolMetadata> {
             "changes": {"type": "array"},
             "repositoryId": {"type": "string"}
         }), &["branchName", "changes"]),
-        write_tool("create_workflow", "Create a disabled OneUptime automation workflow from a validated draft.", false, false, json!({
-            "name": {"type": "string"},
-            "description": {"type": "string"},
-            "steps": {"type": "array"},
-            "connections": {"type": "array"}
-        }), &["name"]),
+        setup_tool(&crate::setup_actions::workflow::CreateWorkflow),
         write_tool("update_workflow", "Update an existing OneUptime automation workflow.", false, false, json!({
             "workflowId": {"type": "string"},
             "name": {"type": "string"},
@@ -829,26 +840,10 @@ pub fn build_all_tool_metadata() -> Vec<AiToolMetadata> {
             "steps": {"type": "array"}
         }), &["steps"]),
         setup_tool(&crate::setup_actions::website::SetUpWebsiteMonitoring),
-        write_tool("set_up_monitor", "Create an SSL, TCP, Ping, Metric, or Log monitor.", true, true, json!({
-            "kind": {"type": "string"},
-            "name": {"type": "string"},
-            "address": {"type": "string"},
-            "port": {"type": "integer"}
-        }), &["kind", "name"]),
-        write_tool("set_up_service_monitor", "Create a recommended telemetry monitor for a discovered service.", true, true, json!({
-            "service": {"type": "string"},
-            "monitor": {"type": "string"}
-        }), &["service"]),
-        write_tool("set_up_slo", "Create a Service Level Objective (SLO) with target percentage and rolling window.", true, true, json!({
-            "name": {"type": "string"},
-            "sliType": {"type": "string"},
-            "targetPercentage": {"type": "number"},
-            "windowDays": {"type": "integer"}
-        }), &["name", "targetPercentage"]),
-        write_tool("publish_status_page", "Create a new status page and attach monitors to it.", true, true, json!({
-            "name": {"type": "string"},
-            "monitors": {"type": "array"}
-        }), &["name"]),
+        setup_tool(&crate::setup_actions::monitor::SetUpMonitor),
+        setup_tool(&crate::setup_actions::service_monitor::SetUpServiceMonitor),
+        setup_tool(&crate::setup_actions::slo::SetUpSlo),
+        setup_tool(&crate::setup_actions::status_page::PublishStatusPage),
         write_tool("add_monitors_to_status_page", "Attach monitors to an existing status page.", true, true, json!({
             "statusPage": {"type": "string"},
             "monitors": {"type": "array"}
@@ -1346,6 +1341,58 @@ pub async fn enqueue_kubectl_job(
     })
 }
 
+/// A resource command as it is queued: the policy's tier, and the argv the agent runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct JudgedResourceCommand {
+    tier: String,
+    /// The policy's program and arguments, the form its own grammar writes (a cloud command's
+    /// canonical words): what the job carries, so the agent reads exactly what was judged.
+    argv: Option<(String, Vec<String>, String)>,
+}
+
+/// The tier a resource command is queued with, judged as the resource's agent will judge it
+/// (Node's chokepoint: `InfrastructureInvestigationToolkit` and `ResourceCommandJobRunner` asked
+/// `ResourceCommandPolicy` before a job was queued, and the agent asks it again): a command its
+/// policy denies, or one that would change something when the request may only read, is never
+/// queued, and the tier is the policy's, never the caller's. A type whose policy the agent alone
+/// carries (`has_tool_policy` false) is left to the agent. Like Node's job payload
+/// (`RunnerJobService`: `program: policy.program, args: policy.args`), the job carries the argv
+/// as the policy read it.
+fn judge_resource_command(
+    resource_type: &str,
+    command: &str,
+    requested_tier: &str,
+    allow_writes: bool,
+) -> Result<JudgedResourceCommand, String> {
+    let Some(resource_type) = ou_resource_policy::AiResourceType::parse(resource_type)
+        .filter(|resource_type| ou_resource_policy::has_tool_policy(*resource_type))
+    else {
+        return Ok(JudgedResourceCommand {
+            tier: requested_tier.to_string(),
+            argv: None,
+        });
+    };
+    let policy = ou_resource_policy::evaluate_command(resource_type, command);
+    let noun = resource_type.info().sentence_name;
+    if policy.tier == ou_resource_policy::ResourceCommandTier::Denied {
+        return Err(format!(
+            "Refused by the {noun} command policy: {}. Nothing was run.",
+            policy.reason
+        ));
+    }
+    if !allow_writes && policy.tier != ou_resource_policy::ResourceCommandTier::Read {
+        return Err(format!(
+            "\"{}\" would change this {noun} ({}) and this is a read-only investigation, so it was NOT run. If a change is the fix, put it in your Suggested next steps for a human.",
+            policy.display_command,
+            policy.tier.as_str()
+        ));
+    }
+    Ok(JudgedResourceCommand {
+        tier: policy.tier.as_str().to_string(),
+        argv: Some((policy.program, policy.args, policy.display_command)),
+    })
+}
+
 /// Enqueues a real `"RunnerJob"` in PostgreSQL targeting a connected `"ResourceAiAgent"`,
 /// enforcing the project AI kill switch, per-run quota, command token policy, the resource's
 /// own AI settings (`command_switches`), and 2-minute `claimDeadlineAt` (`#14463` Finding 3).
@@ -1403,6 +1450,11 @@ pub async fn enqueue_resource_command_job(
         switch,
     )
     .await?;
+    let judged = judge_resource_command(&resolved_type, &req.command, &req.tier, req.allow_writes)?;
+    let tier = judged.tier;
+    let (program, args, command) = judged
+        .argv
+        .unwrap_or_else(|| (program, args, req.command.clone()));
 
     let job_id = Uuid::new_v4();
     let claim_deadline_at = now + ChronoDuration::seconds(AI_RUNNER_JOB_CLAIM_DEADLINE_SECS);
@@ -1416,8 +1468,8 @@ pub async fn enqueue_resource_command_job(
         "resourceIdentifier": resource_identifier.unwrap_or_default(),
         "program": program,
         "args": args,
-        "command": req.command,
-        "tier": req.tier,
+        "command": command,
+        "tier": tier,
     });
 
     let step_id = format!("ai-resource-{job_id}");
@@ -1844,8 +1896,8 @@ impl PgClickHouseToolExecutor {
             }
             "find_code_for_exception" => self.tool_find_code_for_exception(args).await,
             "search_code" | "read_code_file" => self.tool_code_lookup_note(tool_name, args).await,
-            "find_workflow_components" => self.tool_find_workflow_components(args),
-            "check_workflow_draft" => self.tool_check_workflow_draft(args),
+            "find_workflow_components" => self.tool_find_workflow_components(args).await,
+            "check_workflow_draft" => Ok(Self::tool_check_workflow_draft(args)),
             "draft_data_security_rule" => self.tool_draft_data_security_rule(args),
             "search_docs" | "read_docs" | "find_dashboard_page" => {
                 self.tool_help_navigation(tool_name, args)
@@ -1899,14 +1951,33 @@ impl PgClickHouseToolExecutor {
             "run_runbook" => self.tool_run_runbook(args).await,
             "page_on_call_policy" => self.tool_page_on_call_policy(args).await,
             "add_security_case_note" => self.tool_add_security_case_note(args).await,
-            "create_workflow" => self.tool_create_workflow(args).await,
+            "create_workflow" => {
+                self.run_setup_action(&crate::setup_actions::workflow::CreateWorkflow, args)
+                    .await
+            }
             "set_up_website_monitoring" => {
                 self.run_setup_action(&crate::setup_actions::website::SetUpWebsiteMonitoring, args)
                     .await
             }
-            "set_up_monitor" | "set_up_service_monitor" => self.tool_create_monitor(args).await,
-            "publish_status_page" => self.tool_publish_status_page(args).await,
-            "set_up_slo" => self.tool_create_slo(args).await,
+            "set_up_monitor" => {
+                self.run_setup_action(&crate::setup_actions::monitor::SetUpMonitor, args)
+                    .await
+            }
+            "set_up_service_monitor" => {
+                self.run_setup_action(
+                    &crate::setup_actions::service_monitor::SetUpServiceMonitor,
+                    args,
+                )
+                .await
+            }
+            "publish_status_page" => {
+                self.run_setup_action(&crate::setup_actions::status_page::PublishStatusPage, args)
+                    .await
+            }
+            "set_up_slo" => {
+                self.run_setup_action(&crate::setup_actions::slo::SetUpSlo, args)
+                    .await
+            }
             other if write_set.contains(other) => Ok(json_outcome(
                 json!({
                     "status": "approval_required",
@@ -2804,53 +2875,36 @@ impl PgClickHouseToolExecutor {
         ))
     }
 
-    fn tool_find_workflow_components(&self, args: &Value) -> Result<ToolExecutionOutcome, String> {
-        let query = arg_str(args, "query").unwrap_or("").to_ascii_lowercase();
-        let catalog = [
-            ("manual-trigger", "Manual Trigger", true),
-            ("schedule-trigger", "Schedule Trigger", true),
-            ("webhook-trigger", "Webhook Trigger", true),
-            ("incident-created-trigger", "Incident Created", true),
-            ("alert-created-trigger", "Alert Created", true),
-            ("send-email", "Send Email", false),
-            ("send-slack-message", "Send Slack Message", false),
-            ("http-post", "HTTP POST Request", false),
-            ("run-javascript", "Run Custom JavaScript", false),
-            ("ai-agent-step", "OneUptime AI Step", false),
-        ];
-        let matched: Vec<Value> = catalog
-            .iter()
-            .filter(|(id, title, _)| {
-                query.is_empty()
-                    || id.contains(&query)
-                    || title.to_ascii_lowercase().contains(&query)
-            })
-            .map(|(id, title, is_trigger)| {
-                json!({"id": id, "title": title, "isTrigger": is_trigger})
-            })
-            .collect();
-        let n = matched.len();
-        Ok(json_outcome(
-            json!({ "components": matched, "count": n }),
-            n,
-        ))
+    /// What a workflow can be made of (`crate::setup_actions::workflow`): the project's custom
+    /// fields are read as the writer's props, and left out with no writer.
+    async fn tool_find_workflow_components(
+        &self,
+        args: &Value,
+    ) -> Result<ToolExecutionOutcome, String> {
+        let ctx = self.writer_context();
+        let arguments = args.as_object().cloned().unwrap_or_default();
+        let read =
+            crate::setup_actions::workflow::find_workflow_components(&arguments, ctx.as_ref())
+                .await?;
+        Ok(ToolExecutionOutcome {
+            success: true,
+            text: read.text,
+            row_count: Some(read.row_count),
+            error_message: None,
+        })
     }
 
-    fn tool_check_workflow_draft(&self, args: &Value) -> Result<ToolExecutionOutcome, String> {
-        let steps = args
-            .get("steps")
-            .and_then(Value::as_array)
-            .map_or(0, Vec::len);
-        let valid = steps > 0;
-        let errors = if valid {
-            Vec::<String>::new()
-        } else {
-            vec!["Workflow draft must contain at least one step.".to_string()]
-        };
-        Ok(json_outcome(
-            json!({ "valid": valid, "stepCount": steps, "errors": errors }),
-            steps,
-        ))
+    /// Whether a draft can be saved, and what the Builder would say of it
+    /// (`crate::setup_actions::workflow`). It changes nothing.
+    fn tool_check_workflow_draft(args: &Value) -> ToolExecutionOutcome {
+        let arguments = args.as_object().cloned().unwrap_or_default();
+        let read = crate::setup_actions::workflow::check_workflow_draft_text(&arguments);
+        ToolExecutionOutcome {
+            success: true,
+            text: read.text,
+            row_count: Some(read.row_count),
+            error_message: None,
+        }
     }
 
     fn tool_draft_data_security_rule(&self, args: &Value) -> Result<ToolExecutionOutcome, String> {
@@ -3812,20 +3866,13 @@ impl PgClickHouseToolExecutor {
         Ok(json_outcome(json!({ "noteId": note_id.to_string() }), 1))
     }
 
-    /// Runs one of OneUptime AI's setup actions as the writer's props, with the toolbox's gates
-    /// (`crate::setup_actions::execute`).
-    async fn run_setup_action(
-        &self,
-        action: &dyn crate::setup_actions::SetupAction,
-        args: &Value,
-    ) -> Result<ToolExecutionOutcome, String> {
-        let writer = self
-            .writer
-            .as_ref()
-            .ok_or_else(|| TOOL_CREATES_NOT_WIRED_MESSAGE.to_string())?;
+    /// Where an action runs as the writer's props, pinned to the caller's project; none
+    /// without a writer.
+    fn writer_context(&self) -> Option<crate::setup_actions::SetupActionContext> {
+        let writer = self.writer.as_ref()?;
         let mut props = writer.props.clone();
         props.tenant_id = Some(self.caller.project_id.to_string());
-        let ctx = crate::setup_actions::SetupActionContext {
+        Some(crate::setup_actions::SetupActionContext {
             project_id: self.caller.project_id,
             props,
             service: Arc::clone(&writer.service),
@@ -3834,7 +3881,21 @@ impl PgClickHouseToolExecutor {
             planned: Vec::new(),
             billing_enabled: false,
             products: None,
-        };
+            public_origin: None,
+            plan_limits: crate::setup_actions::plan_limits::PlanLimits::default(),
+        })
+    }
+
+    /// Runs one of OneUptime AI's actions as the writer's props, with the toolbox's gates
+    /// (`crate::setup_actions::execute`).
+    async fn run_setup_action(
+        &self,
+        action: &dyn crate::setup_actions::SetupAction,
+        args: &Value,
+    ) -> Result<ToolExecutionOutcome, String> {
+        let ctx = self
+            .writer_context()
+            .ok_or_else(|| TOOL_CREATES_NOT_WIRED_MESSAGE.to_string())?;
         let arguments = args.as_object().cloned().unwrap_or_default();
         let outcome = crate::setup_actions::execute(action, &arguments, &ctx).await;
         Ok(match outcome.result {
@@ -3852,121 +3913,6 @@ impl PgClickHouseToolExecutor {
             },
         })
     }
-
-    /// Creates a `table` record through the app's service, as the writer's props, pinned to the
-    /// caller's project: its create hooks run - a monitor's first status and probes, the
-    /// creator as owner, the project's label and owner rules, the feed and the audit entries.
-    async fn create_record(
-        &self,
-        table_name: &str,
-        mut record: Map<String, Value>,
-        tool: &str,
-    ) -> Result<Map<String, Value>, String> {
-        let writer = self
-            .writer
-            .as_ref()
-            .ok_or_else(|| TOOL_CREATES_NOT_WIRED_MESSAGE.to_string())?;
-        let table = ou_db_pg::metadata::find_table(table_name)
-            .ok_or_else(|| format!("{tool} failed: no table is named {table_name}."))?;
-        let project_id = self.caller.project_id.to_string();
-        record.insert("projectId".to_string(), json!(project_id));
-        let mut props = writer.props.clone();
-        props.tenant_id = Some(project_id);
-        let created = writer
-            .service
-            .create(table, record, &props, Vec::new())
-            .await
-            .map_err(|error| format!("{tool} failed: {error}"))?;
-        Ok(created.record)
-    }
-
-    async fn tool_create_workflow(&self, args: &Value) -> Result<ToolExecutionOutcome, String> {
-        let name = arg_str(args, "name").ok_or_else(|| "name is required.".to_string())?;
-        let desc = arg_str(args, "description").unwrap_or("");
-        // Made off: a workflow runs only once a person has looked at it and turned it on.
-        let created = self
-            .create_record(
-                "Workflow",
-                Map::from_iter([
-                    ("name".to_string(), json!(name)),
-                    ("description".to_string(), json!(desc)),
-                    ("isEnabled".to_string(), json!(false)),
-                ]),
-                "create_workflow",
-            )
-            .await?;
-        Ok(json_outcome(
-            json!({ "workflowId": record_id(&created), "isEnabled": false }),
-            1,
-        ))
-    }
-
-    async fn tool_create_monitor(&self, args: &Value) -> Result<ToolExecutionOutcome, String> {
-        let name = arg_str(args, "name")
-            .or_else(|| arg_str(args, "address"))
-            .or_else(|| arg_str(args, "service"))
-            .ok_or_else(|| "name or address is required.".to_string())?;
-        let monitor_type = arg_str(args, "kind").unwrap_or("Website");
-        let created = self
-            .create_record(
-                "Monitor",
-                Map::from_iter([
-                    ("name".to_string(), json!(name)),
-                    ("monitorType".to_string(), json!(monitor_type)),
-                ]),
-                "create_monitor",
-            )
-            .await?;
-        Ok(json_outcome(
-            json!({ "monitorId": record_id(&created), "name": name }),
-            1,
-        ))
-    }
-
-    async fn tool_publish_status_page(&self, args: &Value) -> Result<ToolExecutionOutcome, String> {
-        let name = arg_str(args, "name").ok_or_else(|| "name is required.".to_string())?;
-        let created = self
-            .create_record(
-                "StatusPage",
-                Map::from_iter([("name".to_string(), json!(name))]),
-                "publish_status_page",
-            )
-            .await?;
-        Ok(json_outcome(
-            json!({ "statusPageId": record_id(&created), "name": name }),
-            1,
-        ))
-    }
-
-    async fn tool_create_slo(&self, args: &Value) -> Result<ToolExecutionOutcome, String> {
-        let name = arg_str(args, "name").ok_or_else(|| "name is required.".to_string())?;
-        let target = args
-            .get("targetPercentage")
-            .and_then(Value::as_f64)
-            .unwrap_or(99.9);
-        let created = self
-            .create_record(
-                "ServiceLevelObjective",
-                Map::from_iter([
-                    ("name".to_string(), json!(name)),
-                    ("targetPercentage".to_string(), json!(target)),
-                ]),
-                "set_up_slo",
-            )
-            .await?;
-        Ok(json_outcome(
-            json!({ "sloId": record_id(&created), "name": name, "targetPercentage": target }),
-            1,
-        ))
-    }
-}
-
-/// The id of a record the service created.
-fn record_id(record: &Map<String, Value>) -> String {
-    record
-        .get("_id")
-        .and_then(ou_db_pg::relation_id::read)
-        .unwrap_or_default()
 }
 
 /// The production [`ObservabilityToolExecutor`] of `AiState`, shared by every project: each call

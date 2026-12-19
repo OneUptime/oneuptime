@@ -2,6 +2,8 @@
 //! Writer, Telemetry Ingestion Pipelines, Fail-Closed Scrubbing, LLM Pricing,
 //! Canonical Entity Correlation, and Exception Fingerprinting (`ou-telemetry`).
 
+pub mod apple_crash_match;
+pub mod apple_crash_register;
 pub mod apple_crash_report;
 pub mod apple_symbolication;
 pub mod apple_symbols;
@@ -21,6 +23,7 @@ pub mod decompress;
 pub mod discovery;
 pub mod entity_registry;
 pub mod exception;
+pub mod exception_held;
 pub mod exception_merge;
 pub mod exception_split_heal;
 pub mod exception_store;
@@ -30,9 +33,12 @@ pub mod ingest_refusals;
 pub mod ingestion_keys;
 pub mod inventory;
 pub mod key_rate_limit;
+pub mod key_refusals;
 pub mod measurements;
 pub mod metric_catalog;
 pub mod metric_rows;
+pub mod mobile_app_telemetry;
+pub mod oldest_key_map;
 pub mod otlp_codec;
 pub mod otlp_grpc;
 pub mod otlp_http;
@@ -102,15 +108,16 @@ pub use decompress::{
     SUPPORTED_CONTENT_ENCODINGS,
 };
 pub use exception::{
-    collapse_long_digit_runs, compute_occurrence_fingerprints, derive_project_fingerprint_key,
-    extract_exception_from_log, extract_exception_from_log_with_stored,
-    extract_exceptions_from_span, extract_exceptions_with_fingerprints_from_span,
-    fold_separated_numbers_v3, fold_separated_numbers_v4, grouping_key_v2, grouping_key_v3,
-    grouping_key_v4, grouping_text, grouping_text_v1, is_changed_only_where_folded,
-    keyed_fingerprint_of_text, keyed_fingerprint_v1, normalize_exception_text,
-    normalize_frame_function, normalize_frame_module, parse_stack_trace, resolve_group_fingerprint,
-    sha256_hex, AllVersionFingerprints, ExceptionContent, ExceptionGroupingBasis,
-    ExceptionGroupingKey, OccurrenceFingerprints, ResolvedExceptionGroup, StackFrame,
+    collapse_long_digit_runs, compute_log_occurrence_fingerprints, compute_occurrence_fingerprints,
+    derive_project_fingerprint_key, extract_exception_from_log,
+    extract_exception_from_log_with_stored, extract_exceptions_from_span,
+    extract_exceptions_with_fingerprints_from_span, fold_separated_numbers_v3,
+    fold_separated_numbers_v4, grouping_key_v2, grouping_key_v3, grouping_key_v4, grouping_text,
+    grouping_text_v1, is_changed_only_where_folded, keyed_fingerprint_of_text,
+    keyed_fingerprint_v1, normalize_exception_text, normalize_frame_function,
+    normalize_frame_module, parse_stack_trace, resolve_group_fingerprint, sha256_hex,
+    AllVersionFingerprints, ExceptionContent, ExceptionGroupingBasis, ExceptionGroupingKey,
+    OccurrenceFingerprints, ResolvedExceptionGroup, StackFrame,
 };
 pub use exception_store::{
     resolve_exception_items_in_pg, resolve_group_fingerprints_in_pg,

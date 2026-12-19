@@ -12,20 +12,41 @@
 //!
 //! Each resource is the one the metrics ingest files an Azure Monitor series of
 //! (`ou_telemetry::discovery::cloud_monitored`), so the read's rows and the ingest's are the
-//! same rows. Then their key metrics are read since the last read ([`super::azure_metrics`]) and
-//! handed to the metrics ingest under the connection's telemetry service.
+//! same rows. Then their key metrics are read since the last read ([`super::azure_metrics`]):
+//! the resources of a subscription, Region and type in batches of 50 from Azure Monitor's
+//! regional data plane (`metrics:getBatch`), a few calls at once per subscription and Region,
+//! and what Azure is too busy for asked again after a wait ([`super::azure_metric_reads`]). What
+//! Azure would not read of a resource, and the batches it refused, are kept in the connection's
+//! state ([`super::azure_metric_memory`]): a metric it does not serve for a resource is not asked
+//! for again for a day. The series are handed to the metrics ingest under the connection's
+//! telemetry service.
 
 use super::aws_read::{CloudReadResult, DiscoveredResource};
-use super::azure_catalog::{key_metrics, max_metrics_per_resource, read_metric_names};
+use super::azure_catalog::{key_metrics, max_split_series_per_metric};
+use super::azure_metric_memory::{
+    batches_off_json, describe_not_read, describe_read_failure, describe_unresolved_resources,
+    is_batch_off, name_resources, next_status, prune_statuses, read_batches_off,
+    read_resources_without_metrics, read_statuses, remember_batch_refusals, statuses_json,
+};
+use super::azure_metric_reads::{
+    CallFailure, MetricPlace, MetricReader, MetricRequest, MetricsAnswer, MetricsApi, NotRead,
+    ResourceRead, AZURE_METRICS_BATCH_MAX_RESOURCES,
+};
 use super::azure_metrics::{
-    build_request, call_aggregations, file_series, fingerprint, merge_selections, partition_calls,
-    pick_definition_samples, read_cached_selection, read_definitions, read_groups,
-    read_metric_series, resource_attributes, select_metrics, to_cached_selection, CallGroup,
-    MetricSeries, ResourceToRead, SelectedMetric, AZURE_MAX_RESOURCES_WITH_METRICS,
+    additions_of_resource, apply_splits, build_request, call_aggregations, file_series,
+    fingerprint, merge_selections, pick_definition_samples, read_cached_selection,
+    read_capped_metrics, read_definitions, read_groups, read_metric_failures, read_metric_series,
+    resource_additions, resource_attributes, select_metrics, selection_size, to_cached_selection,
+    type_additions, with_resource_additions, CallGroup, ResourceToRead, SelectedMetric,
+    AZURE_MAX_RESOURCES_WITH_METRICS,
 };
 use super::payload::{build_metrics_payloads, count_points, CloudMetricGroup};
+use crate::cloud_costs::azure_pacing::read_rate_limit;
 use crate::cloud_costs::records::ReadBudget;
-use crate::cloud_savings::azure::{explain_expired_secret, sign_in};
+use crate::cloud_parity::CloudAddedMetric;
+use crate::cloud_savings::azure::{
+    explain_expired_secret, is_guid, is_resource_id, sign_in, sign_in_for,
+};
 use crate::cloud_savings::cloud::URI_COMPONENT;
 use crate::cloud_savings::cloud::{scrub, split_list, CloudError, ConnectionSettings, FailureKind};
 use crate::cloud_savings::clouds::Clouds;
@@ -84,6 +105,8 @@ pub struct AzureReadAsk<'a> {
     pub now: DateTime<Utc>,
     /// What the read may take.
     pub budget: &'a ReadBudget,
+    /// What people added to the reads, beyond the key metrics (`CloudConnection.addedMetrics`).
+    pub added_metrics: &'a [CloudAddedMetric],
 }
 
 /// A resource the connection holds, as a read between listings takes it (`CloudKnownResource`).
@@ -479,6 +502,7 @@ async fn read(ask: AzureReadAsk<'_>) -> Result<CloudReadResult, CloudError> {
         connection_id,
         now,
         budget,
+        added_metrics,
     } = ask;
     let mut next_state = state.clone();
     let mut warnings = Vec::new();
@@ -576,14 +600,23 @@ async fn read(ask: AzureReadAsk<'_>) -> Result<CloudReadResult, CloudError> {
         Value::Array(accounts.iter().cloned().map(Value::from).collect()),
     );
 
-    // 2. Their key metrics since the last read.
+    // 2. Their key metrics since the last read - but of the resources the inventory found Azure
+    // Monitor keeps none of (#12990).
+    let without_metrics =
+        read_resources_without_metrics(next_state.get("azureResourcesWithoutMetrics"));
     let mut reading: Vec<ResourceToRead> = found
         .values()
         .map(|(_, to_read)| to_read.clone())
-        .filter(|to_read| key_metrics(&to_read.resource_type).is_some())
+        .filter(|to_read| {
+            key_metrics(&to_read.resource_type).is_some()
+                && !without_metrics.contains(&to_read.arm_id.to_lowercase())
+        })
         .collect();
     reading.sort_by(|a, b| a.arm_id.cmp(&b.arm_id));
     let groups = if reading.is_empty() {
+        // Nothing to ask: what earlier reads kept of resources now left out, or no longer
+        // read, ages as it would, and refused batches past their day are dropped.
+        forget_metric_reads(&mut next_state, &without_metrics, now);
         Vec::new()
     } else {
         if reading.len() > AZURE_MAX_RESOURCES_WITH_METRICS {
@@ -596,6 +629,8 @@ async fn read(ask: AzureReadAsk<'_>) -> Result<CloudReadResult, CloudError> {
         let token = sign_in(clouds, settings, us_government).await?;
         let metrics = MetricsAsk {
             clouds,
+            settings,
+            us_government,
             management: &management,
             token: &token,
             secret: &secret,
@@ -605,8 +640,16 @@ async fn read(ask: AzureReadAsk<'_>) -> Result<CloudReadResult, CloudError> {
             connection_id,
             tenant_id: &settings.config_text("tenantId"),
             is_listing: !completely_listed_accounts.is_empty(),
+            added_metrics,
         };
-        read_metrics(&metrics, &reading, &mut next_state, &mut warnings).await?
+        read_metrics(
+            &metrics,
+            &reading,
+            &without_metrics,
+            &mut next_state,
+            &mut warnings,
+        )
+        .await?
     };
 
     let spent = budget.is_spent();
@@ -638,9 +681,31 @@ async fn read(ask: AzureReadAsk<'_>) -> Result<CloudReadResult, CloudError> {
     })
 }
 
+/// What a read with no metrics to ask keeps of what earlier reads could not read: none of a
+/// resource left out, nothing older than a week, and the refused batches still in force.
+fn forget_metric_reads(
+    state: &mut Map<String, Value>,
+    without_metrics: &HashSet<String>,
+    now: DateTime<Utc>,
+) {
+    let mut statuses = read_statuses(state.get("azureMetricStatus"));
+    statuses.retain(|id, _| !without_metrics.contains(id));
+    state.insert(
+        "azureMetricStatus".to_string(),
+        statuses_json(&prune_statuses(statuses, now)),
+    );
+    let batches_off = read_batches_off(state.get("azureMetricBatchesOff"), now);
+    state.insert(
+        "azureMetricBatchesOff".to_string(),
+        batches_off_json(&batches_off),
+    );
+}
+
 /// What the metric read reads with.
 struct MetricsAsk<'a> {
     clouds: &'a Clouds,
+    settings: &'a ConnectionSettings,
+    us_government: bool,
     management: &'a str,
     token: &'a str,
     secret: &'a str,
@@ -651,12 +716,22 @@ struct MetricsAsk<'a> {
     tenant_id: &'a str,
     /// The read listed the subscriptions: a type's kept selection a day old is read again.
     is_listing: bool,
+    /// What people added to the reads.
+    added_metrics: &'a [CloudAddedMetric],
 }
 
 const AZURE_METRIC_DEFINITIONS_API_VERSION: &str = "2018-01-01";
 const AZURE_METRICS_API_VERSION: &str = "2023-10-01";
-/// Resources whose metrics are read at a time.
-const METRIC_CONCURRENCY: usize = 8;
+/// The batch API's version (`AZURE_METRICS_BATCH_API_VERSION`).
+const AZURE_METRICS_BATCH_API_VERSION: &str = "2023-10-01";
+/// What a token for Azure Monitor's regional data plane is asked for
+/// (`AZURE_METRICS_DATA_PLANE_RESOURCE`).
+const AZURE_METRICS_DATA_PLANE_SCOPE: &str = "https://metrics.monitor.azure.com/.default";
+/// Definitions read at a time, of the resources read again with their own.
+const DEFINITION_CONCURRENCY: usize = 8;
+/// The longest message a refused call keeps (`MAX_LLM_PROVIDER_ERROR_LENGTH`).
+const MAX_ERROR_LENGTH: usize = 1000;
+const TRUNCATION_MARKER: &str = "... (truncated)";
 
 fn query(value: &str) -> String {
     utf8_percent_encode(value, URI_COMPONENT).to_string()
@@ -676,13 +751,13 @@ async fn type_selection(
         return Ok(Vec::new());
     };
     let key = first.resource_type.to_lowercase();
-    let print = fingerprint(entry);
+    // The metrics added to every resource of the type.
+    let added = type_additions(ask.added_metrics, &first.resource_type);
+    let print = fingerprint(entry, &added);
     if let Some(cached) = read_cached_selection(cache.get(&key), &print, ask.now, !ask.is_listing) {
         return Ok(cached);
     }
-    let enough = read_metric_names(entry)
-        .len()
-        .min(max_metrics_per_resource());
+    let enough = selection_size(entry, &added);
     let mut selections: Vec<Vec<SelectedMetric>> = Vec::new();
     let mut first_error: Option<CloudError> = None;
     for sample in pick_definition_samples(resources) {
@@ -700,109 +775,36 @@ async fn type_selection(
         )
         .await
         {
-            Ok(answer) => selections.push(select_metrics(entry, &read_definitions(&answer))),
+            Ok(answer) => {
+                selections.push(select_metrics(entry, &read_definitions(&answer), &added))
+            }
             Err(error) if is_budget_spent(&error) => return Err(error),
             Err(error) => {
                 first_error.get_or_insert(error);
             }
         }
         // Every metric found: the other samples would add nothing.
-        if merge_selections(entry, &selections).len() >= enough {
+        if merge_selections(entry, &selections, &added).len() >= enough {
             break;
         }
     }
     if let (true, Some(error)) = (selections.is_empty(), first_error) {
         return Err(error);
     }
-    let selected = merge_selections(entry, &selections);
+    let selected = merge_selections(entry, &selections, &added);
     cache.insert(key, to_cached_selection(&selected, &print, ask.now));
     Ok(selected)
-}
-
-/// One call of a resource's metrics (`getMetrics`): its series, or why Azure did not answer.
-async fn get_metrics(
-    ask: &MetricsAsk<'_>,
-    resource: &ResourceToRead,
-    call: &CallGroup,
-    metrics: &[SelectedMetric],
-) -> Result<Vec<MetricSeries>, CloudError> {
-    let names = metrics
-        .iter()
-        .map(|metric| metric.name.as_str())
-        .collect::<Vec<_>>()
-        .join(",");
-    let timespan = format!(
-        "{}/{}",
-        call.window
-            .start
-            .to_rfc3339_opts(SecondsFormat::Millis, true),
-        call.window.end.to_rfc3339_opts(SecondsFormat::Millis, true)
-    );
-    let mut url = format!(
-        "{}{}/providers/Microsoft.Insights/metrics?api-version={AZURE_METRICS_API_VERSION}&metricnames={}&timespan={}&interval={}&aggregation={}",
-        ask.management,
-        resource.arm_id,
-        query(&names),
-        query(&timespan),
-        query(&call.grain),
-        query(&call_aggregations(metrics).join(",")),
-    );
-    if let Some(split_by) = &call.split_by {
-        url.push_str(&format!(
-            "&%24filter={}&top={}&ValidateDimensions=false",
-            query(&format!("{split_by} eq '*'")),
-            call.top.unwrap_or(1000)
-        ));
-    }
-    let answer = get(
-        ask.clouds,
-        ask.token,
-        ask.secret,
-        &url,
-        "metrics request",
-        ask.budget,
-    )
-    .await?;
-    let aggregation_of: HashMap<String, String> = metrics
-        .iter()
-        .map(|metric| (metric.name.to_lowercase(), metric.aggregation.clone()))
-        .collect();
-    Ok(read_metric_series(&answer, &aggregation_of))
-}
-
-/// What one resource's calls brought: each series with the grain it was asked at, the read
-/// groups a call of was answered, the first failure, and whether Azure refused a call for
-/// naming a metric the resource does not publish.
-#[derive(Default)]
-struct ResourceRead {
-    series: Vec<(MetricSeries, String)>,
-    groups_read: Vec<String>,
-    answered: usize,
-    failure: Option<CloudError>,
-    refused: bool,
 }
 
 /// Resources at most whose own selection a connection keeps (`AZURE_MAX_RESOURCE_DEFINITIONS`).
 const AZURE_MAX_RESOURCE_DEFINITIONS: usize = 500;
 
-/// Azure Monitor refuses a whole metrics call that names a metric the resource does not
-/// publish, with a 400 ("Failed to find metric configuration ... Valid metrics: ..."), rather
-/// than answering the others: a vCore database has no DTUs (`isAzureUnsupportedMetricsRefusal`).
-fn is_unsupported_metrics_refusal(error: &CloudError) -> bool {
-    if error.status != Some(400) {
-        return false;
-    }
-    let text = format!("{} {}", error.body, error.message).to_lowercase();
-    text.contains("failed to find metric configuration") || text.contains("valid metrics:")
-}
-
-/// A resource's own selection, read from its own definitions and kept a day in `cache` (the
-/// connection's `azureResourceMetricDefinitions`) by its lowercased ARM id, the oldest given way
-/// past [`AZURE_MAX_RESOURCE_DEFINITIONS`] (`getResourceSelection`).
+/// A resource's own selection, read from its own definitions, with the metrics added to it
+/// (`added`: its type's and its own) its definitions list (`getResourceSelection`).
 async fn resource_selection(
     ask: &MetricsAsk<'_>,
     resource: &ResourceToRead,
-    cache: &mut Map<String, Value>,
+    added: &[CloudAddedMetric],
 ) -> Result<Vec<SelectedMetric>, CloudError> {
     let Some(entry) = key_metrics(&resource.resource_type) else {
         return Ok(Vec::new());
@@ -820,10 +822,25 @@ async fn resource_selection(
         ask.budget,
     )
     .await?;
-    let selected = select_metrics(entry, &read_definitions(&answer));
+    Ok(select_metrics(entry, &read_definitions(&answer), added))
+}
+
+/// A resource's own selection kept a day in `cache` (the connection's
+/// `azureResourceMetricDefinitions`) by its lowercased ARM id, the oldest given way past
+/// [`AZURE_MAX_RESOURCE_DEFINITIONS`].
+fn keep_resource_selection(
+    cache: &mut Map<String, Value>,
+    resource: &ResourceToRead,
+    selected: &[SelectedMetric],
+    added: &[CloudAddedMetric],
+    now: DateTime<Utc>,
+) {
+    let Some(entry) = key_metrics(&resource.resource_type) else {
+        return;
+    };
     cache.insert(
         resource.arm_id.to_lowercase(),
-        to_cached_selection(&selected, &fingerprint(entry), ask.now),
+        to_cached_selection(selected, &fingerprint(entry, added), now),
     );
     if cache.len() > AZURE_MAX_RESOURCE_DEFINITIONS {
         let mut by_age: Vec<(String, String)> = cache
@@ -843,51 +860,352 @@ async fn resource_selection(
             cache.remove(&key);
         }
     }
-    Ok(selected)
 }
 
-async fn read_resource(
-    ask: &MetricsAsk<'_>,
-    resource: &ResourceToRead,
-    calls: Vec<CallGroup>,
-) -> ResourceRead {
-    let mut read = ResourceRead::default();
-    for call in calls {
-        for metrics in partition_calls(&call.metrics) {
-            match get_metrics(ask, resource, &call, &metrics).await {
-                Ok(series) => {
-                    read.answered += 1;
-                    if !read.groups_read.contains(&call.group_key) {
-                        read.groups_read.push(call.group_key.clone());
-                    }
-                    read.series.extend(
-                        series
-                            .into_iter()
-                            .map(|series| (series, call.grain.clone())),
-                    );
-                }
-                Err(error) => {
-                    let stop = is_budget_spent(&error);
-                    if is_unsupported_metrics_refusal(&error) {
-                        read.refused = true;
-                    }
-                    read.failure.get_or_insert(error);
-                    if stop {
-                        return read;
-                    }
-                }
+/// A refused call's message, as Node's providers word one: the step, the status and Azure's
+/// answer, [`MAX_ERROR_LENGTH`] at most.
+fn refusal_message(step: &str, status: u16, body: &str, secrets: &[&str]) -> String {
+    let message = scrub(
+        &format!(
+            "{PROVIDER_TITLE} {step} failed with HTTP {status}: {}",
+            body.trim()
+        ),
+        secrets,
+    );
+    if message.chars().count() <= MAX_ERROR_LENGTH {
+        return message;
+    }
+    let kept: String = message
+        .chars()
+        .take(MAX_ERROR_LENGTH - TRUNCATION_MARKER.len())
+        .collect();
+    format!("{kept}{TRUNCATION_MARKER}")
+}
+
+/// One metric call, asked once - its caller asks again (`getOnce`): its JSON, or Azure's
+/// refusal with the wait its headers asked for.
+async fn send_once(
+    request: reqwest::RequestBuilder,
+    step: &str,
+    secrets: &[&str],
+) -> Result<Value, CallFailure> {
+    let response = match request.send().await {
+        Ok(response) => response,
+        Err(error) => {
+            return Err(CallFailure::Failed {
+                error: CloudError::unreachable(PROVIDER_TITLE, step, &error),
+                retry_after_ms: None,
+            })
+        }
+    };
+    let status = response.status().as_u16();
+    let retry_after_ms =
+        read_rate_limit(response.headers(), Utc::now().timestamp_millis()).retry_after_ms;
+    let body = response.text().await.unwrap_or_default();
+    if (200..300).contains(&status) {
+        return Ok(serde_json::from_str(&body).unwrap_or(Value::Null));
+    }
+    Err(CallFailure::Failed {
+        error: CloudError::from_status(
+            refusal_message(step, status, &body, secrets),
+            status,
+            scrub(&body, secrets),
+        ),
+        retry_after_ms,
+    })
+}
+
+fn settings_failure(message: impl Into<String>) -> CallFailure {
+    CallFailure::Failed {
+        error: CloudError::settings(message),
+        retry_after_ms: None,
+    }
+}
+
+/// A metrics answer of one resource, each series read with its metric's aggregation.
+fn answer_of(answer: &Value, group: &CallGroup, metrics: &[SelectedMetric]) -> MetricsAnswer {
+    let aggregation_of: HashMap<String, String> = metrics
+        .iter()
+        .map(|metric| (metric.name.to_lowercase(), metric.aggregation.clone()))
+        .collect();
+    MetricsAnswer {
+        series: read_metric_series(answer, &aggregation_of),
+        failures: read_metric_failures(answer),
+        capped: if group.split_by.is_some() {
+            read_capped_metrics(answer, split_top(group))
+        } else {
+            Vec::new()
+        },
+    }
+}
+
+/// The most series of each metric a split read asks for.
+fn split_top(group: &CallGroup) -> usize {
+    group
+        .top
+        .filter(|top| *top > 0)
+        .unwrap_or_else(max_split_series_per_metric)
+}
+
+/// A split read's order, the busiest values first ("sum desc"), as Azure Monitor takes one.
+fn split_order(group: &CallGroup) -> Option<&str> {
+    group.order_by.as_deref().filter(|order| {
+        order
+            .strip_suffix(" desc")
+            .is_some_and(|name| !name.is_empty() && name.bytes().all(|b| b.is_ascii_lowercase()))
+    })
+}
+
+/// A dimension name a split read may name in its filter: letters and digits.
+fn is_dimension_name(name: &str) -> bool {
+    let mut characters = name.chars();
+    characters
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic())
+        && name.len() <= 64
+        && characters.all(|c| c.is_ascii_alphanumeric())
+}
+
+/// Azure Monitor as the read asks it (Node's `AzureArm` metric calls): Resource Manager for one
+/// resource, the regional data plane for a batch.
+struct ArmMetrics<'a> {
+    ask: &'a MetricsAsk<'a>,
+}
+
+#[async_trait::async_trait]
+impl MetricsApi for ArmMetrics<'_> {
+    /// Azure Monitor's data plane answers `getBatch` in the public cloud, at a host of each
+    /// Region's own. A global resource (a Front Door profile) and Azure Government's are read a
+    /// resource at a time (`canBatchMetrics`).
+    fn can_batch_metrics(&self, region: &str) -> bool {
+        let name = region.trim().to_lowercase();
+        !self.ask.us_government
+            && name != "global"
+            && (2..=40).contains(&name.len())
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+    }
+
+    async fn sign_in_for_batches(&self) -> Result<(), CloudError> {
+        sign_in_for(
+            self.ask.clouds,
+            self.ask.settings,
+            self.ask.us_government,
+            AZURE_METRICS_DATA_PLANE_SCOPE,
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// Up to 20 metrics of one resource over the call's window, each with its own aggregation.
+    /// Split by a dimension, the same one call answers a series per value of it, up to `top`;
+    /// `ValidateDimensions=false`: a metric without the dimension is answered whole.
+    async fn get_metrics(
+        &self,
+        resource_id: &str,
+        group: &CallGroup,
+        metrics: &[SelectedMetric],
+    ) -> Result<MetricsAnswer, CallFailure> {
+        if !is_resource_id(resource_id) {
+            return Err(settings_failure(format!(
+                "\"{resource_id}\" is not an Azure resource ID."
+            )));
+        }
+        let split_by = group.split_by.as_deref().map(str::trim).unwrap_or("");
+        if !split_by.is_empty() && !is_dimension_name(split_by) {
+            return Err(settings_failure(format!(
+                "Cannot split metrics by \"{split_by}\"."
+            )));
+        }
+        if !self.ask.budget.take() {
+            return Err(CallFailure::BudgetSpent);
+        }
+        let names = metrics
+            .iter()
+            .map(|metric| metric.name.as_str())
+            .collect::<Vec<_>>()
+            .join(",");
+        let timespan = format!(
+            "{}/{}",
+            group
+                .window
+                .start
+                .to_rfc3339_opts(SecondsFormat::Millis, true),
+            group
+                .window
+                .end
+                .to_rfc3339_opts(SecondsFormat::Millis, true)
+        );
+        let mut url = format!(
+            "{}{}/providers/Microsoft.Insights/metrics?api-version={AZURE_METRICS_API_VERSION}&metricnames={}&timespan={}&interval={}&aggregation={}",
+            self.ask.management,
+            resource_id,
+            query(&names),
+            query(&timespan),
+            query(&group.grain),
+            query(&call_aggregations(metrics).join(",")),
+        );
+        if !split_by.is_empty() {
+            url.push_str(&format!(
+                "&%24filter={}&top={}",
+                query(&format!("{split_by} eq '*'")),
+                split_top(group)
+            ));
+            if let Some(order) = split_order(group) {
+                url.push_str(&format!("&orderby={}", query(order)));
+            }
+            url.push_str("&ValidateDimensions=false");
+        }
+        let request = self
+            .ask
+            .clouds
+            .http
+            .get(&url)
+            .bearer_auth(self.ask.token)
+            .header(reqwest::header::ACCEPT, "application/json");
+        let answer = send_once(
+            request,
+            "metrics request",
+            &[self.ask.secret, self.ask.token],
+        )
+        .await?;
+        Ok(answer_of(&answer, group, metrics))
+    }
+
+    /// The same metrics of up to 50 resources of one subscription, Region and type at once,
+    /// from Azure Monitor's regional data plane (`metrics:getBatch`), signed in for it - which
+    /// takes Monitoring Reader on the subscription itself; the token goes to that Region's host
+    /// alone. Split by a dimension, each resource's answer has a series per value of it, up to
+    /// `top`, as the batch API's filter, top and orderby take it.
+    async fn get_metrics_batch(
+        &self,
+        place: &MetricPlace,
+        resource_ids: &[String],
+        group: &CallGroup,
+        metrics: &[SelectedMetric],
+    ) -> Result<HashMap<String, MetricsAnswer>, CallFailure> {
+        if !is_guid(place.subscription_id.trim()) {
+            return Err(settings_failure("Subscription ID must be a GUID."));
+        }
+        let split_by = group.split_by.as_deref().map(str::trim).unwrap_or("");
+        if !split_by.is_empty() && !is_dimension_name(split_by) {
+            return Err(settings_failure(format!(
+                "Cannot split metrics by \"{split_by}\"."
+            )));
+        }
+        let region = place.region.trim().to_lowercase();
+        if !self.can_batch_metrics(&region) {
+            return Err(settings_failure(format!(
+                "Azure Monitor's metrics cannot be read in batches in \"{}\".",
+                place.region
+            )));
+        }
+        if resource_ids.is_empty() || resource_ids.len() > AZURE_METRICS_BATCH_MAX_RESOURCES {
+            return Err(settings_failure(format!(
+                "A metrics batch reads 1 to {AZURE_METRICS_BATCH_MAX_RESOURCES} resources."
+            )));
+        }
+        if let Some(bad) = resource_ids.iter().find(|id| !is_resource_id(id)) {
+            return Err(settings_failure(format!(
+                "\"{bad}\" is not an Azure resource ID."
+            )));
+        }
+        if !self.ask.budget.take() {
+            return Err(CallFailure::BudgetSpent);
+        }
+        let names = metrics
+            .iter()
+            .map(|metric| metric.name.as_str())
+            .collect::<Vec<_>>()
+            .join(",");
+        let mut url = format!(
+            "{}/subscriptions/{}/metrics:getBatch?starttime={}&endtime={}&interval={}&metricnamespace={}&metricnames={}&aggregation={}",
+            self.ask.clouds.endpoints.azure_metrics_batch(&region),
+            query(place.subscription_id.trim()),
+            query(&group.window.start.to_rfc3339_opts(SecondsFormat::Millis, true)),
+            query(&group.window.end.to_rfc3339_opts(SecondsFormat::Millis, true)),
+            query(&group.grain),
+            query(&place.resource_type),
+            query(&names),
+            query(&call_aggregations(metrics).join(",")),
+        );
+        if !split_by.is_empty() {
+            url.push_str(&format!(
+                "&filter={}&top={}",
+                query(&format!("{split_by} eq '*'")),
+                split_top(group)
+            ));
+            if let Some(order) = split_order(group) {
+                url.push_str(&format!("&orderby={}", query(order)));
             }
         }
+        url.push_str(&format!("&api-version={AZURE_METRICS_BATCH_API_VERSION}"));
+        let token = sign_in_for(
+            self.ask.clouds,
+            self.ask.settings,
+            self.ask.us_government,
+            AZURE_METRICS_DATA_PLANE_SCOPE,
+        )
+        .await
+        .map_err(|error| CallFailure::Failed {
+            error,
+            retry_after_ms: None,
+        })?;
+        // The property's name is lower case, as the reference requires.
+        let request = self
+            .ask
+            .clouds
+            .http
+            .post(&url)
+            .bearer_auth(&token)
+            .header(reqwest::header::ACCEPT, "application/json")
+            .json(&serde_json::json!({ "resourceids": resource_ids }));
+        let answer = send_once(
+            request,
+            "metrics batch request",
+            &[self.ask.secret, token.as_str()],
+        )
+        .await?;
+        Ok(answer
+            .get("values")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|values| {
+                let id = text(values.get("resourceid")).to_lowercase();
+                (!id.is_empty()).then(|| (id, answer_of(values, group, metrics)))
+            })
+            .collect())
     }
-    read
+
+    async fn sleep(&self, wait_ms: i64) {
+        self.ask
+            .clouds
+            .wait_as_asked(std::time::Duration::from_millis(
+                u64::try_from(wait_ms).unwrap_or(0),
+            ))
+            .await;
+    }
 }
 
-/// The key metrics of `resources` since the last read: each type's selection kept in
-/// `state.azureMetricDefinitions`, each grain's window in `state.cursors`, the series filed by
-/// subscription. A refused credential fails the read.
+/// A resource whose metrics Azure Monitor read, and what it was read with.
+struct ReadOf {
+    read: ResourceRead,
+    /// Its type's selection, or its own.
+    selected: Vec<SelectedMetric>,
+}
+
+/// The key metrics of `resources` since the last read (`AzureCloudConnector.read`'s metric
+/// half): each type's selection kept in `state.azureMetricDefinitions`, each grain's window in
+/// `state.cursors`, what Azure would not read of each resource in `state.azureMetricStatus`,
+/// the batches it refused in `state.azureMetricBatchesOff`, the series filed by subscription.
+/// A refused credential fails the read.
 async fn read_metrics(
     ask: &MetricsAsk<'_>,
     resources: &[ResourceToRead],
+    without_metrics: &HashSet<String>,
     state: &mut Map<String, Value>,
     warnings: &mut Vec<String>,
 ) -> Result<Vec<CloudMetricGroup>, CloudError> {
@@ -929,88 +1247,168 @@ async fn read_metrics(
     }
     state.insert("azureMetricDefinitions".to_string(), Value::Object(cache));
 
-    // Resources read with their own selection (a refusal of their type's, kept a day).
-    let mut own_cache: Map<String, Value> = state
-        .get("azureResourceMetricDefinitions")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    let mut selections: Vec<(Vec<SelectedMetric>, bool)> = resources
-        .iter()
-        .map(|resource| {
-            let own = key_metrics(&resource.resource_type).and_then(|entry| {
-                read_cached_selection(
-                    own_cache.get(&resource.arm_id.to_lowercase()),
-                    &fingerprint(entry),
-                    ask.now,
-                    false,
-                )
-            });
-            match own {
-                Some(own) => (own, true),
-                None => (
-                    selected_by_type
-                        .get(&resource.resource_type.to_lowercase())
-                        .cloned()
-                        .unwrap_or_default(),
-                    false,
-                ),
-            }
-        })
-        .collect();
-
     let mut cursors: Map<String, Value> = state
         .get("cursors")
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
     let groups = read_groups(&cursors, ask.now);
-    let requests: Vec<(&ResourceToRead, Vec<CallGroup>)> = resources
+    // What earlier reads could not read of each resource, and the batches Azure refused. What
+    // they kept of a resource now left out says nothing more.
+    let mut statuses = read_statuses(state.get("azureMetricStatus"));
+    statuses.retain(|id, _| !without_metrics.contains(id));
+    let mut batches_off = read_batches_off(state.get("azureMetricBatchesOff"), ask.now);
+
+    // Each resource's selection: its own when an earlier read found it publishes fewer metrics
+    // than its type's (kept a day), else the type's - with its own additions, which its
+    // definitions listed when they were added - and each addition's split as it is now.
+    let mut own_cache: Map<String, Value> = state
+        .get("azureResourceMetricDefinitions")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let selections: Vec<(Vec<SelectedMetric>, bool)> = resources
+        .iter()
+        .map(|resource| {
+            let added =
+                additions_of_resource(ask.added_metrics, &resource.arm_id, &resource.resource_type);
+            let own = key_metrics(&resource.resource_type).and_then(|entry| {
+                read_cached_selection(
+                    own_cache.get(&resource.arm_id.to_lowercase()),
+                    &fingerprint(entry, &added),
+                    ask.now,
+                    false,
+                )
+            });
+            match own {
+                Some(own) => (apply_splits(own, &added), true),
+                None => (
+                    apply_splits(
+                        with_resource_additions(
+                            selected_by_type
+                                .get(&resource.resource_type.to_lowercase())
+                                .cloned()
+                                .unwrap_or_default(),
+                            &resource_additions(
+                                ask.added_metrics,
+                                &resource.arm_id,
+                                &resource.resource_type,
+                            ),
+                        ),
+                        &added,
+                    ),
+                    false,
+                ),
+            }
+        })
+        .collect();
+    let request_of = |resource: &ResourceToRead, selected: &[SelectedMetric]| {
+        build_request(
+            resource,
+            selected,
+            &groups,
+            statuses.get(&resource.arm_id.to_lowercase()),
+            ask.now,
+        )
+    };
+    let api = ArmMetrics { ask };
+    let batches_off_now = batches_off.clone();
+    let can_batch = move |place: &MetricPlace| !is_batch_off(&batches_off_now, place);
+    let reader = MetricReader::new(&api, ask.budget, &can_batch);
+    let requests: Vec<MetricRequest> = resources
         .iter()
         .zip(&selections)
-        .map(|(resource, (selected, _))| (resource, build_request(resource, selected, &groups)))
+        .map(|(resource, (selected, _))| request_of(resource, selected))
         .collect();
-    let mut reads: Vec<ResourceRead> = stream::iter(
-        requests
-            .into_iter()
-            .map(|(resource, calls)| read_resource(ask, resource, calls))
-            .collect::<Vec<_>>(),
-    )
-    .buffered(METRIC_CONCURRENCY)
-    .collect()
-    .await;
+    let first_read = reader.read(&requests, true).await?;
+    let mut groups_read: HashSet<String> = first_read.groups_read.clone();
+    let mut reads: Vec<ReadOf> = first_read
+        .reads
+        .iter()
+        .cloned()
+        .zip(&selections)
+        .map(|(read, (selected, _))| ReadOf {
+            read,
+            selected: selected.clone(),
+        })
+        .collect();
 
     // A resource Azure refused its type's selection for publishes fewer metrics: it is read
-    // again with its own definitions, and what the first read brought of it is dropped.
-    for index in 0..resources.len() {
-        let (Some(resource), Some(read)) = (resources.get(index), reads.get(index)) else {
+    // again, a resource at a time, with its own definitions - kept a day. What the first read
+    // brought of it is dropped: the second reads all of it.
+    let refused: Vec<usize> = reads
+        .iter()
+        .enumerate()
+        .filter(|(index, item)| {
+            item.read.refusal.is_some() && selections.get(*index).is_some_and(|(_, own)| !*own)
+        })
+        .map(|(index, _)| index)
+        .collect();
+    let reselected: Vec<(usize, Result<Vec<SelectedMetric>, CloudError>)> = stream::iter(
+        refused
+            .iter()
+            .filter_map(|index| resources.get(*index).map(|resource| (*index, resource)))
+            .map(|(index, resource)| async move {
+                let added = additions_of_resource(
+                    ask.added_metrics,
+                    &resource.arm_id,
+                    &resource.resource_type,
+                );
+                (index, resource_selection(ask, resource, &added).await)
+            })
+            .collect::<Vec<_>>(),
+    )
+    .buffered(DEFINITION_CONCURRENCY)
+    .collect()
+    .await;
+    let mut again: Vec<(usize, Vec<SelectedMetric>)> = Vec::new();
+    for (index, outcome) in reselected {
+        let Some(resource) = resources.get(index) else {
             continue;
         };
-        if !read.refused || selections.get(index).is_some_and(|(_, own)| *own) {
-            continue;
-        }
-        match resource_selection(ask, resource, &mut own_cache).await {
+        match outcome {
             Ok(own) => {
-                let calls = build_request(resource, &own, &groups);
-                let again = read_resource(ask, resource, calls).await;
-                if let (Some(slot), Some(selection)) =
-                    (reads.get_mut(index), selections.get_mut(index))
-                {
-                    *slot = again;
-                    *selection = (own, true);
-                }
+                let added = additions_of_resource(
+                    ask.added_metrics,
+                    &resource.arm_id,
+                    &resource.resource_type,
+                );
+                keep_resource_selection(&mut own_cache, resource, &own, &added, ask.now);
+                again.push((index, apply_splits(own, &added)));
             }
             Err(error) if error.kind == FailureKind::Authentication => return Err(error),
             // Its own definitions could not be read: it is not read this time.
             Err(error) => {
-                if let Some(slot) = reads.get_mut(index) {
-                    *slot = ResourceRead {
-                        failure: Some(error),
-                        ..ResourceRead::default()
+                if let Some(item) = reads.get_mut(index) {
+                    let is_cut_short = is_budget_spent(&error);
+                    item.read = ResourceRead {
+                        is_cut_short,
+                        failure: (!is_cut_short).then_some(error),
+                        ..ResourceRead::of(item.read.place.clone())
                     };
                 }
             }
         }
+    }
+    if !again.is_empty() {
+        let requests: Vec<MetricRequest> = again
+            .iter()
+            .filter_map(|(index, own)| {
+                resources
+                    .get(*index)
+                    .map(|resource| request_of(resource, own))
+            })
+            .collect();
+        let second_read = reader.read(&requests, false).await?;
+        for ((index, own), read) in again.into_iter().zip(second_read.reads) {
+            if let Some(item) = reads.get_mut(index) {
+                *item = ReadOf {
+                    read,
+                    selected: own,
+                };
+            }
+        }
+        groups_read.extend(second_read.groups_read);
     }
     state.insert(
         "azureResourceMetricDefinitions".to_string(),
@@ -1018,25 +1416,72 @@ async fn read_metrics(
     );
 
     let mut metric_groups: Vec<(String, CloudMetricGroup)> = Vec::new();
-    let mut groups_read: HashSet<String> = HashSet::new();
     let mut failed_resources = 0usize;
-    let mut first_failure: Option<String> = None;
-    for ((resource, read), (selected, _)) in resources.iter().zip(reads).zip(&selections) {
-        if let Some(error) = &read.failure {
-            if error.kind == FailureKind::Authentication {
-                return Err(error.clone());
+    let mut first_failure: Option<CloudError> = None;
+    // "metric|kind|code": what Azure Monitor answered, and of how many resources.
+    let mut metric_failures: Vec<(String, NotRead, usize)> = Vec::new();
+    // Resources Azure Monitor could not resolve, and what it said of the first.
+    let mut unresolved: Vec<String> = Vec::new();
+    let mut unresolved_said: Option<String> = None;
+    // Resources with more queues and topics than a read reads.
+    let mut capped: Vec<String> = Vec::new();
+    for (resource, item) in resources.iter().zip(&reads) {
+        let read = &item.read;
+        let key = resource.arm_id.to_lowercase();
+        match next_status(statuses.get(&key), read, ask.now) {
+            Some(status) => {
+                statuses.insert(key, status);
             }
-            if read.answered == 0 && !is_budget_spent(error) {
-                failed_resources += 1;
-                first_failure.get_or_insert_with(|| error.message.clone());
+            None => {
+                statuses.remove(&key);
             }
         }
-        groups_read.extend(read.groups_read.iter().cloned());
+        if let (0, Some(failure)) = (
+            read.answered_calls,
+            read.failure.as_ref().or(read.refusal.as_ref()),
+        ) {
+            failed_resources += 1;
+            first_failure.get_or_insert_with(|| failure.clone());
+            continue;
+        }
+        // Said once for the resource, not once for each of its metrics.
+        if let Some(first) = read.not_read.iter().find(|not_read| not_read.is_unresolved) {
+            unresolved.push(resource.name.clone());
+            unresolved_said.get_or_insert_with(|| {
+                if first.message.is_empty() {
+                    first.code.clone()
+                } else {
+                    first.message.clone()
+                }
+            });
+        }
+        for not_read in read
+            .not_read
+            .iter()
+            .filter(|not_read| !not_read.is_unresolved)
+        {
+            let failure_key = format!(
+                "{}|{}|{}",
+                not_read.metric.name.to_lowercase(),
+                not_read.kind.as_str(),
+                not_read.code
+            );
+            match metric_failures
+                .iter_mut()
+                .find(|(existing, _, _)| *existing == failure_key)
+            {
+                Some((_, _, count)) => *count += 1,
+                None => metric_failures.push((failure_key, not_read.clone(), 1)),
+            }
+        }
+        if !read.capped.is_empty() {
+            capped.push(resource.name.clone());
+        }
         for (series, grain) in &read.series {
             file_series(
                 &mut metric_groups,
                 resource,
-                selected,
+                &item.selected,
                 series,
                 grain,
                 || {
@@ -1050,7 +1495,11 @@ async fn read_metrics(
             );
         }
     }
-    if failed_resources > 0 {
+    state.insert(
+        "azureMetricStatus".to_string(),
+        statuses_json(&prune_statuses(statuses, ask.now)),
+    );
+    if let Some(failure) = &first_failure {
         warnings.push(format!(
             "Could not read the metrics of {failed_resources} {} this time: {}",
             if failed_resources == 1 {
@@ -1058,10 +1507,38 @@ async fn read_metrics(
             } else {
                 "resources"
             },
-            first_failure.unwrap_or_default()
+            describe_read_failure(failure)
         ));
     }
-    // A grain's window moves on once a call of it was answered.
+    if let Some(said) = &unresolved_said {
+        warnings.push(describe_unresolved_resources(&unresolved, said, ask.now));
+    }
+    for (_, not_read, count) in &metric_failures {
+        warnings.push(describe_not_read(not_read, *count, ask.now));
+    }
+    warnings.extend(remember_batch_refusals(
+        &mut batches_off,
+        &first_read.batch_refusals,
+        first_read.batch_sign_in_failure.as_ref(),
+        ask.now,
+    ));
+    state.insert(
+        "azureMetricBatchesOff".to_string(),
+        batches_off_json(&batches_off),
+    );
+    // Shown under the connection's status on Cloud > Connect, as the queue's Broker metrics
+    // card tells its reader to look there: which namespaces, and the way to read the rest.
+    if !capped.is_empty() {
+        let max = format_thousands(max_split_series_per_metric());
+        let names = name_resources(&capped);
+        warnings.push(if capped.len() == 1 {
+            format!("{names} has {max} or more queues, topics or event hubs: a read takes the metrics of {max} of them. The collector's azure_monitor receiver can read the rest.")
+        } else {
+            format!("{names} have {max} or more queues, topics or event hubs each: a read takes the metrics of {max} of each. The collector's azure_monitor receiver can read the rest.")
+        });
+    }
+    // A grain's window moves on once a call of it was answered: a resource that failed misses
+    // that stretch rather than every other one being written twice.
     for key in groups_read {
         if let Some(group) = groups.get(&key) {
             if let Some(window) = group.window {
@@ -1074,4 +1551,17 @@ async fn read_metrics(
     }
     state.insert("cursors".to_string(), Value::Object(cursors));
     Ok(metric_groups.into_iter().map(|(_, group)| group).collect())
+}
+
+/// A count as `toLocaleString("en-US")` writes it: "1,000".
+fn format_thousands(count: usize) -> String {
+    let digits = count.to_string();
+    let mut grouped = String::new();
+    for (at, digit) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(digit);
+    }
+    grouped
 }

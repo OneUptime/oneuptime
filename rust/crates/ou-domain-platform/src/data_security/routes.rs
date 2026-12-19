@@ -1,16 +1,24 @@
 //! Data Security's routes this server serves (of Node's `DataSecurityAPI.ts`, at `9d77202ce4e`):
-//! its Overview, and scanning or checking a store now.
+//! its Overview, scanning or checking a store now, the record of processing and a person's
+//! answer to one of its fields, what the record says of a store OneUptime declares, and Apply to
+//! similar on a finding.
 
+use super::declared_store_record::{describe, NOT_DECLARED, STORE_NOT_FOUND as UNREAD_STORE};
 use super::jobs::{queue_evaluation, queue_store_scan};
 use super::overview::overview;
+use super::record_of_processing::{RecordField, RecordFieldAction};
+use super::record_reader::RecordReader;
+use super::record_writer::{apply_field_action, FieldPress};
 use super::scan_now::{scan_now_refusal, ScanFacts, ScanProbe};
-use crate::security_data::{DS_OPERATE, DS_READ};
+use super::similar_findings::{apply_to_similar, list_similar};
+use crate::security_data::{DS_OPERATE, DS_READ, DS_SIMILAR};
 use crate::served_route::{route, Call};
 use crate::state::PlatformDomainState;
 use axum::routing::post;
 use axum::Router;
+use ou_database_agent::js::is_js_uuid;
 use ou_db_pg::trial_features::TrialHeldBackFeature;
-use ou_db_pg::DbError;
+use ou_db_pg::{find_table, DbError};
 use serde_json::{json, Value};
 use sqlx::Row;
 use std::sync::Arc;
@@ -18,6 +26,8 @@ use uuid::Uuid;
 
 /// What a store that is not the project's answers.
 const STORE_NOT_FOUND: &str = "Data store not found.";
+/// What a press on a record's field that names no field, or no way to answer it, answers.
+const RECORD_FIELD_UNREAD: &str = "Say which field of the record to change, and how: confirm its draft, write it, or take or keep a proposed change.";
 /// What checking a store a cloud connection found answers here.
 pub const CLOUD_STORE_NOT_READ: &str = "OneUptime does not read cloud accounts on this server yet, so this store's configuration cannot be read again. Its checks run on what was last read of it.";
 
@@ -149,10 +159,154 @@ route!(
     }
 );
 
+route!(
+    /// `POST /data-store/:id/declared`: what the record says of one store OneUptime declares, for
+    /// its page (`getDeclaredStore`) - what it holds, why, for how long and who can read it. The
+    /// store is read as the caller: one they may not read is one they are not told of.
+    read_declared_store,
+    DS_READ,
+    |call| {
+        let id = call.path_id("Not found.")?;
+        let table = find_table("DataStore")
+            .ok_or_else(|| DbError::Database("DataStore is not in the schema.".to_string()))?;
+        let mut query = serde_json::Map::new();
+        query.insert("_id".to_string(), json!(id.to_string()));
+        query.insert("projectId".to_string(), json!(call.project_id.to_string()));
+        let mut select = serde_json::Map::new();
+        for column in ["_id", "kind", "purpose", "retention"] {
+            select.insert(column.to_string(), json!(true));
+        }
+        let found = call
+            .service
+            .find_by(table, query, Some(&select), None, 0, 1, &call.props, false)
+            .await?;
+        let Some(store) = found.rows.first() else {
+            return Err(DbError::NotFound(UNREAD_STORE.to_string()));
+        };
+        let text = |column: &str| store.get(column).and_then(Value::as_str);
+        describe(
+            &call.pool,
+            call.project_id,
+            text("kind"),
+            text("purpose"),
+            text("retention"),
+        )
+        .await?
+        .ok_or_else(|| DbError::BadData(NOT_DECLARED.to_string()))
+    }
+);
+
+/// What the record reads with, for a call.
+fn record_reader(call: &Call) -> RecordReader<'_> {
+    RecordReader {
+        service: &call.service,
+        pool: &call.pool,
+        clickhouse: call.clickhouse.as_ref(),
+        dashboard: &call.dashboard,
+    }
+}
+
+route!(
+    /// `POST /data-security/record-of-processing` (#10398, #10375): the GDPR record of
+    /// processing, of the stores the caller may read - or one of them, `{ dataStoreId }`, with
+    /// the facts its drafts rest on.
+    read_record_of_processing,
+    DS_READ,
+    |call| {
+        let data_store_id = call
+            .body
+            .get("dataStoreId")
+            .and_then(Value::as_str)
+            .filter(|id| is_js_uuid(id))
+            .and_then(|id| Uuid::parse_str(id).ok());
+        let record = record_reader(&call)
+            .read(call.project_id, &call.props, data_store_id, call.now)
+            .await?;
+        serde_json::to_value(record).map_err(|error| DbError::Database(error.to_string()))
+    }
+);
+
+route!(
+    /// `POST /data-store/:id/record-field` (#10375): a field of a store's record, as a person
+    /// answers it - confirm OneUptime AI's draft, write their own words, or take or keep a change
+    /// proposed for a confirmed value. The column is written as the caller.
+    apply_record_field,
+    DS_OPERATE,
+    |call| {
+        let (Some(field), Some(action)) = (
+            RecordField::read(call.body.get("field")),
+            RecordFieldAction::read(call.body.get("action")),
+        ) else {
+            return Err(DbError::BadData(RECORD_FIELD_UNREAD.to_string()));
+        };
+        let data_store_id = call.path_id("Not found.")?;
+        let row = apply_field_action(
+            &record_reader(&call),
+            &FieldPress {
+                project_id: call.project_id,
+                data_store_id,
+                props: &call.props,
+                field,
+                action,
+                written: call.body.get("value"),
+                shown_drafted_at: call.body.get("shownDraftedAt").and_then(Value::as_str),
+                now: call.now,
+            },
+        )
+        .await?;
+        Ok(json!({ "row": row }))
+    }
+);
+
+route!(
+    /// `POST /data-store-finding/:id/similar`: the undecided findings like the one a person
+    /// decided, on the stores they may read, to apply the same decision to.
+    list_similar_findings,
+    DS_SIMILAR,
+    |call| {
+        Ok(
+            list_similar(&call.service, &call.props, call.project_id, &call.id)
+                .await?
+                .to_json(),
+        )
+    }
+);
+
+route!(
+    /// `POST /data-store-finding/:id/apply-to-similar`: the person's decision, made on each
+    /// ticked finding still like it, undecided and readable, as their own update.
+    apply_decision_to_similar_findings,
+    DS_SIMILAR,
+    |call| {
+        apply_to_similar(
+            &call.service,
+            &call.props,
+            call.project_id,
+            &call.id,
+            call.body.get("findingIds"),
+        )
+        .await
+    }
+);
+
 /// The routes this server serves of Data Security's.
 pub fn routes() -> Router<Arc<PlatformDomainState>> {
     Router::new()
         .route("/data-security/overview", post(read_overview))
         .route("/data-store/{id}/scan-now", post(scan_store_now))
         .route("/data-store/{id}/check-now", post(check_store_now))
+        .route(
+            "/data-store-finding/{id}/similar",
+            post(list_similar_findings),
+        )
+        .route(
+            "/data-store-finding/{id}/apply-to-similar",
+            post(apply_decision_to_similar_findings),
+        )
+        .route("/data-store/{id}/declared", post(read_declared_store))
+        .route(
+            "/data-security/record-of-processing",
+            post(read_record_of_processing),
+        )
+        .route("/data-store/{id}/record-field", post(apply_record_field))
 }

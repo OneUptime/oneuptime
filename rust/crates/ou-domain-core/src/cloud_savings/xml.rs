@@ -108,6 +108,11 @@ fn find_element(xml: &str, start: usize, name: &str) -> Option<Element> {
     }
 }
 
+/// An element's content as its text: XML's entities read back, trimmed.
+pub fn decoded(text: &str) -> String {
+    decode(text)
+}
+
 /// The text of the first `<tag>` element, decoded and trimmed: "" when there is none.
 pub fn read_tag(xml: &str, tag: &str) -> String {
     let open = format!("<{tag}>");

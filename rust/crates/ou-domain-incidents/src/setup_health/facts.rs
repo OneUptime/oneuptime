@@ -1,10 +1,6 @@
 //! What Setup Health reads of a project to work its findings out
 //! (`SetupHealthService.readFacts`): each read as Node makes it, the reads Node lets fail
 //! (`attempt`) logged and left at what Node leaves them at, the others failing the answer.
-//!
-//! It also reads what would make an answer leave something out ([`Blockers`]): the monitors
-//! whose incidents and alerts Node would follow to whoever they page. The service refuses the
-//! answers they would change.
 
 use super::model::{
     parse_moment, BalanceFact, CertificateEndingReason, CollectorResourceFact, ConnectionFact,
@@ -104,24 +100,6 @@ const OBJECT_STORE_KINDS: [&str; 3] = [
 
 /// The cache key a failed certificate order is kept under (`CertificateOrderFailures`).
 const ORDER_FAILURE_KEY_PREFIX: &str = "CustomDomainCertificateOrderFailure-";
-
-/// What makes an answer leave something out, read beside the facts.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Blockers {
-    /// The monitors whose chains leave out what an owner or label rule inherits from a
-    /// resource other than the monitor (`ProjectChains::leaves_out_resources`): every chain
-    /// monitor of a project with such a rule, none otherwise.
-    pub chain_monitor_ids: HashSet<String>,
-}
-
-/// The facts, and what they leave out.
-#[derive(Debug, Clone)]
-pub struct ReadFacts {
-    /// The facts.
-    pub facts: Facts,
-    /// What they leave out.
-    pub blockers: Blockers,
-}
 
 fn failed(what: &'static str) -> impl FnOnce(sqlx::Error) -> DomainError {
     move |error| DomainError::Internal(format!("Setup Health could not read {what}: {error}"))
@@ -373,6 +351,7 @@ async fn read_chains(
     let server = ServerSettings {
         is_billing_enabled: settings.is_billing_enabled,
         env: settings.env.clone(),
+        custom_channels_are_active: settings.custom_channels_are_active(),
     };
     resolve_project(
         pool,
@@ -2062,13 +2041,13 @@ pub async fn read_dismissals(pool: &PgPool, project: Uuid) -> Result<Vec<Dismiss
 // Every fact
 // ============================================================================
 
-/// Every fact of the project (`readFacts`), and what they leave out.
+/// Every fact of the project (`readFacts`).
 pub async fn read_facts(
     pool: &PgPool,
     state: &IncidentsDomainState,
     settings: &SetupHealthSettings,
     project: Uuid,
-) -> Result<ReadFacts, DomainError> {
+) -> Result<Facts, DomainError> {
     let now = state.clock.now();
     let monitors = read_monitors(pool, project).await?;
     let policies = read_policies(pool, project).await?;
@@ -2084,15 +2063,6 @@ pub async fn read_facts(
         ProjectChains::default(),
     )
     .await;
-    let chain_monitor_ids: HashSet<String> = if chains.leaves_out_resources {
-        chains
-            .chains
-            .iter()
-            .map(|chain| chain.monitor_id.clone())
-            .collect()
-    } else {
-        HashSet::new()
-    };
     let project_row = attempt("the project", read_project(pool, project), None).await;
     let active = read_active_products(pool, state, project, project_row.as_ref()).await;
     let is_active = |product: ProductKey| active.as_ref().is_some_and(|set| set.contains(&product));
@@ -2196,35 +2166,32 @@ pub async fn read_facts(
     )
     .await;
     let fleet = read_fleet(pool, project, settings, active.as_ref()).await;
-    Ok(ReadFacts {
-        facts: Facts {
-            project_id: project.to_string(),
-            now,
-            policies,
-            policy_ids_run_by_rules,
-            channels: chains.chains.first().map(|chain| chain.channels.clone()),
-            chains: chains.chains,
-            responders: readiness
-                .as_ref()
-                .map(|summary| summary.people.iter().map(responder_fact).collect())
-                .unwrap_or_default(),
-            schedules,
-            balance,
-            server_can_send_email,
-            project_senders,
-            monitors: monitors.into_iter().map(|monitor| monitor.fact).collect(),
-            status_pages,
-            status_page_domains,
-            dashboard_domains,
-            form_domains,
-            owners,
-            workspaces,
-            broken_workspace_rules,
-            receives_telemetry,
-            ingestion_keys,
-            fleet: Some(fleet),
-        },
-        blockers: Blockers { chain_monitor_ids },
+    Ok(Facts {
+        project_id: project.to_string(),
+        now,
+        policies,
+        policy_ids_run_by_rules,
+        channels: chains.chains.first().map(|chain| chain.channels.clone()),
+        chains: chains.chains,
+        responders: readiness
+            .as_ref()
+            .map(|summary| summary.people.iter().map(responder_fact).collect())
+            .unwrap_or_default(),
+        schedules,
+        balance,
+        server_can_send_email,
+        project_senders,
+        monitors: monitors.into_iter().map(|monitor| monitor.fact).collect(),
+        status_pages,
+        status_page_domains,
+        dashboard_domains,
+        form_domains,
+        owners,
+        workspaces,
+        broken_workspace_rules,
+        receives_telemetry,
+        ingestion_keys,
+        fleet: Some(fleet),
     })
 }
 

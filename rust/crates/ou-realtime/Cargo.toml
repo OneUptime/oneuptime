@@ -14,10 +14,13 @@ base64.workspace = true
 chrono.workspace = true
 futures.workspace = true
 http.workspace = true
+ou-admin.workspace = true
 ou-auth.workspace = true
 ou-base-api.workspace = true
 ou-cache.workspace = true
 ou-db-pg.workspace = true
+# The live updates metrics (the Monitor OneUptime page's).
+ou-runtime.workspace = true
 ou-schema-ir.workspace = true
 parking_lot.workspace = true
 pulldown-cmark.workspace = true

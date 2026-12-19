@@ -15,7 +15,10 @@
 //!   permission, the AI switch, the connection, the LLM provider, the daily limits and a
 //!   Runner online).
 //! - `POST /code-fix-run/get/:runId` and `/logs/:runId`: a run, its events and LLM calls.
-//! - `GET /ai-agent-task-pull-request/outcome-stats`: how AI's pull requests fared.
+//! - `GET /ai-agent-task-pull-request/outcome-stats`: how AI's pull requests fared; and
+//!   `POST /ai-agent-task-pull-request/revert-pull-request` and `/retry-regressed-fix`: a merged
+//!   fix production showed made things worse, reverted ([`revert`]) or fixed again in a second
+//!   round ([`round_two`]).
 //! - `POST /ai-readiness/code-fix` ([`readiness::build_ai_readiness_router`], a router of its
 //!   own): whether OneUptime AI can fix code in the project at all.
 //! - `POST /telemetry-ai/readiness`, `/logs`, `/fix-suggestion` and `/fix` ([`telemetry_ai`]):
@@ -41,6 +44,8 @@ pub(crate) mod present;
 pub(crate) mod pull_requests;
 pub mod readiness;
 pub(crate) mod reads;
+mod revert;
+mod round_two;
 mod routes;
 pub(crate) mod runner;
 mod runners;
@@ -54,7 +59,7 @@ mod writes;
 pub(crate) use present::{is_valid_branch_name, utf16_len, utf16_prefix};
 pub(crate) use source_links::{match_frames, normalize_path, Frame};
 pub(crate) use writes::{
-    read_message, start_task, StartedTask, MAX_MESSAGE_LENGTH, MAX_TITLE_LENGTH,
+    read_message, start_task, StartedTask, TurnLinks, MAX_MESSAGE_LENGTH, MAX_TITLE_LENGTH,
 };
 
 use std::collections::HashMap;
@@ -71,6 +76,7 @@ use ou_base_api::{resolve_caller, AuthRefusal, AuthRequestInput, AuthResolver, R
 use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::AtomicCacheBackend;
 use ou_code_host::github::app::GitHubApp;
+use ou_db_ch::ClickHouseClient;
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{DbError, InteractionProps, PgService};
 use ou_wire::{is_valid_request_id, WireErrorResponse, HEADER_REQUEST_ID};
@@ -79,6 +85,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::billing::AiBilling;
+use crate::code_fix::exception_fix::ExceptionFixes;
 use crate::code_fix::live::CodeTaskLive;
 use crate::code_fix::pull_request_opener::CodeHosts;
 use crate::store::{LlmProviderStore, ProjectAiStore};
@@ -102,7 +109,6 @@ pub use gate::{
     CODE_TASK_PLAN_REQUIRED_MESSAGE, CODE_TASK_REPOSITORY_NEEDS_OWN_RUNNER_MESSAGE,
     CODE_TASK_SUBSCRIPTION_UNPAID_MESSAGE,
 };
-pub use pull_requests::FIX_FOLLOW_UPS_NOT_SERVED_MESSAGE;
 pub use routes::{
     CODE_TASK_BRANCHES_NOT_READ_MESSAGE, CODE_TASK_BRANCHES_UNREADABLE_MESSAGE,
     CODE_TASK_BRANCH_NOT_FOUND_MESSAGE,
@@ -156,6 +162,12 @@ pub struct CodeTaskApiState {
     /// What reads the traces, logs and profiles a person adds to a request, as they may read
     /// them.
     telemetry: Option<Arc<dyn TelemetryReads>>,
+    /// What starts an exception's own AI task, as its page starts it: Fix with AI on an
+    /// exception finding starts one too.
+    exception_fixes: Option<ExceptionFixes>,
+    /// Where an exception's occurrences are read: a regressed fix's second round is told those
+    /// since its deploy.
+    clickhouse: Option<ClickHouseClient>,
 }
 
 impl CodeTaskApiState {
@@ -186,6 +198,8 @@ impl CodeTaskApiState {
             keeps_connection_tokens_off_global_runners: false,
             live: None,
             telemetry: None,
+            exception_fixes: None,
+            clickhouse: None,
         }
     }
 
@@ -199,6 +213,20 @@ impl CodeTaskApiState {
     /// it, each is refused, saying so.
     pub fn with_telemetry(mut self, telemetry: Arc<dyn TelemetryReads>) -> Self {
         self.telemetry = Some(telemetry);
+        self
+    }
+
+    /// Starts an exception's own AI task, from an exception finding's Fix with AI, with
+    /// `fixes`; without them, such a fix is refused.
+    pub fn with_exception_fixes(mut self, fixes: ExceptionFixes) -> Self {
+        self.exception_fixes = Some(fixes);
+        self
+    }
+
+    /// Reads an exception's occurrences from `clickhouse`: a regressed fix's second round is
+    /// told those since its deploy; without it, it is told none.
+    pub fn with_clickhouse(mut self, clickhouse: ClickHouseClient) -> Self {
+        self.clickhouse = Some(clickhouse);
         self
     }
 
@@ -256,6 +284,35 @@ impl CodeTaskApiState {
     /// What reads the traces, logs and profiles a person may read.
     pub(crate) fn telemetry(&self) -> Option<&Arc<dyn TelemetryReads>> {
         self.telemetry.as_ref()
+    }
+
+    /// What starts an exception's own AI task, when this server starts them.
+    pub(crate) fn exception_fixes(&self) -> Option<&ExceptionFixes> {
+        self.exception_fixes.as_ref()
+    }
+
+    /// Where exceptions' occurrences are read, when this server reads them here.
+    pub(crate) fn clickhouse(&self) -> Option<&ClickHouseClient> {
+        self.clickhouse.as_ref()
+    }
+
+    /// What the repositories' branches, files and pull requests are read with.
+    pub(crate) fn readers(&self) -> &RepositoryReaders {
+        &self.readers
+    }
+
+    /// The checks of a fix on Code's own state (`CodeFixReadiness`): the repository a fix's
+    /// stack trace, code locations or service resolve to, read with Code's own readers.
+    pub(crate) fn fix_readiness(&self) -> readiness::CodeFixReadiness {
+        readiness::CodeFixReadiness::new(
+            Arc::clone(&self.db),
+            self.pool.clone(),
+            Arc::clone(&self.projects),
+            Arc::clone(&self.providers),
+            self.billing.clone(),
+            self.keeps_connection_tokens_off_global_runners,
+        )
+        .with_readers(self.readers.clone())
     }
 
     /// Which services a repository serves, worked out as OneUptime itself, reading the

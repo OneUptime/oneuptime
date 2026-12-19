@@ -17,6 +17,8 @@
 //! Express calls `next()` there), and [`crate::http::not_found`] what the
 //! frontends do not.
 
+use ou_ai::code_fix::pull_request_opener::CodeHosts;
+use ou_ai::code_host_commits::CodeHostCommits;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -54,7 +56,7 @@ use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_auth::pg_store::PgIdentityStore;
 use ou_base_api::{
     attach_permission_hash_headers, permission_snapshot_router, AuthResolver, BaseApiConfig,
-    BaseApiRouter, PgAuthResolver,
+    BaseApiRouter, NotificationMethodAddLimit, PgAuthResolver,
 };
 use ou_cache::CacheBackend;
 use ou_codegen::openapi::{OpenApiHttpState, OpenApiVersion};
@@ -84,9 +86,12 @@ use ou_mcp::{
     McpRateLimiter, McpState, PgApiKeyVerifier, PgLiveAccessChecker, PgMcpAuditStore, PgMcpBackend,
     PgMcpOAuthStore, PgProjectDirectory, PgProjectEventAccessGuard, WritePolicy,
 };
+use ou_notifications::email_service::MailService;
+use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::messaging_push::{
     ExpoPushClient, TelegramClient, WhatsAppClient, WhatsAppSendsOnTheirWay,
 };
+use ou_notifications::project_messaging::{MessagingCostConfig, ProjectSendChecks};
 use ou_notifications::router::admin_email::PgUserEmails;
 use ou_notifications::router::alt_callbacks::{AltProviderCallbackSecrets, SinchVoiceAppSecret};
 use ou_notifications::router::{
@@ -110,7 +115,8 @@ use ou_runtime::{GracefulShutdownBudget, StartupGate};
 use ou_security::{
     CacheRateLimitStore, ClientIpResolver, ClusterKeyAuthorization, McpOAuthRateLimitConfig,
     OnCallCalendarFeedRateLimit, OnCallCalendarFeedRateLimitConfig, RateLimitStore,
-    RequestBodyLimit, WrongClusterKeyLimit, WrongComponentKeyLimit,
+    RequestBodyLimit, VerificationCodeRateLimit, VerificationCodeRateLimitConfig,
+    WrongClusterKeyLimit, WrongComponentKeyLimit,
 };
 use ou_telemetry::{OtlpIngestService, ProductionOtlpRuntime};
 use ou_workers::{
@@ -940,6 +946,31 @@ async fn drain_handles(
         }
     }
 
+    // The telemetry lost since the last write (`TelemetryIngestLoss.flush`).
+    if let Some(ledger) = ou_monitor::ingest_loss::installed() {
+        let remaining = shutdown_budget.remaining();
+        if tokio::time::timeout(remaining, ledger.flush())
+            .await
+            .is_err()
+        {
+            tracing::warn!("graceful shutdown: the telemetry lost was not recorded within budget");
+        }
+    }
+
+    // The refusals of known keys counted since the last write
+    // (`TelemetryIngestRefusalRecorder.flushAll`).
+    if let Some(recorder) = ou_telemetry::key_refusals::installed() {
+        let remaining = shutdown_budget.remaining();
+        if tokio::time::timeout(remaining, recorder.flush_all())
+            .await
+            .is_err()
+        {
+            tracing::warn!(
+                "graceful shutdown: the counts of refused telemetry were not written within budget"
+            );
+        }
+    }
+
     report
 }
 
@@ -1548,6 +1579,29 @@ fn admin(context: &Context<'_>, builder: &mut Builder) {
                 context.edition.is_enterprise(),
             ),
         ));
+    // What a global probe behind on its network devices needs to keep up, as its page reads it.
+    let state = state.with_device_poll_capacity_source(Arc::new(
+        ou_domain_core::probe_capacity_health::HealthDevicePollCapacity::new(
+            context.datastores.postgres.clone(),
+            Some(context.datastores.cache_backend()),
+        ),
+    ));
+    // The address check: HTTP_PROTOCOL://HOST opened as a visitor opens it, through whatever
+    // stands in front of OneUptime, with the readiness proof only this installation answers
+    // (#15383).
+    let proof_key = context.signing_key.active_key().to_string();
+    let state =
+        state.with_address_check_options(ou_admin::address_check::AddressCheckOptions::new(
+            context
+                .config
+                .http_protocol
+                .trim()
+                .eq_ignore_ascii_case("https"),
+            &context.config.host,
+            Arc::new(move |at| {
+                ou_domain_platform::custom_domain_readiness::create_proof(&proof_key, at)
+            }),
+        ));
     // Where the server's Slack and Microsoft Teams apps stand, for each problem of either.
     let state = state.with_workspace_app_source(Arc::new(
         ou_workers::executors::workspace_app_health::HealthWorkspaceApps::new(
@@ -1580,11 +1634,32 @@ fn identity(context: &Context<'_>, builder: &mut Builder) {
 }
 
 /// The notification router's name in the report.
-const NOTIFICATION_ROUTER: &str = "ou_notifications::router::notification_router (/api/notification, provider webhooks, workspace routes, push relay and master-admin broadcast email) on PgWhatsAppStatusStore, MailService, CacheRateLimitStore, AuthResolverSessions and TwilioStatusCallbackSignatures (Twilio's status callbacks checked against PgTwilioAccounts, refusals counted in the shared cache)";
+const NOTIFICATION_ROUTER: &str = "ou_notifications::router::notification_router (/api/notification, provider webhooks, workspace routes, push relay and master-admin broadcast email) on PgWhatsAppStatusStore, MailService, CacheRateLimitStore, AuthResolverSessions, TwilioStatusCallbackSignatures (Twilio's status callbacks checked against PgTwilioAccounts, refusals counted in the shared cache) and ProjectSendChecks (the internal send routes' messages held to their project's block, switches and balance, and paid for)";
 
 /// Expo Push API endpoints used when `EXPO_ACCESS_TOKEN` is configured.
 const EXPO_PUSH_SEND_URL: &str = "https://exp.host/--/api/v2/push/send";
 const EXPO_PUSH_RECEIPTS_URL: &str = "https://exp.host/--/api/v2/push/getReceipts";
+
+/// What a message the server sends for a project outside `ChannelDispatcher` - one posted to an
+/// internal send route, a workflow's text or call - is held to, and paid with (#15518): a
+/// master admin's block, the project's switch for a paid channel, its balance where the server
+/// bills, at the costs it is configured with; the owners told by `mail` once a channel off or a
+/// balance used up holds a message back.
+pub(crate) fn project_send_checks(
+    datastores: &Datastores,
+    database: &AppDatabase,
+    env: &EnvSource,
+    mail: Arc<MailService>,
+    public_base_url: String,
+) -> ProjectSendChecks {
+    ProjectSendChecks::new(
+        datastores.postgres.clone(),
+        Arc::new(PgEmailStore::new(database.service())),
+        crate::billing_enabled(env),
+        MessagingCostConfig::from_settings(|key| env.get_non_empty(key)),
+    )
+    .with_mail_service(mail, public_base_url)
+}
 
 fn notification(context: &Context<'_>, builder: &mut Builder) {
     let feature_set = Some(FeatureSet::Notification);
@@ -1648,6 +1723,15 @@ fn notification(context: &Context<'_>, builder: &mut Builder) {
         context.datastores.cache_backend(),
         context.datastores.atomic_cache(),
     );
+    // Every internal send route holds a message to its project, and pays for one on the
+    // server's account (#15518).
+    let project_sends = project_send_checks(
+        context.datastores,
+        context.database,
+        env,
+        Arc::clone(&mail),
+        context.config.base_url(),
+    );
     let state = NotificationRouterState {
         mail_service: Some(mail),
         user_emails: Some(Arc::new(PgUserEmails::new(context.database.service()))),
@@ -1707,6 +1791,7 @@ fn notification(context: &Context<'_>, builder: &mut Builder) {
         context.database.service(),
         Some(context.datastores.cache_backend()),
     )
+    .with_project_send_checks(project_sends)
     .with_shared_rate_limit_store(
         env.get_non_empty("ONEUPTIME_SECRET"),
         context.signing_key.active_key().to_string(),
@@ -1858,10 +1943,27 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
         ))),
         mount_prefix: prefix.to_string(),
     };
+    // Each add of an email address or a number, which sends its first code at once, counted
+    // in Valkey with the codes tried and asked for.
+    let method_adds = NotificationMethodAddLimit::new(
+        Arc::new(VerificationCodeRateLimit::new(
+            Arc::new(CacheRateLimitStore::new(context.datastores.app_cache())),
+            VerificationCodeRateLimitConfig::from_env(context.env),
+        )),
+        ClientIpResolver::from_env(context.env),
+    );
     builder.mount(
         feature_set,
         BASE_API_ROUTER,
-        not_served::refuse(BaseApiRouter::build(crud), prefix, NOT_SERVED),
+        not_served::refuse(
+            BaseApiRouter::build_with_create_gate(crud, Arc::new(method_adds)),
+            prefix,
+            NOT_SERVED,
+        ),
+    );
+    builder.wired(
+        BASE_API_ROUTER,
+        vec![("limits_notification_method_adds", true)],
     );
     builder.mount(
         feature_set,
@@ -2117,9 +2219,21 @@ fn ai(
         context,
         Arc::clone(&resolver),
     ));
+    // Fix with AI on an exception finding starts the exception's own AI task, as its page
+    // starts it (#15135).
+    let exception_fixes = ou_ai::code_fix::exception_fix::ExceptionFixes::new(
+        context.database.service(),
+        context.datastores.postgres.clone(),
+        Arc::clone(&ai_core.ai_service) as Arc<dyn ou_ai::ProjectLlm>,
+        Arc::clone(&code_fix_readiness),
+    );
+    // A regressed fix's second round is told the occurrences of its exception since its
+    // deploy (#14464).
     code_state = code_state
         .with_live(live.clone())
-        .with_telemetry(Arc::new(telemetry));
+        .with_telemetry(Arc::new(telemetry))
+        .with_exception_fixes(exception_fixes)
+        .with_clickhouse(context.datastores.clickhouse.clone());
     let code_state = Arc::new(code_state);
     // A saving's pull request starts its task through Code's own state (#14929).
     let for_savings = Arc::clone(&code_state);
@@ -2227,6 +2341,18 @@ fn ai(
     .with_log_store(log_store)
     .with_notifier(ai_core.notifier)
     .with_dashboard_url(ai_core.dashboard_url)
+    // What the project's plan holds Ask AI's setup actions to before their card is shown, as
+    // a create of a monitor or a status page asks it on OneUptime Cloud (#15375).
+    .with_plan_limits(ou_ai::setup_actions::plan_limits::PlanLimits {
+        pay_as_you_go: context.database.pay_as_you_go(),
+        free_plan_active_monitors: usize::try_from(ou_config::free_plan_active_monitor_limit(
+            context.env,
+            &mut Vec::new(),
+        ))
+        .unwrap_or(usize::MAX),
+        free_plan_status_pages: ou_config::FreePlanLimits::from_env(context.env, &mut Vec::new())
+            .status_pages,
+    })
     .with_live_billing(
         ai_core.billing,
         ai_core.store as Arc<dyn ou_ai::store::ProjectAiStore>,
@@ -2389,6 +2515,7 @@ fn approval_inbox_parts(context: &Context<'_>) -> crate::approval_inbox::Approva
         workflow_engine: crate::workflow::engine_with_env(
             context.datastores,
             context.database,
+            context.config,
             context.env,
         ),
         products,
@@ -2397,7 +2524,7 @@ fn approval_inbox_parts(context: &Context<'_>) -> crate::approval_inbox::Approva
 
 /// What the projects' own MCP servers are reached with (#14466): their sign-ins decrypted with
 /// this deployment's key, under its timeouts and its rules for outgoing requests.
-pub(crate) fn external_mcp_access(
+pub fn external_mcp_access(
     env: &EnvSource,
     datastores: &Datastores,
     database: &AppDatabase,
@@ -2506,7 +2633,13 @@ fn analytics_state(
             .with_pg_pool(context.datastores.postgres.clone())
             .with_encryption_secret(keys::encryption_secret(context.env))
             .with_previous_encryption_secret(context.env.previous_encryption_secret())
-            .with_compatible_query_limit(Arc::new(query_limit)),
+            .with_compatible_query_limit(Arc::new(query_limit))
+            // Where a merge of exceptions is recorded for the person who asked (Node's
+            // `TelemetryExceptionMerge.recordInAuditLog`).
+            .with_audit_log(crate::enterprise::audit_log_recorder(
+                context.edition.module(),
+                context.datastores,
+            )),
     )
 }
 
@@ -2682,6 +2815,16 @@ fn mcp(context: &Context<'_>, builder: &mut Builder) {
         allow_destructive: env.parse_switch("MCP_ALLOW_DESTRUCTIVE", true, false, &mut warnings),
     };
     let server_products = ServerProducts::from_env(context.database.service(), env, &mut warnings);
+    // get_change_details reads what a deploy shipped from its repository's host: GitHub's
+    // through the App, any other's through its connection, as the code tools reach them.
+    let mut code_commits =
+        CodeHostCommits::new(context.database.service()).with_code_hosts(CodeHosts::guarded(
+            context.database.service(),
+            code_hosts_block_private_addresses(env, &mut warnings),
+        ));
+    if let Some(app) = github_app(env) {
+        code_commits = code_commits.with_github_app(Arc::new(app));
+    }
     for warning in &warnings {
         tracing::warn!(key = %warning.key, "{}", warning.message);
     }
@@ -2718,6 +2861,15 @@ fn mcp(context: &Context<'_>, builder: &mut Builder) {
     if let Some(ai_outcomes) = builder.ai_outcomes.clone() {
         backend = backend.with_ai_outcomes(ai_outcomes);
     }
+    // trigger_workflow starts a run by hand as Run Workflow does, on the workflow tables and
+    // queue the workflow routes write.
+    backend =
+        backend.with_workflow_runs(Arc::new(crate::workflow::McpWorkflowRunsOnTheQueue::new(
+            context.datastores,
+            context.database,
+            Arc::clone(&resolver),
+        )));
+    backend = backend.with_code_commits(Arc::new(code_commits));
     // search_docs and read_docs read the docs /docs serves; without them, they say so.
     match McpDocs::from_app_files(&context.files.app()) {
         Some(docs) => backend = backend.with_docs_reader(Arc::new(docs)),

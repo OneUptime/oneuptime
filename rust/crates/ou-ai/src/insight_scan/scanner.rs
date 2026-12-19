@@ -17,17 +17,25 @@ use parking_lot::Mutex;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
+use super::data_drift::{DataDriftDetector, DATA_DRIFT_LOOK};
+use super::deploys::DeployRegressionDetector;
 use super::error_logs::ErrorLogSpikeDetector;
 use super::exceptions::{ExceptionSpikeDetector, NewExceptionDetector};
 use super::lane_look::{LookKindDetector, SharedLook};
+use super::latency::TraceLatencyRegressionDetector;
+use super::logs::LogLook;
 use super::looks::{claim_look, LookSchedule};
+use super::metric_drift::{MetricDriftDetector, METRIC_DRIFT_LOOK};
+use super::metrics::MetricLook;
 use super::profiles::ProfileHotspotDetector;
 use super::stack_traces::ExceptionMissingStackTraceDetector;
 use super::store::{reroute_stranded_insights, route_new_insight, upsert_candidates};
 use super::traces::TraceLook;
 use super::{
-    DetectorContext, InsightCandidate, InsightDetector, TRACE_FAILING_OPERATION,
-    TRACE_MISSING_TRACING, TRACE_SLOW_OPERATION,
+    DetectorContext, InsightCandidate, InsightDetector, LOG_ERROR_PATTERN, LOG_MISSING_LOGGING,
+    LOG_NOISY_PATTERN, METRIC_HIGH_CARDINALITY, METRIC_HISTOGRAM_BUCKETS, METRIC_MISSING_METRICS,
+    METRIC_MISSING_REQUEST_METRICS, TRACE_FAILING_OPERATION, TRACE_MISSING_TRACING,
+    TRACE_SLOW_OPERATION,
 };
 use crate::code_task::telemetry::TelemetryReads;
 use crate::insight_triage::start_waiting_triages;
@@ -52,6 +60,12 @@ pub const PROFILE_LANE_LOOK: LookSchedule = LookSchedule::every(60);
 
 /// The Traces lane's look: once an hour (`TELEMETRY_AI_LANES.Trace.scanEveryMinutes`).
 pub const TRACE_LANE_LOOK: LookSchedule = LookSchedule::every(60);
+
+/// The Logs lane's look: once an hour (`TELEMETRY_AI_LANES.Log.scanEveryMinutes`).
+pub const LOG_LANE_LOOK: LookSchedule = LookSchedule::every(60);
+
+/// The Metrics lane's look: once an hour (`TELEMETRY_AI_LANES.Metric.scanEveryMinutes`).
+pub const METRIC_LANE_LOOK: LookSchedule = LookSchedule::every(60);
 
 /// The Exceptions lane's look: every 15 minutes, which is every scan.
 pub const EXCEPTION_LANE_LOOK: LookSchedule = LookSchedule::every(15);
@@ -87,13 +101,18 @@ impl ScannedProject {
             || self.enable_metric_insights
     }
 
-    /// The looks of the lanes that are on and run less often than every scan, each schedule
-    /// once (`claimDueLooks`): the Profiles and Traces lanes' hourly one.
+    /// The looks that run less often than every scan, each schedule once (`claimDueLooks`):
+    /// AI Insights' daily metric and data drift while it is on, and the Profiles, Traces, Logs
+    /// and Metrics lanes' hourly one while a lane is.
     pub fn looks(&self) -> Vec<LookSchedule> {
         let mut looks = Vec::new();
         for (on, look) in [
+            (self.enable_ai_insights, METRIC_DRIFT_LOOK),
+            (self.enable_ai_insights, DATA_DRIFT_LOOK),
             (self.enable_profile_insights, PROFILE_LANE_LOOK),
             (self.enable_trace_insights, TRACE_LANE_LOOK),
+            (self.enable_log_insights, LOG_LANE_LOOK),
+            (self.enable_metric_insights, METRIC_LANE_LOOK),
         ] {
             if on && !look.is_on_every_scan() && !looks.contains(&look) {
                 looks.push(look);
@@ -103,11 +122,15 @@ impl ScannedProject {
     }
 
     /// The detectors that run for the project, each kind once (Node's
-    /// `getDetectorsForProject`): AI Insights' while it is on, then each lane's while that is
+    /// `getDetectorsForProject`): AI Insights' while it is on - its metric and data drift only
+    /// when their daily look is due - then each lane's while that is
     /// on and its look is due (`is_due`) - the Profiles lane's slow code; the Traces lane's
     /// failing, slow and untraced operations, the three sharing one look at the project's
-    /// traces; and the Exceptions lane's AI Insights' own two and the services whose exceptions
-    /// carry no stack trace. No other lane's detectors run on this server.
+    /// traces; the Exceptions lane's AI Insights' own two and the services whose exceptions
+    /// carry no stack trace; the Logs lane's error, missing and noisy logs, the three sharing
+    /// one look at the project's logs; and the Metrics lane's high-cardinality metrics,
+    /// histogram buckets that do not fit, and missing metrics and request metrics, the four
+    /// sharing one look at the project's metrics.
     pub fn detectors(
         &self,
         is_due: &dyn Fn(LookSchedule) -> bool,
@@ -116,7 +139,16 @@ impl ScannedProject {
         if self.enable_ai_insights {
             detectors.push(Box::new(NewExceptionDetector));
             detectors.push(Box::new(ExceptionSpikeDetector));
+            detectors.push(Box::new(TraceLatencyRegressionDetector));
             detectors.push(Box::new(ErrorLogSpikeDetector));
+            detectors.push(Box::new(DeployRegressionDetector));
+            // Two weeks of every series: read once a day, not every scan.
+            if is_due(METRIC_DRIFT_LOOK) {
+                detectors.push(Box::new(MetricDriftDetector));
+            }
+            if is_due(DATA_DRIFT_LOOK) {
+                detectors.push(Box::new(DataDriftDetector));
+            }
         }
         if self.enable_profile_insights && is_due(PROFILE_LANE_LOOK) {
             detectors.push(Box::new(ProfileHotspotDetector));
@@ -137,6 +169,23 @@ impl ScannedProject {
                 detectors.push(Box::new(ExceptionSpikeDetector));
             }
             detectors.push(Box::new(ExceptionMissingStackTraceDetector));
+        }
+        if self.enable_log_insights && is_due(LOG_LANE_LOOK) {
+            let look = SharedLook::new(LogLook);
+            for insight_type in [LOG_ERROR_PATTERN, LOG_MISSING_LOGGING, LOG_NOISY_PATTERN] {
+                detectors.push(Box::new(LookKindDetector::new(insight_type, &look)));
+            }
+        }
+        if self.enable_metric_insights && is_due(METRIC_LANE_LOOK) {
+            let look = SharedLook::new(MetricLook);
+            for insight_type in [
+                METRIC_HIGH_CARDINALITY,
+                METRIC_HISTOGRAM_BUCKETS,
+                METRIC_MISSING_METRICS,
+                METRIC_MISSING_REQUEST_METRICS,
+            ] {
+                detectors.push(Box::new(LookKindDetector::new(insight_type, &look)));
+            }
         }
         detectors
     }
@@ -487,6 +536,7 @@ impl InsightScanner {
             project_id: project.id,
             now,
             telemetry: self.telemetry.as_deref(),
+            cache: self.look_claims.as_deref(),
         };
         let mut candidates: Vec<InsightCandidate> = Vec::new();
         for detector in project.detectors(&is_due) {
@@ -592,7 +642,11 @@ mod tests {
         assert!(profiled
             .detectors(&|look: LookSchedule| look.is_on_every_scan())
             .is_empty());
-        assert!(project(true, true, false).looks().is_empty());
+        assert_eq!(
+            project(true, true, false).looks(),
+            vec![METRIC_DRIFT_LOOK, DATA_DRIFT_LOOK]
+        );
+        assert!(project(false, true, false).looks().is_empty());
     }
 
     #[test]
@@ -627,6 +681,69 @@ mod tests {
     }
 
     #[test]
+    fn the_logs_lane_looks_once_an_hour_for_its_three_kinds() {
+        let mut logged = project(false, false, false);
+        logged.enable_log_insights = true;
+        assert!(logged.is_scanned());
+        assert_eq!(logged.looks(), vec![LOG_LANE_LOOK]);
+        assert_eq!(
+            kinds(&logged),
+            ["LogErrorPattern", "LogMissingLogging", "LogNoisyPattern"]
+        );
+        assert!(logged
+            .detectors(&|look: LookSchedule| look.is_on_every_scan())
+            .is_empty());
+        // After the Exceptions lane, as Node lists the lanes.
+        logged.enable_exception_insights = true;
+        assert_eq!(
+            kinds(&logged),
+            [
+                "NewException",
+                "ExceptionSpike",
+                "ExceptionMissingStackTrace",
+                "LogErrorPattern",
+                "LogMissingLogging",
+                "LogNoisyPattern"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_metrics_lane_looks_once_an_hour_for_its_four_kinds() {
+        let mut measured = project(false, false, false);
+        measured.enable_metric_insights = true;
+        assert!(measured.is_scanned());
+        assert_eq!(measured.looks(), vec![METRIC_LANE_LOOK]);
+        assert_eq!(
+            kinds(&measured),
+            [
+                "MetricHighCardinality",
+                "MetricHistogramBuckets",
+                "MetricMissingMetrics",
+                "MetricMissingRequestMetrics"
+            ]
+        );
+        assert!(measured
+            .detectors(&|look: LookSchedule| look.is_on_every_scan())
+            .is_empty());
+        // The last lane, as Node lists them; the hourly lanes share one look, claimed once.
+        measured.enable_log_insights = true;
+        assert_eq!(measured.looks(), vec![LOG_LANE_LOOK]);
+        assert_eq!(
+            kinds(&measured),
+            [
+                "LogErrorPattern",
+                "LogMissingLogging",
+                "LogNoisyPattern",
+                "MetricHighCardinality",
+                "MetricHistogramBuckets",
+                "MetricMissingMetrics",
+                "MetricMissingRequestMetrics"
+            ]
+        );
+    }
+
+    #[test]
     fn the_switches_choose_the_detectors() {
         assert!(!project(false, false, false).is_scanned());
         assert!(project(false, false, true).is_scanned());
@@ -643,13 +760,57 @@ mod tests {
             [
                 "NewException",
                 "ExceptionSpike",
+                "TraceLatencyRegression",
                 "ErrorLogSpike",
+                "DeployRegression",
+                "MetricDrift",
+                "DataDrift",
                 "ExceptionMissingStackTrace"
             ]
         );
         assert_eq!(
             kinds(&project(true, false, false)),
-            ["NewException", "ExceptionSpike", "ErrorLogSpike"]
+            [
+                "NewException",
+                "ExceptionSpike",
+                "TraceLatencyRegression",
+                "ErrorLogSpike",
+                "DeployRegression",
+                "MetricDrift",
+                "DataDrift"
+            ]
         );
+    }
+
+    #[test]
+    fn ai_insights_looks_for_drift_once_a_day_and_for_the_rest_every_scan() {
+        let watched = project(true, false, false);
+        // Not due on this scan: only what runs every scan.
+        let every_scan: Vec<&'static str> = watched
+            .detectors(&|look: LookSchedule| look.is_on_every_scan())
+            .iter()
+            .map(|detector| detector.insight_type())
+            .collect();
+        assert_eq!(
+            every_scan,
+            [
+                "NewException",
+                "ExceptionSpike",
+                "TraceLatencyRegression",
+                "ErrorLogSpike",
+                "DeployRegression"
+            ]
+        );
+        // Metric drift at 05:00 UTC, data drift an hour later: two looks, each claimed once.
+        assert_eq!(METRIC_DRIFT_LOOK.every_minutes, 24 * 60);
+        assert_eq!(METRIC_DRIFT_LOOK.offset_minutes, 5 * 60);
+        assert_eq!(DATA_DRIFT_LOOK.offset_minutes, 6 * 60);
+        let metric_drift_only: Vec<&'static str> = watched
+            .detectors(&|look: LookSchedule| look.is_on_every_scan() || look == METRIC_DRIFT_LOOK)
+            .iter()
+            .map(|detector| detector.insight_type())
+            .collect();
+        assert!(metric_drift_only.contains(&"MetricDrift"));
+        assert!(!metric_drift_only.contains(&"DataDrift"));
     }
 }

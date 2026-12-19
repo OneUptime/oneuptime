@@ -129,26 +129,44 @@ const HARD_RULES: &str = "## Hard rules
 const CONVERSATION_ONLY_READS: &str = "5. This conversation is READ-ONLY: Ask AI on this OneUptime server has only read tools. You cannot modify anything, and you must not claim to have taken any action. If the user asks you to create an incident or an alert, acknowledge or resolve one, post a note, start an investigation, change code, set up a monitor, paging or a status page, or make any other change, say that Ask AI on this server cannot make changes, and that they can make the change themselves in the OneUptime Dashboard.";
 
 /// The changes Node's Ask AI made that no tool here does, said where the actions are listed.
-const CHANGES_NOT_MADE_HERE: &str = "creating an incident or an alert, linking one to the resources it is about, acknowledging or resolving one, posting a note or a status update, paging on-call, running a runbook, starting an investigation, changing code, or building a workflow";
+const CHANGES_NOT_MADE_HERE: &str = "creating an incident or an alert, linking one to the resources it is about, acknowledging or resolving one, posting a note or a status update, paging on-call, running a runbook, starting an investigation, changing code, or changing a workflow";
+
+/// The action that builds a workflow, listed on its own (`ACTION_LIST`'s "build or change
+/// workflows").
+const CREATE_WORKFLOW: &str = "create_workflow";
 
 /// What each action offered sets up, as the action list names it (`ACTION_LIST`).
 fn action_phrase(name: &str) -> Option<&'static str> {
     match name {
         "set_up_website_monitoring" => Some("a website or API monitor"),
+        "set_up_monitor" => Some("an SSL certificate, TCP port, ping, metric, or log monitor"),
+        "set_up_service_monitor" => Some("the monitors recommended for a service that sends telemetry, one call for each: errors, slow_requests, exceptions, error_logs"),
+        "set_up_slo" => Some("a Monitor Uptime, Request Success, or Request Latency SLO"),
+        "publish_status_page" => Some("a public status page showing monitors"),
         _ => None,
     }
 }
 
-/// The actions offered, as a list in a sentence: what each sets up, with its tool.
+/// The actions offered, as a list in a sentence: building a workflow, then what each setup
+/// action sets up, with its tool.
 fn action_list(actions: &[String]) -> String {
     let phrases: Vec<String> = actions
         .iter()
+        .filter(|name| name.as_str() != CREATE_WORKFLOW)
         .map(|name| match action_phrase(name) {
             Some(phrase) => format!("{phrase} ({name})"),
             None => name.clone(),
         })
         .collect();
-    format!("set things up - {}", phrases.join(", "))
+    let builds_workflows = actions.iter().any(|name| name == CREATE_WORKFLOW);
+    match (builds_workflows, phrases.is_empty()) {
+        (true, true) => format!("build workflows ({CREATE_WORKFLOW})"),
+        (true, false) => format!(
+            "build workflows ({CREATE_WORKFLOW}), and set things up - {}",
+            phrases.join(", ")
+        ),
+        (false, _) => format!("set things up - {}", phrases.join(", ")),
+    }
 }
 
 /// The fifth rule, by what the conversation may change (`buildActionGuidance`): its mode, and
@@ -159,7 +177,7 @@ fn action_guidance(mode: PermissionMode, actions: &[String]) -> String {
     );
     match mode {
         PermissionMode::ReadOnly => format!(
-            "5. This conversation is READ-ONLY. You have only read tools — you cannot modify anything, and you must not claim to have taken any action. If the user asks you to set up a website or API monitor, say that this conversation is Read-only, and that setting its permission mode to Ask to act, in the menu beside the box they type in, lets you propose the change for them to approve. {not_here}"
+            "5. This conversation is READ-ONLY. You have only read tools — you cannot modify anything, and you must not claim to have taken any action. If the user asks you to set up a monitor or build a workflow, say that this conversation is Read-only, and that setting its permission mode to Ask to act, in the menu beside the box they type in, lets you propose the change for them to approve. {not_here}"
         ),
         _ if actions.is_empty() => CONVERSATION_ONLY_READS.to_string(),
         PermissionMode::AutoRun => format!(
@@ -188,17 +206,58 @@ fn setup_section(actions: &[String], has: &impl Fn(&str) -> bool) -> Option<Stri
         .map(|name| format!("{name} ({})", action_phrase(name).unwrap_or_default()))
         .collect::<Vec<_>>()
         .join(", ");
+    let mut examples = vec![
+        "\"monitor example.com every minute\"",
+        "\"tell me when my site is down\"",
+        "\"watch our API\"",
+    ];
+    if offered.iter().any(|name| name.as_str() == "set_up_monitor") {
+        examples.extend([
+            "\"watch the SSL certificate on api.example.com\"",
+            "\"monitor port 5432 on db.internal\"",
+        ]);
+    }
+    if offered.iter().any(|name| name.as_str() == "set_up_slo") {
+        examples.push("\"create a 99.9% SLO for Checkout\"");
+    }
+    if offered
+        .iter()
+        .any(|name| name.as_str() == "publish_status_page")
+    {
+        examples.push("\"publish a status page\"");
+    }
+    if offered
+        .iter()
+        .any(|name| name.as_str() == "set_up_service_monitor")
+    {
+        examples.push("\"monitor the checkout service\"");
+    }
     let mut lines = vec![
         "## Setting things up".to_string(),
         String::new(),
-        format!("- Asked to set something up - \"monitor example.com every minute\", \"tell me when my site is down\", \"watch our API\" - propose the setup actions: {proposals}. They make the same records as the guided setups, as the person."),
+        format!("- Asked to set something up - {} - propose the setup actions: {proposals}. They make the same records as the guided setups, as the person.", examples.join(", ")),
         "- Propose every part of one request in the same answer, so the person approves the plan once, on one card where each part can be skipped. Do not describe the plan and wait to be told to go on: the card is that question, and it already says what each part creates.".to_string(),
     ];
-    if has("query_monitors") {
-        lines.push(
+    let finds_services = has("query_telemetry_resources")
+        && offered.iter().any(|name| {
+            matches!(
+                name.as_str(),
+                "set_up_monitor" | "set_up_slo" | "set_up_service_monitor"
+            )
+        });
+    match (has("query_monitors"), finds_services) {
+        (true, true) => lines.push(
+            "- Read first what decides the plan: query_monitors finds monitors by name, and query_telemetry_resources finds services.".to_string(),
+        ),
+        (true, false) => lines.push(
             "- Read first what decides the plan: query_monitors finds monitors by name."
                 .to_string(),
-        );
+        ),
+        (false, true) => lines.push(
+            "- Read first what decides the plan: query_telemetry_resources finds services."
+                .to_string(),
+        ),
+        (false, false) => {}
     }
     lines.extend([
         "- Ask only for what you cannot work out, once: the address when none was given.".to_string(),
@@ -207,6 +266,28 @@ fn setup_section(actions: &[String], has: &impl Fn(&str) -> bool) -> Option<Stri
         "- Once the setup ran, say in a sentence or two what now exists and who is told, and exactly what was not created and why when a part failed.".to_string(),
     ]);
     Some(lines.join("\n"))
+}
+
+/// How a workflow is built from a conversation (`WORKFLOWS_SECTION`, #5945), said only where
+/// it can be: with `create_workflow` and the reads its draft is written with offered. Changing
+/// a workflow is not offered on this server.
+fn workflows_section(actions: &[String], has: &impl Fn(&str) -> bool) -> Option<String> {
+    let offered = actions.iter().any(|name| name == CREATE_WORKFLOW)
+        && has("find_workflow_components")
+        && has("check_workflow_draft");
+    offered.then(|| {
+        [
+            "## Workflows",
+            "",
+            "- Asked to build a workflow or an automation: find its trigger and steps with find_workflow_components, read each one's settings and outputs with componentIds, write the draft, and check it with check_workflow_draft. Then create_workflow. Do not describe the plan and wait to be told to go on: the approval card is that question.",
+            "- A later step reads an earlier one with {{local.components.<step id>.returnValues.<return value id>}}, and a record's field with {{local.components.<step id>.returnValues.model.<column>}}, which its select must name.",
+            "- A setting that takes the ID of a record of the project takes its ID. Read it with a query tool, or ask, rather than inventing one.",
+            "- Never ask for a password, API token or webhook URL in this conversation, and leave those settings out. Say which step's setting the user has to fill in, in the Builder.",
+            "- A new workflow starts turned off, and you cannot turn one on. Say so, and tell the user to read it in its Builder and use the Enabled switch.",
+            "- Changing a workflow that exists is not available on this OneUptime server: say so, and that they can change it themselves in its Builder.",
+        ]
+        .join("\n")
+    })
 }
 
 /// The fifth rule, in a run nobody is talking to (`ObservabilityChatSurface.AutonomousRun`).
@@ -644,14 +725,19 @@ pub fn build_system_prompt(inputs: &PromptInputs<'_>) -> String {
     let acts =
         inputs.permission_mode != PermissionMode::ReadOnly && !inputs.offered_actions.is_empty();
     let capability = if acts {
-        "On this OneUptime server, Ask AI reads, and can set up only what the actions offered here make."
+        "On this OneUptime server, Ask AI reads, and can set up or build only what the actions offered here make."
     } else {
         "On this OneUptime server, Ask AI only reads: it cannot change anything."
     };
     let setup = if acts {
-        setup_section(inputs.offered_actions, &has)
-            .map(|section| format!("{section}\n\n"))
-            .unwrap_or_default()
+        [
+            setup_section(inputs.offered_actions, &has),
+            workflows_section(inputs.offered_actions, &has),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|section| format!("{section}\n\n"))
+        .collect::<String>()
     } else {
         String::new()
     };
@@ -747,6 +833,89 @@ mod tests {
         assert!(read_only.contains("Ask to act, in the menu beside the box they type in"));
         assert!(!read_only.contains("## Setting things up"));
         assert!(read_only.contains("Ask AI only reads: it cannot change anything."));
+    }
+
+    #[test]
+    fn a_workflow_is_built_from_a_draft_its_reads_check() {
+        let reads = ["find_workflow_components", "check_workflow_draft"];
+        let text = prompt_in(
+            &reads,
+            None,
+            PermissionMode::AutoRun,
+            &["set_up_website_monitoring", "create_workflow"],
+        );
+        assert!(text.contains("5. You can take actions: build workflows (create_workflow), and set things up - a website or API monitor (set_up_website_monitoring)."), "{text}");
+        assert!(text.contains("## Workflows"));
+        assert!(text.contains("check it with check_workflow_draft. Then create_workflow."));
+        assert!(text.contains("changing code, or changing a workflow - is not available"));
+        assert!(text.contains("## Setting things up"));
+        let without_reads = prompt_in(
+            &[],
+            None,
+            PermissionMode::AskForApproval,
+            &["create_workflow"],
+        );
+        assert!(!without_reads.contains("## Workflows"));
+        assert!(!without_reads.contains("## Setting things up"));
+        assert!(
+            without_reads.contains("5. You can take actions: build workflows (create_workflow).")
+        );
+        let read_only = prompt_in(&reads, None, PermissionMode::ReadOnly, &[]);
+        assert!(!read_only.contains("## Workflows"));
+        assert!(read_only.contains("set up a monitor or build a workflow"));
+    }
+
+    #[test]
+    fn a_monitor_of_any_kind_is_offered_with_how_to_find_its_service() {
+        let text = prompt_in(
+            &["query_monitors", "query_telemetry_resources"],
+            None,
+            PermissionMode::AskForApproval,
+            &["set_up_website_monitoring", "set_up_monitor"],
+        );
+        assert!(text.contains(
+            "an SSL certificate, TCP port, ping, metric, or log monitor (set_up_monitor)"
+        ));
+        assert!(text.contains("\"monitor port 5432 on db.internal\""));
+        assert!(text.contains(
+            "query_monitors finds monitors by name, and query_telemetry_resources finds services."
+        ));
+        let without_monitor = prompt_in(
+            &["query_telemetry_resources"],
+            None,
+            PermissionMode::AskForApproval,
+            &["set_up_website_monitoring"],
+        );
+        assert!(!without_monitor.contains("finds services"));
+        assert!(!without_monitor.contains("db.internal"));
+        let slo = prompt_in(
+            &["query_telemetry_resources"],
+            None,
+            PermissionMode::AutoRun,
+            &["set_up_slo"],
+        );
+        assert!(
+            slo.contains("a Monitor Uptime, Request Success, or Request Latency SLO (set_up_slo)")
+        );
+        assert!(slo.contains("\"create a 99.9% SLO for Checkout\""));
+        assert!(slo.contains("query_telemetry_resources finds services."));
+        let page = prompt_in(
+            &[],
+            None,
+            PermissionMode::AskForApproval,
+            &["publish_status_page"],
+        );
+        assert!(page.contains("a public status page showing monitors (publish_status_page)"));
+        assert!(page.contains("\"publish a status page\""));
+        let service = prompt_in(
+            &["query_telemetry_resources"],
+            None,
+            PermissionMode::AskForApproval,
+            &["set_up_service_monitor"],
+        );
+        assert!(service.contains("one call for each: errors, slow_requests, exceptions, error_logs (set_up_service_monitor)"));
+        assert!(service.contains("\"monitor the checkout service\""));
+        assert!(service.contains("query_telemetry_resources finds services."));
     }
 
     #[test]

@@ -47,8 +47,8 @@ const FAILED: &str = "failed";
 
 /// Where each field of a change event may be found in its attributes, best first
 /// (`CHANGE_EVENT_FIELD_KEYS`, and `ChangeEventAttribute` for OneUptime's own).
-const VERSION_KEYS: &[&str] = &["service.version", "version", "release", "app.version"];
-const COMMIT_SHA_KEYS: &[&str] = &[
+pub(crate) const VERSION_KEYS: &[&str] = &["service.version", "version", "release", "app.version"];
+pub(crate) const COMMIT_SHA_KEYS: &[&str] = &[
     "vcs.ref.head.revision",
     "vcs.repository.ref.revision",
     "git.commit.sha",
@@ -60,6 +60,30 @@ const COMMIT_SHA_KEYS: &[&str] = &[
     "sha",
 ];
 const STATUS_KEYS: &[&str] = &["oneuptime.change.status"];
+/// The version a change replaced (`CHANGE_EVENT_FIELD_KEYS.previousVersion`).
+const PREVIOUS_VERSION_KEYS: &[&str] = &[
+    "oneuptime.change.previous_version",
+    "previous_version",
+    "previousVersion",
+];
+/// Where a change was made (`CHANGE_EVENT_FIELD_KEYS.environment`).
+const ENVIRONMENT_KEYS: &[&str] = &[
+    "deployment.environment.name",
+    "deployment.environment",
+    "environment",
+    "env",
+];
+/// Where a change came from (`ChangeEventAttribute.Source`).
+pub(crate) const SOURCE_KEYS: &[&str] = &["oneuptime.change.source"];
+/// The repository a change was built from (`CHANGE_EVENT_FIELD_KEYS.repositoryUrl`).
+pub(crate) const REPOSITORY_URL_KEYS: &[&str] = &[
+    "vcs.repository.url.full",
+    "repository.url",
+    "repository_url",
+    "repositoryUrl",
+    "repository",
+    "repo",
+];
 const KUBERNETES_CLUSTER_ID_KEYS: &[&str] = &["oneuptime.kubernetes.cluster.id"];
 const KUBERNETES_CLUSTER_NAME_KEYS: &[&str] = &["k8s.cluster.name"];
 const KUBERNETES_NAMESPACE_KEYS: &[&str] = &["k8s.namespace.name"];
@@ -71,7 +95,10 @@ const CLOUD_RESOURCE_ID_KEYS: &[&str] = &["cloud.resource_id"];
 /// (`ChangeEventFields`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ChangeFields {
+    pub source: Option<String>,
     pub version: Option<String>,
+    pub previous_version: Option<String>,
+    pub environment: Option<String>,
     pub commit_sha: Option<String>,
     pub status: Option<String>,
     pub kubernetes_cluster_id: Option<String>,
@@ -89,7 +116,7 @@ fn js_trim(text: &str) -> &str {
 
 /// The value of the first of `keys` the attributes hold one for (`firstValue`): a text,
 /// trimmed, or a finite number as text.
-fn first_value(attributes: &Map<String, Value>, keys: &[&str]) -> Option<String> {
+pub(crate) fn first_value(attributes: &Map<String, Value>, keys: &[&str]) -> Option<String> {
     keys.iter().find_map(|key| match attributes.get(*key)? {
         Value::String(text) => Some(js_trim(text))
             .filter(|text| !text.is_empty())
@@ -108,7 +135,10 @@ impl ChangeFields {
     pub fn read(attributes: &Map<String, Value>) -> Self {
         let read = |keys: &[&str]| first_value(attributes, keys);
         Self {
+            source: read(SOURCE_KEYS),
             version: read(VERSION_KEYS),
+            previous_version: read(PREVIOUS_VERSION_KEYS),
+            environment: read(ENVIRONMENT_KEYS),
             commit_sha: read(COMMIT_SHA_KEYS),
             status: read(STATUS_KEYS),
             kubernetes_cluster_id: read(KUBERNETES_CLUSTER_ID_KEYS),
@@ -127,7 +157,10 @@ impl ChangeFields {
                 mine.clone_from(theirs);
             }
         };
+        fill(&mut self.source, &other.source);
         fill(&mut self.version, &other.version);
+        fill(&mut self.previous_version, &other.previous_version);
+        fill(&mut self.environment, &other.environment);
         fill(&mut self.commit_sha, &other.commit_sha);
         fill(&mut self.status, &other.status);
         fill(

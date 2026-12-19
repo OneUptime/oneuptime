@@ -49,10 +49,10 @@ const SECTION_HEADING: &str = "# External MCP servers";
 /// (`EXTERNAL_MCP_SERVERS_OUT_OF_REACH_SECTION`).
 const OUT_OF_REACH: &str = "This project has MCP servers connected for OneUptime AI, but the person asking may not use them: their role does not let them read the project's External MCP Servers. If they ask about one, or for one of its tools, say so, and that a Project Admin can give their role that permission.";
 /// Why nothing is sent while Enable AI is off (`AI_MCP_CALLS_OFF_MESSAGE`).
-const AI_OFF: &str = "OneUptime AI is turned off for this project (Enable AI, under Project Settings → AI → AI Features), so nothing was sent to the MCP server. Turn Enable AI on to let OneUptime AI use its MCP servers again.";
+pub(crate) const AI_OFF: &str = "OneUptime AI is turned off for this project (Enable AI, under Project Settings → AI → AI Features), so nothing was sent to the MCP server. Turn Enable AI on to let OneUptime AI use its MCP servers again.";
 /// The same, when the switch could not be read: it fails closed
 /// (`AI_MCP_CALLS_UNCONFIRMED_MESSAGE`).
-const AI_UNCONFIRMED: &str = "OneUptime could not confirm that OneUptime AI is on for this project (Enable AI), so nothing was sent to the MCP server.";
+pub(crate) const AI_UNCONFIRMED: &str = "OneUptime could not confirm that OneUptime AI is on for this project (Enable AI), so nothing was sent to the MCP server.";
 
 /// What the projects' MCP servers are reached with.
 #[derive(Debug, Clone)]
@@ -335,6 +335,52 @@ fn read_result(result: &JsJson) -> (bool, String) {
             text
         },
     )
+}
+
+/// Calls `tool_name` of `server` as a fix's change or its undo does
+/// (`ExternalMcpServerConnection.callTool` and `readMcpToolResult`): with the arguments the
+/// tool's schema takes, when one is given; within the server's own call timeout, and no longer
+/// than `max_ms`; what it answered read as text, the server's sign-in kept out of it and held to
+/// `max_chars`. Whether the tool said it failed, and its text; an error when no answer came.
+pub(crate) async fn call_server_tool(
+    access: &ExternalMcpAccess,
+    server: &StoredMcpServer,
+    tool_name: &str,
+    arguments: &Map<String, Value>,
+    input_schema: Option<&JsJson>,
+    max_ms: Option<u64>,
+    max_chars: usize,
+) -> Result<(bool, String), String> {
+    let sent = match input_schema {
+        Some(schema) => arguments_taken(&to_value(schema), arguments),
+        None => arguments.clone(),
+    };
+    let sent = parse(&Value::Object(sent).to_string(), MAX_ANSWER_DEPTH)
+        .ok_or_else(|| "The arguments could not be read.".to_string())?;
+    let timeout_ms = read_tool_call_timeout_ms(server.tool_call_timeout_in_seconds.as_ref())
+        .unwrap_or(access.settings.timeouts.call_ms);
+    let timeout_ms = max_ms.map_or(timeout_ms, |max| timeout_ms.min(max)).max(1);
+    let (result, secrets) = call_tool(
+        access.store.as_ref(),
+        server,
+        &access.settings,
+        tool_name,
+        &sent,
+        timeout_ms,
+    )
+    .await?;
+    let (is_error, text) = read_result(&result);
+    Ok((is_error, redact_with(&text, &secrets, max_chars)))
+}
+
+/// The tools `server` offers now, as a fix's undo checks them before it calls one.
+pub(crate) async fn server_tools_now(
+    access: &ExternalMcpAccess,
+    server: &StoredMcpServer,
+) -> Result<Vec<McpToolDescription>, String> {
+    read_tools(access.store.as_ref(), server, &access.settings)
+        .await
+        .map(|list| list.tools)
 }
 
 impl McpRunToolkit {

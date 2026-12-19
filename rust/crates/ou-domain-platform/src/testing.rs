@@ -2066,6 +2066,31 @@ impl PlatformStore for TwinStore {
         }
     }
 
+    async fn hold_blocklist_feed_to_protections(
+        &self,
+        feed: SecurityBlocklistFeedRecord,
+    ) -> StoreResult<SecurityBlocklistFeedRecord> {
+        match &self.postgres {
+            Some(store) => store.hold_blocklist_feed_to_protections(feed).await,
+            None => self.memory.hold_blocklist_feed_to_protections(feed).await,
+        }
+    }
+
+    async fn list_automatic_protections(
+        &self,
+        project_id: &str,
+        props: &ou_db_pg::InteractionProps,
+    ) -> StoreResult<Option<Vec<crate::security_protected_addresses::ProtectedAddressGroup>>> {
+        match &self.postgres {
+            Some(store) => store.list_automatic_protections(project_id, props).await,
+            None => {
+                self.memory
+                    .list_automatic_protections(project_id, props)
+                    .await
+            }
+        }
+    }
+
     async fn upsert_blocklist_feed(&self, record: SecurityBlocklistFeedRecord) -> StoreResult<()> {
         match &self.postgres {
             Some(store) => store.upsert_blocklist_feed(record).await,

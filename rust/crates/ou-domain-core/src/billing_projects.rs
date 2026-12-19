@@ -31,6 +31,51 @@ use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 
+/// A project's plan, changed and written (`ProjectService.changePlan`,
+/// `changeMarketplaceBilledPlan`), as the Enterprise Edition's billing is told of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanChanged {
+    /// The project.
+    pub project_id: Uuid,
+    /// The plan it was on (`paymentProviderPlanId`), when it had one.
+    pub from_plan_id: Option<String>,
+    /// The plan it is on now.
+    pub to_plan_id: String,
+    /// The card subscriptions the change replaced and could not cancel: still open at the
+    /// payment provider, recorded against the project no more. None for a marketplace-billed
+    /// project, which has no card subscriptions.
+    pub subscription_ids_pending_cancellation: Vec<String>,
+}
+
+/// What the Enterprise Edition's billing does when a project's billing changes here (Node's
+/// `ProjectBillingHooks`, which `EnterpriseEdition.getProjectBillingHooks` gave
+/// `ProjectService`, and the billing work of `changePlan` itself, which only OneUptime Cloud
+/// does). Each is told after the change, and never fails it: what goes wrong is logged where it
+/// happens.
+#[async_trait]
+pub trait ProjectBillingHooks: Send + Sync {
+    /// A project's plan was changed, card-billed or marketplace-billed, and the new plan
+    /// written (the end of `changePlan` and `changeMarketplaceBilledPlan`): every server works
+    /// out its pay-as-you-go answer again (`PayAsYouGoBillingService.invalidate`), replaced
+    /// subscriptions that could not be cancelled are raised to the operator
+    /// (`alertOnSubscriptionsPendingCancellation`), the owners hear what a downgrade stopped
+    /// (`PlanDowngradeOwnerNotice.notifyIfStopped`), and the operator's Slack channel hears of
+    /// the change (`sendSubscriptionChangeWebhookSlackNotification`).
+    async fn after_plan_change(&self, change: &PlanChanged);
+
+    /// A project billed through the cloud marketplace `billing_marketplace` (as the project's
+    /// `billingMarketplace` names it) was moved to the plan `payment_provider_plan_id`
+    /// (`afterMarketplacePlanChange`): on Vercel the plan is the resource's billing plan, which
+    /// the team sees in its Vercel dashboard, and it follows. The other marketplaces bill the
+    /// new plan's per-user price from the next hourly usage report on.
+    async fn after_marketplace_plan_change(
+        &self,
+        project_id: Uuid,
+        billing_marketplace: &str,
+        payment_provider_plan_id: &str,
+    );
+}
+
 #[derive(Debug, Clone)]
 struct PlanChangeMeteredPlan {
     price: MeteredPlanPrice,
@@ -442,11 +487,13 @@ async fn perform_change_plan(
             "This project is already on that plan.".to_string(),
         ));
     }
+    // The plan it moves from, for the owners' notice of what the move stopped.
+    let from_plan_id = project.payment_provider_plan_id.clone();
+    let pid = Uuid::parse_str(project_id)
+        .map_err(|_| DomainError::BadData("Invalid project ID.".to_string()))?;
 
-    if project.billing_marketplace.is_some() {
+    if let Some(marketplace) = project.billing_marketplace.clone() {
         if let Some(pool) = state.store.pg_pool() {
-            let pid = Uuid::parse_str(project_id)
-                .map_err(|_| DomainError::BadData("Invalid project ID.".to_string()))?;
             sqlx::query(
                 r#"UPDATE "Project"
                    SET "paymentProviderPlanId" = $2,
@@ -466,6 +513,23 @@ async fn perform_change_plan(
             project.plan = new_plan_type;
             project.is_yearly = is_yearly;
             state.store.upsert_project(project).await?;
+        }
+        state.auth.forget_current_plan(project_id).await;
+        // What every plan change tells people, then the marketplace billing in the Enterprise
+        // Edition hears of it (Node's `changeMarketplaceBilledPlan`): on Vercel the resource's
+        // plan follows.
+        if let Some(hooks) = &state.project_billing_hooks {
+            hooks
+                .after_plan_change(&PlanChanged {
+                    project_id: pid,
+                    from_plan_id,
+                    to_plan_id: payment_provider_plan_id.to_string(),
+                    subscription_ids_pending_cancellation: Vec::new(),
+                })
+                .await;
+            hooks
+                .after_marketplace_plan_change(pid, &marketplace, payment_provider_plan_id)
+                .await;
         }
         return Ok(());
     }
@@ -509,8 +573,6 @@ async fn perform_change_plan(
     )
     .unwrap_or(1);
     let distinct_member_seats: u64 = if let Some(pool) = state.store.pg_pool() {
-        let pid = Uuid::parse_str(project_id)
-            .map_err(|_| DomainError::BadData("Invalid project ID.".to_string()))?;
         let count: i64 = sqlx::query_scalar(
             r#"SELECT COUNT(DISTINCT "userId")::bigint
                FROM "TeamMember"
@@ -547,67 +609,70 @@ async fn perform_change_plan(
         .trial_ends_at_ms
         .and_then(DateTime::<Utc>::from_timestamp_millis);
 
-    let (next_sub_id, next_metered_sub_id, next_status, next_trial_end_dt) = match provider
-        .change_plan_full(ChangePlanRequest {
-            project_id,
-            subscription_id,
-            metered_subscription_id: project.payment_provider_metered_subscription_id.as_deref(),
-            server_metered_plans: &metered_plans,
-            new_plan: target_plan,
-            quantity: preserved_seats,
-            is_yearly,
-            end_trial_at: existing_trial_end,
-            require_payment_method,
-        })
-        .await
-    {
-        Ok(outcome) => {
-            let status = if outcome.trial_ends_at.is_some_and(|dt| dt > Utc::now()) {
-                "trialing".to_string()
-            } else {
-                project
-                    .payment_provider_subscription_status
-                    .clone()
-                    .unwrap_or_else(|| "active".to_string())
-            };
-            (
-                outcome.subscription_id,
-                Some(outcome.metered_subscription_id),
-                status,
-                outcome.trial_ends_at,
-            )
-        }
-        Err(BillingError::NotEnabled) => {
-            let current_items = provider
-                .get_subscription_items(subscription_id)
-                .await
-                .map_err(billing_error_to_domain)?;
-            let updated = provider
-                .change_plan(subscription_id, &current_items, payment_provider_plan_id)
-                .await
-                .map_err(billing_error_to_domain)?;
-            if preserved_seats > 1 {
-                provider
-                    .change_quantity(&updated.id, preserved_seats, payment_provider_plan_id)
+    let (next_sub_id, next_metered_sub_id, next_status, next_trial_end_dt, pending_cancellation) =
+        match provider
+            .change_plan_full(ChangePlanRequest {
+                project_id,
+                subscription_id,
+                metered_subscription_id: project
+                    .payment_provider_metered_subscription_id
+                    .as_deref(),
+                server_metered_plans: &metered_plans,
+                new_plan: target_plan,
+                quantity: preserved_seats,
+                is_yearly,
+                end_trial_at: existing_trial_end,
+                require_payment_method,
+            })
+            .await
+        {
+            Ok(outcome) => {
+                let status = if outcome.trial_ends_at.is_some_and(|dt| dt > Utc::now()) {
+                    "trialing".to_string()
+                } else {
+                    project
+                        .payment_provider_subscription_status
+                        .clone()
+                        .unwrap_or_else(|| "active".to_string())
+                };
+                (
+                    outcome.subscription_id,
+                    Some(outcome.metered_subscription_id),
+                    status,
+                    outcome.trial_ends_at,
+                    outcome.subscription_ids_pending_cancellation,
+                )
+            }
+            Err(BillingError::NotEnabled) => {
+                let current_items = provider
+                    .get_subscription_items(subscription_id)
                     .await
                     .map_err(billing_error_to_domain)?;
+                let updated = provider
+                    .change_plan(subscription_id, &current_items, payment_provider_plan_id)
+                    .await
+                    .map_err(billing_error_to_domain)?;
+                if preserved_seats > 1 {
+                    provider
+                        .change_quantity(&updated.id, preserved_seats, payment_provider_plan_id)
+                        .await
+                        .map_err(billing_error_to_domain)?;
+                }
+                let trial_end_dt = updated
+                    .trial_end
+                    .and_then(|secs| Utc.timestamp_opt(secs, 0).single());
+                (
+                    updated.id,
+                    project.payment_provider_metered_subscription_id.clone(),
+                    updated.status,
+                    trial_end_dt,
+                    Vec::new(),
+                )
             }
-            let trial_end_dt = updated
-                .trial_end
-                .and_then(|secs| Utc.timestamp_opt(secs, 0).single());
-            (
-                updated.id,
-                project.payment_provider_metered_subscription_id.clone(),
-                updated.status,
-                trial_end_dt,
-            )
-        }
-        Err(err) => return Err(billing_error_to_domain(err)),
-    };
+            Err(err) => return Err(billing_error_to_domain(err)),
+        };
 
     if let Some(pool) = state.store.pg_pool() {
-        let pid = Uuid::parse_str(project_id)
-            .map_err(|_| DomainError::BadData("Invalid project ID.".to_string()))?;
         sqlx::query(
             r#"UPDATE "Project"
                SET "paymentProviderPlanId" = $2,
@@ -646,6 +711,19 @@ async fn perform_change_plan(
             project.trial_ends_at_ms = Some(trial_end.timestamp_millis());
         }
         state.store.upsert_project(project).await?;
+    }
+    // The new plan applies to this server's next request (`forgetCurrentPlan`), and what a
+    // plan change tells people is the Enterprise Edition's billing's to tell.
+    state.auth.forget_current_plan(project_id).await;
+    if let Some(hooks) = &state.project_billing_hooks {
+        hooks
+            .after_plan_change(&PlanChanged {
+                project_id: pid,
+                from_plan_id,
+                to_plan_id: payment_provider_plan_id.to_string(),
+                subscription_ids_pending_cancellation: pending_cancellation,
+            })
+            .await;
     }
     Ok(())
 }

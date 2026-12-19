@@ -925,3 +925,277 @@ async fn huntress_webhook_records_state_in_pg_handles_blocked_project_403_and_re
 
     Ok(())
 }
+
+/// A workflow's texts and calls are counted for OneUptime Health > Delivery as every SMS and
+/// call the server sends (#15398): on the server's account, for the workflow's project - sent,
+/// failed with Twilio's code, or failed with nothing to send through. Keys of this test's own
+/// in the Valkey every test shares, taken out after; nextest runs it in a process of its own.
+#[tokio::test]
+async fn a_workflow_s_texts_and_calls_are_counted_for_delivery() -> TestResult {
+    use ou_cache::{CacheBackend as _, ValkeyCacheBackend};
+    use ou_delivery_ledger::{
+        DeliveryChannel, DeliveryConfig, DeliveryLedger, LedgerRead, HOUR_MS,
+    };
+
+    let Some(url) = ou_testkit::service_url("OU_TEST_VALKEY_URL")? else {
+        return Ok(());
+    };
+    let valkey = Arc::new(ValkeyCacheBackend::connect(&url).await?);
+    let prefix = format!("ou-workflow-test:{}:", Uuid::new_v4());
+    let ledger = DeliveryLedger::new(Arc::clone(&valkey)).with_prefix(&prefix);
+    ou_delivery_ledger::install(ledger.clone());
+
+    let (twilio_base, _) = start_capture_server(r#"{"sid":"SM12345"}"#).await?;
+    // A Twilio that refuses every message to the number.
+    let refusing = Router::new().fallback(|| async {
+        (
+            StatusCode::BAD_REQUEST,
+            [(header::CONTENT_TYPE, "application/json")],
+            r#"{"code":21610,"message":"Attempt to send to unsubscribed recipient"}"#,
+        )
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let refusing_base = format!("http://{}", listener.local_addr()?);
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, refusing).await;
+    });
+    let twilio_of = |base: String| {
+        LiveIntegrationBackend::new().with_twilio_client(Arc::new(TwilioClient::new(
+            "AC123",
+            "tok",
+            "+15550001111",
+            Some(base),
+        )))
+    };
+    let project_id = Uuid::new_v4().to_string();
+    let sms = json_map(json!({ "to": "+15559990000", "message": "DB CPU high" }));
+    let call = json_map(json!({ "to": "+15559990000", "message": "Checkout incident" }));
+
+    let sent = twilio_of(twilio_base.clone())
+        .execute_integration("send-sms", &project_id, &sms)
+        .await?;
+    assert_eq!(sent["sid"], "SM12345");
+    twilio_of(twilio_base)
+        .execute_integration("make-call", &project_id, &call)
+        .await?;
+    assert!(twilio_of(refusing_base)
+        .execute_integration("send-sms", &project_id, &sms)
+        .await
+        .is_err());
+    assert!(LiveIntegrationBackend::new()
+        .execute_integration("make-call", &project_id, &call)
+        .await
+        .is_err());
+
+    // Once the four are in, a moment in which another would have come: none is waited for.
+    for _ in 0..50 {
+        let read = ledger.read(Utc::now()).await?;
+        if read.hours.iter().map(|count| count.count).sum::<u64>() >= 4 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let read: LedgerRead = ledger.read(Utc::now()).await?;
+    let hour = Utc::now().timestamp_millis().div_euclid(HOUR_MS) * HOUR_MS;
+    for hour in [hour - HOUR_MS, hour] {
+        valkey.delete(&ledger.minutes_key(hour)).await?;
+        valkey.delete(&ledger.hours_key(hour)).await?;
+    }
+    for channel in [DeliveryChannel::Sms, DeliveryChannel::Call] {
+        for config in DeliveryConfig::ALL {
+            valkey
+                .delete(&ledger.failed_projects_key(channel, config))
+                .await?;
+        }
+    }
+    let mut counted: Vec<(String, u64)> = read
+        .hours
+        .iter()
+        .map(|count| (count.key.to_field(), count.count))
+        .collect();
+    counted.sort();
+    assert_eq!(
+        counted,
+        vec![
+            ("call|server|0|failed|".to_string(), 1),
+            ("call|server|0|sent|".to_string(), 1),
+            ("sms|server|0|failed|twilio:21610".to_string(), 1),
+            ("sms|server|0|sent|".to_string(), 1),
+        ]
+    );
+    Ok(())
+}
+
+/// A workflow's texts and calls are held to its project as every message the server sends for
+/// one (#15518): none for a project a master admin blocked, none while the project has SMS or
+/// calls off, none its balance cannot pay for where the server bills - each counted as not sent
+/// and failing the step with why - and one that went out paid from the balance: every segment of
+/// a text, a minute of a call.
+#[tokio::test]
+async fn a_workflow_s_texts_and_calls_are_held_to_its_project_and_paid_for() -> TestResult {
+    use ou_cache::{CacheBackend as _, ValkeyCacheBackend};
+    use ou_delivery_ledger::{DeliveryChannel, DeliveryConfig, DeliveryLedger, HOUR_MS};
+    use ou_notifications::email_store::PgEmailStore;
+    use ou_notifications::project_messaging::{MessagingCostConfig, ProjectSendChecks};
+
+    let Some(url) = ou_testkit::service_url("OU_TEST_VALKEY_URL")? else {
+        return Ok(());
+    };
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let valkey = Arc::new(ValkeyCacheBackend::connect(&url).await?);
+    let prefix = format!("ou-workflow-test:{}:", Uuid::new_v4());
+    let ledger = DeliveryLedger::new(Arc::clone(&valkey)).with_prefix(&prefix);
+    ou_delivery_ledger::install(ledger.clone());
+
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let checks = Arc::new(ProjectSendChecks::new(
+        pool.clone(),
+        Arc::new(PgEmailStore::new(service)),
+        true,
+        MessagingCostConfig {
+            sms_default_cents: 5,
+            call_default_cents_per_min: 7,
+            ..MessagingCostConfig::default()
+        },
+    ));
+    let (twilio_base, twilio_requests) = start_capture_server(r#"{"sid":"SM12345"}"#).await?;
+    let backend = LiveIntegrationBackend::new()
+        .with_twilio_client(Arc::new(TwilioClient::new(
+            "AC123",
+            "tok",
+            "+15550001111",
+            Some(twilio_base),
+        )))
+        .with_project_send_checks(checks);
+    let project = |blocked: bool, channels_on: bool, balance: i32| {
+        let pool = pool.clone();
+        async move {
+            let id = Uuid::new_v4().to_string();
+            sqlx::query(
+                r#"INSERT INTO "Project" ("_id", "name", "slug", "isBlocked",
+                       "enableSmsNotifications", "enableCallNotifications",
+                       "smsOrCallCurrentBalanceInUSDCents", "version")
+                   VALUES ($1::uuid, 'Acme', $1, $2, $3, $3, $4, 1)"#,
+            )
+            .bind(&id)
+            .bind(blocked)
+            .bind(channels_on)
+            .bind(balance)
+            .execute(&pool)
+            .await
+            .map(|_| id)
+        }
+    };
+    let balance_of = |id: String| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, i32>(
+                r#"SELECT "smsOrCallCurrentBalanceInUSDCents" FROM "Project" WHERE "_id" = $1::uuid"#,
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+        }
+    };
+    let sms = json_map(json!({ "to": "+15559990000", "message": "a".repeat(161) }));
+    let call = json_map(json!({ "to": "+15559990000", "message": "Checkout incident" }));
+    let refusal = |result: Result<Value, ou_workflow::WorkflowError>| match result {
+        Ok(answer) => format!("sent: {answer}"),
+        Err(error) => error.to_string(),
+    };
+
+    let blocked = project(true, true, 100).await?;
+    let blocked_words = "This project has been blocked. Please contact your administrator.";
+    assert!(refusal(
+        backend
+            .execute_integration("send-sms", &blocked, &sms)
+            .await
+    )
+    .contains(&format!("SMS not sent: {blocked_words}")));
+    assert!(refusal(
+        backend
+            .execute_integration("make-call", &blocked, &call)
+            .await
+    )
+    .contains(&format!("Call not sent: {blocked_words}")));
+    let off = project(false, false, 100).await?;
+    assert!(
+        refusal(backend.execute_integration("send-sms", &off, &sms).await)
+            .contains("SMS not sent: SMS notifications are not enabled for this project.")
+    );
+    assert!(
+        refusal(backend.execute_integration("make-call", &off, &call).await)
+            .contains("Call not placed: Call notifications are not enabled for this project.")
+    );
+    let empty = project(false, true, 0).await?;
+    assert!(
+        refusal(backend.execute_integration("send-sms", &empty, &sms).await)
+            .contains("SMS not sent: Cannot send SMS because of low balance.")
+    );
+    assert!(refusal(
+        backend
+            .execute_integration("make-call", &empty, &call)
+            .await
+    )
+    .contains("Call not placed: Cannot make a call because of low balance."));
+    assert!(twilio_requests.lock().is_empty(), "nothing went out");
+    assert_eq!(balance_of(blocked).await?, 100);
+    assert_eq!(balance_of(off).await?, 100);
+
+    let paying = project(false, true, 100).await?;
+    let sent = backend
+        .execute_integration("send-sms", &paying, &sms)
+        .await?;
+    assert_eq!(sent["sid"], "SM12345");
+    // 161 characters: two segments, at 5 cents each.
+    assert_eq!(balance_of(paying.clone()).await?, 90);
+    backend
+        .execute_integration("make-call", &paying, &call)
+        .await?;
+    assert_eq!(balance_of(paying).await?, 83);
+    assert_eq!(twilio_requests.lock().len(), 2);
+
+    for _ in 0..50 {
+        let read = ledger.read(Utc::now()).await?;
+        if read.hours.iter().map(|count| count.count).sum::<u64>() >= 8 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let read = ledger.read(Utc::now()).await?;
+    let hour = Utc::now().timestamp_millis().div_euclid(HOUR_MS) * HOUR_MS;
+    for hour in [hour - HOUR_MS, hour] {
+        valkey.delete(&ledger.minutes_key(hour)).await?;
+        valkey.delete(&ledger.hours_key(hour)).await?;
+    }
+    for channel in [DeliveryChannel::Sms, DeliveryChannel::Call] {
+        for config in DeliveryConfig::ALL {
+            valkey
+                .delete(&ledger.failed_projects_key(channel, config))
+                .await?;
+        }
+    }
+    let mut counted: Vec<(String, u64)> = read
+        .hours
+        .iter()
+        .map(|count| (count.key.to_field(), count.count))
+        .collect();
+    counted.sort();
+    assert_eq!(
+        counted,
+        vec![
+            ("call|server|0|not_sent|".to_string(), 3),
+            ("call|server|0|sent|".to_string(), 1),
+            ("sms|server|0|not_sent|".to_string(), 3),
+            ("sms|server|0|sent|".to_string(), 1),
+        ]
+    );
+    Ok(())
+}

@@ -7,8 +7,13 @@
 mod common;
 
 use async_trait::async_trait;
+use aws_lc_rs::encoding::{AsDer as _, Pkcs8V1Der};
+use aws_lc_rs::rsa::KeySize;
+use aws_lc_rs::signature::RsaKeyPair;
 use axum::http::{Method, StatusCode};
 use axum::Router;
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
 use common::{member_headers, platform_parts, router, send, send_json, HttpResponse, TestResult};
 use ou_cache::LocalCacheBackend;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
@@ -155,6 +160,23 @@ impl Server {
         )
         .await
     }
+}
+
+/// A Google Cloud service account's key file, as a person pastes it.
+fn service_account_json() -> TestResult<String> {
+    let pair = RsaKeyPair::generate(KeySize::Rsa2048)?;
+    let der: Pkcs8V1Der<'_> = pair.as_der()?;
+    let private_key = format!(
+        "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+        STANDARD.encode(der.as_ref())
+    );
+    Ok(json!({
+        "type": "service_account",
+        "client_email": "importer@example-project.iam.gserviceaccount.com",
+        "private_key": private_key,
+        "token_uri": "https://oauth2.googleapis.com/token",
+    })
+    .to_string())
 }
 
 /// The answer to a test the server took: `isSuccessful` and `message`.
@@ -343,6 +365,13 @@ async fn settings_never_saved_are_tested_as_a_save_would_check_them_and_a_refusa
     let admin = member_headers(&user, &project, "ProjectAdmin");
     let splunk = |config: Value, secrets: Value| json!({ "provider": "splunk", "config": config, "secrets": secrets });
     let hec = json!({ "hecUrl": "https://splunk.example.com:8088" });
+    let secops = |key: &str| {
+        json!({
+            "provider": "google-secops",
+            "config": { "region": "us", "instanceResourceName": "projects/p/locations/us/instances/i" },
+            "secrets": { "serviceAccountJson": key },
+        })
+    };
 
     let response = server
         .test_as(
@@ -403,13 +432,13 @@ async fn settings_never_saved_are_tested_as_a_save_would_check_them_and_a_refusa
             ),
             "HEC URL must start with https://: the HEC token travels with every request.",
         ),
-        // Not sent to yet, and said so rather than tested.
+        // Held to Google SecOps's rules, then said not to be sent to yet rather than tested.
         (
-            json!({
-                "provider": "google-secops",
-                "config": { "region": "us", "instanceResourceName": "projects/p/locations/us/instances/i" },
-                "secrets": { "serviceAccountJson": "{\"client_email\":\"a@b.c\"}" },
-            }),
+            secops("{\"client_email\":\"a@b.c\"}"),
+            "Service account JSON must contain client_email and private_key as strings.",
+        ),
+        (
+            secops(&service_account_json()?),
             "Security events are not sent to Google SecOps by this OneUptime server yet.",
         ),
     ] {

@@ -41,7 +41,9 @@ use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::{CacheBackend, DistributedLock, LocalCacheBackend};
 use ou_config::{EnvSource, FreePlanLimits};
 use ou_db_pg::{AuditEmitter, HookRegistryError, PgHookRegistry};
+use ou_domain_core::billing_projects::ProjectBillingHooks as CoreProjectBillingHooks;
 use ou_frontend_host::spa::ProductBranding;
+use ou_notifications::slack::SlackClient;
 use ou_workers::catalog::DomainExecutorRegistry;
 use ou_workers::ExecutorDeps;
 use parking_lot::RwLock;
@@ -51,8 +53,10 @@ use crate::backup_api::build_pg_backup_router;
 use crate::billing::StripeBillingProvider;
 use crate::billing_hooks::{
     register_billing_model_hooks, BillingHookRuntime, BillingHookRuntimeCell,
+    MarketplacePlanChanges, PlanChangeNoticeSettings, VercelHookAccess,
 };
 use crate::caller::EeAuth;
+use crate::cloud_marketplace_adapters::{CloudMarketplaceAdapters, CloudMarketplaceSettings};
 use crate::governance::validate_branding_image_data_url;
 use crate::help_and_support::BrandingImageKind;
 use crate::license::{
@@ -61,6 +65,7 @@ use crate::license::{
 use crate::license_hooks::{
     register_model_hooks_with_marketing, LicenseMarketingSinkCell, PgMarketingEventSink,
 };
+use crate::marketplace_api::{marketplace_http_client, MARKETPLACE_HTTP_TIMEOUT};
 use crate::pg_billing::{
     build_pg_billing_router, subscription_plans_from_env, BillingMailer, EnterpriseBillingProvider,
     NotificationBillingMailer, PgBillingApiState, PgBillingStore,
@@ -84,6 +89,7 @@ use crate::pg_scim::{
     PgScimApiState, PgScimStore,
 };
 use crate::session_length::{PgSessionLengthStore, SessionLengthArea, SessionLengthProvider};
+use crate::vercel_marketplace_api::VercelMarketplaceApi;
 use crate::vercel_marketplace_provider::{build_vercel_marketplace_router, VercelProvider};
 use crate::workers::{register_enterprise_worker_jobs, EnterpriseJobContext};
 use crate::{EnterpriseAreaHook, EnterpriseAreaRunner, FaultIsolatedReport, ENTERPRISE_AREAS};
@@ -527,10 +533,38 @@ impl OneUptimeEnterprise {
             cache,
             semaphore,
             plans: subscription_plans_from_env(env),
+            marketplace_adapters: Arc::new(CloudMarketplaceAdapters::from_settings(
+                &CloudMarketplaceSettings::from_env(env),
+            )),
+            // A Vercel resource whose project is deleted is deleted on Vercel with its
+            // installation's token, as Node did whenever billing is on.
+            vercel: Some(Arc::new(VercelHookAccess {
+                api: VercelMarketplaceApi::new(marketplace_http_client(MARKETPLACE_HTTP_TIMEOUT)),
+                encryption_secret: env.encryption_secret_or_default(),
+                previous_encryption_secret: env.previous_encryption_secret(),
+            })),
         });
         // The app's model hooks say what is wrong with these settings.
         self.billing_hook_runtime
             .set_free_plan_limits(FreePlanLimits::from_env(env, &mut Vec::new()));
+        // A plan change's owners are emailed and its operator's Slack channel told.
+        let public_url = public_url_from_env(env);
+        self.billing_hook_runtime
+            .set_plan_change_notices(PlanChangeNoticeSettings {
+                mailer: Some(Arc::new(NotificationBillingMailer::from_env(
+                    datastores.postgres.clone(),
+                    env,
+                    datastores
+                        .cache
+                        .as_ref()
+                        .map(|c| Arc::clone(c) as Arc<dyn CacheBackend>),
+                    &public_url,
+                ))),
+                dashboard_url: format!("{public_url}/dashboard"),
+                operator_slack_webhook: env
+                    .get_non_empty("NOTIFICATION_SLACK_WEBHOOK_ON_SUBSCRIPTION_UPDATE"),
+                slack: SlackClient::default(),
+            });
     }
 }
 
@@ -756,7 +790,9 @@ impl EnterpriseModule for OneUptimeEnterprise {
                             Some(cache) => Arc::clone(cache) as Arc<dyn CacheBackend>,
                             None => Arc::new(LocalCacheBackend::new(64)),
                         },
-                    );
+                    )
+                    // A resource's status page is made as one made in the Dashboard is.
+                    .with_records(context.database.service());
                     build_pg_cloud_marketplace_api_router(
                         Arc::clone(&marketplace_state),
                         auth.clone(),
@@ -820,6 +856,12 @@ impl EnterpriseModule for OneUptimeEnterprise {
     ) -> Option<Arc<dyn BillingProvider>> {
         self.update_billing_hook_runtime(context.env, context.datastores);
         self.stripe_for(context.env, context.datastores)
+    }
+
+    fn project_billing_hooks(&self) -> Option<Arc<dyn CoreProjectBillingHooks>> {
+        Some(Arc::new(MarketplacePlanChanges::new(Arc::clone(
+            &self.billing_hook_runtime,
+        ))))
     }
 
     async fn help_and_support_settings(&self) -> Result<Option<Value>, EnterpriseError> {

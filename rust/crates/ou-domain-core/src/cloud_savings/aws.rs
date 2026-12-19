@@ -322,6 +322,8 @@ struct Query<'a> {
     step: &'a str,
     /// Whether sending it again after a failure for now cannot do its work twice.
     safe_to_repeat: bool,
+    /// Where it is sent, when not the service's own host in the Region: IAM's global one.
+    url: Option<&'a str>,
 }
 
 async fn send(
@@ -329,7 +331,10 @@ async fn send(
     query: &Query<'_>,
     fields: &[(&str, String)],
 ) -> Result<String, CloudError> {
-    let url = clouds.endpoints.aws(query.service, query.region);
+    let url = query.url.map_or_else(
+        || clouds.endpoints.aws(query.service, query.region),
+        str::to_string,
+    );
     let body = form_encode(fields);
     let secrets: Vec<&str> = std::iter::once(query.keys.secret_access_key.as_str())
         .chain(query.keys.session_token.as_deref())
@@ -388,6 +393,32 @@ async fn send(
     }
 }
 
+/// One read-only call of an AWS query API at `url`, from a read's budget (Node's
+/// `sendAwsRequest` with a form body): its XML answer. A try AWS asks to slow down for, or
+/// that fails for now, is sent again.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn read_query(
+    clouds: &Clouds,
+    keys: &AwsKeys,
+    url: &str,
+    service: &str,
+    region: &str,
+    step: &str,
+    fields: &[(&str, String)],
+    budget: &crate::cloud_costs::records::ReadBudget,
+) -> Result<String, crate::cloud_costs::records::ReadError> {
+    budget.spend()?;
+    let query = Query {
+        keys,
+        service,
+        region,
+        step,
+        safe_to_repeat: true,
+        url: Some(url),
+    };
+    Ok(send(clouds, &query, fields).await?)
+}
+
 /// Who a key is on AWS (Node's `AwsCallerIdentity`): its account, and its ARN.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AwsCallerIdentity {
@@ -426,6 +457,7 @@ pub async fn caller_identity(
             service: "sts",
             region,
             step: "sign-in check",
+            url: None,
             safe_to_repeat: true,
         },
         &[
@@ -613,6 +645,7 @@ async fn request_role_session(
             region,
             step,
             // A sign-in hands out a session and changes nothing.
+            url: None,
             safe_to_repeat: true,
         },
         &fields,
@@ -799,6 +832,7 @@ async fn query(
             service,
             region: &call.region,
             step,
+            url: None,
             safe_to_repeat,
         },
         &all,

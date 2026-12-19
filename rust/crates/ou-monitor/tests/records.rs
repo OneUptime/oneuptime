@@ -28,8 +28,9 @@ use ou_monitor::evaluator::{
 };
 use ou_monitor::record_text::MonitorIdentity;
 use ou_monitor::records::{
-    criteria_of_steps, should_close, AutoResolveTemplates, DependencySuppression, MonitorRecords,
-    OpenRecord, Opening, ProjectStates, RecordKind, RecordsError, Resolving, StateRow,
+    criteria_of_steps, should_close, AutoResolveTemplates, DependencySuppression,
+    MonitorRecordResources, MonitorRecords, OpenRecord, Opening, ProjectStates, RecordKind,
+    RecordsError, Resolving, StateRow,
 };
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -825,6 +826,7 @@ async fn opens_and_resolves_records_as_node_does() -> TestResult {
         assert_eq!(json!(errors), scenario["errors"], "{name}");
         let mut opened = Vec::new();
         if let Some(met) = met {
+            let resources = MonitorRecordResources::for_evaluation(None);
             let opening = Opening {
                 monitor: &identity,
                 monitor_id,
@@ -832,6 +834,7 @@ async fn opens_and_resolves_records_as_node_does() -> TestResult {
                 criteria: node.criteria(met)?,
                 root_cause,
                 check: &scenario["check"],
+                resources: &resources,
             };
             for (kind, open) in [RecordKind::Incident, RecordKind::Alert]
                 .into_iter()
@@ -1329,6 +1332,7 @@ async fn the_switches_turn_automatic_records_off_as_node_reads_them() -> TestRes
     .await?;
     let stand_ins = StandIns::new(&pool);
     let identity = node.identity()?;
+    let resources = MonitorRecordResources::for_evaluation(None);
     let opening = Opening {
         monitor: &identity,
         monitor_id,
@@ -1336,6 +1340,7 @@ async fn the_switches_turn_automatic_records_off_as_node_reads_them() -> TestRes
         criteria: node.criteria_named("cOff")?,
         root_cause: "Root cause",
         check: &base["check"],
+        resources: &resources,
     };
     let none = DependencySuppression::default();
     for (switch, value, incidents, alerts) in [
@@ -1515,6 +1520,7 @@ async fn what_node_cannot_open_is_skipped_and_said_as_node_says_it() -> TestResu
         name: Some(String::new()),
         ..node.identity()?
     };
+    let resources = MonitorRecordResources::for_evaluation(None);
     let unnamed = Opening {
         monitor: &identity,
         monitor_id,
@@ -1522,6 +1528,7 @@ async fn what_node_cannot_open_is_skipped_and_said_as_node_says_it() -> TestResu
         criteria: unnamed.as_object().ok_or("a criteria")?,
         root_cause: "Root cause",
         check: &base["check"],
+        resources: &resources,
     };
     let numbered = Opening {
         criteria: numbered.as_object().ok_or("a criteria")?,
@@ -1776,6 +1783,7 @@ async fn monitor_opened_incidents_and_alerts_schedule_real_on_call_policy_execut
     let records = records_on(&pool, &stand_ins, &EnvSource::new())?;
     let criteria = node.criteria_named("cOff")?;
     let identity = node.identity()?;
+    let resources = MonitorRecordResources::for_evaluation(None);
     let opening = Opening {
         monitor: &identity,
         monitor_id,
@@ -1783,6 +1791,7 @@ async fn monitor_opened_incidents_and_alerts_schedule_real_on_call_policy_execut
         criteria,
         root_cause: "Monitor offline",
         check: &scenario["check"],
+        resources: &resources,
     };
 
     let incidents = records
@@ -1953,6 +1962,7 @@ async fn an_on_call_policy_run_that_could_not_start_is_counted() -> TestResult {
     let stand_ins = StandIns::new(&pool);
     let records = records_on(&pool, &stand_ins, &EnvSource::new())?;
     let identity = node.identity()?;
+    let resources = MonitorRecordResources::for_evaluation(None);
     let opening = Opening {
         monitor: &identity,
         monitor_id,
@@ -1960,6 +1970,7 @@ async fn an_on_call_policy_run_that_could_not_start_is_counted() -> TestResult {
         criteria: node.criteria_named("cOff")?,
         root_cause: "Monitor offline",
         check: &scenario["check"],
+        resources: &resources,
     };
     let incidents = records
         .open_for_criteria(
@@ -2007,5 +2018,174 @@ async fn an_on_call_policy_run_that_could_not_start_is_counted() -> TestResult {
         valkey.delete(&ledger.hours_key(hour)).await?;
     }
     assert_eq!(i64::try_from(counted)?, paged);
+    Ok(())
+}
+
+/// One `OpenStackResource` row of the monitor's project, in `RegionOne`.
+async fn seed_open_stack_row(
+    pool: &PgPool,
+    project_id: Uuid,
+    cloud_id: Uuid,
+    kind: &str,
+    external_id: &str,
+    hypervisor: Option<&str>,
+    project: Option<&str>,
+) -> TestResult {
+    sqlx::query(
+        r#"INSERT INTO "OpenStackResource"
+           ("_id", "version", "projectId", "openStackCloudId", "kind", "externalId", "name",
+            "regionName", "hypervisorName", "openStackProjectId", "facts", "lastSeenAt")
+           VALUES ($1, 1, $2, $3, $4, $5, $6, 'RegionOne', $7, $8, '{}'::jsonb, NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(cloud_id)
+    .bind(kind)
+    .bind(external_id)
+    .bind(match kind {
+        "Project" => "web",
+        _ => hypervisor.unwrap_or(external_id),
+    })
+    .bind(hypervisor)
+    .bind(project)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_incident_on_an_openstack_hypervisor_hands_over_who_its_notices_tell() -> TestResult {
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let node = Node::load()?;
+    let scenario = node.scenario("offline-opens")?;
+    seed_project(&pool, &node, scenario).await?;
+    let monitor_id = node.monitor_id()?;
+    let project_id = node.project_id()?;
+    seed_monitor(
+        &pool,
+        &node,
+        monitor_id,
+        "Hypervisors",
+        node.steps(),
+        node.id("online")?,
+    )
+    .await?;
+    // An OpenStack cloud of the project, a host of it where web runs an instance, and web's
+    // address turned on, its preview seen.
+    let cloud_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "OpenStackCloud" ("_id", "projectId", "name", "slug", "otelCollectorStatus", "version")
+           VALUES ($1, $2, 'east', $3, 'connected', 1)"#,
+    )
+    .bind(cloud_id)
+    .bind(project_id)
+    .bind(format!("c-{}", cloud_id.simple()))
+    .execute(&pool)
+    .await?;
+    seed_open_stack_row(
+        &pool,
+        project_id,
+        cloud_id,
+        "Hypervisor",
+        "RegionOne/compute-1",
+        Some("compute-1"),
+        None,
+    )
+    .await?;
+    seed_open_stack_row(
+        &pool,
+        project_id,
+        cloud_id,
+        "Instance",
+        "vm-1",
+        Some("compute-1"),
+        Some("p1"),
+    )
+    .await?;
+    seed_open_stack_row(&pool, project_id, cloud_id, "Project", "p1", None, None).await?;
+    let notice_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "OpenStackProjectNotice"
+           ("_id", "version", "projectId", "openStackCloudId", "openStackProjectId", "email",
+            "isEnabled", "previewedRecipient", "previewSeenAt")
+           VALUES ($1, 1, $2, $3, 'p1', 'ops@example.com', TRUE, 'email:ops@example.com', NOW())"#,
+    )
+    .bind(notice_id)
+    .bind(project_id)
+    .bind(cloud_id)
+    .execute(&pool)
+    .await?;
+
+    let stand_ins = StandIns::new(&pool);
+    let records = records_on(&pool, &stand_ins, &EnvSource::new())?;
+    let criteria = node.criteria_named("cOff")?;
+    let identity = node.identity()?;
+    let resources = MonitorRecordResources::for_evaluation(None);
+    let opening = Opening {
+        monitor: &identity,
+        monitor_id,
+        project_id,
+        criteria,
+        root_cause: "compute-1 stopped reporting",
+        check: &scenario["check"],
+        resources: &resources,
+    };
+    let labels: Map<String, Value> = json!({
+        "resource.openstack.cloud.name": "east",
+        "openstack.region.name": "RegionOne",
+        "hostname": "compute-1",
+    })
+    .as_object()
+    .cloned()
+    .unwrap_or_default();
+    let none = DependencySuppression::default();
+    for kind in [RecordKind::Incident, RecordKind::Alert] {
+        let opened = records
+            .open_for_criteria_with_series(
+                kind,
+                opening,
+                &[],
+                &none,
+                Some("compute-1"),
+                Some(&labels),
+                None,
+            )
+            .await;
+        assert!(!opened.is_empty(), "the monitor opens its {kind:?}");
+    }
+
+    // The incident's create carries who is to be told, for its first steps to write down.
+    let incident = stand_ins.handed("Incident");
+    let handed = incident.last().ok_or("the incident's create")?;
+    let notices = &handed.misc["monitorCreateAdditions"]["openStackNotices"];
+    assert_eq!(notices["openStackCloudId"], json!(cloud_id.to_string()));
+    assert_eq!(notices["partKey"], json!("host:RegionOne/compute-1"));
+    assert_eq!(
+        notices["told"][0]["openStackProjectNoticeId"],
+        json!(notice_id.to_string())
+    );
+    assert_eq!(notices["told"][0]["openStackProjectId"], json!("p1"));
+    assert_eq!(
+        notices["told"][0]["facts"]["partWords"],
+        json!("A compute host")
+    );
+    assert_eq!(
+        notices["told"][0]["facts"]["holdings"],
+        json!({ "instanceCount": 1 })
+    );
+    assert_eq!(
+        notices["line"],
+        json!("**OpenStack project notices:**\n\n- Will tell web: 1 recipient.")
+    );
+    assert_eq!(
+        handed.misc["monitorCreateAdditions"]["monitorName"],
+        json!(identity.name)
+    );
+    // An alert tells no project: only an incident does.
+    let alert = stand_ins.handed("Alert");
+    let handed = alert.last().ok_or("the alert's create")?;
+    assert_eq!(handed.misc.get("monitorCreateAdditions"), None);
     Ok(())
 }

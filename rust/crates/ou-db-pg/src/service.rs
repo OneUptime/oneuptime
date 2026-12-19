@@ -39,6 +39,7 @@ use crate::record_privacy::{
 };
 use crate::related_columns::filter_conditions;
 use crate::relation_id;
+use crate::rule_emptied_limits;
 use crate::session_audit::SessionAuditEvent;
 use crate::table_permission::column_write_refusal;
 use crate::unique_constraints::{
@@ -1005,6 +1006,32 @@ pub trait AuditEmitter: Send + Sync {
     /// (`AuditLogService.recordSignInSettingsCleared`). Nowhere, unless an edition with an audit
     /// log says where.
     async fn record_sign_in_settings_cleared(&self, _events: &[SignInSettingsClearedAudit]) {}
+
+    /// Records an Update a write OneUptime made for a person round the database's hooks - a
+    /// merge of exceptions, written with raw SQL - once it has committed (Node's
+    /// `AuditLogService.recordUpdate`): each column `after` holds, from its value in `before` to
+    /// its value in `after`. The `include_columns` are recorded even where the model's audit
+    /// configuration leaves them out because only OneUptime writes them; every other column of
+    /// the model stays as it is configured. Never fails: an entry that cannot be written is
+    /// logged. An emitter that keeps no columns records the event alone.
+    async fn record_update(&self, update: AuditUpdate) {
+        self.emit_audit(update.event).await;
+    }
+}
+
+/// An Update a write round the database's hooks made, as [`AuditEmitter::record_update`] records
+/// it (Node's `recordUpdate` data).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AuditUpdate {
+    /// The record, who changed it, and how.
+    pub event: AuditEvent,
+    /// The columns it changed, as they were.
+    pub before: Map<String, Value>,
+    /// The same columns, as they are now.
+    pub after: Map<String, Value>,
+    /// The columns recorded even where the model's audit configuration leaves them out
+    /// (`includeColumns`).
+    pub include_columns: Vec<String>,
 }
 
 /// In-memory audit emitter useful for unit/integration tests.
@@ -1012,6 +1039,7 @@ pub trait AuditEmitter: Send + Sync {
 pub struct RecordingAuditEmitter {
     events: Mutex<Vec<AuditEvent>>,
     session_events: Mutex<Vec<SessionAuditEvent>>,
+    updates: Mutex<Vec<AuditUpdate>>,
 }
 
 impl RecordingAuditEmitter {
@@ -1024,6 +1052,11 @@ impl RecordingAuditEmitter {
     pub fn session_events(&self) -> Vec<SessionAuditEvent> {
         self.session_events.lock().clone()
     }
+
+    /// Returns a snapshot of every Update recorded with its columns.
+    pub fn updates(&self) -> Vec<AuditUpdate> {
+        self.updates.lock().clone()
+    }
 }
 
 #[async_trait]
@@ -1034,6 +1067,10 @@ impl AuditEmitter for RecordingAuditEmitter {
 
     async fn record_session_events(&self, events: Vec<SessionAuditEvent>) {
         self.session_events.lock().extend(events);
+    }
+
+    async fn record_update(&self, update: AuditUpdate) {
+        self.updates.lock().push(update);
     }
 }
 
@@ -1723,7 +1760,7 @@ impl sqlx::Encode<'_, sqlx::Postgres> for UntypedNull {
     }
 }
 
-fn bind_sqlx_params<'q>(
+pub(crate) fn bind_sqlx_params<'q>(
     mut q: sqlx::query::Query<'q, sqlx::Postgres, sqlx::postgres::PgArguments>,
     params: &'q [SqlParam],
 ) -> sqlx::query::Query<'q, sqlx::Postgres, sqlx::postgres::PgArguments> {
@@ -1786,6 +1823,13 @@ fn normalize_bytea_base64_for_hooks(table: &PgTableDescriptor, row: &mut PgRow) 
 /// Normalizes any remaining valid string values on `bytea` columns (such as `""` or base64 written
 /// by a hook) into Node's `JSONFunctions` `Buffer` wire form right before storage so the returned
 /// record matches what Postgres reads back (#14303).
+/// Whether `data` switches on a rule some list limits (`isEnabled: true` on a rule kind with
+/// lists): what `RuleEmptiedLimits.refuseSwitchOnWhileEmptied` is asked of.
+fn is_rule_switch_on(table: &PgTableDescriptor, data: &PgRow) -> bool {
+    data.get("isEnabled") == Some(&Value::Bool(true))
+        && !rule_emptied_limits::lists_of(table.table_name).is_empty()
+}
+
 fn normalize_bytea_for_wire(table: &PgTableDescriptor, row: &mut PgRow) {
     for col in table.columns() {
         if col.sql_type != "bytea" {
@@ -2638,6 +2682,8 @@ fn eval_scope_pred(state: &InMemoryState, row: &PgRow, pred: &ScopePredicate) ->
         // The rows in memory are not read as an AI run's rule reads them, in SQL: a rule on AI
         // runs keeps every row from the reader it narrows.
         ScopePredicate::AiRun(_) => false,
+        // Nor as a subject's readers' rule reads them: it keeps every row from the run.
+        ScopePredicate::ReadAudience(_) => false,
         ScopePredicate::Or(items) => items.iter().any(|p| eval_scope_pred(state, row, p)),
         ScopePredicate::And(items) => items.iter().all(|p| eval_scope_pred(state, row, p)),
     }
@@ -3268,14 +3314,38 @@ fn like_matches_ci(haystack: &str, pattern: &str) -> bool {
     pi == p.len()
 }
 
+/// The value a sort item orders `row` by: its column, or a related record's, read through the
+/// related rows the row holds.
+fn sort_value<'a>(row: &'a PgRow, item: &SortItem) -> Option<&'a Value> {
+    let mut path = item
+        .relations
+        .iter()
+        .map(String::as_str)
+        .chain([item.column.as_str()]);
+    let mut value = row.get(path.next()?)?;
+    for key in path {
+        value = value.get(key)?;
+    }
+    Some(value)
+}
+
 fn compare_rows(a: &PgRow, b: &PgRow, sort_items: &[SortItem]) -> std::cmp::Ordering {
     for item in sort_items {
-        let va = a.get(&item.column);
-        let vb = b.get(&item.column);
+        let va = sort_value(a, item).filter(|value| !value.is_null());
+        let vb = sort_value(b, item).filter(|value| !value.is_null());
+        // Where a record holding no value goes: where the sort says, else where Postgres puts
+        // it - last ascending, first descending.
+        let nulls_first = match item.nulls {
+            Some(crate::query::SortNulls::First) => true,
+            Some(crate::query::SortNulls::Last) => false,
+            None => item.direction == SortDirection::Desc,
+        };
         let ord = match (va, vb) {
-            (None | Some(Value::Null), None | Some(Value::Null)) => std::cmp::Ordering::Equal,
-            (None | Some(Value::Null), _) => std::cmp::Ordering::Greater,
-            (_, None | Some(Value::Null)) => std::cmp::Ordering::Less,
+            (None, None) => std::cmp::Ordering::Equal,
+            (None, Some(_)) if nulls_first => return std::cmp::Ordering::Less,
+            (None, Some(_)) => return std::cmp::Ordering::Greater,
+            (Some(_), None) if nulls_first => return std::cmp::Ordering::Greater,
+            (Some(_), None) => return std::cmp::Ordering::Less,
             (Some(Value::Number(na)), Some(Value::Number(nb))) => na
                 .as_f64()
                 .unwrap_or(0.0)
@@ -5923,6 +5993,27 @@ impl PgService {
             })
             .await?;
         }
+        // A rule OneUptime switched off because every record a list of it was limited to was
+        // deleted stays off until the list says something again (Node's
+        // `RuleEmptiedLimits.refuseSwitchOnWhileEmptied`).
+        let switches_rule_on = is_rule_switch_on(table, &update_by.data);
+        if switches_rule_on {
+            if let Some(pool) = self.primary_pool() {
+                let mut written = update_by.data.clone();
+                if let Some(changes) = &update_by.list_changes {
+                    for list in changes.keys() {
+                        written.entry(list.clone()).or_insert(Value::Null);
+                    }
+                }
+                rule_emptied_limits::refuse_switch_on_while_emptied(
+                    pool,
+                    table.table_name,
+                    &update_row_ids,
+                    &written,
+                )
+                .await?;
+            }
+        }
         let before_published = boxed(|| {
             self.snapshot_published_images_before_update(table, &update_row_ids, &written_scalars)
         })
@@ -6036,6 +6127,13 @@ impl PgService {
                 self.after_update_media(table, &updated_ids, &written_scalars, before_published)
             })
             .await;
+        }
+        // A rule switched on again: why OneUptime had switched it off is said no more.
+        if switches_rule_on && !updated_ids.is_empty() {
+            if let Some(pool) = self.primary_pool() {
+                rule_emptied_limits::clear_after_switch_on(pool, table.table_name, &updated_ids)
+                    .await;
+            }
         }
 
         for (id, report) in row_change_reports {
@@ -6300,6 +6398,21 @@ impl PgService {
             .await;
 
         let compiled = compile_delete(table, &branches, hard_delete, props)?;
+        // A rule limited to these rows alone is switched off first, with a note of why, and put
+        // back if the DELETE fails: the database takes a deleted row out of every rule's list,
+        // and an empty list puts no limit on a rule (Node's `deleteSwitchingOffEmptiedRules`).
+        // A failure to switch such a rule off refuses the delete.
+        let emptied = match self.primary_pool() {
+            Some(pool) if !rule_emptied_limits::lists_holding(table.table_name).is_empty() => {
+                // Only the rows the DELETE removes: those its branches reach, read as the caller.
+                let page = (0, page_size(ids.len()));
+                let reached = self
+                    .read_ids(table, &branches, props, page, delete_by.finds_deleted_rows)
+                    .await?;
+                rule_emptied_limits::before_delete(pool, table.table_name, &reached).await?
+            }
+            _ => None,
+        };
         // Marked for the read replica's routing as it starts, and once it is done in its rows'
         // projects too, read before they are gone (Node's `markWriteForReadReplica`).
         self.config
@@ -6308,7 +6421,7 @@ impl PgService {
             .await;
         let record_tenants = self.tenants_of_ids(table, &ids).await;
         *statement = FailedStatement::write(false);
-        let affected = self
+        let deleted = self
             .executor
             .delete(&DeleteExecRequest {
                 table,
@@ -6317,12 +6430,30 @@ impl PgService {
                 hard_delete,
                 props: props.clone(),
             })
-            .await?;
+            .await;
+        let affected = match deleted {
+            Ok(affected) => affected,
+            Err(error) => {
+                if let Some(pool) = self.primary_pool() {
+                    rule_emptied_limits::after_delete_failed(pool, emptied.as_ref()).await;
+                }
+                return Err(error);
+            }
+        };
         *statement = FailedStatement::AROUND_WRITE;
         self.config
             .replica_router
             .mark_write(props, table.table_name, &record_tenants)
             .await;
+        if let Some(pool) = self.primary_pool() {
+            if affected == 0 {
+                // Nothing was deleted: the rules stay as they were.
+                rule_emptied_limits::after_delete_failed(pool, emptied.as_ref()).await;
+            } else {
+                let noted = rule_emptied_limits::after_delete(pool, emptied).await;
+                self.record_rules_switched_off(&noted, props).await;
+            }
+        }
         if affected == 0 {
             return Ok((0, Vec::new()));
         }
@@ -8047,6 +8178,32 @@ impl PgService {
     ) {
         self.emit_audit(table, op, record_id, project_id.map(str::to_string), props)
             .await;
+    }
+
+    /// Each rule a delete switched off or noted, in its audit log: changed by whoever made the
+    /// delete, in the rule's own project (`RuleEmptiedLimits.recordInAuditTrail`).
+    async fn record_rules_switched_off(
+        &self,
+        noted: &[rule_emptied_limits::RuleNotedByDelete],
+        props: &InteractionProps,
+    ) {
+        for rule in noted {
+            let Some(table) = crate::metadata::find_table(rule.rule_table) else {
+                continue;
+            };
+            let project = rule
+                .project_id
+                .map(|id| id.to_string())
+                .or_else(|| props.tenant_id.clone());
+            self.emit_audit(
+                table,
+                DatabaseRequestType::Update,
+                &rule.rule_id.to_string(),
+                project,
+                props,
+            )
+            .await;
+        }
     }
 
     /// The audit log's entry of a change to a record written around `update_by` - the labels a
@@ -12304,8 +12461,10 @@ mod tests {
 
         // Sort: nulls last, false before true, text by text, equal rows equal.
         let asc = [SortItem {
+            relations: Vec::new(),
             column: "v".into(),
             direction: SortDirection::Asc,
+            nulls: None,
         }];
         let cmp = |a: Value, b: Value| {
             compare_rows(&row_of(json!({"v": a})), &row_of(json!({"v": b})), &asc)

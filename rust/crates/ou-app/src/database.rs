@@ -1270,6 +1270,8 @@ struct HookRelays {
     /// What answers a key pressed on another telephony provider's call (the notification
     /// stores ask it; the incidents domain fills it).
     keypad_answers: ou_notifications::on_call_answers::OnCallKeypadAnswersRelay,
+    /// OneUptime Cloud's probe addresses (`IP_WHITELIST`), which no block may touch.
+    ip_whitelist: String,
 }
 
 fn register_model_hooks_inner(
@@ -1339,9 +1341,8 @@ fn register_model_hooks_inner(
     ou_workflow::hooks::register_model_hooks(registry, workflow)?;
     // The app's Valkey too, where Node's `GlobalCache` keeps what the other processes read: a
     // blocklist's request for a whole pass, a probe told its Data Security work is due.
-    ou_domain_platform::security_data_hooks::register_model_hooks(
-        registry,
-        &ou_domain_platform::security_data_hooks::SecurityDataHookDeps::new(
+    let mut security_data_deps =
+        ou_domain_platform::security_data_hooks::SecurityDataHookDeps::new(
             deps.postgres.clone(),
             deps.cache
                 .clone()
@@ -1350,8 +1351,18 @@ fn register_model_hooks_inner(
         .with_dashboard_url(deps.dashboard_url.clone())
         // A pull request linked to a security case is read through the reader the server fills
         // once its database service is built.
-        .with_linked_pull_requests(Arc::new(relays.linked_pull_requests.clone())),
-    )?;
+        .with_linked_pull_requests(Arc::new(relays.linked_pull_requests.clone()));
+    // A block is held to everything the project protects, OneUptime Cloud's probes among it.
+    if let Some(pool) = deps.postgres.clone() {
+        security_data_deps = security_data_deps.with_protected_addresses(Arc::new(
+            ou_domain_platform::security_protected_addresses::ProtectedAddresses::new(
+                pool,
+                relays.ip_whitelist.clone(),
+                ou_http_kit::ssrf::SsrfPolicy::default(),
+            ),
+        ));
+    }
+    ou_domain_platform::security_data_hooks::register_model_hooks(registry, &security_data_deps)?;
     ou_domain_security::register_model_hooks(
         registry,
         deps.postgres.clone(),
@@ -1550,7 +1561,10 @@ impl AppDatabase {
         let previous_encryption_secret = env.previous_encryption_secret();
         let mut hooks = PgHookRegistry::new();
         let workflow = workflow_hook_deps(env, &datastores.postgres);
-        let relays = HookRelays::default();
+        let relays = HookRelays {
+            ip_whitelist: env.get_non_empty("IP_WHITELIST").unwrap_or_default(),
+            ..HookRelays::default()
+        };
         register_model_hooks_inner(
             &mut hooks,
             &deps,
@@ -1714,6 +1728,14 @@ impl AppDatabase {
                 Arc::new(SystemClock) as Arc<dyn CacheClock>,
             ),
         }
+    }
+
+    /// Whether a project may run what is billed as it is used, as a monitor's create asks
+    /// (`PayAsYouGoBillingService`): on OneUptime Cloud only; none on a self-hosted server.
+    pub fn pay_as_you_go(&self) -> Option<Arc<dyn ou_telemetry::ingestion_keys::PayAsYouGo>> {
+        self.payg_admission.as_ref().map(|admission| {
+            Arc::clone(admission) as Arc<dyn ou_telemetry::ingestion_keys::PayAsYouGo>
+        })
     }
 
     /// What a trial without a card is held back from (`ou_db_pg::trial_features`):

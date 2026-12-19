@@ -488,7 +488,7 @@ async fn the_server_s_ai_insight_scan_files_a_new_exception() -> TestResult {
 
 /// The reads of the projects' AI connections run in the server's workers with `ou-ai`'s
 /// connectors (#14466 finding 3): the schedule queues a due connection's read, and the read of
-/// a connection whose provider is not ported says nothing was imported, never that it read.
+/// a Cursor team saved without its key fails in the connector's words, never claiming it read.
 #[tokio::test]
 async fn the_server_s_workers_read_ai_connections() -> TestResult {
     logged();
@@ -555,10 +555,7 @@ async fn the_server_s_workers_read_ai_connections() -> TestResult {
         .bind(connection_id)
         .fetch_one(&pool)
         .await?;
-    assert_eq!(
-        last_error.as_deref(),
-        Some("Reading Cursor connections is not available on this server yet, so nothing was imported.")
-    );
+    assert_eq!(last_error.as_deref(), Some("Admin API key is required."));
     assert_eq!(last_successful_pull_at, None);
     comp.gate.begin_shutdown();
     let _report = tokio::time::timeout(LIMIT, jobs.driver).await???;

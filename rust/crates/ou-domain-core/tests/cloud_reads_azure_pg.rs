@@ -12,12 +12,21 @@
 //!   writes them; the next read asks from where the last one stopped;
 //! - a machine Azure refuses its type's metrics for (it publishes fewer) is read again with its
 //!   own definitions, kept a day, and read with them from then on;
+//! - machines of one subscription, Region and type are read in batches from Azure Monitor's
+//!   regional data plane, signed in for it; a batch Azure refuses is read a machine at a time,
+//!   said, and batches stay off a day;
+//! - a call Azure throttles is asked again after the wait it asked for;
+//! - a metric Azure does not serve for a machine is said, kept in the connection's state and not
+//!   asked for again for a day; a resource the inventory found to have no metrics is not asked;
+//! - a metric a person added for every machine rides in each machine's call; one added for a
+//!   machine alone is asked of that machine alone; one split by a dimension is read in a call of
+//!   its own, its busiest values, a series each stored with its value;
 //! - a refused credential fails the read.
 
 use async_trait::async_trait;
 use axum::body::Bytes;
 use axum::extract::State;
-use axum::http::{StatusCode, Uri};
+use axum::http::{Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::Router;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
@@ -46,6 +55,10 @@ const VM2: &str = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceG
 const DATABASE: &str = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/data/providers/Microsoft.Sql/servers/sql-01/databases/orders";
 const NSG: &str = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/web/providers/Microsoft.Network/networkSecurityGroups/web-nsg";
 const ALERT: &str = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/web/providers/Microsoft.Insights/metricAlerts/cpu-high";
+const SITE: &str = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/shop/providers/Microsoft.Web/sites/checkout";
+const VM3: &str = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/web/providers/Microsoft.Compute/virtualMachines/web-03";
+/// What a token for Azure Monitor's regional data plane is asked for.
+const METRICS_SCOPE: &str = "https://metrics.monitor.azure.com/.default";
 
 #[derive(Default)]
 struct FakeAzure {
@@ -61,16 +74,110 @@ struct FakeAzure {
     second_vm: Mutex<bool>,
     /// The queries of its metric calls.
     second_queries: Mutex<Vec<String>>,
+    /// An App Service site is listed.
+    site: Mutex<bool>,
+    /// A third machine is listed, which publishes what the first does.
+    third_vm: Mutex<bool>,
+    /// The scopes tokens were asked for.
+    scopes: Mutex<Vec<String>>,
+    /// The batch calls: their path, query and the resources each asked for.
+    batches: Mutex<Vec<(String, String, Vec<String>)>>,
+    /// Every batch is refused with this status and body.
+    refuse_batches: Mutex<Option<(StatusCode, Value)>>,
+    /// The next so many single metric calls are throttled, asking for a second's wait.
+    throttle_next: Mutex<usize>,
+    /// A metric the machines' answers say Azure does not serve, in the metric's own error.
+    unserved: Mutex<Option<String>>,
 }
 
 fn json_response(status: StatusCode, body: Value) -> Response {
     (status, axum::Json(body)).into_response()
 }
 
-async fn handle(State(fake): State<Arc<FakeAzure>>, uri: Uri, _body: Bytes) -> Response {
+/// A query's value, decoded.
+fn query_value(query: &str, name: &str) -> String {
+    query
+        .split('&')
+        .find_map(|pair| pair.strip_prefix(&format!("{name}=")))
+        .map(|value| {
+            percent_encoding::percent_decode_str(value)
+                .decode_utf8_lossy()
+                .to_string()
+        })
+        .unwrap_or_default()
+}
+
+/// A machine's answer for the metrics named, as Azure Monitor answers a call of one resource:
+/// each metric's points, or its own error where the fake says Azure does not serve it.
+fn machine_answer(
+    fake: &FakeAzure,
+    names: &str,
+    value_of: impl Fn(&str) -> [f64; 2],
+) -> Vec<Value> {
+    machine_answer_split(fake, names, "", value_of)
+}
+
+/// The same, split by a dimension: a series per value of it, the dimension named in lower case
+/// as Azure Monitor answers it.
+fn machine_answer_split(
+    fake: &FakeAzure,
+    names: &str,
+    split_by: &str,
+    value_of: impl Fn(&str) -> [f64; 2],
+) -> Vec<Value> {
+    let unserved = fake.unserved.lock().clone();
+    names
+        .split(',')
+        .map(|name| {
+            if unserved.as_deref() == Some(name) {
+                return json!({ "name": { "value": name }, "errorCode": "BadRequest",
+                    "errorMessage": "Sampling type is not found: Total." });
+            }
+            let field = if name == "Percentage CPU" || name == "Data Disk Read Bytes/sec" {
+                "average"
+            } else {
+                "total"
+            };
+            if !split_by.is_empty() {
+                let series: Vec<Value> = ["0", "1"]
+                    .iter()
+                    .enumerate()
+                    .map(|(at, value)| {
+                        let mut point = serde_json::Map::new();
+                        point.insert("timeStamp".to_string(), Value::from("2026-12-18T09:00:00Z"));
+                        point.insert(field.to_string(), Value::from(at as f64 + 1.0));
+                        json!({ "metadatavalues": [{ "name": { "value": split_by.to_lowercase() }, "value": value }],
+                                "data": [Value::Object(point)] })
+                    })
+                    .collect();
+                return json!({ "name": { "value": name }, "unit": "BytesPerSecond", "errorCode": "Success", "timeseries": series });
+            }
+            let [first, second] = value_of(name);
+            let point = |at: &str, value: f64| {
+                let mut point = serde_json::Map::new();
+                point.insert("timeStamp".to_string(), Value::from(at));
+                point.insert(field.to_string(), Value::from(value));
+                Value::Object(point)
+            };
+            json!({ "name": { "value": name }, "unit": "Percent", "errorCode": "Success", "timeseries": [{ "data": [
+                point("2026-12-18T09:00:00Z", first),
+                point("2026-12-18T09:01:00Z", second)
+            ]}]})
+        })
+        .collect()
+}
+
+async fn handle(
+    State(fake): State<Arc<FakeAzure>>,
+    method: Method,
+    uri: Uri,
+    body: Bytes,
+) -> Response {
     let path = uri.path().to_string();
     fake.paths.lock().push(path.clone());
     if path.starts_with("/azure-login/") {
+        let form = String::from_utf8_lossy(&body).to_string();
+        fake.scopes.lock().push(query_value(&form, "scope"));
         if *fake.refuse.lock() {
             return json_response(
                 StatusCode::UNAUTHORIZED,
@@ -80,6 +187,71 @@ async fn handle(State(fake): State<Arc<FakeAzure>>, uri: Uri, _body: Bytes) -> R
         return json_response(
             StatusCode::OK,
             json!({ "access_token": "arm-token", "expires_in": 3600 }),
+        );
+    }
+    if method == Method::POST
+        && path
+            == format!("/azure-metrics/westeurope/subscriptions/{SUBSCRIPTION}/metrics:getBatch")
+    {
+        let query = uri.query().unwrap_or_default().to_string();
+        let asked: Vec<String> = serde_json::from_slice::<Value>(&body)
+            .ok()
+            .and_then(|body| body["resourceids"].as_array().cloned())
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|id| id.as_str().map(str::to_string))
+            .collect();
+        fake.batches
+            .lock()
+            .push((path.clone(), query.clone(), asked.clone()));
+        if let Some((status, body)) = fake.refuse_batches.lock().clone() {
+            return json_response(status, body);
+        }
+        let names = query_value(&query, "metricnames");
+        // The second machine publishes no Network In Total: the batch is refused as a call of
+        // it alone would be.
+        if names.contains("Network") && asked.iter().any(|id| id == VM2) {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                json!({ "code": "BadRequest", "message": "Failed to find metric configuration for provider: Microsoft.Compute, resource Type: virtualMachines, metric: Network In Total, Valid metrics: Percentage CPU" }),
+            );
+        }
+        let values: Vec<Value> = asked
+            .iter()
+            .map(|id| {
+                let own = |_: &str| -> [f64; 2] {
+                    if id == VM2 {
+                        [99.0, 99.0]
+                    } else if id == VM3 {
+                        [3.0, 4.0]
+                    } else {
+                        [12.5, 40.0]
+                    }
+                };
+                json!({ "resourceid": id, "value": machine_answer(&fake, &names, own) })
+            })
+            .collect();
+        return json_response(StatusCode::OK, json!({ "values": values }));
+    }
+    if path == format!("/azure{VM3}/providers/Microsoft.Insights/metricDefinitions") {
+        return json_response(
+            StatusCode::OK,
+            json!({ "value": [
+                { "name": { "value": "Percentage CPU" }, "unit": "Percent", "primaryAggregationType": "Average",
+                  "supportedAggregationTypes": ["Average", "Minimum", "Maximum"],
+                  "metricAvailabilities": [{ "timeGrain": "PT1M" }] },
+                { "name": { "value": "Network In Total" }, "unit": "Bytes", "primaryAggregationType": "Total",
+                  "metricAvailabilities": [{ "timeGrain": "PT1M" }] }
+            ]}),
+        );
+    }
+    if path == format!("/azure{VM3}/providers/Microsoft.Insights/metrics") {
+        let query = uri.query().unwrap_or_default().to_string();
+        fake.metric_queries.lock().push(query.clone());
+        let names = query_value(&query, "metricnames");
+        return json_response(
+            StatusCode::OK,
+            json!({ "value": machine_answer(&fake, &names, |_| [3.0, 4.0]) }),
         );
     }
     if path == "/azure/subscriptions" {
@@ -99,6 +271,9 @@ async fn handle(State(fake): State<Arc<FakeAzure>>, uri: Uri, _body: Bytes) -> R
                   "supportedAggregationTypes": ["Average", "Minimum", "Maximum"],
                   "metricAvailabilities": [{ "timeGrain": "PT1M" }, { "timeGrain": "PT1H" }] },
                 { "name": { "value": "Network In Total" }, "unit": "Bytes", "primaryAggregationType": "Total",
+                  "metricAvailabilities": [{ "timeGrain": "PT1M" }] },
+                { "name": { "value": "Data Disk Read Bytes/sec" }, "unit": "BytesPerSecond", "primaryAggregationType": "Average",
+                  "supportedAggregationTypes": ["Average", "Maximum"],
                   "metricAvailabilities": [{ "timeGrain": "PT1M" }] }
             ]}),
         );
@@ -131,36 +306,30 @@ async fn handle(State(fake): State<Arc<FakeAzure>>, uri: Uri, _body: Bytes) -> R
     if path == format!("/azure{VM}/providers/Microsoft.Insights/metrics") {
         let query = uri.query().unwrap_or_default().to_string();
         fake.metric_queries.lock().push(query.clone());
-        let names = query
-            .split('&')
-            .find_map(|pair| pair.strip_prefix("metricnames="))
-            .map(|names| {
-                percent_encoding::percent_decode_str(names)
-                    .decode_utf8_lossy()
-                    .to_string()
-            })
-            .unwrap_or_default();
-        let value: Vec<Value> = names
-            .split(',')
-            .map(|name| {
-                let field = if name == "Percentage CPU" {
-                    "average"
-                } else {
-                    "total"
-                };
-                let point = |at: &str, value: f64| {
-                    let mut point = serde_json::Map::new();
-                    point.insert("timeStamp".to_string(), Value::from(at));
-                    point.insert(field.to_string(), Value::from(value));
-                    Value::Object(point)
-                };
-                json!({ "name": { "value": name }, "unit": "Percent", "timeseries": [{ "data": [
-                    point("2026-12-18T09:00:00Z", 12.5),
-                    point("2026-12-18T09:01:00Z", 40.0)
-                ]}]})
-            })
-            .collect();
-        return json_response(StatusCode::OK, json!({ "value": value }));
+        {
+            let mut throttle = fake.throttle_next.lock();
+            if *throttle > 0 {
+                *throttle -= 1;
+                let mut response = json_response(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    json!({ "code": "TooManyRequests", "message": "Too many requests. Retry after a second." }),
+                );
+                response
+                    .headers_mut()
+                    .insert("retry-after", axum::http::HeaderValue::from_static("1"));
+                return response;
+            }
+        }
+        let names = query_value(&query, "metricnames");
+        let split_by = query_value(&query, "%24filter")
+            .split(' ')
+            .next()
+            .unwrap_or("")
+            .to_string();
+        return json_response(
+            StatusCode::OK,
+            json!({ "value": machine_answer_split(&fake, &names, &split_by, |_| [12.5, 40.0]) }),
+        );
     }
     if path == format!("/azure/subscriptions/{SUBSCRIPTION}/resources") {
         let mut value = vec![
@@ -168,8 +337,14 @@ async fn handle(State(fake): State<Arc<FakeAzure>>, uri: Uri, _body: Bytes) -> R
             json!({ "id": NSG, "name": "web-nsg", "type": "Microsoft.Network/networkSecurityGroups", "location": "westeurope" }),
             json!({ "id": ALERT, "name": "cpu-high", "type": "Microsoft.Insights/metricAlerts", "location": "global" }),
         ];
+        if *fake.site.lock() {
+            value.push(json!({ "id": SITE, "name": "checkout", "type": "Microsoft.Web/sites", "location": "westeurope" }));
+        }
         if *fake.second_vm.lock() {
             value.push(json!({ "id": VM2, "name": "web-02", "type": "Microsoft.Compute/virtualMachines", "location": "westeurope" }));
+        }
+        if *fake.third_vm.lock() {
+            value.push(json!({ "id": VM3, "name": "web-03", "type": "Microsoft.Compute/virtualMachines", "location": "westeurope" }));
         }
         if !*fake.database_gone.lock() {
             value.push(json!({ "id": DATABASE, "name": "sql-01/orders", "type": "Microsoft.Sql/servers/databases", "location": "northeurope" }));
@@ -378,12 +553,16 @@ impl World {
         Ok(resources)
     }
 
+    /// The read's own listings of a subscription's resources (not the inventory's queries of
+    /// Resource Graph, `/providers/Microsoft.ResourceGraph/resources`).
     fn listings(&self) -> usize {
         self.fake
             .paths
             .lock()
             .iter()
-            .filter(|path| path.ends_with("/resources"))
+            .filter(|path| {
+                path.starts_with("/azure/subscriptions/") && path.ends_with("/resources")
+            })
             .count()
     }
 }
@@ -602,16 +781,542 @@ async fn a_machine_azure_refused_its_types_metrics_for_is_read_with_its_own() ->
     );
     assert_eq!(own["metrics"].as_array().map(Vec::len), Some(1));
 
-    // From then on it is read with its own: nothing it does not publish is asked.
+    // Its type's batch of the metric it does not publish was refused for it, as a call of it
+    // would be: that is no refusal of the type's batches.
+    let batches = w.fake.batches.lock().clone();
+    assert_eq!(batches.len(), 2, "{batches:?}");
+    assert_eq!(pulled.state["azureMetricBatchesOff"], json!({}));
+
+    // From then on it is read with its own: nothing it does not publish is asked, in a batch
+    // with the first machine or alone.
     let asked = w.fake.second_queries.lock().len();
-    w.read(now + Duration::minutes(15)).await?;
+    let batched = w.fake.batches.lock().len();
+    let pulled = w.read(now + Duration::minutes(15)).await?;
+    assert_eq!(pulled.last_error, None, "{:?}", pulled.summary);
     let queries = w.fake.second_queries.lock().clone();
+    let batches = w.fake.batches.lock().clone();
+    let of_second: Vec<String> = queries[asked..]
+        .iter()
+        .cloned()
+        .chain(
+            batches[batched..]
+                .iter()
+                .filter(|(_, _, asked)| asked.iter().any(|id| id == VM2))
+                .map(|(_, query, _)| query.clone()),
+        )
+        .collect();
+    assert!(!of_second.is_empty(), "{queries:?} {batches:?}");
+    assert!(
+        of_second.iter().all(|query| !query.contains("Network")),
+        "{of_second:?}"
+    );
+    Ok(())
+}
+
+/// The state a read starts from, set before it.
+async fn set_state(w: &World, state: Value) -> TestResult {
+    sqlx::query(r#"UPDATE "CloudConnection" SET "pullState" = $2 WHERE "_id" = $1"#)
+        .bind(w.connection_id)
+        .bind(state)
+        .execute(&w.pool)
+        .await?;
+    Ok(())
+}
+
+fn warnings_of(pulled: &Pulled) -> Vec<String> {
+    pulled.summary["warnings"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|warning| warning.as_str().map(str::to_string))
+        .collect()
+}
+
+#[tokio::test]
+async fn machines_of_a_region_are_read_in_batches_from_azure_monitors_regional_data_plane(
+) -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let now = time("2026-12-18T10:07:30Z");
+    let w = world(pool, now).await?;
+    *w.fake.third_vm.lock() = true;
+    let pulled = w.read(now).await?;
+    assert_eq!(pulled.last_error, None, "{:?}", pulled.summary);
+    // One batch per call of the type's metrics, both machines in each: no call of either alone.
+    let batches = w.fake.batches.lock().clone();
+    assert_eq!(batches.len(), 2, "{batches:?}");
+    for (path, query, asked) in &batches {
+        assert_eq!(
+            path,
+            &format!("/azure-metrics/westeurope/subscriptions/{SUBSCRIPTION}/metrics:getBatch")
+        );
+        assert_eq!(asked, &vec![VM.to_string(), VM3.to_string()]);
+        assert_eq!(
+            query_value(query, "metricnamespace"),
+            "Microsoft.Compute/virtualMachines"
+        );
+        assert_eq!(query_value(query, "starttime"), "2026-12-18T09:03:00.000Z");
+        assert_eq!(query_value(query, "endtime"), "2026-12-18T10:03:00.000Z");
+        assert_eq!(query_value(query, "interval"), "PT1M");
+    }
+    assert!(w.fake.metric_queries.lock().is_empty());
+    // Signed in for the data plane, as well as for Resource Manager.
+    assert!(w
+        .fake
+        .scopes
+        .lock()
+        .iter()
+        .any(|scope| scope == METRICS_SCOPE));
+    let imported = w.ingest.imported.lock().clone();
+    assert_eq!(
+        points_of(&imported, "azure_percentage_cpu_average"),
+        vec![
+            (VM.to_string(), 12.5),
+            (VM.to_string(), 40.0),
+            (VM3.to_string(), 3.0),
+            (VM3.to_string(), 4.0)
+        ]
+    );
+    assert_eq!(pulled.summary["pointsWritten"], 8, "{}", pulled.summary);
+    assert_eq!(pulled.state["azureMetricBatchesOff"], json!({}));
+    assert_eq!(pulled.state["azureMetricStatus"], json!({}));
+    assert_eq!(
+        pulled.state["cursors"]["60"], "2026-12-18T10:03:00.000Z",
+        "{}",
+        pulled.state
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_subscription_azure_refuses_batches_of_is_read_a_machine_at_a_time_for_a_day(
+) -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let now = time("2026-12-18T10:07:30Z");
+    let w = world(pool, now).await?;
+    *w.fake.third_vm.lock() = true;
+    *w.fake.refuse_batches.lock() = Some((
+        StatusCode::FORBIDDEN,
+        json!({ "error": { "code": "AuthorizationFailed", "message": "The client does not have authorization to perform action 'Microsoft.Insights/Metrics/Read'." } }),
+    ));
+    let pulled = w.read(now).await?;
+    assert_eq!(pulled.last_error, None, "{:?}", pulled.summary);
+    // Refused: each machine is asked on its own, now, and its metrics are written.
+    assert_eq!(w.fake.batches.lock().len(), 2);
+    assert_eq!(w.fake.metric_queries.lock().len(), 4);
+    let imported = w.ingest.imported.lock().clone();
+    assert_eq!(
+        points_of(&imported, "azure_percentage_cpu_average").len(),
+        4
+    );
+    let warnings = warnings_of(&pulled);
+    assert!(
+        warnings.iter().any(|warning| warning.starts_with(&format!(
+            "Azure Monitor refused to read the metrics of subscription {SUBSCRIPTION} in batches: Azure metrics batch request failed with HTTP 403: "
+        )) && warning.ends_with("They are read a resource at a time until 2026-12-19.")),
+        "{warnings:?}"
+    );
+    assert_eq!(
+        pulled.state["azureMetricBatchesOff"],
+        json!({ SUBSCRIPTION: "2026-12-19T10:07:30.000Z" })
+    );
+
+    // Within the day no batch is asked; past it, batches are asked again.
+    w.read(now + Duration::minutes(15)).await?;
+    assert_eq!(w.fake.batches.lock().len(), 2);
+    assert_eq!(w.fake.metric_queries.lock().len(), 8);
+    *w.fake.refuse_batches.lock() = None;
+    let pulled = w.read(now + Duration::hours(25)).await?;
+    assert_eq!(pulled.last_error, None, "{:?}", pulled.summary);
+    assert_eq!(w.fake.batches.lock().len(), 4);
+    assert_eq!(pulled.state["azureMetricBatchesOff"], json!({}));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_call_azure_throttles_is_asked_again_after_the_wait_it_asked_for() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let now = time("2026-12-18T10:07:30Z");
+    let w = world(pool, now).await?;
+    *w.fake.throttle_next.lock() = 1;
+    let pulled = w.read(now).await?;
+    assert_eq!(pulled.last_error, None, "{:?}", pulled.summary);
+    // Two calls, one of them asked twice.
+    assert_eq!(w.fake.metric_queries.lock().len(), 3);
+    let imported = w.ingest.imported.lock().clone();
+    assert_eq!(
+        points_of(&imported, "azure_percentage_cpu_average").len(),
+        2
+    );
+    assert_eq!(
+        points_of(&imported, "azure_network_in_total_total").len(),
+        2
+    );
+    assert!(
+        !warnings_of(&pulled)
+            .iter()
+            .any(|warning| warning.contains("Azure Monitor")),
+        "{}",
+        pulled.summary
+    );
+    assert_eq!(pulled.state["azureMetricStatus"], json!({}));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_metric_azure_does_not_serve_is_said_kept_and_not_asked_for_a_day() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let now = time("2026-12-18T10:07:30Z");
+    let w = world(pool, now).await?;
+    *w.fake.unserved.lock() = Some("Network In Total".to_string());
+    let pulled = w.read(now).await?;
+    assert_eq!(pulled.last_error, None, "{:?}", pulled.summary);
+    let warnings = warnings_of(&pulled);
+    assert!(
+        warnings.contains(&"Azure Monitor could not read Network In Total of 1 resource: it does not serve it for it (Sampling type is not found: Total.). It is not asked for again until 2026-12-19.".to_string()),
+        "{warnings:?}"
+    );
+    assert_eq!(
+        pulled.state["azureMetricStatus"][VM.to_lowercase()],
+        json!({ "metrics": { "network in total": {
+            "name": "Network In Total", "kind": "unsupported",
+            "error": "Sampling type is not found: Total.",
+            "since": "2026-12-18T10:07:30.000Z", "at": "2026-12-18T10:07:30.000Z",
+            "until": "2026-12-19T10:07:30.000Z"
+        }}}),
+        "{}",
+        pulled.state
+    );
+    // The CPU, which it serves, is written.
+    let imported = w.ingest.imported.lock().clone();
+    assert_eq!(
+        points_of(&imported, "azure_percentage_cpu_average").len(),
+        2
+    );
+    assert!(points_of(&imported, "azure_network_in_total_total").is_empty());
+
+    // Within the day it is not asked for, and what is kept of it stays.
+    let asked = w.fake.metric_queries.lock().len();
+    let pulled = w.read(now + Duration::minutes(15)).await?;
+    let queries = w.fake.metric_queries.lock().clone();
     assert!(queries.len() > asked);
     assert!(
         queries[asked..]
             .iter()
             .all(|query| !query.contains("Network")),
         "{queries:?}"
+    );
+    assert_eq!(
+        pulled.state["azureMetricStatus"][VM.to_lowercase()]["metrics"]["network in total"]
+            ["since"],
+        "2026-12-18T10:07:30.000Z"
+    );
+
+    // Past it, it is asked again - and served now, it is cleared.
+    *w.fake.unserved.lock() = None;
+    let asked = w.fake.metric_queries.lock().len();
+    let pulled = w.read(now + Duration::hours(25)).await?;
+    let queries = w.fake.metric_queries.lock().clone();
+    assert!(
+        queries[asked..]
+            .iter()
+            .any(|query| query.contains("Network")),
+        "{queries:?}"
+    );
+    assert_eq!(pulled.state["azureMetricStatus"], json!({}));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_resource_the_inventory_found_without_metrics_is_not_asked_about() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let now = time("2026-12-18T10:07:30Z");
+    let w = world(pool, now).await?;
+    set_state(
+        &w,
+        json!({
+            "costsReadAt": iso(now - Duration::hours(1)), "costsVersion": 4,
+            "azureResourcesWithoutMetrics": [VM.to_uppercase()],
+            "azureMetricStatus": { VM.to_lowercase(): { "failed": {
+                "error": "Azure did not answer.", "since": "2026-12-18T09:00:00.000Z", "at": "2026-12-18T09:00:00.000Z"
+            }}}
+        }),
+    )
+    .await?;
+    let pulled = w.read(now).await?;
+    assert_eq!(pulled.last_error, None, "{:?}", pulled.summary);
+    assert!(w.fake.metric_queries.lock().is_empty());
+    assert!(w.fake.batches.lock().is_empty());
+    // It is still kept as a resource; what was said of its metrics says nothing more.
+    assert!(w.resources().await?.iter().any(|resource| resource.0 == VM));
+    assert_eq!(pulled.state["azureMetricStatus"], json!({}));
+    Ok(())
+}
+
+/// The resource an app is tied to.
+async fn tied_to(pool: &PgPool, app_id: Uuid) -> Result<Option<Uuid>, AnyError> {
+    Ok(
+        sqlx::query_scalar(r#"SELECT "platformCloudResourceId" FROM "CloudApp" WHERE "_id" = $1"#)
+            .bind(app_id)
+            .fetch_one(pool)
+            .await?,
+    )
+}
+
+#[tokio::test]
+async fn an_app_is_tied_to_the_site_a_read_lists_and_let_go_once_it_is_gone() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let now = time("2026-12-18T10:07:30Z");
+    let w = world(pool, now).await?;
+    *w.fake.site.lock() = true;
+    // An App Service app whose telemetry names its site by the site's own ID.
+    let environment_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "CloudResource" (
+               "version", "projectId", "name", "slug", "resourceIdentifier", "cloudResourceKind"
+           ) VALUES (1, $1, 'shop', $2, 'shop', 'environment') RETURNING "_id""#,
+    )
+    .bind(w.project_id)
+    .bind(format!("shop-{}", w.project_id.simple()))
+    .fetch_one(&w.pool)
+    .await?;
+    let app_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "CloudApp" (
+               "version", "projectId", "cloudResourceId", "name", "appKey", "cloudPlatform",
+               "providerResourceId", "lastSeenAt"
+           ) VALUES (1, $1, $2, 'checkout', 'checkout', 'azure_app_service', $3, NOW())
+           RETURNING "_id""#,
+    )
+    .bind(w.project_id)
+    .bind(environment_id)
+    .bind(SITE.to_lowercase())
+    .fetch_one(&w.pool)
+    .await?;
+
+    let pulled = w.read(now).await?;
+    assert_eq!(pulled.last_error, None, "{:?}", pulled.summary);
+    let site_id: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "CloudResource"
+           WHERE "projectId" = $1 AND "cloudConnectionId" = $2 AND "providerResourceId" = $3"#,
+    )
+    .bind(w.project_id)
+    .bind(w.connection_id)
+    .bind(SITE)
+    .fetch_optional(&w.pool)
+    .await?;
+    assert!(site_id.is_some(), "{:?}", w.resources().await?);
+    assert_eq!(tied_to(&w.pool, app_id).await?, site_id);
+
+    // Past the hour the subscription is listed again without the site: it is archived, and
+    // its app runs as no resource the connection reads.
+    *w.fake.site.lock() = false;
+    let pulled = w.read(now + Duration::minutes(75)).await?;
+    assert_eq!(pulled.last_error, None, "{:?}", pulled.summary);
+    assert!(w
+        .resources()
+        .await?
+        .iter()
+        .any(|resource| resource.0 == SITE && resource.5));
+    assert_eq!(tied_to(&w.pool, app_id).await?, None);
+    Ok(())
+}
+
+/// The connection's added metrics, as the resource's page keeps them.
+async fn set_added(w: &World, metrics: Value) -> TestResult {
+    sqlx::query(r#"UPDATE "CloudConnection" SET "addedMetrics" = $2 WHERE "_id" = $1"#)
+        .bind(w.connection_id)
+        .bind(json!({ "metrics": metrics }))
+        .execute(&w.pool)
+        .await?;
+    Ok(())
+}
+
+fn data_disk_addition(scope: &str, extra: Value) -> Value {
+    let mut addition = json!({
+        "key": format!("{scope}|microsoft.compute/virtualmachines|||data disk read bytes/sec"),
+        "provider": "azure", "scope": scope, "resourceType": "Microsoft.Compute/virtualMachines",
+        "name": "Data Disk Read Bytes/sec", "aggregation": "Average", "grain": "PT1M",
+        "unit": "BytesPerSecond", "addedAt": "2026-12-18T09:00:00.000Z"
+    });
+    if let (Some(addition), Some(extra)) = (addition.as_object_mut(), extra.as_object()) {
+        for (key, value) in extra {
+            addition.insert(key.clone(), value.clone());
+        }
+    }
+    addition
+}
+
+/// The metric names each single call of the machines asked, sorted: calls are made at once.
+fn names_asked(w: &World) -> Vec<String> {
+    let mut names: Vec<String> = w
+        .fake
+        .metric_queries
+        .lock()
+        .iter()
+        .map(|query| query_value(query, "metricnames"))
+        .collect();
+    names.sort();
+    names
+}
+
+#[tokio::test]
+async fn a_metric_added_for_every_machine_rides_in_its_call_and_is_stored_as_the_receiver_names_it(
+) -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let now = time("2026-12-18T10:07:30Z");
+    let w = world(pool, now).await?;
+    set_added(&w, json!([data_disk_addition("type", json!({}))])).await?;
+    let pulled = w.read(now).await?;
+    assert_eq!(pulled.last_error, None, "{:?}", pulled.summary);
+    // Served with the CPU's aggregation, it shares the CPU's call: no call more.
+    assert_eq!(
+        names_asked(&w),
+        vec![
+            "Network In Total".to_string(),
+            "Percentage CPU,Data Disk Read Bytes/sec".to_string()
+        ]
+    );
+    let imported = w.ingest.imported.lock().clone();
+    assert_eq!(
+        points_of(&imported, "azure_data_disk_read_bytes/sec_average"),
+        vec![(VM.to_string(), 12.5), (VM.to_string(), 40.0)]
+    );
+    // Kept as an addition of the type's selection, read again once the additions change.
+    let kept = &pulled.state["azureMetricDefinitions"]["microsoft.compute/virtualmachines"];
+    assert_eq!(
+        kept["metrics"][2]["name"], "Data Disk Read Bytes/sec",
+        "{kept}"
+    );
+    assert_eq!(kept["metrics"][2]["added"], true, "{kept}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_metric_added_for_one_machine_is_asked_of_that_machine_alone() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let now = time("2026-12-18T10:07:30Z");
+    let w = world(pool, now).await?;
+    *w.fake.third_vm.lock() = true;
+    set_added(
+        &w,
+        json!([data_disk_addition(
+            "resource",
+            json!({ "cloudResourceId": "c1d2e3f4-0000-4000-8000-000000000001", "azureResourceId": VM })
+        )]),
+    )
+    .await?;
+    let pulled = w.read(now).await?;
+    assert_eq!(pulled.last_error, None, "{:?}", pulled.summary);
+    // The first machine's CPU call carries it, alone of the two: no batch holds them both. Their
+    // network call is the same, and is batched.
+    let singles = w.fake.metric_queries.lock().clone();
+    let first: Vec<String> = singles
+        .iter()
+        .filter(|query| query.contains("Data+Disk") || query.contains("Data%20Disk"))
+        .map(|query| query_value(query, "metricnames"))
+        .collect();
+    assert_eq!(
+        first,
+        vec!["Percentage CPU,Data Disk Read Bytes/sec".to_string()]
+    );
+    let batches = w.fake.batches.lock().clone();
+    assert_eq!(batches.len(), 1, "{batches:?}");
+    assert_eq!(
+        query_value(&batches[0].1, "metricnames"),
+        "Network In Total"
+    );
+    let imported = w.ingest.imported.lock().clone();
+    assert_eq!(
+        points_of(&imported, "azure_data_disk_read_bytes/sec_average")
+            .iter()
+            .map(|(arm_id, _)| arm_id.as_str())
+            .collect::<Vec<_>>(),
+        vec![VM, VM]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_split_addition_is_read_in_a_call_of_its_own_a_series_per_value_stored_with_it(
+) -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let now = time("2026-12-18T10:07:30Z");
+    let w = world(pool, now).await?;
+    set_added(
+        &w,
+        json!([data_disk_addition("type", json!({ "splitBy": "LUN" }))]),
+    )
+    .await?;
+    let pulled = w.read(now).await?;
+    assert_eq!(pulled.last_error, None, "{:?}", pulled.summary);
+    // The key metrics' calls as they were, and one more for the split.
+    let queries = w.fake.metric_queries.lock().clone();
+    assert_eq!(
+        names_asked(&w),
+        vec![
+            "Data Disk Read Bytes/sec".to_string(),
+            "Network In Total".to_string(),
+            "Percentage CPU".to_string()
+        ]
+    );
+    let Some(split) = queries
+        .iter()
+        .find(|query| query_value(query, "metricnames") == "Data Disk Read Bytes/sec")
+    else {
+        return Ok(());
+    };
+    assert_eq!(query_value(split, "%24filter"), "LUN eq '*'");
+    assert_eq!(query_value(split, "top"), "10");
+    assert_eq!(query_value(split, "orderby"), "average desc");
+    assert_eq!(query_value(split, "ValidateDimensions"), "false");
+    assert_eq!(query_value(split, "aggregation"), "Average");
+    assert!(queries
+        .iter()
+        .filter(|query| !std::ptr::eq(*query, split))
+        .all(|query| query_value(query, "%24filter").is_empty()));
+    // A series per value, each with its value as the receiver files it.
+    let imported = w.ingest.imported.lock().clone();
+    let mut values: Vec<String> = Vec::new();
+    for payload in &imported {
+        for resource in payload["resourceMetrics"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+        {
+            for entry in resource["scopeMetrics"][0]["metrics"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default()
+            {
+                if entry["name"] != "azure_data_disk_read_bytes/sec_average" {
+                    continue;
+                }
+                for point in entry["gauge"]["dataPoints"]
+                    .as_array()
+                    .map(Vec::as_slice)
+                    .unwrap_or_default()
+                {
+                    if let Some(value) = point["attributes"]
+                        .as_array()
+                        .map(Vec::as_slice)
+                        .unwrap_or_default()
+                        .iter()
+                        .find(|attribute| attribute["key"] == "metadata_lun")
+                        .and_then(|attribute| attribute["value"]["stringValue"].as_str())
+                    {
+                        values.push(value.to_string());
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(values, vec!["0".to_string(), "1".to_string()]);
+    // A split stopped at its cap says nothing of queues unread.
+    assert!(
+        !warnings_of(&pulled)
+            .iter()
+            .any(|warning| warning.contains("or more queues")),
+        "{}",
+        pulled.summary
     );
     Ok(())
 }
