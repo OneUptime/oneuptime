@@ -10,15 +10,12 @@
 //! - Apple MetricKit diagnostic `event.name` stamping
 //! - GenAI message attribute preservation for scrubbing
 
-use crate::inventory::openstack::notifications::{
-    attribute as event_attribute, read_notification, LineContext, OpenStackEvent,
-    EVENT_HOST_ATTRIBUTE, EVENT_SERVICE_ATTRIBUTE, NOTIFICATION_LOGGER_PREFIX,
-};
+use crate::inventory::openstack::notifications::OpenStackEvent;
+use crate::openstack_logs::stamp_openstack_log_record;
 use crate::otlp_codec::{AnyValue, KeyValue, LogItemV3};
-use crate::pipelines::log_severity_number_from_text;
 use crate::stack_trace_parser::{read_metrickit_diagnostic_name, LOG_EVENT_NAME_ATTRIBUTE};
 use crate::swift_demangle::js_trim;
-use chrono::{DateTime, NaiveDateTime, Utc};
+use chrono::{DateTime, Utc};
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -26,7 +23,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
 
 const MAX_KUBERNETES_EVENT_BODY_LENGTH: usize = 256 * 1024;
-const MAX_OPENSTACK_LOG_BODY_LENGTH: usize = 1024 * 1024;
+pub(crate) const MAX_OPENSTACK_LOG_BODY_LENGTH: usize = 1024 * 1024;
 const MAX_PROXMOX_BACKUP_ROWS: usize = 10_000;
 const K8S_SNAPSHOT_DEDUP_TTL: Duration = Duration::from_secs(60 * 60);
 const K8S_SNAPSHOT_DEDUP_MAX_ENTRIES: usize = 50_000;
@@ -407,13 +404,13 @@ pub fn is_proxmox_notification_log_record(attributes: &BTreeMap<String, String>)
         || attributes.contains_key("pve.notification.severity")
 }
 
-/// Returns `true` when `attributes` belongs to an OpenStack service log record.
+/// `isOpenStackLogRecord`: a record an OpenStack cloud's collector sent, which names its cloud
+/// on its resource. A record that only says `openstack.service` or `openstack.cloud.name` of
+/// itself is not one.
 pub fn is_openstack_log_record(attributes: &BTreeMap<String, String>) -> bool {
     attributes
         .get("resource.openstack.cloud.name")
-        .or_else(|| attributes.get("openstack.cloud.name"))
-        .or_else(|| attributes.get("openstack.service"))
-        .is_some_and(|v| !v.trim().is_empty())
+        .is_some_and(|cloud| !cloud.is_empty())
 }
 
 fn json_str<'a>(obj: &'a Value, path: &[&str]) -> Option<&'a str> {
@@ -1104,6 +1101,13 @@ pub fn strip_ansi_codes(input: &str) -> String {
 /// `OpenStackLogScrub.ts`): strips PEM private keys, Fernet/JWS/PKI tokens,
 /// URL credentials (`scheme://user:pass@host`), and secret key-value fields.
 pub fn scrub_openstack_secrets(input: &str) -> String {
+    scrub_openstack_secrets_cut(input, false)
+}
+
+/// [`scrub_openstack_secrets`] of a text that ends where something else cut it (`wasCut`), which
+/// may be in the middle of a secret: a URL's password the cut fell inside goes, though no `@`
+/// is left to say where it ended.
+pub fn scrub_openstack_secrets_cut(input: &str, was_cut: bool) -> String {
     let cleaned = strip_ansi_codes(input);
     let mut text = if cleaned.len() > MAX_OPENSTACK_LOG_BODY_LENGTH {
         let mut end = MAX_OPENSTACK_LOG_BODY_LENGTH;
@@ -1132,7 +1136,7 @@ pub fn scrub_openstack_secrets(input: &str) -> String {
     }
 
     // 2. Redact URL passwords: `scheme://user:password@host`
-    text = redact_url_passwords(&text);
+    text = redact_url_passwords(&text, was_cut);
 
     // 3. Redact Fernet tokens (`gAAAAA...`, len >= 32) and JWS/JWT tokens (`eyJ...eyJ...sig`).
     text = redact_standalone_tokens(&text);
@@ -1141,7 +1145,7 @@ pub fn scrub_openstack_secrets(input: &str) -> String {
     redact_secret_kv_pairs(&text)
 }
 
-fn redact_url_passwords(text: &str) -> String {
+fn redact_url_passwords(text: &str, was_cut: bool) -> String {
     if !text.contains("://") {
         return text.to_string();
     }
@@ -1175,6 +1179,18 @@ fn redact_url_passwords(text: &str) -> String {
                 out.push_str(OPENSTACK_SCRUBBED_VALUE);
                 cursor = a_pos;
                 continue;
+            }
+        }
+        // The text was cut inside a URL's password: no `@` is left, and what follows its user's
+        // colon to the end is no port.
+        if let (true, Some(c_pos), None) = (was_cut && scan >= bytes.len(), colon_pos, at_pos) {
+            let rest = &text[c_pos + 1..];
+            let is_port = !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit());
+            if !rest.is_empty() && !is_port {
+                out.push_str(&text[cursor..=c_pos]);
+                out.push_str(OPENSTACK_SCRUBBED_VALUE);
+                cursor = text.len();
+                break;
             }
         }
         out.push_str(&text[cursor..auth_start]);
@@ -1367,391 +1383,38 @@ fn redact_secret_kv_pairs(text: &str) -> String {
     out
 }
 
-/// Parses and stamps an OpenStack service log record (`oslo.log` text or JSON, or a
-/// notification), extracting attributes, severity, and timestamp and ALWAYS scrubbing
-/// secrets. Returns the event the record holds when it is a notification, as Node's
-/// `stampOpenStackLogRecord` did (`OpenStackNotifications.readOpenStackNotification`).
+/// Reads and stamps an OpenStack service's record as Node's ingest did with
+/// `stampOpenStackLogRecord` ([`crate::openstack_logs::stamp_openstack_log_record`]): the
+/// attributes it says are written over the record's, a traceback the agent handed over beside
+/// it goes into its body, its severity is the one its line or its notification says, its time
+/// the one they say when the record came with none (`has_record_time`), and its body has its
+/// secrets gone. Returns the event the record holds when it is a notification.
 pub fn stamp_openstack_log(row: &mut LogItemV3, has_record_time: bool) -> Option<OpenStackEvent> {
-    let raw_body = row.body.clone().unwrap_or_default();
-    let stripped = strip_ansi_codes(&raw_body);
-    let scrubbed = scrub_openstack_secrets(&stripped);
-    row.body = Some(scrubbed.clone());
-    let record_service = row.attributes.get(EVENT_SERVICE_ATTRIBUTE).cloned();
-
-    let trimmed = scrubbed.trim();
-    let mut extracted_level: Option<String> = None;
-    let mut extracted_time: Option<DateTime<Utc>> = None;
-    let mut line_hostname = String::new();
-    // The notification the record holds, its secret fields taken out.
-    let mut notification: Option<Value> = None;
-
-    if let Some(parsed) = read_notification_json(&stripped) {
-        // A notification or an instance action sent as JSON on its own: read as it was
-        // written, and its secrets taken out field by field.
-        let cleaned = remove_openstack_secret_fields(&parsed, 0);
-        row.body = Some(cleaned.to_string());
-        row.attributes.insert(
-            "openstack.log.format".to_string(),
-            "notification".to_string(),
-        );
-        notification = Some(cleaned);
-    } else if trimmed.starts_with('{') && trimmed.ends_with('}') {
-        if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(trimmed) {
-            row.attributes
-                .insert("openstack.log.format".to_string(), "oslo-json".to_string());
-            if let Some(lvl) = obj.get("levelname").and_then(Value::as_str) {
-                extracted_level = Some(lvl.trim().to_ascii_uppercase());
-            }
-            if let Some(hostname) = obj.get("hostname").and_then(Value::as_str) {
-                line_hostname = hostname.trim().to_string();
-            }
-            if let Some(name) = obj.get("name").and_then(Value::as_str) {
-                stamp_openstack_logger(&mut row.attributes, name);
-                if name.trim().starts_with(NOTIFICATION_LOGGER_PREFIX) {
-                    // The message as it was written, for the notification to be read from.
-                    let written = serde_json::from_str::<Value>(stripped.trim())
-                        .ok()
-                        .and_then(|value| value.get("message")?.as_str().map(str::to_string));
-                    let message = written
-                        .or_else(|| {
-                            obj.get("message")
-                                .and_then(Value::as_str)
-                                .map(str::to_string)
-                        })
-                        .unwrap_or_default();
-                    if let Some(read) = read_notification_message(&message) {
-                        // oslo.log's JSON formatter has no line around its message to keep.
-                        row.body = Some(format!("{}{}", read.text, read.rest));
-                        notification = Some(read.parsed);
-                    }
-                }
-            }
-            if let Some(ctx) = obj.get("context").and_then(Value::as_object) {
-                for (k, attr) in [
-                    ("request_id", "openstack.request_id"),
-                    ("global_request_id", "openstack.global_request_id"),
-                    ("user_id", "openstack.user_id"),
-                    ("project_id", "openstack.project_id"),
-                ] {
-                    if let Some(v) = ctx.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()) {
-                        row.attributes.insert(attr.to_string(), v.to_string());
-                    }
-                }
-            }
-            if let Some(asctime) = obj.get("asctime").and_then(Value::as_str) {
-                extracted_time = parse_oslo_asctime(asctime);
-            }
-        }
-    } else {
-        // Parse oslo.log default text format:
-        // `2026-10-30 10:00:00.123 1234 ERROR nova.compute.manager [req-g req-r u p ...] [instance: uuid] msg`
-        let tokens: Vec<&str> = trimmed.split_whitespace().collect();
-        let mut cursor = 0usize;
-        if tokens.len() >= 2 {
-            let candidate_ts = format!("{} {}", tokens[0], tokens[1]);
-            if let Some(dt) = parse_oslo_asctime(&candidate_ts) {
-                extracted_time = Some(dt);
-                cursor = 2;
-            }
-        }
-        // Optional PID
-        if cursor < tokens.len() && tokens[cursor].bytes().all(|b| b.is_ascii_digit()) {
-            cursor += 1;
-        }
-        // Level token
-        if cursor < tokens.len() {
-            let up = tokens[cursor].to_ascii_uppercase();
-            if matches!(
-                up.as_str(),
-                "DEBUG" | "INFO" | "WARNING" | "WARN" | "ERROR" | "CRITICAL" | "AUDIT" | "TRACE"
-            ) {
-                extracted_level = Some(up);
-                row.attributes
-                    .insert("openstack.log.format".to_string(), "oslo".to_string());
-                cursor += 1;
-                if cursor < tokens.len() && !tokens[cursor].starts_with('[') {
-                    let logger = tokens[cursor];
-                    stamp_openstack_logger(&mut row.attributes, logger);
-                    if logger.starts_with(NOTIFICATION_LOGGER_PREFIX) {
-                        if let Some((parsed, body)) =
-                            read_notification_in_line(&stripped, &scrubbed, logger)
-                        {
-                            row.body = Some(body);
-                            notification = Some(parsed);
-                        }
-                    }
-                }
-            }
-        }
-        // Extract `[req-...]` context bracket and `[instance: <uuid>]`
-        if let Some(b_start) = trimmed.find("[req-") {
-            if let Some(b_end) = trimmed[b_start..].find(']') {
-                let inner = &trimmed[b_start + 1..b_start + b_end];
-                let parts: Vec<&str> = inner.split_whitespace().collect();
-                if let Some(&first) = parts.first() {
-                    if parts.get(1).is_some_and(|p| p.starts_with("req-")) {
-                        row.attributes
-                            .insert("openstack.global_request_id".to_string(), first.to_string());
-                        row.attributes
-                            .insert("openstack.request_id".to_string(), parts[1].to_string());
-                        row.attributes
-                            .insert("openstack.request_root_id".to_string(), first.to_string());
-                        if let Some(&u) = parts.get(2).filter(|s| **s != "-") {
-                            row.attributes
-                                .insert("openstack.user_id".to_string(), u.to_string());
-                        }
-                        if let Some(&p) = parts.get(3).filter(|s| **s != "-") {
-                            row.attributes
-                                .insert("openstack.project_id".to_string(), p.to_string());
-                        }
-                    } else {
-                        row.attributes
-                            .insert("openstack.request_id".to_string(), first.to_string());
-                        row.attributes
-                            .insert("openstack.request_root_id".to_string(), first.to_string());
-                        if let Some(&u) = parts.get(1).filter(|s| **s != "-") {
-                            row.attributes
-                                .insert("openstack.user_id".to_string(), u.to_string());
-                        }
-                        if let Some(&p) = parts.get(2).filter(|s| **s != "-") {
-                            row.attributes
-                                .insert("openstack.project_id".to_string(), p.to_string());
-                        }
-                    }
-                }
-            }
-        }
-        if let Some(inst_start) = trimmed.find("[instance: ") {
-            if let Some(inst_end) = trimmed[inst_start..].find(']') {
-                let inst_id = trimmed[inst_start + 11..inst_start + inst_end].trim();
-                if !inst_id.is_empty() {
-                    row.attributes
-                        .insert("openstack.instance_id".to_string(), inst_id.to_string());
-                }
-            }
-        }
-    }
-
-    let event = notification.as_ref().and_then(|message| {
-        let attribute = |key: &str| row.attributes.get(key).map(String::as_str).unwrap_or("");
-        read_notification(
-            message,
-            &LineContext {
-                instance_id: attribute("openstack.instance_id"),
-                request_id: attribute("openstack.request_id"),
-                user_id: attribute("openstack.user_id"),
-                project_id: attribute("openstack.project_id"),
-                line_time: extracted_time,
-            },
-        )
-    });
-    stamp_openstack_record_service_and_host(
-        row,
-        record_service.as_deref(),
-        &line_hostname,
-        event.as_ref(),
+    let stamp = stamp_openstack_log_record(
+        &row.attributes,
+        row.body.as_deref().unwrap_or_default(),
+        row.severity_number,
     );
-    if let Some(event) = event.as_ref() {
-        stamp_openstack_event(row, event);
-        // A notification that says no level of its own is as severe as its priority.
-        if extracted_level.is_none() {
-            if let Some(number) = openstack_severity_of_level(&event.priority) {
-                let (canonical, final_num) = crate::otlp_codec::normalize_severity_text("", number);
-                row.severity_number = final_num;
-                row.severity_text = canonical;
-            }
-        }
-        // When it happened, in the notification's own words, before the line's.
-        if event.time.is_some() {
-            extracted_time = event.time;
-        }
+    row.attributes.extend(stamp.attributes);
+    for removed in &stamp.removed_attributes {
+        row.attributes.remove(removed);
     }
-
-    // Request root ID fallback
-    if !row.attributes.contains_key("openstack.request_root_id") {
-        if let Some(root) = row
-            .attributes
-            .get("openstack.global_request_id")
-            .or_else(|| row.attributes.get("openstack.request_id"))
-            .cloned()
+    row.body = Some(stamp.body);
+    if let Some(number) = stamp.severity_number {
+        let (canonical, final_num) = crate::otlp_codec::normalize_severity_text("", number);
+        row.severity_number = final_num;
+        row.severity_text = canonical;
+    }
+    if let Some(time) = stamp.time.filter(|_| !has_record_time) {
+        if let Some(ns) = time
+            .timestamp_nanos_opt()
+            .and_then(|n| u64::try_from(n).ok())
         {
-            row.attributes
-                .insert("openstack.request_root_id".to_string(), root);
+            row.time_unix_nano = ns;
+            row.time = crate::otlp_codec::format_ch_datetime64(ns, time);
         }
     }
-
-    // Known failure signals for OpenStackLogAlertTemplates
-    let lower_body = row.body.as_deref().unwrap_or("").to_ascii_lowercase();
-    if lower_body.contains("no valid host was found") {
-        row.attributes.insert(
-            "openstack.log.signal".to_string(),
-            "no-valid-host".to_string(),
-        );
-    } else if lower_body.contains("amqp server")
-        && (lower_body.contains("unreachable") || lower_body.contains("connection refused"))
-    {
-        row.attributes.insert(
-            "openstack.log.signal".to_string(),
-            "rabbitmq-connection-lost".to_string(),
-        );
-    } else if lower_body.contains("dbconnectionerror")
-        || lower_body.contains("lost connection to mysql")
-    {
-        row.attributes.insert(
-            "openstack.log.signal".to_string(),
-            "database-connection-lost".to_string(),
-        );
-    } else if lower_body.contains("keystoneauth") && lower_body.contains("unauthorized") {
-        row.attributes.insert(
-            "openstack.log.signal".to_string(),
-            "token-validation-failing".to_string(),
-        );
-    }
-
-    if let Some(lvl) = extracted_level {
-        row.attributes
-            .insert("openstack.log.level".to_string(), lvl.clone());
-        let num = if lvl == "AUDIT" {
-            9
-        } else {
-            log_severity_number_from_text(&lvl)
-        };
-        if num > 0 {
-            let (canonical, final_num) = crate::otlp_codec::normalize_severity_text("", num);
-            row.severity_number = final_num;
-            row.severity_text = canonical;
-        }
-    }
-
-    if let Some(dt) = extracted_time {
-        if !has_record_time {
-            if let Some(ns) = dt.timestamp_nanos_opt().and_then(|n| u64::try_from(n).ok()) {
-                row.time_unix_nano = ns;
-                row.time = crate::otlp_codec::format_ch_datetime64(ns, dt);
-            }
-        }
-    }
-    event
-}
-
-/// `SEVERITY_BY_LEVEL`: the severity number of an oslo.log level or a notification's
-/// priority.
-fn openstack_severity_of_level(level: &str) -> Option<i32> {
-    match level.to_uppercase().as_str() {
-        "TRACE" => Some(1),
-        "DEBUG" => Some(5),
-        "INFO" | "AUDIT" => Some(9),
-        "WARNING" => Some(13),
-        "ERROR" => Some(17),
-        "CRITICAL" | "FATAL" => Some(21),
-        _ => None,
-    }
-}
-
-/// The attributes Node bounded to 255 characters (`cut` in `OpenStackLogs.ts`).
-const MAX_OPENSTACK_ATTRIBUTE_LENGTH: usize = 255;
-
-fn set_openstack_attribute(row: &mut LogItemV3, key: &str, value: &str) {
-    if !value.is_empty() {
-        let cut: String = value.chars().take(MAX_OPENSTACK_ATTRIBUTE_LENGTH).collect();
-        row.attributes.insert(key.to_string(), cut);
-    }
-}
-
-/// The record's service and host, as Node's `stampOpenStackLogRecord` said them: the
-/// service the record came with, else the one that sent its notification; the host the
-/// record's resource names, else its line's, else its notification's, by its short name.
-fn stamp_openstack_record_service_and_host(
-    row: &mut LogItemV3,
-    record_service: Option<&str>,
-    line_hostname: &str,
-    event: Option<&OpenStackEvent>,
-) {
-    if let Some(event) = event {
-        let service = record_service.filter(|service| !service.is_empty());
-        if service.is_none() && !event.publisher_service.is_empty() {
-            set_openstack_attribute(row, EVENT_SERVICE_ATTRIBUTE, &event.publisher_service);
-        }
-    }
-    let record_host = [
-        "journald.hostname",
-        "resource.openstack.node.name",
-        "resource.k8s.node.name",
-        "resource.host.name",
-        "host.name",
-    ]
-    .iter()
-    .find_map(|key| {
-        row.attributes
-            .get(*key)
-            .filter(|host| !host.is_empty())
-            .cloned()
-    });
-    let host = record_host
-        .or_else(|| (!line_hostname.is_empty()).then(|| line_hostname.to_string()))
-        .or_else(|| event.map(|event| event.host.clone()))
-        .unwrap_or_default();
-    let host = crate::inventory::openstack::short_host_name(&host).to_string();
-    set_openstack_attribute(row, EVENT_HOST_ATTRIBUTE, &host);
-}
-
-/// What a notification says happened, as the attributes its record is stored with: what
-/// the drop filters, the log alerts and a part's Feed tab read.
-fn stamp_openstack_event(row: &mut LogItemV3, event: &OpenStackEvent) {
-    for (key, value) in [
-        ("openstack.request_id", &event.request_id),
-        ("openstack.user_id", &event.user_id),
-        ("openstack.project_id", &event.project_id),
-        ("openstack.instance_id", &event.instance_id),
-    ] {
-        if !row.attributes.contains_key(key) {
-            set_openstack_attribute(row, key, value);
-        }
-    }
-    set_openstack_attribute(row, event_attribute::TYPE, &event.event_type);
-    set_openstack_attribute(row, event_attribute::PRIORITY, &event.priority);
-    row.attributes.insert(
-        event_attribute::OUTCOME.to_string(),
-        event.outcome.as_str().to_string(),
-    );
-    row.attributes.insert(
-        event_attribute::IMPORTANCE.to_string(),
-        event.importance.as_str().to_string(),
-    );
-    set_openstack_attribute(row, event_attribute::PUBLISHER, &event.publisher);
-    set_openstack_attribute(row, event_attribute::MESSAGE_ID, &event.message_id);
-    if !event.reason.is_empty() {
-        row.attributes
-            .insert(event_attribute::REASON.to_string(), event.reason.clone());
-    }
-    set_openstack_attribute(row, event_attribute::EXCEPTION, &event.exception);
-    if let Some(failure) = event.failure {
-        row.attributes.insert(
-            event_attribute::FAILURE.to_string(),
-            failure.as_str().to_string(),
-        );
-    }
-    if let Some(part) = event.part.as_ref() {
-        row.attributes.insert(
-            event_attribute::PART_KIND.to_string(),
-            part.kind.to_string(),
-        );
-        set_openstack_attribute(row, event_attribute::PART_ID, &part.id);
-        set_openstack_attribute(row, event_attribute::PART_NAME, &part.name);
-    }
-}
-
-/// A notification sent as JSON on its own (`readJson` of a body whose first character is
-/// `{`, holding an `event_type`). A body longer than Node kept is not read.
-fn read_notification_json(written: &str) -> Option<Value> {
-    if !written.starts_with('{') || written.len() > MAX_OPENSTACK_LOG_BODY_LENGTH {
-        return None;
-    }
-    let parsed: Value = serde_json::from_str(written).ok()?;
-    parsed
-        .get("event_type")
-        .is_some_and(Value::is_string)
-        .then_some(parsed)
+    stamp.event
 }
 
 /// `findJsonObjectEnd`: where the JSON object that opens at `start` closes, by its braces
@@ -1787,13 +1450,13 @@ pub fn find_json_object_end(text: &str, start: usize) -> Option<usize> {
 /// A notification read from the JSON in a line's message (`readNotificationMessage`): its
 /// fields with what must never be stored taken out, the JSON written from what is left,
 /// and what followed it with its secrets gone.
-struct NotificationMessage {
-    parsed: Value,
-    text: String,
-    rest: String,
+pub(crate) struct NotificationMessage {
+    pub(crate) parsed: Value,
+    pub(crate) text: String,
+    pub(crate) rest: String,
 }
 
-fn read_notification_message(message: &str) -> Option<NotificationMessage> {
+pub(crate) fn read_notification_message(message: &str) -> Option<NotificationMessage> {
     let start = message.find('{')?;
     let end = find_json_object_end(message, start)?;
     let parsed: Value = serde_json::from_str(message.get(start..=end)?).ok()?;
@@ -1806,28 +1469,6 @@ fn read_notification_message(message: &str) -> Option<NotificationMessage> {
         rest: scrub_openstack_secrets(message.get(end + 1..).unwrap_or("")),
         parsed: cleaned,
     })
-}
-
-/// A notification in an oslo.log line, whose logger is `oslo.messaging.notification.*`:
-/// read from the line as it was written, and the line kept as it came with the JSON
-/// replaced by what may be stored.
-fn read_notification_in_line(
-    written: &str,
-    scrubbed: &str,
-    logger: &str,
-) -> Option<(Value, String)> {
-    let after_logger = written.find(logger)? + logger.len();
-    let read = read_notification_message(written.get(after_logger..)?)?;
-    let scrubbed_after_logger = scrubbed.find(logger)? + logger.len();
-    let scrubbed_start =
-        scrubbed_after_logger + scrubbed.get(scrubbed_after_logger..)?.find('{')?;
-    let body = format!(
-        "{}{}{}",
-        scrubbed.get(..scrubbed_start)?,
-        read.text,
-        read.rest
-    );
-    Some((read.parsed, body))
 }
 
 /// The keys a notification's fields are dropped under, whatever they hold
@@ -1972,35 +1613,6 @@ pub fn remove_openstack_secret_fields(value: &Value, depth: usize) -> Value {
     }
 }
 
-fn stamp_openstack_logger(attrs: &mut BTreeMap<String, String>, logger: &str) {
-    let trimmed = logger.trim();
-    if trimmed.is_empty() {
-        return;
-    }
-    attrs.insert("openstack.logger".to_string(), trimmed.to_string());
-    if let Some(service) = trimmed.split('.').next().filter(|s| !s.is_empty()) {
-        attrs
-            .entry("openstack.service".to_string())
-            .or_insert_with(|| service.to_ascii_lowercase());
-    }
-}
-
-fn parse_oslo_asctime(s: &str) -> Option<DateTime<Utc>> {
-    let clean = s.trim().replace(',', ".");
-    for fmt in [
-        "%Y-%m-%d %H:%M:%S%.f",
-        "%Y-%m-%dT%H:%M:%S%.f",
-        "%Y-%m-%d %H:%M:%S",
-    ] {
-        if let Ok(ndt) = NaiveDateTime::parse_from_str(&clean, fmt) {
-            return Some(DateTime::<Utc>::from_naive_utc_and_offset(ndt, Utc));
-        }
-    }
-    DateTime::parse_from_rfc3339(&clean)
-        .ok()
-        .map(|dt| dt.with_timezone(&Utc))
-}
-
 /// Puts a MetricKit diagnostic's name on the record's `event.name` attribute when the record
 /// sets none: opentelemetry-swift 2.3.0 named it only in its `name` attribute, and 2.4.1 and
 /// later in the event name field too, so every version's diagnostics are found by one key
@@ -2069,7 +1681,9 @@ pub fn apply_special_log_parsers(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::otlp_codec::{log_record_to_row, OtlpLogRecord, RowMaterializeContext};
+    use crate::otlp_codec::{
+        log_record_to_row, OtlpLogRecord, OtlpResource, RowMaterializeContext,
+    };
 
     fn sample_ctx() -> RowMaterializeContext {
         RowMaterializeContext {
@@ -2172,14 +1786,18 @@ mod tests {
     #[test]
     fn openstack_log_parser_extracts_fields_and_scrubs_secrets() {
         let mut rec = OtlpLogRecord::default();
-        rec.attributes.push(KeyValue {
-            key: "openstack.cloud.name".to_string(),
-            value: AnyValue::String("edge-cloud".to_string()),
-        });
+        // The cloud's collector names the cloud on its resource.
+        let resource = OtlpResource {
+            attributes: vec![KeyValue {
+                key: "openstack.cloud.name".to_string(),
+                value: AnyValue::String("edge-cloud".to_string()),
+            }],
+            ..OtlpResource::default()
+        };
         rec.body = Some(AnyValue::String(
-            "2026-10-30 10:00:00.123 1234 ERROR nova.compute.manager [req-glob-1 req-loc-2 user1 proj1 - -] [instance: inst-42] rabbit://guest:s3cr3tpass@mq.local/ password=mytopsecret token=gAAAAABn1234567890abcdefghijklmnopqrstuvwxyz No valid host was found".to_string(),
+            "2026-10-30 10:00:00.123 1234 ERROR nova.compute.manager [req-glob-1 req-loc-2 user1 proj1 - -] [instance: 1cd8b1e6-41ab-4e40-a4c6-b8b1a7d1f9f0] rabbit://guest:s3cr3tpass@mq.local/ password=mytopsecret token=gAAAAABn1234567890abcdefghijklmnopqrstuvwxyz No valid host was found".to_string(),
         ));
-        let mut row = log_record_to_row(&rec, None, None, &sample_ctx());
+        let mut row = log_record_to_row(&rec, Some(&resource), None, &sample_ctx());
         apply_special_log_parsers(&mut row, false);
         assert_eq!(row.severity_text, "Error");
         assert_eq!(row.severity_number, 17);
@@ -2197,7 +1815,7 @@ mod tests {
             row.attributes
                 .get("openstack.instance_id")
                 .map(String::as_str),
-            Some("inst-42")
+            Some("1cd8b1e6-41ab-4e40-a4c6-b8b1a7d1f9f0")
         );
         assert_eq!(
             row.attributes

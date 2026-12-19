@@ -38,7 +38,10 @@
 //! on its standard output; its standard error is its log.
 
 use crate::governance::RunnerJobResult;
-use crate::js_step_sandbox::{decide, SandboxDecision, SandboxIdentityPool, StepSandboxPrograms};
+use crate::js_step_sandbox::{
+    decide, inherited_descriptors, inherited_descriptors_detail, SandboxDecision,
+    SandboxIdentityPool, StepSandboxPrograms,
+};
 use async_trait::async_trait;
 use ou_http_kit::{SsrfPolicy, TrustRoots};
 use ou_js_step_sandbox::exit;
@@ -374,6 +377,16 @@ impl ProcessJsStepEvaluator {
         base_environment: &BTreeMap<String, String>,
     ) -> RunnerJobResult {
         let decision = self.decision().await;
+        // A step's process runs beside its standard streams alone, so what this process would
+        // hand down to it keeps it from running: said in words that say what to change, never
+        // as a sandbox that ended without a result (#15699).
+        let inherited = inherited_descriptors();
+        if !inherited.is_empty() {
+            return failed_step(format!(
+                "This global Runner did not run the JavaScript step: {}",
+                inherited_descriptors_detail(&inherited)
+            ));
+        }
         let program = self.command.step_program(decision);
         let launcher = self
             .command

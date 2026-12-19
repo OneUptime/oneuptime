@@ -43,6 +43,7 @@ pub mod mobile_app_telemetry;
 pub mod named_logs;
 pub mod oldest_key_map;
 pub mod openstack_log_defaults;
+pub mod openstack_logs;
 pub mod otlp_codec;
 pub mod otlp_grpc;
 pub mod otlp_http;
