@@ -371,10 +371,11 @@ pub fn fact_law_families(facts: &[Value], only_may_apply: bool) -> HashSet<Strin
         .collect()
 }
 
-/// `getUnfoundedLaws`: the laws a text names that none of the facts names, as the text names them
-/// - or, for a notice, none of the laws that may apply: a notice to a regulator or to the people
-/// never cites a law the facts rule out, while the explanation and the internal summary may say one
-/// does not apply. Each name is read once and then set aside, so "UK GDPR" is not read as both.
+/// `getUnfoundedLaws`: the laws a text names that none of the facts names, as the text names them;
+/// for a notice, that none of the laws that may apply names. A notice to a regulator or to the
+/// people never cites a law the facts rule out, while the explanation and the internal summary may
+/// say one does not apply. Each name is read once and then set aside, so "UK GDPR" is not read as
+/// both.
 pub fn unfounded_laws(text: &str, facts: &[Value], only_may_apply: bool) -> Vec<String> {
     let families = fact_law_families(facts, only_may_apply);
     let mut unfounded: Vec<String> = Vec::new();
