@@ -10,7 +10,9 @@
 //! - `recent-events`: ECS service events; RDS DescribeEvents; Auto Scaling
 //!   DescribeScalingActivities; for anything else CloudTrail LookupEvents of the resource's ARN,
 //!   then its name. Of a CloudTrail event only the call, the caller, the time and its error code
-//!   are read - never its request, which can carry anything.
+//!   are read - never its request, which can carry anything - and the calls that are machinery
+//!   are left out as the account's change feed leaves them out
+//!   ([`crate::cloud_reads::aws_changes::is_aws_change_noise`]).
 //! - `target-health`: ELB DescribeTargetHealth of the target group, or of each target group of
 //!   the load balancer.
 //! - `quota-usage`: Service Quotas ListServiceQuotas for the resource's service in its Region,
@@ -34,6 +36,7 @@ use super::format::{
 use super::{called, LiveReadFailure, LiveReadTarget, NotFoundRecogniser};
 use crate::cloud_costs::aws::{read_rest, send_json, JsonCall};
 use crate::cloud_costs::records::ReadBudget;
+use crate::cloud_reads::aws_changes::{aws_operation_of, is_aws_change_noise};
 use crate::cloud_reads::aws_cloudwatch::{CloudWatch, Dimension, MetricQuery};
 use crate::cloud_savings::aws::{error_code, read_query, AwsKeys};
 use crate::cloud_savings::cloud::{CloudError, FailureKind};
@@ -112,37 +115,6 @@ const NOT_FOUND_CODES: &[&str] = &[
     "AWS.SimpleQueueService.NonExistentQueue",
 ];
 
-/// CloudTrail events that are machinery, not a change worth naming next to an incident: by
-/// service (`NOISY_SOURCES`), or by service and operation (`NOISY_OPERATIONS`), as Node's
-/// `AwsChanges` reads them.
-const NOISY_SOURCES: &[&str] = &[
-    "sts.amazonaws.com",
-    "signin.amazonaws.com",
-    "sso.amazonaws.com",
-    "kms.amazonaws.com",
-    "notifications.amazonaws.com",
-    "health.amazonaws.com",
-    "cloudshell.amazonaws.com",
-];
-const NOISY_OPERATIONS: &[&str] = &[
-    "ecs:SubmitTaskStateChange",
-    "ecs:SubmitContainerStateChange",
-    "ecs:SubmitAttachmentStateChanges",
-    "ecs:RegisterContainerInstance",
-    "ssm:UpdateInstanceInformation",
-    "ssm:UpdateInstanceAssociationStatus",
-    "logs:CreateLogStream",
-    "logs:CreateLogGroup",
-    "logs:PutRetentionPolicy",
-    "ec2:CreateNetworkInterface",
-    "ec2:DeleteNetworkInterface",
-    "ec2:AttachNetworkInterface",
-    "ec2:DetachNetworkInterface",
-    "ec2:CreateTags",
-    "ec2:DeleteTags",
-    "cloudtrail:LookupEvents",
-];
-
 /// The Service Quotas service codes a resource's service is counted under: an Auto Scaling
 /// group's instances are EC2's, an ECS service's tasks are ECS's and Fargate's. Any other service
 /// is asked by its own code (`QUOTA_SERVICE_CODES`).
@@ -157,22 +129,6 @@ fn quota_service_codes(service: &str) -> Vec<String> {
         other => return vec![other.to_string()],
     };
     codes.iter().map(|code| (*code).to_string()).collect()
-}
-
-/// `awsOperationOf`: "ec2.amazonaws.com" and "RunInstances" are "ec2:RunInstances".
-pub fn aws_operation_of(event_source: &str, event_name: &str) -> String {
-    let service = event_source
-        .split('.')
-        .next()
-        .filter(|service| !service.is_empty())
-        .unwrap_or(event_source);
-    format!("{service}:{event_name}")
-}
-
-/// `isAwsChangeNoise`: an event that is machinery, not a change.
-pub fn is_aws_change_noise(event_source: &str, event_name: &str) -> bool {
-    NOISY_SOURCES.contains(&event_source.to_lowercase().as_str())
-        || NOISY_OPERATIONS.contains(&aws_operation_of(event_source, event_name).as_str())
 }
 
 /// `AWS_REGION_NAME`: `^[a-z]{2}(?:-gov|-iso|-isob)?-[a-z]{2,12}-[0-9]{1,2}$`.
