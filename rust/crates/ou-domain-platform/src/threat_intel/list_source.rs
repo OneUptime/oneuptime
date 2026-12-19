@@ -13,9 +13,13 @@
 //! the list's hash and when it was written (`sha256:<hex>@<ISO date>`).
 
 use super::indicator_list::{parse_indicator_list, IndicatorList};
-use super::indicator_rows::{active_values_for_feed, indicator_row, insert_indicator_rows, IndicatorRow};
+use super::indicator_rows::{
+    active_values_for_feed, indicator_row, insert_indicator_rows, IndicatorRow,
+};
 use super::stix_pattern::ParsedIndicatorValue;
-use crate::security_threat_intel_lookup::{IPV4_RANGE_MIN_PREFIX_LENGTH, IPV6_RANGE_MIN_PREFIX_LENGTH};
+use crate::security_threat_intel_lookup::{
+    IPV4_RANGE_MIN_PREFIX_LENGTH, IPV6_RANGE_MIN_PREFIX_LENGTH,
+};
 use axum::http::Method;
 use base64::Engine as _;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
@@ -110,7 +114,9 @@ pub fn write_list_cursor(cursor: &ListCursor) -> String {
     format!(
         "sha256:{}@{}",
         cursor.hash,
-        cursor.written_at.to_rfc3339_opts(SecondsFormat::Millis, true)
+        cursor
+            .written_at
+            .to_rfc3339_opts(SecondsFormat::Millis, true)
     )
 }
 
@@ -142,7 +148,7 @@ fn en_us(count: usize) -> String {
     let digits = count.to_string();
     let mut out = String::new();
     for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index) % 3 == 0 {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
             out.push(',');
         }
         out.push(digit);
@@ -216,7 +222,11 @@ pub async fn poll_list(
         let broad = if parsed.broad_ranges > 0 {
             format!(
                 " ({} too broad to match)",
-                plural(parsed.broad_ranges, "address range is", "address ranges are")
+                plural(
+                    parsed.broad_ranges,
+                    "address range is",
+                    "address ranges are"
+                )
             )
         } else {
             String::new()
@@ -259,8 +269,11 @@ pub async fn poll_list(
         LIST_MAX_INDICATORS * 2,
     )
     .await?;
-    let on_list: std::collections::HashSet<&str> =
-        parsed.values.iter().map(|value| value.value.as_str()).collect();
+    let on_list: std::collections::HashSet<&str> = parsed
+        .values
+        .iter()
+        .map(|value| value.value.as_str())
+        .collect();
     let row = |indicator_type: &str, indicator_value: &str, revoked: bool| {
         indicator_row(&IndicatorRow {
             project_id: feed.project_id,
@@ -303,7 +316,10 @@ pub async fn poll_list(
 /// `describeResult`: what a poll did, in the words the feed's Last poll shows.
 pub fn describe_list_poll(result: &ListPoll) -> String {
     let ranges = if result.ranges > 0 {
-        format!(" ({})", plural(result.ranges, "address range", "address ranges"))
+        format!(
+            " ({})",
+            plural(result.ranges, "address range", "address ranges")
+        )
     } else {
         String::new()
     };
@@ -354,15 +370,24 @@ mod tests {
 
     #[test]
     fn a_cursor_keeps_the_lists_hash_and_when_it_was_written() {
-        let at = Utc.with_ymd_and_hms(2026, 12, 1, 8, 30, 0).single().unwrap_or_default();
+        let at = Utc
+            .with_ymd_and_hms(2026, 12, 1, 8, 30, 0)
+            .single()
+            .unwrap_or_default();
         let cursor = ListCursor {
             hash: "f".repeat(64),
             written_at: at,
         };
         let written = write_list_cursor(&cursor);
-        assert_eq!(written, format!("sha256:{}@2026-12-01T08:30:00.000Z", "f".repeat(64)));
+        assert_eq!(
+            written,
+            format!("sha256:{}@2026-12-01T08:30:00.000Z", "f".repeat(64))
+        );
         assert_eq!(read_list_cursor(Some(&written)), Some(cursor));
-        assert_eq!(read_list_cursor(Some("sha256:abc@2026-12-01T08:30:00.000Z")), None);
+        assert_eq!(
+            read_list_cursor(Some("sha256:abc@2026-12-01T08:30:00.000Z")),
+            None
+        );
         assert_eq!(read_list_cursor(Some("2026-12-01T08:30:00.000Z")), None);
         assert_eq!(read_list_cursor(None), None);
     }
@@ -373,11 +398,20 @@ mod tests {
             indicator_type,
             value: value.to_string(),
         };
-        let one = hash_list_values(&[value(IPV4_ADDRESS, "198.51.100.7"), value(DOMAIN_NAME, "x.example")]);
-        let other = hash_list_values(&[value(DOMAIN_NAME, "x.example"), value(IPV4_ADDRESS, "198.51.100.7")]);
+        let one = hash_list_values(&[
+            value(IPV4_ADDRESS, "198.51.100.7"),
+            value(DOMAIN_NAME, "x.example"),
+        ]);
+        let other = hash_list_values(&[
+            value(DOMAIN_NAME, "x.example"),
+            value(IPV4_ADDRESS, "198.51.100.7"),
+        ]);
         assert_eq!(one, other);
         assert_eq!(one.len(), 64);
-        assert_ne!(one, hash_list_values(&[value(IPV4_ADDRESS, "198.51.100.7")]));
+        assert_ne!(
+            one,
+            hash_list_values(&[value(IPV4_ADDRESS, "198.51.100.7")])
+        );
     }
 
     #[test]

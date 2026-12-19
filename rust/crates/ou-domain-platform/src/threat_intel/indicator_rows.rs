@@ -157,7 +157,8 @@ pub async fn active_values_for_feed(
     statement.push_param(ChParamType::String, feed_id.to_string());
     statement.push_sql(" AND stixId = ");
     statement.push_param(ChParamType::String, stix_id);
-    statement.push_sql(" GROUP BY indicatorValue HAVING revokedLatest = false AND validFromLatest <= ");
+    statement
+        .push_sql(" GROUP BY indicatorValue HAVING revokedLatest = false AND validFromLatest <= ");
     statement.push_param(ChParamType::DateTime64, format_clickhouse_datetime64(now));
     statement.push_sql(" AND validUntilLatest > ");
     statement.push_param(ChParamType::DateTime64, format_clickhouse_datetime64(now));

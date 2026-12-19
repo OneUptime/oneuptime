@@ -335,9 +335,7 @@ fn indicator_type_of(object_type: &str, path: &str) -> Option<&'static str> {
     }
     // file:hashes.'SHA-256', file:hashes."SHA-1", file:hashes.MD5
     let key = path.strip_prefix("hashes.")?;
-    let key = key
-        .strip_prefix(['\'', '"'])
-        .unwrap_or(key);
+    let key = key.strip_prefix(['\'', '"']).unwrap_or(key);
     let key = key.strip_suffix(['\'', '"']).unwrap_or(key);
     if key.is_empty() || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
         return None;
@@ -373,14 +371,14 @@ fn comparison(text: &str) -> Option<ParsedIndicatorValue> {
     }
     if is_address && value.contains('/') {
         let range = read_indicator_range(&value)?;
-        return (range.kind != RangeKind::TooBroad).then(|| ParsedIndicatorValue {
+        return (range.kind != RangeKind::TooBroad).then_some(ParsedIndicatorValue {
             indicator_type: range.indicator_type,
             value: range.value,
         });
     }
     if is_address {
-        if let Some(block) = network_address_block::parse(&value)
-            .filter(network_address_block::is_single_address)
+        if let Some(block) =
+            network_address_block::parse(&value).filter(network_address_block::is_single_address)
         {
             return Some(ParsedIndicatorValue {
                 indicator_type: match block.family {
@@ -467,14 +465,20 @@ mod tests {
     fn file_hashes_are_read_by_their_kind() {
         let hash = "a".repeat(64);
         assert_eq!(
-            values(&format!("[file:hashes.'SHA-256' = '{}']", hash.to_uppercase())),
+            values(&format!(
+                "[file:hashes.'SHA-256' = '{}']",
+                hash.to_uppercase()
+            )),
             one(FILE_HASH_SHA256, &hash)
         );
         assert_eq!(
             values("[file:hashes.\"SHA-1\" = 'abc']"),
             one(FILE_HASH_SHA1, "abc")
         );
-        assert_eq!(values("[file:hashes.MD5 = 'abc']"), one(FILE_HASH_MD5, "abc"));
+        assert_eq!(
+            values("[file:hashes.MD5 = 'abc']"),
+            one(FILE_HASH_MD5, "abc")
+        );
         assert_eq!(values("[file:hashes.'SHA-512' = 'abc']"), None);
         assert_eq!(values("[file:name = 'evil.exe']"), None);
     }

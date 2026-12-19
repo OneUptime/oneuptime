@@ -191,7 +191,8 @@ fn indicator(id: &str, pattern: &str, extra: Value) -> Value {
 #[tokio::test]
 async fn a_taxii_collection_is_read_a_page_at_a_time_from_its_cursor() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let (_ch_db, ch) = ou_testkit::or_skip!(fresh_clickhouse_tables(&["ThreatIntelIndicatorItemV1"]).await?);
+    let (_ch_db, ch) =
+        ou_testkit::or_skip!(fresh_clickhouse_tables(&["ThreatIntelIndicatorItemV1"]).await?);
     let service = service(&pool)?;
     let project = seed_project(&pool).await?;
     let feed = create_feed(
@@ -234,7 +235,14 @@ async fn a_taxii_collection_is_read_a_page_at_a_time_from_its_cursor() -> TestRe
         Ok(answer(
             200,
             page,
-            &[("x-taxii-date-added-last", if page == &pages[1] { "2026-12-01T00:00:00.000Z" } else { "" })],
+            &[(
+                "x-taxii-date-added-last",
+                if page == &pages[1] {
+                    "2026-12-01T00:00:00.000Z"
+                } else {
+                    ""
+                },
+            )],
         ))
     });
     let pass = polls(&pool, &service, &ch, &api)
@@ -246,7 +254,10 @@ async fn a_taxii_collection_is_read_a_page_at_a_time_from_its_cursor() -> TestRe
     let requests = api.requests();
     assert_eq!(requests.len(), 2);
     assert_eq!(path_of(&requests[0]), "/api1/collections/c1/objects/");
-    assert_eq!(query_of(&requests[0], "match[type]").as_deref(), Some("indicator"));
+    assert_eq!(
+        query_of(&requests[0], "match[type]").as_deref(),
+        Some("indicator")
+    );
     assert_eq!(query_of(&requests[0], "limit").as_deref(), Some("500"));
     assert_eq!(query_of(&requests[0], "added_after"), None);
     assert_eq!(query_of(&requests[1], "next").as_deref(), Some("page-2"));
@@ -277,7 +288,10 @@ async fn a_taxii_collection_is_read_a_page_at_a_time_from_its_cursor() -> TestRe
     ]
     .into_iter()
     .map(|((id, value), (kind, revoked))| {
-        ((id.to_string(), value.to_string()), (kind.to_string(), revoked))
+        (
+            (id.to_string(), value.to_string()),
+            (kind.to_string(), revoked),
+        )
     })
     .collect();
     assert_eq!(found, expected);
@@ -303,7 +317,8 @@ async fn a_taxii_collection_is_read_a_page_at_a_time_from_its_cursor() -> TestRe
 #[tokio::test]
 async fn an_updated_pattern_retracts_the_values_it_dropped() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let (_ch_db, ch) = ou_testkit::or_skip!(fresh_clickhouse_tables(&["ThreatIntelIndicatorItemV1"]).await?);
+    let (_ch_db, ch) =
+        ou_testkit::or_skip!(fresh_clickhouse_tables(&["ThreatIntelIndicatorItemV1"]).await?);
     let service = service(&pool)?;
     let project = seed_project(&pool).await?;
     let feed = create_feed(
@@ -324,13 +339,15 @@ async fn an_updated_pattern_retracts_the_values_it_dropped() -> TestResult {
         json!({ "objects": [indicator("indicator--a", "[ipv4-addr:value = '198.51.100.7']", json!({ "modified": "2026-11-02T00:00:00.000Z" }))] }),
     ]
     .map(|page| page.to_string());
-    let api = FakeApi::new(move |_, before| {
-        Ok(answer(200, &versions[before.min(1)], &[]))
-    });
+    let api = FakeApi::new(move |_, before| Ok(answer(200, &versions[before.min(1)], &[])));
     let polls = polls(&pool, &service, &ch, &api);
-    polls.poll_due_feeds(Utc::now(), StdDuration::from_secs(120)).await?;
+    polls
+        .poll_due_feeds(Utc::now(), StdDuration::from_secs(120))
+        .await?;
     make_due(&pool, feed).await?;
-    polls.poll_due_feeds(Utc::now(), StdDuration::from_secs(120)).await?;
+    polls
+        .poll_due_feeds(Utc::now(), StdDuration::from_secs(120))
+        .await?;
 
     let requests = api.requests();
     assert_eq!(requests.len(), 2);
@@ -361,7 +378,8 @@ async fn an_updated_pattern_retracts_the_values_it_dropped() -> TestResult {
 #[tokio::test]
 async fn a_list_is_kept_the_same_as_the_feed() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let (_ch_db, ch) = ou_testkit::or_skip!(fresh_clickhouse_tables(&["ThreatIntelIndicatorItemV1"]).await?);
+    let (_ch_db, ch) =
+        ou_testkit::or_skip!(fresh_clickhouse_tables(&["ThreatIntelIndicatorItemV1"]).await?);
     let service = service(&pool)?;
     let project = seed_project(&pool).await?;
     let feed = create_feed(
@@ -383,7 +401,9 @@ async fn a_list_is_kept_the_same_as_the_feed() -> TestResult {
     ];
     let api = FakeApi::new(move |_, before| Ok(answer(200, lists[before.min(2)], &[])));
     let polls = polls(&pool, &service, &ch, &api);
-    polls.poll_due_feeds(Utc::now(), StdDuration::from_secs(120)).await?;
+    polls
+        .poll_due_feeds(Utc::now(), StdDuration::from_secs(120))
+        .await?;
     let first = feed_of(&pool, feed).await?;
     assert_eq!(
         first.try_get::<Option<String>, _>("lastPollSummary")?.as_deref(),
@@ -406,7 +426,9 @@ async fn a_list_is_kept_the_same_as_the_feed() -> TestResult {
 
     // The list drops two values: they are let go.
     make_due(&pool, feed).await?;
-    polls.poll_due_feeds(Utc::now(), StdDuration::from_secs(120)).await?;
+    polls
+        .poll_due_feeds(Utc::now(), StdDuration::from_secs(120))
+        .await?;
     let found = identities(&ch, feed).await?;
     let revoked: Vec<&str> = found
         .iter()
@@ -421,7 +443,9 @@ async fn a_list_is_kept_the_same_as_the_feed() -> TestResult {
 
     // Unchanged: nothing written, and the feed says so.
     make_due(&pool, feed).await?;
-    polls.poll_due_feeds(Utc::now(), StdDuration::from_secs(120)).await?;
+    polls
+        .poll_due_feeds(Utc::now(), StdDuration::from_secs(120))
+        .await?;
     assert_eq!(
         feed_of(&pool, feed)
             .await?
@@ -435,7 +459,8 @@ async fn a_list_is_kept_the_same_as_the_feed() -> TestResult {
 #[tokio::test]
 async fn a_poll_that_fails_says_why_on_the_feed() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let (_ch_db, ch) = ou_testkit::or_skip!(fresh_clickhouse_tables(&["ThreatIntelIndicatorItemV1"]).await?);
+    let (_ch_db, ch) =
+        ou_testkit::or_skip!(fresh_clickhouse_tables(&["ThreatIntelIndicatorItemV1"]).await?);
     let service = service(&pool)?;
     let project = seed_project(&pool).await?;
     let page = create_feed(

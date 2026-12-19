@@ -9,7 +9,9 @@
 //! A list is text somebody else wrote: it is read in one pass, and a line longer than any
 //! indicator is skipped unread past that length.
 
-use super::indicator_range::{indicator_type_of, is_indicator_range, read_indicator_range, RangeKind};
+use super::indicator_range::{
+    indicator_type_of, is_indicator_range, read_indicator_range, RangeKind,
+};
 use super::indicator_types::{
     DOMAIN_NAME, EMAIL_ADDRESS, FILE_HASH_MD5, FILE_HASH_SHA1, FILE_HASH_SHA256, URL,
 };
@@ -101,7 +103,7 @@ pub fn classify_indicator_value(raw: &str) -> Option<ParsedIndicatorValue> {
     // A range: every address inside it, kept as the range.
     if value.contains('/') {
         let range = read_indicator_range(&value)?;
-        return (range.kind != RangeKind::TooBroad).then(|| ParsedIndicatorValue {
+        return (range.kind != RangeKind::TooBroad).then_some(ParsedIndicatorValue {
             indicator_type: range.indicator_type,
             value: range.value,
         });
@@ -130,7 +132,9 @@ pub fn classify_indicator_value(raw: &str) -> Option<ParsedIndicatorValue> {
     }
     // "203.0.113.7:443": the address (or domain), without its port.
     let without_port = match value.rfind(':') {
-        Some(colon) if colon > 0 && value.find(':') == Some(colon) && is_digits(&value[colon + 1..]) => {
+        Some(colon)
+            if colon > 0 && value.find(':') == Some(colon) && is_digits(&value[colon + 1..]) =>
+        {
             &value[..colon]
         }
         _ => value.as_str(),
@@ -144,7 +148,11 @@ pub fn classify_indicator_value(raw: &str) -> Option<ParsedIndicatorValue> {
             && js_len(&value[..at]) <= 64
             && value.rfind('@') == Some(at)
             && infer_security_entity_type(&value[at + 1..]) == ENTITY_DOMAIN;
-        return if is_mailbox { typed(EMAIL_ADDRESS, &value) } else { None };
+        return if is_mailbox {
+            typed(EMAIL_ADDRESS, &value)
+        } else {
+            None
+        };
     }
     // "evil.example", or "evil.example:8080" without its port.
     if infer_security_entity_type(without_port) == ENTITY_DOMAIN {
@@ -217,21 +225,57 @@ mod tests {
 
     #[test]
     fn a_value_is_typed_by_its_shape() {
-        assert_eq!(classified(" 198.51.100.7 "), Some((IPV4_ADDRESS, "198.51.100.7".to_string())));
-        assert_eq!(classified("198.51.100.7:443"), Some((IPV4_ADDRESS, "198.51.100.7".to_string())));
-        assert_eq!(classified("[2001:DB8::7]:443"), Some((IPV6_ADDRESS, "2001:db8::7".to_string())));
-        assert_eq!(classified("2001:db8::7"), Some((IPV6_ADDRESS, "2001:db8::7".to_string())));
-        assert_eq!(classified("203.0.113.9/24"), Some((IPV4_ADDRESS, "203.0.113.0/24".to_string())));
+        assert_eq!(
+            classified(" 198.51.100.7 "),
+            Some((IPV4_ADDRESS, "198.51.100.7".to_string()))
+        );
+        assert_eq!(
+            classified("198.51.100.7:443"),
+            Some((IPV4_ADDRESS, "198.51.100.7".to_string()))
+        );
+        assert_eq!(
+            classified("[2001:DB8::7]:443"),
+            Some((IPV6_ADDRESS, "2001:db8::7".to_string()))
+        );
+        assert_eq!(
+            classified("2001:db8::7"),
+            Some((IPV6_ADDRESS, "2001:db8::7".to_string()))
+        );
+        assert_eq!(
+            classified("203.0.113.9/24"),
+            Some((IPV4_ADDRESS, "203.0.113.0/24".to_string()))
+        );
         assert_eq!(classified("10.0.0.0/4"), None);
-        assert_eq!(classified("HTTPS://Evil.Example/X"), Some((URL, "https://evil.example/x".to_string())));
-        assert_eq!(classified(&"A".repeat(32)), Some((FILE_HASH_MD5, "a".repeat(32))));
-        assert_eq!(classified(&"b".repeat(40)), Some((FILE_HASH_SHA1, "b".repeat(40))));
-        assert_eq!(classified(&"c".repeat(64)), Some((FILE_HASH_SHA256, "c".repeat(64))));
-        assert_eq!(classified("Payroll@Evil.Example"), Some((EMAIL_ADDRESS, "payroll@evil.example".to_string())));
+        assert_eq!(
+            classified("HTTPS://Evil.Example/X"),
+            Some((URL, "https://evil.example/x".to_string()))
+        );
+        assert_eq!(
+            classified(&"A".repeat(32)),
+            Some((FILE_HASH_MD5, "a".repeat(32)))
+        );
+        assert_eq!(
+            classified(&"b".repeat(40)),
+            Some((FILE_HASH_SHA1, "b".repeat(40)))
+        );
+        assert_eq!(
+            classified(&"c".repeat(64)),
+            Some((FILE_HASH_SHA256, "c".repeat(64)))
+        );
+        assert_eq!(
+            classified("Payroll@Evil.Example"),
+            Some((EMAIL_ADDRESS, "payroll@evil.example".to_string()))
+        );
         assert_eq!(classified("a@b@evil.example"), None);
-        assert_eq!(classified("evil.example:8080"), Some((DOMAIN_NAME, "evil.example".to_string())));
+        assert_eq!(
+            classified("evil.example:8080"),
+            Some((DOMAIN_NAME, "evil.example".to_string()))
+        );
         assert_eq!(classified("hello"), None);
-        assert_eq!(classified(&format!("{}.example", "x".repeat(MAX_VALUE_LENGTH))), None);
+        assert_eq!(
+            classified(&format!("{}.example", "x".repeat(MAX_VALUE_LENGTH))),
+            None
+        );
     }
 
     #[test]
@@ -240,13 +284,29 @@ mod tests {
             "# a comment\n; another\n// and another\n\n198.51.100.7, botnet c2\n\"198.51.100.8\"\t2026-01-01\n198.51.100.7\n203.0.113.0/24\n10.0.0.0/4\nnot-a-value\nevil.example;x\n",
             10,
         );
-        let values: Vec<&str> = list.values.iter().map(|value| value.value.as_str()).collect();
+        let values: Vec<&str> = list
+            .values
+            .iter()
+            .map(|value| value.value.as_str())
+            .collect();
         assert_eq!(
             values,
-            vec!["198.51.100.7", "198.51.100.8", "203.0.113.0/24", "evil.example"]
+            vec![
+                "198.51.100.7",
+                "198.51.100.8",
+                "203.0.113.0/24",
+                "evil.example"
+            ]
         );
         assert_eq!(
-            (list.lines, list.duplicates, list.ranges, list.broad_ranges, list.unsupported, list.over_limit),
+            (
+                list.lines,
+                list.duplicates,
+                list.ranges,
+                list.broad_ranges,
+                list.unsupported,
+                list.over_limit
+            ),
             (7, 1, 1, 1, 1, 0)
         );
         let capped = parse_indicator_list("198.51.100.1\n198.51.100.2\n198.51.100.3\n", 2);

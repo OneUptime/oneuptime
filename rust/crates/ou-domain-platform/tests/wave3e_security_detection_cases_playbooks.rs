@@ -34,12 +34,9 @@ use ou_domain_platform::security_data::{
 };
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
 use ou_domain_platform::security_detection::{
-    evaluate_due_detection_rules, match_threat_intel_indicators,
-    purge_expired_feed_fetches, read_watchlists_from_urls, refresh_entity_risk_scores,
-    remove_expired_watchlist_values, review_expired_ai_holds, who_can_read_security_cases,
-};
-use ou_domain_platform::threat_intel::indicator_rows::{
-    indicator_row, insert_indicator_rows, IndicatorRow,
+    evaluate_due_detection_rules, match_threat_intel_indicators, purge_expired_feed_fetches,
+    read_watchlists_from_urls, refresh_entity_risk_scores, remove_expired_watchlist_values,
+    review_expired_ai_holds, who_can_read_security_cases,
 };
 use ou_domain_platform::security_playbook_blocklist::{
     expire_security_blocks, reconcile_project_blocklist, record_blocks_taking_hold,
@@ -47,6 +44,9 @@ use ou_domain_platform::security_playbook_blocklist::{
 use ou_domain_platform::state::{
     BlocklistFeedEntry, InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider,
     PlatformConfig, PlatformDomainState, PlatformStore, SecurityBlocklistFeedRecord,
+};
+use ou_domain_platform::threat_intel::indicator_rows::{
+    indicator_row, insert_indicator_rows, IndicatorRow,
 };
 use ou_http_kit::ssrf::{AllowlistEntry, SsrfPolicy};
 use ou_schema_ir::PgTableDescriptor;
@@ -580,11 +580,10 @@ async fn wave3e_siem_forward_threat_intel_and_watchlists() -> TestResult {
     .with_clickhouse(ch.clone());
     let policy = loopback_ssrf_policy();
 
-    let mock_app = Router::new()
-        .route(
-            "/watchlist.txt",
-            get(|| async { "198.51.100.1\n198.51.100.2\n" }),
-        );
+    let mock_app = Router::new().route(
+        "/watchlist.txt",
+        get(|| async { "198.51.100.1\n198.51.100.2\n" }),
+    );
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let port = listener.local_addr()?.port();
     let server = tokio::spawn(axum::serve(listener, mock_app).into_future());

@@ -59,7 +59,9 @@ pub fn validate_api_root_url(url: &str) -> Result<(), String> {
         return Err("TAXII API root must be an http(s) URL.".to_string());
     }
     if parsed.query().is_some_and(|query| !query.is_empty())
-        || parsed.fragment().is_some_and(|fragment| !fragment.is_empty())
+        || parsed
+            .fragment()
+            .is_some_and(|fragment| !fragment.is_empty())
     {
         return Err("TAXII API root must not carry a query string or fragment.".to_string());
     }
@@ -120,7 +122,9 @@ impl<'a> TaxiiClient<'a> {
             transport,
             api_root_url,
             collection_id: collection_id.to_string(),
-            api_token: api_token.filter(|token| !token.is_empty()).map(str::to_string),
+            api_token: api_token
+                .filter(|token| !token.is_empty())
+                .map(str::to_string),
             basic_auth: (!username.is_empty() || !password.is_empty())
                 .then(|| (username.to_string(), password.to_string())),
         })
@@ -141,7 +145,12 @@ impl<'a> TaxiiClient<'a> {
 
     /// `buildObjectsUrl`: the collection's indicators, `limit` a page, added after the cursor,
     /// from the page token.
-    pub fn objects_url(&self, limit: usize, added_after: Option<&str>, next: Option<&str>) -> String {
+    pub fn objects_url(
+        &self,
+        limit: usize,
+        added_after: Option<&str>,
+        next: Option<&str>,
+    ) -> String {
         let mut query = url::form_urlencoded::Serializer::new(String::new());
         query.append_pair("match[type]", "indicator");
         query.append_pair("limit", &limit.to_string());

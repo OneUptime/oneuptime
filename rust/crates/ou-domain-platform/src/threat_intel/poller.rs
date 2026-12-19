@@ -437,13 +437,18 @@ async fn reconcile_with_stored_versions(
         let Some(retention) = clickhouse_date(&version.retention_date) else {
             continue;
         };
-        let ceiling = ceilings.entry(version.stix_id.as_str()).or_insert(retention);
+        let ceiling = ceilings
+            .entry(version.stix_id.as_str())
+            .or_insert(retention);
         if retention > *ceiling {
             *ceiling = retention;
         }
     }
     for row in page_rows.iter_mut() {
-        let stix_id = row.get("stixId").and_then(Value::as_str).unwrap_or_default();
+        let stix_id = row
+            .get("stixId")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         let Some(ceiling) = ceilings.get(stix_id).copied() else {
             continue;
         };
@@ -464,8 +469,7 @@ async fn reconcile_with_stored_versions(
             continue;
         }
         let stored_retention = clickhouse_date(&version.retention_date).unwrap_or(now);
-        let retention =
-            stored_retention.max(now + Duration::days(DEFAULT_VALID_DAYS + 1));
+        let retention = stored_retention.max(now + Duration::days(DEFAULT_VALID_DAYS + 1));
         page_rows.push(json!({
             "_id": time_ordered_id(),
             "createdAt": format_clickhouse_datetime(now),
@@ -667,7 +671,9 @@ impl ThreatIntelPolls {
                 false,
             )
             .await
-            .map_err(|error| format!("The feeds of project {project_id} could not be read: {error}"))?
+            .map_err(|error| {
+                format!("The feeds of project {project_id} could not be read: {error}")
+            })?
             .rows;
         let now = js_now();
         let mut due: Vec<Feed> = rows
@@ -758,7 +764,10 @@ impl ThreatIntelPolls {
                 let mut data = Map::from_iter([
                     ("lastPolledAt".to_string(), json!(date_text(js_now()))),
                     ("lastError".to_string(), Value::Null),
-                    ("lastPollSummary".to_string(), json!(describe_list_poll(&result))),
+                    (
+                        "lastPollSummary".to_string(),
+                        json!(describe_list_poll(&result)),
+                    ),
                 ]);
                 if let Some(cursor) = &result.cursor {
                     data.insert("cursor".to_string(), json!(cursor));
@@ -789,7 +798,10 @@ impl ThreatIntelPolls {
             api_root_url,
             collection_id,
             feed.text("apiToken"),
-            (feed.text("basicAuthUsername"), feed.text("basicAuthPassword")),
+            (
+                feed.text("basicAuthUsername"),
+                feed.text("basicAuthPassword"),
+            ),
         )?;
         let feed_name = feed.text("name").unwrap_or_default();
         let context = StixContext {
@@ -832,8 +844,12 @@ impl ThreatIntelPolls {
                                 .iter()
                                 .filter(|row| {
                                     is_indicator_range(
-                                        row.get("indicatorType").and_then(Value::as_str).unwrap_or_default(),
-                                        row.get("indicatorValue").and_then(Value::as_str).unwrap_or_default(),
+                                        row.get("indicatorType")
+                                            .and_then(Value::as_str)
+                                            .unwrap_or_default(),
+                                        row.get("indicatorValue")
+                                            .and_then(Value::as_str)
+                                            .unwrap_or_default(),
                                     )
                                 })
                                 .count();
@@ -910,7 +926,6 @@ impl ThreatIntelPolls {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -929,7 +944,9 @@ mod tests {
     }
 
     fn now() -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 12, 1, 0, 0, 0).single().unwrap_or_default()
+        Utc.with_ymd_and_hms(2026, 12, 1, 0, 0, 0)
+            .single()
+            .unwrap_or_default()
     }
 
     #[test]
@@ -960,7 +977,13 @@ mod tests {
         assert!(!dead_on_arrival);
         assert_eq!(
             version,
-            u64::try_from(Utc.with_ymd_and_hms(2026, 11, 2, 0, 0, 0).single().unwrap_or_default().timestamp_millis()).unwrap_or_default()
+            u64::try_from(
+                Utc.with_ymd_and_hms(2026, 11, 2, 0, 0, 0)
+                    .single()
+                    .unwrap_or_default()
+                    .timestamp_millis()
+            )
+            .unwrap_or_default()
         );
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[1]["indicatorValue"], "x.example");
@@ -968,8 +991,8 @@ mod tests {
         assert_eq!(rows[0]["confidence"], 75);
         assert_eq!(rows[0]["stixLabels"], json!(["c2"]));
         // "Never" is the latest date ClickHouse keeps; valid from when it was created, or now.
-        assert_eq!(rows[0]["validUntil"], "2100-01-01 00:00:00.000");
-        assert_eq!(rows[0]["validFrom"], "2026-12-01 00:00:00.000");
+        assert_eq!(rows[0]["validUntil"], "2100-01-01 00:00:00.000000000");
+        assert_eq!(rows[0]["validFrom"], "2026-12-01 00:00:00.000000000");
         assert_eq!(rows[0]["retentionDate"], "2100-01-02 00:00:00");
         Ok(())
     }
@@ -977,34 +1000,63 @@ mod tests {
     #[test]
     fn what_is_no_indicator_of_the_feeds_is_counted_apart() -> Result<(), String> {
         let parse = |entries: Value| parse_stix_indicator(&object(entries), &context(), now());
-        assert_eq!(parse(json!({ "type": "malware", "id": "malware--1" })), StixOutcome::NotIndicator);
         assert_eq!(
-            parse(json!({ "type": "indicator", "id": "indicator--1", "pattern_type": "sigma", "pattern": "x" })),
+            parse(json!({ "type": "malware", "id": "malware--1" })),
+            StixOutcome::NotIndicator
+        );
+        assert_eq!(
+            parse(
+                json!({ "type": "indicator", "id": "indicator--1", "pattern_type": "sigma", "pattern": "x" })
+            ),
             StixOutcome::Unsupported
         );
         assert_eq!(
-            parse(json!({ "type": "indicator", "id": "", "pattern": "[ipv4-addr:value = '198.51.100.7']" })),
+            parse(
+                json!({ "type": "indicator", "id": "", "pattern": "[ipv4-addr:value = '198.51.100.7']" })
+            ),
             StixOutcome::Unsupported
         );
         assert_eq!(
-            parse(json!({ "type": "indicator", "id": "indicator--1", "pattern": "[ipv4-addr:value = '198.51.100.7']", "confidence": 10 })),
+            parse(
+                json!({ "type": "indicator", "id": "indicator--1", "pattern": "[ipv4-addr:value = '198.51.100.7']", "confidence": 10 })
+            ),
             StixOutcome::Filtered
         );
         // Unscored, and a revocation, pass the minimum.
         assert!(matches!(
-            parse(json!({ "type": "indicator", "id": "indicator--1", "pattern": "[ipv4-addr:value = '198.51.100.7']" })),
-            StixOutcome::Ingested { dead_on_arrival: false, .. }
+            parse(
+                json!({ "type": "indicator", "id": "indicator--1", "pattern": "[ipv4-addr:value = '198.51.100.7']" })
+            ),
+            StixOutcome::Ingested {
+                dead_on_arrival: false,
+                ..
+            }
         ));
-        let revoked = parse(json!({ "type": "indicator", "id": "indicator--1", "pattern": "[ipv4-addr:value = '198.51.100.7']", "confidence": 10, "revoked": true }));
-        let StixOutcome::Ingested { rows, dead_on_arrival, .. } = revoked else {
+        let revoked = parse(
+            json!({ "type": "indicator", "id": "indicator--1", "pattern": "[ipv4-addr:value = '198.51.100.7']", "confidence": 10, "revoked": true }),
+        );
+        let StixOutcome::Ingested {
+            rows,
+            dead_on_arrival,
+            ..
+        } = revoked
+        else {
             return Err("not ingested".to_string());
         };
         assert!(dead_on_arrival);
         assert_eq!(rows[0]["revoked"], true);
         // A withdrawal outlives the year a version it masks may be kept.
         assert_eq!(rows[0]["retentionDate"], "2027-12-02 00:00:00");
-        let expired = parse(json!({ "type": "indicator", "id": "indicator--1", "pattern": "[ipv4-addr:value = '198.51.100.7']", "valid_until": "2026-11-30T00:00:00Z" }));
-        assert!(matches!(expired, StixOutcome::Ingested { dead_on_arrival: true, .. }));
+        let expired = parse(
+            json!({ "type": "indicator", "id": "indicator--1", "pattern": "[ipv4-addr:value = '198.51.100.7']", "valid_until": "2026-11-30T00:00:00Z" }),
+        );
+        assert!(matches!(
+            expired,
+            StixOutcome::Ingested {
+                dead_on_arrival: true,
+                ..
+            }
+        ));
         Ok(())
     }
 
@@ -1037,7 +1089,9 @@ mod tests {
             "Fetched 5000 STIX objects across 10 pages, ingested 4000 indicator values (2 address ranges), skipped 3 unsupported patterns, 4 below minimum confidence, 5 already inactive (revoked or expired) ingested as deactivations, retracted 1 value dropped by updated patterns, more pages remain; the next poll continues from the saved page token."
         );
         assert!(taxii_summary(&poll, false, false).ends_with("the next poll retries this window."));
-        assert!(taxii_summary(&poll, true, true).ends_with("the next poll continues from the cursor."));
+        assert!(
+            taxii_summary(&poll, true, true).ends_with("the next poll continues from the cursor.")
+        );
     }
 
     #[test]
@@ -1048,7 +1102,9 @@ mod tests {
         );
         assert_eq!(
             clickhouse_date("2027-01-01 00:00:00.250"),
-            Utc.with_ymd_and_hms(2027, 1, 1, 0, 0, 0).single().map(|at| at + Duration::milliseconds(250))
+            Utc.with_ymd_and_hms(2027, 1, 1, 0, 0, 0)
+                .single()
+                .map(|at| at + Duration::milliseconds(250))
         );
         assert_eq!(
             clickhouse_date("2027-01-01"),
