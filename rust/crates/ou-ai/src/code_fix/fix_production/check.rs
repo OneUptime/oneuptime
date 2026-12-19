@@ -201,8 +201,9 @@ impl FixProductionCheck {
     /// ([`super::verifier::FixProductionVerifier`]): an exception's fix, a failing operation's
     /// and missing stack traces', a slow operation's, an incident's or an alert's root
     /// cause's, a slow function's in a profile, a telemetry improvement's, a log problem's, a
-    /// metric problem's and a right-sizing's. The other checks are not ported yet: a fix of theirs
-    /// is not watched when it merges, and one Node watched is left as it is, never decided here.
+    /// metric problem's, a right-sizing's and a frontend UX problem's. The other checks are not
+    /// ported yet: a fix of theirs is not watched when it merges, and one Node watched is left as
+    /// it is, never decided here.
     pub fn is_checked_here(self) -> bool {
         matches!(
             self,
@@ -214,6 +215,7 @@ impl FixProductionCheck {
                 | Self::LogPattern
                 | Self::MetricHealth
                 | Self::CostOptimization
+                | Self::RumUx
         )
     }
 }

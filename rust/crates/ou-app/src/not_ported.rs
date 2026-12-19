@@ -201,13 +201,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14466,
     },
     NotPortedRoute {
-        answer: "Reading an incident's security cases is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-case/incident-security",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
         answer: "Reading automatic response policies is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-automatic-response-policy/overview",
@@ -229,7 +222,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/security-case-context/story",
             "POST /api/security-case/connections",
             "POST /api/security-case/connections/telemetry",
-            "POST /api/security-case/entity-activity",
             "POST /api/security-case/resource-security",
             "POST /api/security-case/resource-security-scope",
         ],
@@ -242,6 +234,13 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/security-block/for-values",
         ],
         issue: 14511,
+    },
+    NotPortedRoute {
+        answer: "Registering an outside pull request to be followed through its deploy to a production verdict is not served by this OneUptime server yet.",
+        routes: &[
+            "POST /api/ai-agent-task-pull-request/watch-pull-request",
+        ],
+        issue: 14464,
     },
     NotPortedRoute {
         answer: "Responding to a security case with OneUptime AI is not served by this OneUptime server yet.",
@@ -284,6 +283,20 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/security-case/setup/turn-on-recommended",
         ],
         issue: 14511,
+    },
+    NotPortedRoute {
+        answer: "What reads an added metric is not served by this OneUptime server yet.",
+        routes: &[
+            "POST /api/cloud-connection/resource-metrics/:cloudResourceId/readers",
+        ],
+        issue: 15682,
+    },
+    NotPortedRoute {
+        answer: "Why a key metric did not report is not served by this OneUptime server yet.",
+        routes: &[
+            "POST /api/cloud-connection/resource-metrics/:cloudResourceId/unreported",
+        ],
+        issue: 15682,
     },
 ];
 

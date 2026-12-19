@@ -190,6 +190,17 @@ impl PubSubBackend for AppCache {
         }
     }
 
+    async fn publish_counted(
+        &self,
+        channel: &str,
+        payload: String,
+    ) -> Result<Option<u64>, CacheError> {
+        match self {
+            Self::Valkey(v) => v.publish_counted(channel, payload).await,
+            Self::Local(l) => l.publish_counted(channel, payload).await,
+        }
+    }
+
     async fn subscribe(&self, channel: &str) -> Result<mpsc::Receiver<String>, CacheError> {
         match self {
             Self::Valkey(v) => v.subscribe(channel).await,

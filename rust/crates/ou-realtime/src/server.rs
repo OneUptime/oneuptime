@@ -9,7 +9,7 @@ use crate::access::{
 };
 use crate::bus::{
     tag_of, waiting_events, ActiveRoomRegistry, BatchKey, ClusterMessage, EngineAnswer,
-    ModelEventBatcher, RealtimeBus,
+    ModelEventBatcher, ReadersBeforeAnswer, RealtimeBus,
 };
 use crate::postmortem::{
     InMemoryPostmortemDocumentStore, PostmortemDocumentKnownState, PostmortemDocumentStore,
@@ -53,7 +53,7 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot, Notify};
 use uuid::Uuid;
 
@@ -290,6 +290,30 @@ impl Drop for PendingRelay<'_> {
     }
 }
 
+/// How long a server keeps who could read a write's records before it
+/// ([`ClusterMessage::ReadersBefore`]): the writer waits at most
+/// [`BEFORE_WRITE_DECISION_TIMEOUT`](crate::events::BEFORE_WRITE_DECISION_TIMEOUT) for it, and
+/// the write's events follow at once; one whose write failed is let go at this age.
+pub const READERS_BEFORE_KEPT_FOR: Duration = Duration::from_secs(60);
+
+/// Who among a server's pages could read a write's records before it was made: the records
+/// each reader ([`RealtimeReaders::key_for`]) could read then.
+#[derive(Debug)]
+struct ReadersBefore {
+    at: Instant,
+    readable: HashMap<String, HashSet<String>>,
+}
+
+/// The pages of this server listening for some records, and which of them each reader may read.
+struct Listeners {
+    /// Each socket listening, with the rooms of these records it is in.
+    sockets: HashMap<String, Vec<String>>,
+    /// Each socket's reader.
+    identities: HashMap<String, RealtimeReaderIdentity>,
+    /// What each reader ([`RealtimeReaders::key_for`]) may read of the records.
+    readable: HashMap<String, HashSet<String>>,
+}
+
 /// Shared state powering a `RealtimeServer` instance (one per replica).
 #[derive(Debug)]
 pub struct RealtimeServer {
@@ -306,6 +330,9 @@ pub struct RealtimeServer {
     timings: EngineTimings,
     postmortem_timings: PostmortemWriteBackTimings,
     relays: Mutex<HashMap<String, oneshot::Sender<EngineAnswer>>>,
+    /// Who among its pages could read the records of a write before it was made, by the
+    /// question's id ([`ClusterMessage::ReadersBefore`]), until the write's events are told.
+    readers_before: Mutex<HashMap<String, ReadersBefore>>,
     /// Per-(socket_id, room_id) known server state from join time, cleared after first edit (#14117).
     postmortem_known: Mutex<HashMap<(String, String), PostmortemDocumentKnownState>>,
     /// Debounced write-back timers keyed by lowercased `incident_id` (#14118).
@@ -482,6 +509,7 @@ impl RealtimeServer {
             timings,
             postmortem_timings,
             relays: Mutex::new(HashMap::new()),
+            readers_before: Mutex::new(HashMap::new()),
             postmortem_known: Mutex::new(HashMap::new()),
             write_back_timers: Mutex::new(HashMap::new()),
             session_timers: Mutex::new(HashMap::new()),
@@ -881,6 +909,7 @@ impl RealtimeServer {
             tenant_id: tenant_id.to_string(),
             model_name: model_name.to_string(),
             event_type,
+            readers_before: None,
         };
         let _ = self.batcher.enqueue(key.clone(), model_id.to_string());
         self.flush_model_events(&key).await;
@@ -899,6 +928,7 @@ impl RealtimeServer {
             tenant_id: tenant_id.to_string(),
             model_name: model_name.to_string(),
             event_type,
+            readers_before: None,
         };
         for (at, id) in model_ids.iter().enumerate() {
             if !self.batcher.enqueue(key.clone(), id.clone()) {
@@ -926,7 +956,7 @@ impl RealtimeServer {
                 &key.tenant_id,
                 &key.model_name,
                 key.event_type,
-                &batch,
+                (&batch, key.readers_before.as_deref()),
             )
             .await;
             let cluster_msg = ClusterMessage::ModelEvents {
@@ -935,20 +965,24 @@ impl RealtimeServer {
                 model_name: key.model_name.clone(),
                 event_type: key.event_type,
                 model_ids: batch,
+                readers_before: key.readers_before.clone(),
             };
             let _ = self.bus.publish_cluster(&cluster_msg).await;
         }
     }
 
-    async fn deliver_model_events_locally(
+    /// The pages of this server listening for these records of `model_name` - in its room for
+    /// `event_type`, or in a record's own - with what each of their readers may read of them
+    /// now. `None` when none listens, with a session.
+    async fn listeners_of(
         &self,
         tenant_id: &str,
         model_name: &str,
         event_type: ModelEventType,
         model_ids: &[String],
-    ) {
+    ) -> Option<Listeners> {
         let model_room = model_room_id(tenant_id, model_name, event_type);
-        let mut target_rooms = vec![model_room.clone()];
+        let mut target_rooms = vec![model_room];
         for mid in model_ids {
             target_rooms.push(record_room_id(tenant_id, model_name, mid));
         }
@@ -961,7 +995,7 @@ impl RealtimeServer {
             }
         }
         if candidate_sockets.is_empty() {
-            return;
+            return None;
         }
 
         let mut socket_identities: HashMap<String, RealtimeReaderIdentity> = HashMap::new();
@@ -974,10 +1008,10 @@ impl RealtimeServer {
             }
         }
         if identities.is_empty() {
-            return;
+            return None;
         }
 
-        let readable_by_reader = self
+        let readable = self
             .audience
             .get_readable_ids(
                 self.provider.clone(),
@@ -993,6 +1027,86 @@ impl RealtimeServer {
                 },
             )
             .await;
+        Some(Listeners {
+            sockets: candidate_sockets,
+            identities: socket_identities,
+            readable,
+        })
+    }
+
+    /// Answers a writer's [`ClusterMessage::ReadersBefore`] (Node's `snapshotReadAccess`, for
+    /// this server's pages): keeps who among its pages may read the records now, before the
+    /// write, for the write's events, and says whether anyone may.
+    async fn answer_readers_before(
+        &self,
+        origin: &str,
+        request_id: String,
+        (tenant_id, model_name, event_type): (&str, &str, ModelEventType),
+        model_ids: &[String],
+    ) {
+        let readable: HashMap<String, HashSet<String>> = self
+            .listeners_of(tenant_id, model_name, event_type, model_ids)
+            .await
+            .map(|listeners| listeners.readable)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(_, ids)| !ids.is_empty())
+            .collect();
+        let anyone = !readable.is_empty();
+        if anyone {
+            let mut kept = self.readers_before.lock();
+            kept.retain(|_, before| before.at.elapsed() < READERS_BEFORE_KEPT_FOR);
+            kept.insert(
+                request_id.clone(),
+                ReadersBefore {
+                    at: Instant::now(),
+                    readable,
+                },
+            );
+        }
+        let answer = ReadersBeforeAnswer {
+            origin: self.bus.node_id().to_string(),
+            to: tag_of(origin),
+            request_id,
+            anyone,
+        };
+        let _ = self.bus.publish_readers_before_answer(&answer).await;
+    }
+
+    async fn deliver_model_events_locally(
+        &self,
+        tenant_id: &str,
+        model_name: &str,
+        event_type: ModelEventType,
+        (model_ids, readers_before): (&[String], Option<&str>),
+    ) {
+        let model_room = model_room_id(tenant_id, model_name, event_type);
+        let Some(Listeners {
+            sockets: candidate_sockets,
+            identities: socket_identities,
+            readable: mut readable_by_reader,
+        }) = self
+            .listeners_of(tenant_id, model_name, event_type, model_ids)
+            .await
+        else {
+            return;
+        };
+        // Those who could read the records before the write hear of it too, so their pages drop
+        // what they may no longer read (Node's `readableByEither`): only among those who
+        // listened then.
+        if let Some(before) = readers_before.and_then(|request_id| {
+            self.readers_before
+                .lock()
+                .get(request_id)
+                .map(|b| b.readable.clone())
+        }) {
+            for (reader_key, ids) in before {
+                readable_by_reader
+                    .entry(reader_key)
+                    .or_default()
+                    .extend(ids);
+            }
+        }
 
         // The changes told to at least one page (`recordEvent`'s `delivered`).
         let mut delivered: HashSet<&str> = HashSet::new();
@@ -1234,10 +1348,38 @@ impl RealtimeServer {
                 model_name,
                 event_type,
                 model_ids,
+                readers_before,
                 ..
             } => {
-                self.deliver_model_events_locally(&tenant_id, &model_name, event_type, &model_ids)
-                    .await;
+                self.deliver_model_events_locally(
+                    &tenant_id,
+                    &model_name,
+                    event_type,
+                    (&model_ids, readers_before.as_deref()),
+                )
+                .await;
+            }
+            ClusterMessage::ReadersBefore {
+                origin,
+                request_id,
+                tenant_id,
+                model_name,
+                event_type,
+                model_ids,
+            } => {
+                // Worked out on a task of its own: the write waits for it, the other messages
+                // do not.
+                let server = self.clone();
+                tokio::spawn(async move {
+                    server
+                        .answer_readers_before(
+                            &origin,
+                            request_id,
+                            (&tenant_id, &model_name, event_type),
+                            &model_ids,
+                        )
+                        .await;
+                });
             }
             ClusterMessage::ProjectUsage { tenant_id, .. } => {
                 self.deliver_project_usage_locally(&tenant_id).await;
