@@ -95,8 +95,12 @@ pub struct ExceptionFixAsked {
     /// The AI insight it is the fix of: the finding links it, and one fix of the finding is on
     /// its way at a time.
     pub ai_insight_id: Option<Uuid>,
-    /// The repository the person picked, when none was found for certain: it is not resolved.
+    /// The repository the person picked, when none was found for certain - or the one
+    /// OneUptime resolved among those its AI rules allow: it is not resolved again.
     pub repository_id: Option<Uuid>,
+    /// The LLM provider it is written with, when an AI rule picked one: none for the
+    /// project's own.
+    pub llm_provider_id: Option<Uuid>,
 }
 
 /// The recipe a request's `taskType` names: the fix when it names none.
@@ -326,6 +330,9 @@ impl ExceptionFixes {
         // The finding it is for.
         if let Some(insight_id) = asked.ai_insight_id {
             data.insert("triggeredByAiInsightId".to_string(), json!(insight_id));
+        }
+        if let Some(llm_provider_id) = asked.llm_provider_id {
+            data.insert("llmProviderId".to_string(), json!(llm_provider_id));
         }
         let created = self
             .db
