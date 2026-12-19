@@ -46,6 +46,10 @@ const ANSWERED_BY_NO_ROUTE: &[(&str, &str)] = &[
         "only a store without a PostgreSQL pool answers it",
     ),
     (
+        "Reading where the blocklist is enforced is not served by this OneUptime server yet.",
+        "only a store without a PostgreSQL pool answers it",
+    ),
+    (
         "Connecting GitHub is not served by this OneUptime server yet.",
         "a constant nothing reads: GitHub connects through its live routes",
     ),

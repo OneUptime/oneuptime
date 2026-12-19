@@ -118,11 +118,13 @@ async fn project(pool: &PgPool) -> TestResult {
     .bind(page)
     .execute(pool)
     .await?;
-    // Microsoft Defender, which holds a block of a domain, a URL or a file on every machine.
+    // Microsoft Defender with blocking on, which holds a block of a domain, a URL or a file on
+    // every machine.
     sqlx::query(
         r#"INSERT INTO "SecurityEventConnection" ("version", "projectId", "name", "provider",
-               "secrets", "createdByActorType")
-           VALUES (1, $1, 'Defender', 'MicrosoftDefender', '{}', 'System')"#,
+               "config", "secrets", "createdByActorType")
+           VALUES (1, $1, 'Defender', 'microsoft-defender-xdr', '{"blockIndicators": true}', '{}',
+                   'System')"#,
     )
     .bind(project)
     .execute(pool)

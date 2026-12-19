@@ -73,8 +73,6 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/security-block-cloud-waf/{}/check", "#14511"),
     ("POST", "/api/security-block-cloud-waf/{}/put-back", "#14511"),
     ("POST", "/api/security-block-cloud-waf/{}/remove", "#14511"),
-    ("POST", "/api/security-block/destinations", "#14511"),
-    ("POST", "/api/security-block/for-values", "#14511"),
     ("POST", "/api/security-case-context/impact", "#14511"),
     ("POST", "/api/security-case-context/matches", "#14511"),
     ("POST", "/api/security-case-context/story", "#14511"),

@@ -78,6 +78,8 @@ pub mod security_log_scan;
 pub mod security_playbook_blocklist;
 pub mod security_playbook_decision;
 mod security_block_check;
+pub mod security_block_destinations;
+mod security_block_reads;
 mod security_repeat_offenders_route;
 pub mod security_protected_addresses;
 pub mod security_protected_entities;
