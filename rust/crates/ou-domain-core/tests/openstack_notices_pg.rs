@@ -17,7 +17,7 @@ use ou_db_pg::{
     SqlxPgExecutor, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
 use ou_domain_core::cloud_parity::register_connection_and_credential_hooks;
-use ou_domain_core::infra_jobs::openstack::run_openstack_send_project_notices;
+use ou_domain_core::infra_jobs::openstack_notices_send::run_send_project_notices;
 use ou_domain_core::pg_store::PgCoreStore;
 use ou_domain_core::{build_router, CoreDomainConfig, CoreDomainState, CoreStore};
 use ou_testkit::or_skip;
@@ -238,7 +238,7 @@ impl Cloud {
             Arc::new(LocalCacheBackend::new(64)),
         )
         .with_env(env);
-        run_openstack_send_project_notices(&deps, Utc::now()).await?;
+        run_send_project_notices(&deps, Utc::now).await?;
         Ok(sqlx::query_as(
             r#"SELECT "status", COALESCE("statusMessage", '') FROM "OpenStackProjectNoticeDelivery"
                WHERE "_id" = $1"#,
@@ -281,11 +281,11 @@ async fn a_notice_s_webhook_is_kept_encrypted_and_told_once_an_operator_has_seen
             "address": WEBHOOK,
         }])
     );
-    // Sent to, and tried again later: the receiver was never reached.
+    // Sent to, and not tried again: the address resolves nowhere, and no request goes to an
+    // address the check did not approve; what it says names none of it.
     let (status, why) = cloud.delivered(notice).await?;
-    assert_eq!(status, "Pending", "{why}");
-    assert!(why.contains("https://hooks.billing.invalid/•••"), "{why}");
-    assert!(!why.contains("secret-path"), "{why}");
+    assert_eq!(status, "Failed", "{why}");
+    assert_eq!(why, "Webhook URL could not be reached.");
 
     // The same recipient twice is refused, though no query could find its address.
     let again = cloud.notice(json!({ "webhookUrl": WEBHOOK })).await;
@@ -328,7 +328,7 @@ async fn a_notice_turned_on_before_the_upgrade_is_told_still() -> Res<()> {
         let told = cloud.told().await?;
         assert_eq!(!told[0].is_null(), is_told, "{told}");
         let (status, why) = cloud.delivered(notice).await?;
-        assert_eq!(status == "Pending", is_told, "{status}: {why}");
+        assert_eq!(status != "Skipped", is_told, "{status}: {why}");
     }
     Ok(())
 }
