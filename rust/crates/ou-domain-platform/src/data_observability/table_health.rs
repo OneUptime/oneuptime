@@ -17,6 +17,7 @@ use crate::data_observability::asset_facts::{data_table_key, DataAssetColumn};
 use crate::data_observability::check_planner::{
     PlannedDataCheck, PlannedFreshnessRead, PlannedSample,
 };
+use crate::data_observability::collection::ApprovedHosts;
 use crate::data_observability::failing_rows::mask_read_rows;
 use chrono::{DateTime, Utc};
 use ou_database_agent::catalog::{
@@ -26,9 +27,10 @@ use ou_database_agent::rows::{assemble_tables, read_check_rows, read_freshness_a
 use ou_database_agent::session::{Param, ReadOnlySession, SessionError};
 use ou_database_agent::work::DatabaseAgentLineageEdge;
 use serde_json::{json, Map, Value};
-use sqlx::mysql::MySqlConnectOptions;
+use sqlx::mysql::{MySqlConnectOptions, MySqlSslMode};
 use sqlx::postgres::PgConnectOptions;
 use std::collections::HashSet;
+use std::net::IpAddr;
 use std::str::FromStr;
 
 /// The most tables one collection reads.
@@ -495,21 +497,70 @@ fn libpq_pairs(value: &str) -> std::collections::HashMap<String, String> {
     pairs
 }
 
-/// How the session of a store's connection string is opened.
+/// The addresses the egress guard approved for `host`, the host the driver dials.
+fn approved_addresses_of<'a>(
+    approved: &'a ApprovedHosts,
+    host: &str,
+) -> Result<&'a [IpAddr], SessionError> {
+    approved
+        .addresses_of(host)
+        .filter(|addresses| !addresses.is_empty())
+        .ok_or_else(|| SessionError(format!("Database host {host} could not be reached.")))
+}
+
+/// The session `open` makes at the first of `addresses` that answers, each tried in turn; why
+/// the last did not, when none did.
+async fn open_at_each<F, Fut>(
+    addresses: &[IpAddr],
+    mut open: F,
+) -> Result<ReadOnlySession, SessionError>
+where
+    F: FnMut(IpAddr) -> Fut,
+    Fut: std::future::Future<Output = Result<ReadOnlySession, SessionError>>,
+{
+    let mut failed = None;
+    for &address in addresses {
+        match open(address).await {
+            Ok(session) => return Ok(session),
+            Err(error) => failed = Some(error),
+        }
+    }
+    Err(failed.unwrap_or_else(|| SessionError("No database address to connect to.".to_string())))
+}
+
+/// How the session of a store's connection string is opened: at an address the egress guard
+/// approved for the host it names (`approved`), never by the name again, so a name that resolves
+/// elsewhere a moment later is never reached. A PostgreSQL certificate is still checked against
+/// the host name (`hostaddr`); a MySQL one, dialed by address, has its chain checked where the
+/// connection string asks for its name too (`VERIFY_IDENTITY` read as `VERIFY_CA`), as a live
+/// data source's is.
 pub(crate) async fn open_session(
     engine: &str,
     connection_string: &str,
+    approved: &ApprovedHosts,
 ) -> Result<ReadOnlySession, SessionError> {
     match engine {
         "postgresql" => {
             let options =
                 PgConnectOptions::from_str(connection_string.trim()).map_err(SessionError::from)?;
-            ReadOnlySession::open_postgres(options).await
+            let addresses = approved_addresses_of(approved, options.get_host())?;
+            open_at_each(addresses, |address| {
+                ReadOnlySession::open_postgres(options.clone().hostaddr(address))
+            })
+            .await
         }
         "mysql" => {
-            let options = MySqlConnectOptions::from_str(&without_mariadb_scheme(connection_string))
-                .map_err(SessionError::from)?;
-            ReadOnlySession::open_mysql(options).await
+            let mut options =
+                MySqlConnectOptions::from_str(&without_mariadb_scheme(connection_string))
+                    .map_err(SessionError::from)?;
+            let addresses = approved_addresses_of(approved, options.get_host())?;
+            if matches!(options.get_ssl_mode(), MySqlSslMode::VerifyIdentity) {
+                options = options.ssl_mode(MySqlSslMode::VerifyCa);
+            }
+            open_at_each(addresses, |address| {
+                ReadOnlySession::open_mysql(options.clone().host(&address.to_string()))
+            })
+            .await
         }
         other => Err(SessionError(format!(
             "Data Observability cannot collect {other} databases yet."
@@ -571,11 +622,12 @@ fn to_collected(table: ou_database_agent::work::DatabaseAgentTable) -> Collected
 pub async fn collect_table_health(
     engine: &str,
     connection_string: &str,
+    approved: &ApprovedHosts,
     options: &TableHealthCollectOptions,
 ) -> Result<TableHealthSnapshot, String> {
     let secrets = connection_secrets(connection_string);
     let sanitize = |message: &str| sanitize_error_message(message, &secrets);
-    let mut session = open_session(engine, connection_string)
+    let mut session = open_session(engine, connection_string, approved)
         .await
         .map_err(|e| sanitize(&e.0))?;
     let result = collect_in_session(&mut session, engine, options, &sanitize).await;
@@ -731,6 +783,7 @@ async fn failing_rows_of(
 pub async fn read_check_values(
     engine: &str,
     connection_string: &str,
+    approved: &ApprovedHosts,
     checks: &[PlannedDataCheck],
 ) -> Result<Vec<DataCheckRunResult>, String> {
     if checks.is_empty() {
@@ -738,7 +791,7 @@ pub async fn read_check_values(
     }
     let secrets = connection_secrets(connection_string);
     let sanitize = |message: &str| sanitize_error_message(message, &secrets);
-    let mut session = open_session(engine, connection_string)
+    let mut session = open_session(engine, connection_string, approved)
         .await
         .map_err(|e| sanitize(&e.0))?;
     let mut results = Vec::with_capacity(checks.len());

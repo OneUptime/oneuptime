@@ -474,6 +474,88 @@ async fn a_postgresql_store_is_claimed_collected_and_checked_as_node_did() -> Te
     Ok(())
 }
 
+/// A guard that approves one name, at one address: a name no DNS answers for.
+#[derive(Debug)]
+struct ApprovedAt {
+    name: &'static str,
+    address: std::net::IpAddr,
+}
+
+#[async_trait]
+impl DatabaseHostGuard for ApprovedAt {
+    async fn refusal(&self, host: &str) -> Option<String> {
+        (host != self.name).then(|| format!("{host} is not approved"))
+    }
+
+    async fn approved_addresses(&self, host: &str) -> Result<Vec<std::net::IpAddr>, String> {
+        match self.refusal(host).await {
+            Some(refusal) => Err(refusal),
+            None => Ok(vec![self.address]),
+        }
+    }
+}
+
+/// The collection dials the address the egress guard approved, never the store's host name
+/// again (#14974): a store named by a host no DNS answers for is collected at the one address
+/// its guard approved for that name.
+#[tokio::test]
+async fn a_store_is_collected_at_the_address_its_guard_approved_never_by_its_name_again(
+) -> TestResult {
+    let Some((_db, pool)) = database().await? else {
+        return Ok(());
+    };
+    let Some(customer) = TestPgDatabase::create_empty().await? else {
+        return Ok(());
+    };
+    let customer_pool = customer.connect().await?;
+    run_on(
+        &customer_pool,
+        &["CREATE TABLE orders (id INT PRIMARY KEY)"],
+    )
+    .await?;
+    let mut url = url::Url::parse(customer.url())?;
+    let address = match url.host() {
+        Some(url::Host::Ipv4(ip)) => std::net::IpAddr::V4(ip),
+        Some(url::Host::Ipv6(ip)) => std::net::IpAddr::V6(ip),
+        _ => return Err("the test database is named by an address".into()),
+    };
+    url.set_host(Some("warehouse.invalid"))?;
+
+    let project_id = Uuid::new_v4();
+    project(&pool, project_id).await?;
+    let store_id = store(&pool, project_id, "PostgreSQL", Some(url.as_str())).await?;
+    let service = service(&pool);
+    let writer = RecordingWriter::default();
+    let guard = ApprovedAt {
+        name: "warehouse.invalid",
+        address,
+    };
+    let ctx = CollectionContext {
+        pool: &pool,
+        service: &service,
+        writer: &writer,
+        watched_tables: &NoWatchedTableLimit,
+        guard: &guard,
+        encryption_secret: SECRET,
+        previous_encryption_secret: None,
+    };
+    let collected = collect_store(&ctx, project_id, store_id).await?;
+    let state = store_state(&pool, store_id).await?;
+    assert!(
+        collected.is_some(),
+        "{:?}",
+        state.try_get::<Option<String>, _>("tableHealthMessage")?
+    );
+    let assets: i64 = sqlx::query_scalar(
+        r#"SELECT count(*) FROM "DataAsset" WHERE "dataStoreId" = $1 AND name = 'orders'"#,
+    )
+    .bind(store_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(assets, 1);
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_store_on_the_loopback_is_refused_and_its_password_never_said() -> TestResult {
     let Some((_db, pool)) = database().await? else {
