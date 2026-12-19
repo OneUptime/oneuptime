@@ -168,8 +168,26 @@ fn make_private(_path: &Path) -> io::Result<()> {
 }
 
 /// Where the job directories live.
+#[cfg(not(test))]
 pub fn job_dir_parent() -> PathBuf {
     std::env::temp_dir().join(JOB_DIR_PARENT_NAME)
+}
+
+/// In tests, a parent of each test's own (the thread it runs on, its process): an agent loop
+/// sweeps every job directory of its parent when it starts, and one test's sweep must never
+/// remove another's running command.
+#[cfg(test)]
+pub fn job_dir_parent() -> PathBuf {
+    TEST_JOB_DIR_PARENT.with(Clone::clone)
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_JOB_DIR_PARENT: PathBuf = std::env::temp_dir().join(format!(
+        "{JOB_DIR_PARENT_NAME}-test-{}-{:016x}",
+        std::process::id(),
+        rand::random::<u64>()
+    ));
 }
 
 /// The parent must be ours: a pre-existing directory owned by another user would let that user
@@ -500,6 +518,38 @@ mod tests {
     use super::*;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn one_tests_sweep_never_removes_another_tests_running_command() -> TestResult {
+        // Another test, on a thread of its own, running a command.
+        let (ready, running) = std::sync::mpsc::channel();
+        let (done, finish) = std::sync::mpsc::channel::<()>();
+        let other = std::thread::spawn(move || -> Result<(), String> {
+            let job = create_job_dir_in(&job_dir_parent()).map_err(|err| err.to_string())?;
+            ready
+                .send(job.path().to_path_buf())
+                .map_err(|err| err.to_string())?;
+            finish.recv().map_err(|err| err.to_string())?;
+            Ok(())
+        });
+        let others_job = running.recv()?;
+        assert_ne!(others_job.parent(), Some(job_dir_parent().as_path()));
+        // This test's agent starts, sweeping its parent: an orphan of its own goes, the other
+        // test's running command stays.
+        let orphan = create_job_dir_in(&job_dir_parent())?;
+        let orphan_path = orphan.path().to_path_buf();
+        std::mem::forget(orphan);
+        assert_eq!(sweep_orphaned_job_dirs_in(&job_dir_parent()), 1);
+        assert!(!orphan_path.exists());
+        assert!(
+            others_job.exists(),
+            "another test's running job lost its directory"
+        );
+        done.send(())?;
+        other.join().map_err(|_| "the other test panicked")??;
+        assert!(!others_job.exists(), "its own job removed it when it ended");
+        Ok(())
+    }
 
     #[test]
     fn the_stderr_tail_keeps_whole_lines_only() {
