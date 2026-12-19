@@ -68,7 +68,7 @@ async fn seed_project(pool: &PgPool) -> TestResult<Uuid> {
 async fn seed_wafs(pool: &PgPool, project: Uuid, connection: Uuid, count: i32) -> TestResult {
     sqlx::query(
         r#"INSERT INTO "SecurityBlockCloudWaf" ("_id", "version", "projectId", "cloudConnectionId", "cloudProvider", "wafId", "name", "clientAddress", "status", "createdAt", "updatedAt")
-           SELECT gen_random_uuid(), 1, $1, $2, 'aws', 'waf-' || n, 'waf-' || n, 'SourceIp', 'Active', NOW(), NOW() FROM generate_series(1, $3) AS n"#,
+           SELECT gen_random_uuid(), 1, $1, $2, 'aws', 'waf-' || gen_random_uuid(), 'waf-' || n, 'SourceIp', 'Active', NOW(), NOW() FROM generate_series(1, $3) AS n"#,
     )
     .bind(project)
     .bind(connection)
