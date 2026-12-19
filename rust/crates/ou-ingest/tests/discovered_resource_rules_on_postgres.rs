@@ -7,9 +7,12 @@
 
 use ou_blob::{BlobBackendConfig, BlobStore};
 use ou_ingest::replay_policy::{PgSessionReplayPolicySource, SessionReplayPolicySource};
-use ou_ingest::secondary_decoders::resolve_kubernetes_cluster_id;
+use ou_ingest::secondary_decoders::{
+    kubernetes_cost_retention, resolve_kubernetes_cluster_id, KubernetesCostRetention,
+};
 use ou_ingest::source_maps::{PgSourceMapsStore, SourceMapsStore};
 use ou_model_hooks::resource_rules::testing::{ruled, rules_for_every_new, seed, took};
+use ou_telemetry::otlp_http::ProjectPipelineConfig;
 use serde_json::json;
 use sqlx::PgPool;
 
@@ -94,5 +97,84 @@ async fn a_rum_application_replay_adds_takes_its_projects_rules() -> TestResult 
             .fetch_one(&pool)
             .await?;
     assert_eq!(apps, 1);
+    Ok(())
+}
+
+#[derive(Debug)]
+struct Lapsed;
+
+impl ou_db_pg::enterprise_features::EnterpriseFeatures for Lapsed {
+    fn is_feature_active(&self, _feature: &str) -> bool {
+        false
+    }
+}
+
+/// A cluster's cost allocations are kept as long as it keeps telemetry, else its project, and its
+/// cost metrics as long as its other metrics, held to the project's maximum, as Node's
+/// `KubernetesCostIngestService` stamped them (#15716); its own settings count only while
+/// `telemetry-retention` is active.
+#[tokio::test]
+async fn a_clusters_costs_are_kept_as_long_as_the_cluster_keeps_telemetry() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    project(&pool).await?;
+    let own = resolve_kubernetes_cluster_id(Some(&pool), PROJECT, "prod-eu").await;
+    sqlx::query(
+        r#"UPDATE "KubernetesCluster" SET "retainTelemetryDataForDays" = 9,
+                  "telemetryRetentionConfig" = '{"metrics": {"default": 4}}'
+           WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&own)
+    .execute(&pool)
+    .await?;
+    let plain = resolve_kubernetes_cluster_id(Some(&pool), PROJECT, "staging").await;
+    let project_config = ProjectPipelineConfig {
+        retention_days: 20,
+        project_retention_config: Some(json!({ "metrics": { "default": 30 } })),
+        ..ProjectPipelineConfig::default()
+    };
+    let kept = |allocation_days, metrics_days| KubernetesCostRetention {
+        allocation_days,
+        metrics_days,
+    };
+    assert_eq!(
+        kubernetes_cost_retention(Some(&pool), PROJECT, &own, &project_config).await,
+        kept(9, 4)
+    );
+    assert_eq!(
+        kubernetes_cost_retention(Some(&pool), PROJECT, &plain, &project_config).await,
+        kept(20, 30)
+    );
+    // Held to the project's maximum.
+    let capped = ProjectPipelineConfig {
+        max_retention_days: Some(6),
+        ..project_config.clone()
+    };
+    assert_eq!(
+        kubernetes_cost_retention(Some(&pool), PROJECT, &plain, &capped).await,
+        kept(6, 6)
+    );
+    // A cluster of another project, or no database: the project's.
+    assert_eq!(
+        kubernetes_cost_retention(
+            Some(&pool),
+            "22222222-2222-4222-8222-222222222222",
+            &own,
+            &project_config
+        )
+        .await,
+        kept(20, 30)
+    );
+    assert_eq!(
+        kubernetes_cost_retention(None, PROJECT, &own, &project_config).await,
+        kept(20, 30)
+    );
+    // Without the feature, the project's default alone.
+    ou_telemetry::retention_edition::install(Some(std::sync::Arc::new(Lapsed)));
+    assert_eq!(
+        kubernetes_cost_retention(Some(&pool), PROJECT, &own, &project_config).await,
+        kept(20, 20)
+    );
     Ok(())
 }
