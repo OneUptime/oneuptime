@@ -31,9 +31,10 @@ use chrono::{DateTime, Utc};
 use ou_cache::CacheBackend;
 use ou_config::setup::InstallKind;
 use serde::Serialize;
-use serde_json::Value;
 use sqlx::PgPool;
 
+use crate::address_check::AddressCheckResult;
+use crate::address_check_findings::address_check_findings;
 use crate::certificate_order_failures::CertificateOrderFailureCause;
 use crate::certificates::is_internal_record_domain;
 use crate::health_catalogue::{catalogue, finding, install_kind_name, HealthFinding};
@@ -143,8 +144,8 @@ pub struct NetworkPageFacts {
     pub install_kind: Option<InstallKind>,
     /// `HTTP_PROTOCOL://HOST`, as the server is set up: the address people open.
     pub public_address: Option<String>,
-    /// The last address check, while it is fresh.
-    pub address: Option<Value>,
+    /// The address check this request ran, else the last one, while it is fresh.
+    pub address: Option<AddressCheckResult>,
     pub served_certificate: Option<ServedCertificateFact>,
     pub visitors: Option<NetworkPageVisitors>,
     pub custom_domain_counts: Option<NetworkPageCustomDomainCounts>,
@@ -172,7 +173,7 @@ pub struct NetworkPageAnswer {
     pub read_at: String,
     pub install_kind: Option<String>,
     pub public_address: Option<String>,
-    pub address: Option<Value>,
+    pub address: Option<AddressCheckResult>,
     pub served_certificate: Option<ServedCertificateFact>,
     pub visitors: Option<NetworkPageVisitors>,
     pub custom_domains: Option<NetworkPageCustomDomains>,
@@ -292,13 +293,14 @@ fn host_finding(
 }
 
 /// Each part's findings, as OneUptime Health builds them from the same facts
-/// (`getFindings`): HOST's certificate in Your address. The custom domains are
-/// counted, never a finding: each is its project's (#13012). The address
-/// check's own findings come with it; this release keeps none.
+/// (`getFindings`): what the address check found and HOST's certificate in
+/// Your address. The custom domains are counted, never a finding: each is its
+/// project's (#13012).
 pub fn findings(facts: &NetworkPageFacts) -> NetworkPageFindings {
     let install_kind = facts.install_kind.unwrap_or(InstallKind::Unknown);
     let issues = facts.tls_certificate_issues.as_deref().unwrap_or_default();
-    let mut address = tls_certificate_findings(issues, install_kind);
+    let mut address = address_check_findings(facts.address.as_ref(), install_kind);
+    address.extend(tls_certificate_findings(issues, install_kind));
     address.extend(served_certificate_findings(
         facts.served_certificate.as_ref(),
         issues,
@@ -580,6 +582,7 @@ pub async fn read_custom_domain_certificate_counts(
 mod tests {
     use super::*;
     use crate::network_check::{NetworkCheckService, NetworkCheckTarget};
+    use serde_json::Value;
 
     fn host(
         service: NetworkCheckService,

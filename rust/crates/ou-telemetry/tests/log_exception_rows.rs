@@ -4,24 +4,30 @@
 //! an iOS crash the reporter that sent it, and the install it happened on - and none of the
 //! record's own attributes. A span's exception says `span`, whatever the span put under the key.
 //!
+//! And what an exception found in a span keeps, as Node's `OtelTracesIngestService` wrote it
+//! (#15489): its event's own attributes, less the ones promoted to columns, the install its span's
+//! resource names, and the user its event, its span or their resource names - and none at all for
+//! an exception its emitter declared no defect (`error.class`).
+//!
 //! The records go through the OTLP ingest on a real PostgreSQL; what is stored is read back from
-//! the write-ahead log ClickHouse is fed from.
+//! the write-ahead log ClickHouse is fed from, or from a real ClickHouse it is drained into.
 
 use ou_cache::LocalCacheBackend;
-use ou_db_ch::WalConfig;
+use ou_db_ch::{ClickHouseClient, WalConfig};
 use ou_telemetry::auth::{
     AuthorizedIngest, InMemoryBudgetGate, InMemoryKeyStore, InMemoryQueueShedder,
     InMemoryRpmLimiter, TelemetryIngestionKeyPolicy, TelemetryIngestionKeyType,
     TelemetryIngestionSwitch,
 };
 use ou_telemetry::otlp_codec::{
-    decode_logs_json, decode_traces_json, TABLE_EXCEPTION_V3, TABLE_LOG_V3,
+    decode_logs_json, decode_traces_json, TABLE_EXCEPTION_V3, TABLE_LOG_V3, TABLE_SPAN_V3,
 };
 use ou_telemetry::otlp_http::{InMemoryPipelineConfigProvider, OtlpIngestService};
 use ou_telemetry::pipelines::InMemoryScrubRuleStore;
 use ou_telemetry::service_resolution::{PgTelemetryServiceStore, TelemetryServiceResolver};
 use ou_telemetry::wal_writer::{WalBatchWriter, WalBatcherConfig};
 use serde_json::{json, Value};
+use sqlx::PgPool;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -34,6 +40,7 @@ const STACK: &str = "Error: Something broke\n    at handler (app.js:10:5)";
 struct Harness {
     _db: ou_testkit::TestPgDatabase,
     _wal: tempfile::TempDir,
+    pool: PgPool,
     service: OtlpIngestService,
     auth: AuthorizedIngest,
 }
@@ -65,7 +72,7 @@ async fn harness() -> Result<Option<Harness>, Box<dyn std::error::Error>> {
         max_wire_bytes: 50 * 1024 * 1024,
         max_decompressed_bytes: 64 * 1024 * 1024,
         service_resolver: Arc::new(TelemetryServiceResolver::new(
-            Arc::new(PgTelemetryServiceStore::new(pool)),
+            Arc::new(PgTelemetryServiceStore::new(pool.clone())),
             Arc::new(LocalCacheBackend::new(4096)),
         )),
     };
@@ -86,6 +93,7 @@ async fn harness() -> Result<Option<Harness>, Box<dyn std::error::Error>> {
     Ok(Some(Harness {
         _db: db,
         _wal: wal,
+        pool,
         service,
         auth,
     }))
@@ -151,6 +159,327 @@ impl Harness {
         assert_eq!(rows.len(), 1, "{rows:#?}");
         Ok(rows.remove(0))
     }
+
+    /// `columns` of the project's rows of `table` as a real ClickHouse holds them, in `order`: the
+    /// write-ahead log drained into `ch` as the server drains it.
+    async fn stored(
+        &self,
+        ch: &ClickHouseClient,
+        columns: &str,
+        table: &str,
+        order: &str,
+    ) -> Result<Vec<Value>, Box<dyn std::error::Error>> {
+        self.service.wal_writer.flush_and_drain(ch).await?;
+        Ok(ch
+            .query_json_rows(&format!(
+                "SELECT {columns} FROM {}.{table} WHERE projectId = '{}' ORDER BY {order}",
+                ch.database(),
+                self.auth.policy.project_id
+            ))
+            .await?)
+    }
+
+    /// The messages of the project's exceptions as PostgreSQL's Issues list holds them.
+    async fn issues(&self) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+        Ok(sqlx::query_scalar(
+            r#"SELECT COALESCE("message", '') FROM "TelemetryException"
+               WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL ORDER BY "message""#,
+        )
+        .bind(&self.auth.policy.project_id)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+}
+
+/// A span of `resource` with its `attributes` and its `events`, in OTLP/JSON.
+fn span(span_id: &str, attributes: Vec<Value>, events: Vec<Value>) -> Value {
+    let now = now_nano();
+    json!({
+        "traceId": "0af7651916cd43dd8448eb211c80319c",
+        "spanId": span_id,
+        "name": format!("GET /checkout/{span_id}"),
+        "kind": 2,
+        "startTimeUnixNano": now,
+        "endTimeUnixNano": now,
+        "status": {"code": 2},
+        "attributes": attributes,
+        "events": events,
+    })
+}
+
+/// An `exception` event, `message` its message, with `attributes` besides: thrown from a file of
+/// its own, so that each is an exception of its own.
+fn exception_event(message: &str, attributes: Vec<Value>) -> Value {
+    let file: String = message
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let mut all = vec![
+        string("exception.type", "Error"),
+        string("exception.message", message),
+        string(
+            "exception.stacktrace",
+            &format!("Error: {message}\n    at handler (src/{file}.js:10:5)"),
+        ),
+    ];
+    all.extend(attributes);
+    json!({"name": "exception", "timeUnixNano": now_nano(), "attributes": all})
+}
+
+/// Spans of one resource each, in OTLP/JSON.
+fn traces(resources: Vec<(Vec<Value>, Vec<Value>)>) -> Value {
+    let resource_spans: Vec<Value> = resources
+        .into_iter()
+        .map(|(resource, spans)| {
+            json!({
+                "resource": {"attributes": resource},
+                "scopeSpans": [{"scope": {}, "spans": spans}],
+            })
+        })
+        .collect();
+    json!({"resourceSpans": resource_spans})
+}
+
+/// #15489: an exception found in a span keeps its event's own attributes, as the rules left them
+/// and less the keys promoted to columns, so `exception.code` stays; the install its span's
+/// resource names; and where it was found. None of the span's own: the span keeps them. Its user
+/// is the one its event names, else its span, else their resource, as Node's
+/// `readExceptionUserId([event, span])` read it.
+#[tokio::test]
+async fn a_span_s_exception_keeps_its_event_s_attributes_and_user_as_node_wrote_them() -> TestResult
+{
+    let Some(harness) = harness().await? else {
+        return Ok(());
+    };
+    let (_ch_db, ch) = ou_testkit::or_skip!(
+        ou_db_ch::testing::fresh_clickhouse_tables(&["SpanItemV3", "ExceptionItemV3"]).await?
+    );
+    let app = || {
+        vec![
+            string("service.name", "pos-terminal"),
+            string("app.installation.id", INSTALLATION_ID),
+            string("device.id", DEVICE_ID),
+        ]
+    };
+    let long_user = "u".repeat(300);
+    harness
+        .ingest_traces(&traces(vec![
+            (
+                app(),
+                vec![
+                    // The event names its user and an HTTP status; the span another user.
+                    span(
+                        "1000000000000001",
+                        vec![
+                            string("http.route", "/checkout"),
+                            string("user.id", "span-user"),
+                        ],
+                        vec![exception_event(
+                            "a: the event's own",
+                            vec![
+                                json!({"key": "exception.escaped", "value": {"boolValue": true}}),
+                                json!({"key": "exception.code", "value": {"intValue": "503"}}),
+                                json!({"key": "exception.retryable", "value": {"boolValue": false}}),
+                                json!({"key": "db", "value": {"kvlistValue": {"values": [
+                                    string("system", "postgresql"),
+                                ]}}}),
+                                string("enduser.id", "  event-user  "),
+                                string("exception.source", "log"),
+                            ],
+                        )],
+                    ),
+                    // The event names none: its span's.
+                    span(
+                        "1000000000000002",
+                        vec![string("enduser.id", "span-user-2")],
+                        vec![exception_event("b: the span's user", vec![])],
+                    ),
+                    // A user id is cut to 256 characters, and a number is its digits.
+                    span(
+                        "1000000000000003",
+                        vec![],
+                        vec![
+                            exception_event(
+                                "c: a long user id",
+                                vec![string("user.id", &long_user)],
+                            ),
+                            exception_event(
+                                "d: a numeric user id",
+                                vec![json!({"key": "enduser.pseudo.id", "value": {"intValue": "42"}})],
+                            ),
+                        ],
+                    ),
+                ],
+            ),
+            (
+                // Neither names one: the resource's.
+                vec![
+                    string("service.name", "checkout"),
+                    string("enduser.pseudo.id", "resource-pseudo"),
+                ],
+                vec![span(
+                    "1000000000000004",
+                    vec![],
+                    vec![exception_event("e: the resource's user", vec![])],
+                )],
+            ),
+        ]))
+        .await?;
+
+    let rows = harness
+        .stored(
+            &ch,
+            "message, attributes, attributeKeys, userId, escaped",
+            TABLE_EXCEPTION_V3,
+            "message",
+        )
+        .await?;
+    assert_eq!(rows.len(), 5, "{rows:#?}");
+    let of = |message: &str| {
+        rows.iter()
+            .find(|row| row["message"] == json!(message))
+            .cloned()
+            .unwrap_or_default()
+    };
+
+    let own = of("a: the event's own");
+    assert_eq!(
+        own["attributes"],
+        json!({
+            "db.system": "postgresql",
+            "enduser.id": "  event-user  ",
+            "exception.code": "503",
+            "exception.retryable": "false",
+            "exception.source": "span",
+            "resource.app.installation.id": INSTALLATION_ID,
+            "resource.device.id": DEVICE_ID,
+        })
+    );
+    assert_eq!(
+        own["attributeKeys"],
+        json!([
+            "db.system",
+            "enduser.id",
+            "exception.code",
+            "exception.retryable",
+            "exception.source",
+            "resource.app.installation.id",
+            "resource.device.id",
+        ])
+    );
+    // The event's user before its span's, trimmed.
+    assert_eq!(own["userId"], json!("event-user"));
+    assert_eq!(own["escaped"], json!(true));
+
+    let span_users = of("b: the span's user");
+    assert_eq!(span_users["userId"], json!("span-user-2"));
+    assert_eq!(
+        span_users["attributes"],
+        json!({
+            "exception.source": "span",
+            "resource.app.installation.id": INSTALLATION_ID,
+            "resource.device.id": DEVICE_ID,
+        })
+    );
+    assert_eq!(of("c: a long user id")["userId"], json!("u".repeat(256)));
+    assert_eq!(of("d: a numeric user id")["userId"], json!("42"));
+    let resource_user = of("e: the resource's user");
+    assert_eq!(resource_user["userId"], json!("resource-pseudo"));
+    assert_eq!(
+        resource_user["attributes"],
+        json!({"exception.source": "span"})
+    );
+
+    // The span keeps its own attributes.
+    let spans = harness
+        .stored(&ch, "spanId, attributes", TABLE_SPAN_V3, "spanId")
+        .await?;
+    assert_eq!(spans[0]["attributes"]["http.route"], json!("/checkout"));
+    assert_eq!(spans[0]["attributes"]["user.id"], json!("span-user"));
+    Ok(())
+}
+
+/// #15489: an emitter can declare an exception no defect - invalid input it rejected
+/// (`error.class: user-error`), a credential it correctly refused (`expected-denial`) - and it
+/// files no Issue: no exception row, no exception in the Issues list, and the span says it has
+/// none. Any other class, or one this does not know, stays an Issue.
+#[tokio::test]
+async fn an_exception_its_emitter_declared_no_defect_files_no_issue() -> TestResult {
+    let Some(harness) = harness().await? else {
+        return Ok(());
+    };
+    let (_ch_db, ch) = ou_testkit::or_skip!(
+        ou_db_ch::testing::fresh_clickhouse_tables(&["SpanItemV3", "ExceptionItemV3"]).await?
+    );
+    let class = |value: &str| vec![string("error.class", value)];
+    harness
+        .ingest_traces(&traces(vec![(
+            vec![string("service.name", "checkout")],
+            vec![
+                span(
+                    "2000000000000001",
+                    vec![],
+                    vec![
+                        exception_event("Card number is invalid", class("user-error")),
+                        exception_event("Password is wrong", class("expected-denial")),
+                        exception_event("Upstream timed out", class("infrastructure")),
+                        exception_event("Nobody knows", class("unknown")),
+                        exception_event("A class of its own", class("User-Error")),
+                        exception_event(
+                            "A class that is no text",
+                            vec![json!({"key": "error.class", "value": {"intValue": "1"}})],
+                        ),
+                    ],
+                ),
+                span(
+                    "2000000000000002",
+                    vec![],
+                    vec![exception_event("Coupon has expired", class("user-error"))],
+                ),
+            ],
+        )]))
+        .await?;
+
+    let rows = harness
+        .stored(&ch, "message, attributes", TABLE_EXCEPTION_V3, "message")
+        .await?;
+    let messages: Vec<&Value> = rows.iter().map(|row| &row["message"]).collect();
+    assert_eq!(
+        messages,
+        [
+            "A class of its own",
+            "A class that is no text",
+            "Nobody knows",
+            "Upstream timed out"
+        ],
+        "{rows:#?}"
+    );
+    // What the emitter declared is kept, as every other key of its event.
+    assert_eq!(
+        rows[3]["attributes"]["error.class"],
+        json!("infrastructure")
+    );
+    assert_eq!(
+        harness.issues().await?,
+        [
+            "A class of its own",
+            "A class that is no text",
+            "Nobody knows",
+            "Upstream timed out"
+        ]
+    );
+
+    // The span's events are stored as they came; the one whose only exception is no defect has
+    // none.
+    let spans = harness
+        .stored(&ch, "spanId, hasException, events", TABLE_SPAN_V3, "spanId")
+        .await?;
+    assert_eq!(spans.len(), 2, "{spans:#?}");
+    assert_eq!(spans[0]["hasException"], json!(true));
+    assert_eq!(spans[1]["hasException"], json!(false));
+    let events: Value = serde_json::from_str(spans[1]["events"].as_str().unwrap_or("[]"))?;
+    assert_eq!(events[0]["name"], json!("exception"));
+    Ok(())
 }
 
 #[tokio::test]

@@ -188,6 +188,12 @@ import {
   INSTALLATION_HEALTH_TRUSTED_CA_NO_CERTIFICATES_WORDS,
 } from "../../../Types/InstallationHealth/TrustedCaCertificatesHealth";
 import { GLOBAL_PROBE_LEFT_BEHIND_AFTER_MS } from "../../../Types/Probe/GlobalProbesDisconnected";
+import { ADDRESS_CHECK_FINDING_WORDS } from "../../../Types/InstallationHealth/AddressCheckFindings";
+import {
+  PROXY_FIXES,
+  PROXY_FIXES_ON_QUICKSTART,
+  ProxyFixWords,
+} from "../../../Types/InstallationHealth/ProxyFixes";
 import {
   DatastoreEndOfLife,
   DatastoreSupport,
@@ -292,6 +298,38 @@ const wordsWithFixes: (
         return [
           [name, said.words],
           [`${name}Fix`, said.fix],
+        ];
+      },
+    ),
+  );
+};
+
+/*
+ * The fix for the proxy in front of OneUptime (ProxyFixes), by
+ * "<kind>.<proxy>", and "<kind>.any" where the address check named no proxy
+ * (address_check_findings.rs).
+ */
+const proxyFixWords: (
+  fixes: Readonly<Partial<Record<string, ProxyFixWords>>>,
+) => Record<string, string> = (
+  fixes: Readonly<Partial<Record<string, ProxyFixWords>>>,
+): Record<string, string> => {
+  return Object.fromEntries(
+    Object.entries(fixes).flatMap(
+      ([kind, words]: [string, ProxyFixWords | undefined]): Array<
+        [string, string]
+      > => {
+        if (!words) {
+          return [];
+        }
+
+        return [
+          [`${kind}.any`, words.any],
+          ...Object.entries(words.byProxy).map(
+            ([proxy, fix]: [string, string | undefined]): [string, string] => {
+              return [`${kind}.${proxy}`, fix || ""];
+            },
+          ),
         ];
       },
     ),
@@ -606,6 +644,11 @@ const catalogue: () => Record<string, unknown> = (): Record<
             INSTALLATION_HEALTH_NETWORK_WORDS.dnsWithoutResolvers.fix,
         },
         networkServices: INSTALLATION_HEALTH_NETWORK_SERVICE_TITLES,
+        // What the address check saw that its findings' words do not say (address_check_findings.rs).
+        addressCheck: ADDRESS_CHECK_FINDING_WORDS,
+        // The fix for the proxy in front of OneUptime, by what is wrong and the proxy the check named.
+        proxyFix: proxyFixWords(PROXY_FIXES),
+        proxyFixOnQuickstart: proxyFixWords(PROXY_FIXES_ON_QUICKSTART),
         // The Slack and Microsoft Teams apps (workspace_apps.rs): each problem's words, and each app's title.
         workspaceApp: Object.fromEntries(
           Object.values(WorkspaceAppProblem).map(

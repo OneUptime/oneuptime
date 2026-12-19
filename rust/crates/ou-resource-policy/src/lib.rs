@@ -11,6 +11,7 @@ pub mod ceph;
 pub mod cloud;
 pub mod cloud_catalog;
 pub mod core;
+pub mod database;
 mod docker;
 pub mod docker_engine;
 pub mod docker_swarm;
@@ -19,6 +20,8 @@ pub mod host;
 pub mod policy;
 pub mod proxmox;
 pub mod types;
+pub mod xcp_ng;
+pub mod xcp_ng_filter;
 
 pub use crate::core::{
     allowlist_pattern_matches, apply_auto_execution_ladder, denied_result,

@@ -81,7 +81,7 @@ pub const FIRST_ROUND_DELAY: Duration = Duration::from_secs(15);
 /// The largest CA bundle read.
 const MAX_CA_FILE_BYTES: u64 = 1024 * 1024;
 
-const WHERE_TO_SET: &str = "in the .env file the AI agent shares with the Database Agent (or the agent container's environment)";
+pub(crate) const WHERE_TO_SET: &str = "in the .env file the AI agent shares with the Database Agent (or the agent container's environment)";
 
 /// Whether, and with which logins, this agent reads its databases.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,11 +96,11 @@ pub struct DataObservabilitySettings {
     pub reader: Option<ReaderSettings>,
 }
 
-fn raw(env: &EnvSource, name: &str) -> String {
+pub(crate) fn raw(env: &EnvSource, name: &str) -> String {
     env.get(name).unwrap_or_default().to_string()
 }
 
-fn trimmed(env: &EnvSource, name: &str) -> String {
+pub(crate) fn trimmed(env: &EnvSource, name: &str) -> String {
     raw(env, name).trim().to_string()
 }
 
@@ -214,7 +214,10 @@ pub fn parse_database_endpoint(
     }
 }
 
-fn resolve_endpoint(env: &EnvSource, default_port: u16) -> Result<(String, u16), String> {
+pub(crate) fn resolve_endpoint(
+    env: &EnvSource,
+    default_port: u16,
+) -> Result<(String, u16), String> {
     let endpoint = trimmed(env, DATABASE_ENDPOINT_ENV);
     if !endpoint.is_empty() {
         return parse_database_endpoint(&endpoint, DATABASE_ENDPOINT_ENV, default_port);
@@ -242,7 +245,7 @@ fn resolve_endpoint(env: &EnvSource, default_port: u16) -> Result<(String, u16),
 }
 
 /// A true/false switch the way the collector's YAML reads it; unset takes the default.
-fn read_switch(env: &EnvSource, name: &str, default: bool) -> Result<bool, String> {
+pub(crate) fn read_switch(env: &EnvSource, name: &str, default: bool) -> Result<bool, String> {
     let value = trimmed(env, name).to_lowercase();
     match value.as_str() {
         "" => Ok(default),

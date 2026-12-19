@@ -24,8 +24,11 @@ use ou_db_ch::{
     insert_mutable_metric_points, replace_entity_mutable_metrics, ClickHouseClient,
     MutableMetricPoint,
 };
-use ou_db_pg::{UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
-use serde_json::{json, Value};
+use ou_db_pg::{
+    AuditEmitter, AuditEvent, AuditUpdate, RecordingAuditEmitter, UserGlobalAccessPermission,
+    UserPermission, UserTenantAccessPermission,
+};
+use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -87,13 +90,53 @@ fn live_router(
     resolver: Arc<InMemoryAuthResolver>,
     pool: PgPool,
 ) -> Router {
+    live_router_with_audit_log(ch_client, resolver, pool, None)
+}
+
+/// [`live_router`], its writes for a person recorded in `audit_log`.
+fn live_router_with_audit_log(
+    ch_client: ClickHouseClient,
+    resolver: Arc<InMemoryAuthResolver>,
+    pool: PgPool,
+    audit_log: Option<Arc<RecordingAuditEmitter>>,
+) -> Router {
     let callers = Arc::new(AuthenticatedCallers::new(
         resolver,
         Arc::new(PgResourceScopeStore::new(pool)),
     ));
-    let state = Arc::new(AnalyticsApiState::new(ch_client, callers));
+    let state = Arc::new(
+        AnalyticsApiState::new(ch_client, callers)
+            .with_audit_log(audit_log.map(|audit_log| audit_log as Arc<dyn AuditEmitter>)),
+    );
     analytics_router(Arc::clone(&state))
         .merge(build_telemetry_exception_dashboard_summary_router(state))
+}
+
+/// The audit log entry of an exception a merge or an unmerge moved, as Node's
+/// `TelemetryExceptionMerge.recordInAuditLog` wrote it: an Update by the owner who asked, the
+/// exception it was merged into before and after.
+fn merged_into_update(exception_id: &str, from: Option<&str>, to: Option<&str>) -> AuditUpdate {
+    let id_or_none = |id: Option<&str>| id.map_or(Value::Null, |id| json!(id));
+    AuditUpdate {
+        event: AuditEvent {
+            table_name: "TelemetryException".to_string(),
+            operation: "update".to_string(),
+            record_id: exception_id.to_string(),
+            tenant_id: Some(TEST_TENANT_ID.to_string()),
+            user_id: Some(OWNER_USER_ID.to_string()),
+            actor_type: "User".to_string(),
+            actor_id: Some(OWNER_USER_ID.to_string()),
+            api_key_name: None,
+            mcp_client_name: None,
+            workflow_name: None,
+        },
+        before: Map::from_iter([(
+            "mergedIntoTelemetryExceptionId".to_string(),
+            id_or_none(from),
+        )]),
+        after: Map::from_iter([("mergedIntoTelemetryExceptionId".to_string(), id_or_none(to))]),
+        include_columns: vec!["mergedIntoTelemetryExceptionId".to_string()],
+    }
 }
 
 async fn seed_pg_project(pool: &PgPool, project_id: &str) -> TestResult {
@@ -270,7 +313,13 @@ async fn live_telemetry_exception_api_all_eight_routes_match_node_contract() -> 
         ("authorization", bearer.as_str()),
         ("tenantid", TEST_TENANT_ID),
     ];
-    let router = live_router(ch_client.clone(), Arc::clone(&resolver), pool.clone());
+    let audit_log = Arc::new(RecordingAuditEmitter::default());
+    let router = live_router_with_audit_log(
+        ch_client.clone(),
+        Arc::clone(&resolver),
+        pool.clone(),
+        Some(Arc::clone(&audit_log)),
+    );
 
     let now = Utc::now();
     let exc_1 = Uuid::new_v4().to_string();
@@ -518,6 +567,12 @@ async fn live_telemetry_exception_api_all_eight_routes_match_node_contract() -> 
         timeline_of(&pool, &exc_2).await?,
         vec![("MergedInto".to_string(), Some(exc_1.to_string()))]
     );
+    // And the audit log: an Update of exc_2 by the owner, from no exception to exc_1. The
+    // survivor gets none: nothing about it changed that a person sets.
+    assert_eq!(
+        audit_log.updates(),
+        vec![merged_into_update(&exc_2, None, Some(&exc_1))]
+    );
 
     // 5. POST /telemetry-exception/group-fingerprints (returns both fp_1 and fp_2 after merge!)
     let (st, body) = send_json(
@@ -586,6 +641,11 @@ async fn live_telemetry_exception_api_all_eight_routes_match_node_contract() -> 
         timeline_of(&pool, &exc_2).await?.last().cloned(),
         Some(("UnmergedFrom".to_string(), Some(exc_1.to_string())))
     );
+    // The one taken out, from exc_1 to none.
+    assert_eq!(
+        audit_log.updates().last(),
+        Some(&merged_into_update(&exc_2, Some(&exc_1), None))
+    );
 
     // 8. POST /telemetry-exception/merge-split/{id} (merges exc_3_split back into older exc_1!)
     let (st, body) = send_json(
@@ -600,6 +660,15 @@ async fn live_telemetry_exception_api_all_eight_routes_match_node_contract() -> 
     let ms_res: Value = serde_json::from_str(&body)?;
     assert_eq!(ms_res["telemetryExceptionId"], exc_1);
     assert_eq!(ms_res["merged"][0]["telemetryExceptionId"], exc_3_split);
+    // A merge-split is a merge: the split one, from none to exc_1. Three entries in all, and no
+    // plain event without its columns.
+    let updates = audit_log.updates();
+    assert_eq!(updates.len(), 3, "{updates:#?}");
+    assert_eq!(
+        updates.last(),
+        Some(&merged_into_update(&exc_3_split, None, Some(&exc_1)))
+    );
+    assert!(audit_log.events().is_empty());
 
     Ok(())
 }

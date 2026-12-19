@@ -9,7 +9,7 @@
 
 use crate::json::{js_number_text, parse_int};
 use crate::monitor_types::is_metric_backed_monitor_type;
-use ou_markdown::escape::{neutralize_chat_control_sequences, WORD_JOINER};
+use ou_markdown::escape::{break_diagram_words, neutralize_chat_control_sequences, WORD_JOINER};
 use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value};
 use std::fmt;
@@ -721,7 +721,7 @@ pub fn neutralize_reported_value(value: &str) -> String {
     }
     let after_chat = neutralize_chat_control_sequences(value);
     let after_brackets = break_image_and_link_openers(&after_chat);
-    let after_diagrams = break_mermaid_fences(&after_brackets);
+    let after_diagrams = break_diagram_words(&after_brackets);
     break_angle_and_trailing_bracket(&after_diagrams)
 }
 
@@ -745,98 +745,6 @@ fn break_image_and_link_openers(text: &str) -> String {
         return text.to_string();
     }
     out.push_str(&text[pending..]);
-    out
-}
-
-fn break_mermaid_fences(text: &str) -> String {
-    if !(text.contains("```") || text.contains("~~~")) {
-        return text.to_string();
-    }
-    let mut out = String::with_capacity(text.len());
-    let mut pos = 0;
-    while pos < text.len() {
-        let line_end = text[pos..]
-            .find('\n')
-            .map_or(text.len(), |offset| pos + offset + 1);
-        let line = &text[pos..line_end];
-        let content = line.strip_suffix('\n').unwrap_or(line);
-        let content = content.strip_suffix('\r').unwrap_or(content);
-        let newline = &line[content.len()..];
-
-        if let Some(info_start) = fence_info_start(content) {
-            out.push_str(&content[..info_start]);
-            out.push_str(&insert_joiner_before_mermaid(&content[info_start..]));
-            out.push_str(newline);
-        } else {
-            out.push_str(line);
-        }
-        pos = line_end;
-    }
-    out
-}
-
-/// If `line` opens a Markdown code fence (optional blockquote/list prefixes, up to 3
-/// leading spaces, then `>= 3` backticks or tildes), returns the byte offset of its info string.
-fn fence_info_start(line: &str) -> Option<usize> {
-    let bytes = line.as_bytes();
-    let mut i = 0;
-    // Strip optional blockquote markers (`>`) and leading spaces.
-    loop {
-        let mut spaces = 0;
-        while i < bytes.len() && bytes[i] == b' ' && spaces < 3 {
-            i += 1;
-            spaces += 1;
-        }
-        if i < bytes.len() && bytes[i] == b'>' {
-            i += 1;
-            if i < bytes.len() && bytes[i] == b' ' {
-                i += 1;
-            }
-            continue;
-        }
-        break;
-    }
-    let fence_char = *bytes.get(i)?;
-    if fence_char != b'`' && fence_char != b'~' {
-        return None;
-    }
-    let mut count = 0;
-    while i < bytes.len() && bytes[i] == fence_char {
-        i += 1;
-        count += 1;
-    }
-    if count < 3 {
-        return None;
-    }
-    Some(i)
-}
-
-fn insert_joiner_before_mermaid(info: &str) -> String {
-    const TARGET: &[u8] = b"mermaid";
-    let bytes = info.as_bytes();
-    if bytes.len() < TARGET.len() {
-        return info.to_string();
-    }
-    let mut out = String::with_capacity(info.len());
-    let mut pending = 0;
-    let mut i = 0;
-    while i + TARGET.len() <= bytes.len() {
-        if bytes[i..i + TARGET.len()].eq_ignore_ascii_case(TARGET) {
-            let already_joined = info[..i].ends_with(WORD_JOINER);
-            if !already_joined {
-                out.push_str(&info[pending..i]);
-                out.push(WORD_JOINER);
-                pending = i;
-            }
-            i += TARGET.len();
-        } else {
-            i += 1;
-        }
-    }
-    if pending == 0 {
-        return info.to_string();
-    }
-    out.push_str(&info[pending..]);
     out
 }
 
@@ -2261,6 +2169,51 @@ fn populate_probe_status_storage_map(entries: &mut Vec<(String, Json)>, check: &
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// What Node's `FeedMarkdown.reportedValue` answered (at `9d77202ce4e`): a fence's diagram
+    /// word is broken wherever it sits in the info string, right after the fence among them, after
+    /// the first fence run of a line wherever the run is, and spelled with character references.
+    #[test]
+    fn a_reported_diagram_fence_is_broken_as_node_broke_it() {
+        let j = '\u{2060}';
+        for (value, node) in [
+            ("```mermaid", format!("```{j}mermaid")),
+            ("~~~Mermaid\nx", format!("~~~{j}Mermaid\nx")),
+            ("``` mermaid", format!("``` {j}mermaid")),
+            ("```\u{2060}mermaid", format!("```{j}mermaid")),
+            ("```js", "```js".to_string()),
+            ("x ```mermaid", format!("x ```{j}mermaid")),
+            ("````mermaid", format!("````{j}mermaid")),
+            (
+                "a\n  ```\tMERMAID graph",
+                format!("a\n  ```\t{j}MERMAID graph"),
+            ),
+            ("```js mermaid", format!("```js {j}mermaid")),
+            ("``mermaid", "``mermaid".to_string()),
+            ("~~mermaid ```mermaid", format!("~~mermaid ```{j}mermaid")),
+            ("```&#109;ermaid", format!("```{j}&#109;ermaid")),
+            ("```&#x4D;ERMAID", format!("```{j}&#x4D;ERMAID")),
+            ("```&#8288;mermaid", "```&#8288;mermaid".to_string()),
+            ("```mermaidmermaid", format!("```{j}mermaid{j}mermaid")),
+            ("```mer\nmaid", "```mer\nmaid".to_string()),
+            (
+                "```mermaid\r\n~~~mermaid",
+                format!("```{j}mermaid\r\n~~~{j}mermaid"),
+            ),
+            ("> ```mermaid", format!("> ```{j}mermaid")),
+            ("``` ```mermaid", format!("``` ```{j}mermaid")),
+            (
+                "```&#1099999999;mermaid",
+                format!("```&#1099999999;{j}mermaid"),
+            ),
+            ("\u{1F642}```mermaid", format!("\u{1F642}```{j}mermaid")),
+            ("```\u{1F642}mermaid", format!("```\u{1F642}{j}mermaid")),
+            ("```mermai", "```mermai".to_string()),
+            ("```&#109ermaid", "```&#109ermaid".to_string()),
+        ] {
+            assert_eq!(neutralize_reported_value(value), node, "{value:?}");
+        }
+    }
 
     fn entry(key: &str, value: Json) -> (String, Json) {
         (key.to_string(), value)

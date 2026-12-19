@@ -9,6 +9,7 @@ mod datastore_versions;
 mod global_probe_release;
 mod global_probes_behind;
 mod ingress_certificates;
+mod live_updates_behind_the_named_proxy;
 mod migrations_health;
 mod postgres_session_and_disk;
 mod realtime_connections;
