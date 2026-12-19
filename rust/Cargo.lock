@@ -2746,6 +2746,7 @@ dependencies = [
  "ou-db-ch",
  "ou-http-kit",
  "ou-runtime",
+ "ou-sandbox",
  "ou-schema-ir",
  "ou-testkit",
  "ou-wire",

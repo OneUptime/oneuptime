@@ -2522,6 +2522,7 @@ dependencies = [
  "ou-config",
  "ou-http-kit",
  "ou-runtime",
+ "ou-sandbox",
  "ou-schema-ir",
  "ou-testkit",
  "ou-wire",
