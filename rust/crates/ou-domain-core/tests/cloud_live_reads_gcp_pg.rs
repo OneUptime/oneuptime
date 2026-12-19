@@ -292,7 +292,7 @@ async fn a_describe_reads_cloud_assets_record_and_never_a_resources_own_data() -
     assert_eq!(outcome.display_command, format!("cloud describe {SERVICE}"));
     let text = &outcome.output;
     assert!(
-        text.starts_with(&format!("Live from Google Cloud at "))
+        text.starts_with("Live from Google Cloud at ")
             && text
                 .lines()
                 .next()
@@ -451,7 +451,7 @@ async fn what_is_not_the_accounts_or_not_readable_is_refused_before_google_is_as
         Some(format!("{elsewhere} is not in \"Shop\" ({PROJECT}): its id names another account (other-project-9) and the account's inventory does not list it, so it is not read through this account's connection.").as_str())
     );
     // A change, or a read the agent makes, is no live read.
-    let change = world.read(&format!("cloud whoami")).await;
+    let change = world.read("cloud whoami").await;
     assert_eq!(
         change.error_message.as_deref(),
         Some("cloud whoami is not a live read: the reads that run on OneUptime are describe, recent-events, target-health, quota-usage, read-logs.")

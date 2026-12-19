@@ -25,8 +25,8 @@
 //! on - a missing permission is named, with the setup command that adds it - with the
 //! connection's secrets redacted.
 //!
-//! Google Cloud is read here ([`gcp`]); AWS and Azure accounts are refused, saying so, until
-//! their readers are ported.
+//! Google Cloud ([`gcp`]) and Azure ([`azure`]) are read here; AWS accounts are refused, saying
+//! so, until their reader is ported.
 
 pub mod azure;
 pub mod format;

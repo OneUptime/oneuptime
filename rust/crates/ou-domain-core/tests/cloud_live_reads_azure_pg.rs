@@ -32,6 +32,16 @@ const CLIENT_SECRET: &str = "s3cr3t-client-value-0123";
 const SITE: &str = "/subscriptions/0b1c2d3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e/resourceGroups/shop/providers/Microsoft.Web/sites/shop-api";
 const VM: &str = "/subscriptions/0b1c2d3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e/resourceGroups/shop/providers/Microsoft.Compute/virtualMachines/vm-1";
 const IP: &str = "/subscriptions/0b1c2d3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e/resourceGroups/shop/providers/Microsoft.Network/publicIPAddresses/ip-1";
+// How the answer names each resource. The generic base64 rule an agent's output goes through
+// reads the subscription's last group, the resource group and the provider namespace
+// ("9f0a1b2c3d4e/resourceGroups/shop/providers/Microsoft") as one long base64 run and masks it, as
+// Node's live reads did: the model asked with the full id, so it still knows which resource.
+const SITE_SAID: &str =
+    "/subscriptions/0b1c2d3e-4f5a-4b6c-8d7e-[redacted-base64].Web/sites/shop-api";
+const VM_SAID: &str =
+    "/subscriptions/0b1c2d3e-4f5a-4b6c-8d7e-[redacted-base64].Compute/virtualMachines/vm-1";
+const IP_SAID: &str =
+    "/subscriptions/0b1c2d3e-4f5a-4b6c-8d7e-[redacted-base64].Network/publicIPAddresses/ip-1";
 
 /// One call Azure was asked.
 #[derive(Debug, Clone)]
@@ -204,7 +214,8 @@ async fn handle(
             }),
         );
     }
-    if path == format!(
+    if path
+        == format!(
         "/azure/subscriptions/{SUBSCRIPTION}/providers/Microsoft.Compute/locations/eastus/usages"
     ) {
         return reply(
@@ -348,7 +359,7 @@ async fn a_describe_reads_the_resource_at_its_api_version_and_never_its_settings
     assert!(text.starts_with("Live from Azure at "), "{text}");
     assert!(
         first_line(text).ends_with(&format!(
-            "(Azure Resource Manager GET (api-version 2023-12-01)): App Service or Function App {SITE}"
+            "(Azure Resource Manager GET (api-version 2023-12-01)): App Service or Function App {SITE_SAID}"
         )),
         "{text}"
     );
@@ -418,7 +429,7 @@ async fn any_other_resource_is_read_from_resource_graph_by_its_id_as_a_literal()
     assert!(!outcome.ok);
     assert_eq!(
         outcome.error_message.as_deref(),
-        Some(format!("Azure Resource Graph has no resource {IP} in subscription {SUBSCRIPTION}: it may have been deleted or moved since OneUptime listed it.").as_str())
+        Some(format!("Azure Resource Graph has no resource {IP_SAID} in subscription {SUBSCRIPTION}: it may have been deleted or moved since OneUptime listed it.").as_str())
     );
     let asked = world.asked();
     let body: Value = serde_json::from_str(&asked[0].body)?;
@@ -463,7 +474,7 @@ async fn recent_events_read_resource_health_and_the_activity_log_of_the_resource
     assert!(outcome.ok, "{outcome:?}");
     let text = &outcome.output;
     assert!(first_line(text).contains(&format!(
-        "(Resource Health availabilityStatuses/current, Activity Log): what happened to App Service or Function App {SITE} in the last 1 hour, newest first"
+        "(Resource Health availabilityStatuses/current, Activity Log): what happened to App Service or Function App {SITE_SAID} in the last 1 hour, newest first"
     )), "{text}");
     for expected in [
         "resource health: Degraded - We're sorry, your app is restarting (Unplanned), since 2026-12-18T09:40:00Z",
@@ -504,7 +515,7 @@ async fn quota_usage_reads_the_compute_usages_of_the_resources_location() -> Tes
     assert!(outcome.ok, "{outcome:?}");
     let text = &outcome.output;
     assert!(first_line(text).ends_with(&format!(
-        "(Compute usages): the Compute usages of eastus in subscription {SUBSCRIPTION}, for virtual machine {VM}, highest usage first"
+        "(Compute usages): the Compute usages of eastus in subscription {SUBSCRIPTION}, for virtual machine {VM_SAID}, highest usage first"
     )), "{text}");
     assert!(text.contains("usages (3):\n- Total Regional vCPUs (cores): 8 of 10 (80%)\n- Standard DSv5 Family vCPUs (standardDSv5Family): 4 of 20 (20%)\n- availabilitySets: 1 of 0"), "{text}");
     // The location came from the resource itself: no inventory row names it.
@@ -535,7 +546,7 @@ async fn read_logs_query_log_analytics_once_ai_may_read_the_accounts_logs() -> T
     assert!(outcome.ok, "{outcome:?}");
     let text = &outcome.output;
     assert!(first_line(text).ends_with(&format!(
-        "(Log Analytics query): log lines of App Service or Function App {SITE}, the last 15 minutes, containing \"pool\", newest first"
+        "(Log Analytics query): log lines of App Service or Function App {SITE_SAID}, the last 15 minutes, containing \"pool\", newest first"
     )), "{text}");
     assert!(text.contains("lines (2):\n- 2026-12-18T09:59:59.250Z [AppServiceHTTPLogs] GET /checkout 503 | Level=Warning\n- 2026-12-18T09:59:58.001Z [AppServiceConsoleLogs] panic: pool exhausted"), "{text}");
     assert!(
