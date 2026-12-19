@@ -675,19 +675,19 @@ pub fn build_all_tool_metadata() -> Vec<AiToolMetadata> {
         read_tool("find_code_for_exception", "Given an exception id (from top_exceptions), work out which connected repository its code lives in and which source files and line numbers its stack trace implicates. This is the bridge from a telemetry signal to the code that caused it: call it before read_code_file when investigating an exception's root cause.", json!({
             "exceptionId": {"type": "string", "description": "The exception id returned by top_exceptions (the `id` field)."}
         }), &["exceptionId"]),
-        read_tool("search_code", "Search file paths in a connected code repository.", json!({
-            "query": {"type": "string"},
-            "repositoryId": {"type": "string"},
-            "limit": {"type": "integer"}
+        read_tool("search_code", "Find source file paths in a connected repository by matching part of a file or directory name (e.g. 'checkout', 'billing/charge.ts'). Returns paths only, not contents \u{2014} follow up with read_code_file. Use this to locate code when you do not have a stack trace.", json!({
+            "query": {"type": "string", "description": "Part of a file path or file name to match, case-insensitive (e.g. 'PaymentService' or 'src/billing')."},
+            "repositoryId": {"type": "string", "description": "Which repository to search, from list_code_repositories. Optional when the project has exactly one connected repository."},
+            "limit": {"type": "number", "description": "Maximum paths to return (default 20, max 40)."}
         }), &["query"]),
-        read_tool("read_code_file", "Read source lines from a file in a connected code repository.", json!({
-            "filePath": {"type": "string"},
-            "repositoryId": {"type": "string"},
-            "startLine": {"type": "integer"},
-            "endLine": {"type": "integer"},
-            "aroundLine": {"type": "integer"},
-            "branchName": {"type": "string"},
-            "commitSha": {"type": "string"}
+        read_tool("read_code_file", "Read the source of one file from a connected repository, with line numbers. Pass startLine/endLine to read the region around a stack-trace line rather than the whole file. Quote only the few lines that matter in your answer. It reads the repository's main branch unless you pass branchName: before you change a file with commit_code_to_branch, read it on the branch you commit to.", json!({
+            "filePath": {"type": "string", "description": "Repository-relative path, e.g. 'src/billing/charge.ts'. Use the exact path from find_code_for_exception or search_code."},
+            "repositoryId": {"type": "string", "description": "Which repository to read from, from list_code_repositories or find_code_for_exception. Optional when the project has exactly one connected repository."},
+            "startLine": {"type": "number", "description": "First line to read (1-based). Omit to read from the top of the file."},
+            "endLine": {"type": "number", "description": "Last line to read (1-based, inclusive). At most 400 lines are returned per call."},
+            "aroundLine": {"type": "number", "description": "Read a window centred on this line \u{2014} the convenient way to inspect a stack-trace frame. Returns 60 lines either side. Ignored when startLine is given."},
+            "branchName": {"type": "string", "description": "The branch to read the file on. Defaults to the repository's main branch."},
+            "commitSha": {"type": "string", "description": "Optional deployed commit SHA to read the file at (prevents line-number drift after subsequent commits; falls back automatically to branchName if unavailable)."}
         }), &["filePath"]),
 
         // --- 40 Write / Change Tools ---
@@ -1936,7 +1936,7 @@ impl PgClickHouseToolExecutor {
                 .await
             }
             "find_code_for_exception" => self.tool_find_code_for_exception(args).await,
-            "search_code" | "read_code_file" => self.tool_code_lookup_note(tool_name, args).await,
+            "search_code" | "read_code_file" => self.tool_code_read(tool_name, args).await,
             "find_workflow_components" => self.tool_find_workflow_components(args).await,
             "check_workflow_draft" => Ok(Self::tool_check_workflow_draft(args)),
             "draft_data_security_rule" => self.tool_draft_data_security_rule(args),
@@ -2855,38 +2855,40 @@ impl PgClickHouseToolExecutor {
         .await
     }
 
-    async fn tool_code_lookup_note(
+    /// `search_code` and `read_code_file`: the project's connected code, as OneUptime reads it
+    /// for the run ([`crate::code_reads`]).
+    async fn tool_code_read(
         &self,
         tool_name: &str,
         args: &Value,
     ) -> Result<ToolExecutionOutcome, String> {
-        let repos = sqlx::query(
-            r#"SELECT "_id", "name", "organizationName", "repositoryName", "mainBranchName"
-               FROM "CodeRepository"
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL
-               LIMIT 20"#,
-        )
-        .bind(self.caller.project_id)
-        .fetch_all(&self.pool)
-        .await
-        .unwrap_or_default();
-        let repo_list: Vec<Value> = repos
-            .iter()
-            .map(|r| {
-                json!({
-                    "id": r.try_get::<Uuid, _>("_id").map(|u| u.to_string()).unwrap_or_default(),
-                    "name": r.try_get::<Option<String>, _>("name").ok().flatten(),
-                    "organizationName": r.try_get::<Option<String>, _>("organizationName").ok().flatten(),
-                    "repositoryName": r.try_get::<Option<String>, _>("repositoryName").ok().flatten(),
-                    "mainBranchName": r.try_get::<Option<String>, _>("mainBranchName").ok().flatten(),
-                })
-            })
-            .collect();
-        let n = repo_list.len();
-        Ok(json_outcome(
-            json!({ "tool": tool_name, "arguments": args, "repositories": repo_list }),
-            n,
-        ))
+        let Some(readiness) = self
+            .code_readiness
+            .clone()
+            .or_else(crate::find_code_for_exception::installed_code_readiness)
+        else {
+            return Err(crate::find_code_for_exception::NOT_READ_HERE.to_string());
+        };
+        let mut props = ou_db_pg::InteractionProps::root();
+        props.tenant_id = Some(self.caller.project_id.to_string());
+        let ctx = crate::code_reads::CodeReadContext {
+            db: readiness.db(),
+            props: &props,
+            readers: readiness.readers(),
+            project_id: self.caller.project_id,
+        };
+        let read = if tool_name == "search_code" {
+            crate::code_reads::search_code(&ctx, args).await
+        } else {
+            crate::code_reads::read_code_file(&ctx, args).await
+        };
+        read.map(|read| ToolExecutionOutcome {
+            success: true,
+            text: read.text,
+            row_count: Some(read.row_count),
+            error_message: None,
+        })
+        .map_err(|error| error.to_string())
     }
 
     /// What a workflow can be made of (`crate::setup_actions::workflow`): the project's custom

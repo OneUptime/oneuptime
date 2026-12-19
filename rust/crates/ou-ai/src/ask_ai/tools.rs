@@ -16,9 +16,8 @@
 //!
 //! Left out for everyone, because on this server they would answer with something that is not
 //! the project's data: the docs tools (`search_docs`, `read_docs`, `find_dashboard_page`), the
-//! code readers (`search_code`, `read_code_file`), the data security rule drafter, and the tools
-//! whose records are read from tables this server does not fill (security, data security, data
-//! observability, profiles and feature flags).
+//! data security rule drafter, and the tools whose records are read from tables this server does
+//! not fill (security, data security, data observability, profiles and feature flags).
 
 use ou_db_pg::record_privacy::{private_record_columns, should_bypass_record_privacy};
 use ou_db_pg::table_permission::ModelPermissions;
@@ -169,13 +168,16 @@ pub const ASK_AI_TOOLS: [AskAiTool; 39] = [
 
 /// More tools that read only what they say, on PostgreSQL or ClickHouse: offered on the same
 /// terms as [`ASK_AI_TOOLS`].
-pub const ASK_AI_MORE_TOOLS: [AskAiTool; 3] = [
+pub const ASK_AI_MORE_TOOLS: [AskAiTool; 5] = [
     ch("get_change_details", &["ChangeEventV1"]),
     pg("list_code_repositories", &["CodeRepository"]),
     pg(
         "find_code_for_exception",
         &["CodeRepository", "TelemetryException"],
     ),
+    // The repositories' code, read through Code's readers (`code_reads`).
+    pg("search_code", &["CodeRepository"]),
+    pg("read_code_file", &["CodeRepository"]),
 ];
 
 /// Every tool Ask AI may offer.
@@ -300,6 +302,8 @@ pub fn citation_label(tool_name: &str) -> String {
         "get_change_details" => "Change",
         "list_code_repositories" => "Code repositories",
         "find_code_for_exception" => "Code for exception",
+        "search_code" => "Code search",
+        "read_code_file" => "Code file",
         FIND_WORKFLOW_COMPONENTS => WORKFLOW_COMPONENTS_CITATION,
         CHECK_WORKFLOW_DRAFT => WORKFLOW_DRAFT_CITATION,
         other => return other.replace('_', " "),

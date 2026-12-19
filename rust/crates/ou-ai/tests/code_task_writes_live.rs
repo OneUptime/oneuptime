@@ -327,6 +327,11 @@ impl FakeGitHub {
                         { "type": "blob", "path": "src/orders/parser.ts" },
                     ],
                 }),
+                ("GET", "/repos/acme/web/contents/src/orders/parser.ts?ref=main") => json!({
+                    "type": "file",
+                    "encoding": "base64",
+                    "content": "ZXhwb3J0IGZ1bmN0aW9uIHBhcnNlKGlucHV0OiBzdHJpbmcpIHsKICByZXR1cm4gSlNPTi5wYXJzZShpbnB1dCk7Cn0K",
+                }),
                 ("GET", "/repos/acme/web/git/trees/abc1234?recursive=1") => {
                     json!({ "tree": [{ "type": "blob", "path": "lib/cart.ts" }] })
                 }
@@ -674,6 +679,41 @@ async fn oneuptime_ai_finds_the_repository_and_the_files_of_an_exceptions_stack_
         find("not-an-id").await.err().as_deref(),
         Some("exceptionId is required. Get one from top_exceptions.")
     );
+
+    // The file it names, found by part of its name and read, numbered (#15686).
+    let call = |tool: &'static str, arguments: Value| {
+        let executor = &executor;
+        let arguments = arguments.as_object().cloned().unwrap_or_default();
+        async move {
+            executor
+                .execute_observability_tool(PROJ, tool, &arguments)
+                .await
+        }
+    };
+    let several = call("search_code", json!({ "query": "parser" })).await.err();
+    assert!(
+        several
+            .as_deref()
+            .is_some_and(|said| said.starts_with("This project has several repositories, so repositoryId is required. Choose one of: ")),
+        "{several:?}"
+    );
+    let searched = call(
+        "search_code",
+        json!({ "query": "PARSER", "repositoryId": REPO_WEB }),
+    )
+    .await?;
+    assert_eq!(searched.text, "- src/orders/parser.ts");
+    assert_eq!(searched.row_count, Some(1));
+    let read = call(
+        "read_code_file",
+        json!({ "filePath": "src/orders/parser.ts", "repositoryId": REPO_WEB, "aroundLine": 2 }),
+    )
+    .await?;
+    assert_eq!(
+        read.text,
+        "file: src/orders/parser.ts\nrepository: acme/web@main\nshowing lines 1-3 of 3\n\n1| export function parse(input: string) {\n2|   return JSON.parse(input);\n3| }"
+    );
+    assert_eq!(read.row_count, Some(3));
     drop(h);
     Ok(())
 }

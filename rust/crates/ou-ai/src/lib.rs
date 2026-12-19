@@ -60,6 +60,7 @@ pub mod closed_loop;
 pub mod cloud_live_read;
 pub mod code_connect;
 pub mod code_fix;
+pub mod code_reads;
 pub mod code_host_commits;
 pub mod code_task;
 pub mod code_webhooks;
