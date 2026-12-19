@@ -36,7 +36,7 @@ flowchart TB
 3. Runner는 5초마다 OneUptime에 작업을 요청하고, 60초마다 살아 있다고 보고합니다.
 4. JavaScript, Bash, SSH 또는 kubectl 단계를 작성할 때 단계의 **추가 필드**에 있는 드롭다운에서 Runner를 고릅니다. 단계는 그 Runner에 연결됩니다. Runner를 고르지 않은 단계는 설정해 두었다면 프로젝트 기본 Runner에서, 그렇지 않으면 JavaScript 단계는 **글로벌 Runner**에서 실행됩니다.
 5. 단계가 실행되면 Worker는 `targetAgentId`를 그 Runner로 설정한 작업을 큐에 넣습니다. 그 Runner만 작업을 가져갈 수 있습니다.
-6. Runner는 작업을 로컬에서 실행하고(Bash와 kubectl은 `bash -c <script>`, JavaScript는 `isolated-vm` 샌드박스, SSH는 머신에서 bash로 스크립트를 실행하는 SSH 연결), 결과를 기록하고, 그 안의 단계 시크릿을 가린 뒤 돌려보냅니다. Worker는 그 결과로 Runbook을 이어서 진행합니다.
+6. Runner는 작업을 로컬에서 실행하고(Bash와 kubectl은 `bash -c <script>`, JavaScript는 Runner 자체의 JavaScript 샌드박스, SSH는 머신에서 bash로 스크립트를 실행하는 SSH 연결), 결과를 기록하고, 그 안의 단계 시크릿을 가린 뒤 돌려보냅니다. Worker는 그 결과로 Runbook을 이어서 진행합니다.
 
 Runner에는 OneUptime 인스턴스로 가는 **아웃바운드 HTTPS**만 있으면 됩니다. 인바운드 연결은 받지 않습니다.
 
@@ -66,7 +66,7 @@ Runner를 쓰면 이런 단계가 여러분이 관리하는 호스트에서 실�
 
 글로벌 Runner는 여러 프로젝트의 단계를 실행하므로, 각 단계는 다른 모든 단계와 분리됩니다.
 
-- 각 단계는 그 단계를 위해 만들어지고 끝나면 버려지는 자체 `isolated-vm` 샌드박스에서 실행됩니다. 파일도, 프로세스도, 환경 변수도 없으며, 한 단계에서 다음 단계로 아무것도 남지 않습니다. 샌드박스 자체도 그 단계만을 위해 시작되는 자체 프로세스에서 자체 사용자로 실행됩니다. 이 프로세스는 Runner의 키, 설정, 파일을 전혀 갖지 않으며 단계와 함께 끝납니다. 또한 단계의 프로세스에는 자체 네트워크가 없어 소켓을 하나도 열 수 없으므로, 샌드박스를 빠져나온 코드도 스스로는 아무것도, 즉 클러스터, Docker Compose 네트워크, Kubernetes API, 클라우드 메타데이터 엔드포인트 어디에도 도달하지 못합니다. Runner가 같은 검사를 거쳐 단계의 HTTP 요청을 대신 수행합니다. 이는 Docker Compose와 Kubernetes에서, OpenShift의 제한된 보안 컨텍스트를 포함해 추가 capability 없이 성립합니다.
+- 각 단계는 그 단계를 위해 만들어지고 끝나면 버려지는 자체 JavaScript 샌드박스에서 실행됩니다. 파일도, 프로세스도, 환경 변수도 없으며, 한 단계에서 다음 단계로 아무것도 남지 않습니다. 샌드박스 자체도 그 단계만을 위해 시작되는 자체 프로세스에서 자체 사용자로 실행됩니다. 이 프로세스는 Runner의 키, 설정, 파일을 전혀 갖지 않으며 단계와 함께 끝납니다. 또한 단계의 프로세스에는 자체 네트워크가 없어 소켓을 하나도 열 수 없으므로, 샌드박스를 빠져나온 코드도 스스로는 아무것도, 즉 클러스터, Docker Compose 네트워크, Kubernetes API, 클라우드 메타데이터 엔드포인트 어디에도 도달하지 못합니다. Runner가 같은 검사를 거쳐 단계의 HTTP 요청을 대신 수행합니다. 이는 Docker Compose와 Kubernetes에서, OpenShift의 제한된 보안 컨텍스트를 포함해 추가 capability 없이 성립합니다.
 - HTTP 요청은 공용 인터넷 주소에만 닿으며, 사설, 루프백, 링크 로컬 주소나 클라우드 메타데이터 엔드포인트에는 절대 닿지 않습니다. 그래서 글로벌 Runner는 여러분의 네트워크에 절대 닿지 않습니다.
 - 시크릿 변수는 그 변수의 **글로벌 Runner가 사용할 수 있음** 스위치가 켜져 있을 때만, 그리고 변수가 속한 프로젝트의 단계에 대해서만 받습니다.
 - 한 프로젝트가 글로벌 Runner에서 동시에 실행하는 단계는 최대 세 개이므로, 어떤 프로젝트도 글로벌 Runner를 독차지하지 못합니다.
@@ -181,7 +181,7 @@ Runbook의 **단계**에 JavaScript, Bash, SSH 또는 kubectl 단계를 추가�
 **단계 저장**을 클릭합니다. 실행이 그 단계에 도달하면 Worker는 그 Runner의 ID로 작업을 큐에 넣고, 그 Runner만 작업을 가져갈 수 있습니다. **글로벌 Runner**로 지정된 단계는 비어 있는 글로벌 Runner를 기다립니다.
 :::
 
-Bash는 `bash -c`로 실행됩니다. JavaScript는 Runner의 `isolated-vm` 샌드박스에서 파일 시스템이나 프로세스에 접근하지 않고 실행됩니다. `axios`로 공개 HTTP API를 호출할 수 있지만 사설 네트워크의 주소는 호출할 수 없습니다. SSH와 kubectl 단계는 시크릿 [Runbook 변수](/docs/runbooks/variables)로 로그인하며, 그 변수의 **사용할 수 있는 Runner**에 단계의 Runner가 있어야 합니다.
+Bash는 `bash -c`로 실행됩니다. JavaScript는 Runner 자체의 JavaScript 샌드박스에서 파일 시스템이나 프로세스에 접근하지 않고 실행됩니다. `axios`로 공개 HTTP API를 호출할 수 있지만 사설 네트워크의 주소는 호출할 수 없습니다. SSH와 kubectl 단계는 시크릿 [Runbook 변수](/docs/runbooks/variables)로 로그인하며, 그 변수의 **사용할 수 있는 Runner**에 단계의 Runner가 있어야 합니다.
 
 Runner가 둘 이상 필요한가요? 각각 만들고 각 단계에 알맞은 Runner를 지정하세요. 이중화를 위해서는 Runner를 하나 더 실행해 단계를 나누거나, 단계가 다른 Runner를 가리키는 예비 Runbook을 마련하세요.
 
