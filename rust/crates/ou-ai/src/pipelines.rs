@@ -13,6 +13,7 @@ use crate::api::{
 };
 use crate::ask_ai;
 use crate::auto_remediation::approval::{Approver, Decision, Person};
+use crate::auto_remediation::cloud_dry_run;
 use crate::auto_remediation::command_plan::CommandPlan;
 use crate::auto_remediation::suggestion::Subject;
 use crate::billing::AiBilling;
@@ -116,13 +117,12 @@ use ou_code_host::github::app::conversation::ConversationRepository;
 use ou_code_host::github::app::{GitHubApp, PullRequestReview};
 use ou_code_host::kind::CodeRepositoryType;
 use ou_code_host::task_type::CodeFixTaskType;
-use ou_db_pg::server_products::ServerProducts;
+use ou_db_pg::server_products::{ProductKey, ServerProducts};
 use ou_db_pg::trial_features::{
     assert_may_use, NothingHeldBack, TrialFeatureGate, TrialHeldBackFeature,
 };
 use ou_db_pg::{InteractionProps, UserType};
 use ou_http_kit::PinnedDnsResolver;
-use ou_model_hooks::resource_rules::apply_rules_to_discovered_resource;
 use ou_security::{ClientIpResolver, ComponentKeyKind, WrongComponentKeyLimit, WrongKeyRefusal};
 use ou_telemetry::exception::sha256_hex;
 use parking_lot::RwLock;
@@ -3242,47 +3242,91 @@ async fn auto_remediation_dry_run(
     // Asked by someone who could approve the fix: the same bar holds - reading the fix,
     // starting runbook executions, reaching a private record, and an edit of every resource
     // the plan changes (Node's `RemediationApproval.startDryRun`).
-    if let (Some(props), Some(service), Ok(fix), Ok(project)) = (
+    let person = match (
         caller.as_ref(),
         state.pipeline_store.pg_service(),
         Uuid::parse_str(suggestion_id.trim()),
         Uuid::parse_str(&existing.project_id),
     ) {
-        let person = Person {
-            service: &service,
-            props,
-        };
+        (Some(props), Some(service), Ok(fix), Ok(project)) => Some((props, service, fix, project)),
+        _ => None,
+    };
+    if let Some((props, service, fix, project)) = &person {
         let subject = fix_signal(&existing).map(|signal| match signal {
             Signal::Incident(id) => Subject::Incident(id),
             Signal::Alert(id) => Subject::Alert(id),
         });
-        person
-            .assert_may_decide(Decision::Approve, project, fix, subject)
+        Person { service, props }
+            .assert_may_decide(Decision::Approve, *project, *fix, subject)
             .await?;
-        if let Some(plan) = CommandPlan::parse(existing.command_plan.as_ref()) {
-            person.assert_may_change_what(project, &plan).await?;
+    }
+    if existing.status != "Suggested" || existing.suggestion_type != "CommandPlan" {
+        return Err(AiError::BadData(
+            "Only a fix that waits for approval can be checked with a dry run.".to_string(),
+        ));
+    }
+    // Its record, and the Cloud AI agent it asks: not while either is switched off on the server
+    // (`RemediationFixProducts.ofDryRun`).
+    if let Some(products) = state.server_products() {
+        if existing.incident_id.is_some() {
+            products.assert_product_is_on(ProductKey::Incidents).await?;
         }
+        if existing.alert_id.is_some() {
+            products.assert_product_is_on(ProductKey::Alerts).await?;
+        }
+        products.assert_product_is_on(ProductKey::Cloud).await?;
     }
-    if existing.status != "Suggested" {
-        return Err(AiError::BadData(format!(
-            "Dry run requires a 'Suggested' remediation (current status: '{}').",
-            existing.status
-        )));
-    }
-    let change_count = existing
-        .command_plan
+    let plan = CommandPlan::parse(existing.command_plan.as_ref());
+    let changes = plan
         .as_ref()
-        .and_then(|p| p.get("commands"))
-        .and_then(Value::as_array)
-        .map_or(0, Vec::len);
+        .map_or(0, |plan| cloud_dry_run::changes_to_dry_run(plan).len());
+    if changes == 0 {
+        return Err(AiError::BadData(NOTHING_TO_DRY_RUN_MESSAGE.to_string()));
+    }
+    if let (Some((props, service, _, project)), Some(plan)) = (&person, plan.as_ref()) {
+        Person { service, props }
+            .assert_may_change_what(*project, plan)
+            .await?;
+    }
+    let pool = state.pipeline_store.pg_pool().ok_or_else(|| {
+        AiError::Internal(
+            "This server keeps no fixes in PostgreSQL, so it cannot send their dry runs to an agent."
+                .to_string(),
+        )
+    })?;
+    let fix = Uuid::parse_str(suggestion_id.trim())
+        .map_err(|_| AiError::BadData("suggestionId is required.".to_string()))?;
+    // Answered once each change is marked as being checked: the card's read right after shows
+    // the dry run on its way and polls until the answers land on the plan's steps.
+    let started = cloud_dry_run::start(pool, fix)
+        .await
+        .map_err(|error| AiError::Internal(format!("The dry run could not be started: {error}")))?;
+    let (started, changes) = match started {
+        cloud_dry_run::Start::Started { changes } => (true, changes),
+        // Another dry run of it marked its changes already.
+        cloud_dry_run::Start::Busy => (false, changes),
+        cloud_dry_run::Start::NotAwaitingApproval => {
+            return Err(AiError::BadData(
+                "This fix no longer waits for approval, so there is nothing to dry-run."
+                    .to_string(),
+            ))
+        }
+        cloud_dry_run::Start::NothingToCheck => {
+            return Err(AiError::BadData(NOTHING_TO_DRY_RUN_MESSAGE.to_string()))
+        }
+    };
     Ok(Json(json!({
         "suggestionId": existing.id,
         "remediationId": existing.id,
-        "started": change_count > 0,
-        "changes": change_count,
+        "started": started,
+        "changes": changes,
         "ok": true
     })))
 }
+
+/// What Dry run again says of a fix with no cloud change to check (`startDryRun`).
+const NOTHING_TO_DRY_RUN_MESSAGE: &str =
+    "This fix changes no cloud account, so there is nothing to dry-run.";
 
 /// The incident or alert a fix is about.
 fn fix_signal(fix: &AutoRemediationSuggestionRecord) -> Option<Signal> {
@@ -3523,6 +3567,11 @@ async fn auto_remediation_save_as_runbook(
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
     let caller = authenticate_user(&state, &headers, Some(&body)).await?;
+    // A runbook is made in Runbooks: not while it is switched off on the server
+    // (`ServerProductRoutes.refuseWhileOff(ProductKey.Runbooks)`).
+    if let Some(products) = state.server_products() {
+        products.assert_product_is_on(ProductKey::Runbooks).await?;
+    }
     let access = member_or(&state, caller.as_ref(), PipelineAccess::Write);
     let project_id = require_authorized_project_id(&body, caller.as_ref(), access)?;
     let acting_user = effective_user_id(&body, caller.as_ref());
@@ -3538,81 +3587,252 @@ async fn auto_remediation_save_as_runbook(
             ))
         })?;
     authorize_resource_project(Some(&body), caller.as_ref(), &existing.project_id, access)?;
+    let fix = Uuid::parse_str(suggestion_id.trim())
+        .map_err(|_| AiError::BadData("suggestionId is required.".to_string()))?;
     // The fix read with the person's own permissions (`findReadableSuggestionId`).
     if let Some(viewer) = Viewer::of(&state, caller.as_ref(), &existing.project_id) {
-        let id = Uuid::parse_str(suggestion_id.trim())
-            .map_err(|_| AiError::BadData("suggestionId is required.".to_string()))?;
-        viewer.assert_reads_fix(id).await?;
+        viewer.assert_reads_fix(fix).await?;
     }
-    // The runbook is made with the person's own permissions (`VerifiedFixRunbookSave`).
-    if let (Some(props), Some(_)) = (caller.as_ref(), state.pipeline_store.pg_service()) {
-        let runbooks = crate::hooks::table("Runbook")?;
-        if !props.is_root
-            && !props.is_master_admin
-            && !holds_any_permission(props, &existing.project_id, runbooks.create_permissions())
-        {
-            return Err(AiError::Forbidden(
-                "You do not have permission to create runbooks in this project, so this fix cannot be saved as one.".to_string(),
-            ));
-        }
-    }
-
-    let runbook_name = format!(
-        "Saved Fix {}",
-        existing.id.chars().take(8).collect::<String>()
-    );
-    let runbook_id = if let (Some(pool), Ok(pid)) =
-        (state.pipeline_store.pg_pool(), Uuid::parse_str(&project_id))
-    {
-        let rb_id = Uuid::new_v4();
-        let slug = format!("saved-fix-{}", rb_id.simple());
-        let user_uuid = acting_user.as_deref().and_then(|s| Uuid::parse_str(s).ok());
-        let steps = existing
-            .command_plan
-            .as_ref()
-            .and_then(|p| p.get("commands"))
-            .cloned()
-            .unwrap_or_else(|| json!([]));
-        sqlx::query(
-            r#"INSERT INTO "Runbook" ("_id", version, "projectId", name, slug, description, "isEnabled", steps, "createdByUserId")
-               VALUES ($1, 1, $2, $3, $4, 'Saved from verified OneUptime AI remediation.', FALSE, $5, $6)"#,
+    let pool = state.pipeline_store.pg_pool().ok_or_else(|| {
+        AiError::Internal(
+            "This server keeps no fixes in PostgreSQL, so none can be saved as a runbook."
+                .to_string(),
         )
-        .bind(rb_id)
-        .bind(pid)
-        .bind(&runbook_name)
-        .bind(&slug)
-        .bind(&steps)
-        .bind(user_uuid)
-        .execute(pool)
-        .await
-        .map_err(|e| AiError::Internal(format!("failed to create Runbook: {e}")))?;
-        // Made through `RunbookService.create`, it took its project's label and owner rules
-        // (`onCreateSuccess`).
-        let record = rb_id.to_string();
-        apply_rules_to_discovered_resource(pool, "Runbook", &project_id, &record).await;
-        record
-    } else {
-        Uuid::new_v4().to_string()
-    };
-
-    let _ = state
-        .pipeline_store
-        .update_remediation_suggestion(
-            suggestion_id,
-            AutoRemediationSuggestionUpdate {
-                saved_as_runbook_id: Some(runbook_id.clone()),
-                ..AutoRemediationSuggestionUpdate::default()
-            },
-        )
-        .await?;
-
+    })?;
+    let service = state.pipeline_store.pg_service();
+    let saved = save_verified_fix_as_runbook(
+        pool,
+        service.as_deref(),
+        fix,
+        &project_id,
+        caller.as_ref(),
+        acting_user.as_deref(),
+    )
+    .await?;
     Ok(Json(json!({
         "suggestionId": existing.id,
         "remediationId": existing.id,
-        "runbookId": runbook_id,
-        "runbookName": runbook_name,
+        "runbookId": saved.0.to_string(),
+        "runbookName": saved.1,
         "ok": true
     })))
+}
+
+/// Writes the verified fix `fix` down as a runbook, as the person asking
+/// (`VerifiedFixRunbookSave.save`): only a verified fix of OneUptime AI's own commands or MCP
+/// changes, once. The runbook is created with their permissions - whoever may not create runbooks
+/// is refused as on the Runbooks page - starts turned off, and is named after the fix, unique in
+/// the project. The fix then names it, and its incident's or alert's feed says so. The runbook's
+/// id and name.
+async fn save_verified_fix_as_runbook(
+    pool: &sqlx::PgPool,
+    service: Option<&ou_db_pg::PgService>,
+    fix: Uuid,
+    project_id: &str,
+    caller: Option<&InteractionProps>,
+    acting_user: Option<&str>,
+) -> Result<(Uuid, String), AiError> {
+    use crate::auto_remediation::mcp_plan::McpCallPlan;
+    use crate::auto_remediation::suggestion::{SuggestionType, VerificationStatus};
+    use crate::auto_remediation::verified_fix_runbook::{self, SubjectText};
+
+    let read = |error: sqlx::Error| AiError::Internal(format!("failed to read the fix: {error}"));
+    let row = sqlx::query(
+        r#"SELECT s."projectId", s."incidentId", s."alertId", s."suggestionType",
+                  s."verificationStatus", s."commandPlan", s."mcpToolCallPlan",
+                  s."savedAsRunbookId",
+                  i.title AS "incidentTitle", i."incidentNumber",
+                  i."incidentNumberWithPrefix",
+                  a.title AS "alertTitle", a."alertNumber", a."alertNumberWithPrefix"
+           FROM "AutoRemediationSuggestion" s
+           LEFT JOIN "Incident" i ON i."_id" = s."incidentId"
+           LEFT JOIN "Alert" a ON a."_id" = s."alertId"
+           WHERE s."_id" = $1 AND s."deletedAt" IS NULL"#,
+    )
+    .bind(fix)
+    .fetch_optional(pool)
+    .await
+    .map_err(read)?
+    .ok_or_else(|| {
+        AiError::BadData(
+            "Auto-remediation suggestion not found (or you do not have access to it).".to_string(),
+        )
+    })?;
+    let fix_project: Uuid = row.try_get("projectId").map_err(read)?;
+    let incident_id: Option<Uuid> = row.try_get("incidentId").map_err(read)?;
+    let alert_id: Option<Uuid> = row.try_get("alertId").map_err(read)?;
+    let text = |column: &str| -> Result<Option<String>, AiError> {
+        row.try_get::<Option<String>, _>(column).map_err(read)
+    };
+    let handle = |with_prefix: Option<String>, number: Option<i32>| {
+        with_prefix
+            .filter(|handle| !handle.is_empty())
+            .or_else(|| number.map(|number| format!("#{number}")))
+            .unwrap_or_default()
+    };
+    let subject = if incident_id.is_some() {
+        SubjectText {
+            kind: "incident",
+            handle: handle(
+                text("incidentNumberWithPrefix")?,
+                row.try_get("incidentNumber").map_err(read)?,
+            ),
+            title: text("incidentTitle")?.unwrap_or_default(),
+        }
+    } else if alert_id.is_some() {
+        SubjectText {
+            kind: "alert",
+            handle: handle(
+                text("alertNumberWithPrefix")?,
+                row.try_get("alertNumber").map_err(read)?,
+            ),
+            title: text("alertTitle")?.unwrap_or_default(),
+        }
+    } else {
+        SubjectText {
+            kind: "incident",
+            ..SubjectText::default()
+        }
+    };
+    let command_plan = CommandPlan::parse(
+        row.try_get::<Option<Value>, _>("commandPlan")
+            .map_err(read)?
+            .as_ref(),
+    );
+    let mcp_plan = McpCallPlan::parse(
+        row.try_get::<Option<Value>, _>("mcpToolCallPlan")
+            .map_err(read)?
+            .as_ref(),
+    );
+    let saved_as: Option<Uuid> = row.try_get("savedAsRunbookId").map_err(read)?;
+    let saved_as = saved_as.map(|id| id.to_string());
+    let input = verified_fix_runbook::Input {
+        suggestion_type: text("suggestionType")?
+            .as_deref()
+            .and_then(SuggestionType::from_value),
+        verification_status: text("verificationStatus")?
+            .as_deref()
+            .and_then(VerificationStatus::from_value),
+        command_plan: command_plan.as_ref(),
+        mcp_plan: mcp_plan.as_ref(),
+        saved_as_runbook_id: saved_as.as_deref(),
+        subject: &subject,
+    };
+    if let Some(refusal) = verified_fix_runbook::refusal(&input) {
+        return Err(AiError::BadData(refusal.message().to_string()));
+    }
+    let draft = verified_fix_runbook::build(&input);
+
+    // Names that start the same, to make this one unique (`QueryHelper.startsWith`).
+    let prefix = js_trim_lowercase(&draft.name)
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_");
+    let taken: Vec<String> = sqlx::query_scalar(
+        r#"SELECT name FROM "Runbook"
+           WHERE "projectId" = $1 AND "deletedAt" IS NULL AND CAST(name AS TEXT) ILIKE $2
+           LIMIT 1000"#,
+    )
+    .bind(fix_project)
+    .bind(format!("{prefix}%"))
+    .fetch_all(pool)
+    .await
+    .map_err(read)?;
+    let name = verified_fix_runbook::unique_name(&draft.name, &taken);
+
+    // As the person: their permission to create runbooks is asked, and the runbook is theirs.
+    // Its steps are OneUptime's - what its verified fix ran - so they are written as the
+    // server's (`ServerSetColumns`), and it starts turned off: nobody runs it, and OneUptime AI
+    // never picks it, until it is reviewed and turned on.
+    let props = caller.cloned().unwrap_or_else(|| {
+        let mut props = InteractionProps::root();
+        props.tenant_id = Some(project_id.to_string());
+        props.user_id = acting_user.map(str::to_string);
+        props
+    });
+    let service = service.ok_or_else(|| {
+        AiError::Internal(
+            "This server cannot create a runbook as the person who asks, so the fix was not saved as one."
+                .to_string(),
+        )
+    })?;
+    let table = crate::hooks::table("Runbook")?;
+    let mut data = Map::new();
+    data.insert("projectId".to_string(), json!(fix_project.to_string()));
+    data.insert("name".to_string(), json!(name));
+    data.insert("description".to_string(), json!(draft.description));
+    data.insert("isEnabled".to_string(), json!(false));
+    let mut create_by = ou_db_pg::CreateBy::new(data, props.clone());
+    create_by
+        .server_set_columns
+        .insert("steps".to_string(), json!(draft.steps));
+    let created = service.create_with(table, create_by).await?;
+    let runbook = created
+        .record
+        .get("_id")
+        .and_then(Value::as_str)
+        .and_then(|id| Uuid::parse_str(id).ok())
+        .ok_or_else(|| {
+            AiError::BadData("The runbook was not saved. Try again in a moment.".to_string())
+        })?;
+    sqlx::query(
+        r#"UPDATE "AutoRemediationSuggestion" SET "savedAsRunbookId" = $2 WHERE "_id" = $1"#,
+    )
+    .bind(fix)
+    .bind(runbook)
+    .execute(pool)
+    .await
+    .map_err(|error| {
+        AiError::Internal(format!(
+            "The runbook was saved, but the fix could not name it: {error}"
+        ))
+    })?;
+
+    // Best effort: the runbook is saved whatever the feed says.
+    let markdown = ou_markdown::escape::FeedMarkdown::template(
+        &[
+            "📘 Saved OneUptime AI's verified fix as the runbook **",
+            "**. It stays off until someone reviews its steps and turns it on.",
+        ],
+        &[ou_markdown::escape::MarkdownArg::Text(&name)],
+    )
+    .to_string();
+    let feed = match (incident_id, alert_id) {
+        (Some(incident), _) => Some((
+            ou_model_hooks::incident_feed::INCIDENT_FEED,
+            incident,
+            ou_model_hooks::incident_feed::IncidentFeedEventType::AUTO_REMEDIATION.as_str(),
+        )),
+        (None, Some(alert)) => Some((
+            ou_model_hooks::alert_feed::ALERT_FEED,
+            alert,
+            ou_model_hooks::alert_feed::AlertFeedEventType::AUTO_REMEDIATION.as_str(),
+        )),
+        (None, None) => None,
+    };
+    if let Some((feed, record, event_type)) = feed {
+        let item = ou_model_hooks::feed::FeedItem {
+            record_id: record.to_string(),
+            project_id: fix_project.to_string(),
+            event_type: event_type.to_string(),
+            feed_info_in_markdown: markdown,
+            display_color: Some(crate::auto_remediation::feed::INDIGO_500.to_string()),
+            user_id: props.user_id.clone(),
+            ..ou_model_hooks::feed::FeedItem::default()
+        };
+        if ou_model_hooks::feed::create_feed_item(service, feed, item)
+            .await
+            .is_none()
+        {
+            tracing::error!(%fix, "the saved runbook could not be said on its fix's feed");
+        }
+    }
+    Ok((runbook, name))
+}
+
+/// `text.toLowerCase().trim()`, as `QueryHelper.startsWith` reads its prefix.
+fn js_trim_lowercase(text: &str) -> String {
+    ou_model_hooks::js::trim(&text.to_lowercase()).to_string()
 }
 
 async fn auto_remediation_try_again(
