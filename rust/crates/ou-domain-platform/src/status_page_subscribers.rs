@@ -1489,7 +1489,7 @@ async fn create_from_sign_up(
     }
 
     // Resource ownership check (`StatusPageSubscriberResources.assertOnPage`).
-    let categories = crate::incident_categories::read_preferences(&state, &page.id, body).await?;
+    let categories = crate::incident_categories::read_preferences(state, &page.id, body).await?;
     let resource_ids = read_resource_ids(body, "statusPageResources");
     if !resource_ids.is_empty()
         && !state
