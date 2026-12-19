@@ -152,6 +152,7 @@ import {
 } from "../../../Types/InstallationHealth/PostgresFindings";
 import {
   INSTALLATION_HEALTH_POSTGRES_DISK_FIXES,
+  INSTALLATION_HEALTH_POSTGRES_DISK_FULL_FIX,
   INSTALLATION_HEALTH_POSTGRES_DISK_WORDS,
   INSTALLATION_HEALTH_POSTGRES_IDLE_SLOT_FIX,
 } from "../../../Types/InstallationHealth/PostgresDisk";
@@ -204,6 +205,8 @@ import {
   DATASTORE_VERSIONS_GUIDE,
 } from "../../../Types/InstallationHealth/DatastoreVersionHealth";
 import { INSTALLATION_HEALTH_AUDIT_LOG_ENTRIES } from "../../../Types/InstallationHealth/QueueFailedJobsHealth";
+import AnalyticsTableName from "../../../Types/AnalyticsDatabase/AnalyticsTableName";
+import { getClickhouseTableTitle } from "../../../Types/AnalyticsDatabase/ClickhouseReplicationHealth";
 import {
   GLOBAL_PROBE_RELEASE_FIXES,
   GLOBAL_PROBE_RELEASE_WORDS,
@@ -706,6 +709,10 @@ const catalogue: () => Record<string, unknown> = (): Record<
         },
         postgresDisk: {
           usageWithSlot: INSTALLATION_HEALTH_POSTGRES_DISK_WORDS.usageWithSlot,
+          // A write PostgreSQL refused for its full disk, and PostgreSQL stopped after one (postgres_health.rs).
+          refused: INSTALLATION_HEALTH_POSTGRES_DISK_WORDS.refused,
+          refusedWithSlot: INSTALLATION_HEALTH_POSTGRES_DISK_WORDS.refusedWithSlot,
+          stopped: INSTALLATION_HEALTH_POSTGRES_DISK_WORDS.stopped,
           chartFix: INSTALLATION_HEALTH_POSTGRES_DISK_FIXES.chart,
           cnpgFix: INSTALLATION_HEALTH_POSTGRES_DISK_FIXES.cnpg,
         },
@@ -799,6 +806,8 @@ const catalogue: () => Record<string, unknown> = (): Record<
         "postgresDiskExternal",
         installWords(INSTALLATION_HEALTH_POSTGRES_DISK_FIXES.external),
       ],
+      // PostgreSQL's full disk where the size of its volume is not known (postgres_health.rs).
+      ["postgresDiskFull", installWords(INSTALLATION_HEALTH_POSTGRES_DISK_FULL_FIX)],
       [
         "valkeyNoMemoryLimit",
         installWords({
@@ -1014,6 +1023,14 @@ const catalogue: () => Record<string, unknown> = (): Record<
       ),
     ),
     presetTitles: sortedObject(Object.entries(PRESET_TITLES)),
+    // OneUptime's ClickHouse tables by what they hold, as a finding names them (clickhouse_retention.rs).
+    clickhouseTableTitles: sortedObject(
+      Object.values(AnalyticsTableName).map(
+        (table: string): [string, string] => {
+          return [table, getClickhouseTableTitle(table)];
+        },
+      ),
+    ),
     // The datastore versions OneUptime runs on (datastore_versions.rs, Datastore/SupportedVersions).
     datastoreVersions: SUPPORTED_DATASTORE_VERSIONS.map(
       (support: DatastoreSupport): Record<string, unknown> => {
