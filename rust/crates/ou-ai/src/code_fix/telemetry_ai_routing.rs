@@ -2,9 +2,10 @@
 //! (Node's `TelemetryAiRouting`, its fix half; the investigations are
 //! [`crate::insight_triage::start_waiting_triages`]).
 //!
-//! On every scan of a project, each product whose problems OneUptime looks for and whose
-//! "Open pull requests automatically" switch is on reads its open problems that are still being
-//! found and have no fix yet, the most severe first; the product's AI rules decide, by the
+//! On each product's look (every scan for Exceptions, once an hour for the others), each
+//! product whose problems OneUptime looks for and whose "Open pull requests automatically"
+//! switch is on reads its open problems that are still being found and have no fix yet, the
+//! most severe first; the product's AI rules decide, by the
 //! service a problem is in, whether OneUptime AI fixes it without asking, and where
 //! ([`crate::ai_rules::telemetry_work`]). A rule that asks first leaves the fix to a person, on
 //! the finding (Fix with AI). A problem whose fix waits for the investigation's verdict - a
@@ -452,18 +453,23 @@ async fn link_fix(
 }
 
 /// Opens the pull requests the project's products' problems wait for, as each product's fix
-/// switch and AI rules say (`TelemetryAiRouting.sweepLane`, its fix half). Nothing while the
-/// project has AI off. Never fails for one problem: its failure is logged and the others go on.
+/// switch and AI rules say (`TelemetryAiRouting.sweepLane`, its fix half) - each product's on
+/// its own look, when `is_lane_due` says it is due. Nothing while the project has AI off. Never
+/// fails for one problem: its failure is logged and the others go on.
 pub async fn start_waiting_fixes(
     code: &CodeTaskApiState,
     project_id: Uuid,
+    is_lane_due: &(dyn Fn(TelemetryAiLane) -> bool + Sync),
 ) -> Result<FixSweep, sqlx::Error> {
     let mut sweep = FixSweep::default();
     let Some(lanes) = lane_switches(code.pool(), project_id).await? else {
         return Ok(sweep);
     };
     let now = Utc::now();
-    for switches in lanes.into_iter().filter(|switches| switches.is_fix_on) {
+    for switches in lanes
+        .into_iter()
+        .filter(|switches| switches.is_fix_on && is_lane_due(switches.lane))
+    {
         let lane = switches.lane;
         let problems = waiting_problems(code.pool(), project_id, lane, now).await?;
         if problems.is_empty() {

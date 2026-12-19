@@ -632,12 +632,12 @@ pub async fn create_from_trace(
     .await
 }
 
-/// `createPerformanceFixTaskFromFindings`: queues the performance fix of a trace from
-/// findings read before - a latency regression's, kept with the AI insight that is `insight_id`
-/// - as OneUptime's own: no person asked, so it is queued without a repository decided for
-/// anyone, and starts in the one its trace's code resolves to. Stamped with the insight it came
-/// from. Refused, naming the gate: AI off, no finding worth fixing, no connected repository, a
-/// fix of the trace on its way, or one that did its work.
+/// `createPerformanceFixTaskFromFindings`: queues the performance fix of a trace from findings
+/// read before (a latency regression's, kept with the AI insight that is `insight_id`), as
+/// OneUptime's own: no person asked, so it is queued without a repository decided for anyone,
+/// and starts in the one its trace's code resolves to. Stamped with the insight it came from.
+/// Refused, naming the gate: AI off, no finding worth fixing, no connected repository, a fix of
+/// the trace on its way, or one that did its work.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn create_from_findings(
     db: &PgService,

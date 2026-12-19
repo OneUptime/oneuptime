@@ -44,6 +44,7 @@ use crate::code_task::CodeTaskApiState;
 use crate::insight_triage::start_waiting_triages;
 use crate::investigation_start::InvestigationStarter;
 use crate::service::ProjectLlm;
+use crate::telemetry_ai::lanes::TelemetryAiLane;
 
 /// How many projects are scanned at once.
 pub const INSIGHT_SCAN_CONCURRENCY: usize = 5;
@@ -72,6 +73,17 @@ pub const METRIC_LANE_LOOK: LookSchedule = LookSchedule::every(60);
 
 /// The Exceptions lane's look: every 15 minutes, which is every scan.
 pub const EXCEPTION_LANE_LOOK: LookSchedule = LookSchedule::every(15);
+
+/// A lane's look (`getLaneLook`): when its detectors run, and its problems are worked on.
+pub fn look_of_lane(lane: TelemetryAiLane) -> LookSchedule {
+    match lane {
+        TelemetryAiLane::Profile => PROFILE_LANE_LOOK,
+        TelemetryAiLane::Trace => TRACE_LANE_LOOK,
+        TelemetryAiLane::Exception => EXCEPTION_LANE_LOOK,
+        TelemetryAiLane::Log => LOG_LANE_LOOK,
+        TelemetryAiLane::Metric => METRIC_LANE_LOOK,
+    }
+}
 
 /// A project with the switches the scan reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -498,7 +510,7 @@ impl InsightScanner {
         project: &ScannedProject,
         run_started_at: chrono::DateTime<Utc>,
     ) -> ProjectScanSummary {
-        let mut summary = self.find_insights(project, run_started_at).await;
+        let (mut summary, due) = self.find_insights(project, run_started_at).await;
         if let Some(project_llm) = &self.project_llm {
             let starter = InvestigationStarter {
                 pool: &self.pool,
@@ -515,7 +527,12 @@ impl InsightScanner {
             }
         }
         if let Some(code) = &self.code {
-            match start_waiting_fixes(code, project.id).await {
+            // A product's pull requests are opened on its own look (`getLaneLook`).
+            let is_lane_due = |lane: TelemetryAiLane| {
+                let look = look_of_lane(lane);
+                look.is_on_every_scan() || due.contains(&look)
+            };
+            match start_waiting_fixes(code, project.id, &is_lane_due).await {
                 Ok(sweep) => summary.fixes += sweep.fixes_started,
                 Err(error) => tracing::error!(
                     project_id = %project.id,
@@ -535,11 +552,12 @@ impl InsightScanner {
         summary
     }
 
+    /// The project's findings, filed and routed, and the looks of this scan that were due.
     async fn find_insights(
         &self,
         project: &ScannedProject,
         run_started_at: chrono::DateTime<Utc>,
-    ) -> ProjectScanSummary {
+    ) -> (ProjectScanSummary, Vec<LookSchedule>) {
         let mut summary = ProjectScanSummary::default();
         match reroute_stranded_insights(&self.pool, project.id).await {
             Ok(routed) => summary.routed += routed,
@@ -589,7 +607,7 @@ impl InsightScanner {
             }
         }
         if candidates.is_empty() {
-            return summary;
+            return (summary, due);
         }
 
         let result = upsert_candidates(&self.pool, project.id, &candidates, now).await;
@@ -626,7 +644,7 @@ impl InsightScanner {
                 ),
             }
         }
-        summary
+        (summary, due)
     }
 
     async fn read_cursor(&self) -> Option<Uuid> {
@@ -684,6 +702,21 @@ mod tests {
             .iter()
             .map(|detector| detector.insight_type())
             .collect()
+    }
+
+    #[test]
+    fn a_products_pull_requests_open_on_its_own_look() {
+        // Exceptions on every scan, the others once an hour.
+        assert!(look_of_lane(TelemetryAiLane::Exception).is_on_every_scan());
+        for (lane, look) in [
+            (TelemetryAiLane::Profile, PROFILE_LANE_LOOK),
+            (TelemetryAiLane::Trace, TRACE_LANE_LOOK),
+            (TelemetryAiLane::Log, LOG_LANE_LOOK),
+            (TelemetryAiLane::Metric, METRIC_LANE_LOOK),
+        ] {
+            assert_eq!(look_of_lane(lane), look);
+            assert!(!look.is_on_every_scan());
+        }
     }
 
     #[test]

@@ -13,7 +13,6 @@
 
 use std::sync::Arc;
 
-use chrono::{Duration, Utc};
 use ou_ai::billing::{AiBilling, RechargeGuard};
 use ou_ai::code_fix::exception_fix::ExceptionFixes;
 use ou_ai::code_fix::insight_fix_routing::{route_new_latency_fix, start_waiting_code_fault_fixes};
@@ -446,7 +445,8 @@ impl Harness {
     }
 
     async fn sweep(&self) -> Result<FixSweep, Failure> {
-        Ok(start_waiting_fixes(&self.code, Uuid::parse_str(PROJ)?).await?)
+        // Every product's look is due.
+        Ok(start_waiting_fixes(&self.code, Uuid::parse_str(PROJ)?, &|_| true).await?)
     }
 }
 
