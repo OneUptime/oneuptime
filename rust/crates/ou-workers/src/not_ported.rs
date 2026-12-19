@@ -121,17 +121,12 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "AIInsight:ScanForInsights",
         14466,
-        "Files new and rising exceptions, exceptions without a stack trace, trace latency regressions, error log spikes, regressions right after a deploy, AI calls' bad answers, tool loops and cost regressions, spikes of user frustration and Core Web Vitals regressions in RUM apps, metric and data drift, slow code in profiles, slow, failing and untraced operations in traces, error, missing and noisy logs, and high-cardinality metrics, histograms whose buckets do not fit and services missing metrics or request metrics; Node also ran 2 other detectors over feature flags and product funnels, opened pull requests on its own for what the lanes and AI Insights filed, and ranked and correlated what it filed.",
+        "Files new and rising exceptions, exceptions without a stack trace, trace latency regressions, error log spikes, regressions right after a deploy, AI calls' bad answers, tool loops and cost regressions, spikes of user frustration, Core Web Vitals regressions and product funnel drops in RUM apps, metric and data drift, slow code in profiles, slow, failing and untraced operations in traces, error, missing and noisy logs, and high-cardinality metrics, histograms whose buckets do not fit and services missing metrics or request metrics; Node also ran 1 other detector over feature flags, opened pull requests on its own for what the lanes and AI Insights filed, and ranked and correlated what it filed.",
     ),
     partial(
         "AutoRemediation:VerifyRemediations",
         14507,
         "Starts no follow-up round on a cluster or a resource after a fix of commands that did not help; opens no lasting pull request for a kubectl change a GitOps controller put back.",
-    ),
-    not_run(
-        "Cloud:MoveOffRetiredCloudMetrics",
-        14927,
-        "Moved monitors, dashboards, SLOs and feeds off retired Azure and Pub/Sub metrics; the job here matched none of Node's metric names.",
     ),
     partial(
         "CloudConnection:Read",

@@ -63,6 +63,18 @@
 # the same for the scripts that run Compose themselves, and
 # Tests/Ops/ComposeFiles.test.js holds the two to each other.
 #
+# THE .env `oneuptime init` MAKES (#14015)
+#
+# `oneuptime init` makes .env a link to config.env, so that a plain
+# `docker compose` in the folder reads the install's settings. Compose then
+# reads config.env as its .env on every command, this loader's too, and it
+# refuses some lines this loader takes - a // note, KEY='it''s', a quote left
+# open, a${b or ${A:?} - with "failed to read .env: line N", which stopped every
+# command. The loader has exported every setting already, so while .env is a
+# link to the file it read, it tells Compose not to read .env
+# (COMPOSE_DISABLE_ENV_FILE=true). A .env of the folder's own is left to
+# Compose.
+#
 # No line costs a process: every step is the shell's own parameter expansion,
 # so a config.env of hundreds of settings is read in a moment.
 
@@ -260,6 +272,11 @@ if [ -n "${COMPOSE_FILE:-}" ]; then
             fi
         done
     fi
+fi
+
+# The link `oneuptime init` makes: every setting is in the environment now.
+if [ -f "$_wc_file" ] && [ -L .env ] && [ .env -ef "$_wc_file" ]; then
+    export COMPOSE_DISABLE_ENV_FILE=true
 fi
 
 exec "$@"
