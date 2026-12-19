@@ -128,7 +128,6 @@ use ou_telemetry::exception::sha256_hex;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use sqlx::Row;
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -2251,7 +2250,8 @@ pub fn build_pipelines_router(state: Arc<AiState>) -> Router {
             "/ai-insight/highlights",
             post(crate::insights_api::ai_insight_highlights),
         )
-        // Auto-Remediation (all 10 Node AutoRemediationAPI routes)
+        // Auto-Remediation: Node's AutoRemediationAPI routes, but for the three a fix's step asks
+        // for in the code that declares it with, which are Code's (`code_task`).
         .route("/auto-remediation/approve", post(auto_remediation_approve))
         .route("/auto-remediation/dry-run", post(auto_remediation_dry_run))
         .route("/auto-remediation/dismiss", post(auto_remediation_dismiss))
@@ -2267,18 +2267,6 @@ pub fn build_pipelines_router(state: Arc<AiState>) -> Router {
         .route(
             "/auto-remediation/round-try-again",
             post(auto_remediation_round_try_again),
-        )
-        .route(
-            "/auto-remediation/declared-code-owner",
-            post(auto_remediation_declared_code_owner),
-        )
-        .route(
-            "/auto-remediation/declared-code-change",
-            post(auto_remediation_declared_code_change),
-        )
-        .route(
-            "/auto-remediation/declared-code-changes",
-            post(auto_remediation_declared_code_changes),
         )
         // Security AI
         .route(
@@ -2529,7 +2517,8 @@ pub fn build_app_pipelines_router(state: Arc<AiState>) -> Router {
             "/ai-insight/highlights",
             post(crate::insights_api::ai_insight_highlights),
         )
-        // Auto-Remediation (all 10 Node AutoRemediationAPI routes)
+        // Auto-Remediation: Node's AutoRemediationAPI routes, but for the three a fix's step asks
+        // for in the code that declares it with, which are Code's (`code_task`).
         .route("/auto-remediation/approve", post(auto_remediation_approve))
         .route("/auto-remediation/dry-run", post(auto_remediation_dry_run))
         .route("/auto-remediation/dismiss", post(auto_remediation_dismiss))
@@ -2545,18 +2534,6 @@ pub fn build_app_pipelines_router(state: Arc<AiState>) -> Router {
         .route(
             "/auto-remediation/round-try-again",
             post(auto_remediation_round_try_again),
-        )
-        .route(
-            "/auto-remediation/declared-code-owner",
-            post(auto_remediation_declared_code_owner),
-        )
-        .route(
-            "/auto-remediation/declared-code-change",
-            post(auto_remediation_declared_code_change),
-        )
-        .route(
-            "/auto-remediation/declared-code-changes",
-            post(auto_remediation_declared_code_changes),
         )
         // Provider / external MCP tests
         .route("/llm-provider/test", post(llm_provider_test))
@@ -3104,7 +3081,8 @@ async fn ai_insight_triage_run(
     })))
 }
 
-// --- Auto-Remediation handlers (all 10 Node AutoRemediationAPI routes, #14463 #2 & #3) ---
+// --- Auto-Remediation handlers (Node's AutoRemediationAPI routes, #14463 #2 & #3; the declared code
+// change routes are Code's, `code_task::declared_code_changes`) ---
 
 fn require_suggestion_id(body: &Map<String, Value>) -> Result<&str, AiError> {
     opt_str(body, "suggestionId")
@@ -3967,180 +3945,6 @@ async fn auto_remediation_round_try_again(
     }
 
     Ok(Json(json!({ "runId": new_run_id.to_string() })))
-}
-
-async fn auto_remediation_declared_code_owner(
-    State(state): State<Arc<AiState>>,
-    headers: HeaderMap,
-    Json(body): Json<Map<String, Value>>,
-) -> Result<Json<Value>, AiError> {
-    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    let access = member_or(&state, caller.as_ref(), PipelineAccess::Read);
-    let project_id = require_authorized_project_id(&body, caller.as_ref(), access)?;
-    let suggestion_id = require_suggestion_id(&body)?;
-    let existing = state
-        .pipeline_store
-        .get_remediation_suggestion(suggestion_id)
-        .await?
-        .ok_or_else(|| {
-            AiError::NotFound(format!(
-                "Auto-remediation suggestion '{suggestion_id}' not found."
-            ))
-        })?;
-    authorize_resource_project(Some(&body), caller.as_ref(), &existing.project_id, access)?;
-    // The fix read with the person's own permissions (`findReadableSuggestionId`).
-    if let Some(viewer) = Viewer::of(&state, caller.as_ref(), &existing.project_id) {
-        let id = Uuid::parse_str(suggestion_id.trim())
-            .map_err(|_| AiError::BadData("suggestionId is required.".to_string()))?;
-        viewer.assert_reads_fix(id).await?;
-    }
-    let sequence = body.get("sequence").and_then(Value::as_i64).unwrap_or(1);
-    let repos = state
-        .pipeline_store
-        .list_project_code_repositories(&project_id)
-        .await?;
-    let candidates: Vec<Value> = repos
-        .iter()
-        .map(|r| {
-            json!({
-                "codeRepositoryId": r.id,
-                "name": r.name,
-                "organizationName": r.organization_name,
-                "repositoryName": r.repository_name,
-            })
-        })
-        .collect();
-    Ok(Json(json!({
-        "sequence": sequence,
-        "managedAsCode": !candidates.is_empty(),
-        "codeKind": "gitops",
-        "sentence": "Connected repositories available for lasting code change.",
-        "target": null,
-        "hasRepository": !candidates.is_empty(),
-        "candidates": candidates
-    })))
-}
-
-async fn auto_remediation_declared_code_change(
-    State(state): State<Arc<AiState>>,
-    headers: HeaderMap,
-    Json(body): Json<Map<String, Value>>,
-) -> Result<Json<Value>, AiError> {
-    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    let access = member_or(&state, caller.as_ref(), PipelineAccess::Write);
-    let project_id = require_authorized_project_id(&body, caller.as_ref(), access)?;
-    let suggestion_id = require_suggestion_id(&body)?;
-    let code_repo_id = opt_str(&body, "codeRepositoryId")
-        .ok_or_else(|| AiError::BadData("codeRepositoryId is required.".to_string()))?;
-    let existing = state
-        .pipeline_store
-        .get_remediation_suggestion(suggestion_id)
-        .await?
-        .ok_or_else(|| {
-            AiError::NotFound(format!(
-                "Auto-remediation suggestion '{suggestion_id}' not found."
-            ))
-        })?;
-    authorize_resource_project(Some(&body), caller.as_ref(), &existing.project_id, access)?;
-    // The fix read with the person's own permissions (`findReadableSuggestionId`).
-    if let Some(viewer) = Viewer::of(&state, caller.as_ref(), &existing.project_id) {
-        let id = Uuid::parse_str(suggestion_id.trim())
-            .map_err(|_| AiError::BadData("suggestionId is required.".to_string()))?;
-        viewer.assert_reads_fix(id).await?;
-    }
-    let sequence = body.get("sequence").and_then(Value::as_i64).unwrap_or(1);
-    let task_id = Uuid::new_v4().to_string();
-    let mut run = AiRunRecord::new(task_id.clone(), project_id, "CodeFix", "Queued");
-    run.code_repository_id = Some(code_repo_id.to_string());
-    run.task_context = Some(json!({
-        "declaredCodeChange": {
-            "suggestionId": suggestion_id,
-            "sequence": sequence
-        }
-    }));
-    state.pipeline_store.create_run(run).await?;
-    Ok(Json(json!({
-        "taskId": task_id,
-        "wasAlreadyAsked": false
-    })))
-}
-
-async fn auto_remediation_declared_code_changes(
-    State(state): State<Arc<AiState>>,
-    headers: HeaderMap,
-    Json(body): Json<Map<String, Value>>,
-) -> Result<Json<Value>, AiError> {
-    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    let access = member_or(&state, caller.as_ref(), PipelineAccess::Read);
-    let project_id = require_authorized_project_id(&body, caller.as_ref(), access)?;
-    let suggestion_id = require_suggestion_id(&body)?;
-    let existing = state
-        .pipeline_store
-        .get_remediation_suggestion(suggestion_id)
-        .await?
-        .ok_or_else(|| {
-            AiError::NotFound(format!(
-                "Auto-remediation suggestion '{suggestion_id}' not found."
-            ))
-        })?;
-    authorize_resource_project(Some(&body), caller.as_ref(), &existing.project_id, access)?;
-    // The fix read with the person's own permissions (`findReadableSuggestionId`).
-    if let Some(viewer) = Viewer::of(&state, caller.as_ref(), &existing.project_id) {
-        let id = Uuid::parse_str(suggestion_id.trim())
-            .map_err(|_| AiError::BadData("suggestionId is required.".to_string()))?;
-        viewer.assert_reads_fix(id).await?;
-    }
-
-    let mut changes = Vec::new();
-    if let (Some(pool), Ok(pid)) = (state.pipeline_store.pg_pool(), Uuid::parse_str(&project_id)) {
-        let rows = sqlx::query(
-            r#"SELECT r."_id", r."status", r."taskContext", cr."name" AS "repoName",
-                      pr."pullRequestUrl", pr."pullRequestNumber"
-               FROM "AIRun" r
-               LEFT JOIN "CodeRepository" cr ON cr."_id" = r."codeRepositoryId"
-               LEFT JOIN "AIAgentTaskPullRequest" pr ON pr."aiRunId" = r."_id" AND pr."deletedAt" IS NULL
-               WHERE r."projectId" = $1
-                 AND r."runType" = 'CodeFix'
-                 AND r."deletedAt" IS NULL
-                 AND r."taskContext"->'declaredCodeChange'->>'suggestionId' = $2
-               ORDER BY r."createdAt" DESC
-               LIMIT 20"#,
-        )
-        .bind(pid)
-        .bind(suggestion_id)
-        .fetch_all(pool)
-        .await
-        .unwrap_or_default();
-        for r in rows {
-            let status: String = r.try_get("status").unwrap_or_default();
-            let pr_url: Option<String> = r.try_get("pullRequestUrl").ok().flatten();
-            let state_label = if pr_url.is_some() {
-                "opened"
-            } else {
-                match status.as_str() {
-                    "Queued" => "waiting",
-                    "Running" => "writing",
-                    "Completed" => "ended",
-                    _ => "failed",
-                }
-            };
-            let seq = r
-                .try_get::<Option<Value>, _>("taskContext")
-                .ok()
-                .flatten()
-                .and_then(|v| v.get("declaredCodeChange")?.get("sequence")?.as_i64())
-                .unwrap_or(1);
-            changes.push(json!({
-                "sequence": seq,
-                "taskId": r.try_get::<Uuid, _>("_id").map(|u| u.to_string()).unwrap_or_default(),
-                "repositoryName": r.try_get::<Option<String>, _>("repoName").ok().flatten().unwrap_or_default(),
-                "state": state_label,
-                "pullRequestUrl": pr_url,
-                "pullRequestNumber": r.try_get::<Option<i32>, _>("pullRequestNumber").ok().flatten(),
-            }));
-        }
-    }
-    Ok(Json(json!({ "changes": changes })))
 }
 
 // --- Security AI handlers ---

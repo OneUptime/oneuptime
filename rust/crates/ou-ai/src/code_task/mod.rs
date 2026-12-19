@@ -21,19 +21,26 @@
 //!   round ([`round_two`]).
 //! - `POST /ai-readiness/code-fix` ([`readiness::build_ai_readiness_router`], a router of its
 //!   own): whether OneUptime AI can fix code in the project at all.
+//! - `POST /auto-remediation/declared-code-owner`, `/declared-code-change` and
+//!   `/declared-code-changes` ([`declared_code_changes`], Node's `DeclaredCodeChanges` behind
+//!   `AutoRemediationAPI`): a step of OneUptime AI's fix that a GitOps controller would put back,
+//!   asked for as a Code task in the repository that declares its workload - the repositories
+//!   that may, the task asked as asking in Code is, and each step's task as it stands.
 //! - `POST /telemetry-ai/readiness`, `/logs`, `/fix-suggestion` and `/fix` ([`telemetry_ai`]):
 //!   the AI section of a telemetry product's menu - whether OneUptime AI can open pull requests
 //!   for the product's problems, and what it did with them.
 //!
 //! Every route is a member's: the caller is resolved as Node's `UserMiddleware` resolves it,
-//! then must be a person in the project (`CommonAPI.assertAuthenticatedProjectMember`); a
-//! refusal is answered as Node's error handler answers it (`error`) - but for the Try again
-//! limit in front of `/retry` and `/retry-many`, which answers as Node's middleware does
-//! (`message`, with `Retry-After`).
+//! then must be a person in the project (`CommonAPI.assertAuthenticatedProjectMember`) - or, on
+//! the declared code routes, a person asking in a project, whose own permissions then read the
+//! fix (`getLoggedInProps`, `CommonAPI.assertTenantScoped`); a refusal is answered as Node's
+//! error handler answers it (`error`) - but for the Try again limit in front of `/retry` and
+//! `/retry-many`, which answers as Node's middleware does (`message`, with `Retry-After`).
 
 pub(crate) mod access;
 pub(crate) mod brief;
 pub(crate) mod context;
+mod declared_code_changes;
 mod declared_code_owner;
 mod filter;
 mod fix_retry;
@@ -79,7 +86,9 @@ use ou_cache::AtomicCacheBackend;
 use ou_code_host::github::app::GitHubApp;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::server_products::ServerProducts;
+use ou_db_pg::workspace_messaging::{NotPortedWorkspaceMessaging, WorkspaceMessaging};
 use ou_db_pg::{DbError, InteractionProps, PgService};
+use ou_model_hooks::DashboardUrl;
 use ou_wire::{is_valid_request_id, WireErrorResponse, HEADER_REQUEST_ID};
 use serde_json::{Map, Value};
 use sqlx::PgPool;
@@ -89,6 +98,7 @@ use crate::billing::AiBilling;
 use crate::code_fix::exception_fix::ExceptionFixes;
 use crate::code_fix::live::CodeTaskLive;
 use crate::code_fix::pull_request_opener::CodeHosts;
+use crate::code_webhooks::ProductNameSource;
 use crate::store::{LlmProviderStore, ProjectAiStore};
 use crate::usage::AiUsage;
 pub use host::{CodeFile, RepositoryReaders, Tree};
@@ -101,6 +111,12 @@ pub use access::{
     CODE_TASK_REPOSITORY_NOT_FOUND_MESSAGE,
 };
 pub use context::context_not_served_message;
+pub use declared_code_changes::{
+    DECLARED_CLOUD_CODE_NOT_SERVED_MESSAGE, DECLARED_CODE_NOT_DECLARED_MESSAGE,
+    DECLARED_CODE_NOT_LASTING_MESSAGE, DECLARED_CODE_REPOSITORY_REQUIRED_MESSAGE,
+    DECLARED_CODE_ROLLED_BACK_MESSAGE, DECLARED_CODE_SEQUENCE_MESSAGE,
+    DECLARED_CODE_STEP_NOT_FOUND_MESSAGE, OPEN_FIX_PULL_REQUEST_ACTION,
+};
 pub use fix_retry::{
     CODE_TASK_TRY_AGAIN_EXCEPTION_ARCHIVED_MESSAGE, CODE_TASK_TRY_AGAIN_EXCEPTION_GONE_MESSAGE,
     CODE_TASK_TRY_AGAIN_EXCEPTION_RESOLVED_MESSAGE, CODE_TASK_TRY_AGAIN_FIX_ON_ITS_WAY_MESSAGE,
@@ -172,6 +188,13 @@ pub struct CodeTaskApiState {
     /// Where an exception's occurrences are read: a regressed fix's second round is told those
     /// since its deploy.
     clickhouse: Option<ClickHouseClient>,
+    /// What posts to an incident's or alert's Slack, Microsoft Teams and Mattermost channels: a
+    /// pull request asked for from a fix of one is said there, as on its feed.
+    messaging: Arc<dyn WorkspaceMessaging>,
+    /// Where the Dashboard is (`DashboardClientUrl`): the feed links to the task it asked for.
+    dashboard_url: String,
+    /// Where the name the installation goes by is read, when it has one of its own.
+    product_name: Option<Arc<dyn ProductNameSource>>,
 }
 
 impl CodeTaskApiState {
@@ -205,6 +228,9 @@ impl CodeTaskApiState {
             telemetry: None,
             exception_fixes: None,
             clickhouse: None,
+            messaging: Arc::new(NotPortedWorkspaceMessaging),
+            dashboard_url: DashboardUrl::default().as_str().to_string(),
+            product_name: None,
         }
     }
 
@@ -233,6 +259,36 @@ impl CodeTaskApiState {
     pub fn with_clickhouse(mut self, clickhouse: ClickHouseClient) -> Self {
         self.clickhouse = Some(clickhouse);
         self
+    }
+
+    /// Posts to the incidents' and alerts' channels with `messaging`: without it, what a feed
+    /// says of a pull request asked for from a fix is said on the feed alone.
+    pub fn with_workspace_messaging(mut self, messaging: Arc<dyn WorkspaceMessaging>) -> Self {
+        self.messaging = messaging;
+        self
+    }
+
+    /// Links to the Dashboard at `dashboard_url` (`https://oneuptime.example.com/dashboard`);
+    /// Node's own when nothing is set, `http://localhost/dashboard`.
+    pub fn with_dashboard_url(mut self, dashboard_url: impl Into<String>) -> Self {
+        self.dashboard_url = dashboard_url.into().trim_end_matches('/').to_string();
+        self
+    }
+
+    /// Names the installation as `product_name` says; "OneUptime" without it.
+    pub fn with_product_name(mut self, product_name: Arc<dyn ProductNameSource>) -> Self {
+        self.product_name = Some(product_name);
+        self
+    }
+
+    /// "OneUptime", or the name the installation goes by (`ProductBrandingText.getProductName`).
+    async fn product_name(&self) -> String {
+        match self.product_name.as_ref() {
+            Some(source) => source.product_name().await,
+            None => None,
+        }
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| crate::auto_remediation::DEFAULT_PRODUCT_NAME.to_string())
     }
 
     /// Reads GitHub's repositories - their branches and files - through the GitHub App `app`.
@@ -520,6 +576,18 @@ pub fn build_code_task_router(state: Arc<CodeTaskApiState>) -> Router {
             post(telemetry_ai::fix_suggestion),
         )
         .route("/telemetry-ai/fix", post(telemetry_ai::fix))
+        .route(
+            "/auto-remediation/declared-code-owner",
+            post(declared_code_changes::owner),
+        )
+        .route(
+            "/auto-remediation/declared-code-change",
+            post(declared_code_changes::start),
+        )
+        .route(
+            "/auto-remediation/declared-code-changes",
+            post(declared_code_changes::list),
+        )
         .with_state(state)
 }
 
