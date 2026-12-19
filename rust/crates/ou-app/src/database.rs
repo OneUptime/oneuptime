@@ -1730,6 +1730,12 @@ impl AppDatabase {
         }
     }
 
+    /// How a project's way to pay is read where billing is on (`PayAsYouGoBillingService
+    /// .canUsePayAsYouGo`): `None` on a server without billing.
+    pub fn payg_admission(&self) -> Option<Arc<PgBillingProjectAdmission>> {
+        self.payg_admission.clone()
+    }
+
     /// What a trial without a card is held back from (`ou_db_pg::trial_features`):
     /// on OneUptime Cloud, the features that connect out or run code until the
     /// project pays; nothing on a self-hosted server.

@@ -49,6 +49,8 @@ pub(crate) struct Call {
     pub(crate) clickhouse: Option<ClickHouseClient>,
     /// What a trial without a card is held back from (`ou_db_pg::trial_features`).
     pub(crate) trial_gate: Arc<dyn TrialFeatureGate>,
+    /// What the install charges for watched tables (`WatchedTableLimit`).
+    pub(crate) watched_tables: crate::data_observability::watched_tables::WatchedTableBilling,
 }
 
 impl Call {
@@ -99,6 +101,7 @@ impl Call {
             ),
             clickhouse: state.store.clickhouse_client().cloned(),
             trial_gate: Arc::clone(&state.trial_gate),
+            watched_tables: state.watched_table_billing.clone(),
         })
     }
 

@@ -47,9 +47,75 @@ pub fn substring(text: &str, max: usize) -> String {
     text.to_string()
 }
 
+/// `Number(text)`, as JavaScript reads a text: a decimal written as JavaScript writes one (`1.5`,
+/// `.25`, `5.`, `1e3`, `-0`), a whole number in hexadecimal, octal or binary (`0x1f`), and
+/// `Infinity`, each with white space around it; `0` for nothing at all, `NaN` for anything else
+/// (`15m`, `1e`, `inf`).
+pub fn number(text: &str) -> f64 {
+    let text = trim(text);
+    if text.is_empty() {
+        return 0.0;
+    }
+    match text {
+        "Infinity" | "+Infinity" => return f64::INFINITY,
+        "-Infinity" => return f64::NEG_INFINITY,
+        _ => {}
+    }
+    for (prefix, radix) in [
+        ("0x", 16),
+        ("0X", 16),
+        ("0o", 8),
+        ("0O", 8),
+        ("0b", 2),
+        ("0B", 2),
+    ] {
+        if let Some(digits) = text.strip_prefix(prefix) {
+            return u64::from_str_radix(digits, radix).map_or(f64::NAN, |whole| whole as f64);
+        }
+    }
+    let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
+    let (mantissa, exponent) = match unsigned.find(['e', 'E']) {
+        Some(at) => (&unsigned[..at], Some(&unsigned[at + 1..])),
+        None => (unsigned, None),
+    };
+    let is_digits = |part: &str| part.bytes().all(|b| b.is_ascii_digit());
+    let is_mantissa = match mantissa.split_once('.') {
+        Some((whole, fraction)) => {
+            (!whole.is_empty() || !fraction.is_empty()) && is_digits(whole) && is_digits(fraction)
+        }
+        None => !mantissa.is_empty() && is_digits(mantissa),
+    };
+    let is_exponent = exponent.is_none_or(|exponent| {
+        let digits = exponent.strip_prefix(['+', '-']).unwrap_or(exponent);
+        !digits.is_empty() && is_digits(digits)
+    });
+    if !is_mantissa || !is_exponent {
+        return f64::NAN;
+    }
+    text.parse::<f64>().unwrap_or(f64::NAN)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn number_reads_a_text_as_javascript_s_number_does() {
+        assert_eq!(number(" 0.25 "), 0.25);
+        assert_eq!(number(".5"), 0.5);
+        assert_eq!(number("5."), 5.0);
+        assert_eq!(number("1e3"), 1000.0);
+        assert_eq!(number("-2"), -2.0);
+        assert_eq!(number("+7"), 7.0);
+        assert_eq!(number("0x10"), 16.0);
+        assert_eq!(number(""), 0.0);
+        assert!(number("15m").is_nan());
+        assert!(number("1e").is_nan());
+        assert!(number(".").is_nan());
+        assert!(number("inf").is_nan());
+        assert!(number("1,000").is_nan());
+        assert!(number("Infinity").is_infinite());
+    }
 
     #[test]
     fn trim_takes_away_what_javascript_takes_away() {

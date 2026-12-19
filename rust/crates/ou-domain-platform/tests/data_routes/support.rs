@@ -6,6 +6,7 @@ use axum::Router;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::trial_features::{NothingHeldBack, TrialFeatureGate};
 use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_domain_platform::data_observability::watched_tables::WatchedTableBilling;
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
 use ou_domain_platform::state::{
@@ -39,6 +40,21 @@ impl Platform {
     pub async fn start_with_gate(
         clickhouse: Option<ClickHouseClient>,
         trial_gate: Arc<dyn TrialFeatureGate>,
+    ) -> TestResult<Option<Self>> {
+        Self::start_with(clickhouse, trial_gate, WatchedTableBilling::default()).await
+    }
+
+    /// The platform of a server that charges for watched tables as `billing` says.
+    pub async fn start_with_watched_table_billing(
+        billing: WatchedTableBilling,
+    ) -> TestResult<Option<Self>> {
+        Self::start_with(None, Arc::new(NothingHeldBack), billing).await
+    }
+
+    async fn start_with(
+        clickhouse: Option<ClickHouseClient>,
+        trial_gate: Arc<dyn TrialFeatureGate>,
+        watched_table_billing: WatchedTableBilling,
     ) -> TestResult<Option<Self>> {
         let Some((database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(None);
@@ -80,7 +96,8 @@ impl Platform {
             Arc::new(InMemoryHealthProbe::default()),
         )
         .with_hooked_service(service)
-        .with_trial_gate(trial_gate);
+        .with_trial_gate(trial_gate)
+        .with_watched_table_billing(watched_table_billing);
         let project: &'static str = Box::leak(Uuid::new_v4().to_string().into_boxed_str());
         let platform = Self {
             _database: database,

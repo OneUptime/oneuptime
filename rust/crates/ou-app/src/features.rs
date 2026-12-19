@@ -3624,6 +3624,7 @@ fn runbook(context: &Context<'_>, builder: &mut Builder) {
             context.database.service(),
             context.datastores.clickhouse.clone(),
             context.datastores.cache.clone(),
+            crate::data_observability_desk::watched_table_billing(context.env, context.database),
         ),
     ));
     let wiring = vec![
