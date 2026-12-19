@@ -1984,3 +1984,239 @@ async fn a_case_s_entities_are_told_how_active_they_were_in_the_events_the_reade
     );
     Ok(())
 }
+
+/// An automatic response policy's action on `value`, made `minutes_ago`.
+async fn seed_action(
+    pool: &PgPool,
+    (project, policy): (Uuid, Uuid),
+    (value, outcome, is_trial_run): (&str, &str, bool),
+    minutes_ago: i32,
+    time_to_block: Option<i32>,
+) -> TestResult {
+    sqlx::query(
+        r#"INSERT INTO "SecurityAutomaticResponseAction" ("_id", "version", "projectId",
+               "securityAutomaticResponsePolicyId", "value", "outcome", "isTrialRun", "appliedAt",
+               "timeToBlockInSeconds", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, $3, $4, $5, $6,
+                   CASE WHEN $7::integer IS NULL THEN NULL ELSE NOW() - make_interval(mins => $8) END,
+                   $7, NOW() - make_interval(mins => $8), NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project)
+    .bind(policy)
+    .bind(value)
+    .bind(outcome)
+    .bind(is_trial_run)
+    .bind(time_to_block)
+    .bind(minutes_ago)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_automatic_response_page_reads_each_policy_what_it_did_and_where_it_blocks(
+) -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = seed_project(&pool, "", false).await?;
+    let project_id = Uuid::parse_str(&project)?;
+    seed_destinations(&pool, project_id).await?;
+    // The project's own copy of a library rule Password Guessing acts on, in real time.
+    let rule = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "DetectionRule" ("_id", "version", "projectId", "name", "sigmaRuleYaml",
+               "isEnabled", "isRealTime", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Our brute force rule', 'title: x
+id: acf2a37e-301a-46de-87c7-d4343f3a8445
+', TRUE, TRUE, NOW(), NOW())"#,
+    )
+    .bind(rule)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    // Password Guessing in its trial run, two days in; a policy of the project's own, on.
+    let ana = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "version", "email", "slug", "name", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, $3, 'Ana', NOW(), NOW())"#,
+    )
+    .bind(ana)
+    .bind(format!("ana-{ana}@example.com"))
+    .bind(format!("ana-{ana}"))
+    .execute(&pool)
+    .await?;
+    let guessing = Uuid::new_v4();
+    let own = Uuid::new_v4();
+    for (id, kind, name, mode, ago, turned_on_by) in [
+        (
+            guessing,
+            "PasswordGuessing",
+            "Password Guessing",
+            "TrialRun",
+            3,
+            None,
+        ),
+        (own, "Custom", "Admin probes", "On", 5, Some(ana)),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "SecurityAutomaticResponsePolicy" ("_id", "version", "projectId", "kind",
+                   "name", "mode", "matchConditions", "trialStartedAt", "trialEndsAt",
+                   "turnedOnByUserId", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, $4, $5, '{"mitreTechniques": ["t1110", "nope"]}',
+                       NOW() - INTERVAL '2 days', NOW() + INTERVAL '5 days', $6,
+                       NOW() - make_interval(days => $7), NOW())"#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(kind)
+        .bind(name)
+        .bind(mode)
+        .bind(turned_on_by)
+        .bind(ago)
+        .execute(&pool)
+        .await?;
+    }
+    seed_action(
+        &pool,
+        (project_id, guessing),
+        ("198.51.100.7", "Blocked", true),
+        60,
+        None,
+    )
+    .await?;
+    seed_action(
+        &pool,
+        (project_id, guessing),
+        ("198.51.100.8", "SparedSignedIn", true),
+        60,
+        None,
+    )
+    .await?;
+    seed_action(
+        &pool,
+        (project_id, own),
+        ("198.51.100.9", "Blocked", false),
+        10,
+        Some(42),
+    )
+    .await?;
+    seed_action(
+        &pool,
+        (project_id, own),
+        ("10.0.0.1", "SparedProtected", false),
+        10,
+        None,
+    )
+    .await?;
+
+    let state = pg_state(&pool);
+    let path = "/api/security-automatic-response-policy/overview";
+    let answered = ask(&state, (&project, "ProjectOwner"), path, json!({})).await?;
+    assert_eq!(answered.status, StatusCode::OK, "{}", answered.text()?);
+    let body: Value = answered.json()?;
+    let policies = body["policies"].as_array().ok_or("policies")?;
+    let kinds: Vec<&str> = policies
+        .iter()
+        .filter_map(|policy| policy["kind"].as_str())
+        .collect();
+    // The ready ones first, made Off the first time they are read; then the project's own.
+    assert_eq!(
+        kinds,
+        [
+            "Scanners",
+            "PasswordGuessing",
+            "KnownBadAddresses",
+            "Custom"
+        ]
+    );
+    assert_eq!(policies[0]["mode"], "Off");
+    assert_eq!(policies[0]["trialState"], "NotStarted");
+    assert_eq!(
+        policies[0]["description"],
+        "Challenges an address that probes your app for weaknesses, such as /.env, /wp-admin or path traversal, while every request it sent was turned away."
+    );
+    assert_eq!(policies[0]["rules"].as_array().map(Vec::len), Some(5));
+    let made: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "SecurityAutomaticResponsePolicy" WHERE "projectId" = $1"#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(made, 4);
+
+    let guessing_json = &policies[1];
+    assert_eq!(guessing_json["_id"], guessing.to_string());
+    assert_eq!(guessing_json["trialState"], "Running");
+    assert_eq!(guessing_json["trialDaysLeft"], 5);
+    assert_eq!(guessing_json["trialSummary"]["wouldActOn"], 1);
+    assert_eq!(guessing_json["trialSummary"]["sparedSignedIn"], 1);
+    assert_eq!(
+        guessing_json["matchConditions"]["mitreTechniques"],
+        json!(["T1110"])
+    );
+    assert_eq!(
+        guessing_json["rules"][0],
+        json!({
+            "libraryRuleId": "acf2a37e-301a-46de-87c7-d4343f3a8445",
+            "title": "Our brute force rule",
+            "detectionRuleId": rule.to_string(),
+            "state": "RealTime",
+        })
+    );
+    assert_eq!(guessing_json["rules"][1]["state"], "Missing");
+
+    let own_json = &policies[3];
+    assert_eq!(own_json["turnedOnBy"], "Ana");
+    assert_eq!(own_json["trialState"], "Skipped");
+    assert_eq!(own_json["lastWeek"], json!({ "acted": 1, "spared": 1 }));
+    assert_eq!(own_json["timeToBlock"]["count"], 1);
+    assert_eq!(own_json["timeToBlock"]["p50InSeconds"], 42);
+    assert_eq!(
+        own_json["timeToBlock"]["days"].as_array().map(Vec::len),
+        Some(30)
+    );
+    assert_eq!(own_json["rules"], json!([]));
+
+    // Where a policy's blocks are enforced: an endpoint product holds an address only when it is
+    // blocked everywhere, which a policy never asks.
+    let destinations: Vec<&str> = body["destinations"]
+        .as_array()
+        .ok_or("destinations")?
+        .iter()
+        .filter_map(|destination| destination["name"].as_str())
+        .collect();
+    assert_eq!(
+        destinations,
+        ["Cloudflare", "AWS WAF (prod-alb)", "Edge firewall"]
+    );
+    assert_eq!(body["destinations"][0]["canChallenge"], true);
+    assert_eq!(body["destinations"][2]["canChallenge"], false);
+    assert_eq!(body["destinationsCannotTell"], false);
+    assert_eq!(body["blocksThisHour"], 1);
+    assert_eq!(body["maxBlocksPerHour"], 50);
+    assert_eq!(body["pagedThisHour"], false);
+
+    // Read again, the ready policies are not made twice.
+    ask(&state, (&project, "ProjectOwner"), path, json!({})).await?;
+    let made: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "SecurityAutomaticResponsePolicy" WHERE "projectId" = $1"#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(made, 4);
+
+    // One who may not read the policies is refused in Node's words.
+    let refused = ask(&state, (&project, "StatusPageAdmin"), path, json!({})).await?;
+    assert_eq!(
+        refused.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        refused.text()?
+    );
+    assert_eq!(
+        refused.json()?["error"],
+        "Reading automatic response policies takes a role that can read playbooks."
+    );
+    Ok(())
+}
