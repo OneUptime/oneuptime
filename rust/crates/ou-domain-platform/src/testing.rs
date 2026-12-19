@@ -18,7 +18,7 @@ use crate::state::{
     SloErrorBudgetPolicyTierRecord, SloRecord, StatusPageBadgeRecord, StatusPageContent,
     StatusPageDomainRecord, StatusPageMasterPageRecord, StatusPageRecord, StatusPageSubscriberFull,
     StatusPageSubscriberPolicy, StatusPageSubscriberRecord, StoreResult, StoredFile,
-    TopologyInventoryItemRecord, TopologyInventoryRelationshipRecord,
+    SubscriberMessageTemplate, TopologyInventoryItemRecord, TopologyInventoryRelationshipRecord,
     UnsubscribedSubscriberOutcome,
 };
 use crate::topology::{
@@ -1749,6 +1749,26 @@ impl PlatformStore for TwinStore {
         }
     }
 
+    async fn get_subscriber_message_template(
+        &self,
+        status_page_id: &str,
+        event_type: &str,
+        method: &str,
+    ) -> StoreResult<Option<SubscriberMessageTemplate>> {
+        match &self.postgres {
+            Some(store) => {
+                store
+                    .get_subscriber_message_template(status_page_id, event_type, method)
+                    .await
+            }
+            None => {
+                self.memory
+                    .get_subscriber_message_template(status_page_id, event_type, method)
+                    .await
+            }
+        }
+    }
+
     async fn signed_in_status_page_reader(
         &self,
         status_page_id: &str,
@@ -2078,7 +2098,7 @@ impl PlatformStore for TwinStore {
     ) -> Option<Arc<crate::security_protected_addresses::ProtectedAddresses>> {
         self.postgres
             .as_ref()
-            .and_then(|store| store.protected_addresses())
+            .and_then(crate::state::PlatformStore::protected_addresses)
     }
 
     async fn list_automatic_protections(

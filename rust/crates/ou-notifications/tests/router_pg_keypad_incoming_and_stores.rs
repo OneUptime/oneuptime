@@ -1699,7 +1699,9 @@ async fn status_callbacks_are_judged_by_the_servers_own_checks_in_live_pg() -> T
 /// (#14868, the Node release's `recordDelivery` in its callbacks): an SMS that
 /// never arrived, on the project's own account its callback's address names,
 /// with Twilio's code, once however often Twilio says it; a call answered, on
-/// the server's own.
+/// the server's own. Each is recorded in `notification.delivery.count` by its
+/// provider, timed from its log's writing: the call to its answer, the time it
+/// lasted left out.
 #[tokio::test]
 async fn what_the_providers_report_later_is_counted_once() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
@@ -1712,8 +1714,8 @@ async fn what_the_providers_report_later_is_counted_once() -> TestResult {
     seed_project(&pool, project_id, "Reports Project").await?;
     let (sms_log_id, sms_token) = (Uuid::new_v4(), "sms-report-token-0123456789abcdef");
     sqlx::query(
-        r#"INSERT INTO "SmsLog" ("_id", "version", "projectId", "toNumber", "status", "statusCallbackToken")
-           VALUES ($1, 1, $2, '+14155550999', 'Sent', $3)"#,
+        r#"INSERT INTO "SmsLog" ("_id", "version", "projectId", "toNumber", "status", "statusCallbackToken", "createdAt")
+           VALUES ($1, 1, $2, '+14155550999', 'Sent', $3, now() - interval '30 seconds')"#,
     )
     .bind(sms_log_id)
     .bind(project_id)
@@ -1722,8 +1724,8 @@ async fn what_the_providers_report_later_is_counted_once() -> TestResult {
     .await?;
     let (call_log_id, call_token) = (Uuid::new_v4(), "call-report-token-0123456789abcdef");
     sqlx::query(
-        r#"INSERT INTO "CallLog" ("_id", "version", "projectId", "toNumber", "callData", "status", "statusCallbackToken")
-           VALUES ($1, 1, $2, '+14155550999', '{}'::jsonb, 'Calling', $3)"#,
+        r#"INSERT INTO "CallLog" ("_id", "version", "projectId", "toNumber", "callData", "status", "statusCallbackToken", "createdAt")
+           VALUES ($1, 1, $2, '+14155550999', '{}'::jsonb, 'Calling', $3, now() - interval '60 seconds')"#,
     )
     .bind(call_log_id)
     .bind(project_id)
@@ -1755,7 +1757,11 @@ async fn what_the_providers_report_later_is_counted_once() -> TestResult {
         "Undelivered"
     );
     let call_path = format!("/call/status-callback/{call_log_id}/{call_token}");
-    let completed = send(&app, twilio_callback(&call_path, "CallStatus=completed")?).await?;
+    let completed = send(
+        &app,
+        twilio_callback(&call_path, "CallStatus=completed&CallDuration=20")?,
+    )
+    .await?;
     assert_eq!(completed.status, StatusCode::OK);
 
     // Counted once, however often Twilio said it.
@@ -1770,5 +1776,26 @@ async fn what_the_providers_report_later_is_counted_once() -> TestResult {
     );
     let failed = failed_projects(&read, DeliveryChannel::Sms, DeliveryConfig::Project);
     assert_eq!(failed, 1);
+
+    // In OneUptime's own metrics, by provider: the SMS 30 seconds after it was sent, the call
+    // answered 40 seconds after it was placed, its 20 seconds left out.
+    use ou_runtime::app_metrics::notification::{DELIVERY_COUNT, DELIVERY_DURATION};
+    let delivered_as = |channel: &'static str, config: &'static str, status: &'static str| {
+        [
+            ("notification.channel", channel),
+            ("notification.provider", "twilio"),
+            ("notification.provider.config", config),
+            ("notification.on_call_page", "false"),
+            ("outcome", status),
+        ]
+    };
+    let sms = delivered_as("sms", "project", "undelivered");
+    assert_eq!(DELIVERY_COUNT.sum_of(&sms), 1.0);
+    let sms_took = DELIVERY_DURATION.sum_of(&sms);
+    assert!((29_000.0..60_000.0).contains(&sms_took), "{sms_took}");
+    let call = delivered_as("call", "global", "answered");
+    assert_eq!(DELIVERY_COUNT.sum_of(&call), 1.0);
+    let call_took = DELIVERY_DURATION.sum_of(&call);
+    assert!((39_000.0..70_000.0).contains(&call_took), "{call_took}");
     Ok(())
 }

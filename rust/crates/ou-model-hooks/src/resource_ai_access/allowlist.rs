@@ -10,11 +10,12 @@
 //! nothing a shell would give a meaning of its own. It starts with a program of the resource's
 //! agent and names what it does. A cloud account's entry is held to the Cloud AI agent's
 //! catalog besides ([`super::cloud_catalog`]): one that names no change of it pre-approves
-//! nothing, and is refused. A cluster's entry is held to the kubectl policy
-//! ([`ou_kubectl_policy::allowlist_entry_problem`]): a verb or a flag OneUptime AI never runs is
-//! refused. Node held the other kinds' entries to their own programs' policies the same way;
-//! those are not ported here, so an entry that is a command, but one that never changes
-//! anything, is kept - where it pre-approves nothing.
+//! nothing, and is refused. Every other resource's entry is held to its own programs' command
+//! policy ([`ou_resource_policy::describe_allowlist_pattern_problem`], with a stand-in for each
+//! `*`): one that only reads, one the policy denies, and - for the tools that ask for it - one
+//! whose change always asks a person pre-approve nothing, and are refused. A cluster's entry is
+//! held to the kubectl policy ([`ou_kubectl_policy::allowlist_entry_problem`]): a verb or a flag
+//! OneUptime AI never runs is refused.
 
 use super::settings::Place;
 use super::{cloud_catalog, AiResourceType};
@@ -204,8 +205,13 @@ pub fn pattern_problem(kind: AiResourceType, pattern: &str) -> Option<String> {
             "\"{shown}\" has a * where the command goes (right after \"{program}\"). A * stands for exactly one word, and that word decides what kind of change runs, so write it out."
         ));
     }
-    let provider = cloud_catalog::Provider::of(kind)?;
-    cloud_catalog::entry_problem(provider, &words, shown)
+    if let Some(provider) = cloud_catalog::Provider::of(kind) {
+        return cloud_catalog::entry_problem(provider, &words, shown);
+    }
+    // The entry as the resource's own policy judges it, stand-ins tried for each `*`.
+    ou_resource_policy::AiResourceType::from_wire_name(kind.name()).and_then(|resource_type| {
+        ou_resource_policy::describe_allowlist_pattern_problem(resource_type, pattern)
+    })
 }
 
 /// Why `pattern` can never pre-approve a change on a Kubernetes cluster, or `None` when it may

@@ -357,6 +357,102 @@
     }
   },
   {
+    "name": "find_code_for_exception",
+    "title": "Find Code For Exception",
+    "description": "Map an exception ID from top_exceptions to its connected repository, source files, and stack-trace line numbers.",
+    "toolsets": [
+      "sre",
+      "telemetry"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "exceptionId": {
+          "type": "string",
+          "description": "The exception id returned by top_exceptions (th…"
+        }
+      },
+      "required": [
+        "exceptionId"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "search_code",
+    "title": "Search Connected Code",
+    "description": "Search file paths in a connected repository by file or directory name fragment.",
+    "toolsets": [
+      "sre"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "description": "Part of a file path or file name to match, case…"
+        },
+        "repositoryId": {
+          "type": "string",
+          "description": "Which repository to search, from list_code_repo…"
+        },
+        "limit": {
+          "type": "number",
+          "description": "Max results."
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "read_code_file",
+    "title": "Read Connected Code File",
+    "description": "Read source lines from a file in a connected repository, with line numbers and optional startLine/endLine or aroundLine window.",
+    "toolsets": [
+      "sre"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "filePath": {
+          "type": "string",
+          "description": "Repository-relative path, e.g."
+        },
+        "repositoryId": {
+          "type": "string",
+          "description": "Which repository to read from, from list_code_r…"
+        },
+        "startLine": {
+          "type": "number",
+          "description": "First line to read (1-based)."
+        },
+        "endLine": {
+          "type": "number",
+          "description": "Last line to read (1-based, inclusive)."
+        },
+        "aroundLine": {
+          "type": "number",
+          "description": "Read a window centred on this line — the conven…"
+        },
+        "branchName": {
+          "type": "string",
+          "description": "The branch to read the file on."
+        },
+        "commitSha": {
+          "type": "string",
+          "description": "Optional deployed commit SHA to read the file a…"
+        }
+      },
+      "required": [
+        "filePath"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
     "name": "query_incidents",
     "title": "Query Incidents Summary",
     "description": "Query active, resolved, or single incidents with state, severity, owners, affected monitors/SLOs, root cause, and telemetry window.",

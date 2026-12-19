@@ -3,7 +3,7 @@
 //! `ProbeSchedulingLimiter`, All 19 `ProbeIngest/*` Route Groups, and
 //! `POST /incoming-email/sendgrid/{secret}`.
 
-use crate::auth::{JobEnqueuer, MemoryJobEnqueuer, REDACTED};
+use crate::auth::{ingestion_disabled_ok_response, JobEnqueuer, MemoryJobEnqueuer, REDACTED};
 use crate::probe_heartbeat::ProbeHeartbeatStores;
 use crate::probe_scheduling::{
     hold_until_answered, while_answering, PROBE_SCHEDULING_BUSY_MESSAGE,
@@ -19,7 +19,7 @@ use crate::probe_work::{
     MAX_NETWORK_DEVICE_DIAGNOSTIC_CLAIM, MAX_RUNNING_PACKET_CAPTURE_IDS,
     PACKET_CAPTURE_PROBE_CONCURRENCY,
 };
-use crate::secondary::{syslog_to_log_row, LARGE_BODY_LIMIT};
+use crate::secondary::LARGE_BODY_LIMIT;
 use crate::secondary_decoders::build_network_flow_rows;
 use crate::wire::{
     capture_request_id, client_address, ct_eq_bytes, current_request_id, declared_body_length,
@@ -47,8 +47,8 @@ use ou_monitor::probe_extras::{
     pending_work_feature, ProbeSchedulingLaneState, ProbeSchedulingMetrics,
 };
 use ou_monitor::probe_flow_syslog::{
-    build_network_flow_v1_rows, build_probe_syslog_log_item_v3_rows,
-    insert_network_flows_clickhouse, insert_syslog_rows_clickhouse, DEFAULT_SYSLOG_RETENTION_DAYS,
+    build_network_flow_v1_rows, build_probe_syslog_logs, insert_network_flows_clickhouse,
+    insert_syslog_rows_clickhouse, ProbeSyslogLog,
 };
 use ou_monitor::probe_refusal_alarm::SchedulingOutcome;
 use ou_monitor::probe_store::{
@@ -56,17 +56,22 @@ use ou_monitor::probe_store::{
     GlobalProbeRegistration, PgProbeStore, ProbeHeartbeat, ProbeStoreError, StoredProbe,
 };
 use ou_monitor::telemetry_monitor::extra_ingest_jobs;
-use ou_network_events::syslog::message::{parse_syslog_message, ParsedSyslogMessage};
-use ou_runtime::app_metrics::telemetry_ingest::IngestRoute;
+use ou_network_events::mark_network_event;
+use ou_runtime::app_metrics::telemetry_ingest::{self, IngestRoute};
 use ou_runtime::ingest_metrics::{ingest_metrics_middleware, route_ending, IngestRoutes};
 use ou_security::{
     ClientIpResolver, ComponentKeyKind, GzipBodyError, JsonElementLimit, JsonElementTally,
     RequestBodyLimit, WrongComponentKeyLimit, WrongKeyRefusal,
 };
-use ou_telemetry::auth::IngestionBudgetGate;
+use ou_telemetry::auth::{IngestionBudgetGate, TelemetryIngestionSwitch};
+use ou_telemetry::named_logs::{named_log_retention_date, NamedLogProcessing, NamedService};
+use ou_telemetry::otlp_codec::LogItemV3;
+use ou_telemetry::otlp_http::OtlpIngestService;
+use ou_telemetry::pipelines::ScrubSidecars;
+use ou_telemetry::service_resolution::SERVICE_ENTITY_TYPE;
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::io::Write as _;
 use std::net::IpAddr;
@@ -389,6 +394,14 @@ pub struct ProbeIngestState {
     pub network_device_poll_fetch_limit: i64,
     /// Each probe's last pending count (`ProbePendingCount`).
     pub pending_counts: PendingCounts,
+    /// Whether telemetry ingestion is switched off (`DISABLE_TELEMETRY_INGESTION`): the flows
+    /// and the syslog a probe forwards are then answered and dropped, as every other telemetry
+    /// route's are (#15347).
+    pub ingestion_switch: Arc<TelemetryIngestionSwitch>,
+    /// The telemetry ingest whose services, drop filters, scrub rules and pipelines the syslog
+    /// a probe forwards is filed under and read by, as every other log is. Without it this
+    /// server cannot file a probe's syslog, and refuses it as not stored.
+    pub otlp_service: Option<Arc<OtlpIngestService>>,
 }
 
 /// How long a probe waits for its pending count when its last one is kept
@@ -495,6 +508,8 @@ impl ProbeIngestState {
             scheduling_metrics: Arc::new(ProbeSchedulingMetrics::new("oneuptime-app")),
             network_device_poll_fetch_limit: DEFAULT_NETWORK_DEVICE_POLL_FETCH_LIMIT,
             pending_counts: PendingCounts::default(),
+            ingestion_switch: Arc::new(TelemetryIngestionSwitch::new(false)),
+            otlp_service: None,
         }
         .observing_scheduling_lanes()
     }
@@ -556,6 +571,21 @@ impl ProbeIngestState {
     /// Attaches a direct ClickHouse client for synchronous probe flow & syslog inserts.
     pub fn with_clickhouse(mut self, clickhouse: ClickHouseClient) -> Self {
         self.clickhouse = Some(Arc::new(clickhouse));
+        self
+    }
+
+    /// Reads whether telemetry ingestion is switched off from `switch`.
+    #[must_use]
+    pub fn with_ingestion_switch(mut self, switch: Arc<TelemetryIngestionSwitch>) -> Self {
+        self.ingestion_switch = switch;
+        self
+    }
+
+    /// Files the syslog a probe forwards under its devices' telemetry services, through
+    /// `service`'s drop filters, scrub rules and pipelines, as every other log is filed.
+    #[must_use]
+    pub fn with_otlp_service(mut self, service: Arc<OtlpIngestService>) -> Self {
+        self.otlp_service = Some(service);
         self
     }
 
@@ -1117,10 +1147,21 @@ pub fn router(state: ProbeIngestState) -> Router {
         )
         // 8. SnmpTrapReceiver
         .route("/probe/snmp-trap/receiver", post(snmp_trap_receiver))
-        // 9. NetworkFlow
-        .route("/probe/network-flow", post(probe_network_flow))
-        // 10. Syslog
-        .route("/probe/syslog", post(probe_syslog))
+        // 9. NetworkFlow and 10. Syslog: telemetry, dropped while its ingestion is switched off.
+        .route(
+            "/probe/network-flow",
+            post(probe_network_flow).route_layer(axum::middleware::from_fn_with_state(
+                state.ingestion_switch.clone(),
+                answer_while_ingestion_is_switched_off,
+            )),
+        )
+        .route(
+            "/probe/syslog",
+            post(probe_syslog).route_layer(axum::middleware::from_fn_with_state(
+                state.ingestion_switch.clone(),
+                answer_while_ingestion_is_switched_off,
+            )),
+        )
         // 11-15. All 5 collection routers: host, vmware, xcp-ng, storage-array, openstack
         .route("/probe/host/work", post(host_work))
         .route("/probe/host/collection", post(host_collection_ingest))
@@ -1192,6 +1233,20 @@ pub fn router(state: ProbeIngestState) -> Router {
             ingest_metrics_middleware,
         ))
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
+}
+
+/// While telemetry ingestion is switched off, a probe's flows and syslog are answered `200 {}` and
+/// dropped before their batch is read or their probe asked for, and counted as refused
+/// (`TelemetryIngestionDisabled.middleware`, mounted first on both routes).
+async fn answer_while_ingestion_is_switched_off(
+    State(switch): State<Arc<TelemetryIngestionSwitch>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if switch.is_disabled() {
+        return ingestion_disabled_ok_response();
+    }
+    next.run(request).await
 }
 
 /// The probe routes that take in telemetry, counted in the telemetry ingestion metrics as Node
@@ -2594,6 +2649,18 @@ async fn snmp_trap_receiver(
         .into_response())
 }
 
+/// Node refuses a flow batch without records in these words
+/// (getUnreadableProbeReport for "network flow records").
+pub const UNREADABLE_NETWORK_FLOW_BATCH_MESSAGE: &str = "This probe sent network flow records this OneUptime server cannot read (flowRecords is missing or empty). Update the probe to the release this OneUptime server runs, then restart it.";
+
+/// Node's refusal of a flow batch of more than [`MAX_NETWORK_FLOW_RECORDS`] records
+/// (getUnreadableProbeReport for "network flow records").
+pub fn too_many_network_flow_records_message() -> String {
+    format!(
+        "This probe sent network flow records this OneUptime server cannot read (more than {MAX_NETWORK_FLOW_RECORDS} flow records in one request). Update the probe to the release this OneUptime server runs, then restart it."
+    )
+}
+
 async fn probe_network_flow(
     State(state): State<ProbeIngestState>,
     ClientPeer(peer): ClientPeer,
@@ -2601,22 +2668,17 @@ async fn probe_network_flow(
     body: Bytes,
 ) -> Result<Response, Response> {
     let (probe, data) = state.authorize_json_request(&headers, peer, &body).await?;
-    let Some(records) = data.get("flowRecords").and_then(Value::as_array) else {
+    let records = data.get("flowRecords").and_then(Value::as_array);
+    let Some(records) = records.filter(|records| !records.is_empty()) else {
         return Err(json_error(
             StatusCode::BAD_REQUEST,
-            "flowRecords is missing or empty.",
+            UNREADABLE_NETWORK_FLOW_BATCH_MESSAGE,
         ));
     };
-    if records.is_empty() {
-        return Err(json_error(
-            StatusCode::BAD_REQUEST,
-            "flowRecords is missing or empty.",
-        ));
-    }
     if records.len() > MAX_NETWORK_FLOW_RECORDS {
         return Err(json_error(
             StatusCode::BAD_REQUEST,
-            format!("more than {MAX_NETWORK_FLOW_RECORDS} flow records in one request."),
+            too_many_network_flow_records_message(),
         ));
     }
 
@@ -2713,14 +2775,24 @@ pub const PROBE_SYSLOG_STORAGE_UNAVAILABLE_MESSAGE: &str =
 /// (getUnreadableProbeReport for "syslog messages").
 pub const UNREADABLE_SYSLOG_BATCH_MESSAGE: &str = "This probe sent syslog messages this OneUptime server cannot read (syslogMessages is missing or empty). Update the probe to the release this OneUptime server runs, then restart it.";
 
-/// Writes a probe's syslog batch as log rows (`ProbeSyslogIngestService`). A
-/// probe posts each message with what it read of it (`sourceIpAddress`,
-/// `facility`, `severity`, `message`) and the line it heard (`raw`): each is
-/// read again from that line and stored for every network device it is from
-/// (`build_probe_syslog_log_item_v3_rows`). Without the database, and for an
-/// item with none of those fields, each item is read as a raw syslog line
-/// (the item itself, or its `raw` or `message` text) for the probe's project,
-/// and one that holds none is skipped.
+/// Writes a probe's syslog batch as logs (`ProbeSyslogIngestService.processSyslogMessages`).
+///
+/// Each message the probe posted is read and attributed to the devices it is from
+/// ([`build_probe_syslog_logs`]); what is not a message a probe posts is skipped. Then, as Node
+/// stored them:
+///
+/// 1. Each project's drop filters, scrub rules and pipelines are read before anything of the
+///    batch is counted: a project whose scrub rules cannot be read (#12550) fails the whole
+///    batch, answered 503 for the probe to send it again.
+/// 2. Each project's share is held to its logs budgets ([`HeldBatch`]), and each log to the
+///    budgets of its service's team and labels.
+/// 3. Each log is filed under the telemetry service of its device's name, `network-devices`
+///    for none, kept for the service's and the project's retention for its severity, and read
+///    by its project's drop filters, scrub rules - the syslog raw copies put together again -
+///    and pipelines, in that order. An event a pipeline names is marked as a network event.
+///
+/// Without the database or the telemetry ingest this server cannot file a probe's syslog, and
+/// refuses the batch as not stored.
 async fn probe_syslog(
     State(state): State<ProbeIngestState>,
     ClientPeer(peer): ClientPeer,
@@ -2735,112 +2807,108 @@ async fn probe_syslog(
             UNREADABLE_SYSLOG_BATCH_MESSAGE,
         ));
     };
-    let now = Utc::now();
-    let project_id = probe.project_id.clone().unwrap_or_default();
+    let (Some(work), Some(otlp), Ok(probe_uuid)) = (
+        state.work_store.as_deref(),
+        state.otlp_service.as_deref(),
+        Uuid::parse_str(probe.id.trim()),
+    ) else {
+        tracing::error!(
+            "A probe's syslog cannot be filed: this server has no database or telemetry ingest."
+        );
+        return Err(syslog_storage_unavailable());
+    };
     let probe_project_uuid = probe
         .project_id
         .as_deref()
         .and_then(|s| Uuid::parse_str(s.trim()).ok());
-    let mut rows = Vec::new();
-    let mut structured_items: Vec<Value> = Vec::new();
-    let has_pg_probe = state.work_store.is_some() && Uuid::parse_str(probe.id.trim()).is_ok();
+    let now = Utc::now();
+    let logs =
+        build_probe_syslog_logs(work.pool(), probe_uuid, probe_project_uuid, messages, now).await;
 
-    for item in messages {
-        if let Some(obj) = item.as_object() {
-            if has_pg_probe
-                && (obj.contains_key("sourceIpAddress")
-                    || obj.contains_key("facility")
-                    || obj.contains_key("severity"))
-            {
-                structured_items.push(item.clone());
-                continue;
+    // 1. Each project's processing, read before its share is counted.
+    let mut processing: HashMap<Uuid, NamedLogProcessing> = HashMap::new();
+    for log in &logs {
+        if processing.contains_key(&log.project_id) {
+            continue;
+        }
+        match otlp.named_log_processing(&log.project_id.to_string()).await {
+            Ok(read) => {
+                processing.insert(log.project_id, read);
             }
-            if let Some(raw) = obj.get("raw").and_then(Value::as_str) {
-                if let Some(parsed) = parse_syslog_message(raw) {
-                    rows.push(syslog_to_log_row(&project_id, &parsed));
-                    continue;
-                }
-            }
-            if let Some(msg_text) = obj.get("message").and_then(Value::as_str) {
-                if obj.contains_key("severity")
-                    || obj.contains_key("facility")
-                    || obj.contains_key("sourceIpAddress")
-                {
-                    let parsed = ParsedSyslogMessage {
-                        raw: msg_text.to_string(),
-                        message: msg_text.to_string(),
-                        content: None,
-                        priority: obj
-                            .get("priority")
-                            .and_then(Value::as_u64)
-                            .map(|v| v as u16),
-                        facility: obj
-                            .get("facility")
-                            .and_then(Value::as_u64)
-                            .map(|v| v as u16),
-                        severity: obj
-                            .get("severity")
-                            .and_then(Value::as_u64)
-                            .map(|v| v as u16),
-                        version: None,
-                        timestamp: obj
-                            .get("timestamp")
-                            .and_then(Value::as_str)
-                            .and_then(|s| DateTime::parse_from_rfc3339(s.trim()).ok())
-                            .map(|dt| dt.with_timezone(&Utc)),
-                        hostname: obj
-                            .get("hostname")
-                            .or_else(|| obj.get("sourceIpAddress"))
-                            .and_then(Value::as_str)
-                            .map(ToString::to_string),
-                        app_name: obj
-                            .get("appName")
-                            .and_then(Value::as_str)
-                            .map(ToString::to_string),
-                        proc_id: obj
-                            .get("procId")
-                            .and_then(Value::as_str)
-                            .map(ToString::to_string),
-                        msg_id: None,
-                        structured_data: HashMap::new(),
-                        structured_data_raw: None,
-                    };
-                    rows.push(syslog_to_log_row(&project_id, &parsed));
-                    continue;
-                }
-                if let Some(parsed) = parse_syslog_message(msg_text) {
-                    rows.push(syslog_to_log_row(&project_id, &parsed));
-                }
-            }
-        } else if let Some(raw) = item.as_str() {
-            if let Some(parsed) = parse_syslog_message(raw) {
-                rows.push(syslog_to_log_row(&project_id, &parsed));
+            Err(unreadable) => {
+                tracing::warn!(
+                    project_id = %log.project_id,
+                    "A probe's syslog batch was refused: {unreadable}"
+                );
+                telemetry_ingest::count_rejected("logs", "probe-syslog", "scrub_rules_unreadable");
+                return Err(syslog_storage_unavailable());
             }
         }
     }
 
-    if !structured_items.is_empty() {
-        if let (Some(work), Ok(probe_uuid)) = (&state.work_store, Uuid::parse_str(probe.id.trim()))
-        {
-            let pg_rows = build_probe_syslog_log_item_v3_rows(
-                work.pool(),
-                probe_uuid,
-                probe_project_uuid,
-                &structured_items,
-                now,
-                DEFAULT_SYSLOG_RETENTION_DAYS,
+    // 2. Each project's share, held to its budgets.
+    let mut held = match state.budget_gate.as_deref() {
+        Some(gate) => Some(
+            HeldBatch::of(
+                gate,
+                logs.iter()
+                    .map(|log| (log.project_id.to_string(), log.counted_bytes)),
             )
-            .await;
-            rows.extend(pg_rows);
-        }
-    }
+            .await,
+        ),
+        None => None,
+    };
 
-    // Each project's share, held to its budgets.
-    let mut held = None;
-    if let Some(gate) = state.budget_gate.as_deref() {
-        let mut batch = HeldBatch::of(gate, rows).await;
-        rows = std::mem::take(&mut batch.rows);
-        held = Some(batch);
+    // 3. Each log the budgets have room for, filed and read.
+    let mut services: HashMap<(Uuid, String), Option<NamedService>> = HashMap::new();
+    let mut sidecars = ScrubSidecars::default();
+    let mut rows = Vec::with_capacity(logs.len());
+    for log in logs {
+        let project_id = log.project_id.to_string();
+        if held
+            .as_ref()
+            .is_some_and(|held| !held.is_admitted(&project_id))
+        {
+            continue;
+        }
+        let key = (log.project_id, log.service_name.clone());
+        if !services.contains_key(&key) {
+            let service = otlp
+                .telemetry_service_from_name(&project_id, &log.service_name, now)
+                .await;
+            if let Err(error) = &service {
+                tracing::warn!(%project_id, "A probe's syslog was not filed under its service: {error}");
+            }
+            services.insert(key.clone(), service.ok());
+        }
+        let (Some(Some(service)), Some(processing)) =
+            (services.get(&key), processing.get(&log.project_id))
+        else {
+            continue;
+        };
+        let metered = match held.as_mut() {
+            Some(held) => {
+                let admitted = held.admit(
+                    &project_id,
+                    &service.service_id,
+                    SERVICE_ENTITY_TYPE,
+                    &service.service_name,
+                );
+                match admitted {
+                    Some(metered) => Some(metered),
+                    None => continue,
+                }
+            }
+            None => None,
+        };
+        let Some(row) = filed_syslog_row(otlp, processing, service, &log, now, &mut sidecars)
+        else {
+            continue;
+        };
+        if let (Some(held), Some(metered)) = (held.as_mut(), metered) {
+            held.record_row(&project_id, metered, &row);
+        }
+        rows.push(row);
     }
 
     let insert_result = if let Some(ch) = &state.clickhouse {
@@ -2853,17 +2921,110 @@ async fn probe_syslog(
             .await
             .map_err(|_| ())
     };
-    if let Some(batch) = held {
-        batch.settle(insert_result.is_ok()).await;
+    if insert_result.is_ok() && !sidecars.value_counts.is_empty() {
+        write_scrub_value_counts(&state, &sidecars).await;
+    }
+    if let Some(held) = held {
+        held.settle(insert_result.is_ok()).await;
     }
     if insert_result.is_err() {
-        return Err(json_error_with_retry_after(
-            StatusCode::SERVICE_UNAVAILABLE,
-            PROBE_SYSLOG_STORAGE_UNAVAILABLE_MESSAGE,
-            PROBE_QUEUE_RETRY_AFTER_SECS,
-        ));
+        return Err(syslog_storage_unavailable());
     }
     Ok((StatusCode::OK, Json(json!({ "result": "processing" }))).into_response())
+}
+
+/// Node's answer when a syslog batch was not stored: 503 with `Retry-After: 5`, which the
+/// probe's syslog receiver sends again.
+fn syslog_storage_unavailable() -> Response {
+    json_error_with_retry_after(
+        StatusCode::SERVICE_UNAVAILABLE,
+        PROBE_SYSLOG_STORAGE_UNAVAILABLE_MESSAGE,
+        PROBE_QUEUE_RETRY_AFTER_SECS,
+    )
+}
+
+/// The row of `log`, filed under `service` and read by its project's `processing`
+/// (`buildLogRow`): `None` when a drop filter discards it.
+fn filed_syslog_row(
+    otlp: &OtlpIngestService,
+    processing: &NamedLogProcessing,
+    service: &NamedService,
+    log: &ProbeSyslogLog,
+    now: DateTime<Utc>,
+    sidecars: &mut ScrubSidecars,
+) -> Option<Value> {
+    let mut item = log_item_of(&log.row)?;
+    service.file(&mut item);
+    let days = processing.retention_days(service, &item.severity_text, item.severity_number);
+    item.retention_date = named_log_retention_date(now, days);
+    let mut item = otlp.process_named_log(processing, item, now, sidecars)?;
+    // An event a pipeline named is a network event like a built-in one.
+    let mut attributes: Map<String, Value> = item
+        .attributes
+        .iter()
+        .map(|(key, value)| (key.clone(), Value::String(value.clone())))
+        .collect();
+    if mark_network_event(&mut attributes, Some(&log.event_device)) {
+        item.attributes = attributes
+            .into_iter()
+            .map(|(key, value)| (key, attribute_text(value)))
+            .collect();
+        item.attribute_keys = item.attributes.keys().cloned().collect();
+    }
+    serde_json::to_value(&item).ok()
+}
+
+/// A built row as the log the processing reads, its attributes as the text ClickHouse keeps.
+fn log_item_of(row: &Value) -> Option<LogItemV3> {
+    let mut row = row.clone();
+    if let Some(attributes) = row.get_mut("attributes").and_then(Value::as_object_mut) {
+        for value in attributes.values_mut() {
+            if !value.is_string() {
+                *value = Value::String(attribute_text(value.take()));
+            }
+        }
+    }
+    serde_json::from_value(row).ok()
+}
+
+fn attribute_text(value: Value) -> String {
+    match value {
+        Value::String(text) => text,
+        Value::Null => String::new(),
+        other => other.to_string(),
+    }
+}
+
+/// How many values each scrub rule changed in the batch's logs (`ScrubRuleValueCountV1`), once
+/// they are stored. Best effort: the logs are stored either way.
+async fn write_scrub_value_counts(state: &ProbeIngestState, sidecars: &ScrubSidecars) {
+    let counts: Vec<Value> = sidecars
+        .value_counts
+        .iter()
+        .filter_map(|count| serde_json::to_value(count).ok())
+        .collect();
+    let written = if let Some(ch) = &state.clickhouse {
+        let ndjson = counts
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        ch.insert_json_each_row_bytes("ScrubRuleValueCountV1", ndjson.as_bytes())
+            .await
+            .map_err(|error| error.to_string())
+    } else {
+        write_ch_rows(
+            state.ingest_buffer.as_ref(),
+            "ScrubRuleValueCountV1",
+            &counts,
+        )
+        .await
+        .map(|_| ())
+        .map_err(|_| "the buffer refused them".to_string())
+    };
+    if let Err(error) = written {
+        tracing::warn!("The scrub rules' counts of a probe's syslog were not kept: {error}");
+    }
 }
 
 async fn host_work(

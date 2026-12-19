@@ -349,7 +349,7 @@ pub async fn read_record(
         }
     }
     let mut blocks: Vec<OffenderBlock> = found.into_values().collect();
-    blocks.sort_by(|left, right| right.created_at.cmp(&left.created_at));
+    blocks.sort_by_key(|held| std::cmp::Reverse(held.created_at));
     let offences: Vec<&OffenderBlock> = blocks.iter().filter(|held| is_offence(held)).collect();
     Ok(OffenderRecord {
         value: read.value,

@@ -8,7 +8,8 @@
 //! (`receiving_history`); the clocks (`clock_skew`); the heartbeat to whoever
 //! watches this server from outside; this server's own settings and the TLS
 //! certificates of HOST (`tls_certificates`); the Slack and Microsoft Teams
-//! apps it runs with (`workspace_apps`). Each finding has the id and the
+//! apps it runs with (`workspace_apps`); the server setup checklist's open
+//! steps (`server_setup`). Each finding has the id and the
 //! words of OneUptime Health's catalogue (`health_catalogue`), as the Admin
 //! Dashboard and `npm run doctor` read them (#14399); each check this release
 //! does not make is said as one that did not run, and why. The checks that
@@ -43,6 +44,9 @@ use crate::clickhouse_health::{
     clickhouse_health_findings, read_clickhouse_health, ClickhouseHealthSnapshot,
     CLICKHOUSE_HEALTH_CHECK, CLICKHOUSE_HEALTH_FINDINGS,
 };
+use crate::clickhouse_insert_refusals::{
+    insert_refusal_findings, read_insert_refusals, INSERT_REFUSALS_KEY,
+};
 use crate::clickhouse_schema::{
     clickhouse_schema_finding, ClickhouseSchema, CLICKHOUSE_SCHEMA_DRIFT,
 };
@@ -52,7 +56,7 @@ use crate::custom_channels::{
     CUSTOM_CHANNELS_CHECK, CUSTOM_CHANNEL_FAILING,
 };
 use crate::datastore_failure::{Datastore, DatastoreFailure};
-use crate::datastore_ping::{ping, ping_postgres};
+use crate::datastore_ping::{ping, ping_postgres, PingFailure};
 use crate::datastore_versions::{datastore_version_findings, read_clickhouse_version, versions_of};
 use crate::delivery_ledger::{
     facts as delivery_facts, notification_delivery_findings, DeliveryFacts, DeliveryLedger,
@@ -90,8 +94,8 @@ use crate::own_work::{
     read_own_check_runs, GLOBAL_RUNNERS_CHECK, OWN_CHECKS_CHECK, RUNNER_ALIVE_WINDOW,
 };
 use crate::postgres_health::{
-    postgres_health_findings, read_postgres_health, stopped_by_disk_finding,
-    PostgresHealthSettings, PostgresHealthSnapshot, POSTGRES_HEALTH_CHECK,
+    postgres_health_findings, read_postgres_health, read_postgres_health_outside_pool,
+    stopped_by_disk_finding, PostgresHealthSettings, PostgresHealthSnapshot, POSTGRES_HEALTH_CHECK,
     POSTGRES_HEALTH_FINDINGS,
 };
 use crate::probe_behind::read_global_probes_behind;
@@ -120,6 +124,11 @@ use crate::runtime_config::{
 use crate::scheduled_jobs::{
     scheduled_job_findings, ScheduledJobsRead, ScheduledJobsSource, ScheduledJobsUnread,
     SCHEDULED_JOBS_CHECK, SCHEDULED_JOBS_FINDINGS,
+};
+use crate::server_setup::{
+    setup_findings, unreadable_of, with_scrubbed_reasons, ServerSetupSource,
+    MASTER_ADMIN_WITHOUT_2FA, OUTAGE_NOTIFICATIONS_REACH_NOBODY, SERVER_SETUP_CHECK,
+    SETUP_FINDING_PREFIX,
 };
 use crate::shared_visitor_addresses::{
     read_shared_visitor_addresses, shared_visitor_address_findings, SharedVisitorAddress,
@@ -216,6 +225,7 @@ pub const CHECKS_MADE: &[&str] = &[
     "runtime-config",
     "tls-certificates",
     "version",
+    SERVER_SETUP_CHECK,
 ];
 
 /// How long the reads of one check may take, so the answer comes well within
@@ -242,6 +252,10 @@ const CHECK_OF_FINDING: &[(&str, &str)] = &[
     ("clickhouse", "clickhouse"),
     ("valkey", "valkey"),
     ("clickhouse-disk", "clickhouse-disk"),
+    (
+        crate::clickhouse_disk_forecast::CLICKHOUSE_DISK_FORECAST,
+        "clickhouse-disk",
+    ),
     ("migrations-pending", "migrations"),
     ("migration-failed", "migrations"),
     ("startup-migration-failed", "migrations"),
@@ -328,6 +342,14 @@ pub fn check_of_finding(kind: &str) -> Option<&'static str> {
     }
     if REALTIME_CONNECTIONS_FINDINGS.contains(&kind) {
         return Some(REALTIME_CONNECTIONS_CHECK);
+    }
+    // The server setup checklist's steps (`setup-email`), and the two said in
+    // words of their own.
+    if kind.starts_with(SETUP_FINDING_PREFIX)
+        || kind == MASTER_ADMIN_WITHOUT_2FA
+        || kind == OUTAGE_NOTIFICATIONS_REACH_NOBODY
+    {
+        return Some(SERVER_SETUP_CHECK);
     }
     CHECK_OF_FINDING
         .iter()
@@ -717,6 +739,7 @@ pub struct PgInstallationHealthFindings {
     license: Option<Arc<dyn LicenseSource>>,
     extended_channels: Option<Arc<dyn ExtendedChannelSource>>,
     workspace_apps: Option<Arc<dyn WorkspaceAppSource>>,
+    server_setup: Option<Arc<dyn ServerSetupSource>>,
     enterprise_features: Arc<dyn EnterpriseFeatures>,
     probe_scheduling_key: String,
     delivery_ledger_prefix: String,
@@ -730,6 +753,7 @@ pub struct PgInstallationHealthFindings {
     datastore_versions_read_on: Option<chrono::NaiveDate>,
     device_poll_capacity: Option<Arc<dyn DevicePollCapacitySource>>,
     disk_full_write_key: String,
+    insert_refusals_key: String,
 }
 
 impl std::fmt::Debug for PgInstallationHealthFindings {
@@ -773,6 +797,7 @@ impl PgInstallationHealthFindings {
             license: None,
             extended_channels: None,
             workspace_apps: None,
+            server_setup: None,
             enterprise_features: Arc::new(CommunityEditionFeatures),
             probe_scheduling_key: PROBE_SCHEDULING_METRICS_KEY.to_string(),
             delivery_ledger_prefix: String::new(),
@@ -786,7 +811,15 @@ impl PgInstallationHealthFindings {
             datastore_versions_read_on: None,
             device_poll_capacity: None,
             disk_full_write_key: ou_db_pg::disk_full_writes::DISK_FULL_WRITE_KEY.to_string(),
+            insert_refusals_key: INSERT_REFUSALS_KEY.to_string(),
         }
+    }
+
+    /// Where the processes keep the inserts ClickHouse refused them: the
+    /// Node release's key, or a test's own.
+    pub fn with_insert_refusals_key(mut self, key: &str) -> Self {
+        self.insert_refusals_key = key.to_string();
+        self
     }
 
     /// Where the processes keep the last write PostgreSQL refused for its
@@ -893,6 +926,13 @@ impl PgInstallationHealthFindings {
     /// Where the server's Slack and Microsoft Teams apps stand (`workspace-apps`).
     pub fn with_workspace_app_source(mut self, apps: Option<Arc<dyn WorkspaceAppSource>>) -> Self {
         self.workspace_apps = apps;
+        self
+    }
+
+    /// Where the server's setup checklist is read (`server-setup`). Without
+    /// one, that check is not made: this process reads no checklist.
+    pub fn with_server_setup_source(mut self, setup: Option<Arc<dyn ServerSetupSource>>) -> Self {
+        self.server_setup = setup;
         self
     }
 
@@ -1097,8 +1137,17 @@ impl PgInstallationHealthFindings {
             }
             _ => None,
         };
+        // Every connection of OneUptime's pool in use while PostgreSQL answers
+        // a connection of the check's own: PostgreSQL's health is read through
+        // one such, as Node's doctor read it (#12767).
+        let is_pool_full = matches!(pg_ping, Err(PingFailure::PoolFull { .. }));
         let postgres = match pg_ping {
-            Ok(()) => {
+            Ok(full_pool) => {
+                // Full as the ping began and as it ended, its query waiting
+                // for a connection while PostgreSQL answers (#12767, #15684).
+                if let Some(full_pool) = full_pool {
+                    checks.push(full_pool.finding(self.install_kind));
+                }
                 let active_connections = sqlx::query_scalar::<_, i64>(
                     "SELECT COUNT(*) FROM pg_stat_activity WHERE datname = current_database()",
                 )
@@ -1167,6 +1216,8 @@ impl PgInstallationHealthFindings {
             last_address_check,
             network_check,
             clickhouse_version,
+            server_setup,
+            insert_refusals,
         ) = tokio::join!(
             Box::pin(async {
                 let cache = self.cache.as_ref()?;
@@ -1177,10 +1228,25 @@ impl PgInstallationHealthFindings {
                 Some(within_deadline(read).await)
             }),
             Box::pin(async {
-                if !postgres.reachable {
+                if postgres.reachable {
+                    return within_deadline(read_postgres_health(
+                        &self.pool,
+                        &self.postgres_health,
+                    ))
+                    .await;
+                }
+                if !is_pool_full {
                     return Err(UncheckedReason::DatastoreDown("postgres"));
                 }
-                within_deadline(read_postgres_health(&self.pool, &self.postgres_health)).await
+                // The pool is full: its lock waits and long transactions are
+                // named all the same, through a connection of the check's own.
+                let read = read_postgres_health_outside_pool(&self.pool, &self.postgres_health);
+                match within_deadline(read).await {
+                    Ok(Ok(snapshot)) => Ok(snapshot),
+                    // PostgreSQL turned that connection away: its finding says why.
+                    Ok(Err(_)) => Err(UncheckedReason::DatastoreDown("postgres")),
+                    Err(timed_out) => Err(timed_out),
+                }
             }),
             Box::pin(async {
                 let client = self.clickhouse.as_deref()?;
@@ -1370,6 +1436,29 @@ impl PgInstallationHealthFindings {
                     .ok()
                     .flatten()
             }),
+            // The server setup checklist, as `GET /global-config/setup-checklist`
+            // answers it: every fact it reads is in PostgreSQL.
+            Box::pin(async {
+                let source = self.server_setup.as_ref()?;
+                if !postgres.reachable {
+                    return Some(Err(UncheckedReason::DatastoreDown("postgres")));
+                }
+                Some(within_deadline(source.checklist()).await)
+            }),
+            // The inserts ClickHouse refused, as the processes that made them
+            // keep them (#12765): read while Valkey answers, whether ClickHouse
+            // does or not, and none when they cannot be read.
+            Box::pin(async {
+                self.clickhouse.as_ref()?;
+                let backend = self
+                    .cache
+                    .as_deref()?
+                    .as_valkey()
+                    .filter(|_| valkey.reachable)?;
+                read_insert_refusals(backend, &self.insert_refusals_key, Utc::now())
+                    .await
+                    .ok()
+            }),
         );
         let postgres_health = postgres_health.map(|snapshot| PostgresHealthSnapshot {
             disk_full_write: disk_full_write.clone(),
@@ -1377,6 +1466,13 @@ impl PgInstallationHealthFindings {
         });
         self.judge_postgres_health(&mut checks, postgres_health);
         self.judge_clickhouse_health(&mut checks, clickhouse_health);
+        // The inserts ClickHouse refused of late, a finding a reason.
+        for found in insert_refusal_findings(
+            insert_refusals.as_deref().unwrap_or_default(),
+            self.install_kind,
+        ) {
+            checks.push(found);
+        }
         // The datastores' versions against those OneUptime runs on (#12893):
         // Valkey's from the INFO its health was read from.
         let valkey_version = match &valkey_health {
@@ -1462,6 +1558,7 @@ impl PgInstallationHealthFindings {
         self.judge_custom_channels(&mut checks, custom_channels);
         self.judge_extended_channels(&mut checks, extended_channels);
         self.judge_workspace_apps(&mut checks, workspace_apps);
+        self.judge_server_setup(&mut checks, server_setup);
         self.judge_twilio_callbacks(&mut checks, twilio_callbacks);
         let host_checks = self.judge_host_checks(&mut checks, host_checks);
         match own_checks {
@@ -1838,9 +1935,12 @@ impl PgInstallationHealthFindings {
                                 used_percent: (used_percent * 10.0).round() / 10.0,
                             });
                         }
-                        if let Some(mut found) = self.fullest_disk_finding(&disks) {
-                            // Its fix is offered when automatic pruning is off.
-                            if self.is_clickhouse_pruning_off().await {
+                        let found = self.disk_findings(ch, &disks).await;
+                        // Their fix is offered when automatic pruning is off.
+                        let is_pruning_off =
+                            !found.is_empty() && self.is_clickhouse_pruning_off().await;
+                        for mut found in found {
+                            if is_pruning_off {
                                 found.action = Some(HealthAction::new(
                                     "enable-clickhouse-pruning",
                                     std::collections::BTreeMap::new(),
@@ -1891,6 +1991,69 @@ impl PgInstallationHealthFindings {
     }
 
     /// The fullest disk, when less of it is free than the limits allow.
+    /// ClickHouse's disks (`diskFindings`): the fullest, when it is short of
+    /// room, and the one that fills soonest, within two weeks (#12799) - one
+    /// finding a disk, the forecast's when it names the fullest. Every
+    /// replica's disks that answer, named by their node, where they can be
+    /// read; else the disks of the replica asked.
+    async fn disk_findings(
+        &self,
+        client: &ClickHouseClient,
+        local: &[ClickHouseDiskStatus],
+    ) -> Vec<HealthFinding> {
+        let now = Utc::now();
+        let (readings, trends) = tokio::join!(
+            within_deadline(crate::instance_capacity_read::read_clickhouse_disks(
+                client,
+                &self.clickhouse_cluster,
+            )),
+            within_deadline(crate::instance_capacity_read::read_trends(&self.pool, now)),
+        );
+        let disks: Vec<ClickHouseDiskStatus> = match readings.ok().flatten() {
+            Some(readings) if !readings.is_empty() => readings
+                .into_iter()
+                .filter(|reading| reading.total_bytes > 0.0 && reading.used_bytes >= 0.0)
+                .map(|reading| {
+                    let total = reading.total_bytes as u64;
+                    let used = (reading.used_bytes.min(reading.total_bytes)) as u64;
+                    ClickHouseDiskStatus {
+                        name: crate::instance_capacity::clickhouse_disk_scope(
+                            &reading.host,
+                            &reading.disk_name,
+                        ),
+                        free_bytes: total.saturating_sub(used),
+                        total_bytes: total,
+                        used_percent: used as f64 / total as f64 * 100.0,
+                    }
+                })
+                .collect(),
+            _ => local.to_vec(),
+        };
+        let forecast = crate::clickhouse_disk_forecast::soonest_to_fill(
+            &disks,
+            &trends.unwrap_or_default(),
+            now,
+        )
+        .map(|soonest| {
+            crate::clickhouse_disk_forecast::forecast_finding(
+                &soonest,
+                self.thresholds.disk_fix_free_percent,
+                self.install_kind,
+            )
+        });
+        let mut found = Vec::new();
+        if let Some(fullest) = self.fullest_disk_finding(&disks) {
+            let is_forecast = forecast
+                .as_ref()
+                .is_some_and(|forecast| forecast.values.get("disk") == fullest.values.get("disk"));
+            if !is_forecast {
+                found.push(fullest);
+            }
+        }
+        found.extend(forecast);
+        found
+    }
+
     fn fullest_disk_finding(&self, disks: &[ClickHouseDiskStatus]) -> Option<HealthFinding> {
         let (disk, free_percent) = disks
             .iter()
@@ -2439,6 +2602,35 @@ impl PgInstallationHealthFindings {
             None => checks.not_made(
                 WORKSPACE_APPS_CHECK,
                 "this process reads no state of the server's Slack and Microsoft Teams apps",
+            ),
+        }
+    }
+
+    /// The server setup checklist's open steps (`server-setup`, the Node
+    /// release's `setupFindings`), what each provider said scrubbed of
+    /// anything that looks like a secret. A fact the checklist could not read
+    /// leaves the check said as not all made, with its findings
+    /// (`couldNotRead`).
+    fn judge_server_setup(
+        &self,
+        checks: &mut Checks,
+        setup: Option<Result<Result<Value, String>, UncheckedReason>>,
+    ) {
+        match setup {
+            Some(Ok(Ok(answer))) => {
+                let answer = with_scrubbed_reasons(answer);
+                if let Some(unread) = unreadable_of(&answer) {
+                    checks.failed(SERVER_SETUP_CHECK, unread);
+                }
+                for found in setup_findings(&answer, self.install_kind) {
+                    checks.push(found);
+                }
+            }
+            Some(Ok(Err(err))) => checks.failed(SERVER_SETUP_CHECK, err),
+            Some(Err(reason)) => checks.not_run(SERVER_SETUP_CHECK, reason),
+            None => checks.not_made(
+                SERVER_SETUP_CHECK,
+                "this process reads no server setup checklist",
             ),
         }
     }
@@ -3663,8 +3855,14 @@ mod tests {
             );
             assert_eq!(check_of_finding(kind), Some(check));
         }
-        // What Node's checks alone found is found by none of this release's.
-        assert_eq!(check_of_finding("retention-not-applied"), None);
+        assert_eq!(
+            check_of_finding("clickhouse-inserts-refused"),
+            Some(CLICKHOUSE_HEALTH_CHECK)
+        );
+        assert_eq!(
+            check_of_finding("retention-not-applied"),
+            Some(CLICKHOUSE_HEALTH_CHECK)
+        );
         assert_eq!(check_of_finding("update-available"), Some("version"));
     }
 

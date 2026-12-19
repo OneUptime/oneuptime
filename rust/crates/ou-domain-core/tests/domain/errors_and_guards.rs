@@ -105,12 +105,14 @@ fn database_and_auth_errors_keep_their_status_and_their_words() {
             message: name_message,
             key_columns: name_columns,
             constraint: name_constraint,
+            taken_by: None,
         },
         DbError::ValueTaken {
             message: value_message,
             key_columns: value_columns,
             constraint: value_constraint,
             field: None,
+            taken_by: None,
         },
         DbError::NotAuthenticated("Sign in.".to_string()),
         DbError::PaymentRequired("Pay.".to_string()),
@@ -146,6 +148,7 @@ async fn a_taken_name_or_value_keeps_its_refusal_code() -> TestResult {
                 message: "A Monitor with the same project ID, name already exists. Please use different values and try again.".to_string(),
                 key_columns: vec!["projectId".to_string(), "name".to_string()],
                 constraint: Some("UQ_monitor_name".to_string()),
+                taken_by: None,
             },
             json!({
                 "message": "A Monitor with the same project ID, name already exists. Please use different values and try again.",
@@ -158,6 +161,7 @@ async fn a_taken_name_or_value_keeps_its_refusal_code() -> TestResult {
                 key_columns: vec!["projectId".to_string(), "fullDomain".to_string()],
                 constraint: None,
                 field: Some("fullDomain".to_string()),
+                taken_by: None,
             },
             json!({
                 "message": "A Status Page Domain with the same project ID, full domain already exists. Please use different values and try again.",
@@ -171,6 +175,7 @@ async fn a_taken_name_or_value_keeps_its_refusal_code() -> TestResult {
                 key_columns: vec!["host".to_string(), "port".to_string()],
                 constraint: None,
                 field: None,
+                taken_by: None,
             },
             json!({
                 "message": "A record with these values already exists. Please use different values and try again.",

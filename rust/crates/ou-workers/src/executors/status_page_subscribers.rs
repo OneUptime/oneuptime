@@ -53,7 +53,9 @@ use chrono::{
 };
 use futures::stream::{self, StreamExt};
 use ou_crypto::{decrypt_with_rotation, encrypt, ENCRYPTED_VALUE_PREFIX};
-use ou_delivery_ledger::{DeliveryChannel, DeliveryConfig, DeliveryDispatch};
+use ou_delivery_ledger::{
+    DeliveryChannel, DeliveryConfig, DeliveryDestination, DeliveryDispatch, DeliveryProvider,
+};
 use ou_http_kit::ssrf::{PinnedDnsResolver, SsrfPolicy};
 use ou_i18n::dates::{write_digits, write_month, DateShape};
 use ou_i18n::figures::{write_duration, write_percent};
@@ -67,6 +69,9 @@ use ou_notifications::email_log::EmailAbout;
 use ou_notifications::email_service::{EmailSendOptions, MailService, OutgoingEmail};
 use ou_notifications::email_settings::EmailServer;
 use ou_notifications::email_templates::EmailEnvelope;
+use ou_notifications::rollup_category::{
+    rollup_category_for_event, rollup_category_label, rollup_category_rank,
+};
 use ou_notifications::slack::{is_valid_slack_incoming_webhook_url, SlackClient};
 use ou_notifications::teams::{
     is_valid_teams_incoming_webhook_url, MicrosoftTeamsClient, MicrosoftTeamsCloud,
@@ -3505,9 +3510,14 @@ async fn deliver_event_to_subscribers(
                             } else {
                                 SsrfPolicy::default()
                             };
+                            let dispatch = start_subscriber_post(
+                                DeliveryChannel::Webhook,
+                                DeliveryProvider::Webhook,
+                                DeliveryDestination::StatusPageSubscriber,
+                            );
                             let delivered =
                                 send_unsigned_subscriber_webhook(wh_url, &body, &ssrf).await;
-                            count_subscriber_post(DeliveryChannel::Webhook, delivered);
+                            count_subscriber_post(dispatch, delivered);
                             if delivered {
                                 sent += 1;
                             } else {
@@ -3525,6 +3535,11 @@ async fn deliver_event_to_subscribers(
                             } else {
                                 copy.slack_text.clone()
                             };
+                            let dispatch = start_subscriber_post(
+                                DeliveryChannel::Slack,
+                                DeliveryProvider::Slack,
+                                DeliveryDestination::IncomingWebhook,
+                            );
                             let ok = if is_valid_slack_incoming_webhook_url(slack_url) {
                                 let blocks = vec![json!({
                                     "type": "section",
@@ -3540,7 +3555,7 @@ async fn deliver_event_to_subscribers(
                             } else {
                                 false
                             };
-                            count_subscriber_post(DeliveryChannel::Slack, ok);
+                            count_subscriber_post(dispatch, ok);
                             if ok {
                                 sent += 1;
                             } else {
@@ -3555,6 +3570,11 @@ async fn deliver_event_to_subscribers(
                             } else {
                                 copy.teams_markdown.clone()
                             };
+                            let dispatch = start_subscriber_post(
+                                DeliveryChannel::MicrosoftTeams,
+                                DeliveryProvider::MicrosoftTeams,
+                                DeliveryDestination::IncomingWebhook,
+                            );
                             let ok = if is_valid_teams_incoming_webhook_url(teams_url) {
                                 teams_client
                                     .send_incoming_webhook(teams_url, &copy.teams_title, &md)
@@ -3563,7 +3583,7 @@ async fn deliver_event_to_subscribers(
                             } else {
                                 false
                             };
-                            count_subscriber_post(DeliveryChannel::MicrosoftTeams, ok);
+                            count_subscriber_post(dispatch, ok);
                             if ok {
                                 sent += 1;
                             } else {
@@ -3624,14 +3644,25 @@ async fn deliver_event_to_subscribers(
     Ok(report)
 }
 
-/// Counts one post to a status page subscriber's own endpoint - its webhook, its Slack or
-/// Microsoft Teams incoming webhook - for OneUptime Health > Delivery, as the Node release's
-/// `StatusPageSubscriberWebhookUtil` and `measureIncomingWebhookPost` counted it: on the
-/// subscriber's own endpoint, never an on-call page, delivered only when it took the post.
-fn count_subscriber_post(channel: DeliveryChannel, delivered: bool) {
+/// One post to a status page subscriber's own endpoint - its webhook, its Slack or Microsoft
+/// Teams incoming webhook - as its request is about to be made, as the Node release's
+/// `StatusPageSubscriberWebhookUtil` and `measureIncomingWebhookPost` started it: on the
+/// subscriber's own endpoint, never an on-call page.
+fn start_subscriber_post(
+    channel: DeliveryChannel,
+    provider: DeliveryProvider,
+    destination: DeliveryDestination,
+) -> DeliveryDispatch {
     DeliveryDispatch::start(channel)
+        .via(provider)
+        .to_destination(destination)
         .on_settings(DeliveryConfig::Project)
-        .end_as_sent(delivered);
+}
+
+/// Counts the post `dispatch` started for OneUptime Health > Delivery and
+/// `notification.send.count`: delivered only when the endpoint took it.
+fn count_subscriber_post(mut dispatch: DeliveryDispatch, delivered: bool) {
+    dispatch.end_as_sent(delivered);
 }
 
 async fn send_unsigned_subscriber_webhook(
@@ -5513,23 +5544,6 @@ fn escape_rollup_html(input: &str) -> String {
     out
 }
 
-fn rollup_category_for_event(event_type: &str) -> &'static str {
-    let lower = event_type.to_ascii_lowercase();
-    if lower.contains("incident") {
-        "Incidents"
-    } else if lower.contains("alert") {
-        "Alerts"
-    } else if lower.contains("monitor") {
-        "Monitors"
-    } else if lower.contains("maintenance") {
-        "Scheduled Maintenance"
-    } else if lower.contains("on-call") || lower.contains("on call") || lower.contains("shift") {
-        "On-Call"
-    } else {
-        "Notifications"
-    }
-}
-
 /// Builds the exact template variables consumed by `NotificationRollup.hbs`.
 pub fn build_email_rollup_template_vars(
     project_id: Uuid,
@@ -5555,6 +5569,9 @@ pub fn build_email_rollup_template_vars(
     let summary_count = format!("{total_count} {noun}");
     let summary_window = format!("Last {EMAIL_ROLLUP_FLUSH_AFTER_MINUTES} minutes");
 
+    // Each item in the category Node filed its event type in
+    // (`ROLLUP_CATEGORY_BY_EVENT_TYPE`), each section in Node's order and under
+    // its heading (`ROLLUP_CATEGORY_ORDER`, `ROLLUP_CATEGORY_LABEL`).
     let mut category_order: Vec<&'static str> = Vec::new();
     let mut category_totals: std::collections::HashMap<&'static str, usize> =
         std::collections::HashMap::new();
@@ -5565,13 +5582,22 @@ pub fn build_email_rollup_template_vars(
         }
         *category_totals.entry(cat).or_insert(0) += 1;
     }
+    category_order.sort_by_key(|cat| rollup_category_rank(cat));
 
-    let category_counts = category_order
+    // The counts line: the most first, then by heading (`buildRollupEmail`).
+    let mut counted: Vec<(usize, &'static str)> = category_order
         .iter()
         .map(|cat| {
-            let c = category_totals.get(cat).copied().unwrap_or(0);
-            format!("{c} {cat}")
+            (
+                category_totals.get(cat).copied().unwrap_or(0),
+                rollup_category_label(cat),
+            )
         })
+        .collect();
+    counted.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
+    let category_counts = counted
+        .iter()
+        .map(|(count, label)| format!("{count} {label}"))
         .collect::<Vec<_>>()
         .join(" \u{00b7} ");
 
@@ -5592,7 +5618,7 @@ pub fn build_email_rollup_template_vars(
             let has_link = !link.is_empty();
             rows.push(json!({
                 "isSectionStart": if first_in_section { "true" } else { "false" },
-                "sectionLabel": cat,
+                "sectionLabel": rollup_category_label(cat),
                 "sectionCount": format!("{cat_count}"),
                 "rowBackground": "#ffffff",
                 "hasLink": if has_link { "true" } else { "false" },
@@ -6665,14 +6691,15 @@ mod tests {
         let project_id = Uuid::new_v4();
         let items = vec![
             (
-                "Incident Created".to_string(),
-                "DB Latency Spike".to_string(),
-                Some("https://oneuptime.test/dashboard/inc/1".to_string()),
-            ),
-            (
-                "Alert Created".to_string(),
+                "Send alert created notification when I am the owner of the alert".to_string(),
                 "High CPU on node-1".to_string(),
                 None,
+            ),
+            (
+                "Send incident created notification when I am the owner of the incident"
+                    .to_string(),
+                "DB Latency Spike".to_string(),
+                Some("https://oneuptime.test/dashboard/inc/1".to_string()),
             ),
         ];
         let vars = build_email_rollup_template_vars(
@@ -6685,8 +6712,12 @@ mod tests {
         let html = render_email_template("NotificationRollup.hbs", &Value::Object(vars))?;
         assert!(html.contains("5 notifications in Acme &lt;Prod&gt;"));
         assert!(html.contains("<strong>Acme &lt;Prod&gt;</strong>"));
-        assert!(html.contains("1 Incidents"));
-        assert!(html.contains("1 Alerts"));
+        // Node's headings, the counts by heading when they tie, and the
+        // sections in Node's order: incidents before alerts.
+        assert!(html.contains("1 Alerts \u{00b7} 1 Incidents"), "{html}");
+        let incidents = html.find(">Incidents<").ok_or("no Incidents section")?;
+        let alerts = html.find(">Alerts<").ok_or("no Alerts section")?;
+        assert!(incidents < alerts);
         assert!(html.contains("DB Latency Spike"));
         assert!(html.contains("https://oneuptime.test/dashboard/inc/1"));
         assert!(html.contains("High CPU on node-1"));
