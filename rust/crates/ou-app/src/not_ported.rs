@@ -318,14 +318,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        // The Enterprise Edition's Open in OneUptime: nobody is signed in.
-        answer: "Signing in from Vercel is not served by this OneUptime server yet.",
-        routes: &[
-            "GET /identity/vercel/sso",
-        ],
-        issue: 15042,
-    },
-    NotPortedRoute {
         answer: "Triaging a security case with OneUptime AI is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-case/:caseId/ai-triage/start",

@@ -163,7 +163,9 @@ impl VercelMarketplaceApi {
             "/v9/projects/{}/domains?production=true&verified=true&redirects=false&order=ASC&limit=100",
             encode_uri_component(vercel_project_id)
         );
-        let answer = self.send(installation, Method::GET, &path, None).await?;
+        let answer = self
+            .send(Some(&installation.access_token), Method::GET, &path, None)
+            .await?;
         Ok(production_domain_of(&answer))
     }
 
@@ -180,13 +182,54 @@ impl VercelMarketplaceApi {
             "/v1/installations/{}{path}",
             encode_uri_component(&installation.installation_id)
         );
-        self.send(installation, method, &path, body).await
+        self.send(Some(&installation.access_token), method, &path, body)
+            .await
     }
 
-    /// One call to `path` of Vercel's API with the installation's token.
+    /// The ID token Vercel gives for the one-time `code` of a sign-in from Vercel
+    /// (`exchangeSsoCode`): the integration's client authenticates the exchange.
+    pub async fn exchange_sso_code(
+        &self,
+        client_id: &str,
+        client_secret: &str,
+        code: &str,
+        state: Option<&str>,
+    ) -> Result<String, MarketplaceApiError> {
+        let mut body = json!({
+            "grant_type": "authorization_code",
+            "code": code,
+            "client_id": client_id,
+            "client_secret": client_secret,
+        });
+        if let Some(state) = state {
+            body["state"] = json!(state);
+        }
+        let answer = self
+            .send(
+                None,
+                Method::POST,
+                "/v1/integrations/sso/token",
+                Some(&body),
+            )
+            .await?;
+        answer
+            .get("id_token")
+            .and_then(Value::as_str)
+            .filter(|token| !token.is_empty())
+            .map(str::to_string)
+            .ok_or_else(|| {
+                MarketplaceApiError::new(
+                    "Vercel did not return an ID token for the sign-in code.",
+                    Some(200),
+                    false,
+                )
+            })
+    }
+
+    /// One call to `path` of Vercel's API, with the installation's token where it has one.
     async fn send(
         &self,
-        installation: &VercelCredentials,
+        access_token: Option<&str>,
         method: Method,
         path: &str,
         body: Option<&Value>,
@@ -194,11 +237,10 @@ impl VercelMarketplaceApi {
         let mut request = self
             .http
             .request(method.clone(), format!("{}{path}", self.base_url))
-            .header("Accept", "application/json")
-            .header(
-                "Authorization",
-                format!("Bearer {}", installation.access_token),
-            );
+            .header("Accept", "application/json");
+        if let Some(access_token) = access_token {
+            request = request.header("Authorization", format!("Bearer {access_token}"));
+        }
         if let Some(body) = body {
             request = request
                 .header("Content-Type", "application/json")
