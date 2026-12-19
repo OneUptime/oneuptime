@@ -735,7 +735,7 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         // -- Security Block / Policy / Connections --
         .route(
             "/security-automatic-response-policy/overview",
-            refusing(MethodFilter::POST, &AUTOMATIC_RESPONSE_OVERVIEW),
+            post(crate::security_automatic_response::overview::post_overview),
         )
         .route(
             "/security-block/check",
@@ -3837,20 +3837,6 @@ static ATTACK_CAMPAIGN_ACTIONS: [(&str, Unserved); 5] = [
     ("network-challenge", CAMPAIGN_BLOCKER),
     ("of-case-address", CAMPAIGN_BLOCKER),
 ];
-
-/// `SecurityAutomaticResponsePolicyAPI`'s `/overview`.
-static AUTOMATIC_RESPONSE_OVERVIEW: Unserved = Unserved::thrown(
-    &[
-        Check::SignedIn,
-        Check::ProductOn(ProductKey::SecurityEvents),
-        Check::Principal,
-        Check::CanRead(
-            "SecurityAutomaticResponsePolicy",
-            "Reading automatic response policies takes a role that can read playbooks.",
-        ),
-    ],
-    "Reading automatic response policies is not served by this OneUptime server yet.",
-);
 
 /// `SecurityBlockCloudWafAPI`'s routes, each of which may change where the
 /// blocklist is enforced.
