@@ -121,7 +121,7 @@ with the signature check it shares with the webhooks,
 | Calls OneUptime makes to Vercel                                                                                      | [Vercel/VercelMarketplaceAPI.ts](../../../../../ee/Server/CloudMarketplace/Vercel/VercelMarketplaceAPI.ts)                                                                                                                                 |
 | Webhooks (`x-vercel-signature`, HMAC-SHA1 with the client secret)                                                    | [Vercel/VercelMarketplaceWebhooks.ts](../../../../../ee/Server/CloudMarketplace/Vercel/VercelMarketplaceWebhooks.ts)                                                                                                                       |
 | Monitors of connected projects                                                                                       | [Vercel/VercelMarketplaceMonitors.ts](../../../../../ee/Server/CloudMarketplace/Vercel/VercelMarketplaceMonitors.ts)                                                                                                                       |
-| Sign-in from Vercel                                                                                                  | [API/VercelSignIn.ts](../../../../../ee/Server/CloudMarketplace/API/VercelSignIn.ts), [Vercel/VercelMarketplaceSignIn.ts](../../../../../ee/Server/CloudMarketplace/Vercel/VercelMarketplaceSignIn.ts)                                     |
+| Sign-in from Vercel                                                                                                  | [vercel_marketplace_sign_in.rs](../../ee/Rust/ou-ee/src/vercel_marketplace_sign_in.rs)                                                                                                                                                     |
 | Log drain endpoint                                                                                                   | [App/FeatureSet/Telemetry/API/VercelLogDrain.ts](../../../../App/FeatureSet/Telemetry/API/VercelLogDrain.ts), its service and `Utils/VercelLogDrain.ts`                                                                                    |
 
 A resource is a `MarketplaceSubscription` with `marketplace` `Vercel`:
@@ -477,11 +477,6 @@ served, to a master admin either: only the server reads it.
 
 ## Known gaps
 
-- **Open in OneUptime** is not served by the Rust server yet (#15042): it
-  signs nobody in and says so. The person who added the resource owns its
-  project and signs in with the email address of their Vercel account; the
-  rest of the team is invited from the project. It is listed in the
-  not-ported register (`rust/crates/ou-app/src/not_ported.rs`).
 - **Checks API / deployment checks** are not built: OneUptime could run its
   monitor against a preview deployment and block a bad one.
 - **Refunds** are not automated: refund through Vercel (partner support, or

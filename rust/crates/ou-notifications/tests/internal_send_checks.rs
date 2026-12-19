@@ -115,6 +115,15 @@ impl Server {
         billing_enabled: bool,
         settings: ProjectSettings,
     ) -> Result<Option<Self>, BoxError> {
+        Self::start_with(billing_enabled, settings, Providers::start().await?).await
+    }
+
+    /// [`Self::start`] with `providers` of a test's own.
+    async fn start_with(
+        billing_enabled: bool,
+        settings: ProjectSettings,
+        providers: Providers,
+    ) -> Result<Option<Self>, BoxError> {
         let Some((database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(None);
         };
@@ -122,7 +131,6 @@ impl Server {
             Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
             PgServiceConfig::default(),
         ));
-        let providers = Providers::start().await?;
         let mut policy = SsrfPolicy::default();
         policy
             .allowlist
@@ -241,6 +249,28 @@ impl Server {
     async fn call_logs(&self) -> Result<Vec<(String, Option<String>, Option<i32>)>, BoxError> {
         Ok(sqlx::query_as(
             r#"SELECT "status", "statusMessage", "callCostInUSDCents" FROM "CallLog"
+               WHERE "projectId" = $1::uuid ORDER BY "createdAt", "_id""#,
+        )
+        .bind(&self.project_id)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// The project's Telegram logs, oldest first: status, why, and what each cost.
+    async fn telegram_logs(&self) -> Result<Vec<(String, Option<String>, Option<i32>)>, BoxError> {
+        Ok(sqlx::query_as(
+            r#"SELECT "status", "statusMessage", "telegramCostInUSDCents" FROM "TelegramLog"
+               WHERE "projectId" = $1::uuid ORDER BY "createdAt", "_id""#,
+        )
+        .bind(&self.project_id)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// The project's WhatsApp logs, oldest first: status, why, and what each cost.
+    async fn whatsapp_logs(&self) -> Result<Vec<(String, Option<String>, Option<i32>)>, BoxError> {
+        Ok(sqlx::query_as(
+            r#"SELECT "status", "statusMessage", "whatsAppCostInUSDCents" FROM "WhatsAppLog"
                WHERE "projectId" = $1::uuid ORDER BY "createdAt", "_id""#,
         )
         .bind(&self.project_id)
@@ -414,6 +444,22 @@ async fn a_channel_the_project_turned_off_sends_nothing() -> TestResult {
             Some(0)
         )]
     );
+    // The WhatsApp and Telegram messages are logged too, with why (Node's services).
+    for (logs, channel) in [
+        (server.whatsapp_logs().await?, "WhatsApp"),
+        (server.telegram_logs().await?, "Telegram"),
+    ] {
+        assert_eq!(logs.len(), 1, "{channel}: {logs:?}");
+        assert_eq!(logs[0].0, "Error", "{channel}");
+        assert!(
+            logs[0]
+                .1
+                .as_deref()
+                .is_some_and(|why| why.contains("not enabled")),
+            "{channel}: {logs:?}"
+        );
+        assert_eq!(logs[0].2, Some(0), "{channel}");
+    }
     let read = ledger.counted(5).await?;
     assert_eq!(
         counted_fields(&read),
@@ -504,6 +550,15 @@ async fn an_empty_balance_sends_nothing_on_the_server_s_account() -> TestResult 
             ("whatsapp|server|0|not_sent|".to_string(), 1),
         ]
     );
+    // The WhatsApp and Telegram messages on the server's account are logged Low Balance too.
+    for (logs, channel) in [
+        (server.whatsapp_logs().await?, "WhatsApp"),
+        (server.telegram_logs().await?, "Telegram"),
+    ] {
+        assert_eq!(logs.len(), 1, "{channel}: {logs:?}");
+        assert_eq!(logs[0].0, "Low Balance", "{channel}");
+        assert_eq!(logs[0].2, Some(0), "{channel}");
+    }
     Ok(())
 }
 
@@ -570,6 +625,15 @@ async fn a_message_on_the_server_s_account_is_paid_from_the_balance() -> TestRes
         server.call_logs().await?,
         vec![("Success".to_string(), None, Some(7))]
     );
+    // The Telegram message is logged sent, by Telegram's id, at its cost.
+    assert_eq!(
+        server.telegram_logs().await?,
+        vec![(
+            "Sent".to_string(),
+            Some("Message ID: 77".to_string()),
+            Some(2)
+        )]
+    );
     Ok(())
 }
 
@@ -605,5 +669,52 @@ async fn a_server_that_does_not_bill_neither_holds_nor_charges() -> TestResult {
         server.sms_logs().await?,
         vec![("Sent".to_string(), None, Some(0))]
     );
+    Ok(())
+}
+
+/// A WhatsApp or Telegram message the provider refuses is logged as an error with why, as Node's
+/// `WhatsAppService` and `TelegramService` logged it, and so is one the server has no bot or
+/// account to send with.
+#[tokio::test]
+async fn a_message_the_provider_refuses_or_none_could_send_is_logged() -> TestResult {
+    let mut providers = Providers::start().await?;
+    providers.meta = FakeProvider::start(
+        StatusCode::BAD_REQUEST,
+        r#"{"error":{"message":"(#131030) Recipient phone number not in allowed list","code":131030}}"#,
+    )
+    .await?;
+    providers.telegram = FakeProvider::start(
+        StatusCode::BAD_REQUEST,
+        r#"{"ok":false,"error_code":400,"description":"Bad Request: chat not found"}"#,
+    )
+    .await?;
+    let Some(server) = Server::start_with(
+        false,
+        ProjectSettings {
+            is_blocked: false,
+            channels_on: true,
+            balance_cents: 500,
+        },
+        providers,
+    )
+    .await?
+    else {
+        return Ok(());
+    };
+    let (status, _) = server.whatsapp().await?;
+    assert!(!status.is_success(), "{status}");
+    let (status, _) = server.telegram().await?;
+    assert!(!status.is_success(), "{status}");
+    for (logs, channel, said) in [
+        (server.whatsapp_logs().await?, "WhatsApp", "131030"),
+        (server.telegram_logs().await?, "Telegram", "chat not found"),
+    ] {
+        assert_eq!(logs.len(), 1, "{channel}: {logs:?}");
+        assert_eq!(logs[0].0, "Error", "{channel}");
+        assert!(
+            logs[0].1.as_deref().is_some_and(|why| why.contains(said)),
+            "{channel}: {logs:?}"
+        );
+    }
     Ok(())
 }

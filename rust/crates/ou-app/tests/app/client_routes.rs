@@ -60,7 +60,6 @@ const INGRESS: &str = include_str!("../../../../../packages/Nginx/default.conf.t
 // One route a line: the list shrinks a line at a time.
 #[rustfmt::skip]
 const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
-    // #14462: OneUptime AI's answers and drafts.
     // #14464: the Code product.
     ("POST", "/api/code-task/review-again/{}", "#14464"),
     ("POST", "/api/code-task/review-pull-request/{}", "#14464"),
@@ -108,7 +107,6 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     // #14516: Data Observability and Data Security, which refuse (ou_app::not_ported).
     ("POST", "/api/data-observability/alerts/{}/explanation", "#14516"),
     ("POST", "/api/data-observability/checks/suggest", "#14516"),
-    ("POST", "/api/data-observability/watched-tables", "#14516"),
     ("POST", "/api/data-security-custom-data-type/draft-with-ai", "#14516"),
     ("POST", "/api/data-security-issue-group/{}/fix", "#14516"),
     ("POST", "/api/data-security-issue-group/{}/fix-plan", "#14516"),
