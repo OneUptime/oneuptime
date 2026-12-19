@@ -14,6 +14,7 @@ use serde_json::{Map, Value};
 use uuid::Uuid;
 
 use super::log_verdict::LogMeasure;
+use super::metric_verdict::MetricMeasure;
 use super::telemetry_verdict::{
     TelemetryArrival, TelemetryArrivalKind, TelemetryFixSignal, TelemetrySignalCounts,
 };
@@ -26,6 +27,7 @@ use crate::insight_scan::log_insight::{
 };
 use crate::insight_scan::log_pattern::push_pattern_expression;
 use crate::insight_scan::logs::sanitize_pattern;
+use crate::insight_scan::metric_insight::{METRIC_NAME_ID_PATTERN, METRIC_NAME_ID_PLACEHOLDER};
 
 /// The resource attribute a service's telemetry names its version in
 /// (`SERVICE_VERSION_ATTRIBUTE`).
@@ -74,6 +76,11 @@ const SPAN_TABLE: TelemetryTable = TelemetryTable {
 
 const LOG_TABLE: TelemetryTable = TelemetryTable {
     name: "LogItemV3",
+    time_column: "time",
+};
+
+const METRIC_TABLE: TelemetryTable = TelemetryTable {
+    name: "MetricItemV3",
     time_column: "time",
 };
 
@@ -455,6 +462,82 @@ impl FixProductionTelemetry {
             matched_count: matched as f64,
             total_count: trace_ids.len() as f64,
         })
+    }
+
+    /// The distinct metric names of the service matching an id-collapsed name pattern, and all
+    /// the service's metric data points, in the window (`measureExplodedMetricNames`).
+    pub async fn measure_exploded_metric_names(
+        &self,
+        window: &FixTelemetryWindow,
+        name_pattern: &str,
+    ) -> Result<MetricMeasure, String> {
+        let mut statement = Statement::from_sql(
+            "SELECT count() AS totalPoints, uniqExactIf(name, replaceRegexpAll(lowerUTF8(name), ",
+        );
+        statement
+            .push_text_param(METRIC_NAME_ID_PATTERN, ParamOptions::plain())
+            .push_sql(", ")
+            .push_text_param(METRIC_NAME_ID_PLACEHOLDER, ParamOptions::plain())
+            .push_sql(") = ")
+            .push_text_param(&name_pattern.to_lowercase(), ParamOptions::plain())
+            .push_sql(&format!(") AS matchingNames FROM {}", METRIC_TABLE.name));
+        Self::push_window(&mut statement, METRIC_TABLE, window)?;
+        let rows = self.rows(&statement).await?;
+        let row = rows.first();
+        Ok(MetricMeasure::of(
+            row.map_or(0.0, |row| number(row, "matchingNames")),
+            row.map_or(0.0, |row| number(row, "totalPoints")),
+        ))
+    }
+
+    /// The metric data points the service sent in the window - of names starting with one of
+    /// `name_prefixes`, when any (`measureServiceMetrics`).
+    pub async fn measure_service_metrics(
+        &self,
+        window: &FixTelemetryWindow,
+        name_prefixes: &[String],
+    ) -> Result<f64, String> {
+        let mut statement =
+            Statement::from_sql(format!("SELECT count() AS cnt FROM {}", METRIC_TABLE.name));
+        Self::push_window(&mut statement, METRIC_TABLE, window)?;
+        if !name_prefixes.is_empty() {
+            statement.push_sql(" AND (");
+            for (index, prefix) in name_prefixes.iter().enumerate() {
+                if index > 0 {
+                    statement.push_sql(" OR ");
+                }
+                statement
+                    .push_sql("startsWith(lowerUTF8(name), ")
+                    .push_text_param(&prefix.to_lowercase(), ParamOptions::plain())
+                    .push_sql(")");
+            }
+            statement.push_sql(")");
+        }
+        let rows = self.rows(&statement).await?;
+        Ok(rows.first().map_or(0.0, |row| number(row, "cnt")))
+    }
+
+    /// A metric's mean value and samples in the window (`measureMetricMean`).
+    pub async fn measure_metric_mean(
+        &self,
+        window: &FixTelemetryWindow,
+        metric_name: &str,
+    ) -> Result<MetricMeasure, String> {
+        let mut statement = Statement::from_sql(format!(
+            "SELECT avg(value) AS meanVal, count() AS cnt FROM {}",
+            METRIC_TABLE.name
+        ));
+        Self::push_window(&mut statement, METRIC_TABLE, window)?;
+        statement
+            .push_sql(" AND name = ")
+            .push_text_param(metric_name, ParamOptions::plain())
+            .push_sql(" AND value IS NOT NULL");
+        let rows = self.rows(&statement).await?;
+        let row = rows.first();
+        Ok(MetricMeasure::of(
+            row.map_or(0.0, |row| number(row, "meanVal")),
+            row.map_or(0.0, |row| number(row, "cnt")),
+        ))
     }
 
     /// The spans and logs sent in the window - only the signals asked for (`countSignals`).

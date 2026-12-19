@@ -3579,6 +3579,7 @@ dependencies = [
  "flate2",
  "ou-kubernetes",
  "ou-markdown",
+ "ou-monitor-text",
  "serde",
  "serde_json",
 ]
