@@ -1833,6 +1833,7 @@ async fn automatic_round_two(
                         "regressionFollowUp".to_string(),
                         payload.regression_follow_up,
                     )]),
+                    ..TurnLinks::default()
                 },
             },
         )
