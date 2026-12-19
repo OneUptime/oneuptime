@@ -529,8 +529,8 @@ async fn uninstalling_the_app_marks_the_workspaces_projects_not_working_and_keep
     assert_eq!(world.emails_after_a_while().await.len(), 4);
     assert_eq!(world.broken_since(acme_connection).await?, since);
 
-    // Connected again, the next post that goes out clears the mark; the other project's stays
-    // until its own post goes out.
+    // Slack taking the bot's posts again, the next post that goes out clears the mark; the other
+    // project's stays until a post of its own goes out.
     assert!(world.post(acme).await);
     assert_eq!(world.connection(acme_connection).await?, WORKING);
     assert_eq!(
