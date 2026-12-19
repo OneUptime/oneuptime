@@ -16,8 +16,10 @@
 
 use super::input::{is_valid_uuid, Prompt};
 use ou_ai::governance::{
-    AI_DATA_SECURITY_ISSUE_ANALYSIS_FEATURE, AI_DATA_SECURITY_ISSUE_GROUP_NAME_FEATURE,
-    AI_DATA_SECURITY_PULL_REQUEST_REVIEW_FEATURE, AI_DATA_SECURITY_STORE_OWNERS_FEATURE,
+    AI_DATA_SECURITY_EXPOSURE_ASSESSMENT_FEATURE,
+    AI_DATA_SECURITY_EXPOSURE_ASSESSMENT_REQUEST_FEATURE, AI_DATA_SECURITY_ISSUE_ANALYSIS_FEATURE,
+    AI_DATA_SECURITY_ISSUE_GROUP_NAME_FEATURE, AI_DATA_SECURITY_PULL_REQUEST_REVIEW_FEATURE,
+    AI_DATA_SECURITY_STORE_OWNERS_FEATURE,
 };
 use ou_ai::{AiLogRequest, AiLogResponse, ProjectLlm};
 use ou_db_pg::DbError;
@@ -35,6 +37,11 @@ pub enum Feature {
     NameIssueGroup,
     /// OneUptime AI's read of a pull request's Sensitive data section (`ReviewPullRequests`).
     ReviewPullRequests,
+    /// An exposure's assessment written up on its own, as Data Security opens a case for a
+    /// Critical exposure (`DraftExposureAssessment`).
+    DraftExposureAssessment,
+    /// The same write-up when a person asks for it (`DraftExposureAssessmentOnRequest`).
+    DraftExposureAssessmentOnRequest,
 }
 
 impl Feature {
@@ -45,6 +52,10 @@ impl Feature {
             Self::ProposeStoreOwners => AI_DATA_SECURITY_STORE_OWNERS_FEATURE,
             Self::NameIssueGroup => AI_DATA_SECURITY_ISSUE_GROUP_NAME_FEATURE,
             Self::ReviewPullRequests => AI_DATA_SECURITY_PULL_REQUEST_REVIEW_FEATURE,
+            Self::DraftExposureAssessment => AI_DATA_SECURITY_EXPOSURE_ASSESSMENT_FEATURE,
+            Self::DraftExposureAssessmentOnRequest => {
+                AI_DATA_SECURITY_EXPOSURE_ASSESSMENT_REQUEST_FEATURE
+            }
         }
     }
 
@@ -52,7 +63,10 @@ impl Feature {
     /// (`DATA_SECURITY_FAST_MODEL_FEATURES`).
     pub const fn uses_fast_model(self) -> bool {
         match self {
-            Self::AnalyzeIssue | Self::ReviewPullRequests => false,
+            Self::AnalyzeIssue
+            | Self::ReviewPullRequests
+            | Self::DraftExposureAssessment
+            | Self::DraftExposureAssessmentOnRequest => false,
             Self::ProposeStoreOwners | Self::NameIssueGroup => true,
         }
     }
@@ -163,5 +177,22 @@ mod tests {
             "AI Data Security Pull Request Review"
         );
         assert!(!Feature::ReviewPullRequests.uses_fast_model());
+        assert_eq!(
+            Feature::DraftExposureAssessment.label(),
+            "AI Data Security Exposure Assessment"
+        );
+        assert_eq!(
+            Feature::DraftExposureAssessmentOnRequest.label(),
+            "AI Data Security Exposure Assessment Request"
+        );
+        // Written on its own, it counts toward the daily budget; asked for by a person, it does not.
+        assert!(ou_ai::is_autonomous_ai_feature(
+            Feature::DraftExposureAssessment.label()
+        ));
+        assert!(!ou_ai::is_autonomous_ai_feature(
+            Feature::DraftExposureAssessmentOnRequest.label()
+        ));
+        assert!(!Feature::DraftExposureAssessment.uses_fast_model());
+        assert!(!Feature::DraftExposureAssessmentOnRequest.uses_fast_model());
     }
 }

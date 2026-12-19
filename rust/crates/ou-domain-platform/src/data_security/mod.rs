@@ -13,7 +13,8 @@
 //! [`record_writer`]) is read from the stores and the facts kept beside their drafts
 //! ([`compliance_facts`]), with where their data goes ([`cloud_region_country`]), how long
 //! telemetry is kept ([`store_telemetry_retention`]), whether a store needs an impact assessment
-//! ([`impact_assessment`]) and who may change it ([`store_change_access`]).
+//! ([`impact_assessment`]) and who may change it ([`store_change_access`]). What OneUptime AI drafts of
+//! them is held to those facts before it is kept ([`held_text`]).
 //!
 //! [`executor`] runs the jobs; [`schedules`] and [`jobs`] decide and queue them.
 
@@ -33,6 +34,7 @@ pub mod feed;
 pub mod flows;
 pub mod grouper;
 pub mod grouping;
+pub mod held_text;
 pub mod identities;
 pub mod impact_assessment;
 pub mod integrations;

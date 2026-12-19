@@ -328,6 +328,7 @@ fn the_enterprise_module_registers_the_hooks_once() -> TestResult {
             "BillingInvoice",
             "BillingPaymentMethod",
             ENTERPRISE_LICENSE_TABLE,
+            "GlobalConfig",
             "Monitor",
             "Project",
             "ProjectSCIM",

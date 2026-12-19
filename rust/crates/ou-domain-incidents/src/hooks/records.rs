@@ -66,6 +66,7 @@ use ou_model_hooks::record_entries::RecordFeeds;
 use ou_model_hooks::service_references::check_create_for_table;
 use ou_model_hooks::state_changes::StateChange;
 use ou_model_hooks::{js, record_follow_up};
+use ou_runtime::app_metrics::notification::{self, TriggerType};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::HashSet;
@@ -758,6 +759,82 @@ struct RecordHooks {
     feeds: RecordFeeds,
 }
 
+/// Counts an incident or an alert just created, which notifies people, for whoever runs OneUptime
+/// (`NotificationDeliveryMetrics.recordTrigger` in `IncidentService`'s and `AlertService`'s
+/// `onCreateSuccess`): automatic when a monitor or a rule created it, with the type of the
+/// monitor that did - an incident's first monitor, an alert's own - and manual when a person did.
+async fn count_record_trigger(
+    pool: Option<&PgPool>,
+    record: Record,
+    created: &PgRow,
+    data: &PgRow,
+) {
+    let is_automatic = to_stored_boolean(
+        created
+            .get("isCreatedAutomatically")
+            .or_else(|| data.get("isCreatedAutomatically")),
+    )
+    .unwrap_or(false);
+    let monitor_type = match pool {
+        Some(pool) if is_automatic => opening_monitor_type(pool, record, created, data).await,
+        _ => None,
+    };
+    notification::count_trigger(
+        match record {
+            Record::Incident => TriggerType::Incident,
+            Record::Alert => TriggerType::Alert,
+        },
+        is_automatic,
+        monitor_type.as_deref(),
+    );
+}
+
+/// The type of the monitor that opened a record: an alert's monitor, or an incident's first, as
+/// its create names them, else as its monitors were written. `None` when it names none, or the
+/// monitor cannot be read.
+async fn opening_monitor_type(
+    pool: &PgPool,
+    record: Record,
+    created: &PgRow,
+    data: &PgRow,
+) -> Option<String> {
+    let first_monitor = |row: &PgRow| {
+        row.get("monitors")
+            .and_then(Value::as_array)
+            .and_then(|monitors| monitors.first())
+            .and_then(read_id)
+    };
+    let named = match record {
+        Record::Alert => Some(id_of(created, "monitorId")).filter(|id| !id.is_empty()),
+        Record::Incident => first_monitor(created).or_else(|| first_monitor(data)),
+    };
+    let monitor_id = match named {
+        Some(id) => Uuid::parse_str(&id).ok()?,
+        None if record == Record::Incident => {
+            let incident_id = Uuid::parse_str(&id_of(created, "_id")).ok()?;
+            sqlx::query_scalar::<_, Uuid>(
+                r#"SELECT "monitorId" FROM "IncidentMonitor" WHERE "incidentId" = $1
+                   ORDER BY "monitorId" ASC LIMIT 1"#,
+            )
+            .bind(incident_id)
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten()?
+        }
+        None => return None,
+    };
+    sqlx::query_scalar::<_, Option<String>>(
+        r#"SELECT "monitorType" FROM "Monitor" WHERE "_id" = $1"#,
+    )
+    .bind(monitor_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
+    .flatten()
+}
+
 /// Maximum alerts that can be linked when declaring an incident (`MAX_ALERTS_PER_INCIDENT_LINK_ACTION`).
 const MAX_ALERTS_PER_INCIDENT_LINK_ACTION: usize = 50;
 
@@ -1048,6 +1125,14 @@ impl ModelHooks for RecordHooks {
         let create_by = &on_create.create_by;
         let record_id = id_of(&created, "_id");
         let project_id = id_of(&created, "projectId");
+        // A record that notifies people, for whoever runs OneUptime (`recordTrigger`).
+        count_record_trigger(
+            self.postgres.as_ref(),
+            self.record,
+            &created,
+            &create_by.data,
+        )
+        .await;
         // The project's privacy rules first, before anything is posted or sent about the record,
         // so all that follows sees it private (`IncidentPrivacyRuleEngineService`,
         // `AlertPrivacyRuleEngineService`).
@@ -3711,6 +3796,22 @@ impl ModelHooks for EpisodeHooks {
         let create_by = &on_create.create_by;
         let record_id = id_of(&created, "_id");
         let project_id = id_of(&created, "projectId");
+        // An episode notifies people, for whoever runs OneUptime (`recordTrigger`): a grouping
+        // rule opens most of them, a person the rest.
+        let is_by_hand = to_stored_boolean(
+            created
+                .get("isManuallyCreated")
+                .or_else(|| create_by.data.get("isManuallyCreated")),
+        )
+        .unwrap_or(false);
+        notification::count_trigger(
+            match self.episode {
+                EpisodeRecord::Incident => TriggerType::IncidentEpisode,
+                EpisodeRecord::Alert => TriggerType::AlertEpisode,
+            },
+            !is_by_hand,
+            None,
+        );
         let record = self.episode.workspace(&project_id, &record_id);
         // What the create says about the episode waits for its Created message in its channels.
         record_follow_up::hold(self.postgres.as_ref(), &record).await;
