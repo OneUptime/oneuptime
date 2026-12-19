@@ -539,7 +539,7 @@ OneUptime이 프로젝트를 위해 받아들이는 로그, 메트릭, 트레이
 
 각 `notification.*` 메트릭이 무엇을 세는지와 속성의 값은 [알림 전달 메트릭](/docs/self-hosted/notification-delivery-metrics)에 나와 있습니다.
 
-This release records the incidents, alerts and episodes that call for notifications, the notifications handed to providers and how the providers said they ended, and not yet how long after their trigger or the time they were due they went out, or the on-call work around them: `notification.time_to_send`, `notification.send.lag`, `oneuptime.on_call.policy_start.failure.count`, `oneuptime.create_chain.unfinished_at_shutdown.count`, `oneuptime.scheduled_maintenance.state_change.failure.count`, `oncall_shift_reminders`, `oncall_calendar_render_duration_ms` and `oncall_calendar_render_events`. A post into a Slack, Microsoft Teams, Mattermost or Matrix channel is counted but not timed, and an on-call page sent to a custom channel does not say which channel it went to.
+This release records the incidents, alerts and episodes that call for notifications, the notifications handed to providers and how the providers said they ended, and the on-call policies and maintenance events that could not start, and not yet how long after their trigger or the time they were due they went out, or the rest of the on-call work around them: `notification.time_to_send`, `notification.send.lag`, `oncall_shift_reminders`, `oncall_calendar_render_duration_ms` and `oncall_calendar_render_events`. `oneuptime.create_chain.unfinished_at_shutdown.count` stays empty: a Rust server runs what a create sets off, its rules, pages and channels, before it answers the create, so no chain is left running when it stops. A post into a Slack, Microsoft Teams, Mattermost or Matrix channel is counted but not timed, and an on-call page sent to a custom channel does not say which channel it went to.
 
 | 메트릭 | 유형 | 단위 | 속성 | 측정하는 것 |
 | --- | --- | --- | --- | --- |
@@ -550,7 +550,7 @@ This release records the incidents, alerts and episodes that call for notificati
 | `notification.send.lag` | 히스토그램 | `ms` | `notification.channel`, `notification.schedule`, `notification.trigger.type`, `notification.custom_channel.id`, `notification.custom_channel.name` | 나중에 보내는 알림이 예정 시각 후 공급자에 도달하기까지 걸린 시간 |
 | `notification.delivery.count` | 카운터 | `1` | `notification.channel`, `notification.provider`, `notification.provider.config`, `notification.on_call_page`, `outcome` | 공급자가 수락한 알림이 어떻게 끝났는지, 공급자가 보고한 대로 |
 | `notification.delivery.duration` | 히스토그램 | `ms` | `notification.channel`, `notification.provider`, `notification.provider.config`, `notification.on_call_page`, `outcome` | 공급자가 수락한 후 각 알림이 끝나기까지 걸린 시간 |
-| `oneuptime.on_call.policy_start.failure.count` | 카운터 | `1` | `on_call.page.role` | 새 인시던트, 경고, 에피소드가 호출해야 했지만 시작하지 못해 아무도 호출되지 않은 온콜 정책 |
+| `oneuptime.on_call.policy_start.failure.count` | 카운터 | `1` | `on_call.page.role`, `notification.trigger.type` | 새 인시던트, 경고, 에피소드가 호출해야 했지만 시작하지 못해 아무도 호출되지 않은 온콜 정책 |
 | `oneuptime.create_chain.unfinished_at_shutdown.count` | 카운터 | `1` | `notification.trigger.type` | 서버가 멈출 때 규칙, 호출, 채널이 아직 실행 중이던 인시던트, 경고, 에피소드 |
 | `oneuptime.scheduled_maintenance.state_change.failure.count` | 카운터 | `1` | `scheduled_maintenance.state_change` | 제시간에 시작하거나 끝나지 못한 유지 관리 이벤트. 각각 다시 시도됨 |
 | `oncall_shift_reminders` | 카운터 | `1` | `oneuptime.oncall_shift_reminder.outcome` | 온콜 교대 알림과 변경 안내, 결과별 |

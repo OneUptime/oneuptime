@@ -2635,7 +2635,7 @@ pub mod notification {
     pub static ON_CALL_POLICY_START_FAILURE_COUNT: Metric = counter(
         "oneuptime.on_call.policy_start.failure.count",
         "1",
-        &["on_call.page.role"],
+        &["on_call.page.role", TRIGGER_TYPE],
         "Number of on-call policies a new incident, alert or episode was to page whose run could not be started, so the policy paged nobody about it. Partitioned by the kind of record and by whether the policy pages as responders or observers.",
     );
     pub static CREATE_CHAIN_UNFINISHED_AT_SHUTDOWN_COUNT: Metric = counter(
@@ -2689,17 +2689,19 @@ pub mod notification {
     ];
 
     /// Those this release does not record yet: how long after their trigger or due time the
-    /// pages went out, and the on-call work around them.
-    pub static NOT_RECORDED: [&Metric; 8] = [
+    /// pages went out, and some of the on-call work around them.
+    pub static NOT_RECORDED: [&Metric; 5] = [
         &TIME_TO_SEND,
         &SEND_LAG,
-        &ON_CALL_POLICY_START_FAILURE_COUNT,
-        &CREATE_CHAIN_UNFINISHED_AT_SHUTDOWN_COUNT,
-        &SCHEDULED_MAINTENANCE_STATE_CHANGE_FAILURE_COUNT,
         &ON_CALL_SHIFT_REMINDERS,
         &ON_CALL_CALENDAR_RENDER_DURATION,
         &ON_CALL_CALENDAR_RENDER_EVENTS,
     ];
+
+    /// Those a Rust server has nothing to record of: it runs what a create sets off - its rules,
+    /// pages and channels - before it answers the create, so no chain is left running on its own
+    /// when a server stops.
+    pub static NO_COUNTERPART: [&Metric; 1] = [&CREATE_CHAIN_UNFINISHED_AT_SHUTDOWN_COUNT];
 
     /// The kind of record that calls for notifications (`NotificationTriggerType`).
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2720,6 +2722,33 @@ pub mod notification {
                 Self::AlertEpisode => "alert_episode",
             }
         }
+    }
+
+    /// Counts one on-call policy a new record was to page whose run could not be started, so it
+    /// paged nobody about it (`OnCallPolicyStartFailures.report`): by whether the policy pages
+    /// as observers or responders, and the kind of record.
+    pub fn count_policy_start_failure(is_observer: bool, kind: Option<TriggerType>) {
+        let mut attributes = vec![(
+            "on_call.page.role",
+            if is_observer { "observer" } else { "responder" },
+        )];
+        if let Some(kind) = kind {
+            attributes.push((TRIGGER_TYPE, kind.as_str()));
+        }
+        ON_CALL_POLICY_START_FAILURE_COUNT.add(1.0, &attributes);
+    }
+
+    /// Counts one scheduled maintenance event the worker could not move into its ongoing or
+    /// ended state when its time came; it is tried again on the next run
+    /// (`ScheduledMaintenanceStateChangeFailures`). `to_ongoing` says which move it was.
+    pub fn count_maintenance_state_change_failure(to_ongoing: bool) {
+        SCHEDULED_MAINTENANCE_STATE_CHANGE_FAILURE_COUNT.add(
+            1.0,
+            &[(
+                "scheduled_maintenance.state_change",
+                if to_ongoing { "ongoing" } else { "ended" },
+            )],
+        );
     }
 
     /// Counts one record created that notifies people (`recordTrigger`): by its kind, whether
@@ -3651,6 +3680,30 @@ mod tests {
     }
 
     #[test]
+    fn a_policy_run_that_never_started_and_a_maintenance_move_that_failed_are_counted() {
+        notification::count_policy_start_failure(true, Some(notification::TriggerType::Alert));
+        notification::count_policy_start_failure(false, None);
+        assert_eq!(
+            notification::ON_CALL_POLICY_START_FAILURE_COUNT.sum_of(&[
+                ("on_call.page.role", "observer"),
+                ("notification.trigger.type", "alert"),
+            ]),
+            1.0
+        );
+        assert_eq!(
+            notification::ON_CALL_POLICY_START_FAILURE_COUNT
+                .sum_of(&[("on_call.page.role", "responder")]),
+            1.0
+        );
+        notification::count_maintenance_state_change_failure(false);
+        assert_eq!(
+            notification::SCHEDULED_MAINTENANCE_STATE_CHANGE_FAILURE_COUNT
+                .sum_of(&[("scheduled_maintenance.state_change", "ended")]),
+            1.0
+        );
+    }
+
+    #[test]
     fn a_record_that_notifies_people_is_counted_by_its_kind_source_and_monitor_type() {
         notification::count_trigger(
             notification::TriggerType::Alert,
@@ -3702,6 +3755,7 @@ mod tests {
                 let named = note.contains(&format!("`{}`", metric.name));
                 let left_out = notification::NOT_RECORDED
                     .iter()
+                    .chain(notification::NO_COUNTERPART.iter())
                     .any(|not_recorded| not_recorded.name == metric.name);
                 assert_eq!(named, left_out, "{language}: {}\n{note}", metric.name);
             }

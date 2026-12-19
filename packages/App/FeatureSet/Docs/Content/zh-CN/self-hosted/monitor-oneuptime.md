@@ -539,7 +539,7 @@ OneUptime 为其项目接收的日志、指标、追踪等。`telemetry.signal` 
 
 每个 `notification.*` 指标统计的内容及其属性的取值，请参阅[通知投递指标](/docs/self-hosted/notification-delivery-metrics)。
 
-This release records the incidents, alerts and episodes that call for notifications, the notifications handed to providers and how the providers said they ended, and not yet how long after their trigger or the time they were due they went out, or the on-call work around them: `notification.time_to_send`, `notification.send.lag`, `oneuptime.on_call.policy_start.failure.count`, `oneuptime.create_chain.unfinished_at_shutdown.count`, `oneuptime.scheduled_maintenance.state_change.failure.count`, `oncall_shift_reminders`, `oncall_calendar_render_duration_ms` and `oncall_calendar_render_events`. A post into a Slack, Microsoft Teams, Mattermost or Matrix channel is counted but not timed, and an on-call page sent to a custom channel does not say which channel it went to.
+This release records the incidents, alerts and episodes that call for notifications, the notifications handed to providers and how the providers said they ended, and the on-call policies and maintenance events that could not start, and not yet how long after their trigger or the time they were due they went out, or the rest of the on-call work around them: `notification.time_to_send`, `notification.send.lag`, `oncall_shift_reminders`, `oncall_calendar_render_duration_ms` and `oncall_calendar_render_events`. `oneuptime.create_chain.unfinished_at_shutdown.count` stays empty: a Rust server runs what a create sets off, its rules, pages and channels, before it answers the create, so no chain is left running when it stops. A post into a Slack, Microsoft Teams, Mattermost or Matrix channel is counted but not timed, and an on-call page sent to a custom channel does not say which channel it went to.
 
 | 指标 | 类型 | 单位 | 属性 | 测量内容 |
 | --- | --- | --- | --- | --- |
@@ -550,7 +550,7 @@ This release records the incidents, alerts and episodes that call for notificati
 | `notification.send.lag` | 直方图 | `ms` | `notification.channel`、`notification.schedule`、`notification.trigger.type`、`notification.custom_channel.id`、`notification.custom_channel.name` | 稍后发送的通知在到期后多久到达其提供商 |
 | `notification.delivery.count` | 计数器 | `1` | `notification.channel`、`notification.provider`、`notification.provider.config`、`notification.on_call_page`、`outcome` | 提供商接受的通知最终结果如何，以提供商的报告为准 |
 | `notification.delivery.duration` | 直方图 | `ms` | `notification.channel`、`notification.provider`、`notification.provider.config`、`notification.on_call_page`、`outcome` | 每条通知在提供商接受后多久结束 |
-| `oneuptime.on_call.policy_start.failure.count` | 计数器 | `1` | `on_call.page.role` | 新的事件、警报或片段本应呼叫、但无法启动的值班策略，因此没有人被呼叫 |
+| `oneuptime.on_call.policy_start.failure.count` | 计数器 | `1` | `on_call.page.role`, `notification.trigger.type` | 新的事件、警报或片段本应呼叫、但无法启动的值班策略，因此没有人被呼叫 |
 | `oneuptime.create_chain.unfinished_at_shutdown.count` | 计数器 | `1` | `notification.trigger.type` | 服务器停止时其规则、呼叫和渠道仍在运行的事件、警报和片段 |
 | `oneuptime.scheduled_maintenance.state_change.failure.count` | 计数器 | `1` | `scheduled_maintenance.state_change` | 无法按时开始或结束的维护事件；每个都会重试 |
 | `oncall_shift_reminders` | 计数器 | `1` | `oneuptime.oncall_shift_reminder.outcome` | 值班班次提醒和变更通知，按结果区分 |

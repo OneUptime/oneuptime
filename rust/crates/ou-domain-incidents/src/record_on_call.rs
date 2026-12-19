@@ -34,6 +34,7 @@ use crate::state::{
     RecordingNotificationDispatcher, SystemClock,
 };
 use chrono::{DateTime, Utc};
+use ou_runtime::app_metrics::notification::TriggerType;
 use serde_json::Value;
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
@@ -56,6 +57,16 @@ pub struct ScheduledRecordPolicies {
     pub observer_policy_ids: Vec<Uuid>,
     /// `OnCallDutyPolicyExecutionLog` IDs created by this call.
     pub execution_log_ids: Vec<Uuid>,
+}
+
+/// The kind of record a policy run pages about, as `notification.trigger.type` names it.
+fn trigger_type_of(kind: TriggeredRecordKind) -> TriggerType {
+    match kind {
+        TriggeredRecordKind::Incident => TriggerType::Incident,
+        TriggeredRecordKind::Alert => TriggerType::Alert,
+        TriggeredRecordKind::IncidentEpisode => TriggerType::IncidentEpisode,
+        TriggeredRecordKind::AlertEpisode => TriggerType::AlertEpisode,
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -559,8 +570,13 @@ async fn schedule_on_call_policies_for_record_with_clock(
                     "Failed to schedule on-call duty policy execution for record"
                 );
                 // A run that never started pages nobody: counted for OneUptime Health >
-                // Delivery and Admin Health (`OnCallPolicyStartFailures.report`).
+                // Delivery and Admin Health, and for whoever runs OneUptime
+                // (`OnCallPolicyStartFailures.report`).
                 ou_delivery_ledger::count_policy_run_not_started(Some(project_id.to_string()));
+                ou_runtime::app_metrics::notification::count_policy_start_failure(
+                    is_observer_page,
+                    Some(trigger_type_of(spec.kind)),
+                );
             }
         }
     }

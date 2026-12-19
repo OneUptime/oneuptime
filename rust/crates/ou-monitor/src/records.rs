@@ -1742,8 +1742,21 @@ impl MonitorRecords {
                 .await;
             if scheduled.is_err() {
                 // A run that never started pages nobody: counted for OneUptime Health >
-                // Delivery and Admin Health (`OnCallPolicyStartFailures.report`).
+                // Delivery and Admin Health, and for whoever runs OneUptime
+                // (`OnCallPolicyStartFailures.report`): a policy a record holds pages as
+                // responders.
                 ou_delivery_ledger::count_policy_run_not_started(Some(project_id.to_string()));
+                ou_runtime::app_metrics::notification::count_policy_start_failure(
+                    false,
+                    Some(match kind {
+                        RecordKind::Incident => {
+                            ou_runtime::app_metrics::notification::TriggerType::Incident
+                        }
+                        RecordKind::Alert => {
+                            ou_runtime::app_metrics::notification::TriggerType::Alert
+                        }
+                    }),
+                );
             }
             scheduled?;
         }
