@@ -4210,8 +4210,7 @@ pub(crate) const DS_AI_PROPOSAL: Unserved = data_security_route!(
 );
 
 /// `/data-security/:action`.
-static DATA_SECURITY_ACTIONS: [(&str, Unserved); 2] =
-    [("ai-input", DS_READ), ("audit-evidence", DS_READ_ISSUES)];
+static DATA_SECURITY_ACTIONS: [(&str, Unserved); 1] = [("audit-evidence", DS_READ_ISSUES)];
 
 /// `/data-security/audit-evidence/:action`.
 static AUDIT_EVIDENCE_ACTIONS: [(&str, Unserved); 2] =

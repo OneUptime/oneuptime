@@ -238,7 +238,7 @@ pub(super) async fn query_feature_flag_impact(
     )
     .await?;
     let names = service_names(read, &cohorts.service_ids()).await;
-    let compared = cohorts.compare(&names);
+    let compared = cohorts.compare(&names, 1.0);
 
     let mut comparisons = compared.comparisons;
     if only_regressions {
@@ -295,6 +295,7 @@ mod tests {
             provider_name: Some("LaunchDarkly".to_owned()),
             service_id: Some("d5555555-5555-4555-8555-555555555555".to_owned()),
             service_name: Some("checkout".to_owned()),
+            sensitivity_multiplier: 1.0,
         });
         let row = comparison_row(&comparison);
         assert_eq!(

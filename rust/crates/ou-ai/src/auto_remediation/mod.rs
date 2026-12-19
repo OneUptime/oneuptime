@@ -45,7 +45,12 @@
 //! - [`declared_code_change`]: a kubectl step a GitOps controller puts back, as the same change
 //!   in the code that declares its workload, and what a Code task is asked to make it with
 //!   (`DeclaredCodeChange`); the routes that ask for it are Code's
-//!   ([`crate::code_task`], `DeclaredCodeChanges`).
+//!   ([`crate::code_task`], `DeclaredCodeChanges`); [`lasting_fix`]: the same change asked of
+//!   Code by OneUptime on its own, or proposed on the fix's card, once its verification ended
+//!   (`GitOpsLastingFixTrigger`).
+//! - [`cloud_change_words`]: a cloud change in plain words (`CloudChangeWords`); a step that sets
+//!   a value of a cloud resource its code declares is asked for in that code too
+//!   ([`declared_code_change`]).
 //! - [`resource_type`]: the resources an AI agent gives OneUptime AI access to
 //!   (`AiResourceType`).
 //! - [`round_name`]: the name a round on a cluster or a resource carries
@@ -62,6 +67,7 @@ use ou_db_pg::workspace_messaging::WorkspaceMessaging;
 use ou_db_pg::PgService;
 use sqlx::PgPool;
 
+use crate::code_task::CodeTaskApiState;
 use crate::external_mcp::toolkit::ExternalMcpAccess;
 use crate::toolbox::ClickHouseQueryClient;
 
@@ -105,6 +111,7 @@ macro_rules! stored_names {
 pub mod agent_job;
 pub mod approval;
 pub mod approved_plan;
+pub mod cloud_change_words;
 pub mod cloud_dry_run;
 pub mod command_access;
 pub mod command_plan;
@@ -115,6 +122,7 @@ pub(crate) mod fix_run;
 pub mod git_ops;
 pub mod git_ops_inspector;
 pub mod git_ops_owner;
+pub mod lasting_fix;
 pub mod mcp_changes;
 pub mod mcp_compensation;
 pub mod mcp_fix_runner;
@@ -161,6 +169,10 @@ pub struct RemediationServices {
     /// What the projects' MCP servers are reached with: a fix of changes through them is made,
     /// and undone, through it. Without it, none is made or undone.
     pub external_mcp: Option<ExternalMcpAccess>,
+    /// Code, as OneUptime asks in it on its own: a kubectl fix a GitOps controller puts back gets
+    /// its lasting pull request through it ([`lasting_fix`]). Without it, none is opened or
+    /// proposed.
+    pub code: Option<Arc<CodeTaskApiState>>,
 }
 
 impl std::fmt::Debug for RemediationServices {
@@ -183,7 +195,15 @@ impl RemediationServices {
             clickhouse: None,
             server_products: None,
             external_mcp: None,
+            code: None,
         }
+    }
+
+    /// The same, asking in Code with `code`.
+    #[must_use]
+    pub fn with_code(mut self, code: Option<Arc<CodeTaskApiState>>) -> Self {
+        self.code = code;
+        self
     }
 
     /// The same, reaching the projects' MCP servers with `external_mcp`.

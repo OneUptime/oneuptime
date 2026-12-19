@@ -5,6 +5,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod ai_input;
 mod ai_proposals;
 mod alerts;
 mod bi;
