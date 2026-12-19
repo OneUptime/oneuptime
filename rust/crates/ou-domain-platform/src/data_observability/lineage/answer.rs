@@ -430,7 +430,11 @@ pub fn read_answer_tables(lineage: &TableLineage) -> HashMap<String, AnswerTable
             continue;
         };
         let is_upstream = node.side == Side::Upstream;
-        let nearer = if is_upstream { &nearer_up } else { &nearer_down };
+        let nearer = if is_upstream {
+            &nearer_up
+        } else {
+            &nearer_down
+        };
         let mut steps = usize::try_from(node.depth.unsigned_abs()).unwrap_or(usize::MAX);
         let mut through = Vec::new();
         if node.id != lineage.focus_node_id && nearer.contains_key(&node.id) {
@@ -554,7 +558,9 @@ fn name_tables(node_ids: &[&str], tables: &HashMap<String, AnswerTable>) -> (Vec
             .cmp(&a.has_problem)
             .then_with(|| compare_nearest(a, b))
     });
-    let untold = named.len().saturating_sub(MAX_DATA_LINEAGE_ANSWER_TABLES_NAMED);
+    let untold = named
+        .len()
+        .saturating_sub(MAX_DATA_LINEAGE_ANSWER_TABLES_NAMED);
     (
         named
             .into_iter()
@@ -576,7 +582,9 @@ pub fn build_lineage_answer(lineage: &TableLineage, limits: AnswerLimits) -> Lin
             .nodes
             .iter()
             .filter(|node| {
-                node.kind == NodeKind::Table && node.side == side && node.id != lineage.focus_node_id
+                node.kind == NodeKind::Table
+                    && node.side == side
+                    && node.id != lineage.focus_node_id
             })
             .filter_map(|node| tables.get(&node.id))
             .collect();
@@ -738,10 +746,14 @@ pub fn build_lineage_answer(lineage: &TableLineage, limits: AnswerLimits) -> Lin
             .and_then(LineageNode::data_pipeline_id)
             .map(str::to_string),
         name: focus.map(|node| node.name.clone()).unwrap_or_default(),
-        database: focus.filter(|_| !is_pipeline_focus).and_then(|node| match &node.detail {
-            NodeDetail::Table { database, .. } => database.clone().filter(|name| !name.is_empty()),
-            _ => None,
-        }),
+        database: focus
+            .filter(|_| !is_pipeline_focus)
+            .and_then(|node| match &node.detail {
+                NodeDetail::Table { database, .. } => {
+                    database.clone().filter(|name| !name.is_empty())
+                }
+                _ => None,
+            }),
         depth: lineage.depth,
         own: focus
             .filter(|_| !is_pipeline_focus)
@@ -764,7 +776,10 @@ fn describe_freshness(table: &AnswerTable) -> String {
         return "dropped from its database".to_string();
     }
     match table.freshness.as_str() {
-        "Late" => format!("late by {}", describe_duration(table.late_by_seconds as f64)),
+        "Late" => format!(
+            "late by {}",
+            describe_duration(table.late_by_seconds as f64)
+        ),
         "Fresh" => "fresh".to_string(),
         "Not Applicable" => "a view".to_string(),
         _ => "freshness not known yet".to_string(),
@@ -884,7 +899,11 @@ fn describe_side(
         return vec![if is_upstream {
             format!(
                 "Upstream: no watched table is seen {}.",
-                if is_pipeline { "read by it" } else { "feeding it" }
+                if is_pipeline {
+                    "read by it"
+                } else {
+                    "feeding it"
+                }
             )
         } else {
             format!(
@@ -1122,7 +1141,10 @@ pub async fn answer_about_lineage(
         found
     } else {
         let readable = desk.scope.readable_tables(desk.service, &found).await?;
-        found.into_iter().filter(|id| readable.contains(id)).collect()
+        found
+            .into_iter()
+            .filter(|id| readable.contains(id))
+            .collect()
     };
     let limits = if tables.len() > 1 {
         DATA_LINEAGE_ANSWER_LIMITS_FOR_SEVERAL
@@ -1150,7 +1172,11 @@ mod tests {
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-    async fn answer_of(graph: &MemoryGraph, focus: Uuid, depth: i64) -> Result<LineageAnswer, String> {
+    async fn answer_of(
+        graph: &MemoryGraph,
+        focus: Uuid,
+        depth: i64,
+    ) -> Result<LineageAnswer, String> {
         let asked = TableDrawing {
             depth,
             ..TableDrawing::default()
@@ -1208,7 +1234,11 @@ mod tests {
         loader.last_run_started_at = Some(hours_ago(5));
         loader.last_error_message = Some("token expired.".to_string());
         graph.writes(p(1), t(3), hours_ago(5));
-        graph.dashboard(crate::data_observability::lineage::memory::d(1), "Revenue", &[t(1), t(4)]);
+        graph.dashboard(
+            crate::data_observability::lineage::memory::d(1),
+            "Revenue",
+            &[t(1), t(4)],
+        );
         let answer = answer_of(&graph, t(1), 3).await?;
         assert_eq!(answer.name, "public.revenue");
         assert_eq!(answer.upstream.table_count, 2);
@@ -1220,7 +1250,10 @@ mod tests {
         assert_eq!(answer.downstream.problem_count, 2);
         assert_eq!(answer.loaders[0].tables, vec!["raw.orders".to_string()]);
         assert!(answer.dashboards[0].reads_the_table);
-        assert_eq!(answer.dashboards[0].tables, vec!["public.report".to_string()]);
+        assert_eq!(
+            answer.dashboards[0].tables,
+            vec!["public.report".to_string()]
+        );
         let words = format_lineage_answer(&answer, now());
         assert_eq!(
             words,
@@ -1239,7 +1272,10 @@ mod tests {
         );
         let told = answer.to_json(now());
         assert_eq!(told["self"]["table"], "public.revenue");
-        assert_eq!(told["upstream"]["problems"][0]["through"], json!(["public.orders"]));
+        assert_eq!(
+            told["upstream"]["problems"][0]["through"],
+            json!(["public.orders"])
+        );
         assert_eq!(told["answer"], json!(words));
         Ok(())
     }
@@ -1256,7 +1292,10 @@ mod tests {
         assert_eq!(answer.upstream.hidden_count, 1);
         let words = format_lineage_answer(&answer, now());
         assert!(words.ends_with("More lineage lies past what is told: 1 more table further up (further than 1 step, or past the 10 nearest to one table). Ask again with a depth of up to 5 to see further, or about one of these tables."), "{words}");
-        assert!(words.contains("Downstream: no watched table is seen built from it."), "{words}");
+        assert!(
+            words.contains("Downstream: no watched table is seen built from it."),
+            "{words}"
+        );
         Ok(())
     }
 }

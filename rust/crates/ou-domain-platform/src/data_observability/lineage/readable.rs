@@ -113,7 +113,11 @@ async fn readable_of<'a, F>(
 where
     F: FnOnce(Vec<Uuid>) -> futures::future::BoxFuture<'a, Result<HashSet<Uuid>, DbError>>,
 {
-    let others: Vec<Uuid> = ids.iter().copied().filter(|id| !named.contains(id)).collect();
+    let others: Vec<Uuid> = ids
+        .iter()
+        .copied()
+        .filter(|id| !named.contains(id))
+        .collect();
     let mut found = if others.is_empty() {
         HashSet::new()
     } else {
@@ -321,7 +325,10 @@ impl LineageReader for ScopedReader<'_> {
         if !self.cache.is_pipeline(Some(data_pipeline_id)) {
             return Ok(Vec::new());
         }
-        let rows = self.base.read_pipeline_edges(data_pipeline_id, limit).await?;
+        let rows = self
+            .base
+            .read_pipeline_edges(data_pipeline_id, limit)
+            .await?;
         self.cache.keep_rows(rows).await
     }
 
@@ -369,7 +376,9 @@ impl LineageReader for ScopedReader<'_> {
             Some(drawn) => Some(self.cache.tables_of(drawn).await?),
             None => None,
         };
-        self.base.read_dashboards(&ids, limit, drawn.as_deref()).await
+        self.base
+            .read_dashboards(&ids, limit, drawn.as_deref())
+            .await
     }
 
     async fn read_column_mappings(
@@ -392,13 +401,16 @@ impl LineageReader for ScopedReader<'_> {
             .iter()
             .copied()
             .filter(|pair| {
-                self.cache.is_table(Some(pair.upstream)) && self.cache.is_table(Some(pair.downstream))
+                self.cache.is_table(Some(pair.upstream))
+                    && self.cache.is_table(Some(pair.downstream))
             })
             .collect();
         if kept.is_empty() {
             return Ok(HashMap::new());
         }
-        self.base.read_column_mappings(&kept, data_pipeline_id).await
+        self.base
+            .read_column_mappings(&kept, data_pipeline_id)
+            .await
     }
 
     fn reads_column_order(&self) -> bool {

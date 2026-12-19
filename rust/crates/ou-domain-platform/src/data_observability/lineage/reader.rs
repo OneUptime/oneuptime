@@ -423,7 +423,13 @@ impl LineageReader for PgLineageReader<'_> {
             .collect::<HashSet<Uuid>>()
             .into_iter()
             .collect();
-        type Columns = (Uuid, Option<String>, Option<String>, Option<String>, Vec<Uuid>);
+        type Columns = (
+            Uuid,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Vec<Uuid>,
+        );
         let found: Vec<Columns> = sqlx::query_as(
             r#"SELECT d."_id", d."name", d."tool", d."url", ARRAY(
                  SELECT r."dataAssetId" FROM "DataDashboardDataAsset" r

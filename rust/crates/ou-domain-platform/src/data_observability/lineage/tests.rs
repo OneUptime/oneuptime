@@ -14,10 +14,9 @@ use crate::data_observability::lineage::memory::{
 use crate::data_observability::lineage::readable::{Readable, ScopedReader};
 use crate::data_observability::lineage::reader::{Direction, MAX_DATA_LINEAGE_EDGE_ROWS};
 use crate::data_observability::lineage::types::{
-    EdgeKind, LineageSource, NodeDetail, NodeKind, Side, TableLineage,
-    MAX_DATA_LINEAGE_DASHBOARDS, MAX_DATA_LINEAGE_DEPTH, MAX_DATA_LINEAGE_ERROR_LENGTH,
-    MAX_DATA_LINEAGE_NEIGHBORS, MAX_DATA_LINEAGE_PIPELINES_PER_TABLE,
-    MAX_DATA_LINEAGE_TABLES_PER_SIDE,
+    EdgeKind, LineageSource, NodeDetail, NodeKind, Side, TableLineage, MAX_DATA_LINEAGE_DASHBOARDS,
+    MAX_DATA_LINEAGE_DEPTH, MAX_DATA_LINEAGE_ERROR_LENGTH, MAX_DATA_LINEAGE_NEIGHBORS,
+    MAX_DATA_LINEAGE_PIPELINES_PER_TABLE, MAX_DATA_LINEAGE_TABLES_PER_SIDE,
 };
 use async_trait::async_trait;
 use ou_db_pg::DbError;
@@ -70,10 +69,7 @@ fn pipeline_node(id: Uuid) -> String {
 async fn a_table_that_is_not_the_projects_is_not_drawn_and_nothing_is_walked() -> TestResult {
     let mut graph = MemoryGraph::default();
     graph.table(t(2));
-    assert_eq!(
-        build_table(&graph, t(1), &drawing(3), now()).await?,
-        None
-    );
+    assert_eq!(build_table(&graph, t(1), &drawing(3), now()).await?, None);
     assert!(graph.edge_reads.lock().is_empty());
     Ok(())
 }
@@ -303,8 +299,8 @@ async fn a_cycle_through_the_table_keeps_the_table_it_meets_upstream() -> TestRe
 }
 
 #[tokio::test]
-async fn a_table_is_not_its_own_neighbour_and_a_gone_one_is_neither_drawn_nor_counted(
-) -> TestResult {
+async fn a_table_is_not_its_own_neighbour_and_a_gone_one_is_neither_drawn_nor_counted() -> TestResult
+{
     let mut graph = MemoryGraph::default();
     graph.table(t(1));
     graph.feeds(t(1), t(1)).source = Some(LineageSource::QueryHistory);
@@ -354,7 +350,10 @@ async fn neighbours_are_drawn_problems_first_then_still_there_then_seen_last() -
             } else {
                 graph.table(id);
             }
-            graph.tables.entry(id).and_modify(|table| table.is_dropped = dropped.contains(&index));
+            graph
+                .tables
+                .entry(id)
+                .and_modify(|table| table.is_dropped = dropped.contains(&index));
             graph.feeds(id, t(1)).last_seen_at = Some(hours_ago(i64::from(index) + 1));
         }
         graph
@@ -416,8 +415,8 @@ async fn a_table_left_out_by_one_is_drawn_when_another_reaches_it_with_both_edge
 }
 
 #[tokio::test]
-async fn a_side_holds_its_most_tables_and_more_rows_than_read_cut_the_drawing_short(
-) -> TestResult {
+async fn a_side_holds_its_most_tables_and_more_rows_than_read_cut_the_drawing_short() -> TestResult
+{
     let mut graph = MemoryGraph::default();
     graph.table(t(0));
     let mut next = 1;
@@ -472,8 +471,16 @@ async fn an_edge_is_every_row_between_two_tables_together() -> TestResult {
     for (pipeline, source, seen) in [
         (Some(p(1)), None, "2026-11-10T08:00:00.000Z"),
         (Some(p(2)), None, "2026-11-10T09:00:00.000Z"),
-        (None, Some(LineageSource::QueryHistory), "2026-11-10T11:00:00.000Z"),
-        (None, Some(LineageSource::ViewDefinition), "2026-11-10T10:00:00.000Z"),
+        (
+            None,
+            Some(LineageSource::QueryHistory),
+            "2026-11-10T11:00:00.000Z",
+        ),
+        (
+            None,
+            Some(LineageSource::ViewDefinition),
+            "2026-11-10T10:00:00.000Z",
+        ),
     ] {
         let row = graph.feeds(t(2), t(1));
         row.data_pipeline_id = pipeline;
@@ -530,7 +537,16 @@ async fn the_edges_come_in_one_order_whatever_order_the_rows_do() -> TestResult 
     for index in 1..=9 {
         graph.table(t(index));
     }
-    for (up, down) in [(2, 1), (3, 1), (4, 2), (5, 3), (1, 6), (1, 7), (6, 8), (7, 9)] {
+    for (up, down) in [
+        (2, 1),
+        (3, 1),
+        (4, 2),
+        (5, 3),
+        (1, 6),
+        (1, 7),
+        (6, 8),
+        (7, 9),
+    ] {
         graph.feeds(t(up), t(down));
     }
     let first = build(&graph, t(1), 3).await?;
@@ -596,7 +612,10 @@ async fn a_card_counts_what_it_does_not_draw_only_on_its_own_side() -> TestResul
     assert_eq!(card(&lineage, t(3))["hiddenUpstreamCount"], 0);
     assert_eq!(card(&lineage, t(3))["hiddenDownstreamCount"], 1);
     assert_eq!(
-        (lineage.hidden_upstream_total, lineage.hidden_downstream_total),
+        (
+            lineage.hidden_upstream_total,
+            lineage.hidden_downstream_total
+        ),
         (Some(1), Some(1))
     );
     Ok(())
@@ -613,7 +632,11 @@ async fn a_pipeline_writing_the_table_from_outside_is_drawn_before_it() -> TestR
     sync.job_namespace = Some("fivetran".to_string());
     sync.last_run_state = Some("FAIL".to_string());
     sync.last_error_message = Some("x".repeat(MAX_DATA_LINEAGE_ERROR_LENGTH + 50));
-    graph.writes(p(1), t(1), at("2026-11-10T07:00:00.000Z").unwrap_or_default());
+    graph.writes(
+        p(1),
+        t(1),
+        at("2026-11-10T07:00:00.000Z").unwrap_or_default(),
+    );
     let lineage = build(&graph, t(1), 3).await?;
     let sync = node_of(&lineage.nodes, &pipeline_node(p(1)))
         .map(|node| node.to_json())
@@ -658,13 +681,16 @@ async fn a_pipeline_building_from_a_watched_table_is_told_on_that_edge_not_drawn
     assert!(node_of(&lineage.nodes, &pipeline_node(p(1))).is_none());
     let kinds: Vec<EdgeKind> = lineage.edges.iter().map(|edge| edge.kind).collect();
     assert_eq!(kinds, vec![EdgeKind::Feeds]);
-    assert_eq!(lineage.edges[0].pipelines[0].data_pipeline_id, p(1).to_string());
+    assert_eq!(
+        lineage.edges[0].pipelines[0].data_pipeline_id,
+        p(1).to_string()
+    );
     Ok(())
 }
 
 #[tokio::test]
-async fn one_pipeline_writing_several_tables_is_one_card_before_the_first_it_writes(
-) -> TestResult {
+async fn one_pipeline_writing_several_tables_is_one_card_before_the_first_it_writes() -> TestResult
+{
     let mut graph = MemoryGraph::default();
     for index in 1..=3 {
         graph.table(t(index));
@@ -941,8 +967,8 @@ async fn a_pipeline_with_more_rows_than_are_read_says_its_drawing_was_cut_short(
 // ---- Columns ----------------------------------------------------------------------------
 
 #[tokio::test]
-async fn asked_with_columns_each_arrow_between_tables_carries_every_sources_together(
-) -> TestResult {
+async fn asked_with_columns_each_arrow_between_tables_carries_every_sources_together() -> TestResult
+{
     let mut graph = MemoryGraph::default();
     for index in 1..=3 {
         graph.table(t(index));
@@ -950,7 +976,12 @@ async fn asked_with_columns_each_arrow_between_tables_carries_every_sources_toge
     graph.feeds(t(2), t(1));
     graph.feeds(t(1), t(3));
     graph.columns(t(2), t(1), &[("id", "order_id"), ("total", "amount")], None);
-    graph.columns(t(2), t(1), &[("id", "order_id"), ("tax", "tax")], Some(p(9)));
+    graph.columns(
+        t(2),
+        t(1),
+        &[("id", "order_id"), ("tax", "tax")],
+        Some(p(9)),
+    );
     let asked = TableDrawing {
         depth: 3,
         with_columns: true,
@@ -988,7 +1019,12 @@ async fn a_pipelines_own_arrows_carry_the_columns_its_runs_moved() -> TestResult
     }
     graph.pipeline(p(1));
     graph.runs(p(1), &[t(1)], &[t(2), t(3)], hours_ago(1));
-    graph.columns(t(1), t(2), &[("id", "order_id"), ("total", "amount")], Some(p(1)));
+    graph.columns(
+        t(1),
+        t(2),
+        &[("id", "order_id"), ("total", "amount")],
+        Some(p(1)),
+    );
     // Another source's columns between the same tables are not on its arrows.
     graph.columns(t(1), t(2), &[("secret", "leak")], None);
     graph
@@ -1064,9 +1100,9 @@ async fn pressing_a_tables_count_draws_its_next_ten_problems_first_and_counts_th
         .nodes
         .iter()
         .filter_map(|node| {
-            node.data_asset_id().map(|id| {
-                json!({ "dataAssetId": id, "side": node.side.as_str(), "depth": node.depth })
-            })
+            node.data_asset_id().map(
+                |id| json!({ "dataAssetId": id, "side": node.side.as_str(), "depth": node.depth }),
+            )
         })
         .collect();
     assert_eq!(card(&lineage, t(1))["hiddenUpstreamCount"], 15);
@@ -1157,9 +1193,9 @@ async fn a_pipelines_own_card_draws_the_rest_of_what_it_reads() -> TestResult {
         .nodes
         .iter()
         .filter_map(|node| {
-            node.data_asset_id().map(|id| {
-                json!({ "dataAssetId": id, "side": node.side.as_str(), "depth": node.depth })
-            })
+            node.data_asset_id().map(
+                |id| json!({ "dataAssetId": id, "side": node.side.as_str(), "depth": node.depth }),
+            )
         })
         .collect();
     let request = expand_request(json!({
@@ -1338,7 +1374,11 @@ async fn a_limited_callers_request_to_draw_more_keeps_their_tables_alone() -> Te
     let kept = keep_readable_request(&request, &hr)
         .await?
         .ok_or("not theirs")?;
-    let kept_ids: Vec<Uuid> = kept.tables.iter().map(|table| table.data_asset_id).collect();
+    let kept_ids: Vec<Uuid> = kept
+        .tables
+        .iter()
+        .map(|table| table.data_asset_id)
+        .collect();
     assert_eq!(kept_ids, vec![t(2), t(1)]);
     // A drawing about a table they may not read, or a card of one pressed, is not theirs.
     let theirs_not = expand_request(json!({

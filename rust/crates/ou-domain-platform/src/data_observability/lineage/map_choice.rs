@@ -62,7 +62,9 @@ pub struct MapRequest {
 impl MapRequest {
     /// Whether it starts the map somewhere (`isFocusedDataLineageMapRequest`).
     pub fn is_focused(&self) -> bool {
-        self.data_store_id.is_some() || self.data_bi_connection_id.is_some() || self.search.is_some()
+        self.data_store_id.is_some()
+            || self.data_bi_connection_id.is_some()
+            || self.search.is_some()
     }
 }
 
@@ -92,21 +94,23 @@ pub fn read_map_request(body: &Value) -> Result<MapRequest, String> {
     };
     let data_store_id = id_of("dataStoreId", "Name the database by its ID.")?;
     let data_bi_connection_id = id_of("dataBiConnectionId", "Name the BI tool by its ID.")?;
-    let search = match fields.get("search") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(text)) => {
-            let words = js_trim(text);
-            if words.encode_utf16().count() > MAX_DATA_LINEAGE_MAP_SEARCH_LENGTH {
-                return Err(format!(
-                    "Search for at most {MAX_DATA_LINEAGE_MAP_SEARCH_LENGTH} characters."
-                ));
+    let search =
+        match fields.get("search") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(text)) => {
+                let words = js_trim(text);
+                if words.encode_utf16().count() > MAX_DATA_LINEAGE_MAP_SEARCH_LENGTH {
+                    return Err(format!(
+                        "Search for at most {MAX_DATA_LINEAGE_MAP_SEARCH_LENGTH} characters."
+                    ));
+                }
+                (!words.is_empty()).then(|| words.to_string())
             }
-            (!words.is_empty()).then(|| words.to_string())
-        }
-        Some(_) => {
-            return Err("Search for words: a table's name, or a pipeline's, a service's or a dashboard's.".to_string())
-        }
-    };
+            Some(_) => return Err(
+                "Search for words: a table's name, or a pipeline's, a service's or a dashboard's."
+                    .to_string(),
+            ),
+        };
     Ok(MapRequest {
         data_store_id,
         data_bi_connection_id,
@@ -422,7 +426,8 @@ pub fn choose_flows(
     choice.hidden_table_count = hidden.len();
     choice.data_asset_ids = tables.into_iter().collect();
     choice.data_pipeline_ids = pipelines.into_iter().collect();
-    choice.dashboard_room = MAX_DATA_LINEAGE_MAP_DASHBOARDS.min(max_nodes.saturating_sub(drawn.len()));
+    choice.dashboard_room =
+        MAX_DATA_LINEAGE_MAP_DASHBOARDS.min(max_nodes.saturating_sub(drawn.len()));
     choice.node_count = drawn.len();
     choice
 }
@@ -443,10 +448,8 @@ pub fn interleave_by_tool(rows: Vec<MapDashboardRow>) -> Vec<MapDashboardRow> {
     if keys.len() <= 1 {
         return rows;
     }
-    let groups: Vec<Vec<MapDashboardRow>> = keys
-        .iter()
-        .filter_map(|key| buckets.remove(key))
-        .collect();
+    let groups: Vec<Vec<MapDashboardRow>> =
+        keys.iter().filter_map(|key| buckets.remove(key)).collect();
     let mut result = Vec::with_capacity(total);
     let mut index = 0;
     while result.len() < total {
@@ -491,7 +494,10 @@ pub fn choose_bi_dashboards(
         .into_iter()
         .partition(|row| !row.data_asset_ids.is_empty());
     let (on_tables, upstream_only) = if balance_by_tool {
-        (interleave_by_tool(on_tables), interleave_by_tool(upstream_only))
+        (
+            interleave_by_tool(on_tables),
+            interleave_by_tool(upstream_only),
+        )
     } else {
         (on_tables, upstream_only)
     };
@@ -507,7 +513,11 @@ pub fn choose_bi_dashboards(
         if tables.is_empty() {
             continue;
         }
-        let needed: Vec<Uuid> = tables.iter().copied().filter(|id| !drawn.contains(id)).collect();
+        let needed: Vec<Uuid> = tables
+            .iter()
+            .copied()
+            .filter(|id| !drawn.contains(id))
+            .collect();
         let cost = i64::try_from(needed.len()).unwrap_or(i64::MAX) + 1;
         if dashboards_left <= 0 || cost > nodes_left {
             choice.is_truncated = true;
@@ -932,15 +942,39 @@ pub fn assemble_map(parts: MapParts<'_>) -> Value {
                         }),
                     );
                 }
-                map.add_edge("Reads", dataset_id, &node_id, Evidence::BiTool, None, None, &[]);
+                map.add_edge(
+                    "Reads",
+                    dataset_id,
+                    &node_id,
+                    Evidence::BiTool,
+                    None,
+                    None,
+                    &[],
+                );
                 for (source_id, source) in sources {
                     map.add_source(source_id, source);
-                    map.add_edge("Feeds", source_id, dataset_id, Evidence::BiTool, None, None, &[]);
+                    map.add_edge(
+                        "Feeds",
+                        source_id,
+                        dataset_id,
+                        Evidence::BiTool,
+                        None,
+                        None,
+                        &[],
+                    );
                 }
             }
             for (source_id, source) in &cards.sources {
                 map.add_source(source_id, source);
-                map.add_edge("Reads", source_id, &node_id, Evidence::BiTool, None, None, &[]);
+                map.add_edge(
+                    "Reads",
+                    source_id,
+                    &node_id,
+                    Evidence::BiTool,
+                    None,
+                    None,
+                    &[],
+                );
             }
         }
         if bi.is_truncated {
@@ -1001,7 +1035,12 @@ mod tests {
     use super::*;
     use crate::data_observability::lineage::memory::{hours_ago, now, p, t};
 
-    fn row(upstream: Option<Uuid>, downstream: Uuid, pipeline: Option<Uuid>, hours: i64) -> EdgeRow {
+    fn row(
+        upstream: Option<Uuid>,
+        downstream: Uuid,
+        pipeline: Option<Uuid>,
+        hours: i64,
+    ) -> EdgeRow {
         EdgeRow {
             upstream_data_asset_id: upstream,
             downstream_data_asset_id: downstream,
@@ -1040,10 +1079,22 @@ mod tests {
         );
         for (body, why) in [
             (json!([]), "Send the map's request as an object."),
-            (json!({ "dataStoreId": "x" }), "Name the database by its ID."),
-            (json!({ "dataBiConnectionId": 7 }), "Name the BI tool by its ID."),
-            (json!({ "search": 3 }), "Search for words: a table's name, or a pipeline's, a service's or a dashboard's."),
-            (json!({ "search": "x".repeat(101) }), "Search for at most 100 characters."),
+            (
+                json!({ "dataStoreId": "x" }),
+                "Name the database by its ID.",
+            ),
+            (
+                json!({ "dataBiConnectionId": 7 }),
+                "Name the BI tool by its ID.",
+            ),
+            (
+                json!({ "search": 3 }),
+                "Search for words: a table's name, or a pipeline's, a service's or a dashboard's.",
+            ),
+            (
+                json!({ "search": "x".repeat(101) }),
+                "Search for at most 100 characters.",
+            ),
         ] {
             assert_eq!(read_map_request(&body), Err(why.to_string()));
         }
@@ -1127,7 +1178,10 @@ mod tests {
                 again.source = Some(LineageSource::QueryHistory);
                 again
             }],
-            vec![usage(t(2), " Checkout ", false, 3), usage(t(9), "gone", false, 3)],
+            vec![
+                usage(t(2), " Checkout ", false, 3),
+                usage(t(9), "gone", false, 3),
+            ],
             400,
             false,
         );

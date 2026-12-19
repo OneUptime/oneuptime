@@ -17,17 +17,17 @@
 use crate::data_observability::asset_facts::{data_asset_freshness, Freshness};
 use crate::data_observability::js::clamp_utf16;
 use crate::data_observability::lineage::columns::{
-    compare_js, merge_column_mappings, mappings_json, ColumnMapping,
+    compare_js, mappings_json, merge_column_mappings, ColumnMapping,
 };
 use crate::data_observability::lineage::expand::{read_card_id, CardKind, ExpandRequest};
 use crate::data_observability::lineage::reader::{
     Direction, LineageReader, PipelineRow, TablePair, TableRow, MAX_DATA_LINEAGE_EDGE_ROWS,
 };
 use crate::data_observability::lineage::types::{
-    clamp_depth, dashboard_node_id, edge_id, is_failed_run_state, pipeline_node_id,
-    table_node_id, EdgeKind, EdgePipeline, LineageEdge, LineageExpansion, LineageNode,
-    LineageSource, NodeDetail, NodeKind, Side, TableLineage, MAX_DATA_LINEAGE_COLUMN_MAPPINGS,
-    MAX_DATA_LINEAGE_DASHBOARDS, MAX_DATA_LINEAGE_ERROR_LENGTH, MAX_DATA_LINEAGE_NEIGHBORS,
+    clamp_depth, dashboard_node_id, edge_id, is_failed_run_state, pipeline_node_id, table_node_id,
+    EdgeKind, EdgePipeline, LineageEdge, LineageExpansion, LineageNode, LineageSource, NodeDetail,
+    NodeKind, Side, TableLineage, MAX_DATA_LINEAGE_COLUMN_MAPPINGS, MAX_DATA_LINEAGE_DASHBOARDS,
+    MAX_DATA_LINEAGE_ERROR_LENGTH, MAX_DATA_LINEAGE_NEIGHBORS,
     MAX_DATA_LINEAGE_PIPELINES_PER_TABLE, MAX_DATA_LINEAGE_TABLES_PER_SIDE,
 };
 use chrono::{DateTime, Utc};
@@ -523,7 +523,9 @@ impl<'r> Walk<'r> {
                     // A writes row: the pipeline writes this table, whatever it reads.
                     if let Some(pipeline) = row.data_pipeline_id {
                         let writers = self.state.writers.entry(parent).or_default();
-                        let known = writers.get(&pipeline).and_then(|writer| writer.last_seen_at);
+                        let known = writers
+                            .get(&pipeline)
+                            .and_then(|writer| writer.last_seen_at);
                         writers.insert(
                             pipeline,
                             Writer {
@@ -1269,8 +1271,15 @@ pub async fn build_table(
     let pins = &asked.pins.data_asset_ids;
     walk.walk(Direction::Upstream, vec![focus], 1, upstream_depth, 0, pins)
         .await?;
-    walk.walk(Direction::Downstream, vec![focus], 1, downstream_depth, 0, pins)
-        .await?;
+    walk.walk(
+        Direction::Downstream,
+        vec![focus],
+        1,
+        downstream_depth,
+        0,
+        pins,
+    )
+    .await?;
     let mut lineage = walk
         .finish(
             table_node_id(&focus.to_string()),
@@ -1374,22 +1383,21 @@ pub async fn build_pipeline(
     // A table it reads, or writes, past the most its card draws can be drawn all the same,
     // reached through another table - or round a circle, on the other side: it is joined to the
     // pipeline, and its card no longer counts it.
-    let mut hidden_of = |seen: &Ordered<Uuid, Option<DateTime<Utc>>>,
-                         chosen: &[Uuid],
-                         is_read: bool| {
-        let mut hidden = HashSet::new();
-        for (id, last_seen_at) in seen.iter() {
-            if chosen.contains(id) || !walk.state.tables.contains_key(id) {
-                continue;
+    let mut hidden_of =
+        |seen: &Ordered<Uuid, Option<DateTime<Utc>>>, chosen: &[Uuid], is_read: bool| {
+            let mut hidden = HashSet::new();
+            for (id, last_seen_at) in seen.iter() {
+                if chosen.contains(id) || !walk.state.tables.contains_key(id) {
+                    continue;
+                }
+                if !walk.state.placed.contains(id) {
+                    hidden.insert(*id);
+                    continue;
+                }
+                focus_edges.push(pipeline_table_edge(&focus, *id, is_read, *last_seen_at));
             }
-            if !walk.state.placed.contains(id) {
-                hidden.insert(*id);
-                continue;
-            }
-            focus_edges.push(pipeline_table_edge(&focus, *id, is_read, *last_seen_at));
-        }
-        hidden
-    };
+            hidden
+        };
     let hidden_reads = hidden_of(&tables.read, &reads, true);
     let hidden_writes = hidden_of(&tables.written, &writes, false);
     let mut focus_node = pipeline_node(&focus, Side::Focus, 0);
@@ -1461,7 +1469,11 @@ async fn add_pipeline_columns(
     }
     let mut found: HashMap<TablePair, Vec<ColumnMapping>> = HashMap::new();
     for chunk in pairs.chunks(COLUMN_READ_CHUNK) {
-        found.extend(reader.read_column_mappings(chunk, Some(pipeline_id)).await?);
+        found.extend(
+            reader
+                .read_column_mappings(chunk, Some(pipeline_id))
+                .await?,
+        );
     }
 
     // What each arrow into it carries, and the columns written to each table.
@@ -1633,7 +1645,12 @@ pub async fn build_expansion(
         // drawn is joined to it already.
         for id in &chosen {
             let last_seen_at = seen.get(id).copied().flatten();
-            own_edges.push(pipeline_table_edge(&pipeline, *id, is_upstream, last_seen_at));
+            own_edges.push(pipeline_table_edge(
+                &pipeline,
+                *id,
+                is_upstream,
+                last_seen_at,
+            ));
         }
         // What lies beyond the tables drawn now, counted.
         let placed = placed_on_side + chosen.len();
@@ -1749,7 +1766,12 @@ pub async fn build_expansion(
         Some(&is_new),
     );
     let hidden_dashboard_count = walk
-        .add_expansion_dashboards(&new_ids, &request.data_dashboard_ids, &mut nodes, &mut edges)
+        .add_expansion_dashboards(
+            &new_ids,
+            &request.data_dashboard_ids,
+            &mut nodes,
+            &mut edges,
+        )
         .await?;
     if request.with_columns {
         let depths: HashMap<String, i64> = walk

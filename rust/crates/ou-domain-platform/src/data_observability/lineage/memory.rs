@@ -148,7 +148,13 @@ impl MemoryGraph {
 
     /// A run of a pipeline, as OpenLineage ingest records it: for each table it wrote, a writes
     /// row, and a row from each table it read.
-    pub(crate) fn runs(&mut self, pipeline: Uuid, reads: &[Uuid], writes: &[Uuid], at: DateTime<Utc>) {
+    pub(crate) fn runs(
+        &mut self,
+        pipeline: Uuid,
+        reads: &[Uuid],
+        writes: &[Uuid],
+        at: DateTime<Utc>,
+    ) {
         for output in writes {
             self.writes(pipeline, *output, at);
             for input in reads.iter().filter(|input| *input != output) {
@@ -197,7 +203,9 @@ impl MemoryGraph {
     fn pad(&self, rows: Vec<EdgeRow>, limit: usize) -> Vec<EdgeRow> {
         if self.overflow && !rows.is_empty() {
             // As many as were asked for: the database had more.
-            return (0..limit).map(|index| rows[index % rows.len()].clone()).collect();
+            return (0..limit)
+                .map(|index| rows[index % rows.len()].clone())
+                .collect();
         }
         rows.into_iter().take(limit).collect()
     }

@@ -14,9 +14,11 @@
 //! its reader may read: a row naming a table or pipeline they may not read is left out, so they
 //! are never told of one - not by name, and not in how many tables the map left out.
 
+use crate::data_observability::attention::find;
 use crate::data_observability::bi_lineage::{
     is_bi_tool_off_tables, read_bi_lineage_summary, read_dashboard_upstream, DashboardUpstream,
 };
+use crate::data_observability::js::opt_to_ms;
 use crate::data_observability::lineage::columns::ColumnMapping;
 use crate::data_observability::lineage::map_choice::{
     assemble_map, choose_bi_dashboards, choose_flows, BiChoice, MapDashboardRow, MapParts,
@@ -33,8 +35,6 @@ use crate::data_observability::lineage::reader::{
 use crate::data_observability::lineage::types::LineageSource;
 use crate::data_observability::lineage::LineageDesk;
 use crate::data_observability::read_scope::{any_of, db, query, row};
-use crate::data_observability::attention::find;
-use crate::data_observability::js::opt_to_ms;
 use crate::data_observability::stores::{compare_names, text_or_none};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -66,8 +66,10 @@ pub trait FlowReader: Send + Sync {
     /// Services reading and writing tables, the newest first.
     async fn read_usages(&self, limit: usize) -> Result<Vec<UsageRow>, DbError>;
     /// The BI dashboards to draw in the room the flows leave; none from a reader that has none.
-    async fn read_bi_dashboards(&self, limit: usize)
-        -> Result<Option<Vec<MapDashboardRow>>, DbError>;
+    async fn read_bi_dashboards(
+        &self,
+        limit: usize,
+    ) -> Result<Option<Vec<MapDashboardRow>>, DbError>;
     /// The dashboards a search names, the closest first; none from a reader that has none.
     async fn read_named_dashboards(
         &self,
@@ -134,7 +136,8 @@ fn usage_row((_, table, service, name, kind, operations, seen): UsageColumns) ->
 }
 
 const LINEAGE_COLUMNS: &str = r#""_id", "upstreamDataAssetId", "downstreamDataAssetId", "dataPipelineId", "source", "lastSeenAt""#;
-const USAGE_COLUMNS: &str = r#""_id", "dataAssetId", "serviceId", "serviceName", "accessKind", "operations", "lastSeenAt""#;
+const USAGE_COLUMNS: &str =
+    r#""_id", "dataAssetId", "serviceId", "serviceName", "accessKind", "operations", "lastSeenAt""#;
 
 /// A BI dashboard as the map draws it, with what orders it.
 struct BiDashboard {
@@ -162,7 +165,8 @@ const BI_DASHBOARD_COLUMNS: &str = r#"d."_id", d."name", d."tool", d."url", d."u
           WHERE r."dataDashboardId" = d."_id" ORDER BY r."dataAssetId") AS "tables""#;
 
 /// Those on the most watched tables first, then the most viewed, then by name.
-const BI_DASHBOARD_ORDER: &str = r#"d."tableCount" DESC, d."viewCount" DESC, d."name" ASC, d."_id" ASC"#;
+const BI_DASHBOARD_ORDER: &str =
+    r#"d."tableCount" DESC, d."viewCount" DESC, d."name" ASC, d."_id" ASC"#;
 
 fn bi_dashboard((id, name, tool, url, upstream, tables, views, assets): BiColumns) -> BiDashboard {
     BiDashboard {
@@ -260,7 +264,9 @@ impl FlowReader for DatabaseFlows<'_> {
         };
         if connections.len() <= 1 {
             let found = read(None, limit).await?;
-            return Ok(Some(found.into_iter().map(|dashboard| dashboard.row).collect()));
+            return Ok(Some(
+                found.into_iter().map(|dashboard| dashboard.row).collect(),
+            ));
         }
         // Several BI tools: a fair slice of each, so one high-volume tool cannot fill the whole
         // read and starve the others.
@@ -623,7 +629,9 @@ pub async fn build_map(
     let lineage_read = flows
         .read_lineage(MAX_DATA_LINEAGE_MAP_LINEAGE_ROWS + 1)
         .await?;
-    let usages_read = flows.read_usages(MAX_DATA_LINEAGE_MAP_USAGE_ROWS + 1).await?;
+    let usages_read = flows
+        .read_usages(MAX_DATA_LINEAGE_MAP_USAGE_ROWS + 1)
+        .await?;
     let had_more_rows = lineage_read.len() > MAX_DATA_LINEAGE_MAP_LINEAGE_ROWS
         || usages_read.len() > MAX_DATA_LINEAGE_MAP_USAGE_ROWS
         || is_focus_truncated;
@@ -697,10 +705,8 @@ pub async fn build_map(
 
     // Then the BI dashboards no flow draws, in the room left.
     let on_flows = flow_dashboard_room.min(i64::try_from(flow_dashboards.len()).unwrap_or(0));
-    let node_room = max_nodes
-        - node_count
-        - i64::try_from(named.node_count).unwrap_or(i64::MAX)
-        - on_flows;
+    let node_room =
+        max_nodes - node_count - i64::try_from(named.node_count).unwrap_or(i64::MAX) - on_flows;
     let bi_room = flow_dashboard_room - on_flows;
     let bi_rows = if node_room > 0 && bi_room > 0 {
         flows
@@ -973,10 +979,11 @@ impl LineageDesk<'_> {
             .dashboards_named_by(search, data_bi_connection_id)
             .await?;
         let mut tables: Vec<Uuid> = Vec::new();
-        for id in usages
-            .into_iter()
-            .chain(dashboards.iter().flat_map(|row| row.data_asset_ids.iter().copied()))
-        {
+        for id in usages.into_iter().chain(
+            dashboards
+                .iter()
+                .flat_map(|row| row.data_asset_ids.iter().copied()),
+        ) {
             if !tables.contains(&id) {
                 tables.push(id);
             }
@@ -996,7 +1003,10 @@ impl LineageDesk<'_> {
             .map(|row| row.data_dashboard_id)
             .collect();
         Ok((
-            tables.into_iter().filter(|id| readable.contains(id)).collect(),
+            tables
+                .into_iter()
+                .filter(|id| readable.contains(id))
+                .collect(),
             pipelines,
             dashboards,
         ))
@@ -1079,7 +1089,10 @@ impl LineageDesk<'_> {
             ..MapFocus::default()
         };
         let mut raw: Vec<Uuid> = Vec::new();
-        for (_, tables) in dashboards.iter().take(MAX_DATA_LINEAGE_MAP_BI_DASHBOARD_ROWS) {
+        for (_, tables) in dashboards
+            .iter()
+            .take(MAX_DATA_LINEAGE_MAP_BI_DASHBOARD_ROWS)
+        {
             for id in tables {
                 if !raw.contains(id) {
                     raw.push(*id);

@@ -75,7 +75,9 @@ impl BiSource {
 
     /// Whether it is a database OneUptime could watch: one it names an engine of.
     pub fn is_database(&self) -> bool {
-        self.engine.as_deref().is_some_and(|engine| !engine.is_empty())
+        self.engine
+            .as_deref()
+            .is_some_and(|engine| !engine.is_empty())
     }
 }
 

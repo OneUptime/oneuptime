@@ -19,16 +19,18 @@ use crate::data_observability::lineage::columns::compare_js;
 use crate::data_observability::lineage::graph::{
     build_pipeline, build_table, read_pipeline_tables, Ordered, Pins, PipelineTables, TableDrawing,
 };
-use crate::data_observability::lineage::reader::{Direction, LineageReader, MAX_DATA_LINEAGE_EDGE_ROWS};
+use crate::data_observability::lineage::reader::{
+    Direction, LineageReader, MAX_DATA_LINEAGE_EDGE_ROWS,
+};
 use crate::data_observability::lineage::types::{
     pipeline_node_id, table_node_id, LineageHighlight, NodeDetail, NodeKind, TableLineage,
     DEFAULT_DATA_LINEAGE_DEPTH, DEFAULT_DATA_PIPELINE_LINEAGE_DEPTH, MAX_DATA_LINEAGE_DEPTH,
 };
 use crate::data_observability::read_scope::{db, query, row, table};
+use crate::security_event_alerting::{unresolved_state_ids, SecurityRecordKind};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_db_pg::record_privacy::{service_narrowing, ServiceRequest, ALERT};
-use crate::security_event_alerting::{unresolved_state_ids, SecurityRecordKind};
 use ou_db_pg::{CountBy, DbError, FindBy, InteractionProps, PgService};
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -172,7 +174,10 @@ impl AlertLineageAnswer {
 fn target_key_of(row: &AlertRow) -> Option<String> {
     row.data_asset_id
         .map(|id| table_node_id(&id.to_string()))
-        .or_else(|| row.data_pipeline_id.map(|id| pipeline_node_id(&id.to_string())))
+        .or_else(|| {
+            row.data_pipeline_id
+                .map(|id| pipeline_node_id(&id.to_string()))
+        })
 }
 
 /// The fewest steps from the tables a drawing sets out from to each table and pipeline sought,
@@ -245,9 +250,15 @@ pub async fn find_ways(
         let mut writers: HashMap<Uuid, Uuid> = HashMap::new();
         for row in rows {
             let (near, far) = if is_upstream {
-                (Some(row.downstream_data_asset_id), row.upstream_data_asset_id)
+                (
+                    Some(row.downstream_data_asset_id),
+                    row.upstream_data_asset_id,
+                )
             } else {
-                (row.upstream_data_asset_id, Some(row.downstream_data_asset_id))
+                (
+                    row.upstream_data_asset_id,
+                    Some(row.downstream_data_asset_id),
+                )
             };
             let Some(near) = near.filter(|near| in_frontier.contains(near)) else {
                 continue;
@@ -569,20 +580,39 @@ pub async fn build_alert_lineage(
         if let Some(table) = focus_table {
             return (vec![table], 0);
         }
-        let tables: Option<&Ordered<Uuid, Option<DateTime<Utc>>>> = pipeline_tables
-            .as_ref()
-            .map(|tables| if is_upstream { &tables.read } else { &tables.written });
+        let tables: Option<&Ordered<Uuid, Option<DateTime<Utc>>>> =
+            pipeline_tables.as_ref().map(|tables| {
+                if is_upstream {
+                    &tables.read
+                } else {
+                    &tables.written
+                }
+            });
         (
-            tables.map(|tables| tables.keys().copied().collect()).unwrap_or_default(),
+            tables
+                .map(|tables| tables.keys().copied().collect())
+                .unwrap_or_default(),
             1,
         )
     };
     let (up_start, up_step) = start_of(true);
-    let upstream_ways = find_ways(reader, Direction::Upstream, &up_start, up_step, &upstream_targets).await?;
+    let upstream_ways = find_ways(
+        reader,
+        Direction::Upstream,
+        &up_start,
+        up_step,
+        &upstream_targets,
+    )
+    .await?;
     let (down_start, down_step) = start_of(false);
-    let downstream_ways =
-        find_ways(reader, Direction::Downstream, &down_start, down_step, &downstream_targets)
-            .await?;
+    let downstream_ways = find_ways(
+        reader,
+        Direction::Downstream,
+        &down_start,
+        down_step,
+        &downstream_targets,
+    )
+    .await?;
     let mut sought: Vec<Sought> = Vec::new();
     for (key, way) in upstream_ways {
         sought.push(Sought {
@@ -616,7 +646,8 @@ pub async fn build_alert_lineage(
         } else {
             downstream_depth = downstream_depth.max(steps);
         }
-        pins.data_asset_ids.extend(entry.way.data_asset_ids.iter().copied());
+        pins.data_asset_ids
+            .extend(entry.way.data_asset_ids.iter().copied());
         pins.data_asset_ids.extend(entry.way.via_data_asset_id);
         if entry.way.end == WayEnd::Writer {
             pins.data_pipeline_ids.extend(entry.way.data_pipeline_id);
@@ -806,8 +837,7 @@ impl AlertRowReader for PgAlertRows<'_> {
         Ok(check.and_then(|(check_type, column)| {
             let column = js_trim(column.as_deref().unwrap_or_default()).to_string();
             let check_type = check_type.unwrap_or_default();
-            (!column.is_empty()
-                && (is_column_check_type(&check_type) || check_type == "dbt Test"))
+            (!column.is_empty() && (is_column_check_type(&check_type) || check_type == "dbt Test"))
                 .then_some(column)
         }))
     }
@@ -861,7 +891,8 @@ pub async fn read_alert_lineage(
         // Only the tables and pipelines its reader may read: an alert whose own table they may
         // not read draws nothing, and no way to a cause or a consequence goes through one.
         let readable = desk.readable();
-        let scoped = crate::data_observability::lineage::readable::ScopedReader::new(&base, &readable);
+        let scoped =
+            crate::data_observability::lineage::readable::ScopedReader::new(&base, &readable);
         build_alert_lineage(&alerts, &scoped, alert_id, now).await?
     };
     let Some(mut answer) = answer else {
@@ -1014,8 +1045,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn no_answer_for_an_alert_its_reader_may_not_see_or_whose_cause_they_may_not() -> TestResult
-    {
+    async fn no_answer_for_an_alert_its_reader_may_not_see_or_whose_cause_they_may_not(
+    ) -> TestResult {
         let mut graph = MemoryGraph::default();
         graph.table(t(0));
         let mut alerts = MemoryAlerts::default();
@@ -1064,7 +1095,10 @@ mod tests {
         alerts.on_table(a(0), 0, Some(a(1)));
         let answer = answer_for(&graph, &alerts).await?.ok_or("no answer")?;
         assert!(answer.has_cause && answer.is_cause_drawn);
-        let mut edges = vec![edge_id(&answer, &tn(1), &tn(0)), edge_id(&answer, &tn(2), &tn(1))];
+        let mut edges = vec![
+            edge_id(&answer, &tn(1), &tn(0)),
+            edge_id(&answer, &tn(2), &tn(1)),
+        ];
         edges.sort();
         assert_eq!(
             highlight_of(&answer),
@@ -1161,7 +1195,9 @@ mod tests {
         let highlight = highlight_of(&answer);
         assert_eq!(highlight.cause_node_ids, vec![pn(1)]);
         assert_eq!(highlight.node_ids, vec![tn(0), tn(1), pn(1)]);
-        assert!(highlight.edge_ids.contains(&edge_id(&answer, &pn(1), &tn(1))));
+        assert!(highlight
+            .edge_ids
+            .contains(&edge_id(&answer, &pn(1), &tn(1))));
 
         // Moving data into the table: every arrow it moves data along, named as the cause.
         let mut graph = MemoryGraph::default();

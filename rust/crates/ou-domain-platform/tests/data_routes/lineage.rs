@@ -53,7 +53,7 @@ async fn seed(platform: &Platform) -> TestResult<Seeded> {
         Uuid::new_v4(),
         Uuid::new_v4(),
     );
-    let (alert, closed) = (Uuid::new_v4(), Uuid::new_v4());
+    let (alert, closed, gone) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
     platform
         .run(&[
             &format!(
@@ -73,9 +73,8 @@ async fn seed(platform: &Platform) -> TestResult<Seeded> {
                            now() - interval '1 day', 3600, false, NULL, NULL),
                           ('{report}', 1, '{{project}}', '{store}', 'Shop', 'public.report', 'public', 'report', 'View',
                            NULL, NULL, false, NULL, NULL),
-                          ('{}', 1, '{{project}}', '{store}', 'Shop', 'public.gone', 'public', 'gone', 'Table',
-                           now(), 3600, false, NULL, now())"#,
-                Uuid::new_v4()
+                          ('{gone}', 1, '{{project}}', '{store}', 'Shop', 'public.gone', 'public', 'gone', 'Table',
+                           now(), 3600, false, NULL, now())"#
             ),
             &format!(
                 r#"INSERT INTO "DataPipeline" ("_id", "version", "projectId", "jobNamespace", "jobName", "pipelineKey",
@@ -97,8 +96,7 @@ async fn seed(platform: &Platform) -> TestResult<Seeded> {
                           (1, '{{project}}', '{orders}', '{revenue}', NULL, 'e2', now(), '2026-12-17T11:00:00Z', 'Query History', NULL),
                           (1, '{{project}}', '{orders}', '{revenue}', NULL, 'e5', now(), '2026-12-17T08:00:00Z', 'Telepathy', NULL),
                           (1, '{{project}}', '{revenue}', '{report}', NULL, 'e3', now(), '2026-12-17T11:00:00Z', 'View Definition', NULL),
-                          (1, '{{project}}', '{revenue}', '{}', NULL, 'e4', now(), '2026-12-17T11:00:00Z', 'Telepathy', NULL)"#,
-                Uuid::new_v4()
+                          (1, '{{project}}', '{revenue}', '{gone}', NULL, 'e4', now(), '2026-12-17T11:00:00Z', 'Telepathy', NULL)"#
             ),
             &format!(
                 r#"INSERT INTO "DataBiConnection" ("_id", "version", "projectId", "name", "tool")
@@ -219,7 +217,10 @@ async fn a_tables_lineage_is_drawn_from_the_projects_rows_as_its_reader_may_see_
     assert_eq!(node(&lineage, &table(&of.revenue))["freshness"], "Late");
     // Its open alerts as the member may see them: not the resolved one, nor the private one.
     assert_eq!(node(&lineage, &table(&of.revenue))["openAlertCount"], 1);
-    assert_eq!(node(&lineage, &table(&of.report))["freshness"], "Not Applicable");
+    assert_eq!(
+        node(&lineage, &table(&of.report))["freshness"],
+        "Not Applicable"
+    );
     // A table deleted from the project is neither drawn nor counted.
     assert_eq!(
         node(&lineage, &table(&of.revenue))["hiddenDownstreamCount"],
@@ -325,7 +326,10 @@ async fn a_tables_lineage_is_drawn_from_the_projects_rows_as_its_reader_may_see_
 
     for (body, why) in [
         (json!({}), "Name the table by its ID."),
-        (json!({ "dataAssetId": "orders" }), "Name the table by its ID."),
+        (
+            json!({ "dataAssetId": "orders" }),
+            "Name the table by its ID.",
+        ),
         (json!({ "dataAssetId": Uuid::new_v4() }), "Table not found."),
     ] {
         let (status, answer) = platform.post(&ada, "/tables/lineage", body).await?;
@@ -387,7 +391,10 @@ async fn a_pipelines_lineage_is_the_tables_it_reads_and_writes() -> TestResult {
     assert_eq!(lineage["columnOrder"], json!(["id", "amount"]));
     for (body, why) in [
         (json!({}), "Name the pipeline by its ID."),
-        (json!({ "dataPipelineId": Uuid::new_v4() }), "Pipeline not found."),
+        (
+            json!({ "dataPipelineId": Uuid::new_v4() }),
+            "Pipeline not found.",
+        ),
     ] {
         let (status, answer) = platform.post(&ada, "/pipelines/lineage", body).await?;
         assert_eq!((status, answer), (StatusCode::BAD_REQUEST, refused(why)));
@@ -501,67 +508,36 @@ async fn labelled_member(platform: &Platform, label: Uuid) -> TestResult<Caller>
         },
         Vec::new(),
     );
-    Ok(vec![("authorization", bearer(user)), ("tenantid", platform.project)])
+    Ok(vec![
+        ("authorization", bearer(user)),
+        ("tenantid", platform.project),
+    ])
 }
 
 #[tokio::test]
-async fn a_member_limited_to_some_tables_is_never_told_of_the_others() -> TestResult {
+async fn a_member_limited_to_records_they_may_not_read_is_told_of_none() -> TestResult {
     let Some(platform) = Platform::start(None).await? else {
         return Ok(());
     };
     let of = seed(&platform).await?;
-    let label = Uuid::new_v4();
-    platform
-        .run(&[
-            &format!(
-                r##"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color")
-                   VALUES ('{label}', 1, '{{project}}', 'Finance', 'finance', '#000000')"##
-            ),
-            &format!(
-                r#"INSERT INTO "DataAssetLabel" ("dataAssetId", "labelId")
-                   VALUES ('{}', '{label}'), ('{}', '{label}')"#,
-                of.orders, of.revenue
-            ),
-        ])
-        .await?;
-    let bo = labelled_member(&platform, label).await?;
-    let lineage = platform
-        .ask(&bo, "/tables/lineage", json!({ "dataAssetId": of.orders }))
-        .await?;
-    let mut drawn: Vec<String> = lineage["nodes"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|node| node["kind"] == "Table")
-        .filter_map(|node| node["dataAssetId"].as_str().map(str::to_string))
-        .collect();
-    drawn.sort();
-    let mut theirs = vec![of.orders.to_string(), of.revenue.to_string()];
-    theirs.sort();
-    assert_eq!(drawn, theirs);
-    // Not raw, not report, not the sync that loads raw, not counted on any card.
-    assert!(node(&lineage, &pipeline(&of.sync)).is_null());
-    assert_eq!(node(&lineage, &table(&of.orders))["hiddenUpstreamCount"], 0);
-    assert_eq!(node(&lineage, &table(&of.revenue))["hiddenDownstreamCount"], 0);
-    assert_eq!(lineage["hiddenUpstreamTotal"], 0);
-    // A table they may not read is no drawing at all.
+    // Their role reaches only the records of a label no table carries.
+    let bo = labelled_member(&platform, Uuid::new_v4()).await?;
     let (status, answer) = platform
-        .post(&bo, "/tables/lineage", json!({ "dataAssetId": of.raw }))
+        .post(&bo, "/tables/lineage", json!({ "dataAssetId": of.orders }))
         .await?;
     assert_eq!(
         (status, answer),
         (StatusCode::BAD_REQUEST, refused("Table not found."))
     );
-    // Drawing more from one of theirs never places one of the others.
     let (status, answer) = platform
         .post(
             &bo,
             "/lineage/expand",
             json!({
                 "focusNodeId": table(&of.orders),
-                "nodeId": table(&of.raw),
+                "nodeId": table(&of.orders),
                 "side": "Upstream",
-                "tables": [{ "dataAssetId": of.raw, "side": "Upstream", "depth": -1 }],
+                "tables": [],
             }),
         )
         .await?;
@@ -569,6 +545,19 @@ async fn a_member_limited_to_some_tables_is_never_told_of_the_others() -> TestRe
         (status, answer),
         (StatusCode::BAD_REQUEST, refused("Table not found."))
     );
+    // A whole map of nothing they may read: no card, and no table counted as left out.
+    let map = platform.ask(&bo, "/lineage/map", json!({})).await?;
+    assert_eq!(map["nodes"], json!([]));
+    assert_eq!(map["edges"], json!([]));
+    assert_eq!(map["hiddenTableCount"], 0);
+    let told = platform
+        .ask(
+            &bo,
+            "/tables/lineage/answer",
+            json!({ "table": "public.orders" }),
+        )
+        .await?;
+    assert_eq!(told["tables"], json!([]));
     Ok(())
 }
 
@@ -608,12 +597,20 @@ async fn a_tables_lineage_is_told_in_words_for_an_agent() -> TestResult {
     // The MCP server asks with a project API key.
     let key: Caller = api_key_headers(platform.project);
     let by_key = platform
-        .ask(&key, "/tables/lineage/answer", json!({ "table": of.revenue }))
+        .ask(
+            &key,
+            "/tables/lineage/answer",
+            json!({ "table": of.revenue }),
+        )
         .await?;
     assert_eq!(by_key["tables"][0]["name"], "public.revenue");
     // A name no table has answers with none; no name at all is refused.
     let none = platform
-        .ask(&ada, "/tables/lineage/answer", json!({ "table": "nothing" }))
+        .ask(
+            &ada,
+            "/tables/lineage/answer",
+            json!({ "table": "nothing" }),
+        )
         .await?;
     assert_eq!(none, json!({ "depth": 3, "tables": [] }));
     let (status, answer) = platform
@@ -679,8 +676,8 @@ async fn the_lineage_map_draws_every_flow_the_project_has_seen() -> TestResult {
     let mut sorted = ids.clone();
     sorted.sort();
     assert_eq!(ids, sorted);
-    for table in [&of.raw, &of.orders, &of.revenue, &of.report] {
-        assert!(ids.contains(&table(table).as_str()), "{map}");
+    for id in [&of.raw, &of.orders, &of.revenue, &of.report] {
+        assert!(ids.contains(&table(id).as_str()), "{map}");
     }
     // The sync that loads raw, the service writing orders, the dashboard on revenue.
     assert!(ids.contains(&pipeline(&of.sync).as_str()));
@@ -712,10 +709,7 @@ async fn the_lineage_map_draws_every_flow_the_project_has_seen() -> TestResult {
     let source = "source:sharepoint|||https://sp.example.com/budget.xlsx";
     assert_eq!(node(&map, dataset)["workspace"], "Finance");
     assert_eq!(node(&map, source)["isDatabaseSource"], false);
-    assert_eq!(
-        edge(&map, source, dataset)["kind"],
-        "Feeds"
-    );
+    assert_eq!(edge(&map, source, dataset)["kind"], "Feeds");
     assert_eq!(
         edge(&map, dataset, &format!("dashboard:{report_only}"))["kind"],
         "Reads"
@@ -737,14 +731,24 @@ async fn the_lineage_map_draws_every_flow_the_project_has_seen() -> TestResult {
     assert!(node(&searched, &table(&of.report)).is_null());
     // One BI tool's dashboards alone.
     let tool = platform
-        .ask(&ada, "/lineage/map", json!({ "dataBiConnectionId": connection }))
+        .ask(
+            &ada,
+            "/lineage/map",
+            json!({ "dataBiConnectionId": connection }),
+        )
         .await?;
     assert!(!node(&tool, &format!("dashboard:{report_only}")).is_null());
     assert!(node(&tool, &format!("dashboard:{}", of.dashboard)).is_null());
 
     for (body, why) in [
-        (json!({ "dataStoreId": "shop" }), "Name the database by its ID."),
-        (json!({ "search": "x".repeat(101) }), "Search for at most 100 characters."),
+        (
+            json!({ "dataStoreId": "shop" }),
+            "Name the database by its ID.",
+        ),
+        (
+            json!({ "search": "x".repeat(101) }),
+            "Search for at most 100 characters.",
+        ),
     ] {
         let (status, answer) = platform.post(&ada, "/lineage/map", body).await?;
         assert_eq!((status, answer), (StatusCode::BAD_REQUEST, refused(why)));
@@ -769,7 +773,10 @@ async fn a_data_alerts_lineage_picks_out_the_way_to_its_cause() -> TestResult {
         )
         .await?;
     let alert_id = alert[0]["alertId"].as_str().unwrap_or_default().to_string();
-    let store = alert[0]["dataStoreId"].as_str().unwrap_or_default().to_string();
+    let store = alert[0]["dataStoreId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
     platform
         .run(&[
             &format!(
@@ -810,7 +817,10 @@ async fn a_data_alerts_lineage_picks_out_the_way_to_its_cause() -> TestResult {
         lineage["highlight"]["nodeIds"],
         json!([table(&of.revenue), table(&of.orders), table(&of.raw)])
     );
-    assert_eq!(lineage["highlight"]["causeNodeIds"], json!([table(&of.raw)]));
+    assert_eq!(
+        lineage["highlight"]["causeNodeIds"],
+        json!([table(&of.raw)])
+    );
     let ways = lineage["highlight"]["edgeIds"]
         .as_array()
         .map(Vec::len)

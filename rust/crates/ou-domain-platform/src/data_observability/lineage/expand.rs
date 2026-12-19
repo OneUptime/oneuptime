@@ -70,7 +70,10 @@ const TABLES_REFUSED: &str =
 
 fn read_drawn_table(value: &Value) -> Option<DrawnTable> {
     let item = value.as_object()?;
-    let id = item.get("dataAssetId")?.as_str().filter(|id| is_js_uuid(id))?;
+    let id = item
+        .get("dataAssetId")?
+        .as_str()
+        .filter(|id| is_js_uuid(id))?;
     let side = Side::read(item.get("side")?)?;
     let depth = item.get("depth")?.as_f64()?;
     // A whole number within what a drawing holds.
@@ -97,7 +100,10 @@ pub fn read_expand_request(body: &Value) -> Result<ExpandRequest, String> {
         return Err("Name the card the drawing is about: focusNodeId, as table:<table ID> or pipeline:<pipeline ID>.".to_string());
     };
     let Some((node_kind, node_id)) = text("nodeId").and_then(read_card_id) else {
-        return Err("Name the card to draw more of: nodeId, as table:<table ID> or pipeline:<pipeline ID>.".to_string());
+        return Err(
+            "Name the card to draw more of: nodeId, as table:<table ID> or pipeline:<pipeline ID>."
+                .to_string(),
+        );
     };
     let focus_node_id = text("focusNodeId").unwrap_or_default().to_string();
     let node_text = text("nodeId").unwrap_or_default().to_string();
@@ -150,7 +156,10 @@ pub fn read_expand_request(body: &Value) -> Result<ExpandRequest, String> {
     }
     if node_kind == CardKind::Table {
         let Some(drawn) = tables.iter().find(|table| table.data_asset_id == node_id) else {
-            return Err("The card to draw more of is not on the drawing: name it among the tables drawn.".to_string());
+            return Err(
+                "The card to draw more of is not on the drawing: name it among the tables drawn."
+                    .to_string(),
+            );
         };
         if drawn.side != Side::Focus && drawn.side != side {
             return Err(
@@ -159,7 +168,8 @@ pub fn read_expand_request(body: &Value) -> Result<ExpandRequest, String> {
             );
         }
     }
-    let dashboards_refused = || "Name the dashboards drawn by their IDs: dataDashboardIds.".to_string();
+    let dashboards_refused =
+        || "Name the dashboards drawn by their IDs: dataDashboardIds.".to_string();
     let dashboards = match data.get("dataDashboardIds") {
         None | Some(Value::Null) => Vec::new(),
         Some(Value::Array(ids)) => ids.clone(),
@@ -265,7 +275,10 @@ mod tests {
         let focus = format!("table:{T1}");
         for (body, why) in [
             (json!({}), "Name the card the drawing is about"),
-            (json!({ "focusNodeId": focus }), "Name the card to draw more of"),
+            (
+                json!({ "focusNodeId": focus }),
+                "Name the card to draw more of",
+            ),
             (
                 json!({ "focusNodeId": focus, "nodeId": format!("pipeline:{P1}") }),
                 "A pipeline's card counts",

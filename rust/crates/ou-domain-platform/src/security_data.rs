@@ -4343,7 +4343,6 @@ static DO_ALERT_ACTIONS: [(&str, Unserved); 1] = [("explanation", DO_READ)];
 static DO_BI_CONNECTION_ACTIONS: [(&str, Unserved); 2] =
     [("sync", DO_CONNECT), ("refresh-alert", DO_OPERATE)];
 
-
 // ---- Data Security ----------------------------------------------------------
 
 /// What Data Security's routes are refused with here.

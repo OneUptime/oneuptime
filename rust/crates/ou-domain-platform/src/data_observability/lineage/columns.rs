@@ -88,7 +88,10 @@ pub fn read_column_mappings(value: &Value) -> Vec<ColumnMapping> {
 }
 
 /// Two lists as one (`mergeColumnMappings`).
-pub fn merge_column_mappings(first: &[ColumnMapping], second: Option<&Value>) -> Vec<ColumnMapping> {
+pub fn merge_column_mappings(
+    first: &[ColumnMapping],
+    second: Option<&Value>,
+) -> Vec<ColumnMapping> {
     let mut by_key = HashMap::new();
     read_into(&mut by_key, &mappings_json(first));
     if let Some(second) = second {
@@ -126,7 +129,8 @@ mod tests {
     #[test]
     fn a_name_is_cut_and_a_list_is_kept_to_what_one_arrow_holds() {
         let long = "c".repeat(300);
-        let read = read_column_mappings(&json!([{ "upstreamColumn": long, "downstreamColumn": "d" }]));
+        let read =
+            read_column_mappings(&json!([{ "upstreamColumn": long, "downstreamColumn": "d" }]));
         assert_eq!(read[0].upstream_column.len(), 240);
         let many: Vec<Value> = (0..600)
             .map(|index| json!({ "upstreamColumn": format!("u{index:03}"), "downstreamColumn": "d" }))
