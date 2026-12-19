@@ -44,7 +44,7 @@ pub const MAX_ISSUE_FINDINGS_FOR_AI: usize = 20;
 /// The most one location takes (`MAX_FINDING_LOCATION_LENGTH`).
 pub const MAX_FINDING_LOCATION_LENGTH: usize = 300;
 /// The most a short word of the data takes: a location's kind, a TLS version.
-const MAX_WORD_LENGTH: usize = 100;
+pub(crate) const MAX_WORD_LENGTH: usize = 100;
 /// The most a cloud tag's key or value takes.
 const MAX_TAG_LENGTH: usize = 200;
 /// The most tags that go in.
@@ -209,7 +209,7 @@ pub fn customer_text<S: AsRef<str>>(
 }
 
 /// `dataTypeNames`: the names of data types, each on one line and held to a length.
-fn data_type_names(names: &[String], path: &str, marks: &mut Marks) -> Vec<String> {
+pub(crate) fn data_type_names(names: &[String], path: &str, marks: &mut Marks) -> Vec<String> {
     names
         .iter()
         .enumerate()
@@ -441,7 +441,7 @@ pub struct AnalysisFacts {
 }
 
 /// `effectiveSensitivity`.
-fn effective_sensitivity(store: &StoreRecord) -> String {
+pub(crate) fn effective_sensitivity(store: &StoreRecord) -> String {
     let level = store
         .sensitivity_override
         .as_deref()
@@ -694,6 +694,91 @@ fn tag_facts(store: &StoreRecord, marks: &mut Marks) -> Vec<(String, Data)> {
         }
     }
     tags
+}
+
+/// `storeOfIssueFacts`: the store an issue is on - its name, kind, region, cloud id and
+/// sensitivity.
+pub fn store_of_issue_facts(store: &StoreRecord, marks: &mut Marks) -> Data {
+    let text = |value: &Option<String>| Data::text(value.clone().unwrap_or_default());
+    let name = customer_text(
+        store.name.as_deref(),
+        MAX_ISSUE_VALUE_LENGTH,
+        "store.name",
+        marks,
+    );
+    let region = customer_text(
+        store.region.as_deref(),
+        MAX_ISSUE_VALUE_LENGTH,
+        "store.region",
+        marks,
+    );
+    let cloud_id = customer_text(
+        store.provider_resource_id.as_deref(),
+        MAX_ISSUE_VALUE_LENGTH,
+        "store.cloudId",
+        marks,
+    );
+    Data::without_empty(vec![
+        ("name", Some(Data::text(name))),
+        ("kind", Some(text(&store.kind))),
+        ("region", Some(Data::text(region))),
+        ("cloudId", Some(Data::text(cloud_id))),
+        ("sensitivity", Some(text(&store.sensitivity))),
+    ])
+}
+
+/// `storeFacts`: a store whole, for a feature about the store itself (the owners, the paperwork):
+/// its kind, provider, region and environment, its sensitivity and what it holds by data type and
+/// category, how exposed it is, its cloud tags and its configuration facts. Never its connection
+/// string, a sample of what it holds, or a record.
+pub fn store_facts(store: &StoreRecord, namer: &DataTypeNamer, marks: &mut Marks) -> Data {
+    let mut fields: Vec<(String, Option<Data>)> = match store_of_issue_facts(store, marks) {
+        Data::Object(fields) => fields
+            .into_iter()
+            .map(|(key, value)| (key, Some(value)))
+            .collect(),
+        _ => Vec::new(),
+    };
+    // `{ ...storeOfIssueFacts(store), provider, ... }`: a key the spread put there keeps its place.
+    let mut set = |key: &str, value: Option<Data>| {
+        if let Some(existing) = fields.iter_mut().find(|(known, _)| known == key) {
+            existing.1 = value;
+        } else {
+            fields.push((key.to_string(), value));
+        }
+    };
+    set(
+        "provider",
+        Some(Data::text(store.provider.clone().unwrap_or_default())),
+    );
+    set(
+        "environment",
+        Some(Data::text(store.environment.clone().unwrap_or_default())),
+    );
+    set(
+        "sensitivity",
+        Some(Data::text(effective_sensitivity(store))),
+    );
+    set(
+        "dataTypes",
+        Some(Data::texts(&data_type_names(
+            &namer.names_of(&store.data_type_ids),
+            "store.dataTypes",
+            marks,
+        ))),
+    );
+    set("dataCategories", Some(Data::texts(&store.data_categories)));
+    set(
+        "exposure",
+        Some(Data::text(store.exposure.clone().unwrap_or_default())),
+    );
+    set(
+        "publicByDesign",
+        store.is_public_by_design.then_some(Data::Bool(true)),
+    );
+    set("tags", Some(Data::Object(tag_facts(store, marks))));
+    set("configuration", Some(configuration_facts(store, marks)));
+    Data::without_empty(fields)
 }
 
 /// `placeFacts`: where a telemetry issue's data was found - the data type and the attribute, log

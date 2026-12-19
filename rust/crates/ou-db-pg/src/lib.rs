@@ -9,6 +9,7 @@ pub mod baseline;
 pub mod create_scope;
 pub mod data_check_health;
 pub mod data_store_kinds;
+pub mod disk_full_writes;
 pub mod encrypted_json;
 pub mod enterprise_features;
 mod file_references;
@@ -35,6 +36,8 @@ pub mod project_references;
 pub mod props;
 pub mod query;
 pub mod rbac;
+pub mod read_audience;
+pub mod read_audience_reader;
 pub mod read_replica;
 pub mod record_privacy;
 pub mod rehash_on_use;
@@ -131,6 +134,10 @@ pub use rbac::{
     ColumnWithholdingPlan, EditionWriteGate, HeldPermissions, RbacCreateResult, RbacEngine,
     RbacQueryResult, RbacUpdateResult, MIN_ROTATED_SCIM_BEARER_TOKEN_LENGTH, PLAN_UNKNOWN_MESSAGE,
     SUBSCRIPTION_UNPAID_MESSAGE,
+};
+pub use read_audience::{AudienceCondition, NarrowedThrough, ReadAudience};
+pub use read_audience_reader::{
+    ReadAudienceOptions, ReadAudienceSubject, ReadNarrowingPermissions, ReadNarrowingRow,
 };
 pub use read_replica::{
     MarkingRealtimeEmitter, ReadReplicaFallbacks, ReadReplicaRouter, ReadReplicaRouting,

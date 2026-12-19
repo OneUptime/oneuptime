@@ -15,6 +15,7 @@ use super::monitor_records::{
     MonitorStepsPlan, RecordWords, StepTarget, WebsiteMonitorSeeds, DEFAULT_CHECK_EVERY_MINUTES,
     DEFAULT_SSL_WARNING_DAYS,
 };
+use super::plan_limits::{monitor_plan_refused, read_monitor_plan_refusal};
 use super::reads::{
     create_with_free_name, describe_monitor_price, read_as_person, read_monitor_seeds,
     read_setup_records_language, row_id, LIMIT_PER_PROJECT,
@@ -22,7 +23,7 @@ use super::reads::{
 use super::words::{json_text, number, text, CardWords, Sentence};
 use super::{
     arg_bool, arg_number, arg_optional_number, arg_string, create_permissions, ActionFailure,
-    ActionResult, Prepared, SetupAction, SetupActionContext, SetupRefusal,
+    ActionResult, Prepared, SetupAction, SetupActionContext, SetupRefusal, ToolRefusal,
 };
 
 /// The tool's name.
@@ -628,8 +629,15 @@ impl SetupAction for SetUpMonitor {
         ctx: &SetupActionContext,
     ) -> Option<SetupRefusal> {
         // Unreadable now: running it says what went wrong.
-        match read_monitor_plan(args, ctx).await {
-            Ok(PlanReading::Refused(refusal)) => Some(refusal),
+        if let Ok(PlanReading::Refused(refusal)) = read_monitor_plan(args, ctx).await {
+            return Some(refusal);
+        }
+        // The plan's room, for the whole plan.
+        match read_monitor_plan_refusal(ctx).await {
+            Ok(Some(refusal)) => Some(SetupRefusal {
+                told_model: monitor_plan_refused(&refusal),
+                refusal: Some(ToolRefusal::Plan),
+            }),
             _ => None,
         }
     }

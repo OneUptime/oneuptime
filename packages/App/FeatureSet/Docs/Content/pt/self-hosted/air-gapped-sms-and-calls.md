@@ -40,7 +40,7 @@ Para certificados internos autoassinados, cole o certificado da sua CA interna e
 
 ## SMPP v3.4 nativo
 
-Conecte-se diretamente a um SMSC corporativo interno, núcleo LTE/5G privado ou link MPLS de operadora usando o cliente transceptor SMPP v3.4 em Node puro do OneUptime:
+Conecte-se diretamente a um SMSC corporativo interno, núcleo LTE/5G privado ou link MPLS de operadora usando o cliente transceptor SMPP v3.4 do OneUptime:
 
 - Oferece suporte a TCP (porta padrão `2775`) e TLS (porta padrão `2776`) com verificação de PEM de CA interna personalizada.
 - Negocia automaticamente a codificação GSM-7 e Unicode UCS-2 e divide alertas longos em segmentos concatenados UDH de várias partes.
@@ -57,7 +57,7 @@ Para hospitais, chãos de fábrica e usinas de serviços públicos que operam te
 
 ## SIP Voice Gateway offline
 
-O **SIP Voice Gateway** independente (`packages/SipVoiceGateway`) transforma qualquer PBX SIP local (Wazo Platform, Asterisk, FreePBX, Cisco CUCM, Avaya Aura, 3CX, FreeSWITCH, Kamailio) em um provedor de voz totalmente interativo do OneUptime, sem nenhuma chamada de TTS em nuvem ou CPaaS:
+O **SIP Voice Gateway** independente (`rust/crates/ou-sip-gateway`) transforma qualquer PBX SIP local (Wazo Platform, Asterisk, FreePBX, Cisco CUCM, Avaya Aura, 3CX, FreeSWITCH, Kamailio) em um provedor de voz totalmente interativo do OneUptime, sem nenhuma chamada de TTS em nuvem ou CPaaS:
 
 - **Sinalização:** SIP RFC 3261 sobre UDP, TCP ou TLS com autenticação Digest MD5 RFC 2617 e SHA-256 RFC 7616.
 - **Mídia:** Streaming RTP RFC 3550 de 8 kHz G.711 PCMU (`PT 0`) e PCMA (`PT 8`).

@@ -33,6 +33,8 @@ pub const RED_500: &str = "#ef4444";
 pub const GREEN_500: &str = "#22c55e";
 /// `Yellow500`.
 pub const YELLOW_500: &str = "#ffbf53";
+/// `Indigo500`: a fix proposed for a person's approval.
+pub const INDIGO_500: &str = "#6366f1";
 
 /// `FEED_INVITEE_UNNAMED`: someone only invited to the project, with no name typed for them
 /// (or one that holds an address).

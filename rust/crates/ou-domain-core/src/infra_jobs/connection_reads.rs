@@ -21,6 +21,7 @@ use crate::cloud_reads::gcp_read::{read_projects, GcpReadAsk};
 use crate::cloud_reads::lanes::{
     run_inventory, InventoryLaneOutcome, LaneAsk, CLOUD_READ_DEADLINE,
 };
+use crate::cloud_reads::readings;
 use crate::cloud_reads::resource_sync::{self, load_held, resource_budget_warning, SyncResult};
 use crate::cloud_savings::cloud::{CloudError, ConnectionSettings, FailureKind};
 use crate::cloud_savings::clouds::Clouds;
@@ -742,6 +743,7 @@ async fn run_aws_read(
             connection_id: &connection_key,
             now,
             budget: &budget,
+            added_metrics: &added_metrics,
         })
         .await?
     } else if provider == Some("azure") {
@@ -796,6 +798,16 @@ async fn run_aws_read(
             .await
             .map_err(|error| store_failure("The metrics could not be written", error))?;
     }
+    // What each resource's newest metrics say of it - its readings and the severity of what its
+    // rules find - once every resource of this read has its row. Never fails the read.
+    readings::write_from_payloads(
+        pool,
+        connection.project_id,
+        connection.connection_id,
+        &read.payloads,
+        now,
+    )
+    .await;
     Ok(AwsRead { read, synced })
 }
 

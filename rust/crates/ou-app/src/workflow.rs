@@ -22,7 +22,7 @@ use ou_ai::usage::AiUsage;
 use ou_ai::LlmCompletionBackend;
 use ou_base_api::AuthResolver;
 use ou_cache::redis_semaphore::Semaphore;
-use ou_config::EnvSource;
+use ou_config::{AppConfig, EnvSource};
 use ou_db_ch::{
     format_clickhouse_datetime, ChParamType, ClickHouseClient, QuerySettings, Statement,
 };
@@ -108,6 +108,7 @@ fn build_smtp_ssrf_policy(env: &EnvSource) -> SsrfPolicy {
 fn build_parts(
     datastores: &Datastores,
     database: &AppDatabase,
+    config: &AppConfig,
     env: &EnvSource,
     auth_resolver: Option<Arc<dyn AuthResolver>>,
 ) -> WorkflowParts {
@@ -166,7 +167,21 @@ fn build_parts(
         .with_on_call_page_backend(on_call_backend)
         .with_runbook_backend(runbook_backend)
         .with_ai_backend(ai_backend)
-        .with_production_health_reader(health_reader);
+        .with_production_health_reader(health_reader)
+        // A workflow's texts and calls are held to its project, and paid for, as every message
+        // the server sends for one (#15518).
+        .with_project_send_checks(Arc::new(crate::features::project_send_checks(
+            datastores,
+            database,
+            env,
+            Arc::new(crate::mail::mail_service(
+                config,
+                env,
+                database,
+                Some(datastores.cache_backend()),
+            )),
+            config.base_url(),
+        )));
 
     // An OAuth 2.0 variable's token, asked of its identity provider through the egress
     // checks the SMTP OAuth token endpoint goes through, under a lock every replica shares.
@@ -213,16 +228,21 @@ fn build_parts(
 pub fn engine_with_env(
     datastores: &Datastores,
     database: &AppDatabase,
+    config: &AppConfig,
     env: &EnvSource,
 ) -> Arc<WorkflowEngine> {
-    build_parts(datastores, database, env, None).engine
+    build_parts(datastores, database, config, env, None).engine
 }
 
 /// Builds the production [`WorkflowEngine`] reading workflow runtime settings
 /// from the current process environment.
-pub fn engine(datastores: &Datastores, database: &AppDatabase) -> Arc<WorkflowEngine> {
+pub fn engine(
+    datastores: &Datastores,
+    database: &AppDatabase,
+    config: &AppConfig,
+) -> Arc<WorkflowEngine> {
     let env = EnvSource::from_process_env().unwrap_or_default();
-    engine_with_env(datastores, database, &env)
+    engine_with_env(datastores, database, config, &env)
 }
 
 /// Builds the `/workflow/*` and `/api/huntress/webhook/{secretkey}` router backed
@@ -292,6 +312,7 @@ pub fn router(context: &Context<'_>) -> (Router, WiredParts) {
     let parts = build_parts(
         context.datastores,
         context.database,
+        context.config,
         context.env,
         Some(Arc::clone(&resolver)),
     );

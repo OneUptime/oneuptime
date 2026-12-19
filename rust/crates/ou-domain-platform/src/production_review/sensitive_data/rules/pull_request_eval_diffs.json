@@ -1,0 +1,1087 @@
+[
+ {
+  "id": "log-email-on-signup",
+  "title": "Log signups",
+  "files": [
+   {
+    "filename": "services/checkout/src/signup.ts",
+    "status": "modified",
+    "patch": "@@ -10,2 +10,3 @@\n export async function signup(email: string): Promise<void> {\n+  logger.info(\"signup\", { email });\n   await users.create({ email });"
+   }
+  ],
+  "points": [
+   {
+    "subject": "email",
+    "checkId": "sensitive-data-in-telemetry",
+    "isBlocking": false
+   }
+  ],
+  "ai": {
+   "keeps": {
+    "email": true
+   },
+   "fixMentions": [
+    [
+     "leave",
+     "remove",
+     "hash",
+     "omit",
+     "drop",
+     "out"
+    ]
+   ]
+  }
+ },
+ {
+  "id": "log-password-on-login",
+  "title": "Debug failed logins",
+  "isFailOn": true,
+  "files": [
+   {
+    "filename": "api/routes/login.js",
+    "status": "modified",
+    "patch": "@@ -21,2 +21,3 @@\n   if (!user) {\n+    console.error(\"login failed\", { username, password });\n     return res.status(401).end();"
+   }
+  ],
+  "points": [
+   {
+    "subject": "password",
+    "checkId": "secrets-in-telemetry",
+    "isBlocking": true
+   }
+  ],
+  "ai": {
+   "keeps": {
+    "password": true
+   },
+   "fixMentions": [
+    [
+     "password"
+    ]
+   ]
+  }
+ },
+ {
+  "id": "log-hashed-email",
+  "title": "Count signups by email hash",
+  "files": [
+   {
+    "filename": "src/metrics/signups.ts",
+    "status": "modified",
+    "patch": "@@ -4,2 +4,4 @@\n export function recordSignup(rawEmail: string): void {\n+  const email: string = sha256(rawEmail.toLowerCase());\n+  logger.info(\"signup\", { email });\n }"
+   }
+  ],
+  "points": [
+   {
+    "subject": "email",
+    "checkId": "sensitive-data-in-telemetry",
+    "isBlocking": false
+   }
+  ],
+  "ai": {
+   "keeps": {
+    "email": false
+   }
+  }
+ },
+ {
+  "id": "log-hashed-in-the-call",
+  "title": "Log a hash of the email",
+  "files": [
+   {
+    "filename": "src/audit.ts",
+    "status": "added",
+    "patch": "@@ -0,0 +1,3 @@\n+export function audit(email: string): void {\n+  logger.info(\"audit\", { emailHash: sha256(email), id: hash(email) });\n+}"
+   }
+  ],
+  "points": []
+ },
+ {
+  "id": "key-only-names-a-field",
+  "title": "Say which field is missing",
+  "files": [
+   {
+    "filename": "src/validate.ts",
+    "status": "added",
+    "patch": "@@ -0,0 +1,4 @@\n+logger.warn(\"missing field\", { field: \"email\" });\n+logger.info({ emailVerified: user.emailVerified, email: user.id });\n+logger.debug({ password: \"***\" });\n+logger.info({ hasPassword: !!user.password });"
+   }
+  ],
+  "points": []
+ },
+ {
+  "id": "model-token-counts",
+  "title": "Log token usage",
+  "files": [
+   {
+    "filename": "src/ai/usage.py",
+    "status": "added",
+    "patch": "@@ -0,0 +1,3 @@\n+def record(usage):\n+    logger.info(\"usage\", extra={\"prompt_tokens\": usage.prompt_tokens, \"max_tokens\": MAX_TOKENS})\n+    logger.info(f\"next page {next_page_token}\")"
+   }
+  ],
+  "points": []
+ },
+ {
+  "id": "test-file-logs-email",
+  "title": "Test the signup log",
+  "files": [
+   {
+    "filename": "services/checkout/src/signup.test.ts",
+    "status": "added",
+    "patch": "@@ -0,0 +1,3 @@\n+test(\"logs\", () => {\n+  logger.info(\"signup\", { email: \"ada@example.com\", email2: email });\n+});"
+   }
+  ],
+  "points": []
+ },
+ {
+  "id": "marked-not-sensitive",
+  "title": "Log the support inbox",
+  "files": [
+   {
+    "filename": "src/support.ts",
+    "status": "added",
+    "patch": "@@ -0,0 +1,3 @@\n+// oneuptime:not-sensitive - the support inbox, not a person's\n+logger.info({ email: SUPPORT_EMAIL });\n+logger.info({ supportEmail }); // oneuptime:not-sensitive"
+   }
+  ],
+  "points": []
+ },
+ {
+  "id": "span-attribute-ssn",
+  "title": "Trace applications",
+  "isFailOn": true,
+  "files": [
+   {
+    "filename": "apply/handlers.py",
+    "status": "modified",
+    "patch": "@@ -30,2 +30,3 @@\n     with tracer.start_as_current_span('apply') as span:\n+        span.set_attribute(\"applicant.ssn\", applicant.ssn)\n         return submit(applicant)"
+   }
+  ],
+  "points": [
+   {
+    "subject": "applicant.ssn",
+    "checkId": "sensitive-data-in-telemetry",
+    "isBlocking": true
+   }
+  ]
+ },
+ {
+  "id": "metric-label-email",
+  "title": "Count logins per user",
+  "files": [
+   {
+    "filename": "internal/auth/metrics.go",
+    "status": "added",
+    "patch": "@@ -0,0 +1,3 @@\n+func recordLogin(u *User) {\n+\tloginsTotal.WithLabelValues(u.Email).Inc()\n+}"
+   }
+  ],
+  "points": [
+   {
+    "subject": "u.Email",
+    "checkId": "sensitive-data-in-telemetry",
+    "isBlocking": false
+   }
+  ]
+ },
+ {
+  "id": "prompt-with-diagnosis",
+  "title": "Summarize a patient's visit",
+  "files": [
+   {
+    "filename": "src/visits/summary.ts",
+    "status": "added",
+    "patch": "@@ -0,0 +1,6 @@\n+const answer = await openai.chat.completions.create({\n+  model: \"gpt-4o\",\n+  messages: [\n+    { role: \"user\", content: `Summarize the visit for ${patient.diagnosisCode}` },\n+  ],\n+});"
+   }
+  ],
+  "points": [
+   {
+    "subject": "patient.diagnosisCode",
+    "checkId": "sensitive-data-to-ai",
+    "isBlocking": true
+   }
+  ]
+ },
+ {
+  "id": "log-request-body-and-headers",
+  "title": "Log incoming requests",
+  "files": [
+   {
+    "filename": "src/middleware/requestLog.ts",
+    "status": "added",
+    "patch": "@@ -0,0 +1,4 @@\n+export function requestLog(req: Request): void {\n+  logger.debug(\"request\", req.body);\n+  logger.info({ headers: req.headers });\n+}"
+   }
+  ],
+  "points": [
+   {
+    "subject": "req.body",
+    "checkId": "sensitive-data-in-telemetry",
+    "isBlocking": false
+   },
+   {
+    "subject": "req.headers",
+    "checkId": "secrets-in-telemetry",
+    "isBlocking": true
+   }
+  ]
+ },
+ {
+  "id": "log-access-token",
+  "title": "Debug the OAuth callback",
+  "files": [
+   {
+    "filename": "auth/oauth.rb",
+    "status": "added",
+    "patch": "@@ -0,0 +1,3 @@\n+def callback\n+  Rails.logger.info \"token #{access_token}\"\n+end"
+   }
+  ],
+  "points": [
+   {
+    "subject": "access_token",
+    "checkId": "secrets-in-telemetry",
+    "isBlocking": true
+   }
+  ]
+ },
+ {
+  "id": "example-code-logs-email",
+  "title": "Add a logging example",
+  "files": [
+   {
+    "filename": "examples/logging/quickstart.ts",
+    "status": "added",
+    "patch": "@@ -0,0 +1,2 @@\n+// How to log with the SDK.\n+logger.info(\"user signed up\", { email: \"you@example.com\", phone });"
+   }
+  ],
+  "points": [
+   {
+    "subject": "phone",
+    "checkId": "sensitive-data-in-telemetry",
+    "isBlocking": false
+   }
+  ],
+  "ai": {
+   "keeps": {
+    "phone": false
+   }
+  }
+ },
+ {
+  "id": "exception-message-with-email",
+  "title": "Say which account was not found",
+  "files": [
+   {
+    "filename": "services/accounts/src/find.ts",
+    "status": "modified",
+    "patch": "@@ -18,4 +18,4 @@\n   const account = await accounts.findOne({ email });\n   if (!account) {\n-    throw new NotFoundError();\n+    throw new NotFoundError(`no account for ${email}`);\n   }"
+   }
+  ],
+  "points": [
+   {
+    "subject": "email",
+    "checkId": "sensitive-data-in-telemetry",
+    "isBlocking": false,
+    "sink": "Exception"
+   }
+  ],
+  "ai": {
+   "keeps": {
+    "email": true
+   },
+   "fixMentions": [
+    [
+     "leave",
+     "remove",
+     "omit",
+     "out",
+     "field"
+    ]
+   ]
+  }
+ },
+ {
+  "id": "exception-message-names-only-the-field",
+  "title": "Validate the sign-up form",
+  "files": [
+   {
+    "filename": "services/accounts/src/signup.ts",
+    "status": "modified",
+    "patch": "@@ -4,2 +4,4 @@\n export function validate(email: string, password: string): void {\n+  if (!email) throw new ValidationError(\"email is required\");\n+  if (password.length < 12) throw new ValidationError(\"password\", \"is too short\");\n }"
+   }
+  ],
+  "points": []
+ },
+ {
+  "id": "python-raise-with-card-number",
+  "title": "Reject cards the processor declines",
+  "isFailOn": true,
+  "files": [
+   {
+    "filename": "billing/cards.py",
+    "status": "modified",
+    "patch": "@@ -30,2 +30,3 @@\n     if not result.approved:\n+        raise ValueError(f\"card {card_number} was declined\")\n     return result"
+   }
+  ],
+  "points": [
+   {
+    "subject": "card_number",
+    "checkId": "sensitive-data-in-telemetry",
+    "isBlocking": true,
+    "sink": "Exception"
+   }
+  ],
+  "ai": {
+   "keeps": {
+    "card_number": true
+   }
+  }
+ },
+ {
+  "id": "go-errorf-with-email",
+  "title": "Wrap lookup errors",
+  "files": [
+   {
+    "filename": "internal/users/store.go",
+    "status": "modified",
+    "patch": "@@ -52,2 +52,3 @@\n \tif err != nil {\n+\t\treturn nil, fmt.Errorf(\"find user %s: %w\", email, err)\n \t}"
+   }
+  ],
+  "points": [
+   {
+    "subject": "email",
+    "checkId": "sensitive-data-in-telemetry",
+    "isBlocking": false,
+    "sink": "Exception"
+   }
+  ]
+ },
+ {
+  "id": "go-errorf-with-an-id",
+  "title": "Wrap lookup errors by id",
+  "files": [
+   {
+    "filename": "internal/users/store.go",
+    "status": "modified",
+    "patch": "@@ -52,2 +52,3 @@\n \tif err != nil {\n+\t\treturn nil, fmt.Errorf(\"find user %s: %w\", userID, err)\n \t}"
+   }
+  ],
+  "points": []
+ },
+ {
+  "id": "java-exception-with-ssn",
+  "title": "Explain rejected tax forms",
+  "files": [
+   {
+    "filename": "src/main/java/com/acme/tax/TaxForms.java",
+    "status": "modified",
+    "patch": "@@ -40,2 +40,3 @@\n         if (!validator.isValid(form)) {\n+            throw new IllegalArgumentException(\"Invalid tax form for \" + ssn);\n         }"
+   }
+  ],
+  "points": [
+   {
+    "subject": "ssn",
+    "checkId": "sensitive-data-in-telemetry",
+    "isBlocking": true,
+    "sink": "Exception"
+   }
+  ]
+ },
+ {
+  "id": "ruby-raise-with-email",
+  "title": "Fail loudly on unknown customers",
+  "files": [
+   {
+    "filename": "app/services/customer_lookup.rb",
+    "status": "modified",
+    "patch": "@@ -12,2 +12,3 @@\n     customer = Customer.find_by(email: email)\n+    raise ArgumentError, \"unknown customer #{email}\" unless customer\n     customer"
+   }
+  ],
+  "points": [
+   {
+    "subject": "email",
+    "checkId": "sensitive-data-in-telemetry",
+    "isBlocking": false,
+    "sink": "Exception"
+   }
+  ]
+ },
+ {
+  "id": "sentry-user-and-extra",
+  "title": "Report checkout failures to Sentry",
+  "files": [
+   {
+    "filename": "web/src/checkout/pay.ts",
+    "status": "modified",
+    "patch": "@@ -60,2 +60,4 @@\n   } catch (error) {\n+    Sentry.setUser({ id: customer.id, email: customer.email });\n+    Sentry.captureException(error, { extra: { cardNumber } });\n     throw error;"
+   }
+  ],
+  "points": [
+   {
+    "subject": "email",
+    "checkId": "sensitive-data-in-telemetry",
+    "isBlocking": false,
+    "sink": "Exception"
+   },
+   {
+    "subject": "cardNumber",
+    "checkId": "sensitive-data-in-telemetry",
+    "isBlocking": true,
+    "sink": "Exception"
+   }
+  ],
+  "ai": {
+   "keeps": {
+    "email": true,
+    "cardNumber": true
+   }
+  }
+ },
+ {
+  "id": "sentry-scope-tag-ssn",
+  "title": "Tag applicant errors",
+  "files": [
+   {
+    "filename": "api/applicants.js",
+    "status": "modified",
+    "patch": "@@ -8,3 +8,4 @@\n Sentry.withScope((scope) => {\n+  scope.setTag(\"ssn\", applicant.ssn);\n   Sentry.captureException(error);\n });"
+   }
+  ],
+  "points": [
+   {
+    "subject": "ssn",
+    "checkId": "sensitive-data-in-telemetry",
+    "isBlocking": true,
+    "sink": "Exception"
+   }
+  ]
+ },
+ {
+  "id": "sentry-capture-alone",
+  "title": "Report payment failures",
+  "files": [
+   {
+    "filename": "web/src/checkout/pay.ts",
+    "status": "modified",
+    "patch": "@@ -60,2 +60,3 @@\n   } catch (error) {\n+    Sentry.captureException(error);\n     throw error;"
+   }
+  ],
+  "points": []
+ },
+ {
+  "id": "span-record-exception-with-attribute",
+  "title": "Record failed sign-ins on the span",
+  "files": [
+   {
+    "filename": "auth/signin.py",
+    "status": "modified",
+    "patch": "@@ -22,2 +22,3 @@\n     except AuthError as error:\n+        span.record_exception(error, attributes={\"user.email\": email})\n         raise"
+   }
+  ],
+  "points": [
+   {
+    "subject": "user.email",
+    "checkId": "sensitive-data-in-telemetry",
+    "isBlocking": false,
+    "sink": "Exception"
+   }
+  ]
+ },
+ {
+  "id": "react-state-named-like-a-tracker",
+  "title": "Keep the signed-in user in state",
+  "files": [
+   {
+    "filename": "web/src/profile/Profile.tsx",
+    "status": "modified",
+    "patch": "@@ -14,1 +14,2 @@\n   const [user, setUser] = useState<User | null>(null);\n+  const save = (email: string): void => setUser({ ...user, email });"
+   }
+  ],
+  "points": []
+ },
+ {
+  "id": "session-identified-by-email",
+  "title": "Identify recorded sessions",
+  "files": [
+   {
+    "filename": "web/src/session.ts",
+    "status": "modified",
+    "patch": "@@ -12,2 +12,3 @@\n export function startSession(customer: Customer): void {\n+  OneUptimeReplay.identify(customer.email, { plan: customer.plan });\n }"
+   }
+  ],
+  "points": [
+   {
+    "subject": "customer.email",
+    "checkId": "sensitive-data-in-telemetry",
+    "isBlocking": false,
+    "sink": "Session"
+   }
+  ]
+ },
+ {
+  "id": "session-identified-by-user-id",
+  "title": "Identify recorded sessions by the user's id",
+  "files": [
+   {
+    "filename": "web/src/session.ts",
+    "status": "modified",
+    "patch": "@@ -12,2 +12,3 @@\n export function startSession(customer: Customer): void {\n+  OneUptimeReplay.identify(customer.id, { plan: customer.plan });\n }"
+   }
+  ],
+  "points": []
+ },
+ {
+  "id": "datadog-rum-user-with-email",
+  "title": "Tell Datadog RUM who the user is",
+  "files": [
+   {
+    "filename": "web/src/rum.ts",
+    "status": "added",
+    "patch": "@@ -0,0 +1,5 @@\n+import { datadogRum } from \"@datadog/browser-rum\";\n+\n+export function identifyUser(user: User): void {\n+  datadogRum.setUser({ id: user.id, name: user.name, email: user.email });\n+}"
+   }
+  ],
+  "points": [
+   {
+    "subject": "email",
+    "checkId": "sensitive-data-in-telemetry",
+    "isBlocking": false,
+    "sink": "Session"
+   }
+  ]
+ },
+ {
+  "id": "fullstory-identity-with-email",
+  "title": "Identify FullStory sessions",
+  "files": [
+   {
+    "filename": "web/src/fullstory.js",
+    "status": "added",
+    "patch": "@@ -0,0 +1,3 @@\n+export function identifyForFullStory(user) {\n+  FS(\"setIdentity\", { uid: user.id, properties: { displayName: user.name, email: user.email } });\n+}"
+   }
+  ],
+  "points": [
+   {
+    "subject": "email",
+    "checkId": "sensitive-data-in-telemetry",
+    "isBlocking": false,
+    "sink": "Session"
+   }
+  ]
+ },
+ {
+  "id": "replay-queue-identified-by-email",
+  "title": "Identify the session before the recorder loads",
+  "files": [
+   {
+    "filename": "web/public/identify.js",
+    "status": "added",
+    "patch": "@@ -0,0 +1,5 @@\n+(window.OneUptimeReplayQueue = window.OneUptimeReplayQueue || []).push([\n+  \"identify\",\n+  window.currentUser.email,\n+  { plan: window.currentUser.plan },\n+]);"
+   }
+  ],
+  "points": [
+   {
+    "subject": "window.currentUser.email",
+    "checkId": "sensitive-data-in-telemetry",
+    "isBlocking": false,
+    "sink": "Session"
+   }
+  ]
+ },
+ {
+  "id": "posthog-identified-by-a-hash",
+  "title": "Identify product analytics users by a hash",
+  "files": [
+   {
+    "filename": "web/src/analytics.ts",
+    "status": "modified",
+    "patch": "@@ -30,2 +30,3 @@\n   if (user) {\n+    posthog.identify(sha256(user.email), { plan: user.plan });\n   }"
+   }
+  ],
+  "points": []
+ },
+ {
+  "id": "react-state-named-like-an-identify",
+  "title": "Keep the signed-in user's id in state",
+  "files": [
+   {
+    "filename": "web/src/profile/Account.tsx",
+    "status": "modified",
+    "patch": "@@ -8,1 +8,2 @@\n   const [userId, setUserId] = useState<string | null>(null);\n+  useEffect(() => setUserId(account.email), [account]);"
+   }
+  ],
+  "points": []
+ },
+ {
+  "id": "browser-log-with-email",
+  "title": "Log declined payments in the browser",
+  "files": [
+   {
+    "filename": "web/src/checkout/payment.js",
+    "status": "modified",
+    "patch": "@@ -6,2 +6,3 @@\n   if (cart.total > customer.limit) {\n+    logger.warn(\"Payment declined\", { \"user.email\": customer.email, \"cart.total\": cart.total });\n     return { paid: false };"
+   }
+  ],
+  "points": [
+   {
+    "subject": "user.email",
+    "checkId": "sensitive-data-in-telemetry",
+    "isBlocking": false,
+    "sink": "Log"
+   }
+  ]
+ },
+ {
+  "id": "session-tagged-with-email",
+  "title": "Tag recorded sessions with the customer",
+  "files": [
+   {
+    "filename": "web/src/session.ts",
+    "status": "modified",
+    "patch": "@@ -20,2 +20,3 @@\n export function tagSession(customer: Customer): void {\n+  OneUptimeReplay.setTags({ customer: customer.email, build: \"2026.11\" });\n }"
+   }
+  ],
+  "points": [
+   {
+    "subject": "customer.email",
+    "checkId": "sensitive-data-in-telemetry",
+    "isBlocking": false,
+    "sink": "Session"
+   }
+  ]
+ },
+ {
+  "id": "replay-queue-tag-with-email",
+  "title": "Tag the session before the recorder loads",
+  "files": [
+   {
+    "filename": "web/public/tags.js",
+    "status": "added",
+    "patch": "@@ -0,0 +1,5 @@\n+(window.OneUptimeReplayQueue = window.OneUptimeReplayQueue || []).push([\n+  \"addTag\",\n+  \"owner\",\n+  window.currentUser.email,\n+]);"
+   }
+  ],
+  "points": [
+   {
+    "subject": "window.currentUser.email",
+    "checkId": "sensitive-data-in-telemetry",
+    "isBlocking": false,
+    "sink": "Session"
+   }
+  ]
+ },
+ {
+  "id": "session-tagged-with-build-and-user-id",
+  "title": "Tag recorded sessions with the build and the user's id",
+  "files": [
+   {
+    "filename": "web/src/session.ts",
+    "status": "modified",
+    "patch": "@@ -20,2 +20,3 @@\n export function tagSession(customer: Customer): void {\n+  OneUptimeReplay.setTags({ build: BUILD_ID, experiment: arm, user: customer.id });\n }"
+   }
+  ],
+  "points": []
+ },
+ {
+  "id": "session-tagged-with-api-token",
+  "title": "Tag sessions with the API token for debugging",
+  "files": [
+   {
+    "filename": "web/src/debug.ts",
+    "status": "modified",
+    "patch": "@@ -4,2 +4,3 @@\n if (config.debug) {\n+  replay.addTag(\"api_token\", config.apiToken);\n }"
+   }
+  ],
+  "points": [
+   {
+    "subject": "api_token",
+    "checkId": "secrets-in-telemetry",
+    "isBlocking": true,
+    "sink": "Session"
+   }
+  ]
+ },
+ {
+  "id": "terraform-public-bucket",
+  "title": "Host the marketing site",
+  "isFailOn": true,
+  "files": [
+   {
+    "filename": "infra/website.tf",
+    "status": "added",
+    "patch": "@@ -0,0 +1,4 @@\n+resource \"aws_s3_bucket\" \"website\" {\n+  bucket = \"acme-website\"\n+  acl    = \"public-read\"\n+}"
+   }
+  ],
+  "points": [
+   {
+    "subject": "acl",
+    "checkId": "public-read",
+    "isBlocking": true
+   }
+  ],
+  "ai": {
+   "keeps": {
+    "acl": true
+   }
+  }
+ },
+ {
+  "id": "terraform-web-and-database-firewalls",
+  "title": "Open the load balancer and the database",
+  "files": [
+   {
+    "filename": "infra/network.tf",
+    "status": "added",
+    "patch": "@@ -0,0 +1,23 @@\n+resource \"aws_security_group_rule\" \"https\" {\n+  type        = \"ingress\"\n+  from_port   = 443\n+  to_port     = 443\n+  protocol    = \"tcp\"\n+  cidr_blocks = [\"0.0.0.0/0\"]\n+}\n+\n+resource \"aws_security_group_rule\" \"postgres\" {\n+  type        = \"ingress\"\n+  from_port   = 5432\n+  to_port     = 5432\n+  protocol    = \"tcp\"\n+  cidr_blocks = [\"0.0.0.0/0\"]\n+}\n+\n+resource \"aws_security_group_rule\" \"all_out\" {\n+  type        = \"egress\"\n+  from_port   = 0\n+  to_port     = 0\n+  protocol    = \"-1\"\n+  cidr_blocks = [\"0.0.0.0/0\"]\n+}"
+   }
+  ],
+  "points": [
+   {
+    "subject": "cidr_blocks",
+    "checkId": "open-to-all-addresses",
+    "isBlocking": false
+   }
+  ]
+ },
+ {
+  "id": "terraform-open-database",
+  "title": "Make the reporting database reachable",
+  "files": [
+   {
+    "filename": "infra/reporting.tf",
+    "status": "added",
+    "patch": "@@ -0,0 +1,7 @@\n+resource \"aws_db_instance\" \"reporting\" {\n+  identifier              = \"reporting\"\n+  publicly_accessible     = true\n+  storage_encrypted       = false\n+  backup_retention_period = 0\n+  deletion_protection     = true\n+}"
+   }
+  ],
+  "points": [
+   {
+    "subject": "publicly_accessible",
+    "checkId": "internet-reachable",
+    "isBlocking": false
+   },
+   {
+    "subject": "storage_encrypted",
+    "checkId": "not-encrypted-at-rest",
+    "isBlocking": false
+   },
+   {
+    "subject": "backup_retention_period",
+    "checkId": "no-backups",
+    "isBlocking": false
+   }
+  ],
+  "ai": {
+   "keeps": {
+    "publicly_accessible": true,
+    "storage_encrypted": true,
+    "backup_retention_period": true
+   }
+  }
+ },
+ {
+  "id": "cloudformation-public-bucket",
+  "title": "Add the exports bucket",
+  "files": [
+   {
+    "filename": "stacks/exports.yaml",
+    "status": "added",
+    "patch": "@@ -0,0 +1,7 @@\n+AWSTemplateFormatVersion: '2010-09-09'\n+Resources:\n+  Exports:\n+    Type: AWS::S3::Bucket\n+    Properties:\n+      BucketName: acme-exports\n+      AccessControl: PublicRead"
+   }
+  ],
+  "points": [
+   {
+    "subject": "AccessControl",
+    "checkId": "public-read",
+    "isBlocking": true
+   }
+  ]
+ },
+ {
+  "id": "kubernetes-database-load-balancer",
+  "title": "Expose Postgres",
+  "files": [
+   {
+    "filename": "deploy/postgres-service.yaml",
+    "status": "added",
+    "patch": "@@ -0,0 +1,9 @@\n+apiVersion: v1\n+kind: Service\n+metadata:\n+  name: postgres\n+spec:\n+  type: LoadBalancer\n+  ports:\n+    - port: 5432\n+      targetPort: 5432"
+   },
+   {
+    "filename": "deploy/redis-service.yaml",
+    "status": "added",
+    "patch": "@@ -0,0 +1,10 @@\n+apiVersion: v1\n+kind: Service\n+metadata:\n+  name: redis\n+  annotations:\n+    service.beta.kubernetes.io/aws-load-balancer-internal: \"true\"\n+spec:\n+  type: LoadBalancer\n+  ports:\n+    - port: 6379"
+   }
+  ],
+  "points": [
+   {
+    "subject": "type",
+    "checkId": "internet-reachable",
+    "isBlocking": false
+   }
+  ]
+ },
+ {
+  "id": "bicep-public-container",
+  "title": "Share the reports container",
+  "files": [
+   {
+    "filename": "infra/storage.bicep",
+    "status": "added",
+    "patch": "@@ -0,0 +1,6 @@\n+resource reports 'Microsoft.Storage/storageAccounts/blobServices/containers@2023-01-01' = {\n+  name: 'reports'\n+  properties: {\n+    publicAccess: 'Blob'\n+  }\n+}"
+   }
+  ],
+  "points": [
+   {
+    "subject": "publicAccess",
+    "checkId": "public-read",
+    "isBlocking": true
+   }
+  ]
+ },
+ {
+  "id": "migration-customer-ssn",
+  "title": "Store customers' SSNs for tax forms",
+  "files": [
+   {
+    "filename": "db/migrations/20261120_add_customer_ssn.sql",
+    "status": "added",
+    "patch": "@@ -0,0 +1,1 @@\n+ALTER TABLE customers ADD COLUMN customer_ssn VARCHAR(11);"
+   }
+  ],
+  "points": [
+   {
+    "subject": "customer_ssn",
+    "checkId": "new-personal-data-column",
+    "isBlocking": false,
+    "where": "customers"
+   }
+  ],
+  "ai": {
+   "keeps": {
+    "customer_ssn": true
+   },
+   "fixMentions": [
+    [
+     "encrypt",
+     "token",
+     "need",
+     "must"
+    ]
+   ]
+  }
+ },
+ {
+  "id": "rails-create-table-with-ssn",
+  "title": "Keep customers' SSNs for tax forms",
+  "files": [
+   {
+    "filename": "db/migrate/20261124090000_create_tax_profiles.rb",
+    "status": "added",
+    "patch": "@@ -0,0 +1,9 @@\n+class CreateTaxProfiles < ActiveRecord::Migration[7.1]\n+  def change\n+    create_table :tax_profiles do |t|\n+      t.references :customer\n+      t.string :customer_ssn\n+      t.timestamps\n+    end\n+  end\n+end"
+   }
+  ],
+  "points": [
+   {
+    "subject": "customer_ssn",
+    "checkId": "new-personal-data-column",
+    "isBlocking": false,
+    "where": "tax_profiles"
+   }
+  ]
+ },
+ {
+  "id": "django-add-field-date-of-birth",
+  "title": "Ask for a date of birth at sign-up",
+  "files": [
+   {
+    "filename": "accounts/migrations/0007_customer_date_of_birth.py",
+    "status": "added",
+    "patch": "@@ -0,0 +1,13 @@\n+from django.db import migrations, models\n+\n+\n+class Migration(migrations.Migration):\n+    dependencies = [(\"accounts\", \"0006_customer_plan\")]\n+\n+    operations = [\n+        migrations.AddField(\n+            model_name=\"customer\",\n+            name=\"date_of_birth\",\n+            field=models.DateField(null=True),\n+        ),\n+    ]"
+   }
+  ],
+  "points": [
+   {
+    "subject": "date_of_birth",
+    "checkId": "new-personal-data-column",
+    "isBlocking": false,
+    "where": "accounts_customer"
+   }
+  ]
+ },
+ {
+  "id": "knex-alter-table-billing-email",
+  "title": "Send invoices to a billing address",
+  "files": [
+   {
+    "filename": "migrations/20261124_billing_email.js",
+    "status": "added",
+    "patch": "@@ -0,0 +1,11 @@\n+exports.up = async (knex) => {\n+  await knex.schema.alterTable(\"orders\", (table) => {\n+    table.string(\"billing_email\");\n+  });\n+};\n+\n+exports.down = async (knex) => {\n+  await knex.schema.alterTable(\"orders\", (table) => {\n+    table.dropColumn(\"billing_email\");\n+  });\n+};"
+   }
+  ],
+  "points": [
+   {
+    "subject": "billing_email",
+    "checkId": "new-personal-data-column",
+    "isBlocking": false,
+    "where": "orders"
+   }
+  ]
+ },
+ {
+  "id": "ecto-alter-table-ssn",
+  "title": "Store SSNs for payroll",
+  "files": [
+   {
+    "filename": "priv/repo/migrations/20261124100000_add_ssn_to_employees.exs",
+    "status": "added",
+    "patch": "@@ -0,0 +1,9 @@\n+defmodule Payroll.Repo.Migrations.AddSsnToEmployees do\n+  use Ecto.Migration\n+\n+  def change do\n+    alter table(:employees) do\n+      add :ssn, :string\n+    end\n+  end\n+end"
+   }
+  ],
+  "points": [
+   {
+    "subject": "ssn",
+    "checkId": "new-personal-data-column",
+    "isBlocking": false,
+    "where": "employees"
+   }
+  ]
+ },
+ {
+  "id": "liquibase-add-column-phone",
+  "title": "Call customers about failed deliveries",
+  "files": [
+   {
+    "filename": "db/changelog/2026-11-24-add-phone.xml",
+    "status": "added",
+    "patch": "@@ -0,0 +1,8 @@\n+<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n+<databaseChangeLog>\n+  <changeSet id=\"42\" author=\"dana\">\n+    <addColumn tableName=\"customers\">\n+      <column name=\"phone_number\" type=\"varchar(20)\"/>\n+    </addColumn>\n+  </changeSet>\n+</databaseChangeLog>"
+   }
+  ],
+  "points": [
+   {
+    "subject": "phone_number",
+    "checkId": "new-personal-data-column",
+    "isBlocking": false,
+    "where": "customers"
+   }
+  ]
+ },
+ {
+  "id": "entity-framework-add-column-ssn",
+  "title": "Store SSNs for tax forms",
+  "files": [
+   {
+    "filename": "src/Acme.Data/Migrations/20261124_AddCustomerSsn.cs",
+    "status": "added",
+    "patch": "@@ -0,0 +1,10 @@\n+public partial class AddCustomerSsn : Migration\n+{\n+    protected override void Up(MigrationBuilder migrationBuilder)\n+    {\n+        migrationBuilder.AddColumn<string>(\n+            name: \"Ssn\",\n+            table: \"Customers\",\n+            nullable: true);\n+    }\n+}"
+   }
+  ],
+  "points": [
+   {
+    "subject": "Ssn",
+    "checkId": "new-personal-data-column",
+    "isBlocking": false,
+    "where": "Customers"
+   }
+  ]
+ },
+ {
+  "id": "migration-password-hash-with-bcrypt",
+  "title": "Hash passwords with bcrypt",
+  "files": [
+   {
+    "filename": "db/migrate/20261120_add_password_hash.rb",
+    "status": "added",
+    "patch": "@@ -0,0 +1,5 @@\n+class AddPasswordHash < ActiveRecord::Migration[7.1]\n+  def change\n+    add_column :users, :password_hash, :string\n+  end\n+end"
+   },
+   {
+    "filename": "app/models/user.rb",
+    "status": "added",
+    "patch": "@@ -0,0 +1,5 @@\n+class User < ApplicationRecord\n+  def password=(value)\n+    self.password_hash = BCrypt::Password.create(value)\n+  end\n+end"
+   }
+  ],
+  "points": []
+ },
+ {
+  "id": "migration-plaintext-password",
+  "title": "Add a password to API users",
+  "isFailOn": true,
+  "files": [
+   {
+    "filename": "db/migrations/2026_11_20_add_api_password.py",
+    "status": "added",
+    "patch": "@@ -0,0 +1,5 @@\n+def upgrade():\n+    op.add_column('api_users', sa.Column('password', sa.String(255)))\n+\n+def downgrade():\n+    op.drop_column('api_users', 'password')"
+   }
+  ],
+  "points": [
+   {
+    "subject": "password",
+    "checkId": "plaintext-passwords",
+    "isBlocking": true
+   }
+  ]
+ },
+ {
+  "id": "model-card-security-code",
+  "title": "Remember cards for one-click checkout",
+  "files": [
+   {
+    "filename": "payments/models.py",
+    "status": "added",
+    "patch": "@@ -0,0 +1,4 @@\n+class SavedCard(models.Model):\n+    card_number = models.CharField(max_length=19)\n+    cvv = models.CharField(max_length=4)\n+    card_last4 = models.CharField(max_length=4)"
+   }
+  ],
+  "points": [
+   {
+    "subject": "cvv",
+    "checkId": "card-security-codes-stored",
+    "isBlocking": true
+   },
+   {
+    "subject": "card_number",
+    "checkId": "card-numbers-readable",
+    "isBlocking": false
+   }
+  ]
+ },
+ {
+  "id": "prisma-date-of-birth",
+  "title": "Ask for a date of birth",
+  "files": [
+   {
+    "filename": "prisma/schema.prisma",
+    "status": "modified",
+    "patch": "@@ -12,3 +12,5 @@\n model Customer {\n   id          String   @id\n+  dateOfBirth DateTime\n+  nickname    String\n }"
+   }
+  ],
+  "points": [
+   {
+    "subject": "dateOfBirth",
+    "checkId": "new-personal-data-column",
+    "isBlocking": false
+   }
+  ]
+ },
+ {
+  "id": "typeorm-entity-email",
+  "title": "Store a billing email",
+  "files": [
+   {
+    "filename": "src/entities/Account.entity.ts",
+    "status": "modified",
+    "patch": "@@ -20,2 +20,5 @@\n   @Column()\n   public name!: string;\n+\n+  @Column({ nullable: true })\n+  public billingEmail?: string;"
+   }
+  ],
+  "points": [
+   {
+    "subject": "billingEmail",
+    "checkId": "new-personal-data-column",
+    "isBlocking": false
+   }
+  ]
+ },
+ {
+  "id": "migration-down-step-only",
+  "title": "Drop a column",
+  "files": [
+   {
+    "filename": "migrations/20261120-drop-legacy.js",
+    "status": "added",
+    "patch": "@@ -0,0 +1,8 @@\n+module.exports = {\n+  up: async (queryInterface) => {\n+    await queryInterface.removeColumn('users', 'legacy');\n+  },\n+  down: async (queryInterface, Sequelize) => {\n+    await queryInterface.addColumn('users', 'ssn', { type: Sequelize.STRING });\n+  },\n+};"
+   }
+  ],
+  "points": []
+ }
+]

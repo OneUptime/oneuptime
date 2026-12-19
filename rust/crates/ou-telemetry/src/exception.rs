@@ -1366,18 +1366,10 @@ pub fn extract_exceptions_with_fingerprints_from_span(
             duplicate_of: String::new(),
             fingerprint: fps.primary_fingerprint.clone(),
             span_name: span.name.clone(),
-            release: span
-                .attributes
-                .get("resource.service.version")
-                .or_else(|| span.attributes.get("service.version"))
-                .cloned(),
-            environment: span
-                .attributes
-                .get("resource.deployment.environment.name")
-                .or_else(|| span.attributes.get("deployment.environment.name"))
-                .or_else(|| span.attributes.get("resource.deployment.environment"))
-                .or_else(|| span.attributes.get("deployment.environment"))
-                .cloned(),
+            // The span's resource's, as Node read them: never a version or an environment the
+            // span sets on itself.
+            release: read_resource_release(&span.attributes),
+            environment: read_deployment_environment(&span.attributes, "resource."),
             parsed_frames,
             attributes,
             attribute_keys,
@@ -1857,19 +1849,8 @@ pub fn finish_log_exception(
         duplicate_of: String::new(),
         fingerprint: fps.primary_fingerprint.clone(),
         span_name: None,
-        release: post_scrub_log
-            .attributes
-            .get("resource.service.version")
-            .cloned(),
-        environment: post_scrub_log
-            .attributes
-            .get("resource.deployment.environment.name")
-            .or_else(|| {
-                post_scrub_log
-                    .attributes
-                    .get("resource.deployment.environment")
-            })
-            .cloned(),
+        release: read_resource_release(&post_scrub_log.attributes),
+        environment: read_deployment_environment(&post_scrub_log.attributes, "resource."),
         parsed_frames: Some(parsed_frames),
         attributes,
         attribute_keys,
@@ -1977,6 +1958,38 @@ pub fn mark_crash_repeat(
     *fingerprints = first.fingerprints_of_repeat(fingerprints);
     row.fingerprint = fingerprints.primary_fingerprint.clone();
     stored_only.clear();
+}
+
+/// The keys a resource names its deployment environment under, the current convention's first:
+/// OpenTelemetry renamed `deployment.environment` to `deployment.environment.name` (semantic
+/// conventions 1.27), and an SDK sends one or the other (Node's
+/// `DEPLOYMENT_ENVIRONMENT_ATTRIBUTE_KEYS`, `Utils/Telemetry/DeploymentEnvironment.ts`).
+pub const DEPLOYMENT_ENVIRONMENT_ATTRIBUTE_KEYS: [&str; 2] =
+    ["deployment.environment.name", "deployment.environment"];
+
+/// The deployment environment a resource reports, from attributes whose keys carry `prefix`
+/// (`resource.` on a stored row): the first key holding a non-blank value, trimmed, or `None`
+/// (Node's `readDeploymentEnvironment`). A blank new key falls through to the old one.
+pub fn read_deployment_environment(
+    attributes: &BTreeMap<String, String>,
+    prefix: &str,
+) -> Option<String> {
+    DEPLOYMENT_ENVIRONMENT_ATTRIBUTE_KEYS
+        .iter()
+        .find_map(|key| {
+            let value = js_trim(attributes.get(&format!("{prefix}{key}"))?);
+            (!value.is_empty()).then(|| value.to_string())
+        })
+}
+
+/// The release an exception happened in: its resource's `service.version`, as a stored row keeps
+/// it, or `None` when it names none (Node's `resourceAttributes["resource.service.version"] ||
+/// ""`). A version the span or the record sets on itself is no release.
+pub fn read_resource_release(attributes: &BTreeMap<String, String>) -> Option<String> {
+    attributes
+        .get("resource.service.version")
+        .filter(|version| !version.is_empty())
+        .cloned()
 }
 
 /// The attributes an occurrence names its user in, the first one it carries winning

@@ -6,23 +6,35 @@
 //! [`identities`]).
 //!
 //! What a store holds is sampled by [`content_scan`]. OneUptime AI works on its issues ([`ai`]).
+//! Whether a security case's data exposure was a breach - its window, who read it, whose data
+//! it was and what the law may ask - is worked out by [`exposure`].
+//!
+//! The GDPR record of processing ([`record_of_processing`], [`record_reader`],
+//! [`record_writer`]) is read from the stores and the facts kept beside their drafts
+//! ([`compliance_facts`]), with where their data goes ([`cloud_region_country`]), how long
+//! telemetry is kept ([`store_telemetry_retention`]), whether a store needs an impact assessment
+//! ([`impact_assessment`]) and who may change it ([`store_change_access`]).
 //!
 //! [`executor`] runs the jobs; [`schedules`] and [`jobs`] decide and queue them.
 
 pub mod access;
 pub mod ai;
 pub mod checks;
+pub mod cloud_region_country;
+pub mod compliance_facts;
 pub mod content_scan;
 pub mod declared_store_record;
 pub mod declared_stores;
 pub mod discovery;
 pub mod evaluator;
 pub mod executor;
+pub mod exposure;
 pub mod feed;
 pub mod flows;
 pub mod grouper;
 pub mod grouping;
 pub mod identities;
+pub mod impact_assessment;
 pub mod integrations;
 pub mod issue_alerts;
 pub mod jobs;
@@ -30,6 +42,9 @@ pub mod kinds;
 pub mod overview;
 pub mod posture;
 pub mod reconciler;
+pub mod record_of_processing;
+pub mod record_reader;
+pub mod record_writer;
 pub mod resolution;
 pub mod risk;
 pub mod routes;
@@ -40,3 +55,5 @@ pub mod search_connection;
 pub mod settings;
 pub mod similar_findings;
 pub mod store;
+pub mod store_change_access;
+pub mod store_telemetry_retention;

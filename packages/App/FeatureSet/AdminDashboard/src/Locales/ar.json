@@ -4605,7 +4605,7 @@
   "Invoice": "الفاتورة",
   "Invoices": "الفواتير",
   "Runs JavaScript steps as its own user: let its container switch users (allowPrivilegeEscalation, SETUID and SETGID).": "يشغّل خطوات JavaScript بمستخدمه الخاص: اسمح لحاويته بتبديل المستخدمين (allowPrivilegeEscalation وSETUID وSETGID).",
-  "Runs JavaScript steps as its own user: run its container as the image's own user, node.": "يشغّل خطوات JavaScript بمستخدمه الخاص: شغّل حاويته بمستخدم الصورة نفسه، node.",
+  "Runs JavaScript steps as its own user: run its container as the image's own user, nonroot.": "يشغّل خطوات JavaScript بمستخدمه الخاص: شغّل حاويته بمستخدم الصورة نفسه، nonroot.",
   "Runs JavaScript steps as its own user: run the Runner image, not its sources.": "يشغّل خطوات JavaScript بمستخدمه الخاص: شغّل صورة المشغّل، لا مصادره.",
   "Runs JavaScript steps as its own user: its sandbox check failed, and its log says why.": "يشغّل خطوات JavaScript بمستخدمه الخاص: فشل فحص بيئته المعزولة، وسجلّه يوضّح السبب.",
   "JavaScript steps share its network: let its container use seccomp, as Docker's and Kubernetes' default profiles do.": "تتشارك خطوات JavaScript شبكته: اسمح لحاويته باستخدام seccomp، كما تفعل ملفات التعريف الافتراضية لـ Docker وKubernetes.",

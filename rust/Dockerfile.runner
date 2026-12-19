@@ -1,7 +1,8 @@
 # syntax=docker/dockerfile:1.7
 # Multi-arch image for the Rust OneUptime Runner (`oneuptime-runner`).
-# Includes pinned, sha256-verified `kubectl` (matching packages/Runner/Dockerfile.tpl)
-# and runs as numeric nonroot 65532:65532 for Kubernetes Pod Security `restricted`.
+# Includes pinned, sha256-verified `kubectl` (matching packages/Runner/Dockerfile.tpl),
+# the JavaScript sandbox a global Runner keeps each step apart with, and runs as
+# numeric nonroot 65532:65532 for Kubernetes Pod Security `restricted`.
 ARG RUST_IMAGE=mirror.gcr.io/library/rust:1.100-bookworm
 ARG DEBIAN_IMAGE=mirror.gcr.io/library/debian:bookworm-slim
 
@@ -12,7 +13,8 @@ RUN apt-get update -qq \
     && rm -rf /var/lib/apt/lists/*
 COPY rust/ ./rust/
 WORKDIR /src/rust
-RUN cargo build --release --bin oneuptime-runner
+RUN cargo build --release --bin oneuptime-runner \
+    --bin javascript-sandbox --bin javascript-sandbox-step --bin javascript-sandbox-no-network
 
 FROM ${DEBIAN_IMAGE} AS runtime
 
@@ -65,6 +67,28 @@ RUN set -eu \
 
 WORKDIR /app
 COPY --from=builder /src/rust/target/release/oneuptime-runner /usr/local/bin/oneuptime-runner
+
+# A global Runner's JavaScript sandbox (rust/crates/ou-js-step-sandbox): each
+# step runs in a process of its own. The launcher starts that process as a user
+# of its own: setuid root, run by the nonroot group alone, never by a step's own
+# user, which is in no group. Its step side, which the launcher runs beside it
+# as the step's user, and the no-network filter, which keeps the step's process
+# off every socket with a seccomp filter, are root's and run by everyone (every
+# step's user runs them), and never setuid: they need no privilege. Then each
+# runs once, in the image as it ships: the launcher must answer a call it does
+# not know with its usage code (64) and pass its check (0: as root here, it can
+# switch users, and its step side is beside it), and the no-network filter's
+# check must pass (0: the kernel lets a process filter its own system calls).
+COPY --from=builder /src/rust/target/release/javascript-sandbox /usr/lib/oneuptime-runner/javascript-sandbox
+COPY --from=builder /src/rust/target/release/javascript-sandbox-step /usr/lib/oneuptime-runner/javascript-sandbox-step
+COPY --from=builder /src/rust/target/release/javascript-sandbox-no-network /usr/lib/oneuptime-runner/javascript-sandbox-no-network
+RUN chown root:root /usr/lib/oneuptime-runner /usr/lib/oneuptime-runner/javascript-sandbox-step /usr/lib/oneuptime-runner/javascript-sandbox-no-network \
+    && chmod 0755 /usr/lib/oneuptime-runner /usr/lib/oneuptime-runner/javascript-sandbox-step /usr/lib/oneuptime-runner/javascript-sandbox-no-network \
+    && chown root:nonroot /usr/lib/oneuptime-runner/javascript-sandbox \
+    && chmod 4750 /usr/lib/oneuptime-runner/javascript-sandbox \
+    && { /usr/lib/oneuptime-runner/javascript-sandbox 2>/dev/null; test $? -eq 64; } \
+    && { /usr/lib/oneuptime-runner/javascript-sandbox check; test $? -eq 0; } \
+    && { /usr/lib/oneuptime-runner/javascript-sandbox-no-network check; test $? -eq 0; }
 
 ARG GIT_SHA=unknown
 ARG APP_VERSION=unknown

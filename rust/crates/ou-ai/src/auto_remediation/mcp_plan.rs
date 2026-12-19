@@ -117,6 +117,38 @@ impl McpCallPlan {
     pub fn sent_calls(&self) -> usize {
         self.calls.iter().filter(|call| call.was_sent()).count()
     }
+
+    /// How many of its calls wait for a person's approval (`getProposedCalls`).
+    pub fn proposed_calls(&self) -> usize {
+        self.calls
+            .iter()
+            .filter(|call| call.status == McpCallStatus::Proposed)
+            .count()
+    }
+
+    /// Whether a call failed (`hasFailed`).
+    pub fn has_failed(&self) -> bool {
+        self.calls
+            .iter()
+            .any(|call| call.status == McpCallStatus::Failed)
+    }
+
+    /// The servers it reaches, as the feed names them (`describeServers`): MCP server "AWS",
+    /// MCP servers "AWS" and "GitHub", MCP servers "AWS", "GitHub" and "Azure".
+    pub fn describe_servers(&self) -> String {
+        let mut names: Vec<String> = Vec::new();
+        for call in &self.calls {
+            let name = format!("\"{}\"", call.server_name_snapshot);
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        match names.as_slice() {
+            [] => "MCP servers".to_string(),
+            [only] => format!("MCP server {only}"),
+            [first @ .., last] => format!("MCP servers {} and {last}", first.join(", ")),
+        }
+    }
 }
 
 /// How a fix's changes are counted: "1 change", "3 changes" (`describeChangeCount`).
@@ -183,6 +215,37 @@ mod tests {
                 "{not_a_plan}"
             );
         }
+    }
+
+    #[test]
+    fn the_servers_a_plan_reaches_are_named_once_each() {
+        let plan = |servers: &[&str]| {
+            let calls: Vec<Value> = servers
+                .iter()
+                .map(|server| {
+                    json!({
+                        "serverId": "1", "serverNameSnapshot": server,
+                        "toolName": "t", "status": "Proposed"
+                    })
+                })
+                .collect();
+            McpCallPlan::parse(Some(&json!({ "calls": calls }))).unwrap_or_default()
+        };
+        assert_eq!(plan(&[]).describe_servers(), "MCP servers");
+        assert_eq!(
+            plan(&["AWS", "AWS"]).describe_servers(),
+            "MCP server \"AWS\""
+        );
+        assert_eq!(
+            plan(&["AWS", "GitHub"]).describe_servers(),
+            "MCP servers \"AWS\" and \"GitHub\""
+        );
+        assert_eq!(
+            plan(&["AWS", "GitHub", "AWS", "Azure"]).describe_servers(),
+            "MCP servers \"AWS\", \"GitHub\" and \"Azure\""
+        );
+        let two = plan(&["AWS", "GitHub"]);
+        assert_eq!((two.proposed_calls(), two.has_failed()), (2, false));
     }
 
     #[test]
