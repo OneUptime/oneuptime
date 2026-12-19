@@ -58,6 +58,8 @@ pub mod scrub_rule_readers;
 pub mod security_arrivals;
 pub mod security_automatic_response;
 mod security_block_check;
+pub mod security_block_destinations;
+mod security_block_reads;
 pub mod security_blocklist_feed_health;
 mod security_case_entity_activity;
 mod security_case_event_evidence;
