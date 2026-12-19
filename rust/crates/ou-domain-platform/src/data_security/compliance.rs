@@ -1034,7 +1034,7 @@ mod tests {
             .is_empty());
         // A requirement leaves the resource's stores out of that requirement alone; two add up.
         let service_off = setting(resource_kind::SERVICE, SERVICE, "SOC 2", "A1.2", false);
-        let exclusions = scope_exclusions("SOC 2", &stores(), &[service_off.clone()]);
+        let exclusions = scope_exclusions("SOC 2", &stores(), std::slice::from_ref(&service_off));
         assert!(exclusions.store_ids.is_empty());
         assert_eq!(
             sorted(exclusions.requirement_store_ids.get("A1.2")),
@@ -1047,9 +1047,11 @@ mod tests {
         );
         // On, or off then on again: nothing left out.
         let on = setting(cluster, CLUSTER, "PCI DSS", "", true);
-        assert!(scope_exclusions("PCI DSS", &stores(), &[on.clone()])
-            .store_ids
-            .is_empty());
+        assert!(
+            scope_exclusions("PCI DSS", &stores(), std::slice::from_ref(&on))
+                .store_ids
+                .is_empty()
+        );
         assert!(
             scope_exclusions("PCI DSS", &stores(), &[off("PCI DSS", ""), on])
                 .store_ids
