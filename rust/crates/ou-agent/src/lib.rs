@@ -8,6 +8,7 @@ pub mod cloud_ai;
 pub mod config;
 pub mod containers;
 pub mod data_observability;
+pub mod database_ai;
 pub mod database_identity;
 pub mod docker_ai;
 pub mod framework;
@@ -26,6 +27,7 @@ pub mod redact;
 pub mod resource_ai;
 pub mod severity;
 pub mod spawn_sandbox;
+pub mod xcp_ng_ai;
 
 use crate::config::CollectorKind;
 use crate::containers::{ContainerCollector, DockerSwarmCollector};

@@ -2249,6 +2249,7 @@ fn resolve_read_tool_call<'a>(
         }
         Err(_)
             if crate::workflow_tools::is_workflow_tool(target_name)
+                || crate::setup_tools::is_setup_tool(target_name)
                 || crate::closed_loop_tools::is_closed_loop_tool(target_name) =>
         {
             return Err(modifies(

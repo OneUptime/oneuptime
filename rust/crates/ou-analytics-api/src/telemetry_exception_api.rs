@@ -10,6 +10,7 @@
 //!   [`build_telemetry_exception_dashboard_summary_router`] until `ou-ai` removes its
 //!   conflicting stand-in route)
 
+use crate::audit_log_access::interaction_props_for_caller;
 use crate::caller::RequestCaller;
 use crate::scope::{CallerContext, TelemetryServiceFilter};
 use crate::telemetry_api::authorize_guarded_caller;
@@ -25,9 +26,10 @@ use ou_db_ch::{
     format_clickhouse_datetime, parse_datetime_value, ChParamType, ParamOptions, QuerySettings,
     Statement,
 };
+use ou_db_pg::{AuditEvent, AuditUpdate};
 use ou_telemetry::exception_merge::{
     merge_exceptions, record_exception_activity, ExceptionMergeError, ExceptionTakeIn,
-    LockedExceptionRow, MergeActor, LOCKED_ROW_SELECT,
+    LockedExceptionRow, MergeActor, MovedException, LOCKED_ROW_SELECT,
 };
 use ou_wire::copy_safe_json_value;
 use serde_json::{json, Map, Value};
@@ -1372,14 +1374,90 @@ async fn exception_similar(
 // 5, 6, 7. Merge, Unmerge, Merge-Split (`TelemetryExceptionMerge.ts`)
 // ============================================================================
 
+/// What the audit log's entries for one merge or unmerge write at once
+/// (`AUDIT_LOG_ENTRIES_AT_ONCE`).
+const AUDIT_LOG_ENTRIES_AT_ONCE: usize = 10;
+
+/// The column a merge or an unmerge changes, as the audit log records it.
+const MERGED_INTO_COLUMN: &str = "mergedIntoTelemetryExceptionId";
+
+/// One exception a merge or an unmerge moved (Node's `ExceptionMergedIntoChange`): the exception
+/// it was merged into before and after, none for none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct MergedIntoChange {
+    project_id: String,
+    telemetry_exception_id: String,
+    from: Option<String>,
+    to: Option<String>,
+}
+
+impl MergedIntoChange {
+    fn of_moved(moved: &MovedException) -> Self {
+        Self {
+            project_id: moved.project_id.clone(),
+            telemetry_exception_id: moved.telemetry_exception_id.clone(),
+            from: moved.from.clone(),
+            to: Some(moved.to.clone()),
+        }
+    }
+}
+
+/// The project's audit log, once a merge or an unmerge has committed (Node's
+/// `TelemetryExceptionMerge.recordInAuditLog`): an Update entry for each exception it moved, by
+/// the person who asked, with the exception it was merged into before and after - its id, or
+/// none. A merge enters each exception merged, and each that came along with it; an unmerge,
+/// the one taken out. The statements are raw SQL, so the database's audit hook never sees them,
+/// and only OneUptime writes the column: it is named to be recorded in these entries alone.
+/// When it was merged and by whom are the entry's own time and actor, and nothing the merge moved
+/// in the counts is recorded. Like every audit write, it never fails the merge it records.
+async fn record_merges_in_audit_log(
+    state: &AnalyticsApiState,
+    caller: &CallerContext,
+    changes: &[MergedIntoChange],
+) {
+    let Some(audit_log) = state.audit_log() else {
+        return;
+    };
+    let props = interaction_props_for_caller(caller);
+    let (actor_type, actor_id) = props.actor_attribution();
+    let id_or_none = |id: &Option<String>| id.clone().map_or(Value::Null, Value::String);
+    for at_once in changes.chunks(AUDIT_LOG_ENTRIES_AT_ONCE) {
+        futures::future::join_all(at_once.iter().map(|change| {
+            audit_log.record_update(AuditUpdate {
+                event: AuditEvent {
+                    table_name: "TelemetryException".to_string(),
+                    operation: "update".to_string(),
+                    record_id: change.telemetry_exception_id.clone(),
+                    tenant_id: Some(change.project_id.clone()),
+                    user_id: props.user_id.clone(),
+                    actor_type: actor_type.to_string(),
+                    actor_id: actor_id.clone(),
+                    api_key_name: props.api_key_name.clone(),
+                    mcp_client_name: props.mcp_client_name.clone(),
+                    workflow_name: props.workflow_name.clone(),
+                },
+                before: Map::from_iter([(
+                    MERGED_INTO_COLUMN.to_string(),
+                    id_or_none(&change.from),
+                )]),
+                after: Map::from_iter([(MERGED_INTO_COLUMN.to_string(), id_or_none(&change.to))]),
+                include_columns: vec![MERGED_INTO_COLUMN.to_string()],
+            })
+        }))
+        .await;
+    }
+}
+
 async fn execute_merge(
-    pool: &PgPool,
+    state: &AnalyticsApiState,
+    caller: &CallerContext,
     project_id: &str,
     service_filter: &TelemetryServiceFilter,
-    user_id: Option<&str>,
     survivor_id: &str,
     merged_ids: &[String],
 ) -> Result<Value, AnalyticsApiError> {
+    let pool = require_pg_pool(state)?;
+    let user_id = caller.user_id.as_deref();
     if merged_ids.is_empty() {
         return Err(AnalyticsApiError::BadData(
             "Name the exceptions to merge".to_string(),
@@ -1441,6 +1519,13 @@ async fn execute_merge(
             ExceptionMergeError::Refused(message) => AnalyticsApiError::BadData(message),
             ExceptionMergeError::Database(err) => AnalyticsApiError::Internal(err.to_string()),
         })?;
+    // Each exception merged, and each that came along with it, by the person who asked.
+    let changes: Vec<MergedIntoChange> = result
+        .moved
+        .iter()
+        .map(MergedIntoChange::of_moved)
+        .collect();
+    record_merges_in_audit_log(state, caller, &changes).await;
 
     Ok(json!({
         "telemetryExceptionId": result.telemetry_exception_id,
@@ -1470,7 +1555,7 @@ async fn exception_merge(
     )
     .await?;
     require_exception_write(&caller)?;
-    let pool = require_pg_pool(&state)?;
+    require_pg_pool(&state)?;
     let safe = copy_safe_json_value(&raw_body);
     let body = safe.as_object().cloned().unwrap_or_default();
 
@@ -1482,10 +1567,10 @@ async fn exception_merge(
     )?;
     let service_filter = scope.to_service_filter(None, None);
     let result = execute_merge(
-        pool,
+        &state,
+        &caller,
         &project_id,
         &service_filter,
-        caller.user_id.as_deref(),
         &survivor_id,
         &merged_ids,
     )
@@ -1888,6 +1973,18 @@ async fn exception_unmerge(
         Some(&actual_survivor_id),
     )
     .await;
+    // The one taken out, by the person who asked.
+    record_merges_in_audit_log(
+        &state,
+        &caller,
+        &[MergedIntoChange {
+            project_id: locked_merged.project_id.clone(),
+            telemetry_exception_id: locked_merged.id.clone(),
+            from: Some(actual_survivor_id.clone()),
+            to: None,
+        }],
+    )
+    .await;
 
     Ok((
         StatusCode::OK,
@@ -2004,10 +2101,10 @@ async fn exception_merge_split(
     };
 
     let result = execute_merge(
-        pool,
+        &state,
+        &caller,
         &project_id,
         &service_filter,
-        caller.user_id.as_deref(),
         &survivor,
         &[merged],
     )
