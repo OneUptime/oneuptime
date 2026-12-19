@@ -4,7 +4,8 @@
 //! whether there is an account. Past the bound, attempts are counted into the next entry.
 
 use crate::common::{user, App, Idp, TestResult, PROJECT};
-use axum::http::StatusCode;
+use axum::body::Body;
+use axum::http::{header, Method, Request, StatusCode};
 use chrono::Utc;
 use ou_auth::crypto_tokens::{generate_totp_secret, totp_otp_url, verify_totp_code};
 use ou_auth::failed_sign_ins::FailedSignIns;
@@ -140,10 +141,18 @@ async fn attempts_past_the_bound_are_counted_into_the_next_entry() -> TestResult
     let recorder = Arc::new(RecordingAuditEmitter::default());
     let app = recorded_by(&recorder)?;
     app.store.upsert_user(user(ADA, &password())?).await?;
-    for _ in 0..12 {
-        let body = json!({ "data": { "email": ADA, "password": "Not-Her-Password-1" } });
-        let (status, _, _) = app.post("/api/identity/login", body).await?;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
+    // Twelve attempts, six from each of two clients: neither reaches the login limit (ten an
+    // account from one client), and the account is counted wherever its attempts come from.
+    let body = json!({ "data": { "email": ADA, "password": "Not-Her-Password-1" } });
+    for client in ["203.0.113.1", "203.0.113.2"].iter().cycle().take(12) {
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri("/api/identity/login")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("x-forwarded-for", *client)
+            .body(Body::from(serde_json::to_vec(&body)?))?;
+        let (status, _, _) = app.send(request).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "from {client}");
     }
     // Ten of an hour are recorded one by one; the rest wait for the account's next entry.
     let events = recorded(&app, &recorder).await?;
