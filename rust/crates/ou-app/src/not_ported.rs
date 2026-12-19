@@ -275,13 +275,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Reading how far an erasure has got is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-user-erasure-request/progress",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
         answer: "Reading how security is set up is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-case/setup/status",

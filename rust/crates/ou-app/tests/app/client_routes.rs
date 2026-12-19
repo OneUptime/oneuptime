@@ -102,7 +102,6 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/security-event/attack-campaigns/network-check", "#14511"),
     ("POST", "/api/security-event/attack-campaigns/of-case-address", "#14511"),
     ("POST", "/api/security-trusted-proxies/automatic", "#14511"),
-    ("POST", "/api/security-user-erasure-request/progress", "#14511"),
     ("POST", "/api/security-watchlist/import", "#14511"),
     ("POST", "/api/security-watchlist/read-now", "#14511"),
     ("POST", "/api/security-watchlist/readers", "#14511"),
