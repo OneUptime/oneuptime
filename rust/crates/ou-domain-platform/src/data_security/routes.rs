@@ -4,6 +4,7 @@
 //! issues one mistake made, Apply to similar on a finding, and compliance - the project's, and a
 //! resource's own.
 
+use super::ai::ai_input::AiInput;
 use super::compliance::ResourceRef;
 use super::declared_store_record::{describe, NOT_DECLARED, STORE_NOT_FOUND as UNREAD_STORE};
 use super::issue_groups::{CodeFixState, IssueGroups};
@@ -368,6 +369,35 @@ route!(
 );
 
 route!(
+    /// `POST /data-security/ai-input` (#10365): what OneUptime AI sees - whether the project's AI
+    /// is on, the model each feature runs on (named to who may read the project's LLM providers)
+    /// and, with `{ withExample: true }`, the exact input one issue would send (`issueId`, or the
+    /// riskiest open one), to who may read it. A read, as the caller.
+    read_ai_input,
+    DS_READ,
+    |call| {
+        let issue_id = call
+            .body
+            .get("issueId")
+            .and_then(Value::as_str)
+            .filter(|id| is_js_uuid(id))
+            .and_then(|id| Uuid::parse_str(id).ok());
+        AiInput {
+            service: &call.service,
+            pool: &call.pool,
+        }
+        .read(
+            call.project_id,
+            &call.props,
+            call.body.get("withExample") == Some(&Value::Bool(true)),
+            issue_id,
+            call.now,
+        )
+        .await
+    }
+);
+
+route!(
     /// `POST /data-store-finding/:id/similar`: the undecided findings like the one a person
     /// decided, on the stores they may read, to apply the same decision to.
     list_similar_findings,
@@ -419,6 +449,7 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         )
         .route("/data-store/{id}/record-field", post(apply_record_field))
         .route("/data-security/issue-groups", post(list_issue_groups))
+        .route("/data-security/ai-input", post(read_ai_input))
         .route("/data-security/compliance", post(read_compliance))
         .route("/data-security/resource-scope", post(read_resource_scope))
         .route(

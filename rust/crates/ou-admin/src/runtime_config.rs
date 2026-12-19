@@ -201,12 +201,18 @@ pub async fn read_key_check(pool: &PgPool, settings: &EncryptionSettings) -> &'s
 pub struct TrustedCaCertificate {
     /// "CN=Example Root CA, O=Example".
     pub subject: String,
+    /// Who issued it, written as `subject` is.
+    pub issuer: String,
+    /// From when it is valid.
+    pub valid_from: DateTime<Utc>,
     /// When it expires.
     pub expires_at: DateTime<Utc>,
     /// Whole days left, rounded down; below 0 once it has expired.
     pub days_until_expiry: i64,
     /// SHA-256, as OpenSSL shows it (AB:CD:...).
     pub fingerprint: String,
+    /// A certificate authority (basicConstraints CA:TRUE), not a server's own.
+    pub is_certificate_authority: bool,
 }
 
 /// The file NODE_EXTRA_CA_CERTS names, as read
@@ -215,6 +221,8 @@ pub struct TrustedCaCertificate {
 pub struct TrustedCaCertificates {
     /// Its certificates, in the file's order.
     pub certificates: Vec<TrustedCaCertificate>,
+    /// The blocks marked as certificates that are not one it can read.
+    pub unreadable_blocks: u64,
     /// It could not be read.
     pub is_unreadable: bool,
     /// Why it could not be read: the error's code, such as ENOENT.
@@ -250,12 +258,14 @@ fn one_line(name: &x509_parser::x509::X509Name<'_>) -> String {
         .join(", ")
 }
 
-/// The certificates of a PEM bundle, as OpenSSL finds them: a block that is
-/// not a certificate it can read is skipped (`TrustedCaCertificates.parse`).
-fn certificates_of(pem: &str, now: DateTime<Utc>) -> Vec<TrustedCaCertificate> {
+/// The certificates of a PEM bundle, as OpenSSL finds them, and how many
+/// blocks marked as certificates are not one it can read: those are skipped
+/// (`TrustedCaCertificates.parse`).
+fn certificates_of(pem: &str, now: DateTime<Utc>) -> (Vec<TrustedCaCertificate>, u64) {
     const BEGIN: &str = "-----BEGIN CERTIFICATE-----";
     const END: &str = "-----END CERTIFICATE-----";
     let mut certificates = Vec::new();
+    let mut unreadable_blocks = 0;
     let mut rest = pem;
     while let Some(start) = rest.find(BEGIN) {
         let after = &rest[start + BEGIN.len()..];
@@ -269,15 +279,21 @@ fn certificates_of(pem: &str, now: DateTime<Utc>) -> Vec<TrustedCaCertificate> {
         rest = &after[end + END.len()..];
         let Ok(der) = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, body)
         else {
+            unreadable_blocks += 1;
             continue;
         };
         let Ok((_, certificate)) = x509_parser::parse_x509_certificate(&der) else {
+            unreadable_blocks += 1;
             continue;
         };
-        let Some(expires_at) = Utc
-            .timestamp_opt(certificate.validity().not_after.timestamp(), 0)
-            .single()
-        else {
+        let validity = certificate.validity();
+        let (Some(valid_from), Some(expires_at)) = (
+            Utc.timestamp_opt(validity.not_before.timestamp(), 0)
+                .single(),
+            Utc.timestamp_opt(validity.not_after.timestamp(), 0)
+                .single(),
+        ) else {
+            unreadable_blocks += 1;
             continue;
         };
         let fingerprint = Sha256::digest(&der)
@@ -287,14 +303,21 @@ fn certificates_of(pem: &str, now: DateTime<Utc>) -> Vec<TrustedCaCertificate> {
             .join(":");
         certificates.push(TrustedCaCertificate {
             subject: one_line(certificate.subject()),
+            issuer: one_line(certificate.issuer()),
+            valid_from,
             expires_at,
             days_until_expiry: (expires_at - now)
                 .num_seconds()
                 .div_euclid(SECONDS_IN_A_DAY),
             fingerprint,
+            is_certificate_authority: certificate
+                .basic_constraints()
+                .ok()
+                .flatten()
+                .is_some_and(|constraints| constraints.value.ca),
         });
     }
-    certificates
+    (certificates, unreadable_blocks)
 }
 
 /// The file `file` and what it holds, read at `now`. Never fails: a file
@@ -302,13 +325,19 @@ fn certificates_of(pem: &str, now: DateTime<Utc>) -> Vec<TrustedCaCertificate> {
 /// (`TrustedCaCertificates.readForHealth`).
 pub fn read_trusted_ca_certificates(file: &str, now: DateTime<Utc>) -> TrustedCaCertificates {
     match std::fs::read(file) {
-        Ok(bytes) => TrustedCaCertificates {
-            certificates: certificates_of(&String::from_utf8_lossy(&bytes), now),
-            is_unreadable: false,
-            reason: None,
-        },
+        Ok(bytes) => {
+            let (certificates, unreadable_blocks) =
+                certificates_of(&String::from_utf8_lossy(&bytes), now);
+            TrustedCaCertificates {
+                certificates,
+                unreadable_blocks,
+                is_unreadable: false,
+                reason: None,
+            }
+        }
         Err(error) => TrustedCaCertificates {
             certificates: Vec::new(),
+            unreadable_blocks: 0,
             is_unreadable: true,
             reason: Some(file_error_code(&error)),
         },
@@ -1240,6 +1269,15 @@ mod tests {
         );
         assert!(read_bundle.certificates.iter().all(|certificate| {
             certificate.fingerprint.len() == 95 && certificate.fingerprint.contains(':')
+        }));
+        // What the support bundle says of each beside: who issued it, from
+        // when, and whether it is an authority; and the block it could not read.
+        assert_eq!(read_bundle.unreadable_blocks, 1);
+        assert!(read_bundle.certificates.iter().all(|certificate| {
+            certificate.issuer == certificate.subject
+                && Some(certificate.valid_from)
+                    == Utc.with_ymd_and_hms(2020, 1, 1, 0, 0, 0).single()
+                && !certificate.is_certificate_authority
         }));
 
         let findings = trusted_ca_findings(&read_bundle, InstallKind::Kubernetes);

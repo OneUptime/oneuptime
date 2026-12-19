@@ -117,13 +117,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Checking an address is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-block/check",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
         answer: "Cloud WAFs are not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-block-cloud-waf/:cloudWafId/check",
@@ -154,7 +147,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/data-security-issue/:id/explain",
             "POST /api/data-security-issue/:id/fix-plan",
             "POST /api/data-security-issue/:id/fix-with-ai",
-            "POST /api/data-security/ai-input",
             "POST /api/data-security/audit-evidence",
             "POST /api/data-security/audit-evidence/draft",
             "POST /api/data-security/audit-evidence/edit",
@@ -209,20 +201,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14466,
     },
     NotPortedRoute {
-        answer: "Reading an incident's security cases is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-case/incident-security",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
-        answer: "Reading automatic response policies is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-automatic-response-policy/overview",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
         answer: "Reading how security is set up is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-case/setup/status",
@@ -237,18 +215,8 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/security-case-context/story",
             "POST /api/security-case/connections",
             "POST /api/security-case/connections/telemetry",
-            "POST /api/security-case/entity-activity",
             "POST /api/security-case/resource-security",
             "POST /api/security-case/resource-security-scope",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
-        answer: "Reading where the blocklist is enforced is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-block/destinations",
-            "POST /api/security-block/for-values",
-            "POST /api/security-block/repeat-offenders",
         ],
         issue: 14511,
     },
@@ -294,6 +262,20 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         ],
         issue: 14511,
     },
+    NotPortedRoute {
+        answer: "What reads an added metric is not served by this OneUptime server yet.",
+        routes: &[
+            "POST /api/cloud-connection/resource-metrics/:cloudResourceId/readers",
+        ],
+        issue: 15682,
+    },
+    NotPortedRoute {
+        answer: "Why a key metric did not report is not served by this OneUptime server yet.",
+        routes: &[
+            "POST /api/cloud-connection/resource-metrics/:cloudResourceId/unreported",
+        ],
+        issue: 15682,
+    },
 ];
 
 /// The tables whose Node service did something on a create, update, delete
@@ -307,11 +289,11 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Started following a linked fix at once: took a telemetry leak's baseline, set a pull request merged already waiting for the deploy that ships it and checked it, and said on the issue's timeline that OneUptime follows it to production.",
     },
     NotPortedHook {
-        table: "SecurityBlock",
-        when: &[When::Create],
+        table: "SecurityAutomaticResponsePolicy",
+        when: &[When::Update],
         gap: Gap::Partial,
         issue: 14511,
-        missing: "Refused a block of a domain, URL or file OneUptime protects by itself - its own host, an endpoint product's service, a host a monitor checks, a status page's domain, a verified domain, a cloud DNS name or zone, the empty file's hash; only the Protected Entities list holds those.",
+        missing: "Ran the Rule Library's rules a ready policy acts on in real time once it was turned into its trial run or on, adding those the project had not got; here the project's rules stay as it left them.",
     },
     NotPortedHook {
         table: "SecurityBlockCloudWaf",

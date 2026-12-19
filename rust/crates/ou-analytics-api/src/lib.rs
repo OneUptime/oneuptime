@@ -19,6 +19,7 @@ pub mod caller;
 pub mod change_event_retention;
 pub mod cloud_cost;
 pub mod compatible_query_limit;
+pub mod created_row_retention;
 pub mod created_rows;
 pub mod hashed_address;
 pub mod llm_conversations;
@@ -98,7 +99,9 @@ pub struct AnalyticsApiState {
     pub client: ClickHouseClient,
     /// Window-snapped aggregate cache backed by `ou-cache`.
     pub cache: SnappedWindowCache,
-    /// Default retention window (days) stamped on created rows with a `retentionDate` column.
+    /// The retention window (days) a created row with a `retentionDate` column is stamped with
+    /// where the route has no PostgreSQL to read its table's retention from; with one, each
+    /// table's service gives its own ([`crate::created_row_retention`]).
     pub default_retention_days: i64,
     /// Optional explicit PostgreSQL pool (overrides `callers.pg_pool()`).
     pg_pool: Option<PgPool>,

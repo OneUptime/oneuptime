@@ -7,19 +7,20 @@
 //! PostgreSQL as the rows Node's services write for them.
 
 use crate::node_rows::{ContentRead, NodeRow};
+use crate::oncall_calendar_feed::ScheduleSegments;
 use crate::pg_store::{id_of, PgPlatformStore, SYSTEM_ACTOR};
 use crate::state::{
-    ActiveFormPrivateUserSession, AttachmentHolder, AttachmentOwner, CalendarFeedKind,
-    CalendarFeedRecord, CalendarShiftEvent, DashboardRecord, DataSourceRecord, FormFollowUpDetail,
-    FormFollowUpRecord, FormFollowerRecord, FormRecord, FormSecuritySettings, HashedSecret,
-    InMemoryPlatformStore, PlatformConfig, PlatformStore, PlaybookRunStatus,
-    ScheduledMaintenanceRecord, SecurityBlocklistFeedRecord, SecurityCaseRecord,
+    ActiveFormPrivateUserSession, AttachmentHolder, AttachmentOwner, CalendarFeedFacts,
+    CalendarFeedKind, CalendarFeedRecord, CalendarFeedSchedule, DashboardRecord, DataSourceRecord,
+    FormFollowUpDetail, FormFollowUpRecord, FormFollowerRecord, FormRecord, FormSecuritySettings,
+    HashedSecret, InMemoryPlatformStore, NoticeRecipient, PlatformConfig, PlatformStore,
+    PlaybookRunStatus, ScheduledMaintenanceRecord, SecurityBlocklistFeedRecord, SecurityCaseRecord,
     SecurityPlaybookRunRecord, ShortLinkRecord, SloBurnRateRuleRecord,
     SloErrorBudgetPolicyTierRecord, SloRecord, StatusPageBadgeRecord, StatusPageContent,
     StatusPageDomainRecord, StatusPageMasterPageRecord, StatusPageRecord, StatusPageSubscriberFull,
     StatusPageSubscriberPolicy, StatusPageSubscriberRecord, StoreResult, StoredFile,
     SubscriberMessageTemplate, TopologyInventoryItemRecord, TopologyInventoryRelationshipRecord,
-    UnsubscribedSubscriberOutcome,
+    UnsubscribedSubscriberOutcome, UserShiftSchedule,
 };
 use crate::topology::{
     TopologyCollectionRequest, TopologyCollectionSearchRequest,
@@ -1808,22 +1809,36 @@ impl PlatformStore for TwinStore {
         }
     }
 
-    async fn find_status_page_owner_emails(
+    async fn find_status_page_notice_recipients(
         &self,
         status_page_id: &str,
         creator_user_id: Option<&str>,
-    ) -> StoreResult<Vec<String>> {
+    ) -> StoreResult<Vec<NoticeRecipient>> {
         match &self.postgres {
             Some(store) => {
                 store
-                    .find_status_page_owner_emails(status_page_id, creator_user_id)
+                    .find_status_page_notice_recipients(status_page_id, creator_user_id)
                     .await
             }
             None => {
                 self.memory
-                    .find_status_page_owner_emails(status_page_id, creator_user_id)
+                    .find_status_page_notice_recipients(status_page_id, creator_user_id)
                     .await
             }
+        }
+    }
+
+    async fn find_user_name_or_email(&self, user_id: &str) -> StoreResult<Option<String>> {
+        match &self.postgres {
+            Some(store) => store.find_user_name_or_email(user_id).await,
+            None => self.memory.find_user_name_or_email(user_id).await,
+        }
+    }
+
+    async fn find_status_page_name(&self, status_page_id: &str) -> StoreResult<Option<String>> {
+        match &self.postgres {
+            Some(store) => store.find_status_page_name(status_page_id).await,
+            None => self.memory.find_status_page_name(status_page_id).await,
         }
     }
 
@@ -2093,6 +2108,14 @@ impl PlatformStore for TwinStore {
         }
     }
 
+    fn protected_addresses(
+        &self,
+    ) -> Option<Arc<crate::security_protected_addresses::ProtectedAddresses>> {
+        self.postgres
+            .as_ref()
+            .and_then(crate::state::PlatformStore::protected_addresses)
+    }
+
     async fn list_automatic_protections(
         &self,
         project_id: &str,
@@ -2233,21 +2256,91 @@ impl PlatformStore for TwinStore {
         }
     }
 
-    async fn list_calendar_shifts(
+    async fn record_calendar_feed_fetch(&self, fetched: &CalendarFeedRecord) -> StoreResult<()> {
+        match &self.postgres {
+            Some(store) => store.record_calendar_feed_fetch(fetched).await,
+            None => self.memory.record_calendar_feed_fetch(fetched).await,
+        }
+    }
+
+    async fn list_member_project_ids(&self, user_id: &str) -> StoreResult<Vec<String>> {
+        match &self.postgres {
+            Some(store) => store.list_member_project_ids(user_id).await,
+            None => self.memory.list_member_project_ids(user_id).await,
+        }
+    }
+
+    async fn list_user_shift_schedules(
         &self,
-        project_id: &str,
-        user_id: Option<&str>,
-        schedule_id: Option<&str>,
-    ) -> StoreResult<Vec<CalendarShiftEvent>> {
+        user_id: &str,
+        project_ids: &[String],
+        window_start: DateTime<Utc>,
+        window_end: DateTime<Utc>,
+    ) -> StoreResult<Vec<UserShiftSchedule>> {
         match &self.postgres {
             Some(store) => {
                 store
-                    .list_calendar_shifts(project_id, user_id, schedule_id)
+                    .list_user_shift_schedules(user_id, project_ids, window_start, window_end)
                     .await
             }
             None => {
                 self.memory
-                    .list_calendar_shifts(project_id, user_id, schedule_id)
+                    .list_user_shift_schedules(user_id, project_ids, window_start, window_end)
+                    .await
+            }
+        }
+    }
+
+    async fn read_calendar_feed_facts(
+        &self,
+        feed: &CalendarFeedRecord,
+        schedule_filter: Option<&str>,
+        window_start: DateTime<Utc>,
+        window_end: DateTime<Utc>,
+    ) -> StoreResult<CalendarFeedFacts> {
+        match &self.postgres {
+            Some(store) => {
+                store
+                    .read_calendar_feed_facts(feed, schedule_filter, window_start, window_end)
+                    .await
+            }
+            None => {
+                self.memory
+                    .read_calendar_feed_facts(feed, schedule_filter, window_start, window_end)
+                    .await
+            }
+        }
+    }
+
+    async fn materialize_calendar_schedules(
+        &self,
+        project_id: &str,
+        schedules: &[CalendarFeedSchedule],
+        window_start: DateTime<Utc>,
+        window_end: DateTime<Utc>,
+        now: DateTime<Utc>,
+    ) -> StoreResult<Vec<ScheduleSegments>> {
+        match &self.postgres {
+            Some(store) => {
+                store
+                    .materialize_calendar_schedules(
+                        project_id,
+                        schedules,
+                        window_start,
+                        window_end,
+                        now,
+                    )
+                    .await
+            }
+            None => {
+                self.memory
+                    .materialize_calendar_schedules(
+                        project_id,
+                        schedules,
+                        window_start,
+                        window_end,
+                        now,
+                    )
                     .await
             }
         }

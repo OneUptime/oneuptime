@@ -153,6 +153,8 @@ async fn read_rule(pool: &PgPool, rule_id: Uuid) -> Result<TestedRule, RuleTestE
             workspace_type,
             event_type,
             json: json.unwrap_or(Value::Null),
+            // Test Rule's posts are no rule's: how they go is written on no rule.
+            is_broken: false,
         },
     })
 }
@@ -314,6 +316,7 @@ impl RuleTest<'_> {
             threads,
             errors,
             not_sent_reason,
+            ..
         } = response;
         if let Some(reason) = not_sent_reason {
             return Err(refused(format!("Cannot post message to channel. {reason}")));
@@ -383,6 +386,7 @@ impl RuleTest<'_> {
             threads,
             errors,
             not_sent_reason,
+            ..
         } = self.posts.post(self.project_id, &post).await;
         if let Some(reason) = not_sent_reason {
             return Err(refused(format!("Cannot post message to chat. {reason}")));

@@ -1,0 +1,508 @@
+//! What a policy's block came to (Node's
+//! `Server/Utils/SecurityAutomaticResponse/SecurityAutomaticResponseRecorder.ts`): the block its
+//! one-step run made, or why it could not be made, on the policy's record; and once the block
+//! takes hold at an edge - when the step made it, if it holds at once, or when the reconciler
+//! first confirms it (every minute) - its time to block, from the address's first request to the
+//! edge holding it, on the record and on the case, and the case's line:
+//!
+//! "OneUptime challenged `35.205.11.131` at Cloudflare for 1 hour (Scanners policy), 41 seconds
+//! after its first request."
+//!
+//! The line is written once: the record's `appliedAt` is set compare-and-set, so of the step and a
+//! sweep at the same moment only one writes it. A record whose block was never made within half
+//! an hour - its run failed before the step, or was lost - is failed, with the run's words.
+
+use super::markdown::{blocked_markdown, BlockedLine};
+use super::policy::{BlockDuration, ACTED_OUTCOMES, ACTION_BLOCK, ACTION_CHALLENGE};
+use crate::security_data_hooks::security_case_feed::{
+    create_security_case_feed_item, SecurityCaseFeedItem, EVENT_RESPONSE_ACTION,
+};
+use chrono::{DateTime, Duration, Utc};
+use ou_workers::ExecutorDeps;
+use serde_json::{json, Value};
+use sqlx::{PgPool, Row};
+use std::collections::BTreeMap;
+use uuid::Uuid;
+
+/// How far back the sweep looks for a block still to take hold
+/// (`SECURITY_AUTOMATIC_RESPONSE_HOLD_LOOKBACK_IN_MS`).
+pub const HOLD_LOOKBACK_HOURS: i64 = 24;
+
+/// How long a block may take to be made before its record is failed
+/// (`SECURITY_AUTOMATIC_RESPONSE_BLOCK_MADE_WITHIN_MS`).
+pub const BLOCK_MADE_WITHIN_MINUTES: i64 = 30;
+
+/// The most records one sweep reads (`SECURITY_AUTOMATIC_RESPONSE_SWEEP_LIMIT`).
+pub const SWEEP_LIMIT: i64 = 500;
+
+/// A block a destination holds (`SecurityBlockEnforcementState.Applied`).
+const APPLIED: &str = "Applied";
+
+const GREEN_500: &str = "#22c55e";
+
+/// Where a block took hold, and whether it holds a challenge as a block there
+/// (`SecurityAutomaticResponseHeldAt`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldAt {
+    /// The destination's name.
+    pub name: String,
+    /// It cannot challenge, so it holds the policy's challenge as a block.
+    pub held_as_block: bool,
+}
+
+/// A block's row at one destination, as the hold reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnforcementRow {
+    /// The block.
+    pub block_id: Uuid,
+    /// Which destination.
+    pub destination_key: String,
+    /// As people read it.
+    pub destination_name: String,
+    /// `Applied`, `Pending`...
+    pub state: String,
+    /// When it took hold.
+    pub applied_at: Option<DateTime<Utc>>,
+    /// When it was last seen holding.
+    pub last_confirmed_at: Option<DateTime<Utc>>,
+}
+
+/// When a block first took hold, and where: the destinations that hold it, the earliest of their
+/// times; `None` while none does (`readSecurityBlockHold`).
+pub fn read_hold(
+    rows: &[&EnforcementRow],
+    can_challenge: &dyn Fn(&str) -> bool,
+    is_fallback_challenge: bool,
+    now: DateTime<Utc>,
+) -> Option<(DateTime<Utc>, Vec<HeldAt>)> {
+    let mut applied_at: Option<DateTime<Utc>> = None;
+    let mut held_at: Vec<HeldAt> = Vec::new();
+    for row in rows.iter().filter(|row| row.state == APPLIED) {
+        let time = row.applied_at.or(row.last_confirmed_at).unwrap_or(now);
+        if applied_at.is_none_or(|earliest| time < earliest) {
+            applied_at = Some(time);
+        }
+        let name = row.destination_name.trim();
+        if !name.is_empty() && !held_at.iter().any(|held| held.name == name) {
+            held_at.push(HeldAt {
+                name: name.to_string(),
+                held_as_block: is_fallback_challenge && !can_challenge(&row.destination_key),
+            });
+        }
+    }
+    applied_at.map(|at| (at, held_at))
+}
+
+/// Seconds from the first request to the block taking hold; `None` when the first request is not
+/// known (`getTimeToBlockInSeconds`).
+pub fn time_to_block_in_seconds(
+    first_request_at: Option<DateTime<Utc>>,
+    applied_at: DateTime<Utc>,
+) -> Option<i64> {
+    let first = first_request_at?;
+    let millis = (applied_at - first).num_milliseconds();
+    // Seconds, rounded as `Math.round` rounds them, never below none.
+    Some(((millis as f64 / 1000.0) + 0.5).floor().max(0.0) as i64)
+}
+
+/// A policy's live block, as the sweep reads it.
+#[derive(Debug, Clone)]
+struct LiveAction {
+    id: Uuid,
+    project_id: Uuid,
+    case_id: Option<Uuid>,
+    policy_name: Option<String>,
+    value: String,
+    duration: Option<String>,
+    prior_block_count: Option<i32>,
+    first_request_at: Option<DateTime<Utc>>,
+    block_id: Option<Uuid>,
+    run_id: Option<Uuid>,
+    created_at: DateTime<Utc>,
+}
+
+/// Every minute: the policies' blocks that took hold since, said on their cases with their time
+/// to block; and the records whose block was never made, failed with why. How many took hold
+/// (`SecurityAutomaticResponseRecorder.recordBlocksTakingHold`).
+///
+/// # Errors
+///
+/// The records cannot be read.
+pub async fn record_blocks_taking_hold(
+    deps: &ExecutorDeps,
+    now: DateTime<Utc>,
+) -> Result<u64, String> {
+    let acted: Vec<String> = ACTED_OUTCOMES
+        .iter()
+        .map(|outcome| (*outcome).to_string())
+        .collect();
+    let rows = sqlx::query(
+        r#"SELECT "_id", "projectId", "securityCaseId", "policyName", "value", "duration",
+                  "priorBlockCount", "firstRequestAt", "securityBlockId", "securityPlaybookRunId",
+                  "createdAt"
+           FROM "SecurityAutomaticResponseAction"
+           WHERE "isTrialRun" = FALSE AND "outcome" = ANY($1) AND "appliedAt" IS NULL
+             AND "createdAt" >= $2 AND "deletedAt" IS NULL
+           ORDER BY "createdAt" ASC
+           LIMIT $3"#,
+    )
+    .bind(&acted)
+    .bind(now - Duration::hours(HOLD_LOOKBACK_HOURS))
+    .bind(SWEEP_LIMIT)
+    .fetch_all(&deps.pool)
+    .await
+    .map_err(|error| error.to_string())?;
+    let mut by_project: BTreeMap<Uuid, Vec<LiveAction>> = BTreeMap::new();
+    for row in &rows {
+        let read = || -> Result<LiveAction, sqlx::Error> {
+            Ok(LiveAction {
+                id: row.try_get("_id")?,
+                project_id: row.try_get("projectId")?,
+                case_id: row.try_get("securityCaseId")?,
+                policy_name: row.try_get("policyName")?,
+                value: row
+                    .try_get::<Option<String>, _>("value")?
+                    .unwrap_or_default(),
+                duration: row.try_get("duration")?,
+                prior_block_count: row.try_get("priorBlockCount")?,
+                first_request_at: row.try_get("firstRequestAt")?,
+                block_id: row.try_get("securityBlockId")?,
+                run_id: row.try_get("securityPlaybookRunId")?,
+                created_at: row.try_get("createdAt")?,
+            })
+        };
+        let Ok(action) = read() else {
+            continue;
+        };
+        if action.block_id.is_none() {
+            if let Err(error) = fail_if_never_made(&deps.pool, &action, now).await {
+                tracing::error!(action = %action.id, %error, "SecurityAutomaticResponseRecorder: could not settle the automatic response record");
+            }
+            continue;
+        }
+        by_project
+            .entry(action.project_id)
+            .or_default()
+            .push(action);
+    }
+    let mut held = 0;
+    for (project_id, actions) in by_project {
+        match record_if_held(deps, project_id, &actions, now).await {
+            Ok(count) => held += count,
+            Err(error) => {
+                tracing::error!(%project_id, %error, "SecurityAutomaticResponseRecorder: could not read where the project's automatic blocks hold");
+            }
+        }
+    }
+    Ok(held)
+}
+
+/// A record whose block was never made within half an hour - its run failed before the step, or
+/// was lost - is failed, with the run's words (`failIfNeverMade`).
+async fn fail_if_never_made(
+    pool: &PgPool,
+    action: &LiveAction,
+    now: DateTime<Utc>,
+) -> Result<(), String> {
+    if now - action.created_at < Duration::minutes(BLOCK_MADE_WITHIN_MINUTES) {
+        return Ok(());
+    }
+    let mut detail = "The block was never made.".to_string();
+    if let Some(run_id) = action.run_id {
+        let error: Option<Option<String>> = sqlx::query_scalar(
+            r#"SELECT "errorMessage" FROM "SecurityPlaybookRun" WHERE "_id" = $1"#,
+        )
+        .bind(run_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|error| error.to_string())?;
+        if let Some(message) = error.flatten().filter(|message| !message.is_empty()) {
+            detail = format!("The block was never made: {message}");
+        }
+    }
+    sqlx::query(
+        r#"UPDATE "SecurityAutomaticResponseAction"
+           SET "outcome" = 'Failed', "detail" = $2, "updatedAt" = NOW()
+           WHERE "_id" = $1"#,
+    )
+    .bind(action.id)
+    .bind(detail)
+    .execute(pool)
+    .await
+    .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+/// Whether each of the project's destinations can challenge, by its key; one it cannot name, can
+/// (says nothing more) (`readCanChallenge`): Cloudflare and AWS WAF challenge, CrowdSec when its
+/// bouncers show a captcha; a feed, Azure WAF, Cloud Armor and the endpoint products cannot.
+async fn read_can_challenge(pool: &PgPool, project_id: Uuid) -> BTreeMap<String, bool> {
+    let mut by_key: BTreeMap<String, bool> = BTreeMap::new();
+    let crowdsec: Vec<(Uuid, Option<Value>)> = sqlx::query_as(
+        r#"SELECT "_id", "config" FROM "SecurityEventConnection"
+           WHERE "projectId" = $1 AND "provider" = 'CrowdSec' AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    for (id, config) in crowdsec {
+        let captcha = config
+            .as_ref()
+            .and_then(|config| config.get("challengeWithCaptcha"))
+            == Some(&Value::Bool(true));
+        by_key.insert(format!("CrowdSec:{id}"), captcha);
+    }
+    by_key
+}
+
+fn can_challenge_of(by_key: &BTreeMap<String, bool>, key: &str) -> bool {
+    if let Some(known) = by_key.get(key) {
+        return *known;
+    }
+    ![
+        "Feed:",
+        "AzureWaf:",
+        "CloudArmor:",
+        "MicrosoftDefender:",
+        "CrowdStrike:",
+    ]
+    .iter()
+    .any(|prefix| key.starts_with(prefix))
+}
+
+/// The records of one project whose block holds now: each stamped once, compare-and-set, with
+/// when it took hold, where and its time to block, and its case told. How many were
+/// (`recordIfHeld`).
+async fn record_if_held(
+    deps: &ExecutorDeps,
+    project_id: Uuid,
+    actions: &[LiveAction],
+    now: DateTime<Utc>,
+) -> Result<u64, String> {
+    let block_ids: Vec<Uuid> = actions
+        .iter()
+        .filter_map(|action| action.block_id)
+        .collect();
+    if block_ids.is_empty() {
+        return Ok(0);
+    }
+    let rows: Vec<EnforcementRow> = sqlx::query(
+        r#"SELECT "securityBlockId", "destinationKey", "destinationName", "state", "appliedAt",
+                  "lastConfirmedAt"
+           FROM "SecurityBlockEnforcement"
+           WHERE "projectId" = $1 AND "securityBlockId" = ANY($2) AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .bind(&block_ids)
+    .fetch_all(&deps.pool)
+    .await
+    .map_err(|error| error.to_string())?
+    .iter()
+    .filter_map(|row| {
+        Some(EnforcementRow {
+            block_id: row.try_get("securityBlockId").ok()?,
+            destination_key: row
+                .try_get::<Option<String>, _>("destinationKey")
+                .ok()?
+                .unwrap_or_default(),
+            destination_name: row
+                .try_get::<Option<String>, _>("destinationName")
+                .ok()?
+                .unwrap_or_default(),
+            state: row
+                .try_get::<Option<String>, _>("state")
+                .ok()?
+                .unwrap_or_default(),
+            applied_at: row.try_get("appliedAt").ok()?,
+            last_confirmed_at: row.try_get("lastConfirmedAt").ok()?,
+        })
+    })
+    .collect();
+    if !rows.iter().any(|row| row.state == APPLIED) {
+        return Ok(0);
+    }
+    let blocks: BTreeMap<Uuid, (Option<String>, Option<String>, bool)> =
+        sqlx::query_as::<_, (Uuid, Option<String>, Option<String>, bool)>(
+            r#"SELECT "_id", "value", "action", "challengeFallsBackToBlock" FROM "SecurityBlock"
+           WHERE "projectId" = $1 AND "_id" = ANY($2) AND "deletedAt" IS NULL"#,
+        )
+        .bind(project_id)
+        .bind(&block_ids)
+        .fetch_all(&deps.pool)
+        .await
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .map(|(id, value, action, falls_back)| (id, (value, action, falls_back)))
+        .collect();
+    let can_challenge = read_can_challenge(&deps.pool, project_id).await;
+    let mut held = 0;
+    for action in actions {
+        let Some(block_id) = action.block_id else {
+            continue;
+        };
+        let Some((block_value, block_action, falls_back)) = blocks.get(&block_id) else {
+            continue;
+        };
+        let is_challenge = block_action.as_deref() == Some(ACTION_CHALLENGE);
+        let of_block: Vec<&EnforcementRow> =
+            rows.iter().filter(|row| row.block_id == block_id).collect();
+        let Some((applied_at, held_at)) = read_hold(
+            &of_block,
+            &|key| can_challenge_of(&can_challenge, key),
+            is_challenge && *falls_back,
+            now,
+        ) else {
+            continue;
+        };
+        let time_to_block = time_to_block_in_seconds(action.first_request_at, applied_at);
+        let enforced_at = json!({
+            "destinations": held_at
+                .iter()
+                .map(|held| json!({ "name": held.name, "heldAsBlock": held.held_as_block }))
+                .collect::<Vec<_>>(),
+        });
+        let stamped = sqlx::query(
+            r#"UPDATE "SecurityAutomaticResponseAction"
+               SET "appliedAt" = $2, "enforcedAt" = $3,
+                   "timeToBlockInSeconds" = COALESCE($4, "timeToBlockInSeconds")
+               WHERE "_id" = $1 AND "appliedAt" IS NULL"#,
+        )
+        .bind(action.id)
+        .bind(applied_at)
+        .bind(&enforced_at)
+        .bind(time_to_block.and_then(|seconds| i32::try_from(seconds).ok()))
+        .execute(&deps.pool)
+        .await
+        .map_err(|error| error.to_string())?;
+        if stamped.rows_affected() == 0 {
+            continue;
+        }
+        held += 1;
+        let Some(case_id) = action.case_id else {
+            continue;
+        };
+        let duration = action
+            .duration
+            .as_deref()
+            .and_then(BlockDuration::from_name)
+            .unwrap_or(BlockDuration::OneHour);
+        let enforced_names: Vec<String> = held_at.iter().map(|held| held.name.clone()).collect();
+        let held_as_block: Vec<String> = held_at
+            .iter()
+            .filter(|held| held.held_as_block)
+            .map(|held| held.name.clone())
+            .collect();
+        let address = if action.value.is_empty() {
+            block_value.clone().unwrap_or_default()
+        } else {
+            action.value.clone()
+        };
+        let policy_name = action
+            .policy_name
+            .as_deref()
+            .filter(|name| !name.is_empty())
+            .unwrap_or("automatic response");
+        let line = blocked_markdown(&BlockedLine {
+            action: if is_challenge {
+                ACTION_CHALLENGE
+            } else {
+                ACTION_BLOCK
+            },
+            address: &address,
+            enforced_at: &enforced_names,
+            held_as_block_at: &held_as_block,
+            duration,
+            policy_name,
+            seconds_after_first_request: time_to_block.map(|seconds| seconds as f64),
+            prior_block_count: i64::from(action.prior_block_count.unwrap_or(0)),
+        });
+        create_security_case_feed_item(
+            &deps.service,
+            &SecurityCaseFeedItem {
+                project_id: &project_id.to_string(),
+                security_case_id: &case_id.to_string(),
+                feed_info_in_markdown: line.as_str(),
+                event_type: EVENT_RESPONSE_ACTION,
+                more_information_in_markdown: None,
+                display_color: Some(GREEN_500),
+                user_id: None,
+                posted_at: None,
+            },
+        )
+        .await;
+        // The case's time to block: its first automatic block that took hold.
+        sqlx::query(
+            r#"UPDATE "SecurityCase"
+               SET "blockedAt" = $2, "timeToBlockInSeconds" = COALESCE($3, "timeToBlockInSeconds")
+               WHERE "_id" = $1 AND "blockedAt" IS NULL"#,
+        )
+        .bind(case_id)
+        .bind(applied_at)
+        .bind(time_to_block.and_then(|seconds| i32::try_from(seconds).ok()))
+        .execute(&deps.pool)
+        .await
+        .map_err(|error| error.to_string())?;
+    }
+    Ok(held)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(name: &str, key: &str, state: &str, minutes_ago: i64) -> EnforcementRow {
+        EnforcementRow {
+            block_id: Uuid::nil(),
+            destination_key: key.to_string(),
+            destination_name: name.to_string(),
+            state: state.to_string(),
+            applied_at: Some(Utc::now() - Duration::minutes(minutes_ago)),
+            last_confirmed_at: None,
+        }
+    }
+
+    #[test]
+    fn a_block_holds_from_its_first_destination_and_a_challenge_is_held_as_a_block_where_one_cannot_challenge(
+    ) {
+        let rows = [
+            row("Cloudflare", "Cloudflare:a", "Applied", 2),
+            row("Firewall feed", "Feed:b", "Applied", 5),
+            row("AWS WAF (prod)", "AwsWaf:c", "Pending", 9),
+        ];
+        let refs: Vec<&EnforcementRow> = rows.iter().collect();
+        let by_key = BTreeMap::new();
+        let (applied_at, held_at) = read_hold(
+            &refs,
+            &|key| can_challenge_of(&by_key, key),
+            true,
+            Utc::now(),
+        )
+        .unwrap_or_else(|| (Utc::now(), Vec::new()));
+        assert_eq!(rows[1].applied_at, Some(applied_at));
+        assert_eq!(
+            held_at,
+            [
+                HeldAt {
+                    name: "Cloudflare".to_string(),
+                    held_as_block: false
+                },
+                HeldAt {
+                    name: "Firewall feed".to_string(),
+                    held_as_block: true
+                },
+            ]
+        );
+        assert!(read_hold(&refs[2..], &|_| true, true, Utc::now()).is_none());
+        let first = Utc::now();
+        assert_eq!(
+            time_to_block_in_seconds(Some(first), first + Duration::milliseconds(41_499)),
+            Some(41)
+        );
+        assert_eq!(
+            time_to_block_in_seconds(Some(first), first - Duration::seconds(5)),
+            Some(0)
+        );
+        assert_eq!(time_to_block_in_seconds(None, first), None);
+    }
+}

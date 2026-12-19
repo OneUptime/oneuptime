@@ -26,6 +26,7 @@ Docker Compose हर डेटा स्टोर को प्रोजेक�
 | `oneuptime_valkey` | कुछ नहीं, जब तक `VALKEY_APPEND_ONLY=yes` न हो: तब OneUptime का कैश। | ऐसा कुछ नहीं जिसे बचाना ज़रूरी हो: चलने का इंतज़ार कर रहे जॉब PostgreSQL में हैं। | रिस्टोर करने को कुछ नहीं। OneUptime अपना कैश फिर से भर लेता है। | नहीं। जब तक Valkey जवाब नहीं देता: **Valkey** (`valkey`)। जब वह वॉल्यूम में नहीं लिख पाता: **Valkey पर्सिस्टेंस** (`valkey-persistence-failed`)। |
 | `oneuptime_clamav` | ClamAV के मैलवेयर सिग्नेचर, जब `COMPOSE_PROFILES=clamav` उसे चलाता है। | सिग्नेचर का नया डाउनलोड। ClamAV के जवाब देने तक अपलोड अस्वीकार होते हैं। | रीस्टोर करने को कुछ नहीं: ClamAV शुरू होने पर उन्हें डाउनलोड करता है। | नहीं। |
 | `oneuptime_sip-voice-gateway-voices` | SIP वॉइस गेटवे के लिए इसमें रखी गई Piper आवाज़ें, जब `COMPOSE_PROFILES=sip-voice-gateway` उसे चलाता है। | वे आवाज़ें। जब तक उन्हें फिर से इसमें नहीं रखा जाता, गेटवे अपने कॉल eSpeak-NG से बोलता है, जो उसकी इमेज में है। | Piper की `.onnx` फ़ाइलें और उनकी `.onnx.json` फ़ाइलें फिर से इसमें रखें ([एयर-गैप्ड SMS और कॉल](/docs/self-hosted/air-gapped-sms-and-calls) देखें)। | नहीं। |
+| `oneuptime_telemetry-wal` | The logs, metrics and traces the app accepted and has not yet written to ClickHouse, each app container's in a folder of its own. It is empty but for the time ClickHouse is away or busy. | That telemetry, though its senders were told it was received. While ClickHouse answers, nothing: the app writes what it accepts to ClickHouse within seconds. | Nothing to restore: Docker makes the volume again at the next `npm start`. A container that starts writes to ClickHouse what the containers that stopped left in it. | No. While ClickHouse does not answer: **ClickHouse** (`clickhouse`). |
 
 `oneuptime` फ़ोल्डर की दो चीज़ें भी उतनी ही अहम हैं:
 
@@ -46,6 +47,8 @@ Docker Compose हर डेटा स्टोर को प्रोजेक�
 | `data-<release>-clickhouse-keeper-0`, `-1`, `-2` | Altinity ऑपरेटर के साथ: ClickHouse Keeper, जो रेप्लिकेटेड टेबल के रिकॉर्ड रखता है। | एक: कुछ नहीं, क्योंकि बाकी दो अब भी सहमत हैं। एक से ज़्यादा: ClickHouse की टेबल केवल-पढ़ने वाली हो सकती हैं, और नई टेलीमेट्री सहेजी नहीं जाती। | एक: नया बाकी दो से बराबरी पर आ जाता है। एक से ज़्यादा: Keeper चलने के बाद, हर केवल-पढ़ने वाली टेबल पर [`SYSTEM RESTORE REPLICA`](https://clickhouse.com/docs/sql-reference/statements/system#restore-replica) चलाएँ। | **OneUptime स्वास्थ्य > ClickHouse** केवल-पढ़ने वाली रेप्लिका और Keeper कनेक्शन दिखाता है (Enterprise Edition)। |
 
 कुंजियाँ किसी वॉल्यूम पर नहीं होतीं: चार्ट उन्हें `<release>-secrets` Secret में रखता है, जब तक आप उन्हें अपनी वैल्यू में सेट न करें। `helm uninstall` उस Secret और वॉल्यूम को वहीं छोड़ देता है, और नेमस्पेस हटाने से दोनों हट जाते हैं। कुंजियों की एक कॉपी क्लस्टर के बाहर रखें: [अपनी कुंजियाँ सँभालकर रखें](/docs/installation/kubernetes#अपनी-कुंजियाँ-सँभालकर-रखें) देखें।
+
+The telemetry the app's and the ingest's pods accepted and have not yet written to ClickHouse is on no volume either: a Deployment's pods keep no disk. As a pod stops while ClickHouse is away, it hands those rows to another pod of its Deployment, which keeps them in its own log and writes them to ClickHouse once it can. A pod that stops with no other running, or that is stopped before it is done, loses them.
 
 ## बैकअप कितना खो सकता है
 

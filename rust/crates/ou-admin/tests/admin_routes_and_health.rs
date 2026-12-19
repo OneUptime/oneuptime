@@ -1671,7 +1671,9 @@ async fn cluster_key_doctor_support_bundle_backup_host_checks_and_address_check(
     .await?;
     assert_eq!(st_sb_post, StatusCode::OK);
     assert!(!raw_sb.contains("super-secret-must-not-leak"));
-    assert!(sb_body["installationHealth"].is_object());
+    // The doctor's checks, which `npm run doctor -- --bundle` and
+    // `diagnose.sh --bundle` write as doctor.json.
+    assert!(sb_body["doctor"]["findings"].is_array());
     assert!(sb_body["migrations"].is_object());
     assert!(sb_body["runningProcesses"].is_object());
 
@@ -2204,14 +2206,37 @@ async fn all_core_admin_health_routes_serve_live_pg_data_and_enforce_auth() -> T
     assert_eq!(sched["jobs"], json!([]));
 
     // What this release does not count is said as not checked, never as none.
-    for (path, checked) in [
-        ("/api/admin/health/delivery", "isChecked"),
-        ("/api/admin/health/visitor-addresses", "checked"),
-    ] {
-        let (st, _, body) = send(&router, Method::GET, path, &auth_hdr, None).await?;
-        assert_eq!(st, StatusCode::OK);
-        assert_eq!(body[checked], false, "{path}: {body}");
-    }
+    let (st, _, body) = send(
+        &router,
+        Method::GET,
+        "/api/admin/health/delivery",
+        &auth_hdr,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(body["isChecked"], false, "{body}");
+    // Where people sign in from is read from their sessions: none here.
+    let (st, _, body) = send(
+        &router,
+        Method::GET,
+        "/api/admin/health/visitor-addresses",
+        &auth_hdr,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        body,
+        json!({
+            "checked": true,
+            "windowDays": 30,
+            "minimumPeople": 2,
+            "trustedProxyHops": 1,
+            "addressCount": 0,
+            "addresses": [],
+        })
+    );
 
     for path in [
         "/api/admin/health/capacity",
@@ -4622,7 +4647,8 @@ async fn the_address_check_opens_host_as_a_visitor_does_and_the_page_reads_it() 
 /// why messages failed with what each code means and its provider's page, how
 /// many projects a failure reached, every on-call page together and the policy
 /// runs that never started - in the keys `NotificationDeliveryAnswer` has. The
-/// support bundle keeps the same, and each of the last 24 hours. Keys of this
+/// support bundle keeps the same under `notificationDelivery`, and each of the
+/// last 24 hours. Keys of this
 /// test's own in the Valkey every test shares, taken out after.
 #[tokio::test]
 async fn the_delivery_page_reads_what_every_sender_counted() -> TestResult {
@@ -4823,7 +4849,7 @@ async fn the_delivery_page_reads_what_every_sender_counted() -> TestResult {
     );
 
     assert_eq!(bundle_status, StatusCode::OK);
-    let delivery = &bundle["delivery"];
+    let delivery = &bundle["notificationDelivery"];
     assert_eq!(delivery["isChecked"], true, "{delivery}");
     assert_eq!(delivery["channels"], answer["channels"]);
     let hours = delivery["hours"].as_array().ok_or("hours")?;
@@ -4871,5 +4897,305 @@ async fn without_valkey_the_delivery_page_is_not_checked() -> TestResult {
         answer["onCallPages"]["lastDay"]["successPercent"],
         Value::Null
     );
+    Ok(())
+}
+
+/// The bundle's top-level keys as OneUptime Health > Support Bundle lists
+/// them before it is downloaded (`SUPPORT_BUNDLE_CONTENTS`), each line's.
+fn support_bundle_page_keys() -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let page = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(
+        "../../../packages/App/FeatureSet/AdminDashboard/src/Pages/Health/SupportBundleContents.ts",
+    );
+    let source = std::fs::read_to_string(page)?;
+    let (_, mut rest) = source
+        .split_once("export const SUPPORT_BUNDLE_CONTENTS")
+        .ok_or("the page lists no SUPPORT_BUNDLE_CONTENTS")?;
+    let mut keys = Vec::new();
+    while let Some(at) = rest.find("keys:") {
+        rest = rest[at + "keys:".len()..].trim_start();
+        let inner = rest.strip_prefix('[').ok_or("keys: that are not a list")?;
+        let end = inner.find(']').ok_or("an unclosed list of keys")?;
+        keys.extend(
+            inner[..end]
+                .split('"')
+                .skip(1)
+                .step_by(2)
+                .map(str::to_string),
+        );
+        rest = &inner[end..];
+    }
+    Ok(keys)
+}
+
+/// OneUptime Health > Support Bundle lists what the bundle holds before it
+/// is downloaded (#12796, #15730): each section of the bundle is on that
+/// list, once, so nothing leaves the install unnamed, and the list names
+/// nothing the bundle does not hold - on the Community Edition and the
+/// Enterprise Edition alike, as Node's test held it. Each holds what Node's
+/// did, redacted as Node redacted it; a section this server does not fill
+/// yet says so and names its issue.
+#[tokio::test]
+async fn the_support_bundle_holds_each_section_its_page_lists_once() -> TestResult {
+    use ou_admin::enterprise_license::{EnterpriseLicenseFacts, LicenseSource};
+    use ou_admin::support_bundle::{not_collected_yet, NOT_COLLECTED_SECTIONS};
+    use ou_db_pg::enterprise_features::EnterpriseFeatures;
+
+    #[derive(Debug)]
+    struct Enterprise;
+
+    impl EnterpriseFeatures for Enterprise {
+        fn is_feature_active(&self, feature: &str) -> bool {
+            feature == "instance-health"
+        }
+
+        fn is_enterprise_edition(&self) -> bool {
+            true
+        }
+    }
+
+    #[derive(Debug)]
+    struct Valid;
+
+    #[async_trait::async_trait]
+    impl LicenseSource for Valid {
+        async fn license(&self) -> Option<EnterpriseLicenseFacts> {
+            Some(EnterpriseLicenseFacts {
+                status: "valid".to_string(),
+                expires_at: chrono::DateTime::parse_from_rfc3339("2027-06-30T00:00:00Z")
+                    .ok()
+                    .map(|at| at.with_timezone(&Utc)),
+                grace_ends_at: None,
+            })
+        }
+    }
+
+    let listed = support_bundle_page_keys()?;
+    let mut sorted = listed.clone();
+    sorted.sort();
+    sorted.dedup();
+    assert_eq!(sorted.len(), listed.len(), "a key listed twice: {listed:?}");
+    assert_eq!(listed.len(), 38, "{listed:?}");
+
+    let Some((_db, pool)) = fresh_pg().await? else {
+        return Ok(());
+    };
+    // What only the bundle's redaction keeps in: a password in an instance
+    // health log's message, a token in its metadata, the settings' secrets,
+    // and text in a kind of the Admin Dashboard's settings.
+    sqlx::query(
+        r#"INSERT INTO "InstanceHealthLog"
+             ("version", "eventType", "status", "message", "metadata", "thresholdPercent", "capacityBeforePercent")
+           VALUES (1, 'clickhouse-pruning', 'success', $1, $2, 80, 91.5)"#,
+    )
+    .bind("Pruned through postgres://oneuptime:hunter2-in-a-log@db:5432/oneuptime")
+    .bind(json!({ "token": "metadata-token-must-not-leak", "freedParts": 12 }))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"UPDATE "GlobalConfig"
+           SET "disableSignup" = TRUE, "emailServerType" = 'Custom SMTP',
+               "smtpAuthType" = 'smtp-kind-must-not-leak', "sessionLengthInMinutes" = 43200
+           WHERE "_id" = '00000000-0000-0000-0000-000000000000'"#,
+    )
+    .execute(&pool)
+    .await?;
+
+    let master_api_key = Uuid::new_v4();
+    let auth = Arc::new(InMemoryAuthResolver::new("support-bundle-jwt-secret"));
+    auth.set_master_api_key(master_api_key, Some(Uuid::new_v4().to_string()));
+    let env = EnvSource::from_pairs([
+        ("ONEUPTIME_SECRET", "cluster-key-must-not-leak"),
+        ("DATABASE_PASSWORD", "database-password-must-not-leak"),
+        ("DATABASE_HOST", "postgres"),
+        ("DATABASE_PORT", "54xx"),
+        ("HOST", "admin.example.test"),
+        ("GIT_SHA", "0123abcd"),
+    ]);
+    let community = base_admin_state(pool.clone())
+        .with_auth_resolver(Arc::clone(&auth) as Arc<dyn AuthResolver>)
+        .with_config_snapshot(AdminConfigSnapshot::from_env(&env))
+        .with_health_settings(ou_admin::HealthSettings::from_env(&env, false))
+        .with_pg_installation_health(HealthThresholds::default());
+    let enterprise = community
+        .clone()
+        .with_enterprise_features(Arc::new(Enterprise))
+        .with_license_source(Arc::new(Valid));
+    let headers = [("apikey", master_api_key.to_string())];
+    let headers: Vec<(&str, &str)> = headers.iter().map(|(k, v)| (*k, v.as_str())).collect();
+
+    for (edition, state) in [("Community", community), ("Enterprise", enterprise)] {
+        let router = build_admin_router(state);
+        let (status, raw, bundle) = send(
+            &router,
+            Method::GET,
+            "/api/admin/health/support-bundle",
+            &headers,
+            None,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK, "{raw}");
+
+        let mut keys: Vec<String> = bundle
+            .as_object()
+            .ok_or("the bundle is no object")?
+            .keys()
+            .cloned()
+            .collect();
+        keys.sort();
+        assert_eq!(
+            keys, sorted,
+            "{edition}: the bundle's sections are not the page's"
+        );
+
+        // A section not filled yet says so, with its issue; every other holds its own.
+        for key in &keys {
+            let is_not_collected = bundle[key.as_str()] == not_collected_yet();
+            assert_eq!(
+                is_not_collected,
+                NOT_COLLECTED_SECTIONS.contains(&key.as_str()),
+                "{edition}: {key}: {}",
+                bundle[key.as_str()]
+            );
+        }
+        assert_eq!(
+            bundle["components"]["trackingIssue"],
+            "https://github.com/OneUptime/oneuptime/issues/15899"
+        );
+
+        // Nothing the redaction keeps in leaves the server.
+        for secret in [
+            "cluster-key-must-not-leak",
+            "database-password-must-not-leak",
+            "hunter2-in-a-log",
+            "metadata-token-must-not-leak",
+            "smtp-kind-must-not-leak",
+        ] {
+            assert!(!raw.contains(secret), "{edition}: {secret} left the server");
+        }
+
+        // The release, the build and the edition this process runs.
+        assert_eq!(bundle["instance"]["edition"], edition);
+        assert_eq!(bundle["instance"]["gitSha"], "0123abcd");
+        assert_eq!(bundle["instance"]["host"], "admin.example.test");
+        assert_eq!(bundle["instance"]["nodeVersion"], Value::Null);
+        if edition == "Enterprise" {
+            assert_eq!(bundle["instance"]["license"]["status"], "valid");
+            assert_eq!(
+                bundle["instance"]["license"]["expiresAt"],
+                "2027-06-30T00:00:00.000Z"
+            );
+            assert_eq!(
+                bundle["instance"]["license"]["instanceHealthAvailable"],
+                true
+            );
+        } else {
+            assert_eq!(bundle["instance"]["license"], Value::Null);
+        }
+        assert!(bundle["runtime"]["cpuCount"].as_u64().unwrap_or(0) >= 1);
+        assert!(bundle["runtime"]["processMemory"]["rssBytes"].is_u64());
+
+        // Only allow-listed settings with their values; a secret only as set.
+        assert_eq!(bundle["config"]["DATABASE_HOST"], "postgres");
+        assert_eq!(bundle["config"]["GIT_SHA"], "0123abcd");
+        assert_eq!(bundle["config"].get("ONEUPTIME_SECRET"), None);
+        let setting = |name: &str| {
+            bundle["settings"]
+                .as_array()
+                .and_then(|settings| settings.iter().find(|entry| entry["name"] == name))
+                .cloned()
+                .unwrap_or(Value::Null)
+        };
+        assert_eq!(
+            setting("ONEUPTIME_SECRET"),
+            json!({ "name": "ONEUPTIME_SECRET", "secret": "set", "source": "environment" })
+        );
+        assert_eq!(
+            setting("DATABASE_HOST"),
+            json!({ "name": "DATABASE_HOST", "value": "postgres", "source": "environment" })
+        );
+        assert!(setting("DATABASE_PORT")["invalid"].is_string());
+        let warnings = bundle["configWarnings"]
+            .as_array()
+            .ok_or("no configWarnings")?;
+        assert!(warnings
+            .iter()
+            .any(|warning| warning["envVar"] == "DATABASE_PORT"
+                && warning["rawValue"] == "54xx"
+                && warning["fallbackValue"] == 5432));
+
+        // The Admin Dashboard's settings as switches, kinds and numbers.
+        assert_eq!(
+            bundle["adminDashboardSettings"]["switches"]["disableSignup"],
+            true
+        );
+        assert_eq!(
+            bundle["adminDashboardSettings"]["kinds"]["emailServerType"],
+            "Custom SMTP"
+        );
+        assert_eq!(
+            bundle["adminDashboardSettings"]["kinds"]["smtpAuthType"],
+            "unrecognized"
+        );
+        assert_eq!(
+            bundle["adminDashboardSettings"]["numbers"]["sessionLengthInMinutes"],
+            43200
+        );
+
+        // The doctor's checks, which the command-line bundles write as doctor.json.
+        assert!(bundle["doctor"]["findings"].is_array());
+        assert_eq!(bundle["doctor"]["addressProof"], Value::Null);
+        assert!(bundle["capacity"]["results"].is_array());
+        // The last 30 days, counted in UTC.
+        assert!(bundle["doctorHistory"]["days"].is_array());
+        assert_eq!(bundle["doctorHistory"]["timezone"], "UTC");
+        assert!(bundle["networkAndDomains"].is_object());
+        assert_eq!(bundle["network"], Value::Null);
+        assert!(bundle["notificationDelivery"]["hours"].is_array());
+        assert_eq!(bundle["visitorAddresses"]["checked"], true);
+        assert_eq!(bundle["receivingHistory"]["days"], 30);
+
+        // No proxy and no certificate authority of your own are set here.
+        assert_eq!(bundle["outboundProxy"]["isSet"], false);
+        assert_eq!(
+            bundle["trustedCaCertificates"],
+            json!({
+                "isSet": false,
+                "file": null,
+                "certificates": [],
+                "unreadableBlocks": 0,
+                "problem": null,
+                "reason": null,
+            })
+        );
+        // Without Valkey, Twilio's refusals and the probes' are not known;
+        // the SMS and calls waiting for theirs are read from PostgreSQL.
+        assert_eq!(bundle["twilioCallbacks"]["kinds"], Value::Null);
+        assert_eq!(
+            bundle["twilioCallbacks"]["unanswered"]["sms"], 0,
+            "{}",
+            bundle["twilioCallbacks"]
+        );
+        assert_eq!(bundle["twilioCallbacks"]["isOnCallCallsInUse"], false);
+        assert_eq!(bundle["probeWorkRefusals"], Value::Null);
+
+        // The month of the instance health log, scrubbed, naming where the rest is.
+        let history = &bundle["history"];
+        assert_eq!(history["windowDays"], 30);
+        assert_eq!(history["maxEntries"], 500);
+        assert_eq!(
+            history["note"],
+            ou_admin::support_bundle::HISTORY_ELSEWHERE_NOTE
+        );
+        assert_eq!(history["instanceHealthLog"]["isTruncated"], false);
+        assert_eq!(history["instanceHealthLog"]["error"], Value::Null);
+        let entry = &history["instanceHealthLog"]["entries"][0];
+        assert_eq!(entry["eventType"], "clickhouse-pruning");
+        assert_eq!(entry["thresholdPercent"], 80);
+        assert_eq!(entry["capacityBeforePercent"], 91.5);
+        assert_eq!(entry["metadata"]["freedParts"], 12);
+        assert!(entry["message"]
+            .as_str()
+            .is_some_and(|message| message.starts_with("Pruned through postgres://oneuptime:")));
+    }
     Ok(())
 }

@@ -145,6 +145,18 @@ pub enum ProtectedAddressSource {
     GoogleFrontEnd,
     /// The project's Trusted Proxies.
     TrustedProxy,
+    /// OneUptime's own host: the Dashboard, its API and what its agents report to.
+    OneUptime,
+    /// An endpoint product's own service: blocking it cuts machines off from it.
+    EndpointProduct,
+    /// The host one of the project's monitors checks.
+    Monitor,
+    /// One of the project's status pages' own domains.
+    StatusPage,
+    /// A domain the project verified it owns, and every name under it.
+    ProjectDomain,
+    /// The hash of an empty file, which every machine holds many of.
+    EmptyFile,
 }
 
 impl ProtectedAddressSource {
@@ -165,6 +177,12 @@ impl ProtectedAddressSource {
             Self::Edge => "Edge",
             Self::GoogleFrontEnd => "GoogleFrontEnd",
             Self::TrustedProxy => "TrustedProxy",
+            Self::OneUptime => "OneUptime",
+            Self::EndpointProduct => "EndpointProduct",
+            Self::Monitor => "Monitor",
+            Self::StatusPage => "StatusPage",
+            Self::ProjectDomain => "ProjectDomain",
+            Self::EmptyFile => "EmptyFile",
         }
     }
 
@@ -180,18 +198,25 @@ impl ProtectedAddressSource {
             Self::NetworkEndpoint => Some("NetworkEndpoint"),
             Self::AddressName => Some("NetworkAddressName"),
             Self::Probe => Some("Probe"),
+            // A domain's: the monitor that checks it, the status page it serves.
+            Self::Monitor => Some("Monitor"),
+            Self::StatusPage => Some("StatusPage"),
             Self::LocalRange
             | Self::GlobalProbe
             | Self::OneUptimeCloud
             | Self::Edge
             | Self::GoogleFrontEnd
-            | Self::TrustedProxy => None,
+            | Self::TrustedProxy
+            | Self::OneUptime
+            | Self::EndpointProduct
+            | Self::ProjectDomain
+            | Self::EmptyFile => None,
         }
     }
 
     /// Whether a record holds it, so that a protection without a name is one a reader may not
     /// be told of (`SECURITY_PROTECTED_RECORD_SOURCES`).
-    const fn is_record_source(self) -> bool {
+    pub(crate) const fn is_record_source(self) -> bool {
         matches!(
             self,
             Self::ProtectedEntity
@@ -202,6 +227,8 @@ impl ProtectedAddressSource {
                 | Self::NetworkEndpoint
                 | Self::AddressName
                 | Self::Probe
+                | Self::Monitor
+                | Self::StatusPage
         )
     }
 
@@ -223,6 +250,12 @@ impl ProtectedAddressSource {
             Self::Edge => "{{address}} is one of {{name}}'s addresses, and {{name}} is in front of your app: blocking it would take your site down.",
             Self::GoogleFrontEnd => "{{address}} is where Google Cloud's front ends and health checks reach the backends of your load balancer {{name}} from: blocking it would cut off its visitors and fail its health checks.",
             Self::TrustedProxy => "{{address}} is on your Trusted Proxies: OneUptime trusts it as one of your own proxies, and blocking it would cut off everyone it forwards.",
+            Self::OneUptime => "{{address}} is OneUptime's own address: blocking it would cut your machines and agents off from OneUptime.",
+            Self::EndpointProduct => "{{address}} is {{name}}'s own address: blocking it would cut your machines off from {{name}}.",
+            Self::Monitor => "{{address}} is the host your monitor {{name}} checks.",
+            Self::StatusPage => "{{address}} is the domain of your status page {{name}}.",
+            Self::ProjectDomain => "{{address}} is a domain your project verified it owns.",
+            Self::EmptyFile => "{{address}} is the hash of an empty file: blocking it would block every empty file on every machine.",
         }
     }
 }
@@ -235,6 +268,13 @@ const GOOGLE_FRONT_END_WITHOUT_LOAD_BALANCER: &str = "{{address}} is where Googl
 /// A record's address, said to someone who may not read that kind of record
 /// (`SECURITY_PROTECTED_OWN_ADDRESS`).
 const OWN_ADDRESS: &str = "{{address}} is one of your project's own addresses.";
+/// The same, of a domain (`SECURITY_PROTECTED_OWN_DOMAIN`).
+const OWN_DOMAIN: &str = "{{address}} is one of your project's own domains.";
+/// A domain whose block would block a protected name under it
+/// (`SECURITY_PROTECTED_DOMAIN_HOLDS`).
+const DOMAIN_HOLDS: &str = "Blocking {{value}} would also block {{address}}.";
+/// A domain or a URL under a protected domain (`SECURITY_PROTECTED_UNDER_DOMAIN`).
+const UNDER_DOMAIN: &str = "{{value}} is part of {{address}}.";
 /// A range that holds a protected address (`SECURITY_PROTECTED_RANGE_HOLDS`).
 const RANGE_HOLDS: &str = "{{value}} holds {{address}}.";
 /// An address inside a protected range (`SECURITY_PROTECTED_INSIDE_RANGE`).
@@ -255,13 +295,36 @@ pub struct AddressProtection {
     pub location: Option<String>,
     /// The record that holds it.
     pub record_id: Option<String>,
-    block: NetworkAddressBlock,
+    /// The address block it protects; `None` for a domain or a file.
+    block: Option<NetworkAddressBlock>,
 }
 
 impl AddressProtection {
-    /// The block it protects.
-    pub fn block(&self) -> &NetworkAddressBlock {
-        &self.block
+    /// The address block it protects; `None` for a domain or a file.
+    pub fn block(&self) -> Option<&NetworkAddressBlock> {
+        self.block.as_ref()
+    }
+
+    /// A domain, a URL's host or a file's hash protected by `source`, named `name`.
+    pub(crate) fn of_domain(
+        source: ProtectedAddressSource,
+        value: &str,
+        name: &str,
+        record_id: Option<&str>,
+        kind: Option<&str>,
+        location: Option<&str>,
+    ) -> Self {
+        Self {
+            source,
+            protected_value: value.to_string(),
+            name: name.to_string(),
+            kind: kind.filter(|kind| !kind.is_empty()).map(str::to_string),
+            location: location
+                .filter(|location| !location.is_empty())
+                .map(str::to_string),
+            record_id: record_id.map(str::to_string),
+            block: None,
+        }
     }
 
     /// The same, told to someone who may not read the record that holds it: only that the
@@ -306,7 +369,11 @@ impl AddressProtection {
     /// The sentence that says what protects it (`getSecurityProtectionSentence`).
     fn sentence(&self) -> &'static str {
         if self.source.is_record_source() && self.name.is_empty() {
-            return OWN_ADDRESS;
+            return if parse(&self.protected_value).is_some() {
+                OWN_ADDRESS
+            } else {
+                OWN_DOMAIN
+            };
         }
         if self.source == ProtectedAddressSource::CloudResource && self.location.is_none() {
             return CLOUD_RESOURCE_WITHOUT_ACCOUNT;
@@ -343,18 +410,49 @@ pub fn describe_protection(value: &str, protection: &AddressProtection) -> Strin
     }
 }
 
-/// The sentence before what protects a value when the two are not the same block
-/// (`getSecurityProtectionLead`, for addresses and ranges).
+/// The sentence before what protects a value when the two are not the same
+/// (`getSecurityProtectionLead`): a range that holds a protected address, an address inside a
+/// protected range, a domain that would block a protected one under it, or a domain or a URL
+/// under a protected domain.
 fn protection_lead(value: &str, protected_value: &str) -> Option<&'static str> {
-    let (value, protected) = (parse(value)?, parse(protected_value)?);
-    if value.prefix_length == protected.prefix_length && contains_block(&value, &protected) {
+    if let (Some(value), Some(protected)) = (parse(value), parse(protected_value)) {
+        if value.prefix_length == protected.prefix_length && contains_block(&value, &protected) {
+            return None;
+        }
+        return Some(if contains_block(&value, &protected) {
+            RANGE_HOLDS
+        } else {
+            INSIDE_RANGE
+        });
+    }
+    let (blocked, protected) = (domain_of(value)?, domain_of(protected_value)?);
+    let is_url = value.contains("://");
+    if !is_url && blocked == protected {
         return None;
     }
-    Some(if contains_block(&value, &protected) {
-        RANGE_HOLDS
-    } else {
-        INSIDE_RANGE
-    })
+    if !is_url && protected.ends_with(&format!(".{blocked}")) {
+        return Some(DOMAIN_HOLDS);
+    }
+    (blocked == protected || blocked.ends_with(&format!(".{protected}"))).then_some(UNDER_DOMAIN)
+}
+
+/// The domain a value names: a domain itself, or a URL's host when that is a domain
+/// (`domainOf`).
+fn domain_of(value: &str) -> Option<String> {
+    let text = value.trim().to_lowercase();
+    if text.is_empty() {
+        return None;
+    }
+    let is_domain_text = |text: &str| {
+        text.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'.' || byte == b'-'
+        })
+    };
+    if !text.contains("://") {
+        return (is_domain_text(&text) && text.contains('.')).then_some(text);
+    }
+    let host = url::Url::parse(&text).ok()?.host_str()?.to_string();
+    (is_domain_text(&host) && host.bytes().any(|byte| byte.is_ascii_lowercase())).then_some(host)
 }
 
 /// Whether two blocks share an address (`NetworkAddressBlockUtil.overlaps`).
@@ -367,16 +465,22 @@ pub fn find_protection_among<'a>(
     block: &NetworkAddressBlock,
     protections: &'a [AddressProtection],
 ) -> Option<&'a AddressProtection> {
-    protections
-        .iter()
-        .find(|protection| overlaps(block, &protection.block))
+    protections.iter().find(|protection| {
+        protection
+            .block
+            .as_ref()
+            .is_some_and(|protected| overlaps(block, protected))
+    })
 }
 
 /// The range not on the internet that `block` overlaps, if any (`findLocalRangeProtection`).
 pub fn find_local_range_protection(block: &NetworkAddressBlock) -> Option<AddressProtection> {
-    local_range_protections()
-        .into_iter()
-        .find(|protection| overlaps(block, &protection.block))
+    local_range_protections().into_iter().find(|protection| {
+        protection
+            .block
+            .as_ref()
+            .is_some_and(|protected| overlaps(block, protected))
+    })
 }
 
 /// `true` for an ASCII decimal port, up to 65535 (`isPortSuffix`, the colon taken off).
@@ -449,7 +553,7 @@ where
                 .filter(|location| !location.is_empty())
                 .map(str::to_string),
             record_id: record_id.map(str::to_string),
-            block,
+            block: Some(block),
         });
     }
     protections
@@ -698,6 +802,9 @@ struct CachedSnapshot {
 pub struct ProtectedAddresses {
     pool: PgPool,
     ip_whitelist: String,
+    /// OneUptime's own host (`HOST`) and the host status pages point their DNS at
+    /// (`STATUS_PAGE_CNAME_RECORD`), which no block of a domain may touch.
+    oneuptime_hosts: (String, String),
     policy: SsrfPolicy,
     dns: DnsCache,
     feeds: Mutex<HashMap<Uuid, CachedSnapshot>>,
@@ -766,10 +873,33 @@ impl ProtectedAddresses {
         Self {
             pool,
             ip_whitelist: ip_whitelist.into(),
+            oneuptime_hosts: (String::new(), String::new()),
             policy,
             dns: DnsCache::default(),
             feeds: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// The same, knowing OneUptime's own host `host` (`HOST`) and the host status pages point
+    /// their DNS at, `status_page_cname` (`STATUS_PAGE_CNAME_RECORD`).
+    #[must_use]
+    pub fn with_oneuptime_hosts(
+        mut self,
+        host: impl Into<String>,
+        status_page_cname: impl Into<String>,
+    ) -> Self {
+        self.oneuptime_hosts = (host.into(), status_page_cname.into());
+        self
+    }
+
+    /// OneUptime's own host and the host status pages point their DNS at.
+    pub(crate) fn oneuptime_hosts(&self) -> (&str, &str) {
+        (&self.oneuptime_hosts.0, &self.oneuptime_hosts.1)
+    }
+
+    /// The database what a project protects is read from.
+    pub(crate) fn pool(&self) -> &PgPool {
+        &self.pool
     }
 
     /// What protects a block of `block` in `project_id`, if anything: the first protection
@@ -1668,7 +1798,7 @@ fn kubernetes_node_addresses(status: &Value) -> Vec<String> {
 
 /// A cloud endpoint's host, as Node's `normalizeCloudHost` reads it: without a scheme, a path, a
 /// user or a port, and without brackets around an IPv6 address.
-fn normalize_cloud_host(value: &str) -> String {
+pub(crate) fn normalize_cloud_host(value: &str) -> String {
     let mut text = value.trim().to_lowercase();
     if let Some(index) = text.find("://") {
         text = text[index + 3..].to_string();
@@ -1697,7 +1827,7 @@ fn normalize_cloud_host(value: &str) -> String {
 
 /// A cloud resource's endpoints (`readCloudEndpoints`): each host once, at most
 /// [`CLOUD_ENDPOINTS_MAX`].
-fn read_cloud_endpoints(value: &Value) -> Vec<String> {
+pub(crate) fn read_cloud_endpoints(value: &Value) -> Vec<String> {
     let mut endpoints: Vec<String> = Vec::new();
     for entry in value.as_array().into_iter().flatten() {
         if endpoints.len() >= CLOUD_ENDPOINTS_MAX {
@@ -1751,7 +1881,7 @@ fn flatten_cloud_properties(properties: &Value) -> Vec<String> {
 
 /// A cloud resource type's label (`getCloudResourceTypeLabel`): the catalog's, else the type as
 /// its cloud spells it.
-fn resource_type_label(provider: &str, resource_type: &str) -> String {
+pub(crate) fn resource_type_label(provider: &str, resource_type: &str) -> String {
     ou_domain_core::cloud_tags::catalog::type_label(provider, resource_type)
 }
 
