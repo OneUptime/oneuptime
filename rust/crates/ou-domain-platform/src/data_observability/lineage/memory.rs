@@ -55,6 +55,9 @@ pub(crate) struct ColumnRow {
     pub(crate) data_pipeline_id: Option<Uuid>,
 }
 
+/// One read of dashboards: the tables asked about, the most read, the tables drawn.
+pub(crate) type DashboardRead = (Vec<Uuid>, usize, Vec<Uuid>);
+
 #[derive(Debug, Default)]
 pub(crate) struct MemoryGraph {
     pub(crate) tables: HashMap<Uuid, TableRow>,
@@ -71,7 +74,7 @@ pub(crate) struct MemoryGraph {
     pub(crate) pipeline_edge_reads: Mutex<Vec<Uuid>>,
     pub(crate) alert_reads: Mutex<Vec<Vec<Uuid>>>,
     /// Each read of dashboards: the tables asked about, the most read, the tables drawn.
-    pub(crate) dashboard_reads: Mutex<Vec<(Vec<Uuid>, usize, Vec<Uuid>)>>,
+    pub(crate) dashboard_reads: Mutex<Vec<DashboardRead>>,
     /// Each read of columns, and the pipeline it was narrowed to.
     pub(crate) column_reads: Mutex<Vec<(Vec<TablePair>, Option<Uuid>)>>,
     pub(crate) column_order_reads: Mutex<Vec<Uuid>>,
@@ -378,7 +381,7 @@ pub(crate) fn node_of<'a>(nodes: &'a [LineageNode], id: &str) -> Option<&'a Line
 }
 
 /// A table's card of the drawing.
-pub(crate) fn table_card<'a>(lineage: &'a TableLineage, id: Uuid) -> Option<&'a LineageNode> {
+pub(crate) fn table_card(lineage: &TableLineage, id: Uuid) -> Option<&LineageNode> {
     node_of(&lineage.nodes, &format!("table:{id}"))
 }
 

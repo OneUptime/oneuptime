@@ -274,10 +274,16 @@ pub fn map_service_node_id(service_id: Option<Uuid>, service_name: &str) -> Stri
 #[derive(Debug)]
 pub struct UpstreamCards<'a> {
     /// Each dataset, its card and its sources' cards.
-    pub datasets: Vec<(String, &'a DashboardDataset, Vec<(String, &'a BiSource)>)>,
+    pub datasets: Vec<DatasetCard<'a>>,
     /// Sources drawn reading straight into the dashboard.
-    pub sources: Vec<(String, &'a BiSource)>,
+    pub sources: Vec<SourceCard<'a>>,
 }
+
+/// A source's card: its node id, and the source.
+pub type SourceCard<'a> = (String, &'a BiSource);
+
+/// A dataset's card: its node id, the dataset, and its sources' cards.
+pub type DatasetCard<'a> = (String, &'a DashboardDataset, Vec<SourceCard<'a>>);
 
 /// The cards of what a dashboard is built on.
 pub fn upstream_cards(upstream: Option<&DashboardUpstream>) -> UpstreamCards<'_> {
@@ -387,7 +393,7 @@ pub fn choose_flows(
         }
     }
     // Newest first; ties in the order read, so a choice is the same each time.
-    flows.sort_by(|a, b| b.1.cmp(&a.1));
+    flows.sort_by_key(|(_, at, _)| std::cmp::Reverse(*at));
     let mut drawn: HashSet<String> = HashSet::new();
     let mut choice = FlowChoice {
         is_truncated: had_more_rows,

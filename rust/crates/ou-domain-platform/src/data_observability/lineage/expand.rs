@@ -24,12 +24,9 @@ pub enum CardKind {
 /// A card's id read apart (`readLineageCardId`): `table:<uuid>` or `pipeline:<uuid>`, anything
 /// else none.
 pub fn read_card_id(value: &str) -> Option<(CardKind, Uuid)> {
-    let (kind, id) = if let Some(id) = value.strip_prefix("table:") {
-        (CardKind::Table, id)
-    } else if let Some(id) = value.strip_prefix("pipeline:") {
-        (CardKind::Pipeline, id)
-    } else {
-        return None;
+    let (kind, id) = match value.strip_prefix("table:") {
+        Some(id) => (CardKind::Table, id),
+        None => (CardKind::Pipeline, value.strip_prefix("pipeline:")?),
     };
     if !is_js_uuid(id) {
         return None;

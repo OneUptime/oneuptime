@@ -449,7 +449,7 @@ async fn a_side_holds_its_most_tables_and_more_rows_than_read_cut_the_drawing_sh
     graph.overflow = true;
     let lineage = build(&graph, t(1), 1).await?;
     assert!(lineage.is_truncated);
-    assert!(MAX_DATA_LINEAGE_EDGE_ROWS > MAX_DATA_LINEAGE_NEIGHBORS);
+    const { assert!(MAX_DATA_LINEAGE_EDGE_ROWS > MAX_DATA_LINEAGE_NEIGHBORS) };
     Ok(())
 }
 

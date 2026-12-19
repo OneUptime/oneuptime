@@ -329,7 +329,7 @@ fn newest_of<T: Clone>(rows: Vec<(Uuid, T, i64)>, limit: usize) -> Vec<T> {
         .filter(|(id, ..)| seen.insert(*id))
         .map(|(_, row, at)| (row, at))
         .collect();
-    kept.sort_by(|a, b| b.1.cmp(&a.1));
+    kept.sort_by_key(|(_, at)| std::cmp::Reverse(*at));
     kept.into_iter().take(limit).map(|(row, _)| row).collect()
 }
 
