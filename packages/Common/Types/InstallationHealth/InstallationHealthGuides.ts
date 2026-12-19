@@ -55,6 +55,7 @@ export const ONEUPTIME_HEALTH_GUIDES: {
   auditLogEntriesNotStored: string;
   startupMigration: string;
   telemetryRefused: string;
+  telemetryBufferNearlyFull: string;
   clocks: string;
   probeBatching: string;
   probeIcmp: string;
@@ -121,6 +122,8 @@ export const ONEUPTIME_HEALTH_GUIDES: {
   startupMigration: sectionOf("startup-migration"),
   // Every project's, one project's, and the further projects'.
   telemetryRefused: sectionOf("telemetry-refused"),
+  // The processes' own telemetry buffer on disk (#15526).
+  telemetryBufferNearlyFull: sectionOf("telemetry-buffer-nearly-full"),
   clocks: sectionOf("clocks-disagree"),
   probeBatching: sectionOf("probe-batching"),
   probeIcmp: sectionOf("probe-icmp-pings"),

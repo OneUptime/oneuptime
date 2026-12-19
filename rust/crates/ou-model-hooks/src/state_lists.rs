@@ -14,6 +14,7 @@ use crate::archivable_values::{self, ArchivableValueDefinition};
 use crate::js;
 use crate::state_order::{self, StateListDefinition};
 use crate::state_order_guard::{self, Placement};
+use crate::unique_name::{self, UniqueNameRules};
 use async_trait::async_trait;
 use ou_db_pg::{
     CarryForward, CreateBy, DbError, DeleteBy, HookContext, HookRegistryError, InteractionProps,
@@ -349,13 +350,36 @@ impl ModelHooks for StateListHooks {
     }
 }
 
-/// Hooks for `Label` (Node's `LabelService`): enforces `archivable_values::LABEL` and
-/// case-insensitive duplicate name rejection within a project.
+/// `LABEL_NAME_TAKEN_REFUSAL`, with the name as it reads.
+pub fn label_name_taken_refusal(name: &str) -> String {
+    format!("There is already a label called {name} in this project. Pick another name.")
+}
+
+/// `LABELS_RENAMED_TOGETHER_REFUSAL`.
+pub const LABELS_RENAMED_TOGETHER_REFUSAL: &str =
+    "Several labels cannot be given one name. Rename one label at a time.";
+
+/// How a label's name is held unique in its project (`LabelService.onBeforeUpdateUniqueCheck`).
+const LABEL_NAME_RULES: UniqueNameRules = UniqueNameRules {
+    taken: label_name_taken_refusal,
+    renamed_together: LABELS_RENAMED_TOGETHER_REFUSAL,
+    archivable: Some(&archivable_values::LABEL),
+};
+
+/// Hooks for `Label` (Node's `LabelService`): enforces `archivable_values::LABEL`, and holds a
+/// label's name unique in its project - names that differ only in white space or case are one
+/// (`UniqueNameInProject`) - refused in the label's own words, on a create and on a rename.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct LabelHooks;
 
 #[async_trait]
 impl ModelHooks for LabelHooks {
+    /// A label's name is held unique here, in its own words (`getUniqueColumnsCheckedOnUpdate`):
+    /// a label saved with the name it has is never refused.
+    fn unique_columns_checked_on_update(&self) -> Vec<&'static str> {
+        vec!["name"]
+    }
+
     async fn on_before_create(
         &self,
         ctx: HookContext<'_>,
@@ -370,53 +394,29 @@ impl ModelHooks for LabelHooks {
             .map(ToString::to_string);
 
         let Some(project_id) = project_id else {
-            return Err(DbError::BadData("Label projectId is required".to_string()));
+            return Err(DbError::BadData(
+                "Project ID is required to create a label.".to_string(),
+            ));
         };
 
         archivable_value_guard::before_create(ctx, &archivable_values::LABEL, &create_by).await?;
 
-        if let Some(raw_name) = create_by
-            .data
-            .get("name")
-            .and_then(Value::as_str)
-            .map(js::trim)
-            .filter(|s| !s.is_empty())
-        {
-            let mut query = Map::new();
-            query.insert("projectId".to_string(), Value::String(project_id));
-            query.insert(
-                "name".to_string(),
-                json!({ "_type": "Search", "value": raw_name }),
-            );
-            let select = Map::from_iter([
-                ("_id".to_string(), Value::Bool(true)),
-                ("name".to_string(), Value::Bool(true)),
-            ]);
-            let existing = ctx
-                .service
-                .find_by(
-                    ctx.table,
-                    query,
-                    Some(&select),
-                    None,
-                    0,
-                    ou_wire::LIMIT_MAX,
-                    &root_no_hooks(),
-                    false,
-                )
-                .await?;
-            let target = raw_name.to_lowercase();
-            let duplicate = existing.rows.iter().any(|row| {
-                row.get("name")
-                    .and_then(Value::as_str)
-                    .map(|n| js::trim(n).to_lowercase())
-                    .is_some_and(|n| n == target)
-            });
-            if duplicate {
+        if let Some(name) = create_by.data.get("name").and_then(Value::as_str) {
+            if let Some(namesake) =
+                unique_name::find_namesake(&ctx, &project_id, name, None, true).await?
+            {
+                // Node named the label in service that has it (`NameTakenBy.find`, `isArchived:
+                // false`): the archived ones were answered by the guard above.
+                let taken_by = if namesake.get("isArchived") == Some(&Value::Bool(true)) {
+                    ou_db_pg::TakenBy::default()
+                } else {
+                    unique_name::holder_of(&ctx, &namesake, &create_by.props).await
+                };
                 return Err(DbError::NameTaken {
-                    message: "Label with this name already exists in this project.".to_string(),
+                    message: label_name_taken_refusal(&unique_name::normalize_name(name)),
                     key_columns: vec!["projectId".to_string(), "name".to_string()],
                     constraint: None,
+                    taken_by: Some(Box::new(taken_by)),
                 });
             }
         }
@@ -431,6 +431,7 @@ impl ModelHooks for LabelHooks {
     ) -> Result<OnUpdate, DbError> {
         archivable_value_guard::before_update(ctx, &archivable_values::LABEL, &mut update_by)
             .await?;
+        unique_name::refuse_rename_clash(&ctx, &mut update_by, &LABEL_NAME_RULES).await?;
         Ok(OnUpdate::new(update_by))
     }
 }

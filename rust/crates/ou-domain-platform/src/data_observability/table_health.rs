@@ -17,6 +17,7 @@ use crate::data_observability::asset_facts::{data_table_key, DataAssetColumn};
 use crate::data_observability::check_planner::{
     PlannedDataCheck, PlannedFreshnessRead, PlannedSample,
 };
+use crate::data_observability::collection::ApprovedHosts;
 use crate::data_observability::failing_rows::mask_read_rows;
 use chrono::{DateTime, Utc};
 use ou_database_agent::catalog::{
@@ -26,9 +27,10 @@ use ou_database_agent::rows::{assemble_tables, read_check_rows, read_freshness_a
 use ou_database_agent::session::{Param, ReadOnlySession, SessionError};
 use ou_database_agent::work::DatabaseAgentLineageEdge;
 use serde_json::{json, Map, Value};
-use sqlx::mysql::MySqlConnectOptions;
+use sqlx::mysql::{MySqlConnectOptions, MySqlSslMode};
 use sqlx::postgres::PgConnectOptions;
 use std::collections::HashSet;
+use std::net::IpAddr;
 use std::str::FromStr;
 
 /// The most tables one collection reads.
@@ -324,10 +326,59 @@ pub fn connection_secrets(connection_string: &str) -> Vec<String> {
             add(unquoted.to_string());
         }
     }
-    secrets.retain(|secret| secret.chars().count() >= 3);
+    // A JSON connection (Snowflake, BigQuery, Databricks) or a BI tool's credentials: each value
+    // of a key that names a secret.
+    if ou_database_agent::js::js_trim(connection_string).starts_with('{') {
+        if let Ok(value) = serde_json::from_str::<Value>(connection_string) {
+            add_json_secrets(&value, &mut add, 0);
+        }
+    }
+    secrets.retain(|secret| secret.encode_utf16().count() >= 3);
     // Longest first, the order kept among equals.
     secrets.sort_by_key(|secret| std::cmp::Reverse(secret.encode_utf16().count()));
     secrets
+}
+
+/// `SECRET_KEY`: a key whose value is a credential - a password, a token, a key, a secret
+/// (`/pass|pwd|secret|token|key|credential/i`).
+fn is_secret_key(key: &str) -> bool {
+    let key = key.to_ascii_lowercase();
+    ["pass", "pwd", "secret", "token", "key", "credential"]
+        .iter()
+        .any(|word| key.contains(word))
+}
+
+/// `addJsonSecrets`: each string whose key names a credential, as written and as JSON writes it
+/// inside its quotes, at most four objects deep.
+fn add_json_secrets(value: &Value, add: &mut dyn FnMut(String), depth: usize) {
+    if depth > 3 {
+        return;
+    }
+    let entries: Vec<(String, &Value)> = match value {
+        Value::Object(fields) => fields
+            .iter()
+            .map(|(key, item)| (key.clone(), item))
+            .collect(),
+        Value::Array(items) => items
+            .iter()
+            .enumerate()
+            .map(|(at, item)| (at.to_string(), item))
+            .collect(),
+        _ => return,
+    };
+    for (key, item) in entries {
+        match item {
+            Value::String(text) if is_secret_key(&key) => {
+                add(text.clone());
+                let quoted = serde_json::to_string(text).unwrap_or_default();
+                if let Some(inside) = quoted.strip_prefix('"').and_then(|q| q.strip_suffix('"')) {
+                    add(inside.to_string());
+                }
+            }
+            Value::Object(_) | Value::Array(_) => add_json_secrets(item, add, depth + 1),
+            _ => {}
+        }
+    }
 }
 
 fn percent_decode(text: &str) -> Option<String> {
@@ -495,21 +546,70 @@ fn libpq_pairs(value: &str) -> std::collections::HashMap<String, String> {
     pairs
 }
 
-/// How the session of a store's connection string is opened.
+/// The addresses the egress guard approved for `host`, the host the driver dials.
+fn approved_addresses_of<'a>(
+    approved: &'a ApprovedHosts,
+    host: &str,
+) -> Result<&'a [IpAddr], SessionError> {
+    approved
+        .addresses_of(host)
+        .filter(|addresses| !addresses.is_empty())
+        .ok_or_else(|| SessionError(format!("Database host {host} could not be reached.")))
+}
+
+/// The session `open` makes at the first of `addresses` that answers, each tried in turn; why
+/// the last did not, when none did.
+async fn open_at_each<F, Fut>(
+    addresses: &[IpAddr],
+    mut open: F,
+) -> Result<ReadOnlySession, SessionError>
+where
+    F: FnMut(IpAddr) -> Fut,
+    Fut: std::future::Future<Output = Result<ReadOnlySession, SessionError>>,
+{
+    let mut failed = None;
+    for &address in addresses {
+        match open(address).await {
+            Ok(session) => return Ok(session),
+            Err(error) => failed = Some(error),
+        }
+    }
+    Err(failed.unwrap_or_else(|| SessionError("No database address to connect to.".to_string())))
+}
+
+/// How the session of a store's connection string is opened: at an address the egress guard
+/// approved for the host it names (`approved`), never by the name again, so a name that resolves
+/// elsewhere a moment later is never reached. A PostgreSQL certificate is still checked against
+/// the host name (`hostaddr`); a MySQL one, dialed by address, has its chain checked where the
+/// connection string asks for its name too (`VERIFY_IDENTITY` read as `VERIFY_CA`), as a live
+/// data source's is.
 pub(crate) async fn open_session(
     engine: &str,
     connection_string: &str,
+    approved: &ApprovedHosts,
 ) -> Result<ReadOnlySession, SessionError> {
     match engine {
         "postgresql" => {
             let options =
                 PgConnectOptions::from_str(connection_string.trim()).map_err(SessionError::from)?;
-            ReadOnlySession::open_postgres(options).await
+            let addresses = approved_addresses_of(approved, options.get_host())?;
+            open_at_each(addresses, |address| {
+                ReadOnlySession::open_postgres(options.clone().hostaddr(address))
+            })
+            .await
         }
         "mysql" => {
-            let options = MySqlConnectOptions::from_str(&without_mariadb_scheme(connection_string))
-                .map_err(SessionError::from)?;
-            ReadOnlySession::open_mysql(options).await
+            let mut options =
+                MySqlConnectOptions::from_str(&without_mariadb_scheme(connection_string))
+                    .map_err(SessionError::from)?;
+            let addresses = approved_addresses_of(approved, options.get_host())?;
+            if matches!(options.get_ssl_mode(), MySqlSslMode::VerifyIdentity) {
+                options = options.ssl_mode(MySqlSslMode::VerifyCa);
+            }
+            open_at_each(addresses, |address| {
+                ReadOnlySession::open_mysql(options.clone().host(&address.to_string()))
+            })
+            .await
         }
         other => Err(SessionError(format!(
             "Data Observability cannot collect {other} databases yet."
@@ -571,11 +671,12 @@ fn to_collected(table: ou_database_agent::work::DatabaseAgentTable) -> Collected
 pub async fn collect_table_health(
     engine: &str,
     connection_string: &str,
+    approved: &ApprovedHosts,
     options: &TableHealthCollectOptions,
 ) -> Result<TableHealthSnapshot, String> {
     let secrets = connection_secrets(connection_string);
     let sanitize = |message: &str| sanitize_error_message(message, &secrets);
-    let mut session = open_session(engine, connection_string)
+    let mut session = open_session(engine, connection_string, approved)
         .await
         .map_err(|e| sanitize(&e.0))?;
     let result = collect_in_session(&mut session, engine, options, &sanitize).await;
@@ -731,6 +832,7 @@ async fn failing_rows_of(
 pub async fn read_check_values(
     engine: &str,
     connection_string: &str,
+    approved: &ApprovedHosts,
     checks: &[PlannedDataCheck],
 ) -> Result<Vec<DataCheckRunResult>, String> {
     if checks.is_empty() {
@@ -738,7 +840,7 @@ pub async fn read_check_values(
     }
     let secrets = connection_secrets(connection_string);
     let sanitize = |message: &str| sanitize_error_message(message, &secrets);
-    let mut session = open_session(engine, connection_string)
+    let mut session = open_session(engine, connection_string, approved)
         .await
         .map_err(|e| sanitize(&e.0))?;
     let mut results = Vec::with_capacity(checks.len());
@@ -814,6 +916,14 @@ mod tests {
             sanitize_error_message("password authentication failed for s3cr>t\nmore", &secrets),
             "password authentication failed for ****"
         );
+        let json = connection_secrets(
+            r#"{"account": "acme", "auth": {"privateKey": "-----BEGIN\nKEY", "user": "reader"}, "clientSecret": "s3cr3t"}"#,
+        );
+        assert!(json.contains(&"-----BEGIN\nKEY".to_string()));
+        assert!(json.contains(&r"-----BEGIN\nKEY".to_string()));
+        assert!(json.contains(&"s3cr3t".to_string()));
+        assert!(!json.contains(&"reader".to_string()));
+        assert!(!json.contains(&"acme".to_string()));
         let ado = connection_secrets("Server=x;User Id=a;Password='p@ss;word'");
         assert!(ado.iter().any(|s| s == "'p@ss"), "{ado:?}");
     }

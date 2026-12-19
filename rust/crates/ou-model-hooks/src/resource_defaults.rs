@@ -13,6 +13,7 @@
 //! - `IncidentCustomField` (`IncidentCustomFieldService`: unique `variableKey` generation + immutability)
 //! - `WorkspaceNotificationRule` (`WorkspaceNotificationRuleService`: default `updatesToPost` for On-Call rules)
 
+use crate::archivable_value_guard::same_text;
 use crate::cache_generations::{bump_cache_generations, DEFAULT_GENERATION_TTL};
 use crate::cloud_cost_report::holds_any_of;
 use crate::deps::HookCache;
@@ -29,6 +30,7 @@ use crate::record_entries::RecordFeeds;
 use crate::record_follow_up;
 use crate::resource_rules::{apply_rules_to_new_resource, ruled_resource};
 use crate::service_references::check_create_for_table;
+use crate::subscriber_messages::StatusPageSubscriberMessagesRelay;
 use async_trait::async_trait;
 use chrono::{
     DateTime, Datelike, Days, Duration as ChronoDuration, NaiveDate, NaiveDateTime, SecondsFormat,
@@ -36,6 +38,7 @@ use chrono::{
 };
 use ou_crypto::{generate_password_salt, legacy_hash_bare};
 use ou_db_pg::metadata::find_table;
+use ou_db_pg::relation_id;
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
 use ou_db_pg::{
     resolve_reference_ids, validate_references_belong_to_project, CarryForward, CreateBy, DbError,
@@ -2712,13 +2715,110 @@ pub fn make_unique_variable_key(base: &str, existing: &HashSet<String>) -> Strin
     }
 }
 
+/// Why several custom fields cannot be renamed by one update (`IncidentCustomFieldService`).
+pub const CUSTOM_FIELDS_RENAMED_TOGETHER_REFUSAL: &str = "Incident custom fields can only be renamed one at a time. Update a single field to change its name.";
+/// Why a custom field cannot take the name another one has.
+pub const CUSTOM_FIELD_NAME_TAKEN_REFUSAL: &str =
+    "Another incident custom field already has this name. Choose a different name.";
+
+/// `IncidentCustomFieldService.prepareRename`'s refusals: an update that renames a field - to
+/// any name but its own - touches that field alone, and never gives it the name another field
+/// of its project has, whatever the case. Only the fields the caller may write are read, and the
+/// update is held to them.
+async fn refuse_custom_field_rename(
+    ctx: &HookContext<'_>,
+    update_by: &mut UpdateBy,
+) -> Result<(), DbError> {
+    let Some(new_name) = update_by
+        .data
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+    else {
+        return Ok(());
+    };
+    let select = Map::from_iter(
+        ["_id", "name", "projectId"].map(|column| (column.to_string(), Value::Bool(true))),
+    );
+    let fields = ctx
+        .service
+        .find_rows_and_hold_update_to_them(ctx.table, update_by, &select)
+        .await?;
+    let renamed: Vec<&PgRow> = fields
+        .iter()
+        .filter(|field| {
+            field.get("_id").and_then(relation_id::read).is_some()
+                && field.get("projectId").and_then(relation_id::read).is_some()
+                && field.get("name").and_then(Value::as_str) != Some(new_name.as_str())
+        })
+        .collect();
+    let Some(field) = renamed.first() else {
+        return Ok(());
+    };
+    if fields.len() > 1 {
+        return Err(DbError::BadData(
+            CUSTOM_FIELDS_RENAMED_TOGETHER_REFUSAL.to_string(),
+        ));
+    }
+    let (Some(field_id), Some(project_id)) = (
+        field.get("_id").and_then(relation_id::read),
+        field.get("projectId").and_then(relation_id::read),
+    ) else {
+        return Ok(());
+    };
+    let query = Map::from_iter([
+        ("projectId".to_string(), json!(project_id)),
+        ("name".to_string(), same_text(&new_name)),
+        (
+            "_id".to_string(),
+            json!({ "_type": "NotEqual", "value": field_id }),
+        ),
+    ]);
+    let select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
+    let clashes = ctx
+        .service
+        .find_by(
+            ctx.table,
+            query,
+            Some(&select),
+            None,
+            0,
+            1,
+            &InteractionProps::root(),
+            false,
+        )
+        .await?;
+    let Some(clash) = clashes.rows.first() else {
+        return Ok(());
+    };
+    // The field that has the name, where the caller may read it (`NameTakenBy.find`).
+    let holder = clash.get("_id").and_then(relation_id::read);
+    let taken_by = ctx
+        .service
+        .taken_by(ctx.table, holder.as_deref(), false, &update_by.props)
+        .await;
+    Err(DbError::NameTaken {
+        message: CUSTOM_FIELD_NAME_TAKEN_REFUSAL.to_string(),
+        key_columns: vec!["projectId".to_string(), "name".to_string()],
+        constraint: None,
+        taken_by: Some(Box::new(taken_by)),
+    })
+}
+
 /// `IncidentCustomField` hooks (`IncidentCustomFieldService`): generates a unique
-/// `variableKey` on create and keeps it immutable on update.
+/// `variableKey` on create and keeps it immutable on update; a rename touches one field, onto a
+/// name no other field of the project has.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct IncidentCustomFieldHooks;
 
 #[async_trait]
 impl ModelHooks for IncidentCustomFieldHooks {
+    /// A field's name is held unique here, in its own words (`getUniqueColumnsCheckedOnUpdate`):
+    /// a field saved with the name it has is never refused.
+    fn unique_columns_checked_on_update(&self) -> Vec<&'static str> {
+        vec!["name"]
+    }
+
     async fn on_before_create(
         &self,
         ctx: HookContext<'_>,
@@ -2765,12 +2865,13 @@ impl ModelHooks for IncidentCustomFieldHooks {
 
     async fn on_before_update(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
         // Template variable keys never change after create; drop silently so
         // full-record saves do not fail (matching `IncidentCustomFieldService`).
         update_by.data.remove("variableKey");
+        refuse_custom_field_rename(&ctx, &mut update_by).await?;
         Ok(OnUpdate::new(update_by))
     }
 }
@@ -5549,6 +5650,8 @@ pub struct StatusPageSubscriberHooks {
     billing_enabled: bool,
     /// The app's PostgreSQL, where the hooks write when a subscription was cancelled.
     postgres: Option<PgPool>,
+    /// What sends a new subscriber its confirmation or its welcome (`onCreateSuccess`).
+    messages: StatusPageSubscriberMessagesRelay,
 }
 
 /// What an update that turns a cancelled subscription back on is told when another subscription
@@ -5595,7 +5698,14 @@ impl StatusPageSubscriberHooks {
         Self {
             billing_enabled,
             postgres,
+            messages: StatusPageSubscriberMessagesRelay::default(),
         }
+    }
+
+    /// The same, a new subscriber's confirmation or welcome sent through `messages`.
+    pub fn with_messages(mut self, messages: StatusPageSubscriberMessagesRelay) -> Self {
+        self.messages = messages;
+        self
     }
 
     /// Node's `checkContactsNotTakenWhenSubscribedAgain`: an update that turns cancelled
@@ -6145,6 +6255,17 @@ impl ModelHooks for StatusPageSubscriberHooks {
                     .delete_by(ctx.table, DeleteBy::new(dq, root_no_hooks()))
                     .await;
             }
+        }
+        // `onCreateSuccess`: the new subscriber is sent its confirmation, or its welcome - not
+        // waited for, as Node's create did not wait for the mail and the posts to go out.
+        if let (Some(messages), Some(subscriber_id)) = (
+            self.messages.get(),
+            created.get("_id").and_then(ou_db_pg::relation_id::read),
+        ) {
+            let messages = Arc::clone(messages);
+            tokio::spawn(async move {
+                messages.subscriber_created(&subscriber_id).await;
+            });
         }
         Ok(created)
     }

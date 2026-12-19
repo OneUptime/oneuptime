@@ -21,6 +21,7 @@
 //! - [`rum`][]: session replay's erasure (`Jobs/Rum`).
 
 pub mod clock;
+pub mod container_databases;
 pub mod database_cleanup;
 pub mod database_discovery;
 pub mod entity_jobs;

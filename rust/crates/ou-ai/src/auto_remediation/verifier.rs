@@ -19,7 +19,9 @@
 //! same sweep. Paging is never touched: it goes on, or stops, as it would have.
 //!
 //! What a kubectl command changed is read again while its fix is watched: one that Argo CD, Flux
-//! or anything else on the cluster put back did not hold, whatever the monitors say.
+//! or anything else on the cluster put back did not hold, whatever the monitors say. Once a
+//! fix of commands is verified, or its undo settled, a change a GitOps controller puts back gets
+//! the pull request that makes it last where its workload is declared ([`super::lasting_fix`]).
 
 use std::time::Instant;
 
@@ -36,6 +38,7 @@ use super::command_rollback::{interrupted, undo_commands};
 use super::feed::{say, FixNote};
 use super::git_ops::RevertWatch;
 use super::git_ops_inspector::put_back_now;
+use super::lasting_fix;
 use super::mcp_compensation::RollbackOutcome;
 use super::mcp_plan::{McpCallPlan, McpCallStatus};
 use super::mcp_rollback::undo_mcp_changes;
@@ -168,6 +171,8 @@ async fn take_up_undos(
             "taking up the undo of a fix that a restart cut short"
         );
         let undone = undo_commands(services, &suggestion).await;
+        // Its lasting pull request waited for the undo: withdrawn if it undid the change.
+        lasting_fix::after_verification(services, &suggestion).await;
         if let Some(summary) = undone.and_then(|undone| undone.status.map(|_| undone.summary)) {
             let note = suggestion.verification_note.as_deref().unwrap_or_default();
             add_to_note(&services.pool, &suggestion, note, &summary).await;
@@ -265,6 +270,10 @@ async fn verify(
     }
     if outcome.status == VerificationStatus::Failed {
         undo(services, suggestion, &outcome, clock.now()).await;
+    } else if suggestion.suggestion_type == SuggestionType::CommandPlan {
+        // Verified, or nothing to verify against: nothing is undone, and a change a GitOps
+        // controller puts back gets its lasting pull request (`triggerLastingGitOpsFix`).
+        lasting_fix::after_verification(services, suggestion).await;
     }
     Ok(Some(outcome.status))
 }
@@ -861,10 +870,15 @@ async fn undo(
         SuggestionType::Runbook => {
             roll_back_runbook(services, suggestion, outcome.runbook_run.as_ref(), now).await
         }
-        // An undo that did not settle is taken up again, and says then what it came to.
-        SuggestionType::CommandPlan => undo_commands(services, suggestion)
-            .await
-            .and_then(|undone| undone.status.map(|_| undone.summary)),
+        // An undo that did not settle is taken up again, and says then what it came to. Only
+        // once it ran may the change get its lasting pull request: not if the undo undid it, is
+        // still undoing it, or could not undo all of it - and one the controller had put back,
+        // with nothing else to undo, gets it now (`rollBackAndFollowUp`).
+        SuggestionType::CommandPlan => {
+            let undone = undo_commands(services, suggestion).await;
+            lasting_fix::after_verification(services, suggestion).await;
+            undone.and_then(|undone| undone.status.map(|_| undone.summary))
+        }
         // Its changes are undone by the undo tools its servers name; the note no longer says
         // that nothing was undone. Once the undo settled, OneUptime AI tries again through the
         // servers, proposing what it finds (`rollBackMcpAndFollowUp`,

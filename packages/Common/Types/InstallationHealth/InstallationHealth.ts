@@ -71,12 +71,14 @@ import TelemetryRefusalsUtil, {
   TELEMETRY_REFUSED_MORE_PROJECTS,
   TELEMETRY_REFUSED_PROJECTS_PATH,
   TelemetryRefusedAllVerdict,
+  TelemetryRefusedBufferVerdict,
   VALKEY_MEMORY_REFUSING_TELEMETRY_WORDS,
   getTelemetryRefusedProjectPath,
 } from "./TelemetryRefusals";
 import {
   TelemetryIngestRefusals,
   TelemetryIngestRefusedProject,
+  TelemetryIngestWalRefusedProject,
 } from "../Telemetry/TelemetryIngestRefusals";
 import ClockSkewUtil, {
   CLOCK_SKEW_BEHIND_WORDS,
@@ -308,7 +310,6 @@ import DatastoreErrorsUtil, {
 } from "./DatastoreErrors";
 import PostgresFindingsUtil, {
   INSTALLATION_HEALTH_POSTGRES_MULTIXACT_WRAPAROUND_WORDS,
-  INSTALLATION_HEALTH_POSTGRES_QUERIES,
   InstallationHealthPostgresBloatedTable,
   InstallationHealthPostgresLockWaits,
   InstallationHealthPostgresVacuumHolders,
@@ -610,6 +611,16 @@ export enum InstallationHealthFindingId {
   TelemetryRefusedMoreProjects = "telemetry-refused-more-projects",
   // What the processes that take telemetry refuse could not be read.
   TelemetryRefusedUnchecked = "telemetry-refused-unchecked",
+  /*
+   * Telemetry this release refuses for a reason the Node release never had
+   * (#15526): every project's on the processes whose telemetry buffer on
+   * disk is nearly full; a project holding most of a half-full buffer -
+   * "telemetry-refused-buffer-project-<project id>", one finding a project -
+   * and how many more are refused than are named.
+   */
+  TelemetryRefusedBuffer = "telemetry-refused-buffer",
+  TelemetryRefusedBufferProject = "telemetry-refused-buffer-project",
+  TelemetryRefusedBufferMoreProjects = "telemetry-refused-buffer-more-projects",
   /*
    * The clock of the app that checked and a datastore's, apart by more than
    * CLOCK_SKEW_WARN_MS (#12781, ClockSkew): the pair furthest apart.
@@ -1712,7 +1723,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     title: translationKey("PostgreSQL connection pool"),
     guide: ONEUPTIME_HEALTH_GUIDES.postgresConnectionPool,
     words: translationKey(
-      "OneUptime's PostgreSQL pool was full as this check began and as it ended: all {{max}} connections this process may open were in use, and {{waiting}} waited for one.",
+      "OneUptime's PostgreSQL pool was full as this check began and as it ended: all {{max}} connections this process may open were in use, and a new query waited up to {{waited}} for one.",
     ),
     fix: INSTALLATION_HEALTH_POSTGRES_POOL_FIX.both,
     fixOn: INSTALLATION_HEALTH_POSTGRES_POOL_FIX.byInstallKind,
@@ -2310,6 +2321,47 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     ),
     fix: translationKey(
       "Read the app's log for the AdminHealth error, then check again.",
+    ),
+  },
+  /*
+   * Every project's refused on the hosts whose processes' telemetry buffer
+   * on disk is nearly full (#15526): how full the fullest is, the share it
+   * refuses from and the share under which it takes telemetry again.
+   */
+  [InstallationHealthFindingId.TelemetryRefusedBuffer]: {
+    title: translationKey("Telemetry refused"),
+    guide: ONEUPTIME_HEALTH_GUIDES.telemetryBufferNearlyFull,
+    words: translationKey(
+      "OneUptime is refusing every project's logs, traces, metrics and other telemetry on {{hosts}}: the buffer on disk there, where telemetry waits to be stored in ClickHouse, is {{percent}}% full, and OneUptime refuses telemetry from {{limit}}% until it is under {{release}}% again. Senders are told to retry later, so their telemetry arrives late, or never once a sender gives up. Monitors keep checking.",
+    ),
+    fix: translationKey(
+      "Find why ClickHouse stores telemetry more slowly than it arrives: check the disk under ClickHouse capacity, and the merges running and the insert settings under Mutations and merges, on the ClickHouse page of OneUptime Health. To let the buffer hold more meanwhile, raise TELEMETRY_FANIN_MAX_PENDING_BYTES in config.env on Docker Compose, or app.telemetryFanInMaxPendingBytes on Kubernetes.",
+    ),
+    fixOn: {
+      [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+        "Find why ClickHouse stores telemetry more slowly than it arrives: check the disk under ClickHouse capacity, and the merges running and the insert settings under Mutations and merges, on the ClickHouse page of OneUptime Health. To let the buffer hold more meanwhile, raise TELEMETRY_FANIN_MAX_PENDING_BYTES in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d.",
+      ),
+    },
+  },
+  // One a project holding most of a half-full buffer, naming its share.
+  [InstallationHealthFindingId.TelemetryRefusedBufferProject]: {
+    title: translationKey("A project's telemetry refused"),
+    guide: ONEUPTIME_HEALTH_GUIDES.telemetryBufferNearlyFull,
+    words: translationKey(
+      "OneUptime is refusing telemetry from {{project}}: it holds {{share}}% of the telemetry waiting in a buffer on disk to be stored in ClickHouse, and once that buffer is half full, OneUptime refuses a project that holds {{limit}}% of it or more. Its senders are told to retry later, and every other project is taken as before.",
+    ),
+    fix: translationKey(
+      "Find out why {{project}} sends so much, and set its budgets on its Ingestion Budgets page, which shows what was refused in the past day. The buffer fills while ClickHouse stores telemetry more slowly than it arrives: check the disk under ClickHouse capacity, and the merges running under Mutations and merges, on the ClickHouse page of OneUptime Health.",
+    ),
+  },
+  [InstallationHealthFindingId.TelemetryRefusedBufferMoreProjects]: {
+    title: translationKey("A project's telemetry refused"),
+    guide: ONEUPTIME_HEALTH_GUIDES.telemetryBufferNearlyFull,
+    words: translationKey(
+      "OneUptime is also refusing telemetry from {{projects}}, each because it holds most of the telemetry waiting in a buffer on disk to be stored in ClickHouse.",
+    ),
+    fix: translationKey(
+      "Find each in Projects: its Ingestion Budgets page shows what was refused in the past day.",
     ),
   },
   // Its words say the app's clock is ahead; CLOCK_SKEW_BEHIND_WORDS, behind.
@@ -5139,9 +5191,12 @@ export default class InstallationHealthUtil {
   }
 
   /*
-   * Queries waited for a connection of OneUptime's pool as the check began
-   * and as it ended, while PostgreSQL answers (#12767): worth a look, at
-   * what holds them. A pool full while the ping waits is PostgreSQL's own
+   * OneUptime's pool was full as the check began and as it ended, while
+   * PostgreSQL answers (#12767): worth a look, at what holds its
+   * connections. Said with how long a new query, the check's own, waited for
+   * one, in whole seconds as long as it may have been ("up to"): Node said
+   * how many queries waited, which the server's pool does not count (#15684).
+   * A pool full while the ping waits past its deadline is PostgreSQL's own
    * finding (datastoreErrorFinding).
    */
   private static postgresPoolFinding(
@@ -5163,9 +5218,9 @@ export default class InstallationHealthUtil {
         ),
       },
       plurals: {
-        waiting: {
-          count: pool.waiting,
-          ...INSTALLATION_HEALTH_POSTGRES_QUERIES,
+        waited: {
+          count: Math.max(1, Math.ceil(Math.max(0, pool.waitedInMs) / 1000)),
+          ...INSTALLATION_HEALTH_SECONDS,
         },
       },
       adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.postgres,
@@ -9635,8 +9690,12 @@ export default class InstallationHealthUtil {
    * signal, worth a look, naming the project, the signal, about how many of
    * its batches wait and the limit - one finding however many processes
    * refuse it, for the TELEMETRY_REFUSED_LISTED_PROJECTS projects with the
-   * most waiting, and one more counting the rest. What the processes say
-   * that could not be read is said, never "nothing refused".
+   * most waiting, and one more counting the rest. This release's own
+   * (#15526): every project's on the hosts whose processes' buffer on disk
+   * is nearly full, something to fix; each project holding most of a
+   * half-full buffer, worth a look, the largest share first, and one more
+   * counting those past the named. What the processes say that could not be
+   * read is said, never "nothing refused".
    */
   public static telemetryRefusedFindings(
     facts: InstallationHealthFacts,
@@ -9693,6 +9752,27 @@ export default class InstallationHealthUtil {
       return findings;
     }
 
+    const buffer: TelemetryRefusedBufferVerdict | null =
+      TelemetryRefusalsUtil.getRefusingAllForBuffer(refusals);
+
+    if (buffer) {
+      findings.push(
+        InstallationHealthUtil.ofCatalogue({
+          id: InstallationHealthFindingId.TelemetryRefusedBuffer,
+          level: InstallationHealthLevel.Fix,
+          values: {
+            hosts: buffer.hosts,
+            percent: String(buffer.percent),
+            limit: String(buffer.limitPercent),
+            release: String(buffer.releasePercent),
+          },
+          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.clickhouse,
+          // The standalone quickstart's own fix (#13059).
+          installKind: facts.installKind,
+        }),
+      );
+    }
+
     const projects: {
       listed: Array<TelemetryIngestRefusedProject>;
       moreProjects: number;
@@ -9737,6 +9817,49 @@ export default class InstallationHealthUtil {
           plurals: {
             projects: {
               count: projects.moreProjects,
+              ...TELEMETRY_REFUSED_MORE_PROJECTS,
+            },
+          },
+          adminPath: TELEMETRY_REFUSED_PROJECTS_PATH,
+        }),
+      );
+    }
+
+    const bufferProjects: {
+      listed: Array<TelemetryIngestWalRefusedProject>;
+      moreProjects: number;
+    } = TelemetryRefusalsUtil.getListedBufferProjects(refusals);
+    const bufferProjectWords: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[
+        InstallationHealthFindingId.TelemetryRefusedBufferProject
+      ];
+
+    for (const project of bufferProjects.listed) {
+      findings.push(
+        InstallationHealthUtil.finding({
+          id: `${InstallationHealthFindingId.TelemetryRefusedBufferProject}-${project.projectId}`,
+          level: InstallationHealthLevel.Warn,
+          title: bufferProjectWords.title,
+          words: bufferProjectWords.words,
+          fix: bufferProjectWords.fix,
+          values: {
+            project: project.projectName || project.projectId,
+            share: String(project.sharePercent),
+            limit: String(project.shareLimitPercent),
+          },
+          adminPath: getTelemetryRefusedProjectPath(project.projectId),
+        }),
+      );
+    }
+
+    if (bufferProjects.moreProjects > 0) {
+      findings.push(
+        InstallationHealthUtil.ofCatalogue({
+          id: InstallationHealthFindingId.TelemetryRefusedBufferMoreProjects,
+          level: InstallationHealthLevel.Warn,
+          plurals: {
+            projects: {
+              count: bufferProjects.moreProjects,
               ...TELEMETRY_REFUSED_MORE_PROJECTS,
             },
           },

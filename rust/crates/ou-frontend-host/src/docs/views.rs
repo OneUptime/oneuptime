@@ -11,9 +11,7 @@
 //! Not drawn as Node draws them yet: a translated string with
 //! NoBreakSpaces.ts's no-break spaces (it is drawn as the locale writes it),
 //! a page's own description (SearchIndex.ts summarizeDocsPage: the site-wide
-//! one is drawn), and the header's links as the server's Help and Support
-//! settings set them (DocsSiteLinksStore: they are drawn as Node draws them
-//! without its reader).
+//! one is drawn).
 
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
@@ -555,6 +553,9 @@ pub struct DocsPageView {
     pub prev_link: Option<PagerLink>,
     /// The page after this one.
     pub next_link: Option<PagerLink>,
+    /// What the page links to for help (`helpLinks`): the server's Help and Support settings,
+    /// or none, and the page links to what it always did.
+    pub help_links: Option<crate::site_links::DocsSiteLinks>,
 }
 
 /// Where the docs' compiled Tailwind stylesheet is linked from

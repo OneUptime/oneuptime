@@ -11,22 +11,26 @@ use crate::auth::{
     TelemetryIngestSurface, TelemetryKeyStore, TelemetryState,
 };
 use crate::compatible::{compatible_key, decode_base64_like_node, KeyScheme};
-use crate::dbt::{read_dbt_manifest, DATA_CHECK_METRIC_DESCRIPTION, DATA_CHECK_METRIC_NAME};
+use crate::dbt::{
+    read_dbt_manifest, read_dbt_node_order, DbtNodeOrder, DATA_CHECK_METRIC_DESCRIPTION,
+    DATA_CHECK_METRIC_NAME,
+};
 use crate::dsym::{self, DsymStoreBackend, DsymUpload, UploadedDsymPart};
 use crate::host_collector;
 use crate::otlp_bridge::{
     budget_gate, count_batch, datetime_to_unix_nano, ingest_otlp_logs, ingest_otlp_logs_raw,
-    ingest_otlp_metrics_raw, ingest_otlp_profiles, kv_str, materialize_otlp_logs_to_json,
-    materialize_otlp_metrics_to_json, service_name_header, OverBudget,
+    ingest_otlp_metrics_raw, ingest_otlp_profiles, ingest_reserved_metrics_kept_from_their_time,
+    kv_str, materialize_otlp_logs_to_json, materialize_otlp_metrics_to_json, service_name_header,
+    OverBudget,
 };
 use crate::pushed_alerts::{
     requested_connection_id, PushedConnectionAlerts, PushedConnectionRefusal,
 };
 use crate::secondary_decoders::{
     build_kubernetes_cost_rows_and_metrics, cloudwatch_json_metric_to_otlp,
-    cloudwatch_log_event_to_otlp, decode_pyroscope_payload_to_otlp, mqtt_payload_to_otlp_metrics,
-    resolve_kubernetes_cluster_id, try_decode_firehose_otlp10_metrics, wrap_scope_logs,
-    DEFAULT_SECONDARY_RETENTION_DAYS,
+    cloudwatch_log_event_to_otlp, decode_pyroscope_payload_to_otlp, kubernetes_cost_retention,
+    mqtt_payload_to_otlp_metrics, resolve_kubernetes_cluster_id,
+    try_decode_firehose_otlp10_metrics, wrap_scope_logs,
 };
 use crate::secondary_stores::{DedupClaimOutcome, DedupNamespace};
 use crate::telemetry_writer::{telemetry_writer_insert, telemetry_writer_shed_rate};
@@ -88,6 +92,7 @@ use ou_telemetry::otlp_codec::{
     ScopeLogs, ScopeMetrics,
 };
 use ou_telemetry::otlp_http::OtlpIngestService;
+use ou_telemetry::otlp_http::ProjectPipelineConfig;
 use ou_telemetry::service_resolution::{resolve_telemetry_retention_days, TelemetryPillar};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
@@ -1963,6 +1968,36 @@ fn is_refused_for_mqtt(policy: &crate::auth::TelemetryKeyPolicy) -> bool {
 }
 
 /// Counts a publish MQTT refuses (`telemetry.ingest.rejected.count`): it carries metrics.
+/// What became of a PUBLISH the broker read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PublishOutcome {
+    /// Taken, or dropped for good (nothing to read in it, off its device's
+    /// topics, ingestion switched off, over its budget), as MQTT 3.1.1 has
+    /// no NACK: acknowledged.
+    Taken,
+    /// The telemetry writer refused it (full, or unable to take it now): not
+    /// acknowledged, and the session ends, so the device sends it again, as
+    /// Node's broker closed a client whose publish its queue refused. The
+    /// session's Last Will is published as on any end the device did not ask
+    /// for.
+    Refused,
+    /// The session's key or device credential no longer stands, or its project
+    /// may not send: the session ends with nothing more taken from it, its Last
+    /// Will included.
+    Revoked,
+}
+
+impl PublishOutcome {
+    /// Ends the session over a publish not taken: a revoked session publishes
+    /// no Last Will. Always `true`, the `should_close` of the reply.
+    fn ends_session(self, suppress_will: &mut bool) -> bool {
+        if self == Self::Revoked {
+            *suppress_will = true;
+        }
+        true
+    }
+}
+
 fn count_mqtt_rejected(reason: &str) {
     telemetry_ingest::count_rejected("metrics", TelemetryIngestSurface::Mqtt.as_slug(), reason);
 }
@@ -2171,9 +2206,16 @@ impl MqttBroker {
         Ok(live)
     }
 
-    async fn ingest_publish(&self, auth: &MqttSessionAuth, topic: &str, payload: &[u8]) -> bool {
+    /// Takes one PUBLISH (or a session's Last Will) as Node's
+    /// `handleAuthorizePublish` took it, and says what became of it.
+    async fn ingest_publish(
+        &self,
+        auth: &MqttSessionAuth,
+        topic: &str,
+        payload: &[u8],
+    ) -> PublishOutcome {
         if !self.revalidate_session(auth).await.unwrap_or(false) {
-            return false;
+            return PublishOutcome::Revoked;
         }
         // Each publish is a request taken in, as Node counted it
         // (`IngestRequestMetrics.recordProtocolIngest`): one MQTT cannot refuse is rejected.
@@ -2215,7 +2257,7 @@ impl MqttBroker {
                 // Drop out-of-scope publish without disconnecting (no MQTT NACK)
                 counted("rejected");
                 count_mqtt_rejected("device_scope_violation");
-                return true;
+                return PublishOutcome::Taken;
             }
             Some(fleet)
         } else {
@@ -2227,13 +2269,13 @@ impl MqttBroker {
             // Nothing to read in it: dropped, as MQTT has no NACK.
             counted("rejected");
             count_mqtt_rejected("malformed_payload");
-            return true;
+            return PublishOutcome::Taken;
         }
         // Ingestion switched off: taken and dropped, as every ingest path takes it, and not
         // counted as a request taken in.
         if self.is_ingestion_disabled() {
             count_mqtt_rejected("disabled");
-            return true;
+            return PublishOutcome::Taken;
         }
         let taken = ingest_otlp_metrics_raw(
             self.ingest_buffer.as_ref(),
@@ -2254,7 +2296,11 @@ impl MqttBroker {
             let (store, key_id) = (self.key_store.clone(), key_id.clone());
             tokio::spawn(async move { store.mark_key_used(&key_id).await });
         }
-        true
+        if taken {
+            PublishOutcome::Taken
+        } else {
+            PublishOutcome::Refused
+        }
     }
 
     /// Handles a raw TCP (or any `AsyncRead + AsyncWrite`) MQTT v3.1.1 connection.
@@ -2351,18 +2397,18 @@ impl MqttBroker {
                         return (None, true);
                     };
                     // Exactly-once delivery: ingest only on first receipt of packet_id
-                    if qos2_inflight.insert(pid)
-                        && !self.ingest_publish(ctx, &topic, &payload).await
-                    {
-                        qos2_inflight.remove(&pid);
-                        *suppress_will = true;
-                        return (None, true);
+                    if qos2_inflight.insert(pid) {
+                        let outcome = self.ingest_publish(ctx, &topic, &payload).await;
+                        if outcome != PublishOutcome::Taken {
+                            qos2_inflight.remove(&pid);
+                            return (None, outcome.ends_session(suppress_will));
+                        }
                     }
                     return (Some(MqttPacket::PubRec { packet_id: pid }), false);
                 }
-                if !self.ingest_publish(ctx, &topic, &payload).await {
-                    *suppress_will = true;
-                    return (None, true);
+                let outcome = self.ingest_publish(ctx, &topic, &payload).await;
+                if outcome != PublishOutcome::Taken {
+                    return (None, outcome.ends_session(suppress_will));
                 }
                 let ack = if qos == 1 {
                     packet_id.map(|pid| MqttPacket::PubAck { packet_id: pid })
@@ -4825,6 +4871,12 @@ async fn dbt_artifacts_ingest(
         .get("project")
         .and_then(Value::as_str)
         .map(|s| s.trim().chars().take(200).collect::<String>());
+    // The order dbt wrote the manifest's nodes in, which the parsed body does not keep.
+    let node_order = if manifest.is_some() {
+        read_dbt_node_order(&decoded)
+    } else {
+        DbtNodeOrder::default()
+    };
 
     let summary = if let Some(ref feed_store) = state.feed_store {
         let outcome = feed_store
@@ -4832,6 +4884,7 @@ async fn dbt_artifacts_ingest(
                 &policy.project_id,
                 project_name.as_deref(),
                 manifest,
+                &node_order,
                 run_results,
             )
             .await
@@ -4870,7 +4923,9 @@ async fn dbt_artifacts_ingest(
                 "Name the dbt project: send its manifest, or the project's name.",
             ));
         };
-        let read = manifest.map(read_dbt_manifest).unwrap_or_default();
+        let read = manifest
+            .map(|manifest| read_dbt_manifest(manifest, &node_order))
+            .unwrap_or_default();
         let summary = json!({
             "projectName": project,
             "tables": read.tables.len(),
@@ -4981,6 +5036,23 @@ async fn kubernetes_cost_ingest(
     let cluster_id =
         resolve_kubernetes_cluster_id(state.pg_pool.as_ref(), &policy.project_id, cluster_name)
             .await;
+    // Kept as long as the cluster keeps telemetry, else its project, from the start of each
+    // window (`KubernetesCostIngestService`).
+    let project = match state.otlp_service.as_deref() {
+        Some(otlp) => {
+            otlp.pipeline_config
+                .get_project_config(&policy.project_id, BudgetSignal::Metrics)
+                .await
+        }
+        None => ProjectPipelineConfig::default(),
+    };
+    let retention = kubernetes_cost_retention(
+        state.pg_pool.as_ref(),
+        &policy.project_id,
+        &cluster_id,
+        &project,
+    )
+    .await;
     let (cost_rows, metrics_req) = build_kubernetes_cost_rows_and_metrics(
         &policy.project_id,
         &cluster_id,
@@ -4988,7 +5060,7 @@ async fn kubernetes_cost_ingest(
         obj,
         allocations,
         now,
-        DEFAULT_SECONDARY_RETENTION_DAYS,
+        retention.allocation_days,
     );
 
     write_rows_http(
@@ -4998,15 +5070,13 @@ async fn kubernetes_cost_ingest(
     )
     .await?;
     if !metrics_req.resource_metrics.is_empty() {
-        ingest_otlp_metrics_raw(
+        // Reserved `oneuptime.kubernetes.cost.*` series, generated here: kept as long as the
+        // cluster's other metrics.
+        ingest_reserved_metrics_kept_from_their_time(
             state.ingest_buffer.as_ref(),
-            None, // Reserved `oneuptime.kubernetes.cost.*` series are generated internally
             &policy.project_id,
-            &policy.id,
-            None,
             &metrics_req,
-            true,
-            0,
+            retention.metrics_days,
         )
         .await
         .map_err(map_wire_codec_error)?;

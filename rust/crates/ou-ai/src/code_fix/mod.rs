@@ -76,6 +76,10 @@
 //!   ([`exception_insight_fix`], `ExceptionInsightFix`).
 //! - [`telemetry_improvement`]: a service's logging or tracing improved, and what its page
 //!   offers of it (`TelemetryImprovementTaskTrigger`).
+//! - [`telemetry_ai_routing`]: the pull requests OneUptime AI opens on its own for what a
+//!   telemetry product's AI found, as the product's AI rules say (`TelemetryAiRouting`), and
+//!   [`insight_fix_routing`]: those it opens for what AI Insights itself finds
+//!   (`InsightFixRouting`).
 
 pub mod agent_completion;
 pub mod auto_retry;
@@ -94,6 +98,7 @@ pub mod github_deliveries;
 pub mod github_review;
 pub mod github_run_outcome_sweep;
 pub mod github_run_reply;
+pub mod insight_fix_routing;
 pub mod instrumentation_fix;
 pub mod lessons;
 pub mod live;
@@ -117,6 +122,7 @@ pub mod suggested_fixes;
 pub mod suggestion;
 pub(crate) mod task_number;
 pub mod telemetry_ai_fix;
+pub mod telemetry_ai_routing;
 pub mod telemetry_improvement;
 pub mod telemetry_scope;
 pub mod trace_insight_fix;

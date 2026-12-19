@@ -17535,9 +17535,17 @@ test.describe("a private incident or episode (?private=1)", () => {
       PRIVATE_INCIDENT_REFUSAL,
     );
 
-    // Hovered, it says why; pressed, it opens nothing.
-    await addPublic.hover();
-    await expect(tooltipSaying(page, PRIVATE_INCIDENT_REFUSAL)).toBeVisible();
+    /*
+     * Hovered, it says why; pressed, it opens nothing.
+     * The menu can reposition under the pointer as the feed finishes loading.
+     */
+    await expect(async () => {
+      await page.mouse.move(0, 0);
+      await addPublic.hover({ timeout: 2000 });
+      await expect(tooltipSaying(page, PRIVATE_INCIDENT_REFUSAL)).toBeVisible({
+        timeout: 2000,
+      });
+    }).toPass({ timeout: 15000 });
     await addPublic.click({ force: true });
     await expect(
       page.getByRole("dialog", { name: "Add Public Note" }),

@@ -15,7 +15,7 @@
 mod common;
 
 use axum::http::{Method, StatusCode};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, post};
 use axum::{Json, Router};
 use chrono::{Duration, Utc};
 use ou_cache::LocalCacheBackend;
@@ -34,10 +34,10 @@ use ou_domain_platform::security_data::{
 };
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
 use ou_domain_platform::security_detection::{
-    evaluate_due_detection_rules, match_threat_intel_indicators, poll_threat_intel_feeds,
-    purge_expired_feed_fetches, read_watchlists_from_urls, refresh_entity_risk_scores,
-    remove_expired_watchlist_values, review_expired_ai_holds, who_can_read_security_cases,
+    evaluate_due_detection_rules, purge_expired_feed_fetches, remove_expired_watchlist_values,
+    review_expired_ai_holds, who_can_read_security_cases,
 };
+use ou_domain_platform::security_entity_risk::recorder::EntityRisk;
 use ou_domain_platform::security_playbook_blocklist::{
     expire_security_blocks, reconcile_project_blocklist, record_blocks_taking_hold,
 };
@@ -45,6 +45,10 @@ use ou_domain_platform::state::{
     BlocklistFeedEntry, InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider,
     PlatformConfig, PlatformDomainState, PlatformStore, SecurityBlocklistFeedRecord,
 };
+use ou_domain_platform::threat_intel::indicator_rows::{
+    indicator_row, insert_indicator_rows, IndicatorRow,
+};
+use ou_domain_platform::threat_intel::matcher::ThreatIntelMatches;
 use ou_http_kit::ssrf::{AllowlistEntry, SsrfPolicy};
 use ou_schema_ir::PgTableDescriptor;
 use ou_security::event_normalizer::{normalize_security_event, SecurityEventFormat};
@@ -539,7 +543,9 @@ detection:
     .execute(&pool)
     .await?;
 
-    let refreshed = refresh_entity_risk_scores(&pool, Some(project_id), now).await?;
+    let refreshed = EntityRisk::new(deps.clone())
+        .refresh_project(project_id, true)
+        .await;
     assert!(refreshed >= 1);
     let after_decay = sqlx::query(
         r#"SELECT "riskScore", "contributorCount", "riskExpiresAt" FROM "SecurityEntityRisk" WHERE "_id" = $1"#,
@@ -575,22 +581,6 @@ async fn wave3e_siem_forward_threat_intel_and_watchlists() -> TestResult {
         Arc::new(LocalCacheBackend::new(1024)),
     )
     .with_clickhouse(ch.clone());
-    let policy = loopback_ssrf_policy();
-
-    let mock_app = Router::new()
-        .route(
-            "/threat-feed.txt",
-            get(|| async { "# bad IPs\n198.51.100.0/24\n" }),
-        )
-        .route(
-            "/watchlist.txt",
-            get(|| async { "198.51.100.1\n198.51.100.2\n" }),
-        );
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let port = listener.local_addr()?.port();
-    let server = tokio::spawn(axum::serve(listener, mock_app).into_future());
-    let base = format!("http://127.0.0.1:{port}");
-
     // 1. A security event of the project's: what connections store is `security_connections`' test
     let event = normalize_security_event(
         &project_id.to_string(),
@@ -619,48 +609,62 @@ async fn wave3e_siem_forward_threat_intel_and_watchlists() -> TestResult {
                "_id", "version", "projectId", "name", "feedType", "listUrl", "isEnabled",
                "minimumConfidence", "indicatorConfidence",
                "createdByActorType", "createdAt", "updatedAt"
-           ) VALUES ($1, 1, $2, 'Bad Range Feed', 'PlainList', $3, true, 50, 90, 'System', NOW(), NOW())"#,
+           ) VALUES ($1, 1, $2, 'Bad Range Feed', 'list', $3, true, 50, 90, 'System', NOW(), NOW())"#,
     )
     .bind(feed_id)
     .bind(project_id)
-    .bind(format!("{base}/threat-feed.txt"))
+    .bind("https://lists.example.com/threat-feed.txt")
     .execute(&pool)
     .await?;
 
-    let ingested_ind = poll_threat_intel_feeds(&deps, &policy).await?;
-    assert_eq!(ingested_ind, 1);
-    let ti_matches =
-        match_threat_intel_indicators(&deps, Utc::now() + Duration::seconds(5)).await?;
-    assert_eq!(ti_matches, 1);
+    // The range a list feed's poll writes (`threat_intel_feed_polls` reads lists and TAXII).
+    let written_at = Utc::now() - Duration::seconds(5);
+    insert_indicator_rows(
+        &ch,
+        &[indicator_row(&IndicatorRow {
+            project_id,
+            feed_id,
+            feed_name: "Bad Range Feed",
+            stix_id: "list",
+            indicator_type: "ipv4-addr",
+            indicator_value: "198.51.100.0/24",
+            indicator_name: "",
+            confidence: 90,
+            labels: &[],
+            valid_from: written_at,
+            valid_until: written_at + Duration::days(2),
+            revoked: false,
+            version: u64::try_from(written_at.timestamp_millis())?,
+            retention_date: written_at + Duration::days(3),
+            now: written_at,
+        })],
+    )
+    .await?;
+    // The range's one match (`threat_intel_matches` reads what a match opens and writes).
+    let (_, _, matched) = ThreatIntelMatches::new(deps.clone())
+        .match_due_feeds(std::time::Duration::from_secs(60))
+        .await?;
+    assert_eq!((matched.matched_indicators, matched.total_matches), (1, 1));
 
-    // 4. Watchlist URL import + expiry recalculating valueCount
+    // 4. Watchlist expiry recalculating valueCount (the reads of a list's address are
+    // `security_watchlist_url_reads`')
     let wl_id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "SecurityWatchlist" (
-               "_id", "version", "projectId", "name", "entityType", "source", "importUrl",
-               "importSchedule", "createdByActorType", "createdAt", "updatedAt"
-           ) VALUES ($1, 1, $2, 'Blocked Egress', 'IP Address', 'URL', $3, 'Daily', 'System', NOW(), NOW())"#,
+               "_id", "version", "projectId", "name", "entityType", "source",
+               "valueCount", "createdByActorType", "createdAt", "updatedAt"
+           ) VALUES ($1, 1, $2, 'Blocked_Egress', 'IP Address', 'Values', 2, 'System', NOW(), NOW())"#,
     )
     .bind(wl_id)
     .bind(project_id)
-    .bind(format!("{base}/watchlist.txt"))
     .execute(&pool)
     .await?;
-    assert_eq!(
-        read_watchlists_from_urls(&deps, &policy, Utc::now()).await?,
-        1
-    );
-    let count_after_import: i32 =
-        sqlx::query_scalar(r#"SELECT "valueCount" FROM "SecurityWatchlist" WHERE "_id" = $1"#)
-            .bind(wl_id)
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(count_after_import, 2);
-
     sqlx::query(
-        r#"UPDATE "SecurityWatchlistItem" SET "expiresAt" = NOW() - INTERVAL '1 minute'
-           WHERE "securityWatchlistId" = $1 AND "value" = '198.51.100.1'"#,
+        r#"INSERT INTO "SecurityWatchlistItem" ("_id", "version", "projectId", "securityWatchlistId", "value", "expiresAt", "createdAt", "updatedAt")
+           VALUES (gen_random_uuid(), 1, $1, $2, '198.51.100.1', NOW() - INTERVAL '1 minute', NOW(), NOW()),
+                  (gen_random_uuid(), 1, $1, $2, '198.51.100.2', NULL, NOW(), NOW())"#,
     )
+    .bind(project_id)
     .bind(wl_id)
     .execute(&pool)
     .await?;
@@ -672,7 +676,6 @@ async fn wave3e_siem_forward_threat_intel_and_watchlists() -> TestResult {
             .await?;
     assert_eq!(count_after_expiry, 1);
 
-    server.abort();
     Ok(())
 }
 

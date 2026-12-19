@@ -13,13 +13,13 @@
 //! service for none or `OpenTelemetry`, else the record that kind keeps its retention on - and
 //! only one of the row's own project.
 //!
-//! Read afresh for each row, where Node keeps what it read for up to five minutes. The overrides
-//! count whether or not an Enterprise license covers them, as they do where ingest stamps the
-//! rows a pipeline posts; Node used only the project's default retention without one
-//! (`applyRetentionOverrideEdition`, #14678).
+//! Read afresh for each row, where Node keeps what it read for up to five minutes. The resource's
+//! and the project's overrides count only while the Enterprise feature `telemetry-retention` is
+//! active: without it the row gets the project's default (`applyRetentionOverrideEdition`).
 
 use chrono::{DateTime, Duration, Utc};
 use ou_db_ch::DEFAULT_CHANGE_EVENT_RETENTION_IN_DAYS;
+use ou_telemetry::retention_edition::overrides_count;
 use serde_json::{Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -136,7 +136,7 @@ pub async fn change_event_retention_date(
 }
 
 /// A UUID as Node's `ObjectID.isValidUUID` takes one: hyphenated, any case.
-fn parse_node_uuid(text: &str) -> Option<Uuid> {
+pub(crate) fn parse_node_uuid(text: &str) -> Option<Uuid> {
     let well_formed = text.len() == 36
         && text.char_indices().all(|(at, c)| match at {
             8 | 13 | 18 | 23 => c == '-',
@@ -146,7 +146,7 @@ fn parse_node_uuid(text: &str) -> Option<Uuid> {
 }
 
 /// The project's retention (`loadProjectRetentionContext`), its defaults when it is gone.
-async fn read_project_retention(
+pub(crate) async fn read_project_retention(
     pool: &PgPool,
     project: Uuid,
 ) -> Result<ProjectRetention, AnalyticsApiError> {
@@ -175,7 +175,7 @@ async fn read_project_retention(
 /// The retention `primaryEntityType`'s resource `entity` keeps in `project`
 /// (`findResourceRetentionInProject`): none for one of another project, or of a kind that keeps
 /// none.
-async fn read_resource_retention(
+pub(crate) async fn read_resource_retention(
     pool: &PgPool,
     project: Uuid,
     entity: Uuid,
@@ -216,7 +216,7 @@ async fn read_resource_retention(
 
 /// The server's maximum (`TelemetryRetentionLimits.getServerLimits`): a whole number of days, 1
 /// or more; none when it is unset or cannot be read, which Node logs and holds no cap for.
-async fn read_server_max_days(pool: &PgPool) -> Option<i64> {
+pub(crate) async fn read_server_max_days(pool: &PgPool) -> Option<i64> {
     let read: Result<Option<Option<i32>>, sqlx::Error> = sqlx::query_scalar(
         r#"SELECT "maxTelemetryRetentionInDays" FROM "GlobalConfig"
            WHERE _id = $1 AND "deletedAt" IS NULL LIMIT 1"#,
@@ -252,11 +252,31 @@ pub fn metrics_retention_days(
     project: &ProjectRetention,
     max: Option<f64>,
 ) -> f64 {
+    metrics_retention_days_where(resource, project, max, overrides_count())
+}
+
+/// [`metrics_retention_days`] where the overrides count (`overrides_count`) or not: without
+/// them, the project's default alone.
+pub fn metrics_retention_days_where(
+    resource: &ResourceRetention,
+    project: &ProjectRetention,
+    max: Option<f64>,
+    overrides_count: bool,
+) -> f64 {
     let held = |days: f64| max.map_or(days, |max| days.min(max));
+    let (resource_config, resource_days, project_config) = if overrides_count {
+        (
+            resource.config.as_ref(),
+            resource.days,
+            project.config.as_ref(),
+        )
+    } else {
+        (None, None, None)
+    };
     [
-        metrics_default(resource.config.as_ref()),
-        resource.days,
-        metrics_default(project.config.as_ref()),
+        metrics_default(resource_config),
+        resource_days,
+        metrics_default(project_config),
         Some(project.days),
     ]
     .into_iter()
@@ -274,7 +294,7 @@ fn metrics_default(config: Option<&Value>) -> Option<f64> {
 
 /// `written_at` and `days` more (`addRemoveDurationInDays`), to the millisecond; none past the
 /// last moment a date can name.
-fn add_days(written_at: DateTime<Utc>, days: f64) -> Option<DateTime<Utc>> {
+pub(crate) fn add_days(written_at: DateTime<Utc>, days: f64) -> Option<DateTime<Utc>> {
     let ms = (days * MS_PER_DAY).trunc();
     if !ms.is_finite() || ms.abs() > 8.64e15 {
         return None;
@@ -338,6 +358,28 @@ mod tests {
         assert_eq!(
             metrics_retention_days(&unset, &project(-3.0, Some(json!([1])), None), None),
             15.0
+        );
+    }
+
+    #[test]
+    fn without_the_feature_only_the_projects_default_counts() {
+        let service = ResourceRetention {
+            days: Some(30.0),
+            config: Some(json!({ "metrics": { "default": 7 } })),
+        };
+        let project_settings = project(20.0, Some(json!({ "metrics": { "default": 40 } })), None);
+        assert_eq!(
+            metrics_retention_days_where(&service, &project_settings, None, true),
+            7.0
+        );
+        assert_eq!(
+            metrics_retention_days_where(&service, &project_settings, None, false),
+            20.0
+        );
+        // Still held to the project's maximum.
+        assert_eq!(
+            metrics_retention_days_where(&service, &project_settings, Some(10.0), false),
+            10.0
         );
     }
 

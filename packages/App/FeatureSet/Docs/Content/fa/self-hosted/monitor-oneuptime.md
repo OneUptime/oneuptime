@@ -336,7 +336,7 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 
 یک متریک وقتی ظاهر می‌شود که OneUptime نخستین بار آن را ثبت کند: متریک یک پراب فقط در پراب‌ها، و متریک یک کار وقتی کاری اجرا شود.
 
-This release records the tables of HTTP requests; background jobs and queues; scheduled jobs; Valkey, caches and locks; health checks, logs and faults; telemetry ingestion; probes; live updates; workflows, runbooks, the runner and AI; and sign-ins, limits, billing and integrations, but for what the note above each leaves out. It does not record the other tables yet, so their metrics, and the panels and alerts that read them, stay empty: databases, and notifications and on-call. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
+This release records the tables of HTTP requests; background jobs and queues; scheduled jobs; Valkey, caches and locks; health checks, logs and faults; telemetry ingestion; probes; notifications and on-call; live updates; workflows, runbooks, the runner and AI; and sign-ins, limits, billing and integrations, but for what the note above each leaves out. It does not record the other tables yet, so their metrics, and the panels and alerts that read them, stay empty: databases. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
 
 ### درخواست‌های HTTP
 
@@ -539,6 +539,8 @@ This release records the answers to the status checks and the lines OneUptime lo
 
 اینکه هر متریک `notification.*` چه چیزی را می‌شمارد، و مقادیر ویژگی‌هایش، در [متریک‌های تحویل اعلان](/docs/self-hosted/notification-delivery-metrics) آمده است.
 
+This release records the incidents, alerts and episodes that call for notifications, the notifications handed to providers and how the providers said they ended, the on-call policies that could not start and the maintenance events that could not move on time, the on-call shift reminders and calendar feeds, and not yet how long after their trigger or the time they were due they went out: `notification.time_to_send` and `notification.send.lag`. `oneuptime.create_chain.unfinished_at_shutdown.count` stays empty: before a Rust server answers a create, it has run the record's rules, written its on-call policies' runs and queued the job that opens its channels, which runs even if that server stops, so nothing a create sets off is lost when a server stops. A post into a Slack, Microsoft Teams, Mattermost or Matrix channel is counted but not timed, and an on-call page sent to a custom channel does not say which channel it went to.
+
 | متریک | نوع | واحد | ویژگی‌ها | آنچه می‌سنجد |
 | --- | --- | --- | --- | --- |
 | `notification.trigger.count` | شمارنده | `1` | `notification.trigger.type`، `notification.trigger.source`، `monitor.type` | حوادث، هشدارها و اپیزودهای ایجادشده‌ای که به افراد اعلان می‌دهند |
@@ -548,7 +550,7 @@ This release records the answers to the status checks and the lines OneUptime lo
 | `notification.send.lag` | هیستوگرام | `ms` | `notification.channel`، `notification.schedule`، `notification.trigger.type`، `notification.custom_channel.id`، `notification.custom_channel.name` | اعلانی که بعداً فرستاده می‌شود چقدر پس از موعدش به ارائه‌دهنده‌اش رسید |
 | `notification.delivery.count` | شمارنده | `1` | `notification.channel`، `notification.provider`، `notification.provider.config`، `notification.on_call_page`، `outcome` | اعلان‌هایی که ارائه‌دهندگان پذیرفتند چگونه به پایان رسیدند، همان‌طور که خودشان گزارش می‌دهند |
 | `notification.delivery.duration` | هیستوگرام | `ms` | `notification.channel`، `notification.provider`، `notification.provider.config`، `notification.on_call_page`، `outcome` | هر کدام چقدر پس از پذیرفته شدن توسط ارائه‌دهنده‌اش به پایان رسید |
-| `oneuptime.on_call.policy_start.failure.count` | شمارنده | `1` | `on_call.page.role` | سیاست‌های آنکالی که یک حادثه، هشدار یا اپیزود تازه قرار بود فرابخواند و نتوانستند آغاز شوند، پس هیچ‌کس فراخوانده نشد |
+| `oneuptime.on_call.policy_start.failure.count` | شمارنده | `1` | `on_call.page.role`, `notification.trigger.type` | سیاست‌های آنکالی که یک حادثه، هشدار یا اپیزود تازه قرار بود فرابخواند و نتوانستند آغاز شوند، پس هیچ‌کس فراخوانده نشد |
 | `oneuptime.create_chain.unfinished_at_shutdown.count` | شمارنده | `1` | `notification.trigger.type` | حوادث، هشدارها و اپیزودهایی که قواعد، فراخوان‌ها و کانال‌هایشان هنوز در حال اجرا بودند که یک سرور متوقف شد |
 | `oneuptime.scheduled_maintenance.state_change.failure.count` | شمارنده | `1` | `scheduled_maintenance.state_change` | رویدادهای تعمیر و نگهداری که نتوانستند سر وقت آغاز شوند یا پایان یابند؛ هر کدام دوباره امتحان می‌شود |
 | `oncall_shift_reminders` | شمارنده | `1` | `oneuptime.oncall_shift_reminder.outcome` | یادآوری‌های شیفت آنکال و اطلاعیه‌های تغییر، بر اساس نتیجه |
@@ -559,7 +561,7 @@ This release records the answers to the status checks and the lines OneUptime lo
 
 صفحه‌هایی که افراد باز کرده‌اند، رکوردهایی را که نشان می‌دهند از راه به‌روزرسانی‌های زنده دنبال می‌کنند.
 
-This release records the pages connected and what they follow, the requests to follow records, the connections by transport, and the changes queued, told and dropped, and not yet who could read a record before a write: `oneuptime.realtime.before_write.decision.duration` and `oneuptime.realtime.before_write.decision.skipped.count`. `oneuptime.realtime.cluster.rpc.duration` and `oneuptime.realtime.cluster.rpc.timeout.count` stay empty: a Rust server asks the other servers nothing about who follows a change, it sends each change to them all, and each tells its own pages.
+This release records the pages connected and what they follow, the requests to follow records, the connections by transport, the changes queued, told and dropped, and how long a write waited to learn who could read its records before it. `oneuptime.realtime.cluster.rpc.duration` and `oneuptime.realtime.cluster.rpc.timeout.count` stay empty: a Rust server does not look for the pages listening on the other servers. It sends each change to them all, and each tells its own pages; before a write that may take a record away from someone, it asks them all who among their own pages could read it.
 
 | متریک | نوع | واحد | ویژگی‌ها | آنچه می‌سنجد |
 | --- | --- | --- | --- | --- |
@@ -601,7 +603,7 @@ This release records the workflow runs and components, the runbook runs and step
 
 ### ورودها، محدودیت‌ها، صورت‌حساب و یکپارچه‌سازی‌ها
 
-This release records the sign-in attempts and the requests the rate limits refused, and not yet `oneuptime.connection_read.due_unclaimed`, `oneuptime.license.sync.count`, `oneuptime.billing.webhook.count`, `oneuptime.billing.metered_report.count`, `oneuptime.billing.metered_report.pass.count`, `oneuptime.billing.metered_report.pass.duration`, `oneuptime.billing.metered_report.pass.projects_left` and `oneuptime.marketplace.usage_report.count`.
+This release records the sign-in attempts, the requests the rate limits refused and the integrations a minute's run left due for a read, and not yet `oneuptime.license.sync.count`, `oneuptime.billing.webhook.count`, `oneuptime.billing.metered_report.count`, `oneuptime.billing.metered_report.pass.count`, `oneuptime.billing.metered_report.pass.duration`, `oneuptime.billing.metered_report.pass.projects_left` and `oneuptime.marketplace.usage_report.count`.
 
 | متریک | نوع | واحد | ویژگی‌ها | آنچه می‌سنجد |
 | --- | --- | --- | --- | --- |
