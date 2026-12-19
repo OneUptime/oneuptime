@@ -416,6 +416,13 @@ pub async fn start_with_auth(
     );
     ou_telemetry_jobs::register_executors(&mut executors, &deps);
     ou_domain_platform::register_executors(&mut executors, &deps);
+    // A collection adds no table past a project's free ones where watched tables are charged and
+    // it has no way to pay, and the daily count reads the same billing (`WatchedTableLimit`).
+    ou_domain_platform::data_observability::store_scanner::register_watched_table_jobs(
+        &mut executors,
+        &deps,
+        crate::data_observability_desk::watched_table_billing(env, &composition.database),
+    );
     ou_domain_security::register_executors(&mut executors, &deps);
     // OneUptime AI's work on Data Security's issues, asked through the project's AI.
     ou_domain_platform::data_security::ai::executor::register_executors(

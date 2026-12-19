@@ -1146,6 +1146,9 @@ pub struct Builder {
     /// AI Results' readers, once the incidents domain made them: the MCP server's
     /// `get_ai_outcomes` reads through them, as the AI Results page's routes do.
     ai_outcomes: Option<Arc<dyn ou_mcp::McpAiOutcomes>>,
+    /// The identity routes' state, once the Identity feature set made it: the Enterprise
+    /// module's sign-ins (Sign in from Vercel) sign people in with it.
+    identity: Option<Arc<ou_auth::router::IdentityAppState>>,
 }
 
 /// The biggest answer an in-process call to the app's own routes reads.
@@ -1233,6 +1236,11 @@ impl McpApiClient for AppRouterApiClient {
 }
 
 impl Builder {
+    /// The identity routes' state, once the Identity feature set made it.
+    pub fn identity_state(&self) -> Option<Arc<ou_auth::router::IdentityAppState>> {
+        self.identity.clone()
+    }
+
     /// Mounts `router` for `feature_set`.
     pub fn mount(&mut self, feature_set: Option<FeatureSet>, name: &'static str, router: Router) {
         self.routes = std::mem::take(&mut self.routes).merge(router);
@@ -1664,10 +1672,14 @@ fn identity(context: &Context<'_>, builder: &mut Builder) {
         context.database,
         Some(context.datastores.cache_backend()),
     );
+    let state = crate::identity::state(context, app_cache, mailer);
+    if let Ok(state) = &state {
+        builder.identity = Some(Arc::clone(state));
+    }
     builder.mount_built(
         feature_set,
         IDENTITY_ROUTER,
-        crate::identity::router(context, app_cache, mailer),
+        state.map(ou_auth::router::build_identity_router),
         "a HOST a passkey's relying party can be named for",
     );
 }
@@ -2464,6 +2476,13 @@ fn ai(
     // with Code's Try again.
     state_builder =
         state_builder.with_remediation_round_counters(context.datastores.atomic_cache());
+    // A citation's telemetry loaded again for someone who may read only some resources' is read
+    // from those alone, as the analytics routes work them out (#14462).
+    state_builder = state_builder.with_telemetry_read_scopes(Arc::new(
+        ou_analytics_api::read_scope::ReadScopes::new(Arc::new(PgResourceScopeStore::new(
+            context.datastores.postgres.clone(),
+        ))),
+    ));
     let pipeline_state = Arc::new(state_builder);
     let pipeline_wiring = vec![(
         "counts_wrong_agent_keys_together",
@@ -3835,6 +3854,7 @@ fn runbook(context: &Context<'_>, builder: &mut Builder) {
             context.database.service(),
             context.datastores.clickhouse.clone(),
             context.datastores.cache.clone(),
+            crate::data_observability_desk::watched_table_billing(context.env, context.database),
         ),
     ));
     let wiring = vec![
