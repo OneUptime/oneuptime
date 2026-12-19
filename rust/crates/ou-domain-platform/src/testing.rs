@@ -2078,7 +2078,7 @@ impl PlatformStore for TwinStore {
     ) -> Option<Arc<crate::security_protected_addresses::ProtectedAddresses>> {
         self.postgres
             .as_ref()
-            .and_then(|store| store.protected_addresses())
+            .and_then(crate::state::PlatformStore::protected_addresses)
     }
 
     async fn list_automatic_protections(
