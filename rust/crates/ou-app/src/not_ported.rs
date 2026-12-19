@@ -444,6 +444,13 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Refused an AI allowlist entry its AI agent never runs as a change.",
     },
     NotPortedHook {
+        table: "SecurityAutomaticResponsePolicy",
+        when: &[When::Update],
+        gap: Gap::Partial,
+        issue: 14511,
+        missing: "Ran the Rule Library's rules a ready policy acts on in real time once it was turned into its trial run or on, adding those the project had not got; here the project's rules stay as it left them.",
+    },
+    NotPortedHook {
         table: "SecurityBlockCloudWaf",
         when: &[When::Create],
         gap: Gap::Partial,
