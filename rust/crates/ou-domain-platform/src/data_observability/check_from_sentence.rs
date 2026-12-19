@@ -487,6 +487,9 @@ pub fn read_check_suggestion(
     })
 }
 
+/// A table's row, as the draft reads it: its schema, name, columns and database.
+type AssetRow = (Option<String>, Option<String>, Option<Value>, Option<Uuid>);
+
 /// What a check from a sentence is drafted for.
 #[derive(Debug, Clone)]
 pub struct CheckFromSentence<'a> {
@@ -513,16 +516,15 @@ pub async fn draft_check_from_sentence(
     request: &CheckFromSentence<'_>,
 ) -> Result<DataCheckSuggestion, DbError> {
     llm.assert_project_ai_enabled(request.project_id).await?;
-    let asset: Option<(Option<String>, Option<String>, Option<Value>, Option<Uuid>)> =
-        sqlx::query_as(
-            r#"SELECT "schemaName", "name", "columns", "dataStoreId" FROM "DataAsset"
+    let asset: Option<AssetRow> = sqlx::query_as(
+        r#"SELECT "schemaName", "name", "columns", "dataStoreId" FROM "DataAsset"
                WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        )
-        .bind(request.data_asset_id)
-        .bind(request.project_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(db)?;
+    )
+    .bind(request.data_asset_id)
+    .bind(request.project_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(db)?;
     let Some((schema_name, Some(table_name), columns, Some(data_store_id))) =
         asset.filter(|(_, name, ..)| name.as_deref().is_some_and(|name| !name.is_empty()))
     else {
