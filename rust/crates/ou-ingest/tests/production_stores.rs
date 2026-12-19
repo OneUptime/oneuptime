@@ -1303,3 +1303,271 @@ async fn a_pipeline_seen_for_the_first_time_is_handed_to_its_project_s_owner_rul
     assert_eq!(seen, vec![(project_str, pipeline.to_string())]);
     Ok(())
 }
+
+/// A Data Observability store with its collection target, and its tables (schema, name,
+/// description).
+async fn insert_watched_store(
+    pool: &PgPool,
+    project_id: Uuid,
+    name: &str,
+    kind: &str,
+    target: Value,
+    tables: &[(&str, &str, Option<&str>)],
+) -> Result<Vec<Uuid>, sqlx::Error> {
+    let store_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "DataStore" ("_id", "version", "projectId", "name", "storeKey", "kind",
+                                    "tableHealthTarget")
+           VALUES ($1, 1, $2, $3, $4, $5, $6)"#,
+    )
+    .bind(store_id)
+    .bind(project_id)
+    .bind(name)
+    .bind(format!("manual:{}", store_id.simple()))
+    .bind(kind)
+    .bind(target)
+    .execute(pool)
+    .await?;
+    let mut ids = Vec::new();
+    for (schema, table, description) in tables {
+        let id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "DataAsset" ("_id", "version", "projectId", "dataStoreId", "dataStoreName",
+                                        "assetKey", "schemaName", "name", "description", "isDropped")
+               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, false)"#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(store_id)
+        .bind(name)
+        .bind(format!("{schema}.{table}"))
+        .bind(schema)
+        .bind(table)
+        .bind(description)
+        .execute(pool)
+        .await?;
+        ids.push(id);
+    }
+    Ok(ids)
+}
+
+/// A table's `dbtNode` and description.
+async fn dbt_node_of(pool: &PgPool, asset: Uuid) -> Result<(Value, Option<String>), sqlx::Error> {
+    let row = sqlx::query(r#"SELECT "dbtNode", "description" FROM "DataAsset" WHERE "_id" = $1"#)
+        .bind(asset)
+        .fetch_one(pool)
+        .await?;
+    Ok((
+        row.try_get::<Option<Value>, _>("dbtNode")?
+            .unwrap_or(Value::Null),
+        row.try_get("description")?,
+    ))
+}
+
+#[tokio::test]
+async fn dbt_and_openlineage_reach_the_watched_table_of_the_store_they_name() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = insert_project(&pool, false).await?;
+    let project_str = project_id.to_string();
+    let secret = "dbt-matching-secret";
+    let key_store = Arc::new(InMemoryTelemetryKeyStore::new());
+    key_store.upsert_key(TelemetryKeyPolicy::server(
+        Uuid::new_v4().to_string(),
+        project_str.clone(),
+        secret,
+    ));
+    let app = secondary::router(TelemetryState::postgres(
+        key_store,
+        Arc::new(MemoryIngestBuffer::new()),
+        pool.clone(),
+        None,
+        Arc::new(BasicJwtOidcVerifier::new()),
+        Arc::new(SheddingController::new()),
+    ));
+
+    // Production's warehouse, then staging's shop: each holds `public.orders`.
+    let production = insert_watched_store(
+        &pool,
+        project_id,
+        "Production warehouse",
+        "PostgreSQL",
+        json!({ "databaseName": "analytics", "host": "prod-db", "port": 5432 }),
+        &[
+            ("public", "orders", None),
+            ("public", "customers", Some("Written by a person.")),
+            ("raw", "orders_raw", None),
+        ],
+    )
+    .await?;
+    let staging = insert_watched_store(
+        &pool,
+        project_id,
+        "Staging shop",
+        "PostgreSQL",
+        json!({ "databaseName": "shop", "host": "staging-db" }),
+        &[("public", "orders", None), ("public", "customers", None)],
+    )
+    .await?;
+    let (prod_orders, prod_customers, prod_raw) = (production[0], production[1], production[2]);
+    let (staging_orders, staging_customers) = (staging[0], staging[1]);
+
+    let invocation = Uuid::new_v4().to_string();
+    let upload = json!({
+        "manifest": {
+            "metadata": { "project_name": "analytics_dbt", "adapter_type": "Postgres" },
+            "nodes": {
+                "model.analytics_dbt.orders": {
+                    "unique_id": "model.analytics_dbt.orders",
+                    "resource_type": "model",
+                    "name": "orders",
+                    "database": "analytics",
+                    "schema": "public",
+                    "alias": "orders",
+                    "description": "One row per order.",
+                    "tags": ["finance", "daily", "finance"],
+                    "meta": { "owner": "data-team@example.com" },
+                    "config": { "materialized": "incremental" },
+                    "package_name": "analytics_dbt",
+                    "original_file_path": "models/orders.sql",
+                    "depends_on": { "nodes": ["source.analytics_dbt.raw.raw_orders"] }
+                },
+                "model.analytics_dbt.customers": {
+                    "unique_id": "model.analytics_dbt.customers",
+                    "resource_type": "model",
+                    "name": "customers",
+                    "database": "analytics",
+                    "schema": "public",
+                    "description": "dbt's words.",
+                    "config": { "materialized": "table", "meta": { "owner": "crm-team" } }
+                }
+            },
+            "sources": {
+                "source.analytics_dbt.raw.raw_orders": {
+                    "unique_id": "source.analytics_dbt.raw.raw_orders",
+                    "resource_type": "source",
+                    "name": "raw_orders",
+                    "identifier": "orders_raw",
+                    "database": "analytics",
+                    "schema": "raw"
+                }
+            }
+        },
+        "run_results": {
+            "metadata": { "invocation_id": invocation, "generated_at": (Utc::now() - ChronoDuration::minutes(1)).to_rfc3339() },
+            "elapsed_time": 12.5,
+            "results": [{
+                "unique_id": "model.analytics_dbt.orders",
+                "status": "success",
+                "execution_time": 3,
+                "message": "INSERT 0 42",
+                "timing": [
+                    { "name": "compile", "completed_at": "2026-12-19T09:59:57.000000Z" },
+                    { "name": "execute", "completed_at": "2026-12-19T09:59:58.123456Z" }
+                ]
+            }]
+        }
+    });
+    let answer = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/telemetry/dbt/v1/artifacts")
+                .header("x-oneuptime-token", secret)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(upload.to_string()))?,
+        )
+        .await?;
+    assert_eq!(answer.status(), StatusCode::OK);
+    assert_eq!(response_json(answer).await?["matchedTables"], 3);
+
+    // The tables of the database dbt names: production's, never staging's of the same name.
+    let (orders_node, orders_description) = dbt_node_of(&pool, prod_orders).await?;
+    assert_eq!(dbt_node_of(&pool, staging_orders).await?.0, Value::Null);
+    assert_eq!(dbt_node_of(&pool, staging_customers).await?.0, Value::Null);
+    // How the model is built, its tags, its owner and how its last build went.
+    let read_at = orders_node["readAt"].clone();
+    assert!(read_at.as_str().is_some_and(|at| at.ends_with('Z')));
+    assert_eq!(
+        orders_node,
+        json!({
+            "uniqueId": "model.analytics_dbt.orders",
+            "resourceType": "model",
+            "projectName": "analytics_dbt",
+            "packageName": "analytics_dbt",
+            "materialized": "incremental",
+            "path": "models/orders.sql",
+            "tags": ["finance", "daily"],
+            "owner": "data-team@example.com",
+            "readAt": read_at,
+            "lastRun": {
+                "status": "success",
+                "completedAt": "2026-12-19T09:59:58.123Z",
+                "executionTimeInSeconds": 3,
+                "message": "INSERT 0 42"
+            }
+        })
+    );
+    // dbt's description fills an empty one; a person's stands.
+    assert_eq!(orders_description.as_deref(), Some("One row per order."));
+    let (customers_node, customers_description) = dbt_node_of(&pool, prod_customers).await?;
+    assert_eq!(
+        customers_description.as_deref(),
+        Some("Written by a person.")
+    );
+    assert_eq!(customers_node["owner"], "crm-team");
+    assert_eq!(customers_node["materialized"], "table");
+    assert_eq!(customers_node["tags"], json!([]));
+    assert_eq!(customers_node["lastRun"], Value::Null);
+    let (raw_node, _) = dbt_node_of(&pool, prod_raw).await?;
+    assert_eq!(raw_node["resourceType"], "source");
+    // The model's lineage: built from its source.
+    let edge: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT "upstreamDataAssetId" FROM "DataAssetLineage"
+           WHERE "projectId" = $1 AND "downstreamDataAssetId" = $2
+             AND "upstreamDataAssetId" IS NOT NULL"#,
+    )
+    .bind(project_id)
+    .bind(prod_orders)
+    .fetch_optional(&pool)
+    .await?;
+    assert_eq!(edge, Some(prod_raw));
+
+    // An OpenLineage job writing staging's orders from a topic of the same name.
+    let events = json!([{
+        "eventType": "COMPLETE",
+        "eventTime": Utc::now().to_rfc3339(),
+        "run": { "runId": Uuid::new_v4().to_string() },
+        "job": { "namespace": "airflow://prod", "name": "load_orders" },
+        "inputs": [{ "namespace": "kafka://broker:9092", "name": "orders" }],
+        "outputs": [{ "namespace": "postgres://Staging-DB:5432", "name": "shop.public.orders" }]
+    }]);
+    let answer = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/telemetry/openlineage/api/v1/lineage")
+                .header("x-oneuptime-token", secret)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(events.to_string()))?,
+        )
+        .await?;
+    assert_eq!(answer.status(), StatusCode::OK);
+    let edges = sqlx::query(
+        r#"SELECT edge."upstreamDataAssetId" AS upstream, edge."downstreamDataAssetId" AS downstream
+           FROM "DataAssetLineage" edge
+           JOIN "DataPipeline" pipeline ON pipeline."_id" = edge."dataPipelineId"
+           WHERE edge."projectId" = $1 AND pipeline."pipelineKey" = 'airflow://prod/load_orders'"#,
+    )
+    .bind(project_id)
+    .fetch_all(&pool)
+    .await?;
+    let edges: Vec<(Option<Uuid>, Uuid)> = edges
+        .iter()
+        .map(|row| Ok((row.try_get("upstream")?, row.try_get("downstream")?)))
+        .collect::<Result<_, sqlx::Error>>()?;
+    // The host the dataset names picks staging's table; a topic is no watched table.
+    assert_eq!(edges, vec![(None, staging_orders)]);
+    Ok(())
+}

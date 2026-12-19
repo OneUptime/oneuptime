@@ -1064,7 +1064,47 @@ async fn admin_log_level_configuration_and_self_monitoring_end_to_end() -> TestR
     assert!(!raw_text.contains("otelpass123"));
     assert!(!raw_text.contains("please-change-this"));
 
-    let rows = cfg_body["rows"].as_array().ok_or("missing rows")?;
+    // Read as the Admin Dashboard reads it (`fetchConfiguration`): Node's
+    // `ConfigurationAnswer`, `settings` a list, every key of each row there
+    // (#15575).
+    for key in ["installKind", "copyAsConfigEnv", "copyAsValuesYaml"] {
+        assert!(cfg_body[key].is_string(), "{key}: {cfg_body}");
+    }
+    assert!(cfg_body["hasRoles"].is_boolean(), "{cfg_body}");
+    let groups = cfg_body["groups"].as_array().ok_or("missing groups")?;
+    assert!(groups
+        .iter()
+        .all(|group| group["id"].is_string() && group["title"].is_string()));
+    let rows = cfg_body["settings"]
+        .as_array()
+        .ok_or("settings is not a list")?;
+    assert!(rows.len() > 500, "{}", rows.len());
+    for row in rows {
+        for key in [
+            "name",
+            "group",
+            "description",
+            "takes",
+            "isSecret",
+            "value",
+            "secretState",
+            "defaultValue",
+            "source",
+            "readFrom",
+            "warning",
+            "restart",
+            "guide",
+            "page",
+            "change",
+            "roles",
+        ] {
+            assert!(row.get(key).is_some(), "{key} of {row}");
+        }
+        assert!(
+            groups.iter().any(|group| group["id"] == row["group"]),
+            "{row}"
+        );
+    }
     let find_row = |name: &str| rows.iter().find(|r| r["name"] == name);
     let cluster_row = find_row("ONEUPTIME_SECRET").ok_or("missing ONEUPTIME_SECRET")?;
     assert_eq!(cluster_row["isSecret"], true);
@@ -1077,8 +1117,15 @@ async fn admin_log_level_configuration_and_self_monitoring_end_to_end() -> TestR
     assert_eq!(enc_row["secretState"], "placeholder");
     assert!(enc_row["warning"].is_string());
 
+    // An address's credentials are never said (Node's `withoutCredentials`).
     let otlp_row = find_row("OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT").ok_or("missing otlp row")?;
-    assert_eq!(otlp_row["value"], "https://oteluser:***@otel.acme.io/v1");
+    assert_eq!(otlp_row["value"], "https://***@otel.acme.io/v1");
+    let host_row = find_row("HOST").ok_or("missing HOST")?;
+    assert_eq!(host_row["value"], "status.acme.io");
+    assert_eq!(host_row["source"], "environment");
+    assert!(cfg_body["copyAsConfigEnv"]
+        .as_str()
+        .is_some_and(|copy| copy.contains("HOST=status.acme.io\n")));
 
     // --- 3. /api/admin/self-monitoring ---
     let (st, _, sm_body) = send(

@@ -127,6 +127,9 @@ pub struct SmsLogCallbackRecord {
     pub status: Option<String>,
     pub status_callback_token: Option<String>,
     pub user_on_call_log_timeline_id: Option<String>,
+    /// When the log was written, as its provider took the message: how long its final status
+    /// took (`getMillisecondsSince(smsLog.createdAt)`).
+    pub created_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 /// Fields written to `CallLog` when a call is placed through `/call/make-call`.
@@ -163,6 +166,8 @@ pub struct CallLogCallbackRecord {
     pub status: Option<String>,
     pub status_callback_token: Option<String>,
     pub user_on_call_log_timeline_id: Option<String>,
+    /// When the log was written, as the call was placed: how long its outcome took.
+    pub created_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 /// Fields written to `WorkspaceNotificationLog` when a Slack/Teams message is sent.
@@ -1133,7 +1138,8 @@ impl NotificationDataStore for PgNotificationDataStore {
         };
         let row = sqlx::query(
             r#"
-            SELECT "_id", "projectId", "status", "statusCallbackToken", "userOnCallLogTimelineId"
+            SELECT "_id", "projectId", "status", "statusCallbackToken", "userOnCallLogTimelineId",
+                   "createdAt"
             FROM "SmsLog"
             WHERE "_id" = $1 AND "deletedAt" IS NULL
             "#,
@@ -1151,6 +1157,10 @@ impl NotificationDataStore for PgNotificationDataStore {
             user_on_call_log_timeline_id: r
                 .get::<Option<Uuid>, _>("userOnCallLogTimelineId")
                 .map(|u| u.to_string()),
+            created_at: r
+                .try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("createdAt")
+                .ok()
+                .flatten(),
         }))
     }
 
@@ -1279,7 +1289,8 @@ impl NotificationDataStore for PgNotificationDataStore {
         };
         let row = sqlx::query(
             r#"
-            SELECT "_id", "projectId", "status", "statusCallbackToken", "userOnCallLogTimelineId"
+            SELECT "_id", "projectId", "status", "statusCallbackToken", "userOnCallLogTimelineId",
+                   "createdAt"
             FROM "CallLog"
             WHERE "_id" = $1 AND "deletedAt" IS NULL
             "#,
@@ -1297,6 +1308,10 @@ impl NotificationDataStore for PgNotificationDataStore {
             user_on_call_log_timeline_id: r
                 .get::<Option<Uuid>, _>("userOnCallLogTimelineId")
                 .map(|u| u.to_string()),
+            created_at: r
+                .try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("createdAt")
+                .ok()
+                .flatten(),
         }))
     }
 
@@ -1944,7 +1959,8 @@ impl NotificationDataStore for PgNotificationDataStore {
         }
         let row = sqlx::query(
             r#"
-            SELECT "_id", "projectId", "status", "statusCallbackToken", "userOnCallLogTimelineId"
+            SELECT "_id", "projectId", "status", "statusCallbackToken", "userOnCallLogTimelineId",
+                   "createdAt"
             FROM "SmsLog"
             WHERE "providerMessageId" = $1 AND "deletedAt" IS NULL
             ORDER BY "createdAt" DESC
@@ -1963,6 +1979,10 @@ impl NotificationDataStore for PgNotificationDataStore {
             user_on_call_log_timeline_id: r
                 .get::<Option<Uuid>, _>("userOnCallLogTimelineId")
                 .map(|u| u.to_string()),
+            created_at: r
+                .try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("createdAt")
+                .ok()
+                .flatten(),
         }))
     }
 
@@ -1976,7 +1996,8 @@ impl NotificationDataStore for PgNotificationDataStore {
         }
         let row = sqlx::query(
             r#"
-            SELECT "_id", "projectId", "status", "statusCallbackToken", "userOnCallLogTimelineId"
+            SELECT "_id", "projectId", "status", "statusCallbackToken", "userOnCallLogTimelineId",
+                   "createdAt"
             FROM "CallLog"
             WHERE "providerCallId" = $1 AND "deletedAt" IS NULL
             ORDER BY "createdAt" DESC
@@ -1995,6 +2016,10 @@ impl NotificationDataStore for PgNotificationDataStore {
             user_on_call_log_timeline_id: r
                 .get::<Option<Uuid>, _>("userOnCallLogTimelineId")
                 .map(|u| u.to_string()),
+            created_at: r
+                .try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("createdAt")
+                .ok()
+                .flatten(),
         }))
     }
 
@@ -2621,7 +2646,8 @@ impl NotificationDataStore for PgNotificationDataStore {
               AND "providerMessageId" = ANY($1)
               AND ($4::text IS NULL OR LOWER("toEmail") = LOWER($4))
               AND COALESCE("status", '') = ANY($5)
-            RETURNING "_id", "userOnCallLogTimelineId", "projectSmtpConfigId", "projectId"
+            RETURNING "_id", "userOnCallLogTimelineId", "projectSmtpConfigId", "projectId",
+                      "createdAt"
             "#,
         )
         .bind(&normalized_ids)
@@ -2638,13 +2664,24 @@ impl NotificationDataStore for PgNotificationDataStore {
             // How the mail service said it ended, for OneUptime Health > Delivery: counted as an
             // email of the server's own settings, as only theirs keep the mail service's id,
             // once, by the event that moved its log (`EmailEventRecorder.count`).
+            let project_id = row
+                .get::<Option<Uuid>, _>("projectId")
+                .map(|id| id.to_string());
             crate::delivery_reports::count_email_event(
                 kind == EmailDeliveryEventKind::Delivered,
                 kind == EmailDeliveryEventKind::Spam,
-                row.get::<Option<Uuid>, _>("userOnCallLogTimelineId")
-                    .is_some(),
-                row.get::<Option<Uuid>, _>("projectId")
-                    .map(|id| id.to_string()),
+                crate::delivery_reports::ReportedMessage {
+                    provider: crate::delivery_reports::email_event_provider(provider),
+                    config: ou_delivery_ledger::DeliveryConfig::Server,
+                    is_on_call_page: row
+                        .get::<Option<Uuid>, _>("userOnCallLogTimelineId")
+                        .is_some(),
+                    project_id: project_id.as_deref(),
+                    written_at: row
+                        .try_get::<Option<DateTime<Utc>>, _>("createdAt")
+                        .ok()
+                        .flatten(),
+                },
                 crate::delivery_reports::bounce_reason(code, detail),
             );
             if kind == EmailDeliveryEventKind::Bounced {
