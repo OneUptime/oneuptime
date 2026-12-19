@@ -200,9 +200,18 @@ async fn a_global_runners_step_runs_off_the_network_in_a_process_of_its_own() ->
         no_network: Some(PathBuf::from(NO_NETWORK)),
         ..StepSandboxPrograms::none()
     };
-    let evaluator =
-        ProcessJsStepEvaluator::trusting_this_process(runner_step(Path::new(RUNNER), sandbox));
-    let (ran, seen) = run_watched(&evaluator, WATCHED_STEP, RUN_JAVASCRIPT_STEP_FLAG).await?;
+    // The Runner's binary under a name of this test's own, so the step's process is told from
+    // the other tests' steps, which run beside it unfiltered.
+    let folder = tempfile::Builder::new()
+        .prefix("ou-js-step-sandbox-off-network-")
+        .tempdir()?;
+    let runner = folder.path().join("oneuptime-runner");
+    if std::fs::hard_link(RUNNER, &runner).is_err() {
+        std::fs::copy(RUNNER, &runner)?;
+    }
+    let evaluator = ProcessJsStepEvaluator::trusting_this_process(runner_step(&runner, sandbox));
+    let needle = runner.display().to_string();
+    let (ran, seen) = run_watched(&evaluator, WATCHED_STEP, &needle).await?;
     assert!(ran.success, "{:?}", ran.error_message);
     assert!(
         ran.output

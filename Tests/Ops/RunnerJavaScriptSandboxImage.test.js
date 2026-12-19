@@ -102,7 +102,11 @@ describe("the Runner image's JavaScript sandbox", () => {
     for (const name of NAMES) {
       expect(
         fs.existsSync(
-          path.join(REPO_ROOT, "rust/bins/oneuptime-runner/src/bin", `${name}.rs`),
+          path.join(
+            REPO_ROOT,
+            "rust/bins/oneuptime-runner/src/bin",
+            `${name}.rs`,
+          ),
         ),
       ).toBe(true);
     }
