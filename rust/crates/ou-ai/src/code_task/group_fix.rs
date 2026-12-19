@@ -70,7 +70,9 @@ async fn read(
     task_id: Uuid,
     props: &InteractionProps,
 ) -> Result<Option<Value>, ou_db_pg::DbError> {
-    let task: Option<(Uuid, Option<String>, Option<bool>, Option<Uuid>)> = sqlx::query_as(
+    // The task's id, status, whether it waits for the person, and its repository.
+    type TaskRow = (Uuid, Option<String>, Option<bool>, Option<Uuid>);
+    let task: Option<TaskRow> = sqlx::query_as(
         r#"SELECT "_id", "status", "needsUserInput", "codeRepositoryId" FROM "AIRun"
            WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
     )
