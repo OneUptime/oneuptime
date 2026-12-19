@@ -1386,8 +1386,9 @@ describe("the guide's claims match ingest", () => {
     /*
      * The metrics ingest registers hosts in ou-telemetry's host_readings.rs:
      * a resource without host.name is skipped, and one with it needs an
-     * os.type or a system.* or process.* metric. The resource stamping that
-     * every signal runs still accepts host.id or host.arch instead (#14650).
+     * os.type or a system.* or process.* metric. Every signal's resource
+     * resolution keeps the same rule (ou-telemetry's discovery::host_name,
+     * #14650): host.id or host.arch alone registers no host.
      */
     const hostReadings: string = squash(
       readRepoFile("rust/crates/ou-telemetry/src/host_readings.rs"),
