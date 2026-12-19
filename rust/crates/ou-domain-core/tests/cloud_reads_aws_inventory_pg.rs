@@ -46,13 +46,53 @@ const LOAD_BALANCER: &str =
     "arn:aws:elasticloadbalancing:eu-west-1:123456789012:loadbalancer/app/web/50dc6c495c0c9188";
 const TARGET_GROUP: &str =
     "arn:aws:elasticloadbalancing:eu-west-1:123456789012:targetgroup/web/abc";
+const NETWORK_LOAD_BALANCER: &str =
+    "arn:aws:elasticloadbalancing:eu-west-1:123456789012:loadbalancer/net/edge/60dc";
+const TCP_TARGET_GROUP: &str =
+    "arn:aws:elasticloadbalancing:eu-west-1:123456789012:targetgroup/tcp/def";
 
 #[derive(Default)]
 struct FakeAws {
     /// Each Cloud Control listing asked: its Region and type.
     listings: Mutex<Vec<(String, String)>>,
+    /// Each call of a service's own API: its service, Region and action (or REST path).
+    calls: Mutex<Vec<(String, String, String)>>,
+    /// The target groups whose attributes were asked.
+    attributes_asked: Mutex<Vec<String>>,
     /// The instance is no longer listed.
     instance_gone: Mutex<bool>,
+}
+
+/// The services the inventory asks for the types they list themselves, and the reads of what a
+/// load balancer passes on.
+const SERVICES: [&str; 10] = [
+    "elasticloadbalancing",
+    "ec2",
+    "eks",
+    "wafv2",
+    "network-firewall",
+    "globalaccelerator",
+    "cognito-idp",
+    "appsync",
+    "api.sagemaker",
+    "elasticbeanstalk",
+];
+
+fn xml_response(body: String) -> Response {
+    (StatusCode::OK, [("content-type", "text/xml")], body).into_response()
+}
+
+/// A form body's field, decoded.
+fn form_field(body: &str, name: &str) -> String {
+    body.split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .find(|(key, _)| *key == name)
+        .map(|(_, value)| {
+            percent_encoding::percent_decode_str(&value.replace('+', " "))
+                .decode_utf8_lossy()
+                .to_string()
+        })
+        .unwrap_or_default()
 }
 
 fn json_response(status: StatusCode, body: Value) -> Response {
@@ -107,14 +147,38 @@ impl FakeAws {
             ),
             "AWS::ElasticLoadBalancingV2::LoadBalancer" => json_response(
                 StatusCode::OK,
-                json!({ "ResourceDescriptions": [described(LOAD_BALANCER, json!({
-                    "Type": "application", "LoadBalancerName": "web", "DNSName": "web-1.eu-west-1.elb.amazonaws.com",
-                }))] }),
+                json!({ "ResourceDescriptions": [
+                    described(LOAD_BALANCER, json!({
+                        "Type": "application", "LoadBalancerName": "web", "DNSName": "web-1.eu-west-1.elb.amazonaws.com",
+                        "Subnets": ["subnet-1"],
+                    })),
+                    described(NETWORK_LOAD_BALANCER, json!({
+                        "Type": "network", "LoadBalancerName": "edge", "DNSName": "edge-1.elb.eu-west-1.amazonaws.com",
+                        "Subnets": ["subnet-1"],
+                    })),
+                ] }),
             ),
             "AWS::ElasticLoadBalancingV2::TargetGroup" => json_response(
                 StatusCode::OK,
-                json!({ "ResourceDescriptions": [described(TARGET_GROUP, json!({
-                    "TargetType": "instance", "LoadBalancerArns": [LOAD_BALANCER], "Targets": [{ "Id": INSTANCE }],
+                json!({ "ResourceDescriptions": [
+                    described(TARGET_GROUP, json!({
+                        "TargetType": "instance", "LoadBalancerArns": [LOAD_BALANCER], "Targets": [{ "Id": INSTANCE }],
+                    })),
+                    described(TCP_TARGET_GROUP, json!({
+                        "Protocol": "TCP", "TargetType": "ip", "LoadBalancerArns": [NETWORK_LOAD_BALANCER],
+                    })),
+                ] }),
+            ),
+            "AWS::EC2::Subnet" => json_response(
+                StatusCode::OK,
+                json!({ "ResourceDescriptions": [described("subnet-1", json!({
+                    "SubnetId": "subnet-1", "VpcId": "vpc-1", "CidrBlock": "10.0.1.0/24",
+                }))] }),
+            ),
+            "AWS::EC2::NatGateway" => json_response(
+                StatusCode::OK,
+                json!({ "ResourceDescriptions": [described("nat-1", json!({
+                    "NatGatewayId": "nat-1", "SubnetId": "subnet-1", "VpcId": "vpc-1", "ConnectivityType": "public",
                 }))] }),
             ),
             // The role may not list functions, nor (quietly) Elastic IPs.
@@ -128,6 +192,75 @@ impl FakeAws {
                 json!({ "__type": "UnsupportedActionException", "message": "Resource type AWS::AppRunner::Service does not support LIST action" }),
             ),
             _ => json_response(StatusCode::OK, empty),
+        }
+    }
+}
+
+impl FakeAws {
+    /// What a service's own API answers (classic load balancers, EKS, the interfaces and NAT
+    /// gateways of EC2, a target group's attributes); every other service has nothing.
+    fn service_answer(&self, service: &str, region: &str, action: &str, body: &str) -> Response {
+        if region == CLOSED_REGION {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                json!({ "__type": "UnrecognizedClientException", "message": "The security token included in the request is invalid." }),
+            );
+        }
+        let here = region == REGION;
+        match (service, action) {
+            ("elasticloadbalancing", "DescribeLoadBalancers") if here => xml_response(format!(
+                "<DescribeLoadBalancersResponse><DescribeLoadBalancersResult><LoadBalancerDescriptions><member>\
+                 <LoadBalancerName>classic-web</LoadBalancerName><DNSName>classic-web-1.eu-west-1.elb.amazonaws.com</DNSName>\
+                 <Scheme>internet-facing</Scheme><VPCId>vpc-1</VPCId><Subnets><member>subnet-1</member></Subnets>\
+                 <Instances><member><InstanceId>{INSTANCE}</InstanceId></member></Instances>\
+                 </member></LoadBalancerDescriptions></DescribeLoadBalancersResult></DescribeLoadBalancersResponse>"
+            )),
+            ("elasticloadbalancing", "DescribeTargetGroupAttributes") => {
+                self.attributes_asked
+                    .lock()
+                    .push(form_field(body, "TargetGroupArn"));
+                xml_response(
+                    "<DescribeTargetGroupAttributesResponse><DescribeTargetGroupAttributesResult><Attributes>\
+                     <member><Key>preserve_client_ip.enabled</Key><Value>false</Value></member>\
+                     </Attributes></DescribeTargetGroupAttributesResult></DescribeTargetGroupAttributesResponse>"
+                        .to_string(),
+                )
+            }
+            ("ec2", "DescribeNetworkInterfaces") if here => xml_response(
+                "<DescribeNetworkInterfacesResponse><networkInterfaceSet>\
+                 <item><description>ELB app/web/50dc6c495c0c9188</description><requesterManaged>true</requesterManaged>\
+                 <subnetId>subnet-1</subnetId><privateIpAddress>10.0.1.10</privateIpAddress></item>\
+                 <item><description>ELB net/edge/60dc</description><requesterManaged>true</requesterManaged>\
+                 <subnetId>subnet-1</subnetId><privateIpAddress>10.0.1.30</privateIpAddress></item>\
+                 </networkInterfaceSet></DescribeNetworkInterfacesResponse>"
+                    .to_string(),
+            ),
+            ("ec2", "DescribeNatGateways") if here => xml_response(
+                "<DescribeNatGatewaysResponse><natGatewaySet><item><natGatewayId>nat-1</natGatewayId>\
+                 <natGatewayAddressSet><item><publicIp>203.0.113.9</publicIp><status>succeeded</status></item>\
+                 </natGatewayAddressSet></item></natGatewaySet></DescribeNatGatewaysResponse>"
+                    .to_string(),
+            ),
+            ("eks", "clusters") if here => {
+                json_response(StatusCode::OK, json!({ "clusters": ["prod"] }))
+            }
+            ("eks", "clusters/prod") => json_response(
+                StatusCode::OK,
+                json!({ "cluster": {
+                    "name": "prod", "arn": format!("arn:aws:eks:{REGION}:{ACCOUNT}:cluster/prod"),
+                    "version": "1.30", "status": "ACTIVE", "endpoint": "https://ABC.gr7.eu-west-1.eks.amazonaws.com",
+                    "resourcesVpcConfig": { "vpcId": "vpc-1", "subnetIds": ["subnet-1"] },
+                } }),
+            ),
+            // SageMaker's role was set up before its endpoints were listed: quietly refused.
+            ("api.sagemaker", _) => json_response(
+                StatusCode::BAD_REQUEST,
+                json!({ "__type": "AccessDeniedException", "message": "User is not authorized to perform: sagemaker:ListEndpoints" }),
+            ),
+            (_, action) if action.contains('.') || service == "eks" || service == "appsync" => {
+                json_response(StatusCode::OK, json!({}))
+            }
+            _ => xml_response(format!("<{action}Response/>")),
         }
     }
 }
@@ -177,6 +310,23 @@ async fn handle(
                 request["NextToken"].as_str().unwrap_or_default(),
             );
         }
+    }
+    let mut parts = path.trim_start_matches("/aws/").splitn(3, '/');
+    let service = parts.next().unwrap_or_default().to_string();
+    let region = parts.next().unwrap_or_default().to_string();
+    let rest = parts.next().unwrap_or_default().to_string();
+    if SERVICES.contains(&service.as_str()) {
+        let action = if target.is_empty() {
+            Some(form_field(&text, "Action"))
+                .filter(|action| !action.is_empty())
+                .unwrap_or_else(|| rest.clone())
+        } else {
+            target.clone()
+        };
+        fake.calls
+            .lock()
+            .push((service.clone(), region.clone(), action.clone()));
+        return fake.service_answer(&service, &region, &action, &text);
     }
     // CloudWatch has nothing: the resources are the inventory's.
     if path.starts_with("/aws/monitoring/") {
@@ -443,9 +593,88 @@ async fn an_inventory_keeps_every_resource_of_the_regions_it_reads() -> TestResu
         .await?;
     assert_eq!(group_name, "web");
     assert_eq!(group["inbound"], json!(["tcp:443 from 0.0.0.0/0"]));
-    // The load balancer sends to the instance of its target group.
-    let (_, _, _, _, balancer, ..) = w.kept(LOAD_BALANCER).await?;
+    // The load balancer sends to the instance of its target group, and reaches its targets
+    // from the addresses of its interfaces.
+    let (_, _, _, balancer_properties, balancer, ..) = w.kept(LOAD_BALANCER).await?;
     assert!(has(&balancer, "routes-to", &instance_arn), "{balancer}");
+    assert_eq!(
+        balancer_properties["InterfaceAddresses"],
+        json!(["10.0.1.10"])
+    );
+    assert_eq!(balancer_properties["InterfacesRead"], json!(true));
+    // The Network Load Balancer's TCP target group drops the client's address: read from its
+    // attributes, which Cloud Control does not list.
+    let (_, _, _, edge, ..) = w.kept(NETWORK_LOAD_BALANCER).await?;
+    assert_eq!(edge["ClientIpPreservation"], "Off", "{edge}");
+    assert_eq!(edge["TargetGroupsWithoutClientIp"], json!(["tcp"]));
+    assert_eq!(edge["SubnetCidrBlocks"], json!(["10.0.1.0/24"]));
+    assert_eq!(edge["InterfaceAddresses"], json!(["10.0.1.30"]));
+    assert_eq!(
+        w.fake.attributes_asked.lock().clone(),
+        vec![TCP_TARGET_GROUP.to_string()],
+        "only the group that can drop the client's address is asked"
+    );
+    // Elastic IPs were refused: the NAT gateway's address is DescribeNatGateways'.
+    let (_, _, _, nat, _, nat_endpoints, _) = w
+        .kept(&format!("arn:aws:ec2:{REGION}:{ACCOUNT}:natgateway/nat-1"))
+        .await?;
+    assert_eq!(nat["PublicIps"], json!(["203.0.113.9"]));
+    assert_eq!(nat_endpoints, json!(["203.0.113.9"]));
+
+    // Listed by their services' own APIs: a classic load balancer and an EKS cluster.
+    let (classic_name, classic_type, _, _, classic, classic_endpoints, _) = w
+        .kept(&format!(
+            "arn:aws:elasticloadbalancing:{REGION}:{ACCOUNT}:loadbalancer/classic-web"
+        ))
+        .await?;
+    assert_eq!(
+        (classic_name.as_str(), classic_type.as_str()),
+        ("classic-web", "AWS::ElasticLoadBalancing::LoadBalancer")
+    );
+    assert!(has(&classic, "routes-to", &instance_arn), "{classic}");
+    assert_eq!(
+        classic_endpoints,
+        json!(["classic-web-1.eu-west-1.elb.amazonaws.com"])
+    );
+    let (_, eks_type, _, eks, eks_relationships, ..) = w
+        .kept(&format!("arn:aws:eks:{REGION}:{ACCOUNT}:cluster/prod"))
+        .await?;
+    assert_eq!(eks_type, "AWS::EKS::Cluster");
+    assert_eq!(eks["Version"], "1.30", "{eks}");
+    assert!(
+        has(&eks_relationships, "runs-in", "subnet-1"),
+        "{eks_relationships}"
+    );
+    // The interfaces are listed only where a load balancer is.
+    let calls = w.fake.calls.lock().clone();
+    let interface_regions: Vec<&str> = calls
+        .iter()
+        .filter(|(_, _, action)| action == "DescribeNetworkInterfaces")
+        .map(|(_, region, _)| region.as_str())
+        .collect();
+    assert_eq!(interface_regions, vec![REGION], "{calls:?}");
+    // Every service listing of the Region, and of the home Region for Global Accelerator and
+    // CloudFront's web ACLs.
+    for service in [
+        "wafv2",
+        "network-firewall",
+        "cognito-idp",
+        "appsync",
+        "elasticbeanstalk",
+    ] {
+        assert!(
+            calls
+                .iter()
+                .any(|(called, region, _)| called == service && region == REGION),
+            "{service} in {REGION}: {calls:?}"
+        );
+    }
+    assert!(
+        calls
+            .iter()
+            .any(|(called, region, _)| called == "globalaccelerator" && region == "us-west-2"),
+        "{calls:?}"
+    );
 
     let warnings = pulled.summary["warnings"].to_string();
     assert!(
@@ -455,6 +684,8 @@ async fn an_inventory_keeps_every_resource_of_the_regions_it_reads() -> TestResu
         "{warnings}"
     );
     assert!(!warnings.contains("AWS::EC2::EIP"), "{warnings}");
+    assert!(!warnings.contains("SageMaker"), "{warnings}");
+    assert!(!warnings.contains("Could not list AWS::"), "{warnings}");
     assert!(
         warnings.contains(&format!(
             "Could not list the resources in {CLOSED_REGION}: the Region is not enabled for the account."
