@@ -142,159 +142,13 @@ impl RunnerJobOrigin {
     }
 }
 
-fn normalize_target_for_match(raw: &str) -> String {
-    raw.trim().trim_start_matches('/').to_ascii_lowercase()
-}
-
-fn is_hex_str(s: &str) -> bool {
-    !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
-/// Matches a protected target entry against a command target: case-insensitive,
-/// strips leading `/`, supports `*` globbing AND container hex-ID prefix match
-/// (`^[0-9a-f]+$` prefix of `^[0-9a-f]{12,}$` in either direction).
-pub fn is_protected_target(target: &str, protected_entry: &str) -> bool {
-    let t = normalize_target_for_match(target);
-    let p = normalize_target_for_match(protected_entry);
-    if t.is_empty() || p.is_empty() {
-        return false;
-    }
-    if t == p || glob_matches_target(&p, &t) {
-        return true;
-    }
-    // Docker/Podman container ID prefix match (short 12-char or shorter prefix vs full ID)
-    if is_hex_str(&t) && is_hex_str(&p) {
-        if p.len() >= 12 && t.len() >= 4 && p.starts_with(&t) {
-            return true;
-        }
-        if t.len() >= 12 && p.len() >= 4 && t.starts_with(&p) {
-            return true;
-        }
-    }
-    // VMware / path basename match (e.g., "vcsa" protects "/DC/vm/infra/vcsa")
-    !p.contains('/') && !p.contains('*') && t.rsplit('/').next() == Some(p.as_str())
-}
-
-/// Check whether `target` matches any entry in `write_targets` (empty list allows all).
-pub fn is_target_in_write_scope(target: &str, write_targets: &[String]) -> bool {
-    if write_targets.is_empty() {
-        return true;
-    }
-    let t = normalize_target_for_match(target);
-    if t.is_empty() {
-        return false;
-    }
-    write_targets.iter().any(|entry| {
-        let p = normalize_target_for_match(entry);
-        !p.is_empty() && (t == p || glob_matches_target(&p, &t))
-    })
-}
-
-fn denied_policy(argv: &[String], reason: impl Into<String>) -> ResourceCommandPolicyResult {
-    ResourceCommandPolicyResult {
-        tier: ResourceCommandTier::Denied,
-        reason: reason.into(),
-        program: argv.first().cloned().unwrap_or_default(),
-        args: argv.get(1..).map(<[String]>::to_vec).unwrap_or_default(),
-        verb: String::new(),
-        display_command: render_resource_display_command(argv),
-        targets: Vec::new(),
-        requires_human: false,
-    }
-}
-
-/// Evaluate an argv against the resource-type command policy (total & fail-closed).
-///
-/// A type whose Node policy is ported (`ou_resource_policy::has_tool_policy`) is judged by it
-/// alone, exactly as Node's agent judged it; the others still by the rules below, until theirs
-/// are ported too.
+/// Evaluate an argv against the resource-type command policy (total & fail-closed): every type
+/// is judged by Node's own policy for it (`ou_resource_policy`), exactly as Node's agent judged it.
 pub fn evaluate_resource_argv(
     resource_type: AiResourceType,
     argv: &[String],
 ) -> ResourceCommandPolicyResult {
-    if ou_resource_policy::has_tool_policy(resource_type) {
-        return ou_resource_policy::evaluate_argv(resource_type, argv);
-    }
-    if argv.is_empty() {
-        return denied_policy(argv, "empty argv");
-    }
-    if argv.len() > MAX_RESOURCE_COMMAND_TOKENS {
-        return denied_policy(
-            argv,
-            format!("command exceeds {MAX_RESOURCE_COMMAND_TOKENS} tokens"),
-        );
-    }
-    if let Some(refusal) = get_privilege_escalation_refusal(&argv[0]) {
-        return denied_policy(argv, refusal);
-    }
-    let info = resource_type.info();
-    if !info.programs.contains(&argv[0].as_str()) {
-        return denied_policy(
-            argv,
-            format!(
-                "\"{}\" is not a program the {} runs",
-                argv[0], info.agent_display_name
-            ),
-        );
-    }
-
-    match resource_type {
-        AiResourceType::DockerHost
-        | AiResourceType::PodmanHost
-        | AiResourceType::DockerSwarmCluster
-        | AiResourceType::ProxmoxCluster
-        | AiResourceType::VMwareVCenter
-        | AiResourceType::CephCluster
-        | AiResourceType::Host => ou_resource_policy::evaluate_argv(resource_type, argv),
-        // Node's closed catalog of diagnostics (`db <operation> [argument] [--flag value]...`,
-        // ou_resource_policy::database), never SQL or a database command.
-        AiResourceType::DatabaseServer => ou_resource_policy::evaluate_argv(resource_type, argv),
-        // Judged above by Node's closed catalog of cloud operations (`cloud <operation>
-        // [RESOURCE] [--flag value]...`, ou_resource_policy::cloud), never as an aws, az or
-        // gcloud command.
-        AiResourceType::AwsAccount
-        | AiResourceType::AzureSubscription
-        | AiResourceType::GoogleCloudProject => {
-            ou_resource_policy::evaluate_argv(resource_type, argv)
-        }
-        // Node's closed list of reads and ten changes (ou_resource_policy::openstack).
-        AiResourceType::OpenStackCloud => ou_resource_policy::evaluate_argv(resource_type, argv),
-        // Node's XCP-ng AI agent ran only `xo-cli rest get <path>` and `xo-cli rest post
-        // <collection>/<uuid>/actions/<action>` as its policy read them (XcpNgCommandPolicy), on
-        // paths it built itself; that policy and executor are not in this build, so every command
-        // is refused, as Node refused one for a type it had no policy for.
-        AiResourceType::XcpNgPool => ou_resource_policy::evaluate_argv(resource_type, argv),
-    }
-}
-
-/// Evaluate write-scope restrictions (protected targets + write target allowlist).
-pub fn get_write_scope_refusal(
-    result: &ResourceCommandPolicyResult,
-    allow_writes: bool,
-    write_targets: &[String],
-    protected_targets: &[String],
-) -> Option<String> {
-    if result.tier == ResourceCommandTier::Read {
-        return None;
-    }
-    if !allow_writes {
-        return Some("writes are disabled on this agent".to_string());
-    }
-    for target in &result.targets {
-        for protected in protected_targets {
-            if is_protected_target(target, protected) {
-                return Some(format!(
-                    "target \"{target}\" is protected (matches \"{protected}\") and cannot be modified by the AI agent."
-                ));
-            }
-        }
-        if !is_target_in_write_scope(target, write_targets) {
-            return Some(format!(
-                "target \"{target}\" is outside ONEUPTIME_AI_WRITE_TARGETS."
-            ));
-        }
-    }
-    None
+    ou_resource_policy::evaluate_argv(resource_type, argv)
 }
 
 /// Merge configured and executor-discovered protected targets without duplicates.
@@ -1011,20 +865,12 @@ impl PrepareGuard {
                 protected_targets.len()
             ));
         }
-        if ou_resource_policy::has_tool_policy(resource_type) {
-            return ou_resource_policy::get_write_scope_refusal(
-                result,
-                config.allow_writes,
-                &config.write_targets,
-                protected_targets,
-                resource_type,
-            );
-        }
-        get_write_scope_refusal(
+        ou_resource_policy::get_write_scope_refusal(
             result,
             config.allow_writes,
             &config.write_targets,
             protected_targets,
+            resource_type,
         )
     }
 
@@ -3504,23 +3350,6 @@ mod tests {
         assert!(!glob_matches_target("web-*", "db-1"));
         assert!(glob_matches_target("*a*b*", "xxayybzz"));
 
-        assert!(is_protected_target("/oneuptime-agent", "oneuptime-*"));
-        assert!(is_protected_target(
-            "deadbeef1234",
-            "deadbeef1234567890abcdef"
-        ));
-        assert!(is_protected_target(
-            "deadbeef1234567890abcdef",
-            "deadbeef1234"
-        ));
-        assert!(is_protected_target("/DC/vm/infra/vcsa", "vcsa"));
-        assert!(!is_protected_target("web-1", "db-*"));
-        assert!(!is_protected_target("", "web"));
-
-        assert!(is_target_in_write_scope("web-1", &[]));
-        assert!(is_target_in_write_scope("web-1", &["web-*".to_string()]));
-        assert!(!is_target_in_write_scope("db-1", &["web-*".to_string()]));
-
         // Docker host policy
         let ok = evaluate_resource_argv(
             AiResourceType::DockerHost,
@@ -4467,14 +4296,6 @@ mod tests {
         cfg.allow_writes = false;
         cfg.allow_writes_setting = None;
         assert!(PrepareGuard::check(&cfg, &write_job, None, &[]).is_err());
-        let read_pol =
-            evaluate_resource_argv(AiResourceType::DockerHost, &["docker".into(), "ps".into()]);
-        assert_eq!(get_write_scope_refusal(&read_pol, false, &[], &[]), None);
-        let write_pol = evaluate_resource_argv(
-            AiResourceType::DockerHost,
-            &["docker".into(), "restart".into(), "web-1".into()],
-        );
-        assert!(get_write_scope_refusal(&write_pol, false, &[], &[]).is_some());
 
         // cap_output_bytes backs off to the start of a multibyte character (é is bytes 1..3)
         let (capped, truncated) = cap_output_bytes("héllo world", 2);
@@ -4746,21 +4567,6 @@ mod tests {
         assert!(glob_matches_target("web-*", "web-"));
         assert!(glob_matches_target("web-**", "web-"));
         assert!(!glob_matches_target("web-*x", "web-"));
-    }
-
-    #[test]
-    fn hex_ids_without_a_shared_prefix_do_not_protect_each_other() {
-        assert!(!is_protected_target("deadbeef0000", "abcd"));
-        assert!(!is_protected_target("abcd", "deadbeef0000"));
-        assert!(is_protected_target("deadbeef0000", "dead"));
-    }
-
-    #[test]
-    fn blank_target_is_outside_a_non_empty_write_scope() {
-        let scope = strings(&["web-*"]);
-        assert!(!is_target_in_write_scope("/", &scope));
-        assert!(!is_target_in_write_scope("   ", &scope));
-        assert!(is_target_in_write_scope("/web-1", &scope));
     }
 
     #[test]

@@ -8,9 +8,10 @@
 //! Security knows; the law it applies is [`breach_laws`]' table. It is not legal advice.
 //!
 //! A case keeps only what is not worked out: which store its assessment is about, what a person
-//! said, and OneUptime AI's write-up ([`stored`]). The Close a Data Exposure playbook's checklist is
-//! answered from the assessment ([`checklist`]). The assessment is told to OneUptime AI as
-//! facts, in English ([`english`], `ai::exposure_facts`).
+//! said, and OneUptime AI's write-up ([`stored`]) - asked for in OneUptime's words ([`prompt`]),
+//! held to its facts, merged over what a person edited, and edited ([`drafts`]). The Close a Data
+//! Exposure playbook's checklist is answered from the assessment ([`checklist`]). The assessment is
+//! told to OneUptime AI as facts, in English ([`english`], `ai::exposure_facts`).
 //!
 //! It is read from what Data Security keeps ([`reader`], the cloud's change log matched to the
 //! store by [`changes`]), read and started by a person ([`assessment`], [`routes`]) or by Data
@@ -21,9 +22,11 @@ pub mod breach_law_table;
 pub mod breach_laws;
 pub mod changes;
 pub mod checklist;
+pub mod drafts;
 pub mod english;
 pub mod log_reads;
 pub mod obligations;
+pub mod prompt;
 pub mod reader;
 pub mod reads;
 pub(crate) mod routes;

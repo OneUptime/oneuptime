@@ -12,6 +12,7 @@ use crate::cloud_costs::accounts::{
 };
 use crate::cloud_costs::lane::{run_costs, CostLane};
 use crate::cloud_costs::records::ReadBudget;
+use crate::cloud_costs::savings::{run_savings, CLOUD_SAVINGS_MAX_DURATION};
 use crate::cloud_parity::{normalize_cloud_provider, read_cloud_added_metrics, CloudAddedMetric};
 use crate::cloud_reads::aws_read::{
     read_aws, AwsReadAsk, CloudReadResult, CLOUD_READ_MAX_DURATION, CLOUD_READ_MAX_REQUESTS,
@@ -20,7 +21,7 @@ use crate::cloud_reads::azure_read::{is_read_type, load_known, read_subscription
 use crate::cloud_reads::changes::ChangeSink;
 use crate::cloud_reads::gcp_read::{read_projects, GcpReadAsk};
 use crate::cloud_reads::lanes::{
-    run_changes, run_inventory, InventoryLaneOutcome, LaneAsk, CLOUD_READ_DEADLINE,
+    lane_duration, run_changes, run_inventory, InventoryLaneOutcome, LaneAsk, CLOUD_READ_DEADLINE,
 };
 use crate::cloud_reads::readings;
 use crate::cloud_reads::resource_sync::{self, load_held, resource_budget_warning, SyncResult};
@@ -300,7 +301,8 @@ fn pull_state_of(row: &sqlx::postgres::PgRow) -> Map<String, Value> {
 }
 
 /// The connection's costs lane (`CloudConnectionLanes.runCosts`), once its sign-in passed,
-/// carrying on from `state`.
+/// carrying on from `state`, and then its ways to spend less (`runSavings`) - in the time left
+/// before `deadline`, when the read has one.
 #[allow(clippy::too_many_arguments)]
 async fn read_costs(
     costs: &CloudReading,
@@ -314,6 +316,7 @@ async fn read_costs(
     accounts: &[String],
     interval_min: i64,
     now: DateTime<Utc>,
+    deadline: Option<Instant>,
 ) -> CostsOutcome {
     let clouds = match &costs.clouds {
         Ok(clouds) => clouds,
@@ -358,13 +361,20 @@ async fn read_costs(
         read_interval: ChronoDuration::minutes(interval_min.max(1)),
         evaluate_budgets: true,
     };
-    match run_costs(&lane, &mut state, now).await {
-        Ok(outcome) => CostsOutcome::Read {
-            warnings: outcome.warnings,
-            state,
-        },
-        Err(error) => CostsOutcome::Refused(error),
+    let mut warnings = match run_costs(&lane, &mut state, now).await {
+        Ok(outcome) => outcome.warnings,
+        Err(error) => return CostsOutcome::Refused(error),
+    };
+    // The ways to spend less, once a day, once the accounts have their rows.
+    let duration = match deadline {
+        Some(deadline) => lane_duration(CLOUD_SAVINGS_MAX_DURATION, deadline, Instant::now()),
+        None => Some(CLOUD_SAVINGS_MAX_DURATION),
+    };
+    match run_savings(&lane, &mut state, now, duration).await {
+        Ok(outcome) => warnings.extend(outcome.warnings),
+        Err(error) => return CostsOutcome::Refused(error),
     }
+    CostsOutcome::Read { warnings, state }
 }
 
 /// Reads a single `CloudConnection` (Node's `CloudConnectionPullRunner.read`): signs in with
@@ -503,6 +513,7 @@ pub async fn read_single_cloud_connection(
             &accounts,
             interval_min,
             now,
+            None,
         )
         .await
         {
@@ -959,6 +970,7 @@ async fn read_resources_connection(
         &read.accounts,
         connection.interval_min,
         now,
+        Some(started + CLOUD_READ_DEADLINE),
     )
     .await;
     let state = match costs {

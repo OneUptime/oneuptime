@@ -72,6 +72,8 @@ Dit geldt voor elke metric die OneUptime over zichzelf verstuurt. Een backend di
 
 ## De metrics
 
+This release records the records that call for notifications, the messages handed to providers, how long each provider took and how the providers said they ended, and not yet `notification.time_to_send` and `notification.send.lag`: the panels and objectives that read those stay empty.
+
 | Metric | Type | Eenheid | Waar hij antwoord op geeft |
 | --- | --- | --- | --- |
 | `notification.trigger.count` | Teller | `1` | Hoeveel records om meldingen vroegen |

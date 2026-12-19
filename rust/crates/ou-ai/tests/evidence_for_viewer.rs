@@ -466,7 +466,12 @@ async fn evidence_is_loaded_again_with_what_its_viewer_may_read() -> TestResult 
     assert_eq!(status, StatusCode::OK, "{rows}");
     let queries = sent(&telemetry)?;
     assert_eq!(queries.len(), 1, "{queries:?}");
-    assert!(!queries[0].contains("primaryEntityId"), "{}", queries[0]);
+    // Held by no condition on the resources.
+    assert!(
+        !queries[0].contains("AND primaryEntityId"),
+        "{}",
+        queries[0]
+    );
 
     // A private incident Pat may not read is not found, as Node's tool said; the owner reads
     // its timeline.
