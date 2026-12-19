@@ -422,6 +422,12 @@ impl AuthResolver for PgAuthResolver {
         Ok(Some(self.current_plan(project_id).await?))
     }
 
+    /// The project's plan is read with the project, and kept with it a minute: the project is
+    /// read again on its next request.
+    async fn forget_current_plan(&self, project_id: &str) {
+        self.projects.forget(&project_id.to_lowercase());
+    }
+
     async fn check_project_sso(
         &self,
         user_id: &str,

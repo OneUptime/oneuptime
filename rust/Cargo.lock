@@ -3946,6 +3946,7 @@ dependencies = [
  "ou-config",
  "ou-http-kit",
  "rand 0.8.8",
+ "rcgen",
  "reqwest",
  "rustls",
  "serde",
