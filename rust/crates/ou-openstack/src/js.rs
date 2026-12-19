@@ -2,7 +2,7 @@
 //! `ou_kubernetes::js_builtins`: `Number.parseFloat`, `Number.parseInt` of any value, its
 //! truthiness of text, and `Date.prototype.toISOString`.
 
-use chrono::{DateTime, Datelike, SecondsFormat, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use ou_kubernetes::js::to_js_string;
 use ou_kubernetes::js_builtins::is_js_white_space;
 use serde_json::Value;
@@ -109,23 +109,51 @@ pub fn iso(at: DateTime<Utc>) -> String {
 }
 
 /// `new Date(time).toISOString()` of a time in milliseconds: a year past 9999 or before 0 is
-/// written with its sign and six digits, as JavaScript writes it; `None` where JavaScript throws,
-/// for a time that is no date.
+/// written with its sign and six digits, as JavaScript writes it, out to the last day a Date
+/// holds (+275760-09-13); `None` where JavaScript throws, for a time that is no date.
 pub fn iso_of_time(time: f64) -> Option<String> {
     if !time.is_finite() || time.abs() > 8.64e15 {
         return None;
     }
-    let at = DateTime::<Utc>::from_timestamp_millis(time.trunc() as i64)?;
-    let year = at.year();
-    if (0..=9999).contains(&year) {
-        return Some(iso(at));
-    }
-    let sign = if year < 0 { '-' } else { '+' };
+    const DAY: i64 = 86_400_000;
+    let time = time.trunc() as i64;
+    let (year, month, day) = civil_from_days(time.div_euclid(DAY));
+    let of_day = time.rem_euclid(DAY);
+    let year = if (0..=9999).contains(&year) {
+        format!("{year:04}")
+    } else {
+        format!(
+            "{}{:06}",
+            if year < 0 { '-' } else { '+' },
+            year.unsigned_abs()
+        )
+    };
     Some(format!(
-        "{sign}{:06}{}",
-        year.unsigned_abs(),
-        at.format("-%m-%dT%H:%M:%S%.3fZ")
+        "{year}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
+        of_day / 3_600_000,
+        of_day / 60_000 % 60,
+        of_day / 1000 % 60,
+        of_day % 1000
     ))
+}
+
+/// The proleptic Gregorian date of a day counted from 1970-01-01 (Hinnant's `civil_from_days`),
+/// for any day a Date holds.
+fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let days = days + 719_468;
+    let era = days.div_euclid(146_097);
+    let of_era = days.rem_euclid(146_097);
+    let year_of_era = (of_era - of_era / 1460 + of_era / 36_524 - of_era / 146_096) / 365;
+    let of_year = of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let shifted_month = (5 * of_year + 2) / 153;
+    let day = of_year - (153 * shifted_month + 2) / 5 + 1;
+    let month = if shifted_month < 10 {
+        shifted_month + 3
+    } else {
+        shifted_month - 9
+    };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    (year, month, day)
 }
 
 /// Whether JavaScript reads a JSON value as true.
@@ -143,6 +171,30 @@ pub fn is_truthy(value: &Value) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// What Node's `new Date(time).toISOString()` wrote, out to the last days a Date holds.
+    #[test]
+    fn writes_a_time_as_to_iso_string_does() {
+        for (time, node) in [
+            (8.64e15, "+275760-09-13T00:00:00.000Z"),
+            (-8.64e15, "-271821-04-20T00:00:00.000Z"),
+            (-1.0, "1969-12-31T23:59:59.999Z"),
+            (0.0, "1970-01-01T00:00:00.000Z"),
+            (-62_167_219_200_000.0, "0000-01-01T00:00:00.000Z"),
+            (-62_167_219_200_001.0, "-000001-12-31T23:59:59.999Z"),
+            (253_402_300_800_000.0, "+010000-01-01T00:00:00.000Z"),
+            (253_402_300_799_999.0, "9999-12-31T23:59:59.999Z"),
+            (951_782_400_000.0, "2000-02-29T00:00:00.000Z"),
+            (1_798_675_200_000.5, "2026-12-31T00:00:00.000Z"),
+            (0.9, "1970-01-01T00:00:00.000Z"),
+            (-62_198_755_200_000.0, "-000001-01-01T00:00:00.000Z"),
+        ] {
+            assert_eq!(iso_of_time(time).as_deref(), Some(node), "{time}");
+        }
+        for time in [8.64e15 + 1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(iso_of_time(time), None, "{time}");
+        }
+    }
 
     #[test]
     fn reads_floats_as_parse_float_does() {
@@ -194,24 +246,6 @@ mod tests {
         assert_eq!(to_amount(Some(&json!(false))), None);
         assert_eq!(non_empty(Some("")), None);
         assert_eq!(non_empty(Some("a")), Some("a"));
-    }
-
-    #[test]
-    fn writes_times_as_to_iso_string_does() {
-        assert_eq!(
-            iso_of_time(0.9).as_deref(),
-            Some("1970-01-01T00:00:00.000Z")
-        );
-        assert_eq!(
-            iso_of_time(-62_198_755_200_000.0).as_deref(),
-            Some("-000001-01-01T00:00:00.000Z")
-        );
-        assert_eq!(
-            iso_of_time(253_402_300_800_000.0).as_deref(),
-            Some("+010000-01-01T00:00:00.000Z")
-        );
-        assert_eq!(iso_of_time(f64::NAN), None);
-        assert_eq!(iso_of_time(8.64e15 + 1.0), None);
     }
 
     #[test]

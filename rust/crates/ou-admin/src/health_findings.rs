@@ -70,6 +70,10 @@ use crate::global_probe_release::{
     global_probe_release_findings, read_global_probe_releases, release_since, ReplicaRelease,
     GLOBAL_PROBE_RELEASE,
 };
+use crate::global_probes_behind::{
+    probe_behind_findings, run_by, BehindProbe, DevicePollCapacitySource, GLOBAL_PROBE_BEHIND,
+    GLOBAL_PROBE_DEVICES_BEHIND,
+};
 use crate::global_probes_disconnected::{is_left_behind, monitors_of_probes};
 use crate::health_catalogue::{
     catalogue, finding, format_bytes, format_time, unchecked, unchecked_finding, HealthAction,
@@ -89,8 +93,11 @@ use crate::postgres_health::{
     postgres_health_findings, read_postgres_health, PostgresHealthSettings, PostgresHealthSnapshot,
     POSTGRES_HEALTH_CHECK, POSTGRES_HEALTH_FINDINGS,
 };
+use crate::probe_behind::read_global_probes_behind;
+use crate::probe_behind::BEHIND_ON_DEVICE_POLLS;
 use crate::probe_fleet::{
-    probe_fleet_findings, read_probe_fleet, FleetProbe, PROBE_FLEET_CHECK, PROBE_FLEET_FINDINGS,
+    probe_fleet_findings, read_probe_fleet, FleetProbe, ReplicaDiagnostics, PROBE_FLEET_CHECK,
+    PROBE_FLEET_FINDINGS,
 };
 use crate::probe_scheduling::PROBE_SCHEDULING_METRICS_KEY;
 use crate::probe_work_refusals::{probe_work_findings, read_work_refusals, PROBE_WORK_REFUSED};
@@ -269,6 +276,8 @@ const CHECK_OF_FINDING: &[(&str, &str)] = &[
     ("global-probe-disconnected", "global-probes"),
     (PROBE_WORK_REFUSED, "global-probes"),
     (GLOBAL_PROBE_RELEASE, "global-probes"),
+    (GLOBAL_PROBE_BEHIND, "global-probes"),
+    (GLOBAL_PROBE_DEVICES_BEHIND, "global-probes"),
     ("shipped-encryption-secret", "runtime-config"),
     // This release's server turns nothing off for NODE_TLS_REJECT_UNAUTHORIZED.
     ("insecure-tls-bypass", "runtime-config"),
@@ -718,6 +727,7 @@ pub struct PgInstallationHealthFindings {
     address_check: Option<AddressCheckStore>,
     network_check: Option<NetworkCheckStore>,
     datastore_versions_read_on: Option<chrono::NaiveDate>,
+    device_poll_capacity: Option<Arc<dyn DevicePollCapacitySource>>,
 }
 
 impl std::fmt::Debug for PgInstallationHealthFindings {
@@ -772,7 +782,19 @@ impl PgInstallationHealthFindings {
             address_check: None,
             network_check: None,
             datastore_versions_read_on: None,
+            device_poll_capacity: None,
         }
+    }
+
+    /// Where what a global probe behind on its network devices needs to keep
+    /// up is read, as its page reads it: its finding then says what to set.
+    /// Without one, it says to raise the setting.
+    pub fn with_device_poll_capacity(
+        mut self,
+        source: Option<Arc<dyn DevicePollCapacitySource>>,
+    ) -> Self {
+        self.device_poll_capacity = source;
+        self
     }
 
     /// The day the datastores' versions are judged on, for their end of
@@ -1390,15 +1412,12 @@ impl PgInstallationHealthFindings {
             Ok(Err(err)) => checks.failed(GLOBAL_RUNNERS_CHECK, err),
             Err(reason) => checks.not_run(GLOBAL_RUNNERS_CHECK, reason),
         }
-        // What the global probes' releases are judged by (#12772): each copy's
-        // release, and since when this server's release runs here.
-        let replica_releases: BTreeMap<String, Vec<ReplicaRelease>> = match &probe_fleet {
+        // What the global probes' checks judge each by (#12772, #12962): what
+        // its copies reported, and since when this server's release runs here.
+        let fleet_replicas: BTreeMap<String, Vec<ReplicaDiagnostics>> = match &probe_fleet {
             Some(Ok(Ok(fleet))) => fleet
                 .iter()
-                .map(|probe| {
-                    let replicas = probe.replicas.iter().map(ReplicaRelease::of).collect();
-                    (probe.probe_id.clone(), replicas)
-                })
+                .map(|probe| (probe.probe_id.clone(), probe.replicas.clone()))
                 .collect(),
             _ => BTreeMap::new(),
         };
@@ -1441,8 +1460,8 @@ impl PgInstallationHealthFindings {
             let queues = self.check_queues(&mut checks).await;
             self.judge_scheduled_jobs(&mut checks, scheduled_jobs, &queues);
             let workers = self.check_workers().await;
-            let probes = self.check_probes(&mut checks).await;
-            self.check_probe_releases(&mut checks, &replica_releases, server_release_since)
+            let probes = self.check_probes(&mut checks, &fleet_replicas).await;
+            self.check_probe_releases(&mut checks, &fleet_replicas, server_release_since)
                 .await;
             self.check_version(&mut checks, upgrade.as_ref()).await;
             self.check_enterprise_license(&mut checks).await;
@@ -2904,7 +2923,7 @@ impl PgInstallationHealthFindings {
     async fn check_probe_releases(
         &self,
         checks: &mut Checks,
-        replicas: &BTreeMap<String, Vec<ReplicaRelease>>,
+        replicas: &BTreeMap<String, Vec<ReplicaDiagnostics>>,
         since: Option<DateTime<Utc>>,
     ) {
         match within_deadline(read_global_probe_releases(&self.pool)).await {
@@ -2914,7 +2933,12 @@ impl PgInstallationHealthFindings {
                     since,
                     Utc::now(),
                     &probes,
-                    |probe_id| replicas.get(probe_id).cloned().unwrap_or_default(),
+                    |probe_id| {
+                        replicas
+                            .get(probe_id)
+                            .map(|replicas| replicas.iter().map(ReplicaRelease::of).collect())
+                            .unwrap_or_default()
+                    },
                     self.install_kind,
                 );
                 for found in found {
@@ -2926,10 +2950,15 @@ impl PgInstallationHealthFindings {
         }
     }
 
-    async fn check_probes(&self, checks: &mut Checks) -> ProbeFleetHealthStatus {
+    async fn check_probes(
+        &self,
+        checks: &mut Checks,
+        fleet_replicas: &BTreeMap<String, Vec<ReplicaDiagnostics>>,
+    ) -> ProbeFleetHealthStatus {
         // The App replicas that still answer most probe requests for work
         // busy, from the views they write to Valkey (`probeWorkFindings`).
         // Views that cannot be read say nothing, as in Node.
+        let mut is_work_refused = false;
         if let Some(cache) = self.cache.as_deref() {
             let read = tokio::time::timeout(
                 READ_DEADLINE,
@@ -2938,9 +2967,50 @@ impl PgInstallationHealthFindings {
             .await
             .ok()
             .flatten();
+            is_work_refused = read
+                .as_ref()
+                .is_some_and(|refusals| refusals.is_refusing_now());
             for found in probe_work_findings(read.as_ref(), self.install_kind) {
                 checks.push(found);
             }
+        }
+        // The connected global probes that are behind (#9488, #9499), each
+        // with whose settings it is set by and how it runs, as its copies say.
+        match within_deadline(read_global_probes_behind(&self.pool)).await {
+            Ok(Ok(behind)) => {
+                let now = Utc::now();
+                let mut probes: Vec<BehindProbe> = Vec::with_capacity(behind.len());
+                for behind in behind {
+                    let replicas = fleet_replicas
+                        .get(&behind.id.to_string())
+                        .map(Vec::as_slice)
+                        .unwrap_or_default();
+                    let (config_env_prefix, run_by) = run_by(replicas, now);
+                    // What one behind on its devices needs to keep up, when
+                    // that can be told (`withDevicePollCapacity`); global
+                    // probes are few, so each is read in turn.
+                    let capacity = match &self.device_poll_capacity {
+                        Some(source) if behind.work == BEHIND_ON_DEVICE_POLLS => {
+                            within_deadline(source.capacity(behind.id))
+                                .await
+                                .ok()
+                                .flatten()
+                        }
+                        _ => None,
+                    };
+                    probes.push(BehindProbe {
+                        behind,
+                        config_env_prefix,
+                        run_by,
+                        capacity,
+                    });
+                }
+                for found in probe_behind_findings(&probes, is_work_refused, self.install_kind) {
+                    checks.push(found);
+                }
+            }
+            Ok(Err(err)) => checks.failed("global-probes", err),
+            Err(reason) => checks.not_run("global-probes", reason),
         }
         let cutoff = Utc::now() - ChronoDuration::seconds(GLOBAL_PROBE_ALIVE_WINDOW_SECS);
         let rows = match sqlx::query(
