@@ -21,8 +21,8 @@
 //!
 //! Not here yet: following a line into the traced request it was written in, naming the
 //! addresses and users a scrub rule hid behind the address and user vaults or the rule that hid
-//! them, marking OneUptime's own CloudTrail session, naming OpenStack projects, threat intel's
-//! stamps, storing once a record another way reads too (Entra ID sign-ins, cloud audit logs),
+//! them, marking OneUptime's own CloudTrail session, naming OpenStack projects, storing once a
+//! record another way reads too (Entra ID sign-ins, cloud audit logs),
 //! the load balancers among the project's own cloud resources, what its ingestion budgets
 //! refused and the risk of the threats.
 
@@ -696,6 +696,12 @@ async fn scan_source(
                 let Some(service) = service.as_ref() else {
                     break 'windows;
                 };
+                crate::threat_intel::enricher::enrich_normalized_events(
+                    clickhouse,
+                    source.project_id,
+                    &mut events,
+                )
+                .await;
                 let stored_rows: Vec<Value> = events
                     .iter()
                     .map(|event| build_security_event_row(event, source.project_id, service, now))
