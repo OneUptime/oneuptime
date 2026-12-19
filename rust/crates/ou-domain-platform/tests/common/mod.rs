@@ -769,6 +769,19 @@ impl PlatformStore for ScriptedStore {
             .await
     }
 
+    async fn list_calendar_feed_schedules(
+        &self,
+        feed: &CalendarFeedRecord,
+        schedule_filter: Option<&str>,
+        window_start: DateTime<Utc>,
+        window_end: DateTime<Utc>,
+    ) -> StoreResult<Vec<CalendarFeedSchedule>> {
+        self.gate("list_calendar_feed_schedules")?;
+        self.inner
+            .list_calendar_feed_schedules(feed, schedule_filter, window_start, window_end)
+            .await
+    }
+
     async fn find_short_link(&self, short_id: &str) -> StoreResult<Option<ShortLinkRecord>> {
         self.gate("find_short_link")?;
         self.inner.find_short_link(short_id).await

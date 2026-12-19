@@ -10,11 +10,11 @@ use crate::node_rows::{ContentRead, NodeRow};
 use crate::pg_store::{id_of, PgPlatformStore, SYSTEM_ACTOR};
 use crate::state::{
     ActiveFormPrivateUserSession, AttachmentHolder, AttachmentOwner, CalendarFeedKind,
-    CalendarFeedRecord, CalendarShiftEvent, DashboardRecord, DataSourceRecord, FormFollowUpDetail,
-    FormFollowUpRecord, FormFollowerRecord, FormRecord, FormSecuritySettings, HashedSecret,
-    InMemoryPlatformStore, NoticeRecipient, PlatformConfig, PlatformStore, PlaybookRunStatus,
-    ScheduledMaintenanceRecord, SecurityBlocklistFeedRecord, SecurityCaseRecord,
-    SecurityPlaybookRunRecord, ShortLinkRecord, SloBurnRateRuleRecord,
+    CalendarFeedRecord, CalendarFeedSchedule, CalendarShiftEvent, DashboardRecord,
+    DataSourceRecord, FormFollowUpDetail, FormFollowUpRecord, FormFollowerRecord, FormRecord,
+    FormSecuritySettings, HashedSecret, InMemoryPlatformStore, NoticeRecipient, PlatformConfig,
+    PlatformStore, PlaybookRunStatus, ScheduledMaintenanceRecord, SecurityBlocklistFeedRecord,
+    SecurityCaseRecord, SecurityPlaybookRunRecord, ShortLinkRecord, SloBurnRateRuleRecord,
     SloErrorBudgetPolicyTierRecord, SloRecord, StatusPageBadgeRecord, StatusPageContent,
     StatusPageDomainRecord, StatusPageMasterPageRecord, StatusPageRecord, StatusPageSubscriberFull,
     StatusPageSubscriberPolicy, StatusPageSubscriberRecord, StoreResult, StoredFile,
@@ -2262,6 +2262,27 @@ impl PlatformStore for TwinStore {
             None => {
                 self.memory
                     .list_calendar_shifts(project_id, user_id, schedule_id)
+                    .await
+            }
+        }
+    }
+
+    async fn list_calendar_feed_schedules(
+        &self,
+        feed: &CalendarFeedRecord,
+        schedule_filter: Option<&str>,
+        window_start: DateTime<Utc>,
+        window_end: DateTime<Utc>,
+    ) -> StoreResult<Vec<CalendarFeedSchedule>> {
+        match &self.postgres {
+            Some(store) => {
+                store
+                    .list_calendar_feed_schedules(feed, schedule_filter, window_start, window_end)
+                    .await
+            }
+            None => {
+                self.memory
+                    .list_calendar_feed_schedules(feed, schedule_filter, window_start, window_end)
                     .await
             }
         }

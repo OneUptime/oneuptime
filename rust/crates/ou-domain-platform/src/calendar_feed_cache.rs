@@ -1,0 +1,643 @@
+//! The calendar feeds' caches (`OnCallCalendarFeedCache`): a feed's rendered
+//! body, kept for the 300 s its `Cache-Control` promises, and the last body
+//! that rendered for it, kept a day and served with `Warning: 110` when a
+//! render fails or finds every render slot taken.
+//!
+//! Both are kept in Valkey where the server has one (Node's `GlobalCache`,
+//! under its namespace), so every process of the cluster reads the same copy.
+//! While Valkey cannot be read or written, and on a server without one (where
+//! this process is the whole cluster), they are kept in this process, bounded
+//! by entries and by bytes as Node's fallback tier was: the in-process tier is
+//! never read before Valkey, so a newer copy kept there is never hidden.
+//!
+//! What a body is kept under is everything it is rendered from
+//! ([`FeedCacheKeys`]): the feed (its kind, its link's token hash, its schedule
+//! filter and window), each schedule with its `shiftConfigVersion`, and the
+//! UTC day. A schedule edited (its version moves on), a link rotated (its hash
+//! changes), a person put on or taken off a schedule (the set changes), the
+//! window rolling at midnight: each is a key nothing is kept under, so the next
+//! poll renders. Who may read a feed at all (the feed on, the plan, the owner
+//! still a member) is decided before either cache is read.
+//!
+//! The last good body is kept under the feed and the sorted set of its
+//! schedules' ids alone: a roster edit or a new day still finds it, and a body
+//! rendered while a person was on schedules {A, B} is never served once they
+//! are off B. Its render keeps to those schedules, so it holds nothing else.
+
+use crate::state::{CalendarFeedKind, CalendarFeedRecord, CalendarFeedSchedule};
+use chrono::{DateTime, Utc};
+use ou_cache::CacheBackend;
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
+use std::collections::{BTreeMap, HashMap};
+use std::fmt;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// What every key is kept under in Valkey (`ON_CALL_CALENDAR_FEED_CACHE_NAMESPACE`,
+/// written `<namespace>-<key>` as `GlobalCache` writes it).
+pub const CALENDAR_FEED_CACHE_NAMESPACE: &str = "oncall-calendar";
+/// How long a rendered body is kept (`BODY_CACHE_TTL_SECONDS`): what `Cache-Control` promises.
+pub const BODY_CACHE_TTL: Duration = Duration::from_secs(300);
+/// How long the last body that rendered is kept (`LAST_GOOD_TTL_SECONDS`).
+pub const LAST_GOOD_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+/// A body above this is served but not kept (`MAX_CACHED_BODY_BYTES`).
+pub const MAX_CACHED_BODY_BYTES: usize = 2 * 1024 * 1024;
+/// A last good body above this is not kept (`MAX_CACHED_LAST_GOOD_BYTES`).
+pub const MAX_CACHED_LAST_GOOD_BYTES: usize = 8 * 1024 * 1024;
+/// At most how many entries each in-process tier holds (`MEMORY_MAX_ENTRIES`).
+pub const MEMORY_MAX_ENTRIES: usize = 500;
+/// At most how many bytes each in-process tier holds (`MEMORY_MAX_BYTES`).
+pub const MEMORY_MAX_BYTES: usize = 32 * 1024 * 1024;
+
+/// A rendered feed as a response is made of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CachedCalendarBody {
+    /// The serialized RFC 5545 body.
+    pub body: String,
+    /// Its strong, quoted `ETag`.
+    pub etag: String,
+    /// What its `Last-Modified` says.
+    pub last_modified: DateTime<Utc>,
+    /// Whether its render left events out (`lastRenderTruncated`). Node kept no such
+    /// thing, and so recorded every fetch served from its cache as not shortened, even
+    /// when the body it served was.
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+/// The keys one fetch of a feed reads and keeps its bodies under.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FeedCacheKeys {
+    /// The body cache's (`buildBodyCacheKey`): the feed, its schedules' versions, the UTC day.
+    pub body: String,
+    /// The last good body's (`buildLastGoodCacheKey`): the feed and its schedules' ids.
+    pub last_good: String,
+}
+
+impl FeedCacheKeys {
+    /// The keys of `feed` fetched with its link's `token_hash` at `now`, rendered from
+    /// `schedules`, narrowed to `schedule_filter` (a personal feed's `?schedule=`).
+    pub fn new(
+        feed: &CalendarFeedRecord,
+        token_hash: &str,
+        schedule_filter: Option<&str>,
+        past_days: u32,
+        future_days: u32,
+        schedules: &[CalendarFeedSchedule],
+        now: DateTime<Utc>,
+    ) -> Self {
+        // `buildFeedIdentityKey`: everything that identifies the feed, nothing that changes
+        // with its roster.
+        let (kind, filters) = match feed.kind {
+            CalendarFeedKind::OnCallUser => (
+                "personal",
+                format!(
+                    "s={};c={}",
+                    schedule_filter.unwrap_or_default(),
+                    u8::from(feed.include_covering_shifts)
+                ),
+            ),
+            CalendarFeedKind::OnCallSchedule => ("schedule", String::new()),
+            CalendarFeedKind::OnCallProject => ("project", String::new()),
+            CalendarFeedKind::ScheduledMaintenanceProject => ("maintenance", String::new()),
+        };
+        let identity = format!("{kind}:{token_hash}:{filters}:w={past_days}/{future_days}");
+
+        let mut versions: Vec<String> = schedules
+            .iter()
+            .map(|schedule| format!("{}@{}", schedule.id, schedule.shift_config_version))
+            .collect();
+        versions.sort();
+        let day = now.format("%Y-%m-%d");
+        let body = format!(
+            "{identity}:{}:{day}",
+            digest(&versions.join(","), KEY_DIGEST_CHARS)
+        );
+
+        let mut ids: Vec<&str> = schedules
+            .iter()
+            .map(|schedule| schedule.id.as_str())
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let last_good = format!("{identity}:{}", digest(&ids.join(","), KEY_DIGEST_CHARS));
+
+        Self {
+            body: format!("body:{}", digest(&body, STORED_KEY_DIGEST_CHARS)),
+            last_good: format!("lastgood:{}", digest(&last_good, STORED_KEY_DIGEST_CHARS)),
+        }
+    }
+}
+
+/// `OnCallCalendarFeedRenderer.digestOf`: the hex characters of a key's parts.
+const KEY_DIGEST_CHARS: usize = 24;
+/// `OnCallCalendarFeedCache.digest`: the hex characters of a stored key.
+const STORED_KEY_DIGEST_CHARS: usize = 40;
+
+fn digest(value: &str, chars: usize) -> String {
+    let mut hex = hex::encode(Sha256::digest(value.as_bytes()));
+    hex.truncate(chars);
+    hex
+}
+
+/// The feeds' bodies and last good bodies, in Valkey or in this process.
+pub struct CalendarFeedCache {
+    shared: Option<Arc<dyn CacheBackend>>,
+    bodies: Mutex<MemoryStringStore>,
+    last_good: Mutex<MemoryStringStore>,
+}
+
+impl fmt::Debug for CalendarFeedCache {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CalendarFeedCache")
+            .field("is_shared", &self.shared.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for CalendarFeedCache {
+    fn default() -> Self {
+        Self::in_process()
+    }
+}
+
+impl CalendarFeedCache {
+    /// Kept in this process only: a server without Valkey, where it is the whole cluster.
+    pub fn in_process() -> Self {
+        Self {
+            shared: None,
+            bodies: Mutex::new(MemoryStringStore::new(MEMORY_MAX_ENTRIES, MEMORY_MAX_BYTES)),
+            last_good: Mutex::new(MemoryStringStore::new(MEMORY_MAX_ENTRIES, MEMORY_MAX_BYTES)),
+        }
+    }
+
+    /// Kept in `cache`, which every process of the cluster reads, and in this process
+    /// while it cannot be reached.
+    pub fn shared(cache: Arc<dyn CacheBackend>) -> Self {
+        Self {
+            shared: Some(cache),
+            ..Self::in_process()
+        }
+    }
+
+    /// Whether the bodies are kept where every process reads them.
+    pub fn is_shared(&self) -> bool {
+        self.shared.is_some()
+    }
+
+    /// The body kept under `key`, if one is.
+    pub async fn body(&self, key: &str) -> Option<CachedCalendarBody> {
+        parse(self.read(key, &self.bodies).await)
+    }
+
+    /// Keeps `value` under `key` for [`BODY_CACHE_TTL`]; one over
+    /// [`MAX_CACHED_BODY_BYTES`] is not kept (`setBody`).
+    pub async fn keep_body(&self, key: &str, value: &CachedCalendarBody) -> bool {
+        self.keep(
+            key,
+            value,
+            MAX_CACHED_BODY_BYTES,
+            BODY_CACHE_TTL,
+            &self.bodies,
+        )
+        .await
+    }
+
+    /// The last good body kept under `key`, if one is.
+    pub async fn last_good(&self, key: &str) -> Option<CachedCalendarBody> {
+        parse(self.read(key, &self.last_good).await)
+    }
+
+    /// Keeps `value` as the last good body under `key` for [`LAST_GOOD_TTL`]; one over
+    /// [`MAX_CACHED_LAST_GOOD_BYTES`] is not kept (`setLastGood`).
+    pub async fn keep_last_good(&self, key: &str, value: &CachedCalendarBody) -> bool {
+        self.keep(
+            key,
+            value,
+            MAX_CACHED_LAST_GOOD_BYTES,
+            LAST_GOOD_TTL,
+            &self.last_good,
+        )
+        .await
+    }
+
+    /// Forgets what this process keeps (`clearInProcessState`). For tests: a running
+    /// server has no reason to.
+    pub fn clear_in_process_state(&self) {
+        self.bodies.lock().clear();
+        self.last_good.lock().clear();
+    }
+
+    async fn keep(
+        &self,
+        key: &str,
+        value: &CachedCalendarBody,
+        max_bytes: usize,
+        ttl: Duration,
+        memory: &Mutex<MemoryStringStore>,
+    ) -> bool {
+        if value.body.len() > max_bytes {
+            // A feed never kept looks like one kept and busy, but renders on every poll.
+            tracing::debug!(
+                bytes = value.body.len(),
+                max_bytes,
+                "a calendar feed body is too large to keep"
+            );
+            return false;
+        }
+        let Ok(serialized) = serde_json::to_string(value) else {
+            return false;
+        };
+        self.write(key, serialized, ttl, memory).await;
+        true
+    }
+
+    async fn read(&self, key: &str, memory: &Mutex<MemoryStringStore>) -> Option<String> {
+        if let Some(shared) = &self.shared {
+            match shared.get(&namespaced(key)).await {
+                Ok(value) => return value,
+                // No key in the message: keys are digests of token hashes.
+                Err(err) => {
+                    tracing::debug!(%err, "calendar feed cache read failed, using this process's copy")
+                }
+            }
+        }
+        memory.lock().get(key, Instant::now())
+    }
+
+    async fn write(
+        &self,
+        key: &str,
+        value: String,
+        ttl: Duration,
+        memory: &Mutex<MemoryStringStore>,
+    ) {
+        if let Some(shared) = &self.shared {
+            match shared.set(&namespaced(key), value.clone(), ttl).await {
+                Ok(()) => return,
+                Err(err) => {
+                    tracing::debug!(%err, "calendar feed cache write failed, keeping it in this process")
+                }
+            }
+        }
+        memory.lock().set(key, value, ttl, Instant::now());
+    }
+}
+
+fn namespaced(key: &str) -> String {
+    format!("{CALENDAR_FEED_CACHE_NAMESPACE}-{key}")
+}
+
+/// A corrupt or foreign entry is a miss, never an error (`deserializeBody`).
+fn parse(raw: Option<String>) -> Option<CachedCalendarBody> {
+    serde_json::from_str(&raw?).ok()
+}
+
+struct MemoryEntry {
+    value: String,
+    order: u64,
+    expires_at: Instant,
+}
+
+/// The in-process tier (`MemoryStringStore`): bounded by entries and by bytes, the
+/// oldest entry going first, and swept of expired entries on every write, since
+/// nothing reads it while Valkey answers.
+struct MemoryStringStore {
+    entries: HashMap<String, MemoryEntry>,
+    oldest_first: BTreeMap<u64, String>,
+    next_order: u64,
+    bytes: usize,
+    max_entries: usize,
+    max_bytes: usize,
+}
+
+impl MemoryStringStore {
+    fn new(max_entries: usize, max_bytes: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            oldest_first: BTreeMap::new(),
+            next_order: 0,
+            bytes: 0,
+            max_entries,
+            max_bytes,
+        }
+    }
+
+    fn set(&mut self, key: &str, value: String, ttl: Duration, now: Instant) {
+        self.delete(key);
+        let bytes = value.len();
+        // A single value over the whole budget is not worth evicting for.
+        if bytes > self.max_bytes {
+            return;
+        }
+        self.sweep_expired(now);
+        while !self.entries.is_empty()
+            && (self.entries.len() >= self.max_entries
+                || self.bytes.saturating_add(bytes) > self.max_bytes)
+        {
+            let Some((_, oldest)) = self.oldest_first.pop_first() else {
+                break;
+            };
+            if let Some(entry) = self.entries.remove(&oldest) {
+                self.bytes = self.bytes.saturating_sub(entry.value.len());
+            }
+        }
+        let order = self.next_order;
+        self.next_order = self.next_order.saturating_add(1);
+        self.oldest_first.insert(order, key.to_string());
+        self.entries.insert(
+            key.to_string(),
+            MemoryEntry {
+                value,
+                order,
+                expires_at: now + ttl,
+            },
+        );
+        self.bytes = self.bytes.saturating_add(bytes);
+    }
+
+    fn get(&mut self, key: &str, now: Instant) -> Option<String> {
+        let entry = self.entries.get(key)?;
+        if now > entry.expires_at {
+            self.delete(key);
+            return None;
+        }
+        Some(entry.value.clone())
+    }
+
+    fn delete(&mut self, key: &str) {
+        if let Some(entry) = self.entries.remove(key) {
+            self.oldest_first.remove(&entry.order);
+            self.bytes = self.bytes.saturating_sub(entry.value.len());
+        }
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.oldest_first.clear();
+        self.bytes = 0;
+    }
+
+    fn sweep_expired(&mut self, now: Instant) {
+        let expired: Vec<String> = self
+            .entries
+            .iter()
+            .filter(|(_, entry)| now > entry.expires_at)
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in expired {
+            self.delete(&key);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone as _;
+
+    fn store(max_entries: usize, max_bytes: usize) -> MemoryStringStore {
+        MemoryStringStore::new(max_entries, max_bytes)
+    }
+
+    #[test]
+    fn the_in_process_tier_keeps_to_its_entries_and_bytes_oldest_first() {
+        let now = Instant::now();
+        let ttl = Duration::from_secs(60);
+        let mut memory = store(2, 10);
+        memory.set("a", "aaaa".to_string(), ttl, now);
+        memory.set("b", "bbbb".to_string(), ttl, now);
+        // A third entry: the oldest goes.
+        memory.set("c", "cccc".to_string(), ttl, now);
+        assert_eq!(memory.get("a", now), None);
+        assert_eq!(memory.get("b", now).as_deref(), Some("bbbb"));
+        assert_eq!(memory.bytes, 8);
+        // Over the bytes: the oldest go until it fits.
+        memory.set("d", "dddddddd".to_string(), ttl, now);
+        assert_eq!(memory.get("b", now), None);
+        assert_eq!(memory.get("c", now), None);
+        assert_eq!(memory.get("d", now).as_deref(), Some("dddddddd"));
+        assert_eq!(memory.bytes, 8);
+        // A value over the whole budget is not kept, and evicts nothing.
+        memory.set("e", "e".repeat(11), ttl, now);
+        assert_eq!(memory.get("e", now), None);
+        assert_eq!(memory.get("d", now).as_deref(), Some("dddddddd"));
+        // Writing a key again replaces it.
+        memory.set("d", "dd".to_string(), ttl, now);
+        assert_eq!(memory.bytes, 2);
+        assert_eq!(memory.entries.len(), 1);
+        assert_eq!(memory.oldest_first.len(), 1);
+    }
+
+    #[test]
+    fn the_in_process_tier_lets_entries_run_out() {
+        let now = Instant::now();
+        let mut memory = store(10, 100);
+        memory.set("short", "s".to_string(), Duration::from_secs(1), now);
+        memory.set("long", "l".to_string(), Duration::from_secs(60), now);
+        let later = now + Duration::from_secs(2);
+        assert_eq!(memory.get("short", later), None);
+        assert_eq!(memory.get("long", later).as_deref(), Some("l"));
+        // A write sweeps what ran out, though nothing read it.
+        memory.set("again", "a".to_string(), Duration::from_secs(1), now);
+        let much_later = now + Duration::from_secs(120);
+        memory.set("new", "n".to_string(), Duration::from_secs(60), much_later);
+        assert_eq!(memory.entries.len(), 1);
+        assert_eq!(memory.bytes, 1);
+        memory.clear();
+        assert_eq!((memory.entries.len(), memory.bytes), (0, 0));
+    }
+
+    fn feed(kind: CalendarFeedKind) -> CalendarFeedRecord {
+        CalendarFeedRecord {
+            id: "feed".to_string(),
+            kind,
+            project_id: "project".to_string(),
+            user_id: None,
+            schedule_id: None,
+            calendar_name: String::new(),
+            is_enabled: true,
+            plan_enabled: true,
+            owner_is_project_member: true,
+            include_covering_shifts: true,
+            encrypted_token: String::new(),
+            token_hash: "hash".to_string(),
+            token_hint: String::new(),
+            rotated_at: DateTime::<Utc>::MIN_UTC,
+            previous_token_hash: None,
+            previous_token_expires_at: None,
+            past_days: 2,
+            future_days: 90,
+            refresh_interval: "PT1H".to_string(),
+            last_modified: DateTime::<Utc>::MIN_UTC,
+            fetch_count: 0,
+            last_fetched_at: None,
+            last_fetched_client: None,
+            last_render_truncated: false,
+            simulate_render_error: false,
+            simulate_render_delay_ms: 0,
+        }
+    }
+
+    fn schedule(id: &str, version: i64) -> CalendarFeedSchedule {
+        CalendarFeedSchedule {
+            id: id.to_string(),
+            shift_config_version: version,
+        }
+    }
+
+    #[test]
+    fn a_body_is_kept_under_the_feed_its_schedules_versions_and_the_day() {
+        let now = Utc.with_ymd_and_hms(2026, 3, 10, 12, 0, 0).single();
+        let Some(now) = now else {
+            return;
+        };
+        let personal = feed(CalendarFeedKind::OnCallUser);
+        let keys = |filter: Option<&str>, schedules: &[CalendarFeedSchedule], at| {
+            FeedCacheKeys::new(&personal, "hash", filter, 2, 90, schedules, at)
+        };
+        let ab = [schedule("a", 1), schedule("b", 4)];
+        let base = keys(None, &ab, now);
+        assert!(base.body.starts_with("body:") && base.body.len() == 45);
+        assert!(base.last_good.starts_with("lastgood:") && base.last_good.len() == 49);
+
+        // The order the schedules come in changes nothing.
+        assert_eq!(keys(None, &[schedule("b", 4), schedule("a", 1)], now), base);
+        // A later time of the same UTC day: the same keys.
+        assert_eq!(keys(None, &ab, now + chrono::Duration::hours(11)), base);
+
+        // A schedule edited: a new body key, the same last good one.
+        let edited = keys(None, &[schedule("a", 2), schedule("b", 4)], now);
+        assert_ne!(edited.body, base.body);
+        assert_eq!(edited.last_good, base.last_good);
+        // The next UTC day: the same.
+        let tomorrow = keys(None, &ab, now + chrono::Duration::hours(12));
+        assert_ne!(tomorrow.body, base.body);
+        assert_eq!(tomorrow.last_good, base.last_good);
+
+        // Off a schedule: neither key is the same.
+        let off_b = keys(None, &[schedule("a", 1)], now);
+        assert_ne!(off_b.body, base.body);
+        assert_ne!(off_b.last_good, base.last_good);
+
+        // Another link, filter, window or kind of feed: neither key is the same.
+        let rotated = FeedCacheKeys::new(&personal, "other", None, 2, 90, &ab, now);
+        let filtered = keys(Some("a"), &ab, now);
+        let wider = FeedCacheKeys::new(&personal, "hash", None, 2, 91, &ab, now);
+        let mut no_covering = personal.clone();
+        no_covering.include_covering_shifts = false;
+        let not_covering = FeedCacheKeys::new(&no_covering, "hash", None, 2, 90, &ab, now);
+        let shared = FeedCacheKeys::new(
+            &feed(CalendarFeedKind::OnCallProject),
+            "hash",
+            None,
+            2,
+            90,
+            &ab,
+            now,
+        );
+        for other in [rotated, filtered, wider, not_covering, shared] {
+            assert_ne!(other.body, base.body);
+            assert_ne!(other.last_good, base.last_good);
+        }
+    }
+
+    #[tokio::test]
+    async fn bodies_are_kept_in_the_shared_cache_and_in_this_process_without_it() {
+        let value = CachedCalendarBody {
+            body: "BEGIN:VCALENDAR".to_string(),
+            etag: "\"e\"".to_string(),
+            last_modified: DateTime::<Utc>::MIN_UTC,
+            truncated: true,
+        };
+        let backend = Arc::new(ou_cache::LocalCacheBackend::new(16));
+        let shared = CalendarFeedCache::shared(backend.clone());
+        assert!(shared.is_shared());
+        assert!(shared.keep_body("body:k", &value).await);
+        assert!(shared.keep_last_good("lastgood:k", &value).await);
+        // Under Node's namespace, where another process reads it.
+        let other = CalendarFeedCache::shared(backend.clone());
+        assert_eq!(other.body("body:k").await, Some(value.clone()));
+        assert_eq!(other.last_good("lastgood:k").await, Some(value.clone()));
+        assert!(backend
+            .get("oncall-calendar-body:k")
+            .await
+            .ok()
+            .flatten()
+            .is_some());
+        // The tiers are apart.
+        assert_eq!(other.body("lastgood:k").await, None);
+        // Not kept in this process as well.
+        shared.clear_in_process_state();
+        assert_eq!(shared.body("body:k").await, Some(value.clone()));
+
+        let alone = CalendarFeedCache::in_process();
+        assert!(!alone.is_shared());
+        assert!(alone.keep_body("body:k", &value).await);
+        assert_eq!(alone.body("body:k").await, Some(value.clone()));
+        alone.clear_in_process_state();
+        assert_eq!(alone.body("body:k").await, None);
+
+        // Too large to keep: served, not kept.
+        let large = CachedCalendarBody {
+            body: "x".repeat(MAX_CACHED_BODY_BYTES + 1),
+            ..value.clone()
+        };
+        assert!(!alone.keep_body("body:large", &large).await);
+        assert_eq!(alone.body("body:large").await, None);
+        assert!(alone.keep_last_good("lastgood:large", &large).await);
+
+        // Something that is no body is a miss.
+        backend
+            .set(
+                "oncall-calendar-body:foreign",
+                "not json".to_string(),
+                Duration::from_secs(60),
+            )
+            .await
+            .ok();
+        assert_eq!(shared.body("body:foreign").await, None);
+    }
+
+    /// A Valkey that answers nothing.
+    struct Unreachable;
+
+    #[async_trait::async_trait]
+    impl CacheBackend for Unreachable {
+        async fn get(&self, _key: &str) -> Result<Option<String>, ou_cache::CacheError> {
+            Err(ou_cache::CacheError::Backend("down".to_string()))
+        }
+        async fn set(
+            &self,
+            _key: &str,
+            _value: String,
+            _ttl: Duration,
+        ) -> Result<(), ou_cache::CacheError> {
+            Err(ou_cache::CacheError::Backend("down".to_string()))
+        }
+        async fn delete(&self, _key: &str) -> Result<(), ou_cache::CacheError> {
+            Err(ou_cache::CacheError::Backend("down".to_string()))
+        }
+    }
+
+    #[tokio::test]
+    async fn while_valkey_is_down_bodies_are_kept_in_this_process() {
+        let value = CachedCalendarBody {
+            body: "BEGIN:VCALENDAR".to_string(),
+            etag: "\"e\"".to_string(),
+            last_modified: DateTime::<Utc>::MIN_UTC,
+            truncated: false,
+        };
+        let cache = CalendarFeedCache::shared(Arc::new(Unreachable));
+        assert!(cache.keep_body("body:k", &value).await);
+        assert!(cache.keep_last_good("lastgood:k", &value).await);
+        assert_eq!(cache.body("body:k").await, Some(value.clone()));
+        assert_eq!(cache.last_good("lastgood:k").await, Some(value));
+        cache.clear_in_process_state();
+        assert_eq!(cache.body("body:k").await, None);
+        assert_eq!(cache.last_good("lastgood:k").await, None);
+    }
+}
