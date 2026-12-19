@@ -59,13 +59,15 @@ pub struct ScheduledRecordPolicies {
     pub execution_log_ids: Vec<Uuid>,
 }
 
-/// The kind of record a policy run pages about, as `notification.trigger.type` names it.
-fn trigger_type_of(kind: TriggeredRecordKind) -> TriggerType {
+/// The kind of record a policy run pages about, as `notification.trigger.type` names it. A test
+/// page names no record, so it has none (`kindOf`).
+fn trigger_type_of(kind: TriggeredRecordKind) -> Option<TriggerType> {
     match kind {
-        TriggeredRecordKind::Incident => TriggerType::Incident,
-        TriggeredRecordKind::Alert => TriggerType::Alert,
-        TriggeredRecordKind::IncidentEpisode => TriggerType::IncidentEpisode,
-        TriggeredRecordKind::AlertEpisode => TriggerType::AlertEpisode,
+        TriggeredRecordKind::Incident => Some(TriggerType::Incident),
+        TriggeredRecordKind::Alert => Some(TriggerType::Alert),
+        TriggeredRecordKind::IncidentEpisode => Some(TriggerType::IncidentEpisode),
+        TriggeredRecordKind::AlertEpisode => Some(TriggerType::AlertEpisode),
+        TriggeredRecordKind::TestPage => None,
     }
 }
 
@@ -575,7 +577,7 @@ async fn schedule_on_call_policies_for_record_with_clock(
                 ou_delivery_ledger::count_policy_run_not_started(Some(project_id.to_string()));
                 ou_runtime::app_metrics::notification::count_policy_start_failure(
                     is_observer_page,
-                    Some(trigger_type_of(spec.kind)),
+                    trigger_type_of(spec.kind),
                 );
             }
         }
