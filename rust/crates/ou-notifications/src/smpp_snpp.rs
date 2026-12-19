@@ -10,16 +10,19 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
-use ou_http_kit::{SsrfPolicy, TrustRoots};
-use rustls::ClientConfig;
+use ou_http_kit::SsrfPolicy;
 use rustls_pki_types::ServerName;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
-use crate::smpp_session::{SmppAccount, SmppReceipts, ENQUIRE_LINK_INTERVAL};
+use crate::smpp_encoding::{segment_sms_message, SmppEncodedMessage};
+use crate::smpp_session::{
+    SmppAccount, SmppBindMode, SmppReceipts, ENQUIRE_LINK_INTERVAL, RESPONSE_TIMEOUT,
+};
 use crate::voice_sms::TelephonyError;
 use ou_delivery_ledger::DeliveryConfig;
+use ou_http_kit::{node_tls_config, node_tls_config_trusting, CertificateCheck};
 
 // ============================================================================
 // 1. SMPP v3.4 Binary PDU Encoder & Decoder (`Providers/Smpp/SmppPdu.ts`)
@@ -257,21 +260,6 @@ pub fn decode_submit_sm_resp_message_id(body: &[u8]) -> Option<String> {
     (!id.is_empty()).then_some(id)
 }
 
-/// Encodes an SMS payload using default SMSC alphabet (`data_coding = 0x00`) for
-/// printable ASCII or UTF-16BE UCS-2 (`data_coding = 0x08`) when Unicode characters
-/// are present.
-pub fn encode_smpp_message_body(message: &str) -> (u8, Vec<u8>) {
-    if message.is_ascii() {
-        (0x00, message.as_bytes().to_vec())
-    } else {
-        let mut ucs2 = Vec::with_capacity(message.len() * 2);
-        for unit in message.encode_utf16() {
-            ucs2.extend_from_slice(&unit.to_be_bytes());
-        }
-        (0x08, ucs2)
-    }
-}
-
 /// Parses SMPP TLVs from a PDU tail buffer.
 pub fn decode_smpp_tlvs(tail: &[u8]) -> HashMap<u16, Vec<u8>> {
     let mut out = HashMap::new();
@@ -289,6 +277,28 @@ pub fn decode_smpp_tlvs(tail: &[u8]) -> HashMap<u16, Vec<u8>> {
     out
 }
 
+/// What an SMPP account is configured with beyond its server, its credentials, its sender
+/// and its TLS trust (Node's `SmppProviderConfig`, as `SmppSmsProvider.sendSms` read it).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SmppSettings {
+    /// `systemType`, which the bind names.
+    pub system_type: String,
+    /// `bindMode`, as written: `transceiver` when it names none.
+    pub bind_mode: Option<String>,
+    /// `enquireLinkIntervalMs`: how often the session asks the SMSC whether it is there
+    /// (30 seconds when unset, a second at least).
+    pub enquire_link_interval_ms: Option<u64>,
+    /// `responseTimeoutMs`: how long a request waits for the SMSC's answer (15 seconds when
+    /// unset).
+    pub response_timeout_ms: Option<u64>,
+    /// `sourceAddrTon` and `sourceAddrNpi`, in place of what the sender's number implies.
+    pub source_addr_ton: Option<u8>,
+    pub source_addr_npi: Option<u8>,
+    /// `destAddrTon` and `destAddrNpi`, in place of what the recipient's number implies.
+    pub dest_addr_ton: Option<u8>,
+    pub dest_addr_npi: Option<u8>,
+}
+
 /// Parameters for sending an SMS over SMPP v3.4.
 #[derive(Clone)]
 pub struct SmppSendRequest {
@@ -297,11 +307,15 @@ pub struct SmppSendRequest {
     pub use_tls: bool,
     pub system_id: String,
     pub password: String,
-    pub system_type: String,
     pub source_addr: String,
     pub dest_addr: String,
     pub message: String,
-    pub timeout: Duration,
+    /// The account's settings beyond its server and credentials.
+    pub settings: SmppSettings,
+    /// The CA (PEM) the SMSC's TLS certificate must chain to (`customCaPem`).
+    pub custom_ca_pem: Option<String>,
+    /// Whether the SMSC's TLS certificate is checked (`rejectUnauthorized`).
+    pub reject_unauthorized: bool,
 }
 
 impl std::fmt::Debug for SmppSendRequest {
@@ -314,6 +328,9 @@ impl std::fmt::Debug for SmppSendRequest {
             .field("password", &"[REDACTED]")
             .field("source_addr", &self.source_addr)
             .field("dest_addr", &self.dest_addr)
+            .field("settings", &self.settings)
+            .field("has_custom_ca_pem", &self.custom_ca_pem.is_some())
+            .field("reject_unauthorized", &self.reject_unauthorized)
             .finish()
     }
 }
@@ -347,67 +364,145 @@ pub(crate) async fn read_smpp_pdu<S: AsyncRead + Unpin>(
     decode_smpp_pdu(&full)
 }
 
-fn smpp_ton_and_addr(raw: &str) -> (u8, u8, String) {
+/// An address as `submit_sm` names it, and its type of number and numbering plan
+/// (`inferAddressTonNpi`): a number's digits, international (TON 1) unless it is a short code
+/// (six digits or fewer, written without `+`: TON 0), in the E.164 plan (NPI 1); else an
+/// alphanumeric sender ID of 11 characters at most (TON 5, NPI 0). The account's own TON and
+/// NPI, when it sets them, win.
+pub fn infer_address_ton_npi(
+    raw: &str,
+    explicit_ton: Option<u8>,
+    explicit_npi: Option<u8>,
+) -> (String, u8, u8) {
     let trimmed = raw.trim();
-    if let Some(digits) = trimmed.strip_prefix('+') {
-        (0x01, 0x01, digits.to_owned()) // International TON, E.164 NPI
-    } else if trimmed.bytes().all(|b| b.is_ascii_digit()) {
-        (0x00, 0x01, trimmed.to_owned())
-    } else {
-        (0x05, 0x00, trimmed.to_owned()) // Alphanumeric sender ID
+    if trimmed.is_empty() {
+        return (
+            String::new(),
+            explicit_ton.unwrap_or(0),
+            explicit_npi.unwrap_or(0),
+        );
     }
+    let stripped = trimmed.strip_prefix('+').unwrap_or(trimmed);
+    if !stripped.is_empty() && stripped.bytes().all(|b| b.is_ascii_digit()) {
+        let is_short_code = !trimmed.starts_with('+') && stripped.len() <= 6;
+        return (
+            stripped.to_owned(),
+            explicit_ton.unwrap_or(if is_short_code { 0 } else { 1 }),
+            explicit_npi.unwrap_or(1),
+        );
+    }
+    (
+        trimmed.chars().take(11).collect(),
+        explicit_ton.unwrap_or(5),
+        explicit_npi.unwrap_or(0),
+    )
 }
 
-/// Sends one SMS over SMPP v3.4 on the account's bound transceiver session
+/// Sends one SMS over SMPP v3.4 on the account's bound session
 /// (`SmppSmsProvider.sendSms`): the session kept for the account, bound first
-/// when there is none or it broke, asking the SMSC for a delivery receipt
-/// (`registered_delivery = 1`). The receipt comes later on the session, which
-/// hands it to `receipts` on `config`, whose account it is.
+/// when there is none or it broke, as a transceiver or a transmitter as the
+/// account says. The text goes out in GSM-7, or UCS-2 when it holds a character
+/// GSM-7 has not, in one `submit_sm` - or, longer than one SMS, in concatenated
+/// parts (`segmentSmsMessage`), the delivery receipt asked for on the first
+/// (`registered_delivery = 1`, on a transceiver only). The receipt comes later on
+/// the session, which hands it to `receipts` on `config`, whose account it is.
+/// The message id the SMSC gave the first part.
 pub async fn send_smpp_sms(
     policy: &SsrfPolicy,
     req: &SmppSendRequest,
     receipts: Option<Arc<dyn SmppReceipts>>,
     config: DeliveryConfig,
 ) -> Result<Option<String>, TelephonyError> {
-    if req.system_id.trim().is_empty() || req.password.is_empty() {
+    // What the account must name, in Node's words.
+    if req.host.trim().is_empty() {
         return Err(TelephonyError::Validation(
-            "SMPP requires System ID and Password.".to_owned(),
+            "SMPP: Host is required.".to_owned(),
         ));
     }
+    if req.port == 0 {
+        return Err(TelephonyError::Validation(
+            "SMPP: Port must be an integer between 1 and 65535.".to_owned(),
+        ));
+    }
+    if req.system_id.trim().is_empty() {
+        return Err(TelephonyError::Validation(
+            "SMPP: System ID is required.".to_owned(),
+        ));
+    }
+    if req.password.is_empty() {
+        return Err(TelephonyError::Validation(
+            "SMPP: Password is required.".to_owned(),
+        ));
+    }
+    let Some(bind_mode) = SmppBindMode::parse(req.settings.bind_mode.as_deref()) else {
+        return Err(TelephonyError::Validation(
+            "SMPP: Bind Mode must be \"transceiver\" or \"transmitter\".".to_owned(),
+        ));
+    };
     let account = SmppAccount {
         host: req.host.clone(),
         port: req.port,
         use_tls: req.use_tls,
         system_id: req.system_id.clone(),
         password: req.password.clone(),
-        system_type: req.system_type.clone(),
+        system_type: req.settings.system_type.clone(),
+        bind_mode,
+        custom_ca_pem: req
+            .custom_ca_pem
+            .clone()
+            .filter(|pem| !pem.trim().is_empty()),
+        reject_unauthorized: req.reject_unauthorized,
         config,
-        response_timeout: req.timeout,
-        enquire_link_interval: ENQUIRE_LINK_INTERVAL,
+        response_timeout: req
+            .settings
+            .response_timeout_ms
+            .map_or(RESPONSE_TIMEOUT, Duration::from_millis),
+        enquire_link_interval: req
+            .settings
+            .enquire_link_interval_ms
+            .map_or(ENQUIRE_LINK_INTERVAL, Duration::from_millis)
+            .max(Duration::from_secs(1)),
     };
-    let session = crate::smpp_session::acquire(&account, policy, receipts).await?;
-    let (src_ton, src_npi, src_addr) = smpp_ton_and_addr(&req.source_addr);
-    let (dst_ton, dst_npi, dst_addr) = smpp_ton_and_addr(&req.dest_addr);
-    let (data_coding, short_message) = encode_smpp_message_body(&req.message);
-    session
-        .submit_sm(&SmppSubmitSmParams {
-            sequence_number: 0,
-            service_type: String::new(),
-            source_addr_ton: src_ton,
-            source_addr_npi: src_npi,
-            source_addr: src_addr,
-            dest_addr_ton: dst_ton,
-            dest_addr_npi: dst_npi,
-            dest_addr: dst_addr,
-            esm_class: 0,
-            protocol_id: 0,
-            priority_flag: 0,
-            registered_delivery: 1,
-            data_coding,
-            short_message,
-            tlvs: Vec::new(),
-        })
-        .await
+    let (source_addr, source_addr_ton, source_addr_npi) = infer_address_ton_npi(
+        &req.source_addr,
+        req.settings.source_addr_ton,
+        req.settings.source_addr_npi,
+    );
+    let (dest_addr, dest_addr_ton, dest_addr_npi) = infer_address_ton_npi(
+        &req.dest_addr,
+        req.settings.dest_addr_ton,
+        req.settings.dest_addr_npi,
+    );
+    let encoded: SmppEncodedMessage = segment_sms_message(&req.message, rand::random::<u8>());
+    let mut first_id: Option<String> = None;
+    for (index, segment) in encoded.segments.into_iter().enumerate() {
+        // The account's session, bound again when it broke since the last part, as Node's
+        // `submitSm` bound its session again when it was no longer alive.
+        let session = crate::smpp_session::acquire(&account, policy, receipts.clone()).await?;
+        let id = session
+            .submit_sm(&SmppSubmitSmParams {
+                sequence_number: 0,
+                service_type: String::new(),
+                source_addr_ton,
+                source_addr_npi,
+                source_addr: source_addr.clone(),
+                dest_addr_ton,
+                dest_addr_npi,
+                dest_addr: dest_addr.clone(),
+                esm_class: encoded.esm_class,
+                protocol_id: 0,
+                priority_flag: 0,
+                registered_delivery: u8::from(bind_mode.takes_receipts() && index == 0),
+                data_coding: encoded.data_coding,
+                short_message: segment,
+                tlvs: Vec::new(),
+            })
+            .await?;
+        if first_id.is_none() {
+            first_id = id;
+        }
+    }
+    Ok(first_id)
 }
 
 // ============================================================================
@@ -416,6 +511,21 @@ pub async fn send_smpp_sms(
 
 /// Default RFC 1861 SNPP port (`444`).
 pub const DEFAULT_SNPP_PORT: u16 = 444;
+
+/// How long each step of an SNPP dialogue waits for the server, when the account does not say
+/// (`DEFAULT_SNPP_TIMEOUT_MS`).
+pub const DEFAULT_SNPP_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// What an SNPP account is configured with beyond its server, its credentials and its TLS trust
+/// (Node's `SnppProviderConfig`, as `SnppSmsProvider.sendSms` read it).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SnppSettings {
+    /// `useMultiLineData`: the page goes out with `DATA`, even a page of one line.
+    pub use_multi_line_data: bool,
+    /// `timeoutMs`: how long the connection, and each answer of the server, is waited for
+    /// ([`DEFAULT_SNPP_TIMEOUT`] when unset).
+    pub timeout_ms: Option<u64>,
+}
 
 /// Parsed SNPP 3-digit status response line.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -497,7 +607,12 @@ pub struct SnppSendRequest {
     pub pager_id: String,
     pub message: String,
     pub use_multi_line_data: bool,
+    /// How long the connection, and each answer of the server, is waited for (`timeoutMs`).
     pub timeout: Duration,
+    /// The CA (PEM) the server's TLS certificate must chain to (`customCaPem`).
+    pub custom_ca_pem: Option<String>,
+    /// Whether the server's TLS certificate is checked (`rejectUnauthorized`).
+    pub reject_unauthorized: bool,
 }
 
 impl std::fmt::Debug for SnppSendRequest {
@@ -509,17 +624,28 @@ impl std::fmt::Debug for SnppSendRequest {
             .field("login_id", &self.login_id)
             .field("password", &self.password.as_ref().map(|_| "[REDACTED]"))
             .field("pager_id", &self.pager_id)
+            .field("use_multi_line_data", &self.use_multi_line_data)
+            .field("timeout", &self.timeout)
+            .field("has_custom_ca_pem", &self.custom_ca_pem.is_some())
+            .field("reject_unauthorized", &self.reject_unauthorized)
             .finish()
     }
 }
 
+/// The server's next answer, waited for `timeout` at most (`readLine`).
 async fn read_snpp_reply<S: AsyncRead + Unpin>(
     reader: &mut BufReader<S>,
+    timeout: Duration,
 ) -> Result<SnppResponse, TelephonyError> {
     let mut line = String::new();
-    let n = reader
-        .read_line(&mut line)
+    let n = tokio::time::timeout(timeout, reader.read_line(&mut line))
         .await
+        .map_err(|_| {
+            TelephonyError::Transport(format!(
+                "SNPP: Timed out after {}ms waiting for server response.",
+                timeout.as_millis()
+            ))
+        })?
         .map_err(|e| TelephonyError::Transport(format!("SNPP read failed: {e}")))?;
     if n == 0 {
         return Err(TelephonyError::Transport(
@@ -534,7 +660,7 @@ async fn run_snpp_dialogue<S: AsyncRead + AsyncWrite + Unpin>(
     req: &SnppSendRequest,
 ) -> Result<SnppResponse, TelephonyError> {
     let mut reader = BufReader::new(stream);
-    let greeting = read_snpp_reply(&mut reader).await?;
+    let greeting = read_snpp_reply(&mut reader, req.timeout).await?;
     if greeting.code != 220 {
         return Err(TelephonyError::Provider {
             provider: "Snpp".to_owned(),
@@ -563,7 +689,7 @@ async fn run_snpp_dialogue<S: AsyncRead + AsyncWrite + Unpin>(
             .write_all(cmd.as_bytes())
             .await
             .map_err(|e| TelephonyError::Transport(format!("SNPP LOGI failed: {e}")))?;
-        let resp = read_snpp_reply(&mut reader).await?;
+        let resp = read_snpp_reply(&mut reader, req.timeout).await?;
         if resp.code != 250 {
             return Err(TelephonyError::Provider {
                 provider: "Snpp".to_owned(),
@@ -584,7 +710,7 @@ async fn run_snpp_dialogue<S: AsyncRead + AsyncWrite + Unpin>(
         .write_all(format!("PAGE {pager}\r\n").as_bytes())
         .await
         .map_err(|e| TelephonyError::Transport(format!("SNPP PAGE failed: {e}")))?;
-    let page_resp = read_snpp_reply(&mut reader).await?;
+    let page_resp = read_snpp_reply(&mut reader, req.timeout).await?;
     if page_resp.code != 250 {
         return Err(TelephonyError::Provider {
             provider: "Snpp".to_owned(),
@@ -599,20 +725,29 @@ async fn run_snpp_dialogue<S: AsyncRead + AsyncWrite + Unpin>(
             .write_all(b"DATA\r\n")
             .await
             .map_err(|e| TelephonyError::Transport(format!("SNPP DATA failed: {e}")))?;
-        let data_start = read_snpp_reply(&mut reader).await?;
-        if data_start.code != 354 {
+        let data_start = read_snpp_reply(&mut reader, req.timeout).await?;
+        if data_start.code == 354 {
+            let block = encode_snpp_data_block(&req.message);
+            reader
+                .get_mut()
+                .write_all(block.as_bytes())
+                .await
+                .map_err(|e| TelephonyError::Transport(format!("SNPP DATA body failed: {e}")))?;
+        } else if data_start.code == 500 && !req.use_multi_line_data {
+            // A level-1 server without DATA: the page on one line, as Node fell back to it.
+            let single = sanitize_snpp_single_line(&req.message);
+            reader
+                .get_mut()
+                .write_all(format!("MESS {single}\r\n").as_bytes())
+                .await
+                .map_err(|e| TelephonyError::Transport(format!("SNPP MESS failed: {e}")))?;
+        } else {
             return Err(TelephonyError::Provider {
                 provider: "Snpp".to_owned(),
                 status_code: data_start.code,
                 message: format!("SNPP DATA rejected ({})", data_start.code),
             });
         }
-        let block = encode_snpp_data_block(&req.message);
-        reader
-            .get_mut()
-            .write_all(block.as_bytes())
-            .await
-            .map_err(|e| TelephonyError::Transport(format!("SNPP DATA body failed: {e}")))?;
     } else {
         let single = sanitize_snpp_single_line(&req.message);
         reader
@@ -621,7 +756,7 @@ async fn run_snpp_dialogue<S: AsyncRead + AsyncWrite + Unpin>(
             .await
             .map_err(|e| TelephonyError::Transport(format!("SNPP MESS failed: {e}")))?;
     }
-    let msg_resp = read_snpp_reply(&mut reader).await?;
+    let msg_resp = read_snpp_reply(&mut reader, req.timeout).await?;
     if msg_resp.code != 250 {
         return Err(TelephonyError::Provider {
             provider: "Snpp".to_owned(),
@@ -635,7 +770,7 @@ async fn run_snpp_dialogue<S: AsyncRead + AsyncWrite + Unpin>(
         .write_all(b"SEND\r\n")
         .await
         .map_err(|e| TelephonyError::Transport(format!("SNPP SEND failed: {e}")))?;
-    let send_resp = read_snpp_reply(&mut reader).await?;
+    let send_resp = read_snpp_reply(&mut reader, req.timeout).await?;
     if send_resp.code != 250 {
         return Err(TelephonyError::Provider {
             provider: "Snpp".to_owned(),
@@ -645,7 +780,11 @@ async fn run_snpp_dialogue<S: AsyncRead + AsyncWrite + Unpin>(
     }
 
     let _ = reader.get_mut().write_all(b"QUIT\r\n").await;
-    let _ = tokio::time::timeout(Duration::from_secs(2), read_snpp_reply(&mut reader)).await;
+    let _ = tokio::time::timeout(
+        Duration::from_secs(2),
+        read_snpp_reply(&mut reader, req.timeout),
+    )
+    .await;
     Ok(send_resp)
 }
 
@@ -658,18 +797,30 @@ pub async fn send_snpp_page(
         resolve_validated_tcp_target(policy, &req.host, req.port, req.use_tls, "SNPP").await?;
     let tcp = tokio::time::timeout(req.timeout, TcpStream::connect(addr))
         .await
-        .map_err(|_| TelephonyError::Transport("SNPP connection timed out".to_owned()))?
+        .map_err(|_| {
+            TelephonyError::Transport(format!(
+                "SNPP connection to {}:{} failed (Connection timed out after {}ms).",
+                req.host,
+                req.port,
+                req.timeout.as_millis()
+            ))
+        })?
         .map_err(|e| TelephonyError::Transport(format!("SNPP connect failed: {e}")))?;
 
+    // Each answer of the server is waited for the account's timeout, as Node's `readLine`.
     if req.use_tls {
-        let tls_stream = wrap_tls(tcp, &req.host, req.timeout, "SNPP").await?;
-        tokio::time::timeout(req.timeout, run_snpp_dialogue(tls_stream, req))
-            .await
-            .map_err(|_| TelephonyError::Transport("SNPP dialogue timed out".to_owned()))?
+        let tls_stream = wrap_tls_trusting(
+            tcp,
+            &req.host,
+            req.timeout,
+            "SNPP",
+            req.custom_ca_pem.as_deref(),
+            req.reject_unauthorized,
+        )
+        .await?;
+        run_snpp_dialogue(tls_stream, req).await
     } else {
-        tokio::time::timeout(req.timeout, run_snpp_dialogue(tcp, req))
-            .await
-            .map_err(|_| TelephonyError::Transport("SNPP dialogue timed out".to_owned()))?
+        run_snpp_dialogue(tcp, req).await
     }
 }
 
@@ -728,20 +879,37 @@ pub(crate) async fn resolve_validated_tcp_target(
     Ok(SocketAddr::new(first_ip, port))
 }
 
-pub(crate) async fn wrap_tls(
+/// TLS on `tcp` to `host` as an SMPP account asks for it (Node's `tls.connect` with `ca` and
+/// `rejectUnauthorized`): the certificate chained to `custom_ca_pem` when there is one, in
+/// place of this process's roots, and not checked at all unless `check_certificate`; no ALPN,
+/// as Node offers none.
+pub(crate) async fn wrap_tls_trusting(
     tcp: TcpStream,
     host: &str,
     timeout: Duration,
     label: &str,
+    custom_ca_pem: Option<&str>,
+    check_certificate: bool,
 ) -> Result<tokio_rustls::client::TlsStream<TcpStream>, TelephonyError> {
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let config = ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(|e| TelephonyError::Transport(format!("{label}: TLS config failed: {e}")))?
-        .with_root_certificates(TrustRoots::of_process().store())
-        .with_no_client_auth();
+    let check = if check_certificate {
+        CertificateCheck::Required
+    } else {
+        CertificateCheck::Skipped
+    };
+    let mut config = match custom_ca_pem.map(str::trim).filter(|pem| !pem.is_empty()) {
+        Some(pem) => node_tls_config_trusting(check, pem),
+        None => node_tls_config(check),
+    }
+    .map_err(|e| TelephonyError::Transport(format!("{label}: TLS config failed: {e}")))?;
+    config.alpn_protocols.clear();
     let connector = TlsConnector::from(Arc::new(config));
-    let server_name = ServerName::try_from(host.to_owned()).map_err(|e| {
+    // An IPv6 address without its brackets (`cleanHost`).
+    let bare = host.trim();
+    let bare = bare
+        .strip_prefix('[')
+        .and_then(|inner| inner.strip_suffix(']'))
+        .unwrap_or(bare);
+    let server_name = ServerName::try_from(bare.to_owned()).map_err(|e| {
         TelephonyError::Validation(format!("{label}: invalid TLS server name '{host}': {e}"))
     })?;
     tokio::time::timeout(timeout, connector.connect(server_name, tcp))

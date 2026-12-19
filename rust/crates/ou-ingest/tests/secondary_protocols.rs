@@ -3237,6 +3237,87 @@ async fn mqtt_sessions_end_and_publish_as_pinned() -> TestResult {
     Ok(())
 }
 
+/// The change events route reads an entry as Node's `parseChangeEventIngestEntry` did: a date as
+/// `new Date(text)` reads it, a number written as a string as no date, no release address of a
+/// pipeline's, numbers as JavaScript writes them, and the time an event out of its window was
+/// sent with as `String(date)` writes it.
+#[tokio::test]
+async fn the_change_events_route_reads_times_links_and_numbers_as_node_did() -> TestResult {
+    let (state, store, buffer, _, _) = TelemetryState::in_memory();
+    store.upsert_key(TelemetryKeyPolicy::server(
+        "dddddddd-1111-4111-8111-111111111111",
+        "proj-ce",
+        "ce-secret",
+    ));
+    let app = secondary::router(state);
+    let day = (chrono::Utc::now() - chrono::Duration::days(3))
+        .format("%Y-%m-%d")
+        .to_string();
+    let body = json!([
+        { "title": "Date only", "time": day },
+        { "title": "Number in a string", "time": "1705314030" },
+        {
+            "title": "Links",
+            "url": "https://example.com/r/1",
+            "releaseUrl": "https://example.com/r/2",
+            "attributes": { "big": 1e21 }
+        },
+        { "title": "Old", "time": "2020-01-01T00:00:00Z" }
+    ]);
+    let before = chrono::Utc::now();
+    let (status, _, answer) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/change-events/v1/ingest")
+            .header("x-oneuptime-token", "ce-secret")
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))?,
+    )
+    .await?;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&answer)
+    );
+    let rows = buffer.rows_for_table("ChangeEventV1");
+    let row = |title: &str| {
+        rows.iter()
+            .find(|row| row["title"] == title)
+            .cloned()
+            .ok_or_else(|| format!("no row titled {title}: {rows:?}"))
+    };
+    let original = "oneuptime.original_time";
+
+    let dated = row("Date only")?;
+    assert_eq!(dated["time"], format!("{day} 00:00:00.000000000"));
+    assert!(dated["attributes"].get(original).is_none());
+
+    // Recorded as it arrived, with no time it was sent with.
+    let numbered = row("Number in a string")?;
+    let at = chrono::NaiveDateTime::parse_from_str(
+        numbered["time"].as_str().ok_or("a time")?,
+        "%Y-%m-%d %H:%M:%S%.f",
+    )?
+    .and_utc();
+    assert!(at >= before - chrono::Duration::seconds(1), "{at}");
+    assert!(numbered["attributes"].get(original).is_none());
+
+    let links = row("Links")?;
+    assert_eq!(
+        links["attributes"],
+        json!({ "big": "1e+21", "oneuptime.change.source": "api" })
+    );
+
+    let old = row("Old")?;
+    assert_eq!(
+        old["attributes"][original],
+        "Wed Jan 01 2020 00:00:00 GMT+0000 (Coordinated Universal Time)"
+    );
+    Ok(())
+}
+
 /// A telemetry writer that refuses the next `refusals` batches, as a full one
 /// does, and then takes them.
 struct RefusingWriter {

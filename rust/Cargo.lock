@@ -2729,6 +2729,8 @@ dependencies = [
 name = "ou-databases"
 version = "18.8.0"
 dependencies = [
+ "flate2",
+ "regex-automata",
  "serde_json",
 ]
 
@@ -2746,6 +2748,7 @@ dependencies = [
  "ou-db-ch",
  "ou-http-kit",
  "ou-runtime",
+ "ou-sandbox",
  "ou-schema-ir",
  "ou-testkit",
  "ou-wire",
@@ -3428,6 +3431,7 @@ dependencies = [
  "ou-http-kit",
  "ou-kubectl-policy",
  "ou-markdown",
+ "ou-resource-policy",
  "ou-runtime",
  "ou-sandbox",
  "ou-schema-ir",
@@ -3568,6 +3572,7 @@ dependencies = [
  "tokio-rustls",
  "tower",
  "tracing",
+ "unicode-normalization",
  "url",
  "uuid",
  "webpki-roots 0.26.11",
