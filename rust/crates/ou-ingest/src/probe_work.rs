@@ -61,10 +61,20 @@ pub const MAX_NETWORK_DEVICE_DIAGNOSTIC_CLAIM: i64 = 5;
 const DIAGNOSTIC_CLAIM_WINDOW_MINUTES: i64 = 15;
 /// Maximum excluded scan IDs accepted on `/probe/discovery-scan/list`.
 pub const MAX_EXCLUDED_SCAN_IDS: usize = 128;
-/// Maximum packet captures a probe runs concurrently.
+/// Maximum packet captures a probe runs concurrently (`PACKET_CAPTURE_PROBE_CONCURRENCY`).
 pub const PACKET_CAPTURE_PROBE_CONCURRENCY: i64 = 2;
-/// Maximum running packet capture IDs accepted per `/probe/packet-capture/list` call.
-pub const MAX_RUNNING_PACKET_CAPTURE_IDS: usize = 64;
+/// Maximum running packet capture IDs read from one `/probe/packet-capture/list` call
+/// (`MAX_RUNNING_PACKET_CAPTURE_IDS_PER_REQUEST`).
+pub const MAX_RUNNING_PACKET_CAPTURE_IDS: usize = 32;
+/// A Pending capture older than this is left for the stale-capture sweep to fail, not handed
+/// out (`PACKET_CAPTURE_PICKUP_TIMEOUT_IN_MINUTES`).
+pub const PACKET_CAPTURE_PICKUP_TIMEOUT_IN_MINUTES: i64 = 5;
+/// The longest capture (`HARD_MAX_PACKET_CAPTURE_LIMITS.maxDurationInSeconds`).
+const PACKET_CAPTURE_MAX_DURATION_IN_SECONDS: i64 = 30 * 60;
+/// The most packets a capture keeps (`HARD_MAX_PACKET_CAPTURE_LIMITS.maxPackets`).
+const PACKET_CAPTURE_MAX_PACKETS: i64 = 1_000_000;
+/// The largest capture file (`HARD_MAX_PACKET_CAPTURE_LIMITS.maxFileSizeInMB`).
+const PACKET_CAPTURE_MAX_FILE_SIZE_IN_MB: i64 = 25;
 /// Message returned when a global probe reports packet capture capability.
 pub const GLOBAL_PROBE_PACKET_CAPTURE_MESSAGE: &str = "Packet capture runs only on a project's own probes. This is a global probe, so its captures stay off.";
 /// Default concurrency cap for agentless probe collection work claims.
@@ -95,6 +105,59 @@ pub fn parse_uuid_list(value: Option<&Value>, max_len: usize) -> Vec<Uuid> {
         .filter_map(parse_uuid)
         .take(max_len)
         .collect()
+}
+
+/// Whether `id` is a UUID as OneUptime writes one: 8-4-4-4-12 hex digits
+/// (`ObjectID.isValidUUID`).
+fn is_canonical_uuid(id: &str) -> bool {
+    id.len() == 36 && Uuid::try_parse(id).is_ok()
+}
+
+/// A capture's limit held to the hard maximum, or the hard maximum when it is missing or below
+/// one (`toJob`'s `holdTo`).
+fn hold_capture_limit(value: Option<i32>, hard_maximum: i64) -> i64 {
+    match value.map(i64::from) {
+        Some(limit) if limit >= 1 => limit.min(hard_maximum),
+        _ => hard_maximum,
+    }
+}
+
+/// A BPF expression as it is stored and run: trimmed, with runs of spaces made one
+/// (`PacketCaptureFilterUtil.normalize`).
+fn normalize_bpf_filter(expression: &str) -> String {
+    expression
+        .trim()
+        .split(' ')
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// A claimed capture as the probe runs it (`PacketCaptureService.toJob`): its limits held to
+/// the hard maximums once more, and its file size in bytes - the probe's `PacketCaptureJob`.
+pub fn packet_capture_job(
+    id: Uuid,
+    interface_name: Option<String>,
+    bpf_filter: Option<String>,
+    max_duration_in_seconds: Option<i32>,
+    max_packets: Option<i32>,
+    max_file_size_in_mb: Option<i32>,
+) -> Value {
+    json!({
+        "id": id.to_string(),
+        "interfaceName": interface_name.unwrap_or_default(),
+        "bpfFilter": normalize_bpf_filter(bpf_filter.as_deref().unwrap_or_default()),
+        "maxDurationInSeconds": hold_capture_limit(
+            max_duration_in_seconds,
+            PACKET_CAPTURE_MAX_DURATION_IN_SECONDS,
+        ),
+        "maxPackets": hold_capture_limit(max_packets, PACKET_CAPTURE_MAX_PACKETS),
+        "maxFileSizeInBytes": hold_capture_limit(
+            max_file_size_in_mb,
+            PACKET_CAPTURE_MAX_FILE_SIZE_IN_MB,
+        ) * 1024
+            * 1024,
+    })
 }
 
 /// PostgreSQL-backed work claim store for non-monitor probe routes.
@@ -660,54 +723,92 @@ impl PgProbeWorkStore {
         Ok(done.rows_affected() > 0)
     }
 
-    /// Lists stop-requested running captures and atomically claims up to `limit` pending
-    /// `"PacketCapture"` rows for `probe_id` (non-global probes only).
+    /// Hears from the captures a probe says it is running, and says which of them to stop
+    /// (`PacketCaptureService.findCapturesToStop`): each one that is still this probe's and
+    /// Running is marked as heard from - its `updatedAt`, which the stale-capture sweep reads -
+    /// and the answer is every other one named: stopped from the dashboard, deleted, failed by
+    /// the sweep, or never this probe's. The ids come back trimmed and lower-cased, once each.
+    pub async fn find_packet_captures_to_stop(
+        &self,
+        probe_id: &str,
+        running_ids: &[String],
+    ) -> Result<Vec<String>, sqlx::Error> {
+        let mut requested: Vec<String> = Vec::new();
+        for id in running_ids {
+            let id = id.trim().to_lowercase();
+            if !requested.contains(&id) {
+                requested.push(id);
+            }
+        }
+        let valid: Vec<Uuid> = requested
+            .iter()
+            .filter(|id| is_canonical_uuid(id))
+            .filter_map(|id| parse_uuid(id))
+            .collect();
+
+        let mut keep_running: HashSet<String> = HashSet::new();
+        if let (false, Some(probe_uuid)) = (valid.is_empty(), parse_uuid(probe_id)) {
+            let rows = sqlx::query(
+                r#"UPDATE "PacketCapture"
+                   SET "updatedAt" = now()
+                   WHERE "_id" = ANY($1::uuid[])
+                     AND "probeId" = $2
+                     AND "status" = 'Running'
+                     AND "deletedAt" IS NULL
+                   RETURNING "_id", "stopRequestedAt""#,
+            )
+            .bind(&valid)
+            .bind(probe_uuid)
+            .fetch_all(&self.pool)
+            .await?;
+            for row in rows {
+                let stop_requested_at: Option<DateTime<Utc>> = row.try_get("stopRequestedAt")?;
+                if stop_requested_at.is_none() {
+                    let id: Uuid = row.try_get("_id")?;
+                    keep_running.insert(id.to_string());
+                }
+            }
+        }
+
+        Ok(requested
+            .into_iter()
+            .filter(|id| !keep_running.contains(id))
+            .collect())
+    }
+
+    /// Hands a probe its Pending captures, oldest first, at most `limit`, and marks them
+    /// Running (`PacketCaptureService.claimPendingForProbe`): one self-committing statement,
+    /// locked `FOR NO KEY UPDATE SKIP LOCKED`, so two replicas of one probe never run the same
+    /// capture. Captures older than the pickup window are left for the sweep to fail: whoever
+    /// started one has been told it was not picked up. Never a global probe's.
     pub async fn claim_packet_captures(
         &self,
         probe_id: &str,
         is_global_probe: bool,
         limit: i64,
-        running_ids: &[Uuid],
-    ) -> Result<(Vec<Value>, Vec<String>), sqlx::Error> {
+    ) -> Result<Vec<Value>, sqlx::Error> {
         let Some(probe_uuid) = parse_uuid(probe_id) else {
-            return Ok((Vec::new(), Vec::new()));
+            return Ok(Vec::new());
         };
-
-        let stop_ids: Vec<String> = if running_ids.is_empty() {
-            Vec::new()
-        } else {
-            let rows: Vec<Uuid> = sqlx::query_scalar(
-                r#"SELECT "_id"
-                   FROM "PacketCapture"
-                   WHERE "_id" = ANY($1::uuid[])
-                     AND "probeId" = $2
-                     AND (
-                       "deletedAt" IS NOT NULL
-                       OR "stopRequestedAt" IS NOT NULL
-                       OR "status" IN ('Stopping', 'Stopped', 'Cancelled', 'Completed', 'Failed')
-                     )"#,
-            )
-            .bind(running_ids)
-            .bind(probe_uuid)
-            .fetch_all(&self.pool)
-            .await?;
-            rows.into_iter().map(|id| id.to_string()).collect()
-        };
-
         let clamped_limit = limit.clamp(0, PACKET_CAPTURE_PROBE_CONCURRENCY);
         if is_global_probe || clamped_limit == 0 {
-            return Ok((Vec::new(), stop_ids));
+            return Ok(Vec::new());
         }
+        let pickup_window_start =
+            Utc::now() - chrono::Duration::minutes(PACKET_CAPTURE_PICKUP_TIMEOUT_IN_MINUTES);
 
         let rows = sqlx::query(
             r#"WITH "pending" AS (
-                 SELECT pc."_id", pc."createdAt"
+                 SELECT pc."_id", pc."interfaceName", pc."bpfFilter",
+                        pc."maxDurationInSeconds", pc."maxPackets", pc."maxFileSizeInMB",
+                        pc."createdAt"
                  FROM "PacketCapture" pc
                  INNER JOIN "Probe" pr ON pc."probeId" = pr."_id"
                  WHERE pc."probeId" = $1
                    AND pr."isGlobalProbe" = false
                    AND pr."projectId" = pc."projectId"
                    AND pc."status" = 'Pending'
+                   AND pc."createdAt" >= $3
                    AND pc."deletedAt" IS NULL
                  ORDER BY pc."createdAt" ASC
                  LIMIT $2
@@ -720,42 +821,32 @@ impl PgProbeWorkStore {
                      "updatedAt" = now()
                  FROM "pending"
                  WHERE pc."_id" = "pending"."_id"
-                 RETURNING pc."_id", pc."projectId", pc."networkDeviceId", pc."name",
-                           pc."interfaceName", pc."bpfFilter", pc."maxDurationInSeconds",
-                           pc."maxPackets", pc."maxFileSizeInMB"
+                 RETURNING pc."_id"
                )
-               SELECT c.*
+               SELECT p."_id", p."interfaceName", p."bpfFilter", p."maxDurationInSeconds",
+                      p."maxPackets", p."maxFileSizeInMB"
                FROM "pending" p
                INNER JOIN "claimed" c ON c."_id" = p."_id"
                ORDER BY p."createdAt" ASC"#,
         )
         .bind(probe_uuid)
         .bind(clamped_limit)
+        .bind(pickup_window_start)
         .fetch_all(&self.pool)
         .await?;
 
-        let jobs = rows
-            .into_iter()
+        rows.into_iter()
             .map(|row| -> Result<Value, sqlx::Error> {
-                let id: Uuid = row.try_get("_id")?;
-                let project_id: Uuid = row.try_get("projectId")?;
-                let device_id: Option<Uuid> = row.try_get("networkDeviceId")?;
-                Ok(json!({
-                    "id": id.to_string(),
-                    "packetCaptureId": id.to_string(),
-                    "projectId": project_id.to_string(),
-                    "networkDeviceId": device_id.map(|u| u.to_string()),
-                    "name": row.try_get::<Option<String>, _>("name")?,
-                    "interfaceName": row.try_get::<Option<String>, _>("interfaceName")?,
-                    "bpfFilter": row.try_get::<Option<String>, _>("bpfFilter")?,
-                    "maxDurationInSeconds": row.try_get::<Option<i32>, _>("maxDurationInSeconds")?,
-                    "maxPackets": row.try_get::<Option<i32>, _>("maxPackets")?,
-                    "maxFileSizeInMB": row.try_get::<Option<i32>, _>("maxFileSizeInMB")?,
-                }))
+                Ok(packet_capture_job(
+                    row.try_get("_id")?,
+                    row.try_get("interfaceName")?,
+                    row.try_get("bpfFilter")?,
+                    row.try_get("maxDurationInSeconds")?,
+                    row.try_get("maxPackets")?,
+                    row.try_get("maxFileSizeInMB")?,
+                ))
             })
-            .collect::<Result<Vec<_>, _>>()?;
-
-        Ok((jobs, stop_ids))
+            .collect()
     }
 
     // ------------------------------------------------------------------------

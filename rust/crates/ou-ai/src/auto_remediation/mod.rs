@@ -17,6 +17,10 @@
 //!   (`AutoRemediation:SettleStrandedSuggestions`,
 //!   `RemediationPlanRunner.settleStrandedPlanningSuggestions`).
 //! - [`approval`]: who may approve or dismiss one (`RemediationApproval`).
+//! - [`cloud_dry_run`]: the cloud changes of one that waits for approval, checked by the
+//!   account's Cloud AI agent without being made (`CloudChangeDryRun`).
+//! - [`verified_fix_runbook`]: one that worked, written down as a runbook
+//!   (`VerifiedFixRunbook`).
 //! - [`runbook_start`]: starts the runbook one is (`RunbookStarter`).
 //! - [`verifier`]: each fix that ran is watched until its incident or alert is well again, or is
 //!   not (`AutoRemediation:VerifyRemediations`, `RemediationVerifier`), read from [`subject`]'s
@@ -101,6 +105,7 @@ macro_rules! stored_names {
 pub mod agent_job;
 pub mod approval;
 pub mod approved_plan;
+pub mod cloud_dry_run;
 pub mod command_access;
 pub mod command_plan;
 pub mod command_rollback;
@@ -131,6 +136,7 @@ pub mod telemetry_baseline;
 pub mod telemetry_recovery;
 pub mod telemetry_signals;
 pub mod track_record;
+pub mod verified_fix_runbook;
 pub mod verifier;
 
 /// What OneUptime goes by when the installation set no name of its own.

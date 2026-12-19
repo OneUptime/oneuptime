@@ -74,7 +74,7 @@ Un elemento de lista de comprobación para una persona: sus **Instrucciones** di
 
 ### JavaScript
 
-Un fragmento de JavaScript que se ejecuta en un sandbox `isolated-vm` en un [agente de runbook](/docs/runbooks/agents), no en el Worker de OneUptime: en uno de los tuyos, o en un [Runner global](/docs/runbooks/agents#runners-globales) cuando el paso no elige ninguno.
+Un fragmento de JavaScript que se ejecuta en el sandbox de JavaScript de un [agente de runbook](/docs/runbooks/agents), no en el Worker de OneUptime: en uno de los tuyos, o en un [Runner global](/docs/runbooks/agents#runners-globales) cuando el paso no elige ninguno.
 
 | Campo | Qué hace | Predeterminado |
 | --- | --- | --- |

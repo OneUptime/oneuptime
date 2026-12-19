@@ -6,7 +6,6 @@
 //! `"file-hash-md5"`) so Rust workers match rows written by the UI/API.
 
 use crate::client_ip::{canonicalize_ip, get_embedded_ipv4};
-use serde_json::Value;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 /// Node `SecurityEntityType.IpAddress` enum spelling.
@@ -178,118 +177,6 @@ pub fn watchlist_entry_matches(entity_type: &str, entry: &str, candidate: &str) 
     matches_watchlist_pattern(&norm_entry, norm_cand)
 }
 
-/// Parses a remote URL watchlist payload (plain text one-per-line with `#`/`//`/`;`
-/// comments, CSV with optional `value,note,expiresAt` header, or JSON array of
-/// strings/objects) into deduplicated `(value, note)` pairs.
-pub fn parse_watchlist_url_body(body: &str) -> Vec<(String, Option<String>)> {
-    let trimmed = body.trim();
-    if trimmed.is_empty() {
-        return Vec::new();
-    }
-    let mut results: Vec<(String, Option<String>)> = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-
-    // JSON array or object with items/values/indicators
-    if (trimmed.starts_with('[') || trimmed.starts_with('{'))
-        && serde_json::from_str::<Value>(trimmed).is_ok()
-    {
-        if let Ok(parsed) = serde_json::from_str::<Value>(trimmed) {
-            let arr_opt = parsed.as_array().or_else(|| {
-                parsed.as_object().and_then(|o| {
-                    o.get("items")
-                        .or_else(|| o.get("values"))
-                        .or_else(|| o.get("indicators"))
-                        .and_then(Value::as_array)
-                })
-            });
-            if let Some(arr) = arr_opt {
-                for item in arr {
-                    let (val_opt, note_opt) = match item {
-                        Value::String(s) => (Some(s.as_str()), None),
-                        Value::Object(map) => (
-                            map.get("value")
-                                .or_else(|| map.get("indicator"))
-                                .or_else(|| map.get("ip"))
-                                .and_then(Value::as_str),
-                            map.get("note")
-                                .or_else(|| map.get("description"))
-                                .and_then(Value::as_str)
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty())
-                                .map(ToString::to_string),
-                        ),
-                        _ => (None, None),
-                    };
-                    if let Some(raw_val) = val_opt {
-                        let norm = normalize_watchlist_value(raw_val);
-                        let key = norm.to_ascii_lowercase();
-                        if !norm.is_empty() && norm != "*" && seen.insert(key) {
-                            results.push((norm, note_opt));
-                            if results.len() >= WATCHLIST_VALUES_MAX {
-                                break;
-                            }
-                        }
-                    }
-                }
-                return results;
-            }
-        }
-    }
-
-    // Plain text / CSV line-by-line
-    for (idx, raw_line) in trimmed.lines().enumerate() {
-        let line = raw_line.trim();
-        if line.is_empty()
-            || line.starts_with('#')
-            || line.starts_with("//")
-            || line.starts_with(';')
-        {
-            continue;
-        }
-        // Strip inline `#` comment unless it looks like a URL fragment
-        let without_comment = if line.starts_with("http://") || line.starts_with("https://") {
-            line
-        } else {
-            line.split('#').next().unwrap_or(line).trim()
-        };
-        if without_comment.is_empty() {
-            continue;
-        }
-        let (first_col, note) = if let Some((left, right)) = without_comment.split_once(',') {
-            let note_part = right.split(',').next().unwrap_or("").trim();
-            let note_clean = normalize_watchlist_value(note_part);
-            (
-                left,
-                if note_clean.is_empty() {
-                    None
-                } else {
-                    Some(note_clean)
-                },
-            )
-        } else {
-            (without_comment, None)
-        };
-        let norm = normalize_watchlist_value(first_col);
-        // Skip CSV header line like "value,note,expiresAt"
-        if idx == 0
-            && matches!(
-                norm.to_ascii_lowercase().as_str(),
-                "value" | "indicator" | "ip" | "ip_address" | "domain" | "hash"
-            )
-        {
-            continue;
-        }
-        let key = norm.to_ascii_lowercase();
-        if !norm.is_empty() && norm != "*" && seen.insert(key) {
-            results.push((norm, note));
-            if results.len() >= WATCHLIST_VALUES_MAX {
-                break;
-            }
-        }
-    }
-    results
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -325,24 +212,5 @@ mod tests {
             "deadbeef",
             "file-hash-sha256:DEADBEEF"
         ));
-    }
-
-    #[test]
-    fn url_body_parser_handles_text_csv_and_json() {
-        let text = "# comment\n198.51.100.1 # inline\n198.51.100.2\n198.51.100.1\n";
-        let parsed = parse_watchlist_url_body(text);
-        assert_eq!(parsed.len(), 2);
-        assert_eq!(parsed[0].0, "198.51.100.1");
-
-        let csv = "value,note,expiresAt\n10.0.0.1,scanner,2027-01-01T00:00:00Z\n";
-        let csv_parsed = parse_watchlist_url_body(csv);
-        assert_eq!(csv_parsed.len(), 1);
-        assert_eq!(csv_parsed[0].0, "10.0.0.1");
-        assert_eq!(csv_parsed[0].1.as_deref(), Some("scanner"));
-
-        let json = r#"{"indicators":[{"value":"evil.example","note":"phish"}]}"#;
-        let json_parsed = parse_watchlist_url_body(json);
-        assert_eq!(json_parsed.len(), 1);
-        assert_eq!(json_parsed[0].0, "evil.example");
     }
 }

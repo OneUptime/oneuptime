@@ -1941,9 +1941,121 @@ async fn a_github_token_is_minted_only_for_a_bound_installation_and_as_narrow_as
     assert_eq!(st, StatusCode::BAD_REQUEST);
     assert_eq!(
         message(&reply),
-        "Automated fix pull requests are paused for repository 'acme/web'."
+        "AI fix pull requests are blocked for repository acme/web \u{2014} its \"Max Open Fix Pull Requests\" setting is 0. Raise or unset the setting on the repository's Settings page to allow AI fix pull requests again."
     );
     assert_eq!(github.seen().len(), asked_before);
+    Ok(())
+}
+
+/// `count` open AI fix pull requests of `repo`.
+async fn open_pull_requests(
+    store: &Arc<InMemoryAiPipelinesStore>,
+    repo: &CodeFixRepositoryRecord,
+    count: usize,
+) -> TestResult {
+    for n in 0..count {
+        let mut pr = ou_ai::store::PullRequestRecord::new_open(
+            Uuid::new_v4().to_string(),
+            repo.project_id.clone(),
+            format!("Fix {n}"),
+        );
+        pr.code_repository_id = Some(repo.id.clone());
+        pr.repo_organization_name = Some(repo.organization_name.clone());
+        pr.repo_name = Some(repo.repository_name.clone());
+        store.record_pull_request(pr).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_repositorys_own_max_open_fix_pull_requests_decides_whether_a_fix_may_open_another(
+) -> TestResult {
+    let store = Arc::new(InMemoryAiPipelinesStore::with_default_global_llm(
+        &default_provider(),
+    ));
+    let project_id = Uuid::new_v4().to_string();
+    store.bind_project_github_installation(&project_id, "4242");
+    let github = MockGitHub::default();
+    let (app, runner_id, runner_key) = runner_app(&store, &project_id, Some(github.serve().await?));
+    let ask = |run_id: &str, repository_id: &str| {
+        json!({
+            "aiAgentId": runner_id,
+            "aiAgentKey": runner_key,
+            "taskId": run_id,
+            "codeRepositoryId": repository_id,
+            "codeFixCapabilities": ["serverOpensPullRequests"],
+        })
+    };
+    let repository_with = |name: &str, cap: Option<i32>| {
+        let mut repo = repository(&project_id, "GitHub", Some("4242"));
+        repo.repository_name = name.to_string();
+        repo.max_open_fix_pull_requests = cap;
+        store.seed_code_repository(repo.clone());
+        repo
+    };
+
+    // No cap set: as every AI limit, none until someone sets it, however many are open.
+    let uncapped = repository_with("uncapped", None);
+    open_pull_requests(&store, &uncapped, 6).await?;
+    let fix = running_run(&store, &project_id, &runner_id, "FixException", None).await?;
+    let (st, reply) = post_json(
+        &app,
+        "/api/ai-agent-data/get-repository-token",
+        ask(&fix, &uncapped.id),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{reply}");
+    assert_eq!(reply["token"], json!("installation-token-4242"));
+    assert_eq!(reply["repositoryName"], json!("uncapped"));
+
+    // 0, or less, pauses them.
+    for (name, cap) in [("paused", 0), ("below-zero", -1)] {
+        let paused = repository_with(name, Some(cap));
+        let fix = running_run(&store, &project_id, &runner_id, "FixException", None).await?;
+        let asked_before = github.seen().len();
+        let (st, reply) = post_json(
+            &app,
+            "/api/ai-agent-data/get-repository-token",
+            ask(&fix, &paused.id),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{reply}");
+        assert_eq!(
+            reply["message"],
+            json!(format!("AI fix pull requests are blocked for repository acme/{name} \u{2014} its \"Max Open Fix Pull Requests\" setting is 0. Raise or unset the setting on the repository's Settings page to allow AI fix pull requests again."))
+        );
+        assert_eq!(github.seen().len(), asked_before);
+    }
+
+    // A number caps them: a fix opens another while fewer are open.
+    let full = repository_with("full", Some(2));
+    open_pull_requests(&store, &full, 2).await?;
+    let fix = running_run(&store, &project_id, &runner_id, "FixException", None).await?;
+    let asked_before = github.seen().len();
+    let (st, reply) = post_json(
+        &app,
+        "/api/ai-agent-data/get-repository-token",
+        ask(&fix, &full.id),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{reply}");
+    assert_eq!(
+        reply["message"],
+        json!("Repository acme/full is at its open AI fix pull request cap (2 open of a maximum 2). Review and merge or close the open AI pull requests to free a slot, or raise the \"Max Open Fix Pull Requests\" setting on the repository's Settings page, or clear it for no cap.")
+    );
+    assert_eq!(github.seen().len(), asked_before);
+
+    let room = repository_with("room", Some(3));
+    open_pull_requests(&store, &room, 2).await?;
+    let fix = running_run(&store, &project_id, &runner_id, "FixException", None).await?;
+    let (st, reply) = post_json(
+        &app,
+        "/api/ai-agent-data/get-repository-token",
+        ask(&fix, &room.id),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{reply}");
+    assert_eq!(reply["repositoryName"], json!("room"));
     Ok(())
 }
 

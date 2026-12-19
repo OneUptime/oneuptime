@@ -1978,7 +1978,7 @@ async fn create_from_sign_up(
             status_page_id: page.id.clone(),
             project_id: page.project_id.clone(),
             subscriber_email: sub_email,
-            unsubscribe_token: unsubscribe_token.clone(),
+            unsubscribe_token,
             is_confirmed,
             is_unsubscribed: false,
             subscribed_resource_ids: resource_ids,
@@ -1989,10 +1989,10 @@ async fn create_from_sign_up(
         microsoft_teams_incoming_webhook_url: teams_url,
         microsoft_teams_workspace_name: teams_ws,
         subscriber_webhook: webhook_url,
-        subscription_confirmation_token: Some(confirmation_token.clone()),
+        subscription_confirmation_token: Some(confirmation_token),
         is_added_by_team: false,
         send_you_have_subscribed_message: send_welcome,
-        language: language.clone(),
+        language,
         created_at: Some(now),
         unsubscribed_at: None,
         created_by_user_id: None,
@@ -2001,7 +2001,7 @@ async fn create_from_sign_up(
         status_page_event_types: event_types,
     };
 
-    state.store.upsert_subscriber_full(full).await?;
+    state.store.upsert_subscriber_full(full.clone()).await?;
 
     // `onCreateSuccess`: replace stale rows, dispatch confirmation or welcome message,
     // and emit audit, workflow (`on-create`), and realtime (`create`) hooks.
@@ -2009,74 +2009,7 @@ async fn create_from_sign_up(
         let _ = state.store.soft_delete_subscriber(&old_id).await;
     }
 
-    let base_url = resolve_status_page_base_url(state, &policy, &page.id);
-    let logo_url = resolve_status_page_logo_url(state, &policy);
-    let unsubscribe_url = build_unsubscribe_url(&base_url, &subscriber_id, &unsubscribe_token);
-    // Written in the subscriber's language, else the page's (`SubscriberLanguage.getLanguage`).
-    let written_in = subscriber_language(language.as_deref(), policy.default_language.as_deref());
-    if requires_confirmation {
-        let confirm_url = build_confirm_url(&base_url, &subscriber_id, &confirmation_token);
-        state
-            .subscriber_notifier
-            .send_subscriber_message(SubscriberNotificationMessage {
-                kind: SubscriberNotificationKind::Confirmation,
-                project_id: page.project_id.clone(),
-                status_page_id: page.id.clone(),
-                subscriber_id: subscriber_id.clone(),
-                page_title: policy.page_title.clone(),
-                channel: contact.channel().to_string(),
-                destination: contact.destination().to_string(),
-                action_url: confirm_url,
-                unsubscribe_url,
-                language: Some(written_in.to_string()),
-                status_page_url: base_url,
-                logo_url,
-                is_public_status_page: policy.is_public_status_page,
-                smtp_config_id: policy.smtp_config_id.clone(),
-                call_sms_config_id: policy.call_sms_config_id.clone(),
-                footer_text: policy.custom_footer_text.clone(),
-                template: page_message_template(
-                    state,
-                    &policy,
-                    SubscriberNotificationKind::Confirmation,
-                    contact.channel(),
-                )
-                .await,
-                is_added_by_team: false,
-            })
-            .await;
-    } else if send_welcome {
-        let manage_url = build_manage_url(&base_url, &subscriber_id, &unsubscribe_token);
-        state
-            .subscriber_notifier
-            .send_subscriber_message(SubscriberNotificationMessage {
-                kind: SubscriberNotificationKind::Subscribed,
-                project_id: page.project_id.clone(),
-                status_page_id: page.id.clone(),
-                subscriber_id: subscriber_id.clone(),
-                page_title: policy.page_title.clone(),
-                channel: contact.channel().to_string(),
-                destination: contact.destination().to_string(),
-                action_url: manage_url,
-                unsubscribe_url,
-                language: Some(written_in.to_string()),
-                status_page_url: base_url,
-                logo_url,
-                is_public_status_page: policy.is_public_status_page,
-                smtp_config_id: policy.smtp_config_id.clone(),
-                call_sms_config_id: policy.call_sms_config_id.clone(),
-                footer_text: policy.custom_footer_text.clone(),
-                template: page_message_template(
-                    state,
-                    &policy,
-                    SubscriberNotificationKind::Subscribed,
-                    contact.channel(),
-                )
-                .await,
-                is_added_by_team: false,
-            })
-            .await;
-    }
+    send_new_subscriber_messages(state, &full, &policy, true).await;
 
     let mut fields = Map::new();
     fields.insert("isSubscriptionConfirmed".to_string(), json!(is_confirmed));
@@ -2102,6 +2035,135 @@ async fn create_from_sign_up(
         "statusPageId": page.id,
         "isSubscriptionConfirmed": is_confirmed,
     })))
+}
+
+/// What a new subscriber is sent (`StatusPageSubscriberService.onCreateSuccess`): the link
+/// that confirms it while it is not confirmed - an email address, a phone number - else its
+/// welcome when it was created to be sent one (`sendYouHaveSubscribedMessage`); in its language,
+/// else its page's, with the page's own templates where Node used them. A visitor's sign-up
+/// (`is_sign_up`) is never held to the rule for the team's own webhooks
+/// (`isAddedByTeam: !signUp && createdItem.isAddedByTeam`).
+async fn send_new_subscriber_messages(
+    state: &PlatformDomainState,
+    sub: &StatusPageSubscriberFull,
+    policy: &StatusPageSubscriberPolicy,
+    is_sign_up: bool,
+) {
+    let Some((channel, destination)) = destination_of_subscriber(sub) else {
+        return;
+    };
+    let kind = if !sub.record.is_confirmed && matches!(channel, "email" | "sms") {
+        SubscriberNotificationKind::Confirmation
+    } else if sub.send_you_have_subscribed_message {
+        SubscriberNotificationKind::Subscribed
+    } else {
+        return;
+    };
+    let id = &sub.record.id;
+    let token = &sub.record.unsubscribe_token;
+    let base_url = resolve_status_page_base_url(state, policy, &sub.record.status_page_id);
+    let action_url = if kind == SubscriberNotificationKind::Confirmation {
+        // A link without its code confirms nothing: none is sent.
+        let Some(code) = sub
+            .subscription_confirmation_token
+            .as_deref()
+            .filter(|code| !code.trim().is_empty())
+        else {
+            return;
+        };
+        build_confirm_url(&base_url, id, code)
+    } else {
+        build_manage_url(&base_url, id, token)
+    };
+    let template = page_message_template(state, policy, kind, channel).await;
+    state
+        .subscriber_notifier
+        .send_subscriber_message(SubscriberNotificationMessage {
+            kind,
+            project_id: sub.record.project_id.clone(),
+            status_page_id: sub.record.status_page_id.clone(),
+            subscriber_id: id.clone(),
+            page_title: policy.page_title.clone(),
+            channel: channel.to_string(),
+            destination,
+            action_url,
+            unsubscribe_url: build_unsubscribe_url(&base_url, id, token),
+            // Written in the subscriber's language, else the page's (`getLanguage`).
+            language: Some(
+                subscriber_language(sub.language.as_deref(), policy.default_language.as_deref())
+                    .to_string(),
+            ),
+            logo_url: resolve_status_page_logo_url(state, policy),
+            status_page_url: base_url,
+            is_public_status_page: policy.is_public_status_page,
+            smtp_config_id: policy.smtp_config_id.clone(),
+            call_sms_config_id: policy.call_sms_config_id.clone(),
+            footer_text: policy.custom_footer_text.clone(),
+            template,
+            is_added_by_team: !is_sign_up && sub.is_added_by_team,
+        })
+        .await;
+}
+
+/// What a status page subscriber created through the model API - by the team on the Dashboard,
+/// through the API or by a workflow - is sent, as Node's `onCreateSuccess` sent every new
+/// subscriber (#15673): what [`send_new_subscriber_messages`] sends a sign-up. A page that is
+/// archived, or of a blocked project, sends nothing (`getStatusPagesToSendNotification`).
+pub struct NewSubscriberMessages {
+    state: Arc<PlatformDomainState>,
+}
+
+impl std::fmt::Debug for NewSubscriberMessages {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NewSubscriberMessages")
+            .finish_non_exhaustive()
+    }
+}
+
+impl NewSubscriberMessages {
+    /// What sends a new subscriber its messages through `state`'s store and notifier.
+    pub fn new(state: Arc<PlatformDomainState>) -> Self {
+        Self { state }
+    }
+}
+
+#[async_trait]
+impl ou_model_hooks::StatusPageSubscriberMessages for NewSubscriberMessages {
+    async fn subscriber_created(&self, subscriber_id: &str) {
+        let sub = match self.state.store.get_subscriber_full(subscriber_id).await {
+            Ok(Some(sub)) => sub,
+            Ok(None) => return,
+            Err(err) => {
+                tracing::warn!(
+                    error = %err,
+                    subscriber_id = %subscriber_id,
+                    "A new status page subscriber could not be read to send its messages"
+                );
+                return;
+            }
+        };
+        let policy = match self
+            .state
+            .store
+            .get_status_page_subscriber_policy(&sub.record.status_page_id)
+            .await
+        {
+            Ok(Some(policy)) => policy,
+            Ok(None) => return,
+            Err(err) => {
+                tracing::warn!(
+                    error = %err,
+                    subscriber_id = %subscriber_id,
+                    "A new status page subscriber's page could not be read to send its messages"
+                );
+                return;
+            }
+        };
+        if policy.is_archived || policy.is_project_blocked {
+            return;
+        }
+        send_new_subscriber_messages(&self.state, &sub, &policy, false).await;
+    }
 }
 
 /// `POST /status-page/manage-subscription/{statusPageId}`: finds matching active
