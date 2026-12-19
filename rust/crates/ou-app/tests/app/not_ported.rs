@@ -70,6 +70,10 @@ const ANSWERED_BY_NO_ROUTE: &[(&str, &str)] = &[
         "only a store without a PostgreSQL pool answers it",
     ),
     (
+        "Importing values into a watchlist is not served by this OneUptime server yet.",
+        "only a server composed without its hooked database service or a PostgreSQL pool answers it",
+    ),
+    (
         "Issuing an AI agent key is not served by this OneUptime server yet.",
         "only a store without a PostgreSQL pool answers it",
     ),
@@ -102,12 +106,20 @@ const ANSWERED_BY_NO_ROUTE: &[(&str, &str)] = &[
         "production reads with LiveControllerProber",
     ),
     (
+        "Reading a list from its address is not served by this OneUptime server yet.",
+        "only a server composed without security connections, its hooked database service or a PostgreSQL pool answers it",
+    ),
+    (
         "Reading how far an erasure has got is not served by this OneUptime server yet.",
         "only a store without a PostgreSQL pool answers it",
     ),
     (
         "Reading what OneUptime protects is not served by this OneUptime server yet.",
         "only a store without a PostgreSQL pool answers it",
+    ),
+    (
+        "Reading which rules read a watchlist is not served by this OneUptime server yet.",
+        "only a server composed without its hooked database service or a PostgreSQL pool answers it",
     ),
     (
         "Refreshing a monitor's current status is not served by this OneUptime server yet.",

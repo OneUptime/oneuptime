@@ -105,6 +105,15 @@ impl SecurityConnections {
         connector(provider, Arc::clone(&self.transport))
     }
 
+    /// Reading watchlists from their addresses (Read Now), over the same stores and the same way
+    /// out.
+    pub(crate) fn watchlist_reads(
+        &self,
+    ) -> crate::security_watchlists::url_read::WatchlistUrlReads {
+        crate::security_watchlists::url_read::WatchlistUrlReads::new(self.deps.clone())
+            .with_transport(Arc::clone(&self.transport))
+    }
+
     /// The locks every server of the installation shares.
     fn semaphore(&self) -> Semaphore {
         Semaphore::from_backend(self.deps.valkey.as_deref())

@@ -731,11 +731,7 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
             post(playbook_run_block_campaign),
         )
         // -- SecurityWatchlistAPI --
-        .merge(refusing_each(
-            "/security-watchlist",
-            MethodFilter::POST,
-            &SECURITY_WATCHLIST_ACTIONS,
-        ))
+        .merge(crate::security_watchlists::routes::routes())
         // -- SecurityAttackCampaignAPI --
         .route(
             "/security-event/attack-campaigns",
@@ -826,7 +822,7 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         )
         .route(
             "/data-observability/checks/suggest",
-            refusing(MethodFilter::POST, &DO_OPERATE),
+            post(crate::data_observability::check_from_sentence::post_check_suggest),
         )
         .route(
             "/data-observability/checks/apply",
@@ -3738,51 +3734,6 @@ static SECURITY_CASE_CONTEXT_ACTIONS: [(&str, Unserved); 3] = [
     (
         "matches",
         Unserved::thrown(SECURITY_EVENT_READER, READING_EVENTS_NOT_SERVED),
-    ),
-];
-
-/// `SecurityWatchlistAPI`'s routes. Who reads a list's readers need not be
-/// signed in to a session: that route has no sign-in middleware.
-static SECURITY_WATCHLIST_ACTIONS: [(&str, Unserved); 3] = [
-    (
-        "import",
-        Unserved::thrown(
-            &[
-                Check::SignedIn,
-                Check::ProductOn(ProductKey::SecurityEvents),
-                Check::Member,
-                Check::CanCreate(
-                    "SecurityWatchlistItem",
-                    "Importing values takes a role that can add values to watchlists.",
-                ),
-            ],
-            "Importing values into a watchlist is not served by this OneUptime server yet.",
-        ),
-    ),
-    (
-        "readers",
-        Unserved::thrown(
-            &[Check::ProductOn(ProductKey::SecurityEvents), Check::Member],
-            "Reading which rules read a watchlist is not served by this OneUptime server yet.",
-        ),
-    ),
-    (
-        "read-now",
-        Unserved::thrown(
-            &[
-                Check::SignedIn,
-                Check::ProductOn(ProductKey::SecurityEvents),
-                Check::Member,
-                Check::Permitted(
-                    Permissions::Of(
-                        Model::Table("SecurityWatchlist"),
-                        DatabaseRequestType::Update,
-                    ),
-                    "Reading a list from its address takes a role that can edit watchlists.",
-                ),
-            ],
-            "Reading a list from its address is not served by this OneUptime server yet.",
-        ),
     ),
 ];
 
