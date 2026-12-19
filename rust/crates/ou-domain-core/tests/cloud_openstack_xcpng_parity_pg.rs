@@ -4,7 +4,7 @@
 //! - Finding 4: ProjectCallSMSConfig defaults + repair, HostCredentialProfile is*Set flags + in-use delete block,
 //!   ProjectSMTPConfig health reset, CustomNotificationChannel auto-secret + rule delete
 //!   (an ExternalMcpServer's sign-in rules are `ou-ai`'s hooks, tested there)
-//! - Finding 5: OpenStack RefreshCapacity full snapshot shape, SendProjectNotices closing & armed delivery (RefreshUsage: `openstack_usage_pg.rs`)
+//! - Finding 5: OpenStack RefreshCapacity full snapshot shape (RefreshUsage: `openstack_usage_pg.rs`; SendProjectNotices: `openstack_notices_send_pg.rs`)
 //! - Finding 6: Real PG-backed OpenStack routes (inventory-summary, needs-attention, blast-radius, storage-pool-ceph-confirm,
 //!   status-page-plan, make-status-page, notice preview + previewToken turn-on)
 //! - Finding 7: XCP-ng two-notice deduplication, pool-owner -> project-owner target selection, and renewal expiry clearing
@@ -31,10 +31,10 @@ use ou_domain_core::infra_jobs::connection_reads::{
     enqueue_due_azure_event_hubs, enqueue_due_connection_reads, read_single_cloud_connection,
     CLOUD_READ_ONE_JOB, EVENT_HUBS_READ_ONE_JOB,
 };
-use ou_domain_core::infra_jobs::openstack::run_openstack_send_project_notices;
 use ou_domain_core::infra_jobs::openstack_capacity::{
     run_openstack_refresh_capacity, CapacityStores,
 };
+use ou_domain_core::infra_jobs::openstack_notices_send::run_send_project_notices;
 use ou_domain_core::infra_jobs::xcp_ng_token_expiry::{
     record_xcp_ng_token_expiry_from_probe, resolve_xcp_ng_token_expiry_targets,
     run_warn_expiring_xcp_ng_tokens,
@@ -767,8 +767,10 @@ async fn finding1_5_6_7_and_14407_jobs_openstack_routes_xcpng_and_inventory() ->
     .await?;
     assert!(warned_after_renew.is_none());
 
-    // Sanity check SendProjectNotices runs cleanly with 0 pending deliveries.
-    let _ = run_openstack_send_project_notices(&deps, now).await?;
+    // SendProjectNotices runs cleanly with no delivery to send (Node's, held to it in
+    // `openstack_notices_send_pg.rs`).
+    let run = run_send_project_notices(&deps, Utc::now).await?;
+    assert_eq!(run.sent + run.not_sent + run.closed + run.lost, 0);
 
     // The status page the plan makes takes its project's label and owner rules, as the page
     // Node made through `StatusPageService.create` took them (#14664).
