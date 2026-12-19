@@ -46,7 +46,7 @@ use super::signed_in::{SignedInCheck, SignedInReader, SignedInSource, SignedInUs
 use crate::security_data_hooks::common::{enqueue, worker_job};
 use crate::security_data_hooks::security_block::find_covering_block_row;
 use crate::security_data_hooks::security_block_rules::{
-    check_failed_message, checked_value, read_indicator, read_value, reach_of, IndicatorValue,
+    check_failed_message, checked_value, reach_of, read_indicator, read_value, IndicatorValue,
 };
 use crate::security_data_hooks::security_case_feed::{
     create_security_case_feed_item, SecurityCaseFeedItem, EVENT_RESPONSE_ACTION,
@@ -277,7 +277,11 @@ async fn active_policies(pool: &PgPool, project_id: Uuid) -> Result<Vec<PolicyRo
 /// decision job. Cheap - what the policy matches, on the facts the detection was recorded with;
 /// the job reads the rest. How many jobs were queued. Never fails: a detection is recorded
 /// whatever a policy makes of it (`SecurityAutomaticResponse.screen`).
-pub async fn screen(deps: &ExecutorDeps, project_id: Uuid, detections: &[RecordedDetection]) -> usize {
+pub async fn screen(
+    deps: &ExecutorDeps,
+    project_id: Uuid,
+    detections: &[RecordedDetection],
+) -> usize {
     let detections: Vec<&RecordedDetection> = detections
         .iter()
         .filter(|detection| !detection.is_setup_test)
@@ -331,7 +335,11 @@ pub async fn screen(deps: &ExecutorDeps, project_id: Uuid, detections: &[Recorde
 /// detections of the address arrive in it - the first's. A decision of the minute still waiting
 /// keeps its place, and the job adds nothing. How many it handed to the queue
 /// (`SecurityAutomaticResponse.enqueue`).
-pub async fn enqueue_decisions(pool: Option<&PgPool>, jobs: &[DecideJob], now: DateTime<Utc>) -> usize {
+pub async fn enqueue_decisions(
+    pool: Option<&PgPool>,
+    jobs: &[DecideJob],
+    now: DateTime<Utc>,
+) -> usize {
     let minute = now.timestamp().div_euclid(60);
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut queued = 0;
@@ -506,7 +514,10 @@ async fn read_detection(
 /// (`getPrincipalAddresses`).
 pub fn principal_addresses(matched: Option<&MatchedEvents>) -> Vec<String> {
     let mut addresses: Vec<String> = Vec::new();
-    for event in matched.map(|matched| matched.events.as_slice()).unwrap_or_default() {
+    for event in matched
+        .map(|matched| matched.events.as_slice())
+        .unwrap_or_default()
+    {
         let read = event
             .get("principalIp")
             .and_then(Value::as_str)
@@ -577,7 +588,9 @@ pub async fn find_unvouched_forwarding(
     address: &str,
     matched: Option<&MatchedEvents>,
 ) -> Option<UnvouchedForwarding> {
-    let kept = matched.map(|matched| matched.events.as_slice()).unwrap_or_default();
+    let kept = matched
+        .map(|matched| matched.events.as_slice())
+        .unwrap_or_default();
     if kept.is_empty() {
         return Some(UnvouchedForwarding { hop: String::new() });
     }
@@ -749,15 +762,10 @@ pub async fn check_block(
         });
     };
     let reach = reach_of(Some(read.indicator_type.as_str()), None);
-    let covering = find_covering_block_row(
-        &deps.service,
-        &project_id.to_string(),
-        &read,
-        reach,
-        now,
-    )
-    .await
-    .map_err(|error| error.to_string())?;
+    let covering =
+        find_covering_block_row(&deps.service, &project_id.to_string(), &read, reach, now)
+            .await
+            .map_err(|error| error.to_string())?;
     let protection = match read.block.as_ref() {
         Some(block) => protected.find_protection(project_id, block).await,
         None => protected.find_indicator_protection(project_id, &read).await,
@@ -913,7 +921,10 @@ pub async fn count_blocks_this_hour(
     now: DateTime<Utc>,
 ) -> Result<i64, String> {
     let since = now - Duration::milliseconds(LIMIT_WINDOW_IN_MS);
-    let acted: Vec<String> = ACTED_OUTCOMES.iter().map(|outcome| (*outcome).to_string()).collect();
+    let acted: Vec<String> = ACTED_OUTCOMES
+        .iter()
+        .map(|outcome| (*outcome).to_string())
+        .collect();
     let live: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(*) FROM "SecurityAutomaticResponseAction"
            WHERE "projectId" = $1 AND "isTrialRun" = FALSE AND "outcome" = ANY($2)
@@ -1016,7 +1027,10 @@ async fn page_at_limit(
         &[MarkdownArg::Text(policy_name), MarkdownArg::Markdown(&address)],
     );
     let description = FeedMarkdown::join(
-        &[MarkdownArg::Markdown(&first), MarkdownArg::Markdown(&second)],
+        &[
+            MarkdownArg::Markdown(&first),
+            MarkdownArg::Markdown(&second),
+        ],
         "\n\n",
     );
     Ok(owners::page(
@@ -1086,7 +1100,10 @@ impl Deciding<'_> {
         let table = find_table("SecurityAutomaticResponseAction")
             .ok_or("Unknown table: SecurityAutomaticResponseAction")?;
         let mut data = PgRow::new();
-        data.insert("projectId".to_string(), json!(self.job.project_id.to_string()));
+        data.insert(
+            "projectId".to_string(),
+            json!(self.job.project_id.to_string()),
+        );
         data.insert(
             "securityAutomaticResponsePolicyId".to_string(),
             json!(self.policy.id.to_string()),
@@ -1095,7 +1112,10 @@ impl Deciding<'_> {
             "policyName".to_string(),
             json!(self.policy_name.chars().take(100).collect::<String>()),
         );
-        data.insert("securityCaseId".to_string(), json!(self.case_id.to_string()));
+        data.insert(
+            "securityCaseId".to_string(),
+            json!(self.case_id.to_string()),
+        );
         data.insert("value".to_string(), json!(self.address));
         data.insert("outcome".to_string(), json!(record.outcome.as_str()));
         data.insert("isTrialRun".to_string(), json!(self.is_trial_run));
@@ -1179,7 +1199,14 @@ impl Deciding<'_> {
             })
             .await?;
         let line = spared_markdown(&self.address, &self.policy_name, &detail, self.is_trial_run);
-        write_timeline(self.with.deps, self.job.project_id, self.case_id, &line, GRAY_500).await;
+        write_timeline(
+            self.with.deps,
+            self.job.project_id,
+            self.case_id,
+            &line,
+            GRAY_500,
+        )
+        .await;
         Ok(Decision {
             detail: Some(detail),
             action_id: Some(action_id),
@@ -1330,7 +1357,10 @@ async fn decide_locked(with: &DecideDeps<'_>, job: &DecideJob) -> Result<Option<
     match signed_in {
         SignedInCheck::SignedIn(users) => {
             return deciding
-                .spare(Outcome::SparedSignedIn, describe_signed_in(&address, &users))
+                .spare(
+                    Outcome::SparedSignedIn,
+                    describe_signed_in(&address, &users),
+                )
                 .await
                 .map(Some)
         }
@@ -1462,7 +1492,10 @@ async fn decide_locked(with: &DecideDeps<'_>, job: &DecideJob) -> Result<Option<
     match started {
         Ok(run_id) => {
             let mut data = PgRow::new();
-            data.insert("securityPlaybookRunId".to_string(), json!(run_id.to_string()));
+            data.insert(
+                "securityPlaybookRunId".to_string(),
+                json!(run_id.to_string()),
+            );
             deciding.update_action(action_id, data).await?;
             Ok(Some(Decision {
                 action_id: Some(action_id),
@@ -1522,7 +1555,10 @@ mod tests {
                 "oneuptime.request.client_address_trust".to_string(),
                 json!(trust),
             );
-            map.insert("oneuptime.request.forwarded_by".to_string(), json!(forwarded_by));
+            map.insert(
+                "oneuptime.request.forwarded_by".to_string(),
+                json!(forwarded_by),
+            );
             map
         };
         let listed = to_trusted_proxies("10.0.0.5");
@@ -1540,18 +1576,32 @@ mod tests {
             read_unvouched_forwarding(&attributes("trusted-proxy", ""), &listed),
             Some(UnvouchedForwarding { hop: String::new() })
         );
-        assert_eq!(read_unvouched_forwarding(&attributes("peer", ""), &listed), None);
-        assert!(describe_unvouched("35.205.11.131", &UnvouchedForwarding { hop: "10.0.0.9".to_string() })
-            .starts_with("35.205.11.131 came through 10.0.0.9, a private address you haven't listed as a proxy."));
+        assert_eq!(
+            read_unvouched_forwarding(&attributes("peer", ""), &listed),
+            None
+        );
+        assert!(describe_unvouched(
+            "35.205.11.131",
+            &UnvouchedForwarding {
+                hop: "10.0.0.9".to_string()
+            }
+        )
+        .starts_with(
+            "35.205.11.131 came through 10.0.0.9, a private address you haven't listed as a proxy."
+        ));
     }
 
     #[test]
     fn a_policys_step_blocks_for_the_ladders_length_with_nobodys_approval() {
         let now = Utc::now();
         let user = Uuid::new_v4();
-        let step = automatic_response_step("Challenge", BlockDuration::OneDay, Some(user), None, now);
+        let step =
+            automatic_response_step("Challenge", BlockDuration::OneDay, Some(user), None, now);
         assert_eq!(step["action"], "Block Address");
-        assert_eq!(step["config"], json!({ "blockAction": "Challenge", "duration": "OneDay" }));
+        assert_eq!(
+            step["config"],
+            json!({ "blockAction": "Challenge", "duration": "OneDay" })
+        );
         assert_eq!(step["requiresApproval"], false);
         assert_eq!(step["approvalTurnedOff"]["byUserId"], user.to_string());
         assert_eq!(

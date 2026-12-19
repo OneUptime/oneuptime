@@ -6,8 +6,8 @@
 
 use crate::automatic_response::run_decision;
 use crate::playbook::engine::{execute_run, recover_runs, RECOVER_RUNS_JOB, RUN_PLAYBOOK_JOB};
-use ou_domain_platform::security_automatic_response::decide::DECIDE_JOB;
 use async_trait::async_trait;
+use ou_domain_platform::security_automatic_response::decide::DECIDE_JOB;
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::ExecutorDeps;

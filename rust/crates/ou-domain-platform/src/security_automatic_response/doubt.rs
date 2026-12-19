@@ -76,7 +76,10 @@ impl BlockAction {
 ///
 /// The policies' actions cannot be read.
 pub async fn lift_on_doubt(deps: &ExecutorDeps, now: DateTime<Utc>) -> Result<u64, String> {
-    let acted: Vec<String> = ACTED_OUTCOMES.iter().map(|outcome| (*outcome).to_string()).collect();
+    let acted: Vec<String> = ACTED_OUTCOMES
+        .iter()
+        .map(|outcome| (*outcome).to_string())
+        .collect();
     let rows = sqlx::query(
         r#"SELECT "_id", "projectId", "securityCaseId", "policyName", "value", "isTrialRun",
                   "duration", "blockedAt", "createdAt", "securityBlockId"
@@ -100,7 +103,9 @@ pub async fn lift_on_doubt(deps: &ExecutorDeps, now: DateTime<Utc>) -> Result<u6
                 project_id: row.try_get("projectId")?,
                 case_id: row.try_get("securityCaseId")?,
                 policy_name: row.try_get("policyName")?,
-                value: row.try_get::<Option<String>, _>("value")?.unwrap_or_default(),
+                value: row
+                    .try_get::<Option<String>, _>("value")?
+                    .unwrap_or_default(),
                 is_trial_run: row.try_get("isTrialRun")?,
                 duration: row.try_get("duration")?,
                 blocked_at: row.try_get("blockedAt")?,
@@ -119,7 +124,10 @@ pub async fn lift_on_doubt(deps: &ExecutorDeps, now: DateTime<Utc>) -> Result<u6
         {
             continue;
         }
-        by_project.entry(action.project_id).or_default().push(action);
+        by_project
+            .entry(action.project_id)
+            .or_default()
+            .push(action);
     }
     let mut lifted = 0;
     for (project_id, actions) in by_project {
@@ -265,7 +273,12 @@ async fn record_doubt(
     }
     let address = FeedMarkdown::code(&action.value);
     let first = FeedMarkdown::template(
-        &["The ", " policy blocked ", ", and a signed-in user was seen from it since: ", "."],
+        &[
+            "The ",
+            " policy blocked ",
+            ", and a signed-in user was seen from it since: ",
+            ".",
+        ],
         &[
             MarkdownArg::Text(policy_name),
             MarkdownArg::Markdown(&address),
@@ -277,7 +290,10 @@ async fn record_doubt(
         &[],
     );
     let message = FeedMarkdown::join(
-        &[MarkdownArg::Markdown(&first), MarkdownArg::Markdown(&second)],
+        &[
+            MarkdownArg::Markdown(&first),
+            MarkdownArg::Markdown(&second),
+        ],
         "\n\n",
     );
     let subject_name = action

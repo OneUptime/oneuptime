@@ -89,7 +89,10 @@ pub fn is_offence(block: &OffenderBlock) -> bool {
 pub fn next_duration(first: BlockDuration, offence_count: usize) -> BlockDuration {
     let start = LADDER.iter().position(|rung| *rung == first).unwrap_or(0);
     let rung = start.saturating_add(offence_count).min(LADDER.len() - 1);
-    LADDER.get(rung).copied().unwrap_or(BlockDuration::SevenDays)
+    LADDER
+        .get(rung)
+        .copied()
+        .unwrap_or(BlockDuration::SevenDays)
 }
 
 /// Which rung a length is, from 1; 0 off the ladder (`getSecurityRepeatOffenderRung`).
@@ -221,7 +224,9 @@ async fn read_blocks(
             let action: Option<String> = row.try_get("action")?;
             Ok(OffenderBlock {
                 security_block_id: row.try_get::<Uuid, _>("_id")?.to_string(),
-                value: row.try_get::<Option<String>, _>("value")?.unwrap_or_default(),
+                value: row
+                    .try_get::<Option<String>, _>("value")?
+                    .unwrap_or_default(),
                 action: if action.as_deref() == Some(ACTION_CHALLENGE) {
                     ACTION_CHALLENGE
                 } else {
@@ -362,13 +367,31 @@ mod tests {
 
     #[test]
     fn each_offence_climbs_a_rung_from_the_policys_first_length_to_seven_days_at_most() {
-        assert_eq!(next_duration(BlockDuration::OneHour, 0), BlockDuration::OneHour);
-        assert_eq!(next_duration(BlockDuration::OneHour, 1), BlockDuration::OneDay);
-        assert_eq!(next_duration(BlockDuration::OneHour, 2), BlockDuration::SevenDays);
-        assert_eq!(next_duration(BlockDuration::OneHour, 9), BlockDuration::SevenDays);
-        assert_eq!(next_duration(BlockDuration::OneDay, 1), BlockDuration::SevenDays);
+        assert_eq!(
+            next_duration(BlockDuration::OneHour, 0),
+            BlockDuration::OneHour
+        );
+        assert_eq!(
+            next_duration(BlockDuration::OneHour, 1),
+            BlockDuration::OneDay
+        );
+        assert_eq!(
+            next_duration(BlockDuration::OneHour, 2),
+            BlockDuration::SevenDays
+        );
+        assert_eq!(
+            next_duration(BlockDuration::OneHour, 9),
+            BlockDuration::SevenDays
+        );
+        assert_eq!(
+            next_duration(BlockDuration::OneDay, 1),
+            BlockDuration::SevenDays
+        );
         // A first length off the ladder starts at its foot.
-        assert_eq!(next_duration(BlockDuration::ThirtyDays, 0), BlockDuration::OneHour);
+        assert_eq!(
+            next_duration(BlockDuration::ThirtyDays, 0),
+            BlockDuration::OneHour
+        );
         assert_eq!(suggested_duration(0), BlockDuration::OneDay);
         assert_eq!(suggested_duration(1), BlockDuration::OneDay);
         assert_eq!(suggested_duration(2), BlockDuration::SevenDays);

@@ -132,10 +132,18 @@ async fn try_page(
         "statusMessage".to_string(),
         json!("Paged directly by an automatic response policy."),
     );
-    run.insert("userNotificationEventType".to_string(), json!(ALERT_CREATED));
+    run.insert(
+        "userNotificationEventType".to_string(),
+        json!(ALERT_CREATED),
+    );
     run.insert("triggeredByAlertId".to_string(), json!(alert_id));
     let run = service
-        .create(table("OnCallDutyPolicyExecutionLog")?, run, &root, Vec::new())
+        .create(
+            table("OnCallDutyPolicyExecutionLog")?,
+            run,
+            &root,
+            Vec::new(),
+        )
         .await
         .map_err(|error| error.to_string())?;
     let run_id = created_id(&run.record).ok_or("The page was created without an id.")?;
@@ -150,7 +158,10 @@ async fn try_page(
             "statusMessage".to_string(),
             json!("Paged by an automatic response policy."),
         );
-        log.insert("userNotificationEventType".to_string(), json!(ALERT_CREATED));
+        log.insert(
+            "userNotificationEventType".to_string(),
+            json!(ALERT_CREATED),
+        );
         log.insert("triggeredByAlertId".to_string(), json!(alert_id));
         match service
             .create(table("UserOnCallLog")?, log, &root, Vec::new())

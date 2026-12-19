@@ -143,7 +143,10 @@ pub fn blocked_markdown(line: &BlockedLine<'_>) -> MarkdownText {
     let after = match line.seconds_after_first_request {
         Some(seconds) => {
             let time = format_time_after_first_request(seconds);
-            md(&[", ", " after its first request"], &[MarkdownArg::Text(&time)])
+            md(
+                &[", ", " after its first request"],
+                &[MarkdownArg::Text(&time)],
+            )
         }
         None => empty(),
     };
@@ -393,6 +396,14 @@ mod tests {
             limit_markdown("Block", "35.205.11.131", "Scanners", 50, (true, false)).as_str(),
             "⚠️ The Scanners policy did not block `35.205.11.131`: your automatic response policies reached your project's limit of 50 automatic blocks an hour, so they stopped. Your security owners were paged: an attack this large needs a person."
         );
-        assert_eq!(join_names(&["a".to_string(), " ".to_string(), "b".to_string(), "c".to_string()]), "a, b and c");
+        assert_eq!(
+            join_names(&[
+                "a".to_string(),
+                " ".to_string(),
+                "b".to_string(),
+                "c".to_string()
+            ]),
+            "a, b and c"
+        );
     }
 }

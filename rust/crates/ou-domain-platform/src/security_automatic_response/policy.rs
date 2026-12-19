@@ -420,7 +420,10 @@ pub fn was_every_request_turned_away(outcomes: Option<&BTreeMap<String, u64>>) -
 
 /// Whether a policy acts on a detection, and on which address
 /// (`matchSecurityAutomaticResponseDetection`).
-pub fn match_detection(policy: &PolicyMatch, facts: &DetectionFacts<'_>) -> Result<String, Mismatch> {
+pub fn match_detection(
+    policy: &PolicyMatch,
+    facts: &DetectionFacts<'_>,
+) -> Result<String, Mismatch> {
     if facts.is_setup_test {
         return Err(Mismatch::SetupTest);
     }
@@ -435,10 +438,11 @@ pub fn match_detection(policy: &PolicyMatch, facts: &DetectionFacts<'_>) -> Resu
     let names_detections =
         !policy.mitre_techniques.is_empty() || !policy.detection_rule_ids.is_empty();
     if names_detections {
-        let is_its_detection = does_technique_match(&policy.mitre_techniques, facts.mitre_techniques)
-            || facts
-                .detection_rule_id
-                .is_some_and(|rule| policy.detection_rule_ids.iter().any(|id| id == rule));
+        let is_its_detection =
+            does_technique_match(&policy.mitre_techniques, facts.mitre_techniques)
+                || facts
+                    .detection_rule_id
+                    .is_some_and(|rule| policy.detection_rule_ids.iter().any(|id| id == rule));
         if !is_its_detection {
             return Err(Mismatch::NotItsDetection);
         }
@@ -484,7 +488,8 @@ mod tests {
 
     #[test]
     fn a_policy_acts_only_on_a_public_address_its_detection_is_about() {
-        let guessing = ready_policy("PasswordGuessing").unwrap_or_else(|| read_definition(None, None, None, None, None));
+        let guessing = ready_policy("PasswordGuessing")
+            .unwrap_or_else(|| read_definition(None, None, None, None, None));
         let techniques = vec!["T1110.003".to_string()];
         assert_eq!(
             match_detection(&guessing.matches, &facts("35.205.11.131", &techniques)),
@@ -517,12 +522,16 @@ mod tests {
         );
         let mut test = facts("35.205.11.131", &techniques);
         test.is_setup_test = true;
-        assert_eq!(match_detection(&guessing.matches, &test), Err(Mismatch::SetupTest));
+        assert_eq!(
+            match_detection(&guessing.matches, &test),
+            Err(Mismatch::SetupTest)
+        );
     }
 
     #[test]
     fn scanners_act_only_while_every_request_was_turned_away() {
-        let scanners = ready_policy("Scanners").unwrap_or_else(|| read_definition(None, None, None, None, None));
+        let scanners = ready_policy("Scanners")
+            .unwrap_or_else(|| read_definition(None, None, None, None, None));
         let techniques = vec!["T1595.002".to_string()];
         let mut seen = facts("35.205.11.131", &techniques);
         assert_eq!(
@@ -532,10 +541,8 @@ mod tests {
         let rejected = BTreeMap::from([("Rejected".to_string(), 12)]);
         seen.outcomes = Some(&rejected);
         assert!(match_detection(&scanners.matches, &seen).is_ok());
-        let through = BTreeMap::from([
-            ("Rejected".to_string(), 12),
-            ("Reached App".to_string(), 1),
-        ]);
+        let through =
+            BTreeMap::from([("Rejected".to_string(), 12), ("Reached App".to_string(), 1)]);
         seen.outcomes = Some(&through);
         assert_eq!(
             match_detection(&scanners.matches, &seen),
@@ -551,13 +558,17 @@ mod tests {
 
     #[test]
     fn known_bad_addresses_wait_for_threat_intel() {
-        let known_bad = ready_policy("KnownBadAddresses").unwrap_or_else(|| read_definition(None, None, None, None, None));
+        let known_bad = ready_policy("KnownBadAddresses")
+            .unwrap_or_else(|| read_definition(None, None, None, None, None));
         let none: Vec<String> = Vec::new();
         let mut seen = facts("35.205.11.131", &none);
         // Still to be read: no policy is held back by it yet.
         assert!(match_detection(&known_bad.matches, &seen).is_ok());
         seen.is_threat_intel_listed = Some(false);
-        assert_eq!(match_detection(&known_bad.matches, &seen), Err(Mismatch::NotListed));
+        assert_eq!(
+            match_detection(&known_bad.matches, &seen),
+            Err(Mismatch::NotListed)
+        );
         seen.is_threat_intel_listed = Some(true);
         assert!(match_detection(&known_bad.matches, &seen).is_ok());
     }
@@ -569,7 +580,9 @@ mod tests {
             Some("  Mine "),
             Some("Challenge"),
             Some("ThirtyDays"),
-            Some(&json!({ "detectionRuleIds": ["rule-1", "rule-1"], "mitreTechniques": ["t1110", "bad"] })),
+            Some(
+                &json!({ "detectionRuleIds": ["rule-1", "rule-1"], "mitreTechniques": ["t1110", "bad"] }),
+            ),
         );
         assert_eq!(own.name, "Mine");
         assert_eq!(own.block_action, ACTION_CHALLENGE);
@@ -577,7 +590,13 @@ mod tests {
         assert_eq!(own.duration, BlockDuration::OneHour);
         assert_eq!(own.matches.mitre_techniques, ["T1110"]);
         assert_eq!(own.matches.detection_rule_ids, ["rule-1"]);
-        let ready = read_definition(Some("KnownBadAddresses"), Some("Renamed"), Some("Challenge"), Some("OneHour"), None);
+        let ready = read_definition(
+            Some("KnownBadAddresses"),
+            Some("Renamed"),
+            Some("Challenge"),
+            Some("OneHour"),
+            None,
+        );
         assert_eq!(ready.name, "Known-Bad Addresses");
         assert_eq!(ready.duration, BlockDuration::OneDay);
         assert_eq!(ready.block_action, ACTION_BLOCK);
