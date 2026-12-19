@@ -78,7 +78,7 @@ struct Keys {
 }
 
 /// The MCP server's backend, whose routes are `route`. Nothing here reads PostgreSQL.
-fn backend(route: Arc<Route>) -> TestResult<(PgMcpBackend, Keys)> {
+fn backend_on(route: Arc<Route>) -> TestResult<(PgMcpBackend, Keys)> {
     let resolver = Arc::new(InMemoryAuthResolver::new("pull-request-tools-signing-key"));
     resolver.add_project(ProjectAuthState {
         project_id: PROJECT.to_string(),
@@ -208,7 +208,7 @@ async fn the_watch_registers_the_pull_request_through_its_route_as_the_caller() 
             "mergeCommitSha": "",
         }),
     );
-    let (backend, keys) = backend(Arc::clone(&route))?;
+    let (backend, keys) = backend_on(Arc::clone(&route))?;
     let arguments = json!({
         "pullRequestUrl": PULL_REQUEST_URL,
         "checkType": "Exception",
@@ -278,7 +278,7 @@ async fn the_verdict_is_read_through_its_route_by_a_read_only_key() -> TestResul
             "isFinal": true,
         }),
     );
-    let (backend, keys) = backend(Arc::clone(&route))?;
+    let (backend, keys) = backend_on(Arc::clone(&route))?;
     let arguments = json!({ "pullRequestId": PULL_REQUEST });
     let answer = call(
         &backend,
@@ -327,7 +327,7 @@ async fn the_verdict_is_read_through_its_route_by_a_read_only_key() -> TestResul
 async fn what_the_route_refuses_the_tool_refuses_in_its_words() -> TestResult {
     let words = "A pull request URL, or a code repository and a pull request number, is required.";
     let route = Route::answering(400, json!({ "message": words }));
-    let (backend, keys) = backend(Arc::clone(&route))?;
+    let (backend, keys) = backend_on(Arc::clone(&route))?;
     let failure = match call(
         &backend,
         WATCH_PULL_REQUEST_IN_PRODUCTION_TOOL_NAME,
@@ -346,7 +346,7 @@ async fn what_the_route_refuses_the_tool_refuses_in_its_words() -> TestResult {
     // A refused permission (OneUptime's 422) is told as a 403.
     let words = "You do not have permission to read this pull request.";
     let route = Route::answering(422, json!({ "message": words }));
-    let (backend, keys) = backend(Arc::clone(&route))?;
+    let (backend, keys) = backend_on(Arc::clone(&route))?;
     let failure = match call(
         &backend,
         GET_PULL_REQUEST_PRODUCTION_VERDICT_TOOL_NAME,
@@ -366,7 +366,7 @@ async fn what_the_route_refuses_the_tool_refuses_in_its_words() -> TestResult {
 #[tokio::test]
 async fn what_the_caller_may_not_ask_is_refused_before_anything_is_sent() -> TestResult {
     let route = Route::answering(200, json!({}));
-    let (backend, keys) = backend(Arc::clone(&route))?;
+    let (backend, keys) = backend_on(Arc::clone(&route))?;
 
     // A read-only key reads verdicts, but does not change what OneUptime follows.
     let failure = match call(
