@@ -1776,13 +1776,11 @@ struct VercelSsoQuery {
     resource_id: Option<String>,
 }
 
-/// Sign-in from Vercel (`VercelSignIn.ts`). Who is signing in is what Vercel's ID
-/// token says - the person, their verified email address, their role - once the
-/// one-time code is exchanged for it and its signature checked
-/// (`VercelMarketplaceAPI.exchangeSsoCode`, `VercelMarketplaceAuth.verifyToken`).
-/// Neither is ported (#15042), so no code is taken and nobody is signed in: every
-/// sign-in is told so ([`vercel_sign_in_not_served`]), and nothing the request says
-/// of itself (an email "verified", a second factor) is read.
+/// Sign-in from Vercel on the in-memory module, which has no accounts or sessions to sign
+/// anybody in with: no code is taken and nobody is signed in, every sign-in is told so
+/// ([`vercel_sign_in_not_served`]), and nothing the request says of itself (an email
+/// "verified", a second factor) is read. The server's module signs people in
+/// (`crate::vercel_marketplace_sign_in`).
 async fn vercel_sso_handler(
     State(state): State<Arc<CloudMarketplaceState>>,
     Query(q): Query<VercelSsoQuery>,
@@ -1799,8 +1797,7 @@ async fn vercel_sso_handler(
     vercel_sign_in_not_served()
 }
 
-/// What Open in OneUptime (`GET /identity/vercel/sso`) answers until signing in from
-/// Vercel is ported (#15042, `ou_app::not_ported::NOT_PORTED_ROUTES`).
+/// What the in-memory module's Open in OneUptime (`GET /identity/vercel/sso`) answers.
 pub const VERCEL_SIGN_IN_NOT_SERVED: &str =
     "Signing in from Vercel is not served by this OneUptime server yet.";
 

@@ -21,6 +21,7 @@ pub mod azure_change;
 pub mod gcp;
 pub mod gcp_change;
 pub mod http;
+pub mod posture;
 pub mod run;
 pub mod settings;
 pub mod xml;
@@ -67,7 +68,7 @@ fn sentence(text: &str) -> String {
 }
 
 /// The account the agent serves: its identity (Azure lowercased) (`accountId`).
-fn account_id(config: &ResourceAiConfig, provider: CloudProvider) -> String {
+pub(crate) fn account_id(config: &ResourceAiConfig, provider: CloudProvider) -> String {
     let identity = config.resource_identifier.trim();
     if provider == CloudProvider::Azure {
         identity.to_lowercase()
@@ -318,13 +319,35 @@ pub fn own_targets(provider: CloudProvider, account_id: &str) -> Vec<String> {
 }
 
 /// What the agent never changes (`getProtectedTargets`): everything its setup command created,
-/// and its own Container App and write identity where it runs on Azure.
+/// under every name the account goes by, and its own service as a look found it where it runs
+/// (its ECS service, its Cloud Run service, its Container App and write identity on Azure).
 pub fn protected_targets(config: &ResourceAiConfig, env: &EnvSource) -> Vec<String> {
     let Some(provider) = config.resource_type.and_then(CloudProvider::of) else {
         return Vec::new();
     };
     let account = account_id(config, provider);
-    let mut detected: Vec<String> = Vec::new();
+    let mut accounts: Vec<String> = vec![account.clone()];
+    if provider == CloudProvider::Gcp {
+        accounts.extend(posture::known_gcp_projects(&account, env));
+    }
+    let mut own: Vec<Vec<String>> = Vec::new();
+    for (index, name) in accounts.iter().enumerate() {
+        if !name.is_empty() && !accounts[..index].contains(name) {
+            own.push(own_targets(provider, name));
+        }
+    }
+    if own.is_empty() {
+        own.push(own_targets(provider, ""));
+    }
+    let mut detected: Vec<String> = posture::detected_targets(
+        provider,
+        if provider == CloudProvider::Aws {
+            ""
+        } else {
+            &account
+        },
+        env,
+    );
     if provider == CloudProvider::Azure {
         let app = env
             .get("CONTAINER_APP_NAME")
@@ -351,7 +374,9 @@ pub fn protected_targets(config: &ResourceAiConfig, env: &EnvSource) -> Vec<Stri
             }
         }
     }
-    merge_targets(&[&own_targets(provider, &account), &detected])
+    let mut lists: Vec<&[String]> = own.iter().map(Vec::as_slice).collect();
+    lists.push(&detected);
+    merge_targets(&lists)
 }
 
 /// A refusal says ", so nothing was changed" when it stops a change; a dry run's answer says
@@ -597,7 +622,7 @@ fn common_whoami_lines(config: &ResourceAiConfig, settings: &CloudAgentSettings)
 }
 
 /// The runtime a command runs with: the transport, the clock and the agent's User-Agent.
-fn runtime_of(config: &ResourceAiConfig, transport: CloudTransport) -> CloudRuntime {
+pub(crate) fn runtime_of(config: &ResourceAiConfig, transport: CloudTransport) -> CloudRuntime {
     let version = config.agent_version.trim();
     CloudRuntime {
         transport,

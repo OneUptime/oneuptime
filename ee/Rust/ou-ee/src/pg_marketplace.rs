@@ -16,7 +16,6 @@ use crate::cloud_marketplace_usage::{
     effective_status, purchase_of, report_unreleased, select_purchases,
     set_marketplace_billing_status, CloudMarketplaceBilling,
 };
-use crate::marketplace::vercel_sign_in_not_served;
 use crate::marketplace::{
     claim_key, constant_time_secret_eq, is_foreign_page_request, posted_token,
     redirect_with_claim_cookie, refused_arrival, CloudMarketplaceKind, MarketplacePurchaseResolver,
@@ -31,7 +30,6 @@ use crate::marketplace_clients::{
 };
 use crate::pg_billing::{subscription_plans_from_env, PgBillingStore, PgPayAsYouGoService};
 use crate::server::{is_billing_enabled, stripe_client};
-use crate::vercel_marketplace_provider::VercelClient;
 use async_trait::async_trait;
 use aws_lc_rs::digest;
 use axum::body::Bytes;
@@ -932,8 +930,6 @@ pub struct PgCloudMarketplaceState {
     pub gcp_oidc_jwks_url: String,
     /// Optional Google Cloud Marketplace provider ID (`GOOGLE_CLOUD_MARKETPLACE_PROVIDER_ID`).
     pub gcp_provider_id: Option<String>,
-    /// The Vercel integration's credentials, on a server that sells through Vercel.
-    pub vercel_client: Option<VercelClient>,
     /// Shared RS256 OIDC JWKS verifier.
     pub oidc_verifier: Arc<OidcJwtVerifier>,
     /// Buyer marketplace token resolver (production HTTP clients by default).
@@ -1018,7 +1014,6 @@ impl PgCloudMarketplaceState {
                 .get_non_empty("GOOGLE_CLOUD_MARKETPLACE_OIDC_JWKS_URL")
                 .unwrap_or_else(|| GOOGLE_OIDC_JWKS_URL.to_string()),
             gcp_provider_id: env.get_non_empty("GOOGLE_CLOUD_MARKETPLACE_PROVIDER_ID"),
-            vercel_client: VercelClient::from_env(env),
             oidc_verifier,
             purchase_resolver,
             adapters: Arc::new(CloudMarketplaceAdapters::from_settings(
@@ -1084,13 +1079,6 @@ pub fn build_pg_cloud_marketplace_api_router(
         .route("/marketplace/usage", get(pg_project_usage_handler))
         .with_state(state);
     with_callers(router, auth)
-}
-
-/// Builds the PostgreSQL-backed Cloud Marketplace `/identity` router (Vercel SSO).
-pub fn build_pg_cloud_marketplace_identity_router(state: Arc<PgCloudMarketplaceState>) -> Router {
-    Router::new()
-        .route("/vercel/sso", get(pg_vercel_sso_handler))
-        .with_state(state)
 }
 
 fn db_error(err: String) -> Response {
@@ -1932,30 +1920,6 @@ async fn pg_project_usage_handler(
         .await
         .map_err(db_error)?;
     Ok((StatusCode::OK, Json(usage)).into_response())
-}
-
-#[derive(Deserialize)]
-struct PgVercelSsoQuery {
-    mode: Option<String>,
-    code: Option<String>,
-    state: Option<String>,
-}
-
-async fn pg_vercel_sso_handler(
-    State(state): State<Arc<PgCloudMarketplaceState>>,
-    Query(q): Query<PgVercelSsoQuery>,
-) -> Response {
-    if state.vercel_client.is_none() {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    if q.mode.as_deref() != Some("sso")
-        || q.code.as_deref().is_none_or(|c| c.trim().is_empty())
-        || q.state.as_deref().is_none_or(|s| s.trim().is_empty())
-    {
-        return StatusCode::BAD_REQUEST.into_response();
-    }
-    // Not ported (#15042): nobody is signed in, and is told so.
-    vercel_sign_in_not_served()
 }
 
 /// A project billed through a marketplace, as it is made (`MarketplacePurchaseClaim.createProject`).

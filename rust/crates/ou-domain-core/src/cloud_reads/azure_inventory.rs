@@ -40,6 +40,8 @@ const RESOURCE_GRAPH_MAX_PAGES: usize = 20;
 const SUBSCRIPTIONS_API_VERSION: &str = "2022-12-01";
 /// Pages of the subscriptions' listing at most.
 const SUBSCRIPTIONS_MAX_PAGES: usize = 50;
+/// The most pages of a subscription's Activity Log one read reads (`MAX_LIST_PAGES`).
+const ACTIVITY_LOG_MAX_PAGES: usize = 50;
 /// The most subscriptions read (`AZURE_MAX_SUBSCRIPTIONS`).
 const MAX_SUBSCRIPTIONS: usize = 50;
 const PROVIDER_TITLE: &str = "Azure";
@@ -1177,7 +1179,7 @@ pub fn keep_resources_without_metrics(
 // ---------------------------------------------------------------------------------------------
 
 /// What an Azure listing is read with.
-struct Arm<'a> {
+pub(super) struct Arm<'a> {
     clouds: &'a Clouds,
     management: String,
     token: String,
@@ -1202,7 +1204,95 @@ pub fn is_budget_spent(error: &CloudError) -> bool {
     error.status.is_none() && error.message == BUDGET_SPENT
 }
 
-impl Arm<'_> {
+impl<'a> Arm<'a> {
+    /// Signed in to Resource Manager with the connection's app.
+    pub(super) async fn signed_in(
+        clouds: &'a Clouds,
+        settings: &ConnectionSettings,
+        budget: &'a ReadBudget,
+    ) -> Result<Arm<'a>, CloudError> {
+        let us_government = settings.config_text("cloud").eq_ignore_ascii_case("usgov");
+        let token = sign_in(clouds, settings, us_government).await?;
+        Ok(Arm {
+            clouds,
+            management: clouds.endpoints.azure_management(us_government),
+            token,
+            secret: settings.secret_text("clientSecret"),
+            budget,
+        })
+    }
+
+    /// The subscriptions a read reads (`getSubscriptions`): the ones the connection names, or
+    /// every one the app may read that is not disabled or deleted.
+    pub(super) async fn subscriptions(
+        &self,
+        settings: &ConnectionSettings,
+    ) -> Result<Vec<String>, CloudError> {
+        let named = split_list(&settings.config_text("subscriptionIds"));
+        if !named.is_empty() {
+            return Ok(named);
+        }
+        Ok(self
+            .list_subscriptions()
+            .await?
+            .into_iter()
+            .filter(|(_, _, state)| {
+                let state = state.to_lowercase();
+                state != "disabled" && state != "deleted"
+            })
+            .map(|(id, _, _)| id)
+            .collect())
+    }
+
+    /// A subscription's Activity Log between `start` and `end`, every page to Azure's last or
+    /// fifty (`listActivityLog`, `listPagedWithEnd`): the events, and whether every page was read.
+    pub(super) async fn list_activity_log(
+        &self,
+        subscription_id: &str,
+        start: &str,
+        end: &str,
+    ) -> Result<(Vec<Value>, bool), CloudError> {
+        if !is_guid(trim_js(subscription_id)) {
+            return Err(CloudError::settings(
+                "Subscription ID must be a GUID such as 00000000-0000-0000-0000-000000000000.",
+            ));
+        }
+        let encode = |text: &str| {
+            percent_encoding::utf8_percent_encode(text, crate::cloud_savings::cloud::URI_COMPONENT)
+                .to_string()
+        };
+        let filter = format!("eventTimestamp ge '{start}' and eventTimestamp le '{end}'");
+        let first = format!(
+            "{}/subscriptions/{}/providers/Microsoft.Insights/eventtypes/management/values?api-version={}&%24filter={}&%24select={}",
+            self.management,
+            encode(trim_js(subscription_id)),
+            super::azure_changes::AZURE_ACTIVITY_LOG_API_VERSION,
+            encode(&filter),
+            encode(super::azure_changes::ACTIVITY_LOG_FIELDS),
+        );
+        let management_host = reqwest::Url::parse(&first)
+            .ok()
+            .and_then(|url| url.host_str().map(str::to_string));
+        let mut items = Vec::new();
+        let mut url = first;
+        for _ in 0..ACTIVITY_LOG_MAX_PAGES {
+            let answer = self.send(&url, None, "activity log request").await?;
+            items.extend(as_list(answer.get("value")).iter().cloned());
+            let next = as_trimmed(answer.get("nextLink"));
+            if next.is_empty() || next == url {
+                return Ok((items, true));
+            }
+            let next_host = reqwest::Url::parse(&next)
+                .ok()
+                .and_then(|next| next.host_str().map(str::to_string));
+            if next_host.is_none() || next_host != management_host {
+                return Ok((items, true));
+            }
+            url = next;
+        }
+        Ok((items, false))
+    }
+
     /// One call on the management host, signed in as the app, from the listing's budget, sent
     /// again while Azure answers "not now" (`withCloudRetries`).
     async fn send(&self, url: &str, body: Option<&Value>, step: &str) -> Result<Value, CloudError> {

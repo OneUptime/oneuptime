@@ -256,7 +256,8 @@ pub fn evaluate_resource_argv(
         | AiResourceType::GoogleCloudProject => {
             ou_resource_policy::evaluate_argv(resource_type, argv)
         }
-        AiResourceType::OpenStackCloud => crate::openstack_ai::evaluate_openstack_argv(argv),
+        // Node's closed list of reads and ten changes (ou_resource_policy::openstack).
+        AiResourceType::OpenStackCloud => ou_resource_policy::evaluate_argv(resource_type, argv),
         // Node's XCP-ng AI agent ran only `xo-cli rest get <path>` and `xo-cli rest post
         // <collection>/<uuid>/actions/<action>` as its policy read them (XcpNgCommandPolicy), on
         // paths it built itself; that policy and executor are not in this build, so every command
@@ -889,21 +890,7 @@ pub fn fixes_need_a_second_opt_in(resource_type: AiResourceType) -> bool {
 /// Why an entry of the write or protected targets means nothing to this type's tool, or `None`
 /// (`describeTargetEntryProblem`).
 pub fn describe_target_entry_problem(resource_type: AiResourceType, entry: &str) -> Option<String> {
-    match resource_type {
-        AiResourceType::OpenStackCloud => {
-            crate::openstack_ai::describe_openstack_target_entry_problem(entry)
-        }
-        other => ou_resource_policy::describe_target_entry_problem(other, entry),
-    }
-}
-
-/// A word shown inside a message, cut so a huge entry cannot flood it (`shorten`).
-pub(crate) fn shorten(text: &str) -> String {
-    if text.encode_utf16().count() > 80 {
-        format!("{}...", utf16_prefix(text, 77))
-    } else {
-        text.to_string()
-    }
+    ou_resource_policy::describe_target_entry_problem(resource_type, entry)
 }
 
 /// What an agent of this kind still needs before it may write, each in words an operator can act
@@ -1030,14 +1017,6 @@ impl PrepareGuard {
                 &config.write_targets,
                 protected_targets,
                 resource_type,
-            );
-        }
-        if resource_type == AiResourceType::OpenStackCloud {
-            return crate::openstack_ai::get_openstack_write_scope_refusal(
-                result,
-                config.allow_writes,
-                &config.write_targets,
-                protected_targets,
             );
         }
         get_write_scope_refusal(
@@ -3043,7 +3022,7 @@ async fn run_resource_ai_loop(
     ]);
     // What the executor sees of its resource: once before the agent registers, then every
     // minute on a task of its own, so no heartbeat and no command waits for a slow resource.
-    let prober = crate::posture::PostureProber::new(config.resource_type, &ctx.env);
+    let prober = crate::posture::PostureProber::new(&config, &ctx.env);
     prober.refresh().await;
     let mut posture_refresh = tokio::task::JoinSet::new();
     {
@@ -3727,7 +3706,7 @@ mod tests {
                     "server".into(),
                     "reboot".into(),
                     "--soft".into(),
-                    "srv-1".into(),
+                    "358ee736-ba74-40ba-a354-7ead413c5df6".into(),
                 ],
             )
             .tier,
@@ -4120,7 +4099,18 @@ mod tests {
             http: http.clone(),
         };
         let handle = tokio::spawn(async move { collector.run(ctx, rx).await });
-        tokio::time::sleep(Duration::from_millis(250)).await;
+        // Stopped once it registered, beat and ran the job, however loaded the machine is: a
+        // fixed wait was too short for that under load.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        while tokio::time::Instant::now() < deadline {
+            {
+                let snap = state.lock();
+                if snap.registered && snap.heartbeats >= 1 && !snap.results.is_empty() {
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
         let _ = tx.send(true);
         joined(handle).await??;
 
