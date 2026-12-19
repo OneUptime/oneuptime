@@ -163,10 +163,10 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14516,
         "Analyzes each new or reopened issue, proposes owners for a store with none and records what each kind of work did, but proposes no scrub rules for a telemetry issue, weighs no code owners of the file that declares a store when it proposes its owners, and the analysis names no code that declares the store, all of which Node did.",
     ),
-    not_run(
+    partial(
         "DataSecurity:AssessExposure",
         14516,
-        "Assessed a store's exposure; nothing here does.",
+        "Starts a Critical exposure's assessment on its security case, which plain code works out each time it is read, but reads none of the store's own access logs for the window and has OneUptime AI write none of it up, both of which Node did.",
     ),
     not_run(
         "DataSecurity:DecideDataTypes",
