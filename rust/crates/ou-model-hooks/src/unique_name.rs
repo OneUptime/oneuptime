@@ -10,7 +10,7 @@
 use crate::archivable_value_guard::archived_namesake_refusal;
 use crate::archivable_values::ArchivableValueDefinition;
 use crate::js;
-use ou_db_pg::{relation_id, DbError, HookContext, InteractionProps, PgRow, UpdateBy};
+use ou_db_pg::{relation_id, DbError, HookContext, InteractionProps, PgRow, TakenBy, UpdateBy};
 use serde_json::{json, Map, Value};
 
 /// One of the white space characters a run of is one space (`NAME_WHITE_SPACE_CHARACTERS`):
@@ -125,6 +125,23 @@ pub async fn find_namesake(
     Ok(namesakes.into_iter().next())
 }
 
+/// `NameTakenBy.getHolder` of a namesake: whether it is archived, and its id where the caller
+/// may read it.
+pub async fn holder_of(
+    ctx: &HookContext<'_>,
+    namesake: &PgRow,
+    props: &InteractionProps,
+) -> TakenBy {
+    ctx.service
+        .taken_by(
+            ctx.table,
+            Some(text(namesake, "_id")).filter(|id| !id.is_empty()),
+            is_archived(namesake),
+            props,
+        )
+        .await
+}
+
 /// `UniqueNameInProject.refuseRenameClash`: an update that renames one record onto a name
 /// another record of its project has is refused in the table's words; one that renames several
 /// to one name is refused too. Only the rows the caller may write are read, and the update is
@@ -187,10 +204,12 @@ pub async fn refuse_rename_clash(
         }
         _ => (rules.taken)(&normalized),
     };
+    let taken_by = holder_of(ctx, &namesake, &update_by.props).await;
     Err(DbError::NameTaken {
         message,
         key_columns: vec!["projectId".to_string(), "name".to_string()],
         constraint: None,
+        taken_by: Some(Box::new(taken_by)),
     })
 }
 
