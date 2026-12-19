@@ -180,6 +180,12 @@ import {
   INSTALLATION_HEALTH_TRUSTED_CA_NO_CERTIFICATES_WORDS,
 } from "../../../Types/InstallationHealth/TrustedCaCertificatesHealth";
 import { GLOBAL_PROBE_LEFT_BEHIND_AFTER_MS } from "../../../Types/Probe/GlobalProbesDisconnected";
+import { ADDRESS_CHECK_FINDING_WORDS } from "../../../Types/InstallationHealth/AddressCheckFindings";
+import {
+  PROXY_FIXES,
+  PROXY_FIXES_ON_QUICKSTART,
+  ProxyFixWords,
+} from "../../../Types/InstallationHealth/ProxyFixes";
 import {
   DatastoreEndOfLife,
   DatastoreSupport,
@@ -191,6 +197,10 @@ import {
   DATASTORE_VERSIONS_GUIDE,
 } from "../../../Types/InstallationHealth/DatastoreVersionHealth";
 import { INSTALLATION_HEALTH_AUDIT_LOG_ENTRIES } from "../../../Types/InstallationHealth/QueueFailedJobsHealth";
+import {
+  GLOBAL_PROBE_RELEASE_FIXES,
+  GLOBAL_PROBE_RELEASE_WORDS,
+} from "../../../Types/InstallationHealth/ComponentVersions";
 import {
   INSTALLATION_HEALTH_UPGRADE_IN_PROGRESS_WORDS,
   INSTALLATION_HEALTH_UPGRADE_REFUSED_WORDS,
@@ -278,6 +288,38 @@ const wordsWithFixes: (
         return [
           [name, said.words],
           [`${name}Fix`, said.fix],
+        ];
+      },
+    ),
+  );
+};
+
+/*
+ * The fix for the proxy in front of OneUptime (ProxyFixes), by
+ * "<kind>.<proxy>", and "<kind>.any" where the address check named no proxy
+ * (address_check_findings.rs).
+ */
+const proxyFixWords: (
+  fixes: Readonly<Partial<Record<string, ProxyFixWords>>>,
+) => Record<string, string> = (
+  fixes: Readonly<Partial<Record<string, ProxyFixWords>>>,
+): Record<string, string> => {
+  return Object.fromEntries(
+    Object.entries(fixes).flatMap(
+      ([kind, words]: [string, ProxyFixWords | undefined]): Array<
+        [string, string]
+      > => {
+        if (!words) {
+          return [];
+        }
+
+        return [
+          [`${kind}.any`, words.any],
+          ...Object.entries(words.byProxy).map(
+            ([proxy, fix]: [string, string | undefined]): [string, string] => {
+              return [`${kind}.${proxy}`, fix || ""];
+            },
+          ),
         ];
       },
     ),
@@ -592,6 +634,11 @@ const catalogue: () => Record<string, unknown> = (): Record<
             INSTALLATION_HEALTH_NETWORK_WORDS.dnsWithoutResolvers.fix,
         },
         networkServices: INSTALLATION_HEALTH_NETWORK_SERVICE_TITLES,
+        // What the address check saw that its findings' words do not say (address_check_findings.rs).
+        addressCheck: ADDRESS_CHECK_FINDING_WORDS,
+        // The fix for the proxy in front of OneUptime, by what is wrong and the proxy the check named.
+        proxyFix: proxyFixWords(PROXY_FIXES),
+        proxyFixOnQuickstart: proxyFixWords(PROXY_FIXES_ON_QUICKSTART),
         // The Slack and Microsoft Teams apps (workspace_apps.rs): each problem's words, and each app's title.
         workspaceApp: Object.fromEntries(
           Object.values(WorkspaceAppProblem).map(
@@ -624,6 +671,9 @@ const catalogue: () => Record<string, unknown> = (): Record<
             INSTALLATION_HEALTH_REALTIME_CONNECTION_ERRORS_WORDS.unknownSession
               .fix,
         },
+        // A global probe on another release than the server's, or whose replicas differ, and how to update it (global_probe_release.rs).
+        globalProbeRelease: GLOBAL_PROBE_RELEASE_WORDS,
+        globalProbeReleaseFix: GLOBAL_PROBE_RELEASE_FIXES,
         // A datastore's version past its end of life, and the move off one older than OneUptime runs on (datastore_versions.rs).
         datastoreVersion: {
           endOfLifeAfter: DATASTORE_VERSION_WORDS.endOfLife.wordsAfter,

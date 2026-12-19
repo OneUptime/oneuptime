@@ -1841,10 +1841,13 @@ async fn handle_get(
 
     match query.transport.as_deref() {
         Some("websocket") => {
+            // A WebSocket request without its Upgrade header - a proxy in front dropped it - is
+            // answered as engine.io answers it (`Server.errors.BAD_REQUEST`): the address check
+            // reads that as the proxy's doing, not OneUptime's (#15383).
             let Ok(upgrade) = ws else {
                 // engine.io's TRANSPORT_HANDSHAKE_ERROR: a proxy dropped the Upgrade header.
                 server.count_refusal(RealtimeConnectionErrorKind::UpgradeNotForwarded);
-                return (StatusCode::BAD_REQUEST, "WebSocket upgrade required").into_response();
+                return engine_io_bad_request().into_response();
             };
             // A long-polling session moves to a WebSocket only on the replica holding it, and
             // only once, one probe at a time: one held elsewhere is not relayed, and its page
@@ -1879,6 +1882,15 @@ async fn handle_get(
             (StatusCode::BAD_REQUEST, "Transport unknown").into_response()
         }
     }
+}
+
+/// engine.io's answer to a request it cannot take: 400, `{"code": 3, "message": "Bad request"}`.
+fn engine_io_bad_request() -> impl IntoResponse {
+    (
+        StatusCode::BAD_REQUEST,
+        [(header::CONTENT_TYPE, "application/json")],
+        json!({ "code": 3, "message": "Bad request" }).to_string(),
+    )
 }
 
 async fn handle_post(
