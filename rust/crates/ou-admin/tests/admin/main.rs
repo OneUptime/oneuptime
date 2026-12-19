@@ -7,6 +7,7 @@ mod datastore_versions;
 mod global_probe_release;
 mod ingress_certificates;
 mod migrations_health;
+mod process_ends;
 mod realtime_connections;
 mod server_setup_backups;
 mod status_health;
