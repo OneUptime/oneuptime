@@ -216,7 +216,7 @@ impl ProtectedAddressSource {
 
     /// Whether a record holds it, so that a protection without a name is one a reader may not
     /// be told of (`SECURITY_PROTECTED_RECORD_SOURCES`).
-    const fn is_record_source(self) -> bool {
+    pub(crate) const fn is_record_source(self) -> bool {
         matches!(
             self,
             Self::ProtectedEntity
