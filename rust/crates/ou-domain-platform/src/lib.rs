@@ -37,6 +37,7 @@ pub mod network_address_names;
 pub mod node_rows;
 pub mod not_served;
 pub mod oauth_state;
+pub mod oncall_calendar_feed;
 mod pg_content;
 mod pg_forms_security;
 mod pg_ops;

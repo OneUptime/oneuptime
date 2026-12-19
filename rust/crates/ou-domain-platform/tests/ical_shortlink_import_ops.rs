@@ -23,9 +23,8 @@ use ou_domain_platform::ical_shortlink_import_ops::{
 };
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::state::{
-    CalendarFeedKind, CalendarShiftEvent, InMemoryDataSourceExecutor, InMemoryHealthProbe,
-    InMemoryOAuthProvider, InMemoryPlatformStore, PlatformConfig, PlatformDomainState,
-    ScheduledMaintenanceRecord,
+    CalendarFeedKind, InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider,
+    InMemoryPlatformStore, PlatformConfig, PlatformDomainState, ScheduledMaintenanceRecord,
 };
 use ou_domain_platform::testing::ensure_project;
 use ou_domain_platform::PlatformError;
@@ -157,23 +156,23 @@ async fn calendar_feeds_rotation_30d_grace_kill_switch_concurrency_stale_warning
 
     let project_id = Uuid::new_v4().to_string();
     let user_id = "user-alice";
-    let schedule_id = Uuid::new_v4().to_string();
+    let schedule = Uuid::new_v4();
+    let schedule_id = schedule.to_string();
 
-    store.seed_calendar_shifts(
+    store.seed_calendar_schedule(
         &project_id,
-        vec![CalendarShiftEvent {
-            uid: "shift-abc@oneuptime".to_string(),
-            schedule_id: schedule_id.clone(),
-            schedule_name: "Primary".to_string(),
-            user_id: user_id.to_string(),
-            user_name: "Alice".to_string(),
-            start: now + Duration::hours(2),
-            end: now + Duration::hours(10),
-            summary: "Alice On-Call".to_string(),
-            description: Some("Primary rotation".to_string()),
-            url: None,
-            last_modified: now,
-        }],
+        common::schedule_segments(
+            &project_id,
+            schedule,
+            "Primary",
+            &[(
+                user_id,
+                "Alice",
+                now + Duration::hours(2),
+                now + Duration::hours(10),
+            )],
+            now,
+        ),
     );
 
     store.seed_scheduled_maintenance(ScheduledMaintenanceRecord {
@@ -250,12 +249,20 @@ async fn calendar_feeds_rotation_30d_grace_kill_switch_concurrency_stale_warning
     assert!(ics1.header("last-modified").is_some());
     let etag1 = ics1.header("etag").ok_or("etag missing")?.to_string();
     assert!(etag1.starts_with('"') && etag1.ends_with('"'));
-    assert!(ics1.text()?.contains("SUMMARY:Alice On-Call"));
+    let ics1_body = ics1.text()?;
+    assert!(
+        ics1_body.contains("SUMMARY:On-call · Primary\r\n"),
+        "{ics1_body}"
+    );
+    assert!(
+        ics1_body.contains("X-WR-CALNAME:OneUptime On-Call · Primary\r\n"),
+        "{ics1_body}"
+    );
 
     let inm = send(
         &router,
         Method::GET,
-        &format!("/api/on-call-calendar/user/{tok1}/shifts.ics"),
+        &format!("/api/on-call-calendar/user/{tok1}/shifts.ics?schedule={schedule_id}"),
         &[("if-none-match", &etag1)],
         None,
     )
@@ -448,7 +455,7 @@ async fn calendar_feeds_rotation_30d_grace_kill_switch_concurrency_stale_warning
     assert_eq!(grace_200.status, StatusCode::OK);
     let grace_body = grace_200.text()?;
     assert!(!grace_body.contains("BEGIN:VEVENT"));
-    assert!(grace_body.contains("X-WR-CALDESC:This calendar link was rotated"));
+    assert!(ics_unfold(&grace_body).contains("This calendar link was regenerated in OneUptime."));
 
     state.config.set_now(Some(now + Duration::days(31)));
     let after_grace = send(
@@ -606,23 +613,23 @@ async fn calendar_feeds_rotation_30d_grace_kill_switch_concurrency_stale_warning
     );
 
     // 9. MAX_EVENTS = 5000 auto-shrinks futureDays and caps output <= 5000 VEVENTs!
-    let many_shifts: Vec<CalendarShiftEvent> = (0..5200)
-        .map(|i| CalendarShiftEvent {
-            uid: format!("bulk-{i}@oneuptime"),
-            schedule_id: schedule_id.clone(),
-            schedule_name: "HighFreq".to_string(),
-            user_id: user_id.to_string(),
-            user_name: "Alice".to_string(),
-            start: now + Duration::minutes(i * 15),
-            end: now + Duration::minutes(i * 15 + 10),
-            summary: format!("Shift {i}"),
-            description: None,
-            url: None,
-            last_modified: now,
+    let many_shifts: Vec<(&str, &str, DateTime<Utc>, DateTime<Utc>)> = (0..5200)
+        .map(|i| {
+            (
+                user_id,
+                "Alice",
+                now + Duration::minutes(i * 15),
+                now + Duration::minutes(i * 15 + 10),
+            )
         })
         .collect();
-    store.seed_calendar_shifts(&project_id, many_shifts);
-    // Five minutes on: the project feed's kept body has run out.
+    store.seed_calendar_schedule(
+        &project_id,
+        common::schedule_segments(&project_id, schedule, "HighFreq", &many_shifts, now),
+    );
+    // Five minutes on: the project feed's kept body has run out, and its fetch is written
+    // down again (`shouldRecordFetch`).
+    state.config.set_now(Some(now + Duration::minutes(5)));
     state.calendar_feed_cache.clear_in_process_state();
     let shrunk = send(
         &router,
@@ -987,7 +994,7 @@ async fn calendar_shortlink_tool_import_and_status_edge_branches() -> TestResult
     )
     .await?;
     assert_eq!(dis.status, StatusCode::OK);
-    assert!(dis.text()?.contains("currently disabled"));
+    assert!(ics_unfold(&dis.text()?).contains("This calendar feed is turned off in OneUptime."));
 
     row.is_enabled = true;
     row.plan_enabled = false;
@@ -1001,7 +1008,7 @@ async fn calendar_shortlink_tool_import_and_status_edge_branches() -> TestResult
     )
     .await?;
     assert_eq!(no_plan.status, StatusCode::OK);
-    assert!(no_plan.text()?.contains("current plan"));
+    assert!(ics_unfold(&no_plan.text()?).contains("Calendar feeds need the Growth plan or higher."));
 
     row.plan_enabled = true;
     row.owner_is_project_member = false;
@@ -1015,7 +1022,8 @@ async fn calendar_shortlink_tool_import_and_status_edge_branches() -> TestResult
     )
     .await?;
     assert_eq!(removed.status, StatusCode::OK);
-    assert!(removed.text()?.contains("no longer a member"));
+    assert!(ics_unfold(&removed.text()?)
+        .contains("You are no longer a member of the project this calendar link belongs to"));
 
     // Restore active + exercise simulate_render_delay_ms + schedule/project/maintenance fallbacks & current/rotate
     row.owner_is_project_member = true;
@@ -1728,10 +1736,33 @@ async fn calendar_feed_refusals_are_in_nodes_words() -> TestResult {
     );
     assert!(second.header("retry-after").is_some());
 
-    let (state, _) = common::platform();
+    let (state, store) = common::platform();
     let router = common::router(Arc::clone(&state));
     let token = minted_feed_token(&router, &project_id).await?;
     let feed = format!("/api/on-call-calendar/user/{token}/shifts.ics");
+    let now = Utc::now();
+    store.seed_calendar_schedule(
+        &project_id,
+        common::schedule_segments(
+            &project_id,
+            FEEDS_SCHEDULE,
+            "Primary",
+            &[shift_at(now, 60)],
+            now,
+        ),
+    );
+
+    // A personal feed's `?schedule=` that names no schedule: as unknown as a link nobody has.
+    let filtered = send(
+        &router,
+        Method::GET,
+        &format!("{feed}?schedule=not-an-id"),
+        &[],
+        None,
+    )
+    .await?;
+    assert_eq!(filtered.status, StatusCode::NOT_FOUND);
+    assert_eq!(filtered.json()?["message"], "Not found.");
 
     // A well-formed token no feed has.
     let unknown = send(
@@ -1775,20 +1806,41 @@ async fn calendar_feed_refusals_are_in_nodes_words() -> TestResult {
     Ok(())
 }
 
-fn shift_at(uid: String, start: DateTime<Utc>, minutes: i64) -> CalendarShiftEvent {
-    CalendarShiftEvent {
-        uid,
-        schedule_id: "schedule-1".to_string(),
-        schedule_name: "Primary".to_string(),
-        user_id: "user-feeds".to_string(),
-        user_name: "Fay".to_string(),
+/// The in-memory schedule the window tests seed.
+const FEEDS_SCHEDULE: Uuid = Uuid::from_u128(0x5eed_0001);
+
+/// Fay's shift from `start`, `minutes` long.
+fn shift_at(
+    start: DateTime<Utc>,
+    minutes: i64,
+) -> (&'static str, &'static str, DateTime<Utc>, DateTime<Utc>) {
+    (
+        "user-feeds",
+        "Fay",
         start,
-        end: start + Duration::minutes(minutes),
-        summary: "On call".to_string(),
-        description: None,
-        url: None,
-        last_modified: start,
-    }
+        start + Duration::minutes(minutes),
+    )
+}
+
+/// Keeps `shifts` as the in-memory schedule's.
+fn seed_fay(
+    store: &InMemoryPlatformStore,
+    project_id: &str,
+    shifts: &[(&'static str, &'static str, DateTime<Utc>, DateTime<Utc>)],
+    at: DateTime<Utc>,
+) {
+    store.seed_calendar_schedule(
+        project_id,
+        common::schedule_segments(project_id, FEEDS_SCHEDULE, "Primary", shifts, at),
+    );
+}
+
+/// The UID of the in-memory schedule's shift from `start`.
+fn fay_uid(start: DateTime<Utc>) -> String {
+    format!(
+        "UID:oncall-{FEEDS_SCHEDULE}-{}@oneuptime",
+        start.timestamp()
+    )
 }
 
 async fn feed_with_window(
@@ -1823,25 +1875,28 @@ async fn an_on_call_feed_covers_today_and_its_future_days_after() -> TestResult 
     let feed = feed_with_window(&state, &router, &project_id, 7).await?;
 
     let midnight = dt(2026, 3, 10, 0, 0, 0)?;
-    store.seed_calendar_shifts(
+    let (ended, last_day, after) = (
+        midnight - Duration::days(3),
+        midnight + Duration::days(7) + Duration::hours(22),
+        midnight + Duration::days(8),
+    );
+    seed_fay(
+        &store,
         &project_id,
-        vec![
+        &[
             // Ends as the feed starts (two days back): not in it.
-            shift_at("ended@x".into(), midnight - Duration::days(3), 24 * 60),
+            shift_at(ended, 24 * 60),
             // On the seventh day after today: in it.
-            shift_at(
-                "last-day@x".into(),
-                midnight + Duration::days(7) + Duration::hours(22),
-                60,
-            ),
+            shift_at(last_day, 60),
             // Starts as the feed ends: not in it.
-            shift_at("after@x".into(), midnight + Duration::days(8), 60),
+            shift_at(after, 60),
         ],
+        now,
     );
     let body = send(&router, Method::GET, &feed, &[], None).await?.text()?;
-    assert!(body.contains("UID:last-day@x"), "{body}");
-    assert!(!body.contains("UID:ended@x"));
-    assert!(!body.contains("UID:after@x"));
+    assert!(body.contains(&fay_uid(last_day)), "{body}");
+    assert!(!body.contains(&fay_uid(ended)));
+    assert!(!body.contains(&fay_uid(after)));
     // Its render is recorded for whoever runs OneUptime, by the feed's kind: how long it took
     // and the one event it holds (`OnCallCalendarFeedRenderer.recordMetrics`). The counts are
     // this process's, and nextest runs each test in a process of its own.
@@ -1865,35 +1920,28 @@ async fn an_on_call_feed_past_max_events_ends_before_the_day_that_overflows() ->
 
     // 120 shifts a day for 60 days from today's midnight: 7,200.
     let midnight = dt(2026, 3, 10, 0, 0, 0)?;
-    let shifts: Vec<CalendarShiftEvent> = (0..7200)
-        .map(|i| {
-            shift_at(
-                format!("s{i:05}@x"),
-                midnight + Duration::minutes(i * 12),
-                10,
-            )
-        })
-        .collect();
-    store.seed_calendar_shifts(&project_id, shifts);
+    let at = |i: i64| midnight + Duration::minutes(i * 12);
+    let shifts: Vec<_> = (0..7200).map(|i| shift_at(at(i), 10)).collect();
+    seed_fay(&store, &project_id, &shifts, now);
 
     let body = send(&router, Method::GET, &feed, &[], None).await?.text()?;
     // The 5,001st starts on day 41: the feed keeps days 0 to 40, 41 x 120.
     assert_eq!(body.matches("BEGIN:VEVENT").count(), 4920);
-    assert!(body.contains("UID:s04919@x"));
-    assert!(!body.contains("UID:s04920@x"));
+    assert!(body.contains(&fay_uid(at(4919))));
+    assert!(!body.contains(&fay_uid(at(4920))));
+    // And says so (`Shortened to ... days ahead`): 60 days less the 20 cut.
+    assert!(
+        ics_unfold(&body)
+            .contains("Shortened to 40 days ahead because the feed would exceed 5000 events."),
+        "{body}"
+    );
 
     // Shifts all in progress as the feed starts give no day to end before:
     // it ends as the first that does not fit starts, before all of them.
-    let in_progress: Vec<CalendarShiftEvent> = (0..5001)
-        .map(|i| {
-            shift_at(
-                format!("p{i:05}@x"),
-                midnight - Duration::days(3),
-                6 * 24 * 60,
-            )
-        })
+    let in_progress: Vec<_> = (0..5001)
+        .map(|_| shift_at(midnight - Duration::days(3), 6 * 24 * 60))
         .collect();
-    store.seed_calendar_shifts(&project_id, in_progress);
+    seed_fay(&store, &project_id, &in_progress, now);
     state.calendar_feed_cache.clear_in_process_state();
     let body = send(&router, Method::GET, &feed, &[], None).await?.text()?;
     assert_eq!(body.matches("BEGIN:VEVENT").count(), 0);
@@ -1930,9 +1978,11 @@ async fn a_feed_answers_with_calendar_headers_and_falls_back_to_its_last_good_bo
     let project_id = Uuid::new_v4().to_string();
     let router = common::router(Arc::clone(&state));
     let feed = feed_with_window(&state, &router, &project_id, 7).await?;
-    store.seed_calendar_shifts(
+    seed_fay(
+        &store,
         &project_id,
-        vec![shift_at("good@x".into(), now + Duration::hours(1), 60)],
+        &[shift_at(now + Duration::hours(1), 60)],
+        now,
     );
 
     let good = send(&router, Method::GET, &feed, &[], None).await?;
@@ -1945,28 +1995,12 @@ async fn a_feed_answers_with_calendar_headers_and_falls_back_to_its_last_good_bo
         good.header("content-disposition"),
         Some("inline; filename=\"oneuptime-on-call.ics\"")
     );
-    let (minted, _) = state
-        .store
-        .find_calendar_feed_by_token_hash(
-            CalendarFeedKind::OnCallUser,
-            &hash_calendar_feed_token(
-                feed.split("/user/")
-                    .nth(1)
-                    .and_then(|t| t.strip_suffix("/shifts.ics"))
-                    .ok_or("token")?,
-            ),
-        )
-        .await?
-        .ok_or("feed")?;
+    // When it was rendered (`lastModified: now`), and good for the 300 s it may be kept.
     assert_eq!(
-        good.header("last-modified").map(ToString::to_string),
-        Some(
-            minted
-                .last_modified
-                .format("%a, %d %b %Y %H:%M:%S GMT")
-                .to_string()
-        )
+        good.header("last-modified"),
+        Some("Tue, 10 Mar 2026 12:00:00 GMT")
     );
+    assert!(good.header("expires").is_some());
     assert!(good.header("warning").is_none());
 
     let not_modified = send(
@@ -1981,8 +2015,8 @@ async fn a_feed_answers_with_calendar_headers_and_falls_back_to_its_last_good_bo
     assert_eq!(not_modified.header("etag"), Some(etag.as_str()));
     assert!(not_modified.body.is_empty());
 
-    // A shift with no UID cannot be serialized: the last good body, stale. A render that
-    // failed is not recorded for whoever runs OneUptime, as Node recorded only a body it built
+    // A shift that ends as it starts cannot be serialized: the last good body, stale. A
+    // render that failed is not recorded for whoever runs OneUptime, as Node recorded only a body it built
     // (`OnCallCalendarFeedRenderer.recordMetrics`); nor is a maintenance feed's render, which
     // is no on-call feed. The counts are this process's, and nextest runs each test in a
     // process of its own.
@@ -1991,9 +2025,11 @@ async fn a_feed_answers_with_calendar_headers_and_falls_back_to_its_last_good_bo
             .map(|kind| ON_CALL_CALENDAR_RENDER_DURATION.count_of(&[(FEED_KIND, kind)]))
     };
     let rendered = on_call_renders();
-    store.seed_calendar_shifts(
+    seed_fay(
+        &store,
         &project_id,
-        vec![shift_at(String::new(), now + Duration::hours(1), 60)],
+        &[shift_at(now + Duration::hours(1), 0)],
+        now,
     );
     // The next UTC day, the body kept for today is not read; the last good one is.
     state.config.set_now(Some(now + Duration::days(1)));
@@ -2053,24 +2089,37 @@ async fn a_feed_answers_with_calendar_headers_and_falls_back_to_its_last_good_bo
     Ok(())
 }
 
-/// A stored feed whose refresh interval is not a duration cannot be
-/// serialized: a disabled one still answers an empty calendar, an enabled
-/// one is unavailable.
+/// A stored maintenance feed whose refresh interval is not a duration cannot be serialized:
+/// a disabled one still answers an empty calendar, an enabled one is unavailable. An on-call
+/// feed is always refreshed hourly (`OnCallCalendarFeedUtil.REFRESH_INTERVAL`).
 #[tokio::test]
 async fn a_feed_with_a_broken_refresh_interval_answers_what_it_can() -> TestResult {
     let (state, _) = common::platform();
     let project_id = Uuid::new_v4().to_string();
     let router = common::router(Arc::clone(&state));
-    let token = minted_feed_token(&router, &project_id).await?;
-    let hash = hash_calendar_feed_token(&token);
+    let published = send(
+        &router,
+        Method::POST,
+        "/api/scheduled-maintenance-calendar/project-feed/publish",
+        &user_headers("user-feeds", &project_id),
+        None,
+    )
+    .await?
+    .json()?;
+    let url = published["urls"]["https"]
+        .as_str()
+        .and_then(|u| u.split("/api").nth(1))
+        .map(|path| format!("/api{path}"))
+        .ok_or("maintenance feed url")?;
+    let token = url.split('/').nth(4).ok_or("token")?;
+    let hash = hash_calendar_feed_token(token);
     let (mut feed, _) = state
         .store
-        .find_calendar_feed_by_token_hash(CalendarFeedKind::OnCallUser, &hash)
+        .find_calendar_feed_by_token_hash(CalendarFeedKind::ScheduledMaintenanceProject, &hash)
         .await?
         .ok_or("feed")?;
     feed.refresh_interval = "hourly".to_string();
     state.store.upsert_calendar_feed(feed.clone()).await?;
-    let url = format!("/api/on-call-calendar/user/{token}/shifts.ics");
 
     let enabled = send(&router, Method::GET, &url, &[], None).await?;
     assert_eq!(enabled.status, StatusCode::SERVICE_UNAVAILABLE);
@@ -2099,19 +2148,21 @@ async fn a_feed_answers_through_a_store_that_fails() -> TestResult {
     let project_id = Uuid::new_v4().to_string();
     let router = common::router(Arc::clone(&state));
     let feed = feed_with_window(&state, &router, &project_id, 7).await?;
-    store.inner.seed_calendar_shifts(
+    seed_fay(
+        &store.inner,
         &project_id,
-        vec![shift_at("good@x".into(), now + Duration::hours(1), 60)],
+        &[shift_at(now + Duration::hours(1), 60)],
+        now,
     );
 
     store.fail("record_calendar_feed_fetch");
     let counted_or_not = send(&router, Method::GET, &feed, &[], None).await?;
     assert_eq!(counted_or_not.status, StatusCode::OK);
     let body = counted_or_not.text()?;
-    assert!(body.contains("good@x"));
+    assert!(body.contains(&fay_uid(now + Duration::hours(1))));
 
-    // Within five minutes, what was rendered is served without reading the shifts.
-    store.fail("list_calendar_shifts");
+    // Within five minutes, what was rendered is served without working the shifts out.
+    store.fail("materialize_calendar_schedules");
     let kept = send(&router, Method::GET, &feed, &[], None).await?;
     assert_eq!(kept.status, StatusCode::OK);
     assert!(kept.header("warning").is_none());
@@ -2126,11 +2177,11 @@ async fn a_feed_answers_through_a_store_that_fails() -> TestResult {
 
     // Schedules that cannot be read: no kept body can be told to be one the feed still
     // shows, so none is served.
-    store.fail("list_calendar_feed_schedules");
+    store.fail("read_calendar_feed_facts");
     let unknown = send(&router, Method::GET, &feed, &[], None).await?;
     assert_eq!(unknown.status, StatusCode::SERVICE_UNAVAILABLE);
     store.heal();
-    store.fail("list_calendar_shifts");
+    store.fail("materialize_calendar_schedules");
 
     state.calendar_feed_cache.clear_in_process_state();
     let unavailable = send(&router, Method::GET, &feed, &[], None).await?;
@@ -2213,17 +2264,49 @@ async fn tool_import_validation_error_messages_match_node() -> TestResult {
     Ok(())
 }
 
-/// Keeps a schedule of `project` in which `user` is on the one layer, and a shift of
-/// theirs on it from `starts_at` (`OnCallDutyPolicyTimeLog`): the schedule, the layer user
-/// and the shift's event UID.
-async fn schedule_with_shift(
+/// A member of `project` called `name`, who chose `timezone`.
+async fn oncall_member(
     pool: &sqlx::PgPool,
     project: Uuid,
-    user: Uuid,
+    name: &str,
+    timezone: Option<&str>,
+) -> TestResult<Uuid> {
+    let user = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "name", "email", "slug", "timezone", "version",
+               "createdByActorType", "createdAt", "updatedAt")
+           VALUES ($1, $2, $3, $4, $5, 1, 'System', now(), now())"#,
+    )
+    .bind(user)
+    .bind(name)
+    .bind(format!("u-{}@example.test", user.simple()))
+    .bind(format!("u-{}", user.simple()))
+    .bind(timezone)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" ("_id", "projectId", "userId", "hasAcceptedInvitation",
+               "version", "createdByActorType", "createdAt", "updatedAt")
+           VALUES ($1, $2, $3, true, 1, 'System', now(), now())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project)
+    .bind(user)
+    .execute(pool)
+    .await?;
+    Ok(user)
+}
+
+/// A schedule of `project` set in UTC, with one layer from `starts_at` that hands over every
+/// day at that time to the next of `users`: the schedule and the layer.
+async fn schedule_with_layer(
+    pool: &sqlx::PgPool,
+    project: Uuid,
     name: &str,
     starts_at: DateTime<Utc>,
-) -> TestResult<(Uuid, Uuid, String)> {
-    let (schedule, layer, layer_user) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    users: &[Uuid],
+) -> TestResult<(Uuid, Uuid)> {
+    let (schedule, layer) = (Uuid::new_v4(), Uuid::new_v4());
     sqlx::query(
         r#"INSERT INTO "OnCallDutyPolicySchedule" ("_id", "projectId", "name", "slug", "timezone",
                "version", "createdByActorType", "createdAt", "updatedAt")
@@ -2239,68 +2322,45 @@ async fn schedule_with_shift(
         r#"INSERT INTO "OnCallDutyPolicyScheduleLayer" ("_id", "projectId", "onCallDutyPolicyScheduleId",
                "name", "order", "startsAt", "handOffTime", "rotation", "version",
                "createdByActorType", "createdAt", "updatedAt")
-           VALUES ($1, $2, $3, 'Layer 1', 1, $4, $4, $5, 1, 'User', NOW(), NOW())"#,
+           VALUES ($1, $2, $3, 'Weekdays', 1, $4, $4, $5, 1, 'User', NOW(), NOW())"#,
     )
     .bind(layer)
     .bind(project)
     .bind(schedule)
-    .bind(starts_at - Duration::days(30))
+    .bind(starts_at)
     .bind(json!({"_type": "Recurring", "value": {"intervalType": "Day", "intervalCount": {"_type": "PositiveNumber", "value": 1}}}))
     .execute(pool)
     .await?;
+    for (order, user) in (1..).zip(users) {
+        put_on_layer(pool, project, schedule, layer, *user, order).await?;
+    }
+    Ok((schedule, layer))
+}
+
+/// Puts `user` on `layer` of `schedule`, `order`-th in turn: their place on it.
+async fn put_on_layer(
+    pool: &sqlx::PgPool,
+    project: Uuid,
+    schedule: Uuid,
+    layer: Uuid,
+    user: Uuid,
+    order: i32,
+) -> TestResult<Uuid> {
+    let place = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "OnCallDutyPolicyScheduleLayerUser" ("_id", "projectId", "onCallDutyPolicyScheduleId",
                "onCallDutyPolicyScheduleLayerId", "userId", "order", "version", "createdAt", "updatedAt")
-           VALUES ($1, $2, $3, $4, $5, 1, 1, NOW(), NOW())"#,
+           VALUES ($1, $2, $3, $4, $5, $6, 1, NOW(), NOW())"#,
     )
-    .bind(layer_user)
+    .bind(place)
     .bind(project)
     .bind(schedule)
     .bind(layer)
     .bind(user)
+    .bind(order)
     .execute(pool)
     .await?;
-    let uid = shift_on(pool, project, user, schedule, starts_at).await?;
-    Ok((schedule, layer_user, uid))
-}
-
-/// Keeps an hour's shift of `user` on `schedule` from `starts_at`, and answers its event UID.
-async fn shift_on(
-    pool: &sqlx::PgPool,
-    project: Uuid,
-    user: Uuid,
-    schedule: Uuid,
-    starts_at: DateTime<Utc>,
-) -> TestResult<String> {
-    let log = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "OnCallDutyPolicyTimeLog" ("_id", "projectId", "onCallDutyPolicyScheduleId",
-               "userId", "startsAt", "endsAt", "version", "createdByActorType", "createdAt", "updatedAt")
-           VALUES ($1, $2, $3, $4, $5, $6, 1, 'System', NOW(), NOW())"#,
-    )
-    .bind(log)
-    .bind(project)
-    .bind(schedule)
-    .bind(user)
-    .bind(starts_at)
-    .bind(starts_at + Duration::hours(1))
-    .execute(pool)
-    .await?;
-    Ok(format!("UID:on-call-shift-{log}@oneuptime"))
-}
-
-/// How often the feed of `token` was fetched, and whether the last fetch was served a body
-/// that left events out.
-async fn fetches_of(state: &PlatformDomainState, token: &str) -> TestResult<(u64, bool)> {
-    let (row, _) = state
-        .store
-        .find_calendar_feed_by_token_hash(
-            CalendarFeedKind::OnCallUser,
-            &hash_calendar_feed_token(token),
-        )
-        .await?
-        .ok_or("the feed")?;
-    Ok((row.fetch_count, row.last_render_truncated))
+    Ok(place)
 }
 
 /// What a change to a schedule's layers does to it (`propagateShiftConfigChange`).
@@ -2315,44 +2375,14 @@ async fn layers_changed(pool: &sqlx::PgPool, schedule: Uuid) -> TestResult {
     Ok(())
 }
 
-/// An on-call feed polled again within five minutes is served what it rendered, neither
-/// rendered nor timed again (`OnCallCalendarFeedCache.getBody`); a change to a schedule's
-/// layers is rendered at once; and someone taken off a schedule is never again served its
-/// shifts - not from the shifts they had on it, and not from the last good body a render
-/// that cannot run falls back to, which is kept under the schedules it was rendered from
-/// (`buildLastGoodCacheKey`). On PostgreSQL, with the rows Node keeps.
-#[tokio::test]
-async fn an_on_call_feed_is_rendered_once_in_five_minutes_and_never_shows_a_schedule_left(
-) -> TestResult {
-    let (database, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let (project, user) = (Uuid::new_v4(), Uuid::new_v4());
-    ensure_project(&pool, project).await?;
-    sqlx::query(
-        r#"INSERT INTO "User" ("_id", "name", "email", "slug", "version", "createdByActorType", "createdAt", "updatedAt")
-           VALUES ($1, 'Ola Oncall', $2, $3, 1, 'System', now(), now())"#,
-    )
-    .bind(user)
-    .bind(format!("ola-{}@example.test", user.simple()))
-    .bind(format!("u-{}", user.simple()))
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "TeamMember" ("_id", "projectId", "userId", "hasAcceptedInvitation",
-               "version", "createdByActorType", "createdAt", "updatedAt")
-           VALUES ($1, $2, $3, true, 1, 'System', now(), now())"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(project)
-    .bind(user)
-    .execute(&pool)
-    .await?;
-    let now = dt(2026, 3, 10, 12, 0, 0)?;
-    let (primary, _, primary_shift) =
-        schedule_with_shift(&pool, project, user, "Primary", now + Duration::hours(1)).await?;
-    let (_, secondary_place, secondary_shift) =
-        schedule_with_shift(&pool, project, user, "Secondary", now + Duration::hours(3)).await?;
+/// The UID of `schedule`'s shift from `start` (`getShiftUid`).
+fn shift_uid(schedule: Uuid, start: DateTime<Utc>) -> String {
+    format!("UID:oncall-{schedule}-{}@oneuptime", start.timestamp())
+}
 
-    // A server without billing, where every project may have its calendar feeds.
+/// A server without billing over `pool`, where every project may have its calendar feeds,
+/// at `now`.
+fn feeds_on(pool: &sqlx::PgPool, now: DateTime<Utc>) -> Arc<PlatformDomainState> {
     let config = PlatformConfig {
         is_billing_enabled: false,
         ..PlatformConfig::default()
@@ -2366,81 +2396,406 @@ async fn an_on_call_feed_is_rendered_once_in_five_minutes_and_never_shows_a_sche
         Arc::new(InMemoryHealthProbe::default()),
     ));
     state.config.set_now(Some(now));
+    state
+}
+
+/// The feed path a `rotate` or `publish` answer gives, after `/api`.
+fn feed_path(answer: &common::HttpResponse) -> TestResult<String> {
+    let url = answer.json()?["urls"]["https"]
+        .as_str()
+        .ok_or("no feed url")?
+        .to_string();
+    Ok(url
+        .split("/api")
+        .nth(1)
+        .map(|path| format!("/api{path}"))
+        .ok_or("no /api in the feed url")?)
+}
+
+/// How often the feed behind `path` was fetched, and by what.
+async fn fetches_of(
+    state: &PlatformDomainState,
+    kind: CalendarFeedKind,
+    path: &str,
+) -> TestResult<(u64, Option<String>, bool)> {
+    let token = path.split('/').nth(4).ok_or("no token in the feed path")?;
+    let (row, _) = state
+        .store
+        .find_calendar_feed_by_token_hash(kind, &hash_calendar_feed_token(token))
+        .await?
+        .ok_or("the feed")?;
+    Ok((
+        row.fetch_count,
+        row.last_fetched_client,
+        row.last_render_truncated,
+    ))
+}
+
+/// A personal, a schedule and a project feed each show the shifts to come of a schedule,
+/// worked out from its layer as Node's materializer did, with Node's words: the personal
+/// one its owner's alone, the shared ones everyone's by name. On PostgreSQL, with the rows
+/// Node keeps.
+#[tokio::test]
+async fn on_call_feeds_show_each_schedules_shifts_to_come_from_its_layers() -> TestResult {
+    let (database, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = Uuid::new_v4();
+    ensure_project(&pool, project).await?;
+    let ola = oncall_member(&pool, project, "Ola Oncall", Some("Europe/Oslo")).await?;
+    let vic = oncall_member(&pool, project, "Vic Standby", None).await?;
+    let now = dt(2026, 3, 10, 12, 0, 0)?;
+    // Ola and Vic take a day each at noon, Ola from thirty days ago: Ola has today's.
+    let (primary, _) = schedule_with_layer(
+        &pool,
+        project,
+        "Primary",
+        now - Duration::days(30),
+        &[ola, vic],
+    )
+    .await?;
+    let state = feeds_on(&pool, now);
     let router = common::router(Arc::clone(&state));
-    let (project_id, user_id) = (project.to_string(), user.to_string());
-    let rotate = || async {
-        let minted = send(
+    let (project_id, ola_id) = (project.to_string(), ola.to_string());
+    let auth = user_headers(&ola_id, &project_id);
+
+    let personal = feed_path(
+        &send(
             &router,
             Method::POST,
             "/api/on-call-calendar/feed/rotate",
-            &user_headers(&user_id, &project_id),
+            &auth,
             None,
         )
-        .await?;
-        let token = minted.json()?["urls"]["https"]
-            .as_str()
-            .and_then(|u| u.split("/on-call-calendar/user/").nth(1))
-            .and_then(|s| s.strip_suffix("/shifts.ics"))
-            .ok_or("no feed url")?
-            .to_string();
-        TestResult::Ok(token)
-    };
-    let token = rotate().await?;
-    let feed = format!("/api/on-call-calendar/user/{token}/shifts.ics");
-    let renders = || ON_CALL_CALENDAR_RENDER_DURATION.count_of(&[(FEED_KIND, "user")]);
+        .await?,
+    )?;
+    let schedule = feed_path(
+        &send(
+            &router,
+            Method::POST,
+            &format!("/api/on-call-calendar/schedule-feed/{primary}/publish"),
+            &auth,
+            None,
+        )
+        .await?,
+    )?;
+    let shared = feed_path(
+        &send(
+            &router,
+            Method::POST,
+            "/api/on-call-calendar/project-feed/publish",
+            &auth,
+            None,
+        )
+        .await?,
+    )?;
 
-    // Rendered once, with both schedules' shifts.
-    let first = send(&router, Method::GET, &feed, &[], None).await?;
+    // The personal feed: Ola's days, the past one and those to come, never Vic's.
+    let mine = send(&router, Method::GET, &personal, &[], None).await?;
+    assert_eq!(mine.status, StatusCode::OK);
+    let mine = ics_unfold(&mine.text()?);
+    let in_two_days = now + Duration::days(2);
+    for ola_day in [
+        now - Duration::days(2),
+        now,
+        in_two_days,
+        now + Duration::days(88),
+    ] {
+        assert!(
+            mine.contains(&shift_uid(primary, ola_day)),
+            "{ola_day}\n{mine}"
+        );
+    }
+    for vic_day in [now - Duration::days(1), now + Duration::days(1)] {
+        assert!(
+            !mine.contains(&shift_uid(primary, vic_day)),
+            "{vic_day}\n{mine}"
+        );
+    }
+    let to_come = event_of(&mine, &shift_uid(primary, in_two_days))?;
+    assert!(
+        to_come.contains("SUMMARY:On-call · Primary\r\n"),
+        "{to_come}"
+    );
+    assert!(to_come.contains("DTSTART:20260312T120000Z"), "{to_come}");
+    assert!(to_come.contains("DTEND:20260313T120000Z"), "{to_come}");
+    assert!(to_come.contains("SEQUENCE:0"), "{to_come}");
+    assert!(to_come.contains("TRANSP:TRANSPARENT"), "{to_come}");
+    assert!(to_come.contains("CATEGORIES:On-Call"), "{to_come}");
+    let words = description_of(&to_come)?;
+    assert!(
+        words.starts_with("Who: Ola Oncall\nSchedule: Primary (UTC)\nLayer: Weekdays\n"),
+        "{words}"
+    );
+    assert!(
+        words.contains(
+            "Shift: Mar 12, 2026, 12:00 UTC → Mar 13, 2026, 12:00 UTC (UTC — schedule zone)"
+        ),
+        "{words}"
+    );
+    assert!(
+        words.contains(
+            "Shift in Europe/Oslo (your zone): Mar 12, 2026, 13:00 CET → Mar 13, 2026, 13:00 CET"
+        ),
+        "{words}"
+    );
+    assert!(
+        words.contains("Not attached to any escalation policy, so it will not page anyone."),
+        "{words}"
+    );
+    assert!(
+        words.contains(&format!(
+            "Need cover? https://oneuptime.com/dashboard/{project}/on-call-duty/user-overrides"
+        )),
+        "{words}"
+    );
+    assert!(
+        !words.contains("Past shifts reflect the current rotation"),
+        "{words}"
+    );
+    assert!(description_of(&event_of(
+        &mine,
+        &shift_uid(primary, now - Duration::days(2))
+    )?)?
+    .contains("Past shifts reflect the current rotation, not who was actually paged"));
+    assert!(
+        mine.contains("X-WR-CALNAME:OneUptime On-Call\r\n"),
+        "{mine}"
+    );
+    assert!(mine.contains("X-WR-TIMEZONE:Europe/Oslo\r\n"), "{mine}");
+
+    // The schedule feed and the project feed: everyone's, each named.
+    for (path, name) in [
+        (&schedule, "X-WR-CALNAME:Primary\r\n"),
+        (&shared, "X-WR-CALNAME:OneUptime On-Call · Project\r\n"),
+    ] {
+        let answer = send(&router, Method::GET, path, &[], None).await?;
+        assert_eq!(answer.status, StatusCode::OK);
+        let body = ics_unfold(&answer.text()?);
+        assert!(body.contains(name), "{body}");
+        let ola_day = event_of(&body, &shift_uid(primary, in_two_days))?;
+        assert!(
+            ola_day.contains("SUMMARY:Ola Oncall · On-call · Primary\r\n"),
+            "{ola_day}"
+        );
+        let vic_day = event_of(&body, &shift_uid(primary, now + Duration::days(3)))?;
+        assert!(
+            vic_day.contains("SUMMARY:Vic Standby · On-call · Primary\r\n"),
+            "{vic_day}"
+        );
+        assert!(
+            description_of(&vic_day)?.starts_with("Who: Vic Standby\nSchedule: Primary (UTC)\n")
+        );
+    }
+
+    pool.close().await;
+    drop(database);
+    Ok(())
+}
+
+/// The event `uid` names in `body`, from its `BEGIN:VEVENT` to its `END:VEVENT`.
+fn event_of(body: &str, uid: &str) -> TestResult<String> {
+    let at = body
+        .find(uid)
+        .ok_or_else(|| format!("no {uid} in\n{body}"))?;
+    let start = body[..at].rfind("BEGIN:VEVENT").ok_or("no BEGIN:VEVENT")?;
+    let end = at + body[at..].find("END:VEVENT").ok_or("no END:VEVENT")?;
+    Ok(body[start..end].to_string())
+}
+
+/// An event's description, its escapes read.
+fn description_of(event: &str) -> TestResult<String> {
+    let line = event
+        .lines()
+        .find_map(|line| line.strip_prefix("DESCRIPTION:"))
+        .ok_or("no DESCRIPTION")?;
+    Ok(line
+        .replace("\\n", "\n")
+        .replace("\\,", ",")
+        .replace("\\;", ";")
+        .replace("\\\\", "\\"))
+}
+
+/// An on-call feed polled again within five minutes is served what it rendered, neither
+/// rendered nor timed again (`OnCallCalendarFeedCache.getBody`); a change to a schedule's
+/// layers is rendered at once; a schedule's shifts worked out for one feed are what the next
+/// feed reading it shows (`getOrRenderScheduleSegmentsBatch`), until its version moves on;
+/// and someone taken off a schedule is never again served its shifts - not from a render,
+/// and not from the last good body a render that cannot run falls back to
+/// (`buildLastGoodCacheKey`). On PostgreSQL, with the rows Node keeps.
+#[tokio::test]
+async fn an_on_call_feed_is_rendered_once_in_five_minutes_and_never_shows_a_schedule_left(
+) -> TestResult {
+    let (database, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = Uuid::new_v4();
+    ensure_project(&pool, project).await?;
+    let ola = oncall_member(&pool, project, "Ola Oncall", None).await?;
+    let vic = oncall_member(&pool, project, "Vic Standby", None).await?;
+    let now = dt(2026, 3, 10, 12, 0, 0)?;
+    let (primary, primary_layer) =
+        schedule_with_layer(&pool, project, "Primary", now - Duration::days(30), &[ola]).await?;
+    let (secondary, secondary_layer) = schedule_with_layer(
+        &pool,
+        project,
+        "Secondary",
+        now - Duration::days(30),
+        &[ola],
+    )
+    .await?;
+    let state = feeds_on(&pool, now);
+    let router = common::router(Arc::clone(&state));
+    let (project_id, ola_id) = (project.to_string(), ola.to_string());
+    let auth = user_headers(&ola_id, &project_id);
+    let feed = feed_path(
+        &send(
+            &router,
+            Method::POST,
+            "/api/on-call-calendar/feed/rotate",
+            &auth,
+            None,
+        )
+        .await?,
+    )?;
+    let renders = || ON_CALL_CALENDAR_RENDER_DURATION.count_of(&[(FEED_KIND, "user")]);
+    let tomorrow = now + Duration::days(1);
+
+    // Rendered once, with both schedules' shifts to come.
+    let first = send(
+        &router,
+        Method::GET,
+        &feed,
+        &[("user-agent", "Google-Calendar-Importer")],
+        None,
+    )
+    .await?;
     assert_eq!(first.status, StatusCode::OK);
     let first_body = first.text()?;
-    assert!(first_body.contains(&primary_shift), "{first_body}");
-    assert!(first_body.contains(&secondary_shift), "{first_body}");
+    assert!(
+        first_body.contains(&shift_uid(primary, tomorrow)),
+        "{first_body}"
+    );
+    assert!(
+        first_body.contains(&shift_uid(secondary, tomorrow)),
+        "{first_body}"
+    );
     assert_eq!(renders(), 1);
+    // `Last-Modified` is when it was rendered; the body carries the schedules' last edit.
+    assert_eq!(
+        first.header("last-modified"),
+        Some("Tue, 10 Mar 2026 12:00:00 GMT")
+    );
+    assert_eq!(
+        fetches_of(&state, CalendarFeedKind::OnCallUser, &feed).await?,
+        (1, Some("Google Calendar".to_string()), false)
+    );
 
-    // Polled again: the same body, not rendered again, but counted as a fetch.
+    // Polled again: the same body, not rendered again, and not written down again within
+    // five minutes (`shouldRecordFetch`).
     let again = send(&router, Method::GET, &feed, &[], None).await?;
     assert_eq!(again.status, StatusCode::OK);
     assert_eq!(again.header("etag"), first.header("etag"));
     assert_eq!(again.text()?, first_body);
     assert_eq!(renders(), 1);
-    assert_eq!(fetches_of(&state, &token).await?, (2, false));
+    assert_eq!(
+        fetches_of(&state, CalendarFeedKind::OnCallUser, &feed)
+            .await?
+            .0,
+        1
+    );
+    // Asked whether it changed since it was rendered: it did not.
+    let unchanged = send(
+        &router,
+        Method::GET,
+        &feed,
+        &[("if-modified-since", "Tue, 10 Mar 2026 12:00:00 GMT")],
+        None,
+    )
+    .await?;
+    assert_eq!(unchanged.status, StatusCode::NOT_MODIFIED);
 
-    // A change to a schedule's layers is rendered at once.
-    let new_shift = shift_on(&pool, project, user, primary, now + Duration::hours(5)).await?;
-    let unchanged = send(&router, Method::GET, &feed, &[], None).await?.text()?;
-    assert!(!unchanged.contains(&new_shift));
+    // Vic takes over Primary's every other day without its version moving on: what was
+    // worked out for Ola's feed is what the project's feed shows, not worked out again.
+    put_on_layer(&pool, project, primary, primary_layer, vic, 2).await?;
+    let shared = feed_path(
+        &send(
+            &router,
+            Method::POST,
+            "/api/on-call-calendar/project-feed/publish",
+            &auth,
+            None,
+        )
+        .await?,
+    )?;
+    let kept = ics_unfold(
+        &send(&router, Method::GET, &shared, &[], None)
+            .await?
+            .text()?,
+    );
+    let ola_tomorrow = event_of(&kept, &shift_uid(primary, tomorrow))?;
+    assert!(
+        ola_tomorrow.contains("SUMMARY:Ola Oncall · On-call · Primary\r\n"),
+        "{ola_tomorrow}"
+    );
+    // Its version moved on: worked out anew, for every feed.
     layers_changed(&pool, primary).await?;
-    let changed = send(&router, Method::GET, &feed, &[], None).await?.text()?;
-    assert!(changed.contains(&new_shift), "{changed}");
+    state.config.set_now(Some(now + Duration::minutes(5)));
+    let changed = ics_unfold(
+        &send(&router, Method::GET, &shared, &[], None)
+            .await?
+            .text()?,
+    );
+    let vic_tomorrow = event_of(&changed, &shift_uid(primary, tomorrow))?;
+    assert!(
+        vic_tomorrow.contains("SUMMARY:Vic Standby · On-call · Primary\r\n"),
+        "{vic_tomorrow}"
+    );
+    let mine = send(&router, Method::GET, &feed, &[], None).await?.text()?;
+    assert!(!mine.contains(&shift_uid(primary, tomorrow)), "{mine}");
+    assert!(
+        mine.contains(&shift_uid(primary, now + Duration::days(2))),
+        "{mine}"
+    );
     assert_eq!(renders(), 2);
+    assert_eq!(
+        fetches_of(&state, CalendarFeedKind::OnCallUser, &feed)
+            .await?
+            .0,
+        2
+    );
 
     // Taken off the second schedule, with every render slot busy: the last good body
     // shows that schedule, so it is not served.
     sqlx::query(
-        r#"UPDATE "OnCallDutyPolicyScheduleLayerUser" SET "deletedAt" = NOW() WHERE "_id" = $1"#,
+        r#"UPDATE "OnCallDutyPolicyScheduleLayerUser" SET "deletedAt" = NOW()
+           WHERE "onCallDutyPolicyScheduleLayerId" = $1"#,
     )
-    .bind(secondary_place)
+    .bind(secondary_layer)
     .execute(&pool)
     .await?;
+    layers_changed(&pool, secondary).await?;
     let slots: Vec<_> =
         std::iter::from_fn(|| state.calendar_render_semaphore.try_acquire().ok()).collect();
     let busy = send(&router, Method::GET, &feed, &[], None).await?;
     assert_eq!(busy.status, StatusCode::SERVICE_UNAVAILABLE);
-    assert!(!busy.text()?.contains(&secondary_shift));
+    assert_eq!(busy.header("retry-after"), Some("60"));
     drop(slots);
 
-    // Rendered again: the first schedule's shifts, none of the second's, though its
-    // shift is still kept.
+    // Rendered again: the first schedule's shifts, none of the second's.
     let off = send(&router, Method::GET, &feed, &[], None).await?;
     assert_eq!(off.status, StatusCode::OK);
     let off_body = off.text()?;
-    assert!(off_body.contains(&primary_shift), "{off_body}");
-    assert!(!off_body.contains(&secondary_shift), "{off_body}");
+    assert!(
+        off_body.contains(&shift_uid(primary, now + Duration::days(2))),
+        "{off_body}"
+    );
+    assert!(
+        !off_body.contains(&format!("oncall-{secondary}-")),
+        "{off_body}"
+    );
     assert_eq!(renders(), 3);
 
     // The layers change again and every slot is busy: that body is the last good one,
-    // served stale and counted as a shortened fetch.
+    // served stale and written down as shortened.
     layers_changed(&pool, primary).await?;
+    state.config.set_now(Some(now + Duration::minutes(10)));
     let slots: Vec<_> =
         std::iter::from_fn(|| state.calendar_render_semaphore.try_acquire().ok()).collect();
     let stale = send(&router, Method::GET, &feed, &[], None).await?;
@@ -2449,34 +2804,123 @@ async fn an_on_call_feed_is_rendered_once_in_five_minutes_and_never_shows_a_sche
     assert_eq!(stale.header("warning"), Some(STALE_WARNING_HEADER));
     assert_eq!(stale.text()?, off_body);
     assert_eq!(renders(), 3);
-    assert_eq!(fetches_of(&state, &token).await?, (6, true));
+    let (fetches, client, shortened) =
+        fetches_of(&state, CalendarFeedKind::OnCallUser, &feed).await?;
+    assert_eq!((fetches, shortened), (3, true));
+    assert_eq!(client.as_deref(), Some("Other"));
 
-    // A fetch's bookkeeping writes its own columns alone (`recordFetch`): one that began
-    // before the link was rotated leaves the new link as it is.
-    let (began, _) = state
-        .store
-        .find_calendar_feed_by_token_hash(
-            CalendarFeedKind::OnCallUser,
-            &hash_calendar_feed_token(&token),
+    // Off every schedule: an empty calendar that says why.
+    sqlx::query(
+        r#"UPDATE "OnCallDutyPolicyScheduleLayerUser" SET "deletedAt" = NOW()
+           WHERE "onCallDutyPolicyScheduleLayerId" = $1"#,
+    )
+    .bind(primary_layer)
+    .execute(&pool)
+    .await?;
+    layers_changed(&pool, primary).await?;
+    let none = ics_unfold(&send(&router, Method::GET, &feed, &[], None).await?.text()?);
+    assert!(!none.contains("BEGIN:VEVENT"), "{none}");
+    assert!(
+        none.contains("You are not on any on-call schedule in this project right now."),
+        "{none}"
+    );
+
+    pool.close().await;
+    drop(database);
+    Ok(())
+}
+
+/// A schedule or project feed that shows its gaps shows where nobody is on call though a
+/// layer means to cover (`buildCoverageGapEvents`): here before a layer that starts in three
+/// days; a feed that does not, and a personal feed, never do. On PostgreSQL.
+#[tokio::test]
+async fn a_shared_feed_shows_where_a_layer_means_to_cover_and_nobody_is_on_call() -> TestResult {
+    let (database, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = Uuid::new_v4();
+    ensure_project(&pool, project).await?;
+    let ola = oncall_member(&pool, project, "Ola Oncall", None).await?;
+    let now = dt(2026, 3, 10, 12, 0, 0)?;
+    let starts = now + Duration::days(3);
+    let (weekend, _) = schedule_with_layer(&pool, project, "Weekend", starts, &[ola]).await?;
+    let state = feeds_on(&pool, now);
+    let router = common::router(Arc::clone(&state));
+    let (project_id, ola_id) = (project.to_string(), ola.to_string());
+    let auth = user_headers(&ola_id, &project_id);
+    let schedule = feed_path(
+        &send(
+            &router,
+            Method::POST,
+            &format!("/api/on-call-calendar/schedule-feed/{weekend}/publish"),
+            &auth,
+            None,
         )
+        .await?,
+    )?;
+    let gap_uid = format!(
+        "UID:oncall-gap-{weekend}-{}@oneuptime",
+        dt(2026, 3, 8, 0, 0, 0)?.timestamp()
+    );
+
+    // Gaps not asked for: none.
+    let plain = ics_unfold(
+        &send(&router, Method::GET, &schedule, &[], None)
+            .await?
+            .text()?,
+    );
+    assert!(!plain.contains("oncall-gap-"), "{plain}");
+    assert!(plain.contains(&shift_uid(weekend, starts)), "{plain}");
+
+    // Asked for: from the window's start until the layer's first shift.
+    sqlx::query(
+        r#"UPDATE "OnCallDutyPolicyScheduleCalendarFeed" SET "includeCoverageGaps" = true
+           WHERE "onCallDutyPolicyScheduleId" = $1"#,
+    )
+    .bind(weekend)
+    .execute(&pool)
+    .await?;
+    let gaps = ics_unfold(
+        &send(&router, Method::GET, &schedule, &[], None)
+            .await?
+            .text()?,
+    );
+    let gap = event_of(&gaps, &gap_uid)?;
+    assert!(gap.contains("SUMMARY:No coverage · Weekend\r\n"), "{gap}");
+    assert!(gap.contains("DTSTART:20260308T000000Z"), "{gap}");
+    assert!(gap.contains("DTEND:20260313T120000Z"), "{gap}");
+    let words = description_of(&gap)?;
+    assert_eq!(
+        words,
+        format!("Nobody is on call for Weekend during this time, although a layer is meant to cover it.\nFix the rotation: https://oneuptime.com/dashboard/{project}/on-call-duty/schedules/{weekend}\nChanges appear after your calendar app next refreshes (Google Calendar: up to 24 h).")
+    );
+    // Only gaps of at least `minimumGapMinutes`: none of this one's five days here.
+    sqlx::query(
+        r#"UPDATE "OnCallDutyPolicyScheduleCalendarFeed" SET "minimumGapMinutes" = 10000
+           WHERE "onCallDutyPolicyScheduleId" = $1"#,
+    )
+    .bind(weekend)
+    .execute(&pool)
+    .await?;
+    let longer = send(&router, Method::GET, &schedule, &[], None)
         .await?
-        .ok_or("the feed")?;
-    let new_token = rotate().await?;
-    let mut fetched = began;
-    fetched.fetch_count = fetched.fetch_count.saturating_add(1);
-    fetched.last_fetched_at = Some(now);
-    state.store.record_calendar_feed_fetch(&fetched).await?;
-    let (current, via_previous) = state
-        .store
-        .find_calendar_feed_by_token_hash(
-            CalendarFeedKind::OnCallUser,
-            &hash_calendar_feed_token(&new_token),
+        .text()?;
+    assert!(!longer.contains("oncall-gap-"), "{longer}");
+
+    // A personal feed never shows gaps.
+    let personal = feed_path(
+        &send(
+            &router,
+            Method::POST,
+            "/api/on-call-calendar/feed/rotate",
+            &auth,
+            None,
         )
+        .await?,
+    )?;
+    let mine = send(&router, Method::GET, &personal, &[], None)
         .await?
-        .ok_or("the new link no longer opens the feed")?;
-    assert!(!via_previous);
-    assert_eq!(current.fetch_count, 7);
-    assert_eq!(fetches_of(&state, &token).await?, (7, true));
+        .text()?;
+    assert!(!mine.contains("oncall-gap-"), "{mine}");
+    assert!(mine.contains(&shift_uid(weekend, starts)), "{mine}");
 
     pool.close().await;
     drop(database);

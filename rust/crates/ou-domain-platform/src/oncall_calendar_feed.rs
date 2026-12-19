@@ -1,0 +1,1263 @@
+//! What an on-call calendar feed says (`OnCallCalendarFeedUtil`): each schedule's shifts over
+//! the feed's window, worked out from its layers and overrides by the shift materializer
+//! (`OnCallShiftMaterializer.materializeForSchedules`), as events with Node's words, the
+//! "No coverage" events of a schedule or project feed, and the calendar's own name and
+//! description, or the empty calendar that says why it shows nothing.
+//!
+//! Everything here is worked out from its inputs alone, with no clock and no I/O, so the same
+//! shifts always make the same bytes: what the body cache and the `ETag` depend on.
+//!
+//! - An event's UID is its schedule and its start, never its person, so an override that swaps
+//!   who is on call changes the event in place; a policy's variant adds the policy, and a gap
+//!   has its own.
+//! - `DTSTAMP` and `LAST-MODIFIED` are the schedule's last edit and `SEQUENCE` its
+//!   `shiftConfigVersion`, so a schedule nobody touched renders byte for byte the same.
+//! - Every `DTSTART`/`DTEND` is UTC; the description gives the wall clock in the schedule's zone,
+//!   in UTC and in the subscriber's own.
+
+use crate::ical_shortlink_import_ops::{serialize_icalendar, ICalendarEvent, ICalendarMeta};
+use crate::PlatformError;
+use chrono::{DateTime, Duration, NaiveTime, Utc};
+use ou_domain_incidents::policy_runs::shift_materializer::{
+    Materialized, MaterializedShift, ShiftPolicy, FALLBACK_USER_NAME,
+};
+use ou_domain_incidents::schedule_math::{LayerConfig, LayerInput, LayerUtil, SimulationCaps};
+use ou_domain_incidents::setup_health::schedule::{
+    coverage_gaps, Shift, CONTIGUITY_TOLERANCE_SECONDS,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+
+// ============================================================================
+// Constants (`CalendarFeedWindow`, `OnCallCalendarFeedUtil`, `OnCallCalendarFeedRenderer`)
+// ============================================================================
+
+/// At most how many "No coverage" events a feed holds, the earliest first (`MAX_GAP_EVENTS`).
+pub const MAX_GAP_EVENTS: usize = 100;
+/// How long one schedule's shifts over a window are kept (`SCHEDULE_CACHE_TTL_SECONDS`).
+pub const SCHEDULE_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(3600);
+/// What a feed waits before asking again when nothing can be served
+/// (`RENDER_CAP_RETRY_AFTER_SECONDS`).
+pub const RENDER_CAP_RETRY_AFTER_SECONDS: u64 = 60;
+/// How often a feed's fetches are written down (`BOOKKEEPING_INTERVAL_MS`).
+pub const BOOKKEEPING_INTERVAL: Duration = Duration::minutes(5);
+/// `PRODID` of every on-call feed.
+pub const PRODUCT_ID: &str = "-//OneUptime//On-Call Calendar Feed//EN";
+/// How often a calendar app is asked to refresh (`REFRESH_INTERVAL`).
+pub const REFRESH_INTERVAL: &str = "PT1H";
+/// Each event's category (`CATEGORY`).
+pub const CATEGORY: &str = "On-Call";
+/// The name of a personal feed (`PERSONAL_CALENDAR_NAME`).
+pub const PERSONAL_CALENDAR_NAME: &str = "OneUptime On-Call";
+/// The longest name a schedule feed is shown by: Confluence Team Calendars refuses longer
+/// (`MAX_SCHEDULE_CALENDAR_NAME_LENGTH`).
+pub const MAX_SCHEDULE_CALENDAR_NAME_LENGTH: usize = 28;
+/// What every calendar's description says of refreshing (`REFRESH_CAVEAT`).
+pub const REFRESH_CAVEAT: &str = "Calendar apps refresh subscribed feeds on their own schedule (Google Calendar every 12-24 h, Outlook on the web about every 3 h, Apple Calendar per its fetch setting), so recent changes can lag.";
+/// The last line of every event (`REFRESH_LINE`).
+pub const REFRESH_LINE: &str =
+    "Changes appear after your calendar app next refreshes (Google Calendar: up to 24 h).";
+/// What a shift that has started says (`PAST_SHIFT_LINE`).
+pub const PAST_SHIFT_LINE: &str = "Past shifts reflect the current rotation, not who was actually paged — see the On-Call Time Log report.";
+/// What a shift no policy pages through says (`NO_POLICY_LINE`).
+pub const NO_POLICY_LINE: &str =
+    "Not attached to any escalation policy, so it will not page anyone.";
+/// The zone of a schedule set in none (`LEGACY_TIMEZONE_NOTE`).
+pub const LEGACY_TIMEZONE_NOTE: &str =
+    "schedule has no timezone set (expanded in the server's zone, as paging does)";
+
+/// The feed is turned off (`FEED_DISABLED_REASON`).
+pub const FEED_DISABLED_REASON: &str = "This calendar feed is turned off in OneUptime. Turn it back on from the Calendar Feed settings to see shifts here again.";
+/// The link was replaced, and is in its 30 days (`TOKEN_ROTATED_REASON`).
+pub const TOKEN_ROTATED_REASON: &str = "This calendar link was regenerated in OneUptime. Subscribe to the new link from the Calendar Feed settings; this one will stop working soon.";
+/// The project's plan has no calendar feeds (`PLAN_REASON`).
+pub const PLAN_REASON: &str = "Calendar feeds need the Growth plan or higher. Upgrade the project's plan in OneUptime to see shifts here.";
+/// The personal feed's owner is gone (`USER_MISSING_REASON`).
+pub const USER_MISSING_REASON: &str = "The user this calendar link belongs to no longer exists.";
+/// The personal feed's owner left the project (`NOT_A_PROJECT_MEMBER_REASON`).
+pub const NOT_A_PROJECT_MEMBER_REASON: &str = "You are no longer a member of the project this calendar link belongs to, so it shows no shifts.";
+/// The personal feed's owner is on no schedule (`NO_SCHEDULES_REASON`).
+pub const NO_SCHEDULES_REASON: &str = "You are not on any on-call schedule in this project right now. Shifts appear here once you are added to a schedule.";
+/// The personal feed's owner is not on the schedule its `?schedule=` names
+/// (`FILTERED_SCHEDULE_REASON`).
+pub const FILTERED_SCHEDULE_REASON: &str =
+    "You are not on the on-call schedule this calendar link is filtered to.";
+/// The schedule feed's schedule is gone (`SCHEDULE_MISSING_REASON`).
+pub const SCHEDULE_MISSING_REASON: &str =
+    "The on-call schedule this calendar link belongs to no longer exists.";
+/// The project feed's project is gone (`PROJECT_MISSING_REASON`).
+pub const PROJECT_MISSING_REASON: &str =
+    "The project this calendar link belongs to no longer exists.";
+/// The project feed's project has no schedule (`NO_PROJECT_SCHEDULES_REASON`).
+pub const NO_PROJECT_SCHEDULES_REASON: &str =
+    "This project has no on-call schedules yet. Shifts appear here once a schedule is created.";
+
+/// The one person a layer is expanded with to find the hours it means to cover.
+const ENVELOPE_USER_ID: &str = "00000000-0000-4000-8000-000000000000";
+/// The engine's one-second seams, merged away in the envelope (`ENVELOPE_MERGE_TOLERANCE_MILLISECONDS`).
+const ENVELOPE_MERGE_TOLERANCE_MS: i64 = 1000;
+/// Segments this close are made to touch (`SEAM_TOLERANCE_MILLISECONDS`).
+const SEAM_TOLERANCE_MS: i64 = 1000;
+/// The hole after the last shift is held to the gaps' own threshold
+/// (`TRAILING_GAP_TOLERANCE_MILLISECONDS`).
+const TRAILING_GAP_TOLERANCE_MS: i64 = CONTIGUITY_TOLERANCE_SECONDS * 1000;
+const MILLISECONDS_PER_DAY: i64 = 24 * 60 * 60 * 1000;
+
+// ============================================================================
+// Inputs
+// ============================================================================
+
+/// Which on-call feed (`OnCallCalendarFeedKind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnCallFeedKind {
+    /// A person's own shifts.
+    Personal,
+    /// Everyone's shifts on one schedule.
+    Schedule,
+    /// Everyone's shifts across a project.
+    Project,
+}
+
+/// A stretch of time, from `start` until `end`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimeSpan {
+    /// From.
+    pub start: DateTime<Utc>,
+    /// Until (exclusive).
+    pub end: DateTime<Utc>,
+}
+
+/// One schedule's shifts over one window, as every feed that reads it shares them for an
+/// hour (`CachedScheduleSegments`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleSegments {
+    /// The schedule.
+    pub schedule_id: String,
+    /// Its name.
+    pub schedule_name: String,
+    /// Its zone, when it has one.
+    pub schedule_timezone: Option<String>,
+    /// Its project.
+    pub project_id: String,
+    /// Its `shiftConfigVersion`.
+    pub shift_config_version: i64,
+    /// Its last edit (`lastModifiedAt`).
+    pub last_modified_at: DateTime<Utc>,
+    /// Working it out hit the engine's cap: shifts may be missing.
+    pub truncated: bool,
+    /// Everyone's shifts on it, its policies' variants among them.
+    pub shifts: Vec<MaterializedShift>,
+    /// Where its layers mean to cover (`envelope`), for the gaps.
+    pub envelope: Vec<TimeSpan>,
+    /// Working the envelope out hit the engine's cap.
+    pub envelope_truncated: bool,
+}
+
+/// A schedule a feed is rendered from, as its render names it when its shifts cannot be
+/// worked out (`ScheduleInfo`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SegmentsFallback<'a> {
+    /// The schedule.
+    pub id: &'a str,
+    /// Its name.
+    pub name: &'a str,
+    /// Its zone.
+    pub timezone: Option<&'a str>,
+    /// Its project.
+    pub project_id: &'a str,
+    /// Its `shiftConfigVersion`.
+    pub shift_config_version: i64,
+}
+
+/// Each of `schedules` as the materializer worked it out over `[window_start, window_end)`,
+/// with where its layers mean to cover (`renderScheduleSegments`): one that no longer exists
+/// has no shifts, and the time it was asked at, `now`, as its last edit.
+pub fn segments_from_materialized(
+    materialized: &Materialized,
+    schedules: &[SegmentsFallback<'_>],
+    window_start: DateTime<Utc>,
+    window_end: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> Vec<ScheduleSegments> {
+    let any_truncated = materialized.schedules.iter().any(|info| info.truncated);
+    schedules
+        .iter()
+        .map(|schedule| {
+            let info = materialized
+                .schedules
+                .iter()
+                .find(|info| info.schedule_id.to_string() == schedule.id);
+            let (envelope, envelope_truncated) =
+                match info.and_then(|info| materialized.layers.get(&info.schedule_id)) {
+                    Some(layers) => coverage_envelope(layers, window_start, window_end),
+                    None => (Vec::new(), false),
+                };
+            ScheduleSegments {
+                schedule_id: schedule.id.to_string(),
+                schedule_name: info
+                    .map(|info| info.schedule_name.clone())
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or_else(|| schedule.name.to_string()),
+                schedule_timezone: info
+                    .map(|info| info.schedule_timezone.clone())
+                    .unwrap_or_else(|| schedule.timezone.map(str::to_string)),
+                project_id: info
+                    .map(|info| info.project_id.to_string())
+                    .unwrap_or_else(|| schedule.project_id.to_string()),
+                shift_config_version: info
+                    .map(|info| info.shift_config_version)
+                    .unwrap_or(schedule.shift_config_version),
+                last_modified_at: info.map(|info| info.last_modified_at).unwrap_or(now),
+                truncated: info.map(|info| info.truncated).unwrap_or(any_truncated),
+                shifts: materialized
+                    .shifts
+                    .iter()
+                    .filter(|shift| shift.schedule_id.to_string() == schedule.id)
+                    .cloned()
+                    .collect(),
+                envelope,
+                envelope_truncated,
+            }
+        })
+        .collect()
+}
+
+// ============================================================================
+// Identity and links
+// ============================================================================
+
+fn epoch_seconds(at: DateTime<Utc>) -> i64 {
+    at.timestamp()
+}
+
+/// `oncall-<schedule>-<start in seconds>[-<policy>]@oneuptime` (`getShiftUid`).
+pub fn shift_uid(shift: &MaterializedShift) -> String {
+    let variant = shift
+        .policy_variant_of
+        .as_ref()
+        .map(|variant| format!("-{}", variant.policy_id))
+        .unwrap_or_default();
+    format!(
+        "oncall-{}-{}{variant}@oneuptime",
+        shift.schedule_id,
+        epoch_seconds(shift.start)
+    )
+}
+
+/// `oncall-gap-<schedule>-<start in seconds>@oneuptime` (`getGapUid`).
+pub fn gap_uid(schedule_id: &str, start: DateTime<Utc>) -> String {
+    format!(
+        "oncall-gap-{schedule_id}-{}@oneuptime",
+        epoch_seconds(start)
+    )
+}
+
+fn trim_trailing_slash(url: &str) -> &str {
+    url.trim_end_matches('/')
+}
+
+/// The schedule's page in the dashboard (`getScheduleUrl`).
+pub fn schedule_url(dashboard_url: &str, project_id: &str, schedule_id: &str) -> String {
+    format!(
+        "{}/{project_id}/on-call-duty/schedules/{schedule_id}",
+        trim_trailing_slash(dashboard_url)
+    )
+}
+
+/// The project's overrides in the dashboard (`getUserOverridesUrl`).
+pub fn user_overrides_url(dashboard_url: &str, project_id: &str) -> String {
+    format!(
+        "{}/{project_id}/on-call-duty/user-overrides",
+        trim_trailing_slash(dashboard_url)
+    )
+}
+
+/// The project's On-Call Time Log report (`getTimeLogUrl`).
+pub fn time_log_url(dashboard_url: &str, project_id: &str) -> String {
+    format!(
+        "{}/{project_id}/on-call-duty/user-time-logs",
+        trim_trailing_slash(dashboard_url)
+    )
+}
+
+// ============================================================================
+// Names
+// ============================================================================
+
+/// Runs of whitespace as one space, trimmed (`cleanName`).
+fn clean_name(name: Option<&str>) -> String {
+    name.unwrap_or_default()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// `name` cut to `max` characters, the last an ellipsis (`truncateName`).
+fn truncate_name(name: &str, max: usize) -> String {
+    if name.chars().count() <= max {
+        return name.to_string();
+    }
+    let kept: String = name.chars().take(max.saturating_sub(1)).collect();
+    format!("{}…", kept.trim_end())
+}
+
+/// Whether a name reads as an email address (`EMAIL_LIKE_REGEX`,
+/// `^[^\s@]{1,64}@[^\s@]{1,253}\.[^\s@]{1,63}$`, its lengths in UTF-16 code units).
+fn is_email_like(name: &str) -> bool {
+    if name.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let Some((local, domain)) = name.split_once('@') else {
+        return false;
+    };
+    let units = |text: &str| text.encode_utf16().count();
+    if domain.contains('@') || !(1..=64).contains(&units(local)) {
+        return false;
+    }
+    domain.char_indices().any(|(at, c)| {
+        c == '.'
+            && (1..=253).contains(&units(&domain[..at]))
+            && (1..=63).contains(&units(&domain[at + 1..]))
+    })
+}
+
+/// How a person is named in a feed (`getDisplayName`): a personal feed shows whatever the
+/// materializer named them, an address included, since it is the subscriber's own; a shared
+/// feed never shows an address.
+pub fn display_name(name: &str, kind: OnCallFeedKind) -> String {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || (kind != OnCallFeedKind::Personal && is_email_like(trimmed)) {
+        return FALLBACK_USER_NAME.to_string();
+    }
+    trimmed.to_string()
+}
+
+/// What names a calendar.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CalendarNames {
+    /// The schedule feed's schedule.
+    pub schedule_name: Option<String>,
+    /// The project feed's project.
+    pub project_name: Option<String>,
+    /// The schedule a personal feed's `?schedule=` names.
+    pub filter_schedule_name: Option<String>,
+}
+
+/// The calendar's `NAME` and what clients show (`X-WR-CALNAME`) (`buildCalendarName`).
+pub fn calendar_name(kind: OnCallFeedKind, names: &CalendarNames) -> (String, String) {
+    match kind {
+        OnCallFeedKind::Schedule => {
+            let name = Some(clean_name(names.schedule_name.as_deref()))
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| "On-Call Schedule".to_string());
+            let shown = truncate_name(&name, MAX_SCHEDULE_CALENDAR_NAME_LENGTH);
+            (name, shown)
+        }
+        OnCallFeedKind::Project => {
+            let project = Some(clean_name(names.project_name.as_deref()))
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| "Project".to_string());
+            let name = format!("{PERSONAL_CALENDAR_NAME} · {project}");
+            (name.clone(), name)
+        }
+        OnCallFeedKind::Personal => {
+            let filter = clean_name(names.filter_schedule_name.as_deref());
+            let name = if filter.is_empty() {
+                PERSONAL_CALENDAR_NAME.to_string()
+            } else {
+                format!("{PERSONAL_CALENDAR_NAME} · {filter}")
+            };
+            (name.clone(), name)
+        }
+    }
+}
+
+/// The calendar's description (`buildCalendarDescription`): what it shows, how calendar apps
+/// refresh, and `notes`.
+pub fn calendar_description(
+    kind: OnCallFeedKind,
+    names: &CalendarNames,
+    notes: &[String],
+) -> String {
+    let or = |name: Option<&str>, fallback: &str| {
+        Some(clean_name(name))
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| fallback.to_string())
+    };
+    let intro = match kind {
+        OnCallFeedKind::Schedule => format!(
+            "Everyone's on-call shifts on {} from OneUptime.",
+            or(names.schedule_name.as_deref(), "this schedule")
+        ),
+        OnCallFeedKind::Project => format!(
+            "Everyone's on-call shifts across {} from OneUptime.",
+            or(names.project_name.as_deref(), "this project")
+        ),
+        OnCallFeedKind::Personal => {
+            let filter = clean_name(names.filter_schedule_name.as_deref());
+            if filter.is_empty() {
+                "Your on-call shifts from OneUptime.".to_string()
+            } else {
+                format!("Your on-call shifts on {filter} from OneUptime.")
+            }
+        }
+    };
+    let mut parts = vec![intro, REFRESH_CAVEAT.to_string()];
+    parts.extend(
+        notes
+            .iter()
+            .map(|note| note.trim().to_string())
+            .filter(|note| !note.is_empty()),
+    );
+    parts.join(" ")
+}
+
+/// Whether the time zone database knows `zone` (`isValidTimezone`).
+pub fn is_valid_timezone(zone: Option<&str>) -> bool {
+    zone.is_some_and(|zone| !zone.trim().is_empty() && zone.parse::<ou_tz::Tz>().is_ok())
+}
+
+/// The calendar's header (`buildCalendarHeader`): its zone, when the database knows it, else
+/// UTC.
+pub fn calendar_header(
+    kind: OnCallFeedKind,
+    names: &CalendarNames,
+    timezone: Option<&str>,
+    last_modified: Option<DateTime<Utc>>,
+    notes: &[String],
+) -> ICalendarMeta {
+    let (name, shown) = calendar_name(kind, names);
+    ICalendarMeta {
+        product_id: PRODUCT_ID.to_string(),
+        name: Some(name),
+        display_name: Some(shown),
+        description: Some(calendar_description(kind, names, notes)),
+        timezone: Some(
+            timezone
+                .filter(|zone| is_valid_timezone(Some(*zone)))
+                .unwrap_or("UTC")
+                .to_string(),
+        ),
+        refresh_interval: Some(REFRESH_INTERVAL.to_string()),
+        last_modified,
+    }
+}
+
+/// The empty calendar every "nothing to show" answer is (`renderEmpty`): `reason` in its
+/// description, so a subscriber who looks can tell why their calendar went blank.
+pub fn render_empty(
+    kind: OnCallFeedKind,
+    names: &CalendarNames,
+    timezone: Option<&str>,
+    reason: &str,
+) -> Result<String, PlatformError> {
+    let header = calendar_header(kind, names, timezone, None, &[reason.to_string()]);
+    serialize_icalendar(&header, &[])
+}
+
+// ============================================================================
+// Shift -> event
+// ============================================================================
+
+/// Each policy once, by name (`getDistinctPolicies`).
+fn distinct_policies(policies: &[ShiftPolicy]) -> Vec<&ShiftPolicy> {
+    let mut seen = HashSet::new();
+    let mut distinct: Vec<&ShiftPolicy> = policies
+        .iter()
+        .filter(|policy| seen.insert(policy.policy_id))
+        .collect();
+    distinct.sort_by(|a, b| a.policy_name.cmp(&b.policy_name));
+    distinct
+}
+
+/// "Payments › Primary (step 1); Billing › Backup (step 2)" (`describePolicies`).
+fn describe_policies(policies: &[&ShiftPolicy]) -> String {
+    let mut sorted = policies.to_vec();
+    sorted.sort_by(|a, b| {
+        a.policy_name
+            .cmp(&b.policy_name)
+            .then(a.rule_order.cmp(&b.rule_order))
+            .then_with(|| a.rule_name.cmp(&b.rule_name))
+    });
+    sorted
+        .iter()
+        .map(|policy| {
+            format!(
+                "{} › {} (step {})",
+                policy.policy_name, policy.rule_name, policy.rule_order
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// The policies a shift pages through (`getPagingPolicies`): a variant's own policy alone,
+/// unless it is somehow not among them.
+fn paging_policies(shift: &MaterializedShift) -> Vec<&ShiftPolicy> {
+    let Some(variant) = &shift.policy_variant_of else {
+        return shift.policies.iter().collect();
+    };
+    let scoped: Vec<&ShiftPolicy> = shift
+        .policies
+        .iter()
+        .filter(|policy| policy.policy_id == variant.policy_id)
+        .collect();
+    if scoped.is_empty() {
+        shift.policies.iter().collect()
+    } else {
+        scoped
+    }
+}
+
+/// The name of the policy `policy_id`, among `policies` (`findPolicyName`).
+fn policy_name_of(policies: &[&ShiftPolicy], policy_id: &str) -> String {
+    policies
+        .iter()
+        .find(|policy| policy.policy_id.to_string().eq_ignore_ascii_case(policy_id))
+        .map(|policy| policy.policy_name.clone())
+        .unwrap_or_else(|| "an escalation policy".to_string())
+}
+
+/// The zone a shift's wall clock is written in: the schedule's, or UTC for one set in none
+/// (`getScheduleZone`).
+fn schedule_zone(shift: &MaterializedShift) -> String {
+    match shift.schedule_timezone.as_deref() {
+        Some(zone) if is_valid_timezone(Some(zone)) => zone.to_string(),
+        _ => "UTC".to_string(),
+    }
+}
+
+/// `at` in each of `zones`, on a 24-hour clock (`formatInZones`).
+fn in_zones(at: DateTime<Utc>, zones: &[&str]) -> Vec<String> {
+    ou_workers::node_dates::dates_in_timezones(at, zones, false)
+}
+
+/// `at` in `zone`, as the shift's lines write it (`formatInZone`).
+fn in_zone(at: DateTime<Utc>, zone: &str) -> String {
+    in_zones(at, &[zone]).into_iter().next().unwrap_or_default()
+}
+
+/// The shift in the schedule's zone, in UTC and in the subscriber's (`buildShiftTimeLines`).
+fn shift_time_lines(
+    shift: &MaterializedShift,
+    zone: &str,
+    is_legacy_zone: bool,
+    viewer_timezone: Option<&str>,
+) -> Vec<String> {
+    let mut zones: Vec<&str> = vec![zone];
+    if zone != "UTC" {
+        zones.push("UTC");
+    }
+    if let Some(viewer) = viewer_timezone.filter(|viewer| is_valid_timezone(Some(*viewer))) {
+        if !zones.contains(&viewer) {
+            zones.push(viewer);
+        }
+    }
+    let starts = in_zones(shift.start, &zones);
+    let ends = in_zones(shift.end, &zones);
+    zones
+        .iter()
+        .enumerate()
+        .map(|(index, zone)| {
+            let range = format!(
+                "{} → {}",
+                starts.get(index).map(String::as_str).unwrap_or_default(),
+                ends.get(index).map(String::as_str).unwrap_or_default()
+            );
+            if index == 0 {
+                let note = if is_legacy_zone {
+                    format!("UTC — {LEGACY_TIMEZONE_NOTE}")
+                } else {
+                    format!("{zone} — schedule zone")
+                };
+                return format!("Shift: {range} ({note})");
+            }
+            let label = if *zone == "UTC" && Some(*zone) != viewer_timezone {
+                "UTC".to_string()
+            } else {
+                format!("{zone} (your zone)")
+            };
+            format!("Shift in {label}: {range}")
+        })
+        .collect()
+}
+
+/// A feed's policy-variant shifts by schedule, each schedule's in a fixed order
+/// (`buildVariantIndex`); none when it has none.
+type VariantIndex<'a> = HashMap<uuid::Uuid, Vec<&'a MaterializedShift>>;
+
+fn variant_index(shifts: &[MaterializedShift]) -> Option<VariantIndex<'_>> {
+    let mut index: VariantIndex<'_> = HashMap::new();
+    for shift in shifts
+        .iter()
+        .filter(|shift| shift.policy_variant_of.is_some())
+    {
+        index.entry(shift.schedule_id).or_default().push(shift);
+    }
+    if index.is_empty() {
+        return None;
+    }
+    for bucket in index.values_mut() {
+        bucket.sort_by(|a, b| {
+            let policy = |shift: &MaterializedShift| {
+                shift
+                    .policy_variant_of
+                    .as_ref()
+                    .map(|variant| variant.policy_id.to_string())
+                    .unwrap_or_default()
+            };
+            a.start
+                .cmp(&b.start)
+                .then(a.end.cmp(&b.end))
+                .then_with(|| policy(a).cmp(&policy(b)))
+                .then_with(|| a.user_id.cmp(&b.user_id))
+        });
+    }
+    Some(index)
+}
+
+/// What a shift says of every policy variant that takes part of it over
+/// (`buildVariantMirrorLines`): the same schedule, overlapping, somebody else; the window
+/// quoted is the part of this shift taken over.
+fn variant_mirror_lines(
+    shift: &MaterializedShift,
+    index: &VariantIndex<'_>,
+    kind: OnCallFeedKind,
+    zone: &str,
+) -> Vec<String> {
+    let Some(candidates) = index.get(&shift.schedule_id) else {
+        return Vec::new();
+    };
+    candidates
+        .iter()
+        .filter_map(|other| {
+            let variant = other.policy_variant_of.as_ref()?;
+            if other.user_id == shift.user_id {
+                return None;
+            }
+            let from = other.start.max(shift.start);
+            let until = other.end.min(shift.end);
+            if from >= until {
+                return None;
+            }
+            Some(format!(
+                "For {}, {} is paged instead from {} to {}.",
+                variant.policy_name,
+                display_name(&other.user_name, kind),
+                in_zone(from, zone),
+                in_zone(until, zone)
+            ))
+        })
+        .collect()
+}
+
+/// An event's summary (`buildSummary`).
+pub fn shift_summary(shift: &MaterializedShift, kind: OnCallFeedKind) -> String {
+    let schedule = Some(clean_name(Some(&shift.schedule_name)))
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "Schedule".to_string());
+    let mut summary = format!("On-call · {schedule}");
+    let distinct = distinct_policies(&shift.policies);
+    if let Some(variant) = &shift.policy_variant_of {
+        summary.push_str(&format!(" · {}", variant.policy_name));
+    } else if let (OnCallFeedKind::Personal, [only]) = (kind, distinct.as_slice()) {
+        summary.push_str(&format!(" · {}", only.policy_name));
+    }
+    if let Some(cover) = &shift.override_of {
+        summary.push_str(&format!(
+            " (covering for {})",
+            display_name(&cover.original_user_name, kind)
+        ));
+    }
+    if kind == OnCallFeedKind::Personal {
+        return summary;
+    }
+    format!("{} · {summary}", display_name(&shift.user_name, kind))
+}
+
+/// What an event's description is written with besides its shift.
+struct EventContext<'a> {
+    kind: OnCallFeedKind,
+    dashboard_url: &'a str,
+    viewer_timezone: Option<&'a str>,
+    variants: Option<VariantIndex<'a>>,
+    now: DateTime<Utc>,
+}
+
+/// An event's description (`buildDescription`).
+fn shift_description(shift: &MaterializedShift, context: &EventContext<'_>) -> String {
+    let kind = context.kind;
+    let project_id = shift.project_id.to_string();
+    let user_name = display_name(&shift.user_name, kind);
+    let original = shift
+        .override_of
+        .as_ref()
+        .map(|cover| display_name(&cover.original_user_name, kind));
+    let mut lines = vec![format!(
+        "Who: {user_name}{}",
+        original
+            .as_deref()
+            .map(|name| format!(", covering for {name}"))
+            .unwrap_or_default()
+    )];
+
+    let zone = schedule_zone(shift);
+    let is_legacy_zone = !is_valid_timezone(shift.schedule_timezone.as_deref());
+    let schedule = Some(clean_name(Some(&shift.schedule_name)))
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "Schedule".to_string());
+    lines.push(format!(
+        "Schedule: {schedule} ({})",
+        if is_legacy_zone {
+            LEGACY_TIMEZONE_NOTE
+        } else {
+            zone.as_str()
+        }
+    ));
+    if let Some(layer) = shift.layer_name.as_deref().filter(|name| !name.is_empty()) {
+        lines.push(format!("Layer: {layer}"));
+    }
+    lines.extend(shift_time_lines(
+        shift,
+        &zone,
+        is_legacy_zone,
+        context.viewer_timezone,
+    ));
+
+    let distinct = distinct_policies(&shift.policies);
+    let paging = paging_policies(shift);
+    if paging.is_empty() {
+        lines.push(NO_POLICY_LINE.to_string());
+    } else {
+        let label = if kind == OnCallFeedKind::Personal {
+            "Pages you via"
+        } else {
+            "Pages via"
+        };
+        lines.push(format!("{label}: {}", describe_policies(&paging)));
+    }
+
+    if let Some(cover) = &shift.override_of {
+        let scope = match cover.on_call_duty_policy_id.as_deref() {
+            Some(policy) if !policy.is_empty() => {
+                format!("scoped to {}", policy_name_of(&distinct, policy))
+            }
+            _ => "global override".to_string(),
+        };
+        let from = in_zone(cover.override_starts_at, &zone);
+        let until = in_zone(cover.override_ends_at, &zone);
+        let original = original.as_deref().unwrap_or_default();
+        lines.push(if cover.is_skip {
+            format!("Skipped: {original} is away from {from} to {until}, so the next person in the rotation has this turn ({scope})")
+        } else {
+            format!("Override: {original} → {user_name} from {from} to {until} ({scope})")
+        });
+    }
+
+    if let Some(variant) = &shift.policy_variant_of {
+        let instead_of = original.as_deref().unwrap_or("the rostered user");
+        lines.push(if kind == OnCallFeedKind::Personal {
+            format!(
+                "For {} you are paged instead of {instead_of} because of a policy-specific override.",
+                variant.policy_name
+            )
+        } else {
+            format!(
+                "For {}, {user_name} is paged instead of {instead_of} because of a policy-specific override.",
+                variant.policy_name
+            )
+        });
+    } else if let Some(index) = &context.variants {
+        lines.extend(variant_mirror_lines(shift, index, kind, &zone));
+    }
+
+    if shift.start < context.now {
+        lines.push(format!(
+            "{PAST_SHIFT_LINE} {}",
+            time_log_url(context.dashboard_url, &project_id)
+        ));
+    }
+    lines.push(format!(
+        "Need cover? {}",
+        user_overrides_url(context.dashboard_url, &project_id)
+    ));
+    lines.push(REFRESH_LINE.to_string());
+    lines.join("\n")
+}
+
+/// A shift as an event (`shiftToEvent`).
+fn shift_event(shift: &MaterializedShift, context: &EventContext<'_>) -> ICalendarEvent {
+    ICalendarEvent {
+        uid: shift_uid(shift),
+        dt_stamp: shift.last_modified_at,
+        start: shift.start,
+        end: shift.end,
+        summary: shift_summary(shift, context.kind),
+        description: Some(shift_description(shift, context)),
+        location: None,
+        url: Some(schedule_url(
+            context.dashboard_url,
+            &shift.project_id.to_string(),
+            &shift.schedule_id.to_string(),
+        )),
+        last_modified: Some(shift.last_modified_at),
+        sequence: Some(sequence_of(shift.shift_config_version)),
+        status: Some("CONFIRMED"),
+        transparency: Some("TRANSPARENT"),
+        categories: vec![CATEGORY.to_string()],
+    }
+}
+
+fn sequence_of(version: i64) -> u32 {
+    u32::try_from(version.max(0)).unwrap_or(u32::MAX)
+}
+
+/// By start, then schedule, then shift key (`MaterializedShiftUtil.sortByStart`).
+pub fn sort_by_start(shifts: &mut [MaterializedShift]) {
+    let key = |shift: &MaterializedShift| {
+        let base = format!("{}:{}", shift.schedule_id, epoch_seconds(shift.start));
+        match &shift.policy_variant_of {
+            Some(variant) => format!("{base}:{}", variant.policy_id),
+            None => base,
+        }
+    };
+    shifts.sort_by(|a, b| {
+        a.start
+            .cmp(&b.start)
+            .then_with(|| a.schedule_id.to_string().cmp(&b.schedule_id.to_string()))
+            .then_with(|| key(a).cmp(&key(b)))
+    });
+}
+
+// ============================================================================
+// Window
+// ============================================================================
+
+/// What fits a feed under its maximum (`WindowShrinkResult`).
+#[derive(Debug, Clone)]
+pub struct WindowFit {
+    /// The shifts that overlap the window, by start, at most the maximum.
+    pub shifts: Vec<MaterializedShift>,
+    /// Where the window ends now.
+    pub feed_end: DateTime<Utc>,
+    /// Whether anything was cut.
+    pub truncated: bool,
+    /// How many whole days were cut off its end.
+    pub days_dropped: i64,
+}
+
+/// The shifts that overlap `[feed_start, feed_end)`, kept under `max_events` by cutting whole
+/// UTC days off the end of the window, the nearest future mattering most; when the first day
+/// alone holds more, the cut falls at the first shift left out (`shrinkWindowToFit`).
+pub fn shrink_window_to_fit(
+    shifts: &[MaterializedShift],
+    feed_start: DateTime<Utc>,
+    feed_end: DateTime<Utc>,
+    max_events: usize,
+) -> WindowFit {
+    let mut in_window: Vec<MaterializedShift> = shifts
+        .iter()
+        .filter(|shift| shift.start < feed_end && shift.end > feed_start)
+        .cloned()
+        .collect();
+    sort_by_start(&mut in_window);
+    let Some(first_excluded) = in_window.get(max_events).map(|shift| shift.start) else {
+        return WindowFit {
+            shifts: in_window,
+            feed_end,
+            truncated: false,
+            days_dropped: 0,
+        };
+    };
+    let day_start = first_excluded
+        .date_naive()
+        .and_time(NaiveTime::MIN)
+        .and_utc();
+    let new_end = if day_start <= feed_start {
+        first_excluded
+    } else {
+        day_start
+    };
+    in_window.retain(|shift| shift.start < new_end);
+    // Past the maximum even so, only shifts under way at the start are left: cut there.
+    in_window.truncate(max_events);
+    let dropped_ms = (feed_end - new_end).num_milliseconds();
+    WindowFit {
+        shifts: in_window,
+        feed_end: new_end,
+        truncated: true,
+        days_dropped: ((dropped_ms + MILLISECONDS_PER_DAY - 1).div_euclid(MILLISECONDS_PER_DAY))
+            .max(0),
+    }
+}
+
+// ============================================================================
+// Coverage gaps
+// ============================================================================
+
+/// `segments` sorted by start, and merged where they overlap or lie within `tolerance_ms`
+/// (`mergeSegments`).
+fn merge_segments(segments: &[TimeSpan], tolerance_ms: i64) -> Vec<TimeSpan> {
+    let mut sorted: Vec<TimeSpan> = segments
+        .iter()
+        .filter(|segment| segment.end > segment.start)
+        .copied()
+        .collect();
+    sorted.sort_by_key(|segment| segment.start);
+    let mut merged: Vec<TimeSpan> = Vec::new();
+    for segment in sorted {
+        if let Some(last) = merged.last_mut() {
+            if segment.start <= last.end + Duration::milliseconds(tolerance_ms) {
+                if segment.end > last.end {
+                    last.end = segment.end;
+                }
+                continue;
+            }
+        }
+        merged.push(segment);
+    }
+    merged
+}
+
+fn floor_to_minute(at: DateTime<Utc>) -> DateTime<Utc> {
+    let ms = at.timestamp_millis().div_euclid(60_000) * 60_000;
+    DateTime::from_timestamp_millis(ms).unwrap_or(at)
+}
+
+/// The engine's `:01` starts and `:59` ends on the minute, and segments a second apart made to
+/// touch (`ShiftSeamUtil.normalizeSeams`).
+fn normalize_seams(segments: &[TimeSpan]) -> Vec<TimeSpan> {
+    use chrono::Timelike as _;
+    let mut normalized: Vec<TimeSpan> = segments
+        .iter()
+        .map(|segment| {
+            let start = if segment.start.second() == 1 {
+                floor_to_minute(segment.start)
+            } else {
+                segment.start
+            };
+            let end = if segment.end.second() == 59 {
+                floor_to_minute(segment.end) + Duration::minutes(1)
+            } else {
+                segment.end
+            };
+            if segment.end > segment.start && end > start {
+                TimeSpan { start, end }
+            } else {
+                *segment
+            }
+        })
+        .collect();
+    normalized.sort_by(|a, b| a.start.cmp(&b.start).then(a.end.cmp(&b.end)));
+    for index in 1..normalized.len() {
+        let next_start = normalized[index].start;
+        let segment = &mut normalized[index - 1];
+        let delta = (next_start - segment.end).num_milliseconds();
+        if (0..=SEAM_TOLERANCE_MS).contains(&delta) {
+            segment.end = next_start;
+        }
+    }
+    normalized
+}
+
+/// Where a schedule's layers mean to cover, whoever is in them and whenever each starts
+/// (`computeCoverageEnvelope`): each layer worked out with one person from the window's start,
+/// which is its restricted hours, off its holidays, merged.
+pub fn coverage_envelope(
+    layers: &[LayerInput],
+    window_start: DateTime<Utc>,
+    window_end: DateTime<Utc>,
+) -> (Vec<TimeSpan>, bool) {
+    let mut segments = Vec::new();
+    let mut truncated = false;
+    for layer in layers {
+        let synthetic = LayerInput {
+            layer_id: layer.layer_id.clone(),
+            priority: layer.priority,
+            users: vec![ENVELOPE_USER_ID.to_string()],
+            config: LayerConfig {
+                start_date_time_of_layer: window_start,
+                ..layer.config.clone()
+            },
+            holidays: layer.holidays.clone(),
+        };
+        let (events, capped, _) = LayerUtil::get_layer_events_with_meta(
+            &synthetic,
+            window_start,
+            window_end,
+            SimulationCaps::calendar_feed(),
+        );
+        truncated = truncated || capped;
+        segments.extend(events.iter().map(|event| TimeSpan {
+            start: event.starts_at,
+            end: event.ends_at,
+        }));
+    }
+    (
+        merge_segments(&normalize_seams(&segments), ENVELOPE_MERGE_TOLERANCE_MS),
+        truncated,
+    )
+}
+
+/// A gap as an event (`gapToEvent`).
+fn gap_event(gap: TimeSpan, segments: &ScheduleSegments, dashboard_url: &str) -> ICalendarEvent {
+    let schedule = Some(clean_name(Some(&segments.schedule_name)))
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "Schedule".to_string());
+    let url = schedule_url(dashboard_url, &segments.project_id, &segments.schedule_id);
+    ICalendarEvent {
+        uid: gap_uid(&segments.schedule_id, gap.start),
+        dt_stamp: segments.last_modified_at,
+        start: gap.start,
+        end: gap.end,
+        summary: format!("No coverage · {schedule}"),
+        description: Some(
+            [
+                format!("Nobody is on call for {schedule} during this time, although a layer is meant to cover it."),
+                format!("Fix the rotation: {url}"),
+                REFRESH_LINE.to_string(),
+            ]
+            .join("\n"),
+        ),
+        location: None,
+        url: Some(url),
+        last_modified: Some(segments.last_modified_at),
+        sequence: Some(sequence_of(segments.shift_config_version)),
+        status: Some("CONFIRMED"),
+        transparency: Some("TRANSPARENT"),
+        categories: vec![CATEGORY.to_string()],
+    }
+}
+
+/// One schedule's "No coverage" events (`buildCoverageGapEvents`): every hole before, between
+/// and after its shifts within `[feed_start, feed_end)` where a layer means to cover, clipped
+/// to those hours, at least `minimum_gap_seconds` long, the earliest `max_gap_events` of them;
+/// and whether there were more.
+pub fn coverage_gap_events(
+    segments: &ScheduleSegments,
+    feed_start: DateTime<Utc>,
+    feed_end: DateTime<Utc>,
+    minimum_gap_seconds: i64,
+    dashboard_url: &str,
+    max_gap_events: usize,
+) -> (Vec<ICalendarEvent>, bool) {
+    let mut shifts: Vec<Shift> = segments
+        .shifts
+        .iter()
+        .map(|shift| Shift {
+            user_id: String::new(),
+            start: shift.start,
+            end: shift.end,
+        })
+        .collect();
+    shifts.sort_by_key(|shift| shift.start);
+    let mut raw: Vec<TimeSpan> =
+        coverage_gaps(&shifts, feed_start, feed_end, CONTIGUITY_TOLERANCE_SECONDS)
+            .into_iter()
+            .map(|(start, end)| TimeSpan { start, end })
+            .collect();
+    // The feed's end is the horizon its envelope was worked out to, so a rotation that stops
+    // inside the window shows the rest of it as a gap too.
+    if let Some(covered_until) = shifts.iter().map(|shift| shift.end).max() {
+        if (feed_end - covered_until).num_milliseconds() > TRAILING_GAP_TOLERANCE_MS {
+            raw.push(TimeSpan {
+                start: covered_until,
+                end: feed_end,
+            });
+        }
+    }
+    let clipped: Vec<TimeSpan> = segments
+        .envelope
+        .iter()
+        .map(|segment| TimeSpan {
+            start: segment.start.max(feed_start),
+            end: segment.end.min(feed_end),
+        })
+        .filter(|segment| segment.end > segment.start)
+        .collect();
+    let envelope = merge_segments(&clipped, ENVELOPE_MERGE_TOLERANCE_MS);
+    let mut pieces = Vec::new();
+    for gap in &raw {
+        for meant in &envelope {
+            let start = gap.start.max(meant.start);
+            let end = gap.end.min(meant.end);
+            if end > start {
+                pieces.push(TimeSpan { start, end });
+            }
+        }
+    }
+    let minimum = Duration::seconds(minimum_gap_seconds.max(0));
+    let gaps: Vec<TimeSpan> = merge_segments(&pieces, 0)
+        .into_iter()
+        .filter(|gap| gap.end - gap.start >= minimum)
+        .collect();
+    let truncated = gaps.len() > max_gap_events;
+    let events = gaps
+        .into_iter()
+        .take(max_gap_events)
+        .map(|gap| gap_event(gap, segments, dashboard_url))
+        .collect();
+    (events, truncated)
+}
+
+/// Every schedule's "No coverage" events, the earliest [`MAX_GAP_EVENTS`] of them, and whether
+/// there were more (`OnCallCalendarFeedRenderer.buildGapEvents`).
+pub fn feed_gap_events(
+    all: &[ScheduleSegments],
+    feed_start: DateTime<Utc>,
+    feed_end: DateTime<Utc>,
+    minimum_gap_minutes: i64,
+    dashboard_url: &str,
+) -> (Vec<ICalendarEvent>, bool) {
+    let minimum_gap_seconds = minimum_gap_minutes.max(0).saturating_mul(60);
+    let mut collected = Vec::new();
+    let mut truncated = false;
+    for segments in all {
+        let (events, more) = coverage_gap_events(
+            segments,
+            feed_start,
+            feed_end,
+            minimum_gap_seconds,
+            dashboard_url,
+            MAX_GAP_EVENTS,
+        );
+        truncated = truncated || more;
+        collected.extend(events);
+    }
+    collected.sort_by_key(|event| event.start);
+    if collected.len() > MAX_GAP_EVENTS {
+        collected.truncate(MAX_GAP_EVENTS);
+        return (collected, true);
+    }
+    (collected, truncated)
+}
+
+// ============================================================================
+// Whole calendars
+// ============================================================================
+
+/// What a feed is written from (`FeedRenderInput`).
+#[derive(Debug)]
+pub struct FeedRender<'a> {
+    /// Which feed.
+    pub kind: OnCallFeedKind,
+    /// The shifts that become events.
+    pub shifts: &'a [MaterializedShift],
+    /// Every shift of the feed's schedules before a personal feed keeps its owner's: what an
+    /// event's description may need to say of the others (`contextShifts`).
+    pub context_shifts: &'a [MaterializedShift],
+    /// The dashboard's address.
+    pub dashboard_url: &'a str,
+    /// The subscriber's zone.
+    pub viewer_timezone: Option<&'a str>,
+    /// The calendar's zone.
+    pub calendar_timezone: Option<&'a str>,
+    /// What names the calendar.
+    pub names: &'a CalendarNames,
+    /// What the description says besides (a window cut short, a schedule too complex).
+    pub notes: &'a [String],
+    /// The "No coverage" events.
+    pub gap_events: Vec<ICalendarEvent>,
+    /// When the feed is rendered: a shift that has started says so.
+    pub now: DateTime<Utc>,
+}
+
+/// A rendered feed (`FeedRenderResult`).
+#[derive(Debug, Clone)]
+pub struct RenderedFeed {
+    /// The calendar.
+    pub body: String,
+    /// How many events it holds.
+    pub event_count: usize,
+}
+
+/// The feed as a calendar (`OnCallCalendarFeedUtil.render`): an event per shift, then the gaps,
+/// by start and UID, under a header whose `LAST-MODIFIED` is the latest of their edits.
+pub fn render(input: FeedRender<'_>) -> Result<RenderedFeed, PlatformError> {
+    let mut shifts = input.shifts.to_vec();
+    sort_by_start(&mut shifts);
+    let context = EventContext {
+        kind: input.kind,
+        dashboard_url: input.dashboard_url,
+        viewer_timezone: input.viewer_timezone,
+        variants: variant_index(input.context_shifts),
+        now: input.now,
+    };
+    let mut events: Vec<ICalendarEvent> = shifts
+        .iter()
+        .map(|shift| shift_event(shift, &context))
+        .collect();
+    let last_modified = shifts
+        .iter()
+        .map(|shift| shift.last_modified_at)
+        .chain(input.gap_events.iter().map(|event| event.dt_stamp))
+        .max();
+    events.extend(input.gap_events);
+    events.sort_by(|a, b| a.start.cmp(&b.start).then_with(|| a.uid.cmp(&b.uid)));
+    let header = calendar_header(
+        input.kind,
+        input.names,
+        input.calendar_timezone.or(input.viewer_timezone),
+        last_modified,
+        input.notes,
+    );
+    Ok(RenderedFeed {
+        event_count: events.len(),
+        body: serialize_icalendar(&header, &events)?,
+    })
+}
+
+// ============================================================================
+// Fetch bookkeeping (`OnCallCalendarAPI`)
+// ============================================================================
+
+/// The kind of calendar app a fetch came from, from its `User-Agent` (`classifyCalendarClient`):
+/// the raw string is never kept, as it can carry device identifiers.
+pub fn classify_calendar_client(user_agent: Option<&str>) -> Option<&'static str> {
+    let raw = user_agent.unwrap_or_default().trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let value = raw.to_lowercase();
+    let has = |needles: &[&str]| needles.iter().any(|needle| value.contains(needle));
+    Some(if has(&["google-calendar", "googlecalendar"]) {
+        "Google Calendar"
+    } else if has(&[
+        "outlook",
+        "microsoft office",
+        "exchange",
+        "microsoft-cryptoapi",
+    ]) {
+        "Microsoft Outlook"
+    } else if has(&[
+        "calendaragent",
+        "dataaccessd",
+        "ios/",
+        "macos/",
+        "darwin",
+        "ical",
+    ]) {
+        "Apple Calendar"
+    } else if has(&["thunderbird", "lightning"]) {
+        "Thunderbird"
+    } else if has(&["okhttp", "android"]) {
+        "Android app"
+    } else if has(&["mozilla", "chrome", "safari", "firefox", "edge"]) {
+        "Browser"
+    } else if has(&["curl", "wget"]) {
+        "Command line"
+    } else {
+        "Other"
+    })
+}
+
+/// Whether a fetch is written down (`shouldRecordFetch`): a `GET` (a `HEAD` asks whether
+/// anything changed, and reads nothing), and at most once in [`BOOKKEEPING_INTERVAL`].
+pub fn should_record_fetch(
+    is_get: bool,
+    last_fetched_at: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> bool {
+    is_get && last_fetched_at.is_none_or(|last| now - last >= BOOKKEEPING_INTERVAL)
+}

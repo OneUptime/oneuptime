@@ -18,16 +18,16 @@ use ou_db_pg::{
     AuditEmitter, ModelEventEmitters, RealtimeEventEmitter, RecordingAuditEmitter,
     RecordingRealtimeEmitter, RecordingWorkflowEmitter, WorkflowTriggerEmitter,
 };
-use ou_domain_platform::calendar_feed_cache::FeedCacheKeys;
+use ou_domain_platform::calendar_feed_cache::{segments_key, FeedCacheKeys};
 use ou_domain_platform::ical_shortlink_import_ops::hash_calendar_feed_token;
 use ou_domain_platform::not_served::{
     NotServed, VideoCallApps, STATUS_CHECKS_ELSEWHERE, ZOOM_EVENTS_NOT_SET_UP,
 };
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::state::{
-    CalendarFeedKind, CalendarFeedSchedule, CalendarShiftEvent, DataSourceExecutor,
-    DataSourceQueryRequest, DataSourceRecord, HealthProbe, InMemoryPlatformStore, PlatformConfig,
-    PlatformDomainState, PlatformStore as _, RecordingSubscriberNotifier, ServerSettings,
+    CalendarFeedKind, CalendarFeedSchedule, DataSourceExecutor, DataSourceQueryRequest,
+    DataSourceRecord, HealthProbe, InMemoryPlatformStore, PlatformConfig, PlatformDomainState,
+    PlatformStore as _, RecordingSubscriberNotifier, ServerSettings,
 };
 use ou_domain_platform::{build_router_without_probes, PlatformAuth};
 use ou_runtime::app_metrics::notification::ON_CALL_CALENDAR_RENDER_DURATION;
@@ -768,22 +768,19 @@ async fn a_servers_calendar_feeds_are_rendered_once_for_every_replica() -> TestR
     }
     let project_id = Uuid::new_v4().to_string();
     let user_id = "user-replicas";
-    store.seed_calendar_shifts(
+    let schedule = Uuid::new_v4();
+    let starts = now + Duration::hours(1);
+    store.seed_calendar_schedule(
         &project_id,
-        vec![CalendarShiftEvent {
-            uid: "replicas@x".to_string(),
-            schedule_id: "schedule-replicas".to_string(),
-            schedule_name: "Primary".to_string(),
-            user_id: user_id.to_string(),
-            user_name: "Rey".to_string(),
-            start: now + Duration::hours(1),
-            end: now + Duration::hours(2),
-            summary: "On call".to_string(),
-            description: None,
-            url: None,
-            last_modified: now,
-        }],
+        common::schedule_segments(
+            &project_id,
+            schedule,
+            "Primary",
+            &[(user_id, "Rey", starts, now + Duration::hours(2))],
+            now,
+        ),
     );
+    let uid = format!("oncall-{schedule}-{}@oneuptime", starts.timestamp());
     let minted = send(
         &replicas[0],
         Method::POST,
@@ -820,8 +817,10 @@ async fn a_servers_calendar_feeds_are_rendered_once_for_every_replica() -> TestR
         2,
         90,
         &[CalendarFeedSchedule {
-            id: "schedule-replicas".to_string(),
+            id: schedule.to_string(),
             shift_config_version: 0,
+            name: "Primary".to_string(),
+            timezone: None,
         }],
         now,
     );
@@ -829,17 +828,25 @@ async fn a_servers_calendar_feeds_are_rendered_once_for_every_replica() -> TestR
     let kept = valkey
         .get(&format!("oncall-calendar-{}", keys.body))
         .await?;
-    for key in [&keys.body, &keys.last_good] {
+    let (window_start, window_end) = (
+        now.date_naive().and_time(chrono::NaiveTime::MIN).and_utc() - Duration::days(2),
+        now.date_naive().and_time(chrono::NaiveTime::MIN).and_utc() + Duration::days(91),
+    );
+    let segments = segments_key(&schedule.to_string(), 0, window_start, window_end);
+    let kept_segments = valkey.get(&format!("oncall-calendar-{segments}")).await?;
+    for key in [&keys.body, &keys.last_good, &segments] {
         valkey.delete(&format!("oncall-calendar-{key}")).await?;
     }
 
     assert_eq!(rendered.status, StatusCode::OK);
     assert_eq!(served.status, StatusCode::OK);
     let body = rendered.text()?;
-    assert!(body.contains("UID:replicas@x"), "{body}");
+    assert!(body.contains(&format!("UID:{uid}")), "{body}");
     assert_eq!(served.text()?, body);
     assert_eq!(renders(), 1);
-    assert!(kept.is_some_and(|kept| kept.contains("replicas@x")));
+    assert!(kept.is_some_and(|kept| kept.contains(&uid)));
+    // The schedule's shifts too, for every feed of every replica that reads it.
+    assert!(kept_segments.is_some_and(|kept| kept.contains(&schedule.to_string())));
     Ok(())
 }
 

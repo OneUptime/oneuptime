@@ -23,9 +23,17 @@
 //! schedules' ids alone: a roster edit or a new day still finds it, and a body
 //! rendered while a person was on schedules {A, B} is never served once they
 //! are off B. Its render keeps to those schedules, so it holds nothing else.
+//!
+//! Each schedule's shifts over a window are kept for an hour as well
+//! ([`segments_key`]: the schedule, its `shiftConfigVersion` and the window), and
+//! shared by every feed that reads the schedule: its members' personal feeds,
+//! its own feed and its project's. A schedule another fetch of this process is
+//! working out is waited for, not worked out again
+//! ([`CalendarFeedCache::claim_segments`]).
 
+use crate::oncall_calendar_feed::{ScheduleSegments, SCHEDULE_CACHE_TTL};
 use crate::state::{CalendarFeedKind, CalendarFeedRecord, CalendarFeedSchedule};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use ou_cache::CacheBackend;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -34,6 +42,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tokio::sync::watch;
 
 /// What every key is kept under in Valkey (`ON_CALL_CALENDAR_FEED_CACHE_NAMESPACE`,
 /// written `<namespace>-<key>` as `GlobalCache` writes it).
@@ -46,6 +55,8 @@ pub const LAST_GOOD_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 pub const MAX_CACHED_BODY_BYTES: usize = 2 * 1024 * 1024;
 /// A last good body above this is not kept (`MAX_CACHED_LAST_GOOD_BYTES`).
 pub const MAX_CACHED_LAST_GOOD_BYTES: usize = 8 * 1024 * 1024;
+/// One schedule's shifts above this are not kept (`MAX_CACHED_SEGMENT_BYTES`).
+pub const MAX_CACHED_SEGMENT_BYTES: usize = 8 * 1024 * 1024;
 /// At most how many entries each in-process tier holds (`MEMORY_MAX_ENTRIES`).
 pub const MEMORY_MAX_ENTRIES: usize = 500;
 /// At most how many bytes each in-process tier holds (`MEMORY_MAX_BYTES`).
@@ -100,8 +111,8 @@ impl FeedCacheKeys {
                     u8::from(feed.include_covering_shifts)
                 ),
             ),
-            CalendarFeedKind::OnCallSchedule => ("schedule", String::new()),
-            CalendarFeedKind::OnCallProject => ("project", String::new()),
+            CalendarFeedKind::OnCallSchedule => ("schedule", gap_filters(feed)),
+            CalendarFeedKind::OnCallProject => ("project", gap_filters(feed)),
             CalendarFeedKind::ScheduledMaintenanceProject => ("maintenance", String::new()),
         };
         let identity = format!("{kind}:{token_hash}:{filters}:w={past_days}/{future_days}");
@@ -132,6 +143,37 @@ impl FeedCacheKeys {
     }
 }
 
+/// Whether a shared feed shows its gaps, and the shortest it shows.
+fn gap_filters(feed: &CalendarFeedRecord) -> String {
+    format!(
+        "g={};m={}",
+        u8::from(feed.include_coverage_gaps),
+        feed.minimum_gap_minutes
+    )
+}
+
+/// What one schedule's shifts over `[window_start, window_end)` are kept under
+/// (`loadScheduleSegmentsBatch`'s `${shiftConfigVersion}:${start}:${end}`, with the
+/// schedule, as `getOrRenderScheduleSegmentsBatch` keys it): any change to who is on call
+/// in it moves its version on, so nothing kept outlives one.
+pub fn segments_key(
+    schedule_id: &str,
+    shift_config_version: i64,
+    window_start: DateTime<Utc>,
+    window_end: DateTime<Utc>,
+) -> String {
+    let iso = |at: DateTime<Utc>| at.to_rfc3339_opts(SecondsFormat::Millis, true);
+    let key = format!(
+        "{shift_config_version}:{}:{}",
+        iso(window_start),
+        iso(window_end)
+    );
+    format!(
+        "seg:{}",
+        digest(&format!("{schedule_id}|{key}"), STORED_KEY_DIGEST_CHARS)
+    )
+}
+
 /// `OnCallCalendarFeedRenderer.digestOf`: the hex characters of a key's parts.
 const KEY_DIGEST_CHARS: usize = 24;
 /// `OnCallCalendarFeedCache.digest`: the hex characters of a stored key.
@@ -143,11 +185,51 @@ fn digest(value: &str, chars: usize) -> String {
     hex
 }
 
-/// The feeds' bodies and last good bodies, in Valkey or in this process.
+/// Where a schedule's shifts another fetch is working out stand: `None` while it works,
+/// then what it worked out, `None` in that when it failed.
+type SegmentsOutcome = Option<Option<ScheduleSegments>>;
+
+/// The schedules this process is working out, by [`segments_key`].
+type InFlight = Arc<Mutex<HashMap<String, watch::Receiver<SegmentsOutcome>>>>;
+
+/// Who works a schedule's shifts out (`inFlightRenders`).
+#[derive(Debug)]
+pub enum SegmentsClaim {
+    /// This fetch: it tells whoever waits with [`SegmentsRender::finish`].
+    Mine(SegmentsRender),
+    /// Another fetch of this process: wait for it with [`CalendarFeedCache::joined`].
+    Theirs(watch::Receiver<SegmentsOutcome>),
+}
+
+/// A schedule this fetch works out. Dropped unfinished, whoever waits for it is told it
+/// failed.
+#[derive(Debug)]
+pub struct SegmentsRender {
+    key: String,
+    sender: watch::Sender<SegmentsOutcome>,
+    in_flight: InFlight,
+}
+
+impl SegmentsRender {
+    /// Tells whoever waits what was worked out, `None` when it could not be.
+    pub fn finish(self, worked_out: Option<&ScheduleSegments>) {
+        self.sender.send_replace(Some(worked_out.cloned()));
+    }
+}
+
+impl Drop for SegmentsRender {
+    fn drop(&mut self) {
+        self.in_flight.lock().remove(&self.key);
+    }
+}
+
+/// The feeds' bodies, last good bodies and schedules' shifts, in Valkey or in this process.
 pub struct CalendarFeedCache {
     shared: Option<Arc<dyn CacheBackend>>,
     bodies: Mutex<MemoryStringStore>,
     last_good: Mutex<MemoryStringStore>,
+    segments: Mutex<MemoryStringStore>,
+    in_flight: InFlight,
 }
 
 impl fmt::Debug for CalendarFeedCache {
@@ -171,6 +253,8 @@ impl CalendarFeedCache {
             shared: None,
             bodies: Mutex::new(MemoryStringStore::new(MEMORY_MAX_ENTRIES, MEMORY_MAX_BYTES)),
             last_good: Mutex::new(MemoryStringStore::new(MEMORY_MAX_ENTRIES, MEMORY_MAX_BYTES)),
+            segments: Mutex::new(MemoryStringStore::new(MEMORY_MAX_ENTRIES, MEMORY_MAX_BYTES)),
+            in_flight: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -224,11 +308,60 @@ impl CalendarFeedCache {
         .await
     }
 
+    /// One schedule's shifts kept under `key` ([`segments_key`]), if they are.
+    pub async fn schedule_segments(&self, key: &str) -> Option<ScheduleSegments> {
+        serde_json::from_str(&self.read(key, &self.segments).await?).ok()
+    }
+
+    /// Keeps one schedule's shifts under `key` for [`SCHEDULE_CACHE_TTL`]; over
+    /// [`MAX_CACHED_SEGMENT_BYTES`] they are not kept.
+    pub async fn keep_schedule_segments(&self, key: &str, value: &ScheduleSegments) -> bool {
+        let Ok(serialized) = serde_json::to_string(value) else {
+            return false;
+        };
+        if serialized.len() > MAX_CACHED_SEGMENT_BYTES {
+            tracing::debug!(
+                bytes = serialized.len(),
+                "a schedule's on-call shifts are too many to keep"
+            );
+            return false;
+        }
+        self.write(key, serialized, SCHEDULE_CACHE_TTL, &self.segments)
+            .await;
+        true
+    }
+
+    /// Who works out the schedule kept under `key`: this fetch, unless another of this
+    /// process already is.
+    pub fn claim_segments(&self, key: &str) -> SegmentsClaim {
+        let mut in_flight = self.in_flight.lock();
+        if let Some(working) = in_flight.get(key) {
+            return SegmentsClaim::Theirs(working.clone());
+        }
+        let (sender, receiver) = watch::channel(None);
+        in_flight.insert(key.to_string(), receiver);
+        SegmentsClaim::Mine(SegmentsRender {
+            key: key.to_string(),
+            sender,
+            in_flight: Arc::clone(&self.in_flight),
+        })
+    }
+
+    /// What the fetch working a schedule out worked out; `None` when it failed.
+    pub async fn joined(mut working: watch::Receiver<SegmentsOutcome>) -> Option<ScheduleSegments> {
+        match working.wait_for(Option::is_some).await {
+            Ok(outcome) => outcome.clone().flatten(),
+            Err(_) => None,
+        }
+    }
+
     /// Forgets what this process keeps (`clearInProcessState`). For tests: a running
     /// server has no reason to.
     pub fn clear_in_process_state(&self) {
         self.bodies.lock().clear();
         self.last_good.lock().clear();
+        self.segments.lock().clear();
+        self.in_flight.lock().clear();
     }
 
     async fn keep(
@@ -463,6 +596,8 @@ mod tests {
             plan_enabled: true,
             owner_is_project_member: true,
             include_covering_shifts: true,
+            include_coverage_gaps: false,
+            minimum_gap_minutes: 60,
             encrypted_token: String::new(),
             token_hash: "hash".to_string(),
             token_hint: String::new(),
@@ -486,6 +621,8 @@ mod tests {
         CalendarFeedSchedule {
             id: id.to_string(),
             shift_config_version: version,
+            name: id.to_string(),
+            timezone: None,
         }
     }
 
@@ -543,6 +680,91 @@ mod tests {
             assert_ne!(other.body, base.body);
             assert_ne!(other.last_good, base.last_good);
         }
+
+        // A shared feed's gaps, and the shortest it shows, are part of what it is (`g=`, `m=`).
+        let project = feed(CalendarFeedKind::OnCallProject);
+        let shared_keys =
+            |record: &CalendarFeedRecord| FeedCacheKeys::new(record, "hash", None, 2, 90, &ab, now);
+        let mut gaps = project.clone();
+        gaps.include_coverage_gaps = true;
+        let mut longer = gaps.clone();
+        longer.minimum_gap_minutes = 120;
+        let plain = shared_keys(&project);
+        for other in [shared_keys(&gaps), shared_keys(&longer)] {
+            assert_ne!(other.body, plain.body);
+            assert_ne!(other.last_good, plain.last_good);
+        }
+        assert_ne!(shared_keys(&gaps).body, shared_keys(&longer).body);
+    }
+
+    #[test]
+    fn a_schedules_shifts_are_kept_under_its_version_and_the_window() {
+        let (Some(start), Some(end)) = (
+            Utc.with_ymd_and_hms(2026, 3, 8, 0, 0, 0).single(),
+            Utc.with_ymd_and_hms(2026, 6, 9, 0, 0, 0).single(),
+        ) else {
+            return;
+        };
+        let key = segments_key("a", 3, start, end);
+        assert!(key.starts_with("seg:") && key.len() == 44);
+        assert_eq!(segments_key("a", 3, start, end), key);
+        for other in [
+            segments_key("b", 3, start, end),
+            segments_key("a", 4, start, end),
+            segments_key("a", 3, start + chrono::Duration::days(1), end),
+            segments_key("a", 3, start, end + chrono::Duration::days(1)),
+        ] {
+            assert_ne!(other, key);
+        }
+    }
+
+    fn segments(id: &str) -> ScheduleSegments {
+        ScheduleSegments {
+            schedule_id: id.to_string(),
+            schedule_name: "Primary".to_string(),
+            schedule_timezone: None,
+            project_id: "project".to_string(),
+            shift_config_version: 1,
+            last_modified_at: DateTime::<Utc>::MIN_UTC,
+            truncated: false,
+            shifts: Vec::new(),
+            envelope: Vec::new(),
+            envelope_truncated: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_schedule_another_fetch_works_out_is_waited_for() -> Result<(), String> {
+        let cache = CalendarFeedCache::in_process();
+        assert!(cache.keep_schedule_segments("seg:a", &segments("a")).await);
+        assert_eq!(cache.schedule_segments("seg:a").await, Some(segments("a")));
+        assert_eq!(cache.schedule_segments("seg:b").await, None);
+
+        // The first fetch works it out; the next waits and is handed what it worked out.
+        let SegmentsClaim::Mine(mine) = cache.claim_segments("seg:b") else {
+            return Err("nobody was working it out".to_string());
+        };
+        let SegmentsClaim::Theirs(waiting) = cache.claim_segments("seg:b") else {
+            return Err("it is being worked out".to_string());
+        };
+        mine.finish(Some(&segments("b")));
+        assert_eq!(
+            CalendarFeedCache::joined(waiting).await,
+            Some(segments("b"))
+        );
+        // Done: the next fetch works it out again, unless it was kept.
+        let SegmentsClaim::Mine(again) = cache.claim_segments("seg:b") else {
+            return Err("nobody is working it out".to_string());
+        };
+        let SegmentsClaim::Theirs(failing) = cache.claim_segments("seg:b") else {
+            return Err("it is being worked out".to_string());
+        };
+        // A fetch that could not work it out tells whoever waits so.
+        drop(again);
+        assert_eq!(CalendarFeedCache::joined(failing).await, None);
+        cache.clear_in_process_state();
+        assert_eq!(cache.schedule_segments("seg:a").await, None);
+        Ok(())
     }
 
     #[tokio::test]
