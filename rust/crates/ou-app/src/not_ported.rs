@@ -154,7 +154,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/data-security-issue/:id/explain",
             "POST /api/data-security-issue/:id/fix-plan",
             "POST /api/data-security-issue/:id/fix-with-ai",
-            "POST /api/data-security/ai-input",
             "POST /api/data-security/audit-evidence",
             "POST /api/data-security/audit-evidence/draft",
             "POST /api/data-security/audit-evidence/edit",
