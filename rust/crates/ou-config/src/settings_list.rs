@@ -723,6 +723,14 @@ mod tests {
             is_secret: kind == SettingType::Secret,
             owner: SettingOwner::OneUptime,
             replaced_by: None,
+            group: String::new(),
+            description: None,
+            takes: String::new(),
+            restart: SettingRestart::default(),
+            guide: None,
+            starting_value_of: None,
+            overrides_page: None,
+            helm_value: None,
         }
     }
 

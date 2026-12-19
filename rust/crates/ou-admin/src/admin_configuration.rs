@@ -211,6 +211,7 @@ fn row_of(
     } else {
         setting.value.clone()
     };
+    let change = change_of(definition, value.as_deref(), install_kind);
     ConfigurationRow {
         name: setting.name.clone(),
         group: definition.group.clone(),
@@ -220,6 +221,7 @@ fn row_of(
             .filter(|description| !description.is_empty()),
         takes: definition.takes.clone(),
         is_secret: setting.is_secret,
+        value,
         secret_state: setting
             .secret_state
             .filter(|_| setting.is_secret)
@@ -237,7 +239,7 @@ fn row_of(
             .starting_value_of
             .clone()
             .or_else(|| definition.overrides_page.clone()),
-        change: change_of(definition, value.as_deref(), install_kind),
+        change,
         roles: Vec::new(),
     }
 }
