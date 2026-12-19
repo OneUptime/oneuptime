@@ -34,6 +34,7 @@ export const SETTING_FILES: {
   read: string;
   readByEnterprise: string;
   notRead: string;
+  list: string;
   reference: string;
 } = {
   template: "config.example.env",
@@ -44,6 +45,7 @@ export const SETTING_FILES: {
   read: "rust/crates/ou-config/src/settings_read.txt",
   readByEnterprise: ENTERPRISE_READS_FILE,
   notRead: "rust/crates/ou-config/src/settings_not_read.txt",
+  list: "rust/crates/ou-config/src/settings_list.json",
   reference:
     "packages/App/FeatureSet/Docs/Content/en/self-hosted/settings-reference.md",
 };
@@ -530,6 +532,76 @@ export const renderReadByEnterprise: (
       ...Array.from(new Set(names)).sort(),
     ].join("\n") + "\n"
   );
+};
+
+/*
+ * rust/crates/ou-config/src/settings_list.json: each setting of the list,
+ * in its order, with what the Rust services need to read its value as
+ * OneUptime reads it (ou_config::settings_list, as SettingValues.ts and
+ * EffectiveSettings.ts read it): its type, its default and the values it
+ * takes, whether it is a secret, whose it is, and the setting that replaced
+ * it. A setting's other spellings are pairs, in their order. With it each
+ * server process tells the others the settings it runs with (#14998).
+ */
+export const renderSettingList: (
+  groups: ReadonlyArray<SettingGroupDefinition>,
+) => string = (groups: ReadonlyArray<SettingGroupDefinition>): string => {
+  const settings: Array<string> = [];
+
+  for (const group of groups) {
+    for (const setting of group.settings) {
+      const entry: Record<string, unknown> = {
+        name: setting.name,
+        type: setting.type,
+      };
+
+      if (setting.defaultValue !== undefined) {
+        entry["default"] = setting.defaultValue;
+      }
+
+      for (const key of [
+        "min",
+        "max",
+        "isMinExcluded",
+        "isAnyNumberForm",
+        "values",
+      ] as const) {
+        if (setting[key] !== undefined) {
+          entry[key] = setting[key];
+        }
+      }
+
+      if (setting.aliases !== undefined) {
+        entry["aliases"] = Object.entries(setting.aliases);
+      }
+
+      if (setting.isExact !== undefined) {
+        entry["isExact"] = setting.isExact;
+      }
+
+      if (isSecretSetting(setting)) {
+        entry["secret"] = true;
+      }
+
+      entry["owner"] = getSettingOwner(setting);
+
+      if (setting.replacedBy !== undefined) {
+        entry["replacedBy"] = setting.replacedBy;
+      }
+
+      settings.push(`    ${JSON.stringify(entry)}`);
+    }
+  }
+
+  return [
+    "{",
+    `  "about": "Every setting of the list, as the Rust services read its value: made by ${GENERATE_SETTINGS_COMMAND} from Scripts/Settings/Config/Settings.ts, never edit it.",`,
+    `  "settings": [`,
+    settings.join(",\n"),
+    "  ]",
+    "}",
+    "",
+  ].join("\n");
 };
 
 // A value a line of a tab-separated file cannot hold.

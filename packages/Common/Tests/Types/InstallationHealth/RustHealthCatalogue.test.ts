@@ -7,6 +7,8 @@ import InstallationHealthUtil, {
   INSTALLATION_HEALTH_BUNDLED_GLOBAL_RUNNER_FIX_ON,
   INSTALLATION_HEALTH_CHECK_ADMIN_PATHS,
   INSTALLATION_HEALTH_CHECK_TITLES,
+  INSTALLATION_HEALTH_CLICKHOUSE_AUTHENTICATION_FIX,
+  INSTALLATION_HEALTH_CLICKHOUSE_AUTHENTICATION_FIX_ON,
   INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX,
   INSTALLATION_HEALTH_CLICKHOUSE_QUEUED_FILES,
   INSTALLATION_HEALTH_CLICKHOUSE_READ_ONLY_SESSION_EXPIRED_WORDS,
@@ -711,7 +713,8 @@ const catalogue: () => Record<string, unknown> = (): Record<
           usageWithSlot: INSTALLATION_HEALTH_POSTGRES_DISK_WORDS.usageWithSlot,
           // A write PostgreSQL refused for its full disk, and PostgreSQL stopped after one (postgres_health.rs).
           refused: INSTALLATION_HEALTH_POSTGRES_DISK_WORDS.refused,
-          refusedWithSlot: INSTALLATION_HEALTH_POSTGRES_DISK_WORDS.refusedWithSlot,
+          refusedWithSlot:
+            INSTALLATION_HEALTH_POSTGRES_DISK_WORDS.refusedWithSlot,
           stopped: INSTALLATION_HEALTH_POSTGRES_DISK_WORDS.stopped,
           chartFix: INSTALLATION_HEALTH_POSTGRES_DISK_FIXES.chart,
           cnpgFix: INSTALLATION_HEALTH_POSTGRES_DISK_FIXES.cnpg,
@@ -798,6 +801,14 @@ const catalogue: () => Record<string, unknown> = (): Record<
           byInstallKind: INSTALLATION_HEALTH_BUNDLED_GLOBAL_RUNNER_FIX_ON,
         }),
       ],
+      // What to set when ClickHouse refuses OneUptime's password (clickhouse_insert_refusals.rs).
+      [
+        "clickhouseAuthenticationFix",
+        installWords({
+          both: INSTALLATION_HEALTH_CLICKHOUSE_AUTHENTICATION_FIX,
+          byInstallKind: INSTALLATION_HEALTH_CLICKHOUSE_AUTHENTICATION_FIX_ON,
+        }),
+      ],
       [
         "postgresConnectionsBehindPgBouncer",
         installWords(INSTALLATION_HEALTH_POSTGRES_CONNECTIONS_PGBOUNCER_FIX),
@@ -807,7 +818,10 @@ const catalogue: () => Record<string, unknown> = (): Record<
         installWords(INSTALLATION_HEALTH_POSTGRES_DISK_FIXES.external),
       ],
       // PostgreSQL's full disk where the size of its volume is not known (postgres_health.rs).
-      ["postgresDiskFull", installWords(INSTALLATION_HEALTH_POSTGRES_DISK_FULL_FIX)],
+      [
+        "postgresDiskFull",
+        installWords(INSTALLATION_HEALTH_POSTGRES_DISK_FULL_FIX),
+      ],
       [
         "valkeyNoMemoryLimit",
         installWords({

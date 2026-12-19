@@ -531,7 +531,9 @@ impl DomainJobExecutor for NoRustExecutor {
 /// read, its cloud cost reports read each reader's costs from ClickHouse, its cloud cost views
 /// get a group per value of their tag or per owner team, its cloud savings make changes in
 /// customers' clouds (stops, resizes, clean-ups), its cloud tag watch catches the resources
-/// missing a required tag and tells their people, its cloud stream reader reads the event hubs
+/// missing a required tag and tells their people, its retired cloud metrics' move moves the
+/// monitors, dashboards and SLOs still on a metric its cloud deprecates by what each Cosmos DB
+/// account reported in ClickHouse, its cloud stream reader reads the event hubs
 /// an Azure connection streams its metrics and logs to, it publishes the telemetry ingestion
 /// budgets as metrics, its
 /// certificate jobs check custom domains' CNAME records, order, re-order and renew their
@@ -581,6 +583,7 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "Cloud:EvaluateCloudBudgets",
     "Cloud:EvaluateCloudCommitments",
     "Cloud:MakeCloudCostGroups",
+    "Cloud:MoveOffRetiredCloudMetrics",
     "Cloud:SendCloudCostReports",
     "Cloud:WatchCloudTags",
     "CloudSavings:RunOffHoursSchedules",

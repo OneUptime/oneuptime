@@ -127,7 +127,7 @@ const SECURITY_EVENTS_USER_KEYS: [&str; 2] = ["enduser.id", "user.id"];
 /// The attributes a record's own id is read from (`CORRELATION_ID_ATTRIBUTE_KEYS`): its session
 /// (`SESSION_ID_ATTRIBUTE_KEYS`) and an AI call's conversation (`LlmConversationIdAttributeKeys`).
 /// A Sensitive Attribute Keys rule keeps the id the record already stores there.
-const CORRELATION_ID_ATTRIBUTE_KEYS: [&str; 6] = [
+pub(crate) const CORRELATION_ID_ATTRIBUTE_KEYS: [&str; 6] = [
     "session.id",
     "resource.session.id",
     "gen_ai.conversation.id",

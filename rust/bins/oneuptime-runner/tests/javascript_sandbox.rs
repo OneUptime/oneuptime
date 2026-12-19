@@ -354,6 +354,37 @@ fn the_sandbox_programs_refuse_what_they_do_not_serve() -> TestResult {
 // As the image installs them: the launcher setuid root
 // ---------------------------------------------------------------------------------------------
 
+/// `O_CLOEXEC`, as `/proc/<pid>/fdinfo` writes a descriptor's flags (octal).
+const CLOSE_ON_EXEC: u32 = 0o2_000_000;
+
+/// The descriptors this process holds beside its standard streams that a program it starts
+/// inherits (no close-on-exec), each with what it is. The step side refuses to run beside any
+/// (70), so a step started from here would end without a result; a Runner holds none. GitHub's
+/// runner hands every step's processes descriptors of its own (#14398), which the Rust Test
+/// job closes before the tests.
+fn inherited_descriptors() -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir("/proc/self/fdinfo") else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let fd: u32 = entry.file_name().to_str()?.parse().ok()?;
+            let flags = std::fs::read_to_string(entry.path()).ok()?;
+            let flags = flags
+                .lines()
+                .find_map(|line| line.strip_prefix("flags:"))
+                .and_then(|flags| u32::from_str_radix(flags.trim(), 8).ok())?;
+            (fd > 2 && flags & CLOSE_ON_EXEC == 0).then(|| {
+                let what = std::fs::read_link(format!("/proc/self/fd/{fd}"))
+                    .map(|target| target.display().to_string())
+                    .unwrap_or_default();
+                format!("{fd} ({what})")
+            })
+        })
+        .collect()
+}
+
 /// The four programs in a folder every user may enter, the launcher setuid root and runnable by
 /// this test's group alone (`root:<group>`, 4750), as the image installs them in
 /// `/usr/lib/oneuptime-runner` (`root:nonroot`).
@@ -378,6 +409,16 @@ impl Installed {
                 "skipped: installing the launcher setuid root needs root or `sudo -n`, as CI's runners have"
             );
             return Ok(None);
+        }
+        let inherited = inherited_descriptors();
+        if !inherited.is_empty() {
+            return Err(format!(
+                "this test's process holds descriptors every program it starts inherits: {}. The \
+                 step side refuses to run beside them (70) and a Runner holds none: start the \
+                 tests without them",
+                inherited.join(", ")
+            )
+            .into());
         }
         let folder = tempfile::Builder::new()
             .prefix("ou-js-step-sandbox-")
@@ -452,8 +493,9 @@ runner_pid=$1 key_file=$2 runner_folder=$3 launcher=$4 writable=$5 port=$6
 echo "uid=$(id -u) gid=$(id -g) groups=$(id -G)"
 grep -E '^(NoNewPrivs|Seccomp|CapEff):' /proc/self/status
 echo "cwd=$(pwd)"
-# What the process was given: bash adds PWD, SHLVL and _ of its own.
-echo "environment=$(env | cut -d= -f1 | grep -v -E '^(_|PWD|OLDPWD|SHLVL)$' | sort | tr '\n' ' ')"
+# What the process was given: bash adds PWD, SHLVL and _ of its own, and a build instrumented for
+# coverage (cargo llvm-cov) sets __LLVM_PROFILE_RT_INIT_ONCE in each of its programs as it starts.
+echo "environment=$(env | cut -d= -f1 | grep -v -E '^(_|PWD|OLDPWD|SHLVL|__LLVM_PROFILE_RT_INIT_ONCE)$' | sort | tr '\n' ' ')"
 attempt() { if out=$("$@" 2>&1); then echo "$1 got: $out"; else echo "$1 refused: $out"; fi; }
 attempt cat "$key_file"
 attempt cat "/proc/$runner_pid/environ"
