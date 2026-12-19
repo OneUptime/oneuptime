@@ -3,19 +3,23 @@
 //! its host - a fake that answers as a repository's reader does - the longest-waiting first. What
 //! changed is written on its row, told to the pages open on it, and has its case's steps checked;
 //! a link read as still open, or whose host could not be read, only has when it was followed
-//! written. Merged links, links taken off and links whose repository is gone are not read.
+//! written. Merged links, links taken off and links whose repository is gone are not read from
+//! their host; with deploys to search (`FixProductionVerifier` on the test ClickHouse), a merged
+//! link is followed to the deploy that shipped it, which goes on its case's timeline.
 
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Utc};
+use ou_ai::code_fix::fix_production::verifier::FixProductionVerifier;
 use ou_cache::LocalCacheBackend;
 use ou_code_host::linked_pull_requests::{
     LinkedPullRequestReadProblem, LinkedPullRequestState, LinkedPullRequestStates, LinkedRepository,
 };
 use ou_code_host::pull_request_state::PullRequestState;
+use ou_db_ch::ClickHouseClient;
 use ou_db_pg::{PgService, PgServiceConfig, RealtimeEvent, RealtimeEventEmitter, SqlxPgExecutor};
 use ou_domain_platform::security_case_pull_request_follower::{
-    FollowRun, SecurityCasePullRequestFollower, FOLLOW_LINKED_PULL_REQUESTS_JOB,
-    SECURITY_CASE_PULL_REQUEST_FOLLOW_BATCH,
+    FollowRun, SecurityCasePullRequestFollower, ShippedLinkDeploys,
+    FOLLOW_LINKED_PULL_REQUESTS_JOB, SECURITY_CASE_PULL_REQUEST_FOLLOW_BATCH,
 };
 use ou_jobs::PgJobQueue;
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
@@ -309,6 +313,7 @@ async fn an_open_link_is_followed_to_its_merge_or_close_and_its_case_hears_of_it
             followed: 5,
             merged: 1,
             closed: 1,
+            shipped: 0,
         }
     );
 
@@ -393,6 +398,7 @@ async fn an_open_link_is_followed_to_its_merge_or_close_and_its_case_hears_of_it
             followed: 3,
             merged: 0,
             closed: 0,
+            shipped: 0,
         }
     );
     assert_eq!(project.told().len(), 2);
@@ -513,11 +519,260 @@ async fn the_job_runs_with_the_follower_and_leaves_the_rest_when_its_time_is_up(
     assert_eq!(result.records_processed, 2);
     assert_eq!(
         result.summary,
-        "Followed 2 pull request(s) linked to security cases: 1 merged, 0 closed without merging"
+        "Followed 2 pull request(s) linked to security cases: 1 merged, 0 closed without merging, 0 shipped"
     );
     assert_eq!(project.row(first).await?.0.as_deref(), Some("merged"));
     // Merged with no time said, it merged when it was read.
     assert!(project.row(first).await?.1.is_some());
     assert_eq!(project.row(second).await?.0.as_deref(), Some("open"));
+    Ok(())
+}
+
+/// The commit a fix merged as.
+const FIX_SHA: &str = "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b";
+
+/// The commit another fix merged as, deployed later.
+const LATER_SHA: &str = "ffeeddccbbaa99887766554433221100ffeeddcc";
+
+/// A deploy of `project` recorded at `at`, of `commit` - of the repository at `repository` when
+/// it names one - in `version` when it says one, as a CI pipeline records it.
+async fn record_deploy(
+    clickhouse: &ClickHouseClient,
+    project: Uuid,
+    at: DateTime<Utc>,
+    (commit, version, repository): (&str, Option<&str>, Option<&str>),
+) -> TestResult {
+    let mut attributes = serde_json::Map::new();
+    attributes.insert("git.commit.sha".to_string(), json!(commit));
+    if let Some(version) = version {
+        attributes.insert("service.version".to_string(), json!(version));
+    }
+    if let Some(repository) = repository {
+        attributes.insert("vcs.repository.url.full".to_string(), json!(repository));
+    }
+    let row = json!({
+        "_id": Uuid::new_v4().to_string(),
+        "projectId": project.to_string(),
+        "primaryEntityId": null,
+        "primaryEntityType": null,
+        "time": at.format("%Y-%m-%d %H:%M:%S%.9f").to_string(),
+        "eventType": "deployment",
+        "title": "Deploy",
+        "attributes": attributes,
+        "retentionDate": (at + ChronoDuration::days(365)).format("%Y-%m-%d %H:%M:%S").to_string(),
+        "createdAt": at.format("%Y-%m-%d %H:%M:%S").to_string(),
+    });
+    clickhouse
+        .insert_json_each_row_bytes("ChangeEventV1Local", format!("{row}\n").as_bytes())
+        .await?;
+    Ok(())
+}
+
+/// What a link's row says of its deploy: when, its version, its commit.
+type DeployRow = (Option<DateTime<Utc>>, Option<String>, Option<String>);
+
+impl Project {
+    /// A link to `case` of pull request `number`, merged as `commit` at `merged_at`, followed
+    /// last at `followed_at`.
+    async fn merged_link(
+        &self,
+        (case, number): (Uuid, i32),
+        commit: &str,
+        merged_at: DateTime<Utc>,
+        followed_at: DateTime<Utc>,
+    ) -> TestResult<Uuid> {
+        let id = self
+            .link(case, self.github, number, "merged", followed_at)
+            .await?;
+        sqlx::query(
+            r#"UPDATE "SecurityCasePullRequest" SET "mergeCommitSha" = $2, "mergedAt" = $3
+               WHERE "_id" = $1"#,
+        )
+        .bind(id)
+        .bind(commit)
+        .bind(merged_at)
+        .execute(&self.pool)
+        .await?;
+        Ok(id)
+    }
+
+    async fn deploy_of(&self, id: Uuid) -> TestResult<DeployRow> {
+        Ok(sqlx::query_as(
+            r#"SELECT "deployedAt", "deployedVersion", "deployedCommitSha"
+               FROM "SecurityCasePullRequest" WHERE "_id" = $1"#,
+        )
+        .bind(id)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
+    /// The response lines on `case`'s timeline: what each says, when, in which color.
+    async fn timeline(&self, case: Uuid) -> TestResult<Vec<(String, DateTime<Utc>, String)>> {
+        Ok(sqlx::query_as(
+            r#"SELECT "feedInfoInMarkdown", "postedAt", "displayColor" FROM "SecurityCaseFeed"
+               WHERE "securityCaseId" = $1 AND "securityCaseFeedEventType" = 'ResponseAction'
+               ORDER BY "postedAt", "_id""#,
+        )
+        .bind(case)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+}
+
+#[tokio::test]
+async fn a_merged_link_is_followed_to_the_deploy_that_shipped_it_and_its_case_is_told() -> TestResult
+{
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch, clickhouse) =
+        ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse_tables(&["ChangeEventV1"]).await?);
+    let project = Project::new(pool.clone()).await?;
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let deploys =
+        FixProductionVerifier::new(pool.clone(), Arc::clone(&service), clickhouse.clone());
+    let follower = project
+        .follower()
+        .with_deploys(Arc::new(deploys) as Arc<dyn ShippedLinkDeploys>)
+        .with_service(Arc::clone(&service));
+    let now = now();
+    let ago = |minutes: i64| now - ChronoDuration::minutes(minutes);
+    let merged_at = ago(180);
+
+    // An open link its host now says merged, and the deploys recorded around it: of its commit
+    // before it merged, of another repository, of another project, then the one that shipped it.
+    let shipping = project
+        .link(project.case_a, project.github, 7, "open", ago(120))
+        .await?;
+    project.hosts.answer(
+        7,
+        Ok(LinkedPullRequestState {
+            state: PullRequestState::Merged,
+            merge_commit_sha: Some(FIX_SHA.to_string()),
+            merged_at: Some(merged_at),
+        }),
+    );
+    let shipped_at = merged_at + ChronoDuration::minutes(60);
+    for (project_id, at, deploy) in [
+        (
+            project.id,
+            merged_at - ChronoDuration::minutes(30),
+            (FIX_SHA, Some("2.4.0"), None),
+        ),
+        (
+            project.id,
+            merged_at + ChronoDuration::minutes(10),
+            (
+                FIX_SHA,
+                Some("7.0.0"),
+                Some("https://github.com/acme/billing"),
+            ),
+        ),
+        (
+            Uuid::new_v4(),
+            merged_at + ChronoDuration::minutes(20),
+            (FIX_SHA, Some("9.9.9"), None),
+        ),
+        (
+            project.id,
+            shipped_at,
+            (
+                FIX_SHA,
+                Some("2.4.1"),
+                Some("https://github.com/acme/search.git"),
+            ),
+        ),
+    ] {
+        record_deploy(&clickhouse, project_id, at, deploy).await?;
+    }
+    // A link merged a day ago whose commit no deploy holds yet, and one merged longer ago than
+    // OneUptime waits for a deploy, which is no longer looked for.
+    let waiting = project
+        .merged_link((project.case_b, 8), LATER_SHA, ago(24 * 60), ago(90))
+        .await?;
+    let given_up = project
+        .merged_link((project.case_b, 9), FIX_SHA, ago(15 * 24 * 60), ago(100))
+        .await?;
+
+    let run = follower.follow_all(now, || false).await?;
+    assert_eq!(
+        run,
+        FollowRun {
+            followed: 2,
+            merged: 1,
+            closed: 0,
+            shipped: 1,
+        }
+    );
+    // The link merged now is followed to the deploy that shipped it, and its case is told when
+    // it shipped, in what, as the deploy names itself.
+    assert_eq!(
+        project.deploy_of(shipping).await?,
+        (
+            Some(shipped_at),
+            Some("2.4.1".to_string()),
+            Some(FIX_SHA.to_string())
+        )
+    );
+    assert_eq!(project.row(shipping).await?.0.as_deref(), Some("merged"));
+    assert_eq!(
+        project.timeline(project.case_a).await?,
+        vec![(
+            "🚀 The pull request [acme/search#7](https://github.com/acme/search/pull/7) shipped in version 2.4.1."
+                .to_string(),
+            shipped_at,
+            "#22c55e".to_string(),
+        )]
+    );
+    // The one waiting for its deploy is only followed; the one given up is not.
+    assert_eq!(project.deploy_of(waiting).await?, (None, None, None));
+    let waiting_row = project.row(waiting).await?;
+    assert_eq!((waiting_row.3, waiting_row.4), (Some(now), written_at()));
+    assert_eq!(project.row(given_up).await?.3, Some(ago(100)));
+    assert_eq!(project.deploy_of(given_up).await?, (None, None, None));
+    // The pages open on the shipped link hear of it, and its case's steps are checked.
+    assert_eq!(
+        project.told(),
+        vec![(
+            "SecurityCasePullRequest".to_string(),
+            "update".to_string(),
+            shipping.to_string(),
+            Some(project.id.to_string()),
+        )]
+    );
+    assert_eq!(
+        project.step_checks().await?,
+        vec![project.case_a.to_string()]
+    );
+
+    // Its deploy recorded later - named by no version - the waiting link ships in that commit;
+    // the shipped one is not looked for again.
+    record_deploy(&clickhouse, project.id, ago(5), (LATER_SHA, None, None)).await?;
+    let again = now + ChronoDuration::minutes(15);
+    let run = follower.follow_all(again, || false).await?;
+    assert_eq!(
+        run,
+        FollowRun {
+            followed: 1,
+            merged: 0,
+            closed: 0,
+            shipped: 1,
+        }
+    );
+    assert_eq!(
+        project.deploy_of(waiting).await?,
+        (Some(ago(5)), None, Some(LATER_SHA.to_string()))
+    );
+    assert_eq!(
+        project.timeline(project.case_b).await?,
+        vec![(
+            "🚀 The pull request [acme/search#8](https://github.com/acme/search/pull/8) shipped in commit ffeeddc."
+                .to_string(),
+            ago(5),
+            "#22c55e".to_string(),
+        )]
+    );
+    assert_eq!(project.timeline(project.case_a).await?.len(), 1);
     Ok(())
 }

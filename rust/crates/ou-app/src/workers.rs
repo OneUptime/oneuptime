@@ -426,6 +426,14 @@ pub async fn start_with_auth(
                     &composition.database.service(),
                 )),
             )
+            // A merged one is followed to the deploy that shipped it, which goes on its case's
+            // timeline.
+            .with_deploys(Arc::new(crate::database::linked_fix_deploys(
+                env,
+                &composition.database.service(),
+                &composition.datastores,
+            )))
+            .with_service(composition.database.service())
             .with_realtime(composition.database.emitters().realtime),
         ),
     );

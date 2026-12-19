@@ -28,6 +28,8 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ou_ai::code_fix::fix_production::verifier::FixProductionVerifier;
+use ou_ai::code_fix::pull_request_opener::CodeHosts;
 use ou_ai::{ProjectLlm, ProjectLlmRelay};
 use ou_base_api::{AuthResolver, PgAuthResolver, PgAuthSettings, SubscriptionPlan};
 use ou_billing::{
@@ -59,6 +61,7 @@ use ou_domain_incidents::policy_runs::schedule_roster::{
 use ou_domain_incidents::policy_runs::undelivered_level::{
     UndeliveredLevels, UndeliveredLevelsRelay,
 };
+use ou_domain_platform::security_case_pull_request_follower::ShippedLinkDeploysRelay;
 use ou_model_hooks::{DashboardUrl, ModelHookDeps, PrivateUserInvitationsRelay};
 use ou_notifications::playbook_approval::ApprovalSigningKey;
 use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
@@ -1267,6 +1270,8 @@ struct HookRelays {
     undelivered_levels: UndeliveredLevelsRelay,
     /// What reads a pull request linked to a security case.
     linked_pull_requests: LinkedPullRequestsRelay,
+    /// What finds the deploy that shipped a pull request linked to a security case.
+    linked_fix_deploys: ShippedLinkDeploysRelay,
     /// What answers a key pressed on another telephony provider's call (the notification
     /// stores ask it; the incidents domain fills it).
     keypad_answers: ou_notifications::on_call_answers::OnCallKeypadAnswersRelay,
@@ -1351,7 +1356,10 @@ fn register_model_hooks_inner(
         .with_dashboard_url(deps.dashboard_url.clone())
         // A pull request linked to a security case is read through the reader the server fills
         // once its database service is built.
-        .with_linked_pull_requests(Arc::new(relays.linked_pull_requests.clone()));
+        .with_linked_pull_requests(Arc::new(relays.linked_pull_requests.clone()))
+        // One linked merged already is followed to its deploy at once, through the finder the
+        // server fills once its database service is built.
+        .with_linked_fix_deploys(Arc::new(relays.linked_fix_deploys.clone()));
     // A block is held to everything the project protects, OneUptime Cloud's probes among it.
     if let Some(pool) = deps.postgres.clone() {
         security_data_deps = security_data_deps.with_protected_addresses(Arc::new(
@@ -1378,6 +1386,29 @@ fn register_model_hooks_inner(
     // Collector Configs: checked before they can reach a host, and versioned.
     ou_ingest::host_collector::register_model_hooks(registry)?;
     Ok(())
+}
+
+/// What finds the deploy that shipped a pull request linked to a security case
+/// (`FixProductionVerifier.findDeployContainingFix`): the project's recorded changes, a later
+/// commit than the merge told by its host's compare - GitHub's as the OneUptime GitHub App, when
+/// this server is configured with one; GitLab's, Forgejo's and Gitea's through each repository's
+/// connection and the egress guard.
+pub(crate) fn linked_fix_deploys(
+    env: &EnvSource,
+    service: &Arc<PgService>,
+    datastores: &Datastores,
+) -> FixProductionVerifier {
+    let block_private = crate::features::code_hosts_block_private_addresses(env, &mut Vec::new());
+    let verifier = FixProductionVerifier::new(
+        datastores.postgres.clone(),
+        Arc::clone(service),
+        datastores.clickhouse.clone(),
+    )
+    .with_code_hosts(CodeHosts::guarded(Arc::clone(service), block_private));
+    match crate::features::github_app(env) {
+        Some(app) => verifier.with_github_app(Arc::new(app)),
+        None => verifier,
+    }
 }
 
 /// What reads a pull request linked to a security case (`LinkedPullRequestReader`): GitHub's as
@@ -1696,6 +1727,9 @@ impl AppDatabase {
         relays
             .linked_pull_requests
             .fill(Arc::new(linked_pull_request_reader(env, &service)));
+        relays
+            .linked_fix_deploys
+            .fill(Arc::new(linked_fix_deploys(env, &service, datastores)));
         Ok(Self {
             config,
             service,

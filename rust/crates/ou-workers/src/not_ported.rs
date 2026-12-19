@@ -316,7 +316,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "SecurityCases:FollowLinkedPullRequests",
         14511,
-        "Follows the pull requests linked to a security case to their merge or close, but does not match a merged one to the deploy that shipped it, nor follow a Data Security issue's linked fixes.",
+        "Follows the pull requests linked to a security case to their merge or close and to the deploy that shipped them, but not a Data Security issue's linked fixes.",
     ),
     partial(
         "SecurityCases:ReviewAiHolds",
