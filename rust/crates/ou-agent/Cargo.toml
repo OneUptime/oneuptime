@@ -24,6 +24,8 @@ http.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
+# MongoDB's SCRAM-SHA-1 password digest (database_ai::scram).
+md-5.workspace = true
 # What a command OneUptime AI ran printed, its credentials masked before it leaves the agent:
 # Node's output redactors, pure, so the host agent builds for Windows and macOS too.
 ou-command-redaction.workspace = true
@@ -47,10 +49,14 @@ rustls.workspace = true
 rustls-pki-types.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# SCRAM-SHA-1 and SCRAM-SHA-256, as a MongoDB user logs in (database_ai::scram).
+sha1.workspace = true
 sha2.workspace = true
 # The Database AI agent's PostgreSQL and MySQL/MariaDB connections (database_ai::drivers), as the
 # Data Observability reader beside it makes them.
 sqlx = { workspace = true, features = ["mysql"] }
+# SASLprep of a MongoDB user's password for SCRAM-SHA-256 (database_ai::scram).
+stringprep.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-rustls.workspace = true

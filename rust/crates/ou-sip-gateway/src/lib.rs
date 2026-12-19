@@ -1,7 +1,7 @@
 //! OneUptime's SIP voice gateway (`oneuptime/sip-voice-gateway`): on-call
 //! phone calls over your own SIP PBX, with offline speech, for self-hosted
-//! and air-gapped installs. A port of the Node.js gateway
-//! (`packages/SipVoiceGateway`), module for module:
+//! and air-gapped installs. A port of the Node.js gateway it replaced
+//! (`git show 2fae7894402:packages/SipVoiceGateway`), module for module:
 //!
 //! - [`client`]: the SIP user agent client for outbound calls (UDP, TCP, TLS
 //!   with your own CA, MD5 and SHA-256 Digest), and the bridged legs of
