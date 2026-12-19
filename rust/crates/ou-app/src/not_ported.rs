@@ -138,7 +138,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         answer: "Data Observability is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/data-observability/alerts/:id/explanation",
-            "POST /api/data-observability/checks/suggest",
         ],
         issue: 14516,
     },
@@ -160,7 +159,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/data-security/audit-evidence/draft",
             "POST /api/data-security/audit-evidence/edit",
             "POST /api/data-security/compliance",
-            "POST /api/data-security/issue-groups",
             "POST /api/data-security/resource-compliance",
             "POST /api/data-security/resource-scope",
             "POST /api/data-store-finding/:id/drop-metric",
@@ -174,8 +172,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/data-store/:id/impact-assessment/edit",
             "POST /api/data-store/:id/respond",
             "POST /api/data-store/:id/response-actions",
-            "POST /api/security-case/:caseId/exposure-assessment/draft",
-            "POST /api/security-case/:caseId/exposure-assessment/edit",
             "POST /api/security-case/:caseId/exposure-assessment/read-logs",
         ],
         issue: 14516,
@@ -202,13 +198,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Importing values into a watchlist is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-watchlist/import",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
         answer: "Lifting CrowdSec's bans is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-event-connection/:connectionId/crowdsec/lift-ban",
@@ -229,13 +218,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/code-task/review-pull-request/:repositoryId",
         ],
         issue: 14464,
-    },
-    NotPortedRoute {
-        answer: "Reading a list from its address is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-watchlist/read-now",
-        ],
-        issue: 14511,
     },
     NotPortedRoute {
         answer: "Reading an incident's security cases is not served by this OneUptime server yet.",
@@ -278,13 +260,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/security-block/destinations",
             "POST /api/security-block/for-values",
             "POST /api/security-block/repeat-offenders",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
-        answer: "Reading which rules read a watchlist is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-watchlist/readers",
         ],
         issue: 14511,
     },
@@ -336,25 +311,11 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
 /// or read that this server does not do, wholly or in part, sorted by table.
 pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
     NotPortedHook {
-        table: "AlertVideoCall",
-        when: &[When::Create],
-        gap: Gap::Partial,
-        issue: 14887,
-        missing: "Said in the alert's feed and channels that a video call started, with its Join button and who or which rule started it.",
-    },
-    NotPortedHook {
         table: "DataSecurityIssuePullRequest",
         when: &[When::Create],
         gap: Gap::Partial,
         issue: 14524,
         missing: "Started following a linked fix at once: took a telemetry leak's baseline, set a pull request merged already waiting for the deploy that ships it and checked it, and said on the issue's timeline that OneUptime follows it to production.",
-    },
-    NotPortedHook {
-        table: "IncidentVideoCall",
-        when: &[When::Create, When::Delete],
-        gap: Gap::Partial,
-        issue: 14887,
-        missing: "Said in the incident's feed and channels that a video call started, with its Join button and who or which rule started it, and took back what was posted of a deleted call.",
     },
     NotPortedHook {
         table: "SecurityBlock",
