@@ -311,7 +311,12 @@ pub struct AutoCreateBudget {
 
 impl AutoCreateBudget {
     /// `allowsCreate`.
-    async fn allows_create(&mut self, pool: &PgPool, project_id: Uuid, budget: i64) -> bool {
+    pub(crate) async fn allows_create(
+        &mut self,
+        pool: &PgPool,
+        project_id: Uuid,
+        budget: i64,
+    ) -> bool {
         if let Some(cached) = self.under_budget.get(&project_id) {
             return *cached;
         }
@@ -345,7 +350,7 @@ impl AutoCreateBudget {
     }
 
     /// `recordCreate`: the count moved, so it is read again before the next one.
-    fn record_create(&mut self, project_id: Uuid) {
+    pub(crate) fn record_create(&mut self, project_id: Uuid) {
         self.under_budget.remove(&project_id);
     }
 }

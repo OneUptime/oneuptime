@@ -13,8 +13,8 @@
 use crate::caller::RequestHeaders;
 use crate::state::{
     PlatformDomainState, StatusPageRecord, StatusPageSubscriberFull, StatusPageSubscriberPolicy,
-    StatusPageSubscriberRecord, SubscriberNotificationKind, SubscriberNotificationMessage,
-    SubscriberNotifier, TeamUnsubscribeNotice,
+    StatusPageSubscriberRecord, SubscriberMessageTemplate, SubscriberNotificationKind,
+    SubscriberNotificationMessage, SubscriberNotifier, TeamUnsubscribeNotice,
 };
 use crate::status_pages_forms::{
     is_uuid, resolve_readable_status_page, signed_in_status_page_reader,
@@ -39,11 +39,14 @@ use ou_http_kit::ssrf::{
     classify_ip, is_forbidden_hostname, is_private_hostname, AddressTier, SsrfPolicy,
 };
 use ou_i18n::dates::write_digits;
-use ou_i18n::ServerTranslator;
+use ou_i18n::{is_rtl_language, ServerTranslator, DEFAULT_LANGUAGE};
+use ou_markdown::{FeedMarkdown, MarkdownArg};
+use ou_notifications::custom_channel::webhook_ssrf_policy_from_process_env;
 use ou_notifications::email_log::EmailAbout;
 use ou_notifications::email_senders::{
     send_confirm_status_page_subscription, send_manage_status_page_subscription,
-    send_subscribed_to_status_page, StatusPageSubscriptionEmail,
+    send_subscribed_to_status_page, subscription_email_subject, StatusPageSubscriptionEmail,
+    CONFIRM_SUBSCRIPTION_SUBJECT, MANAGE_SUBSCRIPTION_SUBJECT, SUBSCRIBED_SUBJECT,
 };
 use ou_notifications::email_service::{
     EmailSendOptions, MailService, OutgoingEmail, ProviderMailTransports,
@@ -53,16 +56,21 @@ use ou_notifications::email_settings::{
 };
 use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::{EmailEnvelope, EmailRenderSettings};
+use ou_notifications::slack::{markdown_to_slack_mrkdwn, SlackClient};
 use ou_notifications::smtp_egress::EgressPolicy;
-use ou_notifications::telephony_config::to_gsm7_message;
+use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
+use ou_notifications::telephony_config::write_sms_message;
 use ou_security::subscriber_messages::{phone_line, webhook_address};
 use ou_security::{count_rate_limit_refusal, count_rate_limit_unavailable, RateLimitGranularity};
+use ou_workers::executors::status_page_subscribers::{
+    compile_email_body_template, compile_plain_template,
+};
 use ou_workers::user_notifications::{ChannelDispatcher, NotificationAbout};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::net::IpAddr;
 use std::sync::Arc;
 use url::Url;
@@ -204,6 +212,282 @@ pub const UNPAID_SUBSCRIPTION_MESSAGE: &str =
     "Your subscription is unpaid. Please update your payment method and to add subscribers.";
 
 // ============================================================================
+// The language a subscriber is written to in (`SubscriberLanguage`, #15502)
+// ============================================================================
+
+/// The language a request's `Accept-Language` names, of those OneUptime writes in
+/// (`getReaderLanguageFromAcceptLanguage`): the status page sends the language its reader reads
+/// it in as the request's `Accept-Language`.
+pub fn reader_language_of(headers: &HeaderMap) -> Option<&'static str> {
+    headers
+        .get(header::ACCEPT_LANGUAGE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(ou_i18n::from_accept_language)
+}
+
+/// A status page's default language, or English (`SubscriberLanguage.getStatusPageLanguage`).
+pub fn status_page_language(default_language: Option<&str>) -> &'static str {
+    default_language
+        .and_then(ou_i18n::to_supported_language)
+        .unwrap_or(DEFAULT_LANGUAGE)
+}
+
+/// The language a subscriber's messages are written in: its own, else its page's default
+/// language, else English (`SubscriberLanguage.getLanguage`).
+pub fn subscriber_language(own: Option<&str>, page_default: Option<&str>) -> &'static str {
+    own.and_then(ou_i18n::to_supported_language)
+        .unwrap_or_else(|| status_page_language(page_default))
+}
+
+/// What a sign-up or a change on the status page stores as the subscriber's language
+/// (`SubscriberLanguage.getLanguageToStore`): the language the visitor reads the page in when it
+/// is not the page's default; none when it is, so the subscriber follows the page, also when
+/// the page's default changes.
+pub fn language_to_store(reader_language: &str, page_default: Option<&str>) -> Option<String> {
+    (reader_language != status_page_language(page_default)).then(|| reader_language.to_string())
+}
+
+/// The language a sign-up or a change on the status page stores (`getLanguageToStore`): the one
+/// the request's `Accept-Language` names, as the page keeps it; else the one the body names, as
+/// an API client sets it.
+fn language_of_request(
+    headers: &HeaderMap,
+    body: &Value,
+    page_default: Option<&str>,
+) -> Result<Option<Option<String>>, PlatformError> {
+    if let Some(reader) = reader_language_of(headers) {
+        return Ok(Some(language_to_store(reader, page_default)));
+    }
+    match body.get("language") {
+        Some(language) => Ok(Some(normalize_subscriber_language(Some(language))?)),
+        None => Ok(None),
+    }
+}
+
+/// The event type a page's own template of `kind` is kept under
+/// (`StatusPageSubscriberNotificationEventType`).
+fn template_event_type(kind: SubscriberNotificationKind) -> &'static str {
+    match kind {
+        SubscriberNotificationKind::Confirmation => "Subscriber Subscription Confirmation",
+        SubscriberNotificationKind::Subscribed => "Subscriber Subscribed",
+        SubscriberNotificationKind::ManageSubscriptionLink => "Subscriber Manage Subscription",
+    }
+}
+
+/// The page's own template of `kind` on `channel`, where Node used one: an email's when the
+/// page sends with its own SMTP config (`sendConfirmSubscriptionEmail`,
+/// `sendYouHaveSubscribedEmail`, `sendManageSubscriptionLinks`), and for the manage link a
+/// text's when it texts through its own Call & SMS config, Slack's and Microsoft Teams'. None
+/// when the page has none, and when it cannot be read: the default is sent.
+async fn page_message_template(
+    state: &PlatformDomainState,
+    policy: &StatusPageSubscriberPolicy,
+    kind: SubscriberNotificationKind,
+    channel: &str,
+) -> Option<SubscriberMessageTemplate> {
+    let has = |id: &Option<String>| id.as_deref().is_some_and(|id| !id.trim().is_empty());
+    let method = match (kind, channel) {
+        (_, "email") if has(&policy.smtp_config_id) => "Email",
+        (SubscriberNotificationKind::ManageSubscriptionLink, "sms")
+            if has(&policy.call_sms_config_id) =>
+        {
+            "SMS"
+        }
+        (SubscriberNotificationKind::ManageSubscriptionLink, "slack") => "Slack",
+        (SubscriberNotificationKind::ManageSubscriptionLink, "microsoft-teams") => {
+            "Microsoft Teams"
+        }
+        _ => return None,
+    };
+    match state
+        .store
+        .get_subscriber_message_template(&policy.status_page_id, template_event_type(kind), method)
+        .await
+    {
+        Ok(template) => template,
+        Err(err) => {
+            tracing::warn!(
+                error = %err,
+                status_page_id = %policy.status_page_id,
+                "A status page's own subscriber message template could not be read; the default is sent"
+            );
+            None
+        }
+    }
+}
+
+/// The values a page's own template of a subscriber message is filled with
+/// (`templateVariables`, `manageTemplateVariables`).
+fn template_values(message: &SubscriberNotificationMessage) -> Map<String, Value> {
+    let mut values = Map::new();
+    values.insert("statusPageName".to_string(), json!(message.page_title));
+    values.insert("statusPageUrl".to_string(), json!(message.status_page_url));
+    values.insert("unsubscribeUrl".to_string(), json!(message.unsubscribe_url));
+    match message.kind {
+        SubscriberNotificationKind::Confirmation => {
+            values.insert("confirmationUrl".to_string(), json!(message.action_url));
+        }
+        SubscriberNotificationKind::ManageSubscriptionLink => {
+            values.insert(
+                "manageSubscriptionUrl".to_string(),
+                json!(message.action_url),
+            );
+        }
+        SubscriberNotificationKind::Subscribed => {}
+    }
+    values
+}
+
+/// A page's own template of a text, a Slack or a Microsoft Teams message, filled
+/// (`compileTemplate`): its values as written.
+fn compiled_template_text(message: &SubscriberNotificationMessage) -> Option<String> {
+    message
+        .template
+        .as_ref()
+        .map(|template| compile_plain_template(&template.template_body, &template_values(message)))
+}
+
+/// The language a subscriber message is written in: the one it carries, else English.
+fn message_language(message: &SubscriberNotificationMessage) -> &'static str {
+    subscriber_language(message.language.as_deref(), None)
+}
+
+/// OneUptime's own words for the manage link, in the message's language
+/// (`SubscriberSmsText.manageSubscription`): the Slack, Microsoft Teams and webhook message,
+/// and the text's (`defaultChatMessage`).
+fn manage_subscription_words(message: &SubscriberNotificationMessage) -> String {
+    ServerTranslator::for_reader(Some(message_language(message))).translate_template(
+        MANAGE_SUBSCRIPTION_SMS,
+        &[
+            ("statusPageName", message.page_title.as_str()),
+            ("manageUrl", message.action_url.as_str()),
+        ],
+    )
+}
+
+/// A value OneUptime places after its own words for a reader of `language`
+/// (`isolateValueForReader`): in a language read from the right, its first line isolated
+/// (FSI ... PDI) unless it is a link, so "API (EU)" keeps its closing bracket at its end; as it
+/// is in every other language.
+fn isolate_value_for_reader(language: &str, value: &str) -> String {
+    if !is_rtl_language(language) {
+        return value.to_string();
+    }
+    let end = value.find(['\r', '\n']).unwrap_or(value.len());
+    let (first_line, rest) = value.split_at(end);
+    if first_line.trim().is_empty() {
+        return value.to_string();
+    }
+    let lower = first_line.to_ascii_lowercase();
+    if lower.starts_with("http:") || lower.starts_with("https:") || lower.starts_with("mailto:") {
+        return value.to_string();
+    }
+    format!("\u{2068}{first_line}\u{2069}{rest}")
+}
+
+/// The Slack and Microsoft Teams message a channel gets when it is subscribed, in the message's
+/// language (`SubscriberMessageText.subscribedChatMessage`): what it will hear about, and the
+/// links to the page and to unsubscribe. The page's name is escaped where it is placed.
+fn subscribed_chat_message(message: &SubscriberNotificationMessage) -> String {
+    let language = message_language(message);
+    let translator = ServerTranslator::for_reader(Some(language));
+    let text = |words: &str| translator.translate_text(words);
+    let heading = translator.translate_template(
+        "New Subscription to {{statusPageName}}",
+        &[("statusPageName", message.page_title.as_str())],
+    );
+    let subscribed = text("You have successfully subscribed to receive status updates!");
+    let status_page = text("Status Page:");
+    let page_name = isolate_value_for_reader(language, &message.page_title);
+    let unsubscribe = text("Unsubscribe:");
+    let stop = text("Stop these notifications");
+    let you_will_receive = text("You will receive real-time notifications for:");
+    let incidents = text("Incidents and outages");
+    let maintenance = text("Maintenance events");
+    let announcements = text("Service announcements");
+    let status_updates = text("Status updates");
+    let stay_informed = text("Stay informed about service availability!");
+    FeedMarkdown::template(
+        &[
+            "## \u{1F4E2} ",
+            "\n\n**",
+            "**\n\n\u{1F517} **",
+            "** [",
+            "](",
+            ")\n\u{1F515} **",
+            "** [",
+            "](",
+            ")\n\n",
+            "\n\u{2022} ",
+            " \n\u{2022} ",
+            "  \n\u{2022} ",
+            "\n\u{2022} ",
+            "\n\n",
+            " \u{1F680}",
+        ],
+        &[
+            MarkdownArg::Text(&heading),
+            MarkdownArg::Text(&subscribed),
+            MarkdownArg::Text(&status_page),
+            MarkdownArg::Text(&page_name),
+            MarkdownArg::Text(&message.status_page_url),
+            MarkdownArg::Text(&unsubscribe),
+            MarkdownArg::Text(&stop),
+            MarkdownArg::Text(&message.unsubscribe_url),
+            MarkdownArg::Text(&you_will_receive),
+            MarkdownArg::Text(&incidents),
+            MarkdownArg::Text(&maintenance),
+            MarkdownArg::Text(&announcements),
+            MarkdownArg::Text(&status_updates),
+            MarkdownArg::Text(&stay_informed),
+        ],
+    )
+    .into_string()
+}
+
+/// What a Slack or Microsoft Teams channel is sent (as Markdown) about its own subscription: the
+/// welcome (`subscribedChatMessage`), or the manage link - the page's own template when it has
+/// one, else OneUptime's words. Node sent a channel no confirmation: none.
+fn subscriber_chat_message(message: &SubscriberNotificationMessage) -> Option<String> {
+    match message.kind {
+        SubscriberNotificationKind::Subscribed => Some(subscribed_chat_message(message)),
+        SubscriberNotificationKind::ManageSubscriptionLink => Some(
+            compiled_template_text(message).unwrap_or_else(|| manage_subscription_words(message)),
+        ),
+        SubscriberNotificationKind::Confirmation => None,
+    }
+}
+
+/// What a subscriber's webhook is posted about its own subscription
+/// (`StatusPageWebhookPayload`): the welcome (`SubscriberSubscribed`), or the manage link
+/// (`SubscriberManageSubscription`) with OneUptime's words for it in the message's language.
+/// Node posted a webhook no confirmation: none.
+fn subscriber_webhook_payload(message: &SubscriberNotificationMessage) -> Option<Value> {
+    let (event_type, data) = match message.kind {
+        SubscriberNotificationKind::Subscribed => (
+            "SubscriberSubscribed",
+            json!({ "message": format!("You have been subscribed to {}.", message.page_title) }),
+        ),
+        SubscriberNotificationKind::ManageSubscriptionLink => (
+            "SubscriberManageSubscription",
+            json!({
+                "manageSubscriptionUrl": message.action_url,
+                "message": manage_subscription_words(message),
+            }),
+        ),
+        SubscriberNotificationKind::Confirmation => return None,
+    };
+    Some(json!({
+        "eventType": event_type,
+        "statusPageId": message.status_page_id,
+        "statusPageName": message.page_title,
+        "statusPageUrl": message.status_page_url,
+        "unsubscribeUrl": message.unsubscribe_url,
+        "data": data,
+    }))
+}
+
+// ============================================================================
 // Production SubscriberNotifier backed by `ou_notifications::MailService`
 // ============================================================================
 
@@ -218,6 +502,21 @@ pub struct LiveSubscriberNotifier {
     /// project's SMS log, its balance charged on a billed install, and OneUptime Health >
     /// Delivery told on whose settings each went. None without a database.
     sms_dispatcher: Option<ChannelDispatcher>,
+    /// What a Slack channel's messages are posted with (`SlackUtil`).
+    slack: SlackClient,
+    /// What a Microsoft Teams channel's messages are posted with (`MicrosoftTeamsUtil`).
+    teams: MicrosoftTeamsClient,
+}
+
+/// The Slack client a subscriber's channel is posted to with: its incoming webhooks only.
+fn subscriber_slack_client() -> SlackClient {
+    SlackClient::new("https://slack.com/api", true)
+}
+
+/// The Microsoft Teams client a subscriber's channel is posted to with: its incoming
+/// webhooks only.
+fn subscriber_teams_client() -> MicrosoftTeamsClient {
+    MicrosoftTeamsClient::new(MicrosoftTeamsCloud::Commercial, true)
 }
 
 /// Node's `SubscriberSmsText.confirmSubscription`: the link that confirms the subscription
@@ -230,10 +529,14 @@ const SUBSCRIBED_SMS: &str = "You have been subscribed to {{statusPageName}}. To
 /// Node's `SubscriberSmsText.manageSubscription`: the link to manage the subscription.
 const MANAGE_SUBSCRIPTION_SMS: &str = "You have selected to manage your subscription for the status page: {{statusPageName}}. You can manage your subscription here: {{manageUrl}}";
 
-/// A phone subscriber's own text, as Node wrote it: OneUptime's words in the subscriber's
-/// language (`writeInLanguage`), in GSM-7's characters but for its links
-/// (`writeDefaultSubscriberSms`).
+/// A phone subscriber's own text, as Node wrote it: the page's own template of the manage
+/// link's text as written (`compileTemplate`), else OneUptime's words in the subscriber's
+/// language (`writeInLanguage`) as OneUptime writes its own texts (`writeDefaultSubscriberSms`):
+/// in GSM-7's characters but for its links, or - in another script - as written.
 fn subscriber_sms_text(message: &SubscriberNotificationMessage) -> String {
+    if let Some(text) = compiled_template_text(message) {
+        return text;
+    }
     let translator = ServerTranslator::for_reader(message.language.as_deref());
     let text = match message.kind {
         SubscriberNotificationKind::Confirmation => {
@@ -257,15 +560,9 @@ fn subscriber_sms_text(message: &SubscriberNotificationMessage) -> String {
                 ("unsubscribeUrl", message.unsubscribe_url.as_str()),
             ],
         ),
-        SubscriberNotificationKind::ManageSubscriptionLink => translator.translate_template(
-            MANAGE_SUBSCRIPTION_SMS,
-            &[
-                ("statusPageName", message.page_title.as_str()),
-                ("manageUrl", message.action_url.as_str()),
-            ],
-        ),
+        SubscriberNotificationKind::ManageSubscriptionLink => manage_subscription_words(message),
     };
-    to_gsm7_message(&text)
+    write_sms_message(&text)
 }
 
 /// Whom a subscriber's text is about, for its SMS log and its count: the page's project and
@@ -289,6 +586,8 @@ impl LiveSubscriberNotifier {
         Self {
             mail_service: Some(mail_service),
             sms_dispatcher: None,
+            slack: subscriber_slack_client(),
+            teams: subscriber_teams_client(),
         }
     }
 
@@ -320,6 +619,8 @@ impl LiveSubscriberNotifier {
             return Self {
                 mail_service: None,
                 sms_dispatcher: None,
+                slack: subscriber_slack_client(),
+                teams: subscriber_teams_client(),
             };
         };
         let service = Arc::new(PgService::new(
@@ -360,6 +661,8 @@ impl LiveSubscriberNotifier {
         Self {
             mail_service: Some(mail),
             sms_dispatcher: Some(sms_dispatcher),
+            slack: subscriber_slack_client(),
+            teams: subscriber_teams_client(),
         }
     }
 
@@ -396,117 +699,47 @@ impl LiveSubscriberNotifier {
         });
     }
 
+    /// A Slack, Microsoft Teams or webhook subscriber's message about its own subscription, as
+    /// Node posted it: Slack's to its incoming webhook in Slack's own Markdown
+    /// (`SlackUtil.sendMessageToChannelViaIncomingWebhook`, `convertMarkdownToSlackRichText`),
+    /// Microsoft Teams' as a card made from the Markdown
+    /// (`MicrosoftTeamsUtil.sendMessageToChannelViaIncomingWebhook`), and a webhook's as its
+    /// event (`StatusPageSubscriberWebhookUtil.sendWebhookNotification`), its URL held to the
+    /// rule for the team's own URLs when the team added the subscriber. Never fails the caller.
     async fn send_webhook_message(&self, message: &SubscriberNotificationMessage) {
-        let Ok(parsed) = Url::parse(message.destination.trim()) else {
-            return;
-        };
-        if !matches!(parsed.scheme(), "http" | "https") {
-            return;
-        }
-        let Some(host) = parsed.host_str() else {
-            return;
-        };
-        let host_unbracketed = host.trim_start_matches('[').trim_end_matches(']');
-        if is_forbidden_hostname(host_unbracketed) || is_private_hostname(host_unbracketed) {
-            return;
-        }
-        let port = parsed.port_or_known_default().unwrap_or(443);
-        let resolved: Vec<IpAddr> = if let Ok(ip) = host_unbracketed.parse::<IpAddr>() {
-            vec![ip]
-        } else {
-            match tokio::net::lookup_host((host_unbracketed, port)).await {
-                Ok(iter) => iter.map(|addr| addr.ip()).collect(),
-                Err(_) => return,
-            }
-        };
-        let policy = SsrfPolicy::default();
-        if policy
-            .validate_url_and_ips(message.destination.trim(), &resolved)
-            .is_err()
-        {
-            return;
-        }
-        let payload = match message.channel.as_str() {
+        let url = message.destination.trim();
+        let outcome: Result<(), String> = match message.channel.as_str() {
             "slack" => {
-                let text = match message.kind {
-                    SubscriberNotificationKind::Subscribed => format!(
-                        "You have been subscribed to *{}*.\nStatus Page: {}\nManage Subscription: {}\nUnsubscribe: {}",
-                        message.page_title,
-                        message.status_page_url,
-                        message.action_url,
-                        message.unsubscribe_url
-                    ),
-                    SubscriberNotificationKind::ManageSubscriptionLink => format!(
-                        "Manage your subscription to *{}*: {}",
-                        message.page_title, message.action_url
-                    ),
-                    SubscriberNotificationKind::Confirmation => format!(
-                        "Confirm your subscription to *{}*: {}",
-                        message.page_title, message.action_url
-                    ),
+                let Some(markdown) = subscriber_chat_message(message) else {
+                    return;
                 };
-                json!({ "text": text })
+                self.slack
+                    .send_incoming_webhook(url, &markdown_to_slack_mrkdwn(&markdown), None)
+                    .await
+                    .map_err(|err| err.to_string())
             }
             "microsoft-teams" => {
-                let text = match message.kind {
-                    SubscriberNotificationKind::Subscribed => format!(
-                        "You have been subscribed to **{}**. [View Status Page]({}) | [Manage Subscription]({}) | [Unsubscribe]({})",
-                        message.page_title,
-                        message.status_page_url,
-                        message.action_url,
-                        message.unsubscribe_url
-                    ),
-                    SubscriberNotificationKind::ManageSubscriptionLink => format!(
-                        "Manage your subscription to **{}**: [Manage Subscription]({})",
-                        message.page_title, message.action_url
-                    ),
-                    SubscriberNotificationKind::Confirmation => format!(
-                        "Confirm your subscription to **{}**: [Confirm Subscription]({})",
-                        message.page_title, message.action_url
-                    ),
+                let Some(markdown) = subscriber_chat_message(message) else {
+                    return;
                 };
-                json!({
-                    "@type": "MessageCard",
-                    "@context": "http://schema.org/extensions",
-                    "summary": message.page_title,
-                    "text": text,
-                })
+                self.teams
+                    .send_incoming_webhook(url, "", &markdown)
+                    .await
+                    .map_err(|err| err.to_string())
             }
-            _ => json!({
-                "eventType": match message.kind {
-                    SubscriberNotificationKind::Confirmation => "SubscriberConfirmation",
-                    SubscriberNotificationKind::Subscribed => "SubscriberSubscribed",
-                    SubscriberNotificationKind::ManageSubscriptionLink => "SubscriberManageSubscription",
-                },
-                "statusPageId": message.status_page_id,
-                "statusPageName": message.page_title,
-                "statusPageUrl": message.status_page_url,
-                "subscriberId": message.subscriber_id,
-                "actionUrl": message.action_url,
-                "unsubscribeUrl": message.unsubscribe_url,
-            }),
+            _ => {
+                let Some(payload) = subscriber_webhook_payload(message) else {
+                    return;
+                };
+                let policy = if message.is_added_by_team {
+                    webhook_ssrf_policy_from_process_env()
+                } else {
+                    SsrfPolicy::default()
+                };
+                post_subscriber_webhook(&policy, url, &payload).await
+            }
         };
-        let mut req_headers = HeaderMap::new();
-        req_headers.insert(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static("application/json"),
-        );
-        let retry = RetryConfig {
-            max_attempts: 1,
-            request_timeout: std::time::Duration::from_secs(10),
-            ..RetryConfig::default()
-        };
-        if let Err(err) = send_pinned_request(
-            &policy,
-            &retry,
-            Method::POST,
-            message.destination.trim(),
-            resolved,
-            req_headers,
-            Some(Bytes::from(payload.to_string())),
-        )
-        .await
-        {
+        if let Err(err) = outcome {
             tracing::warn!(
                 error = %err,
                 channel = %message.channel,
@@ -514,6 +747,107 @@ impl LiveSubscriberNotifier {
                 "Status page subscriber webhook delivery failed"
             );
         }
+    }
+}
+
+/// Posts `payload` to a subscriber's webhook at `raw_url`, checked against `policy` before it
+/// is sent and sent to the addresses that check approved, following no redirect
+/// (`SafeWebhookRequest`).
+async fn post_subscriber_webhook(
+    policy: &SsrfPolicy,
+    raw_url: &str,
+    payload: &Value,
+) -> Result<(), String> {
+    let parsed = Url::parse(raw_url).map_err(|err| err.to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("Webhook URL must use http or https.".to_string());
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| "Webhook URL has no host.".to_string())?;
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    policy
+        .validate_hostname(bare)
+        .map_err(|err| err.to_string())?;
+    let port = parsed.port_or_known_default().unwrap_or(443);
+    let resolved: Vec<IpAddr> = if let Ok(ip) = bare.parse::<IpAddr>() {
+        vec![ip]
+    } else {
+        tokio::net::lookup_host((bare, port))
+            .await
+            .map_err(|err| err.to_string())?
+            .map(|addr| addr.ip())
+            .collect()
+    };
+    policy
+        .validate_url_and_ips(raw_url, &resolved)
+        .map_err(|err| err.to_string())?;
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    let retry = RetryConfig {
+        max_attempts: 1,
+        request_timeout: std::time::Duration::from_secs(10),
+        ..RetryConfig::default()
+    };
+    send_pinned_request(
+        policy,
+        &retry,
+        Method::POST,
+        raw_url,
+        resolved,
+        headers,
+        Some(Bytes::from(payload.to_string())),
+    )
+    .await
+    .map(|_| ())
+    .map_err(|err| err.to_string())
+}
+
+/// The default subject of a subscriber's own email of `kind` (`SubscriberEmailText`).
+fn default_email_subject(kind: SubscriberNotificationKind) -> &'static str {
+    match kind {
+        SubscriberNotificationKind::Confirmation => CONFIRM_SUBSCRIPTION_SUBJECT,
+        SubscriberNotificationKind::Subscribed => SUBSCRIBED_SUBJECT,
+        SubscriberNotificationKind::ManageSubscriptionLink => MANAGE_SUBSCRIPTION_SUBJECT,
+    }
+}
+
+/// A subscriber's own email written with the page's own template (`BlankTemplate`): its body
+/// filled with the message's values, escaped into its HTML (`compileEmailBodyTemplate`), and
+/// its subject - the template's own, filled, else the default in the message's language.
+fn page_template_email(
+    message: &SubscriberNotificationMessage,
+    template: &SubscriberMessageTemplate,
+) -> OutgoingEmail {
+    let values = template_values(message);
+    let body = compile_email_body_template(&template.template_body, &values, &HashSet::new());
+    let subject = template
+        .email_subject
+        .as_deref()
+        .map(|subject| compile_plain_template(subject, &values))
+        .unwrap_or_else(|| {
+            subscription_email_subject(
+                default_email_subject(message.kind),
+                &message.page_title,
+                Some(message_language(message)),
+            )
+        });
+    let mut vars = Map::new();
+    vars.insert("body".to_string(), json!(body));
+    OutgoingEmail {
+        to_email: message.destination.clone(),
+        envelope: EmailEnvelope {
+            subject,
+            is_subject_literal: true,
+            template_type: Some("BlankTemplate.hbs".to_string()),
+            vars,
+            body: None,
+            language: None,
+        },
+        ..OutgoingEmail::default()
     }
 }
 
@@ -560,6 +894,19 @@ impl SubscriberNotifier for LiveSubscriberNotifier {
             },
             ..EmailSendOptions::default()
         };
+        if let Some(template) = message.template.as_ref() {
+            if let Err(err) = mail
+                .send(&page_template_email(&message, template), &options)
+                .await
+            {
+                tracing::warn!(
+                    error = %err,
+                    subscriber_id = %message.subscriber_id,
+                    "Status page subscriber email could not be delivered"
+                );
+            }
+            return;
+        }
         let params = StatusPageSubscriptionEmail {
             to_email: &message.destination,
             status_page_name: &message.page_title,
@@ -569,6 +916,8 @@ impl SubscriberNotifier for LiveSubscriberNotifier {
             footer_text: message.footer_text.as_deref(),
             unsubscribe_url: (!message.unsubscribe_url.trim().is_empty())
                 .then_some(message.unsubscribe_url.as_str()),
+            language: Some(message_language(&message)),
+            is_public_status_page: message.is_public_status_page,
         };
         let send_result = match message.kind {
             SubscriberNotificationKind::Confirmation => {
@@ -1351,8 +1700,12 @@ pub(crate) async fn subscribe(
         ));
     }
 
-    // Normalize language (`normalizeLanguage`).
-    let language = normalize_subscriber_language(body.get("language"))?;
+    // The language the visitor reads the page in, which the status page sends as the request's
+    // Accept-Language: kept when it is not the page's default, so the subscriber is written to
+    // in it; none otherwise, and the subscriber follows the page
+    // (`SubscriberLanguage.getLanguageToStore`).
+    let language =
+        language_of_request(&headers, body, policy.default_language.as_deref())?.flatten();
 
     // Extract contacts across all 5 channels; visitor sign-up takes exactly one contact.
     let email = read_opt_str(body, "subscriberEmail");
@@ -1633,6 +1986,8 @@ async fn create_from_sign_up(
     let base_url = resolve_status_page_base_url(state, &policy, &page.id);
     let logo_url = resolve_status_page_logo_url(state, &policy);
     let unsubscribe_url = build_unsubscribe_url(&base_url, &subscriber_id, &unsubscribe_token);
+    // Written in the subscriber's language, else the page's (`SubscriberLanguage.getLanguage`).
+    let written_in = subscriber_language(language.as_deref(), policy.default_language.as_deref());
     if requires_confirmation {
         let confirm_url = build_confirm_url(&base_url, &subscriber_id, &confirmation_token);
         state
@@ -1647,13 +2002,21 @@ async fn create_from_sign_up(
                 destination: contact.destination().to_string(),
                 action_url: confirm_url,
                 unsubscribe_url,
-                language,
+                language: Some(written_in.to_string()),
                 status_page_url: base_url,
                 logo_url,
                 is_public_status_page: policy.is_public_status_page,
                 smtp_config_id: policy.smtp_config_id.clone(),
                 call_sms_config_id: policy.call_sms_config_id.clone(),
                 footer_text: policy.custom_footer_text.clone(),
+                template: page_message_template(
+                    state,
+                    &policy,
+                    SubscriberNotificationKind::Confirmation,
+                    contact.channel(),
+                )
+                .await,
+                is_added_by_team: false,
             })
             .await;
     } else if send_welcome {
@@ -1670,13 +2033,21 @@ async fn create_from_sign_up(
                 destination: contact.destination().to_string(),
                 action_url: manage_url,
                 unsubscribe_url,
-                language,
+                language: Some(written_in.to_string()),
                 status_page_url: base_url,
                 logo_url,
                 is_public_status_page: policy.is_public_status_page,
                 smtp_config_id: policy.smtp_config_id.clone(),
                 call_sms_config_id: policy.call_sms_config_id.clone(),
                 footer_text: policy.custom_footer_text.clone(),
+                template: page_message_template(
+                    state,
+                    &policy,
+                    SubscriberNotificationKind::Subscribed,
+                    contact.channel(),
+                )
+                .await,
+                is_added_by_team: false,
             })
             .await;
     }
@@ -1816,6 +2187,9 @@ pub(crate) async fn manage_subscription(
 
     let base_url = resolve_status_page_base_url(&state, &policy, &page.id);
     let logo_url = resolve_status_page_logo_url(&state, &policy);
+    // The messages answer the visitor's request: in the language they read the page in (its
+    // Accept-Language), else in each subscriber's own, else the page's.
+    let request_language = reader_language_of(&headers);
     for sub in matched {
         if let Some((channel, dest)) = destination_of_subscriber(&sub) {
             let manage_url =
@@ -1834,13 +2208,30 @@ pub(crate) async fn manage_subscription(
                     destination: dest,
                     action_url: manage_url,
                     unsubscribe_url: unsub_url,
-                    language: sub.language.clone(),
+                    language: Some(
+                        request_language
+                            .unwrap_or_else(|| {
+                                subscriber_language(
+                                    sub.language.as_deref(),
+                                    policy.default_language.as_deref(),
+                                )
+                            })
+                            .to_string(),
+                    ),
                     status_page_url: base_url.clone(),
                     logo_url: logo_url.clone(),
                     is_public_status_page: policy.is_public_status_page,
                     smtp_config_id: policy.smtp_config_id.clone(),
                     call_sms_config_id: policy.call_sms_config_id.clone(),
                     footer_text: policy.custom_footer_text.clone(),
+                    template: page_message_template(
+                        &state,
+                        &policy,
+                        SubscriberNotificationKind::ManageSubscriptionLink,
+                        channel,
+                    )
+                    .await,
+                    is_added_by_team: sub.is_added_by_team,
                 })
                 .await;
         }
@@ -1922,18 +2313,32 @@ pub(crate) async fn confirm_subscription(
                         project_id: sub.record.project_id.clone(),
                         status_page_id: sub.record.status_page_id.clone(),
                         subscriber_id: sub.record.id.clone(),
-                        page_title: policy.page_title,
+                        page_title: policy.page_title.clone(),
                         channel: channel.to_string(),
                         destination: dest,
                         action_url: manage_url,
                         unsubscribe_url: unsub_url,
-                        language: sub.language.clone(),
+                        language: Some(
+                            subscriber_language(
+                                sub.language.as_deref(),
+                                policy.default_language.as_deref(),
+                            )
+                            .to_string(),
+                        ),
                         status_page_url: base_url,
                         logo_url,
                         is_public_status_page: policy.is_public_status_page,
-                        smtp_config_id: policy.smtp_config_id,
-                        call_sms_config_id: policy.call_sms_config_id,
-                        footer_text: policy.custom_footer_text,
+                        smtp_config_id: policy.smtp_config_id.clone(),
+                        call_sms_config_id: policy.call_sms_config_id.clone(),
+                        footer_text: policy.custom_footer_text.clone(),
+                        template: page_message_template(
+                            &state,
+                            &policy,
+                            SubscriberNotificationKind::Subscribed,
+                            channel,
+                        )
+                        .await,
+                        is_added_by_team: sub.is_added_by_team,
                     })
                     .await;
             }
@@ -2185,6 +2590,7 @@ pub(crate) async fn get_subscription(
 /// `PUT /status-page/update-subscription/{statusPageId}/{subscriberId}/{token}`.
 pub(crate) async fn update_subscription(
     State(state): State<Arc<PlatformDomainState>>,
+    headers: HeaderMap,
     Path((status_page_id, subscriber_id, token)): Path<(String, String, String)>,
     Json(raw_body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
@@ -2243,9 +2649,21 @@ pub(crate) async fn update_subscription(
         sub.status_page_event_types = evs.clone();
         updated_fields.insert("statusPageEventTypes".to_string(), json!(evs));
     }
-    if let Some(lang_val) = body.get("language") {
+    // The language the visitor reads the page in now, when the request names one OneUptime
+    // writes in: what they read their notifications in from now on (`getLanguageToStore`).
+    if body.get("language").is_some() {
         recognized_field = true;
-        let lang = normalize_subscriber_language(Some(lang_val))?;
+    }
+    let page_default = if reader_language_of(&headers).is_some() {
+        state
+            .store
+            .get_status_page_subscriber_policy(&sub.record.status_page_id)
+            .await?
+            .and_then(|policy| policy.default_language)
+    } else {
+        None
+    };
+    if let Some(lang) = language_of_request(&headers, body, page_default.as_deref())? {
         sub.language = lang.clone();
         updated_fields.insert("language".to_string(), json!(lang));
     }
@@ -2299,11 +2717,17 @@ pub(crate) async fn update_subscription(
 
 #[cfg(test)]
 mod tests {
-    use super::{subscriber_sms_text, LiveSubscriberNotifier};
+    use super::{
+        language_to_store, page_template_email, reader_language_of, status_page_language,
+        subscriber_chat_message, subscriber_language, subscriber_sms_text,
+        subscriber_webhook_payload, LiveSubscriberNotifier,
+    };
+    use crate::state::SubscriberMessageTemplate;
     use crate::state::{
         SubscriberNotificationKind, SubscriberNotificationMessage, SubscriberNotifier,
     };
     use async_trait::async_trait;
+    use axum::http::{header, HeaderMap, HeaderValue};
     use ou_cache::{CacheBackend, ValkeyCacheBackend};
     use ou_db_pg::{DbError, PgRow};
     use ou_delivery_ledger::{
@@ -2495,6 +2919,8 @@ mod tests {
                     smtp_config_id: Some(smtp_id.to_string()),
                     call_sms_config_id: None,
                     footer_text: Some("Acme Status Footer".to_string()),
+                    template: None,
+                    is_added_by_team: false,
                 })
                 .await;
 
@@ -2565,6 +2991,8 @@ mod tests {
             smtp_config_id: None,
             call_sms_config_id: Some("a3a1f9a8-7f26-4d0e-8d43-3f3b1c2d9e77".to_string()),
             footer_text: None,
+            template: None,
+            is_added_by_team: false,
         }
     }
 
@@ -2655,10 +3083,13 @@ mod tests {
         let prefix = format!("ou-domain-platform-test:{}:", uuid::Uuid::new_v4());
         let ledger = DeliveryLedger::new(Arc::clone(&valkey)).with_prefix(&prefix);
         ou_delivery_ledger::install(ledger.clone());
-        let notifier = LiveSubscriberNotifier {
-            mail_service: None,
-            sms_dispatcher: None,
-        };
+        let notifier = LiveSubscriberNotifier::from_env(
+            None,
+            &ou_config::EnvSource::new(),
+            false,
+            "oneuptime.test",
+            "https://oneuptime.test",
+        );
         notifier
             .send_subscriber_message(phone_message(
                 SubscriberNotificationKind::Confirmation,
@@ -2692,5 +3123,261 @@ mod tests {
             .collect();
         assert_eq!(fields, vec![("sms|server|0|failed|".to_string(), 1)]);
         Ok(())
+    }
+
+    /// Node's `SubscriberLanguage`: a subscriber's own language, else its page's default, else
+    /// English; a reader's Accept-Language stored only when it is not the page's default.
+    #[test]
+    fn a_subscriber_is_written_to_in_its_language_else_its_page_s() {
+        assert_eq!(status_page_language(Some("fr")), "fr");
+        assert_eq!(status_page_language(Some("de-AT")), "de");
+        assert_eq!(status_page_language(Some("xx")), "en");
+        assert_eq!(status_page_language(None), "en");
+        assert_eq!(subscriber_language(Some("de"), Some("fr")), "de");
+        assert_eq!(subscriber_language(None, Some("fr")), "fr");
+        assert_eq!(subscriber_language(Some("pl"), Some("fr")), "fr");
+        assert_eq!(subscriber_language(None, None), "en");
+        assert_eq!(language_to_store("de", Some("fr")), Some("de".to_string()));
+        assert_eq!(language_to_store("fr", Some("fr")), None);
+        assert_eq!(language_to_store("en", None), None);
+
+        let mut headers = HeaderMap::new();
+        assert_eq!(reader_language_of(&headers), None);
+        headers.insert(
+            header::ACCEPT_LANGUAGE,
+            HeaderValue::from_static("pl, de-DE;q=0.8, en;q=0.5"),
+        );
+        assert_eq!(reader_language_of(&headers), Some("de"));
+    }
+
+    fn manage_message(channel: &str, language: &str) -> SubscriberNotificationMessage {
+        SubscriberNotificationMessage {
+            channel: channel.to_string(),
+            action_url: "https://status.acme.test/update-subscription/1/abc".to_string(),
+            language: Some(language.to_string()),
+            ..phone_message(
+                SubscriberNotificationKind::ManageSubscriptionLink,
+                "Acme \u{201C}Cloud\u{201D}",
+                None,
+            )
+        }
+    }
+
+    /// A text in another script keeps its punctuation (`writeSmsMessage`), and the page's own
+    /// template of the manage link's text goes out as written, filled with its values.
+    #[test]
+    fn a_manage_link_text_is_in_the_reader_s_script_or_the_page_s_own_template() {
+        let russian = subscriber_sms_text(&manage_message("sms", "ru"));
+        assert!(russian.contains("Acme \u{201C}Cloud\u{201D}"), "{russian}");
+        assert!(
+            russian.ends_with("https://status.acme.test/update-subscription/1/abc"),
+            "{russian}"
+        );
+        // In English, GSM-7's look-alikes.
+        let english = subscriber_sms_text(&manage_message("sms", "en"));
+        assert!(english.contains("Acme \"Cloud\""), "{english}");
+
+        let templated = SubscriberNotificationMessage {
+            template: Some(SubscriberMessageTemplate {
+                email_subject: None,
+                template_body: "{{statusPageName}} \u{2019}manage\u{2019}: {{manageSubscriptionUrl}} | {{unsubscribeUrl}} | {{statusPageUrl}} {{unknown}}".to_string(),
+            }),
+            ..manage_message("sms", "de")
+        };
+        assert_eq!(
+            subscriber_sms_text(&templated),
+            "Acme \u{201C}Cloud\u{201D} \u{2019}manage\u{2019}: https://status.acme.test/update-subscription/1/abc | https://status.acme.test/unsubscribe/1-abc | https://status.acme.test {{unknown}}"
+        );
+    }
+
+    /// Slack and Microsoft Teams are written Node's words in the reader's language: the welcome
+    /// (`subscribedChatMessage`), the manage link (`SubscriberSmsText.manageSubscription`) or
+    /// the page's own template of it; a channel is sent no confirmation.
+    #[test]
+    fn a_channel_s_messages_are_node_s_words_in_its_language() {
+        let welcome = SubscriberNotificationMessage {
+            kind: SubscriberNotificationKind::Subscribed,
+            channel: "slack".to_string(),
+            page_title: "Acme [EU]".to_string(),
+            language: Some("en".to_string()),
+            ..manage_message("slack", "en")
+        };
+        let markdown = subscriber_chat_message(&welcome).unwrap_or_default();
+        assert!(
+            markdown.starts_with("## \u{1F4E2} New Subscription to Acme \\[EU\\]\n\n**You have successfully subscribed to receive status updates!**"),
+            "{markdown}"
+        );
+        assert!(
+            markdown
+                .contains("\u{1F517} **Status Page:** [Acme \\[EU\\]](https://status.acme.test)"),
+            "{markdown}"
+        );
+        assert!(
+            markdown.contains("\u{1F515} **Unsubscribe:** [Stop these notifications](https://status.acme.test/unsubscribe/1-abc)"),
+            "{markdown}"
+        );
+        assert!(
+            markdown.ends_with("Stay informed about service availability! \u{1F680}"),
+            "{markdown}"
+        );
+        let german = subscriber_chat_message(&SubscriberNotificationMessage {
+            language: Some("de".to_string()),
+            ..welcome.clone()
+        })
+        .unwrap_or_default();
+        assert!(german.contains("Neues Abonnement von"), "{german}");
+
+        let manage =
+            subscriber_chat_message(&manage_message("microsoft-teams", "de")).unwrap_or_default();
+        assert!(manage.starts_with("Sie möchten Ihr Abonnement"), "{manage}");
+        let own = subscriber_chat_message(&SubscriberNotificationMessage {
+            template: Some(SubscriberMessageTemplate {
+                email_subject: None,
+                template_body: "Manage **{{statusPageName}}**: {{manageSubscriptionUrl}}"
+                    .to_string(),
+            }),
+            ..manage_message("slack", "de")
+        });
+        assert_eq!(
+            own.as_deref(),
+            Some("Manage **Acme \u{201C}Cloud\u{201D}**: https://status.acme.test/update-subscription/1/abc")
+        );
+        let confirmation = SubscriberNotificationMessage {
+            kind: SubscriberNotificationKind::Confirmation,
+            ..manage_message("slack", "en")
+        };
+        assert_eq!(subscriber_chat_message(&confirmation), None);
+        assert_eq!(subscriber_webhook_payload(&confirmation), None);
+    }
+
+    /// A webhook is posted Node's events (`StatusPageWebhookPayload`).
+    #[test]
+    fn a_webhook_is_posted_node_s_subscription_events() {
+        let manage = subscriber_webhook_payload(&manage_message("webhook", "fr"));
+        assert_eq!(
+            manage,
+            Some(json!({
+                "eventType": "SubscriberManageSubscription",
+                "statusPageId": "6d4b1d62-6b34-4c38-9b9b-1d2a4f0e4c10",
+                "statusPageName": "Acme \u{201C}Cloud\u{201D}",
+                "statusPageUrl": "https://status.acme.test",
+                "unsubscribeUrl": "https://status.acme.test/unsubscribe/1-abc",
+                "data": {
+                    "manageSubscriptionUrl": "https://status.acme.test/update-subscription/1/abc",
+                    "message": ou_i18n::ServerTranslator::for_reader(Some("fr")).translate_template(
+                        super::MANAGE_SUBSCRIPTION_SMS,
+                        &[
+                            ("statusPageName", "Acme \u{201C}Cloud\u{201D}"),
+                            ("manageUrl", "https://status.acme.test/update-subscription/1/abc"),
+                        ],
+                    ),
+                },
+            }))
+        );
+        let welcome = subscriber_webhook_payload(&SubscriberNotificationMessage {
+            kind: SubscriberNotificationKind::Subscribed,
+            ..manage_message("webhook", "fr")
+        });
+        assert_eq!(
+            welcome
+                .as_ref()
+                .and_then(|p| p.pointer("/data/message"))
+                .cloned(),
+            Some(json!(
+                "You have been subscribed to Acme \u{201C}Cloud\u{201D}."
+            ))
+        );
+        assert_eq!(
+            welcome.as_ref().and_then(|p| p.get("eventType")).cloned(),
+            Some(json!("SubscriberSubscribed"))
+        );
+    }
+
+    /// A subscriber's email is written in its language - subject and template - and with the
+    /// page's own template when it has one (`BlankTemplate`, its values escaped into the HTML).
+    #[tokio::test]
+    async fn a_subscriber_s_email_is_in_its_language_or_the_page_s_own_template() {
+        // The page's own SMTP config, which a page's own email template goes out with.
+        let smtp_id = "smtp-acme";
+        let mut smtp_row = Map::new();
+        smtp_row.insert("_id".to_string(), json!(smtp_id));
+        smtp_row.insert("hostname".to_string(), json!("smtp.acme.test"));
+        smtp_row.insert("port".to_string(), json!(587));
+        smtp_row.insert("fromEmail".to_string(), json!("status@acme.test"));
+        smtp_row.insert("fromName".to_string(), json!("Acme Status"));
+        smtp_row.insert("username".to_string(), json!("status-mailer"));
+        smtp_row.insert("password".to_string(), json!("secret-smtp-pass"));
+        smtp_row.insert("secure".to_string(), json!(false));
+        let store = Arc::new(CapturingStore {
+            smtp_row: Some(smtp_row),
+            email_logs: Mutex::new(Vec::new()),
+        });
+        let transports = Arc::new(CapturingTransports::default());
+        let mail = Arc::new(MailService::new(
+            store.clone(),
+            transports.clone(),
+            ServerEmailEnvironmentReading::default(),
+            EmailRenderSettings::default(),
+            "https://oneuptime.test/admin".to_string(),
+        ));
+        let notifier = LiveSubscriberNotifier::with_mail_service(mail);
+        let email = |language: &str| SubscriberNotificationMessage {
+            kind: SubscriberNotificationKind::Confirmation,
+            channel: "email".to_string(),
+            destination: "lena@example.com".to_string(),
+            action_url: "https://status.acme.test/confirm/1?verification-token=abc".to_string(),
+            page_title: "Acme".to_string(),
+            language: Some(language.to_string()),
+            smtp_config_id: Some(smtp_id.to_string()),
+            ..phone_message(SubscriberNotificationKind::Confirmation, "Acme", None)
+        };
+        notifier.send_subscriber_message(email("de")).await;
+        notifier
+            .send_subscriber_message(SubscriberNotificationMessage {
+                template: Some(SubscriberMessageTemplate {
+                    email_subject: Some("Bitte bestätigen: {{statusPageName}}".to_string()),
+                    template_body:
+                        "<p>{{statusPageName}} <a href=\"{{confirmationUrl}}\">ok</a></p>"
+                            .to_string(),
+                }),
+                page_title: "Acme <b>&</b>".to_string(),
+                ..email("de")
+            })
+            .await;
+        let logs = store.email_logs.lock().clone();
+        let sent = transports.sent.lock().clone();
+        assert_eq!(sent.len(), 2, "{logs:?}");
+        assert_eq!(sent[0].subject, "Bestätigen Sie Ihr Abonnement von Acme");
+        assert!(
+            sent[0].body.contains("Abonnement bestätigen"),
+            "{}",
+            sent[0].body
+        );
+        assert_eq!(
+            logs.first().and_then(|row| row.template_type.as_deref()),
+            Some("ConfirmStatusPageSubscription.hbs")
+        );
+        assert_eq!(sent[1].subject, "Bitte bestätigen: Acme <b>&</b>");
+        assert!(
+            sent[1].body.contains("<p>Acme &lt;b&gt;&amp;&lt;/b&gt; <a href=\"https://status.acme.test/confirm/1?verification-token=abc\">ok</a></p>"),
+            "{}",
+            sent[1].body
+        );
+        assert_eq!(
+            logs.get(1).and_then(|row| row.template_type.as_deref()),
+            Some("BlankTemplate.hbs")
+        );
+        // The page's template without a subject of its own: the default, in the language.
+        let without_subject = page_template_email(
+            &email("fr"),
+            &SubscriberMessageTemplate {
+                email_subject: None,
+                template_body: "x".to_string(),
+            },
+        );
+        assert_eq!(
+            without_subject.envelope.subject,
+            "Confirmez votre abonnement à Acme"
+        );
     }
 }
