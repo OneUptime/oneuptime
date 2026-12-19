@@ -7,5 +7,6 @@ pub mod cef;
 pub mod key_value;
 pub mod message;
 pub mod normalizer;
+pub mod structured_data;
 pub mod vendor;
 pub mod vendors;

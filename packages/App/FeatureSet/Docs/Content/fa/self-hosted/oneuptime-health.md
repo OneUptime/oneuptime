@@ -752,6 +752,27 @@ kubectl logs deploy/my-oneuptime-app --tail=200
 برای همهٔ پروژه‌ها: `valkey.master.resources.limits.memory` را بالا ببرید، سپس پیدا کنید چرا صف این‌قدر پر است: کارگرهایی که عقب افتاده‌اند، یا ClickHouse که آنچه را آن‌ها ذخیره می‌کنند رد می‌کند. برای یک پروژه: بودجه‌هایش را در صفحهٔ **بودجه‌های دریافت داده** آن تعیین کنید، یا `telemetry.projectQueueLimit` را بالا ببرید. سپس `helm upgrade` را اجرا کنید.
 :::
 
+### بافر تله‌متری تقریباً پر
+
+هر فرایند OneUptime که تله‌متری می‌گیرد، آن را تا وقتی ClickHouse ذخیره‌اش کند در یک بافر روی دیسک خودش نگه می‌دارد. وقتی ClickHouse تله‌متری را کندتر از رسیدنش ذخیره می‌کند، بافر پر می‌شود: از ۸۵٪ به بالا فرایند تله‌متری همهٔ پروژه‌ها را رد می‌کند تا وقتی که بافر دوباره زیر ۶۸٪ برود، و از نیمه‌پر به بالا تله‌متری پروژه‌ای را رد می‌کند که نیمی از بافر یا بیشتر را گرفته است. به فرستنده‌ها گفته می‌شود بعداً دوباره تلاش کنند. مانیتورها در هر دو حالت به بررسی ادامه می‌دهند.
+
+:::tabs
+@tab Docker Compose
+```bash
+npm run logs -- app | grep -i "wal drain"
+echo "SELECT name, value, last_error_time, last_error_message FROM system.errors WHERE last_error_time > now() - INTERVAL 1 HOUR ORDER BY value DESC LIMIT 10;" | sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
+```
+
+اول آنچه ClickHouse را کند می‌کند درست کنید: [فشار بازگشتی درج ClickHouse](#فشار-بازگشتی-درج-clickhouse) و [دیسک ClickHouse](#دیسک-clickhouse) می‌گویند چطور. برای پروژه‌ای که بیشترِ بافر را گرفته است: بودجه‌هایش را در صفحهٔ **بودجه‌های دریافت داده** آن تعیین کنید. برای اینکه بافر تا وقتی ClickHouse عقب‌ماندگی‌اش را جبران می‌کند بیشتر نگه دارد، `TELEMETRY_FANIN_MAX_PENDING_BYTES` را در `config.env` بالا ببرید: بافر می‌تواند روی دیسک تا چهار برابر آن بزرگ شود. سپس `npm start` را اجرا کنید.
+@tab Kubernetes
+```bash
+kubectl logs deploy/my-oneuptime-app --tail=500 | grep -i "wal drain"
+echo "SELECT name, value, last_error_time, last_error_message FROM system.errors WHERE last_error_time > now() - INTERVAL 1 HOUR ORDER BY value DESC LIMIT 10;" | kubectl exec -i my-oneuptime-clickhouse-shard0-0 -c clickhouse -- sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
+```
+
+اول آنچه ClickHouse را کند می‌کند درست کنید: [فشار بازگشتی درج ClickHouse](#فشار-بازگشتی-درج-clickhouse) و [دیسک ClickHouse](#دیسک-clickhouse) می‌گویند چطور. برای پروژه‌ای که بیشترِ بافر را گرفته است: بودجه‌هایش را در صفحهٔ **بودجه‌های دریافت داده** آن تعیین کنید. هر پاد app بافر خودش را دارد: برای اینکه تا وقتی ClickHouse عقب‌ماندگی‌اش را جبران می‌کند بیشتر نگه دارد، `app.telemetryFanInMaxPendingBytes` را بالا ببرید؛ بافر می‌تواند روی دیسک پاد تا چهار برابر آن بزرگ شود. سپس `helm upgrade` را اجرا کنید.
+:::
+
 ### ساعت‌ها هم‌خوان نیستند
 
 ساعت برنامهٔ OneUptime و ساعت یک مخزن داده با هم فرق دارند. OneUptime زمان‌هایی را که هر دو می‌نویسند با هم مقایسه می‌کند، پس مانیتورها و پراب‌ها ممکن است دیرکرده یا آفلاین به نظر برسند، و نمودارها ممکن است داده‌هایی را از قلم بیندازند. هر جا ساعتی نادرست است، همگام‌سازی زمان را با chrony یا systemd-timesyncd روشن کنید.

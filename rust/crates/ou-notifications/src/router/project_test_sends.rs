@@ -34,7 +34,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use ou_base_api::router::route_error_answer;
 use ou_db_pg::DbError;
-use ou_delivery_ledger::{DeliveryChannel, DeliveryConfig, DeliveryDispatch};
+use ou_delivery_ledger::{DeliveryChannel, DeliveryConfig, DeliveryDispatch, DeliveryProvider};
 use ou_setup::node_values::phone;
 use ou_wire::ExceptionCode;
 use serde_json::{json, Value};
@@ -254,10 +254,9 @@ impl TestSend<'_> {
         // Not sent, on the project's own account (`SmsService`'s and `CallService`'s
         // `markNotSent`), for OneUptime Health > Delivery.
         ou_delivery_ledger::count_not_sent(
-            self.channel(),
-            DeliveryConfig::Project,
-            false,
-            Some(self.project_id.clone()),
+            DeliveryDispatch::start(self.channel())
+                .on_settings(DeliveryConfig::Project)
+                .for_project(Some(self.project_id.clone())),
         );
         Err(self.refuse(&if self.calls {
             format!("Call not placed: Phone calls are off in this project. {who} them {place}")
@@ -303,18 +302,24 @@ impl TestSend<'_> {
             .map_err(|error| self.failed(&error))
     }
 
+    /// How the test goes, on the project's own account through `provider`, for OneUptime
+    /// Health > Delivery and `notification.send.count`: a test goes through the senders a
+    /// real message goes through (`SmsService`, `CallService`). Started as it is handed over.
+    fn dispatch(&self, provider: DeliveryProvider) -> DeliveryDispatch {
+        DeliveryDispatch::start(self.channel())
+            .via(provider)
+            .on_settings(DeliveryConfig::Project)
+            .for_project(Some(&self.project_id))
+    }
+
     /// What became of it, in the log: `taken`, with the provider's id for it, or why it was not.
     async fn finish(
         &self,
         log: &Logged,
         sent: &Result<Option<String>, TelephonyError>,
         taken: &str,
+        mut dispatch: DeliveryDispatch,
     ) {
-        // How it went, on the project's own account, for OneUptime Health > Delivery: a test
-        // goes through the senders a real message goes through (`SmsService`, `CallService`).
-        let mut dispatch = DeliveryDispatch::start(self.channel())
-            .on_settings(DeliveryConfig::Project)
-            .for_project(Some(&self.project_id));
         if let Err(error) = sent {
             dispatch.set_failure_reason(telephony_failure_reason(error));
         }
@@ -380,6 +385,7 @@ impl TestSend<'_> {
         );
         let api = self.state.twilio_api_base_url_override.clone();
         let client = TwilioClient::new(sid, token, from.clone(), api);
+        let dispatch = self.dispatch(DeliveryProvider::Twilio);
         let sent = if self.calls {
             let says = [TwimlStep::Say {
                 message: TEST_CALL.to_owned(),
@@ -393,7 +399,7 @@ impl TestSend<'_> {
         };
         let sent = sent.map(Some);
         let taken = if self.calls { "Success" } else { "Sent" };
-        self.finish(&log, &sent, taken).await;
+        self.finish(&log, &sent, taken, dispatch).await;
         sent.map(|_| Self::sent_from(Some(&from))).map_err(|error| {
             tracing::warn!(%error, "a project's Twilio test was not taken");
             let refusal = twilio_refusal(&error, self.calls);
@@ -438,6 +444,7 @@ impl TestSend<'_> {
         });
         config.call_id = self.calls.then(|| log.id.clone());
         let text = if self.calls { TEST_CALL } else { TEST_SMS };
+        let dispatch = self.dispatch(provider.delivery_provider());
         let sent = self
             .state
             .alternative_dispatcher
@@ -450,7 +457,7 @@ impl TestSend<'_> {
             (true, true) => "Calling",
             (true, false) => "Success",
         };
-        self.finish(&log, &sent, taken).await;
+        self.finish(&log, &sent, taken, dispatch).await;
         sent.map(|_| Self::sent_from(from))
             .map_err(|error| self.refuse(&error.to_string()))
     }

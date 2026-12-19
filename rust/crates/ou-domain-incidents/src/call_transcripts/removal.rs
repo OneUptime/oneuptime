@@ -11,7 +11,7 @@ use ou_notifications::workspace_posted_messages::{
     forget_logged_text, MessageDeletion, MessageNotDeleted,
 };
 use serde_json::{json, Map};
-use sqlx::Row;
+use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use super::feed::{self, RemovalReason};
@@ -59,6 +59,43 @@ impl Taken {
     }
 }
 
+/// A call about to be deleted, as it was, whose transcript - or what OneUptime AI read in one -
+/// goes with it (`IncidentVideoCallService.onBeforeDelete`'s `callsWithTranscripts`).
+#[derive(Debug, Clone)]
+pub struct DeletedCall(Call);
+
+impl DeletedCall {
+    /// The call's id.
+    pub fn id(&self) -> Uuid {
+        self.0.id
+    }
+}
+
+/// The calls of `ids` that have a transcript, or posts of what was read in one, as they are now:
+/// read before they are deleted, for what was posted of them to be taken back once they are.
+pub async fn calls_with_transcripts(
+    pool: &PgPool,
+    ids: &[Uuid],
+) -> Result<Vec<DeletedCall>, DomainError> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let query = format!(
+        r#"{SELECT_CALLS} AND c."_id" = ANY($1)
+             AND (c."transcriptAddedAt" IS NOT NULL
+                  OR (c."callSummaryPosts" IS NOT NULL AND c."callSummaryPosts" <> 'null'::jsonb))"#
+    );
+    let rows = sqlx::query(sqlx::AssertSqlSafe(query))
+        .bind(ids)
+        .fetch_all(pool)
+        .await
+        .map_err(failed)?;
+    rows.iter()
+        .map(|row| Call::read(row).map(DeletedCall))
+        .collect::<Result<_, _>>()
+        .map_err(failed)
+}
+
 impl CallTranscripts {
     /// Takes a call's transcript back for a person, `user_id` (`removeByPerson`).
     pub async fn remove_by_person(
@@ -80,6 +117,26 @@ impl CallTranscripts {
             may_have_messages_left: taken.untracked_reading
                 && self.has_connected_workspace(taken.call.project_id).await,
         })
+    }
+
+    /// A call deleted (`takeBackDeletedCall`): its transcript went with its row, so what OneUptime
+    /// AI read in it goes too - its entries in the incident's feed and its messages in the
+    /// incident's channels - and the feed says who removed the call, with its transcript. Never
+    /// fails: the call is gone either way, and what could not be taken back is logged.
+    pub async fn take_back_deleted_call(&self, call: &DeletedCall, user_id: Option<&str>) {
+        let call = call.0.clone();
+        let kept = call.summary_posts.clone().unwrap_or_default();
+        let had_transcript = call.transcript_added_at.is_some();
+        let is_read = call.summary_status.as_deref() == Some("Ready");
+        let taken = Taken {
+            removed_transcript: had_transcript,
+            posts: posts::read(&kept),
+            untracked_reading: had_transcript && is_read && !posts::is_kept(&kept),
+            call,
+        };
+        self.take_back(&taken).await;
+        self.announce_removal(&taken, RemovalReason::CallDeleted, user_id)
+            .await;
     }
 
     /// Takes back what was read through sign-ins that were removed

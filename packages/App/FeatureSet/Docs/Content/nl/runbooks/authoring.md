@@ -74,7 +74,7 @@ Gebruik dit voor wat alleen een mens kan controleren of doen: "Bevestig in het d
 
 ### JavaScript
 
-Een stukje JavaScript, uitgevoerd in een `isolated-vm`-sandbox op een [runbook-agent](/docs/runbooks/agents), niet op de OneUptime Worker: op een van uw eigen, of op een [globale Runner](/docs/runbooks/agents#globale-runners) als de stap er geen kiest.
+Een stukje JavaScript, uitgevoerd in de JavaScript-sandbox van een [runbook-agent](/docs/runbooks/agents), niet op de OneUptime Worker: op een van uw eigen, of op een [globale Runner](/docs/runbooks/agents#globale-runners) als de stap er geen kiest.
 
 | Veld | Wat het doet | Standaard |
 | --- | --- | --- |

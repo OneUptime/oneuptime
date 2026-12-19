@@ -31,7 +31,7 @@ flowchart TB
 | Step type | Runs on | How |
 | --- | --- | --- |
 | Manual | A person | The run waits until someone completes or skips the step. |
-| JavaScript | A Runner | In an `isolated-vm` sandbox. |
+| JavaScript | A Runner | In the Runner's own JavaScript sandbox. |
 | HTTP request | The OneUptime Worker | An outbound HTTP call. |
 | Bash | A Runner | `bash -c <script>`. |
 | SSH | A Runner | An SSH connection that runs the script with bash on the machine, signed in with a secret [variable](/docs/runbooks/variables). |
@@ -46,7 +46,7 @@ The dispatch model:
 
 1. The runbook step author picks a Runner from the dropdown when writing the step.
 2. When the step runs, the Worker inserts a row in `RunnerJob` with `targetAgentId` set to that Runner's ID, or to the project's default Runner's for a step that picked none, and status `Pending`. A JavaScript step that picked none, in a project with no default Runner that uses global Runners, gets `runsOnGlobalRunner` instead.
-3. That specific Runner (and only that Runner) atomically claims the job, runs it locally — Bash and kubectl via `bash -c <script>`, JavaScript inside an `isolated-vm` sandbox, SSH through a connection to the machine, each with the variables it names filled in — and posts the result back. Any global Runner may claim a job with `runsOnGlobalRunner`.
+3. That specific Runner (and only that Runner) atomically claims the job, runs it locally — Bash and kubectl via `bash -c <script>`, JavaScript inside its own JavaScript sandbox, SSH through a connection to the machine, each with the variables it names filled in — and posts the result back. Any global Runner may claim a job with `runsOnGlobalRunner`.
 4. The Worker resumes the runbook with the result.
 
 There is no `RUNBOOK_BASH_ENABLED` environment flag any more. Whether these steps work in a deployment depends entirely on whether the project has a connected Runner with **Runs Runbooks** on. A JavaScript step also works on a global Runner.
@@ -95,7 +95,7 @@ A queued execution's job can be lost before a Worker takes it: Valkey restarted 
 
 ## Hardening notes
 
-- **JavaScript, Bash, SSH and kubectl** run on a Runner host you control, not on the OneUptime Worker. JavaScript runs in a separate `isolated-vm` isolate with 128 MB of memory and no access to the Runner's filesystem or processes; it can make HTTP requests with `axios`, but requests to private networks, loopback and link-local addresses are refused. Bash runs via `bash -c`, with its timeout enforced on the Runner. A JavaScript step that picks none runs on the project's default Runner or, with none set, on a global Runner.
+- **JavaScript, Bash, SSH and kubectl** run on a Runner host you control, not on the OneUptime Worker. JavaScript runs in the Runner's own JavaScript sandbox, a separate interpreter with 128 MB of memory and no access to the Runner's filesystem or processes; it can make HTTP requests with `axios`, but requests to private networks, loopback and link-local addresses are refused. Bash runs via `bash -c`, with its timeout enforced on the Runner. A JavaScript step that picks none runs on the project's default Runner or, with none set, on a global Runner.
 - **SSH steps** sign in only when the machine presents one of the host keys the step names. A step that names none accepts any key, and its output names the one the machine presented, to name in the step.
 - **HTTP steps** use a permissive status validator, so a 4xx or 5xx response is recorded as a failed step rather than thrown, and the captured output reflects what the upstream actually returned. Redirects are not followed. The Worker never calls loopback or link-local addresses, such as a cloud metadata endpoint; on OneUptime Cloud it also refuses private network addresses, and a self-hosted OneUptime refuses them with `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=true`.
 - **AI steps** never see private incident notes or Slack and Microsoft Teams messages, and earlier step output is scanned for secrets, which are redacted, before it reaches the model. Embedded images and long encoded data are left out of the prompt. See [AI](/docs/runbooks/authoring#ai).

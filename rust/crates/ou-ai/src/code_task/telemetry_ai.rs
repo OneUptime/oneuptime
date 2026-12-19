@@ -390,15 +390,7 @@ async fn read_readiness(
     let repository = first_locatable_repository(state, project_id).await?;
     let mut blocker = None;
     if let Some(repository) = &repository {
-        let mut gate_props = InteractionProps::root();
-        if let Ok(Some(plan)) = state
-            .resolver
-            .get_current_plan(&project_id.to_string())
-            .await
-        {
-            gate_props.current_plan = Some(plan.plan);
-            gate_props.is_subscription_unpaid = plan.is_subscription_unpaid;
-        }
+        let gate_props = oneuptime_gate_props(state, project_id).await;
         blocker = state
             .gate()
             .blocker(&gate_props, project_id, Some(repository), true)
@@ -428,6 +420,25 @@ async fn read_readiness(
     }))
 }
 
+/// What Code's gate reads for OneUptime itself, as it reads a person asking in a repository:
+/// the project's plan and its bill, since nobody here carries them
+/// (`ProjectService.getCurrentPlan` read into root props).
+pub(crate) async fn oneuptime_gate_props(
+    state: &CodeTaskApiState,
+    project_id: Uuid,
+) -> InteractionProps {
+    let mut props = InteractionProps::root();
+    if let Ok(Some(plan)) = state
+        .resolver
+        .get_current_plan(&project_id.to_string())
+        .await
+    {
+        props.current_plan = Some(plan.plan);
+        props.is_subscription_unpaid = plan.is_subscription_unpaid;
+    }
+    props
+}
+
 /// The first of the project's repositories by name whose code OneUptime reads
 /// (`SourceLocator.getLocatableRepositories` with a limit of one, as OneUptime reads them).
 async fn first_locatable_repository(
@@ -454,7 +465,7 @@ async fn first_locatable_repository(
 /// The pull requests OneUptime AI opened on its own today, of every lane
 /// (`TelemetryAiFix.countStartedToday`): a fix no person asked for, of a finding, by the lanes'
 /// recipes, since midnight UTC.
-async fn count_automatic_fixes_today(
+pub(crate) async fn count_automatic_fixes_today(
     state: &CodeTaskApiState,
     project_id: Uuid,
 ) -> Result<i64, DbError> {
