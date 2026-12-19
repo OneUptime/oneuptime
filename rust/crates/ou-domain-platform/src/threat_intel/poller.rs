@@ -1,0 +1,1058 @@
+//! `ThreatIntel:PollThreatIntelFeeds` (Node's `ThreatIntelFeedPoller`): every enabled feed that is
+//! due - one poll interval after its last poll - reads its source: a list at an https address
+//! ([`super::list_source`]) or a TAXII collection, below.
+//!
+//! Every minute the job takes the projects with a feed due, eight at a time, and each project's
+//! due feeds in turn, the longest overdue first, while the job has time; a feed left over is still
+//! due next minute and goes on from its own cursor. A poll that fails says why on the feed and
+//! changes nothing else, but the page token it held, a failing fetch being how an expired one
+//! shows.
+//!
+//! A TAXII feed fetches the STIX objects of its collection added after its cursor, at most
+//! [`MAX_PAGES_PER_POLL`] pages of [`TAXII_PAGE_SIZE`] a poll, reads the indicator patterns this
+//! server matches into indicator rows, and writes them. The cursor is the
+//! `X-TAXII-Date-Added-Last` of the last page - the spec's own resume point - so a large first
+//! read goes on over polls; a server that sends no such header keeps the next page's token
+//! instead, and a collection read to its end moves the cursor to a minute before the poll.
+//! Withdrawals are written, never skipped: a revoked indicator, or one whose validity has passed,
+//! is a newer version that makes the older one inactive, and a value an updated pattern no longer
+//! holds gets a revoked version of its own.
+
+use super::indicator_range::is_indicator_range;
+use super::indicator_rows::{
+    insert_indicator_rows, latest_versions_by_stix_ids, IndicatorRow, StoredVersion,
+};
+use super::list_source::{describe_list_poll, poll_list, ListFeed};
+use super::stix_pattern::parse_stix_pattern;
+use super::taxii::TaxiiClient;
+use crate::security_data_hooks::common::{date_text, id_of, now as js_now, select, table, text_of};
+use crate::security_event_rows::time_ordered_id;
+use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, TimeZone, Utc};
+use futures::stream::{self, StreamExt};
+use ou_db_ch::{format_clickhouse_datetime, ClickHouseClient};
+use ou_db_pg::{InteractionProps, PgRow};
+use ou_http_kit::outbound_user_agent;
+use ou_security::log_parsers::js::js_date_parse;
+use ou_security_connectors::redaction::short_error_text;
+use ou_security_connectors::transport::GuardedTransport;
+use ou_security_connectors::ConnectorTransport;
+use ou_workers::ExecutorDeps;
+use serde_json::{json, Map, Value};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::{Duration as StdDuration, Instant};
+use uuid::Uuid;
+
+/// The job.
+pub const POLL_THREAT_INTEL_FEEDS_JOB: &str = "ThreatIntel:PollThreatIntelFeeds";
+/// How many projects' feeds are polled at once (`maxConcurrentProjects`).
+pub const MAX_CONCURRENT_PROJECTS: usize = 8;
+/// The TAXII page size asked for; servers may serve less (`TAXII_PAGE_SIZE`).
+pub const TAXII_PAGE_SIZE: usize = 500;
+/// Pages fetched per feed per poll (`MAX_PAGES_PER_POLL`).
+pub const MAX_PAGES_PER_POLL: usize = 10;
+/// The overlap of a cursor moved to the poll's time (`CURSOR_OVERLAP_IN_MINUTES`).
+const CURSOR_OVERLAP_IN_MINUTES: i64 = 1;
+/// A feed's poll interval when it names none (`THREAT_INTEL_DEFAULT_POLL_INTERVAL_IN_MINUTES`).
+pub const DEFAULT_POLL_INTERVAL_IN_MINUTES: i64 = 60;
+/// How long an indicator is valid when it does not say (`THREAT_INTEL_DEFAULT_VALID_DAYS`).
+pub const DEFAULT_VALID_DAYS: i64 = 365;
+
+/// The feed types (`ThreatIntelFeedType`).
+pub mod feed_types {
+    /// A TAXII 2.1 collection; a feed saved before there were sources is one.
+    pub const TAXII: &str = "taxii";
+    /// A list at an https address.
+    pub const LIST: &str = "list";
+    /// Google SecOps's IOC matches.
+    pub const GOOGLE_SECOPS: &str = "google-secops";
+    /// A CrowdSec Local API's decisions.
+    pub const CROWDSEC: &str = "crowdsec";
+}
+
+/// What a Google SecOps or CrowdSec feed says on its page: this server does not read them yet.
+pub const SOURCE_NOT_READ: &str =
+    "Reading this kind of feed is not done by this OneUptime server yet, so it holds no indicators.";
+
+/// The latest a STIX date is kept as (`MAX_INDICATOR_DATE_MILLIS`): ClickHouse's dates end, and
+/// feeds write 9999-12-31 for "never".
+fn max_indicator_date() -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(2100, 1, 1, 0, 0, 0)
+        .single()
+        .unwrap_or(DateTime::<Utc>::MAX_UTC)
+}
+
+/// The columns a turn reads of a feed (`THREAT_INTEL_POLL_FEED_SELECT`).
+const FEED_COLUMNS: [&str; 17] = [
+    "_id",
+    "projectId",
+    "name",
+    "feedType",
+    "apiRootUrl",
+    "collectionId",
+    "listUrl",
+    "indicatorConfidence",
+    "securityEventConnectionId",
+    "apiToken",
+    "basicAuthUsername",
+    "basicAuthPassword",
+    "minimumConfidence",
+    "pollIntervalInMinutes",
+    "lastPolledAt",
+    "cursor",
+    "nextPageToken",
+];
+
+/// A feed, as a poll reads it.
+#[derive(Debug, Clone)]
+pub struct Feed {
+    row: PgRow,
+    /// The feed.
+    pub id: Uuid,
+    /// Its project.
+    pub project_id: Uuid,
+}
+
+impl Feed {
+    fn of(row: PgRow) -> Option<Self> {
+        Some(Self {
+            id: Uuid::parse_str(&id_of(&row, "_id")?).ok()?,
+            project_id: Uuid::parse_str(&id_of(&row, "projectId")?).ok()?,
+            row,
+        })
+    }
+
+    fn text(&self, column: &str) -> Option<&str> {
+        text_of(&self.row, column).filter(|text| !text.is_empty())
+    }
+
+    fn number(&self, column: &str) -> Option<i64> {
+        match self.row.get(column) {
+            Some(Value::Number(number)) => number.as_f64().map(|n| n as i64),
+            Some(Value::String(text)) => text.trim().parse().ok(),
+            _ => None,
+        }
+    }
+
+    /// `readThreatIntelFeedType`.
+    fn feed_type(&self) -> &'static str {
+        match self.text("feedType") {
+            Some(feed_types::LIST) => feed_types::LIST,
+            Some(feed_types::GOOGLE_SECOPS) => feed_types::GOOGLE_SECOPS,
+            Some(feed_types::CROWDSEC) => feed_types::CROWDSEC,
+            _ => feed_types::TAXII,
+        }
+    }
+
+    /// `getThreatIntelFeedDueTime`: one poll interval after its last poll; at once for a feed
+    /// never polled.
+    fn due_at(&self) -> DateTime<Utc> {
+        let Some(last) = self
+            .row
+            .get("lastPolledAt")
+            .and_then(crate::security_data_hooks::common::date_of)
+        else {
+            return DateTime::<Utc>::MIN_UTC;
+        };
+        let interval = self
+            .number("pollIntervalInMinutes")
+            .filter(|minutes| *minutes != 0)
+            .unwrap_or(DEFAULT_POLL_INTERVAL_IN_MINUTES)
+            .max(1);
+        last + Duration::minutes(interval)
+    }
+}
+
+/// What a pass over the due feeds did.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PollsPass {
+    /// The projects with a feed due.
+    pub projects: u64,
+    /// The feeds polled, whatever the poll came to.
+    pub polled: u64,
+    /// The polls that failed.
+    pub failed: u64,
+    /// The due feeds left for the next minute, the job's time being up.
+    pub left: u64,
+}
+
+impl PollsPass {
+    fn add(&mut self, other: Self) {
+        self.polled += other.polled;
+        self.failed += other.failed;
+        self.left += other.left;
+    }
+}
+
+/// What a TAXII poll did (`FeedPollResult`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TaxiiPoll {
+    /// Pages fetched.
+    pub pages: usize,
+    /// STIX objects fetched.
+    pub objects_fetched: usize,
+    /// Indicator values written.
+    pub indicator_rows_ingested: usize,
+    /// Of the values written as active, the address ranges.
+    pub ranges_ingested: usize,
+    /// Patterns this server does not read.
+    pub unsupported_patterns: usize,
+    /// Indicators below the feed's minimum confidence.
+    pub filtered_by_confidence: usize,
+    /// Revocations and already expired updates, written as withdrawals.
+    pub dead_on_arrival: usize,
+    /// Withdrawals written for values an updated pattern dropped.
+    pub values_retracted: usize,
+    /// Whether the collection was read to its end.
+    pub drained: bool,
+}
+
+/// What one STIX object is to a feed (`StixIndicatorOutcome`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum StixOutcome {
+    /// Rows to write.
+    Ingested {
+        /// The rows.
+        rows: Vec<Value>,
+        /// The object's id.
+        stix_id: String,
+        /// Its version.
+        version: u64,
+        /// Whether it arrives inactive: revoked, or its validity passed.
+        dead_on_arrival: bool,
+    },
+    /// A pattern this server does not read.
+    Unsupported,
+    /// Below the feed's minimum confidence.
+    Filtered,
+    /// Not an indicator.
+    NotIndicator,
+}
+
+/// What the parse of a STIX object knows of its feed (`StixParseContext`).
+#[derive(Debug, Clone)]
+pub struct StixContext<'a> {
+    /// The project.
+    pub project_id: Uuid,
+    /// The feed.
+    pub feed_id: Uuid,
+    /// Its name.
+    pub feed_name: &'a str,
+    /// The least confidence an indicator it keeps may have.
+    pub minimum_confidence: i64,
+}
+
+/// `parseStixDate`: a date as `new Date` reads it, when it is one.
+fn stix_date(value: Option<&Value>) -> Option<DateTime<Utc>> {
+    value
+        .and_then(Value::as_str)
+        .filter(|text| !text.trim().is_empty())
+        .and_then(js_date_parse)
+}
+
+fn clamp_to_clickhouse_range(at: DateTime<Utc>) -> DateTime<Utc> {
+    at.min(max_indicator_date())
+}
+
+/// `parseStixIndicator`: one STIX object as the rows of the values its pattern names (one per
+/// value, each under the object's id), or why it gives none. A revocation and an update whose
+/// validity has passed are written, as newer versions, with a retention that outlives what they
+/// mask.
+pub fn parse_stix_indicator(
+    object: &Map<String, Value>,
+    context: &StixContext<'_>,
+    now: DateTime<Utc>,
+) -> StixOutcome {
+    if object.get("type").and_then(Value::as_str) != Some("indicator") {
+        return StixOutcome::NotIndicator;
+    }
+    let stix_id = js_text(object.get("id")).trim().to_string();
+    let pattern_type = match object.get("pattern_type") {
+        None | Some(Value::Null) => "stix".to_string(),
+        value => js_text(value),
+    };
+    if stix_id.is_empty() || pattern_type != "stix" {
+        return StixOutcome::Unsupported;
+    }
+    let Some(values) = parse_stix_pattern(&js_text(object.get("pattern"))) else {
+        return StixOutcome::Unsupported;
+    };
+    let revoked = object.get("revoked") == Some(&Value::Bool(true));
+    let confidence = js_number(object.get("confidence"))
+        .filter(|confidence| confidence.is_finite())
+        .map_or(0, |confidence| (confidence.trunc() as i64).clamp(0, 100));
+    // An unscored indicator passes; a revocation is a withdrawal, never filtered.
+    if !revoked
+        && context.minimum_confidence > 0
+        && confidence > 0
+        && confidence < context.minimum_confidence
+    {
+        return StixOutcome::Filtered;
+    }
+    let valid_from = clamp_to_clickhouse_range(
+        stix_date(object.get("valid_from"))
+            .or_else(|| stix_date(object.get("created")))
+            .unwrap_or(now),
+    );
+    let valid_until = clamp_to_clickhouse_range(
+        stix_date(object.get("valid_until"))
+            .unwrap_or_else(|| valid_from + Duration::days(DEFAULT_VALID_DAYS)),
+    );
+    let dead_on_arrival = revoked || valid_until <= now;
+    let version = u64::try_from(
+        stix_date(object.get("modified"))
+            .or_else(|| stix_date(object.get("created")))
+            .unwrap_or(now)
+            .timestamp_millis(),
+    )
+    .unwrap_or_default();
+    let labels: Vec<String> = object
+        .get("labels")
+        .and_then(Value::as_array)
+        .map(|labels| {
+            labels
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|label| !label.trim().is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let indicator_name = js_text(object.get("name"));
+    let retention_date = if dead_on_arrival {
+        (valid_until + Duration::days(1)).max(now + Duration::days(DEFAULT_VALID_DAYS + 1))
+    } else {
+        valid_until + Duration::days(1)
+    };
+    let rows = values
+        .iter()
+        .map(|value| {
+            super::indicator_rows::indicator_row(&IndicatorRow {
+                project_id: context.project_id,
+                feed_id: context.feed_id,
+                feed_name: context.feed_name,
+                stix_id: &stix_id,
+                indicator_type: value.indicator_type,
+                indicator_value: &value.value,
+                indicator_name: &indicator_name,
+                confidence,
+                labels: &labels,
+                valid_from,
+                valid_until,
+                revoked,
+                version,
+                retention_date,
+                now,
+            })
+        })
+        .collect();
+    StixOutcome::Ingested {
+        rows,
+        stix_id,
+        version,
+        dead_on_arrival,
+    }
+}
+
+/// `String(value || "")`: text as JavaScript makes it of a JSON value, none for a falsy one.
+fn js_text(value: Option<&Value>) -> String {
+    match value {
+        None | Some(Value::Null | Value::Bool(false)) => String::new(),
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Number(number)) if number.as_f64() == Some(0.0) => String::new(),
+        Some(Value::Number(number)) => number.to_string(),
+        Some(Value::Bool(true)) => "true".to_string(),
+        Some(other) => other.to_string(),
+    }
+}
+
+/// `Number(value)` of a JSON value.
+fn js_number(value: Option<&Value>) -> Option<f64> {
+    match value? {
+        Value::Number(number) => number.as_f64(),
+        Value::String(text) => {
+            let parsed = ou_security::log_parsers::js::js_string_to_number(text);
+            (!parsed.is_nan()).then_some(parsed)
+        }
+        Value::Bool(true) => Some(1.0),
+        Value::Bool(false) | Value::Null => Some(0.0),
+        _ => None,
+    }
+}
+
+/// A STIX object of a page, for reconciling it with what is stored (`PageObjectInfo`).
+struct PageObject {
+    stix_id: String,
+    version: u64,
+    values: HashSet<String>,
+}
+
+/// A date as ClickHouse writes one - `2027-01-01 00:00:00`, with a fraction for a `DateTime64`,
+/// or a day alone - read as the server's own, UTC, as `new Date` reads it on a server.
+fn clickhouse_date(text: &str) -> Option<DateTime<Utc>> {
+    let text = text.trim();
+    NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S%.f")
+        .ok()
+        .map(|at| at.and_utc())
+        .or_else(|| {
+            NaiveDate::parse_from_str(text, "%Y-%m-%d")
+                .ok()
+                .and_then(|day| day.and_hms_opt(0, 0, 0))
+                .map(|at| at.and_utc())
+        })
+        .or_else(|| js_date_parse(text))
+}
+
+/// `reconcileWithStoredVersions`: what is stored of a page's STIX objects, before the page is
+/// written - each object's retention raised to its stored ceiling, so a newer version never lands
+/// in an earlier retention partition than one it masks, and a withdrawal added for each stored
+/// value an object's newest pattern no longer holds. Returns how many withdrawals were added.
+async fn reconcile_with_stored_versions(
+    ch: &ClickHouseClient,
+    context: &StixContext<'_>,
+    page_rows: &mut Vec<Value>,
+    page_objects: &[PageObject],
+    now: DateTime<Utc>,
+) -> Result<usize, String> {
+    if page_objects.is_empty() {
+        return Ok(0);
+    }
+    let mut newest: HashMap<&str, &PageObject> = HashMap::new();
+    for object in page_objects {
+        match newest.get(object.stix_id.as_str()) {
+            Some(existing) if existing.version >= object.version => {}
+            _ => {
+                newest.insert(object.stix_id.as_str(), object);
+            }
+        }
+    }
+    let stix_ids: Vec<String> = newest.keys().map(|id| (*id).to_string()).collect();
+    let stored: Vec<StoredVersion> =
+        latest_versions_by_stix_ids(ch, (context.project_id, context.feed_id), &stix_ids).await?;
+    if stored.is_empty() {
+        return Ok(0);
+    }
+    let mut ceilings: HashMap<&str, DateTime<Utc>> = HashMap::new();
+    for version in &stored {
+        let Some(retention) = clickhouse_date(&version.retention_date) else {
+            continue;
+        };
+        let ceiling = ceilings.entry(version.stix_id.as_str()).or_insert(retention);
+        if retention > *ceiling {
+            *ceiling = retention;
+        }
+    }
+    for row in page_rows.iter_mut() {
+        let stix_id = row.get("stixId").and_then(Value::as_str).unwrap_or_default();
+        let Some(ceiling) = ceilings.get(stix_id).copied() else {
+            continue;
+        };
+        let own = row
+            .get("retentionDate")
+            .and_then(Value::as_str)
+            .and_then(clickhouse_date);
+        if own.is_some_and(|own| ceiling > own) {
+            row["retentionDate"] = json!(format_clickhouse_datetime(ceiling));
+        }
+    }
+    let mut retracted = 0;
+    for version in &stored {
+        let Some(object) = newest.get(version.stix_id.as_str()) else {
+            continue;
+        };
+        if version.version >= object.version || object.values.contains(&version.indicator_value) {
+            continue;
+        }
+        let stored_retention = clickhouse_date(&version.retention_date).unwrap_or(now);
+        let retention =
+            stored_retention.max(now + Duration::days(DEFAULT_VALID_DAYS + 1));
+        page_rows.push(json!({
+            "_id": time_ordered_id(),
+            "createdAt": format_clickhouse_datetime(now),
+            "projectId": context.project_id.to_string(),
+            "feedId": context.feed_id.to_string(),
+            "feedName": context.feed_name,
+            "stixId": version.stix_id,
+            "indicatorType": version.indicator_type,
+            "indicatorValue": version.indicator_value,
+            "indicatorName": version.indicator_name,
+            "confidence": version.confidence,
+            "stixLabels": [],
+            // Carried through as ClickHouse wrote them.
+            "validFrom": version.valid_from,
+            "validUntil": version.valid_until,
+            "revoked": true,
+            "version": object.version,
+            "retentionDate": format_clickhouse_datetime(retention),
+        }));
+        retracted += 1;
+    }
+    Ok(retracted)
+}
+
+/// `buildPollSummary`.
+fn taxii_summary(result: &TaxiiPoll, has_cursor: bool, has_token: bool) -> String {
+    let s = |count: usize| if count == 1 { "" } else { "s" };
+    let ranges = if result.ranges_ingested > 0 {
+        format!(
+            " ({} address range{})",
+            result.ranges_ingested,
+            s(result.ranges_ingested)
+        )
+    } else {
+        String::new()
+    };
+    let mut parts = vec![
+        format!(
+            "Fetched {} STIX object{} across {} page{}",
+            result.objects_fetched,
+            s(result.objects_fetched),
+            result.pages,
+            s(result.pages)
+        ),
+        format!(
+            "ingested {} indicator value{}{ranges}",
+            result.indicator_rows_ingested,
+            s(result.indicator_rows_ingested)
+        ),
+    ];
+    if result.unsupported_patterns > 0 {
+        parts.push(format!(
+            "skipped {} unsupported patterns",
+            result.unsupported_patterns
+        ));
+    }
+    if result.filtered_by_confidence > 0 {
+        parts.push(format!(
+            "{} below minimum confidence",
+            result.filtered_by_confidence
+        ));
+    }
+    if result.dead_on_arrival > 0 {
+        parts.push(format!(
+            "{} already inactive (revoked or expired) ingested as deactivations",
+            result.dead_on_arrival
+        ));
+    }
+    if result.values_retracted > 0 {
+        parts.push(format!(
+            "retracted {} value{} dropped by updated patterns",
+            result.values_retracted,
+            s(result.values_retracted)
+        ));
+    }
+    if !result.drained {
+        parts.push(if has_cursor {
+            "more pages remain; the next poll continues from the cursor".to_string()
+        } else if has_token {
+            "more pages remain; the next poll continues from the saved page token".to_string()
+        } else {
+            "more pages remain but the server provided no resume point (no next token or X-TAXII-Date-Added-Last header); the next poll retries this window".to_string()
+        });
+    }
+    format!("{}.", parts.join(", "))
+}
+
+/// Polling feeds: the server's stores, and the way out to the feeds' sources.
+#[derive(Clone)]
+pub struct ThreatIntelPolls {
+    deps: ExecutorDeps,
+    transport: Arc<dyn ConnectorTransport>,
+}
+
+impl std::fmt::Debug for ThreatIntelPolls {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ThreatIntelPolls")
+            .field("transport", &self.transport)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ThreatIntelPolls {
+    /// Over the server's stores, reaching sources as its settings let it.
+    pub fn new(deps: ExecutorDeps) -> Self {
+        let mut warnings = Vec::new();
+        let block_private = deps.env.parse_switch(
+            "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",
+            deps.billing_enabled,
+            false,
+            &mut warnings,
+        );
+        let user_agent = outbound_user_agent(&deps.env.app_version());
+        Self {
+            deps,
+            transport: Arc::new(GuardedTransport::new(block_private, user_agent)),
+        }
+    }
+
+    /// The same, reaching sources through `transport`: a test's fakes.
+    #[must_use]
+    pub fn with_transport(mut self, transport: Arc<dyn ConnectorTransport>) -> Self {
+        self.transport = transport;
+        self
+    }
+
+    fn clickhouse(&self) -> Result<&ClickHouseClient, String> {
+        self.deps.clickhouse.as_ref().ok_or_else(|| {
+            "ClickHouse is not configured on this server, so no threat intel indicator can be written."
+                .to_string()
+        })
+    }
+
+    /// `enqueueProjectsWithDueFeeds` and `pollDueFeedsForProject`: the due feeds of every project,
+    /// [`MAX_CONCURRENT_PROJECTS`] projects at a time, while `budget` lasts.
+    ///
+    /// # Errors
+    ///
+    /// When the due feeds cannot be read, or the indicators have nowhere to go.
+    pub async fn poll_due_feeds(
+        &self,
+        now: DateTime<Utc>,
+        budget: StdDuration,
+    ) -> Result<PollsPass, String> {
+        self.clickhouse()?;
+        let started = Instant::now();
+        let projects: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT DISTINCT "projectId" FROM "ThreatIntelFeed"
+               WHERE "isEnabled" = true AND "deletedAt" IS NULL
+                 AND ("lastPolledAt" IS NULL
+                   OR "lastPolledAt" + GREATEST(1, COALESCE(NULLIF("pollIntervalInMinutes", 0), $2::integer)) * interval '1 minute' <= $1::timestamptz)"#,
+        )
+        .bind(now)
+        .bind(i32::try_from(DEFAULT_POLL_INTERVAL_IN_MINUTES).unwrap_or(60))
+        .fetch_all(&self.deps.pool)
+        .await
+        .map_err(|error| format!("The threat intel feeds due a poll could not be read: {error}"))?;
+        let mut pass = PollsPass {
+            projects: projects.len() as u64,
+            ..PollsPass::default()
+        };
+        let turns: Vec<Result<PollsPass, String>> = stream::iter(projects)
+            .map(|project_id| self.poll_project(project_id, started, budget))
+            .buffer_unordered(MAX_CONCURRENT_PROJECTS)
+            .collect()
+            .await;
+        for turn in turns {
+            match turn {
+                Ok(turn) => pass.add(turn),
+                Err(error) => tracing::error!("ThreatIntelFeedPoller: {error}"),
+            }
+        }
+        Ok(pass)
+    }
+
+    /// One project's turn: its due feeds, the longest overdue first, while the job has time
+    /// (`pollDueFeedsForProject`).
+    async fn poll_project(
+        &self,
+        project_id: Uuid,
+        started: Instant,
+        budget: StdDuration,
+    ) -> Result<PollsPass, String> {
+        let by_id = Map::from_iter([("_id".to_string(), json!("ASC"))]);
+        let rows = self
+            .deps
+            .service
+            .find_by(
+                table("ThreatIntelFeed").map_err(|error| error.to_string())?,
+                Map::from_iter([
+                    ("projectId".to_string(), json!(project_id.to_string())),
+                    ("isEnabled".to_string(), json!(true)),
+                ]),
+                Some(&select(&FEED_COLUMNS)),
+                Some(&by_id),
+                0,
+                10_000,
+                &InteractionProps::root(),
+                false,
+            )
+            .await
+            .map_err(|error| format!("The feeds of project {project_id} could not be read: {error}"))?
+            .rows;
+        let now = js_now();
+        let mut due: Vec<Feed> = rows
+            .into_iter()
+            .filter_map(Feed::of)
+            .filter(|feed| feed.due_at() <= now)
+            .collect();
+        due.sort_by_key(Feed::due_at);
+        let mut pass = PollsPass::default();
+        let count = due.len() as u64;
+        for (index, feed) in due.iter().enumerate() {
+            if started.elapsed() >= budget {
+                pass.left = count - index as u64;
+                break;
+            }
+            pass.polled += 1;
+            if !self.poll_feed_recording_failure(feed).await {
+                pass.failed += 1;
+            }
+        }
+        Ok(pass)
+    }
+
+    /// `pollFeedRecordingFailure`: a poll, a failure recorded on the feed rather than thrown.
+    /// Whether the poll worked.
+    pub async fn poll_feed_recording_failure(&self, feed: &Feed) -> bool {
+        let Err(error) = self.poll_feed_from_source(feed).await else {
+            return true;
+        };
+        tracing::error!(feed_id = %feed.id, error = %error, "ThreatIntelFeedPoller: error polling feed");
+        let mut data = Map::from_iter([
+            ("lastPolledAt".to_string(), json!(date_text(js_now()))),
+            ("lastError".to_string(), json!(short_error_text(&error))),
+            ("nextPageToken".to_string(), Value::Null),
+        ]);
+        if feed.feed_type() == feed_types::CROWDSEC {
+            data.insert("cursor".to_string(), Value::Null);
+        }
+        if let Err(error) = self.update_feed(feed.id, data).await {
+            tracing::error!(feed_id = %feed.id, error = %error, "ThreatIntelFeedPoller: could not record the failure on the feed. The original error is logged above; continuing with the next feed.");
+        }
+        false
+    }
+
+    async fn update_feed(&self, feed_id: Uuid, data: Map<String, Value>) -> Result<u64, String> {
+        self.deps
+            .service
+            .update_one_by_id(
+                table("ThreatIntelFeed").map_err(|error| error.to_string())?,
+                feed_id,
+                data,
+                None,
+                &InteractionProps::root(),
+            )
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// `pollFeedFromSource`: one feed's poll, from its source. A list's poll is recorded on the
+    /// feed here; a TAXII poll records itself.
+    ///
+    /// # Errors
+    ///
+    /// Why the poll could not be made, in the words the feed shows.
+    pub async fn poll_feed_from_source(&self, feed: &Feed) -> Result<(), String> {
+        match feed.feed_type() {
+            feed_types::TAXII => self.poll_taxii_feed(feed).await.map(|_| ()),
+            feed_types::LIST => {
+                let ch = self.clickhouse()?;
+                let result = poll_list(
+                    self.transport.as_ref(),
+                    ch,
+                    &ListFeed {
+                        id: feed.id,
+                        project_id: feed.project_id,
+                        name: feed.text("name").unwrap_or_default(),
+                        list_url: feed.text("listUrl"),
+                        basic_auth: (
+                            feed.text("basicAuthUsername"),
+                            feed.text("basicAuthPassword"),
+                        ),
+                        indicator_confidence: feed.number("indicatorConfidence").unwrap_or(0),
+                        cursor: feed.text("cursor"),
+                    },
+                    js_now(),
+                )
+                .await?;
+                let mut data = Map::from_iter([
+                    ("lastPolledAt".to_string(), json!(date_text(js_now()))),
+                    ("lastError".to_string(), Value::Null),
+                    ("lastPollSummary".to_string(), json!(describe_list_poll(&result))),
+                ]);
+                if let Some(cursor) = &result.cursor {
+                    data.insert("cursor".to_string(), json!(cursor));
+                }
+                self.update_feed(feed.id, data).await.map(|_| ())
+            }
+            _ => Err(SOURCE_NOT_READ.to_string()),
+        }
+    }
+
+    /// `pollFeed`: a TAXII feed's poll (see the module).
+    ///
+    /// # Errors
+    ///
+    /// Why it could not be made.
+    pub async fn poll_taxii_feed(&self, feed: &Feed) -> Result<TaxiiPoll, String> {
+        let ch = self.clickhouse()?;
+        let (Some(api_root_url), Some(collection_id)) =
+            (feed.text("apiRootUrl"), feed.text("collectionId"))
+        else {
+            return Err(
+                "Threat intel feed is missing id, projectId, API root URL, or collection ID."
+                    .to_string(),
+            );
+        };
+        let client = TaxiiClient::new(
+            self.transport.as_ref(),
+            api_root_url,
+            collection_id,
+            feed.text("apiToken"),
+            (feed.text("basicAuthUsername"), feed.text("basicAuthPassword")),
+        )?;
+        let feed_name = feed.text("name").unwrap_or_default();
+        let context = StixContext {
+            project_id: feed.project_id,
+            feed_id: feed.id,
+            feed_name,
+            minimum_confidence: feed.number("minimumConfidence").unwrap_or(0).max(0),
+        };
+        let end_time = js_now();
+        let mut result = TaxiiPoll::default();
+        let mut date_added_last: Option<String> = None;
+        let mut next_token: Option<String> = feed.text("nextPageToken").map(str::to_string);
+        let mut resume_token: Option<String> = None;
+        let cursor = feed.text("cursor");
+        while result.pages < MAX_PAGES_PER_POLL {
+            let page = client
+                .fetch_indicator_objects(TAXII_PAGE_SIZE, cursor, next_token.as_deref())
+                .await?;
+            result.pages += 1;
+            result.objects_fetched += page.objects.len();
+            let mut page_rows: Vec<Value> = Vec::new();
+            let mut page_objects: Vec<PageObject> = Vec::new();
+            for object in &page.objects {
+                match parse_stix_indicator(object, &context, end_time) {
+                    StixOutcome::Ingested {
+                        rows,
+                        stix_id,
+                        version,
+                        dead_on_arrival,
+                    } => {
+                        let values: HashSet<String> = rows
+                            .iter()
+                            .filter_map(|row| row.get("indicatorValue").and_then(Value::as_str))
+                            .map(str::to_string)
+                            .collect();
+                        if dead_on_arrival {
+                            result.dead_on_arrival += 1;
+                        } else {
+                            result.ranges_ingested += rows
+                                .iter()
+                                .filter(|row| {
+                                    is_indicator_range(
+                                        row.get("indicatorType").and_then(Value::as_str).unwrap_or_default(),
+                                        row.get("indicatorValue").and_then(Value::as_str).unwrap_or_default(),
+                                    )
+                                })
+                                .count();
+                        }
+                        page_rows.extend(rows);
+                        page_objects.push(PageObject {
+                            stix_id,
+                            version,
+                            values,
+                        });
+                    }
+                    StixOutcome::Unsupported => result.unsupported_patterns += 1,
+                    StixOutcome::Filtered => result.filtered_by_confidence += 1,
+                    StixOutcome::NotIndicator => {}
+                }
+            }
+            if !page_rows.is_empty() {
+                let retracted = reconcile_with_stored_versions(
+                    ch,
+                    &context,
+                    &mut page_rows,
+                    &page_objects,
+                    end_time,
+                )
+                .await?;
+                insert_indicator_rows(ch, &page_rows).await?;
+                result.indicator_rows_ingested += page_rows.len() - retracted;
+                result.values_retracted += retracted;
+            }
+            if let Some(added) = page.date_added_last {
+                date_added_last = Some(added);
+            }
+            if !page.more {
+                result.drained = true;
+                resume_token = None;
+                break;
+            }
+            let Some(next) = page.next else {
+                // More pages, but no token: only the header cursor can go on.
+                resume_token = None;
+                break;
+            };
+            next_token = Some(next.clone());
+            resume_token = Some(next);
+        }
+        let new_cursor = match &date_added_last {
+            Some(added) => Some(added.clone()),
+            None if result.drained => Some(
+                (end_time - Duration::minutes(CURSOR_OVERLAP_IN_MINUTES))
+                    .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            ),
+            None => None,
+        };
+        let persisted_token = if !result.drained && date_added_last.is_none() {
+            resume_token
+        } else {
+            None
+        };
+        let summary = taxii_summary(&result, new_cursor.is_some(), persisted_token.is_some());
+        let mut data = Map::from_iter([
+            ("lastPolledAt".to_string(), json!(date_text(end_time))),
+            (
+                "nextPageToken".to_string(),
+                persisted_token.map_or(Value::Null, Value::String),
+            ),
+            ("lastError".to_string(), Value::Null),
+            ("lastPollSummary".to_string(), json!(summary)),
+        ]);
+        if let Some(cursor) = new_cursor {
+            data.insert("cursor".to_string(), json!(cursor));
+        }
+        self.update_feed(feed.id, data).await?;
+        Ok(result)
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn context() -> StixContext<'static> {
+        StixContext {
+            project_id: Uuid::nil(),
+            feed_id: Uuid::nil(),
+            feed_name: "Feed",
+            minimum_confidence: 50,
+        }
+    }
+
+    fn object(entries: Value) -> Map<String, Value> {
+        entries.as_object().cloned().unwrap_or_default()
+    }
+
+    fn now() -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 12, 1, 0, 0, 0).single().unwrap_or_default()
+    }
+
+    #[test]
+    fn an_indicator_is_one_row_per_value_its_pattern_names() -> Result<(), String> {
+        let StixOutcome::Ingested {
+            rows,
+            stix_id,
+            version,
+            dead_on_arrival,
+        } = parse_stix_indicator(
+            &object(json!({
+                "type": "indicator",
+                "id": "indicator--1",
+                "pattern": "[ipv4-addr:value = '198.51.100.7' OR domain-name:value = 'X.Example']",
+                "modified": "2026-11-02T00:00:00.000Z",
+                "valid_until": "9999-12-31T00:00:00Z",
+                "confidence": 75.9,
+                "labels": ["c2", "", 3],
+                "name": "C2",
+            })),
+            &context(),
+            now(),
+        )
+        else {
+            return Err("not ingested".to_string());
+        };
+        assert_eq!(stix_id, "indicator--1");
+        assert!(!dead_on_arrival);
+        assert_eq!(
+            version,
+            u64::try_from(Utc.with_ymd_and_hms(2026, 11, 2, 0, 0, 0).single().unwrap_or_default().timestamp_millis()).unwrap_or_default()
+        );
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1]["indicatorValue"], "x.example");
+        assert_eq!(rows[1]["indicatorType"], "domain-name");
+        assert_eq!(rows[0]["confidence"], 75);
+        assert_eq!(rows[0]["stixLabels"], json!(["c2"]));
+        // "Never" is the latest date ClickHouse keeps; valid from when it was created, or now.
+        assert_eq!(rows[0]["validUntil"], "2100-01-01 00:00:00.000");
+        assert_eq!(rows[0]["validFrom"], "2026-12-01 00:00:00.000");
+        assert_eq!(rows[0]["retentionDate"], "2100-01-02 00:00:00");
+        Ok(())
+    }
+
+    #[test]
+    fn what_is_no_indicator_of_the_feeds_is_counted_apart() -> Result<(), String> {
+        let parse = |entries: Value| parse_stix_indicator(&object(entries), &context(), now());
+        assert_eq!(parse(json!({ "type": "malware", "id": "malware--1" })), StixOutcome::NotIndicator);
+        assert_eq!(
+            parse(json!({ "type": "indicator", "id": "indicator--1", "pattern_type": "sigma", "pattern": "x" })),
+            StixOutcome::Unsupported
+        );
+        assert_eq!(
+            parse(json!({ "type": "indicator", "id": "", "pattern": "[ipv4-addr:value = '198.51.100.7']" })),
+            StixOutcome::Unsupported
+        );
+        assert_eq!(
+            parse(json!({ "type": "indicator", "id": "indicator--1", "pattern": "[ipv4-addr:value = '198.51.100.7']", "confidence": 10 })),
+            StixOutcome::Filtered
+        );
+        // Unscored, and a revocation, pass the minimum.
+        assert!(matches!(
+            parse(json!({ "type": "indicator", "id": "indicator--1", "pattern": "[ipv4-addr:value = '198.51.100.7']" })),
+            StixOutcome::Ingested { dead_on_arrival: false, .. }
+        ));
+        let revoked = parse(json!({ "type": "indicator", "id": "indicator--1", "pattern": "[ipv4-addr:value = '198.51.100.7']", "confidence": 10, "revoked": true }));
+        let StixOutcome::Ingested { rows, dead_on_arrival, .. } = revoked else {
+            return Err("not ingested".to_string());
+        };
+        assert!(dead_on_arrival);
+        assert_eq!(rows[0]["revoked"], true);
+        // A withdrawal outlives the year a version it masks may be kept.
+        assert_eq!(rows[0]["retentionDate"], "2027-12-02 00:00:00");
+        let expired = parse(json!({ "type": "indicator", "id": "indicator--1", "pattern": "[ipv4-addr:value = '198.51.100.7']", "valid_until": "2026-11-30T00:00:00Z" }));
+        assert!(matches!(expired, StixOutcome::Ingested { dead_on_arrival: true, .. }));
+        Ok(())
+    }
+
+    #[test]
+    fn a_taxii_poll_is_described_in_nodes_words() {
+        let poll = TaxiiPoll {
+            pages: 1,
+            objects_fetched: 1,
+            indicator_rows_ingested: 1,
+            drained: true,
+            ..TaxiiPoll::default()
+        };
+        assert_eq!(
+            taxii_summary(&poll, true, false),
+            "Fetched 1 STIX object across 1 page, ingested 1 indicator value."
+        );
+        let poll = TaxiiPoll {
+            pages: 10,
+            objects_fetched: 5000,
+            indicator_rows_ingested: 4000,
+            ranges_ingested: 2,
+            unsupported_patterns: 3,
+            filtered_by_confidence: 4,
+            dead_on_arrival: 5,
+            values_retracted: 1,
+            drained: false,
+        };
+        assert_eq!(
+            taxii_summary(&poll, false, true),
+            "Fetched 5000 STIX objects across 10 pages, ingested 4000 indicator values (2 address ranges), skipped 3 unsupported patterns, 4 below minimum confidence, 5 already inactive (revoked or expired) ingested as deactivations, retracted 1 value dropped by updated patterns, more pages remain; the next poll continues from the saved page token."
+        );
+        assert!(taxii_summary(&poll, false, false).ends_with("the next poll retries this window."));
+        assert!(taxii_summary(&poll, true, true).ends_with("the next poll continues from the cursor."));
+    }
+
+    #[test]
+    fn clickhouse_dates_are_read_as_utc() {
+        assert_eq!(
+            clickhouse_date("2027-01-01 00:00:00"),
+            Utc.with_ymd_and_hms(2027, 1, 1, 0, 0, 0).single()
+        );
+        assert_eq!(
+            clickhouse_date("2027-01-01 00:00:00.250"),
+            Utc.with_ymd_and_hms(2027, 1, 1, 0, 0, 0).single().map(|at| at + Duration::milliseconds(250))
+        );
+        assert_eq!(
+            clickhouse_date("2027-01-01"),
+            Utc.with_ymd_and_hms(2027, 1, 1, 0, 0, 0).single()
+        );
+    }
+}

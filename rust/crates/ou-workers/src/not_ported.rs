@@ -393,10 +393,10 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14511,
         "Creates cases and detections only, ignoring the feed's flags; Node also created alerts, incidents, findings and risk as each feed asked.",
     ),
-    not_run(
+    partial(
         "ThreatIntel:PollThreatIntelFeeds",
         14511,
-        "Polled TAXII with sign-in, cursor and pages, plain lists, Google SecOps and CrowdSec; the job here wrote indicator types Node never reads and duplicated indicators.",
+        "Polls TAXII collections and lists at an address as Node did; Google SecOps and CrowdSec feeds are not read: each says so on its page, and holds no indicators.",
     ),
 ];
 
