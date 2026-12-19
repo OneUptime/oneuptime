@@ -7215,6 +7215,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_agent_removes_the_job_directories_an_earlier_run_left_behind(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let orphan = spawn_sandbox::create_job_dir_in(&spawn_sandbox::job_dir_parent())?;
+        let orphan_path = orphan.path().to_path_buf();
+        // A command of an earlier run of the agent, which stopped before the command ended.
+        std::mem::forget(orphan);
+        let (base, state) = start_loop_fake(false).await?;
+        let (tx, rx) = watch::channel(false);
+        let run = tokio::spawn(run_resource_ai_loop(
+            "resource-ai",
+            loop_config(&base),
+            loop_ctx(EnvSource::new())?,
+            rx,
+        ));
+        wait_until(|| !state.lock().register_bodies.is_empty()).await?;
+        tx.send(true)?;
+        joined(run).await??;
+        assert!(
+            !orphan_path.exists(),
+            "{} was left behind",
+            orphan_path.display()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn loop_stops_and_disconnects_once_the_shutdown_sender_is_gone(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let (base, state) = start_loop_fake(false).await?;

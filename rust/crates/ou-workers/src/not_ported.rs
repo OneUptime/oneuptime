@@ -269,11 +269,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Records what this release's checks of OneUptime Health find, keeps their answer for the Admin Dashboard to serve, and writes the upgrade reports; Node also checked the server setup checklist, and found more within the checks made here: global probes behind, ClickHouse's disk forecast and refused inserts, telemetry kept past its retention, and PostgreSQL's full pool, stripped session settings and full disk.",
     ),
     partial(
-        "LlmObservability:PullConnection",
-        14466,
-        "Reads OpenAI, Anthropic, Azure OpenAI and Microsoft Foundry, Google Vertex AI and Amazon Bedrock accounts' usage and cost into telemetry, and Claude Enterprise organizations' conversations as AI calls; a Cursor or Microsoft 365 Copilot connection records a failed read saying nothing was imported, where Node pulled Cursor's usage and cost and Microsoft 365 Copilot's conversations.",
-    ),
-    partial(
         "OpenStack:RefreshUsage",
         15514,
         "Works out each project's usage, the Spend page and what could be reclaimed, and raises budget alerts, as Node did; the labels and owners the rules on an OpenStack project or domain add to a project budget's alert are not added.",
