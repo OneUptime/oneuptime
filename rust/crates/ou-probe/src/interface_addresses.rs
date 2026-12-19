@@ -250,7 +250,9 @@ pub fn build_capture_interfaces(
         })
         .collect();
 
-    if is_linux && !interfaces.is_empty() {
+    // tcpdump's pseudo-interface that captures on every interface at once, which with a host or
+    // port filter is what most captures want: always offered on Linux, first.
+    if is_linux {
         interfaces.push(CaptureInterfaceInfo {
             name: ALL_CAPTURE_INTERFACES_NAME.to_string(),
             addresses: Vec::new(),
@@ -601,5 +603,52 @@ fd000000000000000000000000000042 02 40 00 80     eth0
             !names.iter().any(|n| n.starts_with("if")),
             "must never invent synthetic if0/if1 names: {names:?}"
         );
+    }
+
+    fn sys_entry(name: &str) -> SysNetInterfaceEntry {
+        SysNetInterfaceEntry {
+            name: name.to_string(),
+            operstate: Some("up".to_string()),
+            flags: Some(IFF_UP),
+        }
+    }
+
+    #[test]
+    fn a_capture_interface_name_tcpdump_could_misread_is_never_offered() {
+        let sys_entries: Vec<SysNetInterfaceEntry> = ["eth0", "-w", "bad name", "any", "eth0;x"]
+            .into_iter()
+            .map(sys_entry)
+            .collect();
+        let names: Vec<String> = build_capture_interfaces(true, &sys_entries, &BTreeMap::new())
+            .into_iter()
+            .map(|interface| interface.name)
+            .collect();
+        assert_eq!(names, vec!["any", "eth0"]);
+    }
+
+    #[test]
+    fn linux_always_offers_any_first_even_with_nothing_else_listed() {
+        let interfaces = build_capture_interfaces(true, &[], &BTreeMap::new());
+        assert_eq!(
+            interfaces,
+            vec![CaptureInterfaceInfo {
+                name: "any".to_string(),
+                addresses: Vec::new(),
+                is_up: Some(true),
+                is_loopback: Some(false),
+            }]
+        );
+        // "any" is a Linux pseudo-interface: nowhere else is it offered.
+        assert!(build_capture_interfaces(false, &[], &BTreeMap::new()).is_empty());
+    }
+
+    #[test]
+    fn at_most_so_many_capture_interfaces_are_reported() {
+        let sys_entries: Vec<SysNetInterfaceEntry> = (0..300)
+            .map(|index| sys_entry(&format!("veth{index}")))
+            .collect();
+        let interfaces = build_capture_interfaces(true, &sys_entries, &BTreeMap::new());
+        assert_eq!(interfaces.len(), MAX_REPORTED_CAPTURE_INTERFACES);
+        assert_eq!(interfaces.first().map(|i| i.name.as_str()), Some("any"));
     }
 }
