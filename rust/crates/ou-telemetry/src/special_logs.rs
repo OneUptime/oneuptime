@@ -404,13 +404,13 @@ pub fn is_proxmox_notification_log_record(attributes: &BTreeMap<String, String>)
         || attributes.contains_key("pve.notification.severity")
 }
 
-/// Returns `true` when `attributes` belongs to an OpenStack service log record.
+/// `isOpenStackLogRecord`: a record an OpenStack cloud's collector sent, which names its cloud
+/// on its resource. A record that only says `openstack.service` or `openstack.cloud.name` of
+/// itself is not one.
 pub fn is_openstack_log_record(attributes: &BTreeMap<String, String>) -> bool {
     attributes
         .get("resource.openstack.cloud.name")
-        .or_else(|| attributes.get("openstack.cloud.name"))
-        .or_else(|| attributes.get("openstack.service"))
-        .is_some_and(|v| !v.trim().is_empty())
+        .is_some_and(|cloud| !cloud.is_empty())
 }
 
 fn json_str<'a>(obj: &'a Value, path: &[&str]) -> Option<&'a str> {

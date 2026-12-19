@@ -2016,6 +2016,11 @@ mod tests {
             "resource.service.name",
             "api"
         )])));
+        // What a record says of itself does not make it a cloud's.
+        assert!(!is_openstack_log_record(&record(&[
+            ("openstack.cloud.name", "production"),
+            ("openstack.service", "nova-compute"),
+        ])));
         for value in [
             INSTANCE,
             "00000000-0000-0000-0000-000000000000",
