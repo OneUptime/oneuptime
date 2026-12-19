@@ -3478,6 +3478,7 @@ dependencies = [
  "percent-encoding",
  "rand 0.8.8",
  "regex-automata",
+ "regex-syntax",
  "serde",
  "serde_json",
  "sha1 0.10.7",
