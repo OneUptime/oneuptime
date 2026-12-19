@@ -68,6 +68,7 @@ pub mod daily_limits;
 pub mod daily_usage;
 pub mod external_mcp;
 pub mod external_mcp_tools;
+pub mod find_code_for_exception;
 pub mod fix_rules;
 pub mod governance;
 pub mod hooks;

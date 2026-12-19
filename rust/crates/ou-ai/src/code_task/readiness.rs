@@ -409,6 +409,21 @@ impl CodeFixReadiness {
         self
     }
 
+    /// The app's service, the project's repositories are read through.
+    pub(crate) fn db(&self) -> &PgService {
+        &self.db
+    }
+
+    /// The database, read as OneUptime itself.
+    pub(crate) fn pool(&self) -> &PgPool {
+        &self.pool
+    }
+
+    /// What the repositories' files are read with, when anything is.
+    pub(crate) fn readers(&self) -> Option<&RepositoryReaders> {
+        self.readers.as_ref()
+    }
+
     fn runners(&self) -> RunnerChoice<'_> {
         RunnerChoice {
             pool: &self.pool,

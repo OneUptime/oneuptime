@@ -672,8 +672,8 @@ pub fn build_all_tool_metadata() -> Vec<AiToolMetadata> {
             "changeId": {"type": "string"}
         }), &["changeId"]),
         read_tool("list_code_repositories", "List connected GitHub, GitLab, Forgejo, or Gitea repositories in this project.", json!({}), &[]),
-        read_tool("find_code_for_exception", "Map an exception's stack trace frames to connected code repositories and candidate source files.", json!({
-            "exceptionId": {"type": "string"}
+        read_tool("find_code_for_exception", "Given an exception id (from top_exceptions), work out which connected repository its code lives in and which source files and line numbers its stack trace implicates. This is the bridge from a telemetry signal to the code that caused it: call it before read_code_file when investigating an exception's root cause.", json!({
+            "exceptionId": {"type": "string", "description": "The exception id returned by top_exceptions (the `id` field)."}
         }), &["exceptionId"]),
         read_tool("search_code", "Search file paths in a connected code repository.", json!({
             "query": {"type": "string"},
@@ -1678,6 +1678,9 @@ pub struct PgClickHouseToolExecutor {
     writer: Option<ToolRecordWriter>,
     /// What reads a cloud account live, when not the one the server installed.
     cloud_live_reader: Option<Arc<dyn crate::cloud_live_read::CloudLiveReader>>,
+    /// What resolves and reads the project's repositories, when not the one the server
+    /// installed.
+    code_readiness: Option<Arc<crate::code_task::readiness::CodeFixReadiness>>,
     /// The live reads this run made: commands of its own, counted against its quota.
     live_reads: Arc<std::sync::atomic::AtomicI64>,
 }
@@ -1696,6 +1699,7 @@ impl PgClickHouseToolExecutor {
             timeout: TOOL_EXECUTION_TIMEOUT,
             writer: None,
             cloud_live_reader: None,
+            code_readiness: None,
             live_reads: Arc::default(),
         }
     }
@@ -1707,6 +1711,17 @@ impl PgClickHouseToolExecutor {
         reader: Arc<dyn crate::cloud_live_read::CloudLiveReader>,
     ) -> Self {
         self.cloud_live_reader = Some(reader);
+        self
+    }
+
+    /// Resolves and reads the project's repositories through `readiness` rather than the
+    /// server's.
+    #[must_use]
+    pub fn with_code_readiness(
+        mut self,
+        readiness: Arc<crate::code_task::readiness::CodeFixReadiness>,
+    ) -> Self {
+        self.code_readiness = Some(readiness);
         self
     }
 
@@ -2815,56 +2830,29 @@ impl PgClickHouseToolExecutor {
         ))
     }
 
+    /// `find_code_for_exception`: the repository an exception's code lives in, and the files and
+    /// lines its stack trace names, as OneUptime reads them for the run
+    /// ([`crate::find_code_for_exception`]).
     async fn tool_find_code_for_exception(
         &self,
         args: &Value,
     ) -> Result<ToolExecutionOutcome, String> {
-        let Some(ex_id) = arg_uuid(args, "exceptionId").or_else(|| arg_uuid(args, "id")) else {
-            return Err("exceptionId (UUID) is required.".to_string());
+        let Some(readiness) = self
+            .code_readiness
+            .clone()
+            .or_else(crate::find_code_for_exception::installed_code_readiness)
+        else {
+            return Err(crate::find_code_for_exception::NOT_READ_HERE.to_string());
         };
-        let row = sqlx::query(
-            r#"SELECT "exceptionType", "message", "stackTrace"
-               FROM "TelemetryException"
-               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        let mut props = ou_db_pg::InteractionProps::root();
+        props.tenant_id = Some(self.caller.project_id.to_string());
+        crate::find_code_for_exception::find_code_for_exception(
+            &readiness,
+            self.caller.project_id,
+            &props,
+            args,
         )
-        .bind(ex_id)
-        .bind(self.caller.project_id)
-        .fetch_optional(&self.pool)
         .await
-        .map_err(|e| format!("find_code_for_exception failed: {e}"))?;
-        let repos = sqlx::query(
-            r#"SELECT "_id", "name", "organizationName", "repositoryName"
-               FROM "CodeRepository"
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL
-               LIMIT 20"#,
-        )
-        .bind(self.caller.project_id)
-        .fetch_all(&self.pool)
-        .await
-        .unwrap_or_default();
-        let repo_list: Vec<Value> = repos
-            .iter()
-            .map(|r| {
-                json!({
-                    "id": r.try_get::<Uuid, _>("_id").map(|u| u.to_string()).unwrap_or_default(),
-                    "name": r.try_get::<Option<String>, _>("name").ok().flatten(),
-                    "organizationName": r.try_get::<Option<String>, _>("organizationName").ok().flatten(),
-                    "repositoryName": r.try_get::<Option<String>, _>("repositoryName").ok().flatten(),
-                })
-            })
-            .collect();
-        let ex_json = row.map(|r| {
-            json!({
-                "exceptionType": r.try_get::<Option<String>, _>("exceptionType").ok().flatten(),
-                "message": r.try_get::<Option<String>, _>("message").ok().flatten(),
-                "stackTrace": r.try_get::<Option<String>, _>("stackTrace").ok().flatten(),
-            })
-        });
-        let n = usize::from(ex_json.is_some());
-        Ok(json_outcome(
-            json!({ "exception": ex_json, "repositories": repo_list }),
-            n,
-        ))
     }
 
     async fn tool_code_lookup_note(

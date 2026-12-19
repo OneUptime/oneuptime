@@ -2098,7 +2098,11 @@ fn code_fix_readiness(context: &Context<'_>, ai_core: &AiCore) -> Arc<CodeFixRea
         ai_core.billing.clone(),
         keeps_connection_tokens_off_global_runners(context),
     );
-    Arc::new(readiness.with_readers(repository_readers(context)))
+    let readiness = Arc::new(readiness.with_readers(repository_readers(context)));
+    // OneUptime AI's find_code_for_exception resolves and reads repositories as Code does (the
+    // first readiness built installs it).
+    ou_ai::find_code_for_exception::install_code_readiness(Arc::clone(&readiness));
+    readiness
 }
 
 /// What repositories' files are read with: GitHub's as the GitHub App, every other's through

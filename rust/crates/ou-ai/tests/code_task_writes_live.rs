@@ -543,6 +543,141 @@ async fn an_exceptions_repository_is_the_one_its_stack_traces_files_are_in() -> 
     Ok(())
 }
 
+/// OneUptime AI's `find_code_for_exception` (Node's `FindCodeForExceptionTool`): the repository
+/// an exception's stack trace is in, as Code resolves it, and each of its frames - the
+/// application's first - with its runtime path matched to the repository's tree, so
+/// `read_code_file` opens it; a trace in none of them is said to be in none.
+#[tokio::test]
+async fn oneuptime_ai_finds_the_repository_and_the_files_of_an_exceptions_stack_trace(
+) -> TestResult {
+    use ou_ai::{ObservabilityToolExecutor, PgClickHouseToolExecutor, ToolCallerContext};
+
+    const EXCEPTION: &str = "c0de1000-0000-4000-8000-0000000000f7";
+    const NO_TRACE: &str = "c0de1000-0000-4000-8000-0000000000f8";
+    const NOWHERE: &str = "c0de1000-0000-4000-8000-0000000000f9";
+    let github = FakeGitHub::default();
+    let app = Arc::new(github.serve().await?);
+    let mut made = None;
+    let h = ou_testkit::or_skip!(
+        harness_with(|state, service, pool| {
+            made = Some((service, pool));
+            state
+        })
+        .await?
+    );
+    let (service, pool) = made.ok_or("the harness has a database")?;
+    sqlx::query(r#"UPDATE "CodeRepository" SET "gitHubAppInstallationId" = '4242'"#)
+        .execute(&pool)
+        .await?;
+    for (id, stack_trace) in [
+        (
+            EXCEPTION,
+            Some("Error: boom\n    at parse (/app/src/orders/parser.ts:14:2)\n    at run (/app/node_modules/express/index.js:3:1)"),
+        ),
+        (NO_TRACE, None),
+        (NOWHERE, Some("Error: boom\n    at load (/app/src/gone.ts:1:1)")),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "TelemetryException" ("_id", "version", "projectId", "message", "exceptionType", "stackTrace", "fingerprint", "occuranceCount")
+               VALUES ($1::uuid, 1, $2::uuid, 'boom', 'Error', $3, $1, 3)"#,
+        )
+        .bind(id)
+        .bind(PROJ)
+        .bind(stack_trace)
+        .execute(&pool)
+        .await?;
+    }
+    let store = Arc::new(PgAiStore::new(pool.clone(), Arc::clone(&service)));
+    let readiness = CodeFixReadiness::new(
+        Arc::clone(&service),
+        pool.clone(),
+        store.clone(),
+        store.clone(),
+        AiBilling::new(store, RechargeGuard::without_valkey(), false, None),
+        false,
+    )
+    .with_readers(RepositoryReaders::new(service).with_github_app(app));
+    let project = Uuid::parse_str(PROJ)?;
+    let executor = PgClickHouseToolExecutor::new(
+        pool,
+        None,
+        ToolCallerContext {
+            project_id: project,
+            user_id: None,
+            ai_run_id: None,
+            allow_mutations: false,
+            allowed_label_ids: Vec::new(),
+            shared_report_of: None,
+        },
+    )
+    .with_code_readiness(Arc::new(readiness));
+    let find = |exception: &str| {
+        let executor = &executor;
+        let arguments = json!({ "exceptionId": exception })
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        async move {
+            executor
+                .execute_observability_tool(PROJ, "find_code_for_exception", &arguments)
+                .await
+        }
+    };
+
+    let found = find(EXCEPTION).await?;
+    assert_eq!(
+        found.text,
+        [
+            "exception: exceptionType=Error | message=boom | occurrences=3".to_string(),
+            "resolvedRepository: acme/web".to_string(),
+            format!("repositoryId: {REPO_WEB}"),
+            "howResolved: stack-trace (Matched the trace's code locations in acme/web)".to_string(),
+            format!("Use read_code_file with repositoryId={REPO_WEB} and a file path below that has openableWithReadCodeFile=true, passing aroundLine=<the frame's line>."),
+            String::new(),
+            "stack frames (most recent first):".to_string(),
+            "- file=src/orders/parser.ts | line=14 | function=parse | isApplicationCode=true | openableWithReadCodeFile=true".to_string(),
+        ]
+        .join("\n")
+    );
+    assert_eq!(found.row_count, Some(1));
+
+    // A trace in no repository: said so, and its paths are the runtime's.
+    let nowhere = find(NOWHERE).await?;
+    assert!(
+        nowhere.text.contains("\nresolvedRepository: none \u{2014} could not match this stack trace to any connected repository you can read. Say so rather than guessing which repo or file it is.\n"),
+        "{}",
+        nowhere.text
+    );
+    assert!(
+        nowhere
+            .text
+            .ends_with("- file=/app/src/gone.ts | line=1 | function=load | isApplicationCode=true | openableWithReadCodeFile=false"),
+        "{}",
+        nowhere.text
+    );
+
+    // No trace, no exception, no id.
+    let untraced = find(NO_TRACE).await?;
+    assert_eq!(
+        untraced.text,
+        "exception: exceptionType=Error | message=boom | occurrences=3\n\nThis exception has no stack trace recorded, so its code location cannot be determined. Consider search_code if you know roughly what the code is called."
+    );
+    assert_eq!(untraced.row_count, Some(0));
+    let unknown = "c0de1000-0000-4000-8000-0000000000fa";
+    assert_eq!(
+        find(unknown).await.err(),
+        Some(format!(
+            "No exception found with id {unknown} in this project."
+        ))
+    );
+    assert_eq!(
+        find("not-an-id").await.err().as_deref(),
+        Some("exceptionId is required. Get one from top_exceptions.")
+    );
+    drop(h);
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_minified_exceptions_repository_is_the_one_its_source_maps_name() -> TestResult {
     const SERVICE: &str = "c0de1000-0000-4000-8000-00000000a121";
