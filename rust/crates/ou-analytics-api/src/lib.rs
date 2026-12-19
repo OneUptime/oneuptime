@@ -113,6 +113,9 @@ pub struct AnalyticsApiState {
     /// How many Prometheus- and Loki-compatible queries each project may send a minute
     /// (`CompatibleQueryRateLimit`); `None` counts nothing.
     compatible_query_limit: Option<Arc<compatible_query_limit::CompatibleQueryRateLimit>>,
+    /// Where the writes these routes make for a person round the database's hooks are recorded
+    /// (Node's `AuditLogService`): the Enterprise audit log; none on the Community Edition.
+    audit_log: Option<Arc<dyn ou_db_pg::AuditEmitter>>,
 }
 
 /// The caller resolver holds the secrets sessions are signed with: it is not printed.
@@ -141,7 +144,20 @@ impl AnalyticsApiState {
             source_map_max_bytes,
             callers,
             compatible_query_limit: None,
+            audit_log: None,
         }
+    }
+
+    /// Records the writes these routes make for a person round the database's hooks - a merge
+    /// of exceptions - in `audit_log`.
+    pub fn with_audit_log(mut self, audit_log: Option<Arc<dyn ou_db_pg::AuditEmitter>>) -> Self {
+        self.audit_log = audit_log;
+        self
+    }
+
+    /// Where the writes these routes make for a person round the database's hooks are recorded.
+    pub fn audit_log(&self) -> Option<&dyn ou_db_pg::AuditEmitter> {
+        self.audit_log.as_deref()
     }
 
     /// Holds each project's Prometheus- and Loki-compatible queries to `limit`.

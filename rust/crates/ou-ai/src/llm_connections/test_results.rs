@@ -24,31 +24,47 @@ pub enum TestStatus {
     Fail,
 }
 
-/// What a test found over the days it read (`LlmConnectionTestCounts`).
+/// What a test found over the days it read (`LlmConnectionTestCounts`): only what the provider
+/// reports - a usage read has tokens, requests and cost, a company AI tool's conversations and
+/// people.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TestCounts {
     /// The days read.
     pub days: i64,
     /// Models used.
-    pub models: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub models: Option<usize>,
     /// People who used them.
-    pub people: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub people: Option<usize>,
     /// Keys used.
-    pub api_keys: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub api_keys: Option<usize>,
     /// Projects or workspaces.
-    pub projects: usize,
-    /// Input tokens.
-    pub input_tokens: f64,
-    /// Output tokens.
-    pub output_tokens: f64,
-    /// Requests.
-    pub requests: f64,
-    /// What it cost, in US dollars, to the cent.
-    pub cost_usd: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub projects: Option<usize>,
     /// The resources read, used or not, for a provider whose account holds several.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resources: Option<usize>,
+    /// The account's members, for a tool that has them (Cursor's team).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub members: Option<usize>,
+    /// The conversations found, for a company AI tool.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conversations: Option<usize>,
+    /// Input tokens.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_tokens: Option<f64>,
+    /// Output tokens.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_tokens: Option<f64>,
+    /// Requests.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requests: Option<f64>,
+    /// What it cost, in US dollars, to the cent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cost_usd: Option<f64>,
 }
 
 /// A test's answer (`LlmConnectionTestResult`).
@@ -78,11 +94,7 @@ pub fn count_usage(records: &[UsageRecord], days: i64) -> TestCounts {
     let mut people = HashSet::new();
     let mut api_keys = HashSet::new();
     let mut projects = HashSet::new();
-    let mut counts = TestCounts {
-        days,
-        ..TestCounts::default()
-    };
-    let mut cost = 0.0;
+    let (mut input_tokens, mut output_tokens, mut requests, mut cost) = (0.0, 0.0, 0.0, 0.0);
     for record in records {
         let used = record.input_tokens + record.output_tokens > 0.0
             || record.requests.unwrap_or(0.0) > 0.0;
@@ -98,17 +110,23 @@ pub fn count_usage(records: &[UsageRecord], days: i64) -> TestCounts {
         if !record.project.is_empty() {
             projects.insert(record.project.as_str());
         }
-        counts.input_tokens += record.input_tokens;
-        counts.output_tokens += record.output_tokens;
-        counts.requests += record.requests.unwrap_or(0.0);
+        input_tokens += record.input_tokens;
+        output_tokens += record.output_tokens;
+        requests += record.requests.unwrap_or(0.0);
         cost += record.cost_usd.unwrap_or(0.0);
     }
-    counts.models = models.len();
-    counts.people = people.len();
-    counts.api_keys = api_keys.len();
-    counts.projects = projects.len();
-    counts.cost_usd = (cost * 100.0).round() / 100.0;
-    counts
+    TestCounts {
+        days,
+        models: Some(models.len()),
+        people: Some(people.len()),
+        api_keys: Some(api_keys.len()),
+        projects: Some(projects.len()),
+        input_tokens: Some(input_tokens),
+        output_tokens: Some(output_tokens),
+        requests: Some(requests),
+        cost_usd: Some((cost * 100.0).round() / 100.0),
+        ..TestCounts::default()
+    }
 }
 
 /// A usage read that worked (`fromUsage`). With no usage at all it is a warning: the key works,
@@ -120,9 +138,10 @@ pub fn from_usage(
     duration_ms: u64,
 ) -> TestResult {
     let counts = count_usage(records, days);
-    let has_usage = counts.input_tokens + counts.output_tokens > 0.0
-        || counts.requests > 0.0
-        || counts.cost_usd > 0.0;
+    let figure = |value: Option<f64>| value.unwrap_or(0.0);
+    let has_usage = figure(counts.input_tokens) + figure(counts.output_tokens) > 0.0
+        || figure(counts.requests) > 0.0
+        || figure(counts.cost_usd) > 0.0;
     TestResult {
         provider: provider.to_string(),
         status: if has_usage {
@@ -137,6 +156,40 @@ pub fn from_usage(
         },
         failure_kind: None,
         counts: Some(counts),
+        duration_ms,
+    }
+}
+
+/// A company AI tool's test that worked (`fromChats`): the conversations and people it found.
+/// With none it is a warning: the credential works, but nobody used the tool, or the credential
+/// belongs to another organization or tenant.
+pub fn from_chats(
+    provider: &str,
+    conversations: usize,
+    people: usize,
+    days: i64,
+    duration_ms: u64,
+) -> TestResult {
+    let has_chats = conversations > 0;
+    TestResult {
+        provider: provider.to_string(),
+        status: if has_chats {
+            TestStatus::Pass
+        } else {
+            TestStatus::Warn
+        },
+        message: if has_chats {
+            format!("Connected. Found conversations in the last {days} days.")
+        } else {
+            format!("Connected, but there are no conversations in the last {days} days.")
+        },
+        failure_kind: None,
+        counts: Some(TestCounts {
+            days,
+            conversations: Some(conversations),
+            people: Some(people),
+            ..TestCounts::default()
+        }),
         duration_ms,
     }
 }
@@ -220,6 +273,27 @@ mod tests {
         );
         let idle = from_usage("anthropic", &[], 7, 3);
         assert_eq!(idle.status, TestStatus::Warn);
+    }
+
+    #[test]
+    fn a_company_tool_counts_conversations_and_people_and_none_is_a_warning() {
+        let found = from_chats("claude-enterprise", 2, 1, 7, 4);
+        assert_eq!(
+            serde_json::to_value(&found).unwrap_or_default(),
+            json!({
+                "provider": "claude-enterprise",
+                "status": "pass",
+                "message": "Connected. Found conversations in the last 7 days.",
+                "counts": { "days": 7, "conversations": 2, "people": 1 },
+                "durationMs": 4
+            })
+        );
+        let idle = from_chats("claude-enterprise", 0, 0, 7, 1);
+        assert_eq!(idle.status, TestStatus::Warn);
+        assert_eq!(
+            idle.message,
+            "Connected, but there are no conversations in the last 7 days."
+        );
     }
 
     #[test]

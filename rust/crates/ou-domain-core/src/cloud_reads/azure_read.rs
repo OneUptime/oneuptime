@@ -22,9 +22,7 @@
 //! telemetry service.
 
 use super::aws_read::{CloudReadResult, DiscoveredResource};
-use super::azure_catalog::{
-    key_metrics, max_metrics_per_resource, max_split_series_per_metric, read_metric_names,
-};
+use super::azure_catalog::{key_metrics, max_split_series_per_metric};
 use super::azure_metric_memory::{
     batches_off_json, describe_not_read, describe_read_failure, describe_unresolved_resources,
     is_batch_off, name_resources, next_status, prune_statuses, read_batches_off,
@@ -35,15 +33,17 @@ use super::azure_metric_reads::{
     ResourceRead, AZURE_METRICS_BATCH_MAX_RESOURCES,
 };
 use super::azure_metrics::{
-    build_request, call_aggregations, file_series, fingerprint, merge_selections,
-    pick_definition_samples, read_cached_selection, read_capped_metrics, read_definitions,
-    read_groups, read_metric_failures, read_metric_series, resource_attributes, select_metrics,
-    to_cached_selection, CallGroup, ResourceToRead, SelectedMetric,
+    additions_of_resource, apply_splits, build_request, call_aggregations, file_series,
+    fingerprint, merge_selections, pick_definition_samples, read_cached_selection,
+    read_capped_metrics, read_definitions, read_groups, read_metric_failures, read_metric_series,
+    resource_additions, resource_attributes, select_metrics, selection_size, to_cached_selection,
+    type_additions, with_resource_additions, CallGroup, ResourceToRead, SelectedMetric,
     AZURE_MAX_RESOURCES_WITH_METRICS,
 };
 use super::payload::{build_metrics_payloads, count_points, CloudMetricGroup};
 use crate::cloud_costs::azure_pacing::read_rate_limit;
 use crate::cloud_costs::records::ReadBudget;
+use crate::cloud_parity::CloudAddedMetric;
 use crate::cloud_savings::azure::{
     explain_expired_secret, is_guid, is_resource_id, sign_in, sign_in_for,
 };
@@ -105,6 +105,8 @@ pub struct AzureReadAsk<'a> {
     pub now: DateTime<Utc>,
     /// What the read may take.
     pub budget: &'a ReadBudget,
+    /// What people added to the reads, beyond the key metrics (`CloudConnection.addedMetrics`).
+    pub added_metrics: &'a [CloudAddedMetric],
 }
 
 /// A resource the connection holds, as a read between listings takes it (`CloudKnownResource`).
@@ -500,6 +502,7 @@ async fn read(ask: AzureReadAsk<'_>) -> Result<CloudReadResult, CloudError> {
         connection_id,
         now,
         budget,
+        added_metrics,
     } = ask;
     let mut next_state = state.clone();
     let mut warnings = Vec::new();
@@ -637,6 +640,7 @@ async fn read(ask: AzureReadAsk<'_>) -> Result<CloudReadResult, CloudError> {
             connection_id,
             tenant_id: &settings.config_text("tenantId"),
             is_listing: !completely_listed_accounts.is_empty(),
+            added_metrics,
         };
         read_metrics(
             &metrics,
@@ -712,6 +716,8 @@ struct MetricsAsk<'a> {
     tenant_id: &'a str,
     /// The read listed the subscriptions: a type's kept selection a day old is read again.
     is_listing: bool,
+    /// What people added to the reads.
+    added_metrics: &'a [CloudAddedMetric],
 }
 
 const AZURE_METRIC_DEFINITIONS_API_VERSION: &str = "2018-01-01";
@@ -745,13 +751,13 @@ async fn type_selection(
         return Ok(Vec::new());
     };
     let key = first.resource_type.to_lowercase();
-    let print = fingerprint(entry);
+    // The metrics added to every resource of the type.
+    let added = type_additions(ask.added_metrics, &first.resource_type);
+    let print = fingerprint(entry, &added);
     if let Some(cached) = read_cached_selection(cache.get(&key), &print, ask.now, !ask.is_listing) {
         return Ok(cached);
     }
-    let enough = read_metric_names(entry)
-        .len()
-        .min(max_metrics_per_resource());
+    let enough = selection_size(entry, &added);
     let mut selections: Vec<Vec<SelectedMetric>> = Vec::new();
     let mut first_error: Option<CloudError> = None;
     for sample in pick_definition_samples(resources) {
@@ -769,21 +775,23 @@ async fn type_selection(
         )
         .await
         {
-            Ok(answer) => selections.push(select_metrics(entry, &read_definitions(&answer))),
+            Ok(answer) => {
+                selections.push(select_metrics(entry, &read_definitions(&answer), &added))
+            }
             Err(error) if is_budget_spent(&error) => return Err(error),
             Err(error) => {
                 first_error.get_or_insert(error);
             }
         }
         // Every metric found: the other samples would add nothing.
-        if merge_selections(entry, &selections).len() >= enough {
+        if merge_selections(entry, &selections, &added).len() >= enough {
             break;
         }
     }
     if let (true, Some(error)) = (selections.is_empty(), first_error) {
         return Err(error);
     }
-    let selected = merge_selections(entry, &selections);
+    let selected = merge_selections(entry, &selections, &added);
     cache.insert(key, to_cached_selection(&selected, &print, ask.now));
     Ok(selected)
 }
@@ -791,10 +799,12 @@ async fn type_selection(
 /// Resources at most whose own selection a connection keeps (`AZURE_MAX_RESOURCE_DEFINITIONS`).
 const AZURE_MAX_RESOURCE_DEFINITIONS: usize = 500;
 
-/// A resource's own selection, read from its own definitions (`getResourceSelection`).
+/// A resource's own selection, read from its own definitions, with the metrics added to it
+/// (`added`: its type's and its own) its definitions list (`getResourceSelection`).
 async fn resource_selection(
     ask: &MetricsAsk<'_>,
     resource: &ResourceToRead,
+    added: &[CloudAddedMetric],
 ) -> Result<Vec<SelectedMetric>, CloudError> {
     let Some(entry) = key_metrics(&resource.resource_type) else {
         return Ok(Vec::new());
@@ -812,7 +822,7 @@ async fn resource_selection(
         ask.budget,
     )
     .await?;
-    Ok(select_metrics(entry, &read_definitions(&answer)))
+    Ok(select_metrics(entry, &read_definitions(&answer), added))
 }
 
 /// A resource's own selection kept a day in `cache` (the connection's
@@ -822,6 +832,7 @@ fn keep_resource_selection(
     cache: &mut Map<String, Value>,
     resource: &ResourceToRead,
     selected: &[SelectedMetric],
+    added: &[CloudAddedMetric],
     now: DateTime<Utc>,
 ) {
     let Some(entry) = key_metrics(&resource.resource_type) else {
@@ -829,7 +840,7 @@ fn keep_resource_selection(
     };
     cache.insert(
         resource.arm_id.to_lowercase(),
-        to_cached_selection(selected, &fingerprint(entry), now),
+        to_cached_selection(selected, &fingerprint(entry, added), now),
     );
     if cache.len() > AZURE_MAX_RESOURCE_DEFINITIONS {
         let mut by_age: Vec<(String, String)> = cache
@@ -1249,7 +1260,8 @@ async fn read_metrics(
     let mut batches_off = read_batches_off(state.get("azureMetricBatchesOff"), ask.now);
 
     // Each resource's selection: its own when an earlier read found it publishes fewer metrics
-    // than its type's (kept a day), else the type's.
+    // than its type's (kept a day), else the type's - with its own additions, which its
+    // definitions listed when they were added - and each addition's split as it is now.
     let mut own_cache: Map<String, Value> = state
         .get("azureResourceMetricDefinitions")
         .and_then(Value::as_object)
@@ -1258,21 +1270,33 @@ async fn read_metrics(
     let selections: Vec<(Vec<SelectedMetric>, bool)> = resources
         .iter()
         .map(|resource| {
+            let added =
+                additions_of_resource(ask.added_metrics, &resource.arm_id, &resource.resource_type);
             let own = key_metrics(&resource.resource_type).and_then(|entry| {
                 read_cached_selection(
                     own_cache.get(&resource.arm_id.to_lowercase()),
-                    &fingerprint(entry),
+                    &fingerprint(entry, &added),
                     ask.now,
                     false,
                 )
             });
             match own {
-                Some(own) => (own, true),
+                Some(own) => (apply_splits(own, &added), true),
                 None => (
-                    selected_by_type
-                        .get(&resource.resource_type.to_lowercase())
-                        .cloned()
-                        .unwrap_or_default(),
+                    apply_splits(
+                        with_resource_additions(
+                            selected_by_type
+                                .get(&resource.resource_type.to_lowercase())
+                                .cloned()
+                                .unwrap_or_default(),
+                            &resource_additions(
+                                ask.added_metrics,
+                                &resource.arm_id,
+                                &resource.resource_type,
+                            ),
+                        ),
+                        &added,
+                    ),
                     false,
                 ),
             }
@@ -1324,9 +1348,14 @@ async fn read_metrics(
         refused
             .iter()
             .filter_map(|index| resources.get(*index).map(|resource| (*index, resource)))
-            .map(
-                |(index, resource)| async move { (index, resource_selection(ask, resource).await) },
-            )
+            .map(|(index, resource)| async move {
+                let added = additions_of_resource(
+                    ask.added_metrics,
+                    &resource.arm_id,
+                    &resource.resource_type,
+                );
+                (index, resource_selection(ask, resource, &added).await)
+            })
             .collect::<Vec<_>>(),
     )
     .buffered(DEFINITION_CONCURRENCY)
@@ -1339,8 +1368,13 @@ async fn read_metrics(
         };
         match outcome {
             Ok(own) => {
-                keep_resource_selection(&mut own_cache, resource, &own, ask.now);
-                again.push((index, own));
+                let added = additions_of_resource(
+                    ask.added_metrics,
+                    &resource.arm_id,
+                    &resource.resource_type,
+                );
+                keep_resource_selection(&mut own_cache, resource, &own, &added, ask.now);
+                again.push((index, apply_splits(own, &added)));
             }
             Err(error) if error.kind == FailureKind::Authentication => return Err(error),
             // Its own definitions could not be read: it is not read this time.
