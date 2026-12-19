@@ -2014,3 +2014,254 @@ async fn the_metrics_lane_files_cardinality_buckets_and_missing_metrics() -> Tes
     assert_eq!(again.created + again.refreshed, 0, "{again:?}");
     Ok(())
 }
+
+/// AI Insights' metric drift and data drift read two weeks of the project's metrics, from the
+/// hourly rollup and from the metric table, and file a metric whose mean moved half its size and
+/// a table whose rows moved a fifth (#14466 finding 6): once a day, each look claimed in the
+/// cache.
+#[tokio::test]
+async fn ai_insights_files_metric_and_data_drift_once_a_day() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, clickhouse) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    let project_id = seed_project(&pool, true, false).await?;
+    let now = Utc::now();
+    let mut metrics = Vec::new();
+    for index in 0..150 {
+        // A queue's depth: a mean of 100 the week before, 162 this week.
+        for (days_ago, value) in [(10, 100.0), (2, 162.0)] {
+            metrics.push(metric_row(
+                project_id,
+                "queue-worker",
+                "queue.depth",
+                now - Duration::days(days_ago) + Duration::minutes(index),
+                json!({}),
+                json!({ "metricPointType": "Gauge", "value": value }),
+            ));
+        }
+        // A table's rows: 100 the week before, 70 this week.
+        for (days_ago, value) in [(10, 100.0), (3, 70.0)] {
+            metrics.push(metric_row(
+                project_id,
+                "store-1",
+                "oneuptime.data.table.row_count",
+                now - Duration::days(days_ago) + Duration::minutes(index * 10),
+                json!({ "oneuptime.data.table.id": "t-1", "oneuptime.data.table.key": "public.orders" }),
+                json!({ "metricPointType": "Gauge", "value": value }),
+            ));
+        }
+    }
+    clickhouse
+        .insert_json_each_row_bytes("MetricItemV3", ndjson(&metrics).as_bytes())
+        .await?;
+
+    let claims: Arc<dyn ou_cache::AtomicCacheBackend> =
+        Arc::new(ou_cache::LocalCacheBackend::new(1000));
+    let scanner = InsightScanner::new(
+        pool.clone(),
+        Some(clickhouse.clone()),
+        products(&pool, ""),
+        None,
+    )
+    .with_look_claims(Arc::clone(&claims));
+    let summary = scanner.scan_all_projects(&never_out_of_time).await;
+    assert_eq!(summary.created, 2, "{summary:?}");
+
+    let rows = insights(&pool, project_id).await?;
+    let drift = rows
+        .iter()
+        .find(|row| row.try_get::<String, _>("insightType").ok().as_deref() == Some("MetricDrift"))
+        .ok_or("no metric drift filed")?;
+    assert_eq!(
+        drift.try_get::<String, _>("title")?,
+        "Metric drift: queue.depth +62% week-over-week"
+    );
+    assert_eq!(
+        drift.try_get::<String, _>("fingerprint")?,
+        "metric-drift:queue.depth:queue-worker"
+    );
+    assert_eq!(drift.try_get::<String, _>("severity")?, "Low");
+    let evidence: Value = drift.try_get("evidence")?;
+    assert_eq!(evidence["metricDrift"]["recentWeekMean"], 162);
+    assert_eq!(evidence["metricDrift"]["priorWeekMean"], 100);
+    assert_eq!(evidence["metricDrift"]["recentSampleCount"], 150);
+    assert_eq!(evidence["metricDrift"]["primaryEntityId"], "queue-worker");
+
+    let data = rows
+        .iter()
+        .find(|row| row.try_get::<String, _>("insightType").ok().as_deref() == Some("DataDrift"))
+        .ok_or("no data drift filed")?;
+    assert_eq!(
+        data.try_get::<String, _>("title")?,
+        "Rows in public.orders moved -30% in a week"
+    );
+    assert_eq!(
+        data.try_get::<String, _>("fingerprint")?,
+        "data-drift:oneuptime.data.table.row_count:t-1"
+    );
+    let evidence: Value = data.try_get("evidence")?;
+    assert_eq!(evidence["dataDrift"]["subject"], "public.orders");
+    assert_eq!(evidence["dataDrift"]["recentMean"], 70);
+
+    // The day's looks are claimed: a second scan reads no two weeks again.
+    let again = scanner.scan_all_projects(&never_out_of_time).await;
+    assert_eq!(again.created + again.refreshed, 0, "{again:?}");
+    Ok(())
+}
+
+/// AI Insights' trace latency regression reads each service's p99 over the last hour and the
+/// 24 hours before from the span table's projection, and drills a regressed service down to
+/// its slowest operation's slowest trace and what that trace's span tree says (#14466 finding
+/// 6).
+#[tokio::test]
+async fn ai_insights_files_a_trace_latency_regression_with_its_slowest_trace() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, clickhouse) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    let project_id = seed_project(&pool, true, false).await?;
+    let checkout = seed_service(&pool, project_id, "checkout").await?;
+    let steady = seed_service(&pool, project_id, "steady").await?;
+    let now = Utc::now();
+    let mut spans = Vec::new();
+    let root = |trace: usize, name: &'static str, service_id: Uuid, start, duration_ms| {
+        (
+            format!("{trace:032x}"),
+            name,
+            service_id,
+            start,
+            duration_ms,
+        )
+    };
+    let mut roots = Vec::new();
+    // The day before: GET /orders took 400 ms, in both services.
+    for index in 0..200 {
+        for (offset, service_id) in [(0, checkout), (10_000, steady)] {
+            roots.push(root(
+                offset + index,
+                "GET /orders",
+                service_id,
+                now - Duration::hours(24) + Duration::minutes(index as i64 * 5),
+                400,
+            ));
+        }
+    }
+    // The last hour: checkout's took 2.4 s, its slowest 2.5 s; steady's are as they were.
+    for index in 0..60 {
+        roots.push(root(
+            20_000 + index,
+            "GET /orders",
+            checkout,
+            now - Duration::minutes(50) + Duration::seconds(index as i64 * 30),
+            if index == 59 { 2500 } else { 2400 },
+        ));
+        roots.push(root(
+            30_000 + index,
+            "GET /orders",
+            steady,
+            now - Duration::minutes(50) + Duration::seconds(index as i64 * 30),
+            400,
+        ));
+    }
+    for (trace_id, name, service_id, start, duration_ms) in &roots {
+        spans.push(span_row(SpanSeed {
+            project_id,
+            service_id: *service_id,
+            trace_id,
+            span_id: format!("root-{trace_id}"),
+            parent_span_id: None,
+            name,
+            kind: "SPAN_KIND_SERVER",
+            start: *start,
+            duration_ms: *duration_ms,
+            status_code: 1,
+            status_message: "",
+            events: json!([]),
+            attributes: json!({ "http.request.method": "GET" }),
+        }));
+    }
+    // The slowest request loads each order on its own: an N+1 the span tree tells.
+    let (slow_trace, _, _, slow_start, _) = roots
+        .iter()
+        .find(|(_, _, service_id, _, duration_ms)| *service_id == checkout && *duration_ms == 2500)
+        .cloned()
+        .ok_or("no slowest request")?;
+    let slow_parent = format!("root-{slow_trace}");
+    for index in 0..30 {
+        spans.push(span_row(SpanSeed {
+            project_id,
+            service_id: checkout,
+            trace_id: &slow_trace,
+            span_id: format!("q{index}"),
+            parent_span_id: Some(&slow_parent),
+            name: "SELECT order",
+            kind: "SPAN_KIND_CLIENT",
+            start: slow_start + Duration::milliseconds(10 + index * 80),
+            duration_ms: 70,
+            status_code: 1,
+            status_message: "",
+            events: json!([]),
+            attributes: json!({
+                "db.system": "postgresql",
+                "db.statement": format!("SELECT * FROM orders WHERE id = {index}"),
+                "code.function": "loadOrder",
+                "code.filepath": "src/orders.ts",
+            }),
+        }));
+    }
+    clickhouse
+        .insert_json_each_row_bytes("SpanItemV3", ndjson(&spans).as_bytes())
+        .await?;
+
+    let scanner = InsightScanner::new(
+        pool.clone(),
+        Some(clickhouse.clone()),
+        products(&pool, ""),
+        None,
+    );
+    let summary = scanner.scan_all_projects(&never_out_of_time).await;
+    assert_eq!(summary.created, 1, "{summary:?}");
+
+    let rows = insights(&pool, project_id).await?;
+    let regression = rows.first().ok_or("no regression filed")?;
+    assert_eq!(
+        regression.try_get::<String, _>("insightType")?,
+        "TraceLatencyRegression"
+    );
+    let title: String = regression.try_get("title")?;
+    assert!(
+        title.starts_with("Latency regression: p99 ")
+            && title.ends_with("x on GET /orders in checkout"),
+        "{title}"
+    );
+    assert_eq!(regression.try_get::<String, _>("severity")?, "High");
+    assert_eq!(
+        regression.try_get::<String, _>("fingerprint")?,
+        format!("latency:{checkout}:GET /orders")
+    );
+    assert_eq!(
+        regression.try_get::<Option<Uuid>, _>("telemetryServiceId")?,
+        Some(checkout)
+    );
+    let evidence: Value = regression.try_get("evidence")?;
+    assert_eq!(evidence["latency"]["baselineP99Ms"], 400);
+    assert_eq!(evidence["latency"]["operationName"], "GET /orders");
+    assert_eq!(evidence["latency"]["sampleTraceId"], json!(slow_trace));
+    let found: Vec<&str> = evidence["latency"]["performanceFindings"]
+        .as_array()
+        .map(|findings| {
+            findings
+                .iter()
+                .filter_map(|finding| finding["findingType"].as_str())
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(found.contains(&"NPlusOneQuery"), "{found:?}");
+    let detail: String = regression.try_get("detailMarkdown")?;
+    assert!(
+        detail.starts_with("**Trace latency regression detected**\n\n- Service: checkout\n"),
+        "{detail}"
+    );
+    assert!(
+        detail.contains("## Span-tree findings (representative trace)"),
+        "{detail}"
+    );
+    Ok(())
+}

@@ -1760,7 +1760,7 @@ impl sqlx::Encode<'_, sqlx::Postgres> for UntypedNull {
     }
 }
 
-fn bind_sqlx_params<'q>(
+pub(crate) fn bind_sqlx_params<'q>(
     mut q: sqlx::query::Query<'q, sqlx::Postgres, sqlx::postgres::PgArguments>,
     params: &'q [SqlParam],
 ) -> sqlx::query::Query<'q, sqlx::Postgres, sqlx::postgres::PgArguments> {
@@ -2682,6 +2682,8 @@ fn eval_scope_pred(state: &InMemoryState, row: &PgRow, pred: &ScopePredicate) ->
         // The rows in memory are not read as an AI run's rule reads them, in SQL: a rule on AI
         // runs keeps every row from the reader it narrows.
         ScopePredicate::AiRun(_) => false,
+        // Nor as a subject's readers' rule reads them: it keeps every row from the run.
+        ScopePredicate::ReadAudience(_) => false,
         ScopePredicate::Or(items) => items.iter().any(|p| eval_scope_pred(state, row, p)),
         ScopePredicate::And(items) => items.iter().all(|p| eval_scope_pred(state, row, p)),
     }
