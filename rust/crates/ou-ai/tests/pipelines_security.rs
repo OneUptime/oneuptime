@@ -1535,8 +1535,8 @@ async fn security_case_triage_and_response_enforce_tenant_isolation() -> TestRes
 }
 
 /// The AI connection test and read-now routes check the caller as Node does (a signed-in
-/// member, Project Owner or Admin), then refuse: no AI provider connector runs on this server,
-/// so nothing is tested, read or queued.
+/// member, Project Owner or Admin) before anything is tested, read or queued; settings the form
+/// can fix are the test's answer, and a store that holds no connection says so.
 #[tokio::test]
 async fn ai_connection_test_and_read_now_refuse_after_checking_the_caller() -> TestResult {
     let f = build_fixture();
@@ -1575,28 +1575,13 @@ async fn ai_connection_test_and_read_now_refuse_after_checking_the_caller() -> T
         assert_eq!(st, StatusCode::FORBIDDEN, "{uri}: {resp}");
     }
 
-    // A Project Owner is told the truth: a provider whose test is not ported is not tested.
-    let (st, resp) = send(
-        &f.app,
-        Method::POST,
-        "/api/llm-observability-connection/test",
-        &owner_jwt,
-        Some(json!({"provider": "cursor", "config": {}, "secrets": {"apiKey": "crsr_test"}})),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::BAD_REQUEST, "{resp}");
-    assert_eq!(
-        resp["message"],
-        json!("Testing Cursor connections is not served by this OneUptime server yet. These settings were not checked.")
-    );
-    assert!(
-        resp.get("status").is_none(),
-        "no test result is claimed: {resp}"
-    );
-
     // Settings the form can still fix are the test's answer, not a failed request: a provider
     // OneUptime does not connect to, and a key of the wrong kind. Nobody is asked.
     for (body, message) in [
+        (
+            json!({"provider": "cursor", "config": {}, "secrets": {"apiKey": "crsr_ test"}}),
+            "The Admin API key has a space or a line break in it. Paste the key alone.",
+        ),
         (
             json!({"provider": "OpenAI ", "config": {}, "secrets": {"adminKey": "sk-admin-x"}}),
             ou_ai::insights_api::LLM_CONNECTION_PROVIDER_REFUSED_MESSAGE,
