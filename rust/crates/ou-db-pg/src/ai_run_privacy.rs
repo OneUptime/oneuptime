@@ -25,8 +25,10 @@
 //! that name it as their fix - as the API holds their reads of the issues themselves.
 
 use crate::metadata::find_table;
-use crate::props::{DatabaseRequestType, DbError, InteractionProps, PermissionScope};
-use crate::query::{ParamBinder, ScopePredicate, SqlParam};
+use crate::props::{
+    DatabaseRequestType, DbError, InteractionProps, PermissionScope, UserPermission,
+};
+use crate::query::{ParamBinder, SqlParam};
 use crate::rbac::RbacEngine;
 use crate::record_privacy::{
     private_record_columns, should_bypass_record_privacy, PrivateRecordCondition,
@@ -96,10 +98,9 @@ pub struct AiRunReader {
     /// (`getDataSecurityIssueReadScope` is `all`).
     pub reads_every_data_security_issue: bool,
     /// For one who reads some of the project's Data Security issues and not every one
-    /// (`getDataSecurityIssueReadScope` is `labelled`): what holds their reads of an issue, as the
-    /// API holds them - the labels and owners of its data store. `None` for one who reads every
-    /// issue, or none.
-    pub readable_data_security_issues: Option<Vec<ScopePredicate>>,
+    /// (`getDataSecurityIssueReadScope` is `labelled`): the labels and owners of an issue's data
+    /// store that hold their reads of it. `None` for one who reads every issue, or none.
+    pub readable_data_security_issues: Option<LabelledIssueScope>,
 }
 
 impl AiRunReader {
@@ -437,15 +438,40 @@ pub enum DataSecurityIssueReadScope {
     All,
     /// None.
     None,
-    /// Those the scope the API reads `DataSecurityIssue` with for them holds them to: their grants
-    /// held to labels or to owned data stores, and their blocks of labels.
-    Labelled(Vec<ScopePredicate>),
+    /// Those of the data stores their grants and blocks of labels, and their owned grants, reach.
+    Labelled(LabelledIssueScope),
+}
+
+/// What reaches an issue for a reader held to labels or to what they own (Node's `labelled`
+/// scope): an issue is of a data store, and is read where the store is - its labels, its owners.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LabelledIssueScope {
+    /// The labels their grants are held to: a store with one of them is theirs to read.
+    pub granted_label_ids: Vec<Uuid>,
+    /// The labels they are blocked from: a store with one of them is not.
+    pub blocked_label_ids: Vec<Uuid>,
+    /// The teams of their grants scoped to Owned, when they have one: a store this reader or one
+    /// of these teams owns is theirs to read.
+    pub owned_team_ids: Option<Vec<Uuid>>,
+    /// Who reads, for the stores they own themselves.
+    pub user_id: Option<Uuid>,
+}
+
+/// The ids among `ids`, each once, in order.
+fn label_uuids<'a>(ids: impl Iterator<Item = &'a String>) -> Vec<Uuid> {
+    let mut found: Vec<Uuid> = ids
+        .filter_map(|id| Uuid::parse_str(id.trim()).ok())
+        .collect();
+    found.sort_unstable();
+    found.dedup();
+    found
 }
 
 /// How much of the project's Data Security issues `props` reads (`getDataSecurityIssueReadScope`):
 /// every one for OneUptime, a server admin, and a member whose Data Security read permission
 /// reaches the whole project; none for one who may not read the table, or reads across projects;
-/// and otherwise those the API reads for them.
+/// and otherwise the issues of the data stores their label grants, owned grants and label blocks
+/// reach (`AccessControlPermission.getLabelGrantForModel`, `ReadPermission.getBlockedLabelIds`).
 pub fn data_security_issue_read_scope(props: &InteractionProps) -> DataSecurityIssueReadScope {
     if reads_every_data_security_issue(props) {
         return DataSecurityIssueReadScope::All;
@@ -468,11 +494,93 @@ pub fn data_security_issue_read_scope(props: &InteractionProps) -> DataSecurityI
     {
         return DataSecurityIssueReadScope::None;
     }
-    match rbac.build_record_scope_predicates(table, props, DatabaseRequestType::Read, &held) {
-        Ok(scope) if scope.is_empty() => DataSecurityIssueReadScope::All,
-        Ok(scope) => DataSecurityIssueReadScope::Labelled(scope),
-        Err(_) => DataSecurityIssueReadScope::None,
+    let reading: Vec<&UserPermission> = held
+        .rows
+        .iter()
+        .filter(|row| DATA_SECURITY_ISSUE_READERS.contains(&row.permission.as_str()))
+        .collect();
+    // A grant reaching the whole project leaves no label to hold the reads to (`LabelGrant`).
+    let is_project_wide = reading
+        .iter()
+        .any(|row| row.is_allow_row() && row.is_project_wide());
+    let granted_label_ids = if is_project_wide {
+        Vec::new()
+    } else {
+        label_uuids(
+            reading
+                .iter()
+                .filter(|row| row.is_allow_row() && row.is_limited_to_labels())
+                .flat_map(|row| &row.label_ids),
+        )
+    };
+    let owned: Vec<&&UserPermission> = reading.iter().filter(|row| row.is_owned_scoped()).collect();
+    let owned_team_ids = (!is_project_wide && !owned.is_empty())
+        .then(|| label_uuids(owned.iter().filter_map(|row| row.team_id.as_ref())));
+    let blocked_label_ids = label_uuids(
+        reading
+            .iter()
+            .filter(|row| row.is_block_row() && row.has_labels())
+            .flat_map(|row| &row.label_ids),
+    );
+    if granted_label_ids.is_empty() && blocked_label_ids.is_empty() && owned_team_ids.is_none() {
+        return DataSecurityIssueReadScope::All;
     }
+    DataSecurityIssueReadScope::Labelled(LabelledIssueScope {
+        granted_label_ids,
+        blocked_label_ids,
+        owned_team_ids,
+        user_id: props
+            .user_id
+            .as_deref()
+            .and_then(|id| Uuid::parse_str(id).ok()),
+    })
+}
+
+/// SQL holding a `DataSecurityIssue` row aliased `issue` to what `scope` reads
+/// (`writeReadableDataSecurityIssueSql`): not deleted; of a store with a granted label, or one the
+/// reader or a team of their owned grants owns; and of no store with a blocked label.
+fn readable_issue_sql(issue: &str, scope: &LabelledIssueScope, binder: &mut ParamBinder) -> String {
+    let mut parts = vec![format!("{issue}.\"deletedAt\" IS NULL")];
+    let store = format!("{issue}.\"dataStoreId\"");
+    if !scope.granted_label_ids.is_empty() || scope.owned_team_ids.is_some() {
+        let mut grants: Vec<String> = Vec::new();
+        if !scope.granted_label_ids.is_empty() {
+            let labels = binder.push(SqlParam::UuidArray(scope.granted_label_ids.clone()));
+            let alias = binder.next_alias("airdsgrant");
+            grants.push(format!(
+                "EXISTS (SELECT 1 FROM \"DataStoreLabel\" {alias} WHERE {alias}.\"dataStoreId\" = {store} AND {alias}.\"labelId\" = ANY({labels}::uuid[]))"
+            ));
+        }
+        if let Some(teams) = &scope.owned_team_ids {
+            if let Some(user) = scope.user_id {
+                let user = binder.push(SqlParam::Uuid(user));
+                let alias = binder.next_alias("airdsownu");
+                grants.push(format!(
+                    "EXISTS (SELECT 1 FROM \"DataStoreOwnerUser\" {alias} WHERE {alias}.\"dataStoreId\" = {store} AND {alias}.\"userId\" = {user} AND {alias}.\"deletedAt\" IS NULL)"
+                ));
+            }
+            if !teams.is_empty() {
+                let teams = binder.push(SqlParam::UuidArray(teams.clone()));
+                let alias = binder.next_alias("airdsownt");
+                grants.push(format!(
+                    "EXISTS (SELECT 1 FROM \"DataStoreOwnerTeam\" {alias} WHERE {alias}.\"dataStoreId\" = {store} AND {alias}.\"teamId\" = ANY({teams}::uuid[]) AND {alias}.\"deletedAt\" IS NULL)"
+                ));
+            }
+        }
+        parts.push(if grants.is_empty() {
+            "FALSE".to_string()
+        } else {
+            format!("({})", grants.join(" OR "))
+        });
+    }
+    if !scope.blocked_label_ids.is_empty() {
+        let labels = binder.push(SqlParam::UuidArray(scope.blocked_label_ids.clone()));
+        let alias = binder.next_alias("airdsblock");
+        parts.push(format!(
+            "NOT EXISTS (SELECT 1 FROM \"DataStoreLabel\" {alias} WHERE {alias}.\"dataStoreId\" = {store} AND {alias}.\"labelId\" = ANY({labels}::uuid[]))"
+        ));
+    }
+    parts.join(" AND ")
 }
 
 /// What keeps a run about a Data Security issue from a reader who reads some issues and not every
@@ -482,7 +590,7 @@ pub fn data_security_issue_read_scope(props: &InteractionProps) -> DataSecurityI
 /// and a Data Security fix recipe must be the fix of one such issue.
 fn readable_data_security_condition(
     alias: &str,
-    issue: &[ScopePredicate],
+    issue: &LabelledIssueScope,
     binder: &mut ParamBinder,
 ) -> Result<String, DbError> {
     let types = binder.push(SqlParam::TextArray(
@@ -492,11 +600,7 @@ fn readable_data_security_condition(
             .collect(),
     ));
     let readable = |issue_alias: &str, binder: &mut ParamBinder| {
-        let mut parts = vec![format!("{issue_alias}.\"deletedAt\" IS NULL")];
-        for predicate in issue {
-            parts.push(predicate.compile(issue_alias, binder)?);
-        }
-        Ok::<String, DbError>(parts.join(" AND "))
+        Ok::<String, DbError>(readable_issue_sql(issue_alias, issue, binder))
     };
     let single = binder.next_alias("airdsissue");
     let readable_single = readable(&single, binder)?;
