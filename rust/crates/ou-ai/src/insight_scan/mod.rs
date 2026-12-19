@@ -10,7 +10,9 @@
 //!
 //! The detectors that run here are [`PORTED_INSIGHT_TYPES`]: AI Insights' new and rising
 //! exceptions, trace latency regressions ([`latency`]), error log spikes, regressions right
-//! after a deploy ([`deploys`]), and its metric and data drift (each one look a day, [`metric_drift`], [`data_drift`]); the Exceptions lane's
+//! after a deploy ([`deploys`]), spikes of user frustration and Core Web Vitals regressions in
+//! web and mobile apps ([`rum_frustration`], [`rum_web_vitals`]), and its metric and data drift
+//! (each one look a day, [`metric_drift`], [`data_drift`]); the Exceptions lane's
 //! missing stack traces, the Profiles
 //! lane's slow code, the Traces lane's failing, slow and untraced operations (one look at the
 //! project's traces an hour, shared by the lane's three detectors, [`lane_look`]), the Logs
@@ -37,6 +39,9 @@ pub mod metric_drift;
 pub mod metric_insight;
 pub mod metrics;
 pub mod profiles;
+pub mod rum_frustration;
+pub mod rum_ux;
+pub mod rum_web_vitals;
 pub mod scanner;
 pub mod stack_traces;
 pub mod store;
@@ -85,6 +90,10 @@ pub const DEPLOY_REGRESSION: &str = "DeployRegression";
 pub const METRIC_DRIFT: &str = "MetricDrift";
 /// `AIInsightType.DataDrift`.
 pub const DATA_DRIFT: &str = "DataDrift";
+/// `AIInsightType.RumFrustrationSpike`.
+pub const RUM_FRUSTRATION_SPIKE: &str = "RumFrustrationSpike";
+/// `AIInsightType.RumWebVitalsRegression`.
+pub const RUM_WEB_VITALS_REGRESSION: &str = "RumWebVitalsRegression";
 /// `AIInsightType.MetricHighCardinality`.
 pub const METRIC_HIGH_CARDINALITY: &str = "MetricHighCardinality";
 /// `AIInsightType.MetricHistogramBuckets`.
@@ -95,12 +104,14 @@ pub const METRIC_MISSING_METRICS: &str = "MetricMissingMetrics";
 pub const METRIC_MISSING_REQUEST_METRICS: &str = "MetricMissingRequestMetrics";
 
 /// The insight types whose detectors run on this server.
-pub const PORTED_INSIGHT_TYPES: [&str; 19] = [
+pub const PORTED_INSIGHT_TYPES: [&str; 21] = [
     NEW_EXCEPTION,
     EXCEPTION_SPIKE,
     TRACE_LATENCY_REGRESSION,
     ERROR_LOG_SPIKE,
     DEPLOY_REGRESSION,
+    RUM_FRUSTRATION_SPIKE,
+    RUM_WEB_VITALS_REGRESSION,
     METRIC_DRIFT,
     DATA_DRIFT,
     EXCEPTION_MISSING_STACK_TRACE,
@@ -120,12 +131,10 @@ pub const PORTED_INSIGHT_TYPES: [&str; 19] = [
 /// Node's detectors that do not run on this server, by the insight type each files: AI
 /// Insights' own (`Detectors/Index.ts` `getAllDetectors`) and the telemetry lanes'
 /// (`getTelemetryAiDetectors`).
-pub const NOT_PORTED_INSIGHT_TYPES: [&str; 7] = [
+pub const NOT_PORTED_INSIGHT_TYPES: [&str; 5] = [
     "LlmBadAnswerSpike",
     "LlmToolLoop",
     "LlmCostRegression",
-    "RumFrustrationSpike",
-    "RumWebVitalsRegression",
     "ProductFunnelDrop",
     "FeatureFlagRegression",
 ];
