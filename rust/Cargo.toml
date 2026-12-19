@@ -55,6 +55,7 @@ members = [
     "crates/ou-log-redaction",
     "crates/ou-data-classifier",
     "crates/ou-notifications",
+    "crates/ou-sip-gateway",
     "crates/ou-ops",
     "crates/ou-domain-core",
     "crates/ou-domain-incidents",
@@ -74,6 +75,7 @@ members = [
     "bins/oneuptime-agent",
     "bins/oneuptime-cli",
     "bins/oneuptime-ingress",
+    "bins/oneuptime-sip-voice-gateway",
 ]
 
 [workspace.package]
@@ -154,6 +156,7 @@ sha2 = "0.10"
 # An IPv6-only socket beside the IPv4 one: what the probe's receivers listen on (ou-probe).
 socket2 = "0.6"
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "chrono", "json"] }
+stringprep = "0.1"
 subtle = "2"
 tempfile = "3"
 thiserror = "2"
@@ -224,6 +227,7 @@ ou-security = { version = "18.8.0", path = "crates/ou-security" }
 ou-security-connectors = { version = "18.8.0", path = "crates/ou-security-connectors" }
 ou-security-rules = { version = "18.8.0", path = "crates/ou-security-rules" }
 ou-setup = { version = "18.8.0", path = "crates/ou-setup" }
+ou-sip-gateway = { version = "18.8.0", path = "crates/ou-sip-gateway" }
 ou-telemetry = { version = "18.8.0", path = "crates/ou-telemetry" }
 ou-testkit = { version = "18.8.0", path = "crates/ou-testkit" }
 ou-tz = { version = "18.8.0", path = "crates/ou-tz" }

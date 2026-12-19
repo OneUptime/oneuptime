@@ -104,13 +104,13 @@ async fn an_openai_admin_key_reads_a_week_of_usage_and_cost() -> Result<(), Stri
     assert_eq!(result.status, TestStatus::Pass, "{result:?}");
     let counts = result.counts.clone().unwrap_or_default();
     assert_eq!(counts.days, 7);
-    assert_eq!(counts.models, 2);
-    assert_eq!(counts.people, 2);
-    assert_eq!(counts.api_keys, 2);
-    assert_eq!(counts.projects, 1);
-    assert_eq!(counts.input_tokens, 1010.0);
-    assert_eq!(counts.requests, 4.0);
-    assert_eq!(counts.cost_usd, 1.5);
+    assert_eq!(counts.models, Some(2));
+    assert_eq!(counts.people, Some(2));
+    assert_eq!(counts.api_keys, Some(2));
+    assert_eq!(counts.projects, Some(1));
+    assert_eq!(counts.input_tokens, Some(1010.0));
+    assert_eq!(counts.requests, Some(4.0));
+    assert_eq!(counts.cost_usd, Some(1.5));
 
     let requests = api.requests();
     assert_eq!(requests.len(), 3);
@@ -288,13 +288,13 @@ async fn an_azure_subscription_is_tested_as_its_app_registration() -> Result<(),
             counts.people,
             counts.api_keys
         ),
-        (2, 2, 0, 0)
+        (Some(2), Some(2), Some(0), Some(0))
     );
-    assert_eq!(counts.input_tokens, 1_002_000.0);
-    assert_eq!(counts.output_tokens, 100_500.0);
-    assert_eq!(counts.requests, 44.0);
+    assert_eq!(counts.input_tokens, Some(1_002_000.0));
+    assert_eq!(counts.output_tokens, Some(100_500.0));
+    assert_eq!(counts.requests, Some(44.0));
     // Azure Monitor names no cost: a test says none.
-    assert_eq!(counts.cost_usd, 0.0);
+    assert_eq!(counts.cost_usd, Some(0.0));
     let answered = serde_json::to_value(&result).map_err(|error| error.to_string())?;
     assert_eq!(answered["counts"]["resources"], json!(2));
 
@@ -523,11 +523,11 @@ async fn a_vertex_ai_project_is_tested_as_its_service_account() -> Result<(), St
             counts.people,
             counts.api_keys
         ),
-        (1, 1, 0, 0)
+        (Some(1), Some(1), Some(0), Some(0))
     );
-    assert_eq!(counts.input_tokens, 5000.0);
-    assert_eq!(counts.output_tokens, 800.0);
-    assert_eq!(counts.requests, 9.0);
+    assert_eq!(counts.input_tokens, Some(5000.0));
+    assert_eq!(counts.output_tokens, Some(800.0));
+    assert_eq!(counts.requests, Some(9.0));
     assert_eq!(counts.resources, None);
 
     let requests = api.requests();
@@ -716,11 +716,11 @@ async fn an_amazon_bedrock_account_is_tested_with_its_access_key() -> Result<(),
     assert_eq!(result.status, TestStatus::Pass, "{result:?}");
     let counts = result.counts.clone().unwrap_or_default();
     // The two models of us-east-1; the long-context series is not read twice.
-    assert_eq!((counts.models, counts.projects), (2, 1));
+    assert_eq!((counts.models, counts.projects), (Some(2), Some(1)));
     // Claude's 1,000 input tokens and the 300 read from the cache, and Nova's 50.
-    assert_eq!(counts.input_tokens, 1350.0);
-    assert_eq!(counts.output_tokens, 200.0);
-    assert_eq!(counts.requests, 9.0);
+    assert_eq!(counts.input_tokens, Some(1350.0));
+    assert_eq!(counts.output_tokens, Some(200.0));
+    assert_eq!(counts.requests, Some(9.0));
 
     let requests = api.requests();
     let targets: Vec<(String, String)> = requests
@@ -918,6 +918,7 @@ const OPENAI_KEY: &str = "sk-admin-route0123456789abcdefghij";
 const REFUSED_KEY: &str = "sk-admin-refused0123456789abcdefgh";
 const STORED_KEY: &str = "sk-ant-admin01-stored0123456789abcdefghij";
 const NEW_KEY: &str = "sk-ant-admin01-typed0123456789abcdefghij";
+const CLAUDE_COMPLIANCE_KEY: &str = "sk-ant-api01-compliance0123456789abcdefghij";
 
 /// No model is asked by a connection test.
 #[derive(Debug)]
@@ -987,6 +988,17 @@ fn provider_api() -> Arc<FakeApi> {
                     { "workspace_id": null, "cost_type": "tokens", "token_type": "output_tokens",
                       "model": "claude-opus-5-5", "amount": "250", "currency": "USD" }
                 ]}], "has_more": false }),
+            ),
+            "/v1/compliance/apps/chats" => answer(
+                200,
+                &json!({ "data": [
+                    { "id": "chat_1", "updated_at": "2026-12-17T10:00:00Z",
+                      "user": { "id": "user_1", "email_address": "ada@example.com" } },
+                    { "id": "chat_2", "updated_at": "2026-12-17T11:00:00Z",
+                      "user": { "id": "user_2", "email_address": "grace@example.com" } },
+                    { "id": "chat_3", "updated_at": "2026-12-17T12:00:00Z",
+                      "user": { "id": "user_1", "email_address": "ada@example.com" } }
+                ], "has_more": false }),
             ),
             other => answer(404, &json!({ "error": format!("no {other}") })),
         })
@@ -1272,18 +1284,71 @@ async fn the_connect_page_tests_unsaved_settings_and_saved_connections() -> Rout
 }
 
 #[tokio::test]
-async fn a_saved_connection_is_tested_only_in_its_project_and_by_a_ported_connector() -> RouteResult
-{
+async fn the_connect_page_tests_a_claude_enterprise_key_by_counting_its_chats() -> RouteResult {
+    let Some(route) = route(None).await? else {
+        return Ok(());
+    };
+    let (status, result) = post_test(
+        &route,
+        route.project_a,
+        &route.owner_a,
+        json!({ "provider": "claude-enterprise", "config": {},
+                "secrets": { "complianceAccessKey": CLAUDE_COMPLIANCE_KEY } }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(result["provider"], json!("claude-enterprise"));
+    assert_eq!(result["status"], json!("pass"), "{result}");
+    assert_eq!(
+        result["message"],
+        json!("Connected. Found conversations in the last 7 days.")
+    );
+    // What the Connect page shows of a company AI tool: its chats and its people, counted.
+    assert_eq!(
+        result["counts"],
+        json!({ "days": 7, "conversations": 3, "people": 2 })
+    );
+    // One page of chats, nobody's messages.
+    assert_eq!(
+        route.api.requests().iter().map(path_of).collect::<Vec<_>>(),
+        vec!["/v1/compliance/apps/chats".to_string()]
+    );
+    assert_eq!(
+        keys_sent(&route, "x-api-key"),
+        vec![CLAUDE_COMPLIANCE_KEY.to_string()]
+    );
+
+    // An admin key cannot read chats: the form is told before anyone is asked.
+    let (status, result) = post_test(
+        &route,
+        route.project_a,
+        &route.owner_a,
+        json!({ "provider": "claude-enterprise", "config": {},
+                "secrets": { "complianceAccessKey": STORED_KEY } }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(result["status"], json!("fail"));
+    assert_eq!(result["failureKind"], json!("settings"));
+    assert!(
+        result["message"]
+            .as_str()
+            .is_some_and(|message| message.starts_with("This is an Anthropic admin key")),
+        "{result}"
+    );
+    assert_eq!(route.api.requests().len(), 1, "nobody else is asked");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_saved_connection_is_tested_only_in_its_project_and_by_its_providers_connector(
+) -> RouteResult {
     let Some(route) = route(None).await? else {
         return Ok(());
     };
     let anthropic = save_connection(&route, "anthropic", json!({ "adminKey": STORED_KEY })).await?;
-    let cursor = save_connection(
-        &route,
-        "cursor",
-        json!({ "apiKey": "crsr_0123456789abcdefghij" }),
-    )
-    .await?;
+    // A row of a provider no catalog lists, as an older release may have left one.
+    let unlisted = save_connection(&route, "openai-compatible", json!({ "apiKey": "key" })).await?;
 
     // Another project's admin cannot test it, and is not told whether it exists.
     let (status, result) = post_test(
@@ -1310,18 +1375,20 @@ async fn a_saved_connection_is_tested_only_in_its_project_and_by_a_ported_connec
         (StatusCode::FORBIDDEN, &result["message"])
     );
 
-    // A provider whose connector is not ported here is not tested, and says so.
+    // A provider no catalog lists is not tested: the form is told which providers there are.
     let (status, result) = post_test(
         &route,
         route.project_a,
         &route.owner_a,
-        json!({ "connectionId": cursor.to_string() }),
+        json!({ "connectionId": unlisted.to_string() }),
     )
     .await?;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{result}");
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(result["status"], json!("fail"));
+    assert_eq!(result["failureKind"], json!("settings"));
     assert_eq!(
         result["message"],
-        json!("Testing Cursor connections is not served by this OneUptime server yet. These settings were not checked.")
+        json!("Provider must be one of the AI providers and AI tools OneUptime can connect to.")
     );
     assert!(route.api.requests().is_empty(), "nobody is asked");
     Ok(())
@@ -1468,6 +1535,7 @@ async fn an_openai_account_is_read_into_daily_metrics_and_read_again_exactly() -
         clickhouse: Some(&clickhouse),
         valkey: None,
         transport: api.as_ref(),
+        chat_importer: None,
         telemetry_ingestion_disabled: false,
     };
     let now = Utc::now();
@@ -1604,6 +1672,7 @@ async fn an_azure_subscription_is_read_with_its_tokens_priced() -> RouteResult {
         clickhouse: Some(&clickhouse),
         valkey: None,
         transport: api.as_ref(),
+        chat_importer: None,
         telemetry_ingestion_disabled: false,
     };
     let outcome = read_connection(&stores, connection, Utc::now()).await;
@@ -1654,18 +1723,13 @@ async fn an_azure_subscription_is_read_with_its_tokens_priced() -> RouteResult {
 }
 
 #[tokio::test]
-async fn a_read_that_fails_says_why_and_a_provider_not_ported_says_nothing_was_imported(
+async fn a_read_that_fails_says_why_and_a_provider_no_catalog_lists_is_read_by_nobody(
 ) -> RouteResult {
     let Some(route) = route(None).await? else {
         return Ok(());
     };
     let refused = save_connection(&route, "openai", json!({ "adminKey": REFUSED_KEY })).await?;
-    let cursor = save_connection(
-        &route,
-        "cursor",
-        json!({ "apiKey": "crsr_0123456789abcdefghij" }),
-    )
-    .await?;
+    let unknown = save_connection(&route, "openai-compatible", json!({ "apiKey": "key" })).await?;
     sqlx::query(
         r#"UPDATE "LlmObservabilityConnection"
               SET "lastPullResult" = '{"readSince": "2026-11-01T00:00:00.000Z", "costUsd": 4}'::jsonb,
@@ -1681,6 +1745,7 @@ async fn a_read_that_fails_says_why_and_a_provider_not_ported_says_nothing_was_i
         clickhouse: None,
         valkey: None,
         transport: route.api.as_ref(),
+        chat_importer: None,
         telemetry_ingestion_disabled: false,
     };
     let now = Utc::now();
@@ -1725,13 +1790,13 @@ async fn a_read_that_fails_says_why_and_a_provider_not_ported_says_nothing_was_i
             < 2
     );
 
-    // A provider whose connector is not ported is asked nothing, and says so.
+    // A provider no catalog lists is asked nothing, and says so.
     let before = route.api.requests().len();
-    let outcome = read_connection(&stores, cursor, now).await;
+    let outcome = read_connection(&stores, unknown, now).await;
     assert_eq!(outcome.status, ReadStatus::Failed);
     assert_eq!(
         outcome.error.as_deref(),
-        Some("Reading Cursor connections is not available on this server yet, so nothing was imported.")
+        Some("Provider must be one of the AI providers and AI tools OneUptime can connect to.")
     );
     assert_eq!(route.api.requests().len(), before);
 
@@ -1750,7 +1815,7 @@ async fn a_read_that_fails_says_why_and_a_provider_not_ported_says_nothing_was_i
         telemetry_ingestion_disabled: true,
         ..stores
     };
-    let outcome = read_connection(&plan, cursor, now).await;
+    let outcome = read_connection(&plan, unknown, now).await;
     assert_eq!(outcome.status, ReadStatus::Skipped);
     Ok(())
 }

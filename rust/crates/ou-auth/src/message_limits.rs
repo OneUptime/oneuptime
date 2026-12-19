@@ -297,6 +297,8 @@ enum InvitationScope {
     Cap,
 }
 
+ou_security::rate_limit_scope_names!(InvitationScope { Project => "project", Cap => "cap" });
+
 /// Which count refused a message (`PublicMessageRateLimitScope`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Scope {
@@ -305,6 +307,9 @@ enum Scope {
     /// The messages of this kind to the address, from every client.
     Address,
 }
+
+// Node's `PublicMessageRateLimitScope`: the client's, and the contact's.
+ou_security::rate_limit_scope_names!(Scope { Client => "client", Address => "contact" });
 
 /// What the identity routes' messages are counted by, and how a request's
 /// client is told apart (`TRUSTED_PROXY_HOPS`).

@@ -56,6 +56,7 @@ pub mod scrub_rule_helpers;
 pub mod scrub_rule_readers;
 pub mod security_arrivals;
 pub mod security_blocklist_feed_health;
+mod security_case_event_evidence;
 pub mod security_case_ingest;
 pub mod security_case_notifications;
 pub mod security_case_pull_request_follower;

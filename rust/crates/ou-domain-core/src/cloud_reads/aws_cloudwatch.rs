@@ -68,7 +68,42 @@ pub struct MetricQuery {
     pub statistic: String,
     /// Seconds per datapoint.
     pub period_seconds: i64,
+    /// Only the data published with this unit (`MetricStat.Unit`): CloudWatch answers a query
+    /// of another unit with no data, and converts nothing.
+    pub unit: Option<String>,
 }
+
+/// CloudWatch's units, as its datapoints carry them (`StandardUnit`, the values
+/// GetMetricData's `MetricStat.Unit` takes; `AWS_CLOUDWATCH_UNITS`).
+pub const AWS_CLOUDWATCH_UNITS: [&str; 27] = [
+    "Seconds",
+    "Microseconds",
+    "Milliseconds",
+    "Bytes",
+    "Kilobytes",
+    "Megabytes",
+    "Gigabytes",
+    "Terabytes",
+    "Bits",
+    "Kilobits",
+    "Megabits",
+    "Gigabits",
+    "Terabits",
+    "Percent",
+    "Count",
+    "Bytes/Second",
+    "Kilobytes/Second",
+    "Megabytes/Second",
+    "Gigabytes/Second",
+    "Terabytes/Second",
+    "Bits/Second",
+    "Kilobits/Second",
+    "Megabits/Second",
+    "Gigabits/Second",
+    "Terabits/Second",
+    "Count/Second",
+    "None",
+];
 
 /// A query's answer: its datapoints' times, in epoch milliseconds, and values
 /// (`AwsMetricResult`).
@@ -126,6 +161,20 @@ impl CloudWatch<'_> {
         first_page_only: bool,
         include_quiet: bool,
     ) -> Result<Vec<ListedMetric>, ReadError> {
+        self.list_metrics_on(namespace, metric_name, &[], first_page_only, include_quiet)
+            .await
+    }
+
+    /// The same, of the series published on `dimensions` (and any more): a resource's own
+    /// series and its splits (`listMetrics` with `dimensions`).
+    pub async fn list_metrics_on(
+        &self,
+        namespace: &str,
+        metric_name: Option<&str>,
+        dimensions: &[Dimension],
+        first_page_only: bool,
+        include_quiet: bool,
+    ) -> Result<Vec<ListedMetric>, ReadError> {
         let mut metrics = Vec::new();
         let mut next_token = String::new();
         for _ in 0..MAX_LIST_PAGES {
@@ -136,6 +185,9 @@ impl CloudWatch<'_> {
             }
             if let Some(metric_name) = metric_name.filter(|name| !name.is_empty()) {
                 payload.insert("MetricName".to_string(), json!(metric_name));
+            }
+            if !dimensions.is_empty() {
+                payload.insert("Dimensions".to_string(), dimensions_json(dimensions));
             }
             if !next_token.is_empty() {
                 payload.insert("NextToken".to_string(), json!(next_token));
@@ -244,17 +296,24 @@ fn dimensions_json(dimensions: &[Dimension]) -> Value {
 }
 
 fn query_json(query: &MetricQuery) -> Value {
+    let mut stat = json!({
+        "Metric": {
+            "Namespace": query.namespace,
+            "MetricName": query.metric_name,
+            "Dimensions": dimensions_json(&query.dimensions),
+        },
+        "Period": query.period_seconds,
+        "Stat": query.statistic,
+    });
+    if let (Some(unit), Some(stat)) = (
+        query.unit.as_deref().filter(|unit| !unit.is_empty()),
+        stat.as_object_mut(),
+    ) {
+        stat.insert("Unit".to_string(), json!(unit));
+    }
     json!({
         "Id": query.id,
-        "MetricStat": {
-            "Metric": {
-                "Namespace": query.namespace,
-                "MetricName": query.metric_name,
-                "Dimensions": dimensions_json(&query.dimensions),
-            },
-            "Period": query.period_seconds,
-            "Stat": query.statistic,
-        },
+        "MetricStat": stat,
         "ReturnData": true,
     })
 }
@@ -304,6 +363,7 @@ mod tests {
                 }],
                 statistic: "Average".to_string(),
                 period_seconds: 300,
+                unit: None,
             }),
             json!({
                 "Id": "q0",

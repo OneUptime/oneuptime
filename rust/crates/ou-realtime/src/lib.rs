@@ -23,9 +23,9 @@ pub use access::{
     SESSION_ENDED_MEMORY_MS, SESSION_MAX_ENDED_ENTRIES, SESSION_RENEWAL_NOTICE_MS,
 };
 pub use bus::{
-    tag_of, ActiveRoomRegistry, BatchKey, ClusterMessage, EngineAnswer, ModelEventBatcher,
-    RealtimeBus, RealtimeBusBackend, MAX_EVENTS_PER_DELIVERY, MAX_WAITING_EVENTS,
-    REALTIME_CLUSTER_CHANNEL,
+    tag_of, waiting_events, ActiveRoomRegistry, BatchKey, ClusterMessage, EngineAnswer,
+    ModelEventBatcher, RealtimeBus, RealtimeBusBackend, MAX_EVENTS_PER_DELIVERY,
+    MAX_WAITING_EVENTS, REALTIME_CLUSTER_CHANNEL,
 };
 pub use collaborative_document::{
     apply_document_to_y_fragment, apply_markdown_to_ydoc, create_document, create_text_node,
@@ -65,14 +65,14 @@ pub use provider::{
 };
 pub use rooms::{
     client_events, model_room_id, parse_room_id, postmortem_document_room_id,
-    project_usage_room_id, record_room_id, room_tenant_id, server_events, DatabaseType, JoinAnswer,
-    JoinOutcome, ListenToModelEventPayload, ListenToProjectUsagePayload, ModelEventType,
-    ModelEventWirePayload, ParsedRoom, PostmortemDocumentAwarenessRequest, PostmortemDocumentEvent,
-    PostmortemDocumentEventKind, PostmortemDocumentJoinAnswer, PostmortemDocumentJoinRequest,
-    PostmortemDocumentLeaveRequest, PostmortemDocumentRefusal, PostmortemDocumentUpdateAnswer,
-    PostmortemDocumentUpdateRequest, ProjectTenantPayload, MAX_POSTMORTEM_AWARENESS_BYTES,
-    MAX_POSTMORTEM_STATE_VECTOR_BYTES, MAX_POSTMORTEM_UPDATE_BYTES, POSTMORTEM_DOCUMENT_ROOM_TABLE,
-    PROJECT_USAGE_ROOM_SUFFIX,
+    project_usage_room_id, record_room_id, room_scope, room_tenant_id, server_events, DatabaseType,
+    JoinAnswer, JoinOutcome, ListenToModelEventPayload, ListenToProjectUsagePayload,
+    ModelEventType, ModelEventWirePayload, ParsedRoom, PostmortemDocumentAwarenessRequest,
+    PostmortemDocumentEvent, PostmortemDocumentEventKind, PostmortemDocumentJoinAnswer,
+    PostmortemDocumentJoinRequest, PostmortemDocumentLeaveRequest, PostmortemDocumentRefusal,
+    PostmortemDocumentUpdateAnswer, PostmortemDocumentUpdateRequest, ProjectTenantPayload,
+    MAX_POSTMORTEM_AWARENESS_BYTES, MAX_POSTMORTEM_STATE_VECTOR_BYTES, MAX_POSTMORTEM_UPDATE_BYTES,
+    POSTMORTEM_DOCUMENT_ROOM_TABLE, PROJECT_USAGE_ROOM_SUFFIX,
 };
 pub use server::{
     EngineTimings, PostmortemWriteBackTimings, RealtimeServer, RealtimeServerBuilder,

@@ -585,7 +585,7 @@ const LlmConnectPage: FunctionComponent<PageComponentProps> = (
           <div className="space-y-6">
             <Card
               title="Your AI provider accounts"
-              description="What each account used and what it cost, by day, model, project, key and person."
+              description="What each account used and what it cost, by day, model, project, key and person. A key and a click, no code. Usage arrives in Usage, under Provider accounts."
             >
               <div>
                 <LlmConnectionTiles
@@ -621,7 +621,7 @@ const LlmConnectPage: FunctionComponent<PageComponentProps> = (
           <div className="space-y-6">
             <Card
               title="Your company's AI tools"
-              description="What your people ask the AI tools your company pays for, as conversations by person. Only Project Owners and Project Admins can read them, unless you choose otherwise. No AI tool is read on this server yet."
+              description="What your people ask the AI tools your company pays for, as conversations by person. Only Project Owners and Project Admins can read them, unless you choose otherwise."
             >
               <div className="space-y-5">
                 <div>

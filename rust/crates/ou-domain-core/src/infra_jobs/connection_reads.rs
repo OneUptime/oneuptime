@@ -12,7 +12,7 @@ use crate::cloud_costs::accounts::{
 };
 use crate::cloud_costs::lane::{run_costs, CostLane};
 use crate::cloud_costs::records::ReadBudget;
-use crate::cloud_parity::normalize_cloud_provider;
+use crate::cloud_parity::{normalize_cloud_provider, read_cloud_added_metrics};
 use crate::cloud_reads::aws_read::{
     read_aws, AwsReadAsk, CloudReadResult, CLOUD_READ_MAX_DURATION, CLOUD_READ_MAX_REQUESTS,
 };
@@ -21,6 +21,7 @@ use crate::cloud_reads::gcp_read::{read_projects, GcpReadAsk};
 use crate::cloud_reads::lanes::{
     run_inventory, InventoryLaneOutcome, LaneAsk, CLOUD_READ_DEADLINE,
 };
+use crate::cloud_reads::readings;
 use crate::cloud_reads::resource_sync::{self, load_held, resource_budget_warning, SyncResult};
 use crate::cloud_savings::cloud::{CloudError, ConnectionSettings, FailureKind};
 use crate::cloud_savings::clouds::Clouds;
@@ -380,7 +381,8 @@ pub async fn read_single_cloud_connection(
 ) -> Result<bool, sqlx::Error> {
     let row = sqlx::query(
         r#"SELECT "_id", "projectId", "name", "provider", "config", "isEnabled",
-                  "secrets"::text AS "secretsText", "pullState", "lastPullResult"
+                  "secrets"::text AS "secretsText", "pullState", "lastPullResult",
+                  "addedMetrics"
            FROM "CloudConnection"
            WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
     )
@@ -722,6 +724,15 @@ async fn run_aws_read(
         .map_err(|error| store_failure("The connection's resources could not be read", error))?;
     let budget = ReadBudget::new(CLOUD_READ_MAX_REQUESTS, CLOUD_READ_MAX_DURATION);
     let state = pull_state_of(connection.row);
+    // What people added to the reads, beyond the key metrics.
+    let added_metrics = read_cloud_added_metrics(
+        connection
+            .row
+            .try_get::<Option<Value>, _>("addedMetrics")
+            .ok()
+            .flatten()
+            .as_ref(),
+    );
     let provider = normalize_cloud_provider(connection.provider);
     let read = if provider == Some("gcp") {
         read_projects(GcpReadAsk {
@@ -749,6 +760,7 @@ async fn run_aws_read(
             connection_id: &connection_key,
             now,
             budget: &budget,
+            added_metrics: &added_metrics,
         })
         .await?
     } else {
@@ -760,6 +772,7 @@ async fn run_aws_read(
             connection_id: &connection_key,
             now,
             budget: &budget,
+            added_metrics: &added_metrics,
         })
         .await?
     };
@@ -784,6 +797,16 @@ async fn run_aws_read(
             .await
             .map_err(|error| store_failure("The metrics could not be written", error))?;
     }
+    // What each resource's newest metrics say of it - its readings and the severity of what its
+    // rules find - once every resource of this read has its row. Never fails the read.
+    readings::write_from_payloads(
+        pool,
+        connection.project_id,
+        connection.connection_id,
+        &read.payloads,
+        now,
+    )
+    .await;
     Ok(AwsRead { read, synced })
 }
 

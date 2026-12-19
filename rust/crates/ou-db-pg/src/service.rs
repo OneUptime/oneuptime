@@ -1006,6 +1006,32 @@ pub trait AuditEmitter: Send + Sync {
     /// (`AuditLogService.recordSignInSettingsCleared`). Nowhere, unless an edition with an audit
     /// log says where.
     async fn record_sign_in_settings_cleared(&self, _events: &[SignInSettingsClearedAudit]) {}
+
+    /// Records an Update a write OneUptime made for a person round the database's hooks - a
+    /// merge of exceptions, written with raw SQL - once it has committed (Node's
+    /// `AuditLogService.recordUpdate`): each column `after` holds, from its value in `before` to
+    /// its value in `after`. The `include_columns` are recorded even where the model's audit
+    /// configuration leaves them out because only OneUptime writes them; every other column of
+    /// the model stays as it is configured. Never fails: an entry that cannot be written is
+    /// logged. An emitter that keeps no columns records the event alone.
+    async fn record_update(&self, update: AuditUpdate) {
+        self.emit_audit(update.event).await;
+    }
+}
+
+/// An Update a write round the database's hooks made, as [`AuditEmitter::record_update`] records
+/// it (Node's `recordUpdate` data).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AuditUpdate {
+    /// The record, who changed it, and how.
+    pub event: AuditEvent,
+    /// The columns it changed, as they were.
+    pub before: Map<String, Value>,
+    /// The same columns, as they are now.
+    pub after: Map<String, Value>,
+    /// The columns recorded even where the model's audit configuration leaves them out
+    /// (`includeColumns`).
+    pub include_columns: Vec<String>,
 }
 
 /// In-memory audit emitter useful for unit/integration tests.
@@ -1013,6 +1039,7 @@ pub trait AuditEmitter: Send + Sync {
 pub struct RecordingAuditEmitter {
     events: Mutex<Vec<AuditEvent>>,
     session_events: Mutex<Vec<SessionAuditEvent>>,
+    updates: Mutex<Vec<AuditUpdate>>,
 }
 
 impl RecordingAuditEmitter {
@@ -1025,6 +1052,11 @@ impl RecordingAuditEmitter {
     pub fn session_events(&self) -> Vec<SessionAuditEvent> {
         self.session_events.lock().clone()
     }
+
+    /// Returns a snapshot of every Update recorded with its columns.
+    pub fn updates(&self) -> Vec<AuditUpdate> {
+        self.updates.lock().clone()
+    }
 }
 
 #[async_trait]
@@ -1035,6 +1067,10 @@ impl AuditEmitter for RecordingAuditEmitter {
 
     async fn record_session_events(&self, events: Vec<SessionAuditEvent>) {
         self.session_events.lock().extend(events);
+    }
+
+    async fn record_update(&self, update: AuditUpdate) {
+        self.updates.lock().push(update);
     }
 }
 
@@ -1724,7 +1760,7 @@ impl sqlx::Encode<'_, sqlx::Postgres> for UntypedNull {
     }
 }
 
-fn bind_sqlx_params<'q>(
+pub(crate) fn bind_sqlx_params<'q>(
     mut q: sqlx::query::Query<'q, sqlx::Postgres, sqlx::postgres::PgArguments>,
     params: &'q [SqlParam],
 ) -> sqlx::query::Query<'q, sqlx::Postgres, sqlx::postgres::PgArguments> {
@@ -2646,6 +2682,8 @@ fn eval_scope_pred(state: &InMemoryState, row: &PgRow, pred: &ScopePredicate) ->
         // The rows in memory are not read as an AI run's rule reads them, in SQL: a rule on AI
         // runs keeps every row from the reader it narrows.
         ScopePredicate::AiRun(_) => false,
+        // Nor as a subject's readers' rule reads them: it keeps every row from the run.
+        ScopePredicate::ReadAudience(_) => false,
         ScopePredicate::Or(items) => items.iter().any(|p| eval_scope_pred(state, row, p)),
         ScopePredicate::And(items) => items.iter().all(|p| eval_scope_pred(state, row, p)),
     }
