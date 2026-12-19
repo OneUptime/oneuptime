@@ -2690,10 +2690,9 @@ pub mod notification {
 
     /// Those this release does not record yet: how long after their trigger or due time the
     /// pages went out, and some of the on-call work around them.
-    pub static NOT_RECORDED: [&Metric; 5] = [
+    pub static NOT_RECORDED: [&Metric; 4] = [
         &TIME_TO_SEND,
         &SEND_LAG,
-        &ON_CALL_SHIFT_REMINDERS,
         &ON_CALL_CALENDAR_RENDER_DURATION,
         &ON_CALL_CALENDAR_RENDER_EVENTS,
     ];
@@ -2722,6 +2721,50 @@ pub mod notification {
                 Self::AlertEpisode => "alert_episode",
             }
         }
+    }
+
+    /// How an on-call shift reminder or change notice went (`ShiftReminderOutcome`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum ShiftReminderOutcome {
+        Sent,
+        SkippedLate,
+        SkippedAlreadySent,
+        SkippedInFlight,
+        SkippedNoPolicy,
+        ClaimCollision,
+        ClaimRetry,
+        SendFailed,
+        MissingSettings,
+        CatchUpSent,
+        ReassignedSent,
+    }
+
+    impl ShiftReminderOutcome {
+        /// As `oneuptime.oncall_shift_reminder.outcome` says it.
+        pub const fn as_str(self) -> &'static str {
+            match self {
+                Self::Sent => "sent",
+                Self::SkippedLate => "skipped_late",
+                Self::SkippedAlreadySent => "skipped_already_sent",
+                Self::SkippedInFlight => "skipped_in_flight",
+                Self::SkippedNoPolicy => "skipped_no_policy",
+                Self::ClaimCollision => "claim_collision",
+                Self::ClaimRetry => "claim_retry",
+                Self::SendFailed => "send_failed",
+                Self::MissingSettings => "missing_settings",
+                Self::CatchUpSent => "catch_up_sent",
+                Self::ReassignedSent => "reassigned_sent",
+            }
+        }
+    }
+
+    /// Counts one on-call shift reminder or change notice by how it went
+    /// (`OnCallShiftReminderRunner.recordMetric`).
+    pub fn count_shift_reminder(outcome: ShiftReminderOutcome) {
+        ON_CALL_SHIFT_REMINDERS.add(
+            1.0,
+            &[("oneuptime.oncall_shift_reminder.outcome", outcome.as_str())],
+        );
     }
 
     /// Counts one on-call policy a new record was to page whose run could not be started, so it
@@ -3693,6 +3736,12 @@ mod tests {
         assert_eq!(
             notification::ON_CALL_POLICY_START_FAILURE_COUNT
                 .sum_of(&[("on_call.page.role", "responder")]),
+            1.0
+        );
+        notification::count_shift_reminder(notification::ShiftReminderOutcome::CatchUpSent);
+        assert_eq!(
+            notification::ON_CALL_SHIFT_REMINDERS
+                .sum_of(&[("oneuptime.oncall_shift_reminder.outcome", "catch_up_sent")]),
             1.0
         );
         notification::count_maintenance_state_change_failure(false);
