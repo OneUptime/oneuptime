@@ -1217,8 +1217,14 @@ mod tests {
                 "access-not-logged|aws|name:*-exports-*",
                 Some(("*-exports-*", "exports")),
             ),
-            ("access-not-logged|aws|name:acme-*", Some(("acme-*", "acme"))),
-            ("public-read|gcp|name:*_reports", Some(("*_reports", "reports"))),
+            (
+                "access-not-logged|aws|name:acme-*",
+                Some(("acme-*", "acme")),
+            ),
+            (
+                "public-read|gcp|name:*_reports",
+                Some(("*_reports", "reports")),
+            ),
             ("access-not-logged|aws|tag:module=static-site", None),
             ("access-not-logged|aws|stack:web", None),
             ("x|aws|name:*", None),
