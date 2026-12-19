@@ -28,5 +28,6 @@ pub mod migration_rules;
 pub mod names;
 pub mod patch;
 pub mod rules;
+pub mod section;
 pub mod telemetry_write_rules;
 pub mod words;

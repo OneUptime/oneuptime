@@ -672,7 +672,20 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         // DataSecurity exposure assessment mounted under /security-case/{caseId} (matching param name!)
         .route(
             "/security-case/{caseId}/exposure-assessment",
-            refusing(MethodFilter::POST, &EXPOSURE_ASSESSMENT),
+            post(crate::data_security::exposure::routes::read_assessment),
+        )
+        // A person starts it, and says where the people live and whose data it is.
+        .route(
+            "/security-case/{caseId}/exposure-assessment/assess",
+            post(crate::data_security::exposure::routes::assess_exposure),
+        )
+        .route(
+            "/security-case/{caseId}/exposure-assessment/people",
+            post(crate::data_security::exposure::routes::people_places),
+        )
+        .route(
+            "/security-case/{caseId}/exposure-assessment/held-for",
+            post(crate::data_security::exposure::routes::data_held_for),
         )
         .route(
             "/security-case/{caseId}/exposure-assessment/{action}",
@@ -819,26 +832,8 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
             "/data-observability/checks/apply",
             post(crate::data_observability::check_apply::post_check_apply),
         )
-        .route(
-            "/data-observability/bi-connections/{id}/{action}",
-            refusing_actions(MethodFilter::POST, &DO_BI_CONNECTION_ACTIONS),
-        )
-        .route(
-            "/data-observability/tables/lineage/answer",
-            refusing(MethodFilter::POST, &DO_READ_BY_KEY),
-        )
-        .route(
-            "/data-observability/tables/{action}",
-            refusing_actions(MethodFilter::POST, &DO_TABLE_ACTIONS),
-        )
-        .route(
-            "/data-observability/pipelines/lineage",
-            refusing(MethodFilter::POST, &DO_READ_BY_KEY),
-        )
-        .route(
-            "/data-observability/lineage/{action}",
-            refusing_actions(MethodFilter::POST, &DO_LINEAGE_ACTIONS),
-        )
+        .merge(crate::data_observability::bi::routes::routes())
+        .merge(crate::data_observability::lineage::routes::routes())
         .route(
             "/data-observability/{action}",
             refusing_actions(MethodFilter::POST, &DO_ACTIONS),
@@ -4145,19 +4140,7 @@ pub(crate) const DO_CONNECT: Unserved = Unserved::thrown(
 static DO_ACTIONS: [(&str, Unserved); 1] = [("watched-tables", DO_READ)];
 
 /// `/data-observability/alerts/:id/:action`.
-static DO_ALERT_ACTIONS: [(&str, Unserved); 2] =
-    [("explanation", DO_READ), ("lineage", DO_READ_BY_KEY)];
-
-/// `/data-observability/bi-connections/:id/:action`.
-static DO_BI_CONNECTION_ACTIONS: [(&str, Unserved); 2] =
-    [("sync", DO_CONNECT), ("refresh-alert", DO_OPERATE)];
-
-/// `/data-observability/tables/:action`.
-static DO_TABLE_ACTIONS: [(&str, Unserved); 1] = [("lineage", DO_READ_BY_KEY)];
-
-/// `/data-observability/lineage/:action`.
-static DO_LINEAGE_ACTIONS: [(&str, Unserved); 2] =
-    [("map", DO_READ_BY_KEY), ("expand", DO_READ_BY_KEY)];
+static DO_ALERT_ACTIONS: [(&str, Unserved); 1] = [("explanation", DO_READ)];
 
 // ---- Data Security ----------------------------------------------------------
 
@@ -4416,7 +4399,7 @@ static ISSUE_GROUP_ACTIONS: [(&str, Unserved); 2] = [
 ];
 
 /// `EXPOSURE_ASSESSMENT_READ_PERMISSIONS`: `/security-case/:id/exposure-assessment`.
-static EXPOSURE_ASSESSMENT: Unserved = data_security_route!(
+pub(crate) static EXPOSURE_ASSESSMENT: Unserved = data_security_route!(
     "ProjectOwner",
     "ProjectAdmin",
     "SecurityAdmin",
@@ -4426,7 +4409,7 @@ static EXPOSURE_ASSESSMENT: Unserved = data_security_route!(
 );
 
 /// `EXPOSURE_ASSESSMENT_CHANGE_PERMISSIONS`.
-const DS_ASSESS_EXPOSURE: Unserved = data_security_route!(
+pub(crate) const DS_ASSESS_EXPOSURE: Unserved = data_security_route!(
     "ProjectOwner",
     "ProjectAdmin",
     "SecurityAdmin",
@@ -4434,13 +4417,11 @@ const DS_ASSESS_EXPOSURE: Unserved = data_security_route!(
     "EditSecurityCase",
 );
 
-/// `/security-case/:id/exposure-assessment/:action`.
-static EXPOSURE_ASSESSMENT_ACTIONS: [(&str, Unserved); 6] = [
-    ("assess", DS_ASSESS_EXPOSURE),
+/// `/security-case/:id/exposure-assessment/:action`: the actions not served yet (`assess`,
+/// `people` and `held-for` are, on paths of their own).
+static EXPOSURE_ASSESSMENT_ACTIONS: [(&str, Unserved); 3] = [
     ("draft", DS_ASSESS_EXPOSURE),
     ("edit", DS_ASSESS_EXPOSURE),
-    ("people", DS_ASSESS_EXPOSURE),
-    ("held-for", DS_ASSESS_EXPOSURE),
     ("read-logs", DS_ASSESS_EXPOSURE),
 ];
 
