@@ -9,7 +9,8 @@
 //!   process-only `/status/live`).
 
 use crate::calendar_feed_cache::{
-    segments_key, CachedCalendarBody, CalendarFeedCache, FeedCacheKeys, SegmentsClaim,
+    maintenance_key, segments_key, CachedCalendarBody, CalendarFeedCache, FeedCacheKeys,
+    RenderClaim,
 };
 use crate::oncall_calendar_feed as oncall;
 use crate::state::{
@@ -724,16 +725,7 @@ async fn serve_public_ics_feed(
     }
 
     if kind == CalendarFeedKind::ScheduledMaintenanceProject {
-        return serve_maintenance_feed(
-            state,
-            &method,
-            headers,
-            &feed,
-            matched_previous,
-            &hash,
-            now,
-        )
-        .await;
+        return serve_maintenance_feed(state, &method, headers, &feed, matched_previous, now).await;
     }
     serve_on_call_feed(
         state,
@@ -748,14 +740,17 @@ async fn serve_public_ics_feed(
     .await
 }
 
-/// The rest of a scheduled maintenance feed's fetch, once its link is known.
+/// The rest of a scheduled maintenance feed's fetch, once its link is known: a calendar kept
+/// for the 300 s its `Cache-Control` promises, under the link, when its token was minted and
+/// the UTC day, with one render of a key shared by the requests that arrive while it runs
+/// (`MaintenanceCalendarFeedCache.getOrRender`). A render that fails is an error, as Node's
+/// was: nothing stale is served.
 async fn serve_maintenance_feed(
     state: &PlatformDomainState,
     method: &Method,
     headers: &RequestHeaders,
     feed: &CalendarFeedRecord,
     matched_previous: bool,
-    hash: &str,
     now: DateTime<Utc>,
 ) -> Response {
     let disposition = "inline; filename=\"oneuptime-maintenance.ics\"";
@@ -792,21 +787,53 @@ async fn serve_maintenance_feed(
         );
     }
 
-    let window = feed_window(feed, now);
-    let keys = FeedCacheKeys::new(
-        feed,
-        hash,
-        None,
-        window.past_days,
-        window.future_days,
-        &[],
-        now,
-    );
-
-    // Render concurrency cap (`RENDER_CONCURRENCY = 4`) + stale-while-error fallback
-    let Ok(_permit) = state.calendar_render_semaphore.try_acquire() else {
-        return stale_or_503(state, feed, &keys, disposition, is_head, headers, now).await;
+    let key = maintenance_key(feed, now);
+    let cache = &state.calendar_feed_cache;
+    let kept = match cache.maintenance_body(&key).await {
+        Some(kept) => kept,
+        None => match cache.claim_maintenance(&key) {
+            RenderClaim::Mine(ticket) => {
+                // Failing, the ticket is dropped unfinished: whoever waits is told so.
+                let made = match render_maintenance(state, feed, prod_id, now).await {
+                    Ok(made) => made,
+                    Err(err) => return err.into_response(),
+                };
+                cache.keep_maintenance_body(&key, &made).await;
+                ticket.finish(Some(&made));
+                made
+            }
+            RenderClaim::Theirs(working) => match CalendarFeedCache::joined(working).await {
+                Some(made) => made,
+                None => {
+                    return PlatformError::Internal(
+                        "The maintenance calendar could not be rendered.".to_string(),
+                    )
+                    .into_response()
+                }
+            },
+        },
     };
+    // Only a real, current, turned-on link's fetch is worth counting.
+    record_feed_fetch(state, feed, method, headers, now, false).await;
+    build_ics_http_response(
+        &kept.body,
+        &kept.etag,
+        kept.last_modified,
+        disposition,
+        None,
+        headers,
+        is_head,
+    )
+}
+
+/// A project's maintenance calendar, rendered now (`TeamMaintenanceCalendar.render`): its
+/// `Last-Modified` is when it was rendered.
+async fn render_maintenance(
+    state: &PlatformDomainState,
+    feed: &CalendarFeedRecord,
+    prod_id: &str,
+    now: DateTime<Utc>,
+) -> Result<CachedCalendarBody, PlatformError> {
     if feed.simulate_render_delay_ms > 0 {
         tokio::time::sleep(std::time::Duration::from_millis(
             feed.simulate_render_delay_ms,
@@ -814,12 +841,11 @@ async fn serve_maintenance_feed(
         .await;
     }
     if feed.simulate_render_error {
-        return stale_or_503(state, feed, &keys, disposition, is_head, headers, now).await;
+        return Err(PlatformError::Internal(
+            "The maintenance calendar could not be rendered.".to_string(),
+        ));
     }
-    // A store that cannot be read fails the render, as a render that throws does.
-    let Ok((events, truncated)) = maintenance_events(state, feed, now).await else {
-        return stale_or_503(state, feed, &keys, disposition, is_head, headers, now).await;
-    };
+    let (events, _) = maintenance_events(state, feed, now).await?;
     let meta = ICalendarMeta {
         product_id: prod_id.to_string(),
         name: Some(feed.calendar_name.clone()),
@@ -832,29 +858,14 @@ async fn serve_maintenance_feed(
         refresh_interval: Some(feed.refresh_interval.clone()),
         last_modified: Some(feed.last_modified),
     };
-    let Ok(body) = serialize_icalendar(&meta, &events) else {
-        return stale_or_503(state, feed, &keys, disposition, is_head, headers, now).await;
-    };
-    let rendered = CachedCalendarBody {
+    let body = serialize_icalendar(&meta, &events)
+        .map_err(|err| PlatformError::Internal(format!("{err}")))?;
+    Ok(CachedCalendarBody {
         etag: compute_strong_etag(&body),
         body,
-        last_modified: feed.last_modified,
-        truncated,
-    };
-    state
-        .calendar_feed_cache
-        .keep_last_good(&keys.last_good, &rendered)
-        .await;
-    record_fetch(state, feed, headers, now, truncated).await;
-    build_ics_http_response(
-        &rendered.body,
-        &rendered.etag,
-        rendered.last_modified,
-        disposition,
-        None,
-        headers,
-        is_head,
-    )
+        last_modified: now,
+        truncated: false,
+    })
 }
 
 /// What one fetch of an on-call feed is served (`FeedRenderOutcome`).
@@ -925,7 +936,7 @@ async fn serve_on_call_feed(
         .into_response();
     };
     if refusal.is_none() {
-        record_on_call_fetch(state, feed, method, headers, now, truncated || stale).await;
+        record_feed_fetch(state, feed, method, headers, now, truncated || stale).await;
     }
     build_ics_http_response(
         &kept.body,
@@ -1283,11 +1294,11 @@ async fn load_schedule_segments(
             continue;
         }
         match cache.claim_segments(&key) {
-            SegmentsClaim::Mine(render) => {
+            RenderClaim::Mine(render) => {
                 missing.push(schedule.clone());
                 mine.push((schedule.id.clone(), key, render));
             }
-            SegmentsClaim::Theirs(working) => joining.push((schedule.id.clone(), working)),
+            RenderClaim::Theirs(working) => joining.push((schedule.id.clone(), working)),
         }
     }
     if !missing.is_empty() {
@@ -1336,11 +1347,11 @@ async fn last_good_or_unavailable(
     }
 }
 
-/// What a served fetch of an on-call feed tells its settings (`recordFetch`): one more fetch,
+/// What a served fetch of a calendar feed tells its settings (`recordFetch`): one more fetch,
 /// when, the kind of calendar app (never the raw `User-Agent`), and whether what it was served
-/// left events out; written for a `GET` at most once in five minutes (`shouldRecordFetch`).
-/// The calendar is sent whether or not this could be written.
-async fn record_on_call_fetch(
+/// left events out (an on-call feed's alone); written for a `GET` at most once in five
+/// minutes (`shouldRecordFetch`). The calendar is sent whether or not this could be written.
+async fn record_feed_fetch(
     state: &PlatformDomainState,
     feed: &CalendarFeedRecord,
     method: &Method,
@@ -1362,29 +1373,6 @@ async fn record_on_call_fetch(
             .unwrap_or("Other")
             .to_string(),
     );
-    fetched.last_render_truncated = truncated;
-    if let Err(err) = state.store.record_calendar_feed_fetch(&fetched).await {
-        tracing::warn!(%err, feed_id = %feed.id, "could not record a calendar feed's fetch");
-    }
-}
-
-/// What a fetch that was served tells the feed's settings (`recordFetch`): one more fetch,
-/// when, by what, and whether what it was served left events out. The calendar is sent
-/// whether or not this could be written.
-async fn record_fetch(
-    state: &PlatformDomainState,
-    feed: &CalendarFeedRecord,
-    headers: &HeaderMap,
-    now: DateTime<Utc>,
-    truncated: bool,
-) {
-    let mut fetched = feed.clone();
-    fetched.fetch_count = fetched.fetch_count.saturating_add(1);
-    fetched.last_fetched_at = Some(now);
-    fetched.last_fetched_client = headers
-        .get(header::USER_AGENT)
-        .and_then(|v| v.to_str().ok())
-        .map(|ua| ua.chars().take(120).collect());
     fetched.last_render_truncated = truncated;
     if let Err(err) = state.store.record_calendar_feed_fetch(&fetched).await {
         tracing::warn!(%err, feed_id = %feed.id, "could not record a calendar feed's fetch");
@@ -1483,39 +1471,6 @@ fn send_empty_calendar(
         req_headers,
         is_head,
     )
-}
-
-/// A render that failed or found no slot: the last good body kept under the feed and the
-/// schedules it is rendered from now, flagged stale, else 503
-/// (`OnCallCalendarFeedRenderer.fallBackToLastGood`). A stale body served is a fetch all the
-/// same, recorded as shortened (`recordFetch`).
-async fn stale_or_503(
-    state: &PlatformDomainState,
-    feed: &CalendarFeedRecord,
-    keys: &FeedCacheKeys,
-    disposition: &'static str,
-    is_head: bool,
-    req_headers: &HeaderMap,
-    now: DateTime<Utc>,
-) -> Response {
-    if let Some(kept) = state.calendar_feed_cache.last_good(&keys.last_good).await {
-        record_fetch(state, feed, req_headers, now, true).await;
-        return build_ics_http_response(
-            &kept.body,
-            &kept.etag,
-            kept.last_modified,
-            disposition,
-            Some(STALE_WARNING_HEADER),
-            req_headers,
-            is_head,
-        );
-    }
-    PlatformError::ServiceUnavailable {
-        message: "The calendar feed cannot be rendered right now. Please try again later."
-            .to_string(),
-        retry_after_secs: Some(60),
-    }
-    .into_response()
 }
 
 /// How long a calendar may be kept by its client (`CALENDAR_RESPONSE_MAX_AGE_SECONDS`).

@@ -30,6 +30,11 @@
 //! its own feed and its project's. A schedule another fetch of this process is
 //! working out is waited for, not worked out again
 //! ([`CalendarFeedCache::claim_segments`]).
+//!
+//! A scheduled maintenance calendar is kept for its 300 s too, under its own
+//! namespace and Node's key (`MaintenanceCalendarFeedCache`,
+//! [`maintenance_key`]): the link, when its token was minted and the UTC day;
+//! one render of a key is shared by the requests that arrive while it runs.
 
 use crate::oncall_calendar_feed::{ScheduleSegments, SCHEDULE_CACHE_TTL};
 use crate::state::{CalendarFeedKind, CalendarFeedRecord, CalendarFeedSchedule};
@@ -47,6 +52,11 @@ use tokio::sync::watch;
 /// What every key is kept under in Valkey (`ON_CALL_CALENDAR_FEED_CACHE_NAMESPACE`,
 /// written `<namespace>-<key>` as `GlobalCache` writes it).
 pub const CALENDAR_FEED_CACHE_NAMESPACE: &str = "oncall-calendar";
+/// What a maintenance calendar is kept under (`MAINTENANCE_CALENDAR_CACHE_NAMESPACE`).
+pub const MAINTENANCE_CALENDAR_CACHE_NAMESPACE: &str = "maintenance-calendar";
+/// A maintenance calendar above this is served but not kept
+/// (`MAX_CACHED_MAINTENANCE_CALENDAR_BYTES`).
+pub const MAX_CACHED_MAINTENANCE_CALENDAR_BYTES: usize = 2 * 1024 * 1024;
 /// How long a rendered body is kept (`BODY_CACHE_TTL_SECONDS`): what `Cache-Control` promises.
 pub const BODY_CACHE_TTL: Duration = Duration::from_secs(300);
 /// How long the last body that rendered is kept (`LAST_GOOD_TTL_SECONDS`).
@@ -174,6 +184,18 @@ pub fn segments_key(
     )
 }
 
+/// What a maintenance calendar link's calendar is kept under (`getTeamCalendarCacheKey`):
+/// the link, when its token was minted (a regenerated link is a new key) and the UTC day
+/// (the window rolls daily). Never the token, nor its hash.
+pub fn maintenance_key(feed: &CalendarFeedRecord, now: DateTime<Utc>) -> String {
+    format!(
+        "team:{}:{}:{}",
+        feed.id,
+        feed.rotated_at.timestamp_millis(),
+        now.format("%Y-%m-%d")
+    )
+}
+
 /// `OnCallCalendarFeedRenderer.digestOf`: the hex characters of a key's parts.
 const KEY_DIGEST_CHARS: usize = 24;
 /// `OnCallCalendarFeedCache.digest`: the hex characters of a stored key.
@@ -185,51 +207,68 @@ fn digest(value: &str, chars: usize) -> String {
     hex
 }
 
-/// Where a schedule's shifts another fetch is working out stand: `None` while it works,
-/// then what it worked out, `None` in that when it failed.
-type SegmentsOutcome = Option<Option<ScheduleSegments>>;
+/// Where a render another fetch of this process is doing stands: `None` while it runs, then
+/// what it made, `None` in that when it failed.
+type Outcome<T> = Option<Option<T>>;
 
-/// The schedules this process is working out, by [`segments_key`].
-type InFlight = Arc<Mutex<HashMap<String, watch::Receiver<SegmentsOutcome>>>>;
+/// The renders this process is doing, by key (`inFlightRenders`, `inFlight`).
+type InFlight<T> = Arc<Mutex<HashMap<String, watch::Receiver<Outcome<T>>>>>;
 
-/// Who works a schedule's shifts out (`inFlightRenders`).
+/// Who does a render: this fetch, or another of this process already doing it.
 #[derive(Debug)]
-pub enum SegmentsClaim {
-    /// This fetch: it tells whoever waits with [`SegmentsRender::finish`].
-    Mine(SegmentsRender),
+pub enum RenderClaim<T> {
+    /// This fetch: it tells whoever waits with [`RenderTicket::finish`].
+    Mine(RenderTicket<T>),
     /// Another fetch of this process: wait for it with [`CalendarFeedCache::joined`].
-    Theirs(watch::Receiver<SegmentsOutcome>),
+    Theirs(watch::Receiver<Outcome<T>>),
 }
 
-/// A schedule this fetch works out. Dropped unfinished, whoever waits for it is told it
-/// failed.
+/// A render this fetch does. Dropped unfinished, whoever waits for it is told it failed.
 #[derive(Debug)]
-pub struct SegmentsRender {
+pub struct RenderTicket<T> {
     key: String,
-    sender: watch::Sender<SegmentsOutcome>,
-    in_flight: InFlight,
+    sender: watch::Sender<Outcome<T>>,
+    in_flight: InFlight<T>,
 }
 
-impl SegmentsRender {
-    /// Tells whoever waits what was worked out, `None` when it could not be.
-    pub fn finish(self, worked_out: Option<&ScheduleSegments>) {
-        self.sender.send_replace(Some(worked_out.cloned()));
+impl<T: Clone> RenderTicket<T> {
+    /// Tells whoever waits what was made, `None` when it could not be.
+    pub fn finish(self, made: Option<&T>) {
+        self.sender.send_replace(Some(made.cloned()));
     }
 }
 
-impl Drop for SegmentsRender {
+impl<T> Drop for RenderTicket<T> {
     fn drop(&mut self) {
         self.in_flight.lock().remove(&self.key);
     }
 }
 
-/// The feeds' bodies, last good bodies and schedules' shifts, in Valkey or in this process.
+/// Who does the render of `key`: this fetch, unless another of this process already is.
+fn claim<T>(in_flight: &InFlight<T>, key: &str) -> RenderClaim<T> {
+    let mut working = in_flight.lock();
+    if let Some(theirs) = working.get(key) {
+        return RenderClaim::Theirs(theirs.clone());
+    }
+    let (sender, receiver) = watch::channel(None);
+    working.insert(key.to_string(), receiver);
+    RenderClaim::Mine(RenderTicket {
+        key: key.to_string(),
+        sender,
+        in_flight: Arc::clone(in_flight),
+    })
+}
+
+/// The feeds' bodies, last good bodies and schedules' shifts, and the maintenance calendars,
+/// in Valkey or in this process.
 pub struct CalendarFeedCache {
     shared: Option<Arc<dyn CacheBackend>>,
     bodies: Mutex<MemoryStringStore>,
     last_good: Mutex<MemoryStringStore>,
     segments: Mutex<MemoryStringStore>,
-    in_flight: InFlight,
+    segments_in_flight: InFlight<ScheduleSegments>,
+    maintenance: Mutex<MemoryStringStore>,
+    maintenance_in_flight: InFlight<CachedCalendarBody>,
 }
 
 impl fmt::Debug for CalendarFeedCache {
@@ -254,7 +293,9 @@ impl CalendarFeedCache {
             bodies: Mutex::new(MemoryStringStore::new(MEMORY_MAX_ENTRIES, MEMORY_MAX_BYTES)),
             last_good: Mutex::new(MemoryStringStore::new(MEMORY_MAX_ENTRIES, MEMORY_MAX_BYTES)),
             segments: Mutex::new(MemoryStringStore::new(MEMORY_MAX_ENTRIES, MEMORY_MAX_BYTES)),
-            in_flight: Arc::new(Mutex::new(HashMap::new())),
+            segments_in_flight: Arc::new(Mutex::new(HashMap::new())),
+            maintenance: Mutex::new(MemoryStringStore::new(MEMORY_MAX_ENTRIES, MEMORY_MAX_BYTES)),
+            maintenance_in_flight: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -274,7 +315,10 @@ impl CalendarFeedCache {
 
     /// The body kept under `key`, if one is.
     pub async fn body(&self, key: &str) -> Option<CachedCalendarBody> {
-        parse(self.read(key, &self.bodies).await)
+        parse(
+            self.read(CALENDAR_FEED_CACHE_NAMESPACE, key, &self.bodies)
+                .await,
+        )
     }
 
     /// Keeps `value` under `key` for [`BODY_CACHE_TTL`]; one over
@@ -292,7 +336,10 @@ impl CalendarFeedCache {
 
     /// The last good body kept under `key`, if one is.
     pub async fn last_good(&self, key: &str) -> Option<CachedCalendarBody> {
-        parse(self.read(key, &self.last_good).await)
+        parse(
+            self.read(CALENDAR_FEED_CACHE_NAMESPACE, key, &self.last_good)
+                .await,
+        )
     }
 
     /// Keeps `value` as the last good body under `key` for [`LAST_GOOD_TTL`]; one over
@@ -310,7 +357,12 @@ impl CalendarFeedCache {
 
     /// One schedule's shifts kept under `key` ([`segments_key`]), if they are.
     pub async fn schedule_segments(&self, key: &str) -> Option<ScheduleSegments> {
-        serde_json::from_str(&self.read(key, &self.segments).await?).ok()
+        serde_json::from_str(
+            &self
+                .read(CALENDAR_FEED_CACHE_NAMESPACE, key, &self.segments)
+                .await?,
+        )
+        .ok()
     }
 
     /// Keeps one schedule's shifts under `key` for [`SCHEDULE_CACHE_TTL`]; over
@@ -326,29 +378,59 @@ impl CalendarFeedCache {
             );
             return false;
         }
-        self.write(key, serialized, SCHEDULE_CACHE_TTL, &self.segments)
-            .await;
+        self.write(
+            CALENDAR_FEED_CACHE_NAMESPACE,
+            key,
+            serialized,
+            SCHEDULE_CACHE_TTL,
+            &self.segments,
+        )
+        .await;
         true
     }
 
     /// Who works out the schedule kept under `key`: this fetch, unless another of this
     /// process already is.
-    pub fn claim_segments(&self, key: &str) -> SegmentsClaim {
-        let mut in_flight = self.in_flight.lock();
-        if let Some(working) = in_flight.get(key) {
-            return SegmentsClaim::Theirs(working.clone());
-        }
-        let (sender, receiver) = watch::channel(None);
-        in_flight.insert(key.to_string(), receiver);
-        SegmentsClaim::Mine(SegmentsRender {
-            key: key.to_string(),
-            sender,
-            in_flight: Arc::clone(&self.in_flight),
-        })
+    pub fn claim_segments(&self, key: &str) -> RenderClaim<ScheduleSegments> {
+        claim(&self.segments_in_flight, key)
     }
 
-    /// What the fetch working a schedule out worked out; `None` when it failed.
-    pub async fn joined(mut working: watch::Receiver<SegmentsOutcome>) -> Option<ScheduleSegments> {
+    /// The maintenance calendar kept under `key` ([`maintenance_key`]), if one is.
+    pub async fn maintenance_body(&self, key: &str) -> Option<CachedCalendarBody> {
+        parse(
+            self.read(MAINTENANCE_CALENDAR_CACHE_NAMESPACE, key, &self.maintenance)
+                .await,
+        )
+    }
+
+    /// Keeps a maintenance calendar under `key` for [`BODY_CACHE_TTL`], what its
+    /// `Cache-Control` promises; one over [`MAX_CACHED_MAINTENANCE_CALENDAR_BYTES`] is not kept.
+    pub async fn keep_maintenance_body(&self, key: &str, value: &CachedCalendarBody) -> bool {
+        if value.body.len() > MAX_CACHED_MAINTENANCE_CALENDAR_BYTES {
+            return false;
+        }
+        let Ok(serialized) = serde_json::to_string(value) else {
+            return false;
+        };
+        self.write(
+            MAINTENANCE_CALENDAR_CACHE_NAMESPACE,
+            key,
+            serialized,
+            BODY_CACHE_TTL,
+            &self.maintenance,
+        )
+        .await;
+        true
+    }
+
+    /// Who renders the maintenance calendar of `key`: this fetch, unless another of this
+    /// process already is.
+    pub fn claim_maintenance(&self, key: &str) -> RenderClaim<CachedCalendarBody> {
+        claim(&self.maintenance_in_flight, key)
+    }
+
+    /// What the fetch doing a render made; `None` when it failed.
+    pub async fn joined<T: Clone>(mut working: watch::Receiver<Outcome<T>>) -> Option<T> {
         match working.wait_for(Option::is_some).await {
             Ok(outcome) => outcome.clone().flatten(),
             Err(_) => None,
@@ -361,7 +443,9 @@ impl CalendarFeedCache {
         self.bodies.lock().clear();
         self.last_good.lock().clear();
         self.segments.lock().clear();
-        self.in_flight.lock().clear();
+        self.segments_in_flight.lock().clear();
+        self.maintenance.lock().clear();
+        self.maintenance_in_flight.lock().clear();
     }
 
     async fn keep(
@@ -384,13 +468,19 @@ impl CalendarFeedCache {
         let Ok(serialized) = serde_json::to_string(value) else {
             return false;
         };
-        self.write(key, serialized, ttl, memory).await;
+        self.write(CALENDAR_FEED_CACHE_NAMESPACE, key, serialized, ttl, memory)
+            .await;
         true
     }
 
-    async fn read(&self, key: &str, memory: &Mutex<MemoryStringStore>) -> Option<String> {
+    async fn read(
+        &self,
+        namespace: &str,
+        key: &str,
+        memory: &Mutex<MemoryStringStore>,
+    ) -> Option<String> {
         if let Some(shared) = &self.shared {
-            match shared.get(&namespaced(key)).await {
+            match shared.get(&format!("{namespace}-{key}")).await {
                 Ok(value) => return value,
                 // No key in the message: keys are digests of token hashes.
                 Err(err) => {
@@ -403,13 +493,17 @@ impl CalendarFeedCache {
 
     async fn write(
         &self,
+        namespace: &str,
         key: &str,
         value: String,
         ttl: Duration,
         memory: &Mutex<MemoryStringStore>,
     ) {
         if let Some(shared) = &self.shared {
-            match shared.set(&namespaced(key), value.clone(), ttl).await {
+            match shared
+                .set(&format!("{namespace}-{key}"), value.clone(), ttl)
+                .await
+            {
                 Ok(()) => return,
                 Err(err) => {
                     tracing::debug!(%err, "calendar feed cache write failed, keeping it in this process")
@@ -418,10 +512,6 @@ impl CalendarFeedCache {
         }
         memory.lock().set(key, value, ttl, Instant::now());
     }
-}
-
-fn namespaced(key: &str) -> String {
-    format!("{CALENDAR_FEED_CACHE_NAMESPACE}-{key}")
 }
 
 /// A corrupt or foreign entry is a miss, never an error (`deserializeBody`).
@@ -741,10 +831,10 @@ mod tests {
         assert_eq!(cache.schedule_segments("seg:b").await, None);
 
         // The first fetch works it out; the next waits and is handed what it worked out.
-        let SegmentsClaim::Mine(mine) = cache.claim_segments("seg:b") else {
+        let RenderClaim::Mine(mine) = cache.claim_segments("seg:b") else {
             return Err("nobody was working it out".to_string());
         };
-        let SegmentsClaim::Theirs(waiting) = cache.claim_segments("seg:b") else {
+        let RenderClaim::Theirs(waiting) = cache.claim_segments("seg:b") else {
             return Err("it is being worked out".to_string());
         };
         mine.finish(Some(&segments("b")));
@@ -753,10 +843,10 @@ mod tests {
             Some(segments("b"))
         );
         // Done: the next fetch works it out again, unless it was kept.
-        let SegmentsClaim::Mine(again) = cache.claim_segments("seg:b") else {
+        let RenderClaim::Mine(again) = cache.claim_segments("seg:b") else {
             return Err("nobody is working it out".to_string());
         };
-        let SegmentsClaim::Theirs(failing) = cache.claim_segments("seg:b") else {
+        let RenderClaim::Theirs(failing) = cache.claim_segments("seg:b") else {
             return Err("it is being worked out".to_string());
         };
         // A fetch that could not work it out tells whoever waits so.
@@ -764,6 +854,71 @@ mod tests {
         assert_eq!(CalendarFeedCache::joined(failing).await, None);
         cache.clear_in_process_state();
         assert_eq!(cache.schedule_segments("seg:a").await, None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_maintenance_calendar_is_kept_under_its_link_its_minting_and_the_day(
+    ) -> Result<(), String> {
+        let (Some(now), Some(minted)) = (
+            Utc.with_ymd_and_hms(2026, 3, 10, 12, 0, 0).single(),
+            Utc.with_ymd_and_hms(2026, 3, 1, 8, 30, 0).single(),
+        ) else {
+            return Err("dates".to_string());
+        };
+        let mut link = feed(CalendarFeedKind::ScheduledMaintenanceProject);
+        link.rotated_at = minted;
+        let key = maintenance_key(&link, now);
+        assert_eq!(
+            key,
+            format!("team:feed:{}:2026-03-10", minted.timestamp_millis())
+        );
+        // Later the same UTC day: the same key; the next day, or a regenerated link: another.
+        assert_eq!(
+            maintenance_key(&link, now + chrono::Duration::hours(11)),
+            key
+        );
+        assert_ne!(
+            maintenance_key(&link, now + chrono::Duration::hours(12)),
+            key
+        );
+        let mut regenerated = link.clone();
+        regenerated.rotated_at = now;
+        assert_ne!(maintenance_key(&regenerated, now), key);
+
+        // Kept under Node's namespace, where every process reads it.
+        let value = CachedCalendarBody {
+            body: "BEGIN:VCALENDAR".to_string(),
+            etag: "\"e\"".to_string(),
+            last_modified: now,
+            truncated: false,
+        };
+        let backend = Arc::new(ou_cache::LocalCacheBackend::new(16));
+        let cache = CalendarFeedCache::shared(backend.clone());
+        assert!(cache.keep_maintenance_body(&key, &value).await);
+        assert_eq!(cache.maintenance_body(&key).await, Some(value.clone()));
+        assert!(backend
+            .get(&format!("maintenance-calendar-{key}"))
+            .await
+            .ok()
+            .flatten()
+            .is_some());
+        // Too large to keep: served, not kept.
+        let large = CachedCalendarBody {
+            body: "x".repeat(MAX_CACHED_MAINTENANCE_CALENDAR_BYTES + 1),
+            ..value.clone()
+        };
+        assert!(!cache.keep_maintenance_body("team:large", &large).await);
+
+        // One render of a key at a time: the next request waits for it.
+        let RenderClaim::Mine(mine) = cache.claim_maintenance(&key) else {
+            return Err("nobody was rendering it".to_string());
+        };
+        let RenderClaim::Theirs(waiting) = cache.claim_maintenance(&key) else {
+            return Err("it is being rendered".to_string());
+        };
+        mine.finish(Some(&value));
+        assert_eq!(CalendarFeedCache::joined(waiting).await, Some(value));
         Ok(())
     }
 
