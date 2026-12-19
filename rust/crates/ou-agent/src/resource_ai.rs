@@ -3031,7 +3031,7 @@ async fn run_resource_ai_loop(
     ]);
     // What the executor sees of its resource: once before the agent registers, then every
     // minute on a task of its own, so no heartbeat and no command waits for a slow resource.
-    let prober = crate::posture::PostureProber::new(config.resource_type, &ctx.env);
+    let prober = crate::posture::PostureProber::new(&config, &ctx.env);
     prober.refresh().await;
     let mut posture_refresh = tokio::task::JoinSet::new();
     {
