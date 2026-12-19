@@ -4886,7 +4886,7 @@ clamav:
   extraVolumes: []
   extraVolumeMounts: []
 
-# Standalone offline SIP Voice Gateway (packages/SipVoiceGateway) for air-gapped
+# Standalone offline SIP Voice Gateway (rust/crates/ou-sip-gateway) for air-gapped
 # on-call phone calls over your local SIP PBX (Asterisk, FreePBX, Cisco CUCM,
 # Avaya, 3CX, FreeSWITCH) with offline Piper ONNX or eSpeak-NG speech synthesis.
 # Disabled by default.

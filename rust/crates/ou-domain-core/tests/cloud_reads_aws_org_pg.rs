@@ -7,7 +7,9 @@
 //! - each account's warnings say which account they are about;
 //! - the accounts are listed again only once a day, and the account read least recently goes
 //!   first;
-//! - an organization with more accounts than a connection reads is told so.
+//! - an organization with more accounts than a connection reads is told so;
+//! - its inventory lists each account through its own role too, least recently listed first,
+//!   and says nothing of an account whose role is not there yet.
 
 use async_trait::async_trait;
 use axum::body::Bytes;
@@ -278,14 +280,15 @@ async fn harness(pool: &PgPool) -> Result<Harness, AnyError> {
 }
 
 /// An organization's connection, with the read state it starts from: its costs read an hour
-/// ago, so only the resources and metrics are read.
+/// ago and its inventory listed now, so only the resources and metrics are read.
 async fn add_organization(
     pool: &PgPool,
     project_id: Uuid,
     now: DateTime<Utc>,
     state: Value,
 ) -> Result<Uuid, AnyError> {
-    let mut pull_state = json!({ "costsReadAt": iso(now - Duration::hours(1)), "costsVersion": 4 });
+    let mut pull_state = json!({ "costsReadAt": iso(now - Duration::hours(1)), "costsVersion": 4,
+                                 "inventoryListedAt": iso(now) });
     if let (Some(pull_state), Some(state)) = (pull_state.as_object_mut(), state.as_object()) {
         pull_state.extend(state.clone());
     }
@@ -534,4 +537,59 @@ fn a_member_is_read_through_the_role_of_the_same_name_in_it() {
         settings_for_account(&settings, "111111111111").config_text("roleArn"),
         "arn:aws-us-gov:iam::111111111111:role/path/OneUptimeReader"
     );
+}
+
+#[tokio::test]
+async fn an_organizations_accounts_are_each_inventoried_through_their_own_role() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let now = time("2026-12-18T10:07:30Z");
+    let harness = harness(&pool).await?;
+    // Its inventory is due.
+    let connection_id = add_organization(
+        &pool,
+        harness.project_id,
+        now,
+        json!({ "inventoryListedAt": null }),
+    )
+    .await?;
+    let ran = read_single_cloud_connection(
+        &pool,
+        connection_id,
+        SECRET,
+        None,
+        Some(&harness.reading),
+        now,
+    )
+    .await?;
+    assert!(ran);
+    let (last_error, summary, state) = read_back(&pool, connection_id).await?;
+    assert_eq!(last_error, None, "{summary}");
+    assert_eq!(state["inventoryListedAt"], json!(iso(now)), "{state}");
+    // Each account was listed (or tried) through its own role, and goes after the others
+    // next time.
+    for account in [MANAGEMENT, MEMBER, NOT_YET] {
+        assert_eq!(
+            state["accountStates"][account]["inventoryReadAt"],
+            json!(iso(now)),
+            "{state}"
+        );
+    }
+    // The inventory asked the role that is not there yet again, as Node's did, and says
+    // nothing of it: the read already did.
+    assert_eq!(
+        harness
+            .fake
+            .attempted
+            .lock()
+            .iter()
+            .filter(|role| **role == role_of(NOT_YET))
+            .count(),
+        2
+    );
+    let warnings = summary["warnings"].to_string();
+    assert!(
+        !warnings.contains("Could not list the resources of Sandbox"),
+        "{warnings}"
+    );
+    Ok(())
 }
