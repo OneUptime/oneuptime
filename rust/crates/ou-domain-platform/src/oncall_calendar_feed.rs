@@ -1261,3 +1261,299 @@ pub fn should_record_fetch(
 ) -> bool {
     is_get && last_fetched_at.is_none_or(|last| now - last >= BOOKKEEPING_INTERVAL)
 }
+
+// ============================================================================
+// /my-shifts (`readMyShiftsWindow`, `materializeUserShifts`, `MaterializedShiftUtil.toJSON`)
+// ============================================================================
+
+/// How many days `/my-shifts` answers from `from` when no `to` is given
+/// (`MY_SHIFTS_DEFAULT_DAYS`).
+pub const MY_SHIFTS_DEFAULT_DAYS: i64 = 30;
+
+/// The most days it answers at once (`MY_SHIFTS_MAX_DAYS`).
+pub const MY_SHIFTS_MAX_DAYS: i64 = 120;
+
+/// The window `/my-shifts` answers (`readMyShiftsWindow`): `from` (now when absent) to `to`
+/// ([`MY_SHIFTS_DEFAULT_DAYS`] after `from` when absent), each read as `OneUptimeDate`
+/// reads a date, then moved into the range a feed can reach, `max_past_days` before `now`
+/// to `max_future_days` after it, and cut to [`MY_SHIFTS_MAX_DAYS`]: never refused for
+/// being too wide or too far. A `to` no later than the `from` moved in is the default span
+/// from it. Refused in Node's words for a date it cannot read, or a `to` not after `from`.
+pub fn my_shifts_window(
+    from: Option<&str>,
+    to: Option<&str>,
+    now: DateTime<Utc>,
+    max_past_days: i64,
+    max_future_days: i64,
+) -> Result<(DateTime<Utc>, DateTime<Utc>), &'static str> {
+    let from = from.filter(|text| !text.trim().is_empty());
+    let to = to.filter(|text| !text.trim().is_empty());
+    let mut start = match from {
+        Some(text) => {
+            crate::service_map_details::read_moment(text).ok_or("from must be an ISO 8601 date.")?
+        }
+        None => now,
+    };
+    let mut end = match to {
+        Some(text) => {
+            crate::service_map_details::read_moment(text).ok_or("to must be an ISO 8601 date.")?
+        }
+        None => start + Duration::days(MY_SHIFTS_DEFAULT_DAYS),
+    };
+    if end <= start {
+        return Err("to must be after from.");
+    }
+    // The range a feed can reach: 240 days wide, so a window always fits in it.
+    let earliest_start = now - Duration::days(max_past_days);
+    let latest_end = now + Duration::days(max_future_days);
+    let latest_start = latest_end - Duration::days(1);
+    start = start.clamp(earliest_start, latest_start);
+    if end <= start {
+        end = start + Duration::days(MY_SHIFTS_DEFAULT_DAYS);
+    }
+    end = end
+        .min(start + Duration::days(MY_SHIFTS_MAX_DAYS))
+        .min(latest_end);
+    Ok((start, end))
+}
+
+/// The whole UTC days around `[from, to)` whose schedules' shifts `/my-shifts` reads
+/// (`materializeUserShifts`): a client asking from now every few minutes reads the same
+/// worked-out schedules as the feeds do.
+pub fn my_shifts_days(from: DateTime<Utc>, to: DateTime<Utc>) -> (DateTime<Utc>, DateTime<Utc>) {
+    let midnight = |at: DateTime<Utc>| at.date_naive().and_time(NaiveTime::MIN).and_utc();
+    let end_day = midnight(to);
+    let end = if to > end_day {
+        end_day + Duration::days(1)
+    } else {
+        end_day
+    };
+    (midnight(from), end)
+}
+
+/// A moment as JavaScript's `toISOString` writes it.
+pub fn iso_millis(at: DateTime<Utc>) -> String {
+    at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+/// A rule that pages a shift, as Node's JSON gives it (`MaterializedShiftPolicy`): a policy
+/// with no rule has the rule as `""`.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ShiftPolicyJson<'a> {
+    policy_id: String,
+    policy_name: &'a str,
+    rule_id: String,
+    rule_name: &'a str,
+    rule_order: i64,
+}
+
+impl<'a> ShiftPolicyJson<'a> {
+    fn of(policy: &'a ShiftPolicy) -> Self {
+        Self {
+            policy_id: policy.policy_id.to_string(),
+            policy_name: &policy.policy_name,
+            rule_id: policy
+                .rule_id
+                .map(|rule| rule.to_string())
+                .unwrap_or_default(),
+            rule_name: &policy.rule_name,
+            rule_order: policy.rule_order,
+        }
+    }
+}
+
+/// The policy a shift is a shift of only (`MaterializedShiftPolicyVariant`).
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ShiftVariantJson<'a> {
+    policy_id: String,
+    policy_name: &'a str,
+    global_user_id: &'a str,
+}
+
+/// Whom a shift's person covers for, as its content hash reads it: the policy as `null`
+/// when it is global, and `isSkip` only for a skip.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HashedOverride<'a> {
+    original_user_id: &'a str,
+    original_user_name: &'a str,
+    override_starts_at: String,
+    override_ends_at: String,
+    on_call_duty_policy_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "is_false")]
+    is_skip: bool,
+}
+
+/// What a shift's content hash is taken over, key by key in Node's order
+/// (`computeContentHash`).
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HashedShift<'a> {
+    schedule_id: String,
+    schedule_name: &'a str,
+    schedule_timezone: Option<&'a str>,
+    project_name: Option<&'a str>,
+    user_id: &'a str,
+    user_name: &'a str,
+    start: String,
+    end: String,
+    coverage_seconds: i64,
+    layer_id: Option<&'a str>,
+    layer_name: Option<&'a str>,
+    #[serde(rename = "override")]
+    override_of: Option<HashedOverride<'a>>,
+    policy_variant_of: Option<ShiftVariantJson<'a>>,
+    policies: Vec<ShiftPolicyJson<'a>>,
+}
+
+/// Whom a shift's person covers for, as `/my-shifts` gives it
+/// (`MaterializedShiftOverrideJson`): the policy only when the override is for one, and
+/// `isSkip` only for a skip.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ShiftOverrideJson<'a> {
+    original_user_id: &'a str,
+    original_user_name: &'a str,
+    override_starts_at: String,
+    override_ends_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    on_call_duty_policy_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "is_false")]
+    is_skip: bool,
+}
+
+/// One shift as `/my-shifts` answers it (`MaterializedShiftJson`).
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ShiftJson<'a> {
+    shift_key: String,
+    content_hash: String,
+    project_id: String,
+    schedule_id: String,
+    schedule_name: &'a str,
+    schedule_timezone: Option<&'a str>,
+    user_id: &'a str,
+    user_name: &'a str,
+    start: String,
+    end: String,
+    coverage_seconds: i64,
+    policies: Vec<ShiftPolicyJson<'a>>,
+    is_past: bool,
+    last_modified_at: String,
+    shift_config_version: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    project_name: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    layer_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    layer_name: Option<&'a str>,
+    #[serde(rename = "override", skip_serializing_if = "Option::is_none")]
+    override_of: Option<ShiftOverrideJson<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    policy_variant_of: Option<ShiftVariantJson<'a>>,
+}
+
+/// `${scheduleId}:${start in seconds}`, and `:${policy}` for a policy's own shift
+/// (`MaterializedShiftUtil.buildShiftKey`).
+pub fn shift_key(shift: &MaterializedShift) -> String {
+    let base = format!("{}:{}", shift.schedule_id, epoch_seconds(shift.start));
+    match &shift.policy_variant_of {
+        Some(variant) => format!("{base}:{}", variant.policy_id),
+        None => base,
+    }
+}
+
+/// How long a shift is on call, in whole seconds (`coverageSeconds`): its span, since a shift
+/// is one unbroken stretch once its seams are normalised.
+pub fn coverage_seconds(shift: &MaterializedShift) -> i64 {
+    let millis = (shift.end - shift.start).num_milliseconds();
+    // `Math.round`: halves up.
+    (millis + 500).div_euclid(1000)
+}
+
+fn variant_json(shift: &MaterializedShift) -> Option<ShiftVariantJson<'_>> {
+    shift
+        .policy_variant_of
+        .as_ref()
+        .map(|variant| ShiftVariantJson {
+            policy_id: variant.policy_id.to_string(),
+            policy_name: &variant.policy_name,
+            global_user_id: &variant.global_user_id,
+        })
+}
+
+/// The sha256 of what a subscriber sees of `shift`, as hex (`computeContentHash`): any change
+/// of its person, its end, its layer, its policies or whom it covers for changes it; its
+/// identity, version and last edit do not.
+pub fn content_hash(shift: &MaterializedShift, project_name: Option<&str>) -> String {
+    let hashed = HashedShift {
+        schedule_id: shift.schedule_id.to_string(),
+        schedule_name: &shift.schedule_name,
+        schedule_timezone: shift.schedule_timezone.as_deref(),
+        project_name,
+        user_id: &shift.user_id,
+        user_name: &shift.user_name,
+        start: iso_millis(shift.start),
+        end: iso_millis(shift.end),
+        coverage_seconds: coverage_seconds(shift),
+        layer_id: shift.layer_id.as_deref(),
+        layer_name: shift.layer_name.as_deref(),
+        override_of: shift.override_of.as_ref().map(|cover| HashedOverride {
+            original_user_id: &cover.original_user_id,
+            original_user_name: &cover.original_user_name,
+            override_starts_at: iso_millis(cover.override_starts_at),
+            override_ends_at: iso_millis(cover.override_ends_at),
+            on_call_duty_policy_id: cover.on_call_duty_policy_id.as_deref(),
+            is_skip: cover.is_skip,
+        }),
+        policy_variant_of: variant_json(shift),
+        policies: shift.policies.iter().map(ShiftPolicyJson::of).collect(),
+    };
+    let text = serde_json::to_string(&hashed).unwrap_or_default();
+    hex::encode(<sha2::Sha256 as sha2::Digest>::digest(text.as_bytes()))
+}
+
+/// `shift` as `/my-shifts` answers it (`MaterializedShiftUtil.toJSON`), named in its
+/// project's name when it has one, and past when it started before `now`.
+pub fn my_shift_json(
+    shift: &MaterializedShift,
+    project_name: Option<&str>,
+    now: DateTime<Utc>,
+) -> serde_json::Value {
+    let json = ShiftJson {
+        shift_key: shift_key(shift),
+        content_hash: content_hash(shift, project_name),
+        project_id: shift.project_id.to_string(),
+        schedule_id: shift.schedule_id.to_string(),
+        schedule_name: &shift.schedule_name,
+        schedule_timezone: shift.schedule_timezone.as_deref(),
+        user_id: &shift.user_id,
+        user_name: &shift.user_name,
+        start: iso_millis(shift.start),
+        end: iso_millis(shift.end),
+        coverage_seconds: coverage_seconds(shift),
+        policies: shift.policies.iter().map(ShiftPolicyJson::of).collect(),
+        is_past: shift.start < now,
+        last_modified_at: iso_millis(shift.last_modified_at),
+        shift_config_version: shift.shift_config_version,
+        project_name,
+        layer_id: shift.layer_id.as_deref(),
+        layer_name: shift.layer_name.as_deref(),
+        override_of: shift.override_of.as_ref().map(|cover| ShiftOverrideJson {
+            original_user_id: &cover.original_user_id,
+            original_user_name: &cover.original_user_name,
+            override_starts_at: iso_millis(cover.override_starts_at),
+            override_ends_at: iso_millis(cover.override_ends_at),
+            on_call_duty_policy_id: cover.on_call_duty_policy_id.as_deref(),
+            is_skip: cover.is_skip,
+        }),
+        policy_variant_of: variant_json(shift),
+    };
+    serde_json::to_value(&json).unwrap_or(serde_json::Value::Null)
+}

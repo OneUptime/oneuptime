@@ -342,8 +342,9 @@ async fn every_store_method_answers_from_the_run_store() -> TwinResult {
             .await?,
         None
     );
+    assert!(store.list_member_project_ids("u").await?.is_empty());
     assert!(store
-        .list_calendar_shifts("p", None, None)
+        .list_user_shift_schedules("u", &["p".to_string()], Utc::now(), Utc::now())
         .await?
         .is_empty());
     assert_eq!(store.find_short_link("s").await?, None);
@@ -747,7 +748,11 @@ async fn rows_the_store_writes_are_the_rows_node_reads() -> TestResult {
             .find_calendar_feed_by_scope(CalendarFeedKind::OnCallProject, &project, None, None)
             .await
             .err(),
-        store.list_calendar_shifts(&project, None, None).await.err(),
+        store.list_member_project_ids(&project).await.err(),
+        store
+            .list_user_shift_schedules(&project, &[project.clone()], Utc::now(), Utc::now())
+            .await
+            .err(),
         store.find_short_link("short123").await.err(),
     ];
     for (index, error) in lost.into_iter().enumerate() {
@@ -2287,9 +2292,9 @@ async fn pg_data_sources_and_dashboards_with_promql_and_assets() -> TestResult {
 
 /// Live PostgreSQL round-trip for ALL 4 CalendarFeedKinds (including verbatim
 /// encrypted_token storage without double-encryption, token rotation grace,
-/// TeamMember ownership check) and OnCallDutyPolicyTimeLog shifts.
+/// TeamMember ownership check), and the projects of a member who left.
 #[tokio::test]
-async fn pg_calendar_feeds_all_four_kinds_rotation_and_shifts() -> TestResult {
+async fn pg_calendar_feeds_all_four_kinds_rotation_and_leaving() -> TestResult {
     let Some((database, pool)) = database().await? else {
         return Ok(());
     };
@@ -2452,47 +2457,11 @@ async fn pg_calendar_feeds_all_four_kinds_rotation_and_shifts() -> TestResult {
         .ok_or("user feed after leave")?;
     assert!(!user_feed.owner_is_project_member);
 
-    // On-call shifts from OnCallDutyPolicyTimeLog ordered by startsAt ASC.
-    let shift1_start = at(13, 8)?;
-    let shift1_end = at(13, 16)?;
-    let shift2_start = at(14, 8)?;
-    for (start, end, info) in [
-        (shift2_start, None, Some("Ongoing shift")),
-        (shift1_start, Some(shift1_end), Some("Day shift")),
-    ] {
-        sqlx::query(
-            r#"INSERT INTO "OnCallDutyPolicyTimeLog" (
-                   "_id", "projectId", "onCallDutyPolicyScheduleId", "userId",
-                   "startsAt", "endsAt", "moreInfo",
-                   "version", "createdByActorType", "createdAt", "updatedAt"
-               ) VALUES ($1, $2, $3, $4, $5, $6, $7, 1, 'System', now(), now())"#,
-        )
-        .bind(Uuid::new_v4())
-        .bind(project)
-        .bind(schedule_id)
-        .bind(user_id)
-        .bind(start)
-        .bind(end)
-        .bind(info)
-        .execute(&pool)
-        .await?;
-    }
-
-    let shifts = store
-        .list_calendar_shifts(
-            &project.to_string(),
-            Some(&user_id.to_string()),
-            Some(&schedule_id.to_string()),
-        )
-        .await?;
-    assert_eq!(shifts.len(), 2);
-    assert_eq!(shifts[0].start, shift1_start);
-    assert_eq!(shifts[0].end, shift1_end);
-    assert_eq!(shifts[0].schedule_name, "Primary SRE");
-    assert_eq!(shifts[0].user_name, "Alice OnCall");
-    assert_eq!(shifts[0].description.as_deref(), Some("Day shift"));
-    assert_eq!(shifts[1].start, shift2_start);
-    assert!(shifts[1].end > shifts[1].start);
+    // A project they left is never among theirs (`getMemberProjectIds`).
+    assert!(store
+        .list_member_project_ids(&user_id.to_string())
+        .await?
+        .is_empty());
 
     pool.close().await;
     drop(database);
