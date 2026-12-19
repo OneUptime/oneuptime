@@ -123,7 +123,7 @@ pub fn cloud_resource_short_name(resource: &ParsedCloudResource) -> String {
     let last = resource
         .id
         .split(['/', ':'])
-        .last()
+        .next_back()
         .filter(|word| !word.is_empty())
         .unwrap_or(&resource.id);
     shown(last)
