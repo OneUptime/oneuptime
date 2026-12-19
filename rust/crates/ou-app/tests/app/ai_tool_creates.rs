@@ -2,13 +2,14 @@
 //! create their records through the app's own service, as Node's toolbox created them through
 //! each model's service: every hook of a create runs (#15341).
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::support::{composition, Services, TestResult};
 use ou_ai::agentic::ObservabilityToolExecutor;
 use ou_ai::toolbox::{PgClickHouseToolExecutor, ToolCallerContext, TOOL_CREATES_NOT_WIRED_MESSAGE};
 use ou_db_pg::metadata::find_table;
-use ou_db_pg::InteractionProps;
+use ou_db_pg::{InteractionProps, UserPermission, UserTenantAccessPermission};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -26,6 +27,19 @@ fn caller(project_id: Uuid, user_id: Uuid, allow_mutations: bool) -> ToolCallerC
         allowed_label_ids: Vec::new(),
         shared_report_of: None,
     }
+}
+
+/// The id a setup action's answer names after `marker`: `(id: <id>)` or `id=<id>`.
+fn id_after(text: &str, marker: &str) -> TestResult<Uuid> {
+    let start = text
+        .find(marker)
+        .ok_or_else(|| format!("no {marker:?} in {text}"))?
+        + marker.len();
+    let id: String = text[start..]
+        .chars()
+        .take_while(|c| c.is_ascii_hexdigit() || *c == '-')
+        .collect();
+    Ok(Uuid::parse_str(&id)?)
 }
 
 /// The id the tool's answer names under `key`.
@@ -84,8 +98,22 @@ async fn the_ai_setup_tools_create_through_the_service_so_every_create_hook_runs
             .ok_or("the project's id")?,
     )?;
     let project_text = project_id.to_string();
+    // The tools act for the signed-in person who asked, never as the server itself (#15444):
+    // the owner, in their project, holding what an owner holds.
+    let as_person = InteractionProps {
+        user_id: Some(owner.to_string()),
+        tenant_id: Some(project_text.clone()),
+        user_tenant_access_permission: HashMap::from([(
+            project_text.clone(),
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectOwner")],
+                is_sso_sign_in_awaited: false,
+            },
+        )]),
+        ..InteractionProps::default()
+    };
     let tools = PgClickHouseToolExecutor::new(pool.clone(), None, caller(project_id, owner, true))
-        .with_record_writer(Arc::clone(&service), as_owner.clone());
+        .with_record_writer(Arc::clone(&service), as_person.clone());
     let run = |tool: &'static str, args: Value| {
         let tools = tools.clone();
         let project_text = project_text.clone();
@@ -96,15 +124,15 @@ async fn the_ai_setup_tools_create_through_the_service_so_every_create_hook_runs
         }
     };
 
-    // A monitor: the project's operational status stamped by its create hook, which the
-    // tool's own insert left out of a NOT NULL column.
+    // A monitor (the kinds the action makes since #15444: ssl, port, ping, metric, log): its
+    // slug and its maker from the create hooks, and the project's operational status.
     let outcome = run(
         "set_up_monitor",
-        json!({ "name": "Checkout API", "kind": "API" }),
+        json!({ "kind": "ping", "name": "Checkout API", "address": "checkout.example.com" }),
     )
     .await?;
     assert!(outcome.success, "{outcome:?}");
-    let monitor = id_in(&outcome.text, "monitorId")?;
+    let monitor = id_after(&outcome.text, "(id: ")?;
     let row = sqlx::query(
         r#"SELECT m."name", m."monitorType", m."slug", m."createdByUserId", s."isOperationalState"
              FROM "Monitor" m JOIN "MonitorStatus" s ON s."_id" = m."currentMonitorStatusId"
@@ -114,7 +142,7 @@ async fn the_ai_setup_tools_create_through_the_service_so_every_create_hook_runs
     .fetch_one(&pool)
     .await?;
     assert_eq!(row.try_get::<String, _>("name")?, "Checkout API");
-    assert_eq!(row.try_get::<String, _>("monitorType")?, "API");
+    assert_eq!(row.try_get::<String, _>("monitorType")?, "Ping");
     assert!(!row.try_get::<String, _>("slug")?.is_empty());
     assert_eq!(
         row.try_get::<Option<Uuid>, _>("createdByUserId")?,
@@ -125,14 +153,19 @@ async fn the_ai_setup_tools_create_through_the_service_so_every_create_hook_runs
         Some(true)
     );
 
-    // An SLO: its create success seeds the three recommended burn rate rules.
+    // An SLO of that monitor's uptime: its create success seeds the three recommended burn
+    // rate rules.
     let outcome = run(
         "set_up_slo",
-        json!({ "name": "Checkout availability", "targetPercentage": 99.5 }),
+        json!({
+            "name": "Checkout availability",
+            "targetPercentage": 99.5,
+            "monitors": ["Checkout API"],
+        }),
     )
     .await?;
     assert!(outcome.success, "{outcome:?}");
-    let slo = id_in(&outcome.text, "sloId")?;
+    let slo = id_after(&outcome.text, "(id: ")?;
     assert_eq!(
         count(
             &pool,
@@ -144,10 +177,15 @@ async fn the_ai_setup_tools_create_through_the_service_so_every_create_hook_runs
         3
     );
 
-    // A status page: its create hook fills the theme and visual theme a new page starts with.
-    let outcome = run("publish_status_page", json!({ "name": "Checkout status" })).await?;
+    // A status page of that monitor: its create hook fills the theme and visual theme a new
+    // page starts with.
+    let outcome = run(
+        "publish_status_page",
+        json!({ "name": "Checkout status", "monitors": ["Checkout API"] }),
+    )
+    .await?;
     assert!(outcome.success, "{outcome:?}");
-    let page = id_in(&outcome.text, "statusPageId")?;
+    let page = id_after(&outcome.text, "id=")?;
     let row = sqlx::query(
         r#"SELECT "theme", "visualTheme", "createdByUserId" FROM "StatusPage" WHERE "_id" = $1"#,
     )
@@ -186,7 +224,7 @@ async fn the_ai_setup_tools_create_through_the_service_so_every_create_hook_runs
     // tool says so.
     let read_only =
         PgClickHouseToolExecutor::new(pool.clone(), None, caller(project_id, owner, false))
-            .with_record_writer(Arc::clone(&service), as_owner.clone());
+            .with_record_writer(Arc::clone(&service), as_person.clone());
     let refused = read_only
         .execute_observability_tool(
             &project_text,
