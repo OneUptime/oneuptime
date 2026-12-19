@@ -70250,10 +70250,10 @@
   "Sent Once Key": "Nyckel för engångsutskick",
   "Sent To": "Skickat till",
   "The emails an enterprise license's customer was sent, and what they did on their license page.": "E-postmeddelandena som kunden för en Enterprise-licens fick och vad kunden gjorde på licenssidan.",
-  "This server does not read company AI tools yet, so no conversation arrives from these tools.": "Den här servern läser inte företagets AI-verktyg ännu, så inga konversationer kommer in från de här verktygen.",
+  "This server reads Claude Enterprise so far; no conversation arrives yet from Microsoft 365 Copilot.": "Den här servern läser hittills Claude Enterprise; från Microsoft 365 Copilot kommer inga konversationer in ännu.",
   "This server reads OpenAI, Anthropic, Azure OpenAI, Google Vertex AI and Amazon Bedrock accounts so far; no usage or cost arrives yet from the others.": "Den här servern läser hittills konton hos OpenAI, Anthropic, Azure OpenAI, Google Vertex AI och Amazon Bedrock; från de andra kommer varken användning eller kostnad in ännu.",
-  "What your people ask the AI tools your company pays for, as conversations by person. Only Project Owners and Project Admins can read them, unless you choose otherwise. No AI tool is read on this server yet.": "Vad dina medarbetare frågar de AI-verktyg som ditt företag betalar för, som konversationer per person. Endast Projektägare och Projektadministratörer kan läsa dem, om du inte väljer något annat. Den här servern läser inga AI-verktyg ännu.",
-  "So far this server looks only for new and rising exceptions and error log spikes, not yet for slowdowns, regressions, drift or other problems.": "Hittills letar den här servern bara efter nya och ökande undantag och toppar i felloggar, ännu inte efter fördröjningar, regressioner, avvikelser eller andra problem.",
+  "What your people ask the AI tools your company pays for, as conversations by person. Only Project Owners and Project Admins can read them, unless you choose otherwise.": "Vad dina medarbetare frågar de AI-verktyg som ditt företag betalar för, som konversationer per person. Endast Projektägare och Projektadministratörer kan läsa dem, om du inte väljer något annat.",
+  "So far this server looks only for new and rising exceptions, error log spikes, slowdowns and drift, not yet for regressions or other problems.": "Hittills letar den här servern bara efter nya och ökande undantag, toppar i felloggar, fördröjningar och avvikelser, ännu inte efter regressioner eller andra problem.",
   "Blocked Email Domains": "Blockerade e-postdomäner",
   "What each account used and what it cost, by day, model, project, key and person.": "Vad varje konto använde och vad det kostade, per dag, modell, projekt, nyckel och person."
 }

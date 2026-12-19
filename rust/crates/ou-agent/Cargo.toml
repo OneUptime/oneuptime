@@ -48,12 +48,18 @@ rustls-pki-types.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+# The Database AI agent's PostgreSQL and MySQL/MariaDB connections (database_ai::drivers), as the
+# Data Observability reader beside it makes them.
+sqlx = { workspace = true, features = ["mysql"] }
 thiserror.workspace = true
 tokio.workspace = true
 tokio-rustls.workspace = true
 tracing.workspace = true
 url.workspace = true
 uuid.workspace = true
+# The certificates a Database AI agent's Redis or MongoDB connection trusts when no CA file is
+# given (database_ai::net): Mozilla's, as Node's bundle.
+webpki-roots.workspace = true
 # What a Xen Orchestra certificate names and when it is valid (xcp_ng_ai::transport).
 x509-parser.workspace = true
 
@@ -63,6 +69,8 @@ x509-parser.workspace = true
 rustix = { workspace = true, features = ["process"] }
 
 [dev-dependencies]
+# The test PostgreSQL and Valkey the Database AI agent's diagnostics run against.
+ou-testkit.workspace = true
 # Xen Orchestra's certificates in the XCP-ng transport's tests.
 rcgen.workspace = true
 tempfile.workspace = true

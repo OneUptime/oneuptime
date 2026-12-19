@@ -8,7 +8,8 @@
 //!   (`DeployRegressionResponder`); this server cannot, so it refuses and changes nothing.
 //! - `POST /llm-observability-connection/test` (`LlmObservabilityConnectionAPI`): a test of an
 //!   OpenAI or Anthropic organization's admin key, an Azure subscription's app registration, a
-//!   Google Cloud project's service account or an AWS access key, reads its last days of usage
+//!   Google Cloud project's service account or an AWS access key reads its last days of usage,
+//!   and one of a Claude Enterprise compliance access key counts its last days of chats
 //!   ([`crate::llm_connections`]); a test of another provider is refused, naming it.
 //! - `POST /llm-observability-connection/{id}/read-now`: a read of the connection is queued now
 //!   ([`crate::llm_connections::read`]), after the caller is checked as Node checks them.
@@ -912,9 +913,11 @@ async fn read_stored_connection(
     })
 }
 
-/// `POST /llm-observability-connection/test`: no AI provider connector runs on this server, so
-/// after the caller is checked the test is refused (`400`) with what is missing. Nothing is
-/// read, imported or stored.
+/// `POST /llm-observability-connection/test`: after the caller is checked, a small real read of
+/// the connection's provider with the settings the form sent, or a saved connection's merged over
+/// them ([`test_connection`]), answered as the `LlmConnectionTestResult` the Connect page reads.
+/// A provider whose connector is not ported is refused (`400`), naming it. Nothing is imported or
+/// stored.
 pub(crate) async fn llm_observability_connection_test(
     State(state): State<Arc<AiState>>,
     headers: HeaderMap,

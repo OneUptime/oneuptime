@@ -4,6 +4,7 @@
 //! `ExceptionItemV3`, `SecurityAddressVaultV1`, `SecurityUserVaultV1`,
 //! `ScrubRuleValueCountV1`).
 
+use crate::exception::is_reported_exception_event;
 use base64::alphabet;
 use base64::engine::general_purpose::{
     GeneralPurpose, GeneralPurposeConfig, STANDARD as BASE64_STD,
@@ -4227,7 +4228,6 @@ pub fn span_to_row(
     let is_root_span = effective_parent_span_id.is_none();
     let kind_str = span_kind_to_str(sp.kind);
     let is_entry_span = compute_is_entry_span(is_root_span, Some(kind_str));
-    let has_exception = sp.events.iter().any(|ev| ev.name == "exception");
     let duration_unix_nano = sp
         .end_time_unix_nano
         .saturating_sub(sp.start_time_unix_nano);
@@ -4249,6 +4249,9 @@ pub fn span_to_row(
             })
         })
         .collect();
+    // An exception its emitter declared no defect (`error.class`) is none (Node's
+    // `getSpanEvents`): the span files no Issue for it, and drop filters read it so.
+    let has_exception = events.iter().any(is_reported_exception_event);
 
     let links: Vec<JsonValue> = sp
         .links
