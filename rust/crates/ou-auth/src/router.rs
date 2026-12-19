@@ -7026,8 +7026,11 @@ async fn sign_in_with_project_oidc(
     );
     let outcome = exchange_oidc_code(state, scope, &provider, &cb, query, stored).await?;
     let project = Uuid::parse_str(project_id).ok();
-    let sign_in =
-        AttemptedSignIn::through(SignInMethod::OpenIdConnect, Some(&provider.name), project);
+    let sign_in = AttemptedSignIn::through(
+        SignInMethod::OpenIdConnect,
+        Some(provider.name.as_str()),
+        project,
+    );
     let refused =
         refuse_unverified_address(state, &outcome, stored.is_mobile, sign_in, &meta.origin);
     if let Some(refused) = refused.await {
@@ -7221,7 +7224,11 @@ async fn sign_in_with_global_oidc(
             return send_back_to_app_or(is_mobile, for_the_app, refusal);
         }
     };
-    let sign_in = AttemptedSignIn::through(SignInMethod::OpenIdConnect, Some(&provider.name), None);
+    let sign_in = AttemptedSignIn::through(
+        SignInMethod::OpenIdConnect,
+        Some(provider.name.as_str()),
+        None,
+    );
     let refused = refuse_unverified_address(state, &outcome, is_mobile, sign_in, &meta.origin);
     if let Some(refused) = refused.await {
         return refused;
