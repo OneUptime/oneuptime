@@ -7,9 +7,11 @@ mod common;
 
 mod ai_proposals;
 mod alerts;
+mod bi;
 mod checks_and_badges;
 mod circuit_breaker;
 mod data_security;
+mod lineage;
 mod pages;
 mod products;
 mod reconciliations;

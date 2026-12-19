@@ -13,6 +13,9 @@ use uuid::Uuid;
 
 use crate::email_log::clip_text;
 use crate::email_templates::EmailEnvelope;
+/// The category (`RollupCategory`'s stored value) an email of a
+/// `UserNotificationSetting.eventType` rolls up in, from Node's table.
+pub use crate::rollup_category::rollup_category_for_event;
 use crate::router::alt_callbacks::{
     parse_telephony_provider_kind, project_call_sms_config_to_alternative_config,
 };
@@ -989,57 +992,6 @@ const KNOWN_ROLLUP_LINK_VARS: [&str; 15] = [
     "deviceViewLink",
     "onCallPolicyViewLink",
 ];
-
-/// Maps a `UserNotificationSetting.eventType` string to its canonical `RollupCategory`
-/// storage slug (`NotificationEmailRollupCategory.ts`).
-pub fn rollup_category_for_event(event_type: &str) -> &'static str {
-    let lower = event_type.to_ascii_lowercase();
-    if lower.contains("incident episode") {
-        "incident-episodes"
-    } else if lower.contains("alert episode") {
-        "alert-episodes"
-    } else if lower.contains("incident") {
-        "incidents"
-    } else if lower.contains("alert") {
-        "alerts"
-    } else if lower.contains("monitor") {
-        "monitors"
-    } else if lower.contains("hunt") {
-        // Before "event": a hunt finds security events.
-        "security-hunts"
-    } else if lower.contains("scheduled maintenance") || lower.contains("event") {
-        "scheduled-maintenance"
-    } else if lower.contains("status page") {
-        "status-pages"
-    } else if lower.contains("probe") {
-        "probes"
-    } else if lower.contains("ai agent") {
-        "ai-agents"
-    } else if lower.contains("slo") {
-        "slos"
-    } else if lower.contains("exception") {
-        "exceptions"
-    } else if lower.contains("table") || lower.contains("pipeline") || lower.contains("data store")
-    {
-        "data-observability"
-    } else if lower.contains("incoming call") {
-        "incoming-calls"
-    } else if lower.contains("security case") {
-        "security-cases"
-    } else if lower.contains("on-call") || lower.contains("roster") || lower.contains("shift") {
-        "on-call"
-    } else if lower.contains("dashboard")
-        || lower.contains("workflow")
-        || lower.contains("runbook")
-        || lower.contains("runner")
-    {
-        "dashboards-and-automation"
-    } else if lower.contains("service or infrastructure") {
-        "services-and-infrastructure"
-    } else {
-        "other"
-    }
-}
 
 /// Extracts the primary absolute HTTP(S) deep link from an email template's vars map.
 pub fn extract_rollup_view_link(vars: &Map<String, Value>) -> Option<String> {
