@@ -70253,7 +70253,6 @@
   "Read every 15 minutes. Each answer arrives as an AI call of the person who asked, in Conversations.": "Elke 15 minuten gelezen. Elk antwoord komt binnen als AI-aanroep van de persoon die het vroeg, in Gesprekken.",
   "Read every 15 minutes, Cursor every hour. Usage and cost arrive in Usage, under Provider accounts, and a budget can count them.": "Elke 15 minuten gelezen, Cursor elk uur. Gebruik en kosten komen in Gebruik, onder Provideraccounts, en een budget kan ze tellen.",
   "What your people ask the AI tools your company pays for, as conversations by person. Only Project Owners and Project Admins can read them, unless you choose otherwise.": "Wat je mensen de AI-tools vragen waarvoor je bedrijf betaalt, als gesprekken per persoon. Alleen Projecteigenaren en Projectbeheerders kunnen ze lezen, tenzij je anders kiest.",
-  "This server does not look yet for feature flag regressions.": "Deze server zoekt nog niet naar regressies door functievlaggen.",
   "Blocked Email Domains": "Geblokkeerde e-maildomeinen",
   "What each account used and what it cost, by day, model, project, key and person. A key and a click, no code. Usage arrives in Usage, under Provider accounts.": "Wat elk account gebruikte en kostte, per dag, model, project, sleutel en persoon. Een sleutel en een klik, geen code. Gebruik komt in Gebruik, onder Provideraccounts."
 }

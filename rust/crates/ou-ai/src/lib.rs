@@ -15,6 +15,9 @@
 //!   model is given, each a note saying what it was, and a field held to its length.
 //! - `external_mcp_tools`: an external MCP server's tools as its row keeps them, and whether
 //!   OneUptime AI calls one without asking (Node's `ExternalMcpServerTool`).
+//! - `feature_flags`: OpenTelemetry `feature_flag.*` cohorts - each flag's variants of each
+//!   service compared from a window of telemetry (Node's `FeatureFlagCohortAnalyzer`), for the
+//!   MCP tool and AI Insights alike.
 //! - `auto_remediation`: what follows a fix OneUptime AI proposes or makes, worked every minute by
 //!   the background jobs: a fix its run left undone is settled, saying why.
 //! - `adaptive_autonomy`: how much OneUptime AI may do without asking, as its record earns it: a
@@ -69,6 +72,7 @@ pub mod daily_usage;
 pub(crate) mod evidence_for_viewer;
 pub mod external_mcp;
 pub mod external_mcp_tools;
+pub mod feature_flags;
 pub mod fix_rules;
 pub mod governance;
 pub mod hooks;
@@ -248,8 +252,8 @@ pub use pipelines::{
     build_app_pipelines_router, AiState, AutoMergeDecision, AutoMergeEligibilityGate,
     ClosedLoopEventNotification, ClosedLoopEventPublisher, CodeFixTaskRecord, ConfidenceLevel,
     ConfidenceSignal, GlobalLlmEntry, InvestigationRecord, InvestigationSubjectLock,
-    InvestigationTldr, LiveAiBillingCharger, OpenPullRequestCap, RemediationHandoff,
-    RemediationHandoffState, SecurityCaseAiRecord,
+    InvestigationTldr, LiveAiBillingCharger, OpenPullRequestCap, OpenPullRequestCapDecision,
+    RemediationHandoff, RemediationHandoffState, SecurityCaseAiRecord,
 };
 pub use project_llm_backend::{ProjectLlmBackend, ProjectLlmCallContext};
 pub use redaction::{RedactionOptions, RedactionResult, ToolResultSerializer};

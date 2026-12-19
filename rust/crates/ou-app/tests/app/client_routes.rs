@@ -60,9 +60,6 @@ const INGRESS: &str = include_str!("../../../../../packages/Nginx/default.conf.t
 // One route a line: the list shrinks a line at a time.
 #[rustfmt::skip]
 const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
-    // #14464: the Code product.
-    ("POST", "/api/code-task/review-again/{}", "#14464"),
-    ("POST", "/api/code-task/review-pull-request/{}", "#14464"),
     // #14511: the Security product's routes that refuse (ou_app::not_ported).
     ("POST", "/api/detection-rule/draft-with-ai", "#14511"),
     ("POST", "/api/detection-rule/retrohunt", "#14511"),
