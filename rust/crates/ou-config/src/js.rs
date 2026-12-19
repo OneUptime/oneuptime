@@ -1,6 +1,7 @@
 //! Strings as JavaScript reads them, for values the Node release reads:
-//! what `String.prototype.trim` takes away, and lengths and cuts in UTF-16
-//! code units, which `length` and `substring` count.
+//! what `String.prototype.trim` takes away, lengths and cuts in UTF-16
+//! code units, which `length` and `substring` count, and numbers as
+//! `Number(text)` reads them and `String(number)` writes them.
 
 /// Whether `ch` is white space to JavaScript: what `trim` takes away, and
 /// what `\s` matches in a regular expression.
@@ -47,52 +48,141 @@ pub fn substring(text: &str, max: usize) -> String {
     text.to_string()
 }
 
-/// `Number(text)`, as JavaScript reads a text: a decimal written as JavaScript writes one (`1.5`,
-/// `.25`, `5.`, `1e3`, `-0`), a whole number in hexadecimal, octal or binary (`0x1f`), and
-/// `Infinity`, each with white space around it; `0` for nothing at all, `NaN` for anything else
-/// (`15m`, `1e`, `inf`).
+/// JavaScript's `Number(text)`: the text without its surrounding white
+/// space read as a decimal (`1e3`, `.5`, `-2`), `Infinity`, or an unsigned
+/// `0x` / `0o` / `0b` literal; empty text is `0`, anything else `NaN`.
 pub fn number(text: &str) -> f64 {
     let text = trim(text);
     if text.is_empty() {
         return 0.0;
     }
-    match text {
-        "Infinity" | "+Infinity" => return f64::INFINITY,
-        "-Infinity" => return f64::NEG_INFINITY,
-        _ => {}
+    if let Some(value) = radix_literal(text) {
+        return value;
     }
-    for (prefix, radix) in [
-        ("0x", 16),
-        ("0X", 16),
-        ("0o", 8),
-        ("0O", 8),
-        ("0b", 2),
-        ("0B", 2),
-    ] {
-        if let Some(digits) = text.strip_prefix(prefix) {
-            return u64::from_str_radix(digits, radix).map_or(f64::NAN, |whole| whole as f64);
-        }
+    let (sign, unsigned) = match text.as_bytes().first() {
+        Some(b'-') => (-1.0, &text[1..]),
+        Some(b'+') => (1.0, &text[1..]),
+        _ => (1.0, text),
+    };
+    if unsigned == "Infinity" {
+        return sign * f64::INFINITY;
     }
-    let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
-    let (mantissa, exponent) = match unsigned.find(['e', 'E']) {
-        Some(at) => (&unsigned[..at], Some(&unsigned[at + 1..])),
-        None => (unsigned, None),
-    };
-    let is_digits = |part: &str| part.bytes().all(|b| b.is_ascii_digit());
-    let is_mantissa = match mantissa.split_once('.') {
-        Some((whole, fraction)) => {
-            (!whole.is_empty() || !fraction.is_empty()) && is_digits(whole) && is_digits(fraction)
-        }
-        None => !mantissa.is_empty() && is_digits(mantissa),
-    };
-    let is_exponent = exponent.is_none_or(|exponent| {
-        let digits = exponent.strip_prefix(['+', '-']).unwrap_or(exponent);
-        !digits.is_empty() && is_digits(digits)
-    });
-    if !is_mantissa || !is_exponent {
+    if !is_decimal_literal(unsigned) {
         return f64::NAN;
     }
-    text.parse::<f64>().unwrap_or(f64::NAN)
+    unsigned
+        .parse::<f64>()
+        .map(|value| sign * value)
+        .unwrap_or(f64::NAN)
+}
+
+/// `0x1f`, `0o17`, `0b101`: `None` when the text is not one, and `NaN` when
+/// it starts like one but has a digit its base does not.
+fn radix_literal(text: &str) -> Option<f64> {
+    let bytes = text.as_bytes();
+    if bytes.len() < 2 || bytes[0] != b'0' {
+        return None;
+    }
+    let radix = match bytes[1] {
+        b'x' | b'X' => 16,
+        b'o' | b'O' => 8,
+        b'b' | b'B' => 2,
+        _ => return None,
+    };
+    let digits = &text[2..];
+    if digits.is_empty() {
+        return Some(f64::NAN);
+    }
+    let mut value = 0.0f64;
+    for ch in digits.chars() {
+        match ch.to_digit(radix) {
+            Some(digit) => value = value * f64::from(radix) + f64::from(digit),
+            None => return Some(f64::NAN),
+        }
+    }
+    Some(value)
+}
+
+/// `StrUnsignedDecimalLiteral`: digits with an optional fraction (at least
+/// one digit in all), then an optional exponent.
+fn is_decimal_literal(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut index = 0;
+    let mut digits = 0;
+    while index < bytes.len() && bytes[index].is_ascii_digit() {
+        index += 1;
+        digits += 1;
+    }
+    if index < bytes.len() && bytes[index] == b'.' {
+        index += 1;
+        while index < bytes.len() && bytes[index].is_ascii_digit() {
+            index += 1;
+            digits += 1;
+        }
+    }
+    if digits == 0 {
+        return false;
+    }
+    if index < bytes.len() && (bytes[index] == b'e' || bytes[index] == b'E') {
+        index += 1;
+        if index < bytes.len() && (bytes[index] == b'+' || bytes[index] == b'-') {
+            index += 1;
+        }
+        let exponent_start = index;
+        while index < bytes.len() && bytes[index].is_ascii_digit() {
+            index += 1;
+        }
+        if index == exponent_start {
+            return false;
+        }
+    }
+    index == bytes.len()
+}
+
+/// JavaScript's `Number.isSafeInteger(value)`: a whole number no float
+/// rounds, from -(2^53 - 1) to 2^53 - 1.
+pub fn is_safe_integer(value: f64) -> bool {
+    value.is_finite() && value.fract() == 0.0 && value.abs() <= 9_007_199_254_740_991.0
+}
+
+/// JavaScript's `String(number)`: `NaN`, `Infinity`, an integer without a
+/// fraction, and the shortest digits that read back as the same number, in
+/// exponent form below `1e-6` and from `1e21`.
+pub fn number_to_string(value: f64) -> String {
+    if value.is_nan() {
+        return "NaN".to_string();
+    }
+    if value.is_infinite() {
+        return if value > 0.0 { "Infinity" } else { "-Infinity" }.to_string();
+    }
+    if value == 0.0 {
+        return "0".to_string();
+    }
+    let sign = if value < 0.0 { "-" } else { "" };
+    // Rust's `{:e}` writes the shortest digits that read back as the same number.
+    let scientific = format!("{:e}", value.abs());
+    let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
+    let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
+    let exponent: i64 = exponent.parse().unwrap_or(0);
+    let k = digits.len() as i64;
+    let n = exponent + 1;
+    let body = if k <= n && n <= 21 {
+        format!("{digits}{}", "0".repeat((n - k) as usize))
+    } else if 0 < n && n <= 21 {
+        let (whole, fraction) = digits.split_at(n as usize);
+        format!("{whole}.{fraction}")
+    } else if -6 < n && n <= 0 {
+        format!("0.{}{digits}", "0".repeat((-n) as usize))
+    } else {
+        let exponent_sign = if n - 1 < 0 { "-" } else { "+" };
+        let (first, rest) = digits.split_at(1);
+        if rest.is_empty() {
+            format!("{first}e{exponent_sign}{}", (n - 1).abs())
+        } else {
+            format!("{first}.{rest}e{exponent_sign}{}", (n - 1).abs())
+        }
+    };
+    format!("{sign}{body}")
 }
 
 #[cfg(test)]
@@ -100,21 +190,45 @@ mod tests {
     use super::*;
 
     #[test]
-    fn number_reads_a_text_as_javascript_s_number_does() {
-        assert_eq!(number(" 0.25 "), 0.25);
+    fn numbers_are_read_as_number_reads_them() {
+        assert_eq!(number(" 42 "), 42.0);
+        assert_eq!(number("-0010"), -10.0);
+        assert_eq!(number("+5"), 5.0);
+        assert_eq!(number("1e3"), 1000.0);
         assert_eq!(number(".5"), 0.5);
         assert_eq!(number("5."), 5.0);
-        assert_eq!(number("1e3"), 1000.0);
-        assert_eq!(number("-2"), -2.0);
-        assert_eq!(number("+7"), 7.0);
-        assert_eq!(number("0x10"), 16.0);
+        assert_eq!(number("0x1f"), 31.0);
+        assert_eq!(number("0b101"), 5.0);
+        assert_eq!(number("0o17"), 15.0);
         assert_eq!(number(""), 0.0);
-        assert!(number("15m").is_nan());
-        assert!(number("1e").is_nan());
-        assert!(number(".").is_nan());
-        assert!(number("inf").is_nan());
-        assert!(number("1,000").is_nan());
-        assert!(number("Infinity").is_infinite());
+        assert_eq!(number("-Infinity"), f64::NEG_INFINITY);
+        for not_a_number in [
+            "1_000", "12px", "0x", "0x1g", "-0x10", "e3", ".", "1e", "infinity",
+        ] {
+            assert!(number(not_a_number).is_nan(), "{not_a_number}");
+        }
+    }
+
+    #[test]
+    fn numbers_are_written_as_string_writes_them() {
+        assert_eq!(number_to_string(10.0), "10");
+        assert_eq!(number_to_string(-0.0), "0");
+        assert_eq!(number_to_string(1.5), "1.5");
+        assert_eq!(number_to_string(0.1 + 0.2), "0.30000000000000004");
+        assert_eq!(number_to_string(1e-7), "1e-7");
+        assert_eq!(number_to_string(0.000_001), "0.000001");
+        assert_eq!(number_to_string(1e21), "1e+21");
+        assert_eq!(
+            number_to_string(123_456_789_012_345_680_000.0),
+            "123456789012345680000"
+        );
+        assert_eq!(number_to_string(-2.5e-8), "-2.5e-8");
+        assert_eq!(number_to_string(f64::NAN), "NaN");
+        assert_eq!(number_to_string(f64::INFINITY), "Infinity");
+        assert!(is_safe_integer(9_007_199_254_740_991.0));
+        assert!(!is_safe_integer(9_007_199_254_740_992.0));
+        assert!(!is_safe_integer(1.5));
+        assert!(is_safe_integer(-0.0));
     }
 
     #[test]

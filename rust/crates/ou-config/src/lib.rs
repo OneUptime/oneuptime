@@ -6,6 +6,7 @@ pub mod connection_shares;
 pub mod datastores;
 pub mod js;
 pub mod limits;
+pub mod settings_list;
 pub mod settings_read;
 pub mod setup;
 
