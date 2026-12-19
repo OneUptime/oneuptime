@@ -15,6 +15,9 @@ workspace = true
 
 [dependencies]
 serde.workspace = true
+# The JSON body an OpenStack change is sent with (openstack), and the first lines of a cloud
+# agent's answer (cloud_catalog).
+serde_json.workspace = true
 
 [dev-dependencies]
 # The fixtures the TypeScript policy wrote (Scripts/RustCodegen/GenerateResourcePolicyFixtures.js).

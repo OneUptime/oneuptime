@@ -12,17 +12,24 @@ use crate::cloud_costs::accounts::{
 };
 use crate::cloud_costs::lane::{run_costs, CostLane};
 use crate::cloud_costs::records::ReadBudget;
-use crate::cloud_parity::{normalize_cloud_provider, read_cloud_added_metrics};
+use crate::cloud_costs::savings::{run_savings, CLOUD_SAVINGS_MAX_DURATION};
+use crate::cloud_parity::{normalize_cloud_provider, read_cloud_added_metrics, CloudAddedMetric};
 use crate::cloud_reads::aws_read::{
     read_aws, AwsReadAsk, CloudReadResult, CLOUD_READ_MAX_DURATION, CLOUD_READ_MAX_REQUESTS,
 };
 use crate::cloud_reads::azure_read::{is_read_type, load_known, read_subscriptions, AzureReadAsk};
+use crate::cloud_reads::changes::ChangeSink;
+use crate::cloud_reads::collector_queues::{
+    find_collector_queues, split_messaging_metric_names, without_collector_queues, CollectorQueues,
+    COLLECTOR_QUEUES_UNKNOWN_WARNING, COLLECTOR_QUEUE_LOOKBACK_MS,
+};
 use crate::cloud_reads::gcp_read::{read_projects, GcpReadAsk};
 use crate::cloud_reads::lanes::{
-    run_inventory, InventoryLaneOutcome, LaneAsk, CLOUD_READ_DEADLINE,
+    lane_duration, run_changes, run_inventory, InventoryLaneOutcome, LaneAsk, CLOUD_READ_DEADLINE,
 };
 use crate::cloud_reads::readings;
 use crate::cloud_reads::resource_sync::{self, load_held, resource_budget_warning, SyncResult};
+use crate::cloud_reads::streamed::{streamed_metric_keys, without_streamed_metrics};
 use crate::cloud_savings::cloud::{CloudError, ConnectionSettings, FailureKind};
 use crate::cloud_savings::clouds::Clouds;
 use crate::cloud_streams::event_hubs::TlsKafkaConnector;
@@ -55,7 +62,7 @@ use ou_workers::executors::support::failed;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 use uuid::Uuid;
@@ -299,7 +306,8 @@ fn pull_state_of(row: &sqlx::postgres::PgRow) -> Map<String, Value> {
 }
 
 /// The connection's costs lane (`CloudConnectionLanes.runCosts`), once its sign-in passed,
-/// carrying on from `state`.
+/// carrying on from `state`, and then its ways to spend less (`runSavings`) - in the time left
+/// before `deadline`, when the read has one.
 #[allow(clippy::too_many_arguments)]
 async fn read_costs(
     costs: &CloudReading,
@@ -313,6 +321,7 @@ async fn read_costs(
     accounts: &[String],
     interval_min: i64,
     now: DateTime<Utc>,
+    deadline: Option<Instant>,
 ) -> CostsOutcome {
     let clouds = match &costs.clouds {
         Ok(clouds) => clouds,
@@ -357,13 +366,20 @@ async fn read_costs(
         read_interval: ChronoDuration::minutes(interval_min.max(1)),
         evaluate_budgets: true,
     };
-    match run_costs(&lane, &mut state, now).await {
-        Ok(outcome) => CostsOutcome::Read {
-            warnings: outcome.warnings,
-            state,
-        },
-        Err(error) => CostsOutcome::Refused(error),
+    let mut warnings = match run_costs(&lane, &mut state, now).await {
+        Ok(outcome) => outcome.warnings,
+        Err(error) => return CostsOutcome::Refused(error),
+    };
+    // The ways to spend less, once a day, once the accounts have their rows.
+    let duration = match deadline {
+        Some(deadline) => lane_duration(CLOUD_SAVINGS_MAX_DURATION, deadline, Instant::now()),
+        None => Some(CLOUD_SAVINGS_MAX_DURATION),
+    };
+    match run_savings(&lane, &mut state, now, duration).await {
+        Ok(outcome) => warnings.extend(outcome.warnings),
+        Err(error) => return CostsOutcome::Refused(error),
     }
+    CostsOutcome::Read { warnings, state }
 }
 
 /// Reads a single `CloudConnection` (Node's `CloudConnectionPullRunner.read`): signs in with
@@ -382,7 +398,7 @@ pub async fn read_single_cloud_connection(
     let row = sqlx::query(
         r#"SELECT "_id", "projectId", "name", "provider", "config", "isEnabled",
                   "secrets"::text AS "secretsText", "pullState", "lastPullResult",
-                  "addedMetrics"
+                  "addedMetrics", "streamKeyCreatedAt", "streamSummary"
            FROM "CloudConnection"
            WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
     )
@@ -502,6 +518,7 @@ pub async fn read_single_cloud_connection(
             &accounts,
             interval_min,
             now,
+            None,
         )
         .await
         {
@@ -697,6 +714,64 @@ struct AwsRead {
     synced: SyncResult,
 }
 
+/// What a read keeps reading of a deprecated metric for what still reads it
+/// (`CloudConnectionPullRunner.findRetiredReads`): none for a provider that reads neither; a
+/// lookup that fails reads none this time, and is logged - the read itself goes on.
+async fn find_retired_reads(
+    pool: &PgPool,
+    project_id: Uuid,
+    provider: Option<&str>,
+    now: DateTime<Utc>,
+) -> Vec<CloudAddedMetric> {
+    match crate::retired_cloud_metrics::project_reads::shared()
+        .find(pool, project_id, provider, now)
+        .await
+    {
+        Ok(reads) => reads,
+        Err(error) => {
+            tracing::error!(
+                "CloudConnectionPullRunner: could not tell which deprecated metrics project {project_id} still reads: {error}"
+            );
+            Vec::new()
+        }
+    }
+}
+
+/// The queues and topics a collector delivered lately, of the Service Bus and Event Hubs
+/// metrics a read split per queue (`CloudConnectionPullRunner.findCollectorQueues`): none when it
+/// split none, and nothing is looked up. A lookup that fails leaves nothing out, and says so - a
+/// queue counted twice for one read, never one missing.
+async fn find_read_collector_queues(
+    clickhouse: Option<&ClickHouseClient>,
+    project_id: Uuid,
+    payloads: &[Value],
+    now: DateTime<Utc>,
+) -> (CollectorQueues, Option<String>) {
+    let names = split_messaging_metric_names(payloads);
+    if names.is_empty() {
+        return (CollectorQueues::default(), None);
+    }
+    let since = now - ChronoDuration::milliseconds(COLLECTOR_QUEUE_LOOKBACK_MS);
+    let found = match clickhouse {
+        Some(clickhouse) => find_collector_queues(clickhouse, project_id, &names, since, now)
+            .await
+            .map_err(|error| error.to_string()),
+        None => Err("this server has no telemetry store".to_string()),
+    };
+    match found {
+        Ok(queues) => (queues, None),
+        Err(error) => {
+            tracing::error!(
+                "Cloud connection read: the queues a collector reads could not be looked up: {error}"
+            );
+            (
+                CollectorQueues::default(),
+                Some(COLLECTOR_QUEUES_UNKNOWN_WARNING.to_string()),
+            )
+        }
+    }
+}
+
 /// The read itself: the connection's service, its resources, the account's metrics, the
 /// resources kept, and the metrics handed to the ingest. A refused credential, or metrics the
 /// ingest would not take, fail it - the read state is then kept as it was, so the next read
@@ -704,6 +779,7 @@ struct AwsRead {
 async fn run_aws_read(
     pool: &PgPool,
     clouds: &Clouds,
+    clickhouse: Option<&ClickHouseClient>,
     importer: &dyn ou_workers::TelemetryImporter,
     connection: CloudReadConnection<'_>,
     settings: &ConnectionSettings,
@@ -724,8 +800,11 @@ async fn run_aws_read(
         .map_err(|error| store_failure("The connection's resources could not be read", error))?;
     let budget = ReadBudget::new(CLOUD_READ_MAX_REQUESTS, CLOUD_READ_MAX_DURATION);
     let state = pull_state_of(connection.row);
-    // What people added to the reads, beyond the key metrics.
-    let added_metrics = read_cloud_added_metrics(
+    let provider = normalize_cloud_provider(connection.provider);
+    // What people added to the reads, beyond the key metrics - and a deprecated metric a monitor
+    // or a chart of the project still reads, of the resources it reads, as an addition of its
+    // own until it is moved (`CloudRetiredMetricReads`, #9739's gap).
+    let mut added_metrics = read_cloud_added_metrics(
         connection
             .row
             .try_get::<Option<Value>, _>("addedMetrics")
@@ -733,8 +812,8 @@ async fn run_aws_read(
             .flatten()
             .as_ref(),
     );
-    let provider = normalize_cloud_provider(connection.provider);
-    let read = if provider == Some("gcp") {
+    added_metrics.extend(find_retired_reads(pool, connection.project_id, provider, now).await);
+    let mut read = if provider == Some("gcp") {
         read_projects(GcpReadAsk {
             clouds,
             settings,
@@ -792,9 +871,51 @@ async fn run_aws_read(
     )
     .await
     .map_err(|error| store_failure("The connection's resources could not be kept", error))?;
+    // What a stream delivered lately is the stream's to write (`CloudStreamedMetrics`): the
+    // read leaves out the datapoints an Azure connection's event hubs write in its place, and
+    // keeps them for the resources' readings below. Only while the connection streams.
+    let streams = connection
+        .row
+        .try_get::<Option<DateTime<Utc>>, _>("streamKeyCreatedAt")
+        .ok()
+        .flatten()
+        .is_some();
+    let streamed_keys = if streams {
+        streamed_metric_keys(
+            connection
+                .row
+                .try_get::<Option<Value>, _>("streamSummary")
+                .ok()
+                .flatten()
+                .as_ref(),
+            now,
+        )
+    } else {
+        HashSet::new()
+    };
+    let mut points_left_to_streams: usize = 0;
+    // A queue or topic a collector delivered lately is the collector's (`CloudCollectorQueues`):
+    // the read leaves its series out of what it writes, per queue and per metric, and keeps them
+    // for the resources' readings below.
+    let collector =
+        find_read_collector_queues(clickhouse, connection.project_id, &read.payloads, now).await;
+    if let Some(warning) = &collector.1 {
+        read.warnings.push(warning.clone());
+    }
+    let mut points_left_to_collectors: usize = 0;
     for payload in &read.payloads {
+        let (to_write, left_out) = without_streamed_metrics(payload, &streamed_keys);
+        points_left_to_streams += left_out;
+        let Some(to_write) = to_write else {
+            continue;
+        };
+        let own = without_collector_queues(&to_write, &collector.0);
+        points_left_to_collectors += own.left_out;
+        let Some(to_write) = own.payload else {
+            continue;
+        };
         importer
-            .import_metrics(connection.project_id, &connection_key, payload)
+            .import_metrics(connection.project_id, &connection_key, &to_write)
             .await
             .map_err(|error| store_failure("The metrics could not be written", error))?;
     }
@@ -808,6 +929,9 @@ async fn run_aws_read(
         now,
     )
     .await;
+    read.points_written = read
+        .points_written
+        .saturating_sub(points_left_to_streams + points_left_to_collectors);
     Ok(AwsRead { read, synced })
 }
 
@@ -851,7 +975,18 @@ async fn read_resources_connection(
         previous_secret.as_deref(),
     );
     let outcome = match &settings {
-        Ok(settings) => run_aws_read(pool, clouds, importer, connection, settings, now).await,
+        Ok(settings) => {
+            run_aws_read(
+                pool,
+                clouds,
+                reading.deps.clickhouse.as_ref(),
+                importer,
+                connection,
+                settings,
+                now,
+            )
+            .await
+        }
         Err(error) => Err(error.clone()),
     };
     let (AwsRead { read, synced }, settings) = match (outcome, settings) {
@@ -901,6 +1036,22 @@ async fn read_resources_connection(
         warnings.push(resource_budget_warning());
     }
 
+    // What changed, after the inventory: a just-listed resource is matched.
+    let sink = ChangeSink {
+        pool,
+        claims: reading.deps.claims.as_deref(),
+        clickhouse: reading.deps.clickhouse.as_ref(),
+    };
+    let changes = match run_changes(&lane, &sink, &mut state).await {
+        Ok(changes) => changes,
+        Err(error) => {
+            let kind = failure_kind_word(error.kind);
+            record_failed_read(pool, connection, &error.message, kind, started, now).await?;
+            return Ok(());
+        }
+    };
+    warnings.extend(changes.warnings.iter().cloned());
+
     keep_read_accounts(pool, reading, connection, &read, &synced, &inventory, now).await;
 
     // What the accounts cost, on its own slower beat, once the accounts are known.
@@ -916,6 +1067,7 @@ async fn read_resources_connection(
         &read.accounts,
         connection.interval_min,
         now,
+        Some(started + CLOUD_READ_DEADLINE),
     )
     .await;
     let state = match costs {
@@ -960,7 +1112,7 @@ async fn read_resources_connection(
         "archivedResources": synced.archived_resources
             + listed.map_or(0, |listed| listed.archived_resources),
         "pointsWritten": read.points_written,
-        "changesRecorded": 0,
+        "changesRecorded": changes.recorded,
         "requestCount": read.request_count,
         "warnings": warnings,
         "durationMs": u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),

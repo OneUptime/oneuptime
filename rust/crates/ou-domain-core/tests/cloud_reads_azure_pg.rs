@@ -57,6 +57,7 @@ const NSG: &str = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceG
 const ALERT: &str = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/web/providers/Microsoft.Insights/metricAlerts/cpu-high";
 const SITE: &str = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/shop/providers/Microsoft.Web/sites/checkout";
 const VM3: &str = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/web/providers/Microsoft.Compute/virtualMachines/web-03";
+const COSMOS: &str = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/data/providers/Microsoft.DocumentDB/databaseAccounts/orders-db";
 /// What a token for Azure Monitor's regional data plane is asked for.
 const METRICS_SCOPE: &str = "https://metrics.monitor.azure.com/.default";
 
@@ -88,6 +89,10 @@ struct FakeAzure {
     throttle_next: Mutex<usize>,
     /// A metric the machines' answers say Azure does not serve, in the metric's own error.
     unserved: Mutex<Option<String>>,
+    /// A Cosmos DB account is listed.
+    cosmos: Mutex<bool>,
+    /// The queries of its metric calls.
+    cosmos_queries: Mutex<Vec<String>>,
 }
 
 fn json_response(status: StatusCode, body: Value) -> Response {
@@ -133,7 +138,10 @@ fn machine_answer_split(
                 return json!({ "name": { "value": name }, "errorCode": "BadRequest",
                     "errorMessage": "Sampling type is not found: Total." });
             }
-            let field = if name == "Percentage CPU" || name == "Data Disk Read Bytes/sec" {
+            let field = if name == "Percentage CPU"
+                || name == "Data Disk Read Bytes/sec"
+                || name == "ServerSideLatency"
+            {
                 "average"
             } else {
                 "total"
@@ -232,6 +240,31 @@ async fn handle(
             })
             .collect();
         return json_response(StatusCode::OK, json!({ "values": values }));
+    }
+    if path == format!("/azure{COSMOS}/providers/Microsoft.Insights/metricDefinitions") {
+        // Microsoft still publishes the latency it retires, beside what replaces it.
+        return json_response(
+            StatusCode::OK,
+            json!({ "value": [
+                { "name": { "value": "TotalRequests" }, "unit": "Count", "primaryAggregationType": "Count",
+                  "metricAvailabilities": [{ "timeGrain": "PT1M" }] },
+                { "name": { "value": "ServerSideLatency" }, "unit": "MilliSeconds", "primaryAggregationType": "Average",
+                  "supportedAggregationTypes": ["Average", "Minimum", "Maximum"],
+                  "metricAvailabilities": [{ "timeGrain": "PT1M" }] },
+                { "name": { "value": "ServerSideLatencyDirect" }, "unit": "MilliSeconds", "primaryAggregationType": "Average",
+                  "supportedAggregationTypes": ["Average", "Minimum", "Maximum"],
+                  "metricAvailabilities": [{ "timeGrain": "PT1M" }] }
+            ]}),
+        );
+    }
+    if path == format!("/azure{COSMOS}/providers/Microsoft.Insights/metrics") {
+        let query = uri.query().unwrap_or_default().to_string();
+        fake.cosmos_queries.lock().push(query.clone());
+        let names = query_value(&query, "metricnames");
+        return json_response(
+            StatusCode::OK,
+            json!({ "value": machine_answer(&fake, &names, |_| [8.0, 9.0]) }),
+        );
     }
     if path == format!("/azure{VM3}/providers/Microsoft.Insights/metricDefinitions") {
         return json_response(
@@ -346,6 +379,9 @@ async fn handle(
         if *fake.third_vm.lock() {
             value.push(json!({ "id": VM3, "name": "web-03", "type": "Microsoft.Compute/virtualMachines", "location": "westeurope" }));
         }
+        if *fake.cosmos.lock() {
+            value.push(json!({ "id": COSMOS, "name": "orders-db", "type": "Microsoft.DocumentDB/databaseAccounts", "location": "westeurope" }));
+        }
         if !*fake.database_gone.lock() {
             value.push(json!({ "id": DATABASE, "name": "sql-01/orders", "type": "Microsoft.Sql/servers/databases", "location": "northeurope" }));
         }
@@ -452,7 +488,7 @@ async fn world(pool: PgPool, now: DateTime<Utc>) -> Result<World, AnyError> {
     };
     let connection_id = Uuid::new_v4();
     // Its costs were read an hour ago: this read is about its resources.
-    let state = json!({ "costsReadAt": iso(now - Duration::hours(1)), "costsVersion": 4 });
+    let state = json!({ "costsReadAt": iso(now - Duration::hours(1)), "savingsReadAt": iso(now - Duration::hours(1)), "costsVersion": 4 });
     sqlx::query(
         r#"INSERT INTO "CloudConnection" ("_id", "version", "projectId", "name", "provider",
                "config", "secrets", "isEnabled", "pullState")
@@ -1035,7 +1071,7 @@ async fn a_resource_the_inventory_found_without_metrics_is_not_asked_about() -> 
     set_state(
         &w,
         json!({
-            "costsReadAt": iso(now - Duration::hours(1)), "costsVersion": 4,
+            "costsReadAt": iso(now - Duration::hours(1)), "savingsReadAt": iso(now - Duration::hours(1)), "costsVersion": 4,
             "azureResourcesWithoutMetrics": [VM.to_uppercase()],
             "azureMetricStatus": { VM.to_lowercase(): { "failed": {
                 "error": "Azure did not answer.", "since": "2026-12-18T09:00:00.000Z", "at": "2026-12-18T09:00:00.000Z"
@@ -1318,5 +1354,207 @@ async fn a_split_addition_is_read_in_a_call_of_its_own_a_series_per_value_stored
         "{}",
         pulled.summary
     );
+    Ok(())
+}
+
+/// A Metrics monitor of the project whose one query reads `metric_name` of what `attributes`
+/// match, as the monitor form stores it.
+async fn add_metrics_monitor(w: &World, metric_name: &str, attributes: Value) -> TestResult {
+    let status_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "MonitorStatus" (version, "projectId", name, slug, color, priority, "isOperationalState")
+           VALUES (1, $1, 'Operational', $2, '#10b981', 1, TRUE) RETURNING _id"#,
+    )
+    .bind(w.project_id)
+    .bind(format!("operational-{}", Uuid::new_v4().simple()))
+    .fetch_one(&w.pool)
+    .await?;
+    let steps = json!({
+        "_type": "MonitorSteps",
+        "value": {
+            "monitorStepsInstanceArray": [{
+                "_type": "MonitorStep",
+                "value": {
+                    "id": "step-1",
+                    "metricMonitor": {
+                        "metricViewConfig": {
+                            "queryConfigs": [{
+                                "metricAliasData": { "metricVariable": "a" },
+                                "metricQueryData": {
+                                    "filterData": {
+                                        "metricName": metric_name,
+                                        "attributes": attributes,
+                                        "aggegationType": "Avg",
+                                    },
+                                },
+                            }],
+                            "formulaConfigs": [],
+                        },
+                    },
+                    "monitorCriteria": { "_type": "MonitorCriteria", "value": { "monitorCriteriaInstanceArray": [] } },
+                },
+            }],
+        },
+    });
+    sqlx::query(
+        r#"INSERT INTO "Monitor" (version, "projectId", name, slug, "monitorType", "currentMonitorStatusId", "monitorSteps")
+           VALUES (1, $1, 'Orders latency', $2, 'Metrics', $3, $4)"#,
+    )
+    .bind(w.project_id)
+    .bind(format!("orders-{}", Uuid::new_v4().simple()))
+    .bind(status_id)
+    .bind(steps)
+    .execute(&w.pool)
+    .await?;
+    Ok(())
+}
+
+/// The metric names each call of the Cosmos DB account asked, each with its aggregation.
+fn cosmos_asked(w: &World) -> Vec<(String, String)> {
+    let mut asked: Vec<(String, String)> = w
+        .fake
+        .cosmos_queries
+        .lock()
+        .iter()
+        .map(|query| {
+            (
+                query_value(query, "metricnames"),
+                query_value(query, "aggregation"),
+            )
+        })
+        .collect();
+    asked.sort();
+    asked
+}
+
+#[tokio::test]
+async fn a_monitor_still_on_cosmos_db_s_server_side_latency_keeps_it_read_of_its_account(
+) -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let now = time("2026-12-18T10:07:30Z");
+    let w = world(pool, now).await?;
+    *w.fake.cosmos.lock() = true;
+    // The account reported neither latency that replaces it, so the move left the monitor on
+    // it: the read keeps reading it, of that account alone, as the read wrote it before.
+    add_metrics_monitor(
+        &w,
+        "azure_serversidelatency_average",
+        json!({ "azuremonitor.resource_id": COSMOS }),
+    )
+    .await?;
+    let pulled = w.read(now).await?;
+    assert_eq!(pulled.last_error, None, "{:?}", pulled.summary);
+    // Read with the account's other latency of the same aggregation, in one call.
+    let asked = cosmos_asked(&w);
+    assert!(
+        asked
+            .iter()
+            .any(|(names, aggregation)| aggregation == "Average"
+                && names.split(',').any(|name| name == "ServerSideLatency")),
+        "{asked:?}"
+    );
+    let imported = w.ingest.imported.lock().clone();
+    assert_eq!(
+        points_of(&imported, "azure_serversidelatency_average"),
+        vec![(COSMOS.to_string(), 8.0), (COSMOS.to_string(), 9.0)]
+    );
+    // Never kept on the connection as a person's addition.
+    let added: Option<Value> =
+        sqlx::query_scalar(r#"SELECT "addedMetrics" FROM "CloudConnection" WHERE "_id" = $1"#)
+            .bind(w.connection_id)
+            .fetch_one(&w.pool)
+            .await?;
+    assert_eq!(added, None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_monitor_on_what_replaces_server_side_latency_has_nothing_more_read() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let now = time("2026-12-18T10:07:30Z");
+    let w = world(pool, now).await?;
+    *w.fake.cosmos.lock() = true;
+    add_metrics_monitor(
+        &w,
+        "azure_serversidelatencydirect_average",
+        json!({ "azuremonitor.resource_id": COSMOS }),
+    )
+    .await?;
+    let pulled = w.read(now).await?;
+    assert_eq!(pulled.last_error, None, "{:?}", pulled.summary);
+    let asked = cosmos_asked(&w);
+    assert!(!asked.is_empty(), "the account's key metrics are read");
+    assert!(
+        asked
+            .iter()
+            .all(|(names, _)| !names.split(',').any(|name| name == "ServerSideLatency")),
+        "{asked:?}"
+    );
+    Ok(())
+}
+
+/// The connection streams, and its event hubs last delivered the subscription's machines'
+/// metrics at `last_at`.
+async fn streams_machines(w: &World, last_at: DateTime<Utc>) -> TestResult {
+    sqlx::query(
+        r#"UPDATE "CloudConnection" SET "streamKeyCreatedAt" = $2, "streamSummary" = $3
+           WHERE "_id" = $1"#,
+    )
+    .bind(w.connection_id)
+    .bind(last_at - Duration::days(1))
+    .bind(json!({ "metricSources": [{
+        "accountId": SUBSCRIPTION,
+        "region": "westeurope",
+        "namespaces": ["Microsoft.Compute/virtualMachines"],
+        "lastAt": iso(last_at),
+    }]}))
+    .execute(&w.pool)
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn what_the_subscription_s_event_hubs_delivered_lately_is_left_to_the_stream() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let now = time("2026-12-18T10:07:30Z");
+    let w = world(pool.clone(), now).await?;
+    streams_machines(&w, now - Duration::minutes(1)).await?;
+    let pulled = w.read(now).await?;
+    assert_eq!(pulled.last_error, None, "{:?}", pulled.summary);
+    let imported = w.ingest.imported.lock().clone();
+    // The CPU a diagnostic setting exports is the stream's to write; the network totals it
+    // cannot export are still the read's.
+    assert_eq!(points_of(&imported, "azure_percentage_cpu_average"), vec![]);
+    assert_eq!(
+        points_of(&imported, "azure_network_in_total_total"),
+        vec![(VM.to_string(), 12.5), (VM.to_string(), 40.0)]
+    );
+    assert_eq!(pulled.summary["pointsWritten"], 2, "{}", pulled.summary);
+    // The machine's readings are still read from what the read read.
+    let readings: Option<Value> = sqlx::query_scalar(
+        r#"SELECT "cloudReadings" FROM "CloudResource" WHERE "projectId" = $1 AND "providerResourceId" = $2"#,
+    )
+    .bind(w.project_id)
+    .bind(VM)
+    .fetch_one(&w.pool)
+    .await?;
+    let readings = readings.unwrap_or(Value::Null);
+    assert!(
+        readings.as_object().is_some_and(|readings| readings
+            .keys()
+            .any(|key| key.contains("percentage cpu") || key.contains("percentage_cpu"))),
+        "{readings}"
+    );
+
+    // A stream quiet for a quarter of an hour writes nothing: the read writes everything again.
+    let quiet = world(pool, now).await?;
+    streams_machines(&quiet, now - Duration::minutes(16)).await?;
+    let pulled = quiet.read(now).await?;
+    assert_eq!(pulled.last_error, None, "{:?}", pulled.summary);
+    let imported = quiet.ingest.imported.lock().clone();
+    assert_eq!(
+        points_of(&imported, "azure_percentage_cpu_average"),
+        vec![(VM.to_string(), 12.5), (VM.to_string(), 40.0)]
+    );
+    assert_eq!(pulled.summary["pointsWritten"], 4, "{}", pulled.summary);
     Ok(())
 }

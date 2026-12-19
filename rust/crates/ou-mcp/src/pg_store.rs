@@ -45,7 +45,7 @@ use crate::always_ask::{
 };
 use crate::api_client::McpApiClient;
 use crate::catalog::{
-    execute_read_with_column_retry, extract_create_data, extract_owners_on_create,
+    execute_read_with_column_retry_reporting_status, extract_create_data, extract_owners_on_create,
     extract_update_data, extract_written, not_run_message, BackendReadError, McpCatalog,
     McpOperation, McpToolAccess, McpToolBackend, McpToolDescriptor, McpToolFailure,
     ToolExecutionContext, AVAILABLE_TOOLSETS, LIST_DEFAULT_LIMIT, LIST_MAX_LIMIT,
@@ -129,6 +129,7 @@ pub struct PgMcpBackend {
     ai_outcomes: Option<Arc<dyn McpAiOutcomes>>,
     workflow_runs: Option<Arc<dyn McpWorkflowRuns>>,
     code_commits: Option<Arc<CodeHostCommits>>,
+    code_readers: Option<Arc<ou_ai::code_task::RepositoryReaders>>,
 }
 
 impl fmt::Debug for PgMcpBackend {
@@ -144,6 +145,7 @@ impl fmt::Debug for PgMcpBackend {
             .field("has_ai_outcomes", &self.ai_outcomes.is_some())
             .field("has_workflow_runs", &self.workflow_runs.is_some())
             .field("reads_code_commits", &self.code_commits.is_some())
+            .field("reads_code_files", &self.code_readers.is_some())
             .finish()
     }
 }
@@ -163,6 +165,7 @@ impl PgMcpBackend {
             ai_outcomes: None,
             workflow_runs: None,
             code_commits: None,
+            code_readers: None,
         }
     }
 
@@ -185,6 +188,7 @@ impl PgMcpBackend {
             ai_outcomes: None,
             workflow_runs: None,
             code_commits: None,
+            code_readers: None,
         }
     }
 
@@ -252,6 +256,14 @@ impl PgMcpBackend {
         self
     }
 
+    /// What repositories' files are read with: what `search_code` and `read_code_file` read
+    /// through, GitHub's as the GitHub App and every other's through its connection.
+    #[must_use]
+    pub fn with_code_readers(mut self, readers: Arc<ou_ai::code_task::RepositoryReaders>) -> Self {
+        self.code_readers = Some(readers);
+        self
+    }
+
     /// OneUptime AI's read-only tools, run as the caller on this backend's service and routes.
     fn toolbox(&self) -> Toolbox<'_> {
         Toolbox {
@@ -262,6 +274,7 @@ impl PgMcpBackend {
             products: self.server_products.as_ref(),
             dashboard_base_url: self.dashboard_base_url.as_deref(),
             code_commits: self.code_commits.as_deref(),
+            code_readers: self.code_readers.as_deref(),
         }
     }
 
@@ -581,6 +594,75 @@ impl McpToolBackend for PgMcpBackend {
         arguments: &Map<String, Value>,
         ctx: &ToolExecutionContext,
     ) -> Result<Value, String> {
+        self.run_tool(catalog, tool, arguments, ctx)
+            .await
+            .map_err(|failure| failure.message)
+    }
+
+    async fn execute_tool_reporting_status(
+        &self,
+        catalog: &McpCatalog,
+        tool: &McpToolDescriptor,
+        arguments: &Map<String, Value>,
+        ctx: &ToolExecutionContext,
+    ) -> Result<Value, McpToolFailure> {
+        // A closed-loop tool's refusal keeps the status code Node gave it (`OneUptimeApiError`).
+        if let Some(result) = self
+            .closed_loop_tools()
+            .run(&tool.name, ctx, arguments)
+            .await
+        {
+            return result;
+        }
+        // So does a refusal of one of OneUptime AI's tools.
+        if let Some(result) = self.toolbox().run(&tool.name, ctx, arguments).await {
+            return result;
+        }
+        // A telemetry tool reads its analytics route, and a refusal keeps the status code and the
+        // answer that route gave, as Node's `OneUptimeApiError` did.
+        if tool.is_analytics {
+            if let Some(result) =
+                run_telemetry_tool(self.api_client.as_deref(), tool, ctx, arguments).await
+            {
+                return result;
+            }
+        }
+        // Setup Health reads its route too, and a refusal keeps the route's status code and answer.
+        if let Some(result) =
+            run_setup_health_tool(self.api_client.as_deref(), ctx, &tool.name, arguments).await
+        {
+            return result;
+        }
+        // So does a table's freshness.
+        if let Some(result) =
+            run_data_table_tool(self.api_client.as_deref(), ctx, &tool.name, arguments).await
+        {
+            return result;
+        }
+        // So does a setup action's.
+        if let Some(result) =
+            run_setup_tool(self.api_client.as_deref(), ctx, &tool.name, arguments).await
+        {
+            return result;
+        }
+        // Every other tool: a record tool's and a workflow tool's refusals keep the status code
+        // and the answer of the route that makes their read or write (#14640).
+        self.run_tool(catalog, tool, arguments, ctx).await
+    }
+}
+
+impl PgMcpBackend {
+    /// Runs `tool` as [`McpToolBackend::execute_tool`] describes. A refusal of a record's read or
+    /// write, of an acknowledge, a resolve or a note keeps the status code and the answer of the
+    /// route that makes it: Node's tools went through those routes, and `buildErrorResult` gave
+    /// the agent both, with what the status means.
+    async fn run_tool(
+        &self,
+        catalog: &McpCatalog,
+        tool: &McpToolDescriptor,
+        arguments: &Map<String, Value>,
+        ctx: &ToolExecutionContext,
+    ) -> Result<Value, McpToolFailure> {
         self.refuse_write_that_asks_a_person(tool, arguments, ctx)
             .await?;
 
@@ -597,7 +679,9 @@ impl McpToolBackend for PgMcpBackend {
                 return Ok(catalog.list_resources_answer());
             }
             "oneuptime_describe_resource" => {
-                return catalog.describe_resource_answer(arguments);
+                return catalog
+                    .describe_resource_answer(arguments)
+                    .map_err(McpToolFailure::from);
             }
             "oneuptime_whoami" => {
                 let mut projects: Vec<Value> = Vec::new();
@@ -684,7 +768,7 @@ impl McpToolBackend for PgMcpBackend {
         if let Some(result) =
             run_docs_tool(self.docs_reader.as_deref(), &tool.name, arguments).await
         {
-            return result;
+            return result.map_err(McpToolFailure::from);
         }
 
         // What a public status page shows, from its own routes, without credentials.
@@ -696,7 +780,7 @@ impl McpToolBackend for PgMcpBackend {
         )
         .await
         {
-            return result;
+            return result.map_err(McpToolFailure::from);
         }
 
         // Acknowledge, resolve and notes of incidents and alerts, and moves in a list, as the
@@ -724,7 +808,7 @@ impl McpToolBackend for PgMcpBackend {
             .run(&tool.name, ctx, arguments)
             .await
         {
-            return result.map_err(|failure| failure.message);
+            return result;
         }
 
         // The project's Setup Health findings, from their route, as the caller (WorkflowTools'
@@ -732,7 +816,7 @@ impl McpToolBackend for PgMcpBackend {
         if let Some(result) =
             run_setup_health_tool(self.api_client.as_deref(), ctx, &tool.name, arguments).await
         {
-            return result.map_err(|failure| failure.message);
+            return result;
         }
 
         // Whether a watched table is fresh, from Data Observability's route, as the caller
@@ -740,7 +824,7 @@ impl McpToolBackend for PgMcpBackend {
         if let Some(result) =
             run_data_table_tool(self.api_client.as_deref(), ctx, &tool.name, arguments).await
         {
-            return result.map_err(|failure| failure.message);
+            return result;
         }
 
         // Ask AI's setup actions, one call each, from their route, as the person signed in
@@ -748,7 +832,7 @@ impl McpToolBackend for PgMcpBackend {
         if let Some(result) =
             run_setup_tool(self.api_client.as_deref(), ctx, &tool.name, arguments).await
         {
-            return result.map_err(|failure| failure.message);
+            return result;
         }
 
         // Logs, metrics, spans and the other telemetry, from the model's analytics route, as the
@@ -756,12 +840,12 @@ impl McpToolBackend for PgMcpBackend {
         if let Some(result) =
             run_telemetry_tool(self.api_client.as_deref(), tool, ctx, arguments).await
         {
-            return result.map_err(|failure| failure.message);
+            return result;
         }
 
         // A tool with neither a table nor a handler above did nothing, and says so (#14465).
         let Some(ref table_name) = tool.table_name else {
-            return Err(not_run_message(&tool.name));
+            return Err(McpToolFailure::from(not_run_message(&tool.name)));
         };
 
         let table = find_table(table_name).ok_or_else(|| {
@@ -787,7 +871,7 @@ impl McpToolBackend for PgMcpBackend {
                     .service
                     .create_with(table, create_by)
                     .await
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|error| McpToolFailure::of_refusal(&error))?;
                 Ok(Value::Object(created.record))
             }
             McpOperation::Read => {
@@ -800,31 +884,36 @@ impl McpToolBackend for PgMcpBackend {
                 let initial_select = Self::default_select_columns(table, tool, arguments);
                 let service = Arc::clone(&self.service);
                 let props_cloned = props.clone();
-                let (row, stripped) = execute_read_with_column_retry(initial_select, |cols| {
-                    let service = Arc::clone(&service);
-                    let props = props_cloned.clone();
-                    let tbl_name = table_name.clone();
-                    async move {
-                        let sel = select_map(&cols);
-                        match service
-                            .find_one_by_id(table, id, sel.as_ref(), &props)
-                            .await
-                        {
-                            Ok(Some(row)) => Ok(Value::Object(row)),
-                            Ok(None) => Err(BackendReadError::Other(format!(
-                                "{tbl_name} '{id}' not found"
-                            ))),
-                            Err(err) => {
-                                if let Some(col) = extract_restricted_column(&err) {
-                                    Err(BackendReadError::RestrictedColumn(col))
-                                } else {
-                                    Err(BackendReadError::Other(err.to_string()))
+                let (row, stripped) =
+                    execute_read_with_column_retry_reporting_status(initial_select, |cols| {
+                        let service = Arc::clone(&service);
+                        let props = props_cloned.clone();
+                        let tbl_name = table_name.clone();
+                        async move {
+                            let sel = select_map(&cols);
+                            match service
+                                .find_one_by_id(table, id, sel.as_ref(), &props)
+                                .await
+                            {
+                                Ok(Some(row)) => Ok(Value::Object(row)),
+                                Ok(None) => {
+                                    Err(BackendReadError::Refused(McpToolFailure::of_refusal(
+                                        &DbError::NotFound(format!("{tbl_name} '{id}' not found")),
+                                    )))
+                                }
+                                Err(err) => {
+                                    if let Some(col) = extract_restricted_column(&err) {
+                                        Err(BackendReadError::RestrictedColumn(col))
+                                    } else {
+                                        Err(BackendReadError::Refused(McpToolFailure::of_refusal(
+                                            &err,
+                                        )))
+                                    }
                                 }
                             }
                         }
-                    }
-                })
-                .await?;
+                    })
+                    .await?;
                 Ok(json!({ "data": row, "strippedColumns": stripped }))
             }
             McpOperation::List => {
@@ -849,7 +938,7 @@ impl McpToolBackend for PgMcpBackend {
                 let service = Arc::clone(&self.service);
                 let props_cloned = props.clone();
                 let (result_val, stripped) =
-                    execute_read_with_column_retry(initial_select, |cols| {
+                    execute_read_with_column_retry_reporting_status(initial_select, |cols| {
                         let service = Arc::clone(&service);
                         let props = props_cloned.clone();
                         let query = query.clone();
@@ -896,7 +985,9 @@ impl McpToolBackend for PgMcpBackend {
                                     if let Some(col) = extract_restricted_column(&err) {
                                         Err(BackendReadError::RestrictedColumn(col))
                                     } else {
-                                        Err(BackendReadError::Other(err.to_string()))
+                                        Err(BackendReadError::Refused(McpToolFailure::of_refusal(
+                                            &err,
+                                        )))
                                     }
                                 }
                             }
@@ -921,7 +1012,7 @@ impl McpToolBackend for PgMcpBackend {
                     .service
                     .count_by(table, query, None, &props, false)
                     .await
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|error| McpToolFailure::of_refusal(&error))?;
                 Ok(json!({ "count": counted.count }))
             }
             McpOperation::Update => {
@@ -937,9 +1028,11 @@ impl McpToolBackend for PgMcpBackend {
                     .service
                     .update_one_by_id(table, id, patch, None, &props)
                     .await
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|error| McpToolFailure::of_refusal(&error))?;
                 if updated == 0 {
-                    return Err(format!("{table_name} '{id}' not found"));
+                    return Err(McpToolFailure::of_refusal(&DbError::NotFound(format!(
+                        "{table_name} '{id}' not found"
+                    ))));
                 }
                 let sel = select_map(&Self::default_select_columns(table, tool, arguments));
                 if let Ok(Some(row)) = self
@@ -963,65 +1056,16 @@ impl McpToolBackend for PgMcpBackend {
                     .service
                     .delete_one_by_id(table, id, false, &props)
                     .await
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|error| McpToolFailure::of_refusal(&error))?;
                 if deleted == 0 {
-                    return Err(format!("{table_name} '{id}' not found"));
+                    return Err(McpToolFailure::of_refusal(&DbError::NotFound(format!(
+                        "{table_name} '{id}' not found"
+                    ))));
                 }
                 Ok(json!({ "deleted": true, "id": id.to_string() }))
             }
-            McpOperation::Custom => Err(not_run_message(&tool.name)),
+            McpOperation::Custom => Err(McpToolFailure::from(not_run_message(&tool.name))),
         }
-    }
-
-    async fn execute_tool_reporting_status(
-        &self,
-        catalog: &McpCatalog,
-        tool: &McpToolDescriptor,
-        arguments: &Map<String, Value>,
-        ctx: &ToolExecutionContext,
-    ) -> Result<Value, McpToolFailure> {
-        // A closed-loop tool's refusal keeps the status code Node gave it (`OneUptimeApiError`).
-        if let Some(result) = self
-            .closed_loop_tools()
-            .run(&tool.name, ctx, arguments)
-            .await
-        {
-            return result;
-        }
-        // So does a refusal of one of OneUptime AI's tools.
-        if let Some(result) = self.toolbox().run(&tool.name, ctx, arguments).await {
-            return result;
-        }
-        // A telemetry tool reads its analytics route, and a refusal keeps the status code and the
-        // answer that route gave, as Node's `OneUptimeApiError` did.
-        if tool.is_analytics {
-            if let Some(result) =
-                run_telemetry_tool(self.api_client.as_deref(), tool, ctx, arguments).await
-            {
-                return result;
-            }
-        }
-        // Setup Health reads its route too, and a refusal keeps the route's status code and answer.
-        if let Some(result) =
-            run_setup_health_tool(self.api_client.as_deref(), ctx, &tool.name, arguments).await
-        {
-            return result;
-        }
-        // So does a table's freshness.
-        if let Some(result) =
-            run_data_table_tool(self.api_client.as_deref(), ctx, &tool.name, arguments).await
-        {
-            return result;
-        }
-        // So does a setup action's.
-        if let Some(result) =
-            run_setup_tool(self.api_client.as_deref(), ctx, &tool.name, arguments).await
-        {
-            return result;
-        }
-        self.execute_tool(catalog, tool, arguments, ctx)
-            .await
-            .map_err(McpToolFailure::from)
     }
 }
 

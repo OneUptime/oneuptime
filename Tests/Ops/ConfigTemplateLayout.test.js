@@ -525,10 +525,6 @@ describe("a config.env made from an older copy keeps working", () => {
       "TELEMETRY_FANIN_MAX_PENDING_ROWS",
       "TELEMETRY_FANIN_RETRY_MAX_ATTEMPTS",
       "VALKEY_IP_FAMILY",
-      "WATCHED_TABLES_INCLUDED_PER_PROJECT",
-      "WATCHED_TABLE_PRICE_IN_USD",
-      "WATCHED_TABLE_VOLUME_PRICE_IN_USD",
-      "WATCHED_TABLE_VOLUME_THRESHOLD",
     ]);
   });
 

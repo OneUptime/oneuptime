@@ -9,6 +9,10 @@ use serde_json::{json, Map, Value};
 use sqlx::Row;
 use uuid::Uuid;
 
+use super::cards::{
+    checked_every_minutes, ActionCard, CardFact, LinePart, ADDRESS_FACT, MONITOR_KIND,
+    MONITOR_SET_UP,
+};
 use super::monitor_records::{
     build_website_monitor, is_monitor_checking_address, monitoring_interval_for_minutes,
     parse_website_address, read_check_every_minutes, MonitorCheckingFacts, RecordWords,
@@ -78,10 +82,12 @@ const PROBE_AGREEMENT_BOTH: &str = "A status change needs both connected probes 
 const PROBE_AGREEMENT_ALL: &str = "A status change needs all {{count}} connected probes to agree.";
 /// The chip under the answer (`AI_TOOL_CITATIONS.setUpMonitor`).
 pub(crate) const SET_UP_MONITOR_CITATION: &str = "Set up monitor \"{{name}}\"";
-/// What the model is told of a test page (`OUTSIDE_CHAT_TEST_PAGE_OFFERS.self`): this server's
-/// answers draw no card with Node's test page button, so the person is pointed to the page in
-/// OneUptime where they send one, as an MCP client's agent is.
-const TEST_PAGE_OFFER: &str = "To check that a page reaches them, the person can send themselves one: Send me a test page, under User Settings > Notification Methods in OneUptime. No test page was sent.";
+/// What the model is told of the test page the person can send themselves
+/// (`getTestPageOfferForModel`): under Ask AI's answer, the card offers it
+/// (`ASK_AI_TEST_PAGE_OFFERS.self`); outside the chat, which draws no card, the person is
+/// pointed to the page in OneUptime where they send one (`OUTSIDE_CHAT_TEST_PAGE_OFFERS.self`).
+const TEST_PAGE_OFFER_IN_CHAT: &str = "Under your answer the person can send themselves a test page; offer it in one sentence and never say one was sent.";
+const TEST_PAGE_OFFER_OUTSIDE_CHAT: &str = "To check that a page reaches them, the person can send themselves one: Send me a test page, under User Settings > Notification Methods in OneUptime. No test page was sent.";
 /// `set_up_website_monitoring`.
 #[derive(Debug, Clone, Copy)]
 pub struct SetUpWebsiteMonitoring;
@@ -540,8 +546,13 @@ impl SetupAction for SetUpWebsiteMonitoring {
         if let Some(severity) = &incident_severity_name {
             row.push(format!("opensIncidentWithSeverity={severity}"));
         }
+        let test_page_offer = if ctx.is_outside_chat {
+            TEST_PAGE_OFFER_OUTSIDE_CHAT
+        } else {
+            TEST_PAGE_OFFER_IN_CHAT
+        };
         let text_for_llm = format!(
-            "Created the {kind} monitor \"{}\", checking {} every {every}{from}.{no_location} {opens}{} The person owns it, so they are emailed when its status changes. Who else is told depends on the project's on-call policies and rules: who_is_told answers it. {TEST_PAGE_OFFER}\n- {}",
+            "Created the {kind} monitor \"{}\", checking {} every {every}{from}.{no_location} {opens}{} The person owns it, so they are emailed when its status changes. Who else is told depends on the project's on-call policies and rules: who_is_told answers it. {test_page_offer}\n- {}",
             address.monitor_name,
             address.url,
             agreement.map(|sentence| format!(" {sentence}")).unwrap_or_default(),
@@ -558,6 +569,20 @@ impl SetupAction for SetUpWebsiteMonitoring {
                 "type": "MonitorView",
                 "params": { "monitorId": monitor_id.to_string() }
             })),
+            // Its card: how often it is checked, what it checks, and the test page the person
+            // can send themselves once it exists (`WidgetBuilder.actionCard`).
+            card: Some(ActionCard {
+                title: MONITOR_SET_UP,
+                heading: address.monitor_name.clone(),
+                kind: MONITOR_KIND,
+                line: vec![LinePart::Sentence(checked_every_minutes(minutes))],
+                facts: Some(vec![CardFact::text(ADDRESS_FACT, &address.url)]),
+                link: Some(json!({
+                    "type": "MonitorView",
+                    "params": { "monitorId": monitor_id.to_string() }
+                })),
+                test_page: Some(json!({ "kind": "self" })),
+            }),
         })
     }
 }

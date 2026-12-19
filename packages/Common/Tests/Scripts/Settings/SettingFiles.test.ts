@@ -17,6 +17,7 @@ import {
   getTemplateSettings,
   renderChartSettingNames,
   renderCloudTemplate,
+  renderSettingList,
   renderSettingRegistry,
   renderSettingsReference,
   renderTemplate,
@@ -29,6 +30,7 @@ import {
 } from "../../../../../Scripts/Settings/Config/SettingFilesOnDisk";
 import {
   SettingGroupDefinition,
+  SettingOwner,
   SettingReader,
   SettingRestart,
   SettingTemplatePart,
@@ -76,7 +78,7 @@ describe("the files the list of settings makes", () => {
     expect(driftedSettingFiles(REPOSITORY_ROOT)).toEqual([]);
   });
 
-  test("are config.example.env, config.cloud.example.env, the registry the scripts read, the chart's names and the docs' reference", () => {
+  test("are config.example.env, config.cloud.example.env, the registry the scripts read, the chart's names, the list the Rust services read and the docs' reference", () => {
     const paths: Array<string> = expectedSettingFiles(REPOSITORY_ROOT).map(
       (file: ExpectedSettingFile): string => {
         return file.path;
@@ -89,6 +91,7 @@ describe("the files the list of settings makes", () => {
         SETTING_FILES.cloudTemplate,
         SETTING_FILES.registry,
         SETTING_FILES.chartNames,
+        SETTING_FILES.list,
         SETTING_FILES.reference,
       ]),
     );
@@ -165,6 +168,173 @@ describe("the files the list of settings makes", () => {
       })?.secret,
     ).toBe(true);
     expect(registry.prefixes.length).toBe(SETTING_PREFIXES.length);
+  });
+});
+
+describe("the list the Rust services read each setting's value through", () => {
+  test("holds a line a setting, with what reading its value needs: its other spellings as pairs, in their order", () => {
+    const text: string = renderSettingList([
+      group({
+        settings: [
+          {
+            name: "LOG_LEVEL",
+            type: SettingType.Enum,
+            defaultValue: "INFO",
+            values: ["DEBUG", "INFO"],
+            aliases: { WARNING: "INFO", warn: "INFO" },
+            helm: "logLevel",
+            template: { value: "INFO" },
+          },
+          { name: "ZED_PASSWORD", type: SettingType.Secret },
+          {
+            name: "PATH",
+            type: SettingType.String,
+            owner: SettingOwner.Platform,
+          },
+          {
+            name: "REDIS_PORT",
+            type: SettingType.Integer,
+            min: 1,
+            max: 65535,
+            isExact: false,
+            replacedBy: "VALKEY_PORT",
+          },
+        ],
+      }),
+    ]);
+    const list: {
+      groups: Array<Record<string, unknown>>;
+      settings: Array<Record<string, unknown>>;
+    } = JSON.parse(text);
+
+    expect(
+      text.split("\n").filter((line: string): boolean => {
+        return line.startsWith('    {"name":');
+      }),
+    ).toHaveLength(4);
+    expect(list.groups).toEqual([{ id: "example", title: "Example" }]);
+    expect(list.settings).toEqual([
+      {
+        name: "LOG_LEVEL",
+        type: "enum",
+        group: "example",
+        default: "INFO",
+        values: ["DEBUG", "INFO"],
+        aliases: [
+          ["WARNING", "INFO"],
+          ["warn", "INFO"],
+        ],
+        owner: "oneuptime",
+        takes: "DEBUG or INFO",
+        restart: "process",
+        helmValue: "logLevel",
+      },
+      {
+        name: "ZED_PASSWORD",
+        type: "secret",
+        group: "example",
+        secret: true,
+        owner: "oneuptime",
+        takes: "a secret",
+        restart: "process",
+      },
+      {
+        name: "PATH",
+        type: "string",
+        group: "example",
+        owner: "platform",
+        takes: "text",
+        restart: "process",
+      },
+      {
+        name: "REDIS_PORT",
+        type: "integer",
+        group: "example",
+        min: 1,
+        max: 65535,
+        isExact: false,
+        owner: "oneuptime",
+        replacedBy: "VALKEY_PORT",
+        takes: "a whole number, 1 to 65535",
+        restart: "process",
+      },
+    ]);
+  });
+
+  /*
+   * And what Admin Dashboard > Settings > Configuration says of each one
+   * (#15575): its description, what a change needs, its guide, the page it
+   * goes with and its Helm value, as ConfigurationPage.ts read them.
+   */
+  test("holds what the Configuration page says of each setting", () => {
+    const list: { settings: Array<Record<string, unknown>> } = JSON.parse(
+      renderSettingList([
+        group({
+          id: "features",
+          title: "Features",
+          settings: [
+            {
+              name: "SERVER_PRODUCTS",
+              type: SettingType.String,
+              description: "The products this server offers.",
+              restart: SettingRestart.Live,
+              startingValueOf: "/admin/settings/products",
+              helm: ["products.onThisServer", "products.other"],
+            },
+            {
+              name: "GLOBAL_EMAIL_SMTP_HOST",
+              type: SettingType.String,
+              overridesPage: "/admin/settings/smtp",
+              restart: SettingRestart.Recreate,
+              guide: "/docs/self-hosted/email",
+            },
+          ],
+        }),
+      ]),
+    );
+
+    expect(list.settings).toEqual([
+      {
+        name: "SERVER_PRODUCTS",
+        type: "string",
+        group: "features",
+        owner: "oneuptime",
+        description: "The products this server offers.",
+        takes: "text",
+        restart: "live",
+        startingValueOf: "/admin/settings/products",
+        helmValue: "products.onThisServer",
+      },
+      {
+        name: "GLOBAL_EMAIL_SMTP_HOST",
+        type: "string",
+        group: "features",
+        owner: "oneuptime",
+        takes: "text",
+        restart: "recreate",
+        guide: "/docs/self-hosted/email",
+        overridesPage: "/admin/settings/smtp",
+      },
+    ]);
+  });
+
+  test("is every setting of the list, once, in its order", () => {
+    const list: { settings: Array<{ name: string }> } = JSON.parse(
+      readFromRoot(SETTING_FILES.list),
+    );
+    const names: Array<string> = [];
+
+    for (const each of SETTING_GROUPS) {
+      for (const setting of each.settings) {
+        names.push(setting.name);
+      }
+    }
+
+    expect(
+      list.settings.map((entry: { name: string }): string => {
+        return entry.name;
+      }),
+    ).toEqual(names);
   });
 });
 
