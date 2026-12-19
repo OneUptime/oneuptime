@@ -49,11 +49,11 @@ use uuid::Uuid;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
-/// The stack the test that raises an SLO's alerts runs on: each record is created through the
-/// records service, whose hooks create more inside its create - its feed, its owners, its
-/// on-call policy's pages - so an unoptimized build's frames outgrow a test thread's 2 MiB
-/// (#15108). A release build's are a fraction of theirs.
-const DEEP_HOOKS_STACK_BYTES: usize = 16 * 1024 * 1024;
+/// The stack these tests run on: a server worker's (tokio's default, 2 MiB). Their creates run
+/// hooks that create more inside them, and every such create's futures must fit the stack a
+/// worker has, or a server would overflow it where these tests do (#15108). In an unoptimized
+/// build the deepest of them needed under 1.5 MiB on 2026-12-19.
+const DEEP_HOOKS_STACK_BYTES: usize = 2 * 1024 * 1024;
 
 /// Runs `test` to its end on a runtime of its own, on a thread of [`DEEP_HOOKS_STACK_BYTES`].
 fn on_a_deep_stack<F>(test: fn() -> F) -> TestResult
