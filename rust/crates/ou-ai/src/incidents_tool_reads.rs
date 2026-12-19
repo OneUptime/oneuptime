@@ -1,0 +1,181 @@
+//! The reads OneUptime AI answers from the incidents domain, as Node's toolbox read them, as the
+//! person asking may see them:
+//!
+//! - `get_setup_health` (Node's `GetSetupHealthTool`): the project's Setup Health
+//!   (`SetupHealthService.getForCaller`);
+//! - `who_is_told` (Node's `WhoIsToldTool`): who a monitor's criteria tell when it goes down, and
+//!   where that breaks (`WhoIsToldService.getForMonitor`), the monitor's "When this goes down".
+//!
+//! The reading is `ou-domain-incidents`' (Setup Health's findings and the pages that fix them;
+//! the monitor's whole chain); this crate does not depend on it, so the app installs it at boot
+//! ([`install_incidents_tool_reader`]). A server that installed none says so and reads nothing.
+//!
+//! An investigation reads as OneUptime, for its project, as Node's did (its `toolProps`); Ask AI
+//! reads as the person asking, so they are told only of what they may read.
+
+use std::sync::{Arc, OnceLock};
+
+use async_trait::async_trait;
+use ou_db_pg::InteractionProps;
+use serde::Serialize;
+use serde_json::Value;
+use uuid::Uuid;
+
+use crate::agentic::ToolExecutionOutcome;
+
+/// The project's Setup Health (`GET_SETUP_HEALTH_TOOL_NAME`).
+pub const GET_SETUP_HEALTH: &str = "get_setup_health";
+
+/// Who a monitor tells when it goes down.
+pub const WHO_IS_TOLD: &str = "who_is_told";
+
+/// What a server that reads none of these answers.
+pub const NOT_READ_HERE: &str =
+    "This server does not read Setup Health or who is told for OneUptime AI, so nothing was read.";
+
+/// What one of these reads hands the model, and how many rows it is of (`rowCount`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IncidentsToolRead {
+    /// What the model is shown.
+    pub text: String,
+    /// How many rows it is of: findings, or a monitor's criteria.
+    pub row_count: usize,
+}
+
+impl IncidentsToolRead {
+    /// `data` as Node handed it to the model: `JSON.stringify(data, null, 1)`.
+    pub fn json(data: &Value, row_count: usize) -> Self {
+        Self {
+            text: json_with_one_space(data),
+            row_count,
+        }
+    }
+}
+
+/// What reads the incidents domain for the toolbox.
+#[async_trait]
+pub trait IncidentsToolReader: Send + Sync + std::fmt::Debug {
+    /// The project's Setup Health, as `props` may see it, with the findings the team dismissed
+    /// when `include_dismissed` (`GetSetupHealthTool.execute`).
+    async fn setup_health(
+        &self,
+        project_id: Uuid,
+        props: &InteractionProps,
+        include_dismissed: bool,
+    ) -> Result<IncidentsToolRead, String>;
+
+    /// Who the monitor `monitor` names - by its id, its name or its address - tells when it goes
+    /// down, as `props` may see it (`WhoIsToldTool.execute`).
+    async fn who_is_told(
+        &self,
+        project_id: Uuid,
+        props: &InteractionProps,
+        monitor: &str,
+    ) -> Result<IncidentsToolRead, String>;
+}
+
+static READER: OnceLock<Arc<dyn IncidentsToolReader>> = OnceLock::new();
+
+/// Installs the server's reader (once, at boot): `false` when one already was.
+pub fn install_incidents_tool_reader(reader: Arc<dyn IncidentsToolReader>) -> bool {
+    READER.set(reader).is_ok()
+}
+
+/// The server's reader, when it installed one.
+pub fn installed_incidents_tool_reader() -> Option<Arc<dyn IncidentsToolReader>> {
+    READER.get().cloned()
+}
+
+/// Whether `tool_name` is one of these reads.
+pub fn is_incidents_tool_read(tool_name: &str) -> bool {
+    matches!(tool_name, GET_SETUP_HEALTH | WHO_IS_TOLD)
+}
+
+/// OneUptime reading `project_id` for one of its runs (Node's `toolProps`).
+pub fn props_of_oneuptime(project_id: Uuid) -> InteractionProps {
+    let mut props = InteractionProps::root();
+    props.tenant_id = Some(project_id.to_string());
+    props
+}
+
+/// `value` as `JSON.stringify(value, null, 1)` writes it.
+fn json_with_one_space(value: &Value) -> String {
+    let mut written = Vec::new();
+    let formatter = serde_json::ser::PrettyFormatter::with_indent(b" ");
+    let mut serializer = serde_json::Serializer::with_formatter(&mut written, formatter);
+    match value.serialize(&mut serializer) {
+        Ok(()) => String::from_utf8(written).unwrap_or_else(|_| value.to_string()),
+        Err(_) => value.to_string(),
+    }
+}
+
+/// `ToolArgs.getBoolean`: `true`, or the text `"true"`.
+fn boolean_argument(args: &Value, key: &str) -> bool {
+    match args.get(key) {
+        Some(Value::Bool(flag)) => *flag,
+        Some(Value::String(text)) => text == "true",
+        _ => false,
+    }
+}
+
+/// Runs `tool_name` for `project_id` as `props` through `reader` (the installed one when none
+/// is given), or `None` when it is not one of these reads.
+pub async fn run(
+    reader: Option<Arc<dyn IncidentsToolReader>>,
+    project_id: Uuid,
+    props: &InteractionProps,
+    tool_name: &str,
+    args: &Value,
+) -> Option<Result<ToolExecutionOutcome, String>> {
+    if !is_incidents_tool_read(tool_name) {
+        return None;
+    }
+    let Some(reader) = reader.or_else(installed_incidents_tool_reader) else {
+        return Some(Err(NOT_READ_HERE.to_string()));
+    };
+    let read = if tool_name == WHO_IS_TOLD {
+        // `ToolArgs.getString`: trimmed, and nothing when empty.
+        let monitor = args
+            .get("monitor")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default();
+        reader.who_is_told(project_id, props, monitor).await
+    } else {
+        reader
+            .setup_health(
+                project_id,
+                props,
+                boolean_argument(args, "includeDismissed"),
+            )
+            .await
+    };
+    Some(read.map(|read| ToolExecutionOutcome {
+        success: true,
+        text: read.text,
+        row_count: Some(read.row_count),
+        error_message: None,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn the_answer_is_written_as_node_wrote_it() {
+        assert_eq!(
+            json_with_one_space(&json!({ "counts": { "worthFixing": 1 }, "findings": [] })),
+            "{\n \"counts\": {\n  \"worthFixing\": 1\n },\n \"findings\": []\n}"
+        );
+    }
+
+    #[test]
+    fn a_flag_is_read_as_node_read_it() {
+        assert!(boolean_argument(&json!({ "x": true }), "x"));
+        assert!(boolean_argument(&json!({ "x": "true" }), "x"));
+        assert!(!boolean_argument(&json!({ "x": "TRUE" }), "x"));
+        assert!(!boolean_argument(&json!({}), "x"));
+    }
+}

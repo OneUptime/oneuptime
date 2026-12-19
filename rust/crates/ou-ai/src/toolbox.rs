@@ -466,11 +466,11 @@ pub fn build_all_tool_metadata() -> Vec<AiToolMetadata> {
             "limit": {"type": "integer"},
             "skip": {"type": "integer"}
         }), &[]),
-        read_tool("who_is_told", "Trace which on-call policies, schedules, and people are paged when a monitor goes down.", json!({
-            "monitor": {"type": "string"}
+        read_tool("who_is_told", "Who is told when a monitor goes down, and where that breaks: for each of the monitor's criteria, what it opens and the title it opens it with, who it emails, the on-call rules that match it, which on-call policies it pages and what runs each, who their first level reaches right now and by what (SMS, call, email, push) or why someone can't be paged, and each break in the chain (a policy no rule runs, a person a page can't reach, SMS switched off, ...). The same answer as the monitor's 'When this goes down'. Use it for 'who is told when example.com goes down?', 'will anyone get paged?', and after setting a monitor up. Name the monitor by its name, its address or its id.", json!({
+            "monitor": {"type": "string", "description": "The monitor, by its name ('example.com'), its address ('https://example.com') or its id."}
         }), &["monitor"]),
-        read_tool("get_setup_health", "Audit project setup health across monitors, on-call routing, and notification channels.", json!({
-            "includeDismissed": {"type": "boolean"}
+        read_tool("get_setup_health", "This project's Setup health: what in its setup would stop the right people from being told when something breaks - a monitor that pages nobody, alerts while only incidents have on-call rules, an on-call policy nothing runs or that reaches nobody, a responder who cannot be paged, SMS or calls switched off, an empty balance, a server that cannot send email, the project's own Twilio config or mail server failing, a Slack or Microsoft Teams connection or a notification rule's channel that refuses OneUptime's posts, a schedule with nobody on call, an owner the Created email of an incident or alert cannot reach (someone who left the project, a team with nobody in it, a team of another project), a status page that shows no monitor, a custom domain whose CNAME or SSL certificate keeps its status page, dashboard, or form from opening, an ingestion key no data has arrived with - worst first, each with the page that fixes it. Answers \"is my setup OK?\" and \"why was nobody paged?\". Levels: pages_will_not_arrive, worth_fixing, suggestion. Findings the team dismissed on purpose are left out unless includeDismissed is true. The citation of this result opens the Setup Health page: cite it when you answer from it.", json!({
+            "includeDismissed": {"type": "boolean", "description": "Also list the findings the team dismissed on purpose, with their reasons."}
         }), &[]),
         read_tool("search_docs", "Search OneUptime product documentation pages.", json!({
             "query": {"type": "string"},
@@ -1678,6 +1678,8 @@ pub struct PgClickHouseToolExecutor {
     writer: Option<ToolRecordWriter>,
     /// What reads a cloud account live, when not the one the server installed.
     cloud_live_reader: Option<Arc<dyn crate::cloud_live_read::CloudLiveReader>>,
+    /// What reads the incidents domain (Setup Health), when not the one the server installed.
+    incidents_tool_reader: Option<Arc<dyn crate::incidents_tool_reads::IncidentsToolReader>>,
     /// The live reads this run made: commands of its own, counted against its quota.
     live_reads: Arc<std::sync::atomic::AtomicI64>,
 }
@@ -1696,6 +1698,7 @@ impl PgClickHouseToolExecutor {
             timeout: TOOL_EXECUTION_TIMEOUT,
             writer: None,
             cloud_live_reader: None,
+            incidents_tool_reader: None,
             live_reads: Arc::default(),
         }
     }
@@ -1707,6 +1710,16 @@ impl PgClickHouseToolExecutor {
         reader: Arc<dyn crate::cloud_live_read::CloudLiveReader>,
     ) -> Self {
         self.cloud_live_reader = Some(reader);
+        self
+    }
+
+    /// Reads the incidents domain (Setup Health) through `reader` rather than the server's.
+    #[must_use]
+    pub fn with_incidents_tool_reader(
+        mut self,
+        reader: Arc<dyn crate::incidents_tool_reads::IncidentsToolReader>,
+    ) -> Self {
+        self.incidents_tool_reader = Some(reader);
         self
     }
 
@@ -1852,8 +1865,7 @@ impl PgClickHouseToolExecutor {
                 self.tool_simple_table_query("Team", &["_id", "name", "description"], args)
                     .await
             }
-            "who_is_told" => self.tool_who_is_told(args).await,
-            "get_setup_health" => self.tool_get_setup_health().await,
+            "who_is_told" | "get_setup_health" => self.tool_incidents_read(tool_name, args).await,
             "query_security_cases" => {
                 self.tool_simple_table_query(
                     "SecurityCase",
@@ -2688,93 +2700,24 @@ impl PgClickHouseToolExecutor {
         Ok(json_outcome(json!({ "probes": items, "count": n }), n))
     }
 
-    async fn tool_who_is_told(&self, args: &Value) -> Result<ToolExecutionOutcome, String> {
-        let monitor_ref = arg_str(args, "monitor").unwrap_or("");
-        let mon_uuid = Uuid::parse_str(monitor_ref).ok();
-        let pattern = format!("%{monitor_ref}%");
-        let policies = sqlx::query(
-            r#"SELECT DISTINCT p."_id", p."name"
-               FROM "OnCallDutyPolicy" p
-               WHERE p."projectId" = $1 AND p."deletedAt" IS NULL
-               LIMIT 20"#,
+    /// `who_is_told` and `get_setup_health`: who a monitor tells when it goes down, and the
+    /// project's Setup Health, as OneUptime reads them for the run
+    /// ([`crate::incidents_tool_reads`]).
+    async fn tool_incidents_read(
+        &self,
+        tool_name: &str,
+        args: &Value,
+    ) -> Result<ToolExecutionOutcome, String> {
+        let props = crate::incidents_tool_reads::props_of_oneuptime(self.caller.project_id);
+        crate::incidents_tool_reads::run(
+            self.incidents_tool_reader.clone(),
+            self.caller.project_id,
+            &props,
+            tool_name,
+            args,
         )
-        .bind(self.caller.project_id)
-        .fetch_all(&self.pool)
         .await
-        .map_err(|e| format!("who_is_told failed: {e}"))?;
-        let monitor_name: Option<String> = sqlx::query_scalar(
-            r#"SELECT "name" FROM "Monitor"
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL
-                 AND (($2::uuid IS NOT NULL AND "_id" = $2) OR "name" ILIKE $3)
-               LIMIT 1"#,
-        )
-        .bind(self.caller.project_id)
-        .bind(mon_uuid)
-        .bind(&pattern)
-        .fetch_optional(&self.pool)
-        .await
-        .ok()
-        .flatten();
-        let list: Vec<Value> = policies
-            .iter()
-            .map(|r| {
-                json!({
-                    "id": r.try_get::<Uuid, _>("_id").map(|u| u.to_string()).unwrap_or_default(),
-                    "name": r.try_get::<Option<String>, _>("name").ok().flatten(),
-                })
-            })
-            .collect();
-        let n = list.len();
-        Ok(json_outcome(
-            json!({
-                "monitor": monitor_name.unwrap_or_else(|| monitor_ref.to_string()),
-                "onCallPolicies": list,
-                "count": n,
-            }),
-            n,
-        ))
-    }
-
-    async fn tool_get_setup_health(&self) -> Result<ToolExecutionOutcome, String> {
-        let monitors: i64 = sqlx::query_scalar(
-            r#"SELECT COUNT(*) FROM "Monitor" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(self.caller.project_id)
-        .fetch_one(&self.pool)
-        .await
-        .unwrap_or(0);
-        let policies: i64 = sqlx::query_scalar(
-            r#"SELECT COUNT(*) FROM "OnCallDutyPolicy" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(self.caller.project_id)
-        .fetch_one(&self.pool)
-        .await
-        .unwrap_or(0);
-        let status_pages: i64 = sqlx::query_scalar(
-            r#"SELECT COUNT(*) FROM "StatusPage" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(self.caller.project_id)
-        .fetch_one(&self.pool)
-        .await
-        .unwrap_or(0);
-        let mut findings = Vec::new();
-        if monitors == 0 {
-            findings.push(json!({"id": "no-monitors", "message": "No monitors configured yet."}));
-        }
-        if policies == 0 {
-            findings.push(
-                json!({"id": "no-on-call", "message": "No on-call duty policies configured yet."}),
-            );
-        }
-        Ok(json_outcome(
-            json!({
-                "monitors": monitors,
-                "onCallPolicies": policies,
-                "statusPages": status_pages,
-                "findings": findings,
-            }),
-            findings.len(),
-        ))
+        .unwrap_or_else(|| Err(crate::incidents_tool_reads::NOT_READ_HERE.to_string()))
     }
 
     async fn tool_data_observability(

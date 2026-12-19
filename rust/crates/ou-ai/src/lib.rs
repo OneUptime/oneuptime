@@ -72,6 +72,7 @@ pub mod fix_rules;
 pub mod governance;
 pub mod hooks;
 pub mod import_query;
+pub mod incidents_tool_reads;
 pub mod insight_scan;
 pub mod insight_triage;
 pub mod insights_api;

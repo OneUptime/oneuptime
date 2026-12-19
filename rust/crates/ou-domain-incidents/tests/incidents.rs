@@ -3910,6 +3910,84 @@ async fn who_is_told_reads_the_monitor_as_the_caller() -> TestResult {
     Ok(())
 }
 
+/// OneUptime AI's `who_is_told` (Node's `WhoIsToldTool`): the monitor a call names - by its id,
+/// its name (case aside) or the address a website monitor is named after - and its whole chain
+/// as the monitor's page tells it, in the card's words; a monitor that is none of the project's
+/// is said to be none.
+#[tokio::test]
+async fn oneuptime_ai_is_told_who_a_monitor_tells_as_its_page_says_it() -> TestResult {
+    use ou_ai::incidents_tool_reads::{props_of_oneuptime, run, IncidentsToolReader};
+    use ou_domain_incidents::ai_tool_reads::IncidentsAiToolReader;
+    use ou_domain_incidents::who_is_told::for_model::describe_for_model;
+
+    const SITE: &str = "83333333-3333-4333-8333-333333333333";
+    let w = World::new().await?;
+    policy(&w, POLICY_1, PROJ, 2).await?;
+    let mut watched = monitor(MON_1, PROJ, &[SP_1]);
+    watched.on_call_policy_ids = vec![POLICY_1.to_string()];
+    w.store.upsert_monitor(watched).await?;
+    let mut site = monitor(SITE, PROJ, &[]);
+    site.name = "example.com".to_string();
+    w.store.upsert_monitor(site).await?;
+    w.store
+        .upsert_monitor(monitor(MON_2, OTHER_PROJ, &[]))
+        .await?;
+
+    let reader: Arc<dyn IncidentsToolReader> =
+        Arc::new(IncidentsAiToolReader::new(Arc::clone(&w.state)));
+    let project = uuid::Uuid::parse_str(PROJ)?;
+    let props = props_of_oneuptime(project);
+    let ask = |monitor: &str| {
+        let reader = Arc::clone(&reader);
+        let props = props.clone();
+        let arguments = json!({ "monitor": monitor });
+        async move {
+            run(Some(reader), project, &props, "who_is_told", &arguments)
+                .await
+                .ok_or("who_is_told is not one of the reads")?
+                .map_err(|error| -> Box<dyn Error> { error.into() })
+        }
+    };
+
+    // The page's own answer, in the card's words.
+    let (status, page) = w
+        .get(&format!("/who-is-told/monitor/{MON_1}"), &w.owner()?)
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    let wanted = describe_for_model(&page);
+    assert!(
+        wanted.starts_with("Who is told when monitor \"Checkout API\" goes down (checked "),
+        "{wanted}"
+    );
+    let criteria = page["criteria"].as_array().map_or(0, Vec::len);
+    for named in [MON_1, &MON_1.to_uppercase(), "checkout api", "  Checkout API  "] {
+        let outcome = ask(named).await?;
+        assert_eq!(outcome.text, wanted, "{named}");
+        assert_eq!(outcome.row_count, Some(criteria));
+    }
+    // A website monitor, by the address it is named after.
+    let outcome = ask("https://example.com").await?;
+    assert!(
+        outcome
+            .text
+            .starts_with("Who is told when monitor \"example.com\" goes down"),
+        "{}",
+        outcome.text
+    );
+
+    // What is none of the project's monitors is said to be none.
+    for named in ["Nope", MON_2, ""] {
+        let refused = ask(named).await.err().map(|error| error.to_string());
+        assert_eq!(
+            refused,
+            Some(format!(
+                "No monitor named \"{named}\" in this project. Find it with query_monitors and pass its name or id."
+            ))
+        );
+    }
+    Ok(())
+}
+
 /// `WhoIsToldService.getForMonitorGroup` reads the group with the caller's props, and lists
 /// only the group's monitors the caller may read.
 async fn who_is_told_for_a_group_lists_the_monitors_the_caller_may_read() -> TestResult {
