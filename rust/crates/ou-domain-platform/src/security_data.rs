@@ -737,6 +737,10 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
             "/security-automatic-response-policy/overview",
             refusing(MethodFilter::POST, &AUTOMATIC_RESPONSE_OVERVIEW),
         )
+        .route(
+            "/security-block/check",
+            post(crate::security_block_check::post_check),
+        )
         .merge(refusing_each(
             "/security-block",
             MethodFilter::POST,
@@ -3855,23 +3859,9 @@ const BLOCKLIST_READ: Unserved = Unserved::thrown(
     "Reading where the blocklist is enforced is not served by this OneUptime server yet.",
 );
 
-/// `SecurityBlockAPI`'s routes.
-static SECURITY_BLOCK_ACTIONS: [(&str, Unserved); 4] = [
-    (
-        "check",
-        Unserved::thrown(
-            &[
-                Check::SignedIn,
-                Check::ProductOn(ProductKey::SecurityEvents),
-                Check::Principal,
-                Check::CanCreate(
-                    "SecurityBlock",
-                    "Checking an address takes a role that can block addresses.",
-                ),
-            ],
-            "Checking an address is not served by this OneUptime server yet.",
-        ),
-    ),
+/// `SecurityBlockAPI`'s routes this server does not serve yet (`/security-block/check` is
+/// [`crate::security_block_check`]).
+static SECURITY_BLOCK_ACTIONS: [(&str, Unserved); 3] = [
     ("destinations", BLOCKLIST_READ),
     ("for-values", BLOCKLIST_READ),
     ("repeat-offenders", BLOCKLIST_READ),

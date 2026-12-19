@@ -933,3 +933,167 @@ async fn events_are_kept_on_a_case_as_oneuptime_reads_them_for_the_person_keepin
     );
     Ok(())
 }
+
+
+/// A host web-3 of `project` at 203.0.113.7, and an active block of 198.51.100.0/24 that ends in
+/// an hour.
+async fn seed_block_check_project(pool: &PgPool, project: &str) -> TestResult<String> {
+    let project_id = Uuid::parse_str(project)?;
+    sqlx::query(
+        r#"INSERT INTO "Host" ("_id", "version", "projectId", "name", "slug", "hostIdentifier",
+               "hostIpAddresses")
+           VALUES ($1, 1, $2, 'web-3', 'web-3', 'host-web-3', '203.0.113.7')"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .execute(pool)
+    .await?;
+    let block = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "SecurityBlock" ("_id", "version", "projectId", "indicatorType", "value",
+               "action", "state", "reach", "expiresAt")
+           VALUES ($1, 1, $2, 'IpRange', '198.51.100.0/24', 'Block', 'Active', 'Edge',
+               now() + interval '1 hour')"#,
+    )
+    .bind(block)
+    .bind(project_id)
+    .execute(pool)
+    .await?;
+    Ok(block.to_string())
+}
+
+/// What checking `body` as `permissions` from 203.0.113.50 is answered with.
+async fn check_block(
+    state: &Arc<PlatformDomainState>,
+    (project, permissions): (&str, &str),
+    body: Value,
+) -> TestResult<HttpResponse> {
+    let user = Uuid::new_v4().to_string();
+    let mut headers = member_headers(&user, project, permissions);
+    headers.push(("x-forwarded-for", "203.0.113.50"));
+    send_json(
+        &common::router(Arc::clone(state)),
+        Method::POST,
+        "/api/security-block/check",
+        &headers,
+        &body,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_block_is_checked_before_it_is_made_as_the_block_would_be_told() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = seed_project(&pool, "", false).await?;
+    let covering = seed_block_check_project(&pool, &project).await?;
+    let state = pg_state(&pool);
+    let admin = (project.as_str(), "SecurityAdmin");
+
+    // An address a host holds: what protects it, as a Security Admin may be told it.
+    let answered = check_block(&state, admin, json!({ "value": " 203.0.113.7 " })).await?;
+    assert_eq!(answered.status, StatusCode::OK, "{}", answered.text()?);
+    let body: Value = answered.json()?;
+    assert_eq!(body["value"], "203.0.113.7");
+    assert_eq!(body["indicatorType"], "IpAddress");
+    assert_eq!(body["problem"], Value::Null);
+    assert_eq!(body["coveredBy"], Value::Null);
+    assert_eq!(body["isWiderThanLargestRange"], false);
+    assert_eq!(body["cannotTell"], false);
+    assert_eq!(
+        body["protection"],
+        json!({ "source": "Host", "protectedValue": "203.0.113.7", "name": "web-3" })
+    );
+    // The caller's own address is not in it.
+    assert_eq!(body["yourAddress"], "203.0.113.50");
+    assert_eq!(body["isYourAddress"], false);
+
+    // A range that holds the caller's own address.
+    let body: Value = check_block(&state, admin, json!({ "value": "203.0.113.0/24" }))
+        .await?
+        .json()?;
+    assert_eq!(body["isYourAddress"], true);
+    assert_eq!(body["protection"]["protectedValue"], "203.0.113.7");
+
+    // An address an active block already covers, at the edge where it is asked for.
+    let body: Value = check_block(
+        &state,
+        admin,
+        json!({ "value": "198.51.100.9", "reach": "Edge" }),
+    )
+    .await?
+    .json()?;
+    assert_eq!(body["coveredBy"]["_id"], covering.as_str());
+    assert_eq!(body["coveredBy"]["value"], "198.51.100.0/24");
+    assert_eq!(body["coveredBy"]["action"], "Block");
+    assert!(body["coveredBy"]["expiresAt"].as_str().is_some_and(|at| at.ends_with('Z')));
+    assert_eq!(body["protection"], Value::Null);
+    // Everywhere it is not covered: that block holds at the edge only.
+    let body: Value = check_block(
+        &state,
+        admin,
+        json!({ "value": "198.51.100.9", "reach": "Everywhere" }),
+    )
+    .await?
+    .json()?;
+    assert_eq!(body["coveredBy"], Value::Null);
+
+    // What is wrong with a value is said, and nothing else is read.
+    let body: Value = check_block(&state, admin, json!({ "value": "*.evil.example" }))
+        .await?
+        .json()?;
+    assert_eq!(
+        body["problem"],
+        "Enter the domain without *, such as evil.example. Microsoft Defender blocks the names under a domain along with it."
+    );
+    assert_eq!(body["protection"], Value::Null);
+    let body: Value = check_block(&state, admin, json!({ "value": "" })).await?.json()?;
+    assert_eq!(body["value"], Value::Null);
+    assert_eq!(body["indicatorType"], Value::Null);
+    assert_eq!(body["problem"], "Enter the address, domain, URL or file hash to block.");
+
+    // A domain nothing protects.
+    let body: Value = check_block(&state, admin, json!({ "value": "evil.example" }))
+        .await?
+        .json()?;
+    assert_eq!(body["indicatorType"], "Domain");
+    assert_eq!(body["protection"], Value::Null);
+    assert_eq!(body["cannotTell"], false);
+
+    // A Security Member may block, but may not read the project's hosts: told only that the
+    // address is the project's own.
+    let body: Value = check_block(
+        &state,
+        (project.as_str(), "SecurityMember"),
+        json!({ "value": "203.0.113.7" }),
+    )
+    .await?
+    .json()?;
+    assert_eq!(
+        body["protection"],
+        json!({ "source": "Host", "protectedValue": "203.0.113.7" })
+    );
+
+    // One who may not block is refused in Node's words.
+    let refused = check_block(
+        &state,
+        (project.as_str(), "SecurityViewer"),
+        json!({ "value": "203.0.113.7" }),
+    )
+    .await?;
+    assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        refused.json()?["error"],
+        "Checking an address takes a role that can block addresses."
+    );
+
+    // While a source of what the project protects cannot be read, the check cannot tell.
+    sqlx::query(r#"ALTER TABLE "NetworkEndpoint" RENAME TO "NetworkEndpointMoved""#)
+        .execute(&pool)
+        .await?;
+    let body: Value = check_block(&state, admin, json!({ "value": "198.18.0.9" }))
+        .await?
+        .json()?;
+    assert_eq!(body["protection"], Value::Null);
+    assert_eq!(body["cannotTell"], true);
+    Ok(())
+}

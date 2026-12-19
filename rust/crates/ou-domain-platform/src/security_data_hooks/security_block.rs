@@ -27,7 +27,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::{
     relation_id, CarryForward, CreateBy, DbError, DeleteBy, HookContext, InteractionProps,
-    ModelHooks, OnCreate, OnDelete, OnUpdate, PgRow, UpdateBy,
+    ModelHooks, OnCreate, OnDelete, OnUpdate, PgRow, PgService, UpdateBy,
 };
 use ou_model_hooks::js;
 use serde_json::{json, Value};
@@ -192,11 +192,70 @@ fn bad(message: impl Into<String>) -> DbError {
 /// Whether the caller may go past what everyone may: a person or an API key with Security
 /// Admin, Project Admin or Project Owner, or a master admin; never OneUptime's own writes,
 /// whatever they act for (`mayGoPastLimits`).
-fn may_go_past_limits(props: &InteractionProps, project_id: &str) -> bool {
+pub(crate) fn may_go_past_limits(props: &InteractionProps, project_id: &str) -> bool {
     if props.is_root {
         return false;
     }
     props.is_master_admin || holds_any_of(props, project_id, &SECURITY_BLOCK_ADMIN_PERMISSIONS)
+}
+
+/// The active block of `project_id` that covers `read` where it is to be enforced, if any: one of
+/// the same value, else - for an address - the narrowest active range that holds it
+/// (`findCoveringBlock`). Read as OneUptime: a block is in force whoever asks.
+pub(crate) async fn find_covering_block_row(
+    service: &PgService,
+    project_id: &str,
+    read: &IndicatorValue,
+    reach: Reach,
+    now: DateTime<Utc>,
+) -> Result<Option<PgRow>, DbError> {
+    let table = ou_db_pg::metadata::find_table("SecurityBlock")
+        .ok_or_else(|| DbError::Database("Unknown table: SecurityBlock".to_string()))?;
+    let root = InteractionProps::root();
+    let select = select(&BLOCK_SELECT);
+    // At most one at each reach.
+    let same = object([
+        ("projectId", json!(project_id)),
+        ("state", json!(STATE_ACTIVE)),
+        ("value", json!(read.value)),
+    ]);
+    let mut blocks = service
+        .find_by(table, same, Some(&select), None, 0, 2, &root, false)
+        .await?
+        .rows;
+    if read.block.is_some() {
+        let ranges = object([
+            ("projectId", json!(project_id)),
+            ("state", json!(STATE_ACTIVE)),
+            ("indicatorType", json!(IndicatorType::IpRange.as_str())),
+        ]);
+        let found = service
+            .find_by(
+                table,
+                ranges,
+                Some(&select),
+                None,
+                0,
+                LIMIT_PER_PROJECT,
+                &root,
+                false,
+            )
+            .await?;
+        blocks.extend(found.rows);
+    }
+    let in_force: Vec<PgRow> = blocks
+        .into_iter()
+        .filter(|block| is_in_force(text_of(block, "state"), expiry_of(block), now))
+        .filter(|block| truthy_text_of(block, "value").is_some())
+        .collect();
+    let candidates: Vec<Candidate> = in_force
+        .iter()
+        .map(|block| Candidate {
+            value: truthy_text_of(block, "value").unwrap_or_default().to_string(),
+            reach: text_of(block, "reach").map(String::from),
+        })
+        .collect();
+    Ok(find_covering(read, &candidates, reach).and_then(|index| in_force.get(index).cloned()))
 }
 
 /// A block readied for its write.
@@ -306,8 +365,7 @@ fn expiry_of(row: &PgRow) -> Option<Option<DateTime<Utc>>> {
 }
 
 impl SecurityBlockHooks {
-    /// The value of the active block that covers a value where it is to be enforced, if any:
-    /// one of the same value, else - for an address - the narrowest active range that holds it
+    /// The value of the active block that covers a value where it is to be enforced, if any
     /// (`findCoveringBlock`).
     async fn find_covering_block(
         &self,
@@ -315,53 +373,15 @@ impl SecurityBlockHooks {
         readied: &Readied,
         now: DateTime<Utc>,
     ) -> Result<Option<String>, DbError> {
-        let root = InteractionProps::root();
-        let select = select(&BLOCK_SELECT);
-        // At most one at each reach.
-        let same = object([
-            ("projectId", json!(readied.project_id)),
-            ("state", json!(STATE_ACTIVE)),
-            ("value", json!(readied.read.value)),
-        ]);
-        let mut blocks = ctx
-            .service
-            .find_by(ctx.table, same, Some(&select), None, 0, 2, &root, false)
-            .await?
-            .rows;
-        if readied.read.block.is_some() {
-            let ranges = object([
-                ("projectId", json!(readied.project_id)),
-                ("state", json!(STATE_ACTIVE)),
-                ("indicatorType", json!(IndicatorType::IpRange.as_str())),
-            ]);
-            let found = ctx
-                .service
-                .find_by(
-                    ctx.table,
-                    ranges,
-                    Some(&select),
-                    None,
-                    0,
-                    LIMIT_PER_PROJECT,
-                    &root,
-                    false,
-                )
-                .await?;
-            blocks.extend(found.rows);
-        }
-        let candidates: Vec<Candidate> = blocks
-            .iter()
-            .filter(|block| is_in_force(text_of(block, "state"), expiry_of(block), now))
-            .filter_map(|block| {
-                Some(Candidate {
-                    value: truthy_text_of(block, "value")?.to_string(),
-                    reach: text_of(block, "reach").map(String::from),
-                })
-            })
-            .collect();
-        Ok(find_covering(&readied.read, &candidates, readied.reach)
-            .and_then(|index| candidates.get(index))
-            .map(|covering| covering.value.clone()))
+        Ok(find_covering_block_row(
+            ctx.service,
+            &readied.project_id,
+            &readied.read,
+            readied.reach,
+            now,
+        )
+        .await?
+        .and_then(|block| truthy_text_of(&block, "value").map(str::to_string)))
     }
 
     /// Why a domain, a URL, a file - or an address everywhere - would be refused because

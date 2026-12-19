@@ -94,6 +94,11 @@ where
                 context.datastores.postgres.clone(),
                 env.get_non_empty("IP_WHITELIST").unwrap_or_default(),
                 ou_http_kit::ssrf::SsrfPolicy::default(),
+            )
+            .with_oneuptime_hosts(
+                env.get_non_empty("HOST").unwrap_or_default(),
+                env.get_non_empty("STATUS_PAGE_CNAME_RECORD")
+                    .unwrap_or_default(),
             ),
         ));
     let workspace_cache = Arc::clone(&cache);
