@@ -29,8 +29,8 @@ use ou_database_agent::js::utf16_prefix;
 
 use super::candidate::SensitiveDataCandidate;
 use super::patch::{
-    extension_of, file_name_of_path, indent_of, is_marked_not_sensitive, read_new_lines,
-    PatchLine, PatchLineKind,
+    extension_of, file_name_of_path, indent_of, is_marked_not_sensitive, read_new_lines, PatchLine,
+    PatchLineKind,
 };
 use crate::data_security::risk::Sensitivity;
 
@@ -107,7 +107,12 @@ pub fn infrastructure_kind(path: &str, lines: &[PatchLine]) -> Option<Infrastruc
         }
         if mentions(
             lines,
-            &["aws-cdk-lib", "@aws-cdk/", "aws_cdk", "software.amazon.awscdk"],
+            &[
+                "aws-cdk-lib",
+                "@aws-cdk/",
+                "aws_cdk",
+                "software.amazon.awscdk",
+            ],
         ) {
             return Some(InfrastructureCodeKind::Cdk);
         }
@@ -344,7 +349,11 @@ fn read_resource_header(header: &str) -> Option<Resource> {
                 .map_or(units, |at| units.slice_to(at))
                 .trim()
                 .to_string();
-            let label = before.split(' ').next_back().unwrap_or_default().to_string();
+            let label = before
+                .split(' ')
+                .next_back()
+                .unwrap_or_default()
+                .to_string();
             return Some(Resource {
                 resource_type: first.split('@').next().unwrap_or_default().to_string(),
                 label,
@@ -464,9 +473,7 @@ fn read_brace_contexts(lines: &[PatchLine]) -> Vec<LineContext> {
                 .as_ref()
                 .map(|resource| resource.resource_type.clone())
                 .unwrap_or_default(),
-            resource_label: resource
-                .map(|resource| resource.label)
-                .unwrap_or_default(),
+            resource_label: resource.map(|resource| resource.label).unwrap_or_default(),
         });
         if braces.opens > 0 {
             let units = JsString::from(line.text.as_str());
@@ -581,8 +588,8 @@ fn read_yaml_contexts(lines: &[PatchLine]) -> Vec<LineContext> {
 
 /// The ports a store listens on: a firewall open to every address on one is a store's.
 const DATA_STORE_PORTS: &[u64] = &[
-    445, 1433, 1521, 2049, 2379, 3306, 5432, 5439, 5984, 6379, 6380, 7000, 7001, 7474, 7687,
-    8086, 8123, 9000, 9042, 9092, 9200, 9300, 9440, 11211, 27017, 27018, 27019,
+    445, 1433, 1521, 2049, 2379, 3306, 5432, 5439, 5984, 6379, 6380, 7000, 7001, 7474, 7687, 8086,
+    8123, 9000, 9042, 9092, 9200, 9300, 9440, 11211, 27017, 27018, 27019,
 ];
 
 /// The keys a rule reads its ports from.
@@ -631,8 +638,7 @@ pub fn is_store_port_open(settings: &[InfrastructureSetting]) -> bool {
         }
         ports.extend(numbers_in(&setting.value));
     }
-    let (Some(low), Some(high)) = (ports.iter().min().copied(), ports.iter().max().copied())
-    else {
+    let (Some(low), Some(high)) = (ports.iter().min().copied(), ports.iter().max().copied()) else {
         return false;
     };
     if low == 0 && high >= 65535 {
@@ -1554,8 +1560,6 @@ fn to_candidate(
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
-
     use ou_ai::production_review::sensitive_report::INFRASTRUCTURE_LEAK_CHECK_IDS;
 
     use super::super::patch::read_patch_lines;
@@ -1664,7 +1668,10 @@ mod tests {
             ],
         );
         assert_eq!(leaks.len(), 1);
-        assert_eq!(leaks[0].where_.as_deref(), Some("aws_s3_bucket_acl.exports"));
+        assert_eq!(
+            leaks[0].where_.as_deref(),
+            Some("aws_s3_bucket_acl.exports")
+        );
         assert_eq!(
             leaks[0].resource_names.as_deref(),
             Some(&["acme-card-exports".to_string()][..])
@@ -1674,19 +1681,127 @@ mod tests {
     #[test]
     fn each_check_a_file_can_show() {
         let cases: Vec<(&str, &str, Vec<&str>)> = vec![
-            ("public-write", "infra/s3.tf", vec!["resource \"aws_s3_bucket_acl\" \"uploads\" {", "  acl = \"public-read-write\"", "}"]),
-            ("public-access-not-blocked", "infra/s3.tf", vec!["resource \"aws_s3_bucket_public_access_block\" \"exports\" {", "  block_public_acls       = false", "}"]),
-            ("public-read", "infra/gcs.tf", vec!["resource \"google_storage_bucket_iam_member\" \"exports\" {", "  role   = \"roles/storage.objectViewer\"", "  member = \"allUsers\"", "}"]),
-            ("internet-reachable", "infra/rds.tf", vec!["resource \"aws_db_instance\" \"orders\" {", "  publicly_accessible = true", "}"]),
-            ("not-encrypted-at-rest", "infra/rds.tf", vec!["resource \"aws_db_instance\" \"orders\" {", "  storage_encrypted = false", "}"]),
-            ("no-backups", "infra/rds.tf", vec!["resource \"aws_db_instance\" \"orders\" {", "  backup_retention_period = 0", "}"]),
-            ("deletion-protection-off", "infra/rds.tf", vec!["resource \"aws_db_instance\" \"orders\" {", "  deletion_protection = false", "}"]),
-            ("snapshot-public", "infra/rds.tf", vec!["resource \"aws_db_snapshot\" \"nightly\" {", "  shared_accounts = [\"all\"]", "}"]),
-            ("access-not-logged", "infra/trail.tf", vec!["resource \"aws_cloudtrail\" \"main\" {", "  enable_logging = false", "}"]),
-            ("weak-tls", "infra/storage.tf", vec!["resource \"azurerm_storage_account\" \"exports\" {", "  min_tls_version = \"TLS1_0\"", "}"]),
-            ("encryption-in-transit-not-enforced", "infra/storage.tf", vec!["resource \"azurerm_storage_account\" \"exports\" {", "  https_traffic_only_enabled = false", "}"]),
-            ("public-access-not-blocked", "infra/storage.tf", vec!["resource \"azurerm_storage_account\" \"exports\" {", "  allow_nested_items_to_be_public = true", "}"]),
-            ("open-to-all-addresses", "infra/firewall.tf", vec!["resource \"aws_security_group_rule\" \"postgres\" {", "  type        = \"ingress\"", "  from_port   = 5432", "  to_port     = 5432", "  cidr_blocks = [\"0.0.0.0/0\"]", "}"]),
+            (
+                "public-write",
+                "infra/s3.tf",
+                vec![
+                    "resource \"aws_s3_bucket_acl\" \"uploads\" {",
+                    "  acl = \"public-read-write\"",
+                    "}",
+                ],
+            ),
+            (
+                "public-access-not-blocked",
+                "infra/s3.tf",
+                vec![
+                    "resource \"aws_s3_bucket_public_access_block\" \"exports\" {",
+                    "  block_public_acls       = false",
+                    "}",
+                ],
+            ),
+            (
+                "public-read",
+                "infra/gcs.tf",
+                vec![
+                    "resource \"google_storage_bucket_iam_member\" \"exports\" {",
+                    "  role   = \"roles/storage.objectViewer\"",
+                    "  member = \"allUsers\"",
+                    "}",
+                ],
+            ),
+            (
+                "internet-reachable",
+                "infra/rds.tf",
+                vec![
+                    "resource \"aws_db_instance\" \"orders\" {",
+                    "  publicly_accessible = true",
+                    "}",
+                ],
+            ),
+            (
+                "not-encrypted-at-rest",
+                "infra/rds.tf",
+                vec![
+                    "resource \"aws_db_instance\" \"orders\" {",
+                    "  storage_encrypted = false",
+                    "}",
+                ],
+            ),
+            (
+                "no-backups",
+                "infra/rds.tf",
+                vec![
+                    "resource \"aws_db_instance\" \"orders\" {",
+                    "  backup_retention_period = 0",
+                    "}",
+                ],
+            ),
+            (
+                "deletion-protection-off",
+                "infra/rds.tf",
+                vec![
+                    "resource \"aws_db_instance\" \"orders\" {",
+                    "  deletion_protection = false",
+                    "}",
+                ],
+            ),
+            (
+                "snapshot-public",
+                "infra/rds.tf",
+                vec![
+                    "resource \"aws_db_snapshot\" \"nightly\" {",
+                    "  shared_accounts = [\"all\"]",
+                    "}",
+                ],
+            ),
+            (
+                "access-not-logged",
+                "infra/trail.tf",
+                vec![
+                    "resource \"aws_cloudtrail\" \"main\" {",
+                    "  enable_logging = false",
+                    "}",
+                ],
+            ),
+            (
+                "weak-tls",
+                "infra/storage.tf",
+                vec![
+                    "resource \"azurerm_storage_account\" \"exports\" {",
+                    "  min_tls_version = \"TLS1_0\"",
+                    "}",
+                ],
+            ),
+            (
+                "encryption-in-transit-not-enforced",
+                "infra/storage.tf",
+                vec![
+                    "resource \"azurerm_storage_account\" \"exports\" {",
+                    "  https_traffic_only_enabled = false",
+                    "}",
+                ],
+            ),
+            (
+                "public-access-not-blocked",
+                "infra/storage.tf",
+                vec![
+                    "resource \"azurerm_storage_account\" \"exports\" {",
+                    "  allow_nested_items_to_be_public = true",
+                    "}",
+                ],
+            ),
+            (
+                "open-to-all-addresses",
+                "infra/firewall.tf",
+                vec![
+                    "resource \"aws_security_group_rule\" \"postgres\" {",
+                    "  type        = \"ingress\"",
+                    "  from_port   = 5432",
+                    "  to_port     = 5432",
+                    "  cidr_blocks = [\"0.0.0.0/0\"]",
+                    "}",
+                ],
+            ),
         ];
         for (check_id, path, lines) in cases {
             assert_eq!(checks_in(path, &lines), vec![check_id], "{check_id}");
@@ -1793,9 +1908,21 @@ mod tests {
         }
         let mut blocking = Vec::new();
         for lines in [
-            ["resource \"aws_s3_bucket\" \"a\" {", "  acl = \"public-read\"", "}"],
-            ["resource \"aws_db_instance\" \"b\" {", "  storage_encrypted = false", "}"],
-            ["resource \"aws_db_instance\" \"c\" {", "  backup_retention_period = 0", "}"],
+            [
+                "resource \"aws_s3_bucket\" \"a\" {",
+                "  acl = \"public-read\"",
+                "}",
+            ],
+            [
+                "resource \"aws_db_instance\" \"b\" {",
+                "  storage_encrypted = false",
+                "}",
+            ],
+            [
+                "resource \"aws_db_instance\" \"c\" {",
+                "  backup_retention_period = 0",
+                "}",
+            ],
         ] {
             for leak in leaks_in("infra/main.tf", &lines) {
                 if leak.is_blocking {
@@ -1814,7 +1941,12 @@ mod tests {
         for (path, lines) in [
             (
                 ".github/workflows/ci.yaml",
-                vec!["on: push", "jobs:", "  build:", "    runs-on: ubuntu-latest"],
+                vec![
+                    "on: push",
+                    "jobs:",
+                    "  build:",
+                    "    runs-on: ubuntu-latest",
+                ],
             ),
             ("config/app.json", vec!["{ \"acl\": \"public-read\" }"]),
             ("src/upload.ts", vec!["const acl = \"public-read\";"]),
@@ -1841,7 +1973,11 @@ mod tests {
             ("  acl = \"public-read\"", "acl", "public-read"),
             ("  PubliclyAccessible: true", "publiclyaccessible", "true"),
             ("  publicReadAccess: true,", "publicreadaccess", "true"),
-            ("    allowBlobPublicAccess: true", "allowblobpublicaccess", "true"),
+            (
+                "    allowBlobPublicAccess: true",
+                "allowblobpublicaccess",
+                "true",
+            ),
             (
                 "  \"publicNetworkAccess\": \"Enabled\",",
                 "publicnetworkaccess",
@@ -1860,27 +1996,44 @@ mod tests {
         assert_eq!(read_setting("}"), None);
         assert_eq!(read_setting("resource \"aws_s3_bucket\" \"a\" {"), None);
         assert_eq!(read_setting("a == b"), None);
-        assert_eq!(numbers_in("[5432, 6379] 3000-3399"), vec![5432, 6379, 3000, 3399]);
+        assert_eq!(
+            numbers_in("[5432, 6379] 3000-3399"),
+            vec![5432, 6379, 3000, 3399]
+        );
         assert_eq!(
             SafeValue::SetToLike("disabled", "Disabled").value_for("\"Enabled\","),
             Some("\"Disabled\"".to_string())
         );
-        assert_eq!(SafeValue::SetTo("true").value_for("False"), Some("True".to_string()));
-        assert_eq!(SafeValue::WeakTls.value_for("'tls1_0'"), Some("'TLS1_2'".to_string()));
+        assert_eq!(
+            SafeValue::SetTo("true").value_for("False"),
+            Some("True".to_string())
+        );
+        assert_eq!(
+            SafeValue::WeakTls.value_for("'tls1_0'"),
+            Some("'TLS1_2'".to_string())
+        );
     }
 
     #[test]
-    fn lines_the_author_wrote_are_read_in_time() {
+    fn lines_the_author_wrote_are_read_in_line_with_them() {
         for line in [
             "{".repeat(5000),
             "\"".repeat(5000),
             format!("{} = \"public-read\"", "a".repeat(5000)),
         ] {
-            let mut lines = vec!["resource \"aws_s3_bucket\" \"a\" {"];
-            lines.extend(std::iter::repeat_n(line.as_str(), 1000));
-            let started = Instant::now();
-            leaks_in("infra/main.tf", &lines);
-            assert!(started.elapsed() < Duration::from_secs(3));
+            crate::production_review::assert_in_line_with_input(
+                &line[..10],
+                &|count| {
+                    let mut lines = vec!["resource \"aws_s3_bucket\" \"a\" {".to_string()];
+                    lines.extend(std::iter::repeat_n(line.clone(), count));
+                    lines
+                },
+                1000,
+                &|lines| {
+                    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+                    leaks_in("infra/main.tf", &lines);
+                },
+            );
         }
     }
 }

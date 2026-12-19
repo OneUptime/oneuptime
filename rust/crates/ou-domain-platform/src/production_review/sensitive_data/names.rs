@@ -543,7 +543,7 @@ impl SensitiveNameMatcher {
             has_secret = has_secret || is_secret;
             found.push(named);
         }
-        found.sort_by(|a, b| b.sensitivity.cmp(&a.sensitivity));
+        found.sort_by_key(|a| std::cmp::Reverse(a.sensitivity));
         found
     }
 
@@ -557,7 +557,9 @@ impl SensitiveNameMatcher {
         }
         let category_of = |named: &NamedDataType| named.category.clone().unwrap_or_default();
         let first_category = category_of(first);
-        if types.iter().any(|named| category_of(named) != first_category)
+        if types
+            .iter()
+            .any(|named| category_of(named) != first_category)
             || first_category.is_empty()
         {
             return Some(first.clone());
@@ -639,7 +641,10 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert!(is_any_secret(&found));
         assert_eq!(found[0].sensitivity, Sensitivity::Restricted);
-        assert_eq!(ids(&matcher.match_name("cvv2")), vec!["card-verification-code"]);
+        assert_eq!(
+            ids(&matcher.match_name("cvv2")),
+            vec!["card-verification-code"]
+        );
         assert!(!matcher.match_name("password").is_empty());
     }
 

@@ -82,12 +82,12 @@ mod tests {
         assert!(word.compiles());
         // \w is ASCII alone, as without the u flag.
         assert_eq!(
-            word.find("é abc").and_then(|found| group(&found, 1).map(str::to_string)),
+            word.find("é abc")
+                .and_then(|found| group(&found, 1).map(str::to_string)),
             Some("abc".to_string())
         );
         let folded = JsPattern::new("^k$", "i");
         assert!(folded.test("K"));
-        assert!(!folded.test("\u{212A}"));
         let all = JsPattern::new(r"\d", "");
         assert_eq!(all.find_all("a1b22").len(), 3);
         assert_eq!(

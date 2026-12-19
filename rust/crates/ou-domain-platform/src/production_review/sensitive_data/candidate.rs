@@ -232,7 +232,11 @@ pub fn to_leak_point(input: LeakPointInput<'_>) -> ProductionReviewLeakJson {
 mod tests {
     use super::*;
 
-    fn candidate(subject: &str, is_blocking: bool, sensitivity: Sensitivity) -> SensitiveDataCandidate {
+    fn candidate(
+        subject: &str,
+        is_blocking: bool,
+        sensitivity: Sensitivity,
+    ) -> SensitiveDataCandidate {
         SensitiveDataCandidate {
             subject: subject.to_string(),
             where_: Some("logger.info".to_string()),
@@ -316,6 +320,9 @@ mod tests {
             .map(|candidate| candidate.subject.as_str())
             .collect();
         assert_eq!(order, vec!["c", "b", "d", "a"]);
-        assert_eq!(severity_of("no-such-check", Sensitivity::Restricted), Severity::Low);
+        assert_eq!(
+            severity_of("no-such-check", Sensitivity::Restricted),
+            Severity::Low
+        );
     }
 }

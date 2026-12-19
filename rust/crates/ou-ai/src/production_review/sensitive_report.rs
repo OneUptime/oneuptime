@@ -129,7 +129,8 @@ pub const NOT_SENSITIVE_MARKER: &str = "oneuptime:not-sensitive";
 
 /// The exposures a store's point names: those that let someone outside the project's own
 /// accounts reach it (`EXPOSURES_A_COLUMN_INHERITS`, `DataStoreExposure`'s values).
-pub const EXPOSURES_A_COLUMN_INHERITS: &[&str] = &["Public", "Other accounts", "Internet reachable"];
+pub const EXPOSURES_A_COLUMN_INHERITS: &[&str] =
+    &["Public", "Other accounts", "Internet reachable"];
 
 /// The limits of the Sensitive data section (`SENSITIVE_DATA_LIMITS`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

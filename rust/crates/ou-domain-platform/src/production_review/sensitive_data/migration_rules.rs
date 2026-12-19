@@ -51,8 +51,24 @@ const PASSWORD_HINTS: &[&[&str]] = &[
 
 /// The words of a name that says it is hashed.
 const HASHED_WORDS: &[&str] = &[
-    "hash", "hashed", "digest", "crypt", "crypted", "encrypted", "enc", "bcrypt", "scrypt",
-    "argon", "argon2", "pbkdf2", "salt", "salted", "sha", "sha256", "sha512", "hmac",
+    "hash",
+    "hashed",
+    "digest",
+    "crypt",
+    "crypted",
+    "encrypted",
+    "enc",
+    "bcrypt",
+    "scrypt",
+    "argon",
+    "argon2",
+    "pbkdf2",
+    "salt",
+    "salted",
+    "sha",
+    "sha256",
+    "sha512",
+    "hmac",
 ];
 
 /// What a change that hashes passwords writes (`PASSWORD_HASHING_MARKERS`): a column named
@@ -91,14 +107,41 @@ const GENERIC_SECRET_TYPE_ID: &str = "generic-secret";
 
 /// The SQL words a CREATE TABLE line starts with that are no column.
 const NOT_COLUMN_WORDS: &[&str] = &[
-    "constraint", "primary", "foreign", "unique", "check", "index", "key", "exclude", "like",
-    "period", "fulltext", "spatial",
+    "constraint",
+    "primary",
+    "foreign",
+    "unique",
+    "check",
+    "index",
+    "key",
+    "exclude",
+    "like",
+    "period",
+    "fulltext",
+    "spatial",
 ];
 
 /// Rails' column types: t.string :ssn.
 const RAILS_COLUMN_TYPES: &[&str] = &[
-    "string", "text", "integer", "bigint", "float", "decimal", "numeric", "date", "datetime",
-    "time", "timestamp", "boolean", "binary", "json", "jsonb", "uuid", "citext", "column", "inet",
+    "string",
+    "text",
+    "integer",
+    "bigint",
+    "float",
+    "decimal",
+    "numeric",
+    "date",
+    "datetime",
+    "time",
+    "timestamp",
+    "boolean",
+    "binary",
+    "json",
+    "jsonb",
+    "uuid",
+    "citext",
+    "column",
+    "inet",
 ];
 
 /// A new column a line adds (`NewColumn`): its name, and the table it is added to when known.
@@ -213,7 +256,10 @@ static LINE_PATTERNS: LazyLock<Vec<LinePattern>> = LazyLock::new(|| {
             column_alone,
         ),
         // Entity Framework's migrations: Ssn = table.Column<string>(...)
-        line(r"\b(\w{1,120})\s{0,10}=\s{0,10}table\.Column<", column_alone),
+        line(
+            r"\b(\w{1,120})\s{0,10}=\s{0,10}table\.Column<",
+            column_alone,
+        ),
         // Entity Framework: migrationBuilder.AddColumn<string>(name: "Ssn", table: "Customers")
         line(
             r#"\bAddColumn<\w{1,40}>\(\s{0,20}name:\s{0,10}"(\w{1,120})""#,
@@ -260,9 +306,8 @@ static TABLE_HEADERS: LazyLock<Vec<JsPattern>> = LazyLock::new(|| {
 });
 
 /// A call's own `name=` keyword, never another's (`model_name=`): Django's AddField on one line.
-static OWN_NAME_KEYWORD: LazyLock<JsPattern> = LazyLock::new(|| {
-    JsPattern::new(r#"(?:^|[^\w])name\s{0,10}=\s{0,10}["'](\w{1,120})["']"#, "")
-});
+static OWN_NAME_KEYWORD: LazyLock<JsPattern> =
+    LazyLock::new(|| JsPattern::new(r#"(?:^|[^\w])name\s{0,10}=\s{0,10}["'](\w{1,120})["']"#, ""));
 
 /// Entity Framework's AddColumn, and one that names its column on its own line.
 static ENTITY_FRAMEWORK_ADD_COLUMN: LazyLock<JsPattern> =
@@ -271,9 +316,8 @@ static ENTITY_FRAMEWORK_ADD_COLUMN_NAMED: LazyLock<JsPattern> =
     LazyLock::new(|| JsPattern::new(r"\bAddColumn<\w{1,40}>\(\s{0,20}name:", ""));
 
 /// Django's AddField's name on a line of its own.
-static ADD_FIELD_NAME: LazyLock<JsPattern> = LazyLock::new(|| {
-    JsPattern::new(r#"^\s{0,40}name\s{0,10}=\s{0,10}["'](\w{1,120})["']"#, "")
-});
+static ADD_FIELD_NAME: LazyLock<JsPattern> =
+    LazyLock::new(|| JsPattern::new(r#"^\s{0,40}name\s{0,10}=\s{0,10}["'](\w{1,120})["']"#, ""));
 /// Entity Framework's AddColumn's name on a line of its own.
 static ENTITY_FRAMEWORK_NAME: LazyLock<JsPattern> =
     LazyLock::new(|| JsPattern::new(r#"^\s{0,40}name:\s{0,10}"(\w{1,120})""#, ""));
@@ -308,9 +352,19 @@ static TABLE_NAMED_BELOW: LazyLock<Vec<TableNamedBelow>> = LazyLock::new(|| {
     };
     vec![
         // Entity Framework: migrationBuilder.CreateTable(\n name: "Customers",
-        below(r"\bCreateTable\(", r#"\bname:\s{0,10}"(\w{1,120})""#, 3, false),
+        below(
+            r"\bCreateTable\(",
+            r#"\bname:\s{0,10}"(\w{1,120})""#,
+            3,
+            false,
+        ),
         // Entity Framework: AddColumn<string>(\n name: "Ssn",\n table: "Customers",
-        below(r"\bAddColumn<", r#"\btable:\s{0,10}"(\w{1,120})""#, 8, false),
+        below(
+            r"\bAddColumn<",
+            r#"\btable:\s{0,10}"(\w{1,120})""#,
+            8,
+            false,
+        ),
         // Alembic: op.create_table(\n "customers",
         below(
             r"\bop\.create_table\(\s{0,10}$",
@@ -347,9 +401,7 @@ pub fn django_table_of(path: &str, model: &str) -> String {
     if at.is_none() && parts.last() == Some(&"models.py") {
         at = Some(parts.len() - 1);
     }
-    let app = at
-        .filter(|at| *at > 0)
-        .map_or("", |at| parts[at - 1]);
+    let app = at.filter(|at| *at > 0).map_or("", |at| parts[at - 1]);
     if app.is_empty() {
         model.to_lowercase()
     } else {
@@ -452,7 +504,11 @@ fn read_sql_name(text: JsStr<'_>, from: usize) -> Option<SqlName> {
     }
     let open = text.at(index);
     if matches!(open, Some(0x22 | 0x60 | 0x5b)) {
-        let close = if open == Some(0x5b) { 0x5d } else { open.unwrap_or(0) };
+        let close = if open == Some(0x5b) {
+            0x5d
+        } else {
+            open.unwrap_or(0)
+        };
         let end = text.index_of_unit(close, index + 1)?;
         if end - index > 121 {
             return None;
@@ -775,7 +831,13 @@ pub fn read_new_columns(new_lines: &[PatchLine], path: &str) -> Vec<NewColumnAt>
     let mut seen: HashSet<String> = HashSet::new();
     columns
         .into_iter()
-        .filter(|column| seen.insert(format!("{}\u{0}{}", column.index, column.column.to_lowercase())))
+        .filter(|column| {
+            seen.insert(format!(
+                "{}\u{0}{}",
+                column.index,
+                column.column.to_lowercase()
+            ))
+        })
         .map(|column| match column.table {
             Some(_) => column,
             None => NewColumnAt {
@@ -851,12 +913,7 @@ pub fn find_sensitive_columns(input: ColumnsInput<'_>) -> Vec<SensitiveDataCandi
         }
         let line = &new_lines[found.index];
         let column = utf16_prefix(&found.column, SENSITIVE_DATA_LIMITS.max_subject_length);
-        if let Some(candidate) = to_candidate(
-            &input,
-            line,
-            column,
-            found.table.as_deref(),
-        ) {
+        if let Some(candidate) = to_candidate(&input, line, column, found.table.as_deref()) {
             candidates.push(candidate);
         }
     }
@@ -874,9 +931,8 @@ fn to_candidate(
         line: line.new_line,
         line_text: line.text.clone(),
         subject: column.to_string(),
-        where_: table.map(|table| {
-            utf16_prefix(table, SENSITIVE_DATA_LIMITS.max_subject_length).to_string()
-        }),
+        where_: table
+            .map(|table| utf16_prefix(table, SENSITIVE_DATA_LIMITS.max_subject_length).to_string()),
         ..SensitiveDataCandidate::new(SensitiveDataLeakKind::Migration, "", input.path)
     };
     if is_card_security_code_name(column) {
@@ -954,8 +1010,6 @@ fn to_candidate(
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
-
     use super::super::patch::read_patch_lines;
     use super::*;
 
@@ -965,7 +1019,11 @@ mod tests {
         patch.join("\n")
     }
 
-    fn columns_in(path: &str, lines: &[&str], hashes_passwords: bool) -> Vec<SensitiveDataCandidate> {
+    fn columns_in(
+        path: &str,
+        lines: &[&str],
+        hashes_passwords: bool,
+    ) -> Vec<SensitiveDataCandidate> {
         let matcher = SensitiveNameMatcher::default();
         let patch = read_patch_lines(Some(&patch_of(lines)));
         find_sensitive_columns(ColumnsInput {
@@ -1051,10 +1109,17 @@ mod tests {
             "def upgrade():",
             "    op.add_column('api_users', sa.Column('password', sa.String(255)))",
         ];
-        let points = columns_in("db/migrations/2026_11_20_add_api_password.py", &lines, false);
+        let points = columns_in(
+            "db/migrations/2026_11_20_add_api_password.py",
+            &lines,
+            false,
+        );
         assert_eq!(points.len(), 1);
         assert_eq!(points[0].check_id, "plaintext-passwords");
-        assert_eq!(points[0].column, Some(SensitiveDataColumn::PlaintextPassword));
+        assert_eq!(
+            points[0].column,
+            Some(SensitiveDataColumn::PlaintextPassword)
+        );
         assert_eq!(points[0].subject, "password");
         assert_eq!(points[0].where_.as_deref(), Some("api_users"));
         assert!(points[0].is_blocking);
@@ -1104,7 +1169,13 @@ mod tests {
         );
         let read: Vec<(&str, &str, bool)> = points
             .iter()
-            .map(|point| (point.subject.as_str(), point.check_id.as_str(), point.is_blocking))
+            .map(|point| {
+                (
+                    point.subject.as_str(),
+                    point.check_id.as_str(),
+                    point.is_blocking,
+                )
+            })
             .collect();
         assert_eq!(
             read,
@@ -1252,17 +1323,22 @@ mod tests {
     }
 
     #[test]
-    fn lines_the_author_wrote_are_read_in_time() {
+    fn lines_the_author_wrote_are_read_in_line_with_them() {
         for (first, rest) in [
             ("CREATE TABLE a (", "x ".repeat(400)),
             ("add_column :a, :b", ":".repeat(900)),
             ("sa.Column(", "'".repeat(900)),
         ] {
             let line = format!("{first}{rest}");
-            let lines = vec![line.as_str(); 1000];
-            let started = Instant::now();
-            columns_in("db/migrations/V1__x.sql", &lines, false);
-            assert!(started.elapsed() < Duration::from_secs(3), "{first}");
+            crate::production_review::assert_in_line_with_input(
+                first,
+                &|count| vec![line.clone(); count],
+                1000,
+                &|lines| {
+                    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+                    columns_in("db/migrations/V1__x.sql", &lines, false);
+                },
+            );
         }
     }
 
@@ -1518,7 +1594,10 @@ mod tests {
             .iter()
             .map(|point| (point.subject.as_str(), point.where_.as_deref()))
             .collect();
-        assert_eq!(read, vec![("ssn", Some("customers")), ("billing_email", None)]);
+        assert_eq!(
+            read,
+            vec![("ssn", Some("customers")), ("billing_email", None)]
+        );
         let model = read_patch_lines(Some(
             "@@ -10,2 +10,3 @@\n class Customer(models.Model):\n     name = models.CharField(max_length=80)\n+    date_of_birth = models.DateField(null=True)",
         ));
@@ -1534,10 +1613,22 @@ mod tests {
     #[test]
     fn django_names_a_models_table_after_its_app() {
         for (path, model, table) in [
-            ("accounts/migrations/0002_ssn.py", "Customer", "accounts_customer"),
-            ("src/shop/orders/migrations/0001_initial.py", "Order", "orders_order"),
+            (
+                "accounts/migrations/0002_ssn.py",
+                "Customer",
+                "accounts_customer",
+            ),
+            (
+                "src/shop/orders/migrations/0001_initial.py",
+                "Order",
+                "orders_order",
+            ),
             ("accounts/models.py", "Customer", "accounts_customer"),
-            ("accounts/models/customer.py", "Customer", "accounts_customer"),
+            (
+                "accounts/models/customer.py",
+                "Customer",
+                "accounts_customer",
+            ),
             ("models.py", "Customer", "customer"),
         ] {
             assert_eq!(django_table_of(path, model), table, "{path}");
@@ -1583,7 +1674,10 @@ mod tests {
             ),
             vec!["ssn"]
         );
-        assert_eq!(read_property_name("  public ssn?: string"), Some("ssn".to_string()));
+        assert_eq!(
+            read_property_name("  public ssn?: string"),
+            Some("ssn".to_string())
+        );
         assert_eq!(read_property_name("  readonly"), None);
         assert_eq!(read_property_name("const x = 1"), None);
     }

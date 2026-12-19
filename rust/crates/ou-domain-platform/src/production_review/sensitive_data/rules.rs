@@ -102,7 +102,11 @@ pub fn find_sensitive_data(
         let mut seen: Vec<String> = Vec::new();
         let mut kept: Vec<SensitiveDataCandidate> = Vec::new();
         for candidate in file_candidates {
-            let key = format!("{}\u{0}{}", candidate.line, candidate.subject.to_lowercase());
+            let key = format!(
+                "{}\u{0}{}",
+                candidate.line,
+                candidate.subject.to_lowercase()
+            );
             if !seen.contains(&key) {
                 seen.push(key);
                 kept.push(candidate);

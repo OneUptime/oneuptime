@@ -122,7 +122,10 @@ fn is_marker_comment(text: &str) -> bool {
         if unit == 0x20 || unit == 0x09 {
             continue;
         }
-        if !COMMENT_PUNCTUATION.encode_utf16().any(|known| known == unit) {
+        if !COMMENT_PUNCTUATION
+            .encode_utf16()
+            .any(|known| known == unit)
+        {
             return false;
         }
         has_punctuation = true;
@@ -270,7 +273,9 @@ pub fn is_test_path(path: &str) -> bool {
         || name == "tests.py"
         || name.starts_with("test_")
         || TEST_NAME_PARTS.iter().any(|part| name.contains(part))
-        || TEST_NAME_ENDINGS.iter().any(|ending| name.ends_with(ending))
+        || TEST_NAME_ENDINGS
+            .iter()
+            .any(|ending| name.ends_with(ending))
         || TEST_CLASS_ENDINGS
             .iter()
             .any(|ending| written_name.ends_with(ending))
@@ -320,9 +325,7 @@ pub fn is_generated_path(path: &str, lines: &[PatchLine]) -> bool {
         .take(5)
         .any(|line| {
             let text = line.text.to_lowercase();
-            GENERATED_HEADERS
-                .iter()
-                .any(|header| text.contains(header))
+            GENERATED_HEADERS.iter().any(|header| text.contains(header))
         })
 }
 

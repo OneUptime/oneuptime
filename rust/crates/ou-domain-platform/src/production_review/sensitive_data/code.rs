@@ -170,7 +170,9 @@ const MAX_TOKEN_LENGTH: usize = 400;
 const MAX_INTERPOLATION_DEPTH: usize = 64;
 
 /// What makes a string interpolate braces: Python's f-strings, C#'s $"...".
-const STRING_PREFIXES: &[&str] = &["rf", "fr", "Rf", "fR", "RF", "FR", "f", "F", "$@", "@$", "$"];
+const STRING_PREFIXES: &[&str] = &[
+    "rf", "fr", "Rf", "fR", "RF", "FR", "f", "F", "$@", "@$", "$",
+];
 
 /// Punctuation of two or three characters, the longest first.
 const LONG_PUNCTUATION: &[&str] = &[
@@ -698,17 +700,26 @@ mod tests {
         let tokens = read(&["log(`user ${user.email} in`)"], "ts");
         assert_eq!(tokens[2].kind, CodeTokenKind::String);
         assert_eq!(tokens[2].text, "user  in");
-        assert_eq!(texts(&tokens[2].parts[0]), vec![(CodeTokenKind::Name, "user.email")]);
+        assert_eq!(
+            texts(&tokens[2].parts[0]),
+            vec![(CodeTokenKind::Name, "user.email")]
+        );
 
         let python = read(&["print(f\"{email} {{x}}\")", "elif\"x\""], "py");
         assert_eq!(python[2].text, " {x}}");
-        assert_eq!(texts(&python[2].parts[0]), vec![(CodeTokenKind::Name, "email")]);
+        assert_eq!(
+            texts(&python[2].parts[0]),
+            vec![(CodeTokenKind::Name, "email")]
+        );
         assert_eq!(python[4].kind, CodeTokenKind::Name);
         assert!(python[5].parts.is_empty());
 
         let ruby = read(&["logger.info \"#{user.email}\" # a comment"], "rb");
         assert_eq!(ruby.len(), 2);
-        assert_eq!(texts(&ruby[1].parts[0]), vec![(CodeTokenKind::Name, "user.email")]);
+        assert_eq!(
+            texts(&ruby[1].parts[0]),
+            vec![(CodeTokenKind::Name, "user.email")]
+        );
 
         let kotlin = read(&["log(\"to $email and ${user.phone}\")"], "kt");
         assert_eq!(kotlin[2].parts.len(), 2);
@@ -764,7 +775,10 @@ mod tests {
             until_closed: true,
         });
         assert_eq!(read.tokens.len(), 10);
-        assert_eq!(read.tokens.last().map(|token| token.text.as_str()), Some("]"));
+        assert_eq!(
+            read.tokens.last().map(|token| token.text.as_str()),
+            Some("]")
+        );
         assert_eq!((read.end_line, read.end_column), (0, 17));
     }
 

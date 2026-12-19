@@ -3,8 +3,6 @@
 //! AI provider, an exception and a recorded session's identity and tags - in each language a
 //! service is written in.
 
-use std::time::{Duration, Instant};
-
 use super::super::patch::read_patch_lines;
 use super::*;
 
@@ -40,7 +38,11 @@ fn sink(name: &str) -> Option<SensitiveDataSink> {
     })
 }
 
-fn suggestion(line: &str, replacement: &str, at: u64) -> Option<ProductionReviewLeakSuggestionJson> {
+fn suggestion(
+    line: &str,
+    replacement: &str,
+    at: u64,
+) -> Option<ProductionReviewLeakSuggestionJson> {
     Some(ProductionReviewLeakSuggestionJson {
         start_line: at,
         end_line: at,
@@ -126,8 +128,16 @@ fn a_key_a_message_a_password_and_restricted_data() {
 #[test]
 fn a_log_in_each_language() {
     for (path, line, subjects) in [
-        ("app/signup.py", "logger.info(\"signup %s\", email)", vec!["email"]),
-        ("app/signup.py", "log.info(f\"signup {user.email}\")", vec!["user.email"]),
+        (
+            "app/signup.py",
+            "logger.info(\"signup %s\", email)",
+            vec!["email"],
+        ),
+        (
+            "app/signup.py",
+            "log.info(f\"signup {user.email}\")",
+            vec!["user.email"],
+        ),
         (
             "app/signup.py",
             "logger.info(\"signup\", extra={\"email\": email})",
@@ -138,20 +148,52 @@ fn a_log_in_each_language() {
             "Rails.logger.info \"reset #{reset_token}\"",
             vec!["reset_token"],
         ),
-        ("pkg/auth/login.go", "log.Printf(\"login %s %s\", user, password)", vec!["password"]),
-        ("pkg/auth/login.go", "logger.Info(\"signup\", \"email\", email)", vec!["email"]),
+        (
+            "pkg/auth/login.go",
+            "log.Printf(\"login %s %s\", user, password)",
+            vec!["password"],
+        ),
+        (
+            "pkg/auth/login.go",
+            "logger.Info(\"signup\", \"email\", email)",
+            vec!["email"],
+        ),
         (
             "src/main/java/Signup.java",
             "logger.info(\"signup {}\", customer.getEmail());",
             vec!["customer.email"],
         ),
-        ("Signup.cs", "_logger.LogInformation($\"Signup {user.Email}\");", vec!["user.Email"]),
+        (
+            "Signup.cs",
+            "_logger.LogInformation($\"Signup {user.Email}\");",
+            vec!["user.Email"],
+        ),
         ("Signup.kt", "log.info(\"signup $email\")", vec!["email"]),
-        ("src/Signup.php", "$logger->info(\"signup {$user->email}\");", vec!["user.email"]),
-        ("src/signup.rs", "info!(\"signup {}\", email);", vec!["email"]),
-        ("Signup.swift", "logger.info(\"signup \\(email)\")", vec!["email"]),
-        ("lib/signup.dart", "log.info('signup $email');", vec!["email"]),
-        ("lib/signup.dart", "log.info(\"signup ${user.email}\");", vec!["user.email"]),
+        (
+            "src/Signup.php",
+            "$logger->info(\"signup {$user->email}\");",
+            vec!["user.email"],
+        ),
+        (
+            "src/signup.rs",
+            "info!(\"signup {}\", email);",
+            vec!["email"],
+        ),
+        (
+            "Signup.swift",
+            "logger.info(\"signup \\(email)\")",
+            vec!["email"],
+        ),
+        (
+            "lib/signup.dart",
+            "log.info('signup $email');",
+            vec!["email"],
+        ),
+        (
+            "lib/signup.dart",
+            "log.info(\"signup ${user.email}\");",
+            vec!["user.email"],
+        ),
     ] {
         assert_eq!(subjects_in(path, &[line]), subjects, "{path}: {line}");
     }
@@ -184,7 +226,11 @@ fn what_is_no_leak() {
         vec!["logger.info(\"Sending the password reset email\");"],
         vec!["logger.info(\"usage\", { promptTokens, completionTokens });"],
         vec!["logger.info(\"signup\", { email: null });"],
-        vec!["dialog.open(email);", "catalog.add(email);", "emails.push(email);"],
+        vec![
+            "dialog.open(email);",
+            "catalog.add(email);",
+            "emails.push(email);",
+        ],
         vec!["logger.info(\"bounce\", { email: bounce.status });"],
         vec![
             "logger.info(\"signup\", { email }); // oneuptime:not-sensitive",
@@ -208,7 +254,10 @@ fn what_is_no_leak() {
 
 #[test]
 fn a_span_a_metric_and_a_prompt() {
-    let span = only_point("src/tracing.ts", &["span.setAttribute(\"user.email\", email);"]);
+    let span = only_point(
+        "src/tracing.ts",
+        &["span.setAttribute(\"user.email\", email);"],
+    );
     assert_eq!(span.sink, Some(SensitiveDataSink::Span));
     assert_eq!(span.subject, "user.email");
     assert_eq!(
@@ -216,7 +265,10 @@ fn a_span_a_metric_and_a_prompt() {
         "Writes an email address to a span: `user.email`, in `span.setAttribute`."
     );
     assert_eq!(
-        subjects_in("app/tracing.py", &["span.set_attribute(\"ssn\", applicant.ssn)"]),
+        subjects_in(
+            "app/tracing.py",
+            &["span.set_attribute(\"ssn\", applicant.ssn)"]
+        ),
         vec!["ssn"]
     );
     let metric = only_point(
@@ -277,13 +329,19 @@ fn a_whole_object_a_redaction_helper_and_one_point_a_line_and_name() {
         "Pass `email` through `redactEmail` first, as this change does elsewhere, or leave it out."
     );
     assert_eq!(
-        subjects_in("src/signup.ts", &["logger.info(`${email} signed up`, { email });"]),
+        subjects_in(
+            "src/signup.ts",
+            &["logger.info(`${email} signed up`, { email });"]
+        ),
         vec!["email"]
     );
     assert_eq!(
         subjects_in(
             "src/signup.ts",
-            &["logger.info(\"one\", { email });", "logger.info(\"two\", { email });"]
+            &[
+                "logger.info(\"one\", { email });",
+                "logger.info(\"two\", { email });"
+            ]
         ),
         vec!["email", "email"]
     );
@@ -307,7 +365,10 @@ fn what_a_call_writes_to() {
         ("Sentry.captureException", SensitiveDataSink::Exception),
         ("Sentry.captureMessage", SensitiveDataSink::Exception),
         ("Sentry.setUser", SensitiveDataSink::Exception),
-        ("Sentry.Context.set_user_context", SensitiveDataSink::Exception),
+        (
+            "Sentry.Context.set_user_context",
+            SensitiveDataSink::Exception,
+        ),
         ("sentry_sdk.set_tag", SensitiveDataSink::Exception),
         ("scope.setTag", SensitiveDataSink::Exception),
         ("hub.captureException", SensitiveDataSink::Exception),
@@ -317,7 +378,10 @@ fn what_a_call_writes_to() {
         ("newrelic.noticeError", SensitiveDataSink::Exception),
         ("span.recordException", SensitiveDataSink::Exception),
         ("activity.AddException", SensitiveDataSink::Exception),
-        ("telemetryClient.TrackException", SensitiveDataSink::Exception),
+        (
+            "telemetryClient.TrackException",
+            SensitiveDataSink::Exception,
+        ),
         ("captureException", SensitiveDataSink::Exception),
         ("set_user", SensitiveDataSink::Exception),
         ("panic", SensitiveDataSink::Exception),
@@ -369,7 +433,11 @@ fn what_a_call_writes_to() {
     assert_eq!(macro_sink("error"), Some(SensitiveDataSink::Log));
     assert_eq!(macro_sink("vec"), None);
     for name in ["bail", "anyhow", "panic", "ensure", "eyre"] {
-        assert_eq!(macro_sink(name), Some(SensitiveDataSink::Exception), "{name}");
+        assert_eq!(
+            macro_sink(name),
+            Some(SensitiveDataSink::Exception),
+            "{name}"
+        );
     }
     let made = |name: &str| {
         get_sink(SinkQuery {
@@ -379,7 +447,10 @@ fn what_a_call_writes_to() {
         })
     };
     assert_eq!(made("Error"), Some(SensitiveDataSink::Exception));
-    assert_eq!(made("errors.NotFoundException"), Some(SensitiveDataSink::Exception));
+    assert_eq!(
+        made("errors.NotFoundException"),
+        Some(SensitiveDataSink::Exception)
+    );
     assert_eq!(made("Customer"), None);
     assert_eq!(made("LogRocket.identify"), None);
     for name in ["createError", "Boom.notFound", "ValueError"] {
@@ -451,7 +522,11 @@ fn the_line_without_one_entry() {
             "logger.info(\"signup\");",
         ),
     ] {
-        assert_eq!(without_entry(line, key).as_deref(), Some(expected), "{line}");
+        assert_eq!(
+            without_entry(line, key).as_deref(),
+            Some(expected),
+            "{line}"
+        );
     }
     for (line, key) in [
         ("logger.info({ email })", "email"),
@@ -464,16 +539,21 @@ fn the_line_without_one_entry() {
 }
 
 #[test]
-fn lines_the_author_wrote_are_read_in_time() {
+fn lines_the_author_wrote_are_read_in_line_with_them() {
     for line in [
         "logger.info(\"x\", { email,".to_string(),
         "logger.info((((((((((((((((((((".to_string(),
         format!("logger.info({}email)", "a.".repeat(400)),
     ] {
-        let lines = vec![line.as_str(); 2000];
-        let started = Instant::now();
-        writes_in("src/many.ts", &lines);
-        assert!(started.elapsed() < Duration::from_secs(3), "{line}");
+        crate::production_review::assert_in_line_with_input(
+            &line,
+            &|count| vec![line.clone(); count],
+            2000,
+            &|lines| {
+                let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+                writes_in("src/many.ts", &lines);
+            },
+        );
     }
 }
 
@@ -522,8 +602,16 @@ fn an_exceptions_message_in_each_language() {
     assert_eq!(secret.subject, "apiKey");
     assert!(secret.is_blocking);
     for (path, line, where_) in [
-        ("src/accounts.ts", "throw new Error(`no account for ${email}`);", "Error"),
-        ("src/accounts.js", "throw Error('no account for ' + email);", "Error"),
+        (
+            "src/accounts.ts",
+            "throw new Error(`no account for ${email}`);",
+            "Error",
+        ),
+        (
+            "src/accounts.js",
+            "throw Error('no account for ' + email);",
+            "Error",
+        ),
         (
             "src/accounts.js",
             "throw createError(404, `no account for ${email}`);",
@@ -534,13 +622,21 @@ fn an_exceptions_message_in_each_language() {
             "return next(new NotFoundError(`no account for ${email}`));",
             "NotFoundError",
         ),
-        ("app/accounts.py", "raise LookupError(f\"no account for {email}\")", "LookupError"),
+        (
+            "app/accounts.py",
+            "raise LookupError(f\"no account for {email}\")",
+            "LookupError",
+        ),
         (
             "app/views.py",
             "raise HTTPException(status_code=404, detail=f\"no account for {email}\")",
             "HTTPException",
         ),
-        ("app/views.py", "abort(404, description=f\"no account for {email}\")", "abort"),
+        (
+            "app/views.py",
+            "abort(404, description=f\"no account for {email}\")",
+            "abort",
+        ),
         (
             "pkg/accounts/find.go",
             "return nil, fmt.Errorf(\"no account for %s\", email)",
@@ -591,7 +687,11 @@ fn an_exceptions_message_in_each_language() {
             "raise ArgumentError, \"no account for #{email}\"",
             "raise ArgumentError",
         ),
-        ("app/models/account.rb", "raise \"no account for #{email}\"", "raise"),
+        (
+            "app/models/account.rb",
+            "raise \"no account for #{email}\"",
+            "raise",
+        ),
         (
             "app/models/account.rb",
             "fail AccountMissing, \"no account for #{email}\"",
@@ -602,7 +702,11 @@ fn an_exceptions_message_in_each_language() {
             "raise ArgumentError, message: \"no account for #{email}\"",
             "raise ArgumentError",
         ),
-        ("src/accounts.rs", "bail!(\"no account for {}\", email);", "bail"),
+        (
+            "src/accounts.rs",
+            "bail!(\"no account for {}\", email);",
+            "bail",
+        ),
         (
             "src/accounts.rs",
             "return Err(anyhow!(\"no account for {email}\"));",
@@ -633,8 +737,10 @@ fn an_exceptions_message_in_each_language() {
                 "email",
                 Some(where_),
                 Some("message"),
-                format!("Writes an email address to an exception's message: `email`, in `{where_}`.")
-                    .as_str()
+                format!(
+                    "Writes an email address to an exception's message: `email`, in `{where_}`."
+                )
+                .as_str()
             ),
             "{path}: {line}"
         );
@@ -703,7 +809,10 @@ fn an_error_trackers_report_and_a_spans_recorded_exception() {
         "Writes an email address to an error report: `email`, in `Sentry.captureException`."
     );
     assert_eq!(captured.fix, "Leave `email` out of the error report, or send a hash of it when you need to tell values apart.");
-    let user = only_point("src/session.ts", &["Sentry.setUser({ email, id: user.id });"]);
+    let user = only_point(
+        "src/session.ts",
+        &["Sentry.setUser({ email, id: user.id });"],
+    );
     assert_eq!(
         user.suggestion,
         suggestion(
@@ -714,7 +823,11 @@ fn an_error_trackers_report_and_a_spans_recorded_exception() {
     );
     let tag = only_point(
         "src/applicants.ts",
-        &["Sentry.withScope((scope) => {", "  scope.setTag(\"ssn\", ssn);", "});"],
+        &[
+            "Sentry.withScope((scope) => {",
+            "  scope.setTag(\"ssn\", ssn);",
+            "});",
+        ],
     );
     assert_eq!(tag.where_.as_deref(), Some("scope.setTag"));
     assert_eq!(tag.sensitivity, Sensitivity::Restricted);
@@ -805,7 +918,10 @@ fn an_exception_that_is_no_leak() {
         assert!(writes_in("src/accounts.ts", &[line]).is_empty(), "{line}");
     }
     for (path, line) in [
-        ("app/accounts.py", "raise ValueError(\"password must be at least 8 characters\")"),
+        (
+            "app/accounts.py",
+            "raise ValueError(\"password must be at least 8 characters\")",
+        ),
         ("app/accounts.py", "raise"),
         ("app/models/account.rb", "raise"),
         (
@@ -879,7 +995,11 @@ fn a_metrics_instrument_by_where_the_file_makes_it() {
         code_language("ts"),
     )
     .is_empty());
-    assert!(writes_in("src/words.ts", &["const seen = new Set();", "seen.add(email);"]).is_empty());
+    assert!(writes_in(
+        "src/words.ts",
+        &["const seen = new Set();", "seen.add(email);"]
+    )
+    .is_empty());
 }
 
 #[test]
@@ -897,7 +1017,10 @@ fn a_recorded_sessions_identity() {
     assert_eq!(point.line, 2);
     assert_eq!(point.subject, "customer.email");
     assert_eq!(point.where_.as_deref(), Some("recorder.identify"));
-    assert_eq!(point.location.as_deref(), Some("sessions.identifiedUserLabel"));
+    assert_eq!(
+        point.location.as_deref(),
+        Some("sessions.identifiedUserLabel")
+    );
     assert_eq!(point.text, "Identifies a recorded session by an email address: `customer.email`, in `recorder.identify`.");
     assert_eq!(
         point.fix,
@@ -913,7 +1036,10 @@ fn a_recorded_sessions_identity() {
         trait_point.location.as_deref(),
         Some("sessions.identifiedUserTraits.email")
     );
-    assert_eq!(trait_point.text, "Writes an email address to a recorded session's user: `email`, in `LogRocket.identify`.");
+    assert_eq!(
+        trait_point.text,
+        "Writes an email address to a recorded session's user: `email`, in `LogRocket.identify`."
+    );
     assert_eq!(trait_point.fix, "Leave `email` out of the session's user details, or send a hash of it when you need to tell users apart.");
     assert_eq!(
         trait_point.suggestion,
@@ -928,11 +1054,28 @@ fn a_recorded_sessions_identity() {
 #[test]
 fn each_sdks_call_that_says_who_the_session_is() {
     for (lines, subject, where_) in [
-        (vec!["OneUptimeReplay.identify(user.email, { plan: user.plan });"], "user.email", "OneUptimeReplay.identify"),
-        (vec!["window.OneUptimeReplay.identify(currentUser.email);"], "currentUser.email", "window.OneUptimeReplay.identify"),
-        (vec!["const replay = useOneUptimeReplay();", "replay.identify(account.email);"], "account.email", "replay.identify"),
         (
-            vec!["window.OneUptimeReplayQueue.push([\"identify\", user.email, { plan: \"pro\" }]);"],
+            vec!["OneUptimeReplay.identify(user.email, { plan: user.plan });"],
+            "user.email",
+            "OneUptimeReplay.identify",
+        ),
+        (
+            vec!["window.OneUptimeReplay.identify(currentUser.email);"],
+            "currentUser.email",
+            "window.OneUptimeReplay.identify",
+        ),
+        (
+            vec![
+                "const replay = useOneUptimeReplay();",
+                "replay.identify(account.email);",
+            ],
+            "account.email",
+            "replay.identify",
+        ),
+        (
+            vec![
+                "window.OneUptimeReplayQueue.push([\"identify\", user.email, { plan: \"pro\" }]);",
+            ],
             "user.email",
             "window.OneUptimeReplayQueue.push([\"identify\"])",
         ),
@@ -958,29 +1101,106 @@ fn each_sdks_call_that_says_who_the_session_is() {
             "user.email",
             "window.OneUptimeReplayQueue.push([\"identify\"])",
         ),
-        (vec!["LogRocket.identify(user.email);"], "user.email", "LogRocket.identify"),
-        (vec!["FS.identify(user.email, { displayName: user.name });"], "user.email", "FS.identify"),
         (
-            vec!["FS(\"setIdentity\", { uid: user.email, properties: { displayName: user.name } });"],
+            vec!["LogRocket.identify(user.email);"],
+            "user.email",
+            "LogRocket.identify",
+        ),
+        (
+            vec!["FS.identify(user.email, { displayName: user.name });"],
+            "user.email",
+            "FS.identify",
+        ),
+        (
+            vec![
+                "FS(\"setIdentity\", { uid: user.email, properties: { displayName: user.name } });",
+            ],
             "user.email",
             "FS(\"setIdentity\")",
         ),
-        (vec!["FullStory(\"setIdentity\", { uid: user.email });"], "user.email", "FullStory(\"setIdentity\")"),
-        (vec!["posthog.identify(user.email, { plan: user.plan });"], "user.email", "posthog.identify"),
-        (vec!["posthog.alias(user.email);"], "user.email", "posthog.alias"),
-        (vec!["const posthog = usePostHog();", "posthog?.identify(session.email);"], "session.email", "posthog.identify"),
-        (vec!["datadogRum.setUser({ id: user.email, name: user.name });"], "user.email", "datadogRum.setUser"),
-        (vec!["window.DD_RUM && window.DD_RUM.setUser({ id: user.email });"], "user.email", "window.DD_RUM.setUser"),
-        (vec!["tracker.setUserID(user.email); // after tracker.start()"], "user.email", "tracker.setUserID"),
-        (vec!["OpenReplay.setUserID(user.email);"], "user.email", "OpenReplay.setUserID"),
-        (vec!["hj(\"identify\", user.email, { plan: user.plan });"], "user.email", "hj(\"identify\")"),
-        (vec!["Hotjar.identify(user.email, { color: user.favoriteColor });"], "user.email", "Hotjar.identify"),
-        (vec!["smartlook(\"identify\", user.email, { plan: user.plan });"], "user.email", "smartlook(\"identify\")"),
-        (vec!["smartlook.identify(user.email);"], "user.email", "smartlook.identify"),
-        (vec!["mixpanel.identify(user.email);"], "user.email", "mixpanel.identify"),
-        (vec!["amplitude.setUserId(user.email);"], "user.email", "amplitude.setUserId"),
-        (vec!["heap.identify(user.email);"], "user.email", "heap.identify"),
-        (vec!["posthog.identify(`${user.email}`);"], "user.email", "posthog.identify"),
+        (
+            vec!["FullStory(\"setIdentity\", { uid: user.email });"],
+            "user.email",
+            "FullStory(\"setIdentity\")",
+        ),
+        (
+            vec!["posthog.identify(user.email, { plan: user.plan });"],
+            "user.email",
+            "posthog.identify",
+        ),
+        (
+            vec!["posthog.alias(user.email);"],
+            "user.email",
+            "posthog.alias",
+        ),
+        (
+            vec![
+                "const posthog = usePostHog();",
+                "posthog?.identify(session.email);",
+            ],
+            "session.email",
+            "posthog.identify",
+        ),
+        (
+            vec!["datadogRum.setUser({ id: user.email, name: user.name });"],
+            "user.email",
+            "datadogRum.setUser",
+        ),
+        (
+            vec!["window.DD_RUM && window.DD_RUM.setUser({ id: user.email });"],
+            "user.email",
+            "window.DD_RUM.setUser",
+        ),
+        (
+            vec!["tracker.setUserID(user.email); // after tracker.start()"],
+            "user.email",
+            "tracker.setUserID",
+        ),
+        (
+            vec!["OpenReplay.setUserID(user.email);"],
+            "user.email",
+            "OpenReplay.setUserID",
+        ),
+        (
+            vec!["hj(\"identify\", user.email, { plan: user.plan });"],
+            "user.email",
+            "hj(\"identify\")",
+        ),
+        (
+            vec!["Hotjar.identify(user.email, { color: user.favoriteColor });"],
+            "user.email",
+            "Hotjar.identify",
+        ),
+        (
+            vec!["smartlook(\"identify\", user.email, { plan: user.plan });"],
+            "user.email",
+            "smartlook(\"identify\")",
+        ),
+        (
+            vec!["smartlook.identify(user.email);"],
+            "user.email",
+            "smartlook.identify",
+        ),
+        (
+            vec!["mixpanel.identify(user.email);"],
+            "user.email",
+            "mixpanel.identify",
+        ),
+        (
+            vec!["amplitude.setUserId(user.email);"],
+            "user.email",
+            "amplitude.setUserId",
+        ),
+        (
+            vec!["heap.identify(user.email);"],
+            "user.email",
+            "heap.identify",
+        ),
+        (
+            vec!["posthog.identify(`${user.email}`);"],
+            "user.email",
+            "posthog.identify",
+        ),
     ] {
         let point = only_point("web/src/session.ts", &lines);
         assert_eq!(
@@ -1008,13 +1228,23 @@ fn each_sdks_call_that_says_who_the_session_is() {
 #[test]
 fn each_sdks_call_that_hands_the_users_traits() {
     for (lines, subject, where_) in [
-        (vec!["OneUptimeReplay.identify(user.id, { email: user.email });"], "email", "OneUptimeReplay.identify"),
         (
-            vec!["window.OneUptimeReplayQueue.push([\"identify\", user.id, { email: user.email }]);"],
+            vec!["OneUptimeReplay.identify(user.id, { email: user.email });"],
+            "email",
+            "OneUptimeReplay.identify",
+        ),
+        (
+            vec![
+                "window.OneUptimeReplayQueue.push([\"identify\", user.id, { email: user.email }]);",
+            ],
             "email",
             "window.OneUptimeReplayQueue.push([\"identify\"])",
         ),
-        (vec!["FS.setUserVars({ email: user.email });"], "email", "FS.setUserVars"),
+        (
+            vec!["FS.setUserVars({ email: user.email });"],
+            "email",
+            "FS.setUserVars",
+        ),
         (
             vec!["FS(\"setIdentity\", { uid: user.id, properties: { email: user.email } });"],
             "email",
@@ -1030,18 +1260,66 @@ fn each_sdks_call_that_hands_the_users_traits() {
             "email",
             "Fullstory(\"setProperties\")",
         ),
-        (vec!["posthog.identify(user.id, { email: user.email });"], "email", "posthog.identify"),
-        (vec!["posthog.setPersonProperties({ email: user.email });"], "email", "posthog.setPersonProperties"),
-        (vec!["posthog.people.set({ email: user.email });"], "email", "posthog.people.set"),
-        (vec!["datadogRum.setUser({ id: user.id, email: user.email });"], "email", "datadogRum.setUser"),
-        (vec!["datadogRum.setUserProperty(\"email\", user.email);"], "email", "datadogRum.setUserProperty"),
-        (vec!["tracker.setMetadata(\"email\", user.email);"], "email", "tracker.setMetadata"),
-        (vec!["hj(\"identify\", user.id, { email: user.email });"], "email", "hj(\"identify\")"),
-        (vec!["Hotjar.identify(user.id, { email: user.email });"], "email", "Hotjar.identify"),
-        (vec!["smartlook(\"identify\", user.id, { email: user.email });"], "email", "smartlook(\"identify\")"),
-        (vec!["mixpanel.people.set({ email: user.email });"], "email", "mixpanel.people.set"),
-        (vec!["mixpanel.people.set_once({ email: user.email });"], "email", "mixpanel.people.set_once"),
-        (vec!["heap.addUserProperties({ email });"], "email", "heap.addUserProperties"),
+        (
+            vec!["posthog.identify(user.id, { email: user.email });"],
+            "email",
+            "posthog.identify",
+        ),
+        (
+            vec!["posthog.setPersonProperties({ email: user.email });"],
+            "email",
+            "posthog.setPersonProperties",
+        ),
+        (
+            vec!["posthog.people.set({ email: user.email });"],
+            "email",
+            "posthog.people.set",
+        ),
+        (
+            vec!["datadogRum.setUser({ id: user.id, email: user.email });"],
+            "email",
+            "datadogRum.setUser",
+        ),
+        (
+            vec!["datadogRum.setUserProperty(\"email\", user.email);"],
+            "email",
+            "datadogRum.setUserProperty",
+        ),
+        (
+            vec!["tracker.setMetadata(\"email\", user.email);"],
+            "email",
+            "tracker.setMetadata",
+        ),
+        (
+            vec!["hj(\"identify\", user.id, { email: user.email });"],
+            "email",
+            "hj(\"identify\")",
+        ),
+        (
+            vec!["Hotjar.identify(user.id, { email: user.email });"],
+            "email",
+            "Hotjar.identify",
+        ),
+        (
+            vec!["smartlook(\"identify\", user.id, { email: user.email });"],
+            "email",
+            "smartlook(\"identify\")",
+        ),
+        (
+            vec!["mixpanel.people.set({ email: user.email });"],
+            "email",
+            "mixpanel.people.set",
+        ),
+        (
+            vec!["mixpanel.people.set_once({ email: user.email });"],
+            "email",
+            "mixpanel.people.set_once",
+        ),
+        (
+            vec!["heap.addUserProperties({ email });"],
+            "email",
+            "heap.addUserProperties",
+        ),
     ] {
         let point = only_point("web/src/session.ts", &lines);
         assert_eq!(
@@ -1130,13 +1408,19 @@ fn a_sessions_whole_user_a_secret_restricted_traits_and_lines() {
     let whole = only_point("web/src/session.ts", &["datadogRum.setUser(currentUser);"]);
     assert_eq!(whole.sink, Some(SensitiveDataSink::Session));
     assert!(whole.is_whole_object);
-    assert_eq!(whole.location.as_deref(), Some("sessions.identifiedUserLabel"));
+    assert_eq!(
+        whole.location.as_deref(),
+        Some("sessions.identifiedUserLabel")
+    );
     assert_eq!(whole.text, "Identifies a recorded session by a whole record of a person: `currentUser`, in `datadogRum.setUser`. Every field of it is written, personal data too.");
     assert_eq!(
         whole.fix,
         "Write only the fields you need, by name, and none that holds personal data."
     );
-    let secret = only_point("web/src/session.ts", &["posthog.identify(session.accessToken);"]);
+    let secret = only_point(
+        "web/src/session.ts",
+        &["posthog.identify(session.accessToken);"],
+    );
     assert_eq!(secret.check_id, "secrets-in-telemetry");
     assert!(secret.is_blocking);
     let restricted = only_point(
@@ -1169,10 +1453,20 @@ fn a_sessions_whole_user_a_secret_restricted_traits_and_lines() {
         ],
     );
     assert_eq!(queue.line, 3);
-    let python = only_point("app/analytics.py", &["posthog.identify(distinct_id=user.email)"]);
+    let python = only_point(
+        "app/analytics.py",
+        &["posthog.identify(distinct_id=user.email)"],
+    );
     assert_eq!(python.subject, "user.email");
-    assert_eq!(python.location.as_deref(), Some("sessions.identifiedUserLabel"));
-    for path in ["web/src/App.vue", "web/src/Session.svelte", "web/src/Session.jsx"] {
+    assert_eq!(
+        python.location.as_deref(),
+        Some("sessions.identifiedUserLabel")
+    );
+    for path in [
+        "web/src/App.vue",
+        "web/src/Session.svelte",
+        "web/src/Session.jsx",
+    ] {
         assert_eq!(
             subjects_in(path, &["LogRocket.identify(user.email);"]),
             vec!["user.email"],
@@ -1186,7 +1480,10 @@ fn a_sessions_whole_user_a_secret_restricted_traits_and_lines() {
         ),
         vec!["user.email", "email"]
     );
-    let tracer = writes_in("web/src/session.ts", &["tracer.setUser({ email: user.email });"]);
+    let tracer = writes_in(
+        "web/src/session.ts",
+        &["tracer.setUser({ email: user.email });"],
+    );
     assert_eq!(tracer.len(), 1);
     assert_eq!(tracer[0].sink, Some(SensitiveDataSink::Span));
 }
@@ -1268,10 +1565,29 @@ fn a_recorded_sessions_tags() {
     assert_eq!(added.subject, "email");
     assert_eq!(added.location.as_deref(), Some("sessions.tags.email"));
     for (lines, where_, location) in [
-        (vec!["OneUptimeReplay.setTags({ owner: order.ownerEmail });"], "OneUptimeReplay.setTags", "sessions.tags.owner"),
-        (vec!["window.OneUptimeReplay.addTag(\"contact\", customer.email);"], "window.OneUptimeReplay.addTag", "sessions.tags.contact"),
-        (vec!["const replay = useOneUptimeReplay();", "replay.setTags({ shopper: shopper.email });"], "replay.setTags", "sessions.tags.shopper"),
-        (vec!["recorder.addTag(\"buyer\", buyer.email);"], "recorder.addTag", "sessions.tags.buyer"),
+        (
+            vec!["OneUptimeReplay.setTags({ owner: order.ownerEmail });"],
+            "OneUptimeReplay.setTags",
+            "sessions.tags.owner",
+        ),
+        (
+            vec!["window.OneUptimeReplay.addTag(\"contact\", customer.email);"],
+            "window.OneUptimeReplay.addTag",
+            "sessions.tags.contact",
+        ),
+        (
+            vec![
+                "const replay = useOneUptimeReplay();",
+                "replay.setTags({ shopper: shopper.email });",
+            ],
+            "replay.setTags",
+            "sessions.tags.shopper",
+        ),
+        (
+            vec!["recorder.addTag(\"buyer\", buyer.email);"],
+            "recorder.addTag",
+            "sessions.tags.buyer",
+        ),
         (
             vec!["window.OneUptimeReplayQueue.push([\"setTags\", { owner: user.email }]);"],
             "window.OneUptimeReplayQueue.push([\"setTags\"])",
@@ -1317,9 +1633,21 @@ fn a_recorded_sessions_tags() {
     assert_eq!(
         entries,
         vec![
-            (3, Some("sessions.identifiedUserLabel".to_string()), Some("window.OneUptimeReplayQueue.push([\"identify\"])".to_string())),
-            (4, Some("sessions.tags.contact".to_string()), Some("window.OneUptimeReplayQueue.push([\"setTags\"])".to_string())),
-            (5, Some("sessions.tags.phone".to_string()), Some("window.OneUptimeReplayQueue.push([\"addTag\"])".to_string())),
+            (
+                3,
+                Some("sessions.identifiedUserLabel".to_string()),
+                Some("window.OneUptimeReplayQueue.push([\"identify\"])".to_string())
+            ),
+            (
+                4,
+                Some("sessions.tags.contact".to_string()),
+                Some("window.OneUptimeReplayQueue.push([\"setTags\"])".to_string())
+            ),
+            (
+                5,
+                Some("sessions.tags.phone".to_string()),
+                Some("window.OneUptimeReplayQueue.push([\"addTag\"])".to_string())
+            ),
         ]
     );
 }
@@ -1329,13 +1657,18 @@ fn a_tag_is_never_who_the_user_is_and_an_unnamed_tag_is_the_tags_whole() {
     for key in ["id", "uid", "userId", "user_id", "identity"] {
         let point = only_point(
             "src/session.js",
-            &[&format!("OneUptimeReplay.setTags({{ {key}: user.email }});")],
+            &[&format!(
+                "OneUptimeReplay.setTags({{ {key}: user.email }});"
+            )],
         );
         assert_eq!(point.location, Some(format!("sessions.tags.{key}")));
         assert!(!point.text.contains("Identifies a recorded session"));
         assert!(!point.fix.contains("Identify the session"));
     }
-    let unnamed = only_point("src/session.js", &["OneUptimeReplay.addTag(tagName, user.email);"]);
+    let unnamed = only_point(
+        "src/session.js",
+        &["OneUptimeReplay.addTag(tagName, user.email);"],
+    );
     assert_eq!(unnamed.subject, "user.email");
     assert_eq!(unnamed.location.as_deref(), Some(SESSION_TAGS_LOCATION));
     for (line, subject) in [
@@ -1393,7 +1726,10 @@ fn a_tag_is_never_who_the_user_is_and_an_unnamed_tag_is_the_tags_whole() {
                 .collect();
         assert_eq!(
             points,
-            vec![(Some(SensitiveDataSink::Span), Some("attributes.contact".to_string()))],
+            vec![(
+                Some(SensitiveDataSink::Span),
+                Some("attributes.contact".to_string())
+            )],
             "{line}"
         );
     }

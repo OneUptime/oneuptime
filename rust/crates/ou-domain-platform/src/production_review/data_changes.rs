@@ -71,10 +71,7 @@ static RENAME_TABLE_TO: LazyLock<JsPattern> =
     LazyLock::new(|| JsPattern::new(&format!(r"^RENAME\s+TO\s+({})", *QUALIFIED), "i"));
 static RENAME_COLUMN: LazyLock<JsPattern> = LazyLock::new(|| {
     JsPattern::new(
-        &format!(
-            r"^RENAME\s+(?:COLUMN\s+)?({i})\s+TO\s+({i})",
-            i = *IDENT
-        ),
+        &format!(r"^RENAME\s+(?:COLUMN\s+)?({i})\s+TO\s+({i})", i = *IDENT),
         "i",
     )
 });
@@ -84,15 +81,10 @@ static DROP_COLUMN: LazyLock<JsPattern> = LazyLock::new(|| {
         "i",
     )
 });
-static ALTER_COLUMN: LazyLock<JsPattern> = LazyLock::new(|| {
-    JsPattern::new(
-        &format!(r"^ALTER\s+(COLUMN\s+)?({})\s+(\w+)", *IDENT),
-        "i",
-    )
-});
-static MODIFY_COLUMN: LazyLock<JsPattern> = LazyLock::new(|| {
-    JsPattern::new(&format!(r"^MODIFY\s+(?:COLUMN\s+)?({})", *IDENT), "i")
-});
+static ALTER_COLUMN: LazyLock<JsPattern> =
+    LazyLock::new(|| JsPattern::new(&format!(r"^ALTER\s+(COLUMN\s+)?({})\s+(\w+)", *IDENT), "i"));
+static MODIFY_COLUMN: LazyLock<JsPattern> =
+    LazyLock::new(|| JsPattern::new(&format!(r"^MODIFY\s+(?:COLUMN\s+)?({})", *IDENT), "i"));
 static CHANGE_COLUMN: LazyLock<JsPattern> = LazyLock::new(|| {
     JsPattern::new(
         &format!(r"^CHANGE\s+(?:COLUMN\s+)?({i})\s+({i})", i = *IDENT),
@@ -136,9 +128,8 @@ static MIGRATION_DIRECTORY: LazyLock<JsPattern> = LazyLock::new(|| {
         "i",
     )
 });
-static DBT_OTHER: LazyLock<JsPattern> = LazyLock::new(|| {
-    JsPattern::new(r"(^|\/)(macros|tests|analyses|seeds|snapshots)\/", "i")
-});
+static DBT_OTHER: LazyLock<JsPattern> =
+    LazyLock::new(|| JsPattern::new(r"(^|\/)(macros|tests|analyses|seeds|snapshots)\/", "i"));
 static SQL_FILE: LazyLock<JsPattern> = LazyLock::new(|| JsPattern::new(r"\.sql$", "i"));
 static MODELS_FOLDER: LazyLock<JsPattern> = LazyLock::new(|| JsPattern::new(r"\/models\/", "i"));
 /// Flyway's undo migrations, U<version>__<description>.sql.
@@ -377,7 +368,10 @@ static PYTHON: LazyLock<Vec<FrameworkPattern>> = LazyLock::new(|| {
             },
         },
         FrameworkPattern {
-            pattern: JsPattern::new(r#"migrations\.DeleteModel\(\s*name\s*=\s*["'](\w+)["']"#, ""),
+            pattern: JsPattern::new(
+                r#"migrations\.DeleteModel\(\s*name\s*=\s*["'](\w+)["']"#,
+                "",
+            ),
             read: |found| {
                 vec![model_change(change(
                     ProductionReviewDataChange::DropTable,
@@ -485,7 +479,11 @@ fn alembic_alter_columns(text: &str) -> Vec<(String, String, String)> {
     while let Some(head) = ALEMBIC_ALTER_COLUMN_HEAD.find_from(text, from) {
         let arguments = head.byte_end;
         let parenthesis = match known_parenthesis {
-            Some((searched_from, at)) if searched_from <= arguments && at.is_none_or(|at| at >= arguments) => at,
+            Some((searched_from, at))
+                if searched_from <= arguments && at.is_none_or(|at| at >= arguments) =>
+            {
+                at
+            }
             _ => {
                 let at = text[arguments..].find(')').map(|at| arguments + at);
                 known_parenthesis = Some((arguments, at));
@@ -603,8 +601,16 @@ fn read_alter_action(table: &str, action: &str) -> Option<Found> {
     if let Some(drop) = DROP_COLUMN.find(action) {
         let has_column_word = group(&drop, 1).is_some_and(|word| !word.is_empty());
         let column = group_text(&drop, 2);
-        return (has_column_word || !NOT_COLUMNS.contains(&column.to_uppercase().as_str()))
-            .then(|| change(ProductionReviewDataChange::DropColumn, table, Some(&column), None));
+        return (has_column_word || !NOT_COLUMNS.contains(&column.to_uppercase().as_str())).then(
+            || {
+                change(
+                    ProductionReviewDataChange::DropColumn,
+                    table,
+                    Some(&column),
+                    None,
+                )
+            },
+        );
     }
     if let Some(alter) = ALTER_COLUMN.find(action) {
         let next = group_text(&alter, 3).to_uppercase();
@@ -672,10 +678,7 @@ pub fn without_sql_comments(sql: &str) -> String {
     text.push_str(rest);
     let mut parts = String::with_capacity(text.len());
     let mut from = 0;
-    loop {
-        let Some(opening) = text[from..].find("/*").map(|at| from + at) else {
-            break;
-        };
+    while let Some(opening) = text[from..].find("/*").map(|at| from + at) {
         // A comment left open: no opening after it closes either.
         let Some(close) = text[opening + 2..].find("*/").map(|at| opening + 2 + at) else {
             break;
@@ -793,9 +796,7 @@ pub fn read_data_changes(files: &[CodeHostChangedFile]) -> Vec<PullRequestDataCh
             found.column.clone().unwrap_or_default().to_lowercase(),
         ]
         .join("\u{0}");
-        if !found.table.is_empty()
-            && utf16_len(&found.table) <= MAX_NAME_LENGTH
-            && seen.insert(key)
+        if !found.table.is_empty() && utf16_len(&found.table) <= MAX_NAME_LENGTH && seen.insert(key)
         {
             changes.push(found);
         }
@@ -893,8 +894,6 @@ pub fn column_pattern(column: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
-
     use super::*;
 
     fn file(filename: &str, added: &[&str], status: &str) -> CodeHostChangedFile {
@@ -1216,7 +1215,10 @@ mod tests {
                 ],
                 "added",
             )])),
-            vec!["AlterColumn orders amount", "RenameColumn orders status state"]
+            vec![
+                "AlterColumn orders amount",
+                "RenameColumn orders status state"
+            ]
         );
         // A call left open is no match: the next one is read from its own start.
         assert_eq!(
@@ -1285,7 +1287,11 @@ mod tests {
                 "modified",
             ),
             file("db/migrations/001.sql", &["DROP TABLE orders;"], "removed"),
-            file("src/orders.ts", &["// ALTER TABLE orders DROP COLUMN total"], "added"),
+            file(
+                "src/orders.ts",
+                &["// ALTER TABLE orders DROP COLUMN total"],
+                "added",
+            ),
         ]);
         assert_eq!(kinds(&changes), vec!["ChangeModel orders_daily"]);
         assert!(!changes[0].is_model_name);
@@ -1300,28 +1306,34 @@ mod tests {
     #[test]
     fn a_column_is_found_as_a_whole_word_in_any_case() {
         assert_eq!(column_pattern("total$"), "(?i)\\btotal\\$\\b");
-        assert_eq!(split_qualified("db.\"my.schema\".orders"), vec!["db", "my.schema", "orders"]);
+        assert_eq!(
+            split_qualified("db.\"my.schema\".orders"),
+            vec!["db", "my.schema", "orders"]
+        );
         assert_eq!(unquote(" [orders] "), "orders");
         assert_eq!(unquote("\""), "\"");
     }
 
-    /// Each reader takes time in line with what the author wrote: 400,000 characters of the
-    /// shapes that made Node's first patterns slow, read within two seconds - and a change
-    /// after them still read.
-    fn long_text(start: &str, unit: &str, end: &str) -> String {
-        let count = (400_000 - start.len() - end.len()).div_ceil(unit.len());
+    /// Each reader takes time in line with what the author wrote, on the shapes that made Node's
+    /// first patterns slow (Rails' remove_column took 13.9 s on one 100,000-character line of
+    /// tabs) - and a change after them is still read.
+    fn long_text(length: usize, start: &str, unit: &str, end: &str) -> String {
+        let count = length
+            .saturating_sub(start.len() + end.len())
+            .div_ceil(unit.len());
         format!("{start}{}{end}", unit.repeat(count))
     }
 
-    fn assert_quick(files: &[CodeHostChangedFile]) -> Vec<PullRequestDataChange> {
-        let started = Instant::now();
-        let changes = read_data_changes(files);
-        assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
-        changes
+    const LENGTH: usize = 100_000;
+
+    fn assert_files_in_line(name: &str, make: &dyn Fn(usize) -> Vec<CodeHostChangedFile>) {
+        crate::production_review::assert_in_line_with_input(name, make, LENGTH, &|files| {
+            read_data_changes(files);
+        });
     }
 
     #[test]
-    fn rails_calls_before_400000_tabs_are_read_in_time() {
+    fn rails_calls_before_tabs_are_read_in_line_with_them() {
         for call in [
             "remove_column",
             "remove_columns",
@@ -1330,45 +1342,75 @@ mod tests {
             "drop_table",
             "rename_table",
         ] {
-            assert_quick(&[file(
-                "db/migrate/20261104120000_tabs.rb",
-                &[&long_text(call, "\t", "-")],
-                "added",
-            )]);
+            assert_files_in_line(call, &|length| {
+                vec![file(
+                    "db/migrate/20261104120000_tabs.rb",
+                    &[&long_text(length, call, "\t", "-")],
+                    "added",
+                )]
+            });
         }
     }
 
     #[test]
-    fn alembics_alter_column_called_again_and_again_never_closed_is_read_in_time() {
-        let open = long_text("", "op.alter_column('orders', 'total', ", "");
-        assert!(assert_quick(&[file("alembic/versions/abc125_open.py", &[&open], "added")]).is_empty());
+    fn alembics_alter_column_called_again_and_again_never_closed_is_read_in_line_with_it() {
+        let unit = "op.alter_column('orders', 'total', ";
+        assert_files_in_line("alter_column", &|length| {
+            vec![file(
+                "alembic/versions/abc125_open.py",
+                &[&long_text(length, "", unit, "")],
+                "added",
+            )]
+        });
+        let open = long_text(LENGTH, "", unit, "");
+        assert!(
+            read_data_changes(&[file("alembic/versions/abc125_open.py", &[&open], "added")])
+                .is_empty()
+        );
         // Every call is open but the last, which a ")" closes.
         let closed = format!("{open}op.alter_column('orders', 'note', type_=Text)");
         assert_eq!(
-            kinds(&assert_quick(&[file("alembic/versions/abc126.py", &[&closed], "added")])),
+            kinds(&read_data_changes(&[file(
+                "alembic/versions/abc126.py",
+                &[&closed],
+                "added"
+            )])),
             vec!["AlterColumn orders note"]
         );
     }
 
     #[test]
-    fn sql_opened_and_never_closed_is_read_in_time_and_what_follows_still_counts() {
+    fn sql_opened_and_never_closed_is_read_in_line_with_it_and_what_follows_still_counts() {
         for unit in ["ALTER TABLE [", "ALTER TABLE a.[", "DROP TABLE [", "/* "] {
-            assert_quick(&[file(
-                "db/migrations/20261104_open.sql",
-                &[&long_text("", unit, "")],
-                "added",
-            )]);
+            assert_files_in_line(unit, &|length| {
+                vec![file(
+                    "db/migrations/20261104_open.sql",
+                    &[&long_text(length, "", unit, "")],
+                    "added",
+                )]
+            });
         }
-        let then = format!(
-            "{}\nALTER TABLE orders DROP COLUMN total;",
-            long_text("", "ALTER TABLE [", "")
-        );
+        // The next line the change adds is still read.
+        let open = long_text(LENGTH, "", "ALTER TABLE [", "");
         assert_eq!(
-            kinds(&assert_quick(&[file("db/migrations/20261105.sql", &[&then], "added")])),
+            kinds(&read_data_changes(&[file(
+                "db/migrations/20261105.sql",
+                &[&open, "ALTER TABLE orders DROP COLUMN total;"],
+                "added"
+            )])),
             vec!["DropColumn orders total"]
         );
-        for path in [long_text("", "/models/", "x"), long_text("U1", "__", "x")] {
-            assert_quick(&[file(&path, &["DROP TABLE orders;"], "added")]);
+        for (name, unit, start, end) in [
+            ("models folders", "/models/", "", "x"),
+            ("underscores", "__", "U1", "x"),
+        ] {
+            assert_files_in_line(name, &|length| {
+                vec![file(
+                    &long_text(length, start, unit, end),
+                    &["DROP TABLE orders;"],
+                    "added",
+                )]
+            });
         }
     }
 }

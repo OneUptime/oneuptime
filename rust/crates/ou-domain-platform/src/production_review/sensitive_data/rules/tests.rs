@@ -90,7 +90,13 @@ fn every_diff_of_the_eval_set_gets_exactly_its_points() {
         let mut expected: Vec<(String, String, bool)> = diff
             .points
             .iter()
-            .map(|point| (point.check_id.clone(), point.subject.clone(), point.is_blocking))
+            .map(|point| {
+                (
+                    point.check_id.clone(),
+                    point.subject.clone(),
+                    point.is_blocking,
+                )
+            })
             .collect();
         expected.sort();
         assert_eq!(found, expected, "{}", diff.id);
@@ -101,7 +107,9 @@ fn every_diff_of_the_eval_set_gets_exactly_its_points() {
             });
             if let Some(sink) = &point.sink {
                 assert_eq!(
-                    candidate.and_then(|candidate| candidate.sink).map(|sink| sink.as_str()),
+                    candidate
+                        .and_then(|candidate| candidate.sink)
+                        .map(|sink| sink.as_str()),
                     Some(sink.as_str()),
                     "{}: {}",
                     diff.id,
@@ -166,7 +174,10 @@ fn what_a_point_says_for_the_issues_scenarios() {
     assert!(point.text.contains("an email address"));
     assert!(point.text.contains("to a log"));
     let suggestion = point.suggestion.clone().unwrap_or_default();
-    assert_eq!(suggestion.original, vec!["  logger.info(\"signup\", { email });"]);
+    assert_eq!(
+        suggestion.original,
+        vec!["  logger.info(\"signup\", { email });"]
+    );
     assert!(!suggestion.replacement.join("\n").contains("email }"));
     let bucket = find(&diff("terraform-public-bucket").files).candidates;
     assert_eq!(bucket.len(), 1);
@@ -208,9 +219,19 @@ fn what_the_rules_read_and_how_much() {
     };
     assert!(read(&file.filename, "removed", Some(&file.patch)).is_empty());
     assert!(read(&file.filename, &file.status, None).is_empty());
-    assert!(read("node_modules/acme/src/signup.ts", &file.status, Some(&file.patch)).is_empty());
+    assert!(read(
+        "node_modules/acme/src/signup.ts",
+        &file.status,
+        Some(&file.patch)
+    )
+    .is_empty());
     assert!(read("vendor/acme/signup.ts", &file.status, Some(&file.patch)).is_empty());
-    assert!(read("services/checkout/test/signup.test.ts", &file.status, Some(&file.patch)).is_empty());
+    assert!(read(
+        "services/checkout/test/signup.test.ts",
+        &file.status,
+        Some(&file.patch)
+    )
+    .is_empty());
     assert!(read("docs/signup.md", &file.status, Some(&file.patch)).is_empty());
     let bucket = diff("terraform-public-bucket");
     let fixtures: Vec<EvalFile> = bucket

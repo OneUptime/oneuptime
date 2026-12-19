@@ -35,7 +35,9 @@ use super::code::{
     TokenizeInput,
 };
 use super::names::{highest_sensitivity, is_any_secret, NamedDataType, SensitiveNameMatcher};
-use super::patch::{extension_of, is_marked_not_sensitive, read_new_lines, PatchLine, PatchLineKind};
+use super::patch::{
+    extension_of, is_marked_not_sensitive, read_new_lines, PatchLine, PatchLineKind,
+};
 use super::words::describe_data_type;
 use crate::data_security::risk::Sensitivity;
 
@@ -48,18 +50,71 @@ const MAX_LINES_READ: usize = 4000;
 
 /// The methods a log call is made with, lower case.
 const LOG_METHODS: &[&str] = &[
-    "info", "debug", "warn", "warning", "error", "fatal", "trace", "log", "critical", "crit",
-    "exception", "notice", "verbose", "silly", "emerg", "alert", "infof", "debugf", "warnf",
-    "warningf", "errorf", "fatalf", "tracef", "printf", "println", "print", "infow", "debugw",
-    "warnw", "errorw", "fatalw", "loginformation", "logdebug", "logwarning", "logerror",
-    "logcritical", "logtrace", "information",
+    "info",
+    "debug",
+    "warn",
+    "warning",
+    "error",
+    "fatal",
+    "trace",
+    "log",
+    "critical",
+    "crit",
+    "exception",
+    "notice",
+    "verbose",
+    "silly",
+    "emerg",
+    "alert",
+    "infof",
+    "debugf",
+    "warnf",
+    "warningf",
+    "errorf",
+    "fatalf",
+    "tracef",
+    "printf",
+    "println",
+    "print",
+    "infow",
+    "debugw",
+    "warnw",
+    "errorw",
+    "fatalw",
+    "loginformation",
+    "logdebug",
+    "logwarning",
+    "logerror",
+    "logcritical",
+    "logtrace",
+    "information",
 ];
 
 /// What a log call's receiver is called, lower case.
 const LOG_RECEIVERS: &[&str] = &[
-    "log", "logger", "logging", "console", "slog", "zap", "zlog", "zerolog", "logrus", "winston",
-    "pino", "bunyan", "structlog", "loguru", "logr", "klog", "glog", "seelog", "log4j", "log4js",
-    "timber", "napier", "spdlog",
+    "log",
+    "logger",
+    "logging",
+    "console",
+    "slog",
+    "zap",
+    "zlog",
+    "zerolog",
+    "logrus",
+    "winston",
+    "pino",
+    "bunyan",
+    "structlog",
+    "loguru",
+    "logr",
+    "klog",
+    "glog",
+    "seelog",
+    "log4j",
+    "log4js",
+    "timber",
+    "napier",
+    "spdlog",
 ];
 
 /// The macros of Rust's log and tracing crates, and Elixir's Logger's functions.
@@ -228,7 +283,9 @@ const THROW_WORDS: &[&str] = &["throw", "raise"];
 const NEW_WORDS: &[&str] = &["new"];
 
 /// The words that end a call written with no parentheses, outside any bracket.
-const PARENLESS_CALL_ENDS: &[&str] = &["if", "unless", "while", "until", "rescue", "and", "or", "do"];
+const PARENLESS_CALL_ENDS: &[&str] = &[
+    "if", "unless", "while", "until", "rescue", "and", "or", "do",
+];
 
 /// OpenTelemetry Go's attribute constructors: attribute.String("key", value).
 const ATTRIBUTE_RECEIVERS: &[&str] = &["attribute", "semconv", "tag"];
@@ -342,8 +399,7 @@ const AI_CREATE_RECEIVERS: &[&str] = &[
 
 /// A chain's or a model's methods that send it a prompt, on a receiver named as one.
 const AI_INVOKE_METHODS: &[&str] = &[
-    "invoke", "ainvoke", "stream", "astream", "predict", "apredict", "chat", "complete",
-    "generate",
+    "invoke", "ainvoke", "stream", "astream", "predict", "apredict", "chat", "complete", "generate",
 ];
 
 const AI_INVOKE_RECEIVERS: &[&str] = &[
@@ -408,7 +464,8 @@ const ONEUPTIME_SESSION_RECEIVERS: &[&str] = &[
 const SESSION_TAG_METHODS: &[&str] = &["settags", "addtag"];
 
 /// What tells a session's SDK who its user is, lower case.
-const SESSION_IDENTITY_METHODS: &[&str] = &["identify", "setuser", "setuserid", "setidentity", "alias"];
+const SESSION_IDENTITY_METHODS: &[&str] =
+    &["identify", "setuser", "setuserid", "setidentity", "alias"];
 
 /// What adds to a session's user, under a key: its traits, properties and metadata.
 const SESSION_PROPERTY_METHODS: &[&str] = &[
@@ -828,7 +885,8 @@ pub fn find_metric_instruments(lines: &[JsString], language: CodeLanguage) -> Ha
             let maker = tokens.get(at);
             let after = tokens.get(at + 1);
             if let Some(maker) = maker.filter(|maker| maker.kind == CodeTokenKind::Name) {
-                if (is_punct(after, "(") || is_punct(after, "<")) && is_instrument_maker(&maker.text)
+                if (is_punct(after, "(") || is_punct(after, "<"))
+                    && is_instrument_maker(&maker.text)
                 {
                     instruments.insert(instrument_key_of(&target.text));
                 }
@@ -946,9 +1004,7 @@ fn read_exception_sink(
             return Some(thrown);
         }
     }
-    ERROR_REPORT_METHODS
-        .contains(&method)
-        .then_some(reported)
+    ERROR_REPORT_METHODS.contains(&method).then_some(reported)
 }
 
 /// `sessionSinkOf`: what a session call tells a recorded session, as a sink.
@@ -1367,7 +1423,17 @@ fn is_key_like(text: &str) -> bool {
 }
 
 /// Names that are literals, in the languages services are written in.
-const LITERAL_NAMES: &[&str] = &["null", "undefined", "none", "nil", "true", "false", "nan", "this", "self"];
+const LITERAL_NAMES: &[&str] = &[
+    "null",
+    "undefined",
+    "none",
+    "nil",
+    "true",
+    "false",
+    "nan",
+    "this",
+    "self",
+];
 
 /// The tokens that, after a value, say it is only asked about.
 const QUESTION_AFTER: &[&str] = &["?", "==", "!=", "===", "!==", "<", ">", "<=", ">="];
@@ -1468,8 +1534,10 @@ impl Walk {
                     continue;
                 }
                 // A key and its value as a call's two arguments: setAttribute("user.email", email).
-                let is_message =
-                    self.is_first_string_message && frames.len() == 1 && !is_in_string && index == 0;
+                let is_message = self.is_first_string_message
+                    && frames.len() == 1
+                    && !is_in_string
+                    && index == 0;
                 if is_punct(next, ",")
                     && frames[top].bracket == "("
                     && !is_message
@@ -1558,7 +1626,8 @@ impl Walk {
             let after = tokens.get(index + 1);
             if is_punct(before, "!")
                 || after.is_some_and(|after| {
-                    after.kind == CodeTokenKind::Punct && QUESTION_AFTER.contains(&after.text.as_str())
+                    after.kind == CodeTokenKind::Punct
+                        && QUESTION_AFTER.contains(&after.text.as_str())
                 })
                 || before.is_some_and(|before| {
                     before.kind == CodeTokenKind::Name
@@ -1618,7 +1687,11 @@ pub fn read_written_values(input: WrittenValuesInput<'_>) -> Vec<WrittenValue> {
 
 /// `wholeKindOf`: what a value is when it is written whole - a request's body, headers or
 /// cookies, or a record of a person.
-pub fn whole_kind_of(chain: &str, is_written_whole: bool, is_ruby: bool) -> Option<WholeObjectKind> {
+pub fn whole_kind_of(
+    chain: &str,
+    is_written_whole: bool,
+    is_ruby: bool,
+) -> Option<WholeObjectKind> {
     let lower = to_lower(chain);
     let lower = lower.as_str();
     if REQUEST_HEADERS.contains(&lower) {
@@ -1987,7 +2060,10 @@ pub fn find_telemetry_writes(input: TelemetryWritesInput<'_>) -> Vec<SensitiveDa
     let mut new_lines = read_new_lines(input.lines);
     new_lines.truncate(MAX_LINES_READ);
     let mut candidates = Vec::new();
-    if !new_lines.iter().any(|line| line.kind == PatchLineKind::Added) {
+    if !new_lines
+        .iter()
+        .any(|line| line.kind == PatchLineKind::Added)
+    {
         return candidates;
     }
     let texts: Vec<JsString> = new_lines
@@ -2097,7 +2173,12 @@ fn to_candidate(
         let subject = utf16_prefix(chain, limit).to_string();
         let text = format!(
             "{} {}",
-            sentence_of(sink_words_of(call, value), whole_words(whole), &subject, &where_),
+            sentence_of(
+                sink_words_of(call, value),
+                whole_words(whole),
+                &subject,
+                &where_
+            ),
             whole_why(whole)
         );
         return Some(SensitiveDataCandidate {
