@@ -1,7 +1,10 @@
-//! A change event made through `POST /api/change-events` is kept as long as Node's
-//! `ChangeEventService` kept it (#14465): one naming no resource a year, one of a resource as long
-//! as that resource keeps its metrics - its own setting, else its project's, held to the project's
-//! maximum - where every other row the route makes is kept 15 days.
+//! A row made through `POST /api/<table>` is kept as long as its table's Node service kept it:
+//! a change event (`ChangeEventService`, #14465) naming no resource a year, one of a resource as
+//! long as that resource keeps its metrics - its own setting, else its project's, held to the
+//! project's maximum; a log, a span, a metric, an exception, a profile and a security event as long
+//! as the resource it names keeps its kind of telemetry (`TelemetryRowRetention`, #14676); a
+//! Kubernetes cost allocation its cluster's retention from its window's start; a monitor log the
+//! installation's monitor log retention.
 
 mod common;
 
@@ -208,6 +211,248 @@ async fn without_postgres_a_change_of_a_resource_keeps_the_routes_default() -> T
     assert_eq!(
         kept_seconds(&router, Some((CHECKOUT, "OpenTelemetry"))).await?,
         15 * DAY_SECONDS
+    );
+    Ok(())
+}
+
+/// Keeps its own retention by severity, status and kind, and 30 days otherwise.
+const PAYMENTS: &str = "a6666666-6666-4666-8666-666666666666";
+/// A cluster keeping its telemetry 9 days.
+const CLUSTER: &str = "a7777777-7777-4777-8777-777777777777";
+
+async fn seed_kinds(pool: &PgPool) -> TestResult {
+    sqlx::query(
+        r#"INSERT INTO "Service" (_id, version, "projectId", name, slug, "retainTelemetryDataForDays", "telemetryRetentionConfig")
+           VALUES ($1, 1, $2, 'payments', 'payments', 30, $3)"#,
+    )
+    .bind(Uuid::parse_str(PAYMENTS)?)
+    .bind(Uuid::parse_str(TEST_TENANT_ID)?)
+    .bind(json!({
+        "logs": { "bySeverity": { "Error": 10 } },
+        "traces": { "byStatus": { "2": 12 } },
+        "profiles": { "default": 3 },
+        "securityEvents": { "default": 4 }
+    }))
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "KubernetesCluster" (_id, version, "projectId", name, slug, "clusterIdentifier", "retainTelemetryDataForDays")
+           VALUES ($1, 1, $2, 'prod', 'prod', 'prod', 9)"#,
+    )
+    .bind(Uuid::parse_str(CLUSTER)?)
+    .bind(Uuid::parse_str(TEST_TENANT_ID)?)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Creates a row at `path` with `data`: the row created, or the status and body it was refused
+/// with.
+async fn create(
+    router: &Router,
+    path: &str,
+    data: Value,
+) -> Result<Result<Value, (StatusCode, String)>, Box<dyn std::error::Error>> {
+    let (status, body) = send_json(
+        router,
+        Method::POST,
+        path,
+        &owner_headers(),
+        Some(json!({ "data": data })),
+    )
+    .await?;
+    if status != StatusCode::OK {
+        return Ok(Err((status, body)));
+    }
+    Ok(Ok(serde_json::from_str(&body)?))
+}
+
+fn date_of(created: &Value, column: &str) -> Result<DateTime<Utc>, Box<dyn std::error::Error>> {
+    let value = created[column]["value"]
+        .as_str()
+        .ok_or(format!("{column}: {created}"))?;
+    Ok(DateTime::parse_from_rfc3339(value)?.with_timezone(&Utc))
+}
+
+/// How many days after it was written a row made at `path` with `data` stops being kept.
+async fn kept_days(
+    router: &Router,
+    path: &str,
+    data: Value,
+) -> Result<i64, Box<dyn std::error::Error>> {
+    let created = create(router, path, data)
+        .await?
+        .map_err(|(status, body)| format!("{path}: {status} {body}"))?;
+    let seconds =
+        (date_of(&created, "retentionDate")? - date_of(&created, "createdAt")?).num_seconds();
+    assert_eq!(seconds % DAY_SECONDS, 0, "{path}: {seconds}");
+    Ok(seconds / DAY_SECONDS)
+}
+
+fn of(entity: &str, more: Value) -> Value {
+    let mut data = json!({
+        "primaryEntityId": entity,
+        "primaryEntityType": "OpenTelemetry",
+        "time": "2026-12-16 10:00:00.000000000",
+    });
+    if let (Some(data), Some(more)) = (data.as_object_mut(), more.as_object()) {
+        data.extend(more.clone());
+    }
+    data
+}
+
+#[tokio::test]
+async fn a_telemetry_row_is_kept_as_long_as_its_resource_keeps_its_kind() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    seed(&pool).await?;
+    seed_kinds(&pool).await?;
+    let mock = MockClickHouse::start(|_| (200, String::new())).await?;
+    let router = routes(&mock, Some(&pool))?;
+
+    // A log by its severity, else its service's days.
+    let log = |severity: &str| {
+        of(
+            PAYMENTS,
+            json!({ "severityText": severity, "body": "a line" }),
+        )
+    };
+    assert_eq!(kept_days(&router, "/logs", log("Error")).await?, 10);
+    assert_eq!(kept_days(&router, "/logs", log("Debug")).await?, 30);
+    // A span and an exception by the span's status code, as the retention form keys it.
+    let span = |code: i64| of(PAYMENTS, json!({ "statusCode": code, "name": "GET /" }));
+    assert_eq!(kept_days(&router, "/span", span(2)).await?, 12);
+    assert_eq!(kept_days(&router, "/span", span(1)).await?, 30);
+    let exception = of(PAYMENTS, json!({ "spanStatusCode": 2, "message": "boom" }));
+    assert_eq!(kept_days(&router, "/exceptions", exception).await?, 12);
+    // A metric, a profile, a profile sample and a security event by their kind.
+    let metric = of(PAYMENTS, json!({ "name": "cpu", "value": 1.0 }));
+    assert_eq!(kept_days(&router, "/metrics", metric).await?, 30);
+    for path in ["/profile", "/profile-sample"] {
+        assert_eq!(
+            kept_days(&router, path, of(PAYMENTS, json!({}))).await?,
+            3,
+            "{path}"
+        );
+    }
+    let event = of(PAYMENTS, json!({ "title": "Sign-in" }));
+    assert_eq!(kept_days(&router, "/security-events", event).await?, 4);
+    // Another project's service is no resource of this one: the project's 20 days.
+    let theirs = of(THEIRS, json!({ "severityText": "Error", "body": "a line" }));
+    assert_eq!(kept_days(&router, "/logs", theirs).await?, 20);
+    // A retentionDate sent as null is none sent: the server sets it.
+    let mut unset = log("Error");
+    unset["retentionDate"] = Value::Null;
+    assert_eq!(kept_days(&router, "/logs", unset).await?, 10);
+    // A row that names no resource cannot be given one, and must send it.
+    let refused = create(
+        &router,
+        "/logs",
+        json!({ "severityText": "Error", "body": "a line" }),
+    )
+    .await?
+    .err()
+    .ok_or("a log of no resource was created")?;
+    assert_eq!(refused.0, StatusCode::BAD_REQUEST, "{}", refused.1);
+    assert!(
+        refused.1.contains("retentionDate is required"),
+        "{}",
+        refused.1
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_cost_allocation_keeps_its_clusters_retention_from_its_windows_start() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    seed(&pool).await?;
+    seed_kinds(&pool).await?;
+    let mock = MockClickHouse::start(|_| (200, String::new())).await?;
+    let router = routes(&mock, Some(&pool))?;
+    let window_start = DateTime::parse_from_rfc3339("2026-12-10T00:00:00Z")?.with_timezone(&Utc);
+    let allocation = |cluster: &str| {
+        json!({
+            "kubernetesClusterId": cluster,
+            "windowStart": "2026-12-10 00:00:00.000",
+            "windowEnd": "2026-12-11 00:00:00.000",
+            "namespace": "payments",
+        })
+    };
+    for (cluster, days) in [(CLUSTER, 9), ("not-a-cluster", 20)] {
+        let created = create(&router, "/kubernetes-cost-allocation", allocation(cluster))
+            .await?
+            .map_err(|(status, body)| format!("{status} {body}"))?;
+        let kept = (date_of(&created, "retentionDate")? - window_start).num_seconds();
+        assert_eq!(kept, days * DAY_SECONDS, "{cluster}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_monitor_log_keeps_the_installations_monitor_log_retention() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    seed(&pool).await?;
+    let mock = MockClickHouse::start(|_| (200, String::new())).await?;
+    let router = routes(&mock, Some(&pool))?;
+    let log =
+        || json!({ "monitorId": Uuid::new_v4().to_string(), "time": "2026-12-16 10:00:00.000" });
+    for (setting, days) in [(Some(3), 3), (Some(0), 1), (None, 1)] {
+        sqlx::query(r#"UPDATE "GlobalConfig" SET "monitorLogRetentionInDays" = $1 WHERE _id = $2"#)
+            .bind(setting)
+            .bind(Uuid::nil())
+            .execute(&pool)
+            .await?;
+        assert_eq!(
+            kept_days(&router, "/monitor-log", log()).await?,
+            days,
+            "{setting:?}"
+        );
+    }
+    Ok(())
+}
+
+#[derive(Debug)]
+struct Lapsed;
+
+impl ou_db_pg::enterprise_features::EnterpriseFeatures for Lapsed {
+    fn is_feature_active(&self, _feature: &str) -> bool {
+        false
+    }
+}
+
+#[tokio::test]
+async fn without_telemetry_retention_a_created_row_keeps_its_projects_default() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    seed(&pool).await?;
+    seed_kinds(&pool).await?;
+    let mock = MockClickHouse::start(|_| (200, String::new())).await?;
+    let router = routes(&mock, Some(&pool))?;
+    ou_telemetry::retention_edition::install(Some(Arc::new(Lapsed)));
+    let log = of(
+        PAYMENTS,
+        json!({ "severityText": "Error", "body": "a line" }),
+    );
+    assert_eq!(kept_days(&router, "/logs", log).await?, 20);
+    let created = create(
+        &router,
+        "/kubernetes-cost-allocation",
+        json!({
+            "kubernetesClusterId": CLUSTER,
+            "windowStart": "2026-12-10 00:00:00.000",
+            "windowEnd": "2026-12-11 00:00:00.000",
+            "namespace": "payments",
+        }),
+    )
+    .await?
+    .map_err(|(status, body)| format!("{status} {body}"))?;
+    let window_start = DateTime::parse_from_rfc3339("2026-12-10T00:00:00Z")?.with_timezone(&Utc);
+    assert_eq!(
+        (date_of(&created, "retentionDate")? - window_start).num_seconds(),
+        20 * DAY_SECONDS
+    );
+    // A change event of a service its project's metrics, 40 days, not the service's own.
+    assert_eq!(
+        kept_seconds(&router, Some((CHECKOUT, "OpenTelemetry"))).await?,
+        40 * DAY_SECONDS
     );
     Ok(())
 }
