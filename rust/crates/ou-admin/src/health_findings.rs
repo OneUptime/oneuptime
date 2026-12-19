@@ -8,7 +8,8 @@
 //! (`receiving_history`); the clocks (`clock_skew`); the heartbeat to whoever
 //! watches this server from outside; this server's own settings and the TLS
 //! certificates of HOST (`tls_certificates`); the Slack and Microsoft Teams
-//! apps it runs with (`workspace_apps`). Each finding has the id and the
+//! apps it runs with (`workspace_apps`); the server setup checklist's open
+//! steps (`server_setup`). Each finding has the id and the
 //! words of OneUptime Health's catalogue (`health_catalogue`), as the Admin
 //! Dashboard and `npm run doctor` read them (#14399); each check this release
 //! does not make is said as one that did not run, and why. The checks that
@@ -124,6 +125,11 @@ use crate::scheduled_jobs::{
     scheduled_job_findings, ScheduledJobsRead, ScheduledJobsSource, ScheduledJobsUnread,
     SCHEDULED_JOBS_CHECK, SCHEDULED_JOBS_FINDINGS,
 };
+use crate::server_setup::{
+    setup_findings, unreadable_of, with_scrubbed_reasons, ServerSetupSource,
+    MASTER_ADMIN_WITHOUT_2FA, OUTAGE_NOTIFICATIONS_REACH_NOBODY, SERVER_SETUP_CHECK,
+    SETUP_FINDING_PREFIX,
+};
 use crate::shared_visitor_addresses::{
     read_shared_visitor_addresses, shared_visitor_address_findings, SharedVisitorAddress,
     SHARED_VISITOR_ADDRESSES, SHARED_VISITOR_ADDRESSES_CHECK,
@@ -219,6 +225,7 @@ pub const CHECKS_MADE: &[&str] = &[
     "runtime-config",
     "tls-certificates",
     "version",
+    SERVER_SETUP_CHECK,
 ];
 
 /// How long the reads of one check may take, so the answer comes well within
@@ -335,6 +342,14 @@ pub fn check_of_finding(kind: &str) -> Option<&'static str> {
     }
     if REALTIME_CONNECTIONS_FINDINGS.contains(&kind) {
         return Some(REALTIME_CONNECTIONS_CHECK);
+    }
+    // The server setup checklist's steps (`setup-email`), and the two said in
+    // words of their own.
+    if kind.starts_with(SETUP_FINDING_PREFIX)
+        || kind == MASTER_ADMIN_WITHOUT_2FA
+        || kind == OUTAGE_NOTIFICATIONS_REACH_NOBODY
+    {
+        return Some(SERVER_SETUP_CHECK);
     }
     CHECK_OF_FINDING
         .iter()
@@ -724,6 +739,7 @@ pub struct PgInstallationHealthFindings {
     license: Option<Arc<dyn LicenseSource>>,
     extended_channels: Option<Arc<dyn ExtendedChannelSource>>,
     workspace_apps: Option<Arc<dyn WorkspaceAppSource>>,
+    server_setup: Option<Arc<dyn ServerSetupSource>>,
     enterprise_features: Arc<dyn EnterpriseFeatures>,
     probe_scheduling_key: String,
     delivery_ledger_prefix: String,
@@ -781,6 +797,7 @@ impl PgInstallationHealthFindings {
             license: None,
             extended_channels: None,
             workspace_apps: None,
+            server_setup: None,
             enterprise_features: Arc::new(CommunityEditionFeatures),
             probe_scheduling_key: PROBE_SCHEDULING_METRICS_KEY.to_string(),
             delivery_ledger_prefix: String::new(),
@@ -909,6 +926,13 @@ impl PgInstallationHealthFindings {
     /// Where the server's Slack and Microsoft Teams apps stand (`workspace-apps`).
     pub fn with_workspace_app_source(mut self, apps: Option<Arc<dyn WorkspaceAppSource>>) -> Self {
         self.workspace_apps = apps;
+        self
+    }
+
+    /// Where the server's setup checklist is read (`server-setup`). Without
+    /// one, that check is not made: this process reads no checklist.
+    pub fn with_server_setup_source(mut self, setup: Option<Arc<dyn ServerSetupSource>>) -> Self {
+        self.server_setup = setup;
         self
     }
 
@@ -1192,6 +1216,7 @@ impl PgInstallationHealthFindings {
             last_address_check,
             network_check,
             clickhouse_version,
+            server_setup,
             insert_refusals,
         ) = tokio::join!(
             Box::pin(async {
@@ -1411,6 +1436,15 @@ impl PgInstallationHealthFindings {
                     .ok()
                     .flatten()
             }),
+            // The server setup checklist, as `GET /global-config/setup-checklist`
+            // answers it: every fact it reads is in PostgreSQL.
+            Box::pin(async {
+                let source = self.server_setup.as_ref()?;
+                if !postgres.reachable {
+                    return Some(Err(UncheckedReason::DatastoreDown("postgres")));
+                }
+                Some(within_deadline(source.checklist()).await)
+            }),
             // The inserts ClickHouse refused, as the processes that made them
             // keep them (#12765): read while Valkey answers, whether ClickHouse
             // does or not, and none when they cannot be read.
@@ -1524,6 +1558,7 @@ impl PgInstallationHealthFindings {
         self.judge_custom_channels(&mut checks, custom_channels);
         self.judge_extended_channels(&mut checks, extended_channels);
         self.judge_workspace_apps(&mut checks, workspace_apps);
+        self.judge_server_setup(&mut checks, server_setup);
         self.judge_twilio_callbacks(&mut checks, twilio_callbacks);
         let host_checks = self.judge_host_checks(&mut checks, host_checks);
         match own_checks {
@@ -2567,6 +2602,35 @@ impl PgInstallationHealthFindings {
             None => checks.not_made(
                 WORKSPACE_APPS_CHECK,
                 "this process reads no state of the server's Slack and Microsoft Teams apps",
+            ),
+        }
+    }
+
+    /// The server setup checklist's open steps (`server-setup`, the Node
+    /// release's `setupFindings`), what each provider said scrubbed of
+    /// anything that looks like a secret. A fact the checklist could not read
+    /// leaves the check said as not all made, with its findings
+    /// (`couldNotRead`).
+    fn judge_server_setup(
+        &self,
+        checks: &mut Checks,
+        setup: Option<Result<Result<Value, String>, UncheckedReason>>,
+    ) {
+        match setup {
+            Some(Ok(Ok(answer))) => {
+                let answer = with_scrubbed_reasons(answer);
+                if let Some(unread) = unreadable_of(&answer) {
+                    checks.failed(SERVER_SETUP_CHECK, unread);
+                }
+                for found in setup_findings(&answer, self.install_kind) {
+                    checks.push(found);
+                }
+            }
+            Some(Ok(Err(err))) => checks.failed(SERVER_SETUP_CHECK, err),
+            Some(Err(reason)) => checks.not_run(SERVER_SETUP_CHECK, reason),
+            None => checks.not_made(
+                SERVER_SETUP_CHECK,
+                "this process reads no server setup checklist",
             ),
         }
     }

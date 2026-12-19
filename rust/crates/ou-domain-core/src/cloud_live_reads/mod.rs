@@ -25,9 +25,10 @@
 //! on - a missing permission is named, with the setup command that adds it - with the
 //! connection's secrets redacted.
 //!
-//! Google Cloud ([`gcp`]) and Azure ([`azure`]) are read here; AWS accounts are refused, saying
-//! so, until their reader is ported.
+//! Each cloud has its reader: AWS ([`aws`]), Azure ([`azure`]) and Google Cloud ([`gcp`]).
 
+pub mod aws;
+pub mod aws_xml;
 pub mod azure;
 pub mod format;
 pub mod gcp;
@@ -35,6 +36,7 @@ pub mod gcp;
 use crate::cloud_costs::records::ReadError;
 use crate::cloud_savings::cloud::{CloudError, ConnectionSettings, FailureKind};
 use crate::cloud_savings::clouds::Clouds;
+use chrono::{DateTime, Utc};
 use format::{live_text, slice_whole, utf16_len};
 use ou_cache::AtomicCacheBackend;
 use ou_resource_policy::cloud_catalog::{
@@ -129,6 +131,8 @@ pub struct InventoryRow {
     pub region: String,
     pub properties: Map<String, Value>,
     pub tags: Map<String, Value>,
+    /// When the inventory last listed it; `None` for a resource found from its metrics.
+    pub inventoried_at: Option<DateTime<Utc>>,
 }
 
 /// What one read reads (`CloudLiveReadTarget`).
@@ -374,7 +378,7 @@ async fn find_inventory_row(
 ) -> Result<Option<InventoryRow>, sqlx::Error> {
     let row = sqlx::query(
         r#"SELECT "name", "providerResourceId", "cloudResourceType", "cloudRegion",
-                  "cloudProperties", "cloudTags"
+                  "cloudProperties", "cloudTags", "inventoriedAt"
              FROM "CloudResource"
             WHERE "projectId" = $1 AND "cloudProvider" = $2 AND "cloudAccountId" = $3
               AND ("providerResourceId" = $4 OR ($5 AND LOWER("providerResourceId") = LOWER($4)))
@@ -414,6 +418,7 @@ async fn find_inventory_row(
             .unwrap_or_default(),
         properties: object(row.try_get("cloudProperties")?),
         tags: object(row.try_get("cloudTags")?),
+        inventoried_at: row.try_get("inventoriedAt")?,
     }))
 }
 
@@ -546,7 +551,7 @@ fn answer(
 fn setup_hint(provider: Option<CloudProvider>) -> &'static str {
     match provider {
         Some(CloudProvider::Gcp) => gcp::GCP_LIVE_READ_SETUP_HINT,
-        Some(CloudProvider::Aws) => "Run the AWS connection's setup command again: it adds the read permissions OneUptime AI's live reads use.",
+        Some(CloudProvider::Aws) => aws::AWS_LIVE_READ_SETUP_HINT,
         Some(CloudProvider::Azure) => azure::AZURE_LIVE_READ_SETUP_HINT,
         None => "Run the cloud connection's setup command again: it adds the read permissions live reads use.",
     }
@@ -833,10 +838,18 @@ pub async fn run(deps: &LiveReadDeps, request: &LiveReadRequest) -> LiveReadOutc
                 azure::read(&deps.clouds, &settings, &target, &budget, now, &mut secrets).await
             }
         }
-        CloudProvider::Aws => Err(LiveReadFailure::Refused(format!(
-            "OneUptime does not read {} accounts live yet, so nothing was read.",
-            provider.name()
-        ))),
+        CloudProvider::Aws => {
+            read_aws(
+                deps,
+                &settings,
+                &connection.pull_state,
+                &target,
+                &budget,
+                now,
+                &mut secrets,
+            )
+            .await
+        }
     };
     match read {
         Ok(text) => answer(
@@ -848,6 +861,87 @@ pub async fn run(deps: &LiveReadDeps, request: &LiveReadRequest) -> LiveReadOutc
         ),
         Err(failure) => failed(failure, &secrets),
     }
+}
+
+/// `readAws`: the account held to what the connection reads - an organization's accounts it
+/// last listed (or the role's own), else the one account it reads - then signed in to as the
+/// connection says (a role it assumes with the project's external id in that account, or its
+/// access key), and read.
+async fn read_aws(
+    deps: &LiveReadDeps,
+    settings: &ConnectionSettings,
+    pull_state: &Map<String, Value>,
+    target: &LiveReadTarget,
+    budget: &crate::cloud_costs::records::ReadBudget,
+    now: chrono::DateTime<chrono::Utc>,
+    secrets: &mut Vec<String>,
+) -> Result<String, LiveReadFailure> {
+    let account_id = target.account_id.as_str();
+    let role_account = account_of_role_arn(&settings.config_text("roleArn"));
+    let is_organization = crate::cloud_costs::aws::is_organization(settings);
+    if is_organization {
+        let listed = crate::cloud_costs::aws::organization_accounts(pull_state)
+            .iter()
+            .any(|(member, _)| member == account_id);
+        if !listed && role_account != account_id {
+            return Err(LiveReadFailure::Refused(format!(
+                "The account's cloud connection reads an AWS Organization, and {account_id} is not one of the accounts it last listed, so it is not read through it."
+            )));
+        }
+    } else {
+        let reads = if settings.config_text("authMethod") == "aws-access-key" {
+            pull_state
+                .get("accounts")
+                .and_then(Value::as_array)
+                .and_then(|accounts| accounts.first())
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string()
+        } else {
+            role_account
+        };
+        if !reads.is_empty() && reads != account_id {
+            return Err(LiveReadFailure::Refused(format!(
+                "The account's cloud connection reads AWS account {reads}, not {account_id}, so {account_id} is not read live through it."
+            )));
+        }
+    }
+    let region = target
+        .resource
+        .region
+        .clone()
+        .unwrap_or_else(|| "us-east-1".to_string());
+    let call = match crate::cloud_savings::aws::sign_in(&deps.clouds, settings, &region, account_id)
+        .await
+    {
+        Ok(call) => call,
+        // A setting OneUptime refused before AWS was asked to sign in - a role that lets
+        // OneUptime in without the project's external id, a server with no AWS identity -
+        // is said as it is: AWS did not refuse anything.
+        Err(error) if error.kind != FailureKind::Settings => {
+            return Err(LiveReadFailure::Cloud(CloudError {
+                message: format!(
+                    "OneUptime could not sign in to the connection's role{}: {}",
+                    if is_organization {
+                        format!(" in account {account_id}")
+                    } else {
+                        String::new()
+                    },
+                    error.message
+                ),
+                kind: FailureKind::Authentication,
+                status: error.status,
+                body: error.body,
+            }))
+        }
+        Err(error) => return Err(LiveReadFailure::Cloud(error)),
+    };
+    let keys = call.keys();
+    secrets.push(keys.secret_access_key.clone());
+    if let Some(token) = keys.session_token.as_ref() {
+        secrets.push(token.clone());
+    }
+    aws::read(&deps.clouds, keys, target, budget, now).await
 }
 
 fn not_read_by_connection(account_id: &str, noun: &str) -> LiveReadFailure {

@@ -66,6 +66,7 @@ pub mod code_webhooks;
 mod command_switches;
 pub mod daily_limits;
 pub mod daily_usage;
+pub(crate) mod evidence_for_viewer;
 pub mod external_mcp;
 pub mod external_mcp_tools;
 pub mod fix_rules;
@@ -118,6 +119,7 @@ pub mod store;
 pub mod suspect_commits;
 pub mod telemetry;
 pub mod telemetry_ai;
+pub mod telemetry_read_scope;
 pub mod tokens;
 pub(crate) mod tool_frame;
 pub mod toolbox;
@@ -281,6 +283,7 @@ pub use telemetry::{
     TracingGenAiTelemetrySink, CAPTURE_MESSAGE_CONTENT_ENV_VAR, LLM_CALL_CONTENT_LIMITS,
     MAX_GEN_AI_METRIC_MODEL_LENGTH,
 };
+pub use telemetry_read_scope::{TelemetryReadScopes, TelemetryScope};
 pub use toolbox::{
     build_all_tool_metadata, build_full_toolbox_definitions, enqueue_kubectl_job,
     enqueue_resource_command_job, test_resource_ai_access, AiToolMetadata, ClickHouseQueryClient,

@@ -20,6 +20,7 @@ pub mod leave_cleanup;
 pub mod message_limits;
 pub mod message_page;
 pub mod oidc;
+pub mod oidc_sign_out_check;
 pub mod passkeys;
 pub mod password_rule;
 pub mod pg_store;

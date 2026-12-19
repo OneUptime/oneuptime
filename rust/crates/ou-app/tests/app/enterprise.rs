@@ -333,6 +333,7 @@ impl Parts {
             signing_key: key,
             database: &self.database,
             auth: Some(&self.auth),
+            identity: None,
         }
     }
 }

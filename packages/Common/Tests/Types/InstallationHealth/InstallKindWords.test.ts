@@ -852,6 +852,8 @@ const QUICKSTART_WORDED: Array<InstallationHealthFindingId> = [
   InstallationHealthFindingId.SelfHeartbeatNotTaken,
   InstallationHealthFindingId.TelemetryRefusedAll,
   InstallationHealthFindingId.TelemetryRefusedProject,
+  // TELEMETRY_FANIN_MAX_PENDING_BYTES in .env beside compose.quickstart.yml (#15526).
+  InstallationHealthFindingId.TelemetryRefusedBuffer,
   InstallationHealthFindingId.AddressMismatch,
   InstallationHealthFindingId.ShippedProbeKey,
   InstallationHealthFindingId.ShippedClusterKey,

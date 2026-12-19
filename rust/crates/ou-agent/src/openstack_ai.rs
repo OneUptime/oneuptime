@@ -23,7 +23,8 @@ use crate::resource_ai::{
 use ou_config::EnvSource;
 use ou_resource_policy::openstack as policy;
 pub use ou_resource_policy::openstack::{
-    get_openstack_live_scope_refusal, OpenStackLiveTarget, PROTECTED_WINS_NOTE,
+    get_openstack_live_scope_refusal, OpenStackLiveTarget, OPENSTACK_COMMAND_ROUTES,
+    PROTECTED_WINS_NOTE,
 };
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, CONTENT_TYPE};

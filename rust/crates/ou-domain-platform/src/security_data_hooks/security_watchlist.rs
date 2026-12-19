@@ -155,7 +155,7 @@ fn name_problem(name: &str) -> Option<&'static str> {
 }
 
 /// `normalizeSecurityWatchlistImportUrl`: an address as stored, trimmed.
-fn normalize_import_url(value: Option<&Value>) -> String {
+pub(crate) fn normalize_import_url(value: Option<&Value>) -> String {
     value
         .and_then(Value::as_str)
         .map(|url| js_trim(url).to_string())
@@ -164,7 +164,7 @@ fn normalize_import_url(value: Option<&Value>) -> String {
 
 /// `getSecurityWatchlistImportUrlProblem`: a whole https address with no user name or password,
 /// at most 500 characters. Whether OneUptime may reach it is said when it is read.
-fn import_url_problem(url: &str) -> Option<&'static str> {
+pub(crate) fn import_url_problem(url: &str) -> Option<&'static str> {
     if url.is_empty() {
         return Some(messages::ENTER_URL);
     }
@@ -314,7 +314,7 @@ fn unwrap_object(value: Option<&Value>) -> Option<&Map<String, Value>> {
 
 /// `MonitorStepsReferenceExtractor.extractWatchlistNames`: the lists a Security Events
 /// monitor's steps filter on, each once, as first written.
-fn monitor_watchlist_names(monitor_steps: Option<&Value>) -> Vec<String> {
+pub(crate) fn monitor_watchlist_names(monitor_steps: Option<&Value>) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     let mut seen: Vec<String> = Vec::new();
     let Some(root) = unwrap_object(monitor_steps) else {
@@ -718,14 +718,22 @@ impl ModelHooks for SecurityWatchlistHooks {
             )
             .await?;
         let row_id = id_of(row, "_id").unwrap_or_default();
-        if lists.rows.iter().any(|list| {
+        if let Some(clash) = lists.rows.iter().find(|list| {
             key_of(list.get("name")) == new_key
                 && !id_of(list, "_id").is_some_and(|id| id.eq_ignore_ascii_case(&row_id))
         }) {
+            // The watchlist that has the name, where the caller may read it
+            // (`NameTakenBy.getHolder`).
+            let holder = id_of(clash, "_id");
+            let taken_by = ctx
+                .service
+                .taken_by(ctx.table, holder.as_deref(), false, &update_by.props)
+                .await;
             return Err(DbError::NameTaken {
                 message: format!("This project already has a watchlist named {new_name}."),
                 key_columns: vec!["name".to_string()],
                 constraint: None,
+                taken_by: Some(Box::new(taken_by)),
             });
         }
         let readers = find_readers(&ctx, &project_id).await?;

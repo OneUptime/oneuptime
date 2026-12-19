@@ -29,6 +29,7 @@ mod shift_reminder_logs;
 mod state_lists;
 mod state_on_update;
 pub(crate) mod user_overrides;
+mod video_calls;
 
 pub use calendar_feeds::CALENDAR_FEEDS_FROM_THE_API_MESSAGE;
 pub use episode_roles::{
@@ -78,6 +79,7 @@ pub use user_overrides::{
     USER_OVERRIDE_TEAM_PERMISSION,
 };
 
+use crate::call_transcripts::CallTranscriptsRelay;
 use crate::policy_runs::schedule_roster::ScheduleChangeTellerRelay;
 use crate::policy_runs::undelivered_level::UndeliveredLevelsRelay;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, SecondsFormat, Utc};
@@ -138,6 +140,9 @@ pub struct IncidentsHookDeps {
     /// The project's AI service, once the server hands it over. A new incident's or alert's
     /// automatic investigation asks it whether today's AI budget still lets one be queued.
     pub project_llm: ou_ai::ProjectLlmRelay,
+    /// The work on incidents' call transcripts, once the server hands it over: an incident's
+    /// call that is deleted takes back through it what was posted of its transcript.
+    pub call_transcripts: CallTranscriptsRelay,
 }
 
 impl fmt::Debug for IncidentsHookDeps {
@@ -167,6 +172,7 @@ impl IncidentsHookDeps {
             postmortem_markdown_reader: None,
             workspace_messaging: WorkspaceMessagingRelay::new(),
             project_llm: ou_ai::ProjectLlmRelay::new(),
+            call_transcripts: CallTranscriptsRelay::default(),
         }
     }
 
@@ -247,6 +253,14 @@ impl IncidentsHookDeps {
         self.project_llm = relay;
         self
     }
+
+    /// These deps, taking back what was posted of a deleted call's transcript through the work on
+    /// call transcripts `relay` holds.
+    #[must_use]
+    pub fn with_call_transcripts(mut self, relay: CallTranscriptsRelay) -> Self {
+        self.call_transcripts = relay;
+        self
+    }
 }
 
 /// Registers the hooks of every model this crate owns into `registry`.
@@ -271,6 +285,7 @@ pub fn register_model_hooks(
     postmortem_hooks::register(registry, deps)?;
     episode_roles::register(registry, &deps.workspace_messaging)?;
     incident_roles::register(registry, deps)?;
+    video_calls::register(registry, deps)?;
     Ok(())
 }
 
