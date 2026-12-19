@@ -847,23 +847,27 @@ async fn a_project_read_across_projects_never_takes_the_filters_of_the_projects_
             OperationKind::Read,
         )
         .await?;
-    for (project, suffix, team) in [(P, "|P", "teams=T1"), (P2, "|P2", "teams=T2")] {
+    // Each project's own id aside (its own rows), every resource read is one it owns.
+    let projects = [(P, "P", "|P", "teams=T1"), (P2, "P2", "|P2", "teams=T2")];
+    for (project, own, suffix, team) in projects {
         let read = shortened(
             caller.project_scopes[project]
                 .readable_resource_ids
                 .as_deref()
                 .unwrap_or_default(),
         );
-        assert!(!read.is_empty(), "{project}");
+        let owned: Vec<&String> = read.iter().filter(|id| id.as_str() != own).collect();
+        assert!(!owned.is_empty(), "{project}");
         assert!(
-            read.iter()
+            owned
+                .iter()
                 .all(|id| id.ends_with(suffix) && (id.contains("user=U") || id.contains(team))),
             "{project}: {read:?}"
         );
     }
     let mut query = Map::new();
     authorize_and_scope_query(&caller, log, OperationKind::Read, &mut query, &[])?;
-    for (project, suffix) in [(P, "|P"), (P2, "|P2")] {
+    for (project, own, suffix, _) in projects {
         let branch = branch_of(&query, project)?;
         let ids: Vec<String> = branch["primaryEntityId"]["value"]
             .as_array()
@@ -874,7 +878,9 @@ async fn a_project_read_across_projects_never_takes_the_filters_of_the_projects_
             .collect();
         assert!(!ids.is_empty(), "{project}");
         assert!(
-            ids.iter().all(|id| id.ends_with(suffix)),
+            ids.iter()
+                .filter(|id| id.as_str() != own)
+                .all(|id| id.ends_with(suffix)),
             "{project}: {ids:?}"
         );
     }
