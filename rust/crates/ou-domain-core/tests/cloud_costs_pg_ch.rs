@@ -1626,17 +1626,38 @@ async fn an_aws_accounts_recommendations_are_kept_in_step_once_a_day() -> TestRe
         .await?;
     w.add_recommendation(account, "r-mine", "OneUptime", yesterday)
         .await?;
+    // A recommendation the recommender still makes, whose row cannot be brought up to date.
+    w.add_recommendation(account, "r-stuck", "AWS Cost Optimization Hub", yesterday)
+        .await?;
+    sqlx::query(
+        r#"CREATE FUNCTION refuse_stuck() RETURNS trigger AS $$
+           BEGIN
+             IF OLD."recommendationId" = 'r-stuck' THEN RAISE EXCEPTION 'not now'; END IF;
+             RETURN NEW;
+           END $$ LANGUAGE plpgsql"#,
+    )
+    .execute(&w.pool)
+    .await?;
+    sqlx::query(
+        r#"CREATE TRIGGER refuse_stuck BEFORE UPDATE ON "CloudCostRecommendation"
+           FOR EACH ROW EXECUTE FUNCTION refuse_stuck()"#,
+    )
+    .execute(&w.pool)
+    .await?;
     *w.fake.aws_recommendations.lock() = vec![
         vec![
             hub_item("r-1", "Rightsize", 42.5, INSTANCE),
             hub_item("r-3", "PurchaseSavingsPlans", 120.0, ""),
         ],
-        vec![hub_item(
-            "r-2",
-            "Delete",
-            3.456,
-            "arn:aws:ec2:us-east-1:123456789012:volume/vol-1",
-        )],
+        vec![
+            hub_item(
+                "r-2",
+                "Delete",
+                3.456,
+                "arn:aws:ec2:us-east-1:123456789012:volume/vol-1",
+            ),
+            hub_item("r-stuck", "Rightsize", 1.0, ""),
+        ],
     ];
     let connection = w
         .connection(
@@ -1671,8 +1692,13 @@ async fn an_aws_accounts_recommendations_are_kept_in_step_once_a_day() -> TestRe
     );
 
     let rows = w.recommendations(account).await?;
-    assert_eq!(rows.len(), 4, "{rows:?}");
+    assert_eq!(rows.len(), 5, "{rows:?}");
     assert!(find(&rows, "r-gone").is_none(), "{rows:?}");
+    // Still made, but its row could not be brought up to date: kept as it was, not removed as
+    // one the recommender no longer makes (which Node's writer did).
+    let stuck = find(&rows, "r-stuck").ok_or("r-stuck is kept")?;
+    assert_eq!(stuck["monthlySavings"], json!(7.0));
+    assert_eq!(stuck["lastSeenAt"], json!(iso(yesterday)));
     // Read again: brought up to date and linked to the instance; its cost said again.
     let updated = find(&rows, "r-1").ok_or("r-1 is kept")?;
     assert_eq!(updated["kind"], "rightsize");
@@ -1709,12 +1735,12 @@ async fn an_aws_accounts_recommendations_are_kept_in_step_once_a_day() -> TestRe
     // The summary counts what the account holds, and keeps the commitments read before.
     let summary = w.savings_summary(account).await?;
     assert_eq!(summary["state"], "reading", "{summary}");
-    assert_eq!(summary["count"], json!(4), "{summary}");
+    assert_eq!(summary["count"], json!(5), "{summary}");
     assert!(
-        close(&summary["monthlySavings"], 42.5 + 3.46 + 120.0 + 7.0),
+        close(&summary["monthlySavings"], 42.5 + 3.46 + 120.0 + 7.0 + 7.0),
         "{summary}"
     );
-    assert_eq!(summary["byKind"]["idle"]["count"], json!(2), "{summary}");
+    assert_eq!(summary["byKind"]["idle"]["count"], json!(3), "{summary}");
     assert_eq!(
         summary["byKind"]["commitment"]["count"],
         json!(1),
@@ -1758,7 +1784,7 @@ async fn an_aws_accounts_recommendations_are_kept_in_step_once_a_day() -> TestRe
     let summary = w.savings_summary(account).await?;
     assert_eq!(summary["state"], "not-allowed", "{summary}");
     assert_eq!(summary["message"], message, "{summary}");
-    assert_eq!(summary["count"], json!(4), "{summary}");
+    assert_eq!(summary["count"], json!(5), "{summary}");
     // The commitments could not be read either: what was read before stays, said to be so.
     assert_eq!(summary["commitments"]["state"], "not-allowed", "{summary}");
     let refused_commitments = "The role may not read Savings Plans and Reserved Instances from Cost Explorer (ce:GetSavingsPlansCoverage, ce:GetSavingsPlansUtilization, ce:GetReservationCoverage, ce:GetReservationUtilization). Run the setup command again to allow it.";
@@ -1777,7 +1803,7 @@ async fn an_aws_accounts_recommendations_are_kept_in_step_once_a_day() -> TestRe
         "{}",
         refused.summary
     );
-    assert_eq!(w.recommendations(account).await?.len(), 4);
+    assert_eq!(w.recommendations(account).await?.len(), 5);
     Ok(())
 }
 

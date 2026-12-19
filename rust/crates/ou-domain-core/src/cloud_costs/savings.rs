@@ -609,7 +609,7 @@ pub struct SavingsWrite {
 
 /// `CloudSavingsWriter.write`: each account read's recommendations kept in step - a new one
 /// created, one read again brought up to date, and one the recommender no longer makes removed
-/// for good. Only the accounts read are kept so, at most
+/// for good (one read again whose row could not be brought up to date is kept). Only the accounts read are kept so, at most
 /// [`CLOUD_SAVINGS_MAX_PER_ACCOUNT`] each, the largest savings first. Each row is linked to
 /// the resource it is about when OneUptime holds it. OneUptime's own right-sizing is never
 /// removed here.
@@ -701,6 +701,10 @@ pub async fn write_savings(
         kept.push(record);
     }
 
+    // The rows of recommendations read again that could not be brought up to date: the
+    // recommender still makes them, so they are not removed with the ones it no longer makes.
+    // (Node's writer removed them: their `lastSeenAt` stayed old.)
+    let mut still_made: Vec<Uuid> = Vec::new();
     for record in kept {
         let account_key = js::trim(&record.account_id).to_lowercase();
         let Some(cloud_account_id) = account_rows.get(&account_key).copied() else {
@@ -750,9 +754,16 @@ pub async fn write_savings(
                 .map(CommitmentDetails::to_json),
         };
         let written = match existing_by_recommendation.get(&recommendation_id) {
-            Some(existing_id) => update_row(pool, *existing_id, &fields, now)
-                .await
-                .map(|()| result.updated += 1),
+            Some(existing_id) => match update_row(pool, *existing_id, &fields, now).await {
+                Ok(()) => {
+                    result.updated += 1;
+                    Ok(())
+                }
+                Err(error) => {
+                    still_made.push(*existing_id);
+                    Err(error)
+                }
+            },
             None => insert_row(pool, project_id, provider, &recommendation_id, &fields, now)
                 .await
                 .map(|()| result.created += 1),
@@ -769,7 +780,7 @@ pub async fn write_savings(
            WHERE "_id" IN (
              SELECT "_id" FROM "CloudCostRecommendation"
              WHERE "projectId" = $1 AND "cloudAccountId" = ANY($2) AND "lastSeenAt" < $3
-               AND "source" <> $4 AND "deletedAt" IS NULL
+               AND "source" <> $4 AND "deletedAt" IS NULL AND NOT ("_id" = ANY($6))
              LIMIT $5)"#,
     )
     .bind(project_id)
@@ -777,6 +788,7 @@ pub async fn write_savings(
     .bind(now)
     .bind(SAVINGS_SOURCE_ONEUPTIME)
     .bind(LIMIT_MAX)
+    .bind(&still_made)
     .execute(pool)
     .await?
     .rows_affected();
