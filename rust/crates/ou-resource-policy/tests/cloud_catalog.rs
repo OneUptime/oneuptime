@@ -8,7 +8,8 @@
 
 use ou_resource_policy::cloud_catalog::{
     format_cloud_dry_run_verdict, format_cloud_replaced_value, format_cloud_write_path,
-    get_cloud_undo_command, parse_cloud_command, read_cloud_replaced_value, CloudDryRunVerdict,
+    get_cloud_undo_command, parse_cloud_command, read_cloud_dry_run_verdict,
+    read_cloud_replaced_value, without_cloud_dry_run_verdict, CloudDryRunVerdict,
     CloudOperationRunsOn, CloudOperationSpec, CloudParamKind, CloudProvider, CloudUndoResult,
     CloudWritePath, CloudWritePathProblem, CloudWritePathState, CLOUD_DRY_RUN_OPERATION,
     CLOUD_OPERATIONS, CLOUD_RESOURCE_KINDS,
@@ -177,13 +178,10 @@ fn an_agents_first_lines_read_as_nodes() -> TestResult {
         .unwrap_or_default()
     {
         let values: BTreeMap<String, String> = serde_json::from_value(case["values"].clone())?;
-        let line = case["line"].as_str().unwrap_or_default();
-        assert_eq!(format_cloud_replaced_value(&values), line, "{values:?}");
-        // The server reads back what the agent wrote: the values with their pattern.
         assert_eq!(
-            format_cloud_replaced_value(&read_cloud_replaced_value(line)),
-            line,
-            "{line}"
+            format_cloud_replaced_value(&values),
+            case["line"].as_str().unwrap_or_default(),
+            "{values:?}"
         );
     }
     for case in fixture["writePathLines"]
@@ -225,25 +223,65 @@ fn an_agents_first_lines_read_as_nodes() -> TestResult {
     Ok(())
 }
 
+/// What an agent's first lines say reads back as Node's `readCloudReplacedValue`,
+/// `readCloudDryRunVerdict` and `withoutCloudDryRunVerdict` read it: the first line only, its
+/// known keys whose values have their pattern, and nothing from a line that is not one.
 #[test]
-fn a_changes_replaced_value_is_read_from_its_first_line_only() {
-    let read = |output: &str| read_cloud_replaced_value(output);
+fn an_agents_first_lines_are_read_back_as_node_read_them() -> TestResult {
+    let fixture = fixture()?;
+    for case in fixture["replacedValueLines"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+    {
+        let values: BTreeMap<String, String> = serde_json::from_value(case["values"].clone())?;
+        let line = case["line"].as_str().unwrap_or_default();
+        let read = read_cloud_replaced_value(&format!("{line}\nscaled ecs-service web"));
+        let written = read_cloud_replaced_value(&format_cloud_replaced_value(&read));
+        assert_eq!(read, written, "{values:?}");
+        assert!(read
+            .iter()
+            .all(|(key, value)| values.get(key) == Some(value)));
+    }
+    let replaced = |output: &str| read_cloud_replaced_value(output);
     assert_eq!(
-        read("oneuptime-replaced-value: {\"count\":\"2\",\"other\":\"x\",\"version\":\"bad value!\"}\nscaled"),
+        replaced(
+            "oneuptime-replaced-value: {\"count\":\"2\",\"state\":\"Up\",\"colour\":\"red\"}\nmore"
+        ),
         BTreeMap::from([("count".to_string(), "2".to_string())])
     );
-    for unread in [
-        "scaled\noneuptime-replaced-value: {\"count\":\"2\"}",
-        "oneuptime-replaced-value: not json",
-        "oneuptime-replaced-value: [\"count\"]",
-        "oneuptime-replaced-value: {\"count\":2}",
-        "",
-    ] {
-        assert!(read(unread).is_empty(), "{unread}");
-    }
-    let long = format!(
-        "oneuptime-replaced-value: {{\"version\":\"{}\"}}",
-        "v".repeat(2100)
+    assert!(replaced("scaled\noneuptime-replaced-value: {\"count\":\"2\"}").is_empty());
+    assert!(replaced("oneuptime-replaced-value: {\"count\":2}").is_empty());
+    assert!(replaced("oneuptime-replaced-value: not json").is_empty());
+    assert!(replaced(&format!(
+        "oneuptime-replaced-value: {{\"count\":\"2\",\"x\":\"{}\"}}",
+        "y".repeat(2048)
+    ))
+    .is_empty());
+
+    let would_run = format!(
+        "{}\noneuptime-replaced-value: {{\"count\":\"2\"}}\nDry run: nothing was changed.",
+        format_cloud_dry_run_verdict(CloudDryRunVerdict::WouldRun)
     );
-    assert!(read(&long).is_empty());
+    assert_eq!(
+        read_cloud_dry_run_verdict(&would_run),
+        Some(CloudDryRunVerdict::WouldRun)
+    );
+    assert_eq!(
+        without_cloud_dry_run_verdict(&would_run),
+        "oneuptime-replaced-value: {\"count\":\"2\"}\nDry run: nothing was changed."
+    );
+    let refused = format_cloud_dry_run_verdict(CloudDryRunVerdict::WouldBeRefused);
+    assert_eq!(
+        read_cloud_dry_run_verdict(&format!("{refused}  \nwhy")),
+        Some(CloudDryRunVerdict::WouldBeRefused)
+    );
+    assert_eq!(without_cloud_dry_run_verdict(&refused), "");
+    assert_eq!(
+        read_cloud_dry_run_verdict("oneuptime-dry-run: {\"verdict\":\"maybe\"}"),
+        None
+    );
+    assert_eq!(read_cloud_dry_run_verdict("scaled ecs-service web"), None);
+    assert_eq!(without_cloud_dry_run_verdict("scaled"), "scaled");
+    Ok(())
 }

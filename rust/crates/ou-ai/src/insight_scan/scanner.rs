@@ -21,6 +21,7 @@ use super::data_drift::{DataDriftDetector, DATA_DRIFT_LOOK};
 use super::deploys::DeployRegressionDetector;
 use super::error_logs::ErrorLogSpikeDetector;
 use super::exceptions::{ExceptionSpikeDetector, NewExceptionDetector};
+use super::feature_flags::FeatureFlagRegressionDetector;
 use super::lane_look::{LookKindDetector, SharedLook};
 use super::latency::TraceLatencyRegressionDetector;
 use super::llm_bad_answers::LlmBadAnswerSpikeDetector;
@@ -142,17 +143,16 @@ impl ScannedProject {
         looks
     }
 
-    /// The detectors that run for the project, each kind once (Node's
-    /// `getDetectorsForProject`): AI Insights' while it is on, in Node's order - the likeliest
-    /// code problems first, so the per-scan cap drops the softest findings - its metric and
-    /// data drift only when their daily look is due; then each lane's while that is
-    /// on and its look is due (`is_due`) - the Profiles lane's slow code; the Traces lane's
-    /// failing, slow and untraced operations, the three sharing one look at the project's
-    /// traces; the Exceptions lane's AI Insights' own two and the services whose exceptions
-    /// carry no stack trace; the Logs lane's error, missing and noisy logs, the three sharing
-    /// one look at the project's logs; and the Metrics lane's high-cardinality metrics,
-    /// histogram buckets that do not fit, and missing metrics and request metrics, the four
-    /// sharing one look at the project's metrics.
+    /// The detectors that run for the project, each kind once (Node's `getDetectorsForProject`): AI
+    /// Insights' while it is on, in Node's order - the likeliest code problems first, so the
+    /// per-scan cap drops the softest findings - its metric and data drift only when their daily
+    /// look is due, its feature flag regressions last; then each lane's while that is on and its
+    /// look is due (`is_due`) - the Profiles lane's slow code; the Traces lane's failing, slow and
+    /// untraced operations, the three sharing one look at the project's traces; the Exceptions
+    /// lane's AI Insights' own two and the services whose exceptions carry no stack trace; the Logs
+    /// lane's error, missing and noisy logs, the three sharing one look at the project's logs; and
+    /// the Metrics lane's high-cardinality metrics, histogram buckets that do not fit, and missing
+    /// metrics and request metrics, the four sharing one look at the project's metrics.
     pub fn detectors(
         &self,
         is_due: &dyn Fn(LookSchedule) -> bool,
@@ -177,6 +177,7 @@ impl ScannedProject {
             if is_due(DATA_DRIFT_LOOK) {
                 detectors.push(Box::new(DataDriftDetector));
             }
+            detectors.push(Box::new(FeatureFlagRegressionDetector));
         }
         if self.enable_profile_insights && is_due(PROFILE_LANE_LOOK) {
             detectors.push(Box::new(ProfileHotspotDetector));
@@ -872,6 +873,7 @@ mod tests {
                 "ProductFunnelDrop",
                 "MetricDrift",
                 "DataDrift",
+                "FeatureFlagRegression",
                 "ExceptionMissingStackTrace"
             ]
         );
@@ -890,7 +892,8 @@ mod tests {
                 "RumWebVitalsRegression",
                 "ProductFunnelDrop",
                 "MetricDrift",
-                "DataDrift"
+                "DataDrift",
+                "FeatureFlagRegression"
             ]
         );
     }
@@ -917,7 +920,8 @@ mod tests {
                 "LlmCostRegression",
                 "RumFrustrationSpike",
                 "RumWebVitalsRegression",
-                "ProductFunnelDrop"
+                "ProductFunnelDrop",
+                "FeatureFlagRegression"
             ]
         );
         // Metric drift at 05:00 UTC, data drift an hour later: two looks, each claimed once.
