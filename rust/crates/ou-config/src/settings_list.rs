@@ -117,16 +117,83 @@ pub struct SettingDefinition {
     /// The setting that replaced it: `VALKEY_HOST` for `REDIS_HOST`.
     #[serde(default)]
     pub replaced_by: Option<String>,
+    /// The id of its group: `datastores` (`getSettingGroup`).
+    #[serde(default)]
+    pub group: String,
+    /// What it is for, in one line, where the list says.
+    #[serde(default)]
+    pub description: Option<String>,
+    /// What it takes, in words: "true or false", "a whole number, 1 or more"
+    /// (`describeSettingValues`).
+    #[serde(default)]
+    pub takes: String,
+    /// What a change to it needs (`getSettingRestart`).
+    #[serde(default)]
+    pub restart: SettingRestart,
+    /// The guide a change to it needs, where setting it is not enough.
+    #[serde(default)]
+    pub guide: Option<String>,
+    /// Only a starting value: once the Admin Dashboard's page at this path is
+    /// saved, the page holds it (`SERVER_PRODUCTS`).
+    #[serde(default)]
+    pub starting_value_of: Option<String>,
+    /// While it is set, it decides over what the Admin Dashboard's page at
+    /// this path saved (`GLOBAL_EMAIL_*`).
+    #[serde(default)]
+    pub overrides_page: Option<String>,
+    /// The Helm chart's value that sets it, where the chart has one of its
+    /// own; `extraEnv` sets it otherwise (`getSettingHelmValues`).
+    #[serde(default)]
+    pub helm_value: Option<String>,
+}
+
+/// What a change to a setting needs (`SettingRestart`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SettingRestart {
+    /// Applies while OneUptime runs: a starting value a page of the Admin
+    /// Dashboard holds from then on.
+    Live,
+    /// Applies when the processes that read it start again with it: `npm
+    /// start`, or `helm upgrade`.
+    #[default]
+    Process,
+    /// More than a restart: its guide says what.
+    Recreate,
+}
+
+impl SettingRestart {
+    /// As the Configuration page's answer says it (`ConfigurationRestart`).
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Live => "live",
+            Self::Process => "process",
+            Self::Recreate => "recreate",
+        }
+    }
+}
+
+/// A group of the list (`SettingGroupDefinition`): its anchor on the
+/// Configuration page and its heading.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct SettingGroup {
+    /// `datastores`.
+    pub id: String,
+    /// `Datastores`, as `config.example.env` heads it.
+    pub title: String,
 }
 
 #[derive(Deserialize)]
 struct SettingsListFile {
+    #[serde(default)]
+    groups: Vec<SettingGroup>,
     settings: Vec<SettingDefinition>,
 }
 
 /// The list, read once, with the older names each setting replaced.
 #[derive(Debug, Default)]
 struct SettingsList {
+    groups: Vec<SettingGroup>,
     settings: Vec<SettingDefinition>,
     older_names: HashMap<String, Vec<String>>,
 }
@@ -136,8 +203,8 @@ fn list() -> &'static SettingsList {
     LIST.get_or_init(|| {
         // Made by the generator and held to it by this crate's tests: a list
         // that does not read is an empty one.
-        let settings = serde_json::from_str::<SettingsListFile>(SETTINGS_LIST)
-            .map(|file| file.settings)
+        let (groups, settings) = serde_json::from_str::<SettingsListFile>(SETTINGS_LIST)
+            .map(|file| (file.groups, file.settings))
             .unwrap_or_default();
         // The older names each setting replaced, by the setting that replaced
         // them, in the list's order (`OLDER_NAMES`).
@@ -151,6 +218,7 @@ fn list() -> &'static SettingsList {
             }
         }
         SettingsList {
+            groups,
             settings,
             older_names,
         }
@@ -160,6 +228,11 @@ fn list() -> &'static SettingsList {
 /// Every setting of the list, in its order (`SETTINGS`).
 pub fn settings_list() -> &'static [SettingDefinition] {
     &list().settings
+}
+
+/// The groups of the list, in their order (`SETTING_GROUPS`).
+pub fn setting_groups() -> &'static [SettingGroup] {
+    &list().groups
 }
 
 /// The setting of the list named `name` (`getSettingDefinition`).
@@ -650,6 +723,14 @@ mod tests {
             is_secret: kind == SettingType::Secret,
             owner: SettingOwner::OneUptime,
             replaced_by: None,
+            group: String::new(),
+            description: None,
+            takes: String::new(),
+            restart: SettingRestart::default(),
+            guide: None,
+            starting_value_of: None,
+            overrides_page: None,
+            helm_value: None,
         }
     }
 
@@ -712,6 +793,49 @@ mod tests {
             setting_definition("REDIS_HOST").and_then(|s| s.replaced_by.as_deref()),
             Some("VALKEY_HOST")
         );
+        Ok(())
+    }
+
+    /// What the Configuration page says of each setting comes with the list
+    /// (#15575): its group, of the groups in their order, its description,
+    /// what it takes in words, what a change needs, and the Helm value or the
+    /// page of the Admin Dashboard it goes with.
+    #[test]
+    fn the_list_says_what_the_configuration_page_says_of_each_setting() -> TestResult {
+        let groups = setting_groups();
+        assert!(groups.len() > 20, "{}", groups.len());
+        assert_eq!(
+            (groups[0].id.as_str(), groups[0].title.as_str()),
+            ("host", "Start here")
+        );
+        for setting in settings_list() {
+            assert!(
+                groups.iter().any(|group| group.id == setting.group),
+                "{} is in no group",
+                setting.name
+            );
+            assert!(!setting.takes.is_empty(), "{} takes nothing", setting.name);
+        }
+        let log_level = setting_definition("LOG_LEVEL").ok_or("LOG_LEVEL")?;
+        assert_eq!(log_level.group, "own-logs");
+        assert_eq!(
+            log_level.description.as_deref(),
+            Some("How much each OneUptime service logs.")
+        );
+        assert_eq!(log_level.takes, "DEBUG, INFO, WARN, ERROR or OFF");
+        assert_eq!(log_level.restart, SettingRestart::Process);
+        assert_eq!(log_level.helm_value.as_deref(), Some("logLevel"));
+        let products = setting_definition("SERVER_PRODUCTS").ok_or("SERVER_PRODUCTS")?;
+        assert_eq!(products.restart, SettingRestart::Live);
+        assert_eq!(
+            products.starting_value_of.as_deref(),
+            Some("/admin/settings/products")
+        );
+        let smtp = setting_definition("GLOBAL_EMAIL_SMTP_HOST").ok_or("GLOBAL_EMAIL_SMTP_HOST")?;
+        assert_eq!(smtp.overrides_page.as_deref(), Some("/admin/settings/smtp"));
+        assert!(settings_list()
+            .iter()
+            .any(|setting| setting.restart == SettingRestart::Recreate && setting.guide.is_some()));
         Ok(())
     }
 

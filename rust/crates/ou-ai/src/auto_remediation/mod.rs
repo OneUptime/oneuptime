@@ -38,6 +38,10 @@
 //!   `GitOpsOwnership`, `KubectlRevertWatch`).
 //! - [`command_plan`], [`git_ops`], [`mcp_plan`]: the plans as the fix keeps them
 //!   (`AiRemediationCommandPlan`, `AiRemediationGitOps`, `ExternalMcpToolCallPlan`).
+//! - [`declared_code_change`]: a kubectl step a GitOps controller puts back, as the same change
+//!   in the code that declares its workload, and what a Code task is asked to make it with
+//!   (`DeclaredCodeChange`); the routes that ask for it are Code's
+//!   ([`crate::code_task`], `DeclaredCodeChanges`).
 //! - [`resource_type`]: the resources an AI agent gives OneUptime AI access to
 //!   (`AiResourceType`).
 //! - [`round_name`]: the name a round on a cluster or a resource carries
@@ -100,6 +104,7 @@ pub mod approved_plan;
 pub mod command_access;
 pub mod command_plan;
 pub mod command_rollback;
+pub mod declared_code_change;
 pub mod feed;
 pub(crate) mod fix_run;
 pub mod git_ops;
