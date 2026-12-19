@@ -166,6 +166,10 @@ pub enum ConnectCallbackError {
     VideoCallPermissionNotGranted,
     /// Microsoft Teams Meetings requires a work/school account.
     VideoCallWorkAccountRequired,
+    /// Slack sign-in: the Slack account belongs to another workspace than the project's.
+    SlackOtherWorkspace,
+    /// Slack sign-in: the project is not connected to a Slack workspace yet.
+    SlackNotInstalled,
     /// The Microsoft Teams sign-in was made in another organization than the project's, or
     /// than the one that consented.
     TeamsOtherTenant,
@@ -187,6 +191,8 @@ impl ConnectCallbackError {
             Self::MattermostNotConnected => "mattermost-not-connected",
             Self::VideoCallPermissionNotGranted => "video-call-permission-not-granted",
             Self::VideoCallWorkAccountRequired => "video-call-work-account-required",
+            Self::SlackOtherWorkspace => "slack-other-workspace",
+            Self::SlackNotInstalled => "slack-not-installed",
             Self::TeamsOtherTenant => "teams-other-tenant",
             Self::TeamsNoTeams => "teams-no-teams",
         }
@@ -472,9 +478,15 @@ pub fn dashboard_client_url(config: &PlatformConfig) -> String {
 }
 
 /// Path under `/dashboard/{projectId}` for `provider` and `start_page`
-/// (`ConnectCallbackUtil.getPagePath`).
+/// (`ConnectCallbackUtil.getPagePath`): a Slack or Microsoft Teams sign-in
+/// started from the guided member onboarding goes back to it.
 pub fn page_path(provider: ConnectProvider, start_page: ConnectStartPage) -> &'static str {
     match provider {
+        ConnectProvider::Slack | ConnectProvider::MicrosoftTeams
+            if start_page == ConnectStartPage::MemberOnboarding =>
+        {
+            "/user-settings/onboarding"
+        }
         ConnectProvider::Slack => match start_page {
             ConnectStartPage::UserSettings => "/user-settings/slack-integration",
             ConnectStartPage::ProjectSettings | ConnectStartPage::MemberOnboarding => {
