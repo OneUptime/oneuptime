@@ -2907,6 +2907,51 @@ async fn a_sign_in_builds_every_set_in_two_reads_and_announces_once_as_node_does
     Ok(())
 }
 
+/// A membership that names no team is no team of the person's, as `getTeamIdsForUser` reads it
+/// (#14066: Node's `refreshUserTenantAccessPermission` failed on one, and so did the request):
+/// in a project where they are on teams it changes nothing, and in one where it is all they
+/// have, they hold no permissions there and are on no team.
+#[tokio::test]
+async fn a_membership_that_names_no_team_is_passed_over() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(seeded().await?);
+    let resolver = resolver_on(&pool, FixedClock::at(NOW_MS));
+    let in_acme = permission_names(resolver.get_user_tenant_permissions(ALICE, ACME).await?);
+    assert!(!in_acme.is_empty());
+    let teams_in_acme = resolver.get_user_team_ids(ALICE, ACME).await?;
+    run(
+        &pool,
+        r#"INSERT INTO "TeamMember" ("_id", "createdAt", "version", "projectId", "teamId", "userId", "hasAcceptedInvitation")
+        VALUES ('e0000000-0000-4000-8000-0000000000ab', '2026-11-30T00:00:00Z', 1, 'b0000000-0000-4000-8000-000000000001', NULL, 'a0000000-0000-4000-8000-000000000001', true),
+            ('e0000000-0000-4000-8000-0000000000ac', '2026-11-30T00:00:00Z', 1, 'b0000000-0000-4000-8000-000000000005', NULL, 'a0000000-0000-4000-8000-000000000001', true)"#,
+    )
+    .await?;
+
+    // Read again by a server that keeps nothing of before.
+    let resolver = resolver_on(&pool, FixedClock::at(NOW_MS));
+    let read = resolver.get_user_tenant_permissions(ALICE, ACME).await?;
+    assert_eq!(permission_names(read), in_acme);
+    assert_eq!(
+        resolver.get_user_team_ids(ALICE, ACME).await?,
+        teams_in_acme
+    );
+    assert!(resolver
+        .get_user_tenant_permissions(ALICE, FREE_PROJECT)
+        .await?
+        .is_none());
+    assert!(resolver
+        .get_user_team_ids(ALICE, FREE_PROJECT)
+        .await?
+        .is_empty());
+    // As a job reads what she may do there.
+    let props =
+        ou_base_api::pg_auth::props_of_person_in_project(&pool, ALICE, FREE_PROJECT).await?;
+    assert!(props.user_tenant_access_permission.is_empty());
+    let props = ou_base_api::pg_auth::props_of_person_in_project(&pool, ALICE, ACME).await?;
+    let in_acme_for_a_job = props.user_tenant_access_permission.get(ACME).cloned();
+    assert_eq!(permission_names(in_acme_for_a_job), in_acme);
+    Ok(())
+}
+
 /// A project someone is in on no team holds no set: what was kept of it is dropped, and their
 /// global set still lists it. A project they have left keeps what is kept of it, for the
 /// reads to refuse (Node's `refreshUserAllPermissions`).
