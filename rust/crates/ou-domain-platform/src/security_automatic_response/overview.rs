@@ -501,6 +501,11 @@ async fn read_policy(
         }
     };
     let kind = policy.kind.as_deref().unwrap_or_default();
+    let rules = if library_rules(kind).is_empty() {
+        Vec::new()
+    } else {
+        describe_rules(kind, rules)
+    };
     Ok(json!({
         "_id": policy.id.to_string(),
         "kind": policy.kind,
@@ -521,7 +526,7 @@ async fn read_policy(
         "trialSummary": trial_summary,
         "timeToBlock": read_time_to_block(pool, policy.id, now).await?,
         "lastWeek": read_last_week(pool, policy.id, now).await?,
-        "rules": if library_rules(kind).is_empty() { Vec::new() } else { describe_rules(kind, rules) },
+        "rules": rules,
     }))
 }
 
