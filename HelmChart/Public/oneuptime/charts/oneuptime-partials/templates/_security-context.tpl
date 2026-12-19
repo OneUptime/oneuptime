@@ -60,9 +60,10 @@ The user and group each image's processes run as, from the image itself:
 
   nonroot     OneUptime's Rust App (rust/Dockerfile.app) and Runner
               (rust/Dockerfile.runner) images: numeric nonroot user, 65532.
-  node        OneUptime's Home, test, test-server and SIP Voice Gateway images
-              (USER node), and the E2E image, which starts as root and has the
-              same node user.
+  node        OneUptime's Home, test and test-server images (USER node), the
+              E2E image, which starts as root and has the same node user, and
+              the Rust SIP Voice Gateway (rust/Dockerfile.sip-voice-gateway),
+              which keeps the uid and gid its Node.js image ran as, 1000.
   probe       the Rust Probe (rust/Dockerfile.probe), as 65532, with ping's sysctl.
   kubectl     the image the chart's kubectl Jobs run (_kubectl.tpl): the
               Rust Runner's, as 65532.

@@ -2265,3 +2265,129 @@ async fn ai_insights_files_a_trace_latency_regression_with_its_slowest_trace() -
     );
     Ok(())
 }
+
+/// AI Insights' deploy regression reads the changes recorded an hour ago, and its service's
+/// spans in the 30 minutes on either side of each, and files a service whose requests began to
+/// fail right after a deploy, naming the deploy (#14466 finding 6): each change checked once,
+/// the check kept in the cache.
+#[tokio::test]
+async fn ai_insights_files_a_service_that_got_worse_right_after_a_deploy() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, clickhouse) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    let project_id = seed_project(&pool, true, false).await?;
+    let checkout = seed_service(&pool, project_id, "checkout").await?;
+    let now = Utc::now();
+    let deployed = now - Duration::minutes(60);
+    let change_id = Uuid::new_v4().to_string();
+    let mut changes = Vec::new();
+    for (id, source) in [(change_id.as_str(), "github"), ("own-fix", "oneuptime-ai")] {
+        changes.push(json!({
+            "_id": id,
+            "projectId": project_id.to_string(),
+            "primaryEntityId": checkout.to_string(),
+            "primaryEntityType": "Service",
+            "time": ch_time(deployed),
+            "eventType": "deployment",
+            "title": "Deploy checkout v2.4.1",
+            "attributes": {
+                "service.version": "v2.4.1",
+                "oneuptime.change.previous_version": "v2.4.0",
+                "deployment.environment.name": "production",
+                "oneuptime.change.source": source,
+            },
+            "retentionDate": "2099-01-01 00:00:00",
+            "createdAt": deployed.format("%Y-%m-%d %H:%M:%S").to_string(),
+        }));
+    }
+    clickhouse
+        .insert_json_each_row_bytes("ChangeEventV1", ndjson(&changes).as_bytes())
+        .await?;
+
+    // Before it every request of checkout's succeeded; after it one in five failed.
+    let mut spans = Vec::new();
+    for index in 0..600_i64 {
+        for (offset, before) in [(0, true), (1_000_000, false)] {
+            let start = if before {
+                deployed - Duration::minutes(29) + Duration::seconds(index * 2)
+            } else {
+                deployed + Duration::minutes(1) + Duration::seconds(index * 2)
+            };
+            let trace_id = format!("{:032x}", offset + index);
+            spans.push(span_row(SpanSeed {
+                project_id,
+                service_id: checkout,
+                trace_id: &trace_id,
+                span_id: format!("span-{offset}-{index}"),
+                parent_span_id: None,
+                name: "POST /checkout",
+                kind: "SPAN_KIND_SERVER",
+                start,
+                duration_ms: 50,
+                status_code: if !before && index % 5 == 0 { 2 } else { 1 },
+                status_message: "",
+                events: json!([]),
+                attributes: json!({}),
+            }));
+        }
+    }
+    clickhouse
+        .insert_json_each_row_bytes("SpanItemV3", ndjson(&spans).as_bytes())
+        .await?;
+
+    let claims: Arc<dyn ou_cache::AtomicCacheBackend> =
+        Arc::new(ou_cache::LocalCacheBackend::new(1000));
+    let scanner = InsightScanner::new(
+        pool.clone(),
+        Some(clickhouse.clone()),
+        products(&pool, ""),
+        None,
+    )
+    .with_look_claims(Arc::clone(&claims));
+    let summary = scanner.scan_all_projects(&never_out_of_time).await;
+    assert_eq!(summary.created, 1, "{summary:?}");
+
+    let rows = insights(&pool, project_id).await?;
+    let regression = rows.first().ok_or("no regression filed")?;
+    assert_eq!(
+        regression.try_get::<String, _>("insightType")?,
+        "DeployRegression"
+    );
+    assert_eq!(
+        regression.try_get::<String, _>("title")?,
+        "checkout got worse right after deploying v2.4.1"
+    );
+    assert_eq!(
+        regression.try_get::<String, _>("fingerprint")?,
+        format!("deploy-regression:{checkout}:{change_id}")
+    );
+    assert_eq!(regression.try_get::<String, _>("severity")?, "High");
+    assert_eq!(
+        regression.try_get::<Option<Uuid>, _>("telemetryServiceId")?,
+        Some(checkout)
+    );
+    let evidence: Value = regression.try_get("evidence")?;
+    let regression_evidence = &evidence["deployRegression"];
+    assert_eq!(regression_evidence["version"], "v2.4.1");
+    assert_eq!(regression_evidence["previousVersion"], "v2.4.0");
+    assert_eq!(regression_evidence["environment"], "production");
+    assert_eq!(regression_evidence["before"]["spanCount"], 600);
+    assert_eq!(regression_evidence["before"]["errorSpanCount"], 0);
+    assert_eq!(regression_evidence["after"]["spanCount"], 600);
+    assert_eq!(regression_evidence["after"]["errorSpanCount"], 120);
+    let detail: String = regression.try_get("detailMarkdown")?;
+    assert!(
+        detail.starts_with(
+            "**checkout got worse right after a deploy**\n\n- Change: `Deploy checkout v2.4.1` at "
+        ),
+        "{detail}"
+    );
+    assert!(
+        detail.contains("- Version: `v2.4.0` → `v2.4.1`"),
+        "{detail}"
+    );
+
+    // Each change is checked once: the next scan reads it no more.
+    let again = scanner.scan_all_projects(&never_out_of_time).await;
+    assert_eq!(again.created + again.refreshed, 0, "{again:?}");
+    Ok(())
+}

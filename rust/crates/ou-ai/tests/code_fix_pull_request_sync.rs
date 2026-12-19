@@ -1616,12 +1616,17 @@ async fn a_merged_pull_request_a_person_finished_teaches_its_repository_lessons(
         json!({ "permissions": { "contents": "read", "pull_requests": "read", "issues": "read", "metadata": "read" } })
     );
     // What a coding agent is then told of the repository, for the files of its task.
+    let candidates = ["src/checkout/total.ts".to_string()];
     let brief = ou_ai::code_fix::lessons::brief::build_for_code_fix_task(
-        &lessons,
-        &h.project_id.to_string(),
-        &repository.to_string(),
-        &["src/checkout/total.ts".to_string()],
-        chrono::Utc::now(),
+        ou_ai::code_fix::lessons::brief::MemoryStores {
+            lessons: &lessons,
+            database: None,
+        },
+        &ou_ai::code_fix::lessons::brief::MemoryBriefInput::new(
+            h.project_id,
+            repository,
+            &candidates,
+        ),
     )
     .await;
     assert!(brief.starts_with("### Repository lessons\n"), "{brief}");
