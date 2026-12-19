@@ -98,7 +98,7 @@ fn asns_statement(
     spellings: &[String],
     (since, until): (DateTime<Utc>, DateTime<Utc>),
 ) -> Statement {
-    let mut stmt = Statement::from_sql(&format!(
+    let mut stmt = Statement::from_sql(format!(
         "SELECT principalIp AS address, groupUniqArray({MAX_ASNS_PER_ADDRESS})(attributes["
     ));
     stmt.push_param(ChParamType::String, NETWORK_ASN_ATTRIBUTE);
