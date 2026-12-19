@@ -4612,6 +4612,7 @@
   "JavaScript steps share its network: run the Runner image, not its sources.": "Les étapes JavaScript partagent son réseau : exécutez l'image de l'agent Runbook, pas ses sources.",
   "JavaScript steps share its network: its network filter's check failed, and its log says why.": "Les étapes JavaScript partagent son réseau : la vérification de son filtre réseau a échoué, et son journal dit pourquoi.",
   "Runs JavaScript steps as its own user and on its network: run the Runner image, not its sources.": "Exécute les étapes JavaScript sous son propre utilisateur et sur son réseau : exécutez l'image de l'agent Runbook, pas ses sources.",
+  "Runs no JavaScript step: it holds file descriptors it inherited without close-on-exec. Start it from a process that hands it none, as Docker and Kubernetes do.": "N'exécute aucune étape JavaScript : il détient des descripteurs de fichier hérités sans close-on-exec. Lancez-le depuis un processus qui ne lui en transmet aucun, comme le font Docker et Kubernetes.",
   "Keep for at most": "Conserver au maximum",
   "New projects delete after": "Les nouveaux projets suppriment après",
   "Longer than the limit above.": "Plus long que la limite ci-dessus.",
