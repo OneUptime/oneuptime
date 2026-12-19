@@ -994,7 +994,7 @@ async fn calendar_shortlink_tool_import_and_status_edge_branches() -> TestResult
     )
     .await?;
     assert_eq!(dis.status, StatusCode::OK);
-    assert!(dis.text()?.contains("currently disabled"));
+    assert!(ics_unfold(&dis.text()?).contains("This calendar feed is turned off in OneUptime."));
 
     row.is_enabled = true;
     row.plan_enabled = false;
@@ -1008,7 +1008,7 @@ async fn calendar_shortlink_tool_import_and_status_edge_branches() -> TestResult
     )
     .await?;
     assert_eq!(no_plan.status, StatusCode::OK);
-    assert!(no_plan.text()?.contains("current plan"));
+    assert!(ics_unfold(&no_plan.text()?).contains("Calendar feeds need the Growth plan or higher."));
 
     row.plan_enabled = true;
     row.owner_is_project_member = false;
@@ -1022,7 +1022,8 @@ async fn calendar_shortlink_tool_import_and_status_edge_branches() -> TestResult
     )
     .await?;
     assert_eq!(removed.status, StatusCode::OK);
-    assert!(removed.text()?.contains("no longer a member"));
+    assert!(ics_unfold(&removed.text()?)
+        .contains("You are no longer a member of the project this calendar link belongs to"));
 
     // Restore active + exercise simulate_render_delay_ms + schedule/project/maintenance fallbacks & current/rotate
     row.owner_is_project_member = true;
