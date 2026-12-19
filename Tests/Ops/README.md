@@ -2162,14 +2162,16 @@ across the repository, so GitHub cancels the run as soon as the job is queued,
 without waiting for a runner. Nothing notices when a group stops matching: the
 job then succeeds and cancels nothing. So the suite pins both sides:
 
-- the canceller runs on `pull_request_target` `closed` only, with
+- the canceller runs on `pull_request` `closed` only (GitHub restricts
+  `pull_request_target` on public repositories by default since 2026-12-02,
+  and every run on it ended in `startup_failure`, #15024), with
   `permissions: {}`, uses no action (so checks out nothing), and puts no
   `${{ }}` in a script;
 - its job has no `needs` and no `if`, has `fail-fast: false`, and joins
   `${{ matrix.workflow }}-${{ github.event.pull_request.number }}` with
   `cancel-in-progress: true`;
-- its matrix is exactly the names of the workflows that run on `pull_request`,
-  and those names are unique;
+- its matrix is exactly the names of the other workflows that run on
+  `pull_request`, and those names are unique;
 - for a `pull_request` event, each of those workflows' groups evaluates to the
   canceller's group for it, a push to main lands in a different group (a
   merge's own push runs are never cancelled), and none of them runs on
@@ -2195,7 +2197,9 @@ or `paths-ignore` to having no `push` trigger, and to running on main on a
 daily `schedule` and on `workflow_dispatch` (`build.yml` is left out, with its
 reason: `test-release.yaml` builds the same images on every push to main). A
 workflow that checks only the pull requests touching certain paths may run on
-pushes touching them, and must filter those pushes by path too.
+pushes touching them, and must filter those pushes by path too. A workflow
+whose `pull_request` trigger is limited to `closed` checks nothing of the pull
+request (Cancel Closed PR Runs), so the suite leaves it out.
 
 ### `JobsAfterToleratedFailures.test.js`
 

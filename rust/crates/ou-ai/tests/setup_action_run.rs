@@ -443,7 +443,7 @@ async fn nothing_is_made_for_a_call_that_is_refused() -> TestResult {
             Caller::Person(f.owner),
             json!({ "action": "set_up_paging", "arguments": {} }),
             StatusCode::BAD_REQUEST,
-            "set_up_paging cannot run on this server yet: it has not been ported. Nothing was set up. It is tracked in https://github.com/OneUptime/oneuptime/issues/14784.",
+            "set_up_paging cannot run on this server yet: it has not been ported. Nothing was set up. It is tracked in https://github.com/OneUptime/oneuptime/issues/15674.",
         ),
         (
             Caller::Person(f.owner),

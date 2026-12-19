@@ -7,7 +7,7 @@
 //! `principal*`, `target*`, `process*`, `observables`, `mitre*`, `ruleId`/`ruleName`,
 //! numeric OCSF millisecond timestamps, and a valid `retentionDate` (never `1970-01-01`).
 
-use crate::connector_normalizers::{crowdsec, neuvector};
+use crate::connector_normalizers::{crowdsec, google_secops, neuvector, udm};
 use crate::log_parsers::json::{parse as parse_js, JsObject, JsValue};
 use crate::normalized_event::{NormalizedEvent, StoredTimeRange};
 use chrono::{DateTime, Utc};
@@ -27,6 +27,9 @@ pub enum SecurityEventFormat {
     Ocsf,
     /// Google SecOps / Chronicle UDM JSON.
     Udm,
+    /// A Google SecOps detection or alert: a rule's detection, as a SOAR playbook's webhook or
+    /// `legacyStreamDetectionAlerts` sends it (`SecurityEventFormat.GoogleSecOpsAlert`).
+    GoogleSecOpsAlert,
     /// ArcSight Common Event Format (`CEF:0|...`).
     Cef,
     /// IBM QRadar Log Event Extended Format (`LEEF:1.0|...` / `LEEF:2.0|...`).
@@ -45,6 +48,7 @@ impl SecurityEventFormat {
         match raw.trim().to_ascii_lowercase().as_str() {
             "ocsf" => Some(Self::Ocsf),
             "udm" | "secops" | "chronicle" | "google-secops" => Some(Self::Udm),
+            "google-secops-alert" | "secops-alert" | "detection" => Some(Self::GoogleSecOpsAlert),
             "cef" => Some(Self::Cef),
             "leef" => Some(Self::Leef),
             "crowdsec" | "crowdsec-alert" => Some(Self::CrowdSec),
@@ -601,25 +605,6 @@ fn str_at<'a>(val: &'a Value, path: &[&str]) -> Option<&'a str> {
     cur.as_str().map(str::trim).filter(|s| !s.is_empty())
 }
 
-fn first_str_at<'a>(val: &'a Value, path: &[&str]) -> Option<&'a str> {
-    let mut cur = val;
-    for key in path {
-        cur = cur.get(*key)?;
-    }
-    match cur {
-        Value::String(s) => {
-            let t = s.trim();
-            (!t.is_empty()).then_some(t)
-        }
-        Value::Array(arr) => arr
-            .iter()
-            .filter_map(Value::as_str)
-            .map(str::trim)
-            .find(|s| !s.is_empty()),
-        _ => None,
-    }
-}
-
 fn i64_at(val: &Value, path: &[&str]) -> Option<i64> {
     let mut cur = val;
     for key in path {
@@ -681,7 +666,43 @@ fn neuvector_event_of(raw: &Value) -> Option<JsObject> {
     }
 }
 
-fn detect_format(raw: &Value, explicit: Option<SecurityEventFormat>) -> SecurityEventFormat {
+/// The payload as a UDM event, when it is one (`UdmNormalizer.isUdmEvent`).
+fn udm_event_of(raw: &Value) -> Option<JsObject> {
+    raw.as_object()?;
+    match parse_js(&raw.to_string())? {
+        JsValue::Object(event) if udm::is_event(&event) => Some(event),
+        _ => None,
+    }
+}
+
+/// The payload as a Google SecOps detection or alert, when it is one
+/// (`GoogleSecOpsAlertNormalizer.isGoogleSecOpsAlert`).
+fn google_secops_alert_of(raw: &Value) -> Option<JsObject> {
+    raw.as_object()?;
+    match parse_js(&raw.to_string())? {
+        JsValue::Object(alert) if google_secops::is_recognized(&alert) => Some(alert),
+        _ => None,
+    }
+}
+
+/// The event a connection's normalizer read from a payload the ingest names in its format: a
+/// UDM event as `UdmNormalizer` reads it, a SecOps detection or alert as
+/// `GoogleSecOpsAlertNormalizer` reads it. Either is read whole once named, as Node reads it.
+fn secops_event_of(raw: &Value, fmt: SecurityEventFormat) -> Option<NormalizedEvent> {
+    let JsValue::Object(record) = parse_js(&raw.to_string())? else {
+        return None;
+    };
+    match fmt {
+        SecurityEventFormat::Udm => Some(udm::normalize(&record)),
+        SecurityEventFormat::GoogleSecOpsAlert => Some(google_secops::normalize(&record)),
+        _ => None,
+    }
+}
+
+/// The dialect a payload is read in (`SecurityEventNormalizer.detectFormat`): the one its sender
+/// named, else the first whose marks it has - OCSF, UDM, a SecOps detection or alert, CrowdSec,
+/// NeuVector - else generic. CEF and LEEF lines are named by their prefix.
+pub fn detect_format(raw: &Value, explicit: Option<SecurityEventFormat>) -> SecurityEventFormat {
     if let Some(fmt) = explicit {
         return fmt;
     }
@@ -701,14 +722,13 @@ fn detect_format(raw: &Value, explicit: Option<SecurityEventFormat>) -> Security
         {
             return SecurityEventFormat::Ocsf;
         }
-        if obj
-            .get("metadata")
-            .and_then(Value::as_object)
-            .is_some_and(|m| m.contains_key("event_type") || m.contains_key("event_timestamp"))
-            || obj.contains_key("security_result")
-            || obj.contains_key("udm")
-        {
+        // A UDM event names its type (`UdmNormalizer.isUdmEvent`), in either spelling.
+        if udm_event_of(raw).is_some() {
             return SecurityEventFormat::Udm;
+        }
+        // A rule's detection, or an alert of Google SecOps' (`isGoogleSecOpsAlert`).
+        if google_secops_alert_of(raw).is_some() {
+            return SecurityEventFormat::GoogleSecOpsAlert;
         }
         // A scenario, the source it blames and its bucket's fields (#11158).
         if crowdsec_alert_of(raw).is_some() {
@@ -963,82 +983,59 @@ pub fn normalize_security_event(
             }
             flatten_attributes("", raw, &mut attributes, 0);
         }
-        SecurityEventFormat::Udm => {
-            let root = raw.get("udm").unwrap_or(raw);
-            event_time_ms = parse_event_timestamp_ms(
-                root.get("metadata").and_then(|m| m.get("event_timestamp")),
-            )
-            .or_else(|| parse_event_timestamp_ms(raw.get("time")));
-            event_uid = str_at(root, &["metadata", "id"])
-                .or_else(|| str_at(raw, &["id"]))
-                .unwrap_or("")
-                .to_string();
-            class_name = str_at(root, &["metadata", "event_type"])
-                .unwrap_or("UDM_EVENT")
-                .to_string();
-            vendor_name = str_at(root, &["metadata", "vendor_name"])
-                .unwrap_or("")
-                .to_string();
-            product_name = str_at(root, &["metadata", "product_name"])
-                .unwrap_or("")
-                .to_string();
-            let first_sr = root
-                .get("security_result")
-                .and_then(Value::as_array)
-                .and_then(|a| a.first())
-                .or_else(|| root.get("security_result"));
-            let (sid, sname) =
-                normalize_severity(None, first_sr.and_then(|sr| str_at(sr, &["severity"])));
-            severity_id = sid;
-            severity_name = sname;
-            message = first_sr
-                .and_then(|sr| str_at(sr, &["summary"]).or_else(|| str_at(sr, &["description"])))
-                .or_else(|| str_at(root, &["metadata", "description"]))
-                .unwrap_or("")
-                .to_string();
-            rule_id = first_sr
-                .and_then(|sr| str_at(sr, &["rule_id"]))
-                .unwrap_or("")
-                .to_string();
-            rule_name = first_sr
-                .and_then(|sr| str_at(sr, &["rule_name"]))
-                .unwrap_or("")
-                .to_string();
-            principal_user = str_at(root, &["principal", "user", "userid"])
-                .or_else(|| first_str_at(root, &["principal", "user", "email_addresses"]))
-                .or_else(|| str_at(root, &["principal", "user", "user_display_name"]))
-                .unwrap_or("")
-                .to_string();
-            principal_host = str_at(root, &["principal", "hostname"])
-                .unwrap_or("")
-                .to_string();
-            principal_ip = first_str_at(root, &["principal", "ip"])
-                .unwrap_or("")
-                .to_string();
-            process_path = str_at(root, &["target", "process", "file", "full_path"])
-                .or_else(|| str_at(root, &["principal", "process", "file", "full_path"]))
-                .unwrap_or("")
-                .to_string();
-            process_command_line = str_at(root, &["target", "process", "command_line"])
-                .or_else(|| str_at(root, &["principal", "process", "command_line"]))
-                .unwrap_or("")
-                .to_string();
-            target_user = str_at(root, &["target", "user", "userid"])
-                .or_else(|| first_str_at(root, &["target", "user", "email_addresses"]))
-                .unwrap_or("")
-                .to_string();
-            target_host = str_at(root, &["target", "hostname"])
-                .unwrap_or("")
-                .to_string();
-            target_ip = first_str_at(root, &["target", "ip"])
-                .unwrap_or("")
-                .to_string();
-            target_port = i64_at(root, &["target", "port"]).unwrap_or(0) as i32;
-            target_resource = str_at(root, &["target", "url"])
-                .or_else(|| str_at(root, &["target", "resource", "name"]))
-                .unwrap_or("")
-                .to_string();
-            flatten_attributes("", root, &mut attributes, 0);
+        SecurityEventFormat::Udm | SecurityEventFormat::GoogleSecOpsAlert => {
+            // Read as a Google SecOps connection reads it (`UdmNormalizer`,
+            // `GoogleSecOpsAlertNormalizer`): a UDM event's class, its worst result's severity,
+            // its process and target; a detection's rule and the events it matched.
+            let event = secops_event_of(raw, fmt).unwrap_or_default();
+            event_time_ms = (event.stored_time_range != StoredTimeRange::Anywhere)
+                .then(|| event.time.timestamp_millis());
+            event_uid = event.event_uid;
+            category_uid = event.category_uid;
+            category_name = event.category_name;
+            class_uid = event.class_uid;
+            class_name = event.class_name;
+            activity_name = event.activity_name;
+            severity_id = event.severity_id;
+            severity_name = event.severity_name;
+            status_name = event.status_name;
+            message = event.message;
+            vendor_name = event.vendor_name;
+            product_name = event.product_name;
+            rule_id = event.rule_id;
+            rule_name = event.rule_name;
+            mitre_tactics = event.mitre_tactics;
+            mitre_techniques = event.mitre_techniques;
+            principal_user = event.principal_user;
+            principal_host = event.principal_host;
+            principal_ip = event.principal_ip;
+            principal_process = event.principal_process;
+            process_name = event.process_name;
+            process_path = event.process_path;
+            process_command_line = event.process_command_line;
+            parent_process_name = event.parent_process_name;
+            parent_process_path = event.parent_process_path;
+            parent_process_command_line = event.parent_process_command_line;
+            target_user = event.target_user;
+            target_host = event.target_host;
+            target_ip = event.target_ip;
+            target_port = event.target_port;
+            target_resource = event.target_resource;
+            observables = event.observables;
+            trace_id = event.trace_id.unwrap_or_default();
+            span_id = event.span_id.unwrap_or_default();
+            session_id = event.session_id.unwrap_or_default();
+            request_outcome = event.request_outcome.unwrap_or_default();
+            attributes = event
+                .attributes
+                .into_iter()
+                .map(|(key, value)| {
+                    let text = value
+                        .as_str()
+                        .map_or_else(|| value.to_string(), str::to_string);
+                    (key, text)
+                })
+                .collect();
         }
         SecurityEventFormat::Cef => {
             let line = raw
@@ -1470,6 +1467,11 @@ pub fn normalize_connection_event(
             if let Some(event) =
                 neuvector_event_of(raw).and_then(|event| neuvector::normalize(&event))
             {
+                return Some(event);
+            }
+        }
+        fmt @ (SecurityEventFormat::Udm | SecurityEventFormat::GoogleSecOpsAlert) => {
+            if let Some(event) = secops_event_of(raw, fmt) {
                 return Some(event);
             }
         }

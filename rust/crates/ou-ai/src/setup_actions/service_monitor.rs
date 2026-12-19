@@ -14,6 +14,7 @@ use ou_db_pg::DbError;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
+use super::cards::{ActionCard, LinePart, MONITOR_KIND, MONITOR_SET_UP, OPENS_ALERTS_FOR_TEAM};
 use super::plan_limits::{monitor_plan_refused, read_monitor_plan_refusal};
 use super::reads::{
     create_with_free_name, describe_monitor_price, read_as_person, row_flag, row_id,
@@ -540,6 +541,19 @@ impl SetupAction for SetUpServiceMonitor {
                 "type": "MonitorView",
                 "params": { "monitorId": monitor_id.to_string() }
             })),
+            // Its card: it opens alerts for the team (`WidgetBuilder.actionCard`).
+            card: Some(ActionCard {
+                title: MONITOR_SET_UP,
+                heading: monitor_name.clone(),
+                kind: MONITOR_KIND,
+                line: vec![LinePart::Sentence(Sentence::plain(OPENS_ALERTS_FOR_TEAM))],
+                facts: None,
+                link: Some(json!({
+                    "type": "MonitorView",
+                    "params": { "monitorId": monitor_id.to_string() }
+                })),
+                test_page: None,
+            }),
         })
     }
 }
