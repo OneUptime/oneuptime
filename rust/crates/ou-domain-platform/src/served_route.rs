@@ -19,6 +19,7 @@ use ou_database_agent::js::is_js_uuid;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::trial_features::{assert_may_use, TrialFeatureGate, TrialHeldBackFeature};
 use ou_db_pg::{find_table, DatabaseRequestType, DbError, InteractionProps, PgService};
+use ou_model_hooks::DashboardUrl;
 use serde_json::Value;
 use sqlx::PgPool;
 use std::collections::HashMap;
@@ -49,6 +50,8 @@ pub(crate) struct Call {
     pub(crate) clickhouse: Option<ClickHouseClient>,
     /// What a trial without a card is held back from (`ou_db_pg::trial_features`).
     pub(crate) trial_gate: Arc<dyn TrialFeatureGate>,
+    /// Where the dashboard is, as this server links to it.
+    pub(crate) dashboard: DashboardUrl,
 }
 
 impl Call {
@@ -99,6 +102,10 @@ impl Call {
             ),
             clickhouse: state.store.clickhouse_client().cloned(),
             trial_gate: Arc::clone(&state.trial_gate),
+            dashboard: DashboardUrl::new(
+                state.config.http_protocol.trim_end_matches("://") == "https",
+                state.config.host.trim(),
+            ),
         })
     }
 

@@ -7,9 +7,30 @@ license.workspace = true
 [lints]
 workspace = true
 
+# The Runner, and the three programs that keep a global Runner's JavaScript
+# steps apart, which rust/Dockerfile.runner installs in /usr/lib/oneuptime-runner
+# (src/bin): the launcher (setuid root), its step side and the no-network filter.
+# Each of the three links ou-js-step-sandbox alone.
+[[bin]]
+name = "oneuptime-runner"
+path = "src/main.rs"
+
+[[bin]]
+name = "javascript-sandbox"
+path = "src/bin/javascript-sandbox.rs"
+
+[[bin]]
+name = "javascript-sandbox-step"
+path = "src/bin/javascript-sandbox-step.rs"
+
+[[bin]]
+name = "javascript-sandbox-no-network"
+path = "src/bin/javascript-sandbox-no-network.rs"
+
 [dependencies]
 clap.workspace = true
 ou-config.workspace = true
+ou-js-step-sandbox.workspace = true
 ou-runbook.workspace = true
 ou-runtime.workspace = true
 serde_json.workspace = true
