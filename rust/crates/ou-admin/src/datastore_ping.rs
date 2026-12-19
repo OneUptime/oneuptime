@@ -4,12 +4,14 @@
 //! host name that does not resolve, `max_connections` used up and OneUptime's
 //! own pool held by slow queries each need another fix.
 //!
-//! A pool full while the ping waits is the `postgres` finding, as in Node.
-//! Node also said `postgres-pool-exhausted` when queries waited for a
-//! connection of the pool as the check began and as it ended, while
-//! PostgreSQL answered, with how many waited (#12767). That cannot apply on
-//! this server: sqlx's pool keeps no count of the queries that wait for one
-//! of its connections, and the finding's words are that count.
+//! A pool full while the ping waits is the `postgres` finding, as in Node,
+//! and PostgreSQL's health is then read through a connection of the check's
+//! own (`postgres_health::read_postgres_health_outside_pool`). Node also said
+//! `postgres-pool-exhausted` when queries waited for a connection of the pool
+//! as the check began and as it ended, while PostgreSQL answered, with how
+//! many waited (#12767). That cannot apply on this server: sqlx's pool keeps
+//! no count of the queries that wait for one of its connections, and the
+//! finding's words are that count (#15684).
 
 use std::fmt;
 use std::future::Future;
@@ -27,7 +29,7 @@ const PING_DEADLINE: Duration = Duration::from_secs(3);
 
 /// How long a connection of the check's own to PostgreSQL may take: it
 /// answers before the ping's deadline (`POSTGRES_DOCTOR_CONNECTION_TIMEOUT_IN_MS`).
-const OWN_CONNECTION_DEADLINE: Duration = Duration::from_millis(2_500);
+pub(crate) const OWN_CONNECTION_DEADLINE: Duration = Duration::from_millis(2_500);
 
 /// Why a datastore did not answer its ping.
 #[derive(Debug, Clone, PartialEq, Eq)]
