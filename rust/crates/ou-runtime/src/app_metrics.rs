@@ -2690,12 +2690,7 @@ pub mod notification {
 
     /// Those this release does not record yet: how long after their trigger or due time the
     /// pages went out, and some of the on-call work around them.
-    pub static NOT_RECORDED: [&Metric; 4] = [
-        &TIME_TO_SEND,
-        &SEND_LAG,
-        &ON_CALL_CALENDAR_RENDER_DURATION,
-        &ON_CALL_CALENDAR_RENDER_EVENTS,
-    ];
+    pub static NOT_RECORDED: [&Metric; 2] = [&TIME_TO_SEND, &SEND_LAG];
 
     /// Those a Rust server has nothing to record of: it runs what a create sets off - its rules,
     /// pages and channels - before it answers the create, so no chain is left running on its own
@@ -2756,6 +2751,15 @@ pub mod notification {
                 Self::ReassignedSent => "reassigned_sent",
             }
         }
+    }
+
+    /// Records an on-call calendar feed built on a cache miss: how long it took to work out the
+    /// shifts and write the body, and how many events it holds (`recordMetrics`). `feed_kind` is
+    /// `user`, `schedule` or `project` (`getKindSegment`).
+    pub fn record_calendar_render(feed_kind: &str, took: std::time::Duration, events: usize) {
+        let attributes = [("oneuptime.oncall_calendar.feed_kind", feed_kind)];
+        ON_CALL_CALENDAR_RENDER_DURATION.record(took.as_secs_f64() * 1000.0, &attributes);
+        ON_CALL_CALENDAR_RENDER_EVENTS.record(events as f64, &attributes);
     }
 
     /// Counts one on-call shift reminder or change notice by how it went
@@ -3743,6 +3747,16 @@ mod tests {
             notification::ON_CALL_SHIFT_REMINDERS
                 .sum_of(&[("oneuptime.oncall_shift_reminder.outcome", "catch_up_sent")]),
             1.0
+        );
+        notification::record_calendar_render("schedule", std::time::Duration::from_millis(40), 12);
+        let schedule = [("oneuptime.oncall_calendar.feed_kind", "schedule")];
+        assert_eq!(
+            notification::ON_CALL_CALENDAR_RENDER_DURATION.sum_of(&schedule),
+            40.0
+        );
+        assert_eq!(
+            notification::ON_CALL_CALENDAR_RENDER_EVENTS.sum_of(&schedule),
+            12.0
         );
         notification::count_maintenance_state_change_failure(false);
         assert_eq!(
