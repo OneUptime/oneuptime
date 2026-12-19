@@ -155,6 +155,8 @@ mod tests {
             now: Utc::now(),
             telemetry: None,
             cache: None,
+            sensitivity_multiplier: 1.0,
+            suppressed_fingerprints: &[],
         };
         let looks = Arc::new(AtomicUsize::new(0));
         let look = SharedLook::new(Counting {

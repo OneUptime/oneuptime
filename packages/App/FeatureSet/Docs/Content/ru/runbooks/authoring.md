@@ -74,7 +74,7 @@ Runbook пишется как упорядоченный список шагов
 
 ### JavaScript
 
-Фрагмент JavaScript, который выполняется в песочнице `isolated-vm` на [агенте runbook-ов](/docs/runbooks/agents), а не на OneUptime Worker: на одном из ваших или на [глобальном Runner-е](/docs/runbooks/agents#глобальные-runner-ы), когда шаг не выбирает ни одного.
+Фрагмент JavaScript, который выполняется в JavaScript-песочнице на [агенте runbook-ов](/docs/runbooks/agents), а не на OneUptime Worker: на одном из ваших или на [глобальном Runner-е](/docs/runbooks/agents#глобальные-runner-ы), когда шаг не выбирает ни одного.
 
 | Поле | Что делает | По умолчанию |
 | --- | --- | --- |

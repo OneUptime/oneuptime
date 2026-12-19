@@ -4612,6 +4612,7 @@
   "JavaScript steps share its network: run the Runner image, not its sources.": "JavaScript-trinn deler nettverket: kjør Runner-imaget, ikke kildekoden.",
   "JavaScript steps share its network: its network filter's check failed, and its log says why.": "JavaScript-trinn deler nettverket: sjekken av nettverksfilteret mislyktes, og loggen sier hvorfor.",
   "Runs JavaScript steps as its own user and on its network: run the Runner image, not its sources.": "Kjører JavaScript-trinn som sin egen bruker og på nettverket: kjør Runner-imaget, ikke kildekoden.",
+  "Runs no JavaScript step: it holds file descriptors it inherited without close-on-exec. Start it from a process that hands it none, as Docker and Kubernetes do.": "Kjører ingen JavaScript-trinn: den holder fildeskriptorer den har arvet uten close-on-exec. Start den fra en prosess som ikke gir den noen, slik Docker og Kubernetes gjør.",
   "Keep for at most": "Behold i høyst",
   "New projects delete after": "Nye prosjekter sletter etter",
   "Longer than the limit above.": "Lenger enn grensen ovenfor.",

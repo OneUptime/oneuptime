@@ -74,7 +74,7 @@ Usalo per ciò che solo una persona può verificare o fare: «Conferma nella das
 
 ### JavaScript
 
-Un frammento di JavaScript, eseguito in una sandbox `isolated-vm` su un [agente di runbook](/docs/runbooks/agents), non sul Worker di OneUptime: su uno dei tuoi, oppure su un [Runner globale](/docs/runbooks/agents#runner-globali) quando il passaggio non ne sceglie nessuno.
+Un frammento di JavaScript, eseguito nella sandbox JavaScript di un [agente di runbook](/docs/runbooks/agents), non sul Worker di OneUptime: su uno dei tuoi, oppure su un [Runner globale](/docs/runbooks/agents#runner-globali) quando il passaggio non ne sceglie nessuno.
 
 | Campo | Cosa fa | Predefinito |
 | --- | --- | --- |

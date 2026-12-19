@@ -482,7 +482,7 @@ fn remediation_steps(check_id: &str, kind: &str) -> Option<&'static [&'static st
 }
 
 /// `fillRemediationText`.
-fn fill_remediation_text(text: &str, name: &str, region: &str) -> String {
+pub(crate) fn fill_remediation_text(text: &str, name: &str, region: &str) -> String {
     text.replace("{name}", name).replace(
         "{region}",
         if region.is_empty() {
@@ -793,7 +793,7 @@ pub fn store_facts(store: &StoreRecord, namer: &DataTypeNamer, marks: &mut Marks
 
 /// `placeFacts`: where a telemetry issue's data was found - the data type and the attribute, log
 /// body or prompt it sits in; never a sample of what it wrote.
-fn place_facts(
+pub(crate) fn place_facts(
     finding: &FindingRecord,
     namer: &DataTypeNamer,
     path: &str,

@@ -181,3 +181,89 @@ async fn an_insert_clickhouse_refuses_is_said_with_its_fix_until_one_goes_throug
     admin.execute(&format!("DROP DATABASE {database}")).await?;
     ran
 }
+
+/// An insert ClickHouse refuses because it no longer takes OneUptime's
+/// password is said with the install's way to set the password (#15665):
+/// ClickHouse 26 answers it over HTTP with 401 and code 194
+/// (`REQUIRED_PASSWORD`), which the Node release never read.
+#[tokio::test]
+async fn an_insert_with_a_password_clickhouse_does_not_take_is_said_with_how_to_set_it(
+) -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let Some(valkey_url) = ou_testkit::service_url(ou_testkit::VALKEY_URL_VAR)? else {
+        return Ok(());
+    };
+    // OneUptime's user, with a password ClickHouse does not have.
+    let Some(clickhouse) = ou_testkit::service_url(ou_testkit::CLICKHOUSE_URL_VAR)? else {
+        return Ok(());
+    };
+    let url = url::Url::parse(&clickhouse)?;
+    let mut base = url.clone();
+    let _ = (base.set_username(""), base.set_password(None));
+    let mut config = ClickHouseConfig::new(base.as_str().trim_end_matches('/'));
+    config.username = url.username().to_string();
+    config.password = format!("not-{}", Uuid::new_v4().simple());
+    let refused_client = ClickHouseClient::new(config)?;
+    // The client Health reads ClickHouse with: its insert checks run only where it has one.
+    let client = Arc::new(client_on("default")?.ok_or("ClickHouse")?);
+    let valkey = Arc::new(ValkeyCacheBackend::connect(&valkey_url).await?);
+    let key = format!(
+        "ou-admin-test:{}:clickhouse-insert-refusals",
+        Uuid::new_v4()
+    );
+    install_with_key(Arc::clone(&valkey), &key);
+    let run = async {
+        let refused = refused_client
+            .insert_json_each_row_bytes("LogItemV3", b"{\"body\":\"refused\"}\n")
+            .await
+            .err()
+            .ok_or("ClickHouse refuses the password")?;
+        assert!(refused.to_string().contains("Code: 194"), "{refused}");
+        assert_eq!(refusal_code(&refused), Some("516"), "{refused}");
+        let kept = kept_once(&valkey, &key, |kept| !kept.is_empty()).await?;
+        assert_eq!(
+            kept.iter()
+                .map(|refusal| (refusal.table.as_str(), refusal.code))
+                .collect::<Vec<_>>(),
+            vec![("LogItemV3", "516")]
+        );
+        for (kind, fix) in [
+            (
+                InstallKind::Kubernetes,
+                "ClickHouse no longer takes OneUptime's user name and password. Set the ClickHouse user and password in the Helm values to the ones ClickHouse has, and run helm upgrade.",
+            ),
+            (
+                InstallKind::DockerCompose,
+                "ClickHouse no longer takes OneUptime's user name and password. Set CLICKHOUSE_USER and CLICKHOUSE_PASSWORD in config.env to the ones ClickHouse has, and run npm start.",
+            ),
+        ] {
+            let report = PgInstallationHealthFindings::new(pool.clone())
+                .with_install_kind(kind)
+                .with_clickhouse(Arc::clone(&client))
+                .with_cache(Arc::clone(&valkey) as Arc<dyn CacheBackend>)
+                .with_insert_refusals_key(&key)
+                .evaluate_detailed()
+                .await;
+            let found = report
+                .findings
+                .iter()
+                .find(|finding| finding.id == "clickhouse-inserts-refused-516")
+                .ok_or_else(|| format!("the refused inserts: {:?}", ids(&report)))?;
+            assert_eq!(found.level, InstallationHealthLevel::Fix);
+            assert!(
+                found.sentence.starts_with(
+                    "ClickHouse refused inserts into Log: AUTHENTICATION_FAILED, most recently at "
+                ),
+                "{}",
+                found.sentence
+            );
+            assert_eq!(found.fix_sentence.as_deref(), Some(fix), "{kind:?}");
+        }
+        Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
+    };
+    let ran = run.await;
+    valkey.delete(&key).await?;
+    ran
+}

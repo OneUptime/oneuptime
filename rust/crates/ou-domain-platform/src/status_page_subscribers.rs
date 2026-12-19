@@ -493,9 +493,10 @@ fn subscriber_webhook_payload(message: &SubscriberNotificationMessage) -> Option
 
 /// Production [`SubscriberNotifier`] sending emails via [`MailService`], texts through the
 /// page's own Call & SMS config or the server's settings ([`ChannelDispatcher::send_sms`]), and
-/// Slack / Microsoft Teams / generic webhooks via SSRF-checked pinned HTTP requests (never
-/// failing the caller if delivery cannot complete, mirroring Node's best-effort async dispatch).
-#[derive(Debug)]
+/// Slack / Microsoft Teams / generic webhooks via SSRF-checked pinned HTTP requests. A message
+/// is sent in a task of its own: the route that sends it answers without waiting for it to go
+/// out, and what cannot be sent is logged, as Node's best-effort sends were.
+#[derive(Debug, Clone)]
 pub struct LiveSubscriberNotifier {
     mail_service: Option<Arc<MailService>>,
     /// What a phone subscriber's texts go out through, as Node's `SmsService.sendSms`: the
@@ -669,10 +670,10 @@ impl LiveSubscriberNotifier {
     /// One text to a phone subscriber about its own subscription (Node's `sendText`): through
     /// the page's own Call & SMS config, else the server's settings, written to the project's
     /// SMS log and charged to its balance on a billed install when the server's account sends
-    /// it. Not waited for: a text that cannot be sent is in the SMS log, saying why, and never
-    /// fails the subscription.
-    fn send_sms_message(&self, message: &SubscriberNotificationMessage) {
-        let Some(dispatcher) = self.sms_dispatcher.clone() else {
+    /// it. A text that cannot be sent is in the SMS log, saying why, and never fails the
+    /// subscription.
+    async fn send_sms_message(&self, message: &SubscriberNotificationMessage) {
+        let Some(dispatcher) = self.sms_dispatcher.as_ref() else {
             // No database to send it with: failed, as Node's `SmsService` failed with nothing
             // to send through.
             let mut dispatch = ou_delivery_ledger::DeliveryDispatch::start(
@@ -684,19 +685,17 @@ impl LiveSubscriberNotifier {
         };
         let text = subscriber_sms_text(message);
         let about = subscriber_sms_about(message);
-        let to = message.destination.clone();
-        let subscriber_id = message.subscriber_id.clone();
-        tokio::spawn(async move {
-            let outcome = dispatcher.send_sms(&to, &text, &about).await;
-            if !outcome.sent {
-                tracing::warn!(
-                    subscriber_id = %subscriber_id,
-                    status = %outcome.log_status,
-                    detail = %outcome.status_message,
-                    "A status page subscriber's text was not sent"
-                );
-            }
-        });
+        let outcome = dispatcher
+            .send_sms(&message.destination, &text, &about)
+            .await;
+        if !outcome.sent {
+            tracing::warn!(
+                subscriber_id = %message.subscriber_id,
+                status = %outcome.log_status,
+                detail = %outcome.status_message,
+                "A status page subscriber's text was not sent"
+            );
+        }
     }
 
     /// A Slack, Microsoft Teams or webhook subscriber's message about its own subscription, as
@@ -853,10 +852,35 @@ fn page_template_email(
 
 #[async_trait]
 impl SubscriberNotifier for LiveSubscriberNotifier {
+    /// Hands `message` to a task of its own, which sends it: the route answers without waiting
+    /// for the email, the text or the post to go out, as Node's routes answered
+    /// (`MailService.sendMail(...).catch`, the posts' `.then(...).catch`, the manage links sent
+    /// in the background).
     async fn send_subscriber_message(&self, message: SubscriberNotificationMessage) {
+        let notifier = self.clone();
+        tokio::spawn(async move {
+            notifier.deliver(message).await;
+        });
+    }
+
+    /// Hands the notice to a task of its own, as Node's `notifyTeamOfUnsubscribe` sent its
+    /// emails without waiting for them (`MailService.sendMail(...).catch`): the unsubscribe is
+    /// answered without waiting for the team's email to go out.
+    async fn send_team_unsubscribe_notice(&self, notice: TeamUnsubscribeNotice) {
+        let notifier = self.clone();
+        tokio::spawn(async move {
+            notifier.send_team_notice(notice).await;
+        });
+    }
+}
+
+impl LiveSubscriberNotifier {
+    /// Sends one subscriber's message on its channel, waiting for it to go out; what cannot be
+    /// sent is logged.
+    async fn deliver(&self, message: SubscriberNotificationMessage) {
         match message.channel.as_str() {
             "sms" => {
-                self.send_sms_message(&message);
+                self.send_sms_message(&message).await;
                 return;
             }
             "slack" | "microsoft-teams" | "webhook" => {
@@ -939,7 +963,9 @@ impl SubscriberNotifier for LiveSubscriberNotifier {
         }
     }
 
-    async fn send_team_unsubscribe_notice(&self, notice: TeamUnsubscribeNotice) {
+    /// Tells the page's owners and the subscriber's creator that a subscriber the team added
+    /// unsubscribed itself.
+    async fn send_team_notice(&self, notice: TeamUnsubscribeNotice) {
         let Some(ref mail) = self.mail_service else {
             return;
         };
@@ -1952,7 +1978,7 @@ async fn create_from_sign_up(
             status_page_id: page.id.clone(),
             project_id: page.project_id.clone(),
             subscriber_email: sub_email,
-            unsubscribe_token: unsubscribe_token.clone(),
+            unsubscribe_token,
             is_confirmed,
             is_unsubscribed: false,
             subscribed_resource_ids: resource_ids,
@@ -1963,10 +1989,10 @@ async fn create_from_sign_up(
         microsoft_teams_incoming_webhook_url: teams_url,
         microsoft_teams_workspace_name: teams_ws,
         subscriber_webhook: webhook_url,
-        subscription_confirmation_token: Some(confirmation_token.clone()),
+        subscription_confirmation_token: Some(confirmation_token),
         is_added_by_team: false,
         send_you_have_subscribed_message: send_welcome,
-        language: language.clone(),
+        language,
         created_at: Some(now),
         unsubscribed_at: None,
         created_by_user_id: None,
@@ -1975,7 +2001,7 @@ async fn create_from_sign_up(
         status_page_event_types: event_types,
     };
 
-    state.store.upsert_subscriber_full(full).await?;
+    state.store.upsert_subscriber_full(full.clone()).await?;
 
     // `onCreateSuccess`: replace stale rows, dispatch confirmation or welcome message,
     // and emit audit, workflow (`on-create`), and realtime (`create`) hooks.
@@ -1983,74 +2009,7 @@ async fn create_from_sign_up(
         let _ = state.store.soft_delete_subscriber(&old_id).await;
     }
 
-    let base_url = resolve_status_page_base_url(state, &policy, &page.id);
-    let logo_url = resolve_status_page_logo_url(state, &policy);
-    let unsubscribe_url = build_unsubscribe_url(&base_url, &subscriber_id, &unsubscribe_token);
-    // Written in the subscriber's language, else the page's (`SubscriberLanguage.getLanguage`).
-    let written_in = subscriber_language(language.as_deref(), policy.default_language.as_deref());
-    if requires_confirmation {
-        let confirm_url = build_confirm_url(&base_url, &subscriber_id, &confirmation_token);
-        state
-            .subscriber_notifier
-            .send_subscriber_message(SubscriberNotificationMessage {
-                kind: SubscriberNotificationKind::Confirmation,
-                project_id: page.project_id.clone(),
-                status_page_id: page.id.clone(),
-                subscriber_id: subscriber_id.clone(),
-                page_title: policy.page_title.clone(),
-                channel: contact.channel().to_string(),
-                destination: contact.destination().to_string(),
-                action_url: confirm_url,
-                unsubscribe_url,
-                language: Some(written_in.to_string()),
-                status_page_url: base_url,
-                logo_url,
-                is_public_status_page: policy.is_public_status_page,
-                smtp_config_id: policy.smtp_config_id.clone(),
-                call_sms_config_id: policy.call_sms_config_id.clone(),
-                footer_text: policy.custom_footer_text.clone(),
-                template: page_message_template(
-                    state,
-                    &policy,
-                    SubscriberNotificationKind::Confirmation,
-                    contact.channel(),
-                )
-                .await,
-                is_added_by_team: false,
-            })
-            .await;
-    } else if send_welcome {
-        let manage_url = build_manage_url(&base_url, &subscriber_id, &unsubscribe_token);
-        state
-            .subscriber_notifier
-            .send_subscriber_message(SubscriberNotificationMessage {
-                kind: SubscriberNotificationKind::Subscribed,
-                project_id: page.project_id.clone(),
-                status_page_id: page.id.clone(),
-                subscriber_id: subscriber_id.clone(),
-                page_title: policy.page_title.clone(),
-                channel: contact.channel().to_string(),
-                destination: contact.destination().to_string(),
-                action_url: manage_url,
-                unsubscribe_url,
-                language: Some(written_in.to_string()),
-                status_page_url: base_url,
-                logo_url,
-                is_public_status_page: policy.is_public_status_page,
-                smtp_config_id: policy.smtp_config_id.clone(),
-                call_sms_config_id: policy.call_sms_config_id.clone(),
-                footer_text: policy.custom_footer_text.clone(),
-                template: page_message_template(
-                    state,
-                    &policy,
-                    SubscriberNotificationKind::Subscribed,
-                    contact.channel(),
-                )
-                .await,
-                is_added_by_team: false,
-            })
-            .await;
-    }
+    send_new_subscriber_messages(state, &full, &policy, true).await;
 
     let mut fields = Map::new();
     fields.insert("isSubscriptionConfirmed".to_string(), json!(is_confirmed));
@@ -2076,6 +2035,135 @@ async fn create_from_sign_up(
         "statusPageId": page.id,
         "isSubscriptionConfirmed": is_confirmed,
     })))
+}
+
+/// What a new subscriber is sent (`StatusPageSubscriberService.onCreateSuccess`): the link
+/// that confirms it while it is not confirmed - an email address, a phone number - else its
+/// welcome when it was created to be sent one (`sendYouHaveSubscribedMessage`); in its language,
+/// else its page's, with the page's own templates where Node used them. A visitor's sign-up
+/// (`is_sign_up`) is never held to the rule for the team's own webhooks
+/// (`isAddedByTeam: !signUp && createdItem.isAddedByTeam`).
+async fn send_new_subscriber_messages(
+    state: &PlatformDomainState,
+    sub: &StatusPageSubscriberFull,
+    policy: &StatusPageSubscriberPolicy,
+    is_sign_up: bool,
+) {
+    let Some((channel, destination)) = destination_of_subscriber(sub) else {
+        return;
+    };
+    let kind = if !sub.record.is_confirmed && matches!(channel, "email" | "sms") {
+        SubscriberNotificationKind::Confirmation
+    } else if sub.send_you_have_subscribed_message {
+        SubscriberNotificationKind::Subscribed
+    } else {
+        return;
+    };
+    let id = &sub.record.id;
+    let token = &sub.record.unsubscribe_token;
+    let base_url = resolve_status_page_base_url(state, policy, &sub.record.status_page_id);
+    let action_url = if kind == SubscriberNotificationKind::Confirmation {
+        // A link without its code confirms nothing: none is sent.
+        let Some(code) = sub
+            .subscription_confirmation_token
+            .as_deref()
+            .filter(|code| !code.trim().is_empty())
+        else {
+            return;
+        };
+        build_confirm_url(&base_url, id, code)
+    } else {
+        build_manage_url(&base_url, id, token)
+    };
+    let template = page_message_template(state, policy, kind, channel).await;
+    state
+        .subscriber_notifier
+        .send_subscriber_message(SubscriberNotificationMessage {
+            kind,
+            project_id: sub.record.project_id.clone(),
+            status_page_id: sub.record.status_page_id.clone(),
+            subscriber_id: id.clone(),
+            page_title: policy.page_title.clone(),
+            channel: channel.to_string(),
+            destination,
+            action_url,
+            unsubscribe_url: build_unsubscribe_url(&base_url, id, token),
+            // Written in the subscriber's language, else the page's (`getLanguage`).
+            language: Some(
+                subscriber_language(sub.language.as_deref(), policy.default_language.as_deref())
+                    .to_string(),
+            ),
+            logo_url: resolve_status_page_logo_url(state, policy),
+            status_page_url: base_url,
+            is_public_status_page: policy.is_public_status_page,
+            smtp_config_id: policy.smtp_config_id.clone(),
+            call_sms_config_id: policy.call_sms_config_id.clone(),
+            footer_text: policy.custom_footer_text.clone(),
+            template,
+            is_added_by_team: !is_sign_up && sub.is_added_by_team,
+        })
+        .await;
+}
+
+/// What a status page subscriber created through the model API - by the team on the Dashboard,
+/// through the API or by a workflow - is sent, as Node's `onCreateSuccess` sent every new
+/// subscriber (#15673): what [`send_new_subscriber_messages`] sends a sign-up. A page that is
+/// archived, or of a blocked project, sends nothing (`getStatusPagesToSendNotification`).
+pub struct NewSubscriberMessages {
+    state: Arc<PlatformDomainState>,
+}
+
+impl std::fmt::Debug for NewSubscriberMessages {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NewSubscriberMessages")
+            .finish_non_exhaustive()
+    }
+}
+
+impl NewSubscriberMessages {
+    /// What sends a new subscriber its messages through `state`'s store and notifier.
+    pub fn new(state: Arc<PlatformDomainState>) -> Self {
+        Self { state }
+    }
+}
+
+#[async_trait]
+impl ou_model_hooks::StatusPageSubscriberMessages for NewSubscriberMessages {
+    async fn subscriber_created(&self, subscriber_id: &str) {
+        let sub = match self.state.store.get_subscriber_full(subscriber_id).await {
+            Ok(Some(sub)) => sub,
+            Ok(None) => return,
+            Err(err) => {
+                tracing::warn!(
+                    error = %err,
+                    subscriber_id = %subscriber_id,
+                    "A new status page subscriber could not be read to send its messages"
+                );
+                return;
+            }
+        };
+        let policy = match self
+            .state
+            .store
+            .get_status_page_subscriber_policy(&sub.record.status_page_id)
+            .await
+        {
+            Ok(Some(policy)) => policy,
+            Ok(None) => return,
+            Err(err) => {
+                tracing::warn!(
+                    error = %err,
+                    subscriber_id = %subscriber_id,
+                    "A new status page subscriber's page could not be read to send its messages"
+                );
+                return;
+            }
+        };
+        if policy.is_archived || policy.is_project_blocked {
+            return;
+        }
+        send_new_subscriber_messages(&self.state, &sub, &policy, false).await;
+    }
 }
 
 /// `POST /status-page/manage-subscription/{statusPageId}`: finds matching active
@@ -2725,6 +2813,7 @@ mod tests {
     use crate::state::SubscriberMessageTemplate;
     use crate::state::{
         SubscriberNotificationKind, SubscriberNotificationMessage, SubscriberNotifier,
+        TeamUnsubscribeNotice,
     };
     use async_trait::async_trait;
     use axum::http::{header, HeaderMap, HeaderValue};
@@ -2902,7 +2991,7 @@ mod tests {
             ),
         ] {
             notifier
-                .send_subscriber_message(SubscriberNotificationMessage {
+                .deliver(SubscriberNotificationMessage {
                     kind,
                     project_id: "proj-1".to_string(),
                     status_page_id: "sp-1".to_string(),
@@ -3091,7 +3180,7 @@ mod tests {
             "https://oneuptime.test",
         );
         notifier
-            .send_subscriber_message(phone_message(
+            .deliver(phone_message(
                 SubscriberNotificationKind::Confirmation,
                 "Acme Cloud Status",
                 None,
@@ -3331,9 +3420,9 @@ mod tests {
             smtp_config_id: Some(smtp_id.to_string()),
             ..phone_message(SubscriberNotificationKind::Confirmation, "Acme", None)
         };
-        notifier.send_subscriber_message(email("de")).await;
+        notifier.deliver(email("de")).await;
         notifier
-            .send_subscriber_message(SubscriberNotificationMessage {
+            .deliver(SubscriberNotificationMessage {
                 template: Some(SubscriberMessageTemplate {
                     email_subject: Some("Bitte bestätigen: {{statusPageName}}".to_string()),
                     template_body:
@@ -3379,5 +3468,185 @@ mod tests {
             without_subject.envelope.subject,
             "Confirmez votre abonnement à Acme"
         );
+    }
+
+    /// A transport that holds every email until `gate` lets it go.
+    #[derive(Debug)]
+    struct HeldTransports {
+        gate: Arc<tokio::sync::Notify>,
+        sent: Arc<Mutex<Vec<CapturedEmail>>>,
+    }
+
+    #[derive(Debug)]
+    struct HeldTransport {
+        gate: Arc<tokio::sync::Notify>,
+        sent: Arc<Mutex<Vec<CapturedEmail>>>,
+    }
+
+    #[async_trait]
+    impl MailTransport for HeldTransport {
+        fn provider_name(&self) -> &'static str {
+            "HeldSMTP"
+        }
+
+        async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
+            self.gate.notified().await;
+            self.sent.lock().push(CapturedEmail {
+                server_id: None,
+                from_email: None,
+                to: message.to.clone(),
+                subject: message.subject.clone(),
+                body: message.html.clone(),
+            });
+            Ok(Some("held-msg-id".to_string()))
+        }
+    }
+
+    #[async_trait]
+    impl MailTransports for HeldTransports {
+        async fn transport(
+            &self,
+            _server: &EmailServer,
+            _timeout: Option<Duration>,
+        ) -> Result<Box<dyn MailTransport>, EmailSendError> {
+            Ok(Box::new(HeldTransport {
+                gate: Arc::clone(&self.gate),
+                sent: Arc::clone(&self.sent),
+            }))
+        }
+
+        fn server_sendgrid(&self, _config: &SendGridConfig) -> Box<dyn MailTransport> {
+            Box::new(HeldTransport {
+                gate: Arc::clone(&self.gate),
+                sent: Arc::clone(&self.sent),
+            })
+        }
+    }
+
+    /// A live notifier whose mail server holds every email until the returned gate lets it go,
+    /// and the emails it took.
+    fn held_notifier() -> (
+        LiveSubscriberNotifier,
+        Arc<tokio::sync::Notify>,
+        Arc<Mutex<Vec<CapturedEmail>>>,
+    ) {
+        let mut smtp_row = Map::new();
+        smtp_row.insert("_id".to_string(), json!("smtp-held"));
+        smtp_row.insert("hostname".to_string(), json!("smtp.acme.test"));
+        smtp_row.insert("port".to_string(), json!(587));
+        smtp_row.insert("fromEmail".to_string(), json!("status@acme.test"));
+        smtp_row.insert("fromName".to_string(), json!("Acme Status"));
+        smtp_row.insert("username".to_string(), json!("status-mailer"));
+        smtp_row.insert("password".to_string(), json!("secret-smtp-pass"));
+        smtp_row.insert("secure".to_string(), json!(false));
+        let store = Arc::new(CapturingStore {
+            smtp_row: Some(smtp_row),
+            email_logs: Mutex::new(Vec::new()),
+        });
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let sent: Arc<Mutex<Vec<CapturedEmail>>> = Arc::default();
+        let transports = Arc::new(HeldTransports {
+            gate: Arc::clone(&gate),
+            sent: Arc::clone(&sent),
+        });
+        // The server's own mail settings, for what is sent without the page's SMTP.
+        let server_email: std::collections::BTreeMap<String, String> = [
+            ("GLOBAL_EMAIL_SERVER_TYPE", "custom-smtp"),
+            ("GLOBAL_EMAIL_FROM_EMAIL", "noreply@oneuptime.test"),
+            ("GLOBAL_EMAIL_FROM_NAME", "OneUptime"),
+            ("GLOBAL_EMAIL_SMTP_HOST", "smtp.oneuptime.test"),
+            ("GLOBAL_EMAIL_SMTP_PORT", "587"),
+            ("GLOBAL_EMAIL_SMTP_USERNAME", "mailer"),
+            ("GLOBAL_EMAIL_SMTP_PASSWORD", "test-password"),
+        ]
+        .into_iter()
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .collect();
+        let mail = Arc::new(MailService::new(
+            store,
+            transports,
+            ou_notifications::email_settings::read_server_email_environment(&server_email),
+            EmailRenderSettings::default(),
+            "https://oneuptime.test/admin".to_string(),
+        ));
+        (LiveSubscriberNotifier::with_mail_service(mail), gate, sent)
+    }
+
+    /// Lets the held mail server take its emails, and waits until it took `count`.
+    async fn release_and_wait_for(
+        gate: &tokio::sync::Notify,
+        sent: &Mutex<Vec<CapturedEmail>>,
+        count: usize,
+    ) -> Vec<CapturedEmail> {
+        for _ in 0..100 {
+            gate.notify_waiters();
+            if sent.lock().len() >= count {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        sent.lock().clone()
+    }
+
+    /// #15827: a visitor's sign-up, confirmation and manage link are answered without waiting
+    /// for the message to go out, as Node's routes answered: the notifier hands the message to
+    /// a task of its own, which sends it once the mail server takes it.
+    #[tokio::test]
+    async fn a_subscriber_s_message_is_sent_without_holding_up_its_route() {
+        let (notifier, gate, sent) = held_notifier();
+        let message = SubscriberNotificationMessage {
+            channel: "email".to_string(),
+            destination: "lena@example.com".to_string(),
+            smtp_config_id: Some("smtp-held".to_string()),
+            ..phone_message(SubscriberNotificationKind::Confirmation, "Acme", None)
+        };
+
+        // Answered while the mail server still holds the email.
+        let answered = tokio::time::timeout(
+            Duration::from_secs(2),
+            notifier.send_subscriber_message(message),
+        )
+        .await;
+        assert!(answered.is_ok(), "the send waited for the mail server");
+        assert!(sent.lock().is_empty());
+
+        // Sent once the mail server takes it.
+        let sent = release_and_wait_for(&gate, &sent, 1).await;
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0].to, "lena@example.com");
+        assert!(sent[0].subject.contains("Acme"), "{}", sent[0].subject);
+    }
+
+    /// The team's email about a subscriber it added unsubscribing is sent without holding up
+    /// the unsubscribe, as Node's `notifyTeamOfUnsubscribe` sent it (`sendMail(...).catch`).
+    #[tokio::test]
+    async fn the_team_s_unsubscribe_notice_is_sent_without_holding_up_the_unsubscribe() {
+        let (notifier, gate, sent) = held_notifier();
+        let notice = TeamUnsubscribeNotice {
+            project_id: "11111111-1111-4111-8111-111111111111".to_string(),
+            status_page_id: "22222222-2222-4222-8222-222222222222".to_string(),
+            subscriber_id: "33333333-3333-4333-8333-333333333333".to_string(),
+            page_title: "Acme".to_string(),
+            channel: "email".to_string(),
+            contact: "lena@example.com".to_string(),
+            source: "Unsubscribe Link".to_string(),
+            recipient_emails: vec!["owner@acme.test".to_string()],
+            unsubscribed_at: chrono::Utc::now(),
+        };
+
+        let answered = tokio::time::timeout(
+            Duration::from_secs(2),
+            notifier.send_team_unsubscribe_notice(notice),
+        )
+        .await;
+        assert!(
+            answered.is_ok(),
+            "the unsubscribe waited for the mail server"
+        );
+        assert!(sent.lock().is_empty());
+
+        let sent = release_and_wait_for(&gate, &sent, 1).await;
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0].to, "owner@acme.test");
     }
 }

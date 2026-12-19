@@ -791,7 +791,8 @@ impl InsightDetector for LlmBadAnswerSpikeDetector {
             return Ok(Vec::new());
         }
         let slices: Vec<BadAnswerSliceRow> = rows.iter().map(read_bad_answer_row).collect();
-        let mut findings = evaluate_bad_answer_rows(&slices, &restricted, 1.0);
+        let mut findings =
+            evaluate_bad_answer_rows(&slices, &restricted, ctx.sensitivity_multiplier);
         if findings.is_empty() {
             return Ok(Vec::new());
         }
