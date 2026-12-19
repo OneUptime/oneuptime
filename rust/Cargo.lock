@@ -2729,6 +2729,8 @@ dependencies = [
 name = "ou-databases"
 version = "18.8.0"
 dependencies = [
+ "flate2",
+ "regex-automata",
  "serde_json",
 ]
 
@@ -3570,6 +3572,7 @@ dependencies = [
  "tokio-rustls",
  "tower",
  "tracing",
+ "unicode-normalization",
  "url",
  "uuid",
  "webpki-roots 0.26.11",

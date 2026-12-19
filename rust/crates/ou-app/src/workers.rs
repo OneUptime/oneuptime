@@ -816,6 +816,14 @@ fn executor_deps_watching(
                 |name| composition.env.get(name).map(str::to_string),
             ),
         )))
+        .with_server_setup_source(Some(crate::core_domain::server_setup_source(
+            &composition.config,
+            &composition.env,
+            &composition.datastores,
+            &composition.database,
+            &composition.edition,
+            Arc::clone(&cache),
+        )))
         .with_device_poll_capacity(Some(Arc::new(
             ou_domain_core::probe_capacity_health::HealthDevicePollCapacity::new(
                 composition.datastores.postgres.clone(),

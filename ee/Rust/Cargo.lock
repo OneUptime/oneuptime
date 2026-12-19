@@ -2506,6 +2506,7 @@ dependencies = [
 name = "ou-databases"
 version = "18.8.0"
 dependencies = [
+ "regex-automata",
  "serde_json",
 ]
 
@@ -3260,6 +3261,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tracing",
+ "unicode-normalization",
  "url",
  "uuid",
 ]
