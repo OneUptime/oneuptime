@@ -115,7 +115,8 @@ impl OwnerKind {
         }
     }
 
-    fn parse(value: &str) -> Option<Self> {
+    /// The kind stored as `value`.
+    pub fn parse(value: &str) -> Option<Self> {
         match value {
             "User" => Some(Self::User),
             "Team" => Some(Self::Team),
@@ -579,6 +580,63 @@ pub struct RulePlan {
 }
 
 impl RulePlan {
+    /// `readDataStoreOwnerRulePlan`: a plan as it was stored, read as defensively as a store's
+    /// owners plan. `None` when it says no fact, no pattern or no owner.
+    pub fn read(value: Option<&Value>) -> Option<Self> {
+        let raw = value?.as_object()?;
+        let fact = raw.get("fact").and_then(RuleFact::read)?;
+        let owners: Vec<NamedOwner> = read_array(raw.get("owners"))
+            .iter()
+            .filter_map(|item| {
+                let owner = read_owner_ref(item)?;
+                Some(NamedOwner {
+                    owner,
+                    name: read_text(item.get("name"), 500),
+                })
+            })
+            .collect();
+        let optional =
+            |key: &str| Some(read_text(raw.get(key), 500)).filter(|text| !text.is_empty());
+        let pattern = RulePattern {
+            cloud_tag_pattern: optional("cloudTagPattern"),
+            name_regex_pattern: optional("nameRegexPattern"),
+        };
+        if owners.is_empty()
+            || (pattern.cloud_tag_pattern.is_none() && pattern.name_regex_pattern.is_none())
+        {
+            return None;
+        }
+        let preview = raw.get("preview").filter(|preview| preview.is_object());
+        let count = |key: &str| {
+            preview
+                .and_then(|preview| preview.get(key))
+                .and_then(Value::as_f64)
+                .filter(|count| count.is_finite() && *count >= 0.0)
+                .map_or(0, |count| count.floor() as usize)
+        };
+        Some(Self {
+            fact,
+            rule_name: read_text(raw.get("ruleName"), 100),
+            pattern,
+            owners,
+            data_store_ids: read_array(raw.get("dataStoreIds"))
+                .iter()
+                .map(|id| read_text(Some(id), 100))
+                .filter(|id| !id.is_empty())
+                .collect(),
+            preview: RulePreview {
+                matching_stores: count("matchingStores"),
+                already_owned: count("alreadyOwned"),
+                store_names: read_array(preview.and_then(|preview| preview.get("storeNames")))
+                    .iter()
+                    .map(|name| read_text(Some(name), 500))
+                    .filter(|name| !name.is_empty())
+                    .collect(),
+                previewed_at: read_text(preview.and_then(|preview| preview.get("previewedAt")), 40),
+            },
+        })
+    }
+
     /// The plan as the proposal keeps it.
     pub fn to_json(&self) -> Value {
         let mut out = Map::new();

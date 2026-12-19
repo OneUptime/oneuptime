@@ -398,7 +398,7 @@ pub fn is_clickhouse_timeout_response(_status_code: u16, body: &str) -> bool {
 /// last `(TYPE)` of capitals, digits and underscores with three capitals
 /// somewhere after its first character, provided an `Exception: ` and some
 /// message come between the two. `None` for an answer of any other shape.
-fn clickhouse_error_code_and_type(body: &str) -> Option<(&str, &str)> {
+pub(crate) fn clickhouse_error_code_and_type(body: &str) -> Option<(&str, &str)> {
     let (_, digits_at, code_end) = ["Code: ", "Error: "]
         .into_iter()
         .flat_map(|word| {
@@ -1879,18 +1879,21 @@ impl ClickHouseClient {
             telemetry_ingest::PERSISTED_ROWS
                 .add(ndjson_row_count(ndjson_bytes) as f64, &collection);
             telemetry_ingest::PERSISTED_BYTES.add(ndjson_bytes.len() as f64, &collection);
+            // ClickHouse takes the table's inserts again (#12765).
+            crate::insert_refusals::clear(table);
             Ok(())
         } else {
             let body = resp.text().await.unwrap_or_default();
-            if is_clickhouse_timeout_response(status.as_u16(), &body) {
-                Err(ClickHouseError::Timeout(format!(
-                    "insert HTTP {status}: {body}"
-                )))
+            let err = if is_clickhouse_timeout_response(status.as_u16(), &body) {
+                ClickHouseError::Timeout(format!("insert HTTP {status}: {body}"))
             } else {
-                Err(ClickHouseError::Http(format!(
-                    "insert HTTP {status}: {body}"
-                )))
-            }
+                ClickHouseError::Http(format!("insert HTTP {status}: {body}"))
+            };
+            // A read-only table, a full disk, Keeper out of reach, a password
+            // ClickHouse no longer takes: kept for OneUptime Health to say
+            // (#12765), as nothing else would. Any other error marks nothing.
+            crate::insert_refusals::record(table, &err);
+            Err(err)
         }
     }
 

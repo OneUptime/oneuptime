@@ -8,6 +8,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use http_body_util::BodyExt as _;
 use ou_ai::code_fix::pull_request_opener::CodeHosts;
 use ou_ai::code_host_commits::CodeHostCommits;
+use ou_ai::code_task::RepositoryReaders;
 use ou_analytics_api::caller::AuthenticatedCallers;
 use ou_analytics_api::read_scope::PgResourceScopeStore;
 use ou_analytics_api::{analytics_router, AnalyticsApiState};
@@ -243,12 +244,17 @@ pub fn mcp(
         Arc::clone(&service),
         Arc::new(UnguardedTransportForTests),
     ));
+    // Its files too, through the same connections.
+    let code_readers = RepositoryReaders::new(Arc::clone(&service)).with_code_hosts(
+        CodeHosts::new(Arc::clone(&service), Arc::new(UnguardedTransportForTests)),
+    );
     let backend = PgMcpBackend::with_auth_resolver(Arc::clone(&service), Arc::clone(&auth))
         .with_api_client(Arc::new(Routes(routes)))
         .with_dashboard_base_url(DASHBOARD)
         .with_server_products(ServerProducts::new(service, server_products, false))
         .with_analytics(analytics)
-        .with_code_commits(Arc::new(code_commits));
+        .with_code_commits(Arc::new(code_commits))
+        .with_code_readers(Arc::new(code_readers));
 
     let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(1000));
     let oauth = Arc::new(McpOAuthServer::new(
