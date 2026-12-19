@@ -121,7 +121,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "AIInsight:ScanForInsights",
         14466,
-        "Files new and rising exceptions, exceptions without a stack trace, trace latency regressions, error log spikes, metric and data drift, slow code in profiles, slow, failing and untraced operations in traces, error, missing and noisy logs, and high-cardinality metrics, histograms whose buckets do not fit and services missing metrics or request metrics; Node also ran 8 other detectors over deploys, feature flags, RUM, product funnels and LLM data, opened pull requests on its own for what the lanes and AI Insights filed, and ranked and correlated what it filed.",
+        "Files new and rising exceptions, exceptions without a stack trace, trace latency regressions, error log spikes, regressions right after a deploy, metric and data drift, slow code in profiles, slow, failing and untraced operations in traces, error, missing and noisy logs, and high-cardinality metrics, histograms whose buckets do not fit and services missing metrics or request metrics; Node also ran 7 other detectors over feature flags, RUM, product funnels and LLM data, opened pull requests on its own for what the lanes and AI Insights filed, and ranked and correlated what it filed.",
     ),
     partial(
         "AutoRemediation:VerifyRemediations",
@@ -196,7 +196,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "DataSecurity:GroupIssues",
         14516,
-        "Groups a project's issues by what made their stores; Node also looked for the code that declares them, named each group and proposed its fix with OneUptime AI.",
+        "Groups a project's issues by what made their stores and has OneUptime AI name each open group; Node also looked for the code that declares them, and proposed each group's fix with OneUptime AI.",
     ),
     not_run(
         "DataSecurity:JudgeFindings",
