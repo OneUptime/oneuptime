@@ -146,9 +146,9 @@ fn only_request(route: &Route, key: &str) -> TestResult<(String, Value)> {
         return Err(format!("one request was to be sent, not {sent:?}").into());
     };
     assert!(
-        headers
-            .iter()
-            .any(|(name, value)| name.eq_ignore_ascii_case("x-api-key") && value == key),
+        headers.iter().any(
+            |(name, value)| name.eq_ignore_ascii_case(ou_wire::HEADER_API_KEY) && value == key
+        ),
         "the request was not sent as the caller: {headers:?}"
     );
     Ok((path.clone(), body.clone()))

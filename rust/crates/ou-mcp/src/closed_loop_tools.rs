@@ -3394,7 +3394,7 @@ mod tests {
 
     #[test]
     fn each_schema_names_the_arguments_its_tool_takes() {
-        let tools: [(&str, Value, &[&str]); 9] = [
+        let tools: [(&str, Value, &[&str]); 11] = [
             (
                 RECORD_DEPLOYMENT_TOOL_NAME,
                 record_deployment_input_schema(),
@@ -3436,6 +3436,16 @@ mod tests {
                 &TRIGGER_RUNBOOK_ARGUMENTS,
             ),
             (
+                GET_PULL_REQUEST_PRODUCTION_VERDICT_TOOL_NAME,
+                production_verdict_input_schema(),
+                &PRODUCTION_VERDICT_ARGUMENTS,
+            ),
+            (
+                WATCH_PULL_REQUEST_IN_PRODUCTION_TOOL_NAME,
+                watch_pull_request_input_schema(),
+                &WATCH_PULL_REQUEST_ARGUMENTS,
+            ),
+            (
                 TRIGGER_WORKFLOW_TOOL_NAME,
                 trigger_workflow_input_schema(),
                 &TRIGGER_WORKFLOW_ARGUMENTS,
@@ -3457,7 +3467,7 @@ mod tests {
             .into_iter()
             .map(|tool| tool.name)
             .collect();
-        assert_eq!(listed.len(), 9);
+        assert_eq!(listed.len(), 11);
         assert!(listed.iter().all(|name| is_closed_loop_tool(name)));
     }
 
