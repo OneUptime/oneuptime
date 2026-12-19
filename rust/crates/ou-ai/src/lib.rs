@@ -244,8 +244,8 @@ pub use pipelines::{
     build_app_pipelines_router, AiState, AutoMergeDecision, AutoMergeEligibilityGate,
     ClosedLoopEventNotification, ClosedLoopEventPublisher, CodeFixTaskRecord, ConfidenceLevel,
     ConfidenceSignal, GlobalLlmEntry, InvestigationRecord, InvestigationSubjectLock,
-    InvestigationTldr, LiveAiBillingCharger, OpenPullRequestCap, RemediationHandoff,
-    RemediationHandoffState, SecurityCaseAiRecord,
+    InvestigationTldr, LiveAiBillingCharger, OpenPullRequestCap, OpenPullRequestCapDecision,
+    RemediationHandoff, RemediationHandoffState, SecurityCaseAiRecord,
 };
 pub use project_llm_backend::{ProjectLlmBackend, ProjectLlmCallContext};
 pub use redaction::{RedactionOptions, RedactionResult, ToolResultSerializer};
