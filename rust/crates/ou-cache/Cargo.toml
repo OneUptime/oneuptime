@@ -9,11 +9,14 @@ workspace = true
 
 [dependencies]
 async-trait.workspace = true
-fred = { workspace = true, features = ["sentinel-auth"] }
+# `subscriber-client`: a subscriber that subscribes its channels again after a reconnection.
+fred = { workspace = true, features = ["sentinel-auth", "subscriber-client"] }
 moka.workspace = true
 ou-config.workspace = true
 # The roots a TLS connection trusts without VALKEY_TLS_CA: this process's.
 ou-http-kit.workspace = true
+# The metrics of Valkey, its lookups and its locks (the Monitor OneUptime page's).
+ou-runtime.workspace = true
 parking_lot.workspace = true
 percent-encoding.workspace = true
 rand.workspace = true
