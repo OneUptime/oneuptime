@@ -2245,6 +2245,7 @@ fn ai(
     )
     .with_server_products(server_products)
     .with_try_again_counters(context.datastores.atomic_cache())
+    .with_dashboard_url(format!("{}/dashboard", context.config.base_url()))
     .with_task_locks(ou_cache::redis_semaphore::Semaphore::from_backend(
         context.datastores.cache.as_deref(),
     ))
@@ -3694,6 +3695,7 @@ pub(crate) fn code_tasks_for_jobs(
     )
     .with_server_products(server_products)
     .with_try_again_counters(composition.datastores.atomic_cache())
+    .with_dashboard_url(format!("{}/dashboard", composition.config.base_url()))
     .with_task_locks(ou_cache::redis_semaphore::Semaphore::from_backend(
         composition.datastores.cache.as_deref(),
     ))
