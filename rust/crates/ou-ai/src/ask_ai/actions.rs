@@ -3,7 +3,9 @@
 //! (`AIChatToolAction`) as it is proposed, approved, denied, run or refused, and the decisions a
 //! person sends on an answer that waits for them.
 //!
-//! The actions are OneUptime AI's setup actions this server runs ([`crate::setup_actions`]).
+//! The actions are the ones this server runs ([`crate::setup_actions::ACTIONS`]): OneUptime
+//! AI's setup actions, which wait for the person's approval in every mode, and
+//! `create_workflow`, which waits for it in Ask for approval and runs at once in Auto-run.
 //! Every other tool that would change something is not offered here, and a call of one is
 //! answered that it cannot be done on this server.
 
@@ -11,7 +13,7 @@ use serde_json::{json, Map, Value};
 
 use crate::llm::{LLMToolCall, LLMToolDefinition};
 use crate::setup_actions::words::CardWords;
-use crate::setup_actions::{setup_action, SETUP_ACTIONS};
+use crate::setup_actions::{action, ACTIONS};
 use crate::toolbox::ALL_AI_WRITE_TOOL_NAMES;
 
 /// How much a conversation may change (`AIChatPermissionMode`).
@@ -48,21 +50,18 @@ impl PermissionMode {
 }
 
 /// The actions a conversation in `mode` is offered (`AIToolbox.getLlmToolDefinitions(mode)`):
-/// every setup action this server runs, and none in a read-only conversation. Who may make each
-/// is asked before its card is shown, and again when it runs.
+/// every action this server runs, and none in a read-only conversation. Who may make each is
+/// asked before its card is shown, and again when it runs.
 pub fn offered_actions(mode: PermissionMode) -> Vec<LLMToolDefinition> {
     if mode == PermissionMode::ReadOnly {
         return Vec::new();
     }
-    SETUP_ACTIONS
-        .iter()
-        .map(|action| action.definition())
-        .collect()
+    ACTIONS.iter().map(|action| action.definition()).collect()
 }
 
 /// Whether `name` is a tool that changes the project (`AIToolbox.isMutationTool`).
 pub fn is_action(name: &str) -> bool {
-    setup_action(name).is_some() || ALL_AI_WRITE_TOOL_NAMES.contains(&name)
+    action(name).is_some() || ALL_AI_WRITE_TOOL_NAMES.contains(&name)
 }
 
 /// What the model is told of an action in a read-only conversation.
@@ -167,7 +166,7 @@ impl ToolActions {
         // A tool with no title of its own is named by its name, as written.
         let mut card = words.clone();
         if card.title.is_none() {
-            card.title = setup_action(&call.name).map(|action| action.title(&call.arguments));
+            card.title = action(&call.name).map(|action| action.title(&call.arguments));
         }
         let (title, description) = card.english(&call.name);
         let mut action = Map::new();
@@ -318,6 +317,7 @@ mod tests {
                 .map(|definition| definition.name)
                 .collect();
             assert!(names.contains(&"set_up_website_monitoring".to_string()));
+            assert!(names.contains(&"create_workflow".to_string()));
         }
         assert_eq!(
             PermissionMode::parse(Some("nonsense")),
