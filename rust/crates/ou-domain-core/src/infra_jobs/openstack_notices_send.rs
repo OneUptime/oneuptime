@@ -1,0 +1,1413 @@
+//! `OpenStack:SendProjectNotices` (Node's `Workers/Jobs/OpenStack/SendProjectNotices.ts`, which
+//! runs `OpenStackProjectNoticeSender`, and `OpenStackProjectPages`, at `9d77202ce4e`).
+//!
+//! Once a minute, what is over gets its second notice written, and what is waiting goes out.
+//! Everything is asked again just before it goes, because a minute is long enough for an operator
+//! to have turned a notice off or a project to have gone, and what was true when the part failed
+//! doesn't decide what is true now.
+//!
+//! A notice goes out at most once. A row is taken by one worker before anything is sent, and one
+//! left mid-send by a crash stays unsent and says so, rather than risk telling someone twice. Only
+//! an answer that says nothing was accepted is tried again.
+//!
+//! What a notice says is [`ou_openstack::notice_text`], from the facts its delivery keeps and
+//! nothing else; who it tells was written down when the incident opened or the maintenance was
+//! planned (`crate::openstack_notice_writer`).
+
+use crate::openstack_notice_writer::{existing_projects, recipient_of};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use futures::StreamExt;
+use ou_db_pg::metadata::find_table;
+use ou_db_pg::{CreateBy, DbError, InteractionProps, PgRow};
+use ou_http_kit::{
+    classify_ip, is_forbidden_hostname, is_private_hostname, trusting_process_roots, AddressTier,
+    PinnedDnsResolver, SsrfError, SsrfPolicy, WEBHOOK_PRIVATE_NETWORK_HINT,
+};
+use ou_markdown::email::render_email_markdown;
+use ou_model_hooks::openstack_notice_deliveries::{record_if_new, DeliveryToRecord};
+use ou_model_hooks::state_order::{
+    reached_built_in, StateListDefinition, StateListRow, INCIDENT_STATE,
+    SCHEDULED_MAINTENANCE_STATE,
+};
+use ou_notifications::blocked_projects::not_sent_reason;
+use ou_notifications::custom_channel::ssrf_policy_from_webhook_env;
+use ou_notifications::email_service::{EmailSendOptions, OutgoingEmail};
+use ou_notifications::email_templates::EmailEnvelope;
+use ou_notifications::webhook_address::mask_webhook_address_in;
+use ou_openstack::js::iso;
+use ou_openstack::notice_text::{write_notice, NoticeMessage};
+use ou_openstack::project_notice::is_notice_armed;
+use ou_schema_ir::PgTableDescriptor;
+use ou_workers::ExecutorDeps;
+use serde_json::{json, Map, Value};
+use sqlx::{PgPool, Row};
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
+use std::net::IpAddr;
+use std::sync::Arc;
+use std::time::Duration;
+use url::{Host, Url};
+use uuid::Uuid;
+
+/// The job's name, as Node's `RunCron` knows it.
+pub const OPENSTACK_SEND_NOTICES_JOB: &str = "OpenStack:SendProjectNotices";
+
+/// What a run takes, so a host with five hundred projects on it goes out over a few minutes
+/// (`OPENSTACK_NOTICES_PER_RUN`).
+pub const NOTICES_PER_RUN: i64 = 200;
+/// How many times a send is tried (`OPENSTACK_NOTICE_ATTEMPTS`).
+pub const NOTICE_ATTEMPTS: i32 = 3;
+const RETRY_AFTER_MINUTES: i64 = 5;
+/// Longer than a send can take: a row older than this lost its worker.
+const SENDING_FOR_TOO_LONG_MINUTES: i64 = 15;
+/// Recipients at once. One notice's rows go in order, so a repeat sees what went before it.
+const NOTICES_AT_ONCE: usize = 10;
+const WEBHOOK_TIMEOUT: Duration = Duration::from_secs(10);
+const EMAIL_TIMEOUT: Duration = Duration::from_secs(30);
+/// The most of a webhook's answer read (`WEBHOOK_MAX_RESPONSE_BYTES`).
+const WEBHOOK_MAX_RESPONSE_BYTES: usize = 1024 * 1024;
+/// What a refused webhook address is called (`SafeWebhookRequest`'s default label).
+const WEBHOOK_LABEL: &str = "Webhook URL";
+/// What a webhook is sent as.
+const USER_AGENT: &str = "OneUptime-Webhook/1.0";
+/// As long as an announcement's title column holds (`ANNOUNCEMENT_TITLE_LENGTH`).
+const ANNOUNCEMENT_TITLE_LENGTH: usize = 95;
+/// How long a status message may be.
+const STATUS_MESSAGE_LENGTH: usize = 490;
+/// The open deliveries one run weighs closing.
+const OPEN_DELIVERIES_READ: i64 = 10_000;
+/// The open deliveries a page's row is weighed against.
+const OPEN_ON_A_PAGE_READ: i64 = 1_000;
+
+const OPENING_EVENTS: [&str; 2] = ["Incident Opened", "Maintenance Planned"];
+
+/// What a lost send says (`giveUpOnLostSends`).
+const LOST_SEND: &str = "The worker stopped while sending this, so it may or may not have gone out. It is not sent again, so that nobody is told twice.";
+
+/// What a status page row's monitor is turned with (`OPENSTACK_PROJECT_USES_INCIDENT`,
+/// `OPENSTACK_PROJECT_USES_BACK`).
+const USES_AN_INCIDENT: &str = "Something this project uses has an incident.";
+const USES_ARE_BACK: &str = "What this project uses is back.";
+
+/// The services a project's own status page has rows for (`OpenStackStatusPageService`).
+const PAGE_SERVICES: [&str; 6] = [
+    "Compute",
+    "Networking",
+    "Block Storage",
+    "Images",
+    "Identity",
+    "Load Balancing",
+];
+
+/// `closingEventOf`.
+fn closing_event_of(event: &str) -> &'static str {
+    if event == "Maintenance Planned" {
+        "Maintenance Ended"
+    } else {
+        "Incident Resolved"
+    }
+}
+
+/// What a run did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SendRun {
+    /// Deliveries closed, what they told of being over.
+    pub closed: u64,
+    /// Deliveries given up on, their worker lost mid-send.
+    pub lost: u64,
+    /// Deliveries sent.
+    pub sent: u64,
+    /// Deliveries skipped, or that failed or wait to be tried again.
+    pub not_sent: u64,
+}
+
+impl SendRun {
+    /// The run's summary.
+    pub fn summary(&self) -> String {
+        format!(
+            "Sent {} OpenStack project notice(s), {} not sent; closed {}, gave up on {} lost mid-send.",
+            self.sent, self.not_sent, self.closed, self.lost
+        )
+    }
+}
+
+/// One delivery, as a run reads it.
+#[derive(Debug, Clone)]
+struct Delivery {
+    id: Uuid,
+    project_id: Uuid,
+    cloud_id: Uuid,
+    notice_id: Uuid,
+    open_stack_project_id: String,
+    event: String,
+    dedupe_key: String,
+    part_key: String,
+    incident_id: Option<Uuid>,
+    scheduled_maintenance_id: Option<Uuid>,
+    facts: Value,
+    attempts: i32,
+    next_attempt_at: Option<DateTime<Utc>>,
+    closed_at: Option<DateTime<Utc>>,
+}
+
+const DELIVERY_COLUMNS: &str = r#""_id", "projectId", "openStackCloudId",
+    "openStackProjectNoticeId", "openStackProjectId", "event", "dedupeKey", "partKey",
+    "incidentId", "scheduledMaintenanceId", "facts", COALESCE("attempts", 0) AS "attempts",
+    "nextAttemptAt", "closedAt""#;
+
+fn delivery_of(row: &sqlx::postgres::PgRow) -> Result<Delivery, sqlx::Error> {
+    // A row without one reads as naming nothing, and is told nothing.
+    let id_of = |column: &str| -> Result<Uuid, sqlx::Error> {
+        Ok(row
+            .try_get::<Option<Uuid>, _>(column)?
+            .unwrap_or_else(Uuid::nil))
+    };
+    Ok(Delivery {
+        id: row.try_get("_id")?,
+        project_id: id_of("projectId")?,
+        cloud_id: id_of("openStackCloudId")?,
+        notice_id: id_of("openStackProjectNoticeId")?,
+        open_stack_project_id: row
+            .try_get::<Option<String>, _>("openStackProjectId")?
+            .unwrap_or_default(),
+        event: row
+            .try_get::<Option<String>, _>("event")?
+            .unwrap_or_default(),
+        dedupe_key: row
+            .try_get::<Option<String>, _>("dedupeKey")?
+            .unwrap_or_default(),
+        part_key: row
+            .try_get::<Option<String>, _>("partKey")?
+            .unwrap_or_default(),
+        incident_id: row.try_get("incidentId")?,
+        scheduled_maintenance_id: row.try_get("scheduledMaintenanceId")?,
+        facts: row
+            .try_get::<Option<Value>, _>("facts")?
+            .unwrap_or_else(|| json!({})),
+        attempts: row.try_get("attempts")?,
+        next_attempt_at: row.try_get("nextAttemptAt")?,
+        closed_at: row.try_get("closedAt")?,
+    })
+}
+
+/// `run`: what is over, then what was lost mid-send, then what is due. `now` is asked where
+/// Node asked the time.
+pub async fn run_send_project_notices(
+    deps: &ExecutorDeps,
+    now: fn() -> DateTime<Utc>,
+) -> Result<SendRun, sqlx::Error> {
+    let closed = close_what_is_over(&deps.pool, now).await?;
+    let lost = give_up_on_lost_sends(&deps.pool, now).await?;
+    let (sent, not_sent) = send_what_is_due(deps, now).await?;
+    Ok(SendRun {
+        closed,
+        lost,
+        sent,
+        not_sent,
+    })
+}
+
+// ------------------------------------------------------------------------------------------
+// What is over
+// ------------------------------------------------------------------------------------------
+
+/// A project's states of one list, as Node's `toStateListRow` reads them.
+async fn project_states(
+    pool: &PgPool,
+    definition: &StateListDefinition,
+    project_id: Uuid,
+) -> Result<Vec<StateListRow>, sqlx::Error> {
+    let flags: Vec<&'static str> = definition
+        .built_ins
+        .iter()
+        .map(|built_in| built_in.flag)
+        .collect();
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"SELECT "_id", "name", "{order}"::float8 AS "order",
+                  (EXTRACT(EPOCH FROM "createdAt") * 1000)::float8 AS "createdAt", {flags}
+           FROM "{table}" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+        order = definition.order_column,
+        table = definition.table,
+        flags = flags
+            .iter()
+            .map(|flag| format!(r#"COALESCE("{flag}", FALSE) AS "{flag}""#))
+            .collect::<Vec<_>>()
+            .join(", "),
+    )))
+    .bind(project_id)
+    .fetch_all(pool)
+    .await?;
+    rows.iter()
+        .map(|row| {
+            let mut set = Vec::new();
+            for flag in &flags {
+                if row.try_get::<bool, _>(*flag)? {
+                    set.push(*flag);
+                }
+            }
+            Ok(StateListRow {
+                id: row.try_get::<Uuid, _>("_id")?.to_string(),
+                name: row
+                    .try_get::<Option<String>, _>("name")?
+                    .unwrap_or_default(),
+                order: row.try_get("order")?,
+                created_at: row
+                    .try_get::<Option<f64>, _>("createdAt")?
+                    .map(|at| at.round() as i64),
+                flags: set,
+            })
+        })
+        .collect()
+}
+
+/// `ResolvedStateUtil.getResolvedStateIds`: the states an incident is resolved in, a project's
+/// own after Resolved among them.
+fn resolved_states(rows: &[StateListRow]) -> HashSet<String> {
+    rows.iter()
+        .filter(|row| {
+            row.has("isResolvedState")
+                || reached_built_in(&INCIDENT_STATE, rows, row) == Some("isResolvedState")
+        })
+        .map(|row| row.id.clone())
+        .collect()
+}
+
+/// `getOverScheduledMaintenanceStateIds`: the states an event is over in
+/// (`ScheduledMaintenanceStartUtil.hasEnded`: started, and no longer in progress).
+fn over_states(rows: &[StateListRow]) -> HashSet<String> {
+    let reached = |row: &StateListRow| reached_built_in(&SCHEDULED_MAINTENANCE_STATE, rows, row);
+    let has_started = |row: &StateListRow| {
+        if row.has("isOngoingState") || row.has("isEndedState") || row.has("isResolvedState") {
+            return true;
+        }
+        if row.has("isScheduledState") {
+            return false;
+        }
+        matches!(
+            reached(row),
+            Some("isOngoingState" | "isEndedState" | "isResolvedState")
+        )
+    };
+    let is_in_progress = |row: &StateListRow| {
+        if row.has("isOngoingState") {
+            return true;
+        }
+        if row.has("isScheduledState") || row.has("isEndedState") || row.has("isResolvedState") {
+            return false;
+        }
+        reached(row) == Some("isOngoingState")
+    };
+    rows.iter()
+        .filter(|row| has_started(row) && !is_in_progress(row))
+        .map(|row| row.id.clone())
+        .collect()
+}
+
+/// What one kind of subject is over in: its table, the column holding its state, its project's
+/// list of states, and which of them it is over in.
+struct OverIn {
+    table: &'static str,
+    state_column: &'static str,
+    definition: &'static StateListDefinition,
+    states_over: fn(&[StateListRow]) -> HashSet<String>,
+}
+
+const INCIDENTS_OVER: OverIn = OverIn {
+    table: "Incident",
+    state_column: "currentIncidentStateId",
+    definition: &INCIDENT_STATE,
+    states_over: resolved_states,
+};
+
+const EVENTS_OVER: OverIn = OverIn {
+    table: "ScheduledMaintenance",
+    state_column: "currentScheduledMaintenanceStateId",
+    definition: &SCHEDULED_MAINTENANCE_STATE,
+    states_over: over_states,
+};
+
+/// Which of `ids` are found and not over: each in a state its project's list says it is not
+/// over in. The states are read once a project.
+async fn not_over(pool: &PgPool, ids: &[Uuid], kind: &OverIn) -> Result<Vec<Uuid>, sqlx::Error> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"SELECT "_id", "projectId", "{}" AS "state" FROM "{}"
+           WHERE "_id" = ANY($1) AND "deletedAt" IS NULL"#,
+        kind.state_column, kind.table
+    )))
+    .bind(ids)
+    .fetch_all(pool)
+    .await?;
+    let mut over_in: HashMap<Uuid, HashSet<String>> = HashMap::new();
+    let mut not_over = Vec::new();
+    for row in rows {
+        let id: Uuid = row.try_get("_id")?;
+        let project_id: Option<Uuid> = row.try_get("projectId")?;
+        let state: Option<Uuid> = row.try_get("state")?;
+        let states = match over_in.entry(project_id.unwrap_or_else(Uuid::nil)) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(match project_id {
+                Some(project_id) => {
+                    (kind.states_over)(&project_states(pool, kind.definition, project_id).await?)
+                }
+                None => HashSet::new(),
+            }),
+        };
+        if !state.is_some_and(|state| states.contains(&state.to_string())) {
+            not_over.push(id);
+        }
+    }
+    Ok(not_over)
+}
+
+/// `readSubjectsThatAreOver`: the incidents resolved and the maintenance events over, each by its
+/// project's own list of states; one not found was deleted, and is over too.
+async fn subjects_that_are_over(
+    pool: &PgPool,
+    open: &[Delivery],
+) -> Result<HashSet<Uuid>, sqlx::Error> {
+    let mut incidents: Vec<Uuid> = Vec::new();
+    let mut events: Vec<Uuid> = Vec::new();
+    for row in open {
+        if let Some(id) = row.incident_id.filter(|id| !incidents.contains(id)) {
+            incidents.push(id);
+        }
+        if let Some(id) = row
+            .scheduled_maintenance_id
+            .filter(|id| !events.contains(id))
+        {
+            events.push(id);
+        }
+    }
+    let mut over: HashSet<Uuid> = incidents.iter().chain(&events).copied().collect();
+    for id in not_over(pool, &incidents, &INCIDENTS_OVER).await? {
+        over.remove(&id);
+    }
+    for id in not_over(pool, &events, &EVENTS_OVER).await? {
+        over.remove(&id);
+    }
+    Ok(over)
+}
+
+/// `closeWhatIsOver`: an incident resolved or a maintenance event over: what was opened is closed,
+/// and when nothing else still holds the part, whoever was told it opened is told it is over.
+/// Nobody is told something ended who was never told it began.
+async fn close_what_is_over(pool: &PgPool, now: fn() -> DateTime<Utc>) -> Result<u64, sqlx::Error> {
+    let open: Vec<Delivery> = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"SELECT {DELIVERY_COLUMNS} FROM "OpenStackProjectNoticeDelivery"
+           WHERE "closedAt" IS NULL AND "event" = ANY($1) AND "deletedAt" IS NULL
+           ORDER BY "createdAt" DESC, "_id" ASC
+           LIMIT $2"#
+    )))
+    .bind(OPENING_EVENTS.map(str::to_string).to_vec())
+    .bind(OPEN_DELIVERIES_READ)
+    .fetch_all(pool)
+    .await?
+    .iter()
+    .map(delivery_of)
+    .collect::<Result<_, _>>()?;
+    if open.is_empty() {
+        return Ok(0);
+    }
+    let over = subjects_that_are_over(pool, &open).await?;
+    let is_over = |row: &Delivery| {
+        row.incident_id
+            .or(row.scheduled_maintenance_id)
+            .is_some_and(|id| over.contains(&id))
+    };
+    let now = now();
+    let mut closed = 0;
+    for row in open.iter().filter(|row| is_over(row)) {
+        let update = DeliveryUpdate {
+            closed_at: Some(now),
+            ..DeliveryUpdate::default()
+        };
+        closed += update_delivery(pool, row.id, update).await?;
+    }
+    let mut handled: HashSet<(Uuid, &str)> = HashSet::new();
+    for row in open.iter().filter(|row| is_over(row)) {
+        if !handled.insert((row.notice_id, row.part_key.as_str())) {
+            continue;
+        }
+        let is_still_held = open.iter().any(|other| {
+            !is_over(other) && other.part_key == row.part_key && other.notice_id == row.notice_id
+        });
+        if !is_still_held {
+            tell_it_is_over(pool, row, now).await?;
+        }
+    }
+    Ok(closed)
+}
+
+/// `tellItIsOver`: the closing notice of the last opening this recipient was sent of the part,
+/// unless one was written since.
+async fn tell_it_is_over(
+    pool: &PgPool,
+    row: &Delivery,
+    now: DateTime<Utc>,
+) -> Result<(), sqlx::Error> {
+    let closing = closing_event_of(&row.event);
+    let last_told = sqlx::query(
+        r#"SELECT "createdAt", "dedupeKey", "facts" FROM "OpenStackProjectNoticeDelivery"
+           WHERE "openStackProjectNoticeId" = $1 AND "partKey" = $2 AND "event" = $3
+             AND "status" = 'Sent' AND "deletedAt" IS NULL
+           ORDER BY "createdAt" DESC, "_id" ASC
+           LIMIT 1"#,
+    )
+    .bind(row.notice_id)
+    .bind(&row.part_key)
+    .bind(&row.event)
+    .fetch_optional(pool)
+    .await?;
+    let Some(last_told) = last_told else {
+        return Ok(());
+    };
+    let Some(told_at) = last_told.try_get::<Option<DateTime<Utc>>, _>("createdAt")? else {
+        return Ok(());
+    };
+    let last_closing: Option<Option<DateTime<Utc>>> = sqlx::query_scalar(
+        r#"SELECT "createdAt" FROM "OpenStackProjectNoticeDelivery"
+           WHERE "openStackProjectNoticeId" = $1 AND "partKey" = $2 AND "event" = $3
+             AND "deletedAt" IS NULL
+           ORDER BY "createdAt" DESC, "_id" ASC
+           LIMIT 1"#,
+    )
+    .bind(row.notice_id)
+    .bind(&row.part_key)
+    .bind(closing)
+    .fetch_optional(pool)
+    .await?;
+    if last_closing
+        .flatten()
+        .is_some_and(|closed_at| closed_at.timestamp_millis() >= told_at.timestamp_millis())
+    {
+        return Ok(());
+    }
+    let dedupe_key = last_told
+        .try_get::<Option<String>, _>("dedupeKey")?
+        .unwrap_or_default();
+    let mut facts = match last_told.try_get::<Option<Value>, _>("facts")? {
+        Some(Value::Object(facts)) => facts,
+        _ => Map::new(),
+    };
+    facts.insert("event".to_string(), json!(closing));
+    facts.insert("occurredAt".to_string(), json!(iso(now)));
+    record_if_new(
+        pool,
+        &[DeliveryToRecord {
+            project_id: row.project_id,
+            open_stack_cloud_id: row.cloud_id,
+            open_stack_project_notice_id: row.notice_id.to_string(),
+            open_stack_project_id: row.open_stack_project_id.clone(),
+            event: closing.to_string(),
+            dedupe_key: format!("{dedupe_key}:closed"),
+            part_key: row.part_key.clone(),
+            incident_id: row.incident_id,
+            scheduled_maintenance_id: row.scheduled_maintenance_id,
+            facts: Value::Object(facts),
+        }],
+    )
+    .await
+    .map(|_| ())
+}
+
+// ------------------------------------------------------------------------------------------
+// What was lost, and what is due
+// ------------------------------------------------------------------------------------------
+
+/// What a write of a delivery sets; what it leaves unset stays as it is.
+#[derive(Debug, Clone, Default)]
+struct DeliveryUpdate {
+    status: Option<&'static str>,
+    status_message: Option<String>,
+    sent_at: Option<DateTime<Utc>>,
+    next_attempt_at: Option<DateTime<Utc>>,
+    closed_at: Option<DateTime<Utc>>,
+    status_page_announcement_id: Option<Uuid>,
+}
+
+impl DeliveryUpdate {
+    fn status(status: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            status: Some(status),
+            status_message: Some(message.into()),
+            ..Self::default()
+        }
+    }
+}
+
+/// A delivery written, as the service writes it: its version and `updatedAt` too.
+async fn update_delivery(
+    pool: &PgPool,
+    id: Uuid,
+    update: DeliveryUpdate,
+) -> Result<u64, sqlx::Error> {
+    Ok(sqlx::query(
+        r#"UPDATE "OpenStackProjectNoticeDelivery" SET
+               "status" = COALESCE($2, "status"),
+               "statusMessage" = CASE WHEN $3 THEN $4 ELSE "statusMessage" END,
+               "sentAt" = COALESCE($5, "sentAt"),
+               "nextAttemptAt" = COALESCE($6, "nextAttemptAt"),
+               "closedAt" = COALESCE($7, "closedAt"),
+               "statusPageAnnouncementId" = COALESCE($8, "statusPageAnnouncementId"),
+               "updatedAt" = NOW(),
+               "version" = "version" + 1
+           WHERE "_id" = $1"#,
+    )
+    .bind(id)
+    .bind(update.status)
+    .bind(update.status_message.is_some())
+    .bind(update.status_message)
+    .bind(update.sent_at)
+    .bind(update.next_attempt_at)
+    .bind(update.closed_at)
+    .bind(update.status_page_announcement_id)
+    .execute(pool)
+    .await?
+    .rows_affected())
+}
+
+/// `giveUpOnLostSends`: a row taken longer ago than a send can take lost its worker.
+async fn give_up_on_lost_sends(
+    pool: &PgPool,
+    now: fn() -> DateTime<Utc>,
+) -> Result<u64, sqlx::Error> {
+    let lost: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "OpenStackProjectNoticeDelivery"
+           WHERE "status" = 'Sending' AND "updatedAt" < $1 AND "deletedAt" IS NULL
+           ORDER BY "createdAt" DESC, "_id" ASC
+           LIMIT $2"#,
+    )
+    .bind(now() - ChronoDuration::minutes(SENDING_FOR_TOO_LONG_MINUTES))
+    .bind(NOTICES_PER_RUN)
+    .fetch_all(pool)
+    .await?;
+    let mut given_up = 0;
+    for id in lost {
+        given_up += update_delivery(pool, id, DeliveryUpdate::status("Failed", LOST_SEND)).await?;
+    }
+    Ok(given_up)
+}
+
+/// `sendWhatIsDue`: the oldest waiting first, ten recipients at once, each recipient's in order.
+/// What it sent, and what it did not.
+async fn send_what_is_due(
+    deps: &ExecutorDeps,
+    now: fn() -> DateTime<Utc>,
+) -> Result<(u64, u64), sqlx::Error> {
+    let at = now();
+    let waiting: Vec<Delivery> = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"SELECT {DELIVERY_COLUMNS} FROM "OpenStackProjectNoticeDelivery"
+           WHERE "status" = 'Pending' AND "deletedAt" IS NULL
+           ORDER BY "createdAt" ASC, "_id" ASC
+           LIMIT $1"#
+    )))
+    .bind(NOTICES_PER_RUN)
+    .fetch_all(&deps.pool)
+    .await?
+    .iter()
+    .map(delivery_of)
+    .collect::<Result<_, _>>()?;
+    let mut lanes: Vec<(Uuid, Vec<Delivery>)> = Vec::new();
+    for row in waiting {
+        if row.next_attempt_at.is_some_and(|next| next > at) {
+            continue;
+        }
+        match lanes
+            .iter_mut()
+            .find(|(notice, _)| *notice == row.notice_id)
+        {
+            Some((_, lane)) => lane.push(row),
+            None => lanes.push((row.notice_id, vec![row])),
+        }
+    }
+    let outcomes: Vec<Vec<bool>> = futures::stream::iter(lanes)
+        .map(|(_, lane)| async move {
+            let mut sent = Vec::new();
+            for row in lane {
+                match send_one(deps, &row, now).await {
+                    Ok(Some(was_sent)) => sent.push(was_sent),
+                    Ok(None) => {}
+                    Err(error) => {
+                        tracing::error!("Could not send an OpenStack project notice: {error}");
+                    }
+                }
+            }
+            sent
+        })
+        .buffer_unordered(NOTICES_AT_ONCE)
+        .collect()
+        .await;
+    let sent = outcomes.iter().flatten().filter(|sent| **sent).count() as u64;
+    let not_sent = outcomes.iter().flatten().filter(|sent| !**sent).count() as u64;
+    Ok((sent, not_sent))
+}
+
+fn table(name: &'static str) -> Result<&'static PgTableDescriptor, DbError> {
+    find_table(name).ok_or_else(|| DbError::NotFound(name.to_string()))
+}
+
+/// The notice a delivery is of, as the service reads it: its webhook's address decrypted.
+async fn read_notice(deps: &ExecutorDeps, id: Uuid) -> Result<Option<PgRow>, DbError> {
+    let select: Map<String, Value> = [
+        "_id",
+        "openStackProjectId",
+        "email",
+        "webhookUrl",
+        "statusPageId",
+        "statusPageRows",
+        "isEnabled",
+        "previewedRecipient",
+        "previewSeenAt",
+    ]
+    .iter()
+    .map(|column| ((*column).to_string(), json!(true)))
+    .collect();
+    deps.service
+        .find_one_by_id(
+            table("OpenStackProjectNotice")?,
+            id,
+            Some(&select),
+            &InteractionProps::root(),
+        )
+        .await
+}
+
+/// `getWhyNotToSend`: why this must not go out now, or none. Asked after the row is taken, right
+/// before it is sent.
+async fn why_not_to_send(
+    pool: &PgPool,
+    row: &Delivery,
+    notice: Option<&PgRow>,
+) -> Result<Option<&'static str>, sqlx::Error> {
+    let Some(notice) = notice else {
+        return Ok(Some("The notice was deleted before this went out."));
+    };
+    if !is_notice_armed(&recipient_of(notice)) {
+        return Ok(Some(
+            "The notice was turned off or its recipient changed before this went out.",
+        ));
+    }
+    let existing = existing_projects(
+        pool,
+        row.project_id,
+        row.cloud_id,
+        std::slice::from_ref(&row.open_stack_project_id),
+    )
+    .await?;
+    if !existing.contains(&row.open_stack_project_id) {
+        return Ok(Some("The project is no longer in this cloud."));
+    }
+    if !OPENING_EVENTS.contains(&row.event.as_str()) {
+        return Ok(None);
+    }
+    if row.closed_at.is_some() {
+        return Ok(Some("It was over before this went out."));
+    }
+    let earlier: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "OpenStackProjectNoticeDelivery"
+           WHERE "openStackProjectNoticeId" = $1 AND "partKey" = $2 AND "event" = $3
+             AND "closedAt" IS NULL AND "status" = ANY($4) AND "_id" <> $5
+             AND "deletedAt" IS NULL
+           LIMIT 1"#,
+    )
+    .bind(row.notice_id)
+    .bind(&row.part_key)
+    .bind(&row.event)
+    .bind(vec!["Sending".to_string(), "Sent".to_string()])
+    .bind(row.id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(earlier
+        .map(|_| "This recipient has already been told about this part, and that is not over yet."))
+}
+
+/// What a send came to (`OpenStackNoticeSendOutcome`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Outcome {
+    is_sent: bool,
+    /// Why not, for whoever reads the delivery.
+    message: Option<String>,
+    /// Whether nothing was accepted, so that trying again can't tell anyone twice.
+    can_try_again: bool,
+}
+
+impl Outcome {
+    const fn sent() -> Self {
+        Self {
+            is_sent: true,
+            message: None,
+            can_try_again: false,
+        }
+    }
+
+    fn not_sent(message: impl Into<String>, can_try_again: bool) -> Self {
+        Self {
+            is_sent: false,
+            message: Some(message.into()),
+            can_try_again,
+        }
+    }
+}
+
+/// `substring(0, n)`, in UTF-16 units as JavaScript counts them.
+fn cut_to(text: &str, units: usize) -> Option<String> {
+    let all: Vec<u16> = text.encode_utf16().collect();
+    (all.len() > units).then(|| String::from_utf16_lossy(&all[..units]))
+}
+
+/// `sendOne`: one delivery taken, asked again, sent, and what came of it kept. `None` when
+/// another worker had it; else whether it was sent.
+async fn send_one(
+    deps: &ExecutorDeps,
+    row: &Delivery,
+    now: fn() -> DateTime<Utc>,
+) -> Result<Option<bool>, String> {
+    let pool = &deps.pool;
+    let say = |error: &dyn std::fmt::Display| error.to_string();
+    // `claimForSending`: taken by one worker alone.
+    let claimed: Option<Uuid> = sqlx::query_scalar(
+        r#"UPDATE "OpenStackProjectNoticeDelivery"
+           SET "status" = 'Sending', "attempts" = "attempts" + 1, "updatedAt" = now()
+           WHERE "_id" = $1 AND "status" = 'Pending'
+           RETURNING "_id""#,
+    )
+    .bind(row.id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| say(&error))?;
+    if claimed.is_none() {
+        return Ok(None);
+    }
+    let notice = read_notice(deps, row.notice_id)
+        .await
+        .map_err(|error| say(&error))?;
+    if let Some(why_not) = why_not_to_send(pool, row, notice.as_ref())
+        .await
+        .map_err(|error| say(&error))?
+    {
+        update_delivery(pool, row.id, DeliveryUpdate::status("Skipped", why_not))
+            .await
+            .map_err(|error| say(&error))?;
+        return Ok(Some(false));
+    }
+    let Some(notice) = notice else {
+        return Ok(Some(false));
+    };
+    let message = write_notice(&row.facts);
+    let outcome = deliver(deps, row, &notice, &message, now).await;
+    if outcome.is_sent {
+        let update = DeliveryUpdate {
+            status: Some("Sent"),
+            sent_at: Some(now()),
+            ..DeliveryUpdate::default()
+        };
+        update_delivery(pool, row.id, update)
+            .await
+            .map_err(|error| say(&error))?;
+        return Ok(Some(true));
+    }
+    let attempts = row.attempts + 1;
+    let will_try_again = outcome.can_try_again && attempts < NOTICE_ATTEMPTS;
+    let said = outcome
+        .message
+        .unwrap_or_else(|| "It could not be sent.".to_string());
+    let said = cut_to(&said, STATUS_MESSAGE_LENGTH).unwrap_or(said);
+    let update = DeliveryUpdate {
+        next_attempt_at: will_try_again
+            .then(|| now() + ChronoDuration::minutes(RETRY_AFTER_MINUTES)),
+        ..DeliveryUpdate::status(if will_try_again { "Pending" } else { "Failed" }, said)
+    };
+    update_delivery(pool, row.id, update)
+        .await
+        .map_err(|error| say(&error))?;
+    Ok(Some(false))
+}
+
+fn text_of<'a>(row: &'a PgRow, column: &str) -> Option<&'a str> {
+    row.get(column)
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+}
+
+/// `deliver`: to a project's status page, an email address or a webhook.
+async fn deliver(
+    deps: &ExecutorDeps,
+    row: &Delivery,
+    notice: &PgRow,
+    message: &NoticeMessage,
+    now: fn() -> DateTime<Utc>,
+) -> Outcome {
+    if let Some(status_page_id) = text_of(notice, "statusPageId") {
+        return match tell_status_page(deps, row, notice, status_page_id, message, now).await {
+            Ok(()) => Outcome::sent(),
+            // Part of it may be on the page, and nothing is said twice.
+            Err(error) => Outcome::not_sent(error, false),
+        };
+    }
+    match text_of(notice, "email") {
+        Some(email) => send_email(deps, row, email, message).await,
+        None => {
+            send_webhook(
+                deps,
+                row,
+                text_of(notice, "webhookUrl").unwrap_or(""),
+                message,
+            )
+            .await
+        }
+    }
+}
+
+/// `sendEmail`: the notice as a simple message, its subject exactly as it is: what a name holds
+/// is not template syntax.
+async fn send_email(
+    deps: &ExecutorDeps,
+    row: &Delivery,
+    email: &str,
+    message: &NoticeMessage,
+) -> Outcome {
+    let mut vars = Map::new();
+    vars.insert("subject".to_string(), json!(message.subject));
+    vars.insert(
+        "message".to_string(),
+        json!(render_email_markdown(&message.markdown)),
+    );
+    let outgoing = OutgoingEmail {
+        to_email: email.to_string(),
+        envelope: EmailEnvelope {
+            subject: message.subject.clone(),
+            is_subject_literal: true,
+            template_type: Some("SimpleMessage.hbs".to_string()),
+            vars,
+            ..EmailEnvelope::default()
+        },
+        ..OutgoingEmail::default()
+    };
+    let mut options = EmailSendOptions {
+        project_id: Some(row.project_id.to_string()),
+        timeout: Some(EMAIL_TIMEOUT),
+        ..EmailSendOptions::default()
+    };
+    options.about.incident_id = row.incident_id.map(|id| id.to_string());
+    options.about.scheduled_maintenance_id = row.scheduled_maintenance_id.map(|id| id.to_string());
+    let mail = deps.effective_mail_service();
+    // The send goes on past the wait, as a request's goes on on the server.
+    let sending = tokio::spawn(async move {
+        mail.send(&outgoing, &options).await.map_err(|error| {
+            error
+                .exception_code()
+                .map_or(500, ou_wire::ExceptionCode::http_status)
+        })
+    });
+    match tokio::time::timeout(EMAIL_TIMEOUT, sending).await {
+        Ok(Ok(Ok(()))) => Outcome::sent(),
+        // The mail service answered that it did not take it: nothing went, so it is tried again.
+        Ok(Ok(Err(status))) => Outcome::not_sent(
+            format!("The mail service would not take it: {status}."),
+            true,
+        ),
+        // Whether the mail service took it isn't known, so it isn't sent again.
+        Ok(Err(error)) => Outcome::not_sent(error.to_string(), false),
+        Err(_) => Outcome::not_sent(
+            format!(
+                "Request failed to /api/notification/email/send: timeout of {}ms exceeded.",
+                EMAIL_TIMEOUT.as_millis()
+            ),
+            false,
+        ),
+    }
+}
+
+/// Whether a master admin blocked the project's notifications (`BlockedProjectNotifications.isBlocked`):
+/// false when it cannot be told.
+async fn is_project_blocked(pool: &PgPool, project_id: Uuid) -> bool {
+    match sqlx::query_scalar::<_, Option<bool>>(
+        r#"SELECT "isBlocked" FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+    {
+        Ok(blocked) => blocked.flatten() == Some(true),
+        Err(_) => {
+            tracing::error!(
+                "Could not tell whether project {project_id} is blocked; its notifications are sent as usual."
+            );
+            false
+        }
+    }
+}
+
+/// `SafeWebhookRequest.resolveTarget`: the address checked, and the addresses it may be dialed
+/// at; or why it may not be. An operator wrote this webhook, as a project's own webhook is, so
+/// their own network is theirs to name where the instance allows it.
+async fn resolve_target(policy: &SsrfPolicy, raw_url: &str) -> Result<(Url, Vec<IpAddr>), String> {
+    let invalid = || {
+        format!("{WEBHOOK_LABEL} is not a valid URL. Use the full address, such as https://example.com.")
+    };
+    let parsed = Url::parse(raw_url.trim()).map_err(|_| invalid())?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(format!("{WEBHOOK_LABEL} must use http or https protocol."));
+    }
+    let port = parsed.port_or_known_default().unwrap_or(443);
+    let (literal_tier, ips) = match parsed.host() {
+        None => return Err(format!("{WEBHOOK_LABEL} must include a host.")),
+        Some(Host::Ipv4(ip)) => (Some(classify_ip(IpAddr::V4(ip))), vec![IpAddr::V4(ip)]),
+        Some(Host::Ipv6(ip)) => (Some(classify_ip(IpAddr::V6(ip))), vec![IpAddr::V6(ip)]),
+        Some(Host::Domain(domain)) if is_forbidden_hostname(domain) => {
+            (Some(AddressTier::Forbidden), Vec::new())
+        }
+        Some(Host::Domain(domain))
+            if !policy.allow_private_networks
+                && !policy
+                    .allowlist
+                    .iter()
+                    .any(|entry| entry.matches_host(domain))
+                && is_private_hostname(domain) =>
+        {
+            (Some(AddressTier::Private), Vec::new())
+        }
+        Some(Host::Domain(domain)) => {
+            let mut ips: Vec<IpAddr> = Vec::new();
+            if let Ok(addresses) = tokio::net::lookup_host((domain, port)).await {
+                for address in addresses {
+                    if !ips.contains(&address.ip()) {
+                        ips.push(address.ip());
+                    }
+                }
+            }
+            (None, ips)
+        }
+    };
+    match policy.validate_url_and_ips(parsed.as_str(), &ips) {
+        Ok(url) => Ok((url, ips)),
+        Err(SsrfError::InvalidUrl(_)) => Err(invalid()),
+        Err(SsrfError::DisallowedProtocol(_)) => {
+            Err(format!("{WEBHOOK_LABEL} must use http or https protocol."))
+        }
+        // An address typed as it is says what it is; one a name resolved to says nothing of
+        // what DNS answered.
+        Err(SsrfError::Blocked(_)) if literal_tier == Some(AddressTier::Private) => Err(format!(
+            "{WEBHOOK_LABEL} points to a private network address and is not allowed.{WEBHOOK_PRIVATE_NETWORK_HINT}"
+        )),
+        Err(SsrfError::Blocked(_)) if literal_tier.is_some() => Err(format!(
+            "{WEBHOOK_LABEL} points to a private, loopback, or link-local address and is not allowed."
+        )),
+        Err(_) => Err(format!("{WEBHOOK_LABEL} could not be reached.")),
+    }
+}
+
+/// What a request that failed says, in axios's words where it has them.
+fn request_error(error: &reqwest::Error, timeout: Duration) -> String {
+    if error.is_timeout() {
+        return format!("timeout of {}ms exceeded", timeout.as_millis());
+    }
+    let mut source: Option<&dyn std::error::Error> = std::error::Error::source(error);
+    let mut deepest = None;
+    while let Some(error) = source {
+        deepest = Some(error.to_string());
+        source = error.source();
+    }
+    deepest.unwrap_or_else(|| error.to_string())
+}
+
+/// `sendWebhook`: posted once, to the address checked and no other, with an id a receiver can
+/// act once by.
+async fn send_webhook(
+    deps: &ExecutorDeps,
+    row: &Delivery,
+    url: &str,
+    message: &NoticeMessage,
+) -> Outcome {
+    if is_project_blocked(&deps.pool, row.project_id).await {
+        return Outcome::not_sent(not_sent_reason("Webhook"), false);
+    }
+    let policy = ssrf_policy_from_webhook_env(
+        deps.env
+            .get_non_empty("ALLOW_PRIVATE_NETWORK_WEBHOOKS")
+            .as_deref(),
+        deps.env
+            .get_non_empty("PRIVATE_NETWORK_WEBHOOK_ALLOWLIST")
+            .as_deref(),
+    );
+    let (target, ips) = match resolve_target(&policy, url).await {
+        Ok(target) => target,
+        Err(said) => return Outcome::not_sent(said, false),
+    };
+    // A public host could otherwise send this server on to an internal address: no redirect is
+    // followed.
+    let mut builder = trusting_process_roots(reqwest::Client::builder())
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(WEBHOOK_TIMEOUT);
+    if let Some(Host::Domain(domain)) = target.host() {
+        builder = builder.dns_resolver(Arc::new(PinnedDnsResolver::new(domain, ips)));
+    }
+    let client = match builder.build() {
+        Ok(client) => client,
+        Err(error) => {
+            return Outcome::not_sent(
+                mask_webhook_address_in(&request_error(&error, WEBHOOK_TIMEOUT), url),
+                false,
+            )
+        }
+    };
+    let delivery_id = row.id.to_string();
+    let mut body = match &message.webhook {
+        Value::Object(body) => body.clone(),
+        _ => Map::new(),
+    };
+    body.insert("id".to_string(), json!(delivery_id));
+    let response = client
+        .post(target)
+        .header(reqwest::header::USER_AGENT, USER_AGENT)
+        .header("Idempotency-Key", &delivery_id)
+        .json(&Value::Object(body))
+        .send()
+        .await;
+    let mut response = match response {
+        Ok(response) => response,
+        // A timeout may have been read at the other end, so it isn't sent again; and an
+        // address is its credential.
+        Err(error) => {
+            return Outcome::not_sent(
+                mask_webhook_address_in(&request_error(&error, WEBHOOK_TIMEOUT), url),
+                false,
+            )
+        }
+    };
+    let status = response.status().as_u16();
+    if !response.status().is_success() {
+        return Outcome::not_sent(
+            format!("The webhook answered {status}."),
+            // Only an answer saying it wasn't taken: 429 and the 500s.
+            status == 429 || status >= 500,
+        );
+    }
+    // Only the status is read: an endless answer is a failure, unread.
+    let mut read = 0;
+    loop {
+        match response.chunk().await {
+            Ok(Some(chunk)) => {
+                read += chunk.len();
+                if read > WEBHOOK_MAX_RESPONSE_BYTES {
+                    return Outcome::not_sent(
+                        format!("maxContentLength size of {WEBHOOK_MAX_RESPONSE_BYTES} exceeded"),
+                        false,
+                    );
+                }
+            }
+            Ok(None) => return Outcome::sent(),
+            Err(error) => {
+                return Outcome::not_sent(
+                    mask_webhook_address_in(&request_error(&error, WEBHOOK_TIMEOUT), url),
+                    false,
+                )
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------------------------------
+// A project's own status page
+// ------------------------------------------------------------------------------------------
+
+/// `OpenStackProjectPages.tell`: an opening announced on the project's own page, a closing
+/// ending what was announced, and the page's row for the part's service and region turned.
+async fn tell_status_page(
+    deps: &ExecutorDeps,
+    row: &Delivery,
+    notice: &PgRow,
+    status_page_id: &str,
+    message: &NoticeMessage,
+    now: fn() -> DateTime<Utc>,
+) -> Result<(), String> {
+    if matches!(
+        row.event.as_str(),
+        "Incident Resolved" | "Maintenance Ended"
+    ) {
+        end_what_was_announced(deps, row, now).await?;
+    } else {
+        announce(deps, row, status_page_id, message, now).await?;
+    }
+    refresh_row(deps, row, notice).await
+}
+
+/// `cut`: as long as an announcement's title holds.
+fn cut(text: &str) -> String {
+    cut_to(text, ANNOUNCEMENT_TITLE_LENGTH)
+        .map_or_else(|| text.to_string(), |cut| format!("{cut}..."))
+}
+
+/// `announce`: on this page alone, for whoever reads it and asked to hear of it.
+async fn announce(
+    deps: &ExecutorDeps,
+    row: &Delivery,
+    status_page_id: &str,
+    message: &NoticeMessage,
+    now: fn() -> DateTime<Utc>,
+) -> Result<(), String> {
+    let mut data = Map::new();
+    data.insert("projectId".to_string(), json!(row.project_id.to_string()));
+    data.insert("title".to_string(), json!(cut(&message.subject)));
+    data.insert("description".to_string(), json!(message.markdown));
+    data.insert("showAnnouncementAt".to_string(), json!(iso(now())));
+    data.insert(
+        "statusPages".to_string(),
+        json!([{ "_id": status_page_id }]),
+    );
+    data.insert(
+        "shouldStatusPageSubscribersBeNotified".to_string(),
+        json!(true),
+    );
+    let created = deps
+        .service
+        .create_with(
+            table("StatusPageAnnouncement").map_err(|error| error.to_string())?,
+            CreateBy::new(data, InteractionProps::root()),
+        )
+        .await
+        .map_err(|error| error.to_string())?;
+    if let Some(id) = created
+        .record
+        .get("_id")
+        .and_then(Value::as_str)
+        .and_then(|id| Uuid::parse_str(id).ok())
+    {
+        let update = DeliveryUpdate {
+            status_page_announcement_id: Some(id),
+            ..DeliveryUpdate::default()
+        };
+        update_delivery(&deps.pool, row.id, update)
+            .await
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+/// `endWhatWasAnnounced`: what told it began holds the announcement, and its key is this one's
+/// without what says this one is the closing.
+async fn end_what_was_announced(
+    deps: &ExecutorDeps,
+    row: &Delivery,
+    now: fn() -> DateTime<Utc>,
+) -> Result<(), String> {
+    let opening_key = row
+        .dedupe_key
+        .strip_suffix(":closed")
+        .unwrap_or(&row.dedupe_key);
+    let announcement: Option<Option<Uuid>> = sqlx::query_scalar(
+        r#"SELECT "statusPageAnnouncementId" FROM "OpenStackProjectNoticeDelivery"
+           WHERE "openStackProjectNoticeId" = $1 AND "dedupeKey" = $2 AND "deletedAt" IS NULL
+           ORDER BY "createdAt" DESC, "_id" ASC
+           LIMIT 1"#,
+    )
+    .bind(row.notice_id)
+    .bind(opening_key)
+    .fetch_optional(&deps.pool)
+    .await
+    .map_err(|error| error.to_string())?;
+    let Some(announcement) = announcement.flatten() else {
+        return Ok(());
+    };
+    let mut data = Map::new();
+    data.insert("endAnnouncementAt".to_string(), json!(iso(now())));
+    deps.service
+        .update_one_by_id(
+            table("StatusPageAnnouncement").map_err(|error| error.to_string())?,
+            announcement,
+            data,
+            None,
+            &InteractionProps::root(),
+        )
+        .await
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
+/// `readOpenStackProjectPageRows`: a notice's page rows, each a monitor of one service in one
+/// region: `(monitorId, service, regionName)`.
+fn page_rows(value: Option<&Value>) -> Vec<(String, String, Option<String>)> {
+    value
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|row| {
+            let monitor = row.get("monitorId")?.as_str()?;
+            let service = row
+                .get("service")?
+                .as_str()
+                .filter(|service| PAGE_SERVICES.contains(service))?;
+            let region = row
+                .get("regionName")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            Some((monitor.to_string(), service.to_string(), region))
+        })
+        .collect()
+}
+
+/// A fact as text, or none for none or empty (`value || null`).
+fn fact<'a>(facts: &'a Value, name: &str) -> Option<&'a str> {
+    facts
+        .get(name)
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+}
+
+/// `refreshRow`: a row reads red for as long as an incident still open reaches its service and
+/// region. Planned maintenance is announced, and leaves the row as it is: nothing has failed.
+async fn refresh_row(deps: &ExecutorDeps, row: &Delivery, notice: &PgRow) -> Result<(), String> {
+    if !matches!(row.event.as_str(), "Incident Opened" | "Incident Resolved") {
+        return Ok(());
+    }
+    let service = row.facts.get("service").and_then(Value::as_str);
+    let region = fact(&row.facts, "regionName");
+    let Some((monitor, row_service, row_region)) = page_rows(notice.get("statusPageRows"))
+        .into_iter()
+        .find(|(_, row_service, row_region)| {
+            Some(row_service.as_str()) == service
+                && row_region.as_deref().filter(|region| !region.is_empty()) == region
+        })
+    else {
+        // Nothing on the page for this: it was told, and has no row to turn.
+        return Ok(());
+    };
+    let is_red = row.event == "Incident Opened"
+        || is_still_reached(deps, notice, &row_service, row_region.as_deref()).await?;
+    set_row(deps, row.project_id, &monitor, is_red).await
+}
+
+/// `isStillReached`: whether an incident still open that this page was told of reaches the
+/// row's service and region.
+async fn is_still_reached(
+    deps: &ExecutorDeps,
+    notice: &PgRow,
+    service: &str,
+    region: Option<&str>,
+) -> Result<bool, String> {
+    let Some(notice_id) = text_of(notice, "_id").and_then(|id| Uuid::parse_str(id).ok()) else {
+        return Ok(false);
+    };
+    let open: Vec<Option<Value>> = sqlx::query_scalar(
+        r#"SELECT "facts" FROM "OpenStackProjectNoticeDelivery"
+           WHERE "openStackProjectNoticeId" = $1 AND "event" = 'Incident Opened'
+             AND "closedAt" IS NULL AND "status" = ANY($2) AND "deletedAt" IS NULL
+           ORDER BY "createdAt" DESC, "_id" ASC
+           LIMIT $3"#,
+    )
+    .bind(notice_id)
+    .bind(vec!["Sending".to_string(), "Sent".to_string()])
+    .bind(OPEN_ON_A_PAGE_READ)
+    .fetch_all(&deps.pool)
+    .await
+    .map_err(|error| error.to_string())?;
+    let region = region.filter(|region| !region.is_empty());
+    Ok(open.iter().flatten().any(|facts| {
+        facts.get("service").and_then(Value::as_str) == Some(service)
+            && fact(facts, "regionName") == region
+    }))
+}
+
+/// `setRow`: the row's monitor in the project's offline status, or back in its operational one.
+async fn set_row(
+    deps: &ExecutorDeps,
+    project_id: Uuid,
+    monitor: &str,
+    is_red: bool,
+) -> Result<(), String> {
+    let Ok(monitor_id) = Uuid::parse_str(monitor) else {
+        return Ok(());
+    };
+    let current: Option<Option<Uuid>> = sqlx::query_scalar(
+        r#"SELECT "currentMonitorStatusId" FROM "Monitor" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(monitor_id)
+    .fetch_optional(&deps.pool)
+    .await
+    .map_err(|error| error.to_string())?;
+    // Someone took this row off their page: nothing to turn.
+    let Some(current) = current else {
+        return Ok(());
+    };
+    let status: Option<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        r#"SELECT "_id" FROM "MonitorStatus"
+           WHERE "projectId" = $1 AND "{}" = TRUE AND "deletedAt" IS NULL
+           ORDER BY "createdAt" DESC, "_id" ASC
+           LIMIT 1"#,
+        if is_red {
+            "isOfflineState"
+        } else {
+            "isOperationalState"
+        }
+    )))
+    .bind(project_id)
+    .fetch_optional(&deps.pool)
+    .await
+    .map_err(|error| error.to_string())?;
+    let Some(status) = status.filter(|status| Some(*status) != current) else {
+        return Ok(());
+    };
+    let mut data = Map::new();
+    data.insert("projectId".to_string(), json!(project_id.to_string()));
+    data.insert("monitorId".to_string(), json!(monitor_id.to_string()));
+    data.insert("monitorStatusId".to_string(), json!(status.to_string()));
+    // The words both on the Status Timeline's View Cause (`StatusChangeNotes`).
+    data.insert(
+        "rootCause".to_string(),
+        json!(if is_red {
+            USES_AN_INCIDENT
+        } else {
+            USES_ARE_BACK
+        }),
+    );
+    deps.service
+        .create_with(
+            table("MonitorStatusTimeline").map_err(|error| error.to_string())?,
+            CreateBy::new(data, InteractionProps::root()),
+        )
+        .await
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_title_is_cut_where_its_column_ends() {
+        assert_eq!(cut("short"), "short");
+        assert_eq!(cut(&"x".repeat(95)), "x".repeat(95));
+        assert_eq!(cut(&"x".repeat(96)), format!("{}...", "x".repeat(95)));
+    }
+
+    #[test]
+    fn a_page_row_names_a_monitor_and_a_service_it_knows() {
+        let rows = page_rows(Some(&json!([
+            { "monitorId": "m1", "service": "Compute", "regionName": "RegionOne" },
+            { "monitorId": "m2", "service": "Nothing" },
+            { "service": "Compute" },
+            { "monitorId": "m3", "service": "Images", "regionName": 7 },
+        ])));
+        assert_eq!(
+            rows,
+            vec![
+                (
+                    "m1".to_string(),
+                    "Compute".to_string(),
+                    Some("RegionOne".to_string())
+                ),
+                ("m3".to_string(), "Images".to_string(), None),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_closing_answers_its_opening() {
+        assert_eq!(closing_event_of("Incident Opened"), "Incident Resolved");
+        assert_eq!(closing_event_of("Maintenance Planned"), "Maintenance Ended");
+    }
+}

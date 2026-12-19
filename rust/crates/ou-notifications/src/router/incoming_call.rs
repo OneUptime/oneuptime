@@ -1156,22 +1156,29 @@ fn xml_response(xml: String) -> Response {
 
 /// How the provider that sent an Incoming Call Policy webhook reads the
 /// policy's answer (Node's `getResponseContentType` and `generate*Response`
-/// of each call provider): TwiML, or the SIP voice gateway's steps.
+/// of each call provider): TwiML, the SIP voice gateway's steps, a Vonage
+/// NCCO, or Plivo XML.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IncomingCallAnswerFormat {
-    /// `<Response>` TwiML.
+    /// `<Response>` TwiML: Twilio's, and Telnyx's TeXML.
     Twiml,
     /// A JSON array of `say`, `dial` and `hangup` steps, which the SIP voice
     /// gateway runs on the call (`rust/crates/ou-sip-gateway/src/inbound.rs`),
     /// spoken in `language` when the policy names none.
     SipGatewayActions { language: String },
+    /// A Vonage NCCO (`application/json`): `talk` and `connect` actions, as Node's
+    /// `VonageCallProvider` wrote them.
+    VonageNcco,
+    /// Plivo XML (`text/xml`): `<Speak>`, `<Dial>` and `<Hangup/>`, spoken in `voice` when
+    /// the configuration names one, as Node's `PlivoCallProvider` wrote them.
+    PlivoXml { voice: Option<String> },
 }
 
 impl IncomingCallAnswerFormat {
-    /// The SIP voice gateway's steps when the call's provisioning is the
-    /// gateway's, or the request carries the gateway's signature (only the
-    /// gateway signs with `X-OneUptime-Signature`, and the request has been
-    /// verified before this is asked); TwiML otherwise.
+    /// The format of the provider the call's provisioning is on: the SIP voice gateway's
+    /// steps when it is the gateway's, or the request carries the gateway's signature (only
+    /// the gateway signs with `X-OneUptime-Signature`, and the request has been verified
+    /// before this is asked); a Vonage NCCO for Vonage, Plivo XML for Plivo; TwiML otherwise.
     pub fn of_request(
         provider_config: Option<&ProjectCallSmsConfigRecord>,
         headers: &HeaderMap,
@@ -1179,6 +1186,28 @@ impl IncomingCallAnswerFormat {
         let kind = provider_config
             .and_then(|c| c.provider_type.as_deref())
             .and_then(parse_telephony_provider_kind);
+        if kind == Some(TelephonyProviderKind::Vonage) {
+            return Self::VonageNcco;
+        }
+        if kind == Some(TelephonyProviderKind::Plivo) {
+            // `readPlivoConfig`: the configuration's `callVoice`, else the config's own voice.
+            let voice = provider_config.and_then(|c| {
+                c.provider_config
+                    .as_ref()
+                    .and_then(|cfg| cfg.get("callVoice"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .or_else(|| {
+                        c.twilio_call_voice
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|v| !v.is_empty())
+                    })
+                    .map(str::to_owned)
+            });
+            return Self::PlivoXml { voice };
+        }
         if kind != Some(TelephonyProviderKind::SipVoiceGateway)
             && header_str(headers, "x-oneuptime-signature").is_none()
         {
@@ -1207,6 +1236,15 @@ impl IncomingCallAnswerFormat {
             Self::SipGatewayActions { language: default } => sip_actions_response(
                 generate_hangup_sip_actions(message, sip_language(language, default)),
             ),
+            Self::VonageNcco => ncco_response(generate_hangup_ncco(
+                message,
+                sip_language(language, DEFAULT_PROVIDER_GREETING_LANGUAGE),
+            )),
+            Self::PlivoXml { voice } => xml_response(generate_hangup_plivo_xml(
+                message,
+                sip_language(language, DEFAULT_PROVIDER_GREETING_LANGUAGE),
+                voice.as_deref(),
+            )),
         }
     }
 
@@ -1239,8 +1277,277 @@ impl IncomingCallAnswerFormat {
                     sip_language(language, default),
                 ))
             }
+            Self::VonageNcco => ncco_response(generate_greeting_and_dial_ncco(
+                message,
+                to_phone_number,
+                from_phone_number,
+                timeout_seconds,
+                status_callback_url,
+                sip_language(language, DEFAULT_PROVIDER_GREETING_LANGUAGE),
+            )),
+            Self::PlivoXml { voice } => xml_response(generate_greeting_and_dial_plivo_xml(
+                message,
+                to_phone_number,
+                from_phone_number,
+                timeout_seconds,
+                status_callback_url,
+                sip_language(language, DEFAULT_PROVIDER_GREETING_LANGUAGE),
+                voice.as_deref(),
+            )),
         }
     }
+
+    /// Whether the numbers the provider names are digits without their `+` (Vonage's and
+    /// Plivo's), which Node gave back their `+` (`ensureLeadingPlus`).
+    fn names_numbers_without_plus(&self) -> bool {
+        matches!(self, Self::VonageNcco | Self::PlivoXml { .. })
+    }
+
+    /// How the dialled responder's call ended, as the provider reports it on the dial-status
+    /// route (Node's `parseDialStatusWebhook` of each provider); `None` for TwiML and the SIP
+    /// voice gateway, which the route reads itself, and for a Vonage event of a call still on
+    /// its way (`started`, `ringing`), which ends nothing.
+    fn dial_result(
+        &self,
+        body: &[u8],
+        params: &BTreeMap<String, Vec<String>>,
+    ) -> Option<ProviderDialResult> {
+        match self {
+            Self::VonageNcco => vonage_dial_result(body, params),
+            Self::PlivoXml { .. } => Some(plivo_dial_result(params)),
+            Self::Twiml | Self::SipGatewayActions { .. } => None,
+        }
+    }
+}
+
+/// The greeting language Vonage and Plivo speak in when the policy names none
+/// (`getGreetingLanguage`).
+const DEFAULT_PROVIDER_GREETING_LANGUAGE: &str = "en-US";
+
+/// How a dialled responder's call ended, as Vonage or Plivo reported it (`DialStatusData`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderDialResult {
+    /// `completed`, `busy`, `no-answer`, `canceled` or `failed`.
+    pub status: &'static str,
+    /// Whether the caller hung up while the responder's phone rang.
+    pub caller_hung_up: bool,
+    /// How long the dialled call lasted, when the provider said.
+    pub duration_secs: Option<i32>,
+}
+
+/// A number field of a provider's report, as `Number(raw)` reads it: a JSON number, or text
+/// that is one.
+fn reported_seconds(value: Option<&Value>) -> Option<i32> {
+    let seconds = match value? {
+        Value::Number(number) => number.as_f64(),
+        Value::String(text) => text.trim().parse::<f64>().ok(),
+        _ => None,
+    }?;
+    seconds.is_finite().then(|| {
+        seconds
+            .trunc()
+            .clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32
+    })
+}
+
+/// A Vonage event of the dialled leg, as Node's `VonageCallProvider.parseDialStatusWebhook`
+/// read it: `completed` or `answered` answered it, `busy`, `timeout` or `unanswered` did not,
+/// `cancelled` is the caller hanging up, anything else failed. An event of a call still on its
+/// way (`started`, `ringing`) is no result: Vonage posts every state of the leg to its
+/// `eventUrl`, and only the ones that end it move the policy on.
+pub fn vonage_dial_result(
+    body: &[u8],
+    params: &BTreeMap<String, Vec<String>>,
+) -> Option<ProviderDialResult> {
+    let json: Option<Value> = serde_json::from_slice::<Value>(body)
+        .ok()
+        .filter(Value::is_object);
+    let field = |name: &str| -> Option<Value> {
+        json.as_ref()
+            .and_then(|payload| payload.get(name).cloned())
+            .or_else(|| first_param(params, &[name]).map(|v| Value::String(v.to_owned())))
+    };
+    let raw = field("status")
+        .and_then(|status| status.as_str().map(str::to_owned))
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let status = match raw.as_str() {
+        "started" | "ringing" => return None,
+        "completed" | "answered" => "completed",
+        "busy" => "busy",
+        "timeout" | "unanswered" => "no-answer",
+        "cancelled" | "canceled" => "canceled",
+        _ => "failed",
+    };
+    Some(ProviderDialResult {
+        status,
+        caller_hung_up: matches!(raw.as_str(), "cancelled" | "canceled"),
+        duration_secs: reported_seconds(field("duration").as_ref()),
+    })
+}
+
+/// Plivo's `<Dial action>` report, as Node's `PlivoCallProvider.parseDialStatusWebhook` read
+/// it: `DialStatus` (else `CallStatus`) `completed` or `answered` answered it, `busy`,
+/// `no-answer` or `timeout` did not, `cancel` is the caller hanging up, anything else failed;
+/// the caller hung up when the call is over (`CallStatus` `completed`) and the responder did not
+/// answer.
+pub fn plivo_dial_result(params: &BTreeMap<String, Vec<String>>) -> ProviderDialResult {
+    let lower = |keys: &[&str]| -> String {
+        first_param(params, keys)
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+    };
+    let raw = lower(&["DialStatus", "CallStatus"]);
+    let call_status = lower(&["CallStatus"]);
+    let status = match raw.as_str() {
+        "completed" | "answered" => "completed",
+        "busy" => "busy",
+        "no-answer" | "timeout" => "no-answer",
+        "cancel" | "canceled" => "canceled",
+        _ => "failed",
+    };
+    let duration = first_param(params, &["DialBLegDuration"])
+        .or_else(|| first_param(params, &["Duration"]))
+        .map(|text| Value::String(text.to_owned()));
+    ProviderDialResult {
+        status,
+        caller_hung_up: call_status == "completed" && status != "completed",
+        duration_secs: reported_seconds(duration.as_ref()),
+    }
+}
+
+/// A number with its `+`, as Node gave it to Vonage's and Plivo's (`ensureLeadingPlus`).
+fn with_leading_plus(phone: &str) -> String {
+    let trimmed = phone.trim();
+    if trimmed.is_empty() || trimmed.starts_with('+') {
+        trimmed.to_owned()
+    } else {
+        format!("+{trimmed}")
+    }
+}
+
+/// A number without its `+`, as Vonage takes it (`stripLeadingPlus`).
+fn without_leading_plus(phone: &str) -> &str {
+    let trimmed = phone.trim();
+    trimmed.strip_prefix('+').unwrap_or(trimmed)
+}
+
+/// Whether `phone` is digits alone, as Vonage and Plivo name a number.
+fn is_bare_digits(phone: &str) -> bool {
+    !phone.is_empty() && phone.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Vonage's hangup (`VonageCallProvider.generateHangupResponse`): a `talk` of `message` in
+/// `language` when there is one, else an empty NCCO, which ends the call.
+pub fn generate_hangup_ncco(message: Option<&str>, language: &str) -> String {
+    match message.filter(|m| !m.is_empty()) {
+        Some(text) => json!([{"action": "talk", "text": text, "language": language}]).to_string(),
+        None => "[]".to_owned(),
+    }
+}
+
+/// Vonage's greeting and dial (`generateEscalationResponse`): a `talk` of `message`, then a
+/// `connect` to `to_phone_number` from `from_phone_number` (each without its `+`), whose events
+/// are posted to `status_callback_url`.
+pub fn generate_greeting_and_dial_ncco(
+    message: &str,
+    to_phone_number: &str,
+    from_phone_number: &str,
+    timeout_seconds: i32,
+    status_callback_url: &str,
+    language: &str,
+) -> String {
+    json!([
+        {"action": "talk", "text": message, "language": language},
+        {
+            "action": "connect",
+            "from": without_leading_plus(from_phone_number),
+            "timeout": timeout_seconds,
+            "eventUrl": [status_callback_url],
+            "eventMethod": "POST",
+            "endpoint": [{"type": "phone", "number": without_leading_plus(to_phone_number)}],
+        },
+    ])
+    .to_string()
+}
+
+fn ncco_response(ncco: String) -> Response {
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "application/json")],
+        ncco,
+    )
+        .into_response()
+}
+
+/// `text` as Plivo XML holds it, in an element or an attribute (`escapePlivoXml`).
+fn push_plivo_xml(out: &mut String, text: &str) {
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            other => out.push(other),
+        }
+    }
+}
+
+/// A `<Speak>` of `message` in `language`, in `voice` when there is one (`renderSpeak`).
+fn push_plivo_speak(out: &mut String, message: &str, language: &str, voice: Option<&str>) {
+    out.push_str("<Speak");
+    if let Some(voice) = voice {
+        out.push_str(" voice=\"");
+        push_plivo_xml(out, voice);
+        out.push('"');
+    }
+    out.push_str(" language=\"");
+    push_plivo_xml(out, language);
+    out.push_str("\">");
+    push_plivo_xml(out, message);
+    out.push_str("</Speak>");
+}
+
+/// Plivo's hangup (`PlivoCallProvider.generateHangupResponse`): `<Hangup/>`, after a
+/// `<Speak>` of `message` when there is one.
+pub fn generate_hangup_plivo_xml(
+    message: Option<&str>,
+    language: &str,
+    voice: Option<&str>,
+) -> String {
+    let mut inside = String::new();
+    if let Some(text) = message.filter(|m| !m.is_empty()) {
+        push_plivo_speak(&mut inside, text, language, voice);
+    }
+    inside.push_str("<Hangup/>");
+    format!("{XML_DECLARATION}<Response>{inside}</Response>")
+}
+
+/// Plivo's greeting and dial (`generateEscalationResponse`): a `<Speak>` of `message`, then a
+/// `<Dial>` of `to_phone_number`, whose outcome Plivo posts to `status_callback_url`.
+pub fn generate_greeting_and_dial_plivo_xml(
+    message: &str,
+    to_phone_number: &str,
+    from_phone_number: &str,
+    timeout_seconds: i32,
+    status_callback_url: &str,
+    language: &str,
+    voice: Option<&str>,
+) -> String {
+    let mut inside = String::new();
+    push_plivo_speak(&mut inside, message, language, voice);
+    inside.push_str("<Dial timeout=\"");
+    inside.push_str(&timeout_seconds.to_string());
+    inside.push_str("\" callerId=\"");
+    push_plivo_xml(&mut inside, from_phone_number);
+    inside.push_str("\" action=\"");
+    push_plivo_xml(&mut inside, status_callback_url);
+    inside.push_str("\" method=\"POST\"><Number>");
+    push_plivo_xml(&mut inside, to_phone_number);
+    inside.push_str("</Number></Dial>");
+    format!("{XML_DECLARATION}<Response>{inside}</Response>")
 }
 
 /// `getGreetingLanguage`: the policy's greeting language, else the default.
@@ -1377,7 +1684,14 @@ pub fn extract_incoming_call_fields(
         caller_phone: first_param(params, &["From", "Caller", "from"]).map(str::to_owned),
         provider_call_id: first_param(
             params,
-            &["CallSid", "callSid", "call_control_id", "CallUUID", "uuid"],
+            &[
+                "CallSid",
+                "callSid",
+                "call_control_id",
+                "CallUUID",
+                "ALegUUID",
+                "uuid",
+            ],
         )
         .map(str::to_owned),
         dial_call_status: first_param(
@@ -1697,7 +2011,15 @@ pub(crate) async fn handle_incoming_call_voice(
         return plain_status(StatusCode::BAD_REQUEST, "Configuration error");
     };
 
-    let (policy, config_id) = match store.find_policy_by_phone(called_phone).await {
+    // Vonage and Plivo name the number called by its digits alone, without the `+` it was
+    // bought and is kept with: the policy is found by either.
+    let mut routing_phone = called_phone.to_owned();
+    let mut found = store.find_policy_by_phone(called_phone).await;
+    if matches!(found, Ok(None)) && is_bare_digits(called_phone) {
+        routing_phone = with_leading_plus(called_phone);
+        found = store.find_policy_by_phone(&routing_phone).await;
+    }
+    let (policy, config_id) = match found {
         Ok(Some(found)) => found,
         Ok(None) => return plain_status(StatusCode::NOT_FOUND, "Policy not found"),
         Err(e) => {
@@ -1778,13 +2100,20 @@ pub(crate) async fn handle_incoming_call_voice(
         }
     }
     let answer = IncomingCallAnswerFormat::of_request(provider_config.as_ref(), &headers);
+    // The caller's number with its `+`, as Node logged Vonage's and Plivo's
+    // (`parseIncomingCallWebhook`).
+    let caller_phone = if answer.names_numbers_without_plus() && caller_phone != "unknown" {
+        with_leading_plus(&caller_phone)
+    } else {
+        caller_phone
+    };
 
     let call_log = match store
         .create_call_log(&NewIncomingCallLog {
             project_id: policy.project_id.clone(),
             incoming_call_policy_id: policy.id.clone(),
             caller_phone_number: caller_phone,
-            routing_phone_number: called_phone.to_owned(),
+            routing_phone_number: routing_phone.clone(),
             call_provider_call_id: provider_call_id,
         })
         .await
@@ -1894,7 +2223,7 @@ pub(crate) async fn handle_incoming_call_voice(
     let from_number = call_log
         .routing_phone_number
         .as_deref()
-        .unwrap_or(called_phone);
+        .unwrap_or(&routing_phone);
     let ring_seconds = incoming_call_ring_seconds(first_rule.escalate_after_seconds);
 
     answer.greeting_and_dial(
@@ -2083,32 +2412,29 @@ async fn handle_incoming_call_dial_status_inner(
         return answer.hangup(None, None);
     }
 
-    let fields = extract_incoming_call_fields(&body, &params);
-    let dial_call_status = fields
-        .dial_call_status
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let call_status = fields.call_status.unwrap_or_default().to_ascii_lowercase();
-    let dial_duration_secs = fields.dial_duration_secs.unwrap_or(0);
-
-    let is_answered = matches!(dial_call_status.as_str(), "completed" | "answered");
-    // The SIP voice gateway also says so outright (`callerHungUp`, as Node's
-    // SipVoiceGatewayIncomingCallProvider read it).
-    let gateway_says_caller_hung_up = answer != IncomingCallAnswerFormat::Twiml
-        && serde_json::from_slice::<Value>(&body)
-            .ok()
-            .and_then(|payload| payload.get("callerHungUp").and_then(Value::as_bool))
-            == Some(true);
-    let caller_hung_up = !is_answered
-        && (matches!(call_status.as_str(), "completed" | "canceled")
-            || gateway_says_caller_hung_up);
+    let result = match &answer {
+        // Vonage and Plivo report the dialled call in words of their own
+        // (`parseDialStatusWebhook`); a Vonage event of a call still ringing ends nothing.
+        IncomingCallAnswerFormat::VonageNcco | IncomingCallAnswerFormat::PlivoXml { .. } => {
+            match answer.dial_result(&body, &params) {
+                Some(result) => result,
+                None => return answer.hangup(None, None),
+            }
+        }
+        IncomingCallAnswerFormat::Twiml | IncomingCallAnswerFormat::SipGatewayActions { .. } => {
+            twilio_or_gateway_dial_result(&answer, &body, &params)
+        }
+    };
+    let dial_duration_secs = result.duration_secs.unwrap_or(0);
+    let is_answered = result.status == "completed";
+    let caller_hung_up = !is_answered && result.caller_hung_up;
 
     let attempt_status = if is_answered {
         "Connected"
     } else if caller_hung_up {
         "CallerHungUp"
     } else {
-        match dial_call_status.as_str() {
+        match result.status {
             "busy" => "Busy",
             "failed" => "Failed",
             _ => "NoAnswer",
@@ -2251,6 +2577,41 @@ async fn handle_incoming_call_dial_status_inner(
     answer.hangup(Some(no_answer_msg), policy.greeting_language.as_deref())
 }
 
+/// The dialled responder's call as Twilio (`DialCallStatus`, `CallStatus`) or the SIP voice
+/// gateway (`status`, `callerHungUp`) report it: answered when `completed` or `answered`; the
+/// caller hung up when the call is over (`completed`, `canceled`) without an answer, or the
+/// gateway says so outright (`callerHungUp`, as Node's SipVoiceGatewayIncomingCallProvider
+/// read it).
+fn twilio_or_gateway_dial_result(
+    answer: &IncomingCallAnswerFormat,
+    body: &[u8],
+    params: &BTreeMap<String, Vec<String>>,
+) -> ProviderDialResult {
+    let fields = extract_incoming_call_fields(body, params);
+    let dial_call_status = fields
+        .dial_call_status
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let call_status = fields.call_status.unwrap_or_default().to_ascii_lowercase();
+    let status = match dial_call_status.as_str() {
+        "completed" | "answered" => "completed",
+        "busy" => "busy",
+        "failed" => "failed",
+        _ => "no-answer",
+    };
+    let gateway_says_caller_hung_up = *answer != IncomingCallAnswerFormat::Twiml
+        && serde_json::from_slice::<Value>(body)
+            .ok()
+            .and_then(|payload| payload.get("callerHungUp").and_then(Value::as_bool))
+            == Some(true);
+    ProviderDialResult {
+        status,
+        caller_hung_up: matches!(call_status.as_str(), "completed" | "canceled")
+            || gateway_says_caller_hung_up,
+        duration_secs: fields.dial_duration_secs,
+    }
+}
+
 async fn dial_next_responder(
     answer: &IncomingCallAnswerFormat,
     store: &dyn IncomingCallStore,
@@ -2381,6 +2742,169 @@ mod tests {
         assert_eq!(sip_language(Some(" "), "en-US"), "en-US");
         assert_eq!(sip_language(Some("ja-JP"), "en-US"), "ja-JP");
         Ok(())
+    }
+
+    #[test]
+    fn vonage_is_answered_with_an_ncco_and_plivo_with_plivo_xml(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let none = HeaderMap::new();
+        let mut vonage = sip_gateway_config(None);
+        vonage.provider_type = Some("Vonage".to_owned());
+        let mut plivo = sip_gateway_config(Some(json!({"callVoice": " WOMAN "})));
+        plivo.provider_type = Some("Plivo".to_owned());
+        let mut plivo_of_the_config = sip_gateway_config(None);
+        plivo_of_the_config.provider_type = Some("Plivo".to_owned());
+        plivo_of_the_config.twilio_call_voice = Some("MAN".to_owned());
+        assert_eq!(
+            IncomingCallAnswerFormat::of_request(Some(&vonage), &none),
+            IncomingCallAnswerFormat::VonageNcco
+        );
+        assert_eq!(
+            IncomingCallAnswerFormat::of_request(Some(&plivo), &none),
+            IncomingCallAnswerFormat::PlivoXml {
+                voice: Some("WOMAN".to_owned())
+            }
+        );
+        assert_eq!(
+            IncomingCallAnswerFormat::of_request(Some(&plivo_of_the_config), &none),
+            IncomingCallAnswerFormat::PlivoXml {
+                voice: Some("MAN".to_owned())
+            }
+        );
+
+        // Node's VonageCallProvider, action for action.
+        let dial: Value = serde_json::from_str(&generate_greeting_and_dial_ncco(
+            "Connecting you to SRE.",
+            "+14155550101",
+            "+14155550100",
+            20,
+            "https://oneuptime.example/notification/incoming-call/dial-status/a/b",
+            "de-DE",
+        ))?;
+        assert_eq!(
+            dial,
+            json!([
+                {"action": "talk", "text": "Connecting you to SRE.", "language": "de-DE"},
+                {"action": "connect", "from": "14155550100", "timeout": 20,
+                 "eventUrl": ["https://oneuptime.example/notification/incoming-call/dial-status/a/b"],
+                 "eventMethod": "POST",
+                 "endpoint": [{"type": "phone", "number": "14155550101"}]},
+            ])
+        );
+        assert_eq!(generate_hangup_ncco(None, "en-US"), "[]");
+        assert_eq!(generate_hangup_ncco(Some(""), "en-US"), "[]");
+        let said: Value = serde_json::from_str(&generate_hangup_ncco(Some("All busy."), "fr-FR"))?;
+        assert_eq!(
+            said,
+            json!([{"action": "talk", "text": "All busy.", "language": "fr-FR"}])
+        );
+
+        // Node's PlivoCallProvider, character for character: `escapePlivoXml` everywhere.
+        assert_eq!(
+            generate_greeting_and_dial_plivo_xml(
+                "R&D's \"line\" <1>",
+                "+14155550101",
+                "+14155550100",
+                20,
+                "https://oneuptime.example/notification/incoming-call/dial-status/a/b?x=1&y=2",
+                "en-US",
+                Some("WOMAN"),
+            ),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response>\
+             <Speak voice=\"WOMAN\" language=\"en-US\">R&amp;D&apos;s &quot;line&quot; &lt;1&gt;</Speak>\
+             <Dial timeout=\"20\" callerId=\"+14155550100\" \
+             action=\"https://oneuptime.example/notification/incoming-call/dial-status/a/b?x=1&amp;y=2\" \
+             method=\"POST\"><Number>+14155550101</Number></Dial></Response>"
+        );
+        assert_eq!(
+            generate_hangup_plivo_xml(Some("All busy."), "ja-JP", None),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response>\
+             <Speak language=\"ja-JP\">All busy.</Speak><Hangup/></Response>"
+        );
+        assert_eq!(
+            generate_hangup_plivo_xml(None, "en-US", Some("WOMAN")),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Hangup/></Response>"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn vonage_and_plivo_reports_of_the_dialled_call_are_read_as_node_read_them() {
+        let vonage = |body: &str| vonage_dial_result(body.as_bytes(), &BTreeMap::new());
+        for (status, read, hung_up) in [
+            ("completed", "completed", false),
+            ("answered", "completed", false),
+            ("busy", "busy", false),
+            ("timeout", "no-answer", false),
+            ("unanswered", "no-answer", false),
+            ("cancelled", "canceled", true),
+            ("canceled", "canceled", true),
+            ("rejected", "failed", false),
+            ("failed", "failed", false),
+        ] {
+            let result = vonage(&format!(r#"{{"uuid":"leg","status":"{status}"}}"#));
+            assert_eq!(
+                result.map(|r| (r.status, r.caller_hung_up)),
+                Some((read, hung_up)),
+                "{status}"
+            );
+        }
+        // A call still on its way is no result.
+        assert_eq!(vonage(r#"{"status":"started"}"#), None);
+        assert_eq!(vonage(r#"{"status":" Ringing "}"#), None);
+        assert_eq!(
+            vonage(r#"{"status":"completed","duration":"42"}"#).and_then(|r| r.duration_secs),
+            Some(42)
+        );
+        assert_eq!(
+            vonage(r#"{"status":"completed","duration":7}"#).and_then(|r| r.duration_secs),
+            Some(7)
+        );
+
+        let plivo = |pairs: &[(&str, &str)]| {
+            plivo_dial_result(
+                &pairs
+                    .iter()
+                    .map(|(k, v)| ((*k).to_owned(), vec![(*v).to_owned()]))
+                    .collect(),
+            )
+        };
+        let answered = plivo(&[("DialStatus", "completed"), ("CallStatus", "completed")]);
+        assert_eq!(
+            (answered.status, answered.caller_hung_up),
+            ("completed", false)
+        );
+        let busy = plivo(&[("DialStatus", "busy"), ("CallStatus", "in-progress")]);
+        assert_eq!((busy.status, busy.caller_hung_up), ("busy", false));
+        let timeout = plivo(&[("DialStatus", "timeout")]);
+        assert_eq!(timeout.status, "no-answer");
+        // The caller gone before anybody answered.
+        let gone = plivo(&[
+            ("DialStatus", "no-answer"),
+            ("CallStatus", "completed"),
+            ("DialBLegDuration", "3"),
+            ("Duration", "9"),
+        ]);
+        assert_eq!(
+            (gone.status, gone.caller_hung_up, gone.duration_secs),
+            ("no-answer", true, Some(3))
+        );
+        // No DialStatus: CallStatus says it.
+        assert_eq!(plivo(&[("CallStatus", "cancel")]).status, "canceled");
+        assert_eq!(plivo(&[("Duration", "9")]).duration_secs, Some(9));
+        assert_eq!(plivo(&[]).status, "failed");
+    }
+
+    #[test]
+    fn numbers_get_and_lose_their_plus_as_node_s_providers_wrote_them() {
+        assert_eq!(with_leading_plus("14155550100"), "+14155550100");
+        assert_eq!(with_leading_plus(" +14155550100 "), "+14155550100");
+        assert_eq!(with_leading_plus(""), "");
+        assert_eq!(without_leading_plus("+14155550100"), "14155550100");
+        assert_eq!(without_leading_plus("14155550100"), "14155550100");
+        assert!(is_bare_digits("14155550100"));
+        assert!(!is_bare_digits("+14155550100"));
+        assert!(!is_bare_digits(""));
     }
 
     #[test]

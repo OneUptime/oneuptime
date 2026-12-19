@@ -661,8 +661,14 @@ test.describe("connecting Cursor", () => {
     await expect(
       providers.getByTestId("llm-connection-reading-note"),
     ).toHaveText("Still reading earlier usage");
-    // Read by the hour, which the list says over its rows.
-    await expect(providers).toContainText("Cursor every hour");
+    /*
+     * The list says over its rows when this server reads each account: a
+     * Cursor team's by the hour, as Node did, every other one every 15
+     * minutes (#15613 reads every provider of the catalog).
+     */
+    await expect(providers).toContainText(
+      "Read every 15 minutes, Cursor every hour.",
+    );
     await expect(
       page.getByTestId("llm-connection-tile-connected-cursor"),
     ).toBeVisible();
