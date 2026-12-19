@@ -89,16 +89,7 @@ fn install_kind_from_state(state: &AdminState) -> &'static str {
     if install_kind != ou_config::setup::InstallKind::Unknown {
         return crate::health_catalogue::install_kind_name(install_kind);
     }
-    let snap = state.config_snapshot();
-    if snap
-        .rows
-        .iter()
-        .any(|r| r.name == "KUBERNETES_SERVICE_HOST" && r.value.is_some())
-    {
-        "kubernetes"
-    } else {
-        "docker-compose"
-    }
+    "docker-compose"
 }
 
 fn parse_u64_json(v: &Value) -> u64 {
@@ -1333,14 +1324,8 @@ pub(crate) async fn handle_get_scheduled_jobs(State(state): State<AdminState>) -
 // ---------------------------------------------------------------------------
 
 pub(crate) async fn handle_get_visitor_addresses(State(state): State<AdminState>) -> Response {
-    let trusted_hops = state
-        .config_snapshot()
-        .rows
-        .iter()
-        .find(|r| r.name == "TRUST_PROXY_HOPS")
-        .and_then(|r| r.value.as_deref())
-        .and_then(|v| v.parse::<u32>().ok())
-        .unwrap_or(1);
+    // `TRUSTED_PROXY_HOPS`, as this server reads it.
+    let trusted_hops = state.health_settings().trusted_proxy_hops;
 
     // The addresses people sign in from are not counted by this release yet:
     // said as not checked, never as none that several people share.
@@ -1603,7 +1588,8 @@ pub(crate) async fn handle_post_network(
 
 async fn build_support_bundle(state: &AdminState) -> Value {
     let health = build_admin_health_summary(state).await;
-    let config = state.config_answer();
+    // What Settings > Configuration answers, but each setting's value in each role.
+    let config = state.config_snapshot().answer(&[]);
     let migrations = collect_migrations(state).await;
     let ch_capacity = collect_clickhouse_capacity(state).await;
     let ch_mutations = collect_clickhouse_mutations(state).await;
