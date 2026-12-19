@@ -74,7 +74,7 @@ Use-a para o que só uma pessoa pode verificar ou fazer: "Confirmar no painel do
 
 ### JavaScript
 
-Um trecho de JavaScript, executado em um sandbox `isolated-vm` em um [agente de runbook](/docs/runbooks/agents), não no Worker do OneUptime: em um dos seus, ou em um [Runner global](/docs/runbooks/agents#runners-globais) quando a etapa não escolhe nenhum.
+Um trecho de JavaScript, executado no sandbox de JavaScript de um [agente de runbook](/docs/runbooks/agents), não no Worker do OneUptime: em um dos seus, ou em um [Runner global](/docs/runbooks/agents#runners-globais) quando a etapa não escolhe nenhum.
 
 | Campo | O que faz | Padrão |
 | --- | --- | --- |

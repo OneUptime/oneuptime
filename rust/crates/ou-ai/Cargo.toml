@@ -47,6 +47,9 @@ ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
 # chokepoint): the same pure policy the agent enforces.
 ou-resource-policy.workspace = true
 ou-runtime.workspace = true
+# The JavaScript number and text rules the feature flag cohorts are read and written by
+# (`feature_flags`), as Node's were.
+ou-sandbox.workspace = true
 ou-schema-ir.workspace = true
 ou-security.workspace = true
 ou-security-connectors.workspace = true

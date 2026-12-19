@@ -141,6 +141,8 @@ rand = "0.8"
 # Certificates made at test time (the TLS fixtures of ou-db-ch and ou-cache), never committed keys.
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem", "crypto"] }
 regex-automata = "0.4"
+# The JavaScript sandbox reads an expression's syntax tree to fold case as JavaScript does (ou-sandbox).
+regex-syntax = "0.8"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip", "brotli", "deflate"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 rustls-pki-types = "1"

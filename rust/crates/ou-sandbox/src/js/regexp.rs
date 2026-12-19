@@ -2,11 +2,16 @@
 
 use crate::error::SandboxError;
 use crate::js::regexp_backtrack::BacktrackRegex;
+use crate::js::regexp_case;
 use crate::js::utf16::{byte_to_utf16, utf16_len, utf16_to_byte_floor};
 use crate::js::value::JsValue;
 use parking_lot::Mutex;
 use regex_automata::meta::{Builder, Config, Regex};
 use regex_automata::Input;
+use regex_syntax::ast::{
+    Ast, ClassBracketed, ClassSet, ClassSetItem, ClassSetUnion, Literal, LiteralKind, Span,
+};
+use regex_syntax::hir::Hir;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -499,12 +504,25 @@ fn compile_matcher(
         return Ok(CompiledMatcher::Backtrack(bt));
     }
 
-    let translated = translate_js_pattern(pattern, ignore_case, multiline, dot_all, unicode)?;
+    // With the `u` flag JavaScript folds case as Unicode does, which `regex-syntax`'s `(?i)` does
+    // too. Without it, JavaScript's own folding is written out into the expression instead
+    // (`regexp_case`).
+    let unicode_case_folding = ignore_case && unicode;
+    let translated =
+        translate_js_pattern(pattern, unicode_case_folding, multiline, dot_all, unicode)?;
     let config = Config::new()
         .nfa_size_limit(Some(REGEX_SIZE_LIMIT))
         .dfa_size_limit(Some(REGEX_SIZE_LIMIT))
         .hybrid_cache_capacity(REGEX_SIZE_LIMIT);
-    match Builder::new().configure(config).build(&translated) {
+    let mut builder = Builder::new();
+    builder.configure(config);
+    let built = if ignore_case && !unicode {
+        javascript_case_hir(&translated)
+            .and_then(|hir| builder.build_from_hir(&hir).map_err(|err| err.to_string()))
+    } else {
+        builder.build(&translated).map_err(|err| err.to_string())
+    };
+    match built {
         Ok(regex) => {
             let group_info = regex.group_info();
             let pid = regex_automata::PatternID::ZERO;
@@ -534,22 +552,149 @@ fn compile_matcher(
     }
 }
 
+/// The expression `translated` (`translate_js_pattern`, with no case folding of its own) as
+/// JavaScript's `i` flag without `u` reads it: every literal widened to the characters it
+/// matches (`regexp_case`), outside a class as a class of them, and inside one before the class
+/// is negated, so `[^k]` matches neither `k` nor `K`.
+fn javascript_case_hir(translated: &str) -> Result<Hir, String> {
+    let mut ast = regex_syntax::ast::parse::Parser::new()
+        .parse(translated)
+        .map_err(|err| err.to_string())?;
+    fold_javascript_case(&mut ast);
+    regex_syntax::hir::translate::Translator::new()
+        .translate(translated, &ast)
+        .map_err(|err| err.to_string())
+}
+
+fn fold_javascript_case(ast: &mut Ast) {
+    match ast {
+        Ast::Literal(literal) => {
+            let members = regexp_case::equivalents(literal.c);
+            if members.is_empty() {
+                return;
+            }
+            let span = literal.span;
+            *ast = Ast::class_bracketed(ClassBracketed {
+                span,
+                negated: false,
+                kind: ClassSet::union(ClassSetUnion {
+                    span,
+                    items: members.iter().map(|c| literal_item(span, *c)).collect(),
+                }),
+            });
+        }
+        Ast::ClassBracketed(class) => fold_javascript_case_of_set(&mut class.kind),
+        Ast::Repetition(repetition) => fold_javascript_case(&mut repetition.ast),
+        Ast::Group(group) => fold_javascript_case(&mut group.ast),
+        Ast::Alternation(alternation) => {
+            alternation.asts.iter_mut().for_each(fold_javascript_case);
+        }
+        Ast::Concat(concat) => concat.asts.iter_mut().for_each(fold_javascript_case),
+        Ast::Empty(_)
+        | Ast::Flags(_)
+        | Ast::Dot(_)
+        | Ast::Assertion(_)
+        | Ast::ClassUnicode(_)
+        | Ast::ClassPerl(_) => {}
+    }
+}
+
+fn fold_javascript_case_of_set(set: &mut ClassSet) {
+    match set {
+        ClassSet::Item(item) => fold_javascript_case_of_item(item),
+        ClassSet::BinaryOp(operation) => {
+            fold_javascript_case_of_set(&mut operation.lhs);
+            fold_javascript_case_of_set(&mut operation.rhs);
+        }
+    }
+}
+
+/// A class's item with the characters it matches beside its own: a literal's other cases, and
+/// those of every character of a range. A class within it is folded as any other, `\w`, `\d`,
+/// `\s` and their negations among them (`class_escape`); a Perl class is written only for `[^]`,
+/// which matches every character already.
+fn fold_javascript_case_of_item(item: &mut ClassSetItem) {
+    let others = match item {
+        ClassSetItem::Literal(literal) => regexp_case::others_of_range(literal.c, literal.c),
+        ClassSetItem::Range(range) => regexp_case::others_of_range(range.start.c, range.end.c),
+        ClassSetItem::Bracketed(class) => {
+            fold_javascript_case_of_set(&mut class.kind);
+            return;
+        }
+        ClassSetItem::Union(union) => {
+            union
+                .items
+                .iter_mut()
+                .for_each(fold_javascript_case_of_item);
+            return;
+        }
+        ClassSetItem::Empty(_)
+        | ClassSetItem::Ascii(_)
+        | ClassSetItem::Unicode(_)
+        | ClassSetItem::Perl(_) => return,
+    };
+    if others.is_empty() {
+        return;
+    }
+    let span = *item.span();
+    let own = std::mem::replace(item, ClassSetItem::Empty(span));
+    let mut items = Vec::with_capacity(others.len() + 1);
+    items.push(own);
+    items.extend(others.into_iter().map(|c| literal_item(span, c)));
+    *item = ClassSetItem::Union(ClassSetUnion { span, items });
+}
+
+fn literal_item(span: Span, c: char) -> ClassSetItem {
+    ClassSetItem::Literal(Literal {
+        span,
+        kind: LiteralKind::Verbatim,
+        c,
+    })
+}
+
+/// What JavaScript's `\s` matches, as the items of a class: its WhiteSpace and LineTerminator
+/// characters. That is Unicode's `White_Space`, which `regex-syntax`'s `\s` reads, without
+/// U+0085 (NEXT LINE) and with U+FEFF (ZERO WIDTH NO-BREAK SPACE); the backtracking engine's
+/// `is_js_whitespace` holds the same characters.
+macro_rules! js_white_space {
+    () => {
+        "\\t\\n\\x0B\\x0C\\r\\x20\\u{A0}\\u{1680}\\u{2000}-\\u{200A}\\u{2028}\\u{2029}\\u{202F}\\u{205F}\\u{3000}\\u{FEFF}"
+    };
+}
+
+/// A class escape as a class of what JavaScript matches by it: `\w` and `\d` are ASCII, unlike
+/// `regex-syntax`'s, and `\s` is JavaScript's white space. Inside a class it is a class too,
+/// which `regex-syntax` unites with the rest, so a negated one stays negated and none is read as
+/// one end of a range: `[\W]` is `[[^A-Za-z0-9_]]`, and `[\w-x]` matches `-` and `x` beside
+/// the word characters, as JavaScript reads it.
+fn class_escape(escape: u8) -> &'static str {
+    match escape {
+        b'w' => "[A-Za-z0-9_]",
+        b'W' => "[^A-Za-z0-9_]",
+        b'd' => "[0-9]",
+        b'D' => "[^0-9]",
+        b's' => concat!("[", js_white_space!(), "]"),
+        _ => concat!("[^", js_white_space!(), "]"),
+    }
+}
+
 /// Translates ECMAScript regex syntax into Rust `regex-syntax` accepted by
-/// `regex-automata::meta::Regex`, matching ECMAScript ASCII `\w`/`\d`/`\b`,
-/// JS LineTerminator `.`, and non-unicode identity escapes (`#14459` Finding 1).
+/// `regex-automata::meta::Regex`, matching ECMAScript's `\w`/`\d`/`\s` (`class_escape`), ASCII
+/// `\b`, JS LineTerminator `.`, and non-unicode identity escapes (`#14459` Finding 1). With
+/// `unicode_case_folding` it folds case as Unicode does (`(?i)`), as JavaScript's `i` flag does
+/// with the `u` flag.
 fn translate_js_pattern(
     pattern: &str,
-    ignore_case: bool,
+    unicode_case_folding: bool,
     multiline: bool,
     dot_all: bool,
     unicode: bool,
 ) -> Result<String, SandboxError> {
     let mut out = String::with_capacity(pattern.len() + 32);
-    // Use `(?-u)` when unicode flag is absent so `.`, `\b`, `\w`, `\d` stay ASCII-exact
-    // (we expand `\w`, `\d`, `\s`, `\b` explicitly below to match ECMAScript precisely).
-    if ignore_case || multiline || dot_all {
+    // `.`, `\b`, `\w`, `\d` and `\s` are written out below to match ECMAScript precisely.
+    if unicode_case_folding || multiline || dot_all {
         out.push_str("(?");
-        if ignore_case {
+        if unicode_case_folding {
             out.push('i');
         }
         if multiline {
@@ -575,29 +720,8 @@ fn translate_js_pattern(
                     out.push('/');
                     i += 2;
                 }
-                // ECMAScript `\w` / `\W` / `\d` / `\D` are ASCII-only (unlike Rust's Unicode `\w`).
-                b'w' => {
-                    out.push_str(if in_class {
-                        "A-Za-z0-9_"
-                    } else {
-                        "[A-Za-z0-9_]"
-                    });
-                    i += 2;
-                }
-                b'W' => {
-                    out.push_str(if in_class {
-                        "(?-u:\\W)"
-                    } else {
-                        "[^A-Za-z0-9_]"
-                    });
-                    i += 2;
-                }
-                b'd' => {
-                    out.push_str(if in_class { "0-9" } else { "[0-9]" });
-                    i += 2;
-                }
-                b'D' => {
-                    out.push_str(if in_class { "(?-u:\\D)" } else { "[^0-9]" });
+                b'w' | b'W' | b'd' | b'D' | b's' | b'S' => {
+                    out.push_str(class_escape(next));
                     i += 2;
                 }
                 b'b' if !in_class => {

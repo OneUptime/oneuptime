@@ -74,7 +74,7 @@ Use it for what only a human can check or do: "Confirm traffic has moved to the 
 
 ### JavaScript
 
-A snippet of JavaScript, run in an `isolated-vm` sandbox on a [Runbook Agent](/docs/runbooks/agents), not on the OneUptime Worker: on one of yours, or on a [global Runner](/docs/runbooks/agents#global-runners) when the step picks none.
+A snippet of JavaScript, run in the JavaScript sandbox of a [Runbook Agent](/docs/runbooks/agents), not on the OneUptime Worker: on one of yours, or on a [global Runner](/docs/runbooks/agents#global-runners) when the step picks none.
 
 | Field | What it does | Default |
 | --- | --- | --- |
