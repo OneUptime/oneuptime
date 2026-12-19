@@ -1163,8 +1163,11 @@ fn helm_chart(labels: &Map<String, Value>) -> Rule {
     })
 }
 
+/// What one operator's rule makes of a pod's labels.
+type OperatorRule = fn(&Map<String, Value>) -> Rule;
+
 /// `OPERATOR_RULES`, most specific first.
-const OPERATOR_RULES: [fn(&Map<String, Value>) -> Rule; 10] = [
+const OPERATOR_RULES: [OperatorRule; 10] = [
     cloudnative_pg,
     zalando,
     crunchy,
@@ -1570,7 +1573,7 @@ pub fn pick_most_specific_database_system<'a>(
     let mut ordered: Vec<(&str, usize)> = counts.into_iter().collect();
     // BTreeMap order is the name's byte order, which is JavaScript's for these names; a stable
     // sort by count keeps it among equals.
-    ordered.sort_by(|a, b| b.1.cmp(&a.1));
+    ordered.sort_by_key(|entry| std::cmp::Reverse(entry.1));
     let mut result: Option<String> = None;
     for (system, _) in ordered {
         result = more_specific(result.as_deref().unwrap_or_default(), system);

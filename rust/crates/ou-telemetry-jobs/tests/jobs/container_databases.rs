@@ -770,3 +770,96 @@ async fn a_workload_adopts_the_database_traces_found_and_its_image_corrects_the_
     );
     Ok(())
 }
+
+/// A Deployment moved to a StatefulSet: the old workload's row, unseen for three hours, is a
+/// workload that is gone, so the endpoint it held moves to the new workload's row - its primary
+/// one, as the new row could not claim it itself - while the old row keeps its history.
+#[tokio::test]
+async fn a_workload_takes_over_the_endpoints_of_the_workload_that_went_away() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = seed_project(&pool).await?;
+    let cluster = seed_parent(
+        &pool,
+        project,
+        "KubernetesCluster",
+        "clusterIdentifier",
+        "Production",
+        "prod-k8s",
+    )
+    .await?;
+    let gone = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "DatabaseServer" ("_id", "createdAt", "updatedAt", "version", "projectId", name, slug,
+               "databaseIdentifier", "workloadIdentifier", "dbSystem", "discoverySource",
+               "workloadKind", "workloadName", "kubernetesNamespace", "kubernetesClusterId",
+               "instanceCount", "lastSeenAt", "workloadLastSeenAt", "isArchived")
+           VALUES ($1, NOW() - INTERVAL '30 days', NOW(), 1, $2, 'PostgreSQL data/pg', 'postgresql-data-pg-old',
+                   'postgresql|kubernetes:prod-k8s/data/deployment/pg',
+                   'postgresql|kubernetes:prod-k8s/data/deployment/pg', 'postgresql', 'kubernetes',
+                   'Deployment', 'pg', 'data', $3, 1, NOW() - INTERVAL '3 hours',
+                   NOW() - INTERVAL '3 hours', false)"#,
+    )
+    .bind(gone)
+    .bind(project)
+    .bind(cluster)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "DatabaseServerEndpoint" ("_id", "createdAt", "updatedAt", "version", "projectId",
+               "databaseServerId", endpoint, "isPrimary", source, "lastMatchedAt")
+           VALUES ($1, NOW(), NOW(), 1, $2, $3, 'pg.data.svc.cluster.local:5432@prod-k8s', true, 'workload', NOW() - INTERVAL '3 hours')"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project)
+    .bind(gone)
+    .execute(&pool)
+    .await?;
+    seed_pod(
+        &pool,
+        project,
+        cluster,
+        "data",
+        "pg-0",
+        json!({ "items": [{ "kind": "StatefulSet", "name": "pg" }] }),
+        postgres_pod_spec(),
+        serving(60),
+        120,
+    )
+    .await?;
+    let d = deps(&pool);
+
+    run(&d).await?;
+
+    let found = databases(&pool).await?;
+    let new = found
+        .iter()
+        .find(|(id, _)| *id != gone)
+        .ok_or("the StatefulSet's database")?;
+    assert_eq!(
+        new.1.workload_identifier.as_deref(),
+        Some("postgresql|kubernetes:prod-k8s/data/statefulset/pg")
+    );
+    assert_eq!(
+        endpoints(&pool, new.0).await?,
+        vec![
+            (
+                "pg.data.svc.cluster.local:5432".to_string(),
+                "workload".to_string(),
+                false
+            ),
+            (
+                "pg.data.svc.cluster.local:5432@prod-k8s".to_string(),
+                "workload".to_string(),
+                true
+            ),
+        ]
+    );
+    assert_eq!(endpoints(&pool, gone).await?, Vec::new());
+    // The old row is left as it was: the sweep retires it once nothing sees it.
+    let old = found
+        .iter()
+        .find(|(id, _)| *id == gone)
+        .ok_or("the Deployment's database")?;
+    assert_eq!(old.1.instance_count, Some(0));
+    Ok(())
+}
