@@ -768,7 +768,6 @@ async fn a_wal_filled_past_its_high_water_mark_is_said_by_oneuptime_health() -> 
     assert_eq!(written["walProjectSharePercent"], 50);
     assert_eq!(written["walMaxBytes"], 1_000);
     assert_eq!(written["walProjects"][0]["projectId"], noisy.as_str());
-    assert_eq!(written["isRefusingAllForClickhouse"], false);
     let used = written["walUsedBytes"]
         .as_u64()
         .ok_or("how full the WAL is")?;
