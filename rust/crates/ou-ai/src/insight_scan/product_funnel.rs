@@ -1064,7 +1064,9 @@ impl ProductFunnelDropDetector {
                     continue;
                 }
             };
-            let Some(decision) = evaluate_funnel_comparison(&recent, &baseline, 1.0) else {
+            let Some(decision) =
+                evaluate_funnel_comparison(&recent, &baseline, ctx.sensitivity_multiplier)
+            else {
                 continue;
             };
             let saved_view_id = view.id.to_string();
@@ -1096,6 +1098,7 @@ impl ProductFunnelDropDetector {
         apps: &[&ActiveRumApplication],
         by_id: &HashMap<String, &ActiveRumApplication>,
         windows: FunnelWindows,
+        sensitivity_multiplier: f64,
     ) -> Vec<QualifiedFunnelDrop> {
         let ids: Vec<String> = apps.iter().map(|app| app.object_id.to_string()).collect();
         let entry_rows = match read_rows(
@@ -1150,7 +1153,7 @@ impl ProductFunnelDropDetector {
                     && !row.to_step_key.is_empty()
             })
             .collect();
-        evaluate_inferred_transitions(&entries, &transitions, 1.0)
+        evaluate_inferred_transitions(&entries, &transitions, sensitivity_multiplier)
             .into_iter()
             .filter_map(|(rum_application_id, decision)| {
                 let app = by_id.get(&rum_application_id.to_lowercase())?;
@@ -1346,8 +1349,15 @@ impl InsightDetector for ProductFunnelDropDetector {
         };
         if !inferred_apps.is_empty() {
             drops.extend(
-                Self::inferred_drops(clickhouse, ctx.project_id, &inferred_apps, &by_id, windows)
-                    .await,
+                Self::inferred_drops(
+                    clickhouse,
+                    ctx.project_id,
+                    &inferred_apps,
+                    &by_id,
+                    windows,
+                    ctx.sensitivity_multiplier,
+                )
+                .await,
             );
         }
         if drops.is_empty() {
