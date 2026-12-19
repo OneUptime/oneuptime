@@ -28,6 +28,7 @@ mod containers;
 mod context;
 mod error;
 mod exceptions;
+mod feature_flags;
 mod insights;
 mod investigation;
 mod logs;
@@ -347,6 +348,13 @@ static TOOLS: &[Tool] = &[
         products: &[],
         redaction: HIDE_ALL,
         run: |read, args| Box::pin(change_details::get_change_details(read, args)),
+    },
+    Tool {
+        name: "query_feature_flag_impact",
+        gate: Gate::AnyOf(TRACE_READERS),
+        products: &[ProductKey::Traces],
+        redaction: HIDE_ALL,
+        run: |read, args| Box::pin(feature_flags::query_feature_flag_impact(read, args)),
     },
     Tool {
         name: "query_monitors",

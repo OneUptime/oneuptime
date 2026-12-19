@@ -2153,6 +2153,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "oneuptime-sip-voice-gateway"
+version = "18.8.0"
+dependencies = [
+ "ou-config",
+ "ou-sip-gateway",
+ "serde_json",
+ "tokio",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "openssl-probe"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2222,6 +2233,8 @@ dependencies = [
  "hmac 0.12.1",
  "http",
  "http-body-util",
+ "hyper",
+ "hyper-util",
  "ou-command-redaction",
  "ou-config",
  "ou-database-agent",
@@ -2231,6 +2244,7 @@ dependencies = [
  "parking_lot",
  "percent-encoding",
  "rand 0.8.8",
+ "rcgen",
  "regex-automata",
  "reqwest",
  "rustix",
@@ -2248,6 +2262,7 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "uuid",
+ "x509-parser",
 ]
 
 [[package]]
@@ -2300,6 +2315,7 @@ dependencies = [
  "sha1 0.10.7",
  "sha2 0.10.9",
  "sqlx",
+ "tempfile",
  "thiserror",
  "tokio",
  "tower",
@@ -2438,6 +2454,7 @@ dependencies = [
  "ou-crypto",
  "ou-db-pg",
  "ou-http-kit",
+ "ou-runtime",
  "ou-security",
  "ou-testkit",
  "ou-wire",
@@ -2535,6 +2552,7 @@ dependencies = [
  "moka",
  "ou-config",
  "ou-http-kit",
+ "ou-runtime",
  "parking_lot",
  "percent-encoding",
  "rand 0.8.8",
@@ -3503,6 +3521,7 @@ dependencies = [
  "ou-schema-ir",
  "ou-security",
  "ou-setup",
+ "ou-sip-gateway",
  "ou-testkit",
  "ou-tz",
  "ou-wire",
@@ -3814,6 +3833,7 @@ dependencies = [
  "ou-crypto",
  "ou-http-kit",
  "ou-network-events",
+ "ou-runtime",
  "parking_lot",
  "percent-encoding",
  "regex-automata",
@@ -3895,6 +3915,40 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
+name = "ou-sip-gateway"
+version = "18.8.0"
+dependencies = [
+ "aes",
+ "base64 0.22.1",
+ "bytes",
+ "chrono",
+ "hex",
+ "hmac 0.12.1",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "md-5 0.10.6",
+ "ou-config",
+ "ou-http-kit",
+ "rand 0.8.8",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha1 0.10.7",
+ "sha2 0.10.9",
+ "subtle",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+ "tokio-util",
+ "tracing",
  "uuid",
 ]
 
@@ -4094,6 +4148,7 @@ dependencies = [
  "ou-config",
  "ou-crypto",
  "ou-db-pg",
+ "ou-delivery-ledger",
  "ou-http-kit",
  "ou-jobs",
  "ou-markdown",

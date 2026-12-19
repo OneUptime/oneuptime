@@ -1227,6 +1227,7 @@
     "clickhouseRefusesTelemetry": "/docs/self-hosted/clickhouse-disk#when-clickhouse-refuses-telemetry",
     "clickhouseRetention": "/docs/self-hosted/clickhouse-disk#telemetry-past-its-retention",
     "datastorePasswords": "/docs/self-hosted/secrets#datastore-passwords",
+    "datastoreSupportedVersions": "/docs/installation/upgrading#supported-versions",
     "datastoreVersions": "/docs/installation/upgrading#datastore-versions",
     "encryptionSecretMismatch": "/docs/self-hosted/secrets#when-encryption_secret-does-not-match-the-database",
     "globalRunners": "/docs/runbooks/agents#when-a-global-runner-stops-heartbeating",
@@ -1257,6 +1258,12 @@
     "addressMismatchFix.kubernetes": "If people open OneUptime at {{openedAt}}, set host to {{openedHost}} and httpProtocol to {{openedProtocol}} in your Helm values, then run helm upgrade. Otherwise, open OneUptime at {{linksAt}}.",
     "backgroundJobsFailing.one": "{{failures}} in the {{queue}} queue in the last 15 minutes. The latest, {{job}}, failed with: {{reason}}",
     "backgroundJobsFailing.several": "{{failures}} in the {{queue}} queue in the last 15 minutes, and jobs keep failing in {{queues}} too. The latest, {{job}}, failed with: {{reason}}",
+    "clickhouseSchema.columnNotAdded": "The ClickHouse schema sync of {{version}} could not add the column {{column}} to {{table}}, so what writes it fails. The error: {{reason}}",
+    "clickhouseSchema.syncFailed": "The ClickHouse schema sync of {{version}} stopped on {{time}}, so some of what {{version}} adds to ClickHouse may be missing. The error: {{reason}}",
+    "clickhouseSchema.viewFailed": "The ClickHouse schema sync of {{version}} could not create the materialized view {{view}}, so {{telemetry}} may stop filling. The error: {{reason}}",
+    "clickhouseSchema.viewLeftAsItIs": "The materialized view {{view}} differs from the model of {{version}}, and the ClickHouse schema sync left it as it is: recreating it could not be shown to be safe.",
+    "clickhouseSchema.viewLeftOut": "The materialized view {{view}} is missing, so {{telemetry}} stop filling: its table {{table}} has aggregate columns of an older type, and the ClickHouse schema sync of {{version}} does not create a view it cannot fill.",
+    "clickhouseSchemaFix.dataMigrationsLeft": "Data migrations of {{version}} are left to run, and one of them may change it: wait for them, and see the Migrations page, which lists everything the sync found under Database migrations.",
     "composeProbeMoreFix.devicePollsCopies": "It polls {{polls}} a minute, and needs to poll {{due}} a minute to poll each as often as set, which takes more than one copy of it. To keep up, set {{setting}} in config.env to {{value}} and give it the CPU to match, then run more copies of it on other hosts, {{copies}} in all, as custom probes with its ID and key and PROBE_NETWORK_DEVICE_POLL_CONCURRENCY set to {{value}}.",
     "composeProbeMoreFix.invertedBatching": "Raise {{fetchLimitSetting}} (for example 50) and lower {{workersSetting}} in config.env to keep throughput with fewer database queries.",
     "customProbeFix.devicePolls": "Let the probe poll more devices at once, and give it the CPU to match: raise PROBE_NETWORK_DEVICE_POLL_CONCURRENCY where it runs.",
@@ -1274,11 +1281,20 @@
     "datastoreError.too-many-connections": "{{datastore}} turned OneUptime away because it has all the clients it allows ({{error}}).",
     "datastoreError.unknown": "{{datastore}} did not answer: {{error}}.",
     "datastoreError.unreachable": "OneUptime cannot reach {{datastore}} ({{error}}).",
+    "datastoreVersion.endOfLifeAfter": "{{datastore}} {{version}} reached end of life on {{date}}, and gets no fixes, security fixes included. {{recommended}} is the version to move to.",
+    "datastoreVersion.unsupportedFix": "Back up, then move {{datastore}} as the upgrade guide describes.",
     "enterpriseLicense.expiring": "The OneUptime Enterprise license expires in {{expiresIn}}.",
     "enterpriseLicense.grace": "The OneUptime Enterprise license is in its grace period and expires in {{expiresIn}}.",
     "globalProbeDisconnected.fewer": "Global probe {{probe}} has not reported since {{time}}. {{fewer}}.",
     "globalProbeDisconnected.unchecked": "Global probe {{probe}} has not reported since {{time}}. {{unchecked}}.",
     "globalProbeDisconnected.unused": "Global probe {{probe}} has not reported since {{time}}, and no monitor uses it.",
+    "globalProbeRelease.both": "Global probe {{probe}} runs {{probeRelease}}; this OneUptime runs {{serverRelease}}. Its replicas run different releases: {{replicas}}.",
+    "globalProbeRelease.differs": "Global probe {{probe}} runs {{probeRelease}}; this OneUptime runs {{serverRelease}}.",
+    "globalProbeRelease.replicasDiffer": "The replicas of global probe {{probe}} run different releases: {{replicas}}. This OneUptime runs {{serverRelease}}.",
+    "globalProbeReleaseFix.dockerCompose": "Run npm run update to update the probes Docker Compose runs. A probe you started yourself: pull oneuptime/probe:{{serverRelease}} and start it again.",
+    "globalProbeReleaseFix.kubernetes": "Run helm upgrade, and check that the probe's new pods start: kubectl rollout status deployment for the probe. A probe you started yourself: pull oneuptime/probe:{{serverRelease}} and start it again.",
+    "globalProbeReleaseFix.quickstart": "Download compose.quickstart.yml and compose.quickstart.seccomp.json again, then run docker compose -f compose.quickstart.yml pull and docker compose -f compose.quickstart.yml up -d to update probe-1, the probe the quickstart runs. A probe you started yourself: pull oneuptime/probe:{{serverRelease}} and start it again.",
+    "globalProbeReleaseFix.unknown": "Update the probe to {{serverRelease}}: npm run update on Docker Compose, helm upgrade on Kubernetes, or pull oneuptime/probe:{{serverRelease}} and start it again for a probe you started yourself.",
     "helmProbeFix.devicePolls": "Let the probe poll more devices at once, and give it the CPU to match: raise {{setting}} in the Helm values.",
     "helmProbeFix.devicePollsAutoscaled": "It polls {{polls}} a minute, and needs to poll {{due}} a minute to poll each as often as set. To keep up, set {{minSetting}} to {{copies}}, which its autoscaler's maximum of {{max}} allows, and {{setting}} to {{value}} in the Helm values, and give them the CPU to match.",
     "helmProbeFix.devicePollsAutoscaledRaiseMax": "It polls {{polls}} a minute, and needs to poll {{due}} a minute to poll each as often as set. To keep up, set {{maxSetting}} and {{minSetting}} to {{copies}} and {{setting}} to {{value}} in the Helm values, and give them the CPU to match.",
@@ -1412,6 +1428,22 @@
     "update.routine": "This server runs OneUptime {{current}}. {{latest}} is out, and no release in between lists a breaking change.",
     "update.securityAdvisory": "A published security advisory affects OneUptime {{current}}, which this server runs. {{latest}} is out.",
     "update.securityAdvisoryAndBreakingChanges": "A published security advisory affects OneUptime {{current}}, which this server runs. {{latest}} is out, with {{changes}} in between. Read them before you update.",
+    "upgradeInProgress.betweenMigrations": "Upgrading to {{target}}: its migrations have run for {{elapsed}}. OneUptime keeps serving on {{current}} until they finish.",
+    "upgradeInProgress.migration": "Upgrading to {{target}}: migration {{name}} has run for {{elapsed}}. OneUptime keeps serving on {{current}} until it finishes.",
+    "upgradeRefused.fix": "Upgrade one major version at a time ({{steps}}), with the latest chart of each in turn: helm upgrade {{release}} oneuptime/oneuptime -n {{namespace}} --version <chart version> --reset-then-reuse-values, and let its migrate Job finish before the next. Under Argo CD, set the chart version and sync, one major version at a time. To skip one anyway, with a backup you have checked, set migrate.allowMajorSkip: true for that upgrade.",
+    "upgradeRefused.words": "The migrate Job refused the upgrade to {{target}} on {{time}}, before it migrated anything, as it skips a major version: OneUptime still runs {{current}}.",
+    "upgradeStoppedFix.anyInstall": "See why it stopped in its log, then run the upgrade again: on Kubernetes, delete the migrate Job and run helm upgrade; on Docker Compose, run npm run update.",
+    "upgradeStoppedFix.dockerCompose": "See why OneUptime stopped in docker compose logs app, then run npm run update again: OneUptime applies the migrations that are left when it starts.",
+    "upgradeStoppedFix.kubernetes": "See why the migrate Job stopped: kubectl describe job -n {{namespace}} -l app={{release}}-migrate, or diagnose.sh. Then run it again (restarting pods does not): kubectl delete job -n {{namespace}} -l app={{release}}-migrate, then helm upgrade {{release}} oneuptime/oneuptime -n {{namespace}} --version {{chartVersion}} --reset-then-reuse-values. Under Argo CD, delete the Job and sync. It applies the migrations that are left.",
+    "upgradeStoppedFix.kubernetesWithoutMigrateJob": "See why the pod applying the migrations stopped: kubectl get pods -n {{namespace}} shows the pods that restarted, and kubectl describe pod -n {{namespace}} with a pod's name says why. Then restart the app's pods, which apply the migrations that are left as they start (migrate.enabled: false): kubectl rollout restart deployment -n {{namespace}} {{release}}-app.",
+    "upgradeStoppedFix.quickstart": "See why OneUptime stopped in docker compose -f compose.quickstart.yml logs app, then run the update again: download compose.quickstart.yml and compose.quickstart.seccomp.json again, then run docker compose -f compose.quickstart.yml pull and docker compose -f compose.quickstart.yml up -d. OneUptime applies the migrations that are left when it starts.",
+    "upgradeStuck.failedBetweenMigrations": "The upgrade to {{target}} stopped on {{time}}, so OneUptime still runs {{current}}. The error: {{reason}}",
+    "upgradeStuck.stopped": "The upgrade to {{target}} stopped reporting {{silence}} ago, in its database migration {{name}}, so OneUptime still runs {{current}}. What applied it stopped without saying why: it was killed, or lost the database.",
+    "upgradeStuck.stoppedBetweenMigrations": "The upgrade to {{target}} stopped reporting {{silence}} ago, so OneUptime still runs {{current}}. What applied its migrations stopped without saying why: it was killed, or lost the database.",
+    "upgradeStuckFix.dockerCompose": "Fix what the error names, then run npm run update again: OneUptime runs the migration again when it starts.",
+    "upgradeStuckFix.kubernetes": "Fix what the error names, then run the migrate Job again (restarting pods does not): kubectl delete job -n {{namespace}} -l app={{release}}-migrate, then helm upgrade {{release}} oneuptime/oneuptime -n {{namespace}} --version {{chartVersion}} --reset-then-reuse-values. Under Argo CD, delete the Job and sync. Its log: kubectl logs -n {{namespace}} -l app={{release}}-migrate --prefix --tail=-1.",
+    "upgradeStuckFix.kubernetesWithoutMigrateJob": "Fix what the error names, then restart the app's pods, which run the migration again as they start (migrate.enabled: false): kubectl rollout restart deployment -n {{namespace}} {{release}}-app. Their log: kubectl logs -n {{namespace}} -l app={{release}}-app --prefix --tail=-1.",
+    "upgradeStuckFix.quickstart": "Fix what the error names, then run the update again: download compose.quickstart.yml and compose.quickstart.seccomp.json again, then run docker compose -f compose.quickstart.yml pull and docker compose -f compose.quickstart.yml up -d. OneUptime runs the migration again when it starts.",
     "workspaceApp.app-disabled": "The Microsoft Teams app is disabled in Microsoft Entra ID: its sign-in has been refused since {{since}} ({{code}}), so OneUptime cannot post to Microsoft Teams in any project.",
     "workspaceApp.app-not-found": "Microsoft Entra ID has not found the Microsoft Teams app since {{since}} ({{code}}), so OneUptime cannot post to Microsoft Teams in any project.",
     "workspaceApp.bot-app-id-mismatch": "Microsoft Teams has sent this server messages for the app ID {{code}} since {{since}}, not for MICROSOFT_TEAMS_APP_CLIENT_ID ({{appId}}), so the bot refuses them: buttons, commands and install events from Teams do nothing in any project.",
@@ -1471,6 +1503,10 @@
       "docker-compose": "Check that the global-runner service is running, and read its log for the reason. To run without it, set GLOBAL_RUNNER_REPLICAS=0 in config.env, then run npm start.",
       "docker-compose-quickstart": "Check that the global-runner service is running, and read its log for the reason: docker compose -f compose.quickstart.yml logs global-runner. To run without it, set GLOBAL_RUNNER_REPLICAS=0 in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d.",
       "kubernetes": "Check that the globalRunner deployment is running, and read its log for the reason. To run without it, set globalRunner.enabled to false in your Helm values, then run helm upgrade."
+    },
+    "clickhouseSchemaErrorFix": {
+      "both": "Fix what the error names, such as a ClickHouse host that is down or out of disk, then run the sync again: on Kubernetes, run helm upgrade, whose migrate Job syncs the schema; on Docker Compose, restart OneUptime.",
+      "docker-compose-quickstart": "Fix what the error names, such as a ClickHouse host that is down or out of disk, then run the sync again: restart OneUptime with docker compose -f compose.quickstart.yml restart app."
     },
     "datastoreError.authentication": {
       "both": "Set {{settings}} to the user name and password {{datastore}} holds, and restart OneUptime.",
@@ -1794,6 +1830,10 @@
     }
   },
   "plurals": {
+    "auditLogEntries": {
+      "one": "{{count}} audit log entry",
+      "other": "{{count}} audit log entries"
+    },
     "breakingChanges": {
       "one": "{{count}} breaking change",
       "other": "{{count}} breaking changes"
@@ -1968,7 +2008,59 @@
     "incident-response": "Incident response",
     "monitoring-and-status-pages": "Monitoring and status pages"
   },
+  "datastoreVersions": [
+    {
+      "datastore": "PostgreSQL",
+      "precision": 1,
+      "minimum": "15",
+      "newestTested": "17",
+      "recommended": "17",
+      "endOfLife": [
+        {
+          "version": "13",
+          "date": "2025-11-13"
+        },
+        {
+          "version": "14",
+          "date": "2026-11-12"
+        },
+        {
+          "version": "15",
+          "date": "2027-11-11"
+        },
+        {
+          "version": "16",
+          "date": "2028-11-09"
+        },
+        {
+          "version": "17",
+          "date": "2029-11-08"
+        },
+        {
+          "version": "18",
+          "date": "2030-11-14"
+        }
+      ]
+    },
+    {
+      "datastore": "ClickHouse",
+      "precision": 2,
+      "minimum": "26.7",
+      "newestTested": "26.7",
+      "recommended": "26.7",
+      "endOfLife": []
+    },
+    {
+      "datastore": "Valkey",
+      "precision": 2,
+      "minimum": "7.2",
+      "newestTested": "9.1",
+      "recommended": "9.1",
+      "endOfLife": []
+    }
+  ],
   "limits": {
+    "endOfLifeWarningMonths": 6,
     "queueBacklog": 1000,
     "clickhouseDiskWarnFreePercent": 20,
     "clickhouseDiskFixFreePercent": 10,

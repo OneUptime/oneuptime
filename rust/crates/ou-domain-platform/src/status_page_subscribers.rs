@@ -56,6 +56,7 @@ use ou_notifications::email_templates::{EmailEnvelope, EmailRenderSettings};
 use ou_notifications::smtp_egress::EgressPolicy;
 use ou_notifications::telephony_config::to_gsm7_message;
 use ou_security::subscriber_messages::{phone_line, webhook_address};
+use ou_security::{count_rate_limit_refusal, count_rate_limit_unavailable, RateLimitGranularity};
 use ou_workers::user_notifications::{ChannelDispatcher, NotificationAbout};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
@@ -1212,34 +1213,40 @@ async fn enforce_subscriber_rate_limit(
         .filter(|s| !s.is_empty())
         .unwrap_or("unknown");
     let client_key = format!("public-msg:{kind}:client:{ip_segment}");
-    if let Ok(count) = state
+    match state
         .rate_limit_store
         .increment_by(&client_key, 1, limits.client_window_secs)
         .await
     {
-        if count > per_client {
+        Ok(count) if count > per_client => {
+            count_rate_limit_refusal("client", RateLimitGranularity::Address);
             return Err(PlatformError::TooManyRequests {
                 message: "Too many subscription requests. Please try again later.".to_string(),
                 retry_after_secs: limits.client_window_secs,
             });
         }
+        Ok(_) => {}
+        Err(_) => count_rate_limit_unavailable(),
     }
     let mut hasher = Sha256::new();
     hasher.update(contact_canonical.trim().to_ascii_lowercase().as_bytes());
     let contact_hash = hex::encode(hasher.finalize());
     let contact_key = format!("public-msg:{kind}:contact:{contact_hash}");
-    if let Ok(count) = state
+    match state
         .rate_limit_store
         .increment_by(&contact_key, 1, limits.contact_window_secs)
         .await
     {
-        if count > per_contact {
+        Ok(count) if count > per_contact => {
+            count_rate_limit_refusal("contact", RateLimitGranularity::Fixed);
             return Err(PlatformError::TooManyRequests {
                 message: "Too many subscription requests for this contact. Please try again later."
                     .to_string(),
                 retry_after_secs: limits.contact_window_secs,
             });
         }
+        Ok(_) => {}
+        Err(_) => count_rate_limit_unavailable(),
     }
     Ok(())
 }
