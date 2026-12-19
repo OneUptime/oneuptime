@@ -265,7 +265,7 @@ async fn active_policies(pool: &PgPool, project_id: Uuid) -> Result<Vec<PolicyRo
            WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "mode" IN ('TrialRun', 'On')
            LIMIT $2"#
     );
-    let rows = sqlx::query(&sql)
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(project_id)
         .bind(ACTIVE_POLICIES_LIMIT)
         .fetch_all(pool)
@@ -439,7 +439,7 @@ async fn read_policy(
         r#"SELECT {POLICY_COLUMNS} FROM "SecurityAutomaticResponsePolicy"
            WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#
     );
-    let row = sqlx::query(&sql)
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(policy_id)
         .bind(project_id)
         .fetch_optional(pool)

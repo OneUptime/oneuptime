@@ -209,7 +209,7 @@ async fn read_blocks(
            LIMIT $4"#,
         read.condition
     );
-    let rows = sqlx::query(&sql)
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(project_id)
         .bind(since)
         .bind(&read.texts)

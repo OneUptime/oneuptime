@@ -625,7 +625,7 @@ impl CannotTellReason {
 
 /// What reads the records a check asks of: the project's scrub rules in PostgreSQL and its
 /// requests and sign-ins in ClickHouse.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct SignedInReader<'a> {
     /// Where the scrub rules are.
     pub pool: &'a PgPool,
@@ -668,7 +668,7 @@ impl SignedInReader<'_> {
                LIMIT $2"#,
             signal.rules_table()
         );
-        let rows = sqlx::query(&sql)
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(project_id)
             .bind(LIMIT_PER_PROJECT)
             .fetch_all(self.pool)
@@ -702,7 +702,7 @@ impl SignedInReader<'_> {
                LIMIT $2"#,
             signal.rules_table()
         );
-        let rows = sqlx::query(&sql)
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(project_id)
             .bind(LIMIT_PER_PROJECT)
             .fetch_all(self.pool)
@@ -731,7 +731,7 @@ impl SignedInReader<'_> {
                LIMIT $2"#,
             signal.rules_table()
         );
-        let rows = sqlx::query(&sql)
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(project_id)
             .bind(LIMIT_PER_PROJECT)
             .fetch_all(self.pool)
