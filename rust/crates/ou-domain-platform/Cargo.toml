@@ -85,6 +85,8 @@ aws-lc-rs.workspace = true
 ou-cache.workspace = true
 ou-domain-incidents = { version = "18.8.0", path = "../ou-domain-incidents" }
 ou-domain-platform = { path = ".", features = ["testing"] }
+# A certificate authority of a test's own, trusted by a child process of the test.
+ou-http-kit = { workspace = true, features = ["testing"] }
 ou-security-connectors = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
 rcgen.workspace = true
