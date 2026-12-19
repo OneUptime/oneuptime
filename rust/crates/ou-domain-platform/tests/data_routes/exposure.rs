@@ -259,7 +259,7 @@ async fn a_person_assesses_a_case_s_exposure_and_its_readers_read_what_plain_cod
     // Its readers read it as it is now.
     let (status, read) = ask(&platform, &viewer, &case_text, "", json!({})).await?;
     assert_eq!(status, StatusCode::OK, "{read}");
-    assert_eq!(read["assessment"], assessed["assessment"]);
+    assert_eq!(read["assessment"], taken_back["assessment"]);
     assert_eq!(read["view"]["store"], assessed["view"]["store"]);
     Ok(())
 }
@@ -370,13 +370,13 @@ async fn a_case_about_two_stores_is_assessed_for_the_one_a_person_picks_and_refu
     );
 
     // Who may read the store's findings but not the case is refused in the assessment's words,
-    // and who may edit cases but not read the store may not change it.
+    // and who may edit cases but not read the store may not change it: Node's NotAuthorized, 422.
     let findings_only = platform.member("ReadDataStoreFinding").await?;
     let (status, answer) = ask(&platform, &findings_only, &case_text, "", json!({})).await?;
     assert_eq!(
         (status, answer),
         (
-            StatusCode::FORBIDDEN,
+            StatusCode::UNPROCESSABLE_ENTITY,
             refused("An exposure assessment names what a data store holds, so it takes reading the security case, the data store and the store's findings. Ask a Project Admin for a role that reads all three.")
         )
     );
@@ -385,7 +385,7 @@ async fn a_case_about_two_stores_is_assessed_for_the_one_a_person_picks_and_refu
     assert_eq!(
         (status, answer),
         (
-            StatusCode::FORBIDDEN,
+            StatusCode::UNPROCESSABLE_ENTITY,
             refused("Changing an exposure assessment takes permission to edit the security case, and to read the data store and its findings.")
         )
     );
@@ -395,13 +395,19 @@ async fn a_case_about_two_stores_is_assessed_for_the_one_a_person_picks_and_refu
     assert_eq!(
         (status, answer),
         (
-            StatusCode::FORBIDDEN,
+            StatusCode::UNPROCESSABLE_ENTITY,
             refused("You do not have permission to do this in Data Security.")
         )
     );
     // The assessment's other actions are not served yet.
     let (status, answer) = ask(&platform, &member, &case_text, "/draft", json!({})).await?;
-    assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{answer}");
+    assert_eq!(
+        (status, answer),
+        (
+            StatusCode::BAD_REQUEST,
+            refused("Data Security is not served by this OneUptime server yet.")
+        )
+    );
     Ok(())
 }
 
