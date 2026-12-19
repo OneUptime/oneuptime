@@ -728,17 +728,25 @@ async fn the_card_shows_the_run_the_runner_wrote_and_its_verdict_and_evidence_wo
     assert!(rows["executedAt"].is_string(), "{rows}");
     assert!(rows["investigatedAt"].is_string(), "{rows}");
     assert!(rows["text"].is_string(), "{rows}");
+    // Someone who may read only the monitors of one label is shown those of the query's: none
+    // here (#14462, tests/evidence_for_viewer.rs).
+    let (status, rows) = post(
+        &app,
+        "/api/ai-investigation/evidence",
+        Some(&partly),
+        evidence_body("C1"),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{rows}");
+    assert_eq!(rows["rowCount"], json!(0));
+    let held: Value = serde_json::from_str(rows["text"].as_str().unwrap_or_default())?;
+    assert_eq!(held["monitors"], json!([]));
     for (caller, citation, message) in [
         (&f.owner, "C7", "This evidence is no longer available."),
         (
             &f.owner,
             "row 1",
             r#"citationId must be a citation marker such as "C1"."#,
-        ),
-        (
-            &partly,
-            "C1",
-            "Loading evidence again for someone who may read only part of it is not served by this OneUptime server yet.",
         ),
     ] {
         let (status, answer) = post(

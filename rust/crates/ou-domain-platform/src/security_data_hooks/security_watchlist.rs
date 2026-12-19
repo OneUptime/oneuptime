@@ -718,14 +718,22 @@ impl ModelHooks for SecurityWatchlistHooks {
             )
             .await?;
         let row_id = id_of(row, "_id").unwrap_or_default();
-        if lists.rows.iter().any(|list| {
+        if let Some(clash) = lists.rows.iter().find(|list| {
             key_of(list.get("name")) == new_key
                 && !id_of(list, "_id").is_some_and(|id| id.eq_ignore_ascii_case(&row_id))
         }) {
+            // The watchlist that has the name, where the caller may read it
+            // (`NameTakenBy.getHolder`).
+            let holder = id_of(clash, "_id");
+            let taken_by = ctx
+                .service
+                .taken_by(ctx.table, holder.as_deref(), false, &update_by.props)
+                .await;
             return Err(DbError::NameTaken {
                 message: format!("This project already has a watchlist named {new_name}."),
                 key_columns: vec!["name".to_string()],
                 constraint: None,
+                taken_by: Some(Box::new(taken_by)),
             });
         }
         let readers = find_readers(&ctx, &project_id).await?;

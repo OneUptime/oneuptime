@@ -2,6 +2,7 @@
 //! and columns they read, the moments and callers they weigh as Node does, and the jobs they
 //! queue on the worker queue.
 
+use crate::security_case_pull_request_follower::ShippedLinkDeploys;
 use crate::security_protected_addresses::ProtectedAddresses;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, SecondsFormat, Utc};
 use ou_cache::CacheBackend;
@@ -37,6 +38,10 @@ pub struct SecurityDataHookDeps {
     /// (`LinkedPullRequestReader`); without it no link can be followed, and each is refused
     /// saying so.
     pub linked_pull_requests: Option<Arc<dyn LinkedPullRequestStates>>,
+    /// What finds the deploy that shipped a pull request linked to a security case
+    /// (`FixProductionVerifier.findDeployContainingFix`); without it one linked merged already is
+    /// followed to its deploy by the job alone.
+    pub linked_fix_deploys: Option<Arc<dyn ShippedLinkDeploys>>,
 }
 
 impl SecurityDataHookDeps {
@@ -56,6 +61,7 @@ impl SecurityDataHookDeps {
             cache,
             dashboard_url: DashboardUrl::default(),
             linked_pull_requests: None,
+            linked_fix_deploys: None,
         }
     }
 
@@ -80,6 +86,12 @@ impl SecurityDataHookDeps {
         self.linked_pull_requests = Some(reader);
         self
     }
+
+    /// The same, finding the deploys of linked pull requests with `deploys`.
+    pub fn with_linked_fix_deploys(mut self, deploys: Arc<dyn ShippedLinkDeploys>) -> Self {
+        self.linked_fix_deploys = Some(deploys);
+        self
+    }
 }
 
 impl std::fmt::Debug for SecurityDataHookDeps {
@@ -89,6 +101,7 @@ impl std::fmt::Debug for SecurityDataHookDeps {
             .field("cache", &self.cache.is_some())
             .field("dashboard_url", &self.dashboard_url.as_str())
             .field("linked_pull_requests", &self.linked_pull_requests.is_some())
+            .field("linked_fix_deploys", &self.linked_fix_deploys.is_some())
             .finish()
     }
 }
@@ -405,7 +418,7 @@ mod tests {
     fn the_deps_say_what_they_reach_and_a_table_is_found_by_name() {
         assert_eq!(
             format!("{:?}", SecurityDataHookDeps::default()),
-            "SecurityDataHookDeps { postgres: false, cache: false, dashboard_url: \"http://localhost/dashboard\", linked_pull_requests: false }"
+            "SecurityDataHookDeps { postgres: false, cache: false, dashboard_url: \"http://localhost/dashboard\", linked_pull_requests: false, linked_fix_deploys: false }"
         );
         assert!(table("SecurityBlock").is_ok());
         assert!(

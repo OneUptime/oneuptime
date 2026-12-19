@@ -1,0 +1,564 @@
+//! The ways to spend less AWS recommends (`AwsCloudConnector.readSavings`): every
+//! recommendation Cost Optimization Hub has for the accounts the connection's credential
+//! reaches - one account's, or an organization's from its management account - with what each
+//! "commit to use" recommendation would buy (`readAwsCostOptimizationHub`, `AwsCosts.ts`).
+//!
+//! A GovCloud account's recommendations are read from the standard account it is billed
+//! through. Cost Optimization Hub not turned on, or a role that may not read it, is said to
+//! each account in words it can act on.
+
+use super::aws::{cost_accounts, cost_region, is_organization, send_json, sts_region, JsonCall};
+use super::commitments::{
+    read_aws_commitments, summary, AwsCommitmentCall, AWS_GOV_CLOUD_COMMITMENTS,
+};
+use super::records::{
+    AccountOutcome, CostState, ReadBudget, ReadError, CLOUD_COST_DEFAULT_CURRENCY,
+};
+use super::savings::{
+    amount, array, object, read_payment_option, read_term_months, text, CommitmentDetails,
+    SavingKind, SavingRecord, SavingsRead, SAVINGS_SOURCE_AWS,
+};
+use crate::cloud_savings::aws::{caller_identity, sign_in, AwsKeys};
+use crate::cloud_savings::cloud::{CloudError, ConnectionSettings, FailureKind};
+use crate::cloud_savings::clouds::Clouds;
+use chrono::{DateTime, Utc};
+use ou_model_hooks::js;
+use serde_json::{json, Map, Value};
+
+const PROVIDER_TITLE: &str = "AWS";
+const SERVICE: &str = "cost-optimization-hub";
+const SAVINGS_TARGET: &str = "CostOptimizationHubService.ListRecommendations";
+const RECOMMENDATION_TARGET: &str = "CostOptimizationHubService.GetRecommendation";
+/// Pages of recommendations one read takes at most (`AWS_SAVINGS_MAX_PAGES`).
+pub const AWS_SAVINGS_MAX_PAGES: usize = 10;
+/// The most commitment recommendations whose details one read asks for
+/// (`AWS_COMMITMENT_DETAILS_MAX`).
+pub const AWS_COMMITMENT_DETAILS_MAX: usize = 50;
+
+/// What a GovCloud account is told.
+pub const GOV_CLOUD_SAVINGS: &str = "A GovCloud account's recommendations are read from the standard AWS account it is billed through.";
+/// A read that stopped at its last page.
+pub const TOO_MANY_RECOMMENDATIONS: &str =
+    "There were more recommendations than one read takes: they are read again tomorrow.";
+/// A read that ran out of its budget before the recommendations.
+pub const BUDGET_SPENT_BEFORE_RECOMMENDATIONS: &str =
+    "The read reached its limit before the recommendations: they are read again tomorrow.";
+
+/// `getAwsSavingKind`: what a Cost Optimization Hub action asks.
+pub fn saving_kind(action_type: &str) -> SavingKind {
+    match js::trim(action_type) {
+        "Rightsize" | "ScaleIn" => SavingKind::Rightsize,
+        "Stop" | "Delete" => SavingKind::Idle,
+        "Upgrade" | "MigrateToGraviton" => SavingKind::Upgrade,
+        "PurchaseSavingsPlans" | "PurchaseReservedInstances" => SavingKind::Commitment,
+        _ => SavingKind::Other,
+    }
+}
+
+/// `describeAwsSavingAction`: an action as people say it ("MigrateToGraviton" -> "Migrate to
+/// Graviton"), one of the words the Dashboard draws in the reader's language.
+pub fn describe_action(action_type: &str) -> String {
+    let action = js::trim(action_type);
+    match action {
+        "Rightsize" => "Rightsize",
+        "ScaleIn" => "Scale in",
+        "Stop" => "Stop",
+        "Delete" => "Delete",
+        "Upgrade" => "Upgrade",
+        "MigrateToGraviton" => "Migrate to Graviton",
+        "PurchaseSavingsPlans" => "Purchase Savings Plans",
+        "PurchaseReservedInstances" => "Purchase Reserved Instances",
+        other => other,
+    }
+    .to_string()
+}
+
+/// `describeAwsSavingResourceType`: a resource type as Cost Optimization Hub names it, as
+/// people say it ("Ec2Instance" -> "EC2 instance").
+pub fn describe_resource_type(resource_type: &str) -> String {
+    let resource_type = js::trim(resource_type);
+    match resource_type {
+        "Ec2Instance" => "EC2 instance",
+        "Ec2AutoScalingGroup" => "EC2 Auto Scaling group",
+        "EbsVolume" => "EBS volume",
+        "LambdaFunction" => "Lambda function",
+        "EcsService" => "ECS service",
+        "RdsDbInstance" => "RDS DB instance",
+        "RdsDbInstanceStorage" => "RDS DB instance storage",
+        "AuroraDbClusterStorage" => "Aurora DB cluster storage",
+        "DynamoDbReservedCapacity" => "DynamoDB reserved capacity",
+        "Ec2InstanceSavingsPlans" => "EC2 Instance Savings Plans",
+        "ComputeSavingsPlans" => "Compute Savings Plans",
+        "SageMakerSavingsPlans" => "SageMaker Savings Plans",
+        "Ec2ReservedInstances" => "EC2 Reserved Instances",
+        "RdsReservedInstances" => "RDS Reserved Instances",
+        "OpenSearchReservedInstances" => "OpenSearch Reserved Instances",
+        "RedshiftReservedInstances" => "Redshift Reserved Instances",
+        "ElastiCacheReservedInstances" => "ElastiCache Reserved Instances",
+        "MemoryDbReservedInstances" => "MemoryDB Reserved Instances",
+        other => other,
+    }
+    .to_string()
+}
+
+/// One item of `ListRecommendations` as OneUptime keeps it; `None` for one without its ids or
+/// that saves nothing.
+pub fn read_recommendation(item: &Value) -> Option<SavingRecord> {
+    let item = object(Some(item));
+    let recommendation_id = text(item.get("recommendationId"));
+    let account_id = text(item.get("accountId"));
+    let savings = amount(item.get("estimatedMonthlySavings"));
+    if recommendation_id.is_empty() || account_id.is_empty() || savings <= 0.0 {
+        return None;
+    }
+    let action_type = text(item.get("actionType"));
+    let cost = amount(item.get("estimatedMonthlyCost"));
+    let action = describe_action(&action_type);
+    let arn = text(item.get("resourceArn"));
+    let resource_name = text(item.get("resourceId"));
+    let currency = text(item.get("currencyCode"));
+    Some(SavingRecord {
+        recommendation_id,
+        account_id,
+        region: text(item.get("region")),
+        resource_id: if arn.is_empty() {
+            resource_name.clone()
+        } else {
+            arn
+        },
+        resource_type: describe_resource_type(&text(item.get("currentResourceType"))),
+        resource_name,
+        kind: saving_kind(&action_type),
+        action: if action.is_empty() {
+            "Review".to_string()
+        } else {
+            action
+        },
+        current_configuration: text(item.get("currentResourceSummary")),
+        recommended_configuration: text(item.get("recommendedResourceSummary")),
+        monthly_savings: savings,
+        monthly_cost: (cost > 0.0).then_some(cost),
+        currency: if currency.is_empty() {
+            CLOUD_COST_DEFAULT_CURRENCY.to_string()
+        } else {
+            currency
+        },
+        effort: text(item.get("implementationEffort")),
+        source: SAVINGS_SOURCE_AWS,
+        commitment_details: None,
+    })
+}
+
+/// A figure of a recommendation's details: nothing for none, else the amount it says (0 for
+/// one that is no number).
+fn detail_number(value: Option<&Value>) -> Option<f64> {
+    match value {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) if text.is_empty() => None,
+        other => Some(amount(other)),
+    }
+}
+
+/// `readAwsCommitmentRecommendationDetails`: what a Savings Plans or Reserved Instances purchase
+/// recommendation would buy, from `GetRecommendation`'s answer - its one member of
+/// `recommendedResourceDetails` (`computeSavingsPlans`, `ec2ReservedInstances`, ...) with its
+/// configuration and pricing. `None` for any other answer. (Of several members, the first by
+/// name; AWS answers with one.)
+pub fn read_commitment_details(answer: &Value) -> Option<CommitmentDetails> {
+    let members = object(answer.get("recommendedResourceDetails"));
+    for (member_name, raw_member) in members {
+        let member = object(Some(raw_member));
+        let configuration = object(member.get("configuration"));
+        if configuration.is_empty() {
+            continue;
+        }
+        let pricing = object(object(member.get("costCalculation")).get("pricing"));
+        let monthly_cost = detail_number(pricing.get("estimatedMonthlyCommitment"))
+            .or_else(|| detail_number(pricing.get("estimatedMonthlyAmortizedReservationCost")));
+        let instance_type = text(configuration.get("instanceType"));
+        let instance_family = text(configuration.get("instanceFamily"));
+        let configuration_words = if !instance_type.is_empty() {
+            instance_type
+        } else if !instance_family.is_empty() {
+            instance_family
+        } else {
+            let mut name = member_name.chars();
+            let capitalized: String = name
+                .next()
+                .map(|first| first.to_uppercase().chain(name).collect())
+                .unwrap_or_default();
+            describe_resource_type(&capitalized)
+        };
+        return Some(CommitmentDetails {
+            term_months: read_term_months(Some(&Value::from(text(configuration.get("term"))))),
+            payment_option: read_payment_option(Some(&Value::from(text(
+                configuration.get("paymentOption"),
+            )))),
+            hourly_commitment: detail_number(configuration.get("hourlyCommitment")),
+            quantity: detail_number(configuration.get("numberOfInstancesToPurchase")),
+            configuration: configuration_words,
+            upfront_cost: detail_number(configuration.get("upfrontCost")),
+            monthly_recurring_cost: detail_number(configuration.get("monthlyRecurringCost")),
+            monthly_cost,
+        });
+    }
+    None
+}
+
+fn call<'a>(target: &'static str, region: &'a str, step: &'static str) -> JsonCall<'a> {
+    JsonCall {
+        service: SERVICE,
+        region,
+        target,
+        step,
+        json_version: "1.0",
+        provider_title: PROVIDER_TITLE,
+    }
+}
+
+/// `readAwsCostOptimizationHub`: every recommendation Cost Optimization Hub has for the
+/// accounts the credential reaches, a thousand a page, ten pages at most; then what each
+/// "commit to use" recommendation would buy (`GetRecommendation`, free), fifty at most - one
+/// whose details cannot be read keeps its saving alone. Whether every page was read.
+pub async fn read_cost_optimization_hub(
+    clouds: &Clouds,
+    keys: &AwsKeys,
+    region: &str,
+    budget: &ReadBudget,
+) -> Result<(Vec<SavingRecord>, bool), ReadError> {
+    let mut recommendations: Vec<SavingRecord> = Vec::new();
+    let mut token = String::new();
+    let mut complete = false;
+    for _ in 0..AWS_SAVINGS_MAX_PAGES {
+        let mut body = json!({ "maxResults": 1000 });
+        if !token.is_empty() {
+            body["nextToken"] = Value::from(token.as_str());
+        }
+        let answer = send_json(
+            clouds,
+            keys,
+            call(SAVINGS_TARGET, region, "recommendations request"),
+            &body,
+            budget,
+        )
+        .await?;
+        recommendations.extend(
+            array(answer.get("items"))
+                .iter()
+                .filter_map(read_recommendation),
+        );
+        let next = text(answer.get("nextToken"));
+        if next.is_empty() || next == token {
+            complete = true;
+            break;
+        }
+        token = next;
+    }
+
+    let mut details_read = 0;
+    for recommendation in &mut recommendations {
+        if recommendation.kind != SavingKind::Commitment
+            || details_read >= AWS_COMMITMENT_DETAILS_MAX
+        {
+            continue;
+        }
+        details_read += 1;
+        let body = json!({ "recommendationId": recommendation.recommendation_id });
+        match send_json(
+            clouds,
+            keys,
+            call(
+                RECOMMENDATION_TARGET,
+                region,
+                "recommendation details request",
+            ),
+            &body,
+            budget,
+        )
+        .await
+        {
+            Ok(answer) => {
+                if let Some(details) = read_commitment_details(&answer) {
+                    recommendation.commitment_details = Some(details);
+                }
+            }
+            Err(ReadError::Cloud(error)) if error.kind == FailureKind::Authentication => {
+                return Err(ReadError::Cloud(error));
+            }
+            Err(ReadError::BudgetSpent) => break,
+            Err(ReadError::Cloud(_)) => {}
+        }
+    }
+    Ok((recommendations, complete))
+}
+
+/// `describeAwsCostFailure` of the savings: Cost Optimization Hub not turned on is turned on
+/// once, a refusal is fixed by running the setup command again, anything else is tried again.
+pub fn describe_savings_failure(error: &CloudError) -> (CostState, String) {
+    let body = if error.body.is_empty() {
+        error.message.as_str()
+    } else {
+        error.body.as_str()
+    };
+    let lower = body.to_lowercase();
+    if lower.contains("enroll") || lower.contains("opt in") || lower.contains("opted in") {
+        return (
+            CostState::NotSetUp,
+            "Cost Optimization Hub is not turned on for this account. Turn it on once, free: aws cost-optimization-hub update-enrollment-status --status Active --region us-east-1 (add --include-member-accounts in an organization's management account).".to_string(),
+        );
+    }
+    if error.kind == FailureKind::Permission {
+        return (
+            CostState::NotAllowed,
+            "The role may not read Cost Optimization Hub (cost-optimization-hub:ListRecommendations). Run the setup command again to allow it.".to_string(),
+        );
+    }
+    (
+        CostState::Failed,
+        js::slice(&error.message, 500).to_string(),
+    )
+}
+
+/// `readRecommendations`: the recommendations of the accounts read - an organization's every
+/// account's, one account's its own - or why they could not be read, said to each account. A
+/// refused credential is the error.
+async fn read_recommendations(
+    clouds: &Clouds,
+    keys: &AwsKeys,
+    region: &str,
+    accounts: &[String],
+    organization: bool,
+    budget: &ReadBudget,
+) -> Result<SavingsRead, CloudError> {
+    let failed = |state: CostState, message: String| SavingsRead {
+        accounts: AccountOutcome::all(accounts, state, Some(&message)),
+        warnings: vec![message],
+        complete: false,
+        ..SavingsRead::default()
+    };
+    match read_cost_optimization_hub(clouds, keys, region, budget).await {
+        Ok((_, false)) => Ok(SavingsRead {
+            accounts: AccountOutcome::all(
+                accounts,
+                CostState::Failed,
+                Some(TOO_MANY_RECOMMENDATIONS),
+            ),
+            complete: false,
+            ..SavingsRead::default()
+        }),
+        Ok((recommendations, true)) => {
+            let mut read: Vec<String> = accounts.to_vec();
+            if organization {
+                for recommendation in &recommendations {
+                    if !read.contains(&recommendation.account_id) {
+                        read.push(recommendation.account_id.clone());
+                    }
+                }
+            }
+            let recommendations = recommendations
+                .into_iter()
+                .filter(|recommendation| {
+                    organization || accounts.contains(&recommendation.account_id)
+                })
+                .collect();
+            Ok(SavingsRead {
+                recommendations,
+                accounts: AccountOutcome::all(&read, CostState::Reading, None),
+                warnings: Vec::new(),
+                complete: true,
+                commitments: Vec::new(),
+            })
+        }
+        Err(ReadError::Cloud(error)) if error.kind == FailureKind::Authentication => Err(error),
+        Err(ReadError::BudgetSpent) => Ok(failed(
+            CostState::Failed,
+            BUDGET_SPENT_BEFORE_RECOMMENDATIONS.to_string(),
+        )),
+        Err(ReadError::Cloud(error)) => {
+            let (state, message) = describe_savings_failure(&error);
+            Ok(failed(state, message))
+        }
+    }
+}
+
+/// `getManagementAccountId`: the account of the role an organization is read through.
+pub fn management_account_id(settings: &ConnectionSettings) -> String {
+    let role_arn = settings.config_text("roleArn");
+    let parts: Vec<&str> = role_arn.split(':').collect();
+    if parts.len() >= 6 && parts[0] == "arn" {
+        parts[4].to_string()
+    } else {
+        String::new()
+    }
+}
+
+/// The AWS connector's `readSavings`: Cost Optimization Hub's recommendations for the
+/// connection's accounts, and what their Savings Plans and Reserved Instances cover, read with
+/// the connection's own credential - an organization's management account's, which reads every
+/// account's. A refused credential is the error that fails the read.
+pub async fn read_savings(
+    clouds: &Clouds,
+    settings: &ConnectionSettings,
+    state: &Map<String, Value>,
+    now: DateTime<Utc>,
+    budget: &ReadBudget,
+) -> Result<SavingsRead, CloudError> {
+    let Some(region) = cost_region(settings) else {
+        let accounts = cost_accounts(settings, state);
+        return Ok(SavingsRead {
+            accounts: AccountOutcome::all(&accounts, CostState::NotSetUp, Some(GOV_CLOUD_SAVINGS)),
+            complete: true,
+            commitments: accounts
+                .iter()
+                .take(1)
+                .map(|account| {
+                    (
+                        account.clone(),
+                        summary(
+                            CostState::NotSetUp,
+                            Some(AWS_GOV_CLOUD_COMMITMENTS),
+                            CLOUD_COST_DEFAULT_CURRENCY,
+                            false,
+                            &[],
+                            now,
+                        ),
+                    )
+                })
+                .collect(),
+            ..SavingsRead::default()
+        });
+    };
+    // `getCostCredentials`: the connection's own credential, and the account it is in, asked
+    // when no read has said it yet.
+    let home_region = sts_region(settings);
+    let signed_in = sign_in(clouds, settings, home_region, "").await?;
+    let keys = signed_in.keys();
+    let organization = is_organization(settings);
+    let mut accounts = cost_accounts(settings, state);
+    if !organization && accounts.first().is_none_or(String::is_empty) {
+        accounts = vec![caller_identity(clouds, keys, home_region).await?.account];
+    }
+    let mut result =
+        read_recommendations(clouds, keys, region, &accounts, organization, budget).await?;
+    let call = AwsCommitmentCall {
+        clouds,
+        keys,
+        region,
+        budget,
+    };
+    let commitments = read_aws_commitments(call, now, organization).await?;
+    let management = if organization {
+        management_account_id(settings)
+    } else {
+        String::new()
+    };
+    let account_id = if management.is_empty() {
+        accounts.first().cloned().unwrap_or_default()
+    } else {
+        management
+    };
+    let reading =
+        commitments.get("state").and_then(Value::as_str) == Some(CostState::Reading.as_str());
+    let message = commitments
+        .get("message")
+        .and_then(Value::as_str)
+        .filter(|message| !message.is_empty())
+        .map(str::to_string);
+    if !account_id.is_empty() {
+        result.commitments.push((account_id, commitments));
+    }
+    if let (false, Some(message)) = (reading, message) {
+        result.warnings.push(message);
+    }
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::savings::json;
+    use super::super::savings::tests_fixture;
+    use super::*;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn cases<'a>(
+        fixture: &'a Value,
+        key: &str,
+    ) -> Result<&'a Vec<Value>, Box<dyn std::error::Error>> {
+        fixture[key]
+            .as_array()
+            .ok_or_else(|| format!("the fixture has no {key}").into())
+    }
+
+    #[test]
+    fn actions_and_types_are_said_as_node_said_them() -> TestResult {
+        let fixture = tests_fixture()?;
+        for case in cases(&fixture, "awsKinds")? {
+            let action = case[0].as_str().unwrap_or_default();
+            assert_eq!(saving_kind(action).as_str(), case[1], "{action}");
+            assert_eq!(describe_action(action), case[2], "{action}");
+        }
+        for case in cases(&fixture, "awsTypes")? {
+            let resource_type = case[0].as_str().unwrap_or_default();
+            assert_eq!(
+                describe_resource_type(resource_type),
+                case[1],
+                "{resource_type}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn what_a_commitment_would_buy_is_read_as_node_read_it() -> TestResult {
+        let fixture = tests_fixture()?;
+        for case in cases(&fixture, "details")? {
+            assert_eq!(
+                read_commitment_details(&case[0]).map_or(Value::Null, |details| details.to_json()),
+                case[1],
+                "{}",
+                case[0]
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_failure_is_said_as_node_said_it() -> TestResult {
+        let fixture = tests_fixture()?;
+        for case in cases(&fixture, "awsFailures")? {
+            assert_eq!(
+                json::failure(describe_savings_failure(&json::error(&case[0]))),
+                case[1],
+                "{}",
+                case[0]
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn each_item_becomes_the_recommendation_node_made_of_it() -> TestResult {
+        let fixture = tests_fixture()?;
+        let hub = &fixture["awsHub"];
+        let read: Vec<Value> = cases(hub, "items")?
+            .iter()
+            .filter_map(read_recommendation)
+            .map(|record| json::record(&record))
+            .collect();
+        // Node's own read also asked what each commitment would buy: its answers are read
+        // by `read_commitment_details`, checked above.
+        let node: Vec<Value> = cases(hub, "recommendations")?
+            .iter()
+            .map(|record| {
+                let mut record = record.clone();
+                if let Some(record) = record.as_object_mut() {
+                    record.remove("commitmentDetails");
+                }
+                record
+            })
+            .collect();
+        assert_eq!(read, node);
+        Ok(())
+    }
+}
