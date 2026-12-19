@@ -4612,6 +4612,7 @@
   "JavaScript steps share its network: run the Runner image, not its sources.": "JavaScript ステップがそのネットワークを共有します。ソースではなく Runner イメージを実行してください。",
   "JavaScript steps share its network: its network filter's check failed, and its log says why.": "JavaScript ステップがそのネットワークを共有します。ネットワークフィルターのチェックが失敗しました。理由はログに記載されています。",
   "Runs JavaScript steps as its own user and on its network: run the Runner image, not its sources.": "JavaScript ステップを自身のユーザーとして、そのネットワーク上で実行します。ソースではなく Runner イメージを実行してください。",
+  "Runs no JavaScript step: it holds file descriptors it inherited without close-on-exec. Start it from a process that hands it none, as Docker and Kubernetes do.": "JavaScript ステップを実行しません。close-on-exec なしで継承したファイルディスクリプタを保持しています。Docker や Kubernetes のように、何も渡さないプロセスから起動してください。",
   "Keep for at most": "最長保持期間",
   "New projects delete after": "新しいプロジェクトの削除までの期間",
   "Longer than the limit above.": "上で設定した上限を超えています。",

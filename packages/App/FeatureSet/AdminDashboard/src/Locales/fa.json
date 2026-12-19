@@ -4612,6 +4612,7 @@
   "JavaScript steps share its network: run the Runner image, not its sources.": "گام‌های JavaScript شبکه‌اش را به اشتراک می‌گذارند: به‌جای منبع‌هایش، image‌ی Runner را اجرا کنید.",
   "JavaScript steps share its network: its network filter's check failed, and its log says why.": "گام‌های JavaScript شبکه‌اش را به اشتراک می‌گذارند: بررسی فیلتر شبکه‌اش ناموفق بود و لاگش دلیل را می‌گوید.",
   "Runs JavaScript steps as its own user and on its network: run the Runner image, not its sources.": "گام‌های JavaScript را با کاربر خودش و روی شبکه‌اش اجرا می‌کند: به‌جای منبع‌هایش، image‌ی Runner را اجرا کنید.",
+  "Runs no JavaScript step: it holds file descriptors it inherited without close-on-exec. Start it from a process that hands it none, as Docker and Kubernetes do.": "هیچ گام JavaScript را اجرا نمی‌کند: توصیفگرهای فایلی را نگه می‌دارد که بدون close-on-exec به ارث برده است. آن را از فرایندی اجرا کنید که هیچ‌کدام را به آن ندهد، همان‌طور که Docker و Kubernetes این کار را می‌کنند.",
   "Keep for at most": "حداکثر مدت نگهداری",
   "New projects delete after": "حذف در پروژه‌های جدید پس از",
   "Longer than the limit above.": "طولانی‌تر از حد تعیین‌شده در بالا.",

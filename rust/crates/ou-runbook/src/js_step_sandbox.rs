@@ -18,6 +18,11 @@
 //! says what it decided on every heartbeat, in its `hostInfo` under
 //! [`GLOBAL_RUNNER_SANDBOX_HOST_INFO_KEY`], so the Admin Dashboard's Global Runners page can say,
 //! under the Runner's status, when a step gets less than both, and what to change.
+//!
+//! A step's process runs beside its standard streams alone. Node's launcher closed whatever else
+//! the Runner had inherited; this one cannot close a descriptor it does not own without `unsafe`,
+//! so while the Runner holds one it inherited without close-on-exec it runs no step, and says
+//! which and what to change - in its log, on its heartbeat and on each step (#15699).
 
 use ou_js_step_sandbox::exit;
 use ou_js_step_sandbox::identity::{SANDBOX_IDENTITY_MAX, SANDBOX_IDENTITY_MIN};
@@ -178,7 +183,63 @@ pub struct SandboxDecision {
     pub user: StepUser,
     /// What it may reach by itself.
     pub network: StepNetwork,
+    /// The descriptors the Runner's own process inherited without close-on-exec, which every
+    /// process it starts inherits too ([`inherited_descriptors`]): while there is one, no
+    /// JavaScript step runs, since a step's process runs beside its standard streams alone.
+    pub inherited_descriptors: Vec<u32>,
 }
+
+/// O_CLOEXEC, as `/proc/<pid>/fdinfo` says a descriptor is closed on exec (proc(5)).
+const FDINFO_CLOSE_ON_EXEC: u32 = 0o2_000_000;
+
+/// Whether a descriptor `fdinfo` describes is closed on exec: its `flags:` line, in octal,
+/// holds O_CLOEXEC. None when it says no flags.
+pub fn is_close_on_exec(fdinfo: &str) -> Option<bool> {
+    let flags = fdinfo
+        .lines()
+        .find_map(|line| line.strip_prefix("flags:"))?
+        .trim();
+    u32::from_str_radix(flags, 8)
+        .ok()
+        .map(|flags| flags & FDINFO_CLOSE_ON_EXEC != 0)
+}
+
+/// The descriptors past its standard streams this process would hand down to every process it
+/// starts: those open without close-on-exec, as `/proc/self/fdinfo` says (#15699). This server
+/// opens every one of its own close-on-exec, so one without it was inherited from whatever
+/// started the Runner. Node's launcher closed them before a step ran; without `unsafe`, this
+/// one cannot close a descriptor it does not own, so it tells instead. None but on Linux.
+pub fn inherited_descriptors() -> Vec<u32> {
+    let Ok(entries) = std::fs::read_dir("/proc/self/fd") else {
+        return Vec::new();
+    };
+    let mut inherited: Vec<u32> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| entry.file_name().to_str()?.parse::<u32>().ok())
+        .filter(|fd| *fd > 2)
+        .filter(|fd| {
+            std::fs::read_to_string(format!("/proc/self/fdinfo/{fd}"))
+                .ok()
+                .and_then(|fdinfo| is_close_on_exec(&fdinfo))
+                == Some(false)
+        })
+        .collect();
+    inherited.sort_unstable();
+    inherited
+}
+
+/// What a step is refused with, and what the Runner's log says, while the Runner holds
+/// `descriptors` it inherited (#15699).
+pub fn inherited_descriptors_detail(descriptors: &[u32]) -> String {
+    let listed: Vec<String> = descriptors.iter().map(ToString::to_string).collect();
+    format!(
+        "this Runner's process holds file descriptors it inherited without close-on-exec ({}), and a JavaScript step's process runs beside its standard streams alone. {INHERITED_DESCRIPTORS_REMEDY}",
+        listed.join(", ")
+    )
+}
+
+/// What to change when the Runner inherited descriptors.
+pub const INHERITED_DESCRIPTORS_REMEDY: &str = "Start the Runner from a process that hands it none, as Docker and Kubernetes start it, or have that process mark them close-on-exec.";
 
 impl SandboxDecision {
     /// Whether each step's process runs as a user of its own.
@@ -192,9 +253,16 @@ impl SandboxDecision {
     }
 
     /// The decision as the heartbeat says it (`toSandboxReport`): who a step's process runs as,
-    /// what it may reach, and why when it gets less than a user of its own and no network.
+    /// what it may reach, and why when it gets less than a user of its own and no network; and
+    /// the descriptors that keep every step from running, when there are any.
     pub fn report(&self) -> Value {
         let mut report = Map::new();
+        if !self.inherited_descriptors.is_empty() {
+            report.insert(
+                "inheritedDescriptors".to_string(),
+                json!(self.inherited_descriptors),
+            );
+        }
         match &self.user {
             StepUser::OwnUser => {
                 report.insert("user".to_string(), json!("own-user"));
@@ -220,6 +288,15 @@ impl SandboxDecision {
     /// whether it is a warning.
     pub fn log_lines(&self) -> Vec<(bool, String)> {
         let mut lines = Vec::new();
+        if !self.inherited_descriptors.is_empty() {
+            lines.push((
+                true,
+                format!(
+                    "JavaScript steps cannot run: {}",
+                    inherited_descriptors_detail(&self.inherited_descriptors)
+                ),
+            ));
+        }
         if self.own_user() && self.no_network() {
             lines.push((false, "JavaScript steps run each in a process of its own, as a user of its own, with no network and none of this Runner's environment or files.".to_string()));
             return lines;
@@ -386,6 +463,7 @@ pub async fn decide(programs: &StepSandboxPrograms) -> SandboxDecision {
     SandboxDecision {
         user: decide_user(launcher_installed, &launcher),
         network: decide_network(filter_installed, &filter),
+        inherited_descriptors: inherited_descriptors(),
     }
 }
 
@@ -544,6 +622,7 @@ mod tests {
         let both = SandboxDecision {
             user: StepUser::OwnUser,
             network: StepNetwork::None,
+            inherited_descriptors: Vec::new(),
         };
         assert_eq!(
             both.report(),
@@ -561,6 +640,7 @@ mod tests {
                 reason: StepNetworkReason::NoSeccomp,
                 detail: NO_SECCOMP_REASON.to_string(),
             },
+            inherited_descriptors: Vec::new(),
         };
         assert_eq!(
             neither.report(),
@@ -583,6 +663,30 @@ mod tests {
             ..neither
         };
         assert!(!no_network.log_lines()[1].0);
+
+        // Descriptors the Runner inherited keep every step from running: said first (#15699).
+        let inherited = SandboxDecision {
+            inherited_descriptors: vec![142, 145],
+            ..both
+        };
+        assert_eq!(
+            inherited.report(),
+            json!({ "user": "own-user", "network": "none", "inheritedDescriptors": [142, 145] })
+        );
+        let lines = inherited.log_lines();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].0);
+        assert_eq!(
+            lines[0].1,
+            format!("JavaScript steps cannot run: this Runner's process holds file descriptors it inherited without close-on-exec (142, 145), and a JavaScript step's process runs beside its standard streams alone. {INHERITED_DESCRIPTORS_REMEDY}")
+        );
+    }
+
+    #[test]
+    fn a_descriptor_is_inherited_when_its_flags_hold_no_close_on_exec() {
+        assert_eq!(is_close_on_exec("pos:\t0\nflags:\t02000002\nmnt_id:\t21\n"), Some(true));
+        assert_eq!(is_close_on_exec("pos:\t0\nflags:\t0100002\nmnt_id:\t21\n"), Some(false));
+        assert_eq!(is_close_on_exec("pos:\t0\n"), None);
     }
 
     #[test]

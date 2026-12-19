@@ -4612,6 +4612,7 @@
   "JavaScript steps share its network: run the Runner image, not its sources.": "Шаги JavaScript используют его сеть: запускайте образ Runner, а не его исходники.",
   "JavaScript steps share its network: its network filter's check failed, and its log says why.": "Шаги JavaScript используют его сеть: проверка его сетевого фильтра не прошла, и его журнал говорит почему.",
   "Runs JavaScript steps as its own user and on its network: run the Runner image, not its sources.": "Выполняет шаги JavaScript под собственным пользователем и в его сети: запускайте образ Runner, а не его исходники.",
+  "Runs no JavaScript step: it holds file descriptors it inherited without close-on-exec. Start it from a process that hands it none, as Docker and Kubernetes do.": "Не выполняет шаги JavaScript: удерживает файловые дескрипторы, унаследованные без close-on-exec. Запускайте его из процесса, который не передаёт ему ни одного, как это делают Docker и Kubernetes.",
   "Keep for at most": "Хранить не дольше",
   "New projects delete after": "Новые проекты удаляют через",
   "Longer than the limit above.": "Дольше ограничения выше.",

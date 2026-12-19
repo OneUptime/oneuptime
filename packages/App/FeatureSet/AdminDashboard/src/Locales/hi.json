@@ -4612,6 +4612,7 @@
   "JavaScript steps share its network: run the Runner image, not its sources.": "JavaScript चरण इसके नेटवर्क को साझा करते हैं: इसके सोर्स के बजाय Runner इमेज चलाएँ।",
   "JavaScript steps share its network: its network filter's check failed, and its log says why.": "JavaScript चरण इसके नेटवर्क को साझा करते हैं: इसके नेटवर्क फ़िल्टर की जाँच विफल रही, और इसका लॉग कारण बताता है।",
   "Runs JavaScript steps as its own user and on its network: run the Runner image, not its sources.": "JavaScript चरणों को अपने ही उपयोगकर्ता के रूप में और इसके नेटवर्क पर चलाता है: इसके सोर्स के बजाय Runner इमेज चलाएँ।",
+  "Runs no JavaScript step: it holds file descriptors it inherited without close-on-exec. Start it from a process that hands it none, as Docker and Kubernetes do.": "कोई JavaScript चरण नहीं चलाता: इसके पास ऐसे फ़ाइल डिस्क्रिप्टर हैं जो इसे close-on-exec के बिना विरासत में मिले। इसे ऐसी प्रक्रिया से शुरू करें जो इसे कोई भी न सौंपे, जैसा Docker और Kubernetes करते हैं।",
   "Keep for at most": "अधिकतम इतने समय तक रखें",
   "New projects delete after": "नए प्रोजेक्ट में इसके बाद हटाएं",
   "Longer than the limit above.": "ऊपर की सीमा से लंबा।",
