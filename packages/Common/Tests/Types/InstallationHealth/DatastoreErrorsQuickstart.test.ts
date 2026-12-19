@@ -102,8 +102,9 @@ const FULL_POOL: InstallationHealthPostgresPool = {
   max: 50,
   total: 50,
   idle: 0,
-  waitingAtStart: 3,
-  waiting: 4,
+  isFullAtStart: true,
+  isFullAtEnd: true,
+  waitedInMs: 1400,
 };
 
 // The kinds fixed with settings: each names its datastore's.
