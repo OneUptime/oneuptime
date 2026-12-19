@@ -538,7 +538,7 @@ async fn account_alias(
 }
 
 /// The Regions the account's metrics were found in, from the read state's active pairs.
-fn active_regions(state: &Map<String, Value>) -> Vec<String> {
+pub(super) fn active_regions(state: &Map<String, Value>) -> Vec<String> {
     let mut regions: Vec<String> = Vec::new();
     for pair in state
         .get("activePairs")
