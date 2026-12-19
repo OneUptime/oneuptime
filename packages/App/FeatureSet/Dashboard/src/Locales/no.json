@@ -42230,7 +42230,7 @@
   "Runs in a lightweight Node sandbox without a browser.": "Kjører i en lettvekts Node-sandkasse uten nettleser.",
   "Runs in a real browser (Chromium or Firefox) via Playwright.": "Kjører i en ekte nettleser (Chromium eller Firefox) via Playwright.",
   "Runs in a sandbox that reaches the internet only, for up to {{minutes}} minutes. To reach your network, pick one of your Runners.": "Kjører i en sandkasse som bare når internett, i høyst {{minutes}} minutter. Velg en av dine Runnere for å nå nettverket ditt.",
-  "Runs in an {{sandbox}} sandbox, with no file or process access. It can call public APIs with {{axios}}. Use {{returnValue}} to hand a result to the next steps.": "Kjører i en {{sandbox}}-sandkasse, uten tilgang til filer eller prosesser. Den kan kalle offentlige API-er med {{axios}}. Bruk {{returnValue}} for å gi et resultat videre til de neste trinnene.",
+  "Runs in the Runner's own JavaScript sandbox, with no file or process access. It can call public APIs with {{axios}}. Use {{returnValue}} to hand a result to the next steps.": "Kjører i Runnerens egen JavaScript-sandkasse, uten tilgang til filer eller prosesser. Den kan kalle offentlige API-er med {{axios}}. Bruk {{returnValue}} for å gi et resultat videre til de neste trinnene.",
   "Runs inside the production EU cluster. Can reach internal services.": "Kjører inne i EU-produksjonsklyngen. Kan nå interne tjenester.",
   "Runs kubectl commands on a runner: {{script}}": "Kjører kubectl-kommandoer på en runner: {{script}}",
   "Runs next when Zabbix could not be reached, or refused the update.": "Kjører deretter når Zabbix ikke kunne nås eller avviste oppdateringen.",
@@ -70253,7 +70253,6 @@
   "Read every 15 minutes. Each answer arrives as an AI call of the person who asked, in Conversations.": "Leses hvert 15. minutt. Hvert svar kommer inn som et AI-kall fra personen som spurte, i Samtaler.",
   "Read every 15 minutes, Cursor every hour. Usage and cost arrive in Usage, under Provider accounts, and a budget can count them.": "Leses hvert 15. minutt, Cursor hver time. Forbruk og kostnad kommer inn i Forbruk, under Leverandørkontoer, og et budsjett kan telle dem.",
   "What your people ask the AI tools your company pays for, as conversations by person. Only Project Owners and Project Admins can read them, unless you choose otherwise.": "Hva folkene dine spør AI-verktøyene virksomheten betaler for om, som samtaler per person. Bare Prosjekteiere og Prosjektadministratorer kan lese dem, med mindre du velger noe annet.",
-  "This server does not look yet for feature flag regressions.": "Denne serveren ser ennå ikke etter regresjoner etter funksjonsflagg.",
   "Blocked Email Domains": "Blokkerte e-postdomener",
   "What each account used and what it cost, by day, model, project, key and person. A key and a click, no code. Usage arrives in Usage, under Provider accounts.": "Hva hver konto brukte og hva det kostet, per dag, modell, prosjekt, nøkkel og person. En nøkkel og et klikk, ingen kode. Forbruket kommer inn i Forbruk, under Leverandørkontoer."
 }

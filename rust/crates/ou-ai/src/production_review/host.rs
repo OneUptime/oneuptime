@@ -47,6 +47,7 @@ use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use crate::code_host_commits::{ConnectionCommitReader, GitHubCommitReader};
+use crate::code_webhooks::github::read_app_slug;
 use crate::suspect_commits::CommitReader;
 
 /// The branches AI pushes its work to start with this (`ONEUPTIME_BRANCH_PREFIX`).
@@ -425,6 +426,9 @@ pub struct GitHubReviewHost {
     repository: GitHubReviewedRepository,
     /// What people type after the "@" to address the App, when known.
     app_slug: Option<String>,
+    /// The App's configured name (`GITHUB_APP_NAME`): its slug is the command's when GitHub
+    /// cannot say the App's own.
+    app_name: Option<String>,
     /// Where an installation's refusal of Checks: write is kept a while.
     cache: Option<Arc<dyn CacheBackend>>,
 }
@@ -451,8 +455,18 @@ impl GitHubReviewHost {
             app,
             repository,
             app_slug: app_slug.filter(|slug| !slug.is_empty()),
+            app_name: None,
             cache,
         }
+    }
+
+    /// Names the review command after the App's own slug, read from GitHub and kept in the
+    /// cache for a day as a mention's is, or `name`'s when GitHub cannot say - when no slug was
+    /// given.
+    #[must_use]
+    pub fn with_app_name(mut self, name: Option<String>) -> Self {
+        self.app_name = name.filter(|name| !name.trim().is_empty());
+        self
     }
 
     fn conversation(&self) -> ConversationRepository<'_> {
@@ -614,9 +628,15 @@ impl ProductionReviewHost for GitHubReviewHost {
     }
 
     async fn review_command(&self) -> Option<String> {
-        self.app_slug
-            .as_ref()
-            .map(|slug| format!("@{slug} production review"))
+        // As GitHub names the App (`getAppSlug`), asked once a day where the cache is.
+        let slug = match (&self.app_slug, &self.cache) {
+            (Some(slug), _) => Some(slug.clone()),
+            (None, Some(cache)) => {
+                read_app_slug(&self.app, cache.as_ref(), self.app_name.as_deref()).await
+            }
+            (None, None) => None,
+        };
+        slug.map(|slug| format!("@{slug} production review"))
     }
 
     fn writes_check_runs(&self) -> bool {
@@ -1108,6 +1128,7 @@ pub struct ProductionReviewHosts {
     db: Arc<PgService>,
     github_app: Option<Arc<GitHubApp>>,
     app_slug: Option<String>,
+    app_name: Option<String>,
     code_hosts: Option<crate::code_fix::pull_request_opener::CodeHosts>,
     cache: Option<Arc<dyn CacheBackend>>,
 }
@@ -1137,6 +1158,7 @@ impl ProductionReviewHosts {
             db,
             github_app: None,
             app_slug: None,
+            app_name: None,
             code_hosts: None,
             cache: None,
         }
@@ -1151,6 +1173,14 @@ impl ProductionReviewHosts {
         self
     }
 
+    /// Names the review command, when no slug was given, after the App's slug as GitHub says
+    /// it - kept in the cache - or after `name` (`GITHUB_APP_NAME`) when GitHub cannot say.
+    #[must_use]
+    pub fn with_github_app_name(mut self, name: Option<String>) -> Self {
+        self.app_name = name;
+        self
+    }
+
     /// Reaches GitLab's, Forgejo's and Gitea's repositories through their connections.
     #[must_use]
     pub fn with_code_hosts(
@@ -1161,7 +1191,8 @@ impl ProductionReviewHosts {
         self
     }
 
-    /// Keeps an installation's refusal of Checks: write in `cache` for a while.
+    /// Keeps an installation's refusal of Checks: write, and the App's slug, in `cache` for a
+    /// while.
     #[must_use]
     pub fn with_cache(mut self, cache: Arc<dyn CacheBackend>) -> Self {
         self.cache = Some(cache);
@@ -1171,12 +1202,15 @@ impl ProductionReviewHosts {
     /// `ProductionReviewHosts.gitHub`: a GitHub repository, through the App's installation.
     pub fn github(&self, repository: GitHubReviewedRepository) -> Option<GitHubReviewHost> {
         let app = self.github_app.as_ref()?;
-        Some(GitHubReviewHost::new(
-            Arc::clone(app),
-            repository,
-            self.app_slug.clone(),
-            self.cache.clone(),
-        ))
+        Some(
+            GitHubReviewHost::new(
+                Arc::clone(app),
+                repository,
+                self.app_slug.clone(),
+                self.cache.clone(),
+            )
+            .with_app_name(self.app_name.clone()),
+        )
     }
 
     /// `ProductionReviewHosts.open`: the host a review reads and posts through, or none when
