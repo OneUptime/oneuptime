@@ -7,12 +7,15 @@
 //!
 //! Metabase, Superset, Tableau, Looker, Hightouch and Census are read. Power BI is not read by
 //! this server yet: its read fails saying so, and what an earlier read kept stays as it was. The
-//! tables its datasets' Power Query expressions read ([`power_query`]) are ported, not used yet.
+//! tables its datasets' Power Query expressions read ([`power_query`]) and its dataflows' entities
+//! read ([`power_bi_dataflows`]) are ported, not used yet.
 
 pub mod connectors;
 pub mod matching;
+pub mod power_bi_dataflows;
 pub mod power_query;
 pub mod refresh_alert;
+pub mod request_error;
 pub mod routes;
 pub mod summary;
 pub mod sync;
