@@ -48,6 +48,9 @@
 //!   ([`crate::code_task`], `DeclaredCodeChanges`); [`lasting_fix`]: the same change asked of
 //!   Code by OneUptime on its own, or proposed on the fix's card, once its verification ended
 //!   (`GitOpsLastingFixTrigger`).
+//! - [`cloud_change_words`]: a cloud change in plain words (`CloudChangeWords`); a step that sets
+//!   a value of a cloud resource its code declares is asked for in that code too
+//!   ([`declared_code_change`]).
 //! - [`resource_type`]: the resources an AI agent gives OneUptime AI access to
 //!   (`AiResourceType`).
 //! - [`round_name`]: the name a round on a cluster or a resource carries
@@ -108,6 +111,7 @@ macro_rules! stored_names {
 pub mod agent_job;
 pub mod approval;
 pub mod approved_plan;
+pub mod cloud_change_words;
 pub mod cloud_dry_run;
 pub mod command_access;
 pub mod command_plan;

@@ -309,16 +309,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Handed due cases to the AI agent; nothing here does.",
     ),
     partial(
-        "SecurityEntityRisk:RecomputeProject",
-        14511,
-        "Only does what SecurityEntityRisk:Refresh does, for the project whose list of what matters changed.",
-    ),
-    partial(
-        "SecurityEntityRisk:Refresh",
-        14511,
-        "Decays risk scores only; Node also kept the risk history, forgot entities quiet for 30 days and matched criticality by rule.",
-    ),
-    partial(
         "SecurityEvents:EraseUsers",
         14511,
         "Blanks a user in the security events only; Node also rewrote the vault token and the user's alerts, incidents, fingerprints and threat-intel stamps.",

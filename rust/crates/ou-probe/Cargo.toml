@@ -36,6 +36,7 @@ percent-encoding.workspace = true
 quick-xml.workspace = true
 rand.workspace = true
 reqwest.workspace = true
+rustix.workspace = true
 rustls.workspace = true
 rustls-pki-types.workspace = true
 serde.workspace = true
@@ -55,7 +56,6 @@ tracing-subscriber.workspace = true
 url.workspace = true
 uuid.workspace = true
 webpki-roots.workspace = true
-x509-parser.workspace = true
 
 # Windows Integrated Authentication for SQL Server links Kerberos's GSSAPI library, which needs
 # libkrb5-dev and libclang-dev to build, and libgssapi-krb5-2 to run. The probe's image has them
@@ -68,3 +68,4 @@ tiberius = { workspace = true, features = ["integrated-auth-gssapi"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tower.workspace = true
+x509-parser.workspace = true
