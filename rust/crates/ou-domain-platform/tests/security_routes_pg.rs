@@ -1097,3 +1097,94 @@ async fn a_block_is_checked_before_it_is_made_as_the_block_would_be_told() -> Te
     assert_eq!(body["cannotTell"], true);
     Ok(())
 }
+
+/// A block of `value` of `project`, made `days_ago`, in `state`, for `case` when given.
+async fn seed_block(
+    pool: &PgPool,
+    project: Uuid,
+    (kind, value, state): (&str, &str, &str),
+    days_ago: i32,
+    case: Option<Uuid>,
+) -> TestResult<Uuid> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "SecurityBlock" ("_id", "version", "projectId", "indicatorType", "value",
+               "action", "state", "source", "reach", "securityCaseId", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, $3, $4, 'Block', $5, 'Person', 'Edge', $6,
+                   NOW() - make_interval(days => $7), NOW())"#,
+    )
+    .bind(id)
+    .bind(project)
+    .bind(kind)
+    .bind(value)
+    .bind(state)
+    .bind(case)
+    .bind(days_ago)
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+#[tokio::test]
+async fn a_case_is_told_which_of_its_addresses_were_blocked_before_it_opened() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = seed_project(&pool, "", false).await?;
+    let project_id = Uuid::parse_str(&project)?;
+    let case = seed_case(&pool, project_id).await?;
+    // The case opened a day ago.
+    sqlx::query(r#"UPDATE "SecurityCase" SET "createdAt" = NOW() - INTERVAL '1 day' WHERE "_id" = $1"#)
+        .bind(case)
+        .execute(&pool)
+        .await?;
+    let earlier = seed_block(&pool, project_id, ("IpAddress", "198.51.100.7", "Expired"), 3, None).await?;
+    seed_block(&pool, project_id, ("IpAddress", "198.51.100.7", "Lifted"), 2, None).await?;
+    seed_block(&pool, project_id, ("IpRange", "198.51.100.0/24", "Expired"), 5, None).await?;
+    seed_block(&pool, project_id, ("IpAddress", "198.51.100.7", "Expired"), 40, None).await?;
+    // The case's own block is no sign the address came back.
+    seed_block(&pool, project_id, ("IpAddress", "198.51.100.7", "Active"), 0, Some(case)).await?;
+    let state = pg_state(&pool);
+    let path = "/api/security-block/repeat-offenders";
+    let answered = ask(
+        &state,
+        (&project, "SecurityViewer"),
+        path,
+        json!({ "values": ["198.51.100.7", "203.0.113.5"], "securityCaseId": case.to_string() }),
+    )
+    .await?;
+    assert_eq!(answered.status, StatusCode::OK, "{}", answered.text()?);
+    let body: Value = answered.json()?;
+    let offenders = body["offenders"].as_array().ok_or("offenders")?;
+    assert_eq!(offenders.len(), 1, "{body}");
+    assert_eq!(offenders[0]["value"], "198.51.100.7");
+    assert_eq!(offenders[0]["offenceCount"], 2);
+    assert_eq!(offenders[0]["suggestedDuration"], "SevenDays");
+    assert_eq!(offenders[0]["last"]["value"], "198.51.100.7");
+    assert_eq!(offenders[0]["last"]["action"], "Block");
+    assert_eq!(offenders[0]["last"]["securityCaseId"], Value::Null);
+    let _ = earlier;
+
+    // Without a case: before now, its own block counted too.
+    let body: Value = ask(&state, (&project, "SecurityViewer"), path, json!({ "values": ["198.51.100.7"] }))
+        .await?
+        .json()?;
+    assert_eq!(body["offenders"][0]["offenceCount"], 3);
+
+    // A case that is not the project's is not found; an id that is none is refused.
+    let missing = ask(
+        &state,
+        (&project, "SecurityViewer"),
+        path,
+        json!({ "values": ["198.51.100.7"], "securityCaseId": Uuid::new_v4().to_string() }),
+    )
+    .await?;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND, "{}", missing.text()?);
+    let bad = ask(
+        &state,
+        (&project, "SecurityViewer"),
+        path,
+        json!({ "values": ["198.51.100.7"], "securityCaseId": "case-1" }),
+    )
+    .await?;
+    assert_eq!(bad.status, StatusCode::BAD_REQUEST, "{}", bad.text()?);
+    Ok(())
+}

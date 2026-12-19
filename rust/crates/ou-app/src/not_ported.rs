@@ -300,7 +300,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         routes: &[
             "POST /api/security-block/destinations",
             "POST /api/security-block/for-values",
-            "POST /api/security-block/repeat-offenders",
         ],
         issue: 14511,
     },
