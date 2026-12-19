@@ -7,6 +7,7 @@
 //! (`#13767`).
 
 use crate::ingress::{content_type_for_path, serve_precompressed_file};
+use crate::site_links::{read_links, DocsSiteLinks, DocsSiteLinksReader};
 use axum::body::Bytes;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode, Uri};
@@ -2144,8 +2145,10 @@ pub struct DocsEngine {
     pub feedback_mode: String,
     /// Whether search-found-nothing reporting is active.
     pub is_search_reported: bool,
-    /// Active help-links cache discriminant.
-    pub help_links_key: String,
+    /// Where a page's links come from: the server's Help and Support settings (`helpLinks`,
+    /// `DocsSiteLinksStore`), none on a server that serves the docs alone, whose pages link to
+    /// what they always did ([`Self::with_site_links`]).
+    site_links: Option<Arc<dyn DocsSiteLinksReader>>,
     /// Whether analytics sink is configured (when false, accepted reports are dropped silently).
     pub analytics_configured: bool,
     /// Whether the pages load Google Tag Manager (`GoogleTagManagerEnabled`: billing on, and
@@ -2227,7 +2230,7 @@ impl DocsEngine {
             glossaries,
             feedback_mode,
             is_search_reported,
-            help_links_key: "default".to_string(),
+            site_links: None,
             analytics_configured: has_analytics,
             google_tag_manager: false,
             feedback_store: None,
@@ -2259,6 +2262,18 @@ impl DocsEngine {
     pub fn with_feedback_store(mut self, store: PgDocsFeedbackStore) -> Self {
         self.feedback_store = Some(Arc::new(store));
         self
+    }
+
+    /// The same engine, drawing each page's links as `reader` reads them for its request.
+    pub fn with_site_links(mut self, reader: Arc<dyn DocsSiteLinksReader>) -> Self {
+        self.site_links = Some(reader);
+        self
+    }
+
+    /// What a page asked for with `headers` links to (`DocsSiteLinksStore.getLinks`): none
+    /// without the server's settings, and the page links to what it always did.
+    pub async fn site_links(&self, headers: &HeaderMap) -> Option<DocsSiteLinks> {
+        read_links(self.site_links.as_ref(), headers).await
     }
 
     /// What a page's "Was this page helpful?" does with an answer (`DocsFeedback.getMode`):
@@ -2479,8 +2494,14 @@ impl DocsEngine {
 
     /// The docs' 404 page in `lang` (Index.ts renderNotFound): the sidebar and the search
     /// box, so the reader can find the page they were after, at `current_path`.
-    pub fn render_not_found_page(&self, lang: &str, current_path: &str) -> String {
-        let page = self.page_view(lang, current_path.to_string());
+    pub fn render_not_found_page(
+        &self,
+        lang: &str,
+        current_path: &str,
+        links: Option<&DocsSiteLinks>,
+    ) -> String {
+        let mut page = self.page_view(lang, current_path.to_string());
+        page.help_links = links.cloned();
         self.views
             .render("not_found.html", &page)
             .unwrap_or_default()
@@ -2542,11 +2563,24 @@ impl DocsEngine {
     /// the docs' 404), with its category, its neighbours in the nav, "Was this page
     /// helpful?", and its canonical and translated addresses. An untranslated page shows
     /// the English copy, marked as English.
-    pub async fn render_html_page(&self, lang: &str, page_key: &str) -> Option<String> {
+    ///
+    /// Its links (`links`) follow the server's Help and Support settings: OneUptime's GitHub,
+    /// "Edit on GitHub" and a no's "Tell us on GitHub" go with them, and a page whose answer
+    /// would go nowhere - nothing kept or sent, and no GitHub to tell - does not ask "Was this
+    /// page helpful?" at all (`DocsFeedback.getPageFeedback`).
+    pub async fn render_html_page(
+        &self,
+        lang: &str,
+        page_key: &str,
+        links: Option<&DocsSiteLinks>,
+    ) -> Option<String> {
         let feedback_mode = self.page_feedback_mode().await;
         let cache_key = format!(
             "{lang}|{page_key}|{}|{}|{}|{}",
-            self.help_links_key, feedback_mode, self.is_search_reported, self.google_tag_manager
+            DocsSiteLinks::cache_key(links),
+            feedback_mode,
+            self.is_search_reported,
+            self.google_tag_manager
         );
         if let Some(cached) = self.page_cache.get(&cache_key).await {
             return Some(cached);
@@ -2605,7 +2639,7 @@ impl DocsEngine {
         let is_docs_hub = page_key == "introduction/getting-started"
             || url.ends_with("/introduction/getting-started");
         let (canonical_url, alternate_links) = self.page_seo(lang, page_key);
-        let issue = views::docs_github_issue_url(page_key, &current.title, lang);
+        let is_github_shown = links.is_none_or(|links| links.is_github_shown);
 
         let mut page = self.page_view(lang, format!("/docs/{lang}/{page_key}"));
         page.category = Some(PageCategory {
@@ -2624,11 +2658,13 @@ impl DocsEngine {
         page.markdown_url = Some(format!("/docs/as-markdown/{lang}/{page_key}"));
         page.github_path = Some(page_key.to_string());
         page.is_docs_hub = is_docs_hub;
-        page.feedback = Some(PageFeedback {
+        page.feedback = (feedback_mode != "local" || is_github_shown).then(|| PageFeedback {
             page: page_key.to_string(),
+            github_issue_url: is_github_shown
+                .then(|| views::docs_github_issue_url(page_key, &current.title, lang)),
             mode: feedback_mode,
-            github_issue_url: Some(issue),
         });
+        page.help_links = links.cloned();
         page.prev_link = pager(at.and_then(|index| index.checked_sub(1)));
         page.next_link = pager(at.map(|index| index + 1));
         let rendered = self.views.render("index.html", &page)?;
@@ -3220,7 +3256,11 @@ async fn docs_as_markdown_dispatch(
         .into_response()
 }
 
-async fn docs_wildcard_dispatch(State(engine): State<Arc<DocsEngine>>, uri: Uri) -> Response {
+async fn docs_wildcard_dispatch(
+    State(engine): State<Arc<DocsEngine>>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
     let raw_path = uri.path();
 
     // 1. All 9 permanent 301 redirects, matched on the path as it was sent, as Express
@@ -3252,7 +3292,7 @@ async fn docs_wildcard_dispatch(State(engine): State<Arc<DocsEngine>>, uri: Uri)
                     false,
                 );
             }
-            docs_not_found(&engine, DEFAULT_DOCS_LANGUAGE, &uri)
+            docs_not_found(&engine, DEFAULT_DOCS_LANGUAGE, &uri, &headers).await
         }
         // GET /docs/:lang/:category OR legacy GET /docs/:category/:page
         [first, second] => {
@@ -3265,7 +3305,7 @@ async fn docs_wildcard_dispatch(State(engine): State<Arc<DocsEngine>>, uri: Uri)
                         false,
                     );
                 }
-                return docs_not_found(&engine, first, &uri);
+                return docs_not_found(&engine, first, &uri, &headers).await;
             }
             let cat_lower = first.to_lowercase();
             let page_lower = second.to_lowercase();
@@ -3273,7 +3313,7 @@ async fn docs_wildcard_dispatch(State(engine): State<Arc<DocsEngine>>, uri: Uri)
                 || matches!(cat_lower.as_str(), "." | "..")
                 || matches!(page_lower.as_str(), "." | "..")
             {
-                return docs_not_found(&engine, DEFAULT_DOCS_LANGUAGE, &uri);
+                return docs_not_found(&engine, DEFAULT_DOCS_LANGUAGE, &uri, &headers).await;
             }
             // Redirects.ts getLegacyDocsPageTarget: each name encodeURIComponent'd.
             let target = format!(
@@ -3290,29 +3330,40 @@ async fn docs_wildcard_dispatch(State(engine): State<Arc<DocsEngine>>, uri: Uri)
         // GET /docs/:lang/:category/:page
         [lang, category, page] if is_supported_docs_language(lang) => {
             let page_key = format!("{category}/{page}").to_lowercase();
-            match engine.render_html_page(lang, &page_key).await {
+            let links = engine.site_links(&headers).await;
+            match engine
+                .render_html_page(lang, &page_key, links.as_ref())
+                .await
+            {
                 Some(html) => (
                     StatusCode::OK,
                     [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
                     html,
                 )
                     .into_response(),
-                None => docs_not_found(&engine, lang, &uri),
+                None => docs_not_found(&engine, lang, &uri, &headers).await,
             }
         }
-        _ => docs_not_found(&engine, DEFAULT_DOCS_LANGUAGE, &uri),
+        _ => docs_not_found(&engine, DEFAULT_DOCS_LANGUAGE, &uri, &headers).await,
     }
 }
 
-/// The docs' 404 page in `lang`, for the request at `uri` (its `req.originalUrl`).
-fn docs_not_found(engine: &DocsEngine, lang: &str, uri: &Uri) -> Response {
+/// The docs' 404 page in `lang`, for the request at `uri` (its `req.originalUrl`), its header
+/// following the server's Help and Support settings as every docs page's does.
+async fn docs_not_found(
+    engine: &DocsEngine,
+    lang: &str,
+    uri: &Uri,
+    headers: &HeaderMap,
+) -> Response {
     let current_path = uri
         .path_and_query()
         .map_or(uri.path(), |path| path.as_str());
+    let links = engine.site_links(headers).await;
     (
         StatusCode::NOT_FOUND,
         [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
-        engine.render_not_found_page(lang, current_path),
+        engine.render_not_found_page(lang, current_path, links.as_ref()),
     )
         .into_response()
 }
