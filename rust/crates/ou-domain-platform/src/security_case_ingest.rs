@@ -14,11 +14,14 @@
 //! A closed case takes nothing new. One project's signals are recorded under one lock, so two
 //! workers recording signals about the same host at once cannot open two cases.
 //!
-//! Not here yet: the automatic response policies' screening of each detection (Node queued a
-//! `SecurityAutomaticResponse:Decide` job per policy it matched, a job this server does not run
-//! yet: `ou_workers::not_ported`), and OneUptime AI's triage of a new case (Node's
-//! `SecurityCaseTriage`, which the AI triage route of this server refuses too).
+//! Once the lock is given back, every detection recorded - opened, joined or repeated - is
+//! screened by the project's automatic response policies first, before its playbooks start: a
+//! policy acts as the detection is made ([`crate::security_automatic_response::decide::screen`]).
+//!
+//! Not here yet: OneUptime AI's triage of a new case (Node's `SecurityCaseTriage`, which the AI
+//! triage route of this server refuses too).
 
+use crate::security_automatic_response::decide::{screen, RecordedDetection};
 use crate::security_case_values::CaseValues;
 use crate::security_data_hooks::common::table;
 use crate::security_data_hooks::security_case_feed::{
@@ -220,10 +223,13 @@ async fn record_project_detections(
         }
     };
     let mut launches: Vec<Launch> = Vec::new();
-    let result = record_under_lock(deps, project_id, &signals, &mut launches).await;
+    let mut recorded: Vec<RecordedDetection> = Vec::new();
+    let result = record_under_lock(deps, project_id, &signals, &mut launches, &mut recorded).await;
     if let Err(error) = semaphore.release(&held).await {
         tracing::warn!(%project_id, error = %error, "SecurityCaseIngest: the project's lock runs out on its own");
     }
+    // Automatic response first: a policy acts as the detection is made (never fails).
+    screen(deps, project_id, &recorded).await;
     // Playbooks start once the lock is given back, as Node starts them.
     for launch in launches {
         launch_playbooks_for_case(
@@ -388,6 +394,7 @@ async fn record_under_lock(
     project_id: Uuid,
     signals: &[SecurityDetectionSignal],
     launches: &mut Vec<Launch>,
+    recorded: &mut Vec<RecordedDetection>,
 ) -> SecurityCaseIngestResult {
     let mut result = SecurityCaseIngestResult::default();
     let prepared = async {
@@ -425,17 +432,17 @@ async fn record_under_lock(
     };
 
     for signal in signals {
-        let recorded = record_signal(
+        let outcome = record_signal(
             deps,
             signal,
             &values,
             &mut detections,
             &mut open_cases,
-            launches,
+            (launches, recorded),
             &mut result,
         )
         .await;
-        if let Err(error) = recorded {
+        if let Err(error) = outcome {
             tracing::error!(
                 %project_id,
                 title = %signal.title,
@@ -454,7 +461,7 @@ async fn record_signal(
     values: &CaseValues,
     detections: &mut Vec<KnownDetection>,
     open_cases: &mut BTreeMap<Uuid, OpenCase>,
-    launches: &mut Vec<Launch>,
+    (launches, recorded): (&mut Vec<Launch>, &mut Vec<RecordedDetection>),
     result: &mut SecurityCaseIngestResult,
 ) -> Result<(), String> {
     if let Some(repeated) = find_repeated(detections, signal, open_cases).cloned() {
@@ -470,6 +477,7 @@ async fn record_signal(
         )
         .await?;
         result.detections_repeated += 1;
+        recorded.push(recorded_detection(signal, case_id, repeated.id));
         return Ok(());
     }
 
@@ -481,6 +489,7 @@ async fn record_signal(
         .map(|case| case.id)
     {
         let detection = add_detection(deps, signal, joined, false, values, open_cases).await?;
+        recorded.push(recorded_detection(signal, joined, detection.id));
         detections.push(detection);
         result.detections_added += 1;
         launches.push(Launch {
@@ -496,6 +505,7 @@ async fn record_signal(
     let opened_id = opened.id;
     open_cases.insert(opened_id, opened);
     let detection = add_detection(deps, signal, opened_id, true, values, open_cases).await?;
+    recorded.push(recorded_detection(signal, opened_id, detection.id));
     detections.push(detection);
     result.cases_opened += 1;
     result.detections_added += 1;
@@ -506,6 +516,24 @@ async fn record_signal(
         detection_rule_id: signal.detection_rule_id,
     });
     Ok(())
+}
+
+/// A signal as the automatic response policies screen it, once recorded as a detection of a case
+/// (`toRecordedDetection`).
+fn recorded_detection(
+    signal: &SecurityDetectionSignal,
+    security_case_id: Uuid,
+    security_detection_id: Uuid,
+) -> RecordedDetection {
+    RecordedDetection {
+        security_case_id,
+        security_detection_id,
+        source: signal.source.clone(),
+        detection_rule_id: signal.detection_rule_id,
+        mitre_techniques: normalize_mitre_ids(&signal.mitre_techniques, MitreIdKind::Technique),
+        group_value: signal.group_value.clone(),
+        is_setup_test: false,
+    }
 }
 
 /// `🛡️ Case opened by the detection **<title>** (<source>).` (`caseOpenedFromDetectionMarkdown`).

@@ -231,32 +231,17 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "DetectionRules:EvaluateDetectionRules",
         14511,
-        "Its alerts and incidents are not linked to the records their entities name, and its new cases are neither screened by automatic response policies nor triaged by OneUptime AI.",
+        "Its alerts and incidents are not linked to the records their entities name, and its new cases are not triaged by OneUptime AI.",
     ),
     partial(
         "DetectionRules:EvaluateRealTime",
         14511,
-        "Has EvaluateDetectionRules's gaps: the records its alerts and incidents name, automatic response policies and AI triage.",
-    ),
-    not_run(
-        "SecurityAutomaticResponse:Decide",
-        14511,
-        "Decided whether to block an attacker automatically; nothing here decides it.",
-    ),
-    not_run(
-        "SecurityAutomaticResponse:FinishTrials",
-        14511,
-        "Finished automatic-response trials whose time was up; nothing here does.",
-    ),
-    not_run(
-        "SecurityAutomaticResponse:LiftOnDoubt",
-        14511,
-        "Lifted automatic blocks once doubt was raised about them; nothing here does.",
+        "Has EvaluateDetectionRules's gaps: the records its alerts and incidents name and AI triage.",
     ),
     partial(
-        "SecurityAutomaticResponse:RecordBlocksTakingHold",
+        "SecurityAutomaticResponse:Decide",
         14511,
-        "Stamps when a case was blocked only; Node also marked the action rows, wrote a case line and failed blocks not applied within 30 minutes.",
+        "Stops the project's policies at its hourly limit and says so on the case, but does not page its security owners: Node raised an alert and paged each of them directly through their own rules, which this server does not do yet.",
     ),
     partial(
         "SecurityBlocklist:ReconcileProject",
