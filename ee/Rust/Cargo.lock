@@ -3367,6 +3367,7 @@ dependencies = [
  "ou-base-api",
  "ou-cache",
  "ou-db-pg",
+ "ou-runtime",
  "ou-schema-ir",
  "parking_lot",
  "pulldown-cmark",

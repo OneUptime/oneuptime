@@ -14,8 +14,9 @@
  *    Scripts/Docker/UpdateNpmCli.js, before any install, in the stage that
  *    ships (UpdateNpmCli.test.js covers the script itself). The script also
  *    refuses a Node.js 26 before 26.15.1 (CVE-2026-143945), so every node
- *    binary an image ships, the SIP voice gateway's copied-in one included,
- *    comes from a stage that runs it.
+ *    binary an image ships comes from a stage that runs it. (The SIP voice
+ *    gateway shipped a copied-in one; it is a Rust binary now, and its image
+ *    has no Node.js.)
  *  - The full Debian node images (buildpack-deps) under the Runner and E2E:
  *    compilers, kernel headers and ~70 -dev libraries, thousands of CVEs.
  *    No image may start FROM a full Debian node image.
@@ -156,34 +157,51 @@ describe("which templates build Node images", () => {
     ]);
   });
 
-  test("and the collector-based agent images, SipVoiceGateway (node binary only), and the Rust Home and Nginx images are not among them", () => {
+  test("and the collector-based agent images, and the Rust Home and Nginx images are not among them", () => {
     for (const template of [
       "agents/DockerAgent/Dockerfile.tpl",
       "agents/PodmanAgent/Dockerfile.tpl",
       "packages/Home/Dockerfile.tpl",
       "packages/Nginx/Dockerfile.tpl",
-      "packages/SipVoiceGateway/Dockerfile.tpl",
     ]) {
       expect(TEMPLATES).toContain(template);
       expect(nodeTemplates()).not.toContain(template);
     }
   });
 
-  test("SipVoiceGateway copies only the node binary onto Debian and ships no npm or global node_modules", () => {
-    const stages = stagesOf(
-      "packages/SipVoiceGateway/Dockerfile.tpl",
-      "production",
+  /*
+   * The SIP voice gateway's image copied the node binary out of a Node stage
+   * onto Debian. The gateway is a Rust binary now
+   * (rust/bins/oneuptime-sip-voice-gateway): nothing of Node is built for
+   * its image or copied into it, so no Node.js advisory reaches it.
+   */
+  test("the SIP voice gateway's image builds its Rust binary and ships no Node.js", () => {
+    expect(
+      fs.existsSync(path.join(REPO_ROOT, "packages", "SipVoiceGateway")),
+    ).toBe(false);
+    const stages = parseStages(read("rust/Dockerfile.sip-voice-gateway")).map(
+      (stage) => {
+        return { ...stage, instructions: instructions(stage.body) };
+      },
     );
     const runtime = stages[stages.length - 1];
-    expect(runtime.from).toMatch(/debian:bookworm-slim$/);
+    // parseStages lowercases what a stage is built FROM.
+    expect(runtime.from).toBe("${debian_image}");
     expect(runtime.instructions).toContain(
-      "COPY --from=builder /usr/local/bin/node /usr/local/bin/node",
+      "COPY --from=builder /src/rust/target/release/oneuptime-sip-voice-gateway /usr/local/bin/oneuptime-sip-voice-gateway",
     );
-    expect(
-      runtime.instructions.some((line) => {
-        return /\/usr\/local\/lib\/node_modules/.test(line);
-      }),
-    ).toBe(false);
+    for (const stage of stages) {
+      expect({ stage: stage.name, from: stage.from }).not.toEqual({
+        stage: stage.name,
+        from: expect.stringMatching(NODE_IMAGE),
+      });
+      for (const line of stage.instructions) {
+        expect({ stage: stage.name, line }).not.toEqual({
+          stage: stage.name,
+          line: expect.stringMatching(/\bnode\b|\bnpm\b|node_modules/),
+        });
+      }
+    }
   });
 });
 
@@ -320,7 +338,14 @@ describe("every node binary an image ships is checked against the Node.js releas
   const NODE_BINARY_COPY = /^COPY --from=(\S+) \/usr\/local\/bin\/node /;
 
   function binaryCopies(template, environment) {
-    const stages = stagesOf(template, environment);
+    return binaryCopiesOf(
+      stagesOf(template, environment),
+      template,
+      environment,
+    );
+  }
+
+  function binaryCopiesOf(stages, template, environment) {
     const copies = [];
     for (const chain of shippedStages(stages)) {
       for (const stage of chain) {
@@ -342,15 +367,51 @@ describe("every node binary an image ships is checked against the Node.js releas
     return copies;
   }
 
-  test("finds the SIP voice gateway's, so the check below is not vacuous", () => {
+  /*
+   * No image ships a copied-in node binary now (the SIP voice gateway's was
+   * the last; it is Rust), so the check below finds none in the repository.
+   * These two Dockerfiles, one whose node comes from a stage that runs
+   * UpdateNpmCli.js and one whose node does not, show it still finds them.
+   */
+  test("finds a copied-in node binary, checked or not, so the check below is not vacuous", () => {
+    const fixture = (donor) => {
+      return parseStages(
+        [
+          "FROM public.ecr.aws/docker/library/node:26-bookworm-slim AS builder",
+          ...donor,
+          "FROM public.ecr.aws/docker/library/debian:bookworm-slim",
+          "COPY --from=builder /usr/local/bin/node /usr/local/bin/node",
+          'CMD ["node", "index.js"]',
+          "",
+        ].join("\n"),
+      ).map((stage) => {
+        return { ...stage, instructions: instructions(stage.body) };
+      });
+    };
+    const line = "COPY --from=builder /usr/local/bin/node /usr/local/bin/node";
+
     expect(
-      binaryCopies("packages/SipVoiceGateway/Dockerfile.tpl", "production"),
+      binaryCopiesOf(
+        fixture([UPDATE_COPY, UPDATE_RUN]),
+        "checked.Dockerfile",
+        "production",
+      ),
     ).toEqual([
       {
-        template: "packages/SipVoiceGateway/Dockerfile.tpl",
+        template: "checked.Dockerfile",
         environment: "production",
-        line: "COPY --from=builder /usr/local/bin/node /usr/local/bin/node",
+        line,
         checked: true,
+      },
+    ]);
+    expect(
+      binaryCopiesOf(fixture([]), "unchecked.Dockerfile", "production"),
+    ).toEqual([
+      {
+        template: "unchecked.Dockerfile",
+        environment: "production",
+        line,
+        checked: false,
       },
     ]);
   });
@@ -2459,7 +2520,9 @@ describe("the OpenTelemetry collector pin", () => {
  * The Rust images run as numeric nonroot 65532:65532: Kubernetes checks
  * runAsNonRoot only against a numeric user, so with a name a pod that sets
  * runAsNonRoot: true and no runAsUser is refused ("image has non-numeric
- * user (nonroot), cannot verify user is non-root").
+ * user (nonroot), cannot verify user is non-root"). The SIP voice gateway
+ * runs as 1000:1000, numeric too: the chart runs it as that user (its
+ * `node` preset) and its voices volume belongs to it, as when it ran on Node.js.
  */
 describe("the Rust images run as a numeric non-root user", () => {
   const RUST_DOCKERFILES = [
@@ -2470,7 +2533,9 @@ describe("the Rust images run as a numeric non-root user", () => {
     "rust/Dockerfile.probe",
     "rust/Dockerfile.resource-ai-agent",
     "rust/Dockerfile.runner",
+    "rust/Dockerfile.sip-voice-gateway",
   ];
+  const USERS = { "rust/Dockerfile.sip-voice-gateway": "USER 1000:1000" };
 
   test("every Rust Dockerfile is checked", () => {
     const found = fs
@@ -2487,7 +2552,7 @@ describe("the Rust images run as a numeric non-root user", () => {
   });
 
   test.each(RUST_DOCKERFILES)(
-    "%s runs as 65532:65532, distroless's nonroot user",
+    "%s runs as 65532:65532, distroless's nonroot user (the SIP voice gateway as 1000:1000)",
     (dockerfile) => {
       const stages = parseStages(read(dockerfile));
       const byName = new Map(
@@ -2515,7 +2580,9 @@ describe("the Rust images run as a numeric non-root user", () => {
           return /^USER /.test(line);
         });
 
-      expect(users[users.length - 1]).toBe("USER 65532:65532");
+      expect(users[users.length - 1]).toBe(
+        USERS[dockerfile] || "USER 65532:65532",
+      );
     },
   );
 });

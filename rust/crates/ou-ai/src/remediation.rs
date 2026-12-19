@@ -5,6 +5,7 @@
 use crate::auto_remediation::approval::{fix_not_found, Approver};
 use crate::auto_remediation::command_access::denied;
 use crate::auto_remediation::command_plan::CommandPlan;
+use crate::auto_remediation::mcp_plan::{change_count, McpCallPlan, McpCallStatus};
 use crate::auto_remediation::runbook_start::{start_runbook, RunbookStart};
 use crate::auto_remediation::suggestion::Subject;
 use crate::AiError;
@@ -391,10 +392,12 @@ pub async fn approve_and_execute_suggestion_pg(
             ));
         }
         "McpToolCalls" => {
-            return Err((
-                http::StatusCode::BAD_REQUEST,
-                MCP_FIX_NOT_MADE_HERE_MESSAGE.to_string(),
-            ));
+            if let Some(refusal) = refusal_of_mcp_changes(pool, project_id, mcp_plan.as_ref())
+                .await
+                .map_err(|e| (http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+            {
+                return Err((http::StatusCode::BAD_REQUEST, refusal));
+            }
         }
         _ => {}
     }
@@ -598,8 +601,9 @@ pub async fn approve_and_execute_suggestion_pg(
                 runbook_execution_id = Some(exec_id);
             }
         }
-        "CommandPlan" => {
-            // Its commands run one after the other, which takes minutes: the workers do it.
+        "CommandPlan" | "McpToolCalls" => {
+            // Its commands, or its changes through MCP servers, are made one after the other,
+            // which takes minutes: the workers do it.
             enqueue_ou_job(
                 pool,
                 "Worker",
@@ -615,13 +619,28 @@ pub async fn approve_and_execute_suggestion_pg(
         _ => {}
     }
 
+    let approved_what = if suggestion_type == "McpToolCalls" {
+        let proposed = McpCallPlan::parse(mcp_plan.as_ref()).map_or(0, |plan| {
+            plan.calls
+                .iter()
+                .filter(|call| call.status == McpCallStatus::Proposed)
+                .count()
+        });
+        format!(
+            "⚡ Approved the **fix through MCP servers**{} ({}). The changes are being made; verification will watch the monitors for recovery.",
+            approved_where(approved_from),
+            change_count(proposed)
+        )
+    } else {
+        format!("**Auto-remediation approved & started** ({suggestion_type}).")
+    };
     post_remediation_feed(
         pool,
         project_id,
         incident_id,
         alert_id,
         ai_run_id,
-        &format!("**Auto-remediation approved & started** ({suggestion_type})."),
+        &approved_what,
         now,
     )
     .await;
@@ -635,9 +654,58 @@ pub async fn approve_and_execute_suggestion_pg(
     })
 }
 
-/// Why a fix through MCP servers is not approved here: nothing on this server makes one yet
-/// (#14877).
-pub const MCP_FIX_NOT_MADE_HERE_MESSAGE: &str = "This OneUptime server cannot make changes through MCP servers yet, so this fix cannot be approved. Make the changes yourself, or dismiss it.";
+/// Where an approval was pressed, as its feed entry says it (`describeWhere`): nothing for the
+/// AI card.
+fn approved_where(approved_from: &str) -> &'static str {
+    match approved_from {
+        "Slack" => " from Slack",
+        "MicrosoftTeams" => " from Microsoft Teams",
+        "Mattermost" => " from Mattermost",
+        _ => "",
+    }
+}
+
+/// Why the changes through MCP servers of a fix cannot be approved as the project is now
+/// (`readMcpFixToApprove`): it has none to make, or a server it uses was turned off or removed.
+async fn refusal_of_mcp_changes(
+    pool: &PgPool,
+    project_id: Uuid,
+    plan: Option<&Value>,
+) -> Result<Option<String>, sqlx::Error> {
+    let Some(plan) = McpCallPlan::parse(plan) else {
+        return Ok(Some("This suggestion has no changes to make.".to_string()));
+    };
+    let proposed: Vec<_> = plan
+        .calls
+        .iter()
+        .filter(|call| call.status == McpCallStatus::Proposed)
+        .collect();
+    if proposed.is_empty() {
+        return Ok(Some("This suggestion has no changes to make.".to_string()));
+    }
+    let wanted: Vec<Uuid> = proposed
+        .iter()
+        .filter_map(|call| Uuid::parse_str(&call.server_id).ok())
+        .collect();
+    let on: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "ExternalMcpServer"
+            WHERE "projectId" = $1 AND "_id" = ANY($2) AND COALESCE("isEnabled", TRUE)
+              AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .bind(&wanted)
+    .fetch_all(pool)
+    .await?;
+    let off = proposed
+        .iter()
+        .find(|call| Uuid::parse_str(&call.server_id).map_or(true, |id| !on.contains(&id)));
+    Ok(off.map(|call| {
+        format!(
+            "The MCP server \"{}\" this fix uses was turned off or removed, so the fix cannot be made. Turn the server on again under Project Settings → AI → External MCP Servers, or dismiss the suggestion.",
+            call.server_name_snapshot
+        )
+    }))
+}
 
 /// What `error` says of an approval, as this module's answers say it.
 fn refused(error: DbError) -> (http::StatusCode, String) {

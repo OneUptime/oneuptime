@@ -199,11 +199,20 @@ impl FixProductionCheck {
 
     /// Whether this server checks fixes of this kind in production
     /// ([`super::verifier::FixProductionVerifier`]): an exception's fix, a failing operation's
-    /// and missing stack traces', a slow operation's, and an incident's or an alert's root
-    /// cause's. The other checks are not ported yet: a fix of theirs is not watched when it
-    /// merges, and one Node watched is left as it is, never decided here.
+    /// and missing stack traces', a slow operation's, an incident's or an alert's root
+    /// cause's, a slow function's in a profile, a telemetry improvement's and a log problem's.
+    /// The other checks are not ported yet: a fix of theirs is not watched when it merges, and one
+    /// Node watched is left as it is, never decided here.
     pub fn is_checked_here(self) -> bool {
-        matches!(self, Self::Exception | Self::Performance | Self::Recurrence)
+        matches!(
+            self,
+            Self::Exception
+                | Self::Performance
+                | Self::Recurrence
+                | Self::Profile
+                | Self::Telemetry
+                | Self::LogPattern
+        )
     }
 }
 
