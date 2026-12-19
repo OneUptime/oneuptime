@@ -11,7 +11,8 @@
 //!   Monitor ([`azure_metrics`], [`azure_catalog`]), its calls made by [`azure_metric_reads`]
 //!   and what they could not read remembered by [`azure_metric_memory`];
 //! - [`gcp_read`]: a Google Cloud connection's projects, from Cloud Monitoring
-//!   ([`gcp_catalog`]);
+//!   ([`gcp_catalog`]), with the metrics people added ([`gcp_added`]) and their split reads
+//!   ([`gcp_split`]);
 //! - [`windows`]: which stretch of time each read asks for, so nothing is written twice;
 //! - [`payload`]: the OTLP/JSON the metrics ingest takes;
 //! - [`resource_sync`]: the connection's resources, kept in step;
@@ -30,9 +31,11 @@ pub mod azure_metric_memory;
 pub mod azure_metric_reads;
 pub mod azure_metrics;
 pub mod azure_read;
+pub mod gcp_added;
 pub mod gcp_catalog;
 pub mod gcp_inventory;
 pub mod gcp_read;
+pub mod gcp_split;
 pub mod inventory;
 pub mod lanes;
 pub mod payload;
