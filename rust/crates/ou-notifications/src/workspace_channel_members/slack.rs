@@ -22,41 +22,16 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::{ChannelMembers, ChannelState};
+use crate::workspace_post_refusal::{
+    SLACK_NOT_CONNECTED_ERRORS as NOT_CONNECTED, SLACK_UNAVAILABLE_ERRORS as UNAVAILABLE,
+    SLACK_WORKSPACE_NOT_ADDED_ERROR as WORKSPACE_NOT_ADDED,
+};
 
 /// Slackbot is in no channel's list as a bot: it is left out by its id.
 pub(super) const SLACKBOT_USER_ID: &str = "USLACKBOT";
 
 /// How many member ids are read a page, as Slack recommends.
 const MEMBERS_PAGE_SIZE: usize = 200;
-
-/// Slack's answer for a call made in a workspace of an Enterprise organization that OneUptime is
-/// not added to, or no longer is.
-const WORKSPACE_NOT_ADDED: &str = "team_access_not_granted";
-
-/// Slack's answers that mean the project's connection to Slack no longer works.
-const NOT_CONNECTED: [&str; 8] = [
-    "invalid_auth",
-    "not_authed",
-    "account_inactive",
-    "token_revoked",
-    "token_expired",
-    WORKSPACE_NOT_ADDED,
-    "missing_scope",
-    "not_allowed_token_type",
-];
-
-/// Slack's answers that mean it could not answer now: ask again in a minute.
-const UNAVAILABLE: [&str; 9] = [
-    "ratelimited",
-    "rate_limited",
-    "service_unavailable",
-    "internal_error",
-    "fatal_error",
-    "request_timeout",
-    "team_added_to_org",
-    "org_login_required",
-    "no_answer",
-];
 
 /// What OneUptime remembers of who has an email address in Slack, per project and member.
 const ACCOUNT_CACHE_NAMESPACE: &str = "workspace-slack-account-by-email";
