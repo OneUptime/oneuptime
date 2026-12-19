@@ -10,9 +10,8 @@
 //! one still waiting.
 //!
 //! The changes this server proposes - a store's owners, an owner rule - change who is told, and
-//! always wait for a person, whatever a rule says. Approving, dismissing and undoing them are
-//! Data Security's routes, which this server does not serve yet (`ou_app::not_ported`): nothing
-//! here makes a change.
+//! always wait for a person, whatever a rule says: nothing here makes a change. A person approves,
+//! dismisses or undoes one ([`super::proposal_actions`]).
 
 use super::decision::{DecisionEntry, DecisionReason};
 use super::facts::sha256_hex;
@@ -108,7 +107,7 @@ pub fn plan_lane(plan_key: &str) -> &str {
 }
 
 /// `toStableJsonText` of a stored value: every object's keys in order.
-fn stable_json_text(value: &Value) -> String {
+pub(crate) fn stable_json_text(value: &Value) -> String {
     match value {
         Value::Array(items) => format!(
             "[{}]",

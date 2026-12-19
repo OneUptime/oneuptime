@@ -136,6 +136,8 @@ pub struct ActionDeps {
     pub products: Option<ServerProducts>,
     /// Where the server is reached (`<protocol>://<host>`).
     pub public_origin: Option<String>,
+    /// What the project's plan holds a setup to before its card is shown.
+    pub plan_limits: crate::setup_actions::plan_limits::PlanLimits,
 }
 
 impl std::fmt::Debug for ActionDeps {
@@ -356,6 +358,7 @@ impl Turn {
             billing_enabled: deps.billing_enabled,
             products: deps.products.clone(),
             public_origin: deps.public_origin.clone(),
+            plan_limits: deps.plan_limits.clone(),
         })
     }
 }

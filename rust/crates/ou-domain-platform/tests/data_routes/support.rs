@@ -133,6 +133,24 @@ impl Platform {
         ))
     }
 
+    /// A member of the project holding each of `grants` - a permission, and the labels it
+    /// reaches only records of - and their id.
+    pub async fn member_with(
+        &self,
+        grants: &[(&str, &[String])],
+    ) -> TestResult<(Caller, &'static str)> {
+        let user: &'static str = Box::leak(Uuid::new_v4().to_string().into_boxed_str());
+        self.run(&[&format!(
+            r#"INSERT INTO "User" ("_id", "version", "email", "name", "slug")
+               VALUES ('{user}', 1, '{user}@example.com', 'Ada', '{user}')"#
+        )])
+        .await?;
+        Ok((
+            crate::common::member_with_grants(user, self.project, grants),
+            user,
+        ))
+    }
+
     /// Runs `statements`, `{project}` standing for the project.
     pub async fn run(&self, statements: &[&str]) -> TestResult {
         for statement in statements {

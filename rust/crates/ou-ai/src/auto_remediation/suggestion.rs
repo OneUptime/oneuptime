@@ -204,6 +204,8 @@ pub struct StatusTransition {
     pub rationale_markdown: Option<String>,
     /// Its commands, with how they went.
     pub command_plan: Option<Value>,
+    /// Its changes through MCP servers, with how they went.
+    pub mcp_tool_call_plan: Option<Value>,
     /// Starts its verification, to end at this time.
     pub verify_until: Option<DateTime<Utc>>,
 }
@@ -225,6 +227,7 @@ pub async fn attempt_status_transition(
                "verificationStatus" = CASE WHEN $6::timestamptz IS NULL
                                            THEN "verificationStatus" ELSE $7 END,
                "verificationDeadlineAt" = COALESCE($6, "verificationDeadlineAt"),
+               "mcpToolCallPlan" = COALESCE($8, "mcpToolCallPlan"),
                "updatedAt" = now(),
                "version" = "version" + 1
            WHERE "_id" = $1 AND "status" = $2 AND "deletedAt" IS NULL"#,
@@ -236,6 +239,7 @@ pub async fn attempt_status_transition(
     .bind(set.command_plan.as_ref())
     .bind(set.verify_until)
     .bind(VerificationStatus::Pending.as_str())
+    .bind(set.mcp_tool_call_plan.as_ref())
     .execute(pool)
     .await?;
     Ok(moved.rows_affected() > 0)
