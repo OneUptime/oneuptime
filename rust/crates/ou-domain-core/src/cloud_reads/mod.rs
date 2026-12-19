@@ -16,6 +16,8 @@
 //! - [`collection`]: how a resource's metrics were collected, from what the reads kept;
 //! - [`windows`]: which stretch of time each read asks for, so nothing is written twice;
 //! - [`payload`]: the OTLP/JSON the metrics ingest takes;
+//! - [`streamed`]: what a read leaves to a stream that delivers it;
+//! - [`collector_queues`]: the queues and topics a collector reads, which a read leaves to it;
 //! - [`resource_sync`]: the connection's resources, kept in step;
 //! - [`lanes`]: what a read does on slower beats of its own - the inventory, every resource of
 //!   the accounts with its tags, properties, relationships and endpoints ([`inventory`]), of an
@@ -47,6 +49,7 @@ pub mod azure_read;
 pub mod change_window;
 pub mod changes;
 pub mod collection;
+pub mod collector_queues;
 pub mod gcp_added;
 pub mod gcp_catalog;
 pub mod gcp_changes;
@@ -59,4 +62,5 @@ pub mod lanes;
 pub mod payload;
 pub mod readings;
 pub mod resource_sync;
+pub mod streamed;
 pub mod windows;

@@ -11,7 +11,10 @@ use crate::auth::{
     TelemetryIngestSurface, TelemetryKeyStore, TelemetryState,
 };
 use crate::compatible::{compatible_key, decode_base64_like_node, KeyScheme};
-use crate::dbt::{read_dbt_manifest, DATA_CHECK_METRIC_DESCRIPTION, DATA_CHECK_METRIC_NAME};
+use crate::dbt::{
+    read_dbt_manifest, read_dbt_node_order, DbtNodeOrder, DATA_CHECK_METRIC_DESCRIPTION,
+    DATA_CHECK_METRIC_NAME,
+};
 use crate::dsym::{self, DsymStoreBackend, DsymUpload, UploadedDsymPart};
 use crate::host_collector;
 use crate::otlp_bridge::{
@@ -4866,6 +4869,12 @@ async fn dbt_artifacts_ingest(
         .get("project")
         .and_then(Value::as_str)
         .map(|s| s.trim().chars().take(200).collect::<String>());
+    // The order dbt wrote the manifest's nodes in, which the parsed body does not keep.
+    let node_order = if manifest.is_some() {
+        read_dbt_node_order(&decoded)
+    } else {
+        DbtNodeOrder::default()
+    };
 
     let summary = if let Some(ref feed_store) = state.feed_store {
         let outcome = feed_store
@@ -4873,6 +4882,7 @@ async fn dbt_artifacts_ingest(
                 &policy.project_id,
                 project_name.as_deref(),
                 manifest,
+                &node_order,
                 run_results,
             )
             .await
@@ -4911,7 +4921,9 @@ async fn dbt_artifacts_ingest(
                 "Name the dbt project: send its manifest, or the project's name.",
             ));
         };
-        let read = manifest.map(read_dbt_manifest).unwrap_or_default();
+        let read = manifest
+            .map(|manifest| read_dbt_manifest(manifest, &node_order))
+            .unwrap_or_default();
         let summary = json!({
             "projectName": project,
             "tables": read.tables.len(),

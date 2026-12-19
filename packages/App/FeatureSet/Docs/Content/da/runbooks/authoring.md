@@ -74,7 +74,7 @@ Brug det til det, kun et menneske kan kontrollere eller gøre: "Bekræft i load 
 
 ### JavaScript
 
-Et stykke JavaScript, der kører i en `isolated-vm`-sandkasse på en [runbook-agent](/docs/runbooks/agents), ikke på OneUptime Worker: på en af dine egne, eller på en [global Runner](/docs/runbooks/agents#globale-runnere), når trinnet ikke vælger nogen.
+Et stykke JavaScript, der kører i JavaScript-sandkassen på en [runbook-agent](/docs/runbooks/agents), ikke på OneUptime Worker: på en af dine egne, eller på en [global Runner](/docs/runbooks/agents#globale-runnere), når trinnet ikke vælger nogen.
 
 | Felt | Hvad det gør | Standard |
 | --- | --- | --- |

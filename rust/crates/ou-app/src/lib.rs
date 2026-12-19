@@ -57,6 +57,7 @@ pub mod not_served;
 pub mod own_telemetry;
 pub mod platform;
 pub mod probes;
+pub mod production_reviews;
 pub mod realtime;
 pub mod receiving;
 pub mod remediation_jobs;

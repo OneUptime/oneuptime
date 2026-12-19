@@ -11,15 +11,60 @@
 //! (`?providerConfig=project` for a project's own account, nothing for the
 //! server's: Node's `StatusCallbackProviderConfig`); a message sent before the
 //! address said it is read as the server's.
+//!
+//! Each is also recorded in `notification.delivery.count`, by the provider that
+//! took it, and how long after its log was written - as the provider took it -
+//! it ended so, in `notification.delivery.duration` (`recordDelivery`).
 
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
 use ou_delivery_ledger::reason::{self, ReasonSource};
 
 use crate::messaging_push::WhatsAppDeliveryStatus;
 use crate::whatsapp_store::WhatsAppStatusMoved;
 use ou_delivery_ledger::{
-    count_complaint, count_delivery, DeliveryChannel, DeliveryConfig, DeliveryReport,
-    DeliveryStatus,
+    count_complaint, count_delivery, DeliveryChannel, DeliveryConfig, DeliveryProvider,
+    DeliveryReport, DeliveryStatus,
 };
+
+/// What a message's own log says of it, for its final status: the provider that took it,
+/// whose account, whether it paged someone on call, its project, and when the log was
+/// written, as the provider took the message.
+#[derive(Debug, Clone, Copy)]
+pub struct ReportedMessage<'a> {
+    pub provider: DeliveryProvider,
+    pub config: DeliveryConfig,
+    pub is_on_call_page: bool,
+    pub project_id: Option<&'a str>,
+    pub written_at: Option<DateTime<Utc>>,
+}
+
+/// How long since `written_at` (`getMillisecondsSince`): a clock a little behind another
+/// server's is no time below zero. `None` for no time written.
+pub fn time_since(written_at: Option<DateTime<Utc>>) -> Option<Duration> {
+    written_at.map(|at| (Utc::now() - at).to_std().unwrap_or(Duration::ZERO))
+}
+
+/// The final status of a message `message` names, with its time.
+fn report_of(
+    channel: DeliveryChannel,
+    message: ReportedMessage<'_>,
+    status: DeliveryStatus,
+    time_to_status: Option<Duration>,
+    failure_reason: Option<String>,
+) -> DeliveryReport {
+    DeliveryReport {
+        channel,
+        config: message.config,
+        provider: message.provider,
+        is_on_call_page: message.is_on_call_page,
+        status,
+        time_to_status,
+        failure_reason,
+        project_id: message.project_id.map(str::to_string),
+    }
+}
 
 /// The query parameter the status callback's address says a project's account
 /// with (`PROVIDER_CONFIG_QUERY_PARAMETER`).
@@ -85,13 +130,11 @@ pub fn call_delivery_status(status: &str) -> Option<DeliveryStatus> {
 }
 
 /// Counts an SMS's final status, once: when its log moved from a status that
-/// was not final into one that is (`recordDelivery`).
+/// was not final into one that is (`recordDelivery`), timed from its log's writing.
 pub fn count_sms_report(
     previous: Option<&str>,
     next: &str,
-    config: DeliveryConfig,
-    is_on_call_page: bool,
-    project_id: Option<&str>,
+    message: ReportedMessage<'_>,
     failure_reason: Option<String>,
 ) {
     if sms_delivery_status(previous).is_some() {
@@ -100,35 +143,59 @@ pub fn count_sms_report(
     let Some(status) = sms_delivery_status(Some(next)) else {
         return;
     };
-    count_delivery(DeliveryReport {
-        channel: DeliveryChannel::Sms,
-        config,
-        is_on_call_page,
+    let took = time_since(message.written_at);
+    count_delivery(report_of(
+        DeliveryChannel::Sms,
+        message,
         status,
+        took,
         failure_reason,
-        project_id: project_id.map(str::to_string),
-    });
+    ));
 }
 
 /// Counts how a call ended (`recordCallEnd`): once a call, by the callback that
-/// wrote how it ended.
-pub fn count_call_report(
+/// wrote how it ended, timed from its placing, as every provider but Twilio
+/// timed it.
+pub fn count_call_report(next: &str, message: ReportedMessage<'_>) {
+    let Some(status) = call_delivery_status(next) else {
+        return;
+    };
+    let took = time_since(message.written_at);
+    count_delivery(report_of(
+        DeliveryChannel::Call,
+        message,
+        status,
+        took,
+        None,
+    ));
+}
+
+/// [`count_call_report`] for a Twilio call, timed as Node's `getTimeToCallOutcomeInMs` timed
+/// it: one answered to the moment it was answered - its time since it was placed less how long
+/// Twilio says it `lasted`, and no time when Twilio does not say - and any other to now.
+pub fn count_twilio_call_report(
     next: &str,
-    config: DeliveryConfig,
-    is_on_call_page: bool,
-    project_id: Option<&str>,
+    message: ReportedMessage<'_>,
+    lasted: Option<Duration>,
 ) {
     let Some(status) = call_delivery_status(next) else {
         return;
     };
-    count_delivery(DeliveryReport {
-        channel: DeliveryChannel::Call,
-        config,
-        is_on_call_page,
+    let since_placed = time_since(message.written_at);
+    let took = if status == DeliveryStatus::Answered {
+        since_placed
+            .zip(lasted)
+            .map(|(since_placed, lasted)| since_placed.saturating_sub(lasted))
+    } else {
+        since_placed
+    };
+    count_delivery(report_of(
+        DeliveryChannel::Call,
+        message,
         status,
-        failure_reason: None,
-        project_id: project_id.map(str::to_string),
-    });
+        took,
+        None,
+    ));
 }
 
 /// Twilio's error code of a status callback, as a reason (`of(Twilio, ErrorCode)`).
@@ -167,38 +234,56 @@ pub fn bounce_reason(code: Option<&str>, detail: Option<&str>) -> Option<String>
         .and_then(|reply| reason::of(ReasonSource::Smtp, reply))
 }
 
+/// The mail service an email event's route is named for, as `notification.delivery.count`
+/// names it (`EmailEventProvider`'s): none for a route it does not know.
+pub fn email_event_provider(route: &str) -> DeliveryProvider {
+    match route {
+        "sendgrid" => DeliveryProvider::SendGrid,
+        "mailgun" => DeliveryProvider::Mailgun,
+        "postmark" => DeliveryProvider::Postmark,
+        "resend" => DeliveryProvider::Resend,
+        "amazon-ses" => DeliveryProvider::AmazonSes,
+        _ => DeliveryProvider::None,
+    }
+}
+
 /// How the mail service said an email of the server's own settings ended, as
 /// OneUptime Health counts it (`EmailEventRecorder.count`): delivered, bounced
 /// for good (never arrived, with the reply code), or marked as spam (a
-/// complaint: it arrived).
+/// complaint: it arrived, and has no final status of its own). `message` is
+/// the email's log, its provider the mail service the event came from; the
+/// time is the event's arrival less the log's writing.
 pub fn count_email_event(
     is_delivered: bool,
     is_complaint: bool,
-    is_on_call_page: bool,
-    project_id: Option<String>,
+    message: ReportedMessage<'_>,
     failure_reason: Option<String>,
 ) {
     if is_complaint {
         count_complaint(
             DeliveryChannel::Email,
             DeliveryConfig::Server,
-            is_on_call_page,
-            project_id,
+            message.is_on_call_page,
+            message.project_id.map(str::to_string),
         );
         return;
     }
-    count_delivery(DeliveryReport {
-        channel: DeliveryChannel::Email,
-        config: DeliveryConfig::Server,
-        is_on_call_page,
-        status: if is_delivered {
-            DeliveryStatus::Delivered
-        } else {
-            DeliveryStatus::Undelivered
+    let status = if is_delivered {
+        DeliveryStatus::Delivered
+    } else {
+        DeliveryStatus::Undelivered
+    };
+    let took = time_since(message.written_at);
+    count_delivery(report_of(
+        DeliveryChannel::Email,
+        ReportedMessage {
+            config: DeliveryConfig::Server,
+            ..message
         },
-        failure_reason: if is_delivered { None } else { failure_reason },
-        project_id,
-    });
+        status,
+        took,
+        if is_delivered { None } else { failure_reason },
+    ));
 }
 
 /// The final status a WhatsApp message's status is (`getDeliveryStatusOfWhatsApp`):
@@ -239,24 +324,35 @@ pub fn count_whatsapp_report(
     count_delivery(DeliveryReport {
         channel: DeliveryChannel::WhatsApp,
         config: DeliveryConfig::Server,
+        provider: DeliveryProvider::MetaWhatsApp,
         is_on_call_page: moved.is_on_call_page,
         status,
+        time_to_status: time_since(moved.created_at),
         failure_reason,
         project_id: moved.project_id.map(|id| id.to_string()),
     });
 }
 
 /// Counts what Expo's receipt said of a push it took (`ExpoPushReceiptService.recordDelivery`):
-/// delivered when Apple or Google took it, never delivered otherwise, with Expo's code.
+/// delivered when Apple or Google took it, never delivered otherwise, with Expo's code. Expo
+/// took it with this server's token, or through OneUptime's push relay; a receipt says nothing
+/// of when it was delivered, so it is not timed.
 pub fn count_push_receipt(
     is_ok: bool,
     error_code: Option<&str>,
+    via_relay: bool,
     is_on_call_page: bool,
     project_id: Option<&str>,
 ) {
     count_delivery(DeliveryReport {
         channel: DeliveryChannel::Push,
         config: DeliveryConfig::Server,
+        provider: if via_relay {
+            DeliveryProvider::PushRelay
+        } else {
+            DeliveryProvider::Expo
+        },
+        time_to_status: None,
         is_on_call_page,
         // The phone's app is gone (never delivered), or Expo, Apple or Google could not send it.
         status: if is_ok {

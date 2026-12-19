@@ -31,7 +31,7 @@ flowchart TB
 | Tipo de paso | Se ejecuta en | Cómo |
 | --- | --- | --- |
 | Manual | Una persona | La ejecución espera hasta que alguien completa u omite el paso. |
-| JavaScript | Un Runner | En un sandbox `isolated-vm`. |
+| JavaScript | Un Runner | En el sandbox de JavaScript propio del Runner. |
 | HTTP request | El Worker de OneUptime | Una llamada HTTP saliente. |
 | Bash | Un Runner | `bash -c <script>`. |
 | SSH | Un Runner | Una conexión SSH que ejecuta el script con bash en la máquina, con inicio de sesión mediante una [variable](/docs/runbooks/variables) secreta. |
@@ -46,7 +46,7 @@ El modelo de envío:
 
 1. Quien escribe el paso del runbook elige un Runner en la lista desplegable al escribir el paso.
 2. Cuando el paso se ejecuta, el Worker inserta una fila en `RunnerJob` con `targetAgentId` igual al ID de ese Runner, o al del Runner predeterminado del proyecto para un paso que no eligió ninguno, y estado `Pending`. Un paso JavaScript que no eligió ninguno, en un proyecto sin Runner predeterminado que usa Runners globales, recibe en cambio `runsOnGlobalRunner`.
-3. Ese Runner concreto (y solo ese Runner) reclama el trabajo de forma atómica, lo ejecuta localmente — Bash y kubectl mediante `bash -c <script>`, JavaScript dentro de un sandbox `isolated-vm`, SSH mediante una conexión a la máquina, cada uno con las variables que nombra ya insertadas — y devuelve el resultado. Cualquier Runner global puede reclamar un trabajo con `runsOnGlobalRunner`.
+3. Ese Runner concreto (y solo ese Runner) reclama el trabajo de forma atómica, lo ejecuta localmente — Bash y kubectl mediante `bash -c <script>`, JavaScript dentro de su propio sandbox de JavaScript, SSH mediante una conexión a la máquina, cada uno con las variables que nombra ya insertadas — y devuelve el resultado. Cualquier Runner global puede reclamar un trabajo con `runsOnGlobalRunner`.
 4. El Worker reanuda el runbook con el resultado.
 
 Ya no existe el indicador de entorno `RUNBOOK_BASH_ENABLED`. Que estos pasos funcionen en un despliegue depende únicamente de que el proyecto tenga un Runner conectado con **Ejecuta runbooks** activado. Un paso JavaScript también funciona en un Runner global.
@@ -95,7 +95,7 @@ El trabajo de una ejecución en cola puede perderse antes de que un Worker lo to
 
 ## Notas de endurecimiento
 
-- **JavaScript, Bash, SSH y kubectl** se ejecutan en un host de Runner que tú controlas, no en el Worker de OneUptime. JavaScript se ejecuta en un aislamiento `isolated-vm` separado con 128 MB de memoria y sin acceso al sistema de archivos ni a los procesos del Runner; puede hacer solicitudes HTTP con `axios`, pero se rechazan las solicitudes a redes privadas y a direcciones de loopback y de enlace local. Bash se ejecuta mediante `bash -c`, con su tiempo de espera aplicado en el Runner. Un paso JavaScript que no elige ninguno se ejecuta en el Runner predeterminado del proyecto o, si no hay ninguno, en un Runner global.
+- **JavaScript, Bash, SSH y kubectl** se ejecutan en un host de Runner que tú controlas, no en el Worker de OneUptime. JavaScript se ejecuta en el sandbox de JavaScript propio del Runner, un intérprete separado con 128 MB de memoria y sin acceso al sistema de archivos ni a los procesos del Runner; puede hacer solicitudes HTTP con `axios`, pero se rechazan las solicitudes a redes privadas y a direcciones de loopback y de enlace local. Bash se ejecuta mediante `bash -c`, con su tiempo de espera aplicado en el Runner. Un paso JavaScript que no elige ninguno se ejecuta en el Runner predeterminado del proyecto o, si no hay ninguno, en un Runner global.
 - **Los pasos SSH** solo inician sesión cuando la máquina presenta una de las claves de host que el paso indica. Un paso que no indica ninguna acepta cualquier clave, y su salida nombra la que presentó la máquina, para indicarla en el paso.
 - **Los pasos HTTP** usan una validación de estado permisiva, de modo que una respuesta 4xx o 5xx se registra como paso fallido en lugar de lanzar una excepción, y la salida capturada refleja lo que el servicio remoto devolvió de verdad. Las redirecciones no se siguen. El Worker nunca llama a direcciones de loopback ni de enlace local, como un endpoint de metadatos de la nube; en OneUptime Cloud también rechaza las direcciones de red privada, y un OneUptime autoalojado las rechaza con `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=true`.
 - **Los pasos de IA** nunca ven las notas privadas de los incidentes ni los mensajes de Slack y Microsoft Teams, y la salida de los pasos anteriores se analiza en busca de secretos, que se ocultan antes de llegar al modelo. Las imágenes incrustadas y los datos codificados largos se dejan fuera de la indicación. Consulta [AI](/docs/runbooks/authoring#ai).
