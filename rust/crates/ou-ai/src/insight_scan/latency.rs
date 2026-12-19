@@ -304,7 +304,7 @@ impl InsightDetector for TraceLatencyRegressionDetector {
             end: ctx.now,
         };
         let recent = reads
-            .latency_profile(ctx.project_id, recent_window, LATENCY_SERVICE_LIMIT)
+            .latency_profile(ctx.project_id, recent_window, LATENCY_SERVICE_LIMIT, None)
             .await?;
         let prior = reads
             .latency_profile(
@@ -314,6 +314,7 @@ impl InsightDetector for TraceLatencyRegressionDetector {
                     end: recent_start,
                 },
                 LATENCY_SERVICE_LIMIT,
+                None,
             )
             .await?;
         // A partial window is wrong data, not less: the next scan decides.

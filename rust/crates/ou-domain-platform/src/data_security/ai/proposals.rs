@@ -108,7 +108,7 @@ pub fn plan_lane(plan_key: &str) -> &str {
 }
 
 /// `toStableJsonText` of a stored value: every object's keys in order.
-fn stable_json_text(value: &Value) -> String {
+pub(crate) fn stable_json_text(value: &Value) -> String {
     match value {
         Value::Array(items) => format!(
             "[{}]",

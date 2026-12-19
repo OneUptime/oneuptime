@@ -136,7 +136,6 @@ packages/App/FeatureSet/StatusPage npm ci
 packages/BrowserRunner npm ci
 packages/Home npm ci
 packages/Nginx npm ci
-packages/SipVoiceGateway npm ci
 EOF
 
 RUN --mount=type=cache,target=/root/.npm bash .oss-scanner/run-in-parallel.sh 1 <<'EOF'
@@ -157,7 +156,6 @@ packages/App npm run compile
 packages/App/FeatureSet/MobileRecorder npm run build
 packages/BrowserRunner npm run compile
 packages/Home npm run compile
-packages/SipVoiceGateway npm run compile
 ee npm run compile
 EOF
 

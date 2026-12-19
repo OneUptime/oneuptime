@@ -3923,6 +3923,7 @@ impl PgClickHouseToolExecutor {
             billing_enabled: false,
             products: None,
             public_origin: None,
+            plan_limits: crate::setup_actions::plan_limits::PlanLimits::default(),
         })
     }
 

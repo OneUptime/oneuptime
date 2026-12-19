@@ -45,4 +45,6 @@ uuid.workspace = true
 # A certificate authority made as the TLS tests run (no key is committed), and
 # a test run again in a child with NODE_EXTRA_CA_CERTS set.
 ou-http-kit = { workspace = true, features = ["testing"] }
+# The certificate and key Asterisk's TLS transport serves (tests/asterisk.rs).
+rcgen.workspace = true
 tempfile.workspace = true

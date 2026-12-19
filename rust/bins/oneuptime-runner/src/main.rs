@@ -255,8 +255,7 @@ fn start() -> Result<(EnvSource, watch::Receiver<bool>), String> {
     Ok((env, shutdown_on_signals()?))
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
     // A global Runner's JavaScript step, in a process of its own: it reads none of the Runner's
     // settings, and answers on its standard output alone.
     #[cfg(unix)]
@@ -265,9 +264,34 @@ async fn main() -> ExitCode {
             ou_runbook::js_step_process::RUN_JAVASCRIPT_STEP_FLAG,
         ))
     {
-        let code = ou_runbook::js_step_process::run_step_process().await;
-        return ExitCode::from(u8::try_from(code).unwrap_or(2));
+        return run_javascript_step();
     }
+    match tokio::runtime::Runtime::new() {
+        Ok(runtime) => runtime.block_on(run_runner()),
+        Err(err) => {
+            eprintln!("{err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// The step's process: a runtime with a clock and nothing else, for its process may open no
+/// socket (its no-network filter refuses every one) and a runtime's I/O driver opens a socket
+/// pair as it starts. Its HTTP goes through the Runner, on its standard streams.
+#[cfg(unix)]
+fn run_javascript_step() -> ExitCode {
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(_) => return ExitCode::from(2),
+    };
+    let code = runtime.block_on(ou_runbook::js_step_process::run_step_process());
+    ExitCode::from(u8::try_from(code).unwrap_or(2))
+}
+
+async fn run_runner() -> ExitCode {
     let (env, rx) = match start() {
         Ok(started) => started,
         Err(err) => {
