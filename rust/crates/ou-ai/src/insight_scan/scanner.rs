@@ -23,11 +23,17 @@ use super::error_logs::ErrorLogSpikeDetector;
 use super::exceptions::{ExceptionSpikeDetector, NewExceptionDetector};
 use super::lane_look::{LookKindDetector, SharedLook};
 use super::latency::TraceLatencyRegressionDetector;
+use super::llm_bad_answers::LlmBadAnswerSpikeDetector;
+use super::llm_costs::LlmCostRegressionDetector;
+use super::llm_tool_loops::LlmToolLoopDetector;
 use super::logs::LogLook;
 use super::looks::{claim_look, LookSchedule};
 use super::metric_drift::{MetricDriftDetector, METRIC_DRIFT_LOOK};
 use super::metrics::MetricLook;
+use super::product_funnel::ProductFunnelDropDetector;
 use super::profiles::ProfileHotspotDetector;
+use super::rum_frustration::RumFrustrationSpikeDetector;
+use super::rum_web_vitals::RumWebVitalsRegressionDetector;
 use super::stack_traces::ExceptionMissingStackTraceDetector;
 use super::store::{reroute_stranded_insights, route_new_insight, upsert_candidates};
 use super::traces::TraceLook;
@@ -37,10 +43,14 @@ use super::{
     METRIC_MISSING_REQUEST_METRICS, TRACE_FAILING_OPERATION, TRACE_MISSING_TRACING,
     TRACE_SLOW_OPERATION,
 };
+use crate::code_fix::insight_fix_routing::{route_new_latency_fix, start_waiting_code_fault_fixes};
+use crate::code_fix::telemetry_ai_routing::start_waiting_fixes;
 use crate::code_task::telemetry::TelemetryReads;
+use crate::code_task::CodeTaskApiState;
 use crate::insight_triage::start_waiting_triages;
 use crate::investigation_start::InvestigationStarter;
 use crate::service::ProjectLlm;
+use crate::telemetry_ai::lanes::TelemetryAiLane;
 
 /// How many projects are scanned at once.
 pub const INSIGHT_SCAN_CONCURRENCY: usize = 5;
@@ -69,6 +79,17 @@ pub const METRIC_LANE_LOOK: LookSchedule = LookSchedule::every(60);
 
 /// The Exceptions lane's look: every 15 minutes, which is every scan.
 pub const EXCEPTION_LANE_LOOK: LookSchedule = LookSchedule::every(15);
+
+/// A lane's look (`getLaneLook`): when its detectors run, and its problems are worked on.
+pub fn look_of_lane(lane: TelemetryAiLane) -> LookSchedule {
+    match lane {
+        TelemetryAiLane::Profile => PROFILE_LANE_LOOK,
+        TelemetryAiLane::Trace => TRACE_LANE_LOOK,
+        TelemetryAiLane::Exception => EXCEPTION_LANE_LOOK,
+        TelemetryAiLane::Log => LOG_LANE_LOOK,
+        TelemetryAiLane::Metric => METRIC_LANE_LOOK,
+    }
+}
 
 /// A project with the switches the scan reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -122,8 +143,9 @@ impl ScannedProject {
     }
 
     /// The detectors that run for the project, each kind once (Node's
-    /// `getDetectorsForProject`): AI Insights' while it is on - its metric and data drift only
-    /// when their daily look is due - then each lane's while that is
+    /// `getDetectorsForProject`): AI Insights' while it is on, in Node's order - the likeliest
+    /// code problems first, so the per-scan cap drops the softest findings - its metric and
+    /// data drift only when their daily look is due; then each lane's while that is
     /// on and its look is due (`is_due`) - the Profiles lane's slow code; the Traces lane's
     /// failing, slow and untraced operations, the three sharing one look at the project's
     /// traces; the Exceptions lane's AI Insights' own two and the services whose exceptions
@@ -142,6 +164,12 @@ impl ScannedProject {
             detectors.push(Box::new(TraceLatencyRegressionDetector));
             detectors.push(Box::new(ErrorLogSpikeDetector));
             detectors.push(Box::new(DeployRegressionDetector));
+            detectors.push(Box::new(LlmBadAnswerSpikeDetector));
+            detectors.push(Box::new(LlmToolLoopDetector));
+            detectors.push(Box::new(LlmCostRegressionDetector));
+            detectors.push(Box::new(RumFrustrationSpikeDetector));
+            detectors.push(Box::new(RumWebVitalsRegressionDetector));
+            detectors.push(Box::new(ProductFunnelDropDetector));
             // Two weeks of every series: read once a day, not every scan.
             if is_due(METRIC_DRIFT_LOOK) {
                 detectors.push(Box::new(MetricDriftDetector));
@@ -210,6 +238,8 @@ pub struct InsightScanSummary {
     pub routed: u64,
     /// The triages started.
     pub triages: u64,
+    /// The pull requests OneUptime AI opened on its own.
+    pub fixes: u64,
     /// Whether the run stopped before every project was reached.
     pub stopped_early: bool,
 }
@@ -223,6 +253,7 @@ impl InsightScanSummary {
         self.dropped_by_cap += project.dropped_by_cap;
         self.routed += project.routed;
         self.triages += project.triages;
+        self.fixes += project.fixes;
     }
 }
 
@@ -241,6 +272,8 @@ pub struct ProjectScanSummary {
     pub routed: u64,
     /// The triages started.
     pub triages: u64,
+    /// The pull requests OneUptime AI opened on its own.
+    pub fixes: u64,
 }
 
 /// The `AIInsight:ScanForInsights` job.
@@ -256,6 +289,9 @@ pub struct InsightScanner {
     telemetry: Option<Arc<dyn TelemetryReads>>,
     /// Where a lane's look is claimed for a project's period; without it the clock decides.
     look_claims: Option<Arc<dyn AtomicCacheBackend>>,
+    /// Code's state: with it, OneUptime AI opens the pull requests the products' AI rules and
+    /// AI Insights' fix switch let it open on its own.
+    code: Option<Arc<CodeTaskApiState>>,
 }
 
 impl std::fmt::Debug for InsightScanner {
@@ -287,6 +323,7 @@ impl InsightScanner {
             cache,
             project_llm: None,
             telemetry: None,
+            code: None,
             look_claims: None,
         }
     }
@@ -310,6 +347,14 @@ impl InsightScanner {
     #[must_use]
     pub fn with_project_llm(mut self, project_llm: Arc<dyn ProjectLlm>) -> Self {
         self.project_llm = Some(project_llm);
+        self
+    }
+
+    /// Opens, through Code, the pull requests the products' AI rules and AI Insights' fix
+    /// switch let OneUptime AI open on its own.
+    #[must_use]
+    pub fn with_code_fixes(mut self, code: Arc<CodeTaskApiState>) -> Self {
+        self.code = Some(code);
         self
     }
 
@@ -478,7 +523,7 @@ impl InsightScanner {
         project: &ScannedProject,
         run_started_at: chrono::DateTime<Utc>,
     ) -> ProjectScanSummary {
-        let mut summary = self.find_insights(project, run_started_at).await;
+        let (mut summary, due) = self.find_insights(project, run_started_at).await;
         if let Some(project_llm) = &self.project_llm {
             let starter = InvestigationStarter {
                 pool: &self.pool,
@@ -494,14 +539,38 @@ impl InsightScanner {
                 ),
             }
         }
+        if let Some(code) = &self.code {
+            // A product's pull requests are opened on its own look (`getLaneLook`).
+            let is_lane_due = |lane: TelemetryAiLane| {
+                let look = look_of_lane(lane);
+                look.is_on_every_scan() || due.contains(&look)
+            };
+            match start_waiting_fixes(code, project.id, &is_lane_due).await {
+                Ok(sweep) => summary.fixes += sweep.fixes_started,
+                Err(error) => tracing::error!(
+                    project_id = %project.id,
+                    error = %error,
+                    "AI: could not open the pull requests that wait; the next scan opens them"
+                ),
+            }
+            match start_waiting_code_fault_fixes(code, project.id).await {
+                Ok(opened) => summary.fixes += opened,
+                Err(error) => tracing::error!(
+                    project_id = %project.id,
+                    error = %error,
+                    "AI Insights: could not open the fixes code faults wait for; the next scan opens them"
+                ),
+            }
+        }
         summary
     }
 
+    /// The project's findings, filed and routed, and the looks of this scan that were due.
     async fn find_insights(
         &self,
         project: &ScannedProject,
         run_started_at: chrono::DateTime<Utc>,
-    ) -> ProjectScanSummary {
+    ) -> (ProjectScanSummary, Vec<LookSchedule>) {
         let mut summary = ProjectScanSummary::default();
         match reroute_stranded_insights(&self.pool, project.id).await {
             Ok(routed) => summary.routed += routed,
@@ -551,7 +620,7 @@ impl InsightScanner {
             }
         }
         if candidates.is_empty() {
-            return summary;
+            return (summary, due);
         }
 
         let result = upsert_candidates(&self.pool, project.id, &candidates, now).await;
@@ -562,16 +631,33 @@ impl InsightScanner {
         for insight_id in result.created {
             match route_new_insight(&self.pool, insight_id).await {
                 Ok(true) => summary.routed += 1,
-                Ok(false) => {}
+                Ok(false) => continue,
+                Err(error) => {
+                    tracing::error!(
+                        project_id = %project.id,
+                        insight_id = %insight_id,
+                        error = %error,
+                        "AI Insights: could not route a new insight; the next scan routes it"
+                    );
+                    continue;
+                }
+            }
+            // A latency regression's fix is decided as it is filed, by its own evidence.
+            let Some(code) = &self.code else {
+                continue;
+            };
+            match route_new_latency_fix(code, project.id, insight_id).await {
+                Ok(Some(_)) => summary.fixes += 1,
+                Ok(None) => {}
                 Err(error) => tracing::error!(
                     project_id = %project.id,
                     insight_id = %insight_id,
                     error = %error,
-                    "AI Insights: could not route a new insight; the next scan routes it"
+                    "AI Insights: could not open a latency regression's fix"
                 ),
             }
         }
-        summary
+        (summary, due)
     }
 
     async fn read_cursor(&self) -> Option<Uuid> {
@@ -629,6 +715,21 @@ mod tests {
             .iter()
             .map(|detector| detector.insight_type())
             .collect()
+    }
+
+    #[test]
+    fn a_products_pull_requests_open_on_its_own_look() {
+        // Exceptions on every scan, the others once an hour.
+        assert!(look_of_lane(TelemetryAiLane::Exception).is_on_every_scan());
+        for (lane, look) in [
+            (TelemetryAiLane::Profile, PROFILE_LANE_LOOK),
+            (TelemetryAiLane::Trace, TRACE_LANE_LOOK),
+            (TelemetryAiLane::Log, LOG_LANE_LOOK),
+            (TelemetryAiLane::Metric, METRIC_LANE_LOOK),
+        ] {
+            assert_eq!(look_of_lane(lane), look);
+            assert!(!look.is_on_every_scan());
+        }
     }
 
     #[test]
@@ -763,6 +864,12 @@ mod tests {
                 "TraceLatencyRegression",
                 "ErrorLogSpike",
                 "DeployRegression",
+                "LlmBadAnswerSpike",
+                "LlmToolLoop",
+                "LlmCostRegression",
+                "RumFrustrationSpike",
+                "RumWebVitalsRegression",
+                "ProductFunnelDrop",
                 "MetricDrift",
                 "DataDrift",
                 "ExceptionMissingStackTrace"
@@ -776,6 +883,12 @@ mod tests {
                 "TraceLatencyRegression",
                 "ErrorLogSpike",
                 "DeployRegression",
+                "LlmBadAnswerSpike",
+                "LlmToolLoop",
+                "LlmCostRegression",
+                "RumFrustrationSpike",
+                "RumWebVitalsRegression",
+                "ProductFunnelDrop",
                 "MetricDrift",
                 "DataDrift"
             ]
@@ -798,7 +911,13 @@ mod tests {
                 "ExceptionSpike",
                 "TraceLatencyRegression",
                 "ErrorLogSpike",
-                "DeployRegression"
+                "DeployRegression",
+                "LlmBadAnswerSpike",
+                "LlmToolLoop",
+                "LlmCostRegression",
+                "RumFrustrationSpike",
+                "RumWebVitalsRegression",
+                "ProductFunnelDrop"
             ]
         );
         // Metric drift at 05:00 UTC, data drift an hour later: two looks, each claimed once.

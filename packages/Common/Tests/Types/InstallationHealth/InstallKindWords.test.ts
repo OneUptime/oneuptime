@@ -173,13 +173,14 @@ function facts(
         walBytes: 7 * 1000 ** 3,
       },
     },
-    // Queries waited for OneUptime's own pool as the check began and ended (#12767).
+    // OneUptime's own pool was full as the check began and ended (#12767).
     postgresPool: {
       max: 50,
       total: 50,
       idle: 0,
-      waitingAtStart: 3,
-      waiting: 5,
+      isFullAtStart: true,
+      isFullAtEnd: true,
+      waitedInMs: 2000,
     },
     sharedVisitorAddresses: [{ address: "10.0.0.1", people: 6 }],
     runtimeConfig: {
@@ -851,6 +852,8 @@ const QUICKSTART_WORDED: Array<InstallationHealthFindingId> = [
   InstallationHealthFindingId.SelfHeartbeatNotTaken,
   InstallationHealthFindingId.TelemetryRefusedAll,
   InstallationHealthFindingId.TelemetryRefusedProject,
+  // TELEMETRY_FANIN_MAX_PENDING_BYTES in .env beside compose.quickstart.yml (#15526).
+  InstallationHealthFindingId.TelemetryRefusedBuffer,
   InstallationHealthFindingId.AddressMismatch,
   InstallationHealthFindingId.ShippedProbeKey,
   InstallationHealthFindingId.ShippedClusterKey,

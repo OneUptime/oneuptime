@@ -19,6 +19,10 @@
 
 use std::collections::HashSet;
 
+use ou_code_host::allowance::{
+    get_code_repository_allowance, CodeRepositoryAllowance, EVERY_CODE_REPOSITORY,
+    NO_CODE_REPOSITORY,
+};
 use ou_model_hooks::{rule_matching, rule_patterns};
 use serde_json::{Map, Value};
 use sqlx::{PgPool, Row};
@@ -704,15 +708,46 @@ impl Fields for RuleService {
     }
 }
 
+/// What an AI rule does with what it matches, as its form's Fix question asks it (`AiRuleFix`):
+/// stored as `fixes` and `executionMode`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RuleFix {
+    /// Investigates, and fixes nothing (`fixes` false).
+    #[default]
+    DoNotFix,
+    /// Every fix waits for a person's approval (`executionMode` Suggest).
+    AskFirst,
+    /// Fixes without asking (`executionMode` FullAuto).
+    WithoutAsking,
+}
+
+impl RuleFix {
+    /// The answer a rule's columns give (`getAiRuleFix`): a rule fixes unless it was saved as
+    /// one that does not (`doesAiRuleFix`), and asks first unless it runs fully on its own.
+    pub fn of_columns(fixes: Option<bool>, execution_mode: Option<&str>) -> Self {
+        if fixes == Some(false) {
+            Self::DoNotFix
+        } else if execution_mode == Some("FullAuto") {
+            Self::WithoutAsking
+        } else {
+            Self::AskFirst
+        }
+    }
+}
+
 /// An AI rule about the problems of one product's telemetry (`TelemetryAiRuleFacts`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TelemetryRule {
     /// Whether what it matches is investigated.
     pub investigates: bool,
+    /// Whether what it matches is fixed, and how.
+    pub fix: RuleFix,
     /// How long a problem must have been there first, in minutes; 0 for not at all.
     pub wait_minutes: i32,
     /// The LLM provider it picks.
     pub llm_provider_id: Option<Uuid>,
+    /// The code repositories its fixes may open in, as lower-case ids: none for every one.
+    pub code_repository_ids: Vec<String>,
     criteria: Option<Value>,
     service_ids: HashSet<Uuid>,
     service_label_ids: HashSet<Uuid>,
@@ -737,15 +772,19 @@ impl TelemetryRule {
     }
 }
 
-/// What the rules say of a service's problems (`decideTelemetryAiWork`, without the fixes).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What the rules say of a service's problems (`decideTelemetryAiWork`).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TelemetryWork {
     /// Whether they are investigated.
     pub investigate: bool,
+    /// Whether OneUptime AI fixes them, and how: never while the product's fix switch is off.
+    pub fix: RuleFix,
     /// How long one must have been there first, in minutes.
     pub wait_minutes: i32,
     /// The LLM provider picked.
     pub llm_provider_id: Option<Uuid>,
+    /// Where a fix's pull request may open: the fixing rules' repositories.
+    pub repositories: CodeRepositoryAllowance,
 }
 
 /// The project's enabled rules about `trigger`'s problems (`Exception`, `Log`, ...), by name.
@@ -755,12 +794,17 @@ pub async fn telemetry_rules(
     trigger: &str,
 ) -> Result<Vec<TelemetryRule>, sqlx::Error> {
     let rows = sqlx::query(
-        r#"SELECT r."investigates", r."onlyIfOpenAfterMinutes", r."llmProviderId", r."criteria",
+        r#"SELECT r."investigates", r."fixes", r."executionMode"::text AS "executionMode",
+                  r."onlyIfOpenAfterMinutes", r."llmProviderId", r."criteria",
                   r."serviceNamePattern",
                   ARRAY(SELECT "serviceId" FROM "AutoRemediationRuleService"
                          WHERE "autoRemediationRuleId" = r."_id") AS "serviceIds",
                   ARRAY(SELECT "labelId" FROM "AutoRemediationRuleServiceLabel"
-                         WHERE "autoRemediationRuleId" = r."_id") AS "serviceLabelIds"
+                         WHERE "autoRemediationRuleId" = r."_id") AS "serviceLabelIds",
+                  ARRAY(SELECT c."_id" FROM "AutoRemediationRuleCodeRepository" j
+                          JOIN "CodeRepository" c ON c."_id" = j."codeRepositoryId"
+                         WHERE j."autoRemediationRuleId" = r."_id" AND c."deletedAt" IS NULL
+                         ORDER BY c."_id") AS "codeRepositoryIds"
              FROM "AutoRemediationRule" r
             WHERE r."projectId" = $1 AND r."triggerEntityType" = $2
               AND COALESCE(r."isEnabled", TRUE) AND r."deletedAt" IS NULL
@@ -777,8 +821,18 @@ pub async fn telemetry_rules(
             };
             Ok(TelemetryRule {
                 investigates: row.try_get::<Option<bool>, _>("investigates")? == Some(true),
+                fix: RuleFix::of_columns(
+                    row.try_get("fixes")?,
+                    row.try_get::<Option<String>, _>("executionMode")?
+                        .as_deref(),
+                ),
                 wait_minutes: wait_minutes_of(row.try_get("onlyIfOpenAfterMinutes")?),
                 llm_provider_id: row.try_get("llmProviderId")?,
+                code_repository_ids: row
+                    .try_get::<Vec<Uuid>, _>("codeRepositoryIds")?
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
                 criteria: row
                     .try_get::<Option<Value>, _>("criteria")?
                     .filter(|criteria| !criteria.is_null()),
@@ -790,21 +844,62 @@ pub async fn telemetry_rules(
         .collect()
 }
 
-/// What `rules` say of the problems of `service`, or `None` when none of them matches it. With
-/// no rule set up, every problem is investigated at once.
-pub fn telemetry_work(rules: &[TelemetryRule], service: &RuleService) -> Option<TelemetryWork> {
+/// What `rules` say of the problems of `service`, or `None` when none of them matches it
+/// (`decideTelemetryAiWork`). With no rule set up, every problem is investigated at once, and
+/// fixed without asking in any repository while the product's fix switch is on (`is_fix_on`).
+/// Otherwise the matching rules decide: one that investigates has them investigated, and -
+/// only while the switch is on - those that fix have them fixed, asking first when one of them
+/// asks, in the repositories they name.
+pub fn telemetry_work(
+    rules: &[TelemetryRule],
+    service: &RuleService,
+    is_fix_on: bool,
+) -> Option<TelemetryWork> {
     if rules.is_empty() {
         return Some(TelemetryWork {
             investigate: true,
+            fix: if is_fix_on {
+                RuleFix::WithoutAsking
+            } else {
+                RuleFix::DoNotFix
+            },
             wait_minutes: 0,
             llm_provider_id: None,
+            repositories: if is_fix_on {
+                EVERY_CODE_REPOSITORY
+            } else {
+                NO_CODE_REPOSITORY
+            },
         });
     }
     let matching: Vec<&TelemetryRule> = rules.iter().filter(|rule| rule.matches(service)).collect();
+    let fixing: Vec<&TelemetryRule> = matching
+        .iter()
+        .copied()
+        .filter(|rule| is_fix_on && rule.fix != RuleFix::DoNotFix)
+        .collect();
+    let fix = if fixing.is_empty() {
+        RuleFix::DoNotFix
+    } else if fixing.iter().any(|rule| rule.fix == RuleFix::AskFirst) {
+        RuleFix::AskFirst
+    } else {
+        RuleFix::WithoutAsking
+    };
+    let repositories = if fixing.is_empty() {
+        NO_CODE_REPOSITORY
+    } else {
+        let named: Vec<Value> = fixing
+            .iter()
+            .map(|rule| Value::from(rule.code_repository_ids.clone()))
+            .collect();
+        get_code_repository_allowance(true, &named.iter().map(Some).collect::<Vec<_>>())
+    };
     Some(TelemetryWork {
         wait_minutes: matching.iter().map(|rule| rule.wait_minutes).min()?,
         investigate: matching.iter().any(|rule| rule.investigates),
+        fix,
         llm_provider_id: matching.iter().find_map(|rule| rule.llm_provider_id),
+        repositories,
     })
 }
 
@@ -1499,5 +1594,93 @@ mod tests {
         assert_eq!(wait_minutes_of(Some(-5)), 0);
         assert_eq!(wait_minutes_of(Some(15)), 15);
         assert_eq!(wait_minutes_of(Some(100_000)), 1_440);
+    }
+
+    #[test]
+    fn a_rules_fix_is_read_from_its_two_columns() {
+        assert_eq!(
+            RuleFix::of_columns(Some(false), Some("FullAuto")),
+            RuleFix::DoNotFix
+        );
+        assert_eq!(
+            RuleFix::of_columns(Some(true), Some("FullAuto")),
+            RuleFix::WithoutAsking
+        );
+        assert_eq!(
+            RuleFix::of_columns(Some(true), Some("Suggest")),
+            RuleFix::AskFirst
+        );
+        // A rule fixes unless saved as one that does not, and asks unless it runs on its own.
+        assert_eq!(RuleFix::of_columns(None, None), RuleFix::AskFirst);
+    }
+
+    #[test]
+    fn a_products_problems_are_fixed_only_while_its_fix_switch_is_on_and_as_its_rules_say() {
+        let service = RuleService {
+            id: Some(id(1)),
+            name: "checkout".to_string(),
+            label_ids: HashSet::new(),
+        };
+        let work = |investigate: bool, fix: RuleFix, repositories: CodeRepositoryAllowance| {
+            Some(TelemetryWork {
+                investigate,
+                fix,
+                wait_minutes: 0,
+                llm_provider_id: None,
+                repositories,
+            })
+        };
+        // No rule: investigated at once, and fixed without asking anywhere while the switch is
+        // on.
+        assert_eq!(
+            telemetry_work(&[], &service, true),
+            work(true, RuleFix::WithoutAsking, EVERY_CODE_REPOSITORY)
+        );
+        assert_eq!(
+            telemetry_work(&[], &service, false),
+            work(true, RuleFix::DoNotFix, NO_CODE_REPOSITORY)
+        );
+        let rule = |fix: RuleFix, investigates: bool, repositories: &[&str]| TelemetryRule {
+            investigates,
+            fix,
+            code_repository_ids: repositories.iter().map(ToString::to_string).collect(),
+            ..TelemetryRule::default()
+        };
+        // Rules that fix without asking, in the repositories they name together.
+        let fixing = [
+            rule(RuleFix::WithoutAsking, false, &["a"]),
+            rule(RuleFix::WithoutAsking, false, &["b"]),
+        ];
+        assert_eq!(
+            telemetry_work(&fixing, &service, true),
+            work(
+                false,
+                RuleFix::WithoutAsking,
+                CodeRepositoryAllowance {
+                    is_every_repository: false,
+                    repository_ids: vec!["a".to_string(), "b".to_string()],
+                }
+            )
+        );
+        // One of them asking first has every fix wait for a person; one naming none allows all.
+        let asking = [
+            rule(RuleFix::WithoutAsking, true, &["a"]),
+            rule(RuleFix::AskFirst, false, &[]),
+        ];
+        assert_eq!(
+            telemetry_work(&asking, &service, true),
+            work(true, RuleFix::AskFirst, EVERY_CODE_REPOSITORY)
+        );
+        // The switch off, the same rules fix nothing.
+        assert_eq!(
+            telemetry_work(&fixing, &service, false),
+            work(false, RuleFix::DoNotFix, NO_CODE_REPOSITORY)
+        );
+        // Rules set up, none that matches: nothing at all.
+        let elsewhere = TelemetryRule {
+            service_ids: HashSet::from([id(2)]),
+            ..rule(RuleFix::WithoutAsking, true, &[])
+        };
+        assert_eq!(telemetry_work(&[elsewhere], &service, true), None);
     }
 }

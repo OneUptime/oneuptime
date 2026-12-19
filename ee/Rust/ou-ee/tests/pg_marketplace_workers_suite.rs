@@ -41,12 +41,11 @@ use ou_ee::license::{
     TrustedLicenseKeyRing,
 };
 use ou_ee::marketplace::{
-    build_pg_cloud_marketplace_api_router, build_pg_cloud_marketplace_identity_router,
-    marketplace_kind_str, parse_marketplace_kind, CloudMarketplaceKind, CompleteClaimError,
-    MarketplacePurchaseResolver, MarketplaceTokenRefusal, PgCloudMarketplaceState,
-    PgMarketplaceStore, ResolvedMarketplacePurchase, SelfHostedUsageOutcome, SelfHostedUsageReport,
-    SelfHostedUsageState, SelfHostedUsageStore, SelfHostedUsageTransport, AWS_EVENTS_SECRET_HEADER,
-    MARKETPLACE_CLAIM_COOKIE,
+    build_pg_cloud_marketplace_api_router, marketplace_kind_str, parse_marketplace_kind,
+    CloudMarketplaceKind, CompleteClaimError, MarketplacePurchaseResolver, MarketplaceTokenRefusal,
+    PgCloudMarketplaceState, PgMarketplaceStore, ResolvedMarketplacePurchase,
+    SelfHostedUsageOutcome, SelfHostedUsageReport, SelfHostedUsageState, SelfHostedUsageStore,
+    SelfHostedUsageTransport, AWS_EVENTS_SECRET_HEADER, MARKETPLACE_CLAIM_COOKIE,
 };
 use ou_ee::marketplace_api::{marketplace_http_client, MARKETPLACE_HTTP_TIMEOUT};
 use ou_ee::pg_marketplace::{LinkTarget, PurchaseLink};
@@ -249,7 +248,6 @@ async fn pg_marketplace_store_and_cloud_routers() -> TestResult {
     assert!(!dbg.contains("vercel-secret-123"));
     let state = Arc::new(state);
     let api_app = build_pg_cloud_marketplace_api_router(state.clone(), ids.auth());
-    let id_app = build_pg_cloud_marketplace_identity_router(state.clone());
 
     // AWS register GET & POST -> sets claim cookie; re-POST refreshes existing row.
     assert_eq!(
@@ -818,34 +816,12 @@ async fn pg_marketplace_store_and_cloud_routers() -> TestResult {
     assert_eq!(usage["items"][0]["quantity"], json!(42));
     assert_eq!(usage["items"][0]["externalReportId"], json!("record-1"));
 
-    // Sign-in from Vercel.
-    assert_eq!(
-        send(&id_app, "GET", "/vercel/sso?mode=bad", &[], None, None)
-            .await?
-            .0,
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
-        send(
-            &id_app,
-            "GET",
-            "/vercel/sso?mode=sso&code=c1&state=s1",
-            &[],
-            None,
-            None
-        )
-        .await?
-        .0,
-        StatusCode::NOT_IMPLEMENTED
-    );
-
     // Billing-disabled returns 404 everywhere.
     let off_state = Arc::new(PgCloudMarketplaceState::from_env(
         store.clone(),
         &EnvSource::new(),
     ));
-    let off_api = build_pg_cloud_marketplace_api_router(off_state.clone(), ids.auth());
-    let off_id = build_pg_cloud_marketplace_identity_router(off_state);
+    let off_api = build_pg_cloud_marketplace_api_router(off_state, ids.auth());
     for (m, p) in [
         ("GET", "/marketplace/aws/register"),
         ("POST", "/marketplace/aws/register"),
@@ -874,19 +850,6 @@ async fn pg_marketplace_store_and_cloud_routers() -> TestResult {
             StatusCode::NOT_FOUND
         );
     }
-    assert_eq!(
-        send(
-            &off_id,
-            "GET",
-            "/vercel/sso?mode=sso&code=c&state=s",
-            &[],
-            None,
-            None
-        )
-        .await?
-        .0,
-        StatusCode::NOT_FOUND
-    );
 
     // Closed pool returns 500 cleanly.
     let mut closed_state =
@@ -1128,6 +1091,7 @@ async fn execute_all_21_enterprise_worker_jobs_and_product_branding() -> TestRes
         signing_key: &key,
         database: &database,
         auth: None,
+        identity: None,
     };
     let module = OneUptimeEnterprise::default();
     module.init(&ctx).await?;

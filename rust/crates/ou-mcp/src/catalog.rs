@@ -346,12 +346,60 @@ pub const CORE_TOOL_NAMES: &[&str] = &[
     "list_runbooks",
 ];
 
-/// The issue the MCP tools this server does not offer yet are tracked in (#14784, which carries on
-/// from #14465).
-pub const TOOLS_NOT_OFFERED_YET_ISSUE: &str = "https://github.com/OneUptime/oneuptime/issues/14784";
+/// What a tool of [`TOOLS_NOT_OFFERED_YET`] waits on: why this server does not offer it, and the
+/// open issue that tracks the work. #14784 ported every other one of Node's hand-written tools
+/// (it carried on from #14465).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WaitsOn {
+    /// Why, in words an agent can pass on.
+    pub why: &'static str,
+    /// The issue's address; none for a name this server offered before Node's came back.
+    pub issue: Option<&'static str>,
+}
 
-/// Why a hand-written tool of Node's MCP server is not offered.
-const NOT_PORTED_YET: &str = "it has not been ported to this server yet.";
+/// Where the Data Security routes and Ask AI's Data Security actions are tracked.
+const DATA_ROUTES_ISSUE: &str = "https://github.com/OneUptime/oneuptime/issues/14516";
+/// Where the Code product's routes, a pull request's production watch among them, are tracked.
+const CODE_ISSUE: &str = "https://github.com/OneUptime/oneuptime/issues/14464";
+/// Where Ask AI's setup actions that are not ported yet are tracked.
+const SETUP_ACTIONS_ISSUE: &str = "https://github.com/OneUptime/oneuptime/issues/15674";
+
+/// What the tool `name`, one of [`TOOLS_NOT_OFFERED_YET`], waits on.
+pub fn waits_on(name: &str) -> WaitsOn {
+    let waits = |why: &'static str, issue: &'static str| WaitsOn {
+        why,
+        issue: Some(issue),
+    };
+    let renamed = |why: &'static str| WaitsOn { why, issue: None };
+    match name {
+        "apply_setup_health_fix"
+        | "set_up_paging"
+        | "add_to_on_call_policy"
+        | "invite_people"
+        | "set_how_to_reach_me"
+        | "add_monitors_to_status_page"
+        | "who_is_told" => waits(
+            "the Ask AI setup action it runs has not been ported to this server yet.",
+            SETUP_ACTIONS_ISSUE,
+        ),
+        "get_pull_request_production_verdict" | "watch_pull_request_in_production" => waits(
+            "following an outside pull request through its deploy (POST /api/ai-agent-task-pull-request/watch-pull-request and get-production-verdict) has not been ported to this server yet.",
+            CODE_ISSUE,
+        ),
+        "sre_trace_waterfall" => renamed("it is this server's earlier name for get_trace: call get_trace instead."),
+        "sre_metric_anomaly" => renamed("it is this server's earlier name for baseline_anomaly: call baseline_anomaly instead."),
+        "sre_top_exceptions" => renamed("it is this server's earlier name for top_exceptions: call top_exceptions instead."),
+        "sre_log_histogram" => renamed("it is this server's earlier name for log_histogram: call log_histogram instead."),
+        "sre_profile_hotspots" => renamed("it is this server's earlier name for get_profile_hotspots: call get_profile_hotspots instead."),
+        "sre_recent_changes" => renamed("it is this server's earlier name for recent_changes: call recent_changes instead."),
+        "list_auto_remediations" => renamed("it is this server's earlier name for list_auto_remediation_suggestions: call list_auto_remediation_suggestions instead."),
+        // The Data Security tools.
+        _ => waits(
+            "the Ask AI Data Security action it runs, and the route that runs them (POST /api/data-security-actions/run), have not been ported to this server yet.",
+            DATA_ROUTES_ISSUE,
+        ),
+    }
+}
 
 /// The hand-written tools Node's MCP server offered (`packages/App/FeatureSet/MCP/Tools`:
 /// `WorkflowTools`, `SetupTools`, `ClosedLoopTools`, `SreIntelligenceTools`,
@@ -360,9 +408,7 @@ const NOT_PORTED_YET: &str = "it has not been ported to this server yet.";
 /// before it could run them. None is listed; a call of one is answered with an error the agent
 /// can read - never a success, as nothing is done (#14465).
 pub const TOOLS_NOT_OFFERED_YET: &[&str] = &[
-    // Data Observability (WorkflowTools): its route is not served yet (#14516).
-    "get_data_table_lineage",
-    // Setup (SetupTools): their actions are not ported to this server yet.
+    // Setup (SetupTools): their Ask AI actions are not ported to this server yet.
     "apply_setup_health_fix",
     "set_up_paging",
     "add_to_on_call_policy",
@@ -370,14 +416,12 @@ pub const TOOLS_NOT_OFFERED_YET: &[&str] = &[
     "set_how_to_reach_me",
     "add_monitors_to_status_page",
     "who_is_told",
-    // Closed loop (ClosedLoopTools)
+    // Closed loop (ClosedLoopTools): an outside pull request's production watch is not ported
+    // (#14464).
     "get_pull_request_production_verdict",
     "watch_pull_request_in_production",
-    // Read and investigate (SreIntelligenceTools)
-    "find_code_for_exception",
-    "search_code",
-    "read_code_file",
-    // Data Security (DataSecurityTools)
+    // Data Security (DataSecurityTools): Ask AI's Data Security actions and their route are not
+    // ported (#14516).
     "query_data_security_proposals",
     "draft_data_security_rule",
     "scrub_data_security_finding",
@@ -542,6 +586,7 @@ fn in_domain_toolset(tool: &McpToolDescriptor, toolset: &str) -> bool {
                 || table.starts_with("DataProduct")
                 || table.starts_with("DataCheck")
                 || name == "get_data_table_freshness"
+                || name == "get_data_table_lineage"
         }
         "cloud-costs" => {
             table.starts_with("CloudCost")
@@ -608,8 +653,8 @@ pub enum ToolCallRefusal {
     NotOfferedYet {
         /// The tool asked for.
         name: String,
-        /// Why this server does not offer it.
-        why: &'static str,
+        /// Why this server does not offer it, and where that is tracked.
+        waits_on: WaitsOn,
     },
 }
 
@@ -638,9 +683,16 @@ impl ToolCallRefusal {
                 };
                 format!("Unknown tool: {name}.{did_you_mean} Use 'oneuptime_list_resources' or 'oneuptime_help' to see available tools.")
             }
-            Self::NotOfferedYet { name, why } => format!(
-                "The '{name}' tool is not available on this OneUptime server yet: {why} Nothing was done. It is tracked in {TOOLS_NOT_OFFERED_YET_ISSUE}."
-            ),
+            Self::NotOfferedYet { name, waits_on } => match waits_on.issue {
+                Some(issue) => format!(
+                    "The '{name}' tool is not available on this OneUptime server yet: {} Nothing was done. It is tracked in {issue}.",
+                    waits_on.why
+                ),
+                None => format!(
+                    "The '{name}' tool is not available on this OneUptime server: {} Nothing was done.",
+                    waits_on.why
+                ),
+            },
         }
     }
 }
@@ -852,7 +904,7 @@ pub struct McpCatalog {
     by_name: HashMap<String, usize>,
     /// The tools OneUptime's MCP server offers that this one does not offer yet, each with why:
     /// never listed, and refused when called.
-    not_offered: BTreeMap<String, &'static str>,
+    not_offered: BTreeMap<String, WaitsOn>,
     pg_mcp_table_count: usize,
     ch_mcp_table_count: usize,
 }
@@ -906,9 +958,9 @@ impl McpCatalog {
                 push_unique(tool);
             }
         }
-        let mut not_offered: BTreeMap<String, &'static str> = TOOLS_NOT_OFFERED_YET
+        let mut not_offered: BTreeMap<String, WaitsOn> = TOOLS_NOT_OFFERED_YET
             .iter()
-            .map(|name| ((*name).to_string(), NOT_PORTED_YET))
+            .map(|name| ((*name).to_string(), waits_on(name)))
             .collect();
         // A tool this server offers is never also said to be missing.
         not_offered.retain(|name, _| !by_name.contains_key(name));
@@ -922,9 +974,9 @@ impl McpCatalog {
         }
     }
 
-    /// Why this server does not offer `name` yet, when it is one of OneUptime's MCP tools that
-    /// this server does not offer yet (#14465).
-    pub fn not_offered_yet(&self, name: &str) -> Option<&'static str> {
+    /// Why this server does not offer `name` yet, and where that is tracked, when it is one of
+    /// OneUptime's MCP tools that this server does not offer yet (#14465).
+    pub fn not_offered_yet(&self, name: &str) -> Option<WaitsOn> {
         self.not_offered.get(name).copied()
     }
 
@@ -998,10 +1050,10 @@ impl McpCatalog {
                 toolsets: toolsets_of(tool),
             }),
             None => {
-                if let Some(why) = self.not_offered_yet(name) {
+                if let Some(waits_on) = self.not_offered_yet(name) {
                     return Err(ToolCallRefusal::NotOfferedYet {
                         name: name.to_string(),
-                        why,
+                        waits_on,
                     });
                 }
                 let callable: Vec<&str> = self
@@ -1545,19 +1597,37 @@ pub const CALL_READ_TOOL_NAME: &str = "oneuptime_call_read_tool";
 // ============================================================================
 
 /// Error returned by backend CRUD reads when a selected column is restricted for the caller.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum BackendReadError {
     /// Backend refused `column` in `select`; caller should strip it and retry.
     RestrictedColumn(String),
     /// Non-retryable backend error.
     Other(String),
+    /// The read was refused as its route would have refused it, with that route's status code
+    /// and answer.
+    Refused(McpToolFailure),
 }
 
 /// Executes a read query while stripping any restricted column rejected by the backend up to 10 times.
 pub async fn execute_read_with_column_retry<F, Fut>(
     initial_select: Vec<String>,
-    mut run_query: F,
+    run_query: F,
 ) -> Result<(Value, Vec<String>), String>
+where
+    F: FnMut(Vec<String>) -> Fut,
+    Fut: std::future::Future<Output = Result<Value, BackendReadError>>,
+{
+    execute_read_with_column_retry_reporting_status(initial_select, run_query)
+        .await
+        .map_err(|failure| failure.message)
+}
+
+/// [`execute_read_with_column_retry`], with a refused read's status code and answer kept
+/// ([`BackendReadError::Refused`]), for the error result `tools/call` answers with.
+pub async fn execute_read_with_column_retry_reporting_status<F, Fut>(
+    initial_select: Vec<String>,
+    mut run_query: F,
+) -> Result<(Value, Vec<String>), McpToolFailure>
 where
     F: FnMut(Vec<String>) -> Fut,
     Fut: std::future::Future<Output = Result<Value, BackendReadError>>,
@@ -1571,18 +1641,19 @@ where
                 let before = select.len();
                 select.retain(|c| c != &col);
                 if select.len() == before {
-                    return Err(format!(
+                    return Err(McpToolFailure::from(format!(
                         "Backend rejected column '{col}' which was not in select list"
-                    ));
+                    )));
                 }
                 stripped.push(col);
             }
-            Err(BackendReadError::Other(msg)) => return Err(msg),
+            Err(BackendReadError::Other(msg)) => return Err(McpToolFailure::from(msg)),
+            Err(BackendReadError::Refused(failure)) => return Err(failure),
         }
     }
-    Err(format!(
+    Err(McpToolFailure::from(format!(
         "Read query failed after stripping {MAX_SELECT_COLUMN_RETRIES} restricted columns"
-    ))
+    )))
 }
 
 /// Authenticated execution context passed to `McpToolBackend::execute_tool`.
@@ -1751,11 +1822,11 @@ pub fn extract_owners_on_create(
     Ok(misc)
 }
 
-/// What a backend answers for a tool it has no way to run: an error, never a success, as
-/// nothing was done (#14465).
+/// What a backend answers for a tool it has no way to run - a server started without what the
+/// tool reads or writes through: an error, never a success, as nothing was done (#14465).
 pub fn not_run_message(tool_name: &str) -> String {
     format!(
-        "The '{tool_name}' tool is not available on this OneUptime server yet. Nothing was done. It is tracked in {TOOLS_NOT_OFFERED_YET_ISSUE}."
+        "The '{tool_name}' tool is not available on this OneUptime server yet. Nothing was done."
     )
 }
 
@@ -1780,6 +1851,19 @@ impl McpToolFailure {
             status_code: Some(status_code),
             details: (!details.is_null()).then_some(details),
         }
+    }
+
+    /// A read or a write the model service refused, as the route that makes it refuses it: the
+    /// status code of what the refusal is (a permission refused, a record not found, a value
+    /// refused, a plan to pay for), and the body the route answers. Node's tools went through
+    /// those routes, so their refusals came back as `OneUptimeApiError`s of that answer.
+    pub fn of_refusal(error: &ou_db_pg::DbError) -> Self {
+        let answer = error.to_wire_error(ou_wire::ErrorField::Message, None);
+        Self::from_api(
+            format!("API request failed: {} - {error}", answer.status),
+            answer.status,
+            Value::Object(answer.body),
+        )
     }
 }
 

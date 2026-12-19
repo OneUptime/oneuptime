@@ -17,7 +17,7 @@ use crate::state::{
     SloBurnRateRuleRecord, SloErrorBudgetPolicyTierRecord, SloRecord, StatusPageBadgeRecord,
     StatusPageContent, StatusPageDomainRecord, StatusPageMasterPageRecord, StatusPageRecord,
     StatusPageSubscriberFull, StatusPageSubscriberPolicy, StatusPageSubscriberRecord, StoreResult,
-    StoredFile, UnsubscribedSubscriberOutcome,
+    StoredFile, SubscriberMessageTemplate, UnsubscribedSubscriberOutcome,
 };
 use crate::topology::{
     TopologyCollectionRequest, TopologyCollectionSearchRequest,
@@ -915,6 +915,16 @@ impl PlatformStore for PgPlatformStore {
         status_page_id: &str,
     ) -> StoreResult<Option<StatusPageSubscriberPolicy>> {
         self.pg_get_status_page_subscriber_policy(status_page_id)
+            .await
+    }
+
+    async fn get_subscriber_message_template(
+        &self,
+        status_page_id: &str,
+        event_type: &str,
+        method: &str,
+    ) -> StoreResult<Option<SubscriberMessageTemplate>> {
+        self.pg_get_subscriber_message_template(status_page_id, event_type, method)
             .await
     }
 

@@ -907,7 +907,7 @@ pub fn describe_queued_shares(queued: usize, shares: &[f64]) -> String {
 }
 
 /// `explainExpiredAzureSecret`: an expired client secret said as what it is and what to do.
-fn explain_expired_secret(error: CloudError) -> CloudError {
+pub(crate) fn explain_expired_secret(error: CloudError) -> CloudError {
     if format!("{} {}", error.body, error.message).contains("AADSTS7000222") {
         return CloudError {
             message: "The app's client secret has expired. Run the setup command again and paste what it prints.".to_string(),

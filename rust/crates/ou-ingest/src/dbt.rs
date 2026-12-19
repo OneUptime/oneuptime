@@ -11,8 +11,10 @@
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_tz::{earlier, later};
+use serde::de::{Deserializer, IgnoredAny, MapAccess, Visitor};
 use serde_json::{json, Map, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::fmt;
 use uuid::Uuid;
 
 /// The most tables, tests and results read of one upload (`MAX_DBT_NODES`).
@@ -21,6 +23,8 @@ pub const MAX_DBT_NODES: usize = 20_000;
 pub const MAX_DBT_RESULTS: usize = 20_000;
 /// The longest name kept (`MAX_NAME_LENGTH`).
 const MAX_NAME_LENGTH: usize = 500;
+/// The most tags kept of one table (`MAX_TAGS`).
+const MAX_TAGS: usize = 50;
 /// The most accepted values kept of one test (`MAX_ACCEPTED_VALUES`).
 const MAX_ACCEPTED_VALUES: usize = 200;
 /// The longest compiled SQL kept of a test (`MAX_DBT_COMPILED_CODE_LENGTH`).
@@ -61,16 +65,105 @@ pub struct DbtTest {
     pub accepted_values: Option<Vec<String>>,
 }
 
-/// What a manifest names: its project, its tables by unique id, and its tests
-/// (`DbtManifest`, without what the tables say of themselves).
+/// A model, seed, snapshot or source: a table dbt builds or reads (`DbtTable`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DbtTable {
+    /// Its unique id.
+    pub unique_id: String,
+    /// `model`, `seed`, `snapshot` or `source`.
+    pub resource_type: String,
+    /// Its name.
+    pub name: String,
+    /// Its database.
+    pub database: Option<String>,
+    /// Its schema.
+    pub schema: Option<String>,
+    /// The table's own name in the database: the alias, or a source's identifier.
+    pub relation: String,
+    /// What the project says of it.
+    pub description: Option<String>,
+    /// Its tags.
+    pub tags: Vec<String>,
+    /// Its owner, from its `meta` or its config's.
+    pub owner: Option<String>,
+    /// How it is built (`table`, `view`, `incremental`, ...).
+    pub materialized: Option<String>,
+    /// Its package.
+    pub package_name: Option<String>,
+    /// Its file in the project.
+    pub path: Option<String>,
+    /// The nodes it is built from, by unique id.
+    pub depends_on: Vec<String>,
+}
+
+/// A manifest's tables by unique id, in the order dbt wrote them: one named twice keeps its
+/// first place and its later node, as a JavaScript `Map` does.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DbtTables {
+    list: Vec<DbtTable>,
+    place: HashMap<String, usize>,
+}
+
+impl DbtTables {
+    /// Keeps `table` (`Map.set`).
+    pub fn insert(&mut self, table: DbtTable) {
+        match self.place.get(&table.unique_id) {
+            Some(&at) => self.list[at] = table,
+            None => {
+                self.place.insert(table.unique_id.clone(), self.list.len());
+                self.list.push(table);
+            }
+        }
+    }
+
+    /// The table of `unique_id`.
+    pub fn get(&self, unique_id: &str) -> Option<&DbtTable> {
+        self.place.get(unique_id).map(|&at| &self.list[at])
+    }
+
+    /// Whether there is a table of `unique_id`.
+    pub fn contains(&self, unique_id: &str) -> bool {
+        self.place.contains_key(unique_id)
+    }
+
+    /// How many there are.
+    pub fn len(&self) -> usize {
+        self.list.len()
+    }
+
+    /// Whether there are none.
+    pub fn is_empty(&self) -> bool {
+        self.list.is_empty()
+    }
+
+    /// Each, in the manifest's order.
+    pub fn iter(&self) -> impl Iterator<Item = &DbtTable> {
+        self.list.iter()
+    }
+}
+
+/// What a manifest names: its project, its adapter, its tables by unique id, and its tests
+/// (`DbtManifest`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DbtManifestRead {
     /// `metadata.project_name`.
     pub project_name: Option<String>,
-    /// The unique ids of its models, seeds, snapshots and sources.
-    pub tables: HashSet<String>,
+    /// `metadata.adapter_type`, in lower case: the engine its tables are in.
+    pub adapter_type: Option<String>,
+    /// Its models, seeds, snapshots and sources.
+    pub tables: DbtTables,
     /// Its tests.
     pub tests: Vec<DbtTest>,
+}
+
+/// The order dbt wrote a manifest's `nodes` and `sources` in, by key: what `Object.values` reads
+/// them in, which the parsed body's map does not keep.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DbtNodeOrder {
+    /// The keys of `manifest.nodes`.
+    pub nodes: Vec<String>,
+    /// The keys of `manifest.sources`.
+    pub sources: Vec<String>,
 }
 
 /// How a node went, of those dbt writes (`DbtResultStatus`).
@@ -91,6 +184,18 @@ pub enum DbtResultStatus {
 }
 
 impl DbtResultStatus {
+    /// The status as dbt writes it (`DbtResultStatus`'s values).
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Success => "success",
+            Self::Error => "error",
+            Self::Skipped => "skipped",
+            Self::Pass => "pass",
+            Self::Fail => "fail",
+            Self::Warn => "warn",
+        }
+    }
+
     /// `readStatus`: the status of a result, of those dbt writes; none for one it
     /// does not. `String(value || "")`: what is not text is read as JavaScript writes it.
     fn read(value: Option<&Value>) -> Option<Self> {
@@ -124,6 +229,8 @@ pub struct DbtNodeResult {
     pub message: Option<String>,
     /// The rows a test found failing.
     pub failures: Option<f64>,
+    /// How long it took.
+    pub execution_time_in_seconds: Option<f64>,
 }
 
 /// One invocation's `run_results.json` (`DbtRunResults`).
@@ -243,12 +350,51 @@ fn js_string(value: &Value) -> String {
     }
 }
 
-/// `readTable`'s test of whether a node is a table: a model, seed, snapshot or source.
-fn is_table(node: &Map<String, Value>) -> bool {
-    matches!(
-        read_text(node.get("resource_type"), 50).as_deref(),
-        Some("model" | "seed" | "snapshot" | "source")
-    )
+/// `readOwner`: the owner its `meta` names, else its config's.
+fn read_owner(node: &Map<String, Value>, config: Option<&Map<String, Value>>) -> Option<String> {
+    let owner_of = |meta: Option<&Map<String, Value>>| {
+        read_text(meta.and_then(|meta| meta.get("owner")), MAX_NAME_LENGTH)
+    };
+    owner_of(as_object(node.get("meta")))
+        .or_else(|| owner_of(config.and_then(|config| as_object(config.get("meta")))))
+}
+
+/// `readTable`: a model, seed, snapshot or source with a unique id and a name.
+fn read_table(node: &Map<String, Value>) -> Option<DbtTable> {
+    let unique_id = read_text(node.get("unique_id"), MAX_NAME_LENGTH)?;
+    let resource_type = read_text(node.get("resource_type"), 50)?;
+    let name = read_text(node.get("name"), MAX_NAME_LENGTH)?;
+    if !matches!(
+        resource_type.as_str(),
+        "model" | "seed" | "snapshot" | "source"
+    ) {
+        return None;
+    }
+    let config = as_object(node.get("config"));
+    let relation = if resource_type == "source" {
+        read_text(node.get("identifier"), MAX_NAME_LENGTH)
+    } else {
+        read_text(node.get("alias"), MAX_NAME_LENGTH)
+    }
+    .unwrap_or_else(|| name.clone());
+    Some(DbtTable {
+        database: read_text(node.get("database"), MAX_NAME_LENGTH),
+        schema: read_text(node.get("schema"), MAX_NAME_LENGTH),
+        relation,
+        description: read_text(node.get("description"), MAX_DBT_MESSAGE_LENGTH),
+        tags: read_text_list(node.get("tags"), MAX_TAGS),
+        owner: read_owner(node, config),
+        materialized: read_text(config.and_then(|config| config.get("materialized")), 100),
+        package_name: read_text(node.get("package_name"), MAX_NAME_LENGTH),
+        path: read_text(node.get("original_file_path"), MAX_NAME_LENGTH),
+        depends_on: read_text_list(
+            as_object(node.get("depends_on")).and_then(|depends| depends.get("nodes")),
+            500,
+        ),
+        unique_id,
+        resource_type,
+        name,
+    })
 }
 
 /// `readTest`.
@@ -297,22 +443,34 @@ fn read_test(node: &Map<String, Value>) -> Option<DbtTest> {
     })
 }
 
-/// `readDbtManifest`: the project, the tables and the tests of the first
-/// [`MAX_DBT_NODES`] nodes of `nodes` and `sources`.
-pub fn read_dbt_manifest(manifest: &Map<String, Value>) -> DbtManifestRead {
+/// `readDbtManifest`: the project, its adapter, and the tables and the tests of the first
+/// [`MAX_DBT_NODES`] nodes of `nodes`, then `sources`, in the order dbt wrote them (`order`, of
+/// the upload's body: [`read_dbt_node_order`]); in the map's own order where that is not known.
+pub fn read_dbt_manifest(manifest: &Map<String, Value>, order: &DbtNodeOrder) -> DbtManifestRead {
+    let metadata = as_object(manifest.get("metadata"));
     let mut read = DbtManifestRead {
         project_name: read_text(
-            as_object(manifest.get("metadata")).and_then(|metadata| metadata.get("project_name")),
+            metadata.and_then(|metadata| metadata.get("project_name")),
             200,
         ),
+        adapter_type: read_text(
+            metadata.and_then(|metadata| metadata.get("adapter_type")),
+            50,
+        )
+        .map(|adapter| adapter.to_lowercase()),
         ..DbtManifestRead::default()
     };
     let mut nodes_read = 0;
-    for group in ["nodes", "sources"] {
+    for (group, keys) in [("nodes", &order.nodes), ("sources", &order.sources)] {
         let Some(nodes) = as_object(manifest.get(group)) else {
             continue;
         };
-        for node in nodes.values() {
+        let in_order: Box<dyn Iterator<Item = &Value>> = if keys.is_empty() {
+            Box::new(nodes.values())
+        } else {
+            Box::new(keys.iter().filter_map(|key| nodes.get(key)))
+        };
+        for node in in_order {
             if nodes_read >= MAX_DBT_NODES {
                 break;
             }
@@ -320,14 +478,9 @@ pub fn read_dbt_manifest(manifest: &Map<String, Value>) -> DbtManifestRead {
                 continue;
             };
             nodes_read += 1;
-            if is_table(node) {
-                if let (Some(unique_id), Some(_)) = (
-                    read_text(node.get("unique_id"), MAX_NAME_LENGTH),
-                    read_text(node.get("name"), MAX_NAME_LENGTH),
-                ) {
-                    read.tables.insert(unique_id);
-                    continue;
-                }
+            if let Some(table) = read_table(node) {
+                read.tables.insert(table);
+                continue;
             }
             if let Some(test) = read_test(node) {
                 read.tests.push(test);
@@ -335,6 +488,242 @@ pub fn read_dbt_manifest(manifest: &Map<String, Value>) -> DbtManifestRead {
         }
     }
     read
+}
+
+/// The order of a manifest's `nodes` and `sources` in an upload's `body` (`{"manifest": ...}`),
+/// as `Object.values` reads them: keys that are array indices first, in ascending order, then
+/// the others as they were written, each once, where it first was. Nothing for a body that is
+/// not JSON, or names no manifest.
+pub fn read_dbt_node_order(body: &[u8]) -> DbtNodeOrder {
+    let mut deserializer = serde_json::Deserializer::from_slice(body);
+    let order = deserializer
+        .deserialize_map(UploadVisitor)
+        .unwrap_or_default();
+    DbtNodeOrder {
+        nodes: js_key_order(order.nodes),
+        sources: js_key_order(order.sources),
+    }
+}
+
+/// `OrdinaryOwnPropertyKeys`: the keys that are array indices, in ascending order, then the
+/// rest in the order they came, each once.
+fn js_key_order(keys: Vec<String>) -> Vec<String> {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut indices: Vec<(u32, String)> = Vec::new();
+    let mut others: Vec<String> = Vec::new();
+    for key in keys {
+        if !seen.insert(key.clone()) {
+            continue;
+        }
+        match array_index(&key) {
+            Some(index) => indices.push((index, key)),
+            None => others.push(key),
+        }
+    }
+    indices.sort_unstable_by_key(|(index, _)| *index);
+    indices
+        .into_iter()
+        .map(|(_, key)| key)
+        .chain(others)
+        .collect()
+}
+
+/// The array index a key is (`0` to `2^32 - 2`, written as JavaScript writes the number).
+fn array_index(key: &str) -> Option<u32> {
+    if key.is_empty() || (key.len() > 1 && key.starts_with('0')) {
+        return None;
+    }
+    if !key.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    key.parse::<u32>().ok().filter(|index| *index < u32::MAX)
+}
+
+/// Reads the body's `manifest` for its keys' order, passing over every value.
+struct UploadVisitor;
+
+impl<'de> Visitor<'de> for UploadVisitor {
+    type Value = DbtNodeOrder;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a dbt upload")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let mut order = DbtNodeOrder::default();
+        while let Some(key) = map.next_key::<String>()? {
+            if key == "manifest" {
+                // A body that names it twice is read for the last, as `JSON.parse` keeps it.
+                order = map.next_value::<ManifestKeys>()?.0;
+            } else {
+                map.next_value::<IgnoredAny>()?;
+            }
+        }
+        Ok(order)
+    }
+}
+
+/// A manifest's `nodes` and `sources` keys, in the order they came.
+struct ManifestKeys(DbtNodeOrder);
+
+impl<'de> serde::Deserialize<'de> for ManifestKeys {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(ManifestVisitor)
+    }
+}
+
+struct ManifestVisitor;
+
+impl<'de> Visitor<'de> for ManifestVisitor {
+    type Value = ManifestKeys;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a dbt manifest")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let mut order = DbtNodeOrder::default();
+        while let Some(key) = map.next_key::<String>()? {
+            match key.as_str() {
+                "nodes" => order.nodes = map.next_value::<OrderedKeys>()?.0,
+                "sources" => order.sources = map.next_value::<OrderedKeys>()?.0,
+                _ => {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+        }
+        Ok(ManifestKeys(order))
+    }
+
+    // What is not an object names no nodes.
+    fn visit_unit<E>(self) -> Result<Self::Value, E> {
+        Ok(ManifestKeys(DbtNodeOrder::default()))
+    }
+
+    fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+        Ok(ManifestKeys(DbtNodeOrder::default()))
+    }
+
+    fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+        Ok(ManifestKeys(DbtNodeOrder::default()))
+    }
+
+    fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+        Ok(ManifestKeys(DbtNodeOrder::default()))
+    }
+
+    fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+        Ok(ManifestKeys(DbtNodeOrder::default()))
+    }
+
+    fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
+        Ok(ManifestKeys(DbtNodeOrder::default()))
+    }
+
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        while seq.next_element::<IgnoredAny>()?.is_some() {}
+        Ok(ManifestKeys(DbtNodeOrder::default()))
+    }
+}
+
+/// An object's keys in the order they came; none for what is not an object.
+struct OrderedKeys(Vec<String>);
+
+impl<'de> serde::Deserialize<'de> for OrderedKeys {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(KeysVisitor)
+    }
+}
+
+struct KeysVisitor;
+
+impl<'de> Visitor<'de> for KeysVisitor {
+    type Value = OrderedKeys;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a manifest's nodes")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let mut keys = Vec::new();
+        while let Some(key) = map.next_key::<String>()? {
+            map.next_value::<IgnoredAny>()?;
+            keys.push(key);
+        }
+        Ok(OrderedKeys(keys))
+    }
+
+    fn visit_unit<E>(self) -> Result<Self::Value, E> {
+        Ok(OrderedKeys(Vec::new()))
+    }
+
+    fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+        Ok(OrderedKeys(Vec::new()))
+    }
+
+    fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+        Ok(OrderedKeys(Vec::new()))
+    }
+
+    fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+        Ok(OrderedKeys(Vec::new()))
+    }
+
+    fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+        Ok(OrderedKeys(Vec::new()))
+    }
+
+    fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
+        Ok(OrderedKeys(Vec::new()))
+    }
+
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        while seq.next_element::<IgnoredAny>()?.is_some() {}
+        Ok(OrderedKeys(Vec::new()))
+    }
+}
+
+/// A number as JavaScript keeps it in JSON: a whole one without a fraction.
+fn js_number(number: f64) -> Value {
+    if number.fract() == 0.0 && number.abs() < 9_007_199_254_740_992.0 {
+        // Whole and within 2^53: exactly an integer.
+        #[allow(clippy::cast_possible_truncation)]
+        return Value::from(number as i64);
+    }
+    serde_json::Number::from_f64(number).map_or(Value::Null, Value::Number)
+}
+
+/// `buildDataAssetDbtNode`: the node dbt says a table is, and how its last build went - its
+/// status, when it ended, how long it took and what dbt said - when the run results say.
+pub fn dbt_node_json(
+    table: &DbtTable,
+    project_name: &str,
+    result: Option<&DbtNodeResult>,
+    read_at: DateTime<Utc>,
+) -> Value {
+    let iso = |at: DateTime<Utc>| at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let last_run = result
+        .and_then(|result| Some((result, result.status?)))
+        .map_or(Value::Null, |(result, status)| {
+            json!({
+                "status": status.as_str(),
+                "completedAt": result.completed_at.map(iso),
+                "executionTimeInSeconds": result.execution_time_in_seconds.map(js_number),
+                "message": result.message,
+            })
+        });
+    json!({
+        "uniqueId": table.unique_id,
+        "resourceType": table.resource_type,
+        "projectName": project_name,
+        "packageName": table.package_name,
+        "materialized": table.materialized,
+        "path": table.path,
+        "tags": table.tags,
+        "owner": table.owner,
+        "readAt": iso(read_at),
+        "lastRun": last_run,
+    })
 }
 
 /// `readCompletedAt`: the latest `completed_at` of a result's timing.
@@ -384,6 +773,7 @@ pub fn read_dbt_run_results(
             completed_at: read_completed_at(result.get("timing")),
             message: read_text(result.get("message"), MAX_DBT_MESSAGE_LENGTH),
             failures: read_number(result.get("failures")).map(f64::floor),
+            execution_time_in_seconds: read_number(result.get("execution_time")),
         });
     }
     Some(DbtRunResults {
@@ -680,7 +1070,7 @@ mod tests {
                 "source.w.raw.orders": { "unique_id": "source.w.raw.orders", "name": "orders", "resource_type": "source" }
             }
         }));
-        let read = read_dbt_manifest(&manifest);
+        let read = read_dbt_manifest(&manifest, &DbtNodeOrder::default());
         assert_eq!(read.project_name.as_deref(), Some("warehouse"));
         assert_eq!(read.tables.len(), 2);
         assert!(read.tables.contains("model.w.orders"));
@@ -895,5 +1285,145 @@ mod tests {
             outcome.ended_at - outcome.started_at,
             ChronoDuration::seconds(90)
         );
+    }
+
+    #[test]
+    fn a_manifest_past_the_cap_keeps_the_nodes_dbt_wrote_first(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // dbt wrote `model.w.zz_first` first: in the order of its key it would come last, past
+        // the cap.
+        let node = |id: &str| {
+            format!(
+                r#""model.w.{id}":{{"unique_id":"model.w.{id}","name":"{id}","resource_type":"model"}}"#
+            )
+        };
+        let mut nodes = vec![node("zz_first")];
+        nodes.extend((0..MAX_DBT_NODES).map(|i| node(&format!("m{i:05}"))));
+        let body = format!(
+            r#"{{"project":"w","manifest":{{"metadata":{{"project_name":"w"}},"nodes":{{{}}},"sources":{{}}}}}}"#,
+            nodes.join(",")
+        );
+        let parsed: Value = serde_json::from_str(&body)?;
+        let manifest = parsed
+            .get("manifest")
+            .and_then(Value::as_object)
+            .ok_or("no manifest")?;
+        let read = read_dbt_manifest(manifest, &read_dbt_node_order(body.as_bytes()));
+        assert_eq!(read.tables.len(), MAX_DBT_NODES);
+        assert_eq!(
+            read.tables
+                .iter()
+                .next()
+                .map(|table| table.unique_id.as_str()),
+            Some("model.w.zz_first")
+        );
+        let last = format!("model.w.m{:05}", MAX_DBT_NODES - 1);
+        assert!(!read.tables.contains(&last));
+        Ok(())
+    }
+
+    #[test]
+    fn nodes_are_read_in_the_order_javascript_reads_an_object() {
+        let body = br#"{"manifest":{"nodes":{"b":1,"10":2,"a":3,"2":4,"b":5,"007":6},"sources":{"s":1}},"manifest2":[]}"#;
+        let order = read_dbt_node_order(body);
+        assert_eq!(order.nodes, vec!["2", "10", "b", "a", "007"]);
+        assert_eq!(order.sources, vec!["s"]);
+        // A body that is not JSON, or names no manifest, keeps the map's order.
+        assert_eq!(read_dbt_node_order(b"not json"), DbtNodeOrder::default());
+        assert_eq!(
+            read_dbt_node_order(br#"{"manifest":null}"#),
+            DbtNodeOrder::default()
+        );
+    }
+
+    #[test]
+    fn a_tables_node_says_how_it_is_built_its_tags_owner_and_last_run() -> Result<(), &'static str>
+    {
+        let manifest = object(json!({
+            "metadata": { "project_name": "w", "adapter_type": " Snowflake " },
+            "nodes": {
+                "model.w.orders": {
+                    "unique_id": "model.w.orders",
+                    "resource_type": "model",
+                    "name": "orders",
+                    "alias": "fct_orders",
+                    "database": "ANALYTICS",
+                    "schema": "MARTS",
+                    "tags": [" finance ", "finance", 3, "daily"],
+                    "config": { "materialized": "incremental", "meta": { "owner": "config-owner" } },
+                    "meta": { "owner": "  " },
+                    "package_name": "w",
+                    "original_file_path": "models/orders.sql"
+                }
+            },
+            "sources": {
+                "source.w.raw.orders": {
+                    "unique_id": "source.w.raw.orders",
+                    "resource_type": "source",
+                    "name": "orders",
+                    "identifier": "ORDERS_RAW",
+                    "schema": "RAW"
+                }
+            }
+        }));
+        let read = read_dbt_manifest(&manifest, &DbtNodeOrder::default());
+        assert_eq!(read.adapter_type.as_deref(), Some("snowflake"));
+        let orders = read.tables.get("model.w.orders").ok_or("no model")?;
+        assert_eq!(orders.relation, "fct_orders");
+        assert_eq!(
+            orders.tags,
+            vec!["finance".to_string(), "daily".to_string()]
+        );
+        // Its own `meta` names no owner: its config's does.
+        assert_eq!(orders.owner.as_deref(), Some("config-owner"));
+        let source = read.tables.get("source.w.raw.orders").ok_or("no source")?;
+        assert_eq!(source.relation, "ORDERS_RAW");
+
+        let completed = DateTime::parse_from_rfc3339("2026-12-19T10:00:00.5Z")
+            .map_err(|_| "no date")?
+            .with_timezone(&Utc);
+        let result = DbtNodeResult {
+            unique_id: "model.w.orders".to_string(),
+            status: Some(DbtResultStatus::Error),
+            completed_at: Some(completed),
+            message: Some("Database Error".to_string()),
+            failures: None,
+            execution_time_in_seconds: Some(1.25),
+        };
+        let node = dbt_node_json(orders, "w", Some(&result), completed);
+        assert_eq!(
+            node,
+            json!({
+                "uniqueId": "model.w.orders",
+                "resourceType": "model",
+                "projectName": "w",
+                "packageName": "w",
+                "materialized": "incremental",
+                "path": "models/orders.sql",
+                "tags": ["finance", "daily"],
+                "owner": "config-owner",
+                "readAt": "2026-12-19T10:00:00.500Z",
+                "lastRun": {
+                    "status": "error",
+                    "completedAt": "2026-12-19T10:00:00.500Z",
+                    "executionTimeInSeconds": 1.25,
+                    "message": "Database Error"
+                }
+            })
+        );
+        // A result with no status this reads is no last run.
+        let unread = DbtNodeResult {
+            status: None,
+            ..result
+        };
+        assert_eq!(
+            dbt_node_json(source, "w", Some(&unread), completed)["lastRun"],
+            Value::Null
+        );
+        assert_eq!(
+            dbt_node_json(source, "w", None, completed)["materialized"],
+            Value::Null
+        );
+        Ok(())
     }
 }

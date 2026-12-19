@@ -1,0 +1,1030 @@
+//! The query behind a citation, run again for someone who may read only part of what it read
+//! (#14462). Node ran it under the viewer's own props (`rerunInvestigationEvidence`), so it read
+//! what they may open in the dashboard and nothing more. Here the tool runs again on the
+//! project's read-only tools, held to the same:
+//! - Node's gate comes first (`AIToolbox.hasPermissionForTool`): for each kind of thing the tool
+//!   reads, the viewer holds one of the permissions that read it, and no team of theirs blocks
+//!   any of them, even on some labels. Else they are told "Permission denied for tool: <name>",
+//!   Node's words.
+//! - Its telemetry is read only from the resources whose telemetry the viewer may read, less
+//!   those a block takes away ([`TelemetryReadScopes`]), as Node's tools read it.
+//! - Each record it lists is kept only when the viewer may read it, as the model service reads
+//!   it for them. The record it was asked about is not found when they may not read it.
+
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+
+use ou_db_pg::{find_table, DbError, HeldPermissions, InteractionProps, PgService, RbacEngine};
+use serde_json::{json, Map, Value};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use crate::agentic::{ObservabilityToolExecutor, ToolExecutionOutcome};
+use crate::ask_ai::tools::read_permissions_of;
+use crate::investigation_card::row_uuid;
+use crate::pipelines::AiState;
+use crate::telemetry_read_scope::TelemetryScope;
+use crate::toolbox::{
+    setup_health_answer, PgClickHouseToolExecutor, ToolCallerContext, TELEMETRY_NOT_HELD_MESSAGE,
+};
+
+/// What the viewer is told when what the tool read cannot be held to what they may read.
+pub const EVIDENCE_NOT_LOADED_MESSAGE: &str = "This evidence could not be loaded.";
+
+/// The most records the model service is asked about at once.
+const RECORDS_PER_READ: usize = 100;
+
+/// Who may read every kind of telemetry, and the project's records the tools list
+/// (`CONTEXT_READ_PERMISSIONS`, `DOCS_TOOL_PERMISSIONS`).
+const PROJECT_READERS: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "ProjectMember",
+    "Viewer",
+    "TelemetryAdmin",
+    "TelemetryMember",
+    "TelemetryViewer",
+];
+
+/// Who may read the project's setup health (`SETUP_HEALTH_TOOL_PERMISSIONS`).
+const SETUP_HEALTH_READERS: &[&str] = &["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer"];
+
+/// Who may read data security (`DATA_SECURITY_READ_PERMISSIONS`).
+const DATA_SECURITY_READERS: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "SecurityAdmin",
+    "SecurityMember",
+    "SecurityViewer",
+    "ReadDataStore",
+];
+
+/// The kinds of resource `query_telemetry_resources` lists, each the table it is read from.
+const RESOURCE_KINDS: &[(&str, &str)] = &[
+    ("Host", "Host"),
+    ("KubernetesCluster", "KubernetesCluster"),
+    ("DockerHost", "DockerHost"),
+    ("PodmanHost", "PodmanHost"),
+    ("DockerSwarmCluster", "DockerSwarmCluster"),
+    ("ProxmoxCluster", "ProxmoxCluster"),
+    ("VMwareVCenter", "VMwareVCenter"),
+    ("CephCluster", "CephCluster"),
+    ("OpenStackCloud", "OpenStackCloud"),
+    ("XcpNgPool", "XcpNgPool"),
+    ("DatabaseServer", "DatabaseServer"),
+    ("CloudResource", "CloudResource"),
+    ("NetworkDevice", "NetworkDevice"),
+    ("StorageArray", "StorageArray"),
+];
+
+/// The tables `query_telemetry_resources` reads (`RESOURCE_DESCRIPTORS`).
+const RESOURCE_TABLES: &[&str] = &[
+    "Host",
+    "KubernetesCluster",
+    "DockerHost",
+    "PodmanHost",
+    "DockerSwarmCluster",
+    "ProxmoxCluster",
+    "VMwareVCenter",
+    "CephCluster",
+    "OpenStackCloud",
+    "XcpNgPool",
+    "DatabaseServer",
+    "CloudResource",
+    "NetworkDevice",
+    "StorageArray",
+];
+
+/// Who may run a tool (Node's `requiredPermissions`, or its `getRequiredPermissionGroups`).
+#[derive(Debug, Clone, Copy)]
+enum Reads {
+    /// Whoever may read records of this table, as the table says.
+    Table(&'static str),
+    /// Whoever may read records of one of these tables (one group of all their permissions).
+    AnyTable(&'static [&'static str]),
+    /// Whoever holds one of these.
+    AnyOf(&'static [&'static str]),
+    /// Whoever may read the telemetry the arguments' `signal` names: metrics, logs or traces.
+    Signal,
+}
+
+/// What of a tool's answer is the project's records, held to what the viewer may read.
+#[derive(Debug, Clone, Copy)]
+enum Records {
+    /// The list under the key: each a record of the table, named by its `id`.
+    List(&'static str, &'static str),
+    /// The list under `key`: each a record named by its `id`, of the table its `kind` names.
+    Kinds {
+        key: &'static str,
+        kind: &'static str,
+        tables: &'static [(&'static str, &'static str)],
+    },
+    /// The list under `key`: each about the record of `table` its `field` names.
+    About {
+        key: &'static str,
+        field: &'static str,
+        table: &'static str,
+    },
+    /// The probes under `probes`: the project's, each a record of `Probe`, and the global ones,
+    /// which every project reads (Node reads those as OneUptime).
+    Probes,
+    /// The record the arguments name (the first of `args` that is an id): when the viewer may
+    /// not read it, it is not found.
+    Asked {
+        args: &'static [&'static str],
+        table: &'static str,
+        not_found: NotFound,
+    },
+    /// The monitor `who_is_told` found (`monitorId`): when the viewer may not read it, the
+    /// answer names only what it was asked for.
+    FoundMonitor,
+    /// The project's monitors, on-call policies and status pages, counted again as the viewer
+    /// may count them (`get_setup_health`).
+    SetupHealth,
+}
+
+/// What a tool answers about a record the viewer may not read.
+#[derive(Debug, Clone, Copy)]
+enum NotFound {
+    /// This sentence, `{id}` the record's id, as Node's tool answered (`dataForLlm`).
+    Sentence(&'static str),
+    /// The answer's field is null, and no longer counted.
+    Field(&'static str),
+}
+
+/// How one or more tools are held to what the viewer may read.
+#[derive(Debug)]
+struct Holding {
+    tools: &'static [&'static str],
+    /// Every one of these must admit the viewer.
+    reads: &'static [Reads],
+    /// The telemetry tables the tools read, each held to the viewer's resources.
+    telemetry: &'static [&'static str],
+    records: &'static [Records],
+}
+
+const fn rows_of(
+    tools: &'static [&'static str],
+    reads: &'static [Reads],
+    records: &'static [Records],
+) -> Holding {
+    Holding {
+        tools,
+        reads,
+        telemetry: &[],
+        records,
+    }
+}
+
+const fn telemetry(
+    tools: &'static [&'static str],
+    reads: &'static [Reads],
+    tables: &'static [&'static str],
+) -> Holding {
+    Holding {
+        tools,
+        reads,
+        telemetry: tables,
+        records: &[],
+    }
+}
+
+/// Every tool whose evidence is loaded again, as it is held to what the viewer may read.
+static HOLDINGS: &[Holding] = &[
+    Holding {
+        tools: &["lookup_context"],
+        reads: &[Reads::AnyOf(PROJECT_READERS)],
+        telemetry: &[],
+        records: &[
+            Records::List("services", "Service"),
+            Records::List("monitors", "Monitor"),
+        ],
+    },
+    rows_of(
+        &["query_incidents", "search_incidents"],
+        &[Reads::Table("Incident")],
+        &[Records::List("incidents", "Incident")],
+    ),
+    rows_of(
+        &["get_incident_timeline"],
+        &[Reads::Table("Incident")],
+        &[
+            Records::Asked {
+                args: &["incidentId", "id"],
+                table: "Incident",
+                not_found: NotFound::Sentence("Incident {id} was not found in this project."),
+            },
+            Records::Kinds {
+                key: "timeline",
+                kind: "kind",
+                tables: &[
+                    ("stateChange", "IncidentStateTimeline"),
+                    ("feed", "IncidentFeed"),
+                ],
+            },
+        ],
+    ),
+    rows_of(
+        &["query_alerts", "search_alerts"],
+        &[Reads::Table("Alert")],
+        &[Records::List("alerts", "Alert")],
+    ),
+    rows_of(
+        &["get_alert_timeline"],
+        &[Reads::Table("Alert")],
+        &[
+            Records::Asked {
+                args: &["alertId", "id"],
+                table: "Alert",
+                not_found: NotFound::Sentence("Alert {id} was not found in this project."),
+            },
+            Records::Kinds {
+                key: "timeline",
+                kind: "kind",
+                tables: &[("stateChange", "AlertStateTimeline"), ("feed", "AlertFeed")],
+            },
+        ],
+    ),
+    rows_of(
+        &["query_monitors"],
+        &[Reads::Table("Monitor")],
+        &[Records::List("monitors", "Monitor")],
+    ),
+    rows_of(
+        &["query_rum_applications"],
+        &[Reads::Table("RumApplication")],
+        &[Records::List("rows", "RumApplication")],
+    ),
+    telemetry(
+        &["query_rum_web_vitals"],
+        &[Reads::Table("RumApplication")],
+        &["MetricItemV3"],
+    ),
+    rows_of(
+        &["query_telemetry_resources"],
+        &[Reads::AnyTable(RESOURCE_TABLES)],
+        &[Records::Kinds {
+            key: "resources",
+            kind: "resourceType",
+            tables: RESOURCE_KINDS,
+        }],
+    ),
+    telemetry(
+        &["query_resource_telemetry"],
+        &[Reads::Signal],
+        &["MetricItemV3", "LogItemV3", "SpanItemV3"],
+    ),
+    telemetry(
+        &["query_containers"],
+        &[
+            Reads::AnyTable(&["DockerHost", "PodmanHost"]),
+            Reads::Table("MetricItemV3"),
+        ],
+        &["MetricItemV3"],
+    ),
+    telemetry(
+        &["query_network_transceivers"],
+        &[Reads::Table("NetworkDevice")],
+        &["MetricItemV3"],
+    ),
+    rows_of(
+        &["query_cloud_resource"],
+        &[Reads::Table("CloudResource")],
+        &[Records::List("rows", "CloudResource")],
+    ),
+    rows_of(
+        &["query_cloud_accounts"],
+        &[Reads::Table("CloudAccount")],
+        &[Records::List("rows", "CloudAccount")],
+    ),
+    rows_of(
+        &["query_scheduled_maintenance"],
+        &[Reads::Table("ScheduledMaintenance")],
+        &[Records::List("rows", "ScheduledMaintenance")],
+    ),
+    rows_of(
+        &["query_on_call_policies"],
+        &[Reads::Table("OnCallDutyPolicy")],
+        &[Records::List("rows", "OnCallDutyPolicy")],
+    ),
+    rows_of(
+        &["get_on_call_status"],
+        &[Reads::Table("OnCallDutyPolicySchedule")],
+        &[Records::List("rows", "OnCallDutyPolicySchedule")],
+    ),
+    rows_of(
+        &["query_on_call_pages"],
+        &[Reads::Table("OnCallDutyPolicyExecutionLog")],
+        &[Records::List("rows", "OnCallDutyPolicyExecutionLog")],
+    ),
+    rows_of(
+        &["query_status_pages"],
+        &[Reads::Table("StatusPage")],
+        &[Records::List("rows", "StatusPage")],
+    ),
+    rows_of(
+        &["query_status_page_announcements"],
+        &[Reads::Table("StatusPageAnnouncement")],
+        &[Records::List("rows", "StatusPageAnnouncement")],
+    ),
+    rows_of(
+        &["query_slos"],
+        &[Reads::Table("ServiceLevelObjective")],
+        &[Records::List("slos", "ServiceLevelObjective")],
+    ),
+    rows_of(
+        &["query_runbooks"],
+        &[Reads::Table("Runbook")],
+        &[Records::List("rows", "Runbook")],
+    ),
+    rows_of(
+        &["query_workflows"],
+        &[Reads::Table("Workflow")],
+        &[Records::List("rows", "Workflow")],
+    ),
+    rows_of(
+        &["query_probes"],
+        &[Reads::Table("Probe")],
+        &[Records::Probes],
+    ),
+    rows_of(
+        &["query_teams"],
+        &[Reads::Table("Team")],
+        &[Records::List("rows", "Team")],
+    ),
+    rows_of(
+        &["who_is_told"],
+        &[Reads::Table("Monitor")],
+        &[
+            Records::FoundMonitor,
+            Records::List("onCallPolicies", "OnCallDutyPolicy"),
+        ],
+    ),
+    rows_of(
+        &["get_setup_health"],
+        &[Reads::AnyOf(SETUP_HEALTH_READERS)],
+        &[Records::SetupHealth],
+    ),
+    // OneUptime's own docs and Dashboard pages: nothing of the project's.
+    rows_of(
+        &["search_docs", "read_docs", "find_dashboard_page"],
+        &[Reads::AnyOf(PROJECT_READERS)],
+        &[],
+    ),
+    rows_of(
+        &["query_ai_insights"],
+        &[Reads::Table("AIInsight")],
+        &[Records::List("insights", "AIInsight")],
+    ),
+    rows_of(
+        &["query_data_stores"],
+        &[Reads::Table("DataStore")],
+        &[Records::List("rows", "DataStore")],
+    ),
+    rows_of(
+        &["query_data_security_issues"],
+        &[Reads::Table("DataSecurityIssue")],
+        &[Records::List("rows", "DataSecurityIssue")],
+    ),
+    rows_of(
+        &["query_data_store_access"],
+        &[Reads::Table("DataStoreAccess")],
+        &[Records::List("rows", "DataStoreAccess")],
+    ),
+    rows_of(
+        &["query_data_security_proposals"],
+        &[Reads::Table("DataSecurityAiProposal")],
+        &[Records::List("rows", "DataSecurityAiProposal")],
+    ),
+    // A draft written from its arguments alone.
+    rows_of(
+        &["draft_data_security_rule"],
+        &[Reads::AnyOf(DATA_SECURITY_READERS)],
+        &[],
+    ),
+    rows_of(
+        &["get_data_table_freshness", "get_data_table_lineage"],
+        &[Reads::Table("DataAsset")],
+        &[Records::List("assets", "DataAsset")],
+    ),
+    rows_of(
+        &["top_exceptions"],
+        &[Reads::Table("TelemetryException")],
+        &[Records::List("exceptions", "TelemetryException")],
+    ),
+    telemetry(
+        &["search_logs", "log_histogram"],
+        &[Reads::Table("LogItemV3")],
+        &["LogItemV3"],
+    ),
+    telemetry(
+        &["query_metrics", "baseline_anomaly"],
+        &[Reads::Table("MetricItemV3")],
+        &["MetricItemV3"],
+    ),
+    telemetry(
+        &["query_traces", "get_trace", "query_feature_flag_impact"],
+        &[Reads::Table("SpanItemV3")],
+        &["SpanItemV3"],
+    ),
+    telemetry(
+        &[
+            "get_profile_hotspots",
+            "compare_profiles",
+            "get_profile_function",
+        ],
+        &[Reads::Table("ProfileItemV3")],
+        &["ProfileItemV3"],
+    ),
+    telemetry(
+        &[
+            "search_security_events",
+            "security_event_summary",
+            "security_entity_activity",
+        ],
+        &[Reads::Table("SecurityEventItemV1")],
+        &["SecurityEventItemV1"],
+    ),
+    telemetry(
+        &["lookup_threat_intel"],
+        &[Reads::Table("ThreatIntelIndicatorItemV1")],
+        &["ThreatIntelIndicatorItemV1"],
+    ),
+    rows_of(
+        &["query_security_cases"],
+        &[Reads::Table("SecurityCase")],
+        &[Records::List("rows", "SecurityCase")],
+    ),
+    rows_of(
+        &["query_security_playbooks"],
+        &[Reads::Table("SecurityPlaybook")],
+        &[Records::List("rows", "SecurityPlaybook")],
+    ),
+    Holding {
+        tools: &["recent_changes"],
+        reads: &[Reads::Table("Monitor")],
+        telemetry: &["ChangeEventV1"],
+        records: &[Records::About {
+            key: "monitorTransitions",
+            field: "monitorId",
+            table: "Monitor",
+        }],
+    },
+    telemetry(
+        &["get_change_details"],
+        &[Reads::Table("Monitor")],
+        &["ChangeEventV1"],
+    ),
+    rows_of(
+        &["list_code_repositories"],
+        &[Reads::Table("CodeRepository")],
+        &[Records::List("rows", "CodeRepository")],
+    ),
+    rows_of(
+        &["find_code_for_exception"],
+        &[Reads::AnyTable(&["TelemetryException", "CodeRepository"])],
+        &[
+            Records::Asked {
+                args: &["exceptionId", "id"],
+                table: "TelemetryException",
+                not_found: NotFound::Field("exception"),
+            },
+            Records::List("repositories", "CodeRepository"),
+        ],
+    ),
+    rows_of(
+        &["search_code", "read_code_file"],
+        &[Reads::Table("CodeRepository")],
+        &[Records::List("repositories", "CodeRepository")],
+    ),
+    // The Builder's components and a draft's check: nothing of the project's here.
+    rows_of(
+        &["find_workflow_components", "check_workflow_draft"],
+        &[Reads::Table("Workflow")],
+        &[],
+    ),
+];
+
+/// How `tool` is held to what the viewer may read; none for a tool that is not loaded again.
+fn holding(tool: &str) -> Option<&'static Holding> {
+    HOLDINGS
+        .iter()
+        .find(|holding| holding.tools.contains(&tool))
+}
+
+/// Whether `held` grants one of `permissions` (or `wildcard`), and blocks none of them, even on
+/// some labels.
+fn opens(held: &HeldPermissions, permissions: &[&str], wildcard: Option<&str>) -> bool {
+    !blocks_any(held, permissions, wildcard) && held.is_granted_any(permissions, wildcard)
+}
+
+/// Whether a team of the viewer's blocks one of `permissions`, on some labels or on all.
+fn blocks_any(held: &HeldPermissions, permissions: &[&str], wildcard: Option<&str>) -> bool {
+    permissions
+        .iter()
+        .copied()
+        .chain(wildcard)
+        .any(|permission| {
+            held.blocked.contains(permission) || held.blocked_for_some_labels.contains(permission)
+        })
+}
+
+/// The telemetry the arguments' `signal` names (`query_resource_telemetry`): metrics by default.
+fn signal_table(args: &Map<String, Value>) -> &'static str {
+    match args.get("signal").and_then(Value::as_str).map(str::trim) {
+        Some("logs") => "LogItemV3",
+        Some("traces") => "SpanItemV3",
+        _ => "MetricItemV3",
+    }
+}
+
+impl Reads {
+    /// Whether `held` admits the viewer (`HeldPermissionsUtil.holdsAnyOf` with
+    /// `labelledBlocksRefuse`).
+    fn admits(self, held: &HeldPermissions, args: &Map<String, Value>) -> bool {
+        let table_opens = |table: &str| {
+            read_permissions_of(table)
+                .is_some_and(|(names, wildcard)| opens(held, &names, wildcard))
+        };
+        match self {
+            Self::Table(table) => table_opens(table),
+            Self::AnyTable(tables) => {
+                let permissions: Vec<(Vec<&str>, Option<&str>)> = tables
+                    .iter()
+                    .filter_map(|table| read_permissions_of(table))
+                    .collect();
+                permissions
+                    .iter()
+                    .any(|(names, wildcard)| held.is_granted_any(names, *wildcard))
+                    && !permissions
+                        .iter()
+                        .any(|(names, wildcard)| blocks_any(held, names, *wildcard))
+            }
+            Self::AnyOf(permissions) => opens(held, permissions, None),
+            Self::Signal => table_opens(signal_table(args)),
+        }
+    }
+}
+
+/// Whether `props` read everything a tool reads: OneUptime itself and a server admin.
+fn sees_everything(props: &InteractionProps) -> bool {
+    props.is_root || props.is_master_admin
+}
+
+/// What the tool `tool_name` answers `args` with in `project`, held to what `viewer` may read;
+/// or why it is not loaded, in the words the viewer is told.
+pub(crate) async fn run_for_viewer(
+    state: &AiState,
+    service: &PgService,
+    pool: &PgPool,
+    viewer: &InteractionProps,
+    project: Uuid,
+    tool_name: &str,
+    args: &Map<String, Value>,
+) -> Result<ToolExecutionOutcome, String> {
+    let Some(holding) = holding(tool_name) else {
+        return Err("This evidence can't be re-run.".to_string());
+    };
+    if !sees_everything(viewer) {
+        let held =
+            RbacEngine::held_permissions_for(viewer, viewer.normalized_tenant_id().as_deref());
+        if !holding.reads.iter().all(|reads| reads.admits(&held, args)) {
+            return Err(format!("Permission denied for tool: {tool_name}"));
+        }
+    }
+
+    let mut executor = PgClickHouseToolExecutor::new(
+        pool.clone(),
+        state.clickhouse_client.clone(),
+        ToolCallerContext {
+            project_id: project,
+            user_id: None,
+            ai_run_id: None,
+            allow_mutations: false,
+            allowed_label_ids: Vec::new(),
+            shared_report_of: None,
+        },
+    );
+    if !holding.telemetry.is_empty() && !sees_everything(viewer) {
+        executor = executor
+            .with_telemetry_scopes(telemetry_scopes(state, viewer, holding.telemetry).await?);
+    }
+    // The company AI tools' chats, for whoever may read them; left out for anyone else.
+    if crate::telemetry_read_scope::reads_company_ai_chats(viewer, project) {
+        executor = executor.reading_company_ai_chats();
+    }
+    let outcome = executor
+        .execute_observability_tool(&project.to_string(), tool_name, args)
+        .await?;
+    if !outcome.success || holding.records.is_empty() {
+        return Ok(outcome);
+    }
+    hold_records(service, viewer, holding.records, args, outcome).await
+}
+
+/// The resources whose rows of each of `tables` `viewer` may read.
+async fn telemetry_scopes(
+    state: &AiState,
+    viewer: &InteractionProps,
+    tables: &[&str],
+) -> Result<BTreeMap<String, TelemetryScope>, String> {
+    let Some(scopes) = state.telemetry_read_scopes() else {
+        return Err(TELEMETRY_NOT_HELD_MESSAGE.to_string());
+    };
+    let mut held = BTreeMap::new();
+    for table in tables {
+        let scope = scopes.read_scope(viewer, table).await.map_err(|error| {
+            tracing::warn!(%error, table, "whose telemetry a viewer may read was not worked out");
+            TELEMETRY_NOT_HELD_MESSAGE.to_string()
+        })?;
+        held.insert((*table).to_string(), scope);
+    }
+    Ok(held)
+}
+
+/// Which of `ids` (records of `table`) `viewer` may read, as the model service reads them for
+/// them: none of a table they may not read at all.
+async fn readable(
+    service: &PgService,
+    viewer: &InteractionProps,
+    table: &str,
+    ids: &[String],
+) -> Result<HashSet<Uuid>, String> {
+    let ids: Vec<String> = ids
+        .iter()
+        .filter_map(|id| Uuid::parse_str(id.trim()).ok())
+        .collect::<BTreeSet<Uuid>>()
+        .into_iter()
+        .map(|id| id.to_string())
+        .collect();
+    let Some(descriptor) = find_table(table) else {
+        return Ok(HashSet::new());
+    };
+    let mut kept = HashSet::new();
+    for chunk in ids.chunks(RECORDS_PER_READ) {
+        let mut query = Map::new();
+        query.insert(
+            "_id".to_string(),
+            json!({ "_type": "Includes", "value": chunk }),
+        );
+        let mut select = Map::new();
+        select.insert("_id".to_string(), Value::Bool(true));
+        let limit = u32::try_from(chunk.len()).unwrap_or(u32::MAX);
+        match service
+            .find_by(
+                descriptor,
+                query,
+                Some(&select),
+                None,
+                0,
+                limit,
+                viewer,
+                false,
+            )
+            .await
+        {
+            Ok(found) => kept.extend(found.rows.iter().filter_map(|row| row_uuid(row.get("_id")))),
+            Err(error) if is_refusal(&error) => return Ok(HashSet::new()),
+            Err(error) => {
+                tracing::warn!(%error, table, "the records a viewer may read were not read");
+                return Err(EVIDENCE_NOT_LOADED_MESSAGE.to_string());
+            }
+        }
+    }
+    Ok(kept)
+}
+
+/// The id a record of an answer is named by.
+fn id_of(item: &Value, field: &str) -> Option<Uuid> {
+    item.get(field)
+        .and_then(Value::as_str)
+        .and_then(|id| Uuid::parse_str(id.trim()).ok())
+}
+
+/// What an item of an answer's list is, to hold it to the viewer.
+enum Hold {
+    /// A record of this table.
+    Record(&'static str),
+    /// Something every project's people read.
+    Everyones,
+    /// Of no table it is read from: not shown.
+    Unknown,
+}
+
+/// The items under `key` of `answer` the viewer may read: those `hold` finds every project's,
+/// and the records (named by `field`) the model service reads for them; how many were left out.
+async fn keep_readable(
+    service: &PgService,
+    viewer: &InteractionProps,
+    answer: &mut Map<String, Value>,
+    key: &str,
+    field: &str,
+    hold: impl Fn(&Value) -> Hold,
+) -> Result<usize, String> {
+    let Some(Value::Array(items)) = answer.get(key) else {
+        return Ok(0);
+    };
+    let mut by_table: BTreeMap<&'static str, Vec<String>> = BTreeMap::new();
+    for item in items {
+        if let (Hold::Record(table), Some(id)) = (hold(item), id_of(item, field)) {
+            by_table.entry(table).or_default().push(id.to_string());
+        }
+    }
+    let mut kept: HashSet<(&'static str, Uuid)> = HashSet::new();
+    for (table, ids) in by_table {
+        kept.extend(
+            readable(service, viewer, table, &ids)
+                .await?
+                .into_iter()
+                .map(|id| (table, id)),
+        );
+    }
+    let items = items.clone();
+    let before = items.len();
+    let held: Vec<Value> = items
+        .into_iter()
+        .filter(|item| match (hold(item), id_of(item, field)) {
+            (Hold::Everyones, _) => true,
+            (Hold::Record(table), Some(id)) => kept.contains(&(table, id)),
+            // A record not named, or of no table it is read from, is not shown.
+            _ => false,
+        })
+        .collect();
+    let left_out = before - held.len();
+    answer.insert(key.to_string(), Value::Array(held));
+    Ok(left_out)
+}
+
+/// `outcome`, the tool's answer, with only the records of `records` the viewer may read.
+async fn hold_records(
+    service: &PgService,
+    viewer: &InteractionProps,
+    records: &[Records],
+    args: &Map<String, Value>,
+    outcome: ToolExecutionOutcome,
+) -> Result<ToolExecutionOutcome, String> {
+    let Ok(Value::Object(mut answer)) = serde_json::from_str::<Value>(&outcome.text) else {
+        // An answer the records cannot be found in is not shown.
+        return Err(EVIDENCE_NOT_LOADED_MESSAGE.to_string());
+    };
+    let mut left_out = 0usize;
+    for held in records {
+        match *held {
+            Records::List(key, table) => {
+                left_out += keep_readable(service, viewer, &mut answer, key, "id", |_| {
+                    Hold::Record(table)
+                })
+                .await?;
+            }
+            Records::Kinds { key, kind, tables } => {
+                left_out += keep_readable(service, viewer, &mut answer, key, "id", |item| {
+                    let kind = item.get(kind).and_then(Value::as_str).unwrap_or_default();
+                    tables
+                        .iter()
+                        .find(|(name, _)| *name == kind)
+                        .map_or(Hold::Unknown, |&(_, table)| Hold::Record(table))
+                })
+                .await?;
+            }
+            Records::About { key, field, table } => {
+                left_out += keep_readable(service, viewer, &mut answer, key, field, |_| {
+                    Hold::Record(table)
+                })
+                .await?;
+            }
+            Records::Probes => {
+                left_out += keep_readable(service, viewer, &mut answer, "probes", "id", |probe| {
+                    // A global probe is every project's (Node reads those as OneUptime).
+                    if probe.get("isGlobalProbe") == Some(&Value::Bool(true)) {
+                        Hold::Everyones
+                    } else {
+                        Hold::Record("Probe")
+                    }
+                })
+                .await?;
+            }
+            Records::Asked {
+                args: names,
+                table,
+                not_found,
+            } => {
+                let Some(id) = names.iter().find_map(|name| {
+                    args.get(*name)
+                        .and_then(Value::as_str)
+                        .and_then(|id| Uuid::parse_str(id.trim()).ok())
+                }) else {
+                    continue;
+                };
+                if readable(service, viewer, table, &[id.to_string()])
+                    .await?
+                    .contains(&id)
+                {
+                    continue;
+                }
+                match not_found {
+                    NotFound::Sentence(sentence) => {
+                        return Ok(ToolExecutionOutcome {
+                            success: true,
+                            text: sentence.replace("{id}", &id.to_string()),
+                            row_count: Some(0),
+                            error_message: None,
+                        });
+                    }
+                    NotFound::Field(field) => {
+                        if answer.get(field).is_some_and(|value| !value.is_null()) {
+                            answer.insert(field.to_string(), Value::Null);
+                            left_out += 1;
+                        }
+                    }
+                }
+            }
+            Records::FoundMonitor => {
+                let Some(id) = answer
+                    .get("monitorId")
+                    .and_then(Value::as_str)
+                    .and_then(|id| Uuid::parse_str(id.trim()).ok())
+                else {
+                    continue;
+                };
+                if !readable(service, viewer, "Monitor", &[id.to_string()])
+                    .await?
+                    .contains(&id)
+                {
+                    let asked = args
+                        .get("monitor")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+                    answer.insert("monitor".to_string(), Value::String(asked));
+                    answer.insert("monitorId".to_string(), Value::Null);
+                }
+            }
+            Records::SetupHealth => {
+                return Ok(setup_health_answer(
+                    counted(service, viewer, "Monitor").await?,
+                    counted(service, viewer, "OnCallDutyPolicy").await?,
+                    counted(service, viewer, "StatusPage").await?,
+                ));
+            }
+        }
+    }
+    if let Some(count) = answer.get("count").and_then(Value::as_u64) {
+        let left_out = u64::try_from(left_out).unwrap_or(u64::MAX);
+        answer.insert("count".to_string(), json!(count.saturating_sub(left_out)));
+    }
+    Ok(ToolExecutionOutcome {
+        success: true,
+        text: Value::Object(answer).to_string(),
+        row_count: outcome
+            .row_count
+            .map(|count| count.saturating_sub(left_out)),
+        error_message: None,
+    })
+}
+
+/// How many records of `table` `viewer` may read in the project: none of a table they may not
+/// read at all.
+async fn counted(
+    service: &PgService,
+    viewer: &InteractionProps,
+    table: &str,
+) -> Result<i64, String> {
+    let Some(descriptor) = find_table(table) else {
+        return Ok(0);
+    };
+    match service
+        .count_by(descriptor, Map::new(), None, viewer, false)
+        .await
+    {
+        Ok(counted) => Ok(i64::try_from(counted.count).unwrap_or(i64::MAX)),
+        Err(error) if is_refusal(&error) => Ok(0),
+        Err(error) => {
+            tracing::warn!(%error, table, "a viewer's records were not counted");
+            Err(EVIDENCE_NOT_LOADED_MESSAGE.to_string())
+        }
+    }
+}
+
+/// Whether the model service refused the read itself: the viewer may not read the table.
+fn is_refusal(error: &DbError) -> bool {
+    matches!(
+        error,
+        DbError::NotAuthorized(_)
+            | DbError::Forbidden(_)
+            | DbError::NotAuthenticated(_)
+            | DbError::PaymentRequired(_)
+            | DbError::SsoRequired(_)
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::investigation_report::is_rerunnable_evidence_tool;
+    use crate::toolbox::build_all_tool_metadata;
+    use ou_db_pg::{UserPermission, UserTenantAccessPermission};
+
+    const PROJECT: &str = "a1111111-1111-4111-8111-111111111111";
+
+    fn held(permissions: Vec<UserPermission>) -> HeldPermissions {
+        let mut props = InteractionProps::for_user("user", Some(PROJECT.to_owned()));
+        props.user_tenant_access_permission.insert(
+            PROJECT.to_owned(),
+            UserTenantAccessPermission {
+                permissions,
+                is_sso_sign_in_awaited: false,
+            },
+        );
+        RbacEngine::held_permissions_for(&props, Some(PROJECT))
+    }
+
+    #[test]
+    fn every_tool_whose_evidence_is_loaded_again_is_held_to_its_viewer() {
+        let rerun: BTreeSet<String> = build_all_tool_metadata()
+            .into_iter()
+            .map(|tool| tool.name)
+            .filter(|name| is_rerunnable_evidence_tool(name))
+            .collect();
+        let held: BTreeSet<String> = HOLDINGS
+            .iter()
+            .flat_map(|holding| holding.tools.iter().map(|tool| (*tool).to_string()))
+            .collect();
+        assert_eq!(rerun, held);
+        // Each tool is held once, and every table it names is one this server knows.
+        assert_eq!(
+            HOLDINGS
+                .iter()
+                .map(|holding| holding.tools.len())
+                .sum::<usize>(),
+            held.len()
+        );
+        for holding in HOLDINGS {
+            assert!(!holding.reads.is_empty(), "{:?}", holding.tools);
+            for reads in holding.reads {
+                let tables: Vec<&str> = match *reads {
+                    Reads::Table(table) => vec![table],
+                    Reads::AnyTable(tables) => tables.to_vec(),
+                    Reads::AnyOf(_) | Reads::Signal => Vec::new(),
+                };
+                for table in tables {
+                    assert!(read_permissions_of(table).is_some(), "{table}");
+                }
+            }
+            for table in holding.telemetry {
+                assert!(ou_schema_ir::find_ch_table(table).is_some(), "{table}");
+            }
+            for records in holding.records {
+                let tables: Vec<&str> = match *records {
+                    Records::List(_, table)
+                    | Records::About { table, .. }
+                    | Records::Asked { table, .. } => vec![table],
+                    Records::Kinds { tables, .. } => tables.iter().map(|(_, t)| *t).collect(),
+                    Records::Probes => vec!["Probe"],
+                    Records::FoundMonitor => vec!["Monitor"],
+                    Records::SetupHealth => vec!["Monitor", "OnCallDutyPolicy", "StatusPage"],
+                };
+                for table in tables {
+                    assert!(find_table(table).is_some(), "{table}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_gate_asks_for_one_permission_and_refuses_a_block_on_any() {
+        let none = Map::new();
+        let monitors = Reads::Table("Monitor");
+        assert!(monitors.admits(
+            &held(vec![UserPermission::allow("ReadProjectMonitor")]),
+            &none
+        ));
+        // Granted on some labels only: admitted, the rows are held to them afterwards.
+        assert!(monitors.admits(
+            &held(vec![UserPermission::allow("ReadProjectMonitor")
+                .with_labels(vec![Uuid::new_v4().to_string()])]),
+            &none
+        ));
+        assert!(!monitors.admits(
+            &held(vec![UserPermission::allow("ReadProjectIncident")]),
+            &none
+        ));
+        // A team's block on one of the permissions, even on one label, refuses the tool.
+        let block = UserPermission {
+            is_block_permission: true,
+            label_ids: vec![Uuid::new_v4().to_string()],
+            ..UserPermission::allow("ReadProjectMonitor")
+        };
+        assert!(!monitors.admits(
+            &held(vec![UserPermission::allow("ProjectMember"), block]),
+            &none
+        ));
+        // Logs, traces or metrics, as the arguments' signal names.
+        let logs: Map<String, Value> = [("signal".to_string(), json!("logs"))]
+            .into_iter()
+            .collect();
+        let log_reader = held(vec![UserPermission::allow("ReadTelemetryServiceLog")]);
+        assert!(Reads::Signal.admits(&log_reader, &logs));
+        assert!(!Reads::Signal.admits(&log_reader, &none));
+        assert!(Reads::AnyOf(SETUP_HEALTH_READERS)
+            .admits(&held(vec![UserPermission::allow("Viewer")]), &none));
+    }
+}

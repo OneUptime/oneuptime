@@ -2,6 +2,7 @@
 //! jobs. Each pins what the Node code does, over Node's tables.
 
 mod common;
+mod container_databases;
 mod database_cleanup;
 mod database_discovery;
 mod exception_source_billing;

@@ -333,6 +333,26 @@ async fn fixture_with(
     server_products: Option<&str>,
     hooked: bool,
 ) -> Result<Fixture, Failure> {
+    fixture_of(pool, llm, server_products, hooked, None).await
+}
+
+/// The same, the tools the server's own: the project's records on PostgreSQL and its telemetry
+/// on `telemetry`, as a server reads them.
+async fn fixture_reading(
+    pool: PgPool,
+    llm: ScriptedProjectLlm,
+    telemetry: Arc<dyn ClickHouseQueryClient>,
+) -> Result<Fixture, Failure> {
+    fixture_of(pool, llm, None, false, Some(telemetry)).await
+}
+
+async fn fixture_of(
+    pool: PgPool,
+    llm: ScriptedProjectLlm,
+    server_products: Option<&str>,
+    hooked: bool,
+    telemetry: Option<Arc<dyn ClickHouseQueryClient>>,
+) -> Result<Fixture, Failure> {
     let project = seed_project(&pool, true).await?;
     let other_project = seed_project(&pool, true).await?;
     let asker = seed_user(&pool).await?;
@@ -395,7 +415,6 @@ async fn fixture_with(
     )
     .with_auth_resolver(Arc::clone(&resolver) as Arc<dyn AuthResolver>)
     .with_project_llm(Arc::clone(&llm) as Arc<dyn ProjectLlm>)
-    .with_observability_executor(Arc::clone(&tools) as Arc<dyn ObservabilityToolExecutor>)
     .with_external_mcp_servers(
         Arc::new(PgExternalMcpServerStore::new(
             pool.clone(),
@@ -406,6 +425,12 @@ async fn fixture_with(
         ExternalMcpSettings::default(),
     )
     .with_dashboard_url("https://oneuptime.example/dashboard");
+    state = match telemetry {
+        // The server's own tools, on PostgreSQL and this telemetry.
+        Some(telemetry) => state.with_clickhouse_client(telemetry),
+        None => state
+            .with_observability_executor(Arc::clone(&tools) as Arc<dyn ObservabilityToolExecutor>),
+    };
     if let Some(starting_value) = server_products {
         state = state.with_server_products(ServerProducts::new(
             Arc::clone(&service),
@@ -598,6 +623,16 @@ impl Fixture {
         .execute(&self.pool)
         .await?;
         Ok((operational, offline, severity))
+    }
+
+    /// The cards an answer's actions left, as the Dashboard draws them.
+    async fn widgets_of(&self, message: Uuid) -> Result<Value, Failure> {
+        let widgets: Option<Value> =
+            sqlx::query_scalar(r#"SELECT "widgets" FROM "AIConversationMessage" WHERE "_id" = $1"#)
+                .bind(message)
+                .fetch_one(&self.pool)
+                .await?;
+        Ok(widgets.unwrap_or(Value::Null))
     }
 
     /// The project's monitors, by name.
@@ -1648,6 +1683,31 @@ async fn a_website_monitor_is_set_up_once_its_card_is_approved() -> TestResult {
         citations[0]["target"]["params"]["monitorId"],
         json!(monitor_id.to_string())
     );
+    // The card the monitor left under the answer, its test page offered once it exists.
+    let widgets = f.widgets_of(asked.assistant_message).await?;
+    let card = &widgets[0];
+    assert_eq!(card["id"], "W1");
+    assert_eq!(card["type"], "ResourceCard");
+    assert_eq!(card["citationId"], citations[0]["id"]);
+    assert_eq!(card["title"], "Monitor set up");
+    assert_eq!(card["data"]["resourceType"], "Monitor");
+    assert_eq!(card["data"]["heading"], "example.com");
+    assert_eq!(card["data"]["subheading"], "Checked every 5 minutes");
+    assert_eq!(
+        card["data"]["fields"],
+        json!([{ "label": "Address", "value": "https://example.com" }])
+    );
+    assert_eq!(
+        card["data"]["words"]["line"],
+        json!([{ "template": "Checked every {{count}} minutes", "count": 5 }])
+    );
+    assert_eq!(card["data"]["origin"], "Write");
+    assert_eq!(card["data"]["testPage"], json!({ "kind": "self" }));
+    assert_eq!(
+        card["data"]["link"]["params"]["monitorId"],
+        json!(monitor_id.to_string())
+    );
+    assert_eq!(actions[0]["widgetId"], "W1");
     assert_eq!(
         f.text(
             r#"SELECT "contentInMarkdown" FROM "AIConversationMessage" WHERE "_id" = $1"#,
@@ -1673,6 +1733,11 @@ async fn a_website_monitor_is_set_up_once_its_card_is_approved() -> TestResult {
         .unwrap_or_default();
     assert!(
         told.contains("Created the Website monitor \"example.com\""),
+        "{told}"
+    );
+    // The card offers the test page: the model is told to offer it, never that one was sent.
+    assert!(
+        told.contains("Under your answer the person can send themselves a test page; offer it in one sentence and never say one was sent."),
         "{told}"
     );
     Ok(())
@@ -3117,6 +3182,26 @@ async fn auto_run_builds_a_workflow_at_once_from_the_draft_it_checked() -> TestR
         ]
     );
     assert_eq!(citations[2]["target"]["type"], "WorkflowBuilder");
+    // Its card: turned off, its steps, and the setting still to fill in.
+    let widgets = f.widgets_of(asked.assistant_message).await?;
+    let card = &widgets[0];
+    assert_eq!(card["title"], "Workflow created");
+    assert_eq!(card["citationId"], citations[2]["id"]);
+    assert_eq!(card["data"]["resourceType"], "Workflow");
+    assert_eq!(card["data"]["heading"], "Tell Slack");
+    assert_eq!(
+        card["data"]["subheading"],
+        "Turned off until someone turns it on"
+    );
+    assert_eq!(
+        card["data"]["fields"],
+        json!([
+            { "label": "Workflow steps", "value": "Manual, Send Message to Slack" },
+            { "label": "Still to fill in", "value": "\"Slack Incoming Webhook URL\" is required but empty." }
+        ])
+    );
+    assert_eq!(card["data"]["link"], citations[2]["target"]);
+    assert_eq!(action["widgetId"], "W1");
     let created = told_for(&f.llm, "call-create_workflow");
     assert!(
         created.contains("Created workflow \"Tell Slack\". Its id is "),
@@ -3227,5 +3312,163 @@ async fn a_draft_that_cannot_be_saved_makes_no_workflow_and_says_why() -> TestRe
         told.starts_with("Error executing create_workflow: Nothing was saved. Fix these and try again: A workflow starts from a trigger, and no step here is one."),
         "{told}"
     );
+    Ok(())
+}
+
+/// A span of `service`'s, as the trace ingest writes one.
+fn span_of(project: Uuid, service: Uuid, trace: &str, name: &str) -> Value {
+    let at = chrono::Utc::now() - chrono::Duration::minutes(5);
+    let end = at + chrono::Duration::milliseconds(30);
+    let time = |at: chrono::DateTime<chrono::Utc>| at.format("%Y-%m-%d %H:%M:%S%.6f").to_string();
+    let nanos = |at: chrono::DateTime<chrono::Utc>| at.timestamp_nanos_opt().unwrap_or(0);
+    json!({
+        "_id": Uuid::new_v4().to_string(),
+        "projectId": project.to_string(),
+        "primaryEntityId": service.to_string(),
+        "primaryEntityType": "OpenTelemetry",
+        "startTime": time(at),
+        "endTime": time(end),
+        "startTimeUnixNano": nanos(at),
+        "endTimeUnixNano": nanos(end),
+        "durationUnixNano": 30_000_000,
+        "traceId": trace,
+        "spanId": format!("{:016x}", nanos(at)),
+        "statusCode": 0,
+        "name": name,
+        "kind": "SPAN_KIND_SERVER",
+        "isRootSpan": true,
+        "events": "[]",
+        "links": "[]",
+        "attributes": {},
+        "entityKeys": [],
+        "retentionDate": "2099-01-01 00:00:00",
+        "createdAt": at.format("%Y-%m-%d %H:%M:%S").to_string(),
+    })
+}
+
+/// The trace of a person's chat with the company's Claude Enterprise.
+const CHAT_TRACE: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
+/// What the scripted model asks for, then answers.
+fn reading_traces() -> Vec<Reply> {
+    vec![
+        Reply::Call("query_traces", "{}"),
+        Reply::Call(
+            "get_trace",
+            r#"{"traceId":"4bf92f3577b34da6a3ce929d0e0e4736"}"#,
+        ),
+        Reply::Answer("The checkout is fine [C1]."),
+    ]
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_members_trace_tools_leave_out_the_company_ai_tools_chats() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (ch_db, clickhouse) =
+        ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse_tables(&["SpanItemV3"]).await?);
+    let server = ch_db.server();
+    let telemetry: Arc<dyn ClickHouseQueryClient> = Arc::new(HttpClickHouseQueryClient::new(
+        server.base_url.clone(),
+        server.username.clone(),
+        server.password.clone(),
+        ch_db.database(),
+    )?);
+    let mut script = reading_traces();
+    script.extend(reading_traces());
+    let f = fixture_reading(pool, ScriptedProjectLlm::new(script), telemetry).await?;
+    let mut services = Vec::new();
+    for name in ["checkout", "assistant", "copilot"] {
+        let service: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "Service" (version, "projectId", name, slug) VALUES (1, $1, $2, $3) RETURNING "_id""#,
+        )
+        .bind(f.project)
+        .bind(name)
+        .bind(format!("{name}-{}", Uuid::new_v4().simple()))
+        .fetch_one(&f.pool)
+        .await?;
+        services.push(service);
+    }
+    let (checkout, assistant, copilot) = (services[0], services[1], services[2]);
+    // The company's Claude Enterprise and Microsoft 365 Copilot: their people's chats are kept
+    // as each connection's service's spans, which only the project's owners and admins read.
+    for (name, provider, service) in [
+        ("Claude", "claude-enterprise", assistant),
+        ("Copilot", "microsoft-365-copilot", copilot),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "LlmObservabilityConnection" (version, "projectId", name, provider,
+                   secrets, "serviceId", "conversationReaders")
+               VALUES (1, $1, $2, $3, '{}', $4, 'admins')"#,
+        )
+        .bind(f.project)
+        .bind(name)
+        .bind(provider)
+        .bind(service)
+        .execute(&f.pool)
+        .await?;
+    }
+    let spans = [
+        span_of(
+            f.project,
+            checkout,
+            "0af7651916cd43dd8448eb211c80319c",
+            "GET /checkout",
+        ),
+        span_of(
+            f.project,
+            assistant,
+            CHAT_TRACE,
+            "chat: what is the refund policy",
+        ),
+        span_of(
+            f.project,
+            copilot,
+            "5c1d6e0a9f3b4e7d8a2c6b1e0f9d8c7b",
+            "chat: summarise the board pack",
+        ),
+    ];
+    let rows = spans
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    clickhouse
+        .insert_json_each_row_bytes("SpanItemV3", rows.as_bytes())
+        .await?;
+
+    // A member of the project, not an owner or an admin, asks: neither tool reads the chats.
+    let (status, reply) = f
+        .post_as(
+            f.colleague,
+            f.project,
+            "send-message",
+            the_question("Is the checkout slow?"),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let run = Uuid::parse_str(reply["aiRunId"].as_str().ok_or("no run")?)?;
+    assert_eq!(f.finished(run).await?, "Completed");
+    let traces = told_for(&f.llm, "call-query_traces");
+    assert!(traces.contains("GET /checkout"), "{traces}");
+    for left_out in ["refund", "board pack"] {
+        assert!(!traces.contains(left_out), "{left_out}: {traces}");
+    }
+    for service in [assistant, copilot] {
+        assert!(!traces.contains(&service.to_string()), "{traces}");
+    }
+    let chat = told_for(&f.llm, "call-get_trace");
+    assert!(!chat.contains("refund"), "{chat}");
+    assert!(!chat.contains(&assistant.to_string()), "{chat}");
+    assert!(chat.contains(r#""count":0"#), "{chat}");
+
+    // The project's owner reads them, as Node let them.
+    let asked = f.ask(the_question("Is the checkout slow?")).await?;
+    assert_eq!(f.finished(asked.run).await?, "Completed");
+    let traces = told_for(&f.llm, "call-query_traces");
+    for read in ["GET /checkout", "refund", "board pack"] {
+        assert!(traces.contains(read), "{read}: {traces}");
+    }
+    let chat = told_for(&f.llm, "call-get_trace");
+    assert!(chat.contains("refund"), "{chat}");
     Ok(())
 }
