@@ -173,6 +173,36 @@ fn read_json_str(obj: &serde_json::Map<String, Value>, keys: &[&str]) -> Option<
     None
 }
 
+/// A number of a provider's settings, as Node's `readNumber` read it: a JSON number, or text
+/// that is one.
+fn read_json_number(obj: &serde_json::Map<String, Value>, key: &str) -> Option<f64> {
+    match obj.get(key)? {
+        Value::Number(number) => number.as_f64(),
+        Value::String(text) if !text.trim().is_empty() => text.trim().parse::<f64>().ok(),
+        _ => None,
+    }
+    .filter(|number| number.is_finite())
+}
+
+/// A switch of a provider's settings, as Node's `readBoolean` read it: a JSON boolean, or
+/// `true` / `false` written as text.
+fn read_json_switch(obj: &serde_json::Map<String, Value>, key: &str) -> Option<bool> {
+    match obj.get(key)? {
+        Value::Bool(switch) => Some(*switch),
+        Value::String(text) => match text.trim().to_ascii_lowercase().as_str() {
+            "true" => Some(true),
+            "false" => Some(false),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The byte a PDU field holds of `number`, as Node's encoder wrote it (`& 0xff`).
+fn low_byte(number: f64) -> u8 {
+    (number.trunc() as i64 & 0xff) as u8
+}
+
 fn parse_secrets_object(raw: Option<&str>) -> serde_json::Map<String, Value> {
     raw.and_then(|s| serde_json::from_str::<Value>(s).ok())
         .and_then(|v| v.as_object().cloned())
@@ -311,13 +341,17 @@ fn build_alt_config_from_maps(
             } else {
                 "snpp"
             };
-            let port = cfg.get("port").and_then(Value::as_u64).unwrap_or(
-                if kind == TelephonyProviderKind::Smpp {
-                    2775
-                } else {
-                    444
-                },
-            );
+            // Node's `readNumber(config, "port") ?? DEFAULT_*_PORT`, held to `isValidPort` as
+            // the message is sent: a port that is no integer from 1 to 65535 is written as 0,
+            // which the send refuses in Node's words.
+            let port = match read_json_number(cfg, "port") {
+                None if kind == TelephonyProviderKind::Smpp => 2775,
+                None => 444,
+                Some(port) if port.fract() == 0.0 && (1.0..=65_535.0).contains(&port) => {
+                    port as u64
+                }
+                Some(_) => 0,
+            };
             format!("{scheme}://{raw}:{port}")
         } else {
             raw
@@ -370,10 +404,15 @@ fn build_alt_config_from_maps(
                 .unwrap_or_default(),
             None,
         ),
+        // The password as it was written, spaces and all (`readRawString`).
         TelephonyProviderKind::Smpp => (
             read_json_str(cfg, &["systemId", "system_id", "username", "api_key"])
                 .unwrap_or_default(),
-            read_json_str(sec, &["password", "api_secret"]),
+            sec.get("password")
+                .and_then(Value::as_str)
+                .filter(|password| !password.is_empty())
+                .map(str::to_owned)
+                .or_else(|| read_json_str(sec, &["password", "api_secret"])),
         ),
         TelephonyProviderKind::Snpp => (
             read_json_str(cfg, &["loginId", "login_id", "username", "api_key"]).unwrap_or_default(),
@@ -418,11 +457,37 @@ fn build_alt_config_from_maps(
         .get("timeoutMs")
         .or_else(|| cfg.get("timeout_ms"))
         .and_then(Value::as_u64);
-    let custom_ca_pem = read_json_str(cfg, &["customCaPem", "custom_ca_pem"]);
-    let reject_unauthorized = cfg
+    let mut custom_ca_pem = read_json_str(cfg, &["customCaPem", "custom_ca_pem"]);
+    let mut reject_unauthorized = cfg
         .get("rejectUnauthorized")
         .or_else(|| cfg.get("reject_unauthorized"))
         .and_then(Value::as_bool);
+    let mut use_tls = use_tls;
+    let mut from = from;
+    let mut smpp = crate::smpp_snpp::SmppSettings::default();
+    if kind == TelephonyProviderKind::Smpp {
+        // `SmppSmsProvider.sendSms`: the sender as `sourceAddr` (the API's) or `fromNumber` (the
+        // dashboard's), the CA among the secrets first, switches written as text too.
+        if let Some(source) = read_json_str(cfg, &["sourceAddr", "source_addr"]) {
+            from = source;
+        }
+        custom_ca_pem = read_json_str(sec, &["customCaPem", "custom_ca_pem"]).or(custom_ca_pem);
+        reject_unauthorized = read_json_switch(cfg, "rejectUnauthorized").or(reject_unauthorized);
+        use_tls = read_json_switch(cfg, "useTls").unwrap_or(use_tls);
+        smpp = crate::smpp_snpp::SmppSettings {
+            system_type: read_json_str(cfg, &["systemType", "system_type"]).unwrap_or_default(),
+            bind_mode: read_json_str(cfg, &["bindMode", "bind_mode"]),
+            // Below zero is no wait at all, as Node's timers took it.
+            enquire_link_interval_ms: read_json_number(cfg, "enquireLinkIntervalMs")
+                .map(|ms| ms.max(0.0) as u64),
+            response_timeout_ms: read_json_number(cfg, "responseTimeoutMs")
+                .map(|ms| ms.max(0.0) as u64),
+            source_addr_ton: read_json_number(cfg, "sourceAddrTon").map(low_byte),
+            source_addr_npi: read_json_number(cfg, "sourceAddrNpi").map(low_byte),
+            dest_addr_ton: read_json_number(cfg, "destAddrTon").map(low_byte),
+            dest_addr_npi: read_json_number(cfg, "destAddrNpi").map(low_byte),
+        };
+    }
     let sip_override = if kind == TelephonyProviderKind::SipVoiceGateway {
         let mut sip = serde_json::Map::new();
         if let Some(host) = read_json_str(cfg, &["sipPbxHost", "sip_pbx_host"]) {
@@ -481,6 +546,7 @@ fn build_alt_config_from_maps(
         timeout_ms,
         custom_ca_pem,
         reject_unauthorized,
+        smpp,
     })
 }
 

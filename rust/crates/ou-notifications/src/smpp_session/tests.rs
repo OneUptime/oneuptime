@@ -332,6 +332,9 @@ fn account(port: u16, system_id: &str) -> SmppAccount {
         system_id: system_id.to_string(),
         password: "secret".to_string(),
         system_type: String::new(),
+        bind_mode: SmppBindMode::Transceiver,
+        custom_ca_pem: None,
+        reject_unauthorized: true,
         config: DeliveryConfig::Project,
         response_timeout: Duration::from_secs(5),
         enquire_link_interval: Duration::from_secs(30),
@@ -518,4 +521,295 @@ fn an_account_s_key_is_its_server_and_credentials() {
     other.password = "secret".to_string();
     other.config = DeliveryConfig::Server;
     assert_eq!(one.key(), other.key());
+    // Nor do its timings, which Node's `buildPoolKey` left out.
+    other.response_timeout = Duration::from_secs(1);
+    other.enquire_link_interval = Duration::from_secs(5);
+    assert_eq!(one.key(), other.key());
+    // Its system type, bind mode and TLS trust each make a session of its own.
+    let differing = [
+        SmppAccount {
+            system_type: "OU".to_string(),
+            ..account(2775, "esme")
+        },
+        SmppAccount {
+            bind_mode: SmppBindMode::Transmitter,
+            ..account(2775, "esme")
+        },
+        SmppAccount {
+            custom_ca_pem: Some("-----BEGIN CERTIFICATE-----".to_string()),
+            ..account(2775, "esme")
+        },
+        SmppAccount {
+            reject_unauthorized: false,
+            ..account(2775, "esme")
+        },
+    ];
+    for differs in differing {
+        assert_ne!(one.key(), differs.key(), "{differs:?}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Bind mode, TLS and an account's own timings (#15515)
+// ---------------------------------------------------------------------------
+
+/// A fake SMSC that binds whatever bind it is sent, answers it with its answer,
+/// takes every `submit_sm` as `MSG-<n>`, answers `enquire_link` and `unbind`, and
+/// keeps what it read. On `stream`, whatever its transport.
+async fn serve_smsc<S>(mut stream: S, log: Arc<Mutex<SmscLog>>, taken: Arc<AtomicU32>)
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    while let Some(frame) = read_any_pdu(&mut stream).await {
+        log.lock().read.push((
+            frame.command_id,
+            frame.sequence_number,
+            frame.command_status,
+        ));
+        let answer = match frame.command_id {
+            id if id == SmppCommandId::BindTransmitter as u32
+                || id == SmppCommandId::BindTransceiver as u32 =>
+            {
+                log.lock().binds += 1;
+                pdu(id | 0x8000_0000, 0, frame.sequence_number, b"fake-smsc\0")
+            }
+            id if id == SmppCommandId::SubmitSm as u32 => {
+                let n = taken.fetch_add(1, Ordering::SeqCst) + 1;
+                pdu(
+                    SmppCommandId::SubmitSmResp as u32,
+                    0,
+                    frame.sequence_number,
+                    format!("MSG-{n}\0").as_bytes(),
+                )
+            }
+            id if id == SmppCommandId::EnquireLink as u32 => pdu(
+                SmppCommandId::EnquireLinkResp as u32,
+                0,
+                frame.sequence_number,
+                &[],
+            ),
+            id if id == SmppCommandId::Unbind as u32 => {
+                let _ = stream
+                    .write_all(&pdu(
+                        SmppCommandId::UnbindResp as u32,
+                        0,
+                        frame.sequence_number,
+                        &[],
+                    ))
+                    .await;
+                break;
+            }
+            _ => continue,
+        };
+        if stream.write_all(&answer).await.is_err() {
+            break;
+        }
+    }
+}
+
+async fn read_any_pdu<S: tokio::io::AsyncRead + Unpin>(stream: &mut S) -> Option<SmppRawPdu> {
+    let mut header = [0u8; SMPP_HEADER_LENGTH];
+    stream.read_exact(&mut header).await.ok()?;
+    let length = usize::try_from(u32::from_be_bytes([
+        header[0], header[1], header[2], header[3],
+    ]))
+    .ok()?;
+    let mut full = header.to_vec();
+    if length > SMPP_HEADER_LENGTH {
+        let mut body = vec![0u8; length - SMPP_HEADER_LENGTH];
+        stream.read_exact(&mut body).await.ok()?;
+        full.extend_from_slice(&body);
+    }
+    decode_smpp_pdu(&full).ok()
+}
+
+/// A fake SMSC on TCP, or on TLS with `tls`: its port, and what it read.
+async fn any_smsc(
+    tls: Option<Arc<rustls::ServerConfig>>,
+) -> Result<(u16, Arc<Mutex<SmscLog>>), std::io::Error> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let log: Arc<Mutex<SmscLog>> = Arc::new(Mutex::new(SmscLog::default()));
+    let kept = Arc::clone(&log);
+    let taken = Arc::new(AtomicU32::new(0));
+    tokio::spawn(async move {
+        while let Ok((tcp, _)) = listener.accept().await {
+            let (log, taken) = (Arc::clone(&kept), Arc::clone(&taken));
+            match &tls {
+                Some(config) => {
+                    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::clone(config));
+                    tokio::spawn(async move {
+                        if let Ok(stream) = acceptor.accept(tcp).await {
+                            serve_smsc(stream, log, taken).await;
+                        }
+                    });
+                }
+                None => {
+                    tokio::spawn(serve_smsc(tcp, log, taken));
+                }
+            }
+        }
+    });
+    Ok((port, log))
+}
+
+fn commands_read(log: &Arc<Mutex<SmscLog>>) -> Vec<u32> {
+    log.lock()
+        .read
+        .iter()
+        .map(|(command, _, _)| *command)
+        .collect()
+}
+
+/// A transmitter account binds with `bind_transmitter` and is kept apart from a transceiver
+/// session of the same credentials: its own key.
+#[tokio::test]
+async fn a_transmitter_account_binds_as_a_transmitter() -> TestResult {
+    let (port, smsc) = any_smsc(None).await?;
+    let transmitter = SmppAccount {
+        bind_mode: SmppBindMode::Transmitter,
+        ..account(port, "esme-transmitter")
+    };
+    assert_ne!(
+        transmitter.key(),
+        account(port, "esme-transmitter").key(),
+        "a bind mode of its own is a session of its own"
+    );
+    let session = acquire(&transmitter, &loopback(), None).await?;
+    assert_eq!(
+        session.submit_sm(&message()).await?.as_deref(),
+        Some("MSG-1")
+    );
+    assert_eq!(
+        commands_read(&smsc)[..2],
+        [
+            SmppCommandId::BindTransmitter as u32,
+            SmppCommandId::SubmitSm as u32
+        ]
+    );
+    session.close().await;
+    assert_eq!(SmppBindMode::parse(None), Some(SmppBindMode::Transceiver));
+    assert_eq!(
+        SmppBindMode::parse(Some(" transmitter ")),
+        Some(SmppBindMode::Transmitter)
+    );
+    assert_eq!(SmppBindMode::parse(Some("receiver")), None);
+    Ok(())
+}
+
+/// Over TLS, an SMSC whose certificate a private CA signed is reached when the account trusts
+/// that CA (`customCaPem`), refused when it does not, and reached unchecked when the account
+/// says not to check (`rejectUnauthorized: false`).
+#[tokio::test]
+async fn an_smsc_over_tls_is_trusted_by_the_accounts_own_ca() -> TestResult {
+    let ca = ou_http_kit::testing::TestCa::new("SMSC private CA")?;
+    let (port, smsc) = any_smsc(Some(Arc::new(ca.server_config(&["127.0.0.1"])?))).await?;
+    let over_tls = |system_id: &str| SmppAccount {
+        use_tls: true,
+        ..account(port, system_id)
+    };
+
+    let untrusted = acquire(&over_tls("esme-untrusted"), &loopback(), None).await;
+    let refusal = untrusted
+        .err()
+        .map(|err| err.to_string())
+        .unwrap_or_default();
+    assert!(refusal.contains("TLS handshake failed"), "{refusal}");
+
+    let trusting = SmppAccount {
+        custom_ca_pem: Some(ca.pem()),
+        ..over_tls("esme-trusting")
+    };
+    let session = acquire(&trusting, &loopback(), None).await?;
+    assert_eq!(
+        session.submit_sm(&message()).await?.as_deref(),
+        Some("MSG-1")
+    );
+    session.close().await;
+
+    let unchecked = SmppAccount {
+        reject_unauthorized: false,
+        ..over_tls("esme-unchecked")
+    };
+    assert_ne!(unchecked.key(), over_tls("esme-unchecked").key());
+    let session = acquire(&unchecked, &loopback(), None).await?;
+    assert!(session.is_alive());
+    session.close().await;
+    until(|| smsc.lock().binds == 2).await?;
+    Ok(())
+}
+
+/// The account's own timings: it asks the SMSC whether it is there as often as it says, and
+/// gives up on an SMSC that does not answer after its response timeout.
+#[tokio::test]
+async fn an_account_s_own_enquire_link_interval_and_response_timeout_are_kept() -> TestResult {
+    let (port, smsc) = any_smsc(None).await?;
+    let quick = SmppAccount {
+        enquire_link_interval: Duration::from_secs(1),
+        ..account(port, "esme-quick")
+    };
+    let session = acquire(&quick, &loopback(), None).await?;
+    until(|| {
+        commands_read(&smsc)
+            .iter()
+            .any(|command| *command == SmppCommandId::EnquireLink as u32)
+    })
+    .await
+    .map_err(|_| "no enquire_link within the account's interval")?;
+    session.close().await;
+
+    // An SMSC that takes the connection and never answers the bind.
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let silent_port = listener.local_addr()?.port();
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((stream, _)) = listener.accept().await {
+            held.push(stream);
+        }
+    });
+    let impatient = SmppAccount {
+        response_timeout: Duration::from_millis(300),
+        ..account(silent_port, "esme-impatient")
+    };
+    let started = Instant::now();
+    let refused = acquire(&impatient, &loopback(), None).await;
+    let said = refused.err().map(|err| err.to_string()).unwrap_or_default();
+    assert!(said.contains("timed out after 300ms"), "{said}");
+    assert!(started.elapsed() < Duration::from_secs(5));
+    Ok(())
+}
+
+/// An SMSC on a private network is reached as Node's `SmppConnectionPool` reached it
+/// (`allowPrivateNetworkTargets: true`): only where the instance allows private webhook targets
+/// (`ALLOW_PRIVATE_NETWORK_WEBHOOKS`, `PRIVATE_NETWORK_WEBHOOK_ALLOWLIST`), which the SMPP
+/// sender's policy is built from; loopback and the cloud metadata address stay refused, unless
+/// the allowlist names them exactly.
+#[tokio::test]
+async fn a_private_smsc_is_reached_where_the_instance_allows_private_targets() -> TestResult {
+    use crate::custom_channel::ssrf_policy_from_webhook_env;
+    use crate::smpp_snpp::resolve_validated_tcp_target;
+
+    let strict = ssrf_policy_from_webhook_env(None, None);
+    let private = ssrf_policy_from_webhook_env(Some("true"), None);
+    let listed = ssrf_policy_from_webhook_env(None, Some("10.20.30.40"));
+
+    let refused = resolve_validated_tcp_target(&strict, "10.20.30.40", 2775, false, "SMPP").await;
+    let said = refused.err().map(|err| err.to_string()).unwrap_or_default();
+    assert!(
+        said.contains("SMPP target blocked by SSRF policy"),
+        "{said}"
+    );
+    for allowing in [&private, &listed] {
+        let reached =
+            resolve_validated_tcp_target(allowing, "10.20.30.40", 2775, true, "SMPP").await?;
+        assert_eq!(reached.to_string(), "10.20.30.40:2775");
+    }
+    let unique_local =
+        resolve_validated_tcp_target(&private, "[fd00::7]", 2775, false, "SMPP").await?;
+    assert_eq!(unique_local.to_string(), "[fd00::7]:2775");
+    for forbidden in ["127.0.0.1", "169.254.169.254", "[::1]", "0.0.0.0"] {
+        let refused = resolve_validated_tcp_target(&private, forbidden, 2775, false, "SMPP").await;
+        assert!(refused.is_err(), "{forbidden} was reached");
+    }
+    Ok(())
 }
