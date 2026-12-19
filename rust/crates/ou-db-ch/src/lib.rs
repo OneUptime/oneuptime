@@ -10,6 +10,7 @@ use std::io::{Read, Write};
 
 pub mod change_events;
 pub mod client;
+pub mod insert_refusals;
 pub mod mutable_metric;
 pub mod query;
 pub mod rollup;
