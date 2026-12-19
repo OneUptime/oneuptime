@@ -5,10 +5,13 @@
 
 use super::{key, sql, Seed, TwinStore};
 use chrono::{DateTime, Duration, Utc};
-use ou_db_pg::InteractionProps;
+use ou_db_pg::{InteractionProps, PgService};
 use ou_domain_core::cloud_parity::{
     CloudAddedMetric, CloudResourceMetricsContext, StreamKeyRotationOutcome,
 };
+use ou_domain_core::cloud_reads::added_metric_readers::CloudAddedMetricReaders;
+use ou_domain_core::cloud_reads::collection::CollectionTarget;
+use ou_domain_core::cloud_reads::unreported::UnreportedTarget;
 use ou_domain_core::pg_store::PgCoreStore;
 use ou_domain_core::{
     CloudConnectionRecord, DomainError, HostLogSessionRecord, HostRecord, InMemoryCoreStore,
@@ -19,6 +22,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use std::collections::HashMap;
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// A network-inventory record written before the store was next read.
@@ -1224,6 +1228,69 @@ impl NetworkInventoryStore for TwinStore {
         };
         pg.get_cloud_resource_metrics_context_as_caller(project_id, resource_id, props)
             .await
+    }
+
+    async fn get_cloud_resource_collection_target(
+        &self,
+        project_id: &str,
+        resource_id: &str,
+    ) -> Result<Option<CollectionTarget>, DomainError> {
+        let Some(pg) = self.pg().await? else {
+            return self
+                .memory()
+                .get_cloud_resource_collection_target(project_id, resource_id)
+                .await;
+        };
+        pg.get_cloud_resource_collection_target(project_id, resource_id)
+            .await
+    }
+
+    async fn get_cloud_resource_unreported_target(
+        &self,
+        project_id: &str,
+        resource_id: &str,
+    ) -> Result<Option<UnreportedTarget>, DomainError> {
+        let Some(pg) = self.pg().await? else {
+            return self
+                .memory()
+                .get_cloud_resource_unreported_target(project_id, resource_id)
+                .await;
+        };
+        pg.get_cloud_resource_unreported_target(project_id, resource_id)
+            .await
+    }
+
+    async fn find_cloud_added_metric_readers_as_caller(
+        &self,
+        project_id: &str,
+        resource_id: &str,
+        key: &str,
+        props: &InteractionProps,
+        records: Option<Arc<PgService>>,
+        billing_enabled: bool,
+    ) -> Result<CloudAddedMetricReaders, DomainError> {
+        let Some(pg) = self.pg().await? else {
+            return self
+                .memory()
+                .find_cloud_added_metric_readers_as_caller(
+                    project_id,
+                    resource_id,
+                    key,
+                    props,
+                    records,
+                    billing_enabled,
+                )
+                .await;
+        };
+        pg.find_cloud_added_metric_readers_as_caller(
+            project_id,
+            resource_id,
+            key,
+            props,
+            records,
+            billing_enabled,
+        )
+        .await
     }
 
     async fn save_cloud_connection_added_metrics(

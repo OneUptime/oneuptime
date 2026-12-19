@@ -17,9 +17,10 @@
  * a dimension, and not split alone.
  *
  * And what a read of an Azure connection reads of each resource type: its
- * key metrics - each with the grain the catalog marks it with and the
- * dimension it alone is split by - the deprecated ones still read, and the
- * dimension every metric of the type is split by.
+ * key metrics - each with its group, condition (onlyWhen), the grain the
+ * catalog marks it with and the dimension it alone is split by - the
+ * deprecated ones still read, and the dimension every metric of the type is
+ * split by.
  *
  * And the unit AWS documents for each CloudWatch metric
  * (Types/Cloud/AwsDocumentedMetricUnits.ts), which an added metric is stored
@@ -28,8 +29,9 @@
  * And what a read of a Google Cloud project reads from Cloud Monitoring: every
  * metric it may ask a project for (getGcpReadMetrics), once by the name it is
  * stored under, with its aligner, unit, labels, who reports it and the
- * resource types it is listed under; and each resource type's first metric,
- * the one asked of every project.
+ * resource types it is listed under; each resource type's own key metrics
+ * list (group, condition, reporter, in order); and each resource type's first
+ * metric, the one asked of every project.
  *
  *   node Scripts/RustCodegen/GenerateCloudReadCatalog.js
  *
@@ -144,7 +146,9 @@ function writeAzureCatalog() {
         metrics: entry.metrics.map((metric) => {
           return {
             name: metric.name,
+            group: metric.group,
             ...(metric.grain ? { grain: metric.grain } : {}),
+            ...(metric.onlyWhen ? { onlyWhen: metric.onlyWhen } : {}),
             ...(metric.splitBy ? { splitBy: metric.splitBy } : {}),
           };
         }),
@@ -172,6 +176,19 @@ function writeGcpCatalog() {
     }),
     probeMetrics: keyMetrics.GCP_KEY_METRICS.map((entry) => {
       return keyMetrics.getGcpStoredMetricName(entry.metrics[0]);
+    }),
+    types: keyMetrics.GCP_KEY_METRICS.map((entry) => {
+      return {
+        resourceType: entry.resourceType,
+        metrics: entry.metrics.map((metric) => {
+          return {
+            storedName: keyMetrics.getGcpStoredMetricName(metric),
+            group: metric.group,
+            ...(metric.onlyWhen ? { onlyWhen: metric.onlyWhen } : {}),
+            ...(metric.reportedBy ? { reportedBy: metric.reportedBy } : {}),
+          };
+        }),
+      };
     }),
     readMetrics: keyMetrics.getGcpReadMetrics().map((metric) => {
       return {
