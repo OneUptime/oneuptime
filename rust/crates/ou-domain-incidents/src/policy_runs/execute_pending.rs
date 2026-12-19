@@ -10,11 +10,18 @@
 //!   PostgreSQL (`PgOnCallStore`) — resolving users, teams, schedules (with DST, restrictions,
 //!   holidays, overrides), next-in-rotation schedules, empty-level skips, active-page merges,
 //!   policy repeats, and dispatching person pages via [`NotificationDispatcher`];
+//! - Ends a direct page nobody answered once its pages are over and it has waited for an answer
+//!   (`endDirectPageIfItsPagesAreOver`);
 //! - Coordinates active level execution with Node's Valkey `OnCallLevelsInFlight` claims;
 //! - Refreshes each updated run's live Slack / Microsoft Teams message via
 //!   [`refresh_on_call_policy_run_message_now`].
 
-use crate::escalation::{EscalationEngine, OnCallDutyPolicyStatus};
+use crate::escalation::direct_page::{
+    has_direct_page_waited_for_acknowledgement, DIRECT_PAGE_STATUSES_STILL_OUT,
+};
+use crate::escalation::{
+    EscalationEngine, OnCallDutyPolicyStatus, RUN_WENT_THROUGH_EVERY_RULE_MESSAGE,
+};
 use crate::policy_runs::ai_holds::{classify_ended_ai_hold, AI_HOLD_HOLDING, AI_HOLD_TIME_RAN_OUT};
 use crate::policy_runs::in_flight::{
     forget_level_in_flight, forget_started_feed, keep_level_in_flight, level_in_flight,
@@ -113,8 +120,8 @@ impl std::fmt::Debug for ExecutePendingDeps<'_> {
 pub struct PendingRunsExecuted {
     /// Runs that woke from `Waiting` or advanced to a new escalation level / repeat pass.
     pub advanced: u64,
-    /// Runs that reached a terminal state (record handled/resolved/deleted, archived policy, or
-    /// finished all levels).
+    /// Runs that reached a terminal state (record handled/resolved/deleted, archived policy,
+    /// finished all levels, or a direct page whose pages are over).
     pub ended: u64,
     /// Runs not due yet, held in flight by another worker, or whose CAS claim was won elsewhere.
     pub skipped: u64,
@@ -585,9 +592,16 @@ async fn process_pending_run(
         }
     }
 
-    // Direct page with no policy has no escalation levels to walk.
+    // A direct page - people, a team or a schedule paged with no policy behind the page - has
+    // no escalation rules to go through and none to look up: it paged everybody when it
+    // started, and ends once their pages are over and it has waited for somebody to acknowledge.
+    // A test page with no policy is ended above, once its answer window is over.
     if run.on_call_duty_policy_id.is_none() {
-        summary.skipped += 1;
+        if run.status == "Executing" && !run.is_test_page {
+            end_direct_page_if_its_pages_are_over(deps, run, now, summary).await;
+        } else {
+            summary.skipped += 1;
+        }
         return;
     }
 
@@ -758,6 +772,73 @@ async fn finish_handled_run(
             true
         }
     }
+}
+
+/// Ends a direct page whose pages are all over
+/// (`OnCallDutyPolicyExecutionLogService.endDirectPageIfItsPagesAreOver`).
+///
+/// A policy's run ends once it has gone through its escalation rules. A direct page has none: it
+/// paged everybody at once, and is over when every one of those pages is - each person's own
+/// notification rules have sent everything they had to send (a call after ten minutes, a push
+/// that repeats), with nobody acknowledging. Until then it stays open, so its Slack and Microsoft
+/// Teams message goes on saying people are being paged while they are. A page of it merged into
+/// the person's open page from another run waits on that page and keeps it open too
+/// ([`DIRECT_PAGE_STATUSES_STILL_OUT`]): it pages them itself should that page end without their
+/// answer.
+///
+/// It stays open for a while after paging started in any case
+/// ([`has_direct_page_waited_for_acknowledgement`]). A record acknowledged or resolved ends the
+/// run before this is asked, so a page that ends here ended with nobody on it, in the words a
+/// policy's run that went through every rule is given. It ends only while it is still paging: an
+/// answer that ended it since it was read keeps its own words.
+async fn end_direct_page_if_its_pages_are_over(
+    deps: &ExecutePendingDeps<'_>,
+    run: &PendingRunRow,
+    now: DateTime<Utc>,
+    summary: &mut PendingRunsExecuted,
+) {
+    // When its paging started: when the run recorded it, or when the run was written.
+    let paging_started_at = run.last_rule_executed_at.unwrap_or(run.created_at);
+    if !has_direct_page_waited_for_acknowledgement(paging_started_at, now) {
+        summary.skipped += 1;
+        return;
+    }
+    match count_pages_still_out(deps.pool, run.id).await {
+        Ok(0) => {
+            finish_handled_run(
+                deps,
+                run,
+                RUN_WENT_THROUGH_EVERY_RULE_MESSAGE,
+                AiHoldOutcomeUpdate::Keep,
+                summary,
+            )
+            .await;
+        }
+        Ok(_) => summary.skipped += 1,
+        Err(err) => {
+            tracing::error!(
+                run_id = %run.id,
+                error = %err,
+                "Failed to read whether a direct page's pages are over; it is read again next minute"
+            );
+            summary.failed += 1;
+        }
+    }
+}
+
+/// How many of the run's pages are still out ([`DIRECT_PAGE_STATUSES_STILL_OUT`]).
+async fn count_pages_still_out(pool: &PgPool, run_id: Uuid) -> Result<i64, DomainError> {
+    sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "UserOnCallLog"
+           WHERE "onCallDutyPolicyExecutionLogId" = $1
+             AND "status" = ANY($2)
+             AND "deletedAt" IS NULL"#,
+    )
+    .bind(run_id)
+    .bind(&DIRECT_PAGE_STATUSES_STILL_OUT[..])
+    .fetch_one(pool)
+    .await
+    .map_err(pg_failed)
 }
 
 async fn record_advance_outcome(
