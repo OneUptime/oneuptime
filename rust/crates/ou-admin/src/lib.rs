@@ -36,6 +36,7 @@ pub mod answers;
 pub mod capacity_plan;
 pub mod certificate_order_failures;
 pub mod certificates;
+pub mod clickhouse_disk_forecast;
 pub mod clickhouse_health;
 pub mod clickhouse_retention;
 pub mod clickhouse_schema;
