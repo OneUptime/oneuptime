@@ -84,6 +84,7 @@ pub mod security_telemetry_scan;
 pub mod security_threat_intel_lookup;
 pub mod security_trusted_proxies;
 pub mod security_value_match;
+pub mod security_watchlists;
 mod served_route;
 pub mod service_map_details;
 pub mod sigma_clickhouse;
