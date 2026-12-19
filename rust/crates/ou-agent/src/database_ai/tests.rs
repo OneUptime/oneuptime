@@ -1077,15 +1077,14 @@ async fn the_executor_holds_every_command_to_its_budget_and_its_checks() -> Test
         "Could not connect to the MySQL server at mysql.internal:3306, so \"db ping\" did not run: handshake failed for [redacted]@mysql.internal"
     );
 
-    // Refused before anything connects: what the engine lacks, a setting that does not read,
-    // MongoDB (not run yet).
+    // Refused before anything connects: what the engine lacks, a setting that does not read, an
+    // argument the engine cannot take.
     let untouched = Arc::new(ScriptedDrivers::new(Box::new(mysql_server)));
     let executor =
         DatabaseExecutor::with_drivers(Arc::clone(&untouched) as Arc<dyn DatabaseDrivers>);
     for (pairs, command, said) in [
         (MYSQL_ENV.to_vec(), "db keyspace", "Refused by the Database AI agent: db keyspace is not available on MySQL/MariaDB; on MySQL/MariaDB the operations are ping, version, sessions, long-queries, blocking, locks, replication, connections, database-sizes, table-sizes, top-statements, settings, slowlog, innodb-status, cancel-query, terminate-session."),
         (vec![("DATABASE_SYSTEM", "mysql")], "db ping", "Refused by the Database AI agent: DATABASE_ENDPOINT is not set. Set it in the .env file the AI agent shares with the Database Agent (or the agent container's environment) to the host:port the agent connects to, the collector's own endpoint (e.g. db.internal:3306, or host.docker.internal:3306 for a database on this machine)."),
-        (vec![("DATABASE_SYSTEM", "mongodb"), ("DATABASE_ENDPOINT", "mongo:27017")], "db ping", "Refused by the Database AI agent: this agent does not run \"db ping\" on MongoDB yet, so nothing was run."),
         (vec![("DATABASE_SYSTEM", "mongodb"), ("DATABASE_ENDPOINT", "mongo:27017")], "db table-sizes", "Refused by the Database AI agent: on MongoDB db table-sizes needs --database NAME (db database-sizes lists the databases)."),
     ] {
         let outcome = executor.execute(&env(&pairs), &guarded(command, None)).await;
@@ -1108,5 +1107,596 @@ async fn the_executor_holds_every_command_to_its_budget_and_its_checks() -> Test
         "nothing was sent: {:?}",
         untouched.sent()
     );
+    Ok(())
+}
+
+// ---- A fake MongoDB ---------------------------------------------------------------------------------
+
+use super::bson::{doc, Bson};
+use super::scram::ScramMechanism;
+use base64::Engine as _;
+
+const MONGO_USER: &str = "agent";
+const MONGO_PASSWORD: &str = "Sup3r-Secret-Pw";
+const MONGO_SALT: &[u8] = b"0123456789abcdef";
+
+/// A MongoDB replica set member that checks a SCRAM-SHA-256 login against its own keys, records
+/// every command it is sent (and every byte), and answers from a script.
+struct FakeMongo {
+    port: u16,
+    commands: Arc<Mutex<Vec<Obj>>>,
+    bytes: Arc<Mutex<Vec<u8>>>,
+    server: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for FakeMongo {
+    fn drop(&mut self) {
+        self.server.abort();
+    }
+}
+
+fn b64(bytes: &[u8]) -> String {
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+fn payload_of(command: &Obj) -> String {
+    let encoded = command
+        .get("payload")
+        .and_then(Val::as_object)
+        .and_then(|binary| binary.get("$binary"))
+        .and_then(Val::as_object)
+        .and_then(|binary| binary.get("base64"))
+        .and_then(Val::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .unwrap_or_default();
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+fn ok_reply(mut pairs: Vec<(&str, Bson)>) -> Bson {
+    pairs.push(("ok", Bson::Double(1.0)));
+    doc(pairs)
+}
+
+fn error_reply(code: i32, message: &str) -> Bson {
+    doc(vec![
+        ("ok", Bson::Double(0.0)),
+        ("errmsg", Bson::Str(message.to_string())),
+        ("code", Bson::Int32(code)),
+    ])
+}
+
+fn cursor(batch: Vec<Bson>) -> Bson {
+    ok_reply(vec![(
+        "cursor",
+        doc(vec![
+            ("firstBatch", Bson::Arr(batch)),
+            ("id", Bson::Int64(0)),
+            ("ns", Bson::Str("admin.$cmd.aggregate".into())),
+        ]),
+    )])
+}
+
+fn operation(opid: i32, desc: &str, active: bool, connection_id: i32, app: &str) -> Bson {
+    doc(vec![
+        ("opid", Bson::Int32(opid)),
+        ("active", Bson::Bool(active)),
+        ("secs_running", Bson::Int64(42)),
+        ("op", Bson::Str("query".into())),
+        ("ns", Bson::Str("shop.cards".into())),
+        ("desc", Bson::Str(desc.into())),
+        ("client", Bson::Str("10.0.0.9:51234".into())),
+        ("appName", Bson::Str(app.into())),
+        ("connectionId", Bson::Int32(connection_id)),
+        (
+            "effectiveUsers",
+            Bson::Arr(vec![doc(vec![
+                ("user", Bson::Str("app".into())),
+                ("db", Bson::Str("shop".into())),
+            ])]),
+        ),
+        (
+            "command",
+            doc(vec![
+                ("find", Bson::Str("cards".into())),
+                (
+                    "filter",
+                    doc(vec![("number", Bson::Str("4111111111111111".into()))]),
+                ),
+                ("$db", Bson::Str("shop".into())),
+            ]),
+        ),
+    ])
+}
+
+/// What the fake answers a command with.
+fn mongo_answer(command: &Obj, scram: &mut Option<(String, String)>) -> Bson {
+    let name = command
+        .entries()
+        .first()
+        .map(|(key, _)| key.clone())
+        .unwrap_or_default();
+    let mechanism = ScramMechanism::Sha256;
+    let salted = mechanism.salted_password(MONGO_PASSWORD.as_bytes(), MONGO_SALT, 4096);
+    match name.as_str() {
+        "hello" => ok_reply(vec![
+            ("helloOk", Bson::Bool(true)),
+            ("isWritablePrimary", Bson::Bool(true)),
+            ("setName", Bson::Str("rs0".into())),
+            ("connectionId", Bson::Int32(77)),
+            ("maxWireVersion", Bson::Int32(25)),
+            (
+                "saslSupportedMechs",
+                Bson::Arr(vec![
+                    Bson::Str("SCRAM-SHA-1".into()),
+                    Bson::Str("SCRAM-SHA-256".into()),
+                ]),
+            ),
+        ]),
+        "saslStart" => {
+            let first = payload_of(command);
+            let bare = first.strip_prefix("n,,").unwrap_or_default().to_string();
+            let client_nonce = bare.split(",r=").nth(1).unwrap_or_default().to_string();
+            let server_first = format!("r={client_nonce}server-nonce,s={},i=4096", b64(MONGO_SALT));
+            *scram = Some((bare, server_first.clone()));
+            ok_reply(vec![
+                ("conversationId", Bson::Int32(1)),
+                ("done", Bson::Bool(false)),
+                ("payload", Bson::Binary(0, server_first.into_bytes())),
+            ])
+        }
+        "saslContinue" => {
+            let Some((bare, server_first)) = scram.clone() else {
+                return error_reply(17, "no conversation");
+            };
+            let client_final = payload_of(command);
+            let (without_proof, proof) = client_final.split_once(",p=").unwrap_or_default();
+            let auth_message = format!("{bare},{server_first},{without_proof}");
+            let client_key = mechanism.hmac(&salted, b"Client Key");
+            let stored_key = mechanism.hash(&client_key);
+            let signature = mechanism.hmac(&stored_key, auth_message.as_bytes());
+            let proof = base64::engine::general_purpose::STANDARD
+                .decode(proof)
+                .unwrap_or_default();
+            let recovered: Vec<u8> = proof.iter().zip(&signature).map(|(a, b)| a ^ b).collect();
+            if mechanism.hash(&recovered) != stored_key {
+                return error_reply(18, "Authentication failed.");
+            }
+            let server_key = mechanism.hmac(&salted, b"Server Key");
+            let server_signature = mechanism.hmac(&server_key, auth_message.as_bytes());
+            ok_reply(vec![
+                ("conversationId", Bson::Int32(1)),
+                ("done", Bson::Bool(true)),
+                (
+                    "payload",
+                    Bson::Binary(0, format!("v={}", b64(&server_signature)).into_bytes()),
+                ),
+            ])
+        }
+        "ping" => ok_reply(vec![]),
+        "buildInfo" => ok_reply(vec![
+            ("version", Bson::Str("8.0.3".into())),
+            (
+                "gitVersion",
+                Bson::Str("89d97f2744a2b9851ddfb51bdf22f687562d9b06".into()),
+            ),
+            ("modules", Bson::Arr(vec![])),
+            ("allocator", Bson::Str("tcmalloc".into())),
+            ("bits", Bson::Int32(64)),
+        ]),
+        "killOp" => ok_reply(vec![("info", Bson::Str("attempting to kill op".into()))]),
+        "aggregate" => {
+            let pipeline = command.at("pipeline");
+            let stages = pipeline.as_array().unwrap_or_default();
+            let matched = stages
+                .iter()
+                .filter_map(Val::as_object)
+                .find_map(|stage| stage.get("$match").and_then(Val::as_object).cloned())
+                .unwrap_or_default();
+            if matches!(command.at("aggregate"), Val::Str(_)) {
+                return cursor(vec![doc(vec![(
+                    "storageStats",
+                    doc(vec![
+                        ("size", Bson::Int64(1_000_000)),
+                        ("storageSize", Bson::Int64(2_097_152)),
+                        ("totalIndexSize", Bson::Int64(1_048_576)),
+                        ("count", Bson::Int64(1234)),
+                    ]),
+                )])]);
+            }
+            match matched.get("opid").and_then(super::value::to_number) {
+                Some(4242.0) => cursor(vec![operation(4242, "conn12", true, 12, "shop-api")]),
+                Some(77.0) => cursor(vec![operation(77, "conn77", true, 77, "mongosh")]),
+                Some(5.0) => cursor(vec![operation(5, "TTLMonitor", true, 0, "")]),
+                Some(6.0) => cursor(vec![operation(6, "conn40", false, 40, "shop-api")]),
+                Some(_) => cursor(vec![]),
+                None => cursor(vec![operation(4242, "conn12", true, 12, "shop-api")]),
+            }
+        }
+        "serverStatus" => ok_reply(vec![
+            ("host", Bson::Str("mongo-0".into())),
+            ("version", Bson::Str("8.0.3".into())),
+            (
+                "connections",
+                doc(vec![
+                    ("current", Bson::Int32(5)),
+                    ("available", Bson::Int32(838_855)),
+                ]),
+            ),
+            (
+                "mem",
+                doc(vec![
+                    ("resident", Bson::Int32(120)),
+                    ("virtual", Bson::Int32(2_000)),
+                ]),
+            ),
+            (
+                "wiredTiger",
+                doc(vec![(
+                    "cache",
+                    doc(vec![("maximum bytes configured", Bson::Int64(536_870_912))]),
+                )]),
+            ),
+            ("metrics", doc(vec![("blob", Bson::Str("x".repeat(3_000)))])),
+            ("$clusterTime", doc(vec![("clusterTime", Bson::Int64(1))])),
+        ]),
+        "replSetGetStatus" => ok_reply(vec![
+            ("set", Bson::Str("rs0".into())),
+            ("myState", Bson::Int32(1)),
+            (
+                "members",
+                Bson::Arr(vec![
+                    doc(vec![
+                        ("name", Bson::Str("mongo-0:27017".into())),
+                        ("stateStr", Bson::Str("PRIMARY".into())),
+                        ("health", Bson::Double(1.0)),
+                    ]),
+                    doc(vec![
+                        ("name", Bson::Str("mongo-1:27017".into())),
+                        ("stateStr", Bson::Str("SECONDARY".into())),
+                        ("health", Bson::Double(1.0)),
+                    ]),
+                ]),
+            ),
+        ]),
+        "listDatabases" => ok_reply(vec![
+            (
+                "databases",
+                Bson::Arr(vec![
+                    doc(vec![
+                        ("name", Bson::Str("admin".into())),
+                        ("sizeOnDisk", Bson::Int64(40_960)),
+                        ("empty", Bson::Bool(false)),
+                    ]),
+                    doc(vec![
+                        ("name", Bson::Str("shop".into())),
+                        ("sizeOnDisk", Bson::Int64(1_073_741_824)),
+                        ("empty", Bson::Bool(false)),
+                    ]),
+                ]),
+            ),
+            ("totalSize", Bson::Int64(1_073_782_784)),
+        ]),
+        "listCollections" => cursor(vec![
+            doc(vec![("name", Bson::Str("orders".into()))]),
+            doc(vec![("name", Bson::Str("system.views".into()))]),
+        ]),
+        "getParameter" => {
+            let all = [
+                ("maxIncomingConnections", Bson::Int32(65_536)),
+                ("ldapQueryPassword", Bson::Str("hunter2".into())),
+                ("logLevel", Bson::Int32(0)),
+            ];
+            if command.at("getParameter").as_str() == Some("*") {
+                return ok_reply(all.to_vec());
+            }
+            let asked: Vec<(&str, Bson)> = all
+                .iter()
+                .filter(|(parameter, _)| command.has(parameter))
+                .cloned()
+                .collect();
+            if asked.is_empty() {
+                return error_reply(72, "no option found to get");
+            }
+            ok_reply(asked)
+        }
+        _ => error_reply(59, &format!("no such command: '{name}'")),
+    }
+}
+
+async fn fake_mongo() -> Result<FakeMongo, Box<dyn std::error::Error + Send + Sync>> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let commands: Arc<Mutex<Vec<Obj>>> = Arc::new(Mutex::new(Vec::new()));
+    let bytes: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+    let (recorded, raw) = (Arc::clone(&commands), Arc::clone(&bytes));
+    let server = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let (recorded, raw) = (Arc::clone(&recorded), Arc::clone(&raw));
+            tokio::spawn(async move {
+                let mut scram: Option<(String, String)> = None;
+                loop {
+                    let mut header = [0u8; 16];
+                    if stream.read_exact(&mut header).await.is_err() {
+                        return;
+                    }
+                    let length = i32::from_le_bytes([header[0], header[1], header[2], header[3]]);
+                    let request_id =
+                        i32::from_le_bytes([header[4], header[5], header[6], header[7]]);
+                    let mut body = vec![0u8; usize::try_from(length).unwrap_or(16) - 16];
+                    if stream.read_exact(&mut body).await.is_err() {
+                        return;
+                    }
+                    raw.lock().extend_from_slice(&body);
+                    let Ok(command) = super::mongo_wire::decode_op_msg_body(&body) else {
+                        return;
+                    };
+                    recorded.lock().push(command.clone());
+                    let answer = mongo_answer(&command, &mut scram);
+                    let mut message = super::mongo_wire::encode_op_msg(1, &answer);
+                    message[8..12].copy_from_slice(&request_id.to_le_bytes());
+                    if stream.write_all(&message).await.is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    Ok(FakeMongo {
+        port,
+        commands,
+        bytes,
+        server,
+    })
+}
+
+impl FakeMongo {
+    fn env(&self, password: &str) -> EnvSource {
+        env(&[
+            ("DATABASE_SYSTEM", "mongodb"),
+            ("DATABASE_ENDPOINT", &format!("127.0.0.1:{}", self.port)),
+            ("DATABASE_USERNAME", MONGO_USER),
+            ("DATABASE_PASSWORD", password),
+        ])
+    }
+
+    fn named(&self, name: &str) -> Vec<Obj> {
+        self.commands
+            .lock()
+            .iter()
+            .filter(|command| {
+                command
+                    .entries()
+                    .first()
+                    .is_some_and(|(key, _)| key == name)
+            })
+            .cloned()
+            .collect()
+    }
+}
+
+#[tokio::test]
+async fn a_mongodb_user_logs_in_with_scram_and_never_sends_its_password() -> TestResult {
+    let mongo = fake_mongo().await?;
+    let executor = DatabaseExecutor::new();
+    let ping = executor
+        .execute(&mongo.env(MONGO_PASSWORD), &guarded("db ping", None))
+        .await;
+    assert!(ping.success, "{ping:?}");
+    assert_eq!(ping.stdout, "status: ok (MongoDB answered ping)");
+    // The handshake names the agent and asks for the user's mechanisms; the login is SCRAM-SHA-256.
+    let hello = mongo.named("hello");
+    let first = hello.first().ok_or("no handshake")?;
+    assert_eq!(
+        first
+            .at("client")
+            .as_object()
+            .map(|client| client.object_at("application").at("name")),
+        Some(Val::Str(DATABASE_AI_AGENT_APPLICATION_NAME.into()))
+    );
+    assert_eq!(
+        first.at("saslSupportedMechs"),
+        Val::Str("admin.agent".into())
+    );
+    assert_eq!(
+        mongo
+            .named("saslStart")
+            .first()
+            .map(|start| start.at("mechanism")),
+        Some(Val::Str("SCRAM-SHA-256".into()))
+    );
+    // A replica set member answers on a direct connection: primaryPreferred, as the driver sent.
+    let pinged = mongo.named("ping");
+    let ping_command = pinged.first().ok_or("no ping")?;
+    assert_eq!(ping_command.at("$db"), Val::Str("admin".into()));
+    assert_eq!(
+        ping_command
+            .at("$readPreference")
+            .as_object()
+            .map(|preference| preference.at("mode")),
+        Some(Val::Str("primaryPreferred".into()))
+    );
+    let sent = String::from_utf8_lossy(&mongo.bytes.lock()).into_owned();
+    assert!(
+        !sent.contains(MONGO_PASSWORD),
+        "the password never crosses the wire"
+    );
+
+    // A wrong password: the server's refusal, in an operator's words; nothing ran.
+    let refused = executor
+        .execute(&mongo.env("not-the-password"), &guarded("db ping", None))
+        .await;
+    assert_eq!(refused.exit_code, -1, "{refused:?}");
+    assert_eq!(
+        error_of(&refused),
+        format!("Could not connect to the MongoDB server at 127.0.0.1:{}, so \"db ping\" did not run: MongoDB refused the login \"agent\" (Authentication failed.). Check DATABASE_USERNAME/DATABASE_PASSWORD, and ONEUPTIME_AI_DATABASE_NAME if the user is defined in a database other than admin.", mongo.port)
+    );
+    assert_eq!(
+        mongo.named("ping").len(),
+        1,
+        "nothing ran after the refused login"
+    );
+
+    let probe = executor.probe_posture(&mongo.env(MONGO_PASSWORD)).await;
+    assert!(probe.reachable, "{probe:?}");
+    assert_eq!(probe.tool_version.as_deref(), Some("MongoDB 8.0.3"));
+    let detail = |name: &str| {
+        probe
+            .details
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, v)| v.clone())
+    };
+    assert_eq!(detail("replicaSet"), Some(Val::Str("rs0".into())));
+    assert_eq!(detail("writablePrimary"), Some(Val::Bool(true)));
+    assert_eq!(detail("databaseEngine"), Some(Val::Str("mongodb".into())));
+    Ok(())
+}
+
+#[tokio::test]
+async fn mongodb_reads_leave_the_agent_out_and_print_command_shapes() -> TestResult {
+    let mongo = fake_mongo().await?;
+    let env = mongo.env(MONGO_PASSWORD);
+    let executor = DatabaseExecutor::new();
+    let sessions = executor
+        .execute(
+            &env,
+            &guarded(
+                "db sessions --state active --user app --database shop",
+                None,
+            ),
+        )
+        .await;
+    assert!(sessions.success, "{sessions:?}");
+    let aggregate = mongo.named("aggregate");
+    let pipeline = aggregate
+        .first()
+        .map(|command| command.at("pipeline"))
+        .ok_or("no $currentOp")?;
+    let stages = pipeline.as_array().unwrap_or_default();
+    assert_eq!(
+        super::value::js_json(&stages[1], None),
+        r#"{"$match":{"active":true,"effectiveUsers.user":"app","$expr":{"$eq":[{"$arrayElemAt":[{"$split":[{"$ifNull":["$ns",""]},"."]},0]},{"$literal":"shop"}]},"appName":{"$ne":"oneuptime-database-ai-agent"}}}"#
+    );
+    assert!(
+        sessions
+            .stdout
+            .starts_with("OPID   ACTIVE   SECS   OP      NS           CLIENT"),
+        "{}",
+        sessions.stdout
+    );
+    assert!(
+        sessions
+            .stdout
+            .contains(r#"{"find":"cards","filter":{"number":"?"},"$db":"shop"}"#),
+        "{}",
+        sessions.stdout
+    );
+    assert!(!sessions.stdout.contains("4111111111111111"));
+
+    for (command, expected) in [
+        ("db version", "version:           8.0.3"),
+        ("db connections", "current:   5"),
+        ("db database-sizes", "shop       1.0 GiB"),
+        ("db table-sizes --database shop", "Largest collections in shop:\nCOLLECTION   TOTAL     STORAGE   INDEXES   DATA        DOCUMENTS\norders       3.0 MiB   2.0 MiB   1.0 MiB   976.6 KiB   1234"),
+        ("db info connections", "connections:\n{\n  \"current\": 5,"),
+        ("db info", "Left out of the overview for size: metrics. db info SECTION prints one of them."),
+        ("db replication", "mongo-1:27017   SECONDARY"),
+        ("db memory", "WiredTiger cache:\nmaximum bytes configured: 536870912"),
+        ("db settings maxIncomingConnections", "name:  maxIncomingConnections\nvalue: 65536"),
+    ] {
+        let outcome = executor.execute(&env, &guarded(command, None)).await;
+        assert!(outcome.success, "{command}: {outcome:?}");
+        assert!(outcome.stdout.contains(expected), "{command}: {}", outcome.stdout);
+    }
+    // getParameter's credential settings are never shown, nor a generic option read as one.
+    let every = executor.execute(&env, &guarded("db settings", None)).await;
+    assert!(
+        !every.stdout.contains("ldapQueryPassword") && !every.stdout.contains("hunter2"),
+        "{}",
+        every.stdout
+    );
+    assert!(every.stdout.contains("logLevel"), "{}", every.stdout);
+    let missing = executor
+        .execute(&env, &guarded("db settings noSuchParameter", None))
+        .await;
+    assert_eq!(
+        error_of(&missing),
+        "MongoDB has no parameter named \"noSuchParameter\" (db settings with no name prints every one)."
+    );
+    assert!(
+        every
+            .stdout
+            .ends_with("1 credential parameter(s) are not shown."),
+        "{}",
+        every.stdout
+    );
+    let option = executor
+        .execute(&env, &guarded("db settings maxTimeMS", None))
+        .await;
+    assert_eq!(
+        error_of(&option),
+        "\"maxTimeMS\" is an option of every MongoDB command, not a server parameter."
+    );
+    // Every listing carried a server-side time limit below the job's budget.
+    let limited = mongo.named("serverStatus");
+    assert!(limited
+        .iter()
+        .all(|command| super::value::to_number(&command.at("maxTimeMS"))
+            .is_some_and(|ms| ms <= 19_000.0)));
+    Ok(())
+}
+
+#[tokio::test]
+async fn mongodb_cancel_query_kills_only_a_running_client_operation() -> TestResult {
+    let mongo = fake_mongo().await?;
+    let env = mongo.env(MONGO_PASSWORD);
+    let executor = fast(DatabaseExecutor::new());
+    for (command, said) in [
+        ("db cancel-query 77", "Refused by the Database AI agent: operation 77 belongs to the Database AI agent's own connection (session:77); it never kills its own operations."),
+        ("db cancel-query 5", "Refused by the Database AI agent: operation 5 is an internal MongoDB operation (TTLMonitor), not a client's: db cancel-query only kills client operations."),
+        ("db cancel-query 6", "Operation 6 is not running (its connection is idle): there is nothing to cancel, so nothing was changed."),
+        ("db cancel-query 9", "MongoDB has no operation 9 (it may have finished already). Run db sessions to see the current ones; nothing was changed."),
+    ] {
+        let outcome = executor.execute(&env, &guarded(command, None)).await;
+        assert_eq!(outcome.exit_code, -1, "{command}: {outcome:?}");
+        assert_eq!(error_of(&outcome), said, "{command}");
+    }
+    assert!(mongo.named("killOp").is_empty(), "nothing was killed");
+    let cancelled = executor
+        .execute(&env, &guarded("db cancel-query 4242", None))
+        .await;
+    assert!(cancelled.success, "{cancelled:?}");
+    let kills = mongo.named("killOp");
+    assert_eq!(kills.len(), 1);
+    assert_eq!(kills[0].at("op"), Val::Num(4242.0));
+    assert!(
+        cancelled
+            .stdout
+            .starts_with("Asked MongoDB to kill operation 4242 (killOp)."),
+        "{}",
+        cancelled.stdout
+    );
+    assert!(
+        cancelled
+            .stdout
+            .contains(r#"command:      {"find":"cards","filter":{"number":"?"},"$db":"shop"}"#),
+        "{}",
+        cancelled.stdout
+    );
+    // MongoDB has no session to end in the catalog: refused before anything connects.
+    let before = mongo.commands.lock().len();
+    let terminate = executor
+        .execute(&env, &guarded("db terminate-session 4242", None))
+        .await;
+    assert!(
+        error_of(&terminate).starts_with(
+            "Refused by the Database AI agent: db terminate-session is not available on MongoDB"
+        ),
+        "{terminate:?}"
+    );
+    assert_eq!(mongo.commands.lock().len(), before);
     Ok(())
 }

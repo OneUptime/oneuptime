@@ -261,14 +261,20 @@ pub struct ResidencyViolation {
     pub region: String,
 }
 
-/// `PERSONAL_DATA_CATEGORIES`.
-const PERSONAL_DATA_CATEGORIES: [&str; 5] = [
+/// `PERSONAL_DATA_CATEGORIES`: what is about a person, in the sense GDPR, CCPA, LGPD and DPDP
+/// use - secrets and business documents are about nobody.
+pub const PERSONAL_DATA_CATEGORIES: [&str; 5] = [
     "Contact and identity",
     "Government ID",
     "Financial",
     "Health",
     "Special category",
 ];
+
+/// `isPersonalDataCategory`: a category of data about people.
+pub fn is_personal_data_category(category: &str) -> bool {
+    PERSONAL_DATA_CATEGORIES.contains(&category)
+}
 
 /// `getSubjectCountries`: the countries whose people's data the data types say a store holds.
 pub fn subject_countries(data_type_ids: &[String]) -> Vec<String> {

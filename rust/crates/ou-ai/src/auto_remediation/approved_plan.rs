@@ -42,6 +42,18 @@ enum Step {
 
 /// Runs the plan of the approved fix `id`. Run once: a plan that already started is left alone.
 pub async fn run_approved_plan(services: &RemediationServices, id: Uuid) {
+    // A fix of changes through MCP servers has its changes made instead (#14877).
+    let kind: Result<Option<Option<String>>, sqlx::Error> = sqlx::query_scalar(
+        r#"SELECT "suggestionType" FROM "AutoRemediationSuggestion" WHERE "_id" = $1"#,
+    )
+    .bind(id)
+    .fetch_optional(&services.pool)
+    .await;
+    if matches!(&kind, Ok(Some(Some(kind))) if kind.as_str() == SuggestionType::McpToolCalls.as_str())
+    {
+        super::mcp_changes::make_approved_changes(services, id).await;
+        return;
+    }
     if let Err(error) = run(services, id).await {
         tracing::error!(
             suggestion_id = %id,
