@@ -154,9 +154,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         answer: "Data Security is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/data-security-actions/run",
-            "POST /api/data-security-ai-proposal/:id/approve",
-            "POST /api/data-security-ai-proposal/:id/dismiss",
-            "POST /api/data-security-ai-proposal/:id/undo",
             "POST /api/data-security-custom-data-type/draft-with-ai",
             "POST /api/data-security-issue-group/:id/fix",
             "POST /api/data-security-issue-group/:id/fix-plan",
