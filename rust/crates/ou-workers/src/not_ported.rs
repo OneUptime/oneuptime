@@ -254,6 +254,11 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Has EvaluateDetectionRules's gaps: the records its alerts and incidents name and AI triage.",
     ),
     partial(
+        "SecurityAutomaticResponse:Decide",
+        14511,
+        "Stops the project's policies at its hourly limit and says so on the case, but does not page its security owners: Node raised an alert and paged each of them directly through their own rules, which this server does not do yet.",
+    ),
+    partial(
         "SecurityBlocklist:ReconcileProject",
         14511,
         "Applies blocks on Cloudflare only; Node also applied and removed them on AWS WAF, Azure WAF, Cloud Armor, Defender, CrowdStrike and CrowdSec.",

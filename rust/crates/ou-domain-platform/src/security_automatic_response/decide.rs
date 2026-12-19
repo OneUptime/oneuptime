@@ -62,7 +62,7 @@ use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
 use ou_db_pg::{find_table, InteractionProps, PgRow};
-use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
+use ou_markdown::MarkdownText;
 use ou_security::log_parsers::client_address_trust::{
     is_vouched_proxy, read_client_address_trust, read_forwarded_by, ClientAddressTrust,
     TrustedProxies, MAX_FORWARDED_BY,
@@ -1001,7 +1001,6 @@ pub async fn read_limit(pool: &PgPool, project_id: Uuid) -> Result<i64, String> 
 async fn page_at_limit(
     deps: &ExecutorDeps,
     job: &DecideJob,
-    policy_name: &str,
     limit: i64,
     now: DateTime<Utc>,
 ) -> Result<bool, String> {
@@ -1010,41 +1009,7 @@ async fn page_at_limit(
     }
     let count = describe_block_count(limit);
     let title = format!("Automatic response stopped at its limit of {count} an hour");
-    let first = md(
-        &[
-            "Your automatic response policies reached your project's limit of ",
-            " an hour, so they stopped blocking. An attack this large needs a person.",
-        ],
-        &[MarkdownArg::Text(&count)],
-    );
-    let address = FeedMarkdown::code(&job.address);
-    let second = md(
-        &[
-            "The ",
-            " policy did not act on ",
-            ". Open Security Events -> Playbooks -> Automatic Response to see what the policies did, or to change the limit under More settings, and the case to block addresses by hand.",
-        ],
-        &[MarkdownArg::Text(policy_name), MarkdownArg::Markdown(&address)],
-    );
-    let description = FeedMarkdown::join(
-        &[
-            MarkdownArg::Markdown(&first),
-            MarkdownArg::Markdown(&second),
-        ],
-        "\n\n",
-    );
-    Ok(owners::page(
-        &deps.service,
-        &deps.pool,
-        job.project_id,
-        &title,
-        description.as_str(),
-    )
-    .await)
-}
-
-fn md(literals: &[&str], values: &[MarkdownArg<'_>]) -> MarkdownText {
-    FeedMarkdown::template(literals, values)
+    Ok(owners::page(&deps.service, job.project_id, &title).await)
 }
 
 /// One line on the case's timeline, as OneUptime. Never fails.
@@ -1393,7 +1358,7 @@ async fn decide_locked(with: &DecideDeps<'_>, job: &DecideJob) -> Result<Option<
         let was_paged = if is_trial_run {
             false
         } else {
-            page_at_limit(deps, job, &deciding.policy_name, limit, now).await?
+            page_at_limit(deps, job, limit, now).await?
         };
         let detail = describe_limit(limit, is_trial_run);
         let action_id = deciding
