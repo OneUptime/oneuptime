@@ -29,6 +29,10 @@ pub mod exception_text;
 pub mod exceptions;
 pub mod lane_look;
 pub mod latency;
+pub mod llm_bad_answers;
+pub mod llm_calls;
+pub mod llm_costs;
+pub mod llm_tool_loops;
 pub mod log_insight;
 pub mod log_pattern;
 pub mod logs;
@@ -81,6 +85,12 @@ pub const LOG_NOISY_PATTERN: &str = "LogNoisyPattern";
 pub const TRACE_LATENCY_REGRESSION: &str = "TraceLatencyRegression";
 /// `AIInsightType.DeployRegression`.
 pub const DEPLOY_REGRESSION: &str = "DeployRegression";
+/// `AIInsightType.LlmBadAnswerSpike`.
+pub const LLM_BAD_ANSWER_SPIKE: &str = "LlmBadAnswerSpike";
+/// `AIInsightType.LlmToolLoop`.
+pub const LLM_TOOL_LOOP: &str = "LlmToolLoop";
+/// `AIInsightType.LlmCostRegression`.
+pub const LLM_COST_REGRESSION: &str = "LlmCostRegression";
 /// `AIInsightType.MetricDrift`.
 pub const METRIC_DRIFT: &str = "MetricDrift";
 /// `AIInsightType.DataDrift`.
@@ -95,12 +105,15 @@ pub const METRIC_MISSING_METRICS: &str = "MetricMissingMetrics";
 pub const METRIC_MISSING_REQUEST_METRICS: &str = "MetricMissingRequestMetrics";
 
 /// The insight types whose detectors run on this server.
-pub const PORTED_INSIGHT_TYPES: [&str; 19] = [
+pub const PORTED_INSIGHT_TYPES: [&str; 22] = [
     NEW_EXCEPTION,
     EXCEPTION_SPIKE,
     TRACE_LATENCY_REGRESSION,
     ERROR_LOG_SPIKE,
     DEPLOY_REGRESSION,
+    LLM_BAD_ANSWER_SPIKE,
+    LLM_TOOL_LOOP,
+    LLM_COST_REGRESSION,
     METRIC_DRIFT,
     DATA_DRIFT,
     EXCEPTION_MISSING_STACK_TRACE,
@@ -120,10 +133,7 @@ pub const PORTED_INSIGHT_TYPES: [&str; 19] = [
 /// Node's detectors that do not run on this server, by the insight type each files: AI
 /// Insights' own (`Detectors/Index.ts` `getAllDetectors`) and the telemetry lanes'
 /// (`getTelemetryAiDetectors`).
-pub const NOT_PORTED_INSIGHT_TYPES: [&str; 7] = [
-    "LlmBadAnswerSpike",
-    "LlmToolLoop",
-    "LlmCostRegression",
+pub const NOT_PORTED_INSIGHT_TYPES: [&str; 4] = [
     "RumFrustrationSpike",
     "RumWebVitalsRegression",
     "ProductFunnelDrop",
@@ -266,8 +276,9 @@ pub(crate) fn clickhouse_time(at: DateTime<Utc>) -> String {
     ou_db_ch::format_clickhouse_datetime64(at)
 }
 
-/// JavaScript's `toFixed`: `digits` decimals.
+/// JavaScript's `toFixed`: `digits` decimals, an exact half of the last one away from zero
+/// (where Rust's formatting breaks it to even).
 pub(crate) fn to_fixed(value: f64, digits: usize) -> String {
     let value = if value.is_finite() { value } else { 0.0 };
-    format!("{value:.digits$}")
+    crate::production_review::composer::text::to_fixed(value, digits)
 }
