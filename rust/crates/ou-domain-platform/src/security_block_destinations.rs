@@ -118,7 +118,9 @@ pub struct Destination {
 fn is_address_or_range(value: &str, family: Option<AddressFamily>) -> bool {
     read_value(value)
         .and_then(|read| read.block)
-        .is_some_and(|block| block.prefix_length > 0 && family.is_none_or(|family| block.family == family))
+        .is_some_and(|block| {
+            block.prefix_length > 0 && family.is_none_or(|family| block.family == family)
+        })
 }
 
 /// Why Cloudflare's IP lists cannot hold a value (`getCloudflareListValueProblem`).
@@ -152,9 +154,11 @@ fn cloudflare_action_status(status: Option<&Value>, action: Action) -> Option<(b
     if !checked {
         return None;
     }
-    let entry = status.get("actions")?.as_array()?.iter().find(|entry| {
-        entry.get("action").and_then(Value::as_str) == Some(action.as_str())
-    })?;
+    let entry = status
+        .get("actions")?
+        .as_array()?
+        .iter()
+        .find(|entry| entry.get("action").and_then(Value::as_str) == Some(action.as_str()))?;
     let is_in_place = entry.get("isInPlace") == Some(&Value::Bool(true));
     let uses_access_rules = entry
         .get("choice")
@@ -178,7 +182,10 @@ impl Destination {
     /// Whether it can hold a block of `value`, of this kind, with this action
     /// (`supports(...).isSupported`).
     pub fn supports(&self, indicator_type: IndicatorType, action: Action, value: &str) -> bool {
-        let is_address = matches!(indicator_type, IndicatorType::IpAddress | IndicatorType::IpRange);
+        let is_address = matches!(
+            indicator_type,
+            IndicatorType::IpAddress | IndicatorType::IpRange
+        );
         match &self.holds {
             Holds::Cloudflare { status } => {
                 if !is_address && indicator_type != IndicatorType::Asn {
@@ -233,7 +240,10 @@ impl Destination {
             }
             Holds::CrowdStrike => {
                 action != Action::Challenge
-                    && matches!(indicator_type, IndicatorType::FileSha256 | IndicatorType::FileMd5)
+                    && matches!(
+                        indicator_type,
+                        IndicatorType::FileSha256 | IndicatorType::FileMd5
+                    )
             }
             Holds::CrowdSec => {
                 let is_network = indicator_type == IndicatorType::Asn;
@@ -427,7 +437,14 @@ fn query(pairs: &[(&str, Value)]) -> Map<String, Value> {
         .collect()
 }
 
-const CONNECTION_SELECT: [&str; 6] = ["_id", "name", "provider", "config", "secrets", "blockingSettings"];
+const CONNECTION_SELECT: [&str; 6] = [
+    "_id",
+    "name",
+    "provider",
+    "config",
+    "secrets",
+    "blockingSettings",
+];
 
 async fn connections(
     service: &PgService,
@@ -485,7 +502,10 @@ async fn cloudflare(service: &PgService, project_id: Uuid) -> Result<Vec<Destina
                 enforces_on_every_machine: false,
                 quarantines_files: false,
                 holds: Holds::Cloudflare {
-                    status: row.get("blockingStatus").cloned().filter(|status| !status.is_null()),
+                    status: row
+                        .get("blockingStatus")
+                        .cloned()
+                        .filter(|status| !status.is_null()),
                 },
             })
         })
@@ -563,7 +583,8 @@ async fn cloud_wafs(
         let Some(row_id) = id(row, "_id") else {
             continue;
         };
-        let has_connection = id(row, "cloudConnectionId").is_some_and(|id| connections.contains(&id));
+        let has_connection =
+            id(row, "cloudConnectionId").is_some_and(|id| connections.contains(&id));
         let waf_id = text(row, "wafId").unwrap_or_default();
         let kind = waf_kind(Some(cloud_provider), Some(&waf_id));
         let (provider, name, holds, can_challenge) = match (kind, cloud_provider) {
@@ -666,7 +687,12 @@ async fn endpoints(
             true,
             Holds::MicrosoftDefender,
         ),
-        _ => ("crowdstrike-falcon", "CrowdStrike Falcon", false, Holds::CrowdStrike),
+        _ => (
+            "crowdstrike-falcon",
+            "CrowdStrike Falcon",
+            false,
+            Holds::CrowdStrike,
+        ),
     };
     let on: Vec<PgRow> = connections(service, project_id, connector)
         .await?
@@ -705,17 +731,28 @@ fn crowdsec_lapi(row: &PgRow) -> Result<bool, String> {
     let certificate = setting(secrets.as_ref(), "clientCertificate");
     let key = setting(secrets.as_ref(), "clientKey");
     let has_certificate = !certificate.is_empty() || !key.is_empty();
-    if lapi_url.is_empty() && machine_id.is_empty() && password.is_empty() && !has_certificate && ca.is_empty() {
+    if lapi_url.is_empty()
+        && machine_id.is_empty()
+        && password.is_empty()
+        && !has_certificate
+        && ca.is_empty()
+    {
         if is_blocking_turned_on(config) {
             return Err("To block addresses with CrowdSec, give its Local API URL, and a machine with its password or a client certificate with its key.".to_string());
         }
         return Ok(false);
     }
     if lapi_url.is_empty() {
-        return Err("CrowdSec's Local API needs its URL beside the machine OneUptime signs in as.".to_string());
+        return Err(
+            "CrowdSec's Local API needs its URL beside the machine OneUptime signs in as."
+                .to_string(),
+        );
     }
     if !password.is_empty() && has_certificate {
-        return Err("A machine signs in with its password or with a client certificate, not both.".to_string());
+        return Err(
+            "A machine signs in with its password or with a client certificate, not both."
+                .to_string(),
+        );
     }
     // A TLS machine is named by its certificate.
     if !certificate.is_empty() && !key.is_empty() {
@@ -837,14 +874,36 @@ mod tests {
 
     #[test]
     fn each_kind_of_destination_holds_what_its_product_holds() {
-        assert_eq!(blocks(&destination(Provider::AwsWaf, Holds::AwsWaf, true)), ["IpAddress", "IpRange"]);
         assert_eq!(
-            blocks(&destination(Provider::MicrosoftDefender, Holds::MicrosoftDefender, false)),
-            ["IpAddress", "Domain", "Url", "FileSha256", "FileSha1", "FileMd5"]
+            blocks(&destination(Provider::AwsWaf, Holds::AwsWaf, true)),
+            ["IpAddress", "IpRange"]
         );
-        assert!(destination(Provider::MicrosoftDefender, Holds::MicrosoftDefender, false).holder().quarantines_files);
         assert_eq!(
-            blocks(&destination(Provider::CrowdStrike, Holds::CrowdStrike, false)),
+            blocks(&destination(
+                Provider::MicrosoftDefender,
+                Holds::MicrosoftDefender,
+                false
+            )),
+            [
+                "IpAddress",
+                "Domain",
+                "Url",
+                "FileSha256",
+                "FileSha1",
+                "FileMd5"
+            ]
+        );
+        assert!(
+            destination(Provider::MicrosoftDefender, Holds::MicrosoftDefender, false)
+                .holder()
+                .quarantines_files
+        );
+        assert_eq!(
+            blocks(&destination(
+                Provider::CrowdStrike,
+                Holds::CrowdStrike,
+                false
+            )),
             ["FileSha256", "FileMd5"]
         );
         assert_eq!(
@@ -852,23 +911,49 @@ mod tests {
             ["IpAddress", "IpRange", "Asn"]
         );
         // A feed of IPv6 holds none of the IPv4 samples.
-        let v6 = destination(Provider::Feed, Holds::Feed { family: Some("IPv6".to_string()) }, false);
+        let v6 = destination(
+            Provider::Feed,
+            Holds::Feed {
+                family: Some("IPv6".to_string()),
+            },
+            false,
+        );
         assert!(blocks(&v6).is_empty());
         assert!(v6.supports(IndicatorType::IpAddress, Action::Block, "2001:db8::1"));
         assert!(!v6.supports(IndicatorType::IpAddress, Action::Challenge, "2001:db8::1"));
         // An Application Gateway matches IPv4 only.
-        let gateway = destination(Provider::AzureWaf, Holds::AzureWaf { ipv4_only: true }, false);
+        let gateway = destination(
+            Provider::AzureWaf,
+            Holds::AzureWaf { ipv4_only: true },
+            false,
+        );
         assert!(gateway.supports(IndicatorType::IpAddress, Action::Block, "198.51.100.7"));
         assert!(!gateway.supports(IndicatorType::IpAddress, Action::Block, "2001:db8::1"));
         assert!(!gateway.supports(IndicatorType::IpAddress, Action::Challenge, "198.51.100.7"));
         // CrowdSec challenges only when its bouncers show a captcha.
-        assert!(!destination(Provider::CrowdSec, Holds::CrowdSec, false).supports(IndicatorType::IpAddress, Action::Challenge, "198.51.100.7"));
-        assert!(destination(Provider::CrowdSec, Holds::CrowdSec, true).supports(IndicatorType::IpAddress, Action::Challenge, "198.51.100.7"));
+        assert!(
+            !destination(Provider::CrowdSec, Holds::CrowdSec, false).supports(
+                IndicatorType::IpAddress,
+                Action::Challenge,
+                "198.51.100.7"
+            )
+        );
+        assert!(
+            destination(Provider::CrowdSec, Holds::CrowdSec, true).supports(
+                IndicatorType::IpAddress,
+                Action::Challenge,
+                "198.51.100.7"
+            )
+        );
     }
 
     #[test]
     fn cloudflare_holds_what_its_set_up_mechanism_holds() {
-        let unset = destination(Provider::Cloudflare, Holds::Cloudflare { status: None }, true);
+        let unset = destination(
+            Provider::Cloudflare,
+            Holds::Cloudflare { status: None },
+            true,
+        );
         assert!(blocks(&unset).is_empty());
         let lists = destination(
             Provider::Cloudflare,
@@ -913,7 +998,10 @@ mod tests {
             web_acl_name("arn:aws:wafv2:us-east-1:123456789012:regional/webacl/prod-alb/a1b2"),
             Some("prod-alb".to_string())
         );
-        assert_eq!(web_acl_name("arn:aws:wafv2:us-east-1:123456789012:regional/ipset/x/y"), None);
+        assert_eq!(
+            web_acl_name("arn:aws:wafv2:us-east-1:123456789012:regional/ipset/x/y"),
+            None
+        );
         assert_eq!(
             last_segment("projects/acme-prod/global/securityPolicies/edge"),
             Some("edge".to_string())

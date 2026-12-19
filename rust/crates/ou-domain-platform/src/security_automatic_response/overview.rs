@@ -71,17 +71,32 @@ fn ready_description(kind: &str) -> &'static str {
 pub fn library_rules(kind: &str) -> &'static [(&'static str, &'static str)] {
     match kind {
         "Scanners" => &[
-            ("cfdf6ad4-7138-4201-8a1c-6bf962335cee", "SQL injection attempts"),
-            ("68d61e5d-79d2-4f41-8c1b-c017f6d0bd52", "Path traversal attempts"),
-            ("866b7566-304e-442b-b1ad-ca08264af493", "Log4Shell exploit attempt"),
-            ("37aac329-ce8b-4ced-9255-4ae49d564451", "Scanning for sensitive files"),
+            (
+                "cfdf6ad4-7138-4201-8a1c-6bf962335cee",
+                "SQL injection attempts",
+            ),
+            (
+                "68d61e5d-79d2-4f41-8c1b-c017f6d0bd52",
+                "Path traversal attempts",
+            ),
+            (
+                "866b7566-304e-442b-b1ad-ca08264af493",
+                "Log4Shell exploit attempt",
+            ),
+            (
+                "37aac329-ce8b-4ced-9255-4ae49d564451",
+                "Scanning for sensitive files",
+            ),
             (
                 "00146e5e-0b2d-4e09-ad97-91f6f54715fc",
                 "Many Cloudflare managed rule hits from one address",
             ),
         ],
         "PasswordGuessing" => &[
-            ("acf2a37e-301a-46de-87c7-d4343f3a8445", "Brute force from one IP address"),
+            (
+                "acf2a37e-301a-46de-87c7-d4343f3a8445",
+                "Brute force from one IP address",
+            ),
             ("c6b500e1-8b3c-4be3-b303-ef90a0355345", "Password spraying"),
             (
                 "1e112332-583d-4fd9-b688-9b5d715d5896",
@@ -214,7 +229,11 @@ fn percentile(sorted: &[i64], at: usize) -> Option<i64> {
 
 /// The 50th and 95th percentiles of some times to block (`getTimeToBlockStats`).
 fn time_to_block_stats(seconds: &[i64]) -> Value {
-    let mut sorted: Vec<i64> = seconds.iter().copied().filter(|value| *value >= 0).collect();
+    let mut sorted: Vec<i64> = seconds
+        .iter()
+        .copied()
+        .filter(|value| *value >= 0)
+        .collect();
     sorted.sort_unstable();
     json!({
         "count": sorted.len(),
@@ -225,7 +244,11 @@ fn time_to_block_stats(seconds: &[i64]) -> Value {
 
 /// Time to block over the `days` days to `now`, and day by day: each block that took hold counts
 /// on the day it took hold (`summarizeTimeToBlock`).
-pub fn summarize_time_to_block(rows: &[(DateTime<Utc>, i64)], now: DateTime<Utc>, days: i64) -> Value {
+pub fn summarize_time_to_block(
+    rows: &[(DateTime<Utc>, i64)],
+    now: DateTime<Utc>,
+    days: i64,
+) -> Value {
     let today = now.date_naive().and_time(NaiveTime::MIN).and_utc();
     let first_day = today - Duration::days(days.max(1) - 1);
     let mut by_day: HashMap<String, Vec<i64>> = HashMap::new();
@@ -244,7 +267,8 @@ pub fn summarize_time_to_block(rows: &[(DateTime<Utc>, i64)], now: DateTime<Utc>
     let mut day = first_day;
     while day <= today {
         let name = day.format("%Y-%m-%d").to_string();
-        let mut stats = time_to_block_stats(by_day.get(&name).map(Vec::as_slice).unwrap_or_default());
+        let mut stats =
+            time_to_block_stats(by_day.get(&name).map(Vec::as_slice).unwrap_or_default());
         if let Some(object) = stats.as_object_mut() {
             object.insert("day".to_string(), json!(name));
         }
@@ -266,7 +290,11 @@ pub fn describe_destinations(destinations: &[Destination]) -> Vec<Value> {
     destinations
         .iter()
         .filter(|destination| {
-            is_for_destination(destination.enforces_on_every_machine, Some("IpAddress"), Some("Edge"))
+            is_for_destination(
+                destination.enforces_on_every_machine,
+                Some("IpAddress"),
+                Some("Edge"),
+            )
         })
         .map(|destination| {
             json!({
@@ -303,7 +331,9 @@ fn trial_summary_json(summary: &TrialSummary) -> Value {
 
 /// A time as the page reads it: ISO 8601 with milliseconds.
 fn iso(at: Option<DateTime<Utc>>) -> Value {
-    at.map_or(Value::Null, |at| json!(at.to_rfc3339_opts(SecondsFormat::Millis, true)))
+    at.map_or(Value::Null, |at| {
+        json!(at.to_rfc3339_opts(SecondsFormat::Millis, true))
+    })
 }
 
 /// Makes the ready policies the project has not got, Off; one made by another reader at the same
@@ -414,7 +444,10 @@ async fn read_policies(pool: &PgPool, project_id: Uuid) -> Result<Vec<PolicyRow>
 }
 
 /// The project's detection rules, as a policy's rules read them.
-async fn read_project_rules(pool: &PgPool, project_id: Uuid) -> Result<Vec<ProjectRule>, sqlx::Error> {
+async fn read_project_rules(
+    pool: &PgPool,
+    project_id: Uuid,
+) -> Result<Vec<ProjectRule>, sqlx::Error> {
     let rows = sqlx::query(
         r#"SELECT "_id", "name", "sigmaRuleYaml", "isEnabled", "isRealTime" FROM "DetectionRule"
            WHERE "projectId" = $1 AND "deletedAt" IS NULL
@@ -439,7 +472,11 @@ async fn read_project_rules(pool: &PgPool, project_id: Uuid) -> Result<Vec<Proje
 }
 
 /// Time to block of the policy's blocks that took hold in the last 30 days.
-async fn read_time_to_block(pool: &PgPool, policy_id: Uuid, now: DateTime<Utc>) -> Result<Value, sqlx::Error> {
+async fn read_time_to_block(
+    pool: &PgPool,
+    policy_id: Uuid,
+    now: DateTime<Utc>,
+) -> Result<Value, sqlx::Error> {
     let rows: Vec<(DateTime<Utc>, i32)> = sqlx::query_as(
         r#"SELECT "appliedAt", "timeToBlockInSeconds" FROM "SecurityAutomaticResponseAction"
            WHERE "securityAutomaticResponsePolicyId" = $1 AND "isTrialRun" = FALSE
@@ -460,11 +497,21 @@ async fn read_time_to_block(pool: &PgPool, policy_id: Uuid, now: DateTime<Utc>) 
 }
 
 /// What the policy did in the last 7 days, on: blocks made, and addresses a guardrail spared.
-async fn read_last_week(pool: &PgPool, policy_id: Uuid, now: DateTime<Utc>) -> Result<Value, sqlx::Error> {
+async fn read_last_week(
+    pool: &PgPool,
+    policy_id: Uuid,
+    now: DateTime<Utc>,
+) -> Result<Value, sqlx::Error> {
     let since = now - Duration::days(7);
     let mut counts = [0_i64; 2];
-    for (count, outcomes) in counts.iter_mut().zip([&ACTED_OUTCOMES[..], &SPARED_OUTCOMES[..]]) {
-        let outcomes: Vec<String> = outcomes.iter().map(|outcome| (*outcome).to_string()).collect();
+    for (count, outcomes) in counts
+        .iter_mut()
+        .zip([&ACTED_OUTCOMES[..], &SPARED_OUTCOMES[..]])
+    {
+        let outcomes: Vec<String> = outcomes
+            .iter()
+            .map(|outcome| (*outcome).to_string())
+            .collect();
         *count = sqlx::query_scalar(
             r#"SELECT COUNT(*) FROM "SecurityAutomaticResponseAction"
                WHERE "securityAutomaticResponsePolicyId" = $1 AND "isTrialRun" = FALSE
@@ -531,24 +578,37 @@ async fn read_policy(
 }
 
 /// The page, read (`SecurityAutomaticResponseOverview.read`).
-async fn read_overview(state: &PlatformDomainState, pool: &PgPool, project_id: Uuid) -> Result<Value, String> {
+async fn read_overview(
+    state: &PlatformDomainState,
+    pool: &PgPool,
+    project_id: Uuid,
+) -> Result<Value, String> {
     let now = Utc::now();
     ensure_ready_policies(pool, project_id).await;
-    let policies = read_policies(pool, project_id).await.map_err(|error| error.to_string())?;
+    let policies = read_policies(pool, project_id)
+        .await
+        .map_err(|error| error.to_string())?;
     let rules = if policies
         .iter()
         .any(|policy| !library_rules(policy.kind.as_deref().unwrap_or_default()).is_empty())
     {
-        read_project_rules(pool, project_id).await.map_err(|error| error.to_string())?
+        read_project_rules(pool, project_id)
+            .await
+            .map_err(|error| error.to_string())?
     } else {
         Vec::new()
     };
     let mut policies_json: Vec<Value> = Vec::new();
     for policy in &policies {
-        policies_json.push(read_policy(pool, policy, &rules, now).await.map_err(|error| error.to_string())?);
+        policies_json.push(
+            read_policy(pool, policy, &rules, now)
+                .await
+                .map_err(|error| error.to_string())?,
+        );
     }
     let found = find_for_project(&dashboard_pg_service(pool, state), project_id).await;
-    let blocks_this_hour = count_blocks_this_hour(pool, project_id, Uuid::nil(), false, now).await?;
+    let blocks_this_hour =
+        count_blocks_this_hour(pool, project_id, Uuid::nil(), false, now).await?;
     let max_blocks_per_hour = read_limit(pool, project_id).await?;
     let paged_this_hour = was_paged_this_hour(pool, project_id, now).await?;
     Ok(json!({
@@ -627,9 +687,15 @@ mod tests {
         assert_eq!(trial_days_left(&running, now), 5);
         assert_eq!(trial_days_left(&running, at(25, 11)), 1);
         assert_eq!(trial_state(&running, at(25, 12)), "Finished");
-        let stopped = TrialShape { mode: Some("Off".to_string()), ..running.clone() };
+        let stopped = TrialShape {
+            mode: Some("Off".to_string()),
+            ..running.clone()
+        };
         assert_eq!(trial_state(&stopped, now), "Stopped");
-        let skipped = TrialShape { mode: Some("On".to_string()), ..running.clone() };
+        let skipped = TrialShape {
+            mode: Some("On".to_string()),
+            ..running.clone()
+        };
         assert_eq!(trial_state(&skipped, now), "Skipped");
         assert_eq!(trial_state(&TrialShape::default(), now), "NotStarted");
         assert_eq!(trial_days_left(&TrialShape::default(), now), 0);
@@ -639,7 +705,12 @@ mod tests {
     fn time_to_block_is_read_day_by_day_at_its_percentiles() {
         let now = at(20, 12);
         let summary = summarize_time_to_block(
-            &[(at(19, 1), 40), (at(19, 2), 10), (at(20, 3), 30), (at(1, 3), 99)],
+            &[
+                (at(19, 1), 40),
+                (at(19, 2), 10),
+                (at(20, 3), 30),
+                (at(1, 3), 99),
+            ],
             now,
             3,
         );
@@ -662,7 +733,9 @@ mod tests {
             ProjectRule {
                 id: "a".to_string(),
                 name: Some("Our SQLi rule".to_string()),
-                sigma_rule_yaml: Some("title: x\nid: cfdf6ad4-7138-4201-8a1c-6bf962335cee\n".to_string()),
+                sigma_rule_yaml: Some(
+                    "title: x\nid: cfdf6ad4-7138-4201-8a1c-6bf962335cee\n".to_string(),
+                ),
                 is_enabled: Some(true),
                 is_real_time: Some(true),
             },

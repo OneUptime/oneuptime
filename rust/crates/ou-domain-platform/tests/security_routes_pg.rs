@@ -1365,7 +1365,13 @@ async fn the_blocklist_page_is_told_where_the_blocklist_is_enforced_and_what_eac
         .collect();
     assert_eq!(
         names,
-        ["Cloudflare", "AWS WAF (prod-alb)", "Edge firewall", "Microsoft Defender", "CrowdStrike Falcon"]
+        [
+            "Cloudflare",
+            "AWS WAF (prod-alb)",
+            "Edge firewall",
+            "Microsoft Defender",
+            "CrowdStrike Falcon"
+        ]
     );
     assert_eq!(
         destinations[0],
@@ -1399,7 +1405,12 @@ async fn the_blocklist_page_is_told_where_the_blocklist_is_enforced_and_what_eac
 
     // One who may not read the blocklist is refused in Node's words.
     let refused = ask(&state, (&project, "StatusPageAdmin"), path, json!({})).await?;
-    assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", refused.text()?);
+    assert_eq!(
+        refused.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        refused.text()?
+    );
     assert_eq!(
         refused.json()?["error"],
         "Reading where the blocklist is enforced takes a role that can read the blocklist."
@@ -1504,7 +1515,8 @@ async fn seed_action(
 }
 
 #[tokio::test]
-async fn the_automatic_response_page_reads_each_policy_what_it_did_and_where_it_blocks() -> TestResult {
+async fn the_automatic_response_page_reads_each_policy_what_it_did_and_where_it_blocks(
+) -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let project = seed_project(&pool, "", false).await?;
     let project_id = Uuid::parse_str(&project)?;
@@ -1536,7 +1548,14 @@ id: acf2a37e-301a-46de-87c7-d4343f3a8445
     let guessing = Uuid::new_v4();
     let own = Uuid::new_v4();
     for (id, kind, name, mode, ago, turned_on_by) in [
-        (guessing, "PasswordGuessing", "Password Guessing", "TrialRun", 3, None),
+        (
+            guessing,
+            "PasswordGuessing",
+            "Password Guessing",
+            "TrialRun",
+            3,
+            None,
+        ),
         (own, "Custom", "Admin probes", "On", 5, Some(ana)),
     ] {
         sqlx::query(
@@ -1557,10 +1576,38 @@ id: acf2a37e-301a-46de-87c7-d4343f3a8445
         .execute(&pool)
         .await?;
     }
-    seed_action(&pool, (project_id, guessing), ("198.51.100.7", "Blocked", true), 60, None).await?;
-    seed_action(&pool, (project_id, guessing), ("198.51.100.8", "SparedSignedIn", true), 60, None).await?;
-    seed_action(&pool, (project_id, own), ("198.51.100.9", "Blocked", false), 10, Some(42)).await?;
-    seed_action(&pool, (project_id, own), ("10.0.0.1", "SparedProtected", false), 10, None).await?;
+    seed_action(
+        &pool,
+        (project_id, guessing),
+        ("198.51.100.7", "Blocked", true),
+        60,
+        None,
+    )
+    .await?;
+    seed_action(
+        &pool,
+        (project_id, guessing),
+        ("198.51.100.8", "SparedSignedIn", true),
+        60,
+        None,
+    )
+    .await?;
+    seed_action(
+        &pool,
+        (project_id, own),
+        ("198.51.100.9", "Blocked", false),
+        10,
+        Some(42),
+    )
+    .await?;
+    seed_action(
+        &pool,
+        (project_id, own),
+        ("10.0.0.1", "SparedProtected", false),
+        10,
+        None,
+    )
+    .await?;
 
     let state = pg_state(&pool);
     let path = "/api/security-automatic-response-policy/overview";
@@ -1568,9 +1615,20 @@ id: acf2a37e-301a-46de-87c7-d4343f3a8445
     assert_eq!(answered.status, StatusCode::OK, "{}", answered.text()?);
     let body: Value = answered.json()?;
     let policies = body["policies"].as_array().ok_or("policies")?;
-    let kinds: Vec<&str> = policies.iter().filter_map(|policy| policy["kind"].as_str()).collect();
+    let kinds: Vec<&str> = policies
+        .iter()
+        .filter_map(|policy| policy["kind"].as_str())
+        .collect();
     // The ready ones first, made Off the first time they are read; then the project's own.
-    assert_eq!(kinds, ["Scanners", "PasswordGuessing", "KnownBadAddresses", "Custom"]);
+    assert_eq!(
+        kinds,
+        [
+            "Scanners",
+            "PasswordGuessing",
+            "KnownBadAddresses",
+            "Custom"
+        ]
+    );
     assert_eq!(policies[0]["mode"], "Off");
     assert_eq!(policies[0]["trialState"], "NotStarted");
     assert_eq!(
@@ -1592,7 +1650,10 @@ id: acf2a37e-301a-46de-87c7-d4343f3a8445
     assert_eq!(guessing_json["trialDaysLeft"], 5);
     assert_eq!(guessing_json["trialSummary"]["wouldActOn"], 1);
     assert_eq!(guessing_json["trialSummary"]["sparedSignedIn"], 1);
-    assert_eq!(guessing_json["matchConditions"]["mitreTechniques"], json!(["T1110"]));
+    assert_eq!(
+        guessing_json["matchConditions"]["mitreTechniques"],
+        json!(["T1110"])
+    );
     assert_eq!(
         guessing_json["rules"][0],
         json!({
@@ -1610,7 +1671,10 @@ id: acf2a37e-301a-46de-87c7-d4343f3a8445
     assert_eq!(own_json["lastWeek"], json!({ "acted": 1, "spared": 1 }));
     assert_eq!(own_json["timeToBlock"]["count"], 1);
     assert_eq!(own_json["timeToBlock"]["p50InSeconds"], 42);
-    assert_eq!(own_json["timeToBlock"]["days"].as_array().map(Vec::len), Some(30));
+    assert_eq!(
+        own_json["timeToBlock"]["days"].as_array().map(Vec::len),
+        Some(30)
+    );
     assert_eq!(own_json["rules"], json!([]));
 
     // Where a policy's blocks are enforced: an endpoint product holds an address only when it is
@@ -1621,7 +1685,10 @@ id: acf2a37e-301a-46de-87c7-d4343f3a8445
         .iter()
         .filter_map(|destination| destination["name"].as_str())
         .collect();
-    assert_eq!(destinations, ["Cloudflare", "AWS WAF (prod-alb)", "Edge firewall"]);
+    assert_eq!(
+        destinations,
+        ["Cloudflare", "AWS WAF (prod-alb)", "Edge firewall"]
+    );
     assert_eq!(body["destinations"][0]["canChallenge"], true);
     assert_eq!(body["destinations"][2]["canChallenge"], false);
     assert_eq!(body["destinationsCannotTell"], false);
@@ -1641,7 +1708,12 @@ id: acf2a37e-301a-46de-87c7-d4343f3a8445
 
     // One who may not read the policies is refused in Node's words.
     let refused = ask(&state, (&project, "StatusPageAdmin"), path, json!({})).await?;
-    assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", refused.text()?);
+    assert_eq!(
+        refused.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        refused.text()?
+    );
     assert_eq!(
         refused.json()?["error"],
         "Reading automatic response policies takes a role that can read playbooks."
