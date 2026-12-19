@@ -302,7 +302,8 @@ fn global_from_json(cached: &Map<String, Value>) -> UserGlobalAccessPermission {
 /// A person's permissions in a project as their teams there grant them now
 /// (`refreshUserTenantAccessPermission`, nothing kept): the rows of every team they are on in
 /// the project, after the two every member holds, and `ProjectUser`; `None` for one who is on
-/// none.
+/// none. A membership that names no team is no team of theirs, as `getTeamIdsForUser` reads it
+/// (Node's read failed on one, #14066).
 async fn read_tenant_permission(
     pool: &PgPool,
     user_id: &str,
@@ -320,10 +321,10 @@ async fn read_tenant_permission(
     .fetch_all(pool)
     .await
     .map_err(database_error)?;
+    let team_ids: Vec<String> = team_ids.into_iter().flatten().collect();
     if team_ids.is_empty() {
         return Ok(None);
     }
-    let team_ids: Vec<String> = team_ids.into_iter().flatten().collect();
     let rows: Vec<TeamPermissionRow> = sqlx::query_as(
         r#"SELECT tp."permission", tp."isBlockPermission", tp."scope",
             tp."teamId"::text AS "teamId", t."name" AS "teamName",

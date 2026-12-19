@@ -374,14 +374,12 @@ pub async fn start_with_auth(
     // The Profiler's reads the insight scan finds slow code with, built before the resolver is
     // handed to the runbooks.
     let insight_scan_reads = insight_scan_telemetry(composition, Arc::clone(&auth_resolver));
-    // Code, as the fixes ask in it on OneUptime's own: a kubectl fix a GitOps controller puts
-    // back gets the pull request that makes it last. Built before the resolver is handed to the
-    // runbooks.
-    let code_tasks = crate::features::code_tasks_for_composition(
+    // Code's tasks, as Code's routes start them: the second round the production checks start
+    // on their own for a regressed fix.
+    let jobs_code_tasks = crate::features::code_tasks_for_jobs(
         composition,
-        &runbook_signing_key,
         Arc::clone(&auth_resolver),
-        server_products.clone(),
+        &runbook_signing_key,
     );
     let pg_runbook = PgRunbookServerState::with_store(
         runbook_store,
@@ -459,7 +457,7 @@ pub async fn start_with_auth(
         server_products.clone(),
         format!("{}/dashboard", composition.config.base_url()),
         external_mcp.clone(),
-        code_tasks,
+        Arc::clone(&jobs_code_tasks),
     );
     // The queue of OneUptime AI's runs, and what waits for its turn in it.
     let run_queue: Arc<dyn DomainJobExecutor> = Arc::new(AiRunQueueExecutor {
@@ -548,6 +546,10 @@ pub async fn start_with_auth(
                 composition,
                 code_hosts.clone(),
                 Arc::clone(&insight_scan_reads),
+            )
+            .with_round_two(
+                Arc::clone(&jobs_code_tasks),
+                Arc::clone(&ai_service) as Arc<dyn ProjectLlm>,
             ),
         }),
     );
@@ -814,6 +816,14 @@ fn executor_deps_watching(
                 composition.datastores.postgres.clone(),
                 |name| composition.env.get(name).map(str::to_string),
             ),
+        )))
+        .with_server_setup_source(Some(crate::core_domain::server_setup_source(
+            &composition.config,
+            &composition.env,
+            &composition.datastores,
+            &composition.database,
+            &composition.edition,
+            Arc::clone(&cache),
         )))
         .with_device_poll_capacity(Some(Arc::new(
             ou_domain_core::probe_capacity_health::HealthDevicePollCapacity::new(
@@ -1496,7 +1506,12 @@ fn fix_production_verifier(
     .with_publisher(crate::ai_events::publisher_for_jobs(
         &composition.config,
         &composition.datastores,
-    ));
+    ))
+    // A regressed fix's demotion is kept where the Closed Loop page reads it, and a verdict
+    // comment is written once for every replica, linking into the Dashboard.
+    .with_cache(composition.datastores.cache_backend())
+    .with_atomic_cache(composition.datastores.atomic_cache())
+    .with_dashboard_url(format!("{}/dashboard", composition.config.base_url()));
     if let Some(github_app) = crate::features::github_app(&composition.env) {
         verifier = verifier.with_github_app(Arc::new(github_app));
     }

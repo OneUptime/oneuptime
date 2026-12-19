@@ -19,9 +19,10 @@
 //! the fix carried - the exception, insight, incident, alert and Data Security issue it was for,
 //! and its private incidents and alerts - so the same people may read it.
 //!
-//! Not ported (#14464): the second round OneUptime starts on its own when a fix's verdict
-//! settles as regressed, for a project that opted in (`triggerAutomaticRound2Fix`), and the
-//! verdict comment on the pull request (`postProductionVerdictComment`).
+//! OneUptime also starts the second round on its own when a fix's verdict settles as regressed,
+//! for a project that opted in for the fix's lane (`triggerAutomaticRound2Fix`): at most once for
+//! each fix, never a third round, within the repository's open pull request cap and the
+//! project's daily AI limits, and only where AI can work in the repository now.
 
 use std::sync::Arc;
 
@@ -53,7 +54,11 @@ use super::{
     TurnLinks, MAX_MESSAGE_LENGTH,
 };
 use crate::code_fix::ci_log::redact_ci_text;
-use crate::code_fix::fix_production::check::FixProductionCheck;
+use crate::code_fix::fix_production::check::{FixProductionCheck, FixProductionStatus};
+use crate::code_fix::fix_production::follow_up::{
+    evaluate_auto_follow_up_gate, has_project_auto_follow_up_opt_in, AutoFollowUpGateInput,
+    FollowUpOutcome, FollowUpSwitches,
+};
 use crate::governance::untrusted_line;
 use crate::insight_scan::exceptions::group_fingerprints;
 use crate::production_review::host::{
@@ -793,7 +798,7 @@ pub(crate) async fn trigger_manual_round_two_fix(
     }
 
     // 2. All of it, as the server.
-    let fix = read_fix(state, project_id, pull_request_id)
+    let fix = read_fix(state.pool(), project_id, pull_request_id)
         .await?
         .ok_or_else(|| DbError::NotFound(REVERT_PULL_REQUEST_NOT_FOUND_MESSAGE.to_string()))?;
     if fix.pull_request_state.as_deref() != Some("merged") {
@@ -1074,7 +1079,8 @@ async fn read_original_run(
     project_id: Uuid,
     ai_run_id: Uuid,
 ) -> Result<Option<OriginalRun>, DbError> {
-    let Some((mut run, first_turn)) = read_run_and_first_turn(state, project_id, ai_run_id).await?
+    let Some((mut run, first_turn)) =
+        read_run_and_first_turn(state.pool(), project_id, ai_run_id).await?
     else {
         return Ok(None);
     };
@@ -1504,6 +1510,367 @@ async fn persist_round_two_evidence(
         tracing::error!(
             "FixRegressionFollowUp: failed to persist baseline metadata on PR {pull_request_id}: {error}"
         );
+    }
+}
+
+/// Where the fence of a second round OneUptime starts on its own is kept
+/// (`ROUND2_FOLLOWUP_DEDUPE_NAMESPACE`).
+const ROUND_TWO_FOLLOW_UP_NAMESPACE: &str = "fix-regression-round2-followup";
+
+/// How long that fence holds (`DEDUPE_TTL_SECONDS`): a week.
+const ROUND_TWO_FOLLOW_UP_TTL: std::time::Duration =
+    std::time::Duration::from_secs(7 * 24 * 60 * 60);
+
+/// What a second round on its own did (`AutomaticRound2Result`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AutomaticRoundTwo {
+    pub enqueued: bool,
+    pub outcome: FollowUpOutcome,
+    pub reason: String,
+    /// The second round's run, when it was started.
+    pub ai_run_id: Option<Uuid>,
+}
+
+impl AutomaticRoundTwo {
+    fn refused(outcome: FollowUpOutcome, reason: impl Into<String>) -> Self {
+        Self {
+            enqueued: false,
+            outcome,
+            reason: reason.into(),
+            ai_run_id: None,
+        }
+    }
+}
+
+/// The project's switches a second round on its own is decided by (`PROJECT_FOLLOWUP_SELECT`).
+const PROJECT_FOLLOW_UP_SQL: &str = r#"SELECT "enableAi", "enableInsightFixTasks",
+       "enableAutomaticExceptionRemediation", "enableAutomaticTraceRemediation",
+       "enableAutomaticLogRemediation", "enableAutomaticMetricRemediation",
+       "enableAutomaticProfileRemediation", "enableAutomaticIncidentRemediation",
+       "enableAutomaticAlertRemediation", "enableAutomaticDataSecurityAi"
+FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#;
+
+/// The repository's cap of open AI pull requests (`maxOpenFixPullRequests`).
+const MAX_OPEN_SQL: &str = r#"SELECT "maxOpenFixPullRequests"::bigint AS "maxOpenFixPullRequests"
+FROM "CodeRepository" WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#;
+
+/// The repository's AI pull requests still open (`OpenPullRequestCap.checkForRepository`).
+const OPEN_PULL_REQUESTS_SQL: &str = r#"SELECT count(*)::bigint FROM "AIAgentTaskPullRequest"
+WHERE "codeRepositoryId" = $1 AND "pullRequestState" = 'open' AND "deletedAt" IS NULL"#;
+
+fn flag(row: &sqlx::postgres::PgRow, column: &str) -> bool {
+    row.try_get::<Option<bool>, _>(column)
+        .ok()
+        .flatten()
+        .unwrap_or(false)
+}
+
+/// The second round OneUptime starts on its own when a fix's verdict settles as regressed, for a
+/// project that opted in for the fix's lane (`FixRegressionFollowUp.triggerAutomaticRound2Fix`):
+/// at most one for each fix, never a third round, and never past the repository's open pull
+/// request cap, the project's daily AI limits or what keeps AI from working in the repository.
+/// Never failing: what stops it is said in its outcome.
+pub(crate) async fn trigger_automatic_round_two_fix(
+    state: &CodeTaskApiState,
+    project_llm: &dyn crate::ProjectLlm,
+    project_id: Uuid,
+    pull_request_id: Uuid,
+    now: DateTime<Utc>,
+) -> AutomaticRoundTwo {
+    match automatic_round_two(state, project_llm, project_id, pull_request_id, now).await {
+        Ok(result) => result,
+        Err(error) => {
+            tracing::error!(
+                "FixRegressionFollowUp: automatic Round-2 check failed for fix {pull_request_id}: {error}"
+            );
+            AutomaticRoundTwo::refused(FollowUpOutcome::Error, error.to_string())
+        }
+    }
+}
+
+async fn automatic_round_two(
+    state: &CodeTaskApiState,
+    project_llm: &dyn crate::ProjectLlm,
+    project_id: Uuid,
+    pull_request_id: Uuid,
+    now: DateTime<Utc>,
+) -> Result<AutomaticRoundTwo, DbError> {
+    let Some(fix) = read_fix(state.pool(), project_id, pull_request_id).await? else {
+        return Ok(AutomaticRoundTwo::refused(
+            FollowUpOutcome::Error,
+            "Fix is missing id or projectId.",
+        ));
+    };
+    let external_watch = fix
+        .production_baseline
+        .as_ref()
+        .and_then(|baseline| baseline.get("externalWatch"));
+    if fix.ai_run_id.is_none()
+        && external_watch
+            .and_then(|watch| watch.get("registeredByExternalAgent"))
+            .is_some_and(|registered| registered.as_bool() == Some(true))
+    {
+        return Ok(AutomaticRoundTwo::refused(
+            FollowUpOutcome::NotOptedIn,
+            "Externally registered pull request watches do not trigger automatic Round-2 fixes.",
+        ));
+    }
+    let check = FixProductionCheck::from_database_value(fix.production_check.as_deref())
+        .unwrap_or(FixProductionCheck::Exception);
+
+    // 1. The project's switches first, so a project that opted out costs nothing more.
+    let project = match sqlx::query(PROJECT_FOLLOW_UP_SQL)
+        .bind(project_id)
+        .fetch_optional(state.pool())
+        .await
+    {
+        Ok(project) => project,
+        Err(error) => {
+            tracing::debug!("FixRegressionFollowUp: could not read project {project_id}: {error}");
+            return Ok(AutomaticRoundTwo::refused(
+                FollowUpOutcome::NotOptedIn,
+                "Project settings could not be read.",
+            ));
+        }
+    };
+    let Some(project) = project else {
+        return Ok(AutomaticRoundTwo::refused(
+            FollowUpOutcome::NotOptedIn,
+            "Project not found.",
+        ));
+    };
+    let switches = FollowUpSwitches {
+        enable_ai: project
+            .try_get::<Option<bool>, _>("enableAi")
+            .ok()
+            .flatten(),
+        enable_insight_fix_tasks: flag(&project, "enableInsightFixTasks"),
+        enable_automatic_exception_remediation: flag(
+            &project,
+            "enableAutomaticExceptionRemediation",
+        ),
+        enable_automatic_trace_remediation: flag(&project, "enableAutomaticTraceRemediation"),
+        enable_automatic_log_remediation: flag(&project, "enableAutomaticLogRemediation"),
+        enable_automatic_metric_remediation: flag(&project, "enableAutomaticMetricRemediation"),
+        enable_automatic_profile_remediation: flag(&project, "enableAutomaticProfileRemediation"),
+        enable_automatic_incident_remediation: flag(&project, "enableAutomaticIncidentRemediation"),
+        enable_automatic_alert_remediation: flag(&project, "enableAutomaticAlertRemediation"),
+        enable_automatic_data_security_ai: flag(&project, "enableAutomaticDataSecurityAi"),
+    };
+    let opted_in = has_project_auto_follow_up_opt_in(&switches, Some(check));
+    let pull_request_state = fix.pull_request_state.as_deref().or(Some("merged"));
+    let status = FixProductionStatus::Regressed;
+    if switches.enable_ai == Some(false) || !opted_in {
+        let (_, outcome, reason) = evaluate_auto_follow_up_gate(&AutoFollowUpGateInput {
+            project_enable_ai: switches.enable_ai,
+            project_has_auto_follow_up_opt_in: opted_in,
+            pull_request_state,
+            production_status: status,
+            originating_task_type: None,
+            is_already_follow_up_run: false,
+            prior_automatic_attempts: 0,
+            has_active_follow_up_run: false,
+            has_repository: true,
+            max_open_fix_pull_requests: None,
+            open_pull_request_cap_allowed: true,
+            daily_budget_allowed: true,
+            project_daily_ai_limit_reached: false,
+        });
+        return Ok(AutomaticRoundTwo::refused(outcome, reason));
+    }
+
+    // 2. The run that opened the fix, its repository, the second rounds there are, the limits.
+    let original_run = match fix.ai_run_id {
+        Some(ai_run_id) => read_original_run(state, project_id, ai_run_id).await?,
+        None => None,
+    };
+    let task_type = match fix.ai_run_id {
+        Some(ai_run_id) => sqlx::query_scalar::<_, Option<String>>(
+            r#"SELECT "codeFixTaskType" FROM "AIRun" WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(ai_run_id)
+        .bind(project_id)
+        .fetch_optional(state.pool())
+        .await
+        .map_err(failed)?
+        .flatten(),
+        None => None,
+    };
+    let is_already_follow_up_run = original_run
+        .as_ref()
+        .is_some_and(|run| follow_up_of(run.task_context.as_ref()).is_some());
+    let baseline_follow_up = fix
+        .production_baseline
+        .as_ref()
+        .and_then(|baseline| baseline.get("round2FollowUp"));
+    let existing =
+        find_existing_follow_up_runs(state, project_id, fix.id, baseline_follow_up).await?;
+    let max_open: Option<i64> = match fix.code_repository_id {
+        Some(repository_id) => sqlx::query_scalar::<_, Option<i64>>(MAX_OPEN_SQL)
+            .bind(repository_id)
+            .bind(project_id)
+            .fetch_optional(state.pool())
+            .await
+            .map_err(failed)?
+            .flatten(),
+        None => None,
+    };
+    let repository = match fix.code_repository_id {
+        Some(repository_id) => read_repository(state, project_id, repository_id).await?,
+        None => None,
+    };
+    let open_cap_allowed = match (&repository, max_open) {
+        (None, _) => false,
+        (Some(_), None) => true,
+        (Some(_), Some(limit)) if limit <= 0 => false,
+        (Some(repository), Some(limit)) => {
+            let open: i64 = sqlx::query_scalar(OPEN_PULL_REQUESTS_SQL)
+                .bind(repository.id)
+                .fetch_one(state.pool())
+                .await
+                .map_err(failed)?;
+            open < limit
+        }
+    };
+    let daily_limit_reached = project_llm.reached_project_daily_limit(project_id).await;
+    let (allowed, outcome, reason) = evaluate_auto_follow_up_gate(&AutoFollowUpGateInput {
+        project_enable_ai: switches.enable_ai,
+        project_has_auto_follow_up_opt_in: opted_in,
+        pull_request_state,
+        production_status: status,
+        originating_task_type: task_type.as_deref(),
+        is_already_follow_up_run,
+        prior_automatic_attempts: existing.prior_automatic_attempts,
+        has_active_follow_up_run: existing.has_active_follow_up_run,
+        has_repository: repository.is_some(),
+        max_open_fix_pull_requests: max_open,
+        open_pull_request_cap_allowed: open_cap_allowed,
+        // The fix of no incident or alert has no daily limit of its own (`FixRunBudget`'s lane
+        // "other").
+        daily_budget_allowed: true,
+        project_daily_ai_limit_reached: daily_limit_reached,
+    });
+    if !allowed {
+        return Ok(AutomaticRoundTwo::refused(outcome, reason));
+    }
+    let Some(repository) = repository else {
+        return Ok(AutomaticRoundTwo::refused(
+            FollowUpOutcome::NoRepository,
+            "No connected code repository is linked to this pull request.",
+        ));
+    };
+
+    // 3. The repository reachable, AI credits left, a Runner online.
+    let root = InteractionProps::root();
+    let readable = state
+        .access(&root, project_id)
+        .get_readable_repository(repository.id)
+        .await?;
+    if let Some(blocker) = state
+        .gate()
+        .blocker(&root, project_id, Some(&readable), true)
+        .await
+    {
+        return Ok(AutomaticRoundTwo::refused(
+            FollowUpOutcome::GateBlocked,
+            blocker.message,
+        ));
+    }
+
+    // 4. One for each fix, across every replica.
+    let fence = format!("{ROUND_TWO_FOLLOW_UP_NAMESPACE}-{project_id}:{}", fix.id);
+    if let Some(cache) = state.counters.as_ref() {
+        match cache
+            .set_if_absent(&fence, "1".to_string(), ROUND_TWO_FOLLOW_UP_TTL)
+            .await
+        {
+            Ok(true) => {}
+            Ok(false) => {
+                return Ok(AutomaticRoundTwo::refused(
+                    FollowUpOutcome::MaxAttemptsReached,
+                    "Automatic Round-2 follow-up already queued for this fix.",
+                ))
+            }
+            Err(error) => tracing::debug!(
+                "FixRegressionFollowUp: dedupe cache unavailable for {fence} (falling back to DB dedupe): {error}"
+            ),
+        }
+    }
+    let started = async {
+        let payload = assemble_round_two(
+            state,
+            project_id,
+            &fix,
+            &repository,
+            original_run.as_ref(),
+            RoundTwoTrigger::Automatic,
+            now,
+        )
+        .await;
+        let message = read_message(Some(&Value::String(payload.message)))?;
+        let run = original_run.as_ref();
+        let ai_run_id = start_task(
+            state,
+            project_id,
+            StartedTask {
+                user_id: None,
+                repository_id: repository.id,
+                message: &message,
+                context: payload.context,
+                ai_insight_id: run.and_then(|run| run.triggered_by_ai_insight_id),
+                holds_to: &[],
+                base_branch: payload.base_branch.as_deref(),
+                links: TurnLinks {
+                    telemetry_exception_id: run
+                        .and_then(|run| run.triggered_by_telemetry_exception_id),
+                    incident_id: run.and_then(|run| run.triggered_by_incident_id),
+                    alert_id: run.and_then(|run| run.triggered_by_alert_id),
+                    data_security_issue_id: run
+                        .and_then(|run| run.triggered_by_data_security_issue_id),
+                    carried_incident_ids: payload.carried_incident_ids,
+                    carried_alert_ids: payload.carried_alert_ids,
+                    task_context: Map::from_iter([(
+                        "regressionFollowUp".to_string(),
+                        payload.regression_follow_up,
+                    )]),
+                    ..TurnLinks::default()
+                },
+            },
+        )
+        .await?;
+        persist_round_two_evidence(
+            state,
+            fix.id,
+            json!({
+                "aiRunId": ai_run_id.to_string(),
+                "trigger": RoundTwoTrigger::Automatic.as_str(),
+                "queuedAt": iso(now),
+            }),
+        )
+        .await;
+        Ok::<_, DbError>(ai_run_id)
+    }
+    .await;
+    match started {
+        Ok(ai_run_id) => Ok(AutomaticRoundTwo {
+            enqueued: true,
+            outcome: FollowUpOutcome::Enqueued,
+            reason: String::new(),
+            ai_run_id: Some(ai_run_id),
+        }),
+        Err(error) => {
+            if let Some(cache) = state.counters.as_ref() {
+                let _ = cache.delete_if_value(&fence, "1").await;
+            }
+            tracing::error!(
+                "FixRegressionFollowUp: failed to queue automatic Round-2 fix for PR {}: {error}",
+                fix.id
+            );
+            Ok(AutomaticRoundTwo::refused(
+                FollowUpOutcome::Error,
+                error.to_string(),
+            ))
+        }
     }
 }
 

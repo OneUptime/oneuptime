@@ -183,6 +183,7 @@ fn context(
             free_plan_active_monitors: 3,
             free_plan_status_pages: 1,
         },
+        is_outside_chat: false,
     }
 }
 

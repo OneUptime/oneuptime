@@ -184,6 +184,9 @@ pub struct CloudCommandRun {
     pub change_started: bool,
     pub deadline_ms: i64,
     pub dry_run: bool,
+    /// Each call gives up after this long at most: [`MAX_CLOUD_CALL_MS`], less for a posture's
+    /// look.
+    pub max_call_ms: u64,
 }
 
 impl CloudCommandRun {
@@ -208,6 +211,7 @@ impl CloudCommandRun {
                 .saturating_add(budget)
                 .saturating_sub(CLOUD_RUN_HEADROOM_MS as i64),
             dry_run,
+            max_call_ms: MAX_CLOUD_CALL_MS,
         }
     }
 
@@ -231,7 +235,7 @@ impl CloudCommandRun {
         })
     }
 
-    /// One request within what is left of the budget (at most [`MAX_CLOUD_CALL_MS`]). A budget
+    /// One request within what is left of the budget (at most `max_call_ms`). A budget
     /// already spent refuses before sending (`send`).
     pub async fn send(&self, request: CloudSend) -> Result<CloudHttpResponse, CloudTransportError> {
         let remaining = self.remaining_ms();
@@ -246,7 +250,7 @@ impl CloudCommandRun {
         }
         let budget = u64::try_from(remaining)
             .unwrap_or(1)
-            .clamp(1, MAX_CLOUD_CALL_MS);
+            .clamp(1, self.max_call_ms.max(1));
         (self.runtime.transport)(CloudHttpRequest {
             method: request.method,
             url: request.url,
