@@ -12,6 +12,7 @@ pub mod attribution;
 pub mod confirmation_page;
 pub mod crypto_tokens;
 pub mod default_notification_settings;
+pub mod failed_sign_ins;
 pub mod first_admin;
 pub mod identity_provider_sign_out;
 pub mod invitation_email_window;

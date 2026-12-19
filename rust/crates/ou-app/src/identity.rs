@@ -15,6 +15,7 @@ use axum::Router;
 use ou_auth::account_mail::AccountMailer;
 use ou_auth::attempt_limits::AttemptLimits;
 use ou_auth::crypto_tokens::TokenSigningKey;
+use ou_auth::failed_sign_ins::{FailedSignInCache, FailedSignIns};
 use ou_auth::message_limits::{MessageLimitConfig, MessageLimits};
 use ou_auth::oidc::{GoogleSignInConfig, MicrosoftSignInConfig, SsrfGuardedOidcHttpFetcher};
 use ou_auth::passkeys::CacheChallengeStore;
@@ -160,9 +161,14 @@ where
         .with_first_account_setup_token(first_account_setup_token(env, &auth))
         .with_free_custom_domain_certificates(issues_free_custom_domain_certificates(env))
         .with_access_changes(resolver.clone());
+    // Who records sign-ins and failed ones: the Enterprise Edition's audit log, where there is
+    // one. Failed attempts are counted in the cache every server shares (issue #6788).
+    let mut failed_sign_ins = None;
     if let Some(recorder) =
         enterprise::audit_log_recorder(context.edition.module(), context.datastores)
     {
+        let counted = Arc::clone(&cache) as Arc<dyn FailedSignInCache>;
+        failed_sign_ins = Some(FailedSignIns::new(Arc::clone(&recorder), counted));
         store = store.with_audit_log(recorder);
     }
     let attempt_limits = AttemptLimits::new(
@@ -193,6 +199,9 @@ where
     .with_permission_refresher(resolver);
     if let Some(source) = session_lengths {
         state = state.with_session_lengths(source);
+    }
+    if let Some(failed_sign_ins) = failed_sign_ins {
+        state = state.with_failed_sign_ins(failed_sign_ins);
     }
     if let Some(licensing) = licensing {
         state = state.with_seat_limit_checker(Arc::new(EnterpriseSeatLimitAdapter(licensing)));
