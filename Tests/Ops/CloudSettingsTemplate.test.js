@@ -109,6 +109,7 @@ describe("config.example.env leaves OneUptime Cloud's settings and the tests' ou
     expect(cloud.get("SUBSCRIPTION_PLAN_BASIC")).toBe(
       "Basic,priceMonthlyId,priceYearlyId,0,0,1,0",
     );
+    expect(cloud.get("WATCHED_TABLE_PRICE_IN_USD")).toBe("1");
   });
 
   test("each one Docker Compose reads has a default there: the value a new install ran with", () => {

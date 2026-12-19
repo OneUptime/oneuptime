@@ -102,6 +102,11 @@ fn js_length(text: &str) -> usize {
 }
 
 /// `normalizeSecurityWatchlistValue` of text: trimmed, with no run of wildcards.
+pub(crate) fn normalize_value_text(text: &str) -> String {
+    normalize_text(text)
+}
+
+/// `normalizeSecurityWatchlistValue` of text: trimmed, with no run of wildcards.
 fn normalize_text(text: &str) -> String {
     let mut text = js_trim(text).to_string();
     while text.contains("**") {
@@ -123,8 +128,13 @@ pub fn value_key(value: &str) -> String {
     normalize_text(value).to_lowercase()
 }
 
+/// `normalizeSecurityWatchlistNote` of text: a note as stored, trimmed.
+pub(crate) fn normalize_note_text(text: &str) -> String {
+    js_trim(text).to_string()
+}
+
 /// `normalizeSecurityWatchlistNote`: a note as stored, trimmed; anything but text is none.
-fn normalize_note(value: Option<&Value>) -> String {
+pub(crate) fn normalize_note(value: Option<&Value>) -> String {
     value
         .and_then(Value::as_str)
         .map(|note| js_trim(note).to_string())

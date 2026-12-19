@@ -72,6 +72,8 @@ Det gäller varje mätvärde som OneUptime skickar om sig självt. En backend so
 
 ## Mätvärdena
 
+This release records the messages handed to providers and how long each provider took, and not yet `notification.trigger.count`, `notification.time_to_send`, `notification.send.lag`, `notification.delivery.count` and `notification.delivery.duration`: the panels and objectives that read those stay empty.
+
 | Mätvärde | Typ | Enhet | Vad det svarar på |
 | --- | --- | --- | --- |
 | `notification.trigger.count` | Räknare | `1` | Hur många poster som krävde aviseringar |
