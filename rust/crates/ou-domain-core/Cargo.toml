@@ -38,6 +38,7 @@ ou-jobs.workspace = true
 ou-kubernetes.workspace = true
 ou-openstack.workspace = true
 ou-markdown.workspace = true
+ou-runtime.workspace = true
 ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
 ou-notifications = { version = "18.8.0", path = "../ou-notifications" }
 ou-schema-ir.workspace = true

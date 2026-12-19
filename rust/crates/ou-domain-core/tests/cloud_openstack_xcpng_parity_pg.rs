@@ -29,8 +29,10 @@ use ou_domain_core::cloud_parity::{
 };
 use ou_domain_core::infra_jobs::connection_reads::{
     enqueue_due_azure_event_hubs, enqueue_due_connection_reads, read_single_cloud_connection,
-    CLOUD_READ_ONE_JOB, EVENT_HUBS_READ_ONE_JOB,
+    CLOUD_DUE_READS, EVENT_HUBS_READ_ONE_JOB,
 };
+use ou_workers::execution::JobDeadline;
+use ou_workers::PgQueueBackend;
 use ou_domain_core::infra_jobs::openstack_capacity::{
     run_openstack_refresh_capacity, CapacityStores,
 };
@@ -309,13 +311,13 @@ async fn finding1_5_6_7_and_14407_jobs_openstack_routes_xcpng_and_inventory() ->
 
     let queued_cloud = enqueue_due_connection_reads(
         &pool,
-        "CloudConnection",
-        CLOUD_READ_ONE_JOB,
-        "cloudConnectionId",
-        10,
+        &PgQueueBackend::new(pool.clone()),
+        &CLOUD_DUE_READS,
+        &JobDeadline::none(),
         now,
     )
-    .await?;
+    .await?
+    .queued;
     assert_eq!(queued_cloud, 2);
 
     let queued_eh = enqueue_due_azure_event_hubs(&pool, now).await?;
