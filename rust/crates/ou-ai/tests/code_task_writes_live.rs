@@ -3157,3 +3157,161 @@ async fn the_repository_that_declares_a_resource_is_the_one_its_code_is_named_af
     assert_eq!(ou_code_host::declared_code::best(&candidates), None);
     Ok(())
 }
+
+/// The project's AI, on, with a daily limit reached or not: nothing here calls a model.
+#[derive(Debug)]
+struct DailyLimit(bool);
+
+#[async_trait::async_trait]
+impl ou_ai::ProjectLlm for DailyLimit {
+    async fn assert_project_ai_enabled(&self, _project_id: Uuid) -> Result<(), ou_db_pg::DbError> {
+        Ok(())
+    }
+
+    async fn reached_project_daily_limit(&self, _project_id: Uuid) -> bool {
+        self.0
+    }
+
+    async fn execute_with_logging(
+        &self,
+        _request: ou_ai::AiLogRequest,
+    ) -> Result<ou_ai::AiLogResponse, ou_db_pg::DbError> {
+        Err(ou_db_pg::DbError::BadData(
+            "no model is asked in this test".to_string(),
+        ))
+    }
+}
+
+/// A regressed fix gets its second round on its own only in a project that opted in for its
+/// lane, within its daily AI limits: started as OneUptime, marked automatic on the run and on
+/// the fix, and never twice.
+#[tokio::test]
+async fn a_regressed_fix_gets_one_second_round_on_its_own_where_its_project_opted_in() -> TestResult
+{
+    const PULL_REQUEST: &str = "c0de1000-0000-4000-8000-0000000000d7";
+    const FIX_RUN: &str = "c0de1000-0000-4000-8000-0000000000d8";
+    let (_ch, clickhouse) = ou_testkit::or_skip!(
+        ou_db_ch::testing::fresh_clickhouse_tables(&["ExceptionItemV3"]).await?
+    );
+    let github = FakeGitHub::default();
+    let app = Arc::new(github.serve().await?);
+    let h = ou_testkit::or_skip!(
+        harness_with(|state, _, _| state
+            .with_github_app(Arc::clone(&app))
+            .with_clickhouse(clickhouse.clone()))
+        .await?
+    );
+    let now = Utc::now();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO "AIRun" ("_id", "projectId", "runType", "codeFixTaskType", "status", "codeRepositoryId", "title", "taskContext", "createdAt", "updatedAt", "version")
+           VALUES ('{FIX_RUN}', '{PROJ}', 'CodeFix', 'FixException', 'Completed', '{REPO_WEB}', 'Fix the checkout crash',
+                   '{{"request": {{"message": "Fix it", "context": []}}}}', now() - interval '3 days', now(), 1);"#
+    )))
+    .execute(&h.pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "AIAgentTaskPullRequest" ("_id", "version", "projectId", "codeRepositoryId",
+               "aiRunId", "title", "pullRequestUrl", "pullRequestNumber", "pullRequestState",
+               "mergeCommitSha", "baseRefName", "productionCheck", "productionStatus",
+               "productionSummary", "productionBaseline", "deployedVersion")
+           VALUES ($1::uuid, 1, $2::uuid, $3::uuid, $4::uuid, 'Fix the checkout crash',
+               'https://github.com/acme/web/pull/42', 42, 'merged', $5, 'main', 'Exception',
+               'Regressed', 'It happened 18 times since the deploy.',
+               '{"exception": {"baselineOccurrences": 40}}', '3.1.0')"#,
+    )
+    .bind(PULL_REQUEST)
+    .bind(PROJ)
+    .bind(REPO_WEB)
+    .bind(FIX_RUN)
+    .bind(MERGED_FIX_SHA)
+    .execute(&h.pool)
+    .await?;
+    let pull_request = Uuid::parse_str(PULL_REQUEST)?;
+    let project = Uuid::parse_str(PROJ)?;
+    let opt_in = |on: bool| {
+        sqlx::query(
+            r#"UPDATE "Project" SET "enableAutomaticExceptionRemediation" = $2 WHERE "_id" = $1::uuid"#,
+        )
+        .bind(PROJ)
+        .bind(on)
+    };
+
+    // Not opted in: nothing is started, and the reason is Node's.
+    opt_in(false).execute(&h.pool).await?;
+    let refused = h
+        .state
+        .start_automatic_round_two(&DailyLimit(false), project, pull_request, now)
+        .await;
+    assert_eq!(
+        (
+            refused.enqueued,
+            refused.outcome.as_str(),
+            refused.reason.as_str()
+        ),
+        (
+            false,
+            "round2-not-opted-in",
+            "Automatic follow-up fixes are off for this project lane (strict opt-in)."
+        )
+    );
+
+    // Opted in, a daily limit reached: nothing either.
+    opt_in(true).execute(&h.pool).await?;
+    let limited = h
+        .state
+        .start_automatic_round_two(&DailyLimit(true), project, pull_request, now)
+        .await;
+    assert_eq!(
+        limited.outcome.as_str(),
+        "round2-daily-budget-exceeded",
+        "{limited:?}"
+    );
+
+    // Opted in, within its limits: one second round, as OneUptime.
+    let started = h
+        .state
+        .start_automatic_round_two(&DailyLimit(false), project, pull_request, now)
+        .await;
+    assert!(started.enqueued, "{started:?}");
+    let run_id = started.ai_run_id.ok_or("no run")?;
+    let row = sqlx::query(
+        r#"SELECT "userId", "codeFixTaskType", "taskContext" FROM "AIRun" WHERE "_id" = $1"#,
+    )
+    .bind(run_id)
+    .fetch_one(&h.pool)
+    .await?;
+    let created_by: Option<Uuid> = sqlx::Row::try_get(&row, "userId")?;
+    assert_eq!(created_by, None);
+    let context: Value = sqlx::Row::try_get(&row, "taskContext")?;
+    assert_eq!(
+        context["regressionFollowUp"]["trigger"],
+        json!("automatic"),
+        "{context}"
+    );
+    assert_eq!(
+        context["regressionFollowUp"]["originalPullRequestId"],
+        json!(PULL_REQUEST)
+    );
+    let baseline: Value = sqlx::query_scalar(
+        r#"SELECT "productionBaseline" FROM "AIAgentTaskPullRequest" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(PULL_REQUEST)
+    .fetch_one(&h.pool)
+    .await?;
+    assert_eq!(baseline["round2FollowUp"]["trigger"], json!("automatic"));
+    assert_eq!(
+        baseline["round2FollowUp"]["aiRunId"],
+        json!(run_id.to_string())
+    );
+    // The baseline the check kept stays.
+    assert_eq!(baseline["exception"]["baselineOccurrences"], json!(40));
+
+    // Never twice.
+    let again = h
+        .state
+        .start_automatic_round_two(&DailyLimit(false), project, pull_request, now)
+        .await;
+    assert!(!again.enqueued, "{again:?}");
+    assert_eq!(again.outcome.as_str(), "round2-max-attempts-reached");
+    Ok(())
+}

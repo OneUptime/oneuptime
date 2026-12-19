@@ -116,12 +116,12 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "AIAgent:VerifyFixesInProduction",
         14464,
-        "Checks merged exception fixes (an exception, a failing operation, missing stack traces), slow operations' fixes, fixes of incidents' and alerts' root causes (their monitors' recurrence, noted on the incident's or alert's feed), profile fixes (the function's own-code share), telemetry improvements (whether what they add arrives), log fixes (their lines' rate, share or trace context), metric fixes (an attribute's values, a pattern's names, a histogram's buckets, missing metrics or a drift), right-sizing pull requests (their cost, against their workload's OOMKills, CPU throttling and p99) and outside pull requests registered for their deploy's health; Node also checked the fixes of frontend UX, LLM quality, telemetry leaks and stores' configuration, and the pull requests linked to Data Security issues, and after a verdict commented on the pull request, queued a second-round fix and lowered the repository's autonomy.",
+        "Checks merged exception fixes (an exception, a failing operation, missing stack traces), slow operations' fixes, fixes of incidents' and alerts' root causes (their monitors' recurrence, noted on the incident's or alert's feed), profile fixes (the function's own-code share), telemetry improvements (whether what they add arrives), log fixes (their lines' rate, share or trace context), metric fixes (an attribute's values, a pattern's names, a histogram's buckets, missing metrics or a drift), right-sizing pull requests (their cost, against their workload's OOMKills, CPU throttling and p99) and outside pull requests registered for their deploy's health, and after a verdict comments on the pull request (only a link on a public repository), lowers the lane's autonomy in its repository when it regressed, and queues a second-round fix where the project opted in; Node also checked the fixes of frontend UX, LLM quality, telemetry leaks and stores' configuration, and the pull requests linked to Data Security issues.",
     ),
     partial(
         "AIInsight:ScanForInsights",
         14466,
-        "Files new and rising exceptions, exceptions without a stack trace, trace latency regressions, error log spikes, regressions right after a deploy, spikes of user frustration and Core Web Vitals regressions in RUM apps, metric and data drift, slow code in profiles, slow, failing and untraced operations in traces, error, missing and noisy logs, and high-cardinality metrics, histograms whose buckets do not fit and services missing metrics or request metrics; Node also ran 5 other detectors over feature flags, product funnels and LLM data, opened pull requests on its own for what the lanes and AI Insights filed, and ranked and correlated what it filed.",
+        "Files new and rising exceptions, exceptions without a stack trace, trace latency regressions, error log spikes, regressions right after a deploy, AI calls' bad answers, tool loops and cost regressions, spikes of user frustration, Core Web Vitals regressions and product funnel drops in RUM apps, metric and data drift, slow code in profiles, slow, failing and untraced operations in traces, error, missing and noisy logs, and high-cardinality metrics, histograms whose buckets do not fit and services missing metrics or request metrics; Node also ran 1 other detector over feature flags, opened pull requests on its own for what the lanes and AI Insights filed, and ranked and correlated what it filed.",
     ),
     partial(
         "AutoRemediation:VerifyRemediations",
@@ -131,7 +131,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "CloudConnection:Read",
         14927,
-        "Signs in to AWS, Azure or Google Cloud, records the connection's status and reads what its accounts, and on AWS its resources, cost (Cost Explorer, Cost Management, the BigQuery billing export), and an AWS account's - or every account of an AWS Organization's - resources, key metrics and the metrics people added to them from CloudWatch, and an Azure connection's resources from Resource Manager and their key metrics and the metrics people added to them from Azure Monitor - in regional batches, asked again while Azure is busy, and leaving out for a day the metrics Azure said it does not serve - and a Google Cloud connection's projects' resources, key metrics and the metrics people added to them from Cloud Monitoring - split by a label for each resource's busiest values, learned by PromQL - and every resource of an Azure connection's subscriptions with its tags, properties, relationships and endpoints from Resource Graph, and of a Google Cloud connection's projects from Cloud Asset Inventory, and of an AWS account's from Cloud Control and its services' own lists, ties the project's apps to the resources they run as, and keeps on each resource the readings that say whether it is well; Node also read the retired metrics a monitor or a chart still reads, what changed in the accounts, the ways to spend less their cloud recommends and what their commitments cover.",
+        "Signs in to AWS, Azure or Google Cloud, records the connection's status and reads what its accounts, and on AWS its resources, cost (Cost Explorer, Cost Management, the BigQuery billing export), and an AWS account's - or every account of an AWS Organization's - resources, key metrics and the metrics people added to them from CloudWatch, and an Azure connection's resources from Resource Manager and their key metrics and the metrics people added to them from Azure Monitor - in regional batches, asked again while Azure is busy, and leaving out for a day the metrics Azure said it does not serve - and a Google Cloud connection's projects' resources, key metrics and the metrics people added to them from Cloud Monitoring - split by a label for each resource's busiest values, learned by PromQL - and every resource of an Azure connection's subscriptions with its tags, properties, relationships and endpoints from Resource Graph, and of a Google Cloud connection's projects from Cloud Asset Inventory, and of an AWS account's from Cloud Control and its services' own lists, ties the project's apps to the resources they run as, keeps on each resource the readings that say whether it is well, keeps what changed in the accounts - CloudTrail and AWS Health, the Azure Activity Log, Google Cloud's audit log and Service Health - as change events, each written once and filed under the resource it names, and reads, of the resources they read, the metrics their clouds deprecate that a monitor or a chart still reads; Node also left out of what a read writes the metrics an AWS or Azure stream, or a collector reading a Service Bus or Event Hubs namespace's queues, delivers in its place, so none was written twice, marked the changes OneUptime AI or OneUptime's own AWS session made (#15657), kept the accounts' audit records as security events while the project's Cloud audit logs were on (#15658), and read the ways to spend less their cloud recommends and what their commitments cover.",
     ),
     not_run(
         "DataObservability:CheckBiRefreshes",
@@ -141,32 +141,32 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "DataObservability:CollectDueStores",
         14516,
-        "Collects PostgreSQL, MySQL and MariaDB databases with their checks, but records the other engines Node read (SQL Server, Redshift, Snowflake, BigQuery, ClickHouse, Databricks, Athena, Oracle, MongoDB, Dataverse) and buckets' watched paths as not collected, and adds new tables past a project's free ones where watched tables are charged.",
+        "Collects PostgreSQL, MySQL and MariaDB databases with their checks, but records the other engines Node read (SQL Server, Redshift, Snowflake, BigQuery, ClickHouse, Databricks, Athena, Oracle, MongoDB, Dataverse) and buckets' watched paths as not collected.",
     ),
     partial(
         "DataObservability:CountWatchedTables",
         14516,
-        "Recounts each store's watched tables, but reports nothing to billing as Node did with billing on.",
+        "Counts each project's watched tables with billing on, and keeps the count where no price is named; where the watched tables' price is named, it tells the payment provider nothing of their cost, which Node reported, and keeps no count.",
     ),
     partial(
         "DataObservability:DiscoverTableUsage",
         14516,
         "Reads which services read and write each table from their database spans; Node also read the jobs that ran - Kubernetes Jobs and functions on a timer - from their traces, with the tables each touched.",
     ),
-    not_run(
+    partial(
         "DataObservability:SyncBiDashboards",
         14516,
-        "Pulled Power BI datasets and their refresh history; nothing here calls Power BI.",
+        "Reads Metabase, Superset, Tableau, Looker, Hightouch and Census dashboards and the watched tables behind them every hour, but not Power BI's - its datasets, views and refresh history - which Node read: a Power BI tool's read fails saying so, and keeps what the last read left.",
     ),
     partial(
         "DataSecurity:AiEvaluateIssue",
         14516,
         "Analyzes each new or reopened issue, proposes owners for a store with none and records what each kind of work did, but proposes no scrub rules for a telemetry issue, weighs no code owners of the file that declares a store when it proposes its owners, and the analysis names no code that declares the store, all of which Node did.",
     ),
-    not_run(
+    partial(
         "DataSecurity:AssessExposure",
         14516,
-        "Assessed a store's exposure; nothing here does.",
+        "Starts a Critical exposure's assessment on its security case, which plain code works out each time it is read, but reads none of the store's own access logs for the window and has OneUptime AI write none of it up, both of which Node did.",
     ),
     not_run(
         "DataSecurity:DecideDataTypes",
@@ -243,11 +243,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14516,
         "Had OneUptime AI propose scan tuning for a project; nothing here does.",
     ),
-    not_run(
-        "DatabaseServer:DiscoverContainerDatabases",
-        15366,
-        "Recorded the databases running in Kubernetes, Docker and Podman with Node's sources and names; the job here wrote its own, duplicating Node's rows.",
-    ),
     partial(
         "DetectionRules:EvaluateDetectionRules",
         14511,
@@ -257,11 +252,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "DetectionRules:EvaluateRealTime",
         14511,
         "Has EvaluateDetectionRules's gaps: the records its alerts and incidents name, automatic response policies and AI triage.",
-    ),
-    partial(
-        "InstanceHealth:RecordFindings",
-        14998,
-        "Records what this release's checks of OneUptime Health find, keeps their answer for the Admin Dashboard to serve, and writes the upgrade reports; Node also checked the server setup checklist, and found more within the checks made here: PostgreSQL's full pool, which cannot be found here as sqlx counts no queries waiting for a connection.",
     ),
     partial(
         "OpenStack:RefreshUsage",

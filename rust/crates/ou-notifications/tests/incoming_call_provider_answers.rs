@@ -552,3 +552,104 @@ async fn plivo_is_answered_with_plivo_xml_and_its_dial_reports_move_the_policy_o
         .is_some());
     Ok(())
 }
+
+/// A policy whose greetings are in German says OneUptime's own messages in German, worded
+/// from the server's locales as Node's `getSpokenMessage` worded them: an emptied greeting
+/// through Vonage, and the message before the next responder through Plivo. The team's own
+/// words are said as written.
+#[tokio::test]
+async fn a_german_policy_says_oneuptimes_words_in_german_and_its_own_as_written() -> TestResult {
+    const GERMAN_GREETING: &str =
+        "Bitte warten Sie, während wir Sie mit dem Bereitschaftsingenieur verbinden.";
+    const GERMAN_NEXT_ENGINEER: &str =
+        "Sie werden mit dem nächsten verfügbaren Ingenieur verbunden.";
+    let voice = format!("{PUBLIC_BASE}/notification/incoming-call/voice");
+
+    let Some((_vonage_database, vonage)) = Hotline::on(
+        "Vonage",
+        json!({ "applicationId": "vonage-app-1", "fromNumber": "+14150000000" }),
+        json!({ "signatureSecret": VONAGE_SECRET }),
+    )
+    .await?
+    else {
+        return Ok(());
+    };
+    sqlx::query(
+        r#"UPDATE "IncomingCallPolicy" SET "greetingLanguage" = 'de', "greetingMessage" = NULL"#,
+    )
+    .execute(&vonage.pool)
+    .await?;
+    let called = vonage.number.trim_start_matches('+').to_owned();
+    let greeted = send(
+        &vonage.app,
+        vonage_request(
+            &voice,
+            &json!({
+                "to": called,
+                "from": CALLER,
+                "uuid": "vonage-call-de",
+                "conversation_uuid": "CON-vonage-de"
+            }),
+        )?,
+    )
+    .await?;
+    assert_eq!(greeted.status, StatusCode::OK, "{}", greeted.text());
+    let ncco = greeted.json()?;
+    assert_eq!(
+        ncco[0],
+        json!({"action": "talk", "text": GERMAN_GREETING, "language": "de"})
+    );
+
+    let Some((_plivo_database, plivo)) = Hotline::on(
+        "Plivo",
+        json!({ "authId": "MAPLIVO0000000000000", "callVoice": "WOMAN" }),
+        json!({ "authToken": PLIVO_TOKEN }),
+    )
+    .await?
+    else {
+        return Ok(());
+    };
+    sqlx::query(
+        r#"UPDATE "IncomingCallPolicy" SET "greetingLanguage" = 'de', "greetingMessage" = 'Hallo, hier ist das SRE-Team.'"#,
+    )
+    .execute(&plivo.pool)
+    .await?;
+    let called = plivo.number.trim_start_matches('+').to_owned();
+    let answer = BTreeMap::from([
+        ("CallUUID", "plivo-call-de"),
+        ("From", CALLER),
+        ("To", called.as_str()),
+    ]);
+    let greeted = send(&plivo.app, plivo_request(&voice, &answer)?).await?;
+    assert_eq!(greeted.status, StatusCode::OK, "{}", greeted.text());
+    let xml = greeted.text();
+    assert!(
+        xml.contains(
+            "<Speak voice=\"WOMAN\" language=\"de\">Hallo, hier ist das SRE-Team.</Speak>"
+        ),
+        "{xml}"
+    );
+    let action = xml
+        .split("action=\"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .ok_or("no Dial action")?
+        .to_owned();
+    let (dial_url, _) = dial_status_url(&action)?;
+    let busy = BTreeMap::from([
+        ("CallStatus", "in-progress"),
+        ("CallUUID", "plivo-call-de"),
+        ("DialBLegDuration", "0"),
+        ("DialStatus", "busy"),
+    ]);
+    let moved = send(&plivo.app, plivo_request(&dial_url, &busy)?).await?;
+    assert_eq!(moved.status, StatusCode::OK);
+    let next = moved.text();
+    assert!(
+        next.contains(&format!(
+            "<Speak voice=\"WOMAN\" language=\"de\">{GERMAN_NEXT_ENGINEER}</Speak>"
+        )),
+        "{next}"
+    );
+    Ok(())
+}

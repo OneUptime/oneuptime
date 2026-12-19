@@ -308,7 +308,6 @@ import DatastoreErrorsUtil, {
 } from "./DatastoreErrors";
 import PostgresFindingsUtil, {
   INSTALLATION_HEALTH_POSTGRES_MULTIXACT_WRAPAROUND_WORDS,
-  INSTALLATION_HEALTH_POSTGRES_QUERIES,
   InstallationHealthPostgresBloatedTable,
   InstallationHealthPostgresLockWaits,
   InstallationHealthPostgresVacuumHolders,
@@ -1712,7 +1711,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     title: translationKey("PostgreSQL connection pool"),
     guide: ONEUPTIME_HEALTH_GUIDES.postgresConnectionPool,
     words: translationKey(
-      "OneUptime's PostgreSQL pool was full as this check began and as it ended: all {{max}} connections this process may open were in use, and {{waiting}} waited for one.",
+      "OneUptime's PostgreSQL pool was full as this check began and as it ended: all {{max}} connections this process may open were in use, and a new query waited up to {{waited}} for one.",
     ),
     fix: INSTALLATION_HEALTH_POSTGRES_POOL_FIX.both,
     fixOn: INSTALLATION_HEALTH_POSTGRES_POOL_FIX.byInstallKind,
@@ -5139,9 +5138,12 @@ export default class InstallationHealthUtil {
   }
 
   /*
-   * Queries waited for a connection of OneUptime's pool as the check began
-   * and as it ended, while PostgreSQL answers (#12767): worth a look, at
-   * what holds them. A pool full while the ping waits is PostgreSQL's own
+   * OneUptime's pool was full as the check began and as it ended, while
+   * PostgreSQL answers (#12767): worth a look, at what holds its
+   * connections. Said with how long a new query, the check's own, waited for
+   * one, in whole seconds as long as it may have been ("up to"): Node said
+   * how many queries waited, which the server's pool does not count (#15684).
+   * A pool full while the ping waits past its deadline is PostgreSQL's own
    * finding (datastoreErrorFinding).
    */
   private static postgresPoolFinding(
@@ -5163,9 +5165,9 @@ export default class InstallationHealthUtil {
         ),
       },
       plurals: {
-        waiting: {
-          count: pool.waiting,
-          ...INSTALLATION_HEALTH_POSTGRES_QUERIES,
+        waited: {
+          count: Math.max(1, Math.ceil(Math.max(0, pool.waitedInMs) / 1000)),
+          ...INSTALLATION_HEALTH_SECONDS,
         },
       },
       adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.postgres,
