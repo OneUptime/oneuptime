@@ -698,7 +698,10 @@ impl PowerBiDataflowDefinition {
 }
 
 /// The definitions a read kept, read back strictly (`readDataflowDefinitions`): one that does not
-/// fit is left out, and read again. In the order the kept object lists them.
+/// fit is left out, and read again. Each definition, and each entity, in the order the kept JSON
+/// object lists them, which is its keys' order here where JavaScript's was the order they were
+/// set in: that order tells two entities apart only by names that differ in case alone, which M
+/// never has.
 pub fn read_dataflow_definitions(value: &Value) -> Vec<(String, PowerBiDataflowDefinition)> {
     let mut definitions: Vec<(String, PowerBiDataflowDefinition)> = Vec::new();
     let Some(kept) = value.as_object() else {
