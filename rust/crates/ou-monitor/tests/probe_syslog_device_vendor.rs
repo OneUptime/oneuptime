@@ -4,13 +4,13 @@
 //! (`normalizedForDevice` in `ProbeSyslogIngestService.ts`, #15059).
 //!
 //! Each sample of Node's `SyslogVendorSamples.ts` that carries a device vendor goes through the
-//! probe's ingest path (`build_probe_syslog_log_item_v3_rows`, what `POST /probe/syslog` stores)
+//! probe's ingest path (`build_probe_syslog_logs`, what `POST /probe/syslog` stores)
 //! from a device of that maker, and is stored with the event and the attributes Node gave it
 //! (`ou-network-events/tests/fixtures/node_syslog_samples.json`, written by running Node's code).
 
 use chrono::Utc;
 use ou_db_pg::testing::fresh_pool;
-use ou_monitor::probe_flow_syslog::build_probe_syslog_log_item_v3_rows;
+use ou_monitor::probe_flow_syslog::build_probe_syslog_logs;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::error::Error;
@@ -156,15 +156,17 @@ async fn stored_row(
     env: &Env,
     message: Value,
 ) -> Result<Map<String, Value>, Box<dyn Error + Send + Sync>> {
-    let rows = build_probe_syslog_log_item_v3_rows(
+    let rows = build_probe_syslog_logs(
         pool,
         env.probe_id,
         Some(env.project_id),
         &[message],
         Utc::now(),
-        15,
     )
-    .await;
+    .await
+    .into_iter()
+    .map(|log| log.row)
+    .collect::<Vec<_>>();
     assert_eq!(rows.len(), 1);
     rows.into_iter()
         .next()
@@ -368,15 +370,17 @@ async fn a_forwarded_line_is_stored_under_node_keys() -> TestResult {
         "raw": "<165>1 2026-12-11T22:14:15.003Z edge-1 evntslog 1234 ID47 - An application event",
         "receivedAt": Utc::now().to_rfc3339(),
     });
-    let rows = build_probe_syslog_log_item_v3_rows(
+    let rows = build_probe_syslog_logs(
         &pool,
         env.probe_id,
         Some(env.project_id),
         &[message],
         Utc::now(),
-        15,
     )
-    .await;
+    .await
+    .into_iter()
+    .map(|log| log.row)
+    .collect::<Vec<_>>();
     assert_eq!(rows.len(), 1);
     let row = &rows[0];
     let attributes = row["attributes"]
@@ -428,41 +432,48 @@ async fn a_line_is_stored_for_each_device_at_its_address_and_kept_when_none_is()
             "receivedAt": Utc::now().to_rfc3339(),
         })
     };
-    let rows = build_probe_syslog_log_item_v3_rows(
+    let logs = build_probe_syslog_logs(
         &pool,
         env.probe_id,
         Some(env.project_id),
         &[line("10.15.84.1"), line("10.15.84.99")],
         Utc::now(),
-        15,
     )
     .await;
-    let mut entities: Vec<(String, String)> = rows
+    // Each device's under its own name's service; the unmatched one under the shared one.
+    let mut filed: Vec<(Option<Uuid>, String)> = logs
         .iter()
-        .map(|row| {
-            (
-                row["primaryEntityType"].as_str().unwrap_or("").to_string(),
-                row["primaryEntityId"].as_str().unwrap_or("").to_string(),
-            )
-        })
+        .map(|log| (log.device_id, log.service_name.clone()))
         .collect();
-    entities.sort();
+    filed.sort();
     let mut expected = vec![
-        ("NetworkDevice".to_string(), first.to_string()),
-        ("NetworkDevice".to_string(), second.to_string()),
-        ("Project".to_string(), env.project_id.to_string()),
+        (Some(first), "Device 10.15.84.1".to_string()),
+        (Some(second), "Device 10.15.84.1".to_string()),
+        (None, "network-devices".to_string()),
     ];
     expected.sort();
-    assert_eq!(entities, expected);
-    for row in &rows {
-        let attributes = row["attributes"]
+    assert_eq!(filed, expected);
+    for log in &logs {
+        assert_eq!(log.project_id, env.project_id);
+        let attributes = log.row["attributes"]
             .as_object()
             .ok_or("the row has attributes")?;
-        let unmatched = row["primaryEntityType"] == "Project";
+        let unmatched = log.device_id.is_none();
         assert_eq!(
             attributes.get("syslog.unmatched").is_some(),
             unmatched,
             "{attributes:#?}"
+        );
+        assert_eq!(
+            attributes.get("networkDevice.id"),
+            log.device_id
+                .map(|id| Value::String(id.to_string()))
+                .as_ref()
+        );
+        // What the probe's budget counts: the line as the device sent it.
+        assert_eq!(
+            log.counted_bytes,
+            "<14>Dec 11 22:00:01 shared-host link up".len() as u64
         );
         // Found by the address it came from: no syslog.matchedBy, no relay.
         assert_eq!(attributes.get("syslog.matchedBy"), None);

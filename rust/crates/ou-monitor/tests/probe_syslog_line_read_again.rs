@@ -3,11 +3,11 @@
 //! structured data, its process and message ids, the text after its header for the vendor
 //! parsers, and whether it had a priority at all. Each case is one of Node's
 //! (`packages/App/Tests/Telemetry/ProbeSyslogIngestService.test.ts`), through the probe's ingest
-//! path (`build_probe_syslog_log_item_v3_rows`, what `POST /probe/syslog` stores).
+//! path (`build_probe_syslog_logs`, what `POST /probe/syslog` stores).
 
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, SubsecRound, Utc};
 use ou_db_pg::testing::fresh_pool;
-use ou_monitor::probe_flow_syslog::{build_probe_syslog_log_item_v3_rows, format_ch_datetime64};
+use ou_monitor::probe_flow_syslog::{build_probe_syslog_logs, format_ch_datetime64, ProbeSyslogLog};
 use ou_network_events::syslog::message::parse_syslog_message;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -94,9 +94,21 @@ fn from_probe(line: &str, address: &str, received_at: DateTime<Utc>) -> Value {
     })
 }
 
+async fn logs(
+    pool: &PgPool,
+    env: &Env,
+    messages: &[Value],
+    now: DateTime<Utc>,
+) -> Vec<ProbeSyslogLog> {
+    build_probe_syslog_logs(pool, env.probe_id, Some(env.project_id), messages, now).await
+}
+
 async fn stored(pool: &PgPool, env: &Env, messages: &[Value], now: DateTime<Utc>) -> Vec<Value> {
-    build_probe_syslog_log_item_v3_rows(pool, env.probe_id, Some(env.project_id), messages, now, 15)
+    logs(pool, env, messages, now)
         .await
+        .into_iter()
+        .map(|log| log.row)
+        .collect()
 }
 
 /// The one row stored for `message`.
@@ -272,7 +284,7 @@ async fn text_with_no_priority_that_no_parser_knows_from_no_device_is_not_kept()
     // A line with no priority in a vendor's format is kept: RouterOS sends its default format
     // that way. So is any line with a priority, whoever wrote it, and text with no priority
     // from a device, like anything else the device sends.
-    let rows = stored(
+    let kept = logs(
         &pool,
         &env,
         &[
@@ -283,6 +295,7 @@ async fn text_with_no_priority_that_no_parser_knows_from_no_device_is_not_kept()
         now,
     )
     .await;
+    let rows: Vec<Value> = kept.iter().map(|log| log.row.clone()).collect();
     assert_eq!(rows.len(), 3, "{rows:#?}");
     let routeros = attributes(&rows[0]);
     assert_eq!(text(&routeros, "syslog.unmatched").as_deref(), Some("true"));
@@ -290,9 +303,20 @@ async fn text_with_no_priority_that_no_parser_knows_from_no_device_is_not_kept()
         text(&routeros, "syslog.vendor").as_deref(),
         Some("MikroTik")
     );
-    assert_eq!(rows[0]["primaryEntityType"], "Project");
-    assert_eq!(rows[1]["primaryEntityType"], "Project");
-    assert_eq!(rows[2]["primaryEntityId"], switch.to_string());
+    // The two from no device are kept for the probe's project, under the shared service; the
+    // switch's is its own.
+    let filed: Vec<(Option<Uuid>, &str)> = kept
+        .iter()
+        .map(|log| (log.device_id, log.service_name.as_str()))
+        .collect();
+    assert_eq!(
+        filed,
+        [
+            (None, "network-devices"),
+            (None, "network-devices"),
+            (Some(switch), "Core Switch"),
+        ]
+    );
     Ok(())
 }
 

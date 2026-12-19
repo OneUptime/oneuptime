@@ -300,7 +300,7 @@ fn count_decoded(signal: BudgetSignal, bytes: usize) {
 
 /// Counts one record a project's drop filter discarded, by the filter and its action (Node's
 /// `DropFilterDropRecorder`).
-fn count_dropped(signal: BudgetSignal, project_id: &str, filter: &CompiledDropFilter) {
+pub(crate) fn count_dropped(signal: BudgetSignal, project_id: &str, filter: &CompiledDropFilter) {
     telemetry_ingest::DROPPED_COUNT.add(
         1.0,
         &[

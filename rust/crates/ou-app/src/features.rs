@@ -3284,6 +3284,7 @@ fn telemetry(context: &Context<'_>, builder: &mut Builder) {
             context.datastores,
             context.database,
             context.signing_key.active_key(),
+            context.otlp,
         ),
     );
     builder.mount(

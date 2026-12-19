@@ -22,6 +22,7 @@ use ou_monitor::probe_extras::ProbeSchedulingMetrics;
 use ou_monitor::probe_store::PgProbeStore;
 use ou_security::{CacheRateLimitStore, ClientIpResolver, WrongComponentKeyLimit};
 use ou_telemetry::auth::TelemetryIngestionSwitch;
+use ou_telemetry::ProductionOtlpRuntime;
 use ou_telemetry::PgValkeyBudgetGate;
 
 use crate::database::AppDatabase;
@@ -65,11 +66,14 @@ impl IngestBuffer for ClickHouseInserts {
 /// email webhook, and `TRUSTED_PROXY_HOPS` for whom a wrong key is counted. The different
 /// wrong probe and registration keys each client sends are counted in Valkey, which every
 /// server shares, digested under a key derived from `signing_key` (`WrongComponentKeyLimit`).
+/// The syslog a probe forwards is filed and read by the telemetry ingest of `otlp`, as every
+/// other log is; without it, it is refused as not stored.
 pub fn router(
     env: &EnvSource,
     datastores: &Datastores,
     database: &AppDatabase,
     signing_key: &str,
+    otlp: Option<&Arc<ProductionOtlpRuntime>>,
 ) -> Router {
     let config = database.config();
     let (secret, previous) = (config.encryption_secret, config.previous_encryption_secret);
@@ -133,6 +137,11 @@ pub fn router(
         Arc::new(CacheRateLimitStore::new(datastores.app_cache())),
         signing_key,
     )));
+    // The syslog a probe forwards is filed under its devices' services and read by their
+    // projects' rules, by the telemetry ingest every other log goes through.
+    if let Some(runtime) = otlp {
+        state = state.with_otlp_service(Arc::clone(&runtime.service));
+    }
     // The most network devices one fetch hands a probe (#14400).
     let mut warnings = Vec::new();
     let fetch_limit = probe_work::network_device_poll_fetch_limit(env, &mut warnings);

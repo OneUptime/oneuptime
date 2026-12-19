@@ -606,7 +606,9 @@ async fn probe_all_19_route_groups_queue_503_and_incoming_email() -> TestResult 
         StatusCode::BAD_REQUEST
     );
 
-    // NetworkFlow (sync -> NetworkFlowV1) & Syslog (sync -> LogItemV3)
+    // NetworkFlow (sync -> NetworkFlowV1); Syslog, which an ingest with no database and no
+    // telemetry ingest cannot file under its devices' services, is refused as not stored
+    // (`probe_syslog_filed_and_read` stores it).
     assert_eq!(
         send(
             &app,
@@ -635,9 +637,9 @@ async fn probe_all_19_route_groups_queue_503_and_incoming_email() -> TestResult 
         )
         .await?
         .0,
-        StatusCode::OK
+        StatusCode::SERVICE_UNAVAILABLE
     );
-    assert_eq!(buffer.rows_for_table("LogItemV3").len(), 1);
+    assert!(buffer.rows_for_table("LogItemV3").is_empty());
 
     // Queue failure returns 503 + Retry-After: 5 (never premature 200!)
     jobs.set_fail_enqueue(true);
@@ -1523,7 +1525,8 @@ async fn probe_ingest_edge_cases_limits_and_error_paths() -> TestResult {
         StatusCode::BAD_REQUEST
     );
 
-    // Syslog with object entries {"raw": ...} & {"message": ...}
+    // Syslog with object entries {"raw": ...} & {"message": ...}: read, then refused as not
+    // stored by an ingest that cannot file it.
     assert_eq!(
         send(
             &app,
@@ -1544,7 +1547,7 @@ async fn probe_ingest_edge_cases_limits_and_error_paths() -> TestResult {
         )
         .await?
         .0,
-        StatusCode::OK
+        StatusCode::SERVICE_UNAVAILABLE
     );
 
     // Buffer backpressure on network-flow & syslog -> 503 with Retry-After: 5
@@ -2357,21 +2360,9 @@ async fn probe_syslog_batches_are_refused_and_skipped_as_node_does() -> TestResu
         );
     }
 
-    // A message with nothing to read is skipped; the rest are written.
-    let body =
-        json!({"syslogMessages": [5, "  ", {"other": 1}, "<14>Jan  1 00:00:00 h1 app: kept"]});
-    let (status, _, answer) = send(&app, probe_post("/probe/syslog", body)?).await?;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        serde_json::from_slice::<Value>(&answer)?,
-        json!({"result": "processing"})
-    );
-    let rows = buf.rows_for_table("LogItemV3");
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0]["body"], "kept");
-
-    // A batch that cannot be stored is answered as Node answers it.
-    buf.set_backpressure(Some(503));
+    // An ingest that cannot file a probe's syslog under its devices' services - it has no
+    // database and no telemetry ingest - refuses it as not stored, as Node answers a batch it
+    // could not store: the probe sends it again (`probe_syslog_filed_and_read` stores it).
     let body = json!({"syslogMessages": ["<14>Jan  1 00:00:00 h1 app: lost"]});
     let (status, headers, answer) = send(&app, probe_post("/probe/syslog", body)?).await?;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
@@ -2383,6 +2374,7 @@ async fn probe_syslog_batches_are_refused_and_skipped_as_node_does() -> TestResu
         serde_json::from_slice::<Value>(&answer)?["message"],
         PROBE_SYSLOG_STORAGE_UNAVAILABLE_MESSAGE
     );
+    assert!(buf.rows_for_table("LogItemV3").is_empty());
     Ok(())
 }
 
