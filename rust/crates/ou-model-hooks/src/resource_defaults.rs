@@ -13,6 +13,7 @@
 //! - `IncidentCustomField` (`IncidentCustomFieldService`: unique `variableKey` generation + immutability)
 //! - `WorkspaceNotificationRule` (`WorkspaceNotificationRuleService`: default `updatesToPost` for On-Call rules)
 
+use crate::archivable_value_guard::same_text;
 use crate::cache_generations::{bump_cache_generations, DEFAULT_GENERATION_TTL};
 use crate::cloud_cost_report::holds_any_of;
 use crate::deps::HookCache;
@@ -36,6 +37,7 @@ use chrono::{
 };
 use ou_crypto::{generate_password_salt, legacy_hash_bare};
 use ou_db_pg::metadata::find_table;
+use ou_db_pg::relation_id;
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
 use ou_db_pg::{
     resolve_reference_ids, validate_references_belong_to_project, CarryForward, CreateBy, DbError,
@@ -2712,13 +2714,93 @@ pub fn make_unique_variable_key(base: &str, existing: &HashSet<String>) -> Strin
     }
 }
 
+/// Why several custom fields cannot be renamed by one update (`IncidentCustomFieldService`).
+pub const CUSTOM_FIELDS_RENAMED_TOGETHER_REFUSAL: &str = "Incident custom fields can only be renamed one at a time. Update a single field to change its name.";
+/// Why a custom field cannot take the name another one has.
+pub const CUSTOM_FIELD_NAME_TAKEN_REFUSAL: &str =
+    "Another incident custom field already has this name. Choose a different name.";
+
+/// `IncidentCustomFieldService.prepareRename`'s refusals: an update that renames a field - to
+/// any name but its own - touches that field alone, and never gives it the name another field
+/// of its project has, whatever the case. Only the fields the caller may write are read, and the
+/// update is held to them.
+async fn refuse_custom_field_rename(
+    ctx: &HookContext<'_>,
+    update_by: &mut UpdateBy,
+) -> Result<(), DbError> {
+    let Some(new_name) = update_by
+        .data
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+    else {
+        return Ok(());
+    };
+    let select = Map::from_iter(
+        ["_id", "name", "projectId"].map(|column| (column.to_string(), Value::Bool(true))),
+    );
+    let fields = ctx
+        .service
+        .find_rows_and_hold_update_to_them(ctx.table, update_by, &select)
+        .await?;
+    let renamed: Vec<&PgRow> = fields
+        .iter()
+        .filter(|field| {
+            field.get("_id").and_then(relation_id::read).is_some()
+                && field.get("projectId").and_then(relation_id::read).is_some()
+                && field.get("name").and_then(Value::as_str) != Some(new_name.as_str())
+        })
+        .collect();
+    let Some(field) = renamed.first() else {
+        return Ok(());
+    };
+    if fields.len() > 1 {
+        return Err(DbError::BadData(
+            CUSTOM_FIELDS_RENAMED_TOGETHER_REFUSAL.to_string(),
+        ));
+    }
+    let (Some(field_id), Some(project_id)) = (
+        field.get("_id").and_then(relation_id::read),
+        field.get("projectId").and_then(relation_id::read),
+    ) else {
+        return Ok(());
+    };
+    let query = Map::from_iter([
+        ("projectId".to_string(), json!(project_id)),
+        ("name".to_string(), same_text(&new_name)),
+        (
+            "_id".to_string(),
+            json!({ "_type": "NotEqual", "value": field_id }),
+        ),
+    ]);
+    let clashes = ctx
+        .service
+        .count_by(ctx.table, query, Some(1), &InteractionProps::root(), false)
+        .await?;
+    if clashes.count > 0 {
+        return Err(DbError::NameTaken {
+            message: CUSTOM_FIELD_NAME_TAKEN_REFUSAL.to_string(),
+            key_columns: vec!["projectId".to_string(), "name".to_string()],
+            constraint: None,
+        });
+    }
+    Ok(())
+}
+
 /// `IncidentCustomField` hooks (`IncidentCustomFieldService`): generates a unique
-/// `variableKey` on create and keeps it immutable on update.
+/// `variableKey` on create and keeps it immutable on update; a rename touches one field, onto a
+/// name no other field of the project has.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct IncidentCustomFieldHooks;
 
 #[async_trait]
 impl ModelHooks for IncidentCustomFieldHooks {
+    /// A field's name is held unique here, in its own words (`getUniqueColumnsCheckedOnUpdate`):
+    /// a field saved with the name it has is never refused.
+    fn unique_columns_checked_on_update(&self) -> Vec<&'static str> {
+        vec!["name"]
+    }
+
     async fn on_before_create(
         &self,
         ctx: HookContext<'_>,
@@ -2765,12 +2847,13 @@ impl ModelHooks for IncidentCustomFieldHooks {
 
     async fn on_before_update(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
         // Template variable keys never change after create; drop silently so
         // full-record saves do not fail (matching `IncidentCustomFieldService`).
         update_by.data.remove("variableKey");
+        refuse_custom_field_rename(&ctx, &mut update_by).await?;
         Ok(OnUpdate::new(update_by))
     }
 }

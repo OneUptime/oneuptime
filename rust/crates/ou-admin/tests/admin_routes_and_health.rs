@@ -612,10 +612,10 @@ async fn admin_health_and_status_health_evaluate_live_datastores_and_queues() ->
     let unchecked = ah_body["unchecked"]
         .as_array()
         .ok_or("expected unchecked")?;
+    // A state wired with no reader of the server setup checklist says so.
     assert!(unchecked.iter().any(|u| u["check"] == "server-setup"
         && u["words"] == "Could not be checked: {{error}}"
-        && u["sentence"]
-            == "Could not be checked: this OneUptime release does not make this check yet"
+        && u["sentence"] == "Could not be checked: this process reads no server setup checklist"
         && u["title"].as_str().is_some_and(|t| !t.is_empty())));
     assert!(unchecked
         .iter()
@@ -2849,6 +2849,16 @@ async fn each_process_records_its_boots_and_its_view_and_the_fleet_reads_them() 
     let worker_env = EnvSource::from_pairs([
         ("POD_NAME", "oneuptime-worker-1"),
         ("ENCRYPTION_SECRET", "a-secret-never-sent"),
+        ("APP_ROLE", "worker"),
+        ("HOST", "status.acme.org"),
+        ("LOG_LEVEL", "debug"),
+        ("HTTP_PROTOCOL", "http"),
+        ("DISABLE_INSTANCE_CHECK_IN", "yes"),
+        (
+            "OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT",
+            "https://user:token-never-sent@otel.acme.org",
+        ),
+        ("PATH", "/usr/local/bin:/usr/bin"),
     ]);
     let registry = |env: &EnvSource, role: &str, started: chrono::DateTime<Utc>| {
         ProcessRegistry::new(
@@ -2921,6 +2931,48 @@ async fn each_process_records_its_boots_and_its_view_and_the_fleet_reads_them() 
         .ok_or("the worker's settings")?;
     assert_eq!(config.fingerprints.len(), 7);
     assert!(!serde_json::to_string(&fleet)?.contains("a-secret-never-sent"));
+    // And the settings of OneUptime's own it runs with at another value than
+    // their default, as the Node release's getProcessSettings said them
+    // (#12880): not one at its default (HTTP_PROTOCOL) or at a value it
+    // cannot read (DISABLE_INSTANCE_CHECK_IN), never a secret or the
+    // system's own, and an address without its credentials.
+    let settings = json!({
+        "APP_ROLE": "worker",
+        "HOST": "status.acme.org",
+        "LOG_LEVEL": "DEBUG",
+        "OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT": "https://***@otel.acme.org",
+    });
+    assert_eq!(
+        serde_json::to_value(config.settings.as_ref().ok_or("its settings")?)?,
+        settings
+    );
+    let views = valkey.hash_entries(&keys.views).await?;
+    let written: Value = serde_json::from_str(
+        views
+            .get("oneuptime-worker-1|worker")
+            .ok_or("the worker's view")?,
+    )?;
+    assert_eq!(written["config"]["settings"], settings);
+    assert!(!views
+        .values()
+        .any(|view| view.contains("token-never-sent") || view.contains("a-secret-never-sent")));
+    // A setting found invalid after the start is in the next report: the
+    // Node release read what it says of its settings at every one.
+    ou_config::record_invalid_setting("OU_TEST_FOUND_INVALID_LATER");
+    worker.report(Utc::now()).await?;
+    let views = valkey.hash_entries(&keys.views).await?;
+    let later: Value = serde_json::from_str(
+        views
+            .get("oneuptime-worker-1|worker")
+            .ok_or("the worker's view")?,
+    )?;
+    assert!(
+        later["config"]["invalidEnvVars"]
+            .as_array()
+            .is_some_and(|names| names.contains(&json!("OU_TEST_FOUND_INVALID_LATER"))),
+        "{later}"
+    );
+    assert_eq!(later["config"]["settings"], settings);
     assert_eq!(fleet.running[0].view.heap_used_bytes, None);
     assert_eq!(fleet.running[0].view.samples.len(), 1);
 
