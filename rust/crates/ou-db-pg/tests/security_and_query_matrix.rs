@@ -806,6 +806,7 @@ fn props_serde_defaults_and_unique_error_wire_details() -> Result<(), Box<dyn st
         message: "name exists".to_string(),
         key_columns: vec!["name".to_string()],
         constraint: Some("UQ_incident_name".to_string()),
+        taken_by: None,
     };
     let wire_nt = name_taken.to_wire_error(ou_wire::ErrorField::Message, Some("req-1"));
     assert_eq!(wire_nt.status, 400);
@@ -820,6 +821,7 @@ fn props_serde_defaults_and_unique_error_wire_details() -> Result<(), Box<dyn st
         key_columns: vec!["email".to_string()],
         constraint: Some("UQ_user_email".to_string()),
         field: Some("email".to_string()),
+        taken_by: None,
     };
     let wire_vt = value_taken.to_wire_error(ou_wire::ErrorField::Message, None);
     assert_eq!(wire_vt.status, 400);

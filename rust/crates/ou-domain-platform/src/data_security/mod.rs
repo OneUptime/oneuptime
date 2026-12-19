@@ -2,8 +2,8 @@
 //! `9d77202ce4e`): the stores a project has ([`discovery`], [`declared_stores`]), what its
 //! checks say of them ([`evaluator`], [`checks`]) and what becomes of that - issues
 //! ([`reconciler`]), alerts and cases ([`issue_alerts`], [`integrations`]), groups of one cause
-//! ([`grouper`]) - where the data goes ([`flows`]) and who reaches it ([`access`],
-//! [`identities`]).
+//! ([`grouper`], as each reader reads them: [`issue_groups`]) - where the data goes ([`flows`])
+//! and who reaches it ([`access`], [`identities`]).
 //!
 //! What a store holds is sampled by [`content_scan`]. OneUptime AI works on its issues ([`ai`]).
 //! Whether a security case's data exposure was a breach - its window, who read it, whose data
@@ -13,7 +13,8 @@
 //! [`record_writer`]) is read from the stores and the facts kept beside their drafts
 //! ([`compliance_facts`]), with where their data goes ([`cloud_region_country`]), how long
 //! telemetry is kept ([`store_telemetry_retention`]), whether a store needs an impact assessment
-//! ([`impact_assessment`]) and who may change it ([`store_change_access`]).
+//! ([`impact_assessment`]) and who may change it ([`store_change_access`]). What OneUptime AI drafts of
+//! them is held to those facts before it is kept ([`held_text`]).
 //!
 //! [`executor`] runs the jobs; [`schedules`] and [`jobs`] decide and queue them.
 
@@ -33,10 +34,12 @@ pub mod feed;
 pub mod flows;
 pub mod grouper;
 pub mod grouping;
+pub mod held_text;
 pub mod identities;
 pub mod impact_assessment;
 pub mod integrations;
 pub mod issue_alerts;
+pub mod issue_groups;
 pub mod jobs;
 pub mod kinds;
 pub mod overview;

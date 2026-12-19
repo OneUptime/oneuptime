@@ -29,7 +29,10 @@ pub use channels::{ChannelRefused, ChannelTopic, MessageNotUpdated, MessagePlace
 use chrono::Utc;
 use ou_db_pg::workspace_messaging::{WorkspaceMention, WorkspaceType};
 use ou_db_pg::PgService;
-use ou_delivery_ledger::{DeliveryChannel, DeliveryConfig, DeliveryDispatch, DeliveryOutcome};
+use ou_delivery_ledger::{
+    DeliveryChannel, DeliveryConfig, DeliveryDestination, DeliveryDispatch, DeliveryOutcome,
+    DeliveryProvider,
+};
 use ou_http_kit::{trusting_process_roots, SsrfPolicy};
 use ou_markdown::{
     fit_text_to_length, is_teams_inline_image_supported, neutralize_chat_control_sequences,
@@ -237,15 +240,29 @@ fn delivery_channel_of(workspace_type: WorkspaceType) -> DeliveryChannel {
     }
 }
 
-/// Counts `count` posts into channels of `workspace_type` for OneUptime Health > Delivery, each
-/// `outcome`, as the Node release's `WorkspaceChannelPosts` counted them: posted as the
-/// project's own bot, through its workspace connection, and never an on-call page (a page
-/// reaches a person in a direct message).
+/// The workspace's own service, as `notification.send.count` names it
+/// (`getDeliveryProviderOfWorkspace`).
+fn delivery_provider_of(workspace_type: WorkspaceType) -> DeliveryProvider {
+    match workspace_type {
+        WorkspaceType::Slack => DeliveryProvider::Slack,
+        WorkspaceType::MicrosoftTeams => DeliveryProvider::MicrosoftTeams,
+        WorkspaceType::Mattermost => DeliveryProvider::Mattermost,
+        WorkspaceType::Matrix => DeliveryProvider::Matrix,
+    }
+}
+
+/// Counts `count` posts into channels of `workspace_type` for OneUptime Health > Delivery and
+/// `notification.send.count`, each `outcome`, as the Node release's `WorkspaceChannelPosts`
+/// counted them: posted into a channel (`getChannelPostStart`) as the project's own bot,
+/// through its workspace connection, and never an on-call page (a page reaches a person in a
+/// direct message). They are counted once the message is over, so none has a time of its own.
 fn count_channel_posts(workspace_type: WorkspaceType, count: usize, outcome: DeliveryOutcome) {
     for _ in 0..count {
         DeliveryDispatch::start(delivery_channel_of(workspace_type))
+            .via(delivery_provider_of(workspace_type))
+            .to_destination(DeliveryDestination::Channel)
             .on_settings(DeliveryConfig::Project)
-            .end(outcome);
+            .end_untimed(outcome);
     }
 }
 
