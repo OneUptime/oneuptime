@@ -40,7 +40,7 @@ flowchart TB
 
 ## ネイティブ SMPP v3.4
 
-OneUptime の純粋な Node 製 SMPP v3.4 トランシーバークライアントを使い、社内エンタープライズ SMSC、プライベート LTE/5G コア、またはキャリアの MPLS バインドへ直接接続します。
+OneUptime の SMPP v3.4 トランシーバークライアントを使い、社内エンタープライズ SMSC、プライベート LTE/5G コア、またはキャリアの MPLS バインドへ直接接続します。
 
 - カスタム内部 CA の PEM 検証を伴う TCP（デフォルトポート `2775`）および TLS（デフォルトポート `2776`）に対応しています。
 - GSM-7 と UCS-2 Unicode のエンコーディングを自動でネゴシエートし、長文のアラートをマルチパートの UDH 連結セグメントに分割します。
@@ -57,7 +57,7 @@ OneUptime の純粋な Node 製 SMPP v3.4 トランシーバークライアン�
 
 ## オフライン SIP Voice Gateway
 
-スタンドアロンの **SIP Voice Gateway**（`packages/SipVoiceGateway`）は、クラウド TTS や CPaaS を一切呼び出すことなく、オンプレミスのあらゆる SIP PBX（Wazo Platform、Asterisk、FreePBX、Cisco CUCM、Avaya Aura、3CX、FreeSWITCH、Kamailio）を完全な対話型 OneUptime 音声プロバイダーに変えます。
+スタンドアロンの **SIP Voice Gateway**（`rust/crates/ou-sip-gateway`）は、クラウド TTS や CPaaS を一切呼び出すことなく、オンプレミスのあらゆる SIP PBX（Wazo Platform、Asterisk、FreePBX、Cisco CUCM、Avaya Aura、3CX、FreeSWITCH、Kamailio）を完全な対話型 OneUptime 音声プロバイダーに変えます。
 
 - **シグナリング:** UDP、TCP、または TLS 上の RFC 3261 SIP。RFC 2617 MD5 および RFC 7616 SHA-256 ダイジェスト認証に対応しています。
 - **メディア:** RFC 3550 8 kHz G.711 PCMU（`PT 0`）および PCMA（`PT 8`）による RTP ストリーミング。

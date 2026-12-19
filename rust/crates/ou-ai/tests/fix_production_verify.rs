@@ -123,6 +123,19 @@ impl FakeGitHub {
             ("POST", ["app", "installations", installation, "access_tokens"]) => {
                 answer(201, json!({ "token": format!("ghs-{installation}") }))
             }
+            // The diffs of the telemetry improvements' pull requests.
+            ("GET", ["repos", "acme", "api", "pulls", "41", "files"]) => answer(
+                200,
+                json!([{
+                    "filename": "src/pay.ts",
+                    "status": "modified",
+                    "patch": "@@ -1,2 +1,5 @@\n+  return tracer.startActiveSpan(\"checkout.pay\", (span) => {\n+    span.setAttribute(\"order.id\", order.id);\n+    return fetch(\"GET /orders\");\n   });",
+                }]),
+            ),
+            ("GET", ["repos", "acme", "api", "pulls", "42", "files"]) => answer(
+                200,
+                json!([{ "filename": "src/orders.ts", "patch": "+  return fetch(\"GET /orders\");" }]),
+            ),
             ("GET", ["repos", "acme", "api", "compare", range]) => match range.split_once("...") {
                 Some((FIX_SHA, LATER_SHA)) => answer(200, json!({ "status": "ahead" })),
                 Some((FIX_SHA, EARLIER_SHA)) => answer(200, json!({ "status": "behind" })),
@@ -2083,6 +2096,333 @@ async fn a_profile_fix_is_verified_when_its_functions_share_falls_by_a_quarter_a
     assert_eq!(
         h.fix_row(unnamed).await?.production_summary.as_deref(),
         Some("The task that opened this fix names no profile insight, so the function it optimized cannot be measured.")
+    );
+    Ok(())
+}
+
+impl Harness {
+    /// One span of the checkout service named `name` at `at`, with `attributes`.
+    async fn span_with(
+        &self,
+        name: &str,
+        at: DateTime<Utc>,
+        attributes: Value,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let nanos = at.timestamp_nanos_opt().unwrap_or_default();
+        let line = json!({
+            "_id": Uuid::new_v4().to_string(),
+            "projectId": self.project_id.to_string(),
+            "primaryEntityId": self.service_id.to_string(),
+            "primaryEntityType": "OpenTelemetry",
+            "startTime": precise(at),
+            "endTime": precise(at + Duration::milliseconds(20)),
+            "startTimeUnixNano": nanos,
+            "endTimeUnixNano": nanos + 20_000_000,
+            "durationUnixNano": 20_000_000,
+            "traceId": Uuid::new_v4().simple().to_string(),
+            "spanId": "00000000000000ff",
+            "statusCode": 1,
+            "name": name,
+            "kind": "SPAN_KIND_SERVER",
+            "isRootSpan": true,
+            "attributes": attributes,
+            "retentionDate": to_the_second(at + Duration::days(30)),
+            "createdAt": to_the_second(at),
+        });
+        self.clickhouse
+            .insert_json_each_row_bytes("SpanItemV3Local", format!("{line}\n").as_bytes())
+            .await?;
+        Ok(())
+    }
+}
+
+/// A telemetry improvement, watched for what its pull request adds: the text quoted on the
+/// lines its diff adds, less what the service sent already, arriving from the deployed fix is
+/// verified; a project-wide fix that adds nothing new cannot be watched at all.
+#[tokio::test]
+async fn a_telemetry_improvement_is_verified_when_what_its_diff_adds_arrives_from_the_deploy(
+) -> TestResult {
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    let github = FakeGitHub::default();
+    let app = Arc::new(github.serve().await?);
+    let now = Utc::now();
+    let merged_ago = Duration::days(3);
+    let merged_at = now - merged_ago;
+    // A tracing improvement of the checkout service, pull request #41.
+    let tracing = h.run("ImproveTracing", None, None).await?;
+    sqlx::query(r#"UPDATE "AIRun" SET "taskContext" = $2 WHERE "_id" = $1"#)
+        .bind(tracing)
+        .bind(json!({ "telemetryServiceId": h.service_id.to_string() }))
+        .execute(&h.pool)
+        .await?;
+    let traced = h
+        .merged_fix(Some(tracing), merged_ago, Some("Telemetry"), Some(FIX_SHA))
+        .await?;
+    // An instrumentation fix of the whole project, pull request #42, which quotes only what was
+    // sent already.
+    let instrumented = h
+        .merged_fix(
+            Some(h.run("ImproveInstrumentation", None, None).await?),
+            merged_ago,
+            Some("Telemetry"),
+            Some(FIX_SHA),
+        )
+        .await?;
+    sqlx::query(r#"UPDATE "AIAgentTaskPullRequest" SET "pullRequestNumber" = 42 WHERE "_id" = $1"#)
+        .bind(instrumented)
+        .execute(&h.pool)
+        .await?;
+    // The week before the merge: "GET /orders" spans, nothing of what #41 adds.
+    h.spans("GET /orders", merged_at - Duration::days(2), 200, 0)
+        .await?;
+    let deployed_at = merged_at + Duration::hours(1);
+    h.change(
+        deployed_at,
+        Some(h.service_id),
+        json!({ "vcs.ref.head.revision": FIX_SHA, "service.version": "2.3.2" }),
+    )
+    .await?;
+    // Since the deploy: the span #41 names, and its attribute on another span.
+    h.spans("checkout.pay", deployed_at + Duration::hours(2), 50, 0)
+        .await?;
+    h.span_with(
+        "GET /orders",
+        deployed_at + Duration::hours(3),
+        json!({ "order.id": "7" }),
+    )
+    .await?;
+
+    let verifier = h.verifier().with_github_app(Arc::clone(&app));
+    let report = h.verify(&verifier).await?;
+    assert_eq!((report.checked, report.failed), (2, 0), "{report:?}");
+    let row = h.fix_row(traced).await?;
+    assert_eq!(
+        (row.production_status.as_deref(), row.production_summary.as_deref()),
+        (
+            Some("Verified"),
+            Some("Version 2.3.2 sends what the fix adds: span \"checkout.pay\" and span attribute \"order.id\".")
+        ),
+        "{row:?}"
+    );
+    let baseline = row.baseline.unwrap_or_default();
+    assert_eq!(
+        baseline["telemetry"]["serviceId"],
+        json!(h.service_id.to_string())
+    );
+    assert_eq!(baseline["telemetry"]["signals"], json!(["Spans"]));
+    // What was sent before the merge is not what the fix adds.
+    assert_eq!(
+        baseline["telemetry"]["candidates"],
+        json!(["checkout.pay", "order.id"])
+    );
+    assert_eq!(baseline["telemetry"]["spanCount"], json!(200));
+    assert_eq!(baseline["telemetry"]["logCount"], json!(0));
+    // Read with the fix's installation's read-only token.
+    assert!(github
+        .seen
+        .lock()
+        .iter()
+        .any(|seen| seen.path == "/repos/acme/api/pulls/41/files"
+            && seen.authorization == "Bearer ghs-4242"));
+
+    let row = h.fix_row(instrumented).await?;
+    assert_eq!(
+        (row.production_status.as_deref(), row.production_summary.as_deref()),
+        (
+            Some("Unverifiable"),
+            Some("The fix's changes quote no span name, attribute key or log text that was not sent already, and it names no service whose telemetry to follow, so there is nothing to look for in production.")
+        )
+    );
+    assert_eq!(
+        row.baseline.unwrap_or_default()["telemetry"]["candidates"],
+        json!([])
+    );
+    Ok(())
+}
+
+impl Harness {
+    /// One log line of the checkout service, of `severity`, saying `body`, at each of `times`.
+    async fn logs(
+        &self,
+        body: &str,
+        severity: &str,
+        times: &[DateTime<Utc>],
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let lines: String = times
+            .iter()
+            .map(|time| {
+                format!(
+                    "{}\n",
+                    json!({
+                        "_id": Uuid::new_v4().to_string(),
+                        "projectId": self.project_id.to_string(),
+                        "primaryEntityId": self.service_id.to_string(),
+                        "primaryEntityType": "OpenTelemetry",
+                        "time": precise(*time),
+                        "timeUnixNano": time.timestamp_nanos_opt().unwrap_or_default(),
+                        "severityText": severity,
+                        "body": body,
+                        "attributes": {},
+                        "retentionDate": to_the_second(*time + Duration::days(30)),
+                        "createdAt": to_the_second(*time),
+                    })
+                )
+            })
+            .collect();
+        self.clickhouse
+            .insert_json_each_row_bytes("LogItemV3Local", lines.as_bytes())
+            .await?;
+        Ok(())
+    }
+
+    /// A merged fix of the log insight of `insight_type` with `evidence`, watched for its logs.
+    async fn log_fix(
+        &self,
+        insight_type: &str,
+        evidence: Value,
+        merged_ago: Duration,
+    ) -> Result<(Uuid, Uuid), Box<dyn std::error::Error>> {
+        let insight_id = self.insight(insight_type, evidence).await?;
+        let run_id = self.run("CodeRequest", None, Some(insight_id)).await?;
+        let fix_id = self
+            .merged_fix(Some(run_id), merged_ago, Some("LogPattern"), Some(FIX_SHA))
+            .await?;
+        Ok((fix_id, insight_id))
+    }
+}
+
+/// An error log spike's fix, watched by the service's Error and Fatal logs: their rate down by
+/// at least half since the deploy is verified, and resolves the insight.
+#[tokio::test]
+async fn an_error_log_spikes_fix_is_verified_when_the_services_error_logs_fall_by_half(
+) -> TestResult {
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    let now = Utc::now();
+    let merged_ago = Duration::days(3);
+    let merged_at = now - merged_ago;
+    let (fix_id, insight_id) = h.log_fix("ErrorLogSpike", json!({}), merged_ago).await?;
+    // 168 error logs in the week before the merge: one an hour. Info lines are not counted.
+    h.logs("payment declined", "Error", &spread(merged_at, 7, 168))
+        .await?;
+    h.logs("request served", "Information", &spread(merged_at, 7, 50))
+        .await?;
+    let deployed_at = merged_at + Duration::hours(1);
+    h.change(
+        deployed_at,
+        Some(h.service_id),
+        json!({ "vcs.ref.head.revision": FIX_SHA, "service.version": "2.3.2" }),
+    )
+    .await?;
+    // Five since the deploy, over three days.
+    h.logs("payment declined", "Fatal", &spread(now, 2, 5))
+        .await?;
+
+    let report = h.verify(&h.verifier()).await?;
+    assert_eq!((report.checked, report.failed), (1, 0), "{report:?}");
+    let row = h.fix_row(fix_id).await?;
+    assert_eq!(
+        row.production_status.as_deref(),
+        Some("Verified"),
+        "{row:?}"
+    );
+    let summary = row.production_summary.unwrap_or_default();
+    assert!(
+        summary.starts_with(
+            "Error logs from \"checkout\" fell from 1.0/hr to <0.1/hr (5 lines in the "
+        ) && summary.ends_with(" since version 2.3.2 shipped the fix)."),
+        "{summary}"
+    );
+    let baseline = row.baseline.unwrap_or_default();
+    assert_eq!(baseline["logPattern"]["kind"], json!("ErrorLogSpike"));
+    assert_eq!(
+        baseline["logPattern"]["serviceId"],
+        json!(h.service_id.to_string())
+    );
+    assert_eq!(baseline["logPattern"]["matchedCount"], json!(168.0));
+    assert_eq!(h.insight_status(insight_id).await?, "Resolved");
+    Ok(())
+}
+
+/// An error log pattern's fix, watched by the lines holding its search text: as many since the
+/// deploy as before is regressed and reopens the insight; a pattern seen twice before the merge
+/// cannot be compared with.
+#[tokio::test]
+async fn an_error_patterns_fix_is_regressed_while_its_lines_keep_coming_and_a_rare_one_cannot_be_told(
+) -> TestResult {
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    let now = Utc::now();
+    let merged_ago = Duration::days(3);
+    let merged_at = now - merged_ago;
+    let service = h.service_id.to_string();
+    let (refused, refused_insight) = h
+        .log_fix(
+            "LogErrorPattern",
+            json!({ "log": { "serviceId": service, "searchText": "Connection refused" } }),
+            merged_ago,
+        )
+        .await?;
+    let (rare, _) = h
+        .log_fix(
+            "LogErrorPattern",
+            json!({ "log": { "serviceId": service, "searchText": "Disk full" } }),
+            merged_ago,
+        )
+        .await?;
+    h.logs(
+        "Connection refused to redis:6379",
+        "Error",
+        &spread(merged_at, 7, 100),
+    )
+    .await?;
+    h.logs("Disk full on /var", "Error", &spread(merged_at, 7, 2))
+        .await?;
+    let deployed_at = merged_at + Duration::hours(1);
+    h.change(
+        deployed_at,
+        Some(h.service_id),
+        json!({ "vcs.ref.head.revision": FIX_SHA, "service.version": "2.3.2" }),
+    )
+    .await?;
+    h.logs(
+        "Connection refused to redis:6379",
+        "Error",
+        &spread(now, 2, 60),
+    )
+    .await?;
+
+    let report = h.verify(&h.verifier()).await?;
+    assert_eq!((report.checked, report.failed), (2, 0), "{report:?}");
+    let row = h.fix_row(refused).await?;
+    assert_eq!(
+        row.production_status.as_deref(),
+        Some("Regressed"),
+        "{row:?}"
+    );
+    let summary = row.production_summary.unwrap_or_default();
+    assert!(
+        summary.starts_with("The error log pattern is still occurring at ")
+            && summary.contains("(60 lines in the ")
+            && summary.ends_with(", against 0.6/hr before the fix merged."),
+        "{summary}"
+    );
+    assert_eq!(
+        row.baseline.unwrap_or_default()["logPattern"]["searchText"],
+        json!("Connection refused")
+    );
+    assert_eq!(h.insight_status(refused_insight).await?, "ActionRequired");
+    let row = h.fix_row(rare).await?;
+    assert_eq!(
+        (row.production_status.as_deref(), row.production_summary.as_deref()),
+        (
+            Some("Unverifiable"),
+            Some("The error log pattern appeared 2 times in the 7 days before the fix merged: too rarely to compare after deploy.")
+        )
     );
     Ok(())
 }
