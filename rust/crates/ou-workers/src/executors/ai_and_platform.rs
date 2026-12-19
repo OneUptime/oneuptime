@@ -143,8 +143,15 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
                     spec.name
                 )));
             }
-            "AIAgent:FindPullRequestsToReviewInProduction" => {
-                find_pull_requests_to_review_in_production(&self.deps, &ctx.deadline).await?
+            // Polling a code host and reviewing a pull request read its host, its production
+            // and its data: they are `ou_ai::production_review`'s, which the server registers
+            // over this one (`RUN_BY_A_DOMAIN_CRATE`).
+            "AIAgent:FindPullRequestsToReviewInProduction"
+            | "AIAgent:ReviewPullRequestsInProduction" => {
+                return Err(HandlerError::Failed(format!(
+                    "{} is run by the production reviews of pull requests (ou_ai::production_review), which this process did not register.",
+                    spec.name
+                )));
             }
             // Answering a run's GitHub thread writes as the OneUptime GitHub App: it is
             // `ou_ai::code_fix::github_run_outcome_sweep`'s, which the server registers over
@@ -154,9 +161,6 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
                     "{} is run by the GitHub run outcome executor (ou_ai::code_fix::github_run_outcome_sweep), which this process did not register.",
                     spec.name
                 )));
-            }
-            "AIAgent:ReviewPullRequestsInProduction" => {
-                review_pull_requests_in_production(&self.deps, &ctx.deadline).await?
             }
             // Checking a merged fix reads its deploys, its telemetry and its code host: it is
             // `ou_ai::code_fix::fix_production::verifier`'s, which the server registers over
@@ -376,54 +380,6 @@ async fn sweep_stale_bridge_ai_agents(
     Ok(k8s_res
         .rows_affected()
         .saturating_add(res_res.rows_affected()))
-}
-
-/// `AIAgent:FindPullRequestsToReviewInProduction`: inspects open PRs awaiting review scheduling.
-async fn find_pull_requests_to_review_in_production(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let count: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*)
-           FROM "AIAgentTaskPullRequest"
-           WHERE "deletedAt" IS NULL
-             AND "pullRequestState" = 'open'
-             AND ("nextSyncAt" IS NULL OR "nextSyncAt" <= $1)"#,
-    )
-    .bind(now)
-    .fetch_one(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(u64::try_from(count.max(0)).unwrap_or(0))
-}
-
-/// `AIAgent:ReviewPullRequestsInProduction`: inspects due server-side production-review runs.
-async fn review_pull_requests_in_production(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let count: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*)
-           FROM "AIRun"
-           WHERE "deletedAt" IS NULL
-             AND "runType" = 'CodeFix'
-             AND "codeFixTaskType" = 'GitHubPullRequestProductionReview'
-             AND "status" = 'Queued'
-             AND ("nextAttemptAt" IS NULL OR "nextAttemptAt" <= $1)"#,
-    )
-    .bind(now)
-    .fetch_one(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(u64::try_from(count.max(0)).unwrap_or(0))
 }
 
 async fn self_heartbeat(deps: &ExecutorDeps, deadline: &JobDeadline) -> Result<u64, HandlerError> {

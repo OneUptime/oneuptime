@@ -36,7 +36,7 @@ flowchart TB
 3. Runneren ber OneUptime om arbeid hvert 5. sekund og melder hvert 60. sekund at den er i live.
 4. Når du skriver et JavaScript-, Bash-, SSH- eller kubectl-trinn, velger du Runneren fra en nedtrekksliste under trinnets **Flere felt**. Trinnet bindes til den Runneren. Et trinn som ikke velger noen, kjører på prosjektets standard-Runner, hvis du har angitt en, og ellers kjører et JavaScript-trinn på **Global Runner**.
 5. Når trinnet kjører, setter Workeren en jobb i kø med `targetAgentId` satt til den Runneren. Bare den Runneren kan ta den.
-6. Runneren kjører jobben lokalt — `bash -c <script>` for Bash og kubectl, en `isolated-vm`-sandkasse for JavaScript, en SSH-forbindelse som kjører skriptet med bash på maskinen — fanger resultatet, skjuler trinnets hemmeligheter i det og sender det tilbake. Worker gjenopptar runbooket med resultatet.
+6. Runneren kjører jobben lokalt — `bash -c <script>` for Bash og kubectl, Runnerens egen JavaScript-sandkasse for JavaScript, en SSH-forbindelse som kjører skriptet med bash på maskinen — fanger resultatet, skjuler trinnets hemmeligheter i det og sender det tilbake. Worker gjenopptar runbooket med resultatet.
 
 Runneren trenger bare **utgående HTTPS** til OneUptime-instansen din. Den godtar ingen innkommende forbindelser.
 
@@ -66,7 +66,7 @@ Globale Runnere er Runnerne OneUptime kjører for alle prosjekter. Et JavaScript
 
 En global Runner kjører trinnene til mange prosjekter, så hvert trinn holdes atskilt fra alle andre:
 
-- Hvert trinn kjører i sin egen `isolated-vm`-sandkasse, laget for det trinnet og kastet etterpå: ingen filer, ingen prosesser, ingen miljøvariabler og ingenting som tas vare på fra ett trinn til det neste. Selve sandkassen kjører i en prosess som startes bare for det ene trinnet, som en egen bruker: prosessen har ingenting av Runnerens nøkkel, innstillinger eller filer, og avsluttes med trinnet. Trinnets prosess har dessuten ikke eget nettverk — den kan ikke åpne noen socket — så kode som slapp ut av sandkassen, når ingenting av seg selv, verken klyngen din, Docker Compose-nettverket ditt, Kubernetes-API-et eller et sky-metadata-endepunkt; Runneren utfører trinnets HTTP-forespørsler for den, gjennom den samme kontrollen. Dette gjelder på Docker Compose og i Kubernetes, inkludert den begrensede sikkerhetskonteksten til OpenShift, uten noen ekstra capability.
+- Hvert trinn kjører i sin egen JavaScript-sandkasse, laget for det trinnet og kastet etterpå: ingen filer, ingen prosesser, ingen miljøvariabler og ingenting som tas vare på fra ett trinn til det neste. Selve sandkassen kjører i en prosess som startes bare for det ene trinnet, som en egen bruker: prosessen har ingenting av Runnerens nøkkel, innstillinger eller filer, og avsluttes med trinnet. Trinnets prosess har dessuten ikke eget nettverk — den kan ikke åpne noen socket — så kode som slapp ut av sandkassen, når ingenting av seg selv, verken klyngen din, Docker Compose-nettverket ditt, Kubernetes-API-et eller et sky-metadata-endepunkt; Runneren utfører trinnets HTTP-forespørsler for den, gjennom den samme kontrollen. Dette gjelder på Docker Compose og i Kubernetes, inkludert den begrensede sikkerhetskonteksten til OpenShift, uten noen ekstra capability.
 - HTTP-forespørslene dens når bare offentlige internettadresser, aldri en privat, loopback- eller link-local-adresse eller et sky-metadata-endepunkt, så en global Runner når aldri nettverket ditt.
 - Den får bare en hemmelig variabel når variabelens bryter **Globale Runnere kan bruke den** er slått på, og bare for et trinn i variabelens eget prosjekt.
 - Et prosjekt kjører høyst tre trinn om gangen på globale Runnere, så ingen prosjekter holder dem for seg selv.
@@ -181,7 +181,7 @@ Legg til et JavaScript-, Bash-, SSH- eller kubectl-trinn i runbookets **Trinn**.
 Klikk **Lagre trinn**. Når en kjøring når trinnet, setter Workeren en jobb i kø til ID-en til den Runneren, og bare den Runneren kan ta den. Et trinn på **Global Runner** venter på den globale Runneren som er ledig.
 :::
 
-Bash kjøres med `bash -c`. JavaScript kjører i en `isolated-vm`-sandkasse på Runneren uten tilgang til filsystemet eller prosesser; det kan kalle offentlige HTTP-API-er med `axios`, men ikke adresser på et privat nettverk. Et SSH- eller kubectl-trinn logger på med en hemmelig [runbook-variabel](/docs/runbooks/variables), som må vise trinnets Runner under **Runnerne dine som kan bruke den**.
+Bash kjøres med `bash -c`. JavaScript kjører i Runnerens egen JavaScript-sandkasse uten tilgang til filsystemet eller prosesser; det kan kalle offentlige HTTP-API-er med `axios`, men ikke adresser på et privat nettverk. Et SSH- eller kubectl-trinn logger på med en hemmelig [runbook-variabel](/docs/runbooks/variables), som må vise trinnets Runner under **Runnerne dine som kan bruke den**.
 
 Trenger du mer enn én Runner? Opprett dem, og pek hvert trinn mot den riktige. For redundans kjører du en ekstra Runner og fordeler trinnene mellom dem, eller du har et reserve-runbook der trinnene peker mot den andre Runneren.
 

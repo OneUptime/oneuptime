@@ -7,9 +7,10 @@
 //! turn that cannot be tried again, Code switched off, and too many Try again presses. A merged
 //! fix production showed made things worse, reverted by a task its Runner takes
 //! (`/api/ai-agent-task-pull-request/revert-pull-request`), or fixed again in a second round told
-//! what the first changed and what production showed (`retry-regressed-fix`). And what this
-//! server does not do yet, which says so past Node's checks: production reviews of pull requests
-//! (`review-pull-request`, `review-again`).
+//! what the first changed and what production showed (`retry-regressed-fix`). And a pull
+//! request's production review asked for, by its number or again (`review-pull-request`,
+//! `review-again`): queued for the review jobs, or - on a server composed without them - said
+//! past Node's checks that it is not done here.
 
 use std::sync::Arc;
 
@@ -39,7 +40,11 @@ use ou_ai::code_task::{
     CODE_TASK_TRY_AGAIN_TOO_MANY_MESSAGE,
 };
 use ou_ai::daily_usage::AiDailyUsageCounter;
-use ou_ai::production_review::ask::PRODUCTION_REVIEWS_NOT_SERVED_MESSAGE;
+use ou_ai::production_review::ask::{ProductionReviewAsk, PRODUCTION_REVIEWS_NOT_SERVED_MESSAGE};
+use ou_ai::production_review::github_trigger::ProductionReviewGitHubTrigger;
+use ou_ai::production_review::host::ProductionReviewHosts;
+use ou_ai::production_review::poller::ProductionReviewPoller;
+use ou_ai::production_review::queue::ProductionReviewQueue;
 use ou_ai::store::pg::PgAiStore;
 use ou_ai::store::{AiPipelineStore, CodeFixClaimer, CodeWorkerKind, PgAiPipelinesStore};
 use ou_ai::usage::AiUsage;
@@ -49,7 +54,8 @@ use ou_ai::{
     LlmType,
 };
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
-use ou_cache::LocalCacheBackend;
+use ou_cache::redis_semaphore::Semaphore;
+use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{
     DbError, InteractionProps, PgService, PgServiceConfig, PlanType, RecordingRealtimeEmitter,
@@ -386,6 +392,18 @@ impl FakeGitHub {
                 }),
                 ("POST", "/app/installations/4242/access_tokens") => {
                     json!({ "token": "ghs-code" })
+                }
+                ("GET", "/repos/acme/web/pulls/12") => json!({
+                    "number": 12,
+                    "title": "Faster checkout",
+                    "state": "open",
+                    "html_url": "https://github.com/acme/web/pull/12",
+                    "user": { "login": "octo" },
+                    "head": { "ref": "faster-checkout", "sha": "ccc", "repo": { "full_name": "acme/web" } },
+                    "base": { "ref": "main" },
+                }),
+                ("GET", "/repos/acme/web/collaborators/octo/permission") => {
+                    json!({ "permission": "write" })
                 }
                 ("GET", "/repos/acme/web/branches?per_page=100") => {
                     json!([{ "name": "develop" }, { "name": "main" }, { "name": "bad..name" }])
@@ -1523,7 +1541,160 @@ async fn stopping_a_task_stops_its_turns_at_work() -> TestResult {
 }
 
 #[tokio::test]
-async fn production_reviews_say_this_server_does_not_do_them_yet_and_a_fixs_follow_ups_name_one(
+async fn a_pull_request_is_reviewed_by_its_number_and_again_by_whoever_may_ask_ai() -> TestResult {
+    let github = FakeGitHub::default();
+    let app = Arc::new(github.serve().await?);
+    let h = ou_testkit::or_skip!(
+        harness_with(|state, service, pool| {
+            let hosts = ProductionReviewHosts::new(Arc::clone(&service))
+                .with_github_app(Arc::clone(&app), Some("oneuptime".to_string()));
+            let queue = ProductionReviewQueue::new(pool.clone(), Semaphore::in_process());
+            let trigger =
+                ProductionReviewGitHubTrigger::new(pool.clone(), Arc::clone(&app), queue.clone());
+            let poller = ProductionReviewPoller::new(
+                pool,
+                hosts.clone(),
+                queue.clone(),
+                Arc::new(LocalCacheBackend::new(100)) as Arc<dyn CacheBackend>,
+            );
+            state
+                .with_github_app(Arc::clone(&app))
+                .with_production_reviews(ProductionReviewAsk::new(
+                    service,
+                    hosts,
+                    queue,
+                    Some(trigger),
+                    poller,
+                ))
+        })
+        .await?
+    );
+    let review = format!("/code-task/review-pull-request/{REPO_WEB}");
+    let before = h.count_runs().await?;
+
+    // Past Node's checks, the pull request as GitHub has it: one it does not know, and one
+    // that is closed, said plainly.
+    let (status, body) = h.post(&review, &h.viewer, json!({ "number": 12 })).await?;
+    assert_eq!(
+        (status, body["error"].clone()),
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            json!(CODE_TASK_REVIEW_PULL_REQUEST_REFUSED_MESSAGE)
+        )
+    );
+    for (number, said) in [
+        (99, "There is no pull request #99 in this repository."),
+        (42, "The pull request is closed, so it was not reviewed."),
+    ] {
+        let (status, body) = h
+            .post(&review, &h.owner, json!({ "number": number }))
+            .await?;
+        assert_eq!(
+            (status, body["error"].clone()),
+            (StatusCode::BAD_REQUEST, json!(said))
+        );
+    }
+    assert_eq!(h.count_runs().await?, before);
+
+    // An open one is queued for the review jobs now: its author can write, so its next pushes
+    // are reviewed on their own.
+    let (status, body) = h
+        .post(&review, &h.owner, json!({ "number": "#12" }))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let task_id = body["taskId"].as_str().ok_or("no task")?.to_string();
+    assert_eq!(h.count_runs().await?, before + 1);
+    let run = h.run(&task_id).await?;
+    assert_eq!(
+        (
+            text(&run, "status").as_deref(),
+            text(&run, "codeFixTaskType").as_deref(),
+            text(&run, "codeRepositoryId").as_deref(),
+            text(&run, "userId").as_deref(),
+            text(&run, "title").as_deref(),
+        ),
+        (
+            Some("Queued"),
+            Some("GitHubPullRequestProductionReview"),
+            Some(REPO_WEB),
+            Some(OWNER),
+            Some("Faster checkout"),
+        )
+    );
+    let context: Value = run.try_get("taskContext")?;
+    assert_eq!(
+        (
+            &context["github"]["pullRequestNumber"],
+            &context["github"]["installationId"],
+            &context["productionReview"]["trigger"],
+            &context["productionReview"]["headSha"],
+            &context["productionReview"]["isAuthorTrusted"],
+            &context["productionReview"]["requestNumber"],
+        ),
+        (
+            &json!(12),
+            &json!("4242"),
+            &json!("OneUptime"),
+            &json!("ccc"),
+            &json!(true),
+            &json!(1),
+        ),
+        "{context}"
+    );
+
+    // Asked again: the same task, asked once more - by whoever may ask AI in its repository.
+    let again = format!("/code-task/review-again/{task_id}");
+    let (status, body) = h.post(&again, &h.viewer, json!({})).await?;
+    assert_eq!(
+        (status, body["error"].clone()),
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            json!(CODE_TASK_REVIEW_AGAIN_REFUSED_MESSAGE)
+        )
+    );
+    let (status, body) = h.post(&again, &h.owner, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({ "taskId": task_id }));
+    assert_eq!(h.count_runs().await?, before + 1);
+    let context: Value = h.run(&task_id).await?.try_get("taskContext")?;
+    assert_eq!(
+        (
+            &context["productionReview"]["requestNumber"],
+            &context["productionReview"]["trigger"],
+            &context["github"]["pullRequestNumber"],
+        ),
+        (&json!(2), &json!("OneUptime"), &json!(12)),
+        "{context}"
+    );
+
+    // A repository whose installation is not the project's any more is not reached.
+    sqlx::query(
+        r#"UPDATE "Project" SET "gitHubAppInstallationId" = '5151' WHERE "_id" = $1::uuid"#,
+    )
+    .bind(PROJ)
+    .execute(&h.pool)
+    .await?;
+    let (status, body) = h.post(&again, &h.owner, json!({})).await?;
+    assert_eq!(
+        (status, body["error"].clone()),
+        (
+            StatusCode::BAD_REQUEST,
+            json!("AI can only work in a GitHub repository connected through the GitHub App, and this one is not. Connect GitHub again from Code.")
+        )
+    );
+    let (status, body) = h.post(&review, &h.owner, json!({ "number": 12 })).await?;
+    assert_eq!(
+        (status, body["error"].clone()),
+        (
+            StatusCode::BAD_REQUEST,
+            json!("This repository is no longer connected to the project through the GitHub App.")
+        )
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn production_reviews_say_a_server_without_them_does_not_do_them_and_a_fixs_follow_ups_name_one(
 ) -> TestResult {
     let h = ou_testkit::or_skip!(harness().await?);
     let refusal = |status: StatusCode, words: &str| (status, json!(words));

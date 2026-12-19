@@ -74,7 +74,7 @@ Runbook은 **단계** 페이지에서 순서 있는 단계 목록으로 작성�
 
 ### JavaScript
 
-OneUptime Worker가 아니라 [Runbook 에이전트](/docs/runbooks/agents)에서 `isolated-vm` 샌드박스로 실행되는 JavaScript 코드입니다. 내 Runner 중 하나에서 실행되거나, 단계가 아무것도 고르지 않으면 [글로벌 Runner](/docs/runbooks/agents#글로벌-runner)에서 실행됩니다.
+OneUptime Worker가 아니라 [Runbook 에이전트](/docs/runbooks/agents)의 JavaScript 샌드박스에서 실행되는 JavaScript 코드입니다. 내 Runner 중 하나에서 실행되거나, 단계가 아무것도 고르지 않으면 [글로벌 Runner](/docs/runbooks/agents#글로벌-runner)에서 실행됩니다.
 
 | 필드 | 하는 일 | 기본값 |
 | --- | --- | --- |
