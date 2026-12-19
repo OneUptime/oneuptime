@@ -3300,11 +3300,8 @@ mod tests {
     fn the_insight_types_are_every_one_node_files() {
         let mut ours = INSIGHT_TYPES.to_vec();
         ours.sort_unstable();
-        let mut theirs: Vec<&str> = ou_ai::insight_scan::PORTED_INSIGHT_TYPES
-            .iter()
-            .chain(ou_ai::insight_scan::NOT_PORTED_INSIGHT_TYPES.iter())
-            .copied()
-            .collect();
+        // Every detector of Node's runs on this server.
+        let mut theirs: Vec<&str> = ou_ai::insight_scan::PORTED_INSIGHT_TYPES.to_vec();
         theirs.sort_unstable();
         assert_eq!(ours, theirs);
         let schema = list_ai_insights_input_schema();

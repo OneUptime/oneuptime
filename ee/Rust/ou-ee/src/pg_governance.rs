@@ -33,6 +33,7 @@ use crate::help_and_support::{
 use crate::license::{EnterpriseFeature, LicenseProvider};
 use crate::pg_billing::BillingMailer;
 use crate::session_length::parse_session_length_preview;
+use crate::session_length_change::{past_length_conditions, LIVE_SESSIONS_SQL};
 use crate::team_compliance::{evaluate_team_compliance_pg, TeamComplianceStatusJson};
 use crate::{admin_health, admin_health_clickhouse, admin_query_console};
 use async_trait::async_trait;
@@ -2140,9 +2141,10 @@ impl PgGovernanceStore {
     }
 
     /// Previews how many distinct users would be signed out by `lengths` against live
-    /// `"UserSession"` rows using the PostgreSQL database clock (`NOW()`), evaluating
-    /// session lengths (`createdAt`), idle timeouts (`COALESCE("lastActiveAt", "createdAt")`),
-    /// and standard vs SSO (`additionalInfo->>'isGlobalLogin' = 'false'`) rules.
+    /// `"UserSession"` rows using the PostgreSQL database clock (`NOW()`), and whether
+    /// `caller_session_id` (else any session of `caller_user_id`) is among their sessions
+    /// (`countPeoplePastLengths`): the sessions a save of `lengths` ends at once, selected by the
+    /// same conditions ([`crate::session_length_change::past_length_conditions`]).
     pub async fn preview_session_length_with_lengths(
         &self,
         lengths: &SessionLengths,
@@ -2152,48 +2154,37 @@ impl PgGovernanceStore {
         let Some(effective) = lengths.limits() else {
             return Ok((0, false));
         };
-        let row: (i64, bool) = sqlx::query_as(
+        let conditions = past_length_conditions(&effective);
+        let past: Vec<String> = (1..)
+            .zip(&conditions)
+            .map(|(placeholder, condition)| format!("({})", condition.sql(placeholder)))
+            .collect();
+        let (past, session, user) = (past.join(" OR "), past.len() + 1, past.len() + 2);
+        let sql = format!(
             r#"SELECT
                    COUNT(DISTINCT "userId")::bigint,
                    COALESCE(
                        BOOL_OR(
                            CASE
-                               WHEN $5::uuid IS NOT NULL THEN _id = $5::uuid
-                               WHEN $6::uuid IS NOT NULL THEN "userId" = $6::uuid
+                               WHEN ${session}::uuid IS NOT NULL THEN _id = ${session}::uuid
+                               WHEN ${user}::uuid IS NOT NULL THEN "userId" = ${user}::uuid
                                ELSE false
                            END
                        ),
                        false
                    )
                FROM "UserSession"
-               WHERE "deletedAt" IS NULL
-                 AND "isRevoked" = false
-                 AND "refreshTokenExpiresAt" > NOW()
-                 AND (
-                     (
-                         ("additionalInfo" ->> 'isGlobalLogin') IS DISTINCT FROM 'false'
-                         AND (
-                             ($1::int IS NOT NULL AND "createdAt" <= NOW() - make_interval(mins => $1::int))
-                             OR ($2::int IS NOT NULL AND COALESCE("lastActiveAt", "createdAt") <= NOW() - make_interval(mins => $2::int))
-                         )
-                     )
-                     OR (
-                         ("additionalInfo" ->> 'isGlobalLogin') = 'false'
-                         AND (
-                             ($3::int IS NOT NULL AND "createdAt" <= NOW() - make_interval(mins => $3::int))
-                             OR ($4::int IS NOT NULL AND COALESCE("lastActiveAt", "createdAt") <= NOW() - make_interval(mins => $4::int))
-                         )
-                     )
-                 )"#,
-        )
-        .bind(effective.standard.length_in_minutes.map(|v| v as i32))
-        .bind(effective.standard.idle_timeout_in_minutes.map(|v| v as i32))
-        .bind(effective.sso.length_in_minutes.map(|v| v as i32))
-        .bind(effective.sso.idle_timeout_in_minutes.map(|v| v as i32))
-        .bind(caller_session_id)
-        .bind(caller_user_id)
-        .fetch_one(&self.pool)
-        .await?;
+               WHERE {LIVE_SESSIONS_SQL} AND ({past})"#
+        );
+        let mut query = sqlx::query_as::<_, (i64, bool)>(sqlx::AssertSqlSafe(sql.as_str()));
+        for condition in &conditions {
+            query = query.bind(condition.bound_minutes());
+        }
+        let row = query
+            .bind(caller_session_id)
+            .bind(caller_user_id)
+            .fetch_one(&self.pool)
+            .await?;
         Ok((usize::try_from(row.0.max(0)).unwrap_or(0), row.1))
     }
 

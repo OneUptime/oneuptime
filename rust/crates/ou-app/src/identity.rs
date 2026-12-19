@@ -151,6 +151,19 @@ pub fn router<C>(
 where
     C: CacheBackend + AtomicCacheBackend + DistributedLock + std::fmt::Debug + 'static,
 {
+    state(context, cache, mailer).map(build_identity_router)
+}
+
+/// The state the identity routers run on (see [`router`]), which the Enterprise module's
+/// sign-ins share.
+pub fn state<C>(
+    context: &Context<'_>,
+    cache: Arc<C>,
+    mailer: Arc<dyn AccountMailer>,
+) -> Result<Arc<IdentityAppState>, String>
+where
+    C: CacheBackend + AtomicCacheBackend + DistributedLock + std::fmt::Debug + 'static,
+{
     let env = context.env;
     let auth = auth_config(context.config, env, context.signing_key);
     let resolver = Arc::clone(context.auth);
@@ -215,7 +228,7 @@ where
             Arc::clone(&state.message_limits),
         ),
     ));
-    Ok(build_identity_router(Arc::new(state)))
+    Ok(Arc::new(state))
 }
 
 /// Bridges [`EnterpriseLicensing`] into `ou-auth`'s [`SeatLimitChecker`] so

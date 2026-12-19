@@ -428,6 +428,15 @@ impl Endpoints {
         }
     }
 
+    /// The Recommender's API (`RECOMMENDER_BASE_URL`), where a project's ways to spend less
+    /// are read.
+    pub fn gcp_recommender(&self) -> String {
+        match &self.local_base {
+            Some(base) => format!("{base}/gcp-recommender"),
+            None => "https://recommender.googleapis.com/v1".to_string(),
+        }
+    }
+
     /// Resource Manager's API (v3), where an organization's projects are searched.
     pub fn gcp_resource_manager(&self) -> String {
         match &self.local_base {

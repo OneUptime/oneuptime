@@ -1043,9 +1043,128 @@ async fn each_docs_address_is_answered_as_index_ts_routes_it() -> TestResult {
     Ok(())
 }
 
+/// The docs answers a server kept, oldest first: page, topic, yes or no, reason and version.
+async fn kept_answers(
+    pool: &sqlx::PgPool,
+) -> Result<Vec<(String, String, bool, Option<String>, String)>, sqlx::Error> {
+    sqlx::query_as(
+        r#"SELECT "page", "topic", "isPositive", "reason", "productVersion" FROM "ProductFeedback"
+           WHERE "kind" = 'docs_page' ORDER BY "createdAt", "isPositive""#,
+    )
+    .fetch_all(pool)
+    .await
+}
+
+async fn keep_docs_feedback(pool: &sqlx::PgPool, kept: bool) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"UPDATE "GlobalConfig" SET "keepDocsFeedback" = $1
+           WHERE _id = '00000000-0000-0000-0000-000000000000'"#,
+    )
+    .bind(kept)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// "Was this page helpful?" is kept for this server's admins, as Node's docs server kept it
+/// (`DocsFeedbackStore`, #7209): a `docs_page` row of `ProductFeedback` for Admin Dashboard >
+/// Feedback, only while a master admin keeps them, and the page says so before anyone answers.
+#[tokio::test]
+async fn docs_answers_are_kept_for_the_servers_admins_while_a_master_admin_keeps_them() -> TestResult
+{
+    use ou_frontend_host::docs::feedback_store::PgDocsFeedbackStore;
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let answers = [
+        r#"{"page":"monitor/api-monitor","isHelpful":false,"reason":"missing","language":"de"}"#,
+        r#"{"page":"monitor/api-monitor","isHelpful":true,"reason":null,"language":"xx"}"#,
+    ];
+
+    // Off, as it is by default: the page asks without saying where answers go, and an answer
+    // posted anyway is kept nowhere.
+    keep_docs_feedback(&pool, false).await?;
+    let app = router(
+        engine_with(nav(), &monitor_pages())
+            .with_feedback_store(PgDocsFeedbackStore::new(pool.clone(), "14.0.108")),
+    );
+    let page = get(&app, "/docs/en/monitor/api-monitor").await?;
+    assert!(page.body.contains(r#"data-feedback-mode="local""#));
+    let posted = post_json(&app, "/docs/feedback", answers[0]).await?;
+    assert_eq!(posted.status, StatusCode::NO_CONTENT);
+    assert!(kept_answers(&pool).await?.is_empty());
+
+    // On: the page says the answers go to this server's admins, and each is kept with its page,
+    // its language (English for one the docs do not have), yes or no, a no's reason and the
+    // release.
+    keep_docs_feedback(&pool, true).await?;
+    let store = PgDocsFeedbackStore::new(pool.clone(), "14.0.108");
+    let app = router(engine_with(nav(), &monitor_pages()).with_feedback_store(store));
+    let page = get(&app, "/docs/en/monitor/api-monitor").await?;
+    assert!(page.body.contains(r#"data-feedback-mode="keep""#));
+    assert!(page.body.contains("data-feedback-where"));
+    for answer in answers {
+        let posted = post_json(&app, "/docs/feedback", answer).await?;
+        assert_eq!(posted.status, StatusCode::NO_CONTENT);
+    }
+    let wrong = post_json(
+        &app,
+        "/docs/feedback",
+        r#"{"page":"monitor/api-monitor","isHelpful":true,"reason":"missing"}"#,
+    )
+    .await?;
+    assert_eq!(wrong.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        kept_answers(&pool).await?,
+        [
+            (
+                "/docs/de/monitor/api-monitor".to_string(),
+                "monitor/api-monitor".to_string(),
+                false,
+                Some("missing".to_string()),
+                "14.0.108".to_string()
+            ),
+            (
+                "/docs/en/monitor/api-monitor".to_string(),
+                "monitor/api-monitor".to_string(),
+                true,
+                None,
+                "14.0.108".to_string()
+            ),
+        ]
+    );
+
+    // Where product analytics is set up the page sends, with consent, and the server still keeps
+    // what it was sent; a release that is not one is kept as none.
+    let mut engine = engine_with(nav(), &monitor_pages())
+        .with_feedback_store(PgDocsFeedbackStore::new(pool.clone(), "unknown"));
+    engine.analytics_configured = true;
+    engine.feedback_mode = "send".to_string();
+    let app = router(engine);
+    let page = get(&app, "/docs/en/monitor/api-monitor").await?;
+    assert!(page.body.contains(r#"data-feedback-mode="send""#));
+    post_json(
+        &app,
+        "/docs/feedback",
+        r#"{"page":"monitor/website-monitor","isHelpful":false,"language":"en"}"#,
+    )
+    .await?;
+    let kept = kept_answers(&pool).await?;
+    assert_eq!(kept.len(), 3);
+    assert_eq!(
+        kept[2],
+        (
+            "/docs/en/monitor/website-monitor".to_string(),
+            "monitor/website-monitor".to_string(),
+            false,
+            None,
+            String::new()
+        )
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn reports_are_taken_as_docs_feedback_and_docs_search_report_take_them() -> TestResult {
-    use ou_frontend_host::docs::{DocsFeedbackAnswer, DocsSearchFoundNothing};
+    use ou_frontend_host::docs::DocsSearchFoundNothing;
     let mut engine = engine_with(nav(), &monitor_pages());
     engine.analytics_configured = true;
     let engine = Arc::new(engine);
@@ -1075,23 +1194,6 @@ async fn reports_are_taken_as_docs_feedback_and_docs_search_report_take_them() -
     )
     .await?;
     assert_eq!(wrong_reason.status, StatusCode::BAD_REQUEST);
-    assert_eq!(
-        engine.recorded_feedback.read().clone(),
-        vec![
-            DocsFeedbackAnswer {
-                page: "monitor/api-monitor".to_string(),
-                is_helpful: false,
-                reason: Some("missing".to_string()),
-                language: "de".to_string(),
-            },
-            DocsFeedbackAnswer {
-                page: "monitor/api-monitor".to_string(),
-                is_helpful: true,
-                reason: None,
-                language: "en".to_string(),
-            },
-        ]
-    );
 
     // A search that found nothing, trimmed, in French; and one in no language.
     let report = post_json(

@@ -47,6 +47,11 @@ use crate::workspace_app_outcomes;
 
 const SLACK_SUBCOMMANDS: &[&str] = &["incident", "maintenance", "oncall", "page", "ask", "help"];
 
+/// What a question asked in Slack or Microsoft Teams is answered with on a server that does
+/// not answer it with OneUptime AI yet (#15091): said outright, never a summary of the
+/// person's records in its place.
+pub const CHAT_AI_NOT_AVAILABLE: &str = "OneUptime AI does not answer questions in chat on this OneUptime server yet. Ask OneUptime AI in the OneUptime Dashboard instead.";
+
 /// What `/oneuptime page` is answered with after the policy it names: paging from Slack is not
 /// done here.
 const PAGING_FROM_SLACK_NOT_AVAILABLE: &str =
@@ -807,15 +812,12 @@ pub(crate) async fn handle_slack_events(
                     )
                     .await
                     {
-                        Ok(member) => {
-                            let summary = summarize_for_member(service, &member).await;
-                            (
-                                    bot_token_of(&state, member.project_id, "Slack").await,
-                                    format!(
-                                        "{summary}\nUse `/oneuptime help` for commands (`incident`, `maintenance`, `oncall`, `page`, `ask`)."
-                                    ),
-                                )
-                        }
+                        Ok(member) => (
+                            bot_token_of(&state, member.project_id, "Slack").await,
+                            format!(
+                                "{CHAT_AI_NOT_AVAILABLE}\nUse `/oneuptime help` for commands (`incident`, `maintenance`, `oncall`, `page`)."
+                            ),
+                        ),
                         Err(refusal) => (
                             slack_bot_token_for_team(pool, &state, workspace.id()).await,
                             refusal.text(workspace),
@@ -1366,7 +1368,7 @@ pub(crate) async fn handle_slack_command(
                 }
             }
         }
-        "ask" => summarize_for_member(service, &member).await,
+        "ask" => CHAT_AI_NOT_AVAILABLE.to_owned(),
         other => match suggest_subcommand(other) {
             Some(suggestion) => format!(
                 "Unknown command `{other}`. Did you mean `{command} {suggestion}`?\n\n{help_text}"
@@ -1972,7 +1974,7 @@ pub(crate) async fn handle_microsoft_bot_messages(
                     )
                     .await
                     {
-                        Ok(member) => summarize_for_member(service, &member).await,
+                        Ok(_) => CHAT_AI_NOT_AVAILABLE.to_owned(),
                         Err(refusal) => refusal.text(workspace),
                     };
                     let _ = teams

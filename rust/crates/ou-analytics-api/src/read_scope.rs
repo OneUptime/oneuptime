@@ -319,6 +319,56 @@ impl fmt::Debug for ReadScopes {
     }
 }
 
+/// Whose telemetry someone may read, table by table, for OneUptime AI to hold what a tool reads
+/// to it when it runs one again for them (`ou_ai::TelemetryReadScopes`, #14462): the scope
+/// [`ReadScopes::scope_to_table`] works out for them, less the company AI tool conversations
+/// only owners and admins read; nothing of a table they may not read at all.
+#[async_trait]
+impl ou_ai::TelemetryReadScopes for ReadScopes {
+    async fn read_scope(
+        &self,
+        props: &ou_db_pg::InteractionProps,
+        table: &str,
+    ) -> Result<ou_ai::TelemetryScope, String> {
+        let descriptor = ou_schema_ir::find_ch_table(table)
+            .ok_or_else(|| format!("{table} is not a telemetry table."))?;
+        if props.is_root || props.is_master_admin {
+            return Ok(ou_ai::TelemetryScope::project_wide());
+        }
+        if props.is_multi_tenant_request {
+            // One project's scope is worked out, never several at once.
+            return Err("Telemetry is held to one project's resources at a time.".to_string());
+        }
+        let caller = crate::caller::caller_of(props);
+        let rows = caller
+            .tenant_id
+            .as_ref()
+            .and_then(|project| caller.permission_rows.get(project))
+            .map_or(&[][..], Vec::as_slice);
+        let (permissions, blocked) = permissions_of(&held_of(rows));
+        if !may_operate_on_table(&permissions, &blocked, descriptor, OperationKind::Read) {
+            return Ok(ou_ai::TelemetryScope::nothing());
+        }
+        let caller = self
+            .scope_to_table(caller, descriptor, OperationKind::Read)
+            .await
+            .map_err(|error| error.to_string())?;
+        let mut scope = TelemetryReadScope {
+            readable_ids: caller.readable_resource_ids.clone(),
+            blocked_ids: caller.blocked_resource_ids.clone(),
+        };
+        if owned_through_for_table(table).is_some_and(|owned| owned.llm_privacy)
+            && !caller.may_read_llm_restricted()
+        {
+            scope = scope.with_blocked_services(&caller.llm_restricted_service_ids);
+        }
+        Ok(ou_ai::TelemetryScope {
+            readable_ids: scope.normalized_readable_ids(),
+            blocked_ids: scope.normalized_blocked_ids(),
+        })
+    }
+}
+
 impl ReadScopes {
     /// Looks resources up in `store`.
     pub fn new(store: Arc<dyn ResourceScopeStore>) -> Self {

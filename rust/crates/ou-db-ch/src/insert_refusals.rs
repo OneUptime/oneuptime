@@ -3,8 +3,9 @@
 //!
 //! ClickHouse refuses an insert for a reason no retry gets past while it
 //! lasts - a full disk (`243`), a read-only table (`242`), a Keeper out of
-//! reach (`999`, `225`), a password it no longer takes (`516`) - and the
-//! telemetry is not saved until that is fixed. So each insert this client
+//! reach (`999`, `225`), a password it no longer takes (`516`, which
+//! ClickHouse 26 answers over HTTP as `194`, #15665) - and the telemetry is
+//! not saved until that is fixed. So each insert this client
 //! makes tells such a refusal, of each table, to the sink a process
 //! installs ([`install`]): the table, its code and when, at most every
 //! [`RECORD_INTERVAL`] for each table and code. An insert into a table that
@@ -33,6 +34,16 @@ pub const INSERT_REFUSAL_CODES: [(&str, &str); 5] = [
     ("225", "NO_ZOOKEEPER"),
     ("516", "AUTHENTICATION_FAILED"),
 ];
+
+/// What ClickHouse 26, which OneUptime ships, answers a password it does not
+/// take with over HTTP (`REQUIRED_PASSWORD`), by basic auth and by
+/// `X-ClickHouse-User` / `X-ClickHouse-Key` alike, where older releases
+/// answered `516`. It is the same refusal, told as `516`: the Node release
+/// read only `516`, and so never said it (#15665).
+const REQUIRED_PASSWORD: &str = "194";
+
+/// The refusal a password ClickHouse no longer takes is told as.
+const AUTHENTICATION_FAILED: &str = "516";
 
 /// A table's refusal is told at most this often, however many of its
 /// inserts are refused (`RECORD_INTERVAL_MS`).
@@ -76,6 +87,11 @@ pub fn refusal_code(err: &ClickHouseError) -> Option<&'static str> {
         return None;
     };
     let (code, _) = clickhouse_error_code_and_type(body)?;
+    let code = if code == REQUIRED_PASSWORD {
+        AUTHENTICATION_FAILED
+    } else {
+        code
+    };
     INSERT_REFUSAL_CODES
         .iter()
         .find(|(known, _)| *known == code)
@@ -160,6 +176,17 @@ mod tests {
                 .to_string(),
         );
         assert_eq!(refusal_code(&other), None);
+        // A password ClickHouse does not take, whichever code it answers it with.
+        let required_password = ClickHouseError::Http(
+            "insert HTTP 401 Unauthorized: Code: 194. DB::Exception: default: Authentication failed: password is incorrect, or there is no user with such name. (REQUIRED_PASSWORD)"
+                .to_string(),
+        );
+        assert_eq!(refusal_code(&required_password), Some("516"));
+        let authentication_failed = ClickHouseError::Http(
+            "HTTP 403: Code: 516. DB::Exception: default: Authentication failed. (AUTHENTICATION_FAILED)"
+                .to_string(),
+        );
+        assert_eq!(refusal_code(&authentication_failed), Some("516"));
         assert_eq!(
             refusal_code(&ClickHouseError::Protocol("closed".to_string())),
             None
