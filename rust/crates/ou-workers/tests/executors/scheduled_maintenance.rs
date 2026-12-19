@@ -2,6 +2,7 @@
 
 use crate::fixtures::{deps, run_job, run_job_failing, TestResult, WriteHooks};
 use ou_cache::{CacheBackend, PubSubBackend};
+use ou_runtime::app_metrics::notification::SCHEDULED_MAINTENANCE_STATE_CHANGE_FAILURE_COUNT;
 use ou_workers::cron::HandlerError;
 use ou_workers::execution::JobDeadline;
 use ou_workers::executors::support::CACHE_GENERATIONS_CHANNEL;
@@ -328,6 +329,14 @@ async fn an_event_that_cannot_be_moved_does_not_stop_the_others() -> TestResult 
     assert_eq!(current_state(&pool, refused).await?, scheduled);
     assert!(timeline(&pool, refused).await?.is_empty());
     assert_eq!(current_state(&pool, moved).await?, ongoing);
+    // The move that failed is counted by the state it was moving to
+    // (`ScheduledMaintenanceStateChangeFailures`). The counts are this process's, and nextest
+    // runs each test in a process of its own.
+    let failed = |to: &str| {
+        SCHEDULED_MAINTENANCE_STATE_CHANGE_FAILURE_COUNT
+            .sum_of(&[("scheduled_maintenance.state_change", to)])
+    };
+    assert_eq!((failed("ongoing"), failed("ended")), (1.0, 0.0));
     Ok(())
 }
 

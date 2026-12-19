@@ -1283,6 +1283,9 @@ struct HookRelays {
     keypad_answers: ou_notifications::on_call_answers::OnCallKeypadAnswersRelay,
     /// OneUptime Cloud's probe addresses (`IP_WHITELIST`), which no block may touch.
     ip_whitelist: String,
+    /// OneUptime's own host (`HOST`) and the host status pages point their DNS at
+    /// (`STATUS_PAGE_CNAME_RECORD`), which no block of a domain may touch.
+    oneuptime_hosts: (String, String),
 }
 
 fn register_model_hooks_inner(
@@ -1374,6 +1377,10 @@ fn register_model_hooks_inner(
                 pool,
                 relays.ip_whitelist.clone(),
                 ou_http_kit::ssrf::SsrfPolicy::default(),
+            )
+            .with_oneuptime_hosts(
+                relays.oneuptime_hosts.0.clone(),
+                relays.oneuptime_hosts.1.clone(),
             ),
         ));
     }
@@ -1606,6 +1613,11 @@ impl AppDatabase {
         let workflow = workflow_hook_deps(env, &datastores.postgres);
         let relays = HookRelays {
             ip_whitelist: env.get_non_empty("IP_WHITELIST").unwrap_or_default(),
+            oneuptime_hosts: (
+                env.get_non_empty("HOST").unwrap_or_default(),
+                env.get_non_empty("STATUS_PAGE_CNAME_RECORD")
+                    .unwrap_or_default(),
+            ),
             ..HookRelays::default()
         };
         register_model_hooks_inner(

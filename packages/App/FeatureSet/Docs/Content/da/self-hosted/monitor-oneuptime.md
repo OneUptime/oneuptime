@@ -539,7 +539,7 @@ Sonderne registrerer disse, bortset fra metrikkerne `probe.scheduling.*`, `probe
 
 Hvad hver `notification.*`-metrik tæller, og værdierne af dens attributter, står på [Metrikker for notifikationslevering](/docs/self-hosted/notification-delivery-metrics).
 
-This release records the incidents, alerts and episodes that call for notifications, the notifications handed to providers and how the providers said they ended, and not yet how long after their trigger or the time they were due they went out, or the on-call work around them: `notification.time_to_send`, `notification.send.lag`, `oneuptime.on_call.policy_start.failure.count`, `oneuptime.create_chain.unfinished_at_shutdown.count`, `oneuptime.scheduled_maintenance.state_change.failure.count`, `oncall_shift_reminders`, `oncall_calendar_render_duration_ms` and `oncall_calendar_render_events`. A post into a Slack, Microsoft Teams, Mattermost or Matrix channel is counted but not timed, and an on-call page sent to a custom channel does not say which channel it went to.
+This release records the incidents, alerts and episodes that call for notifications, the notifications handed to providers and how the providers said they ended, the on-call policies that could not start and the maintenance events that could not move on time, the on-call shift reminders and calendar feeds, and not yet how long after their trigger or the time they were due they went out: `notification.time_to_send` and `notification.send.lag`. `oneuptime.create_chain.unfinished_at_shutdown.count` stays empty: before a Rust server answers a create, it has run the record's rules, written its on-call policies' runs and queued the job that opens its channels, which runs even if that server stops, so nothing a create sets off is lost when a server stops. A post into a Slack, Microsoft Teams, Mattermost or Matrix channel is counted but not timed, and an on-call page sent to a custom channel does not say which channel it went to.
 
 | Metrik | Type | Enhed | Attributter | Hvad den måler |
 | --- | --- | --- | --- | --- |
@@ -550,7 +550,7 @@ This release records the incidents, alerts and episodes that call for notificati
 | `notification.send.lag` | Histogram | `ms` | `notification.channel`, `notification.schedule`, `notification.trigger.type`, `notification.custom_channel.id`, `notification.custom_channel.name` | Hvor længe efter forfaldstidspunktet en senere sendt notifikation nåede sin udbyder |
 | `notification.delivery.count` | Tæller | `1` | `notification.channel`, `notification.provider`, `notification.provider.config`, `notification.on_call_page`, `outcome` | Hvordan de notifikationer, udbyderne tog imod, endte, sådan som de melder det |
 | `notification.delivery.duration` | Histogram | `ms` | `notification.channel`, `notification.provider`, `notification.provider.config`, `notification.on_call_page`, `outcome` | Hvor længe efter at dens udbyder tog imod den, hver af dem endte |
-| `oneuptime.on_call.policy_start.failure.count` | Tæller | `1` | `on_call.page.role` | Vagtpolitikker, som en ny hændelse, advarsel eller episode skulle tilkalde, og som ikke kunne starte, så ingen blev tilkaldt |
+| `oneuptime.on_call.policy_start.failure.count` | Tæller | `1` | `on_call.page.role`, `notification.trigger.type` | Vagtpolitikker, som en ny hændelse, advarsel eller episode skulle tilkalde, og som ikke kunne starte, så ingen blev tilkaldt |
 | `oneuptime.create_chain.unfinished_at_shutdown.count` | Tæller | `1` | `notification.trigger.type` | Hændelser, advarsler og episoder, hvis regler, tilkald og kanaler stadig kørte, da en server stoppede |
 | `oneuptime.scheduled_maintenance.state_change.failure.count` | Tæller | `1` | `scheduled_maintenance.state_change` | Vedligeholdelseshændelser, der ikke kunne starte eller slutte til tiden; hver prøves igen |
 | `oncall_shift_reminders` | Tæller | `1` | `oneuptime.oncall_shift_reminder.outcome` | Påmindelser om vagter og meddelelser om ændringer, efter udfald |
@@ -561,7 +561,7 @@ This release records the incidents, alerts and episodes that call for notificati
 
 De sider, folk har åbne, følger de poster, de viser, gennem liveopdateringer.
 
-This release records the pages connected and what they follow, the requests to follow records, the connections by transport, and the changes queued, told and dropped, and not yet who could read a record before a write: `oneuptime.realtime.before_write.decision.duration` and `oneuptime.realtime.before_write.decision.skipped.count`. `oneuptime.realtime.cluster.rpc.duration` and `oneuptime.realtime.cluster.rpc.timeout.count` stay empty: a Rust server asks the other servers nothing about who follows a change, it sends each change to them all, and each tells its own pages.
+This release records the pages connected and what they follow, the requests to follow records, the connections by transport, the changes queued, told and dropped, and how long a write waited to learn who could read its records before it. `oneuptime.realtime.cluster.rpc.duration` and `oneuptime.realtime.cluster.rpc.timeout.count` stay empty: a Rust server does not look for the pages listening on the other servers. It sends each change to them all, and each tells its own pages; before a write that may take a record away from someone, it asks them all who among their own pages could read it.
 
 | Metrik | Type | Enhed | Attributter | Hvad den måler |
 | --- | --- | --- | --- | --- |
@@ -603,7 +603,7 @@ This release records the workflow runs and components, the runbook runs and step
 
 ### Logins, grænser, fakturering og integrationer
 
-This release records the sign-in attempts and the requests the rate limits refused, and not yet `oneuptime.connection_read.due_unclaimed`, `oneuptime.license.sync.count`, `oneuptime.billing.webhook.count`, `oneuptime.billing.metered_report.count`, `oneuptime.billing.metered_report.pass.count`, `oneuptime.billing.metered_report.pass.duration`, `oneuptime.billing.metered_report.pass.projects_left` and `oneuptime.marketplace.usage_report.count`.
+This release records the sign-in attempts, the requests the rate limits refused and the integrations a minute's run left due for a read, and not yet `oneuptime.license.sync.count`, `oneuptime.billing.webhook.count`, `oneuptime.billing.metered_report.count`, `oneuptime.billing.metered_report.pass.count`, `oneuptime.billing.metered_report.pass.duration`, `oneuptime.billing.metered_report.pass.projects_left` and `oneuptime.marketplace.usage_report.count`.
 
 | Metrik | Type | Enhed | Attributter | Hvad den måler |
 | --- | --- | --- | --- | --- |

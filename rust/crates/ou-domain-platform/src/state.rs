@@ -1383,18 +1383,38 @@ pub struct TeamUnsubscribeNotice {
     pub status_page_id: String,
     /// Subscriber UUID.
     pub subscriber_id: String,
-    /// Status Page title.
-    pub page_title: String,
-    /// Contact channel (`email`, `sms`, `slack`, `microsoft-teams`, `webhook`).
+    /// The status page's name, else its title, else `Status Page` (Node's
+    /// `statusPage.name || statusPage.pageTitle || "Status Page"`).
+    pub status_page_name: String,
+    /// The subscriber's channel, as Node's `StatusPageSubscriberUnsubscribeChannel` names it
+    /// (`Email`, `SMS`, `Slack`, `MicrosoftTeams`, `Webhook`).
     pub channel: String,
-    /// Contact description (unmasked email/phone/workspace/webhook).
+    /// Its contact on it: the email address, the phone number (not masked), the workspace's
+    /// name, or the webhook's host.
     pub contact: String,
     /// Source of unsubscribe (`unsubscribe-link`, `manage-subscription`, etc.).
     pub source: String,
-    /// Recipient teammate email addresses (status page owners + creator).
-    pub recipient_emails: Vec<String>,
+    /// Who is told: the page's owners and the subscriber's creator who are members of the
+    /// project, each once.
+    pub recipients: Vec<NoticeRecipient>,
     /// When the unsubscribe occurred.
     pub unsubscribed_at: DateTime<Utc>,
+    /// Who added the subscriber: the teammate's name, else their email address.
+    pub added_by_name: Option<String>,
+    /// When the subscriber was added.
+    pub added_at: Option<DateTime<Utc>>,
+    /// The status page's list of subscribers on the subscriber's channel, in the Dashboard.
+    pub subscriber_list_url: String,
+}
+
+/// A teammate told that a subscriber the team added unsubscribed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoticeRecipient {
+    /// The teammate's user id.
+    pub user_id: String,
+    /// Their email address.
+    pub email: String,
 }
 
 /// OneUptime AI's conversion of one query of a dashboard being imported to
@@ -2470,13 +2490,26 @@ pub trait PlatformStore: Send + Sync + fmt::Debug {
         Ok(true)
     }
 
-    /// Returns deduplicated active teammate emails for a status page's owners plus optional creator.
-    async fn find_status_page_owner_emails(
+    /// The teammates told when a subscriber the team added unsubscribes: the status page's
+    /// owners and its creator, who are members of the project, each once
+    /// (`StatusPageService.findOwners`, `TeamMemberService.filterUsersToProjectMembers`).
+    async fn find_status_page_notice_recipients(
         &self,
         _status_page_id: &str,
         _creator_user_id: Option<&str>,
-    ) -> StoreResult<Vec<String>> {
+    ) -> StoreResult<Vec<NoticeRecipient>> {
         Ok(Vec::new())
+    }
+
+    /// A user's name, else their email address: who added a subscriber, as the team's notice
+    /// names them. `None` for a user not there.
+    async fn find_user_name_or_email(&self, _user_id: &str) -> StoreResult<Option<String>> {
+        Ok(None)
+    }
+
+    /// A status page's name, else its title, else `Status Page`: `None` for a page not there.
+    async fn find_status_page_name(&self, _status_page_id: &str) -> StoreResult<Option<String>> {
+        Ok(None)
     }
 
     // -- Scheduled Maintenance & Attachments ----------------------------------
@@ -2848,7 +2881,7 @@ pub struct InMemoryPlatformStore {
     subscriber_message_templates:
         RwLock<HashMap<(String, String, String), SubscriberMessageTemplate>>,
     status_page_private_sessions: RwLock<HashMap<(String, String, String), String>>,
-    status_page_owner_emails: RwLock<HashMap<String, Vec<String>>>,
+    status_page_notice_recipients: RwLock<HashMap<String, Vec<NoticeRecipient>>>,
     maintenances: RwLock<HashMap<(String, String), ScheduledMaintenanceRecord>>,
     attachment_holders: RwLock<HashMap<(AttachmentOwner, String), AttachmentHolder>>,
     files: RwLock<HashMap<String, StoredFile>>,
@@ -3011,11 +3044,16 @@ impl InMemoryPlatformStore {
         );
     }
 
-    /// Seeds status page owner emails (for `notifyTeamOfUnsubscribe` tests).
-    pub fn seed_status_page_owner_emails(&self, status_page_id: &str, emails: Vec<String>) {
-        self.status_page_owner_emails
+    /// Seeds the teammates told about a status page's subscriber unsubscribing (for
+    /// `notifyTeamOfUnsubscribe` tests).
+    pub fn seed_status_page_notice_recipients(
+        &self,
+        status_page_id: &str,
+        recipients: Vec<NoticeRecipient>,
+    ) {
+        self.status_page_notice_recipients
             .write()
-            .insert(status_page_id.to_string(), emails);
+            .insert(status_page_id.to_string(), recipients);
     }
 
     /// Seeds a scheduled maintenance event.
@@ -3526,17 +3564,25 @@ impl PlatformStore for InMemoryPlatformStore {
             .cloned())
     }
 
-    async fn find_status_page_owner_emails(
+    async fn find_status_page_notice_recipients(
         &self,
         status_page_id: &str,
         _creator_user_id: Option<&str>,
-    ) -> StoreResult<Vec<String>> {
+    ) -> StoreResult<Vec<NoticeRecipient>> {
         Ok(self
-            .status_page_owner_emails
+            .status_page_notice_recipients
             .read()
             .get(status_page_id)
             .cloned()
             .unwrap_or_default())
+    }
+
+    async fn find_status_page_name(&self, status_page_id: &str) -> StoreResult<Option<String>> {
+        Ok(self
+            .subscriber_policies
+            .read()
+            .get(status_page_id)
+            .map(|policy| policy.page_title.clone()))
     }
 
     async fn get_scheduled_maintenance(
@@ -4360,7 +4406,9 @@ pub struct PlatformDomainState {
     pub workspace_cache: Arc<dyn CacheBackend>,
     /// The same cache as [`Self::workspace_cache`], for the changes that
     /// happen in one step: taking and giving back the lock of an ask of a
-    /// project's members (`setStringIfNotExists`, `deleteKeyIfValue`).
+    /// project's members (`setStringIfNotExists`, `deleteKeyIfValue`), and
+    /// marking the team told about a status page subscriber unsubscribing
+    /// (`status-page-subscriber-unsubscribe-notice-*`).
     pub workspace_lock_cache: Arc<dyn AtomicCacheBackend>,
     /// The server's database service, with every table's hooks: what a route
     /// that saves records as its caller - through each table's own checks and
@@ -4410,6 +4458,10 @@ pub struct PlatformDomainState {
     /// connect with (`MICROSOFT_TEAMS_APP_*`): none set up where no server
     /// composed it.
     pub teams_connect: crate::teams_connect::TeamsConnectApp,
+    /// The server's Slack app, which the project and its people connect with
+    /// (`SLACK_APP_CLIENT_ID`, `SLACK_APP_CLIENT_SECRET`): none set up where no
+    /// server composed it.
+    pub slack_connect: crate::slack_connect::SlackConnectApp,
     /// What the install charges for watched tables, and how a project's way to pay is read
     /// (`WatchedTableLimit`): nothing is charged where no server composed it.
     pub watched_table_billing: crate::data_observability::watched_tables::WatchedTableBilling,
@@ -4494,6 +4546,7 @@ impl PlatformDomainState {
             workspace_bot_posts: None,
             trial_gate: Arc::new(NothingHeldBack),
             teams_connect: crate::teams_connect::TeamsConnectApp::default(),
+            slack_connect: crate::slack_connect::SlackConnectApp::default(),
             watched_table_billing: Default::default(),
         }
     }
@@ -4562,6 +4615,7 @@ impl PlatformDomainState {
         state.mail_service = mail_service;
         state.external_calendar_reader = external_calendar_reader;
         state.teams_connect = crate::teams_connect::TeamsConnectApp::from_env(env);
+        state.slack_connect = crate::slack_connect::SlackConnectApp::from_env(env);
         state.oauth_states_in_valkey = oauth_states.as_valkey().is_some();
         state.oauth_state_cache = oauth_states;
         let ModelEventEmitters {

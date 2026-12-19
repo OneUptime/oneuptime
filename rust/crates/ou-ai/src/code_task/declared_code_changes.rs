@@ -70,7 +70,7 @@ use crate::auto_remediation::declared_code_change::{
     DeclaredResourceFacts, LastingCloudChange, LastingGitOpsChange, RequestReason,
 };
 use crate::auto_remediation::feed::INDIGO_500;
-use crate::auto_remediation::git_ops::{CommandGitOps, LastingFixReason};
+use crate::auto_remediation::git_ops::{CommandGitOps, LastingFixReason, RevertWatch};
 use crate::unified_approval::{
     private_record_refusal, reaches_private_record, ApprovalContext, ApprovalError,
 };
@@ -1192,6 +1192,139 @@ async fn list_changes(
     changes.sort_by_key(|(sequence, _)| *sequence);
     let changes: Vec<Value> = changes.into_iter().map(|(_, change)| change).collect();
     Ok(json!({ "changes": changes }))
+}
+
+/// What OneUptime asks of Code on its own, for the lasting pull request of a fix's step a GitOps
+/// controller puts back (`GitOpsLastingFixTrigger`, [`crate::auto_remediation::lasting_fix`]):
+/// nobody asked, so each is read as OneUptime, held to the project's plan.
+impl CodeTaskApiState {
+    /// The project's repositories AI can work in - of `allowed`, when given - ranked as the code
+    /// that declares the workload `git_ops` names, or `watch` watched
+    /// (`DeclaredCodeOwner.findGitOpsCandidates`).
+    pub(crate) async fn git_ops_owner_candidates(
+        &self,
+        project_id: Uuid,
+        git_ops: Option<&CommandGitOps>,
+        watch: Option<&RevertWatch>,
+        allowed: Option<&HashSet<Uuid>>,
+    ) -> Result<Vec<DeclaredCodeOwnerCandidate>, DbError> {
+        find_git_ops_candidates(self, project_id, git_ops, watch, allowed).await
+    }
+
+    /// The repository `repository_id` of the project, as OneUptime reads it; none when it is not
+    /// the project's, or is gone.
+    pub(crate) async fn repository_as_oneuptime(
+        &self,
+        project_id: Uuid,
+        repository_id: Uuid,
+    ) -> Result<Option<Repository>, DbError> {
+        let root = InteractionProps::root();
+        match self
+            .access(&root, project_id)
+            .get_readable_repository(repository_id)
+            .await
+        {
+            Ok(repository) => Ok(Some(repository)),
+            Err(DbError::NotFound(_)) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Why AI cannot work in `repository` for OneUptime now, held to the project's plan
+    /// (`CodeTaskGate.getBlocker` with the project's `CurrentPlan`), or none.
+    pub(crate) async fn blocker_as_oneuptime(
+        &self,
+        project_id: Uuid,
+        repository: &Repository,
+    ) -> Option<String> {
+        let mut props = InteractionProps::root();
+        if let Ok(Some(plan)) = self
+            .resolver
+            .get_current_plan(&project_id.to_string())
+            .await
+        {
+            props.current_plan = Some(plan.plan);
+            props.is_subscription_unpaid = plan.is_subscription_unpaid;
+        }
+        self.gate()
+            .blocker(&props, project_id, Some(repository), true)
+            .await
+            .map(|blocker| blocker.message)
+    }
+
+    /// The incident or alert of a fix, as a Code task's context reads it, read as OneUptime:
+    /// nothing when it cannot be - the request says what to change; the record only adds why.
+    pub(crate) async fn record_context_as_oneuptime(
+        &self,
+        project_id: Uuid,
+        subject: crate::auto_remediation::suggestion::Subject,
+    ) -> Vec<Value> {
+        let (kind, id) = match subject {
+            crate::auto_remediation::suggestion::Subject::Incident(id) => ("Incident", id),
+            crate::auto_remediation::suggestion::Subject::Alert(id) => ("Alert", id),
+        };
+        let root = InteractionProps::root();
+        let built = ContextBuilder {
+            db: &self.db,
+            props: &root,
+            project_id,
+            telemetry: self.telemetry.as_deref(),
+            source_maps: Some(&self.pool),
+        }
+        .build(&[ContextInput::Record { kind, id }])
+        .await;
+        built.unwrap_or_else(|error| {
+            tracing::debug!(
+                %error,
+                "the fix's record could not be added to its lasting pull request's task"
+            );
+            Vec::new()
+        })
+    }
+
+    /// Starts the Code task OneUptime asks on its own for the step `declared` of a fix, in the
+    /// repository `repository_id` (`CodeTaskRuns.startForDeclaredCodeChange`): nobody typed it,
+    /// it is linked to the fix, and written with `llm_provider_id` when the rules pick one. Its
+    /// id.
+    pub(crate) async fn start_declared_code_change(
+        &self,
+        project_id: Uuid,
+        repository_id: Uuid,
+        message: &str,
+        context: Vec<Value>,
+        declared: &DeclaredCodeChangeTaskContext,
+        llm_provider_id: Option<Uuid>,
+    ) -> Result<Uuid, DbError> {
+        let message = read_message(Some(&Value::String(message.to_string())))?;
+        start_task(
+            self,
+            project_id,
+            StartedTask {
+                user_id: None,
+                repository_id,
+                message: &message,
+                context,
+                ai_insight_id: None,
+                holds_to: &[],
+                base_branch: None,
+                links: TurnLinks {
+                    auto_remediation_suggestion_id: Some(declared.suggestion_id),
+                    llm_provider_id,
+                    task_context: Map::from_iter([(
+                        "declaredCodeChange".to_string(),
+                        declared.to_json(),
+                    )]),
+                    ..TurnLinks::default()
+                },
+            },
+        )
+        .await
+    }
+
+    /// The Dashboard's page of the Code task `task_id` (`getCodeTaskPageUrl`).
+    pub(crate) fn code_task_page_url(&self, project_id: Uuid, task_id: Uuid) -> String {
+        task_page_url(self, project_id, task_id)
+    }
 }
 
 #[cfg(test)]

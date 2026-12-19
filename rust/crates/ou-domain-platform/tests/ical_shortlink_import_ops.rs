@@ -29,10 +29,16 @@ use ou_domain_platform::state::{
 };
 use ou_domain_platform::testing::ensure_project;
 use ou_domain_platform::PlatformError;
+use ou_runtime::app_metrics::notification::{
+    ON_CALL_CALENDAR_RENDER_DURATION, ON_CALL_CALENDAR_RENDER_EVENTS,
+};
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use uuid::Uuid;
+
+/// The attribute an on-call feed's render is recorded by (`ON_CALL_CALENDAR_FEED_KIND_ATTRIBUTE`).
+const FEED_KIND: &str = "oneuptime.oncall_calendar.feed_kind";
 
 fn dt(y: i32, m: u32, d: u32, hh: u32, mm: u32, ss: u32) -> TestResult<DateTime<Utc>> {
     Utc.with_ymd_and_hms(y, m, d, hh, mm, ss)
@@ -1831,6 +1837,13 @@ async fn an_on_call_feed_covers_today_and_its_future_days_after() -> TestResult 
     assert!(body.contains("UID:last-day@x"), "{body}");
     assert!(!body.contains("UID:ended@x"));
     assert!(!body.contains("UID:after@x"));
+    // Its render is recorded for whoever runs OneUptime, by the feed's kind: how long it took
+    // and the one event it holds (`OnCallCalendarFeedRenderer.recordMetrics`). The counts are
+    // this process's, and nextest runs each test in a process of its own.
+    let user = [(FEED_KIND, "user")];
+    assert_eq!(ON_CALL_CALENDAR_RENDER_DURATION.count_of(&user), 1);
+    assert_eq!(ON_CALL_CALENDAR_RENDER_EVENTS.count_of(&user), 1);
+    assert_eq!(ON_CALL_CALENDAR_RENDER_EVENTS.sum_of(&user), 1.0);
     Ok(())
 }
 
@@ -1963,7 +1976,16 @@ async fn a_feed_answers_with_calendar_headers_and_falls_back_to_its_last_good_bo
     assert_eq!(not_modified.header("etag"), Some(etag.as_str()));
     assert!(not_modified.body.is_empty());
 
-    // A shift with no UID cannot be serialized: the last good body, stale.
+    // A shift with no UID cannot be serialized: the last good body, stale. A render that
+    // failed is not recorded for whoever runs OneUptime, as Node recorded only a body it built
+    // (`OnCallCalendarFeedRenderer.recordMetrics`); nor is a maintenance feed's render, which
+    // is no on-call feed. The counts are this process's, and nextest runs each test in a
+    // process of its own.
+    let on_call_renders = || {
+        ["user", "schedule", "project"]
+            .map(|kind| ON_CALL_CALENDAR_RENDER_DURATION.count_of(&[(FEED_KIND, kind)]))
+    };
+    let rendered = on_call_renders();
     store.seed_calendar_shifts(
         &project_id,
         vec![shift_at(String::new(), now + Duration::hours(1), 60)],
@@ -2019,6 +2041,7 @@ async fn a_feed_answers_with_calendar_headers_and_falls_back_to_its_last_good_bo
     let sooner = text.find("SUMMARY:Sooner").ok_or("sooner")?;
     let later = text.find("SUMMARY:Later").ok_or("later")?;
     assert!(sooner < later);
+    assert_eq!(on_call_renders(), rendered);
     Ok(())
 }
 

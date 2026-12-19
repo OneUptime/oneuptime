@@ -9,24 +9,28 @@
 //! - on the right records: log rules for logs (and a RUM application's logs and sessions' tags),
 //!   trace rules for spans, exceptions and AI calls, metric pipeline rules for metrics;
 //! - on the right field, as a rule's fields to scrub say, or every field when left empty;
-//! - with a pattern that finds this type: a built-in pattern finds its own type; a
-//!   sensitive-keys rule hides the whole value of every attribute whose key looks sensitive; a
-//!   Named Attributes rule hides the whole value of an attribute it names;
+//! - with a pattern that finds this type: a built-in pattern finds its own type; a Custom Regex
+//!   rule of exactly the pattern "Scrub it" makes for the type
+//!   ([`super::scrub_pattern_of_data_type`]) finds what the type's shapes find; a sensitive-keys
+//!   rule hides the whole value of every attribute whose key looks sensitive; a Named Attributes
+//!   rule hides the whole value of an attribute it names;
 //! - or a rule that carries a proof for the finding's place: it was run, through the code ingest
 //!   runs, on the very records the finding was seen in, and the data type was found in none of
 //!   them afterwards - while it is still the rule that was proven;
 //! - for its own service's records alone, a rule of one service.
 //!
-//! A metric pipeline rule that redacts or removes the finding's attribute covers it, as does a
-//! Drop rule with no filter, which stores none of the service's metrics.
+//! A metric pipeline rule that redacts or removes the finding's attribute covers it - on every row,
+//! or on the rows "Scrub it" picks: those whose value holds the type's built-in pattern type, or
+//! its own pattern - as does a Drop rule with no filter, which stores none of the service's
+//! metrics, or one of the filter "Drop this metric" makes, for a type in a metric's name.
 //!
-//! Not here yet: the pattern Node's "Scrub it" makes for a type with no built-in pattern
-//! (`buildScrubPatternForDataType`, made of the type's own detectors). Node counts a Custom Regex
-//! rule, a metric rule's Matches Regex filter and a Drop rule's name filter as covering only when
-//! they are exactly that pattern; without it, none of them is counted as covering, unless its
-//! proof covers the place. A finding is then never called scrubbed when it is not: the one way
-//! this coverage may differ from Node's is the way that hides no leak (#15643).
+//! A type's own pattern finds only what the type's shapes find: a finding some of whose values
+//! were found only by the words around them or the key they are under - nine digits beside "ITIN",
+//! a "123" under `cvv` - or by the names-and-addresses model, is not hidden by it
+//! ([`is_finding_hidden_by_type_pattern`]); one that does not say how they were found is taken as
+//! found so, where its type can be.
 
+use ou_data_classifier::custom_data_type_detector::is_custom_data_type_id;
 use ou_sandbox::js::regexp::JsRegExp;
 use ou_telemetry::pipelines::{
     compared_scrub_rule_key, is_sensitive_attribute_key, ScrubRuleKeyMatcher,
@@ -38,7 +42,12 @@ use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use super::kinds::kind;
-use super::telemetry_scrub_target::{scrub_target, ScrubRuleSignal, ScrubTarget, ScrubbedField};
+use super::scrub_pattern_of_data_type::{
+    build_scrub_pattern_for_data_type, can_be_found_by_context, scrub_pattern_of_data_type,
+};
+use super::telemetry_scrub_target::{
+    is_metric_name_finding, scrub_target, ScrubRuleSignal, ScrubTarget, ScrubbedField,
+};
 use crate::scrub_rule_readers::CORRELATION_ID_ATTRIBUTE_KEYS;
 
 /// The pattern types of log and trace scrub rules (`LogScrubPatternType`, `TraceScrubPatternType`).
@@ -71,9 +80,11 @@ const TRACE_DEFAULT_FIELDS: &str = "all";
 const METRIC_REDACT_ATTRIBUTE: &str = "RedactAttribute";
 const METRIC_REMOVE_ATTRIBUTE: &str = "RemoveAttribute";
 const METRIC_DROP: &str = "Drop";
-/// `MetricPipelineRuleFilterCheckOn.Attribute` and `MetricPipelineRuleFilterConditionType`'s.
+/// `MetricPipelineRuleFilterCheckOn`'s and `MetricPipelineRuleFilterConditionType`'s.
 const METRIC_FILTER_ON_ATTRIBUTE: &str = "Attribute";
+const METRIC_FILTER_ON_METRIC_NAME: &str = "Metric Name";
 const METRIC_FILTER_MATCHES_PATTERN_TYPE: &str = "Matches Pattern Type";
+const METRIC_FILTER_MATCHES_REGEX: &str = "Matches Regex";
 
 /// `DATA_TYPE_OF_SCRUB_PATTERN_TYPE`: the data type each built-in pattern type finds.
 fn data_type_of_pattern_type(pattern_type: &str) -> Option<&'static str> {
@@ -291,9 +302,7 @@ pub struct ScrubCoverage {
     pub rules: Vec<CoveringScrubRule>,
 }
 
-/// A finding as the coverage reads it (`TelemetryFindingReference`). How its values were found
-/// (`isFoundByContext`, `isFoundByModel`) is read only for a rule of a type's own pattern, which
-/// is not counted here yet (see the module's note).
+/// A finding as the coverage reads it (`TelemetryFindingReference`).
 #[derive(Debug, Clone, Copy)]
 pub struct TelemetryFindingReference<'a> {
     pub kind: &'a str,
@@ -301,6 +310,30 @@ pub struct TelemetryFindingReference<'a> {
     pub location: &'a str,
     /// The service the store is the telemetry of.
     pub service_id: Option<&'a str>,
+    /// Whether some of its values were found only beside the words that name their type or
+    /// under its location's name (`DataStoreFinding.isFoundByContext`); none when not known,
+    /// which is taken as found so, where the type can be.
+    pub is_found_by_context: Option<bool>,
+    /// Whether some of its values were found by the names-and-addresses model
+    /// (`DataStoreFinding.isFoundByModel`).
+    pub is_found_by_model: Option<bool>,
+}
+
+/// `isFoundByShapeAlone`: whether every value of a finding was found by its type's shape alone -
+/// none by the names-and-addresses model, and none only by the words around it or the key it is
+/// under: known not to have been, or of a type that never is.
+pub fn is_found_by_shape_alone(finding: &TelemetryFindingReference<'_>) -> bool {
+    if finding.is_found_by_model == Some(true) {
+        return false;
+    }
+    !can_be_found_by_context(finding.data_type_id) || finding.is_found_by_context == Some(false)
+}
+
+/// `isFindingHiddenByTypePattern`: whether the pattern "Scrub it" makes for the finding's type
+/// hides what it found - the pattern holds every detector of the type that needs no context, and
+/// every value was found by the type's shape alone.
+pub fn is_finding_hidden_by_type_pattern(finding: &TelemetryFindingReference<'_>) -> bool {
+    scrub_pattern_of_data_type(finding.data_type_id).is_whole && is_found_by_shape_alone(finding)
 }
 
 /// `doesScrubRuleScrubNothing`.
@@ -625,19 +658,63 @@ fn is_rule_of_service(rule: &CoveringScrubRule, finding: &TelemetryFindingRefere
         .is_none_or(|service| service.is_empty() || service.to_lowercase() == finding_service)
 }
 
-/// `getMetricScrubFiltersOfType`, as far as it needs no pattern of the type's own: the built-in
-/// Pattern Type's filter of the types that have one. None otherwise (see the module's note).
+/// `getMetricScrubFiltersOfType`: the filters a metric rule for a data type under a key has when
+/// it finds the type by its pattern - its built-in Pattern Type, or a Matches Regex filter of the
+/// type's own pattern - or none, where no pattern can find the type.
 fn metric_scrub_filters_of_type(data_type_id: &str, attribute_key: &str) -> Vec<MetricFilter> {
-    metric_pattern_type_of_data_type(data_type_id)
-        .map(|pattern_type| {
+    let attribute_key = ou_database_agent::js::js_trim(attribute_key).to_string();
+    if let Some(pattern_type) = metric_pattern_type_of_data_type(data_type_id) {
+        return vec![MetricFilter {
+            check_on: METRIC_FILTER_ON_ATTRIBUTE.to_string(),
+            attribute_key,
+            condition_type: METRIC_FILTER_MATCHES_PATTERN_TYPE.to_string(),
+            value: pattern_type.to_string(),
+        }];
+    }
+    own_pattern_of(data_type_id)
+        .map(|pattern| {
             vec![MetricFilter {
                 check_on: METRIC_FILTER_ON_ATTRIBUTE.to_string(),
-                attribute_key: ou_database_agent::js::js_trim(attribute_key).to_string(),
-                condition_type: METRIC_FILTER_MATCHES_PATTERN_TYPE.to_string(),
-                value: pattern_type.to_string(),
+                attribute_key,
+                condition_type: METRIC_FILTER_MATCHES_REGEX.to_string(),
+                value: pattern,
             }]
         })
         .unwrap_or_default()
+}
+
+/// The pattern "Scrub it" makes for a built-in type; none for one of the project's own.
+fn own_pattern_of(data_type_id: &str) -> Option<String> {
+    if is_custom_data_type_id(data_type_id) {
+        return None;
+    }
+    build_scrub_pattern_for_data_type(data_type_id)
+}
+
+/// `hidesWhatTheFindingFound`: whether the filters "Scrub it" gives a metric rule let it hide what
+/// a finding found - a Matches Pattern Type filter's built-in pattern finds what the detectors
+/// find, a Matches Regex filter of the type's own pattern only what its shapes find.
+fn hides_what_the_finding_found(
+    filters: &[MetricFilter],
+    finding: &TelemetryFindingReference<'_>,
+) -> bool {
+    filters.iter().all(|filter| {
+        filter.condition_type != METRIC_FILTER_MATCHES_REGEX
+            || is_finding_hidden_by_type_pattern(finding)
+    })
+}
+
+/// `buildMetricDropFilters`: the filters a Drop rule for a metric's name holding a data type has -
+/// the name has the type's shape - or none when no pattern can find the type.
+fn metric_drop_filters(data_type_id: &str) -> Option<Vec<MetricFilter>> {
+    own_pattern_of(data_type_id).map(|pattern| {
+        vec![MetricFilter {
+            check_on: METRIC_FILTER_ON_METRIC_NAME.to_string(),
+            attribute_key: String::new(),
+            condition_type: METRIC_FILTER_MATCHES_REGEX.to_string(),
+            value: pattern,
+        }]
+    })
 }
 
 /// `metricRuleCovers`: it redacts or removes the finding's key, for its service or every
@@ -658,17 +735,32 @@ fn metric_rule_covers(
         return true;
     }
     let scrub_it = metric_scrub_filters_of_type(finding.data_type_id, key);
-    !scrub_it.is_empty() && rule.filters == scrub_it
+    !scrub_it.is_empty()
+        && rule.filters == scrub_it
+        && hides_what_the_finding_found(&scrub_it, finding)
 }
 
-/// `dropRuleCovers`: an enabled metric pipeline Drop rule with no filter, for its service or the
-/// project, drops every point of the service's metrics.
+/// `dropRuleCovers`: an enabled metric pipeline Drop rule keeps a metrics finding's data from
+/// being stored - one with no filter, for its service or the project, drops every point of the
+/// service's metrics; one with exactly the filter "Drop this metric" makes drops those whose name
+/// holds the finding's type, which covers a finding in the name its type's shapes found.
 fn drop_rule_covers(rule: &CoveringScrubRule, finding: &TelemetryFindingReference<'_>) -> bool {
-    rule.signal == ScrubRuleSignal::Metric
-        && rule.pattern_type == METRIC_DROP
-        && finding.kind == kind::TELEMETRY_METRICS
-        && is_rule_of_service(rule, finding)
-        && rule.filters.is_empty()
+    if rule.signal != ScrubRuleSignal::Metric
+        || rule.pattern_type != METRIC_DROP
+        || finding.kind != kind::TELEMETRY_METRICS
+        || !is_rule_of_service(rule, finding)
+    {
+        return false;
+    }
+    if rule.filters.is_empty() {
+        return true;
+    }
+    let drop_filters = is_metric_name_finding(Some(finding.kind), Some(finding.location))
+        .then(|| metric_drop_filters(finding.data_type_id))
+        .flatten();
+    // A name's pattern finds what the type's shapes find there: a ZIP code beside "zip" is no
+    // shape at all.
+    drop_filters.is_some_and(|filters| rule.filters == filters) && is_found_by_shape_alone(finding)
 }
 
 /// `ruleCovers`.
@@ -710,9 +802,13 @@ fn rule_covers(
     if !rule.attribute_keys.is_empty() && !is_attribute_named_by_rule(rule, target) {
         return false;
     }
-    // A Custom Regex rule covers only as its proof does here (see the module's note).
+    // The type's own pattern, as "Scrub it" made it - for a finding it finds whole: none of
+    // whose values were found only by their words, their key or the model, which the pattern
+    // does not read.
     if rule.pattern_type == CUSTOM_PATTERN_TYPE {
-        return false;
+        return build_scrub_pattern_for_data_type(finding.data_type_id)
+            .is_some_and(|pattern| rule.custom_regex.as_deref() == Some(pattern.as_str()))
+            && is_finding_hidden_by_type_pattern(finding);
     }
     data_type_of_pattern_type(&rule.pattern_type) == Some(finding.data_type_id)
 }

@@ -154,7 +154,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/data-security-issue/:id/explain",
             "POST /api/data-security-issue/:id/fix-plan",
             "POST /api/data-security-issue/:id/fix-with-ai",
-            "POST /api/data-security/ai-input",
             "POST /api/data-security/audit-evidence",
             "POST /api/data-security/audit-evidence/draft",
             "POST /api/data-security/audit-evidence/edit",
@@ -209,13 +208,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14466,
     },
     NotPortedRoute {
-        answer: "Reading an incident's security cases is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-case/incident-security",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
         answer: "Reading automatic response policies is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-automatic-response-policy/overview",
@@ -237,7 +229,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/security-case-context/story",
             "POST /api/security-case/connections",
             "POST /api/security-case/connections/telemetry",
-            "POST /api/security-case/entity-activity",
             "POST /api/security-case/resource-security",
             "POST /api/security-case/resource-security-scope",
         ],
@@ -251,6 +242,13 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/security-block/repeat-offenders",
         ],
         issue: 14511,
+    },
+    NotPortedRoute {
+        answer: "Registering an outside pull request to be followed through its deploy to a production verdict is not served by this OneUptime server yet.",
+        routes: &[
+            "POST /api/ai-agent-task-pull-request/watch-pull-request",
+        ],
+        issue: 14464,
     },
     NotPortedRoute {
         answer: "Responding to a security case with OneUptime AI is not served by this OneUptime server yet.",
@@ -294,6 +292,20 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         ],
         issue: 14511,
     },
+    NotPortedRoute {
+        answer: "What reads an added metric is not served by this OneUptime server yet.",
+        routes: &[
+            "POST /api/cloud-connection/resource-metrics/:cloudResourceId/readers",
+        ],
+        issue: 15682,
+    },
+    NotPortedRoute {
+        answer: "Why a key metric did not report is not served by this OneUptime server yet.",
+        routes: &[
+            "POST /api/cloud-connection/resource-metrics/:cloudResourceId/unreported",
+        ],
+        issue: 15682,
+    },
 ];
 
 /// The tables whose Node service did something on a create, update, delete
@@ -305,13 +317,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::Partial,
         issue: 14524,
         missing: "Started following a linked fix at once: took a telemetry leak's baseline, set a pull request merged already waiting for the deploy that ships it and checked it, and said on the issue's timeline that OneUptime follows it to production.",
-    },
-    NotPortedHook {
-        table: "SecurityBlock",
-        when: &[When::Create],
-        gap: Gap::Partial,
-        issue: 14511,
-        missing: "Refused a block of a domain, URL or file OneUptime protects by itself - its own host, an endpoint product's service, a host a monitor checks, a status page's domain, a verified domain, a cloud DNS name or zone, the empty file's hash; only the Protected Entities list holds those.",
     },
     NotPortedHook {
         table: "SecurityBlockCloudWaf",

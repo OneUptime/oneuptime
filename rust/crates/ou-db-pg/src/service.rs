@@ -1224,10 +1224,10 @@ pub struct RealtimeEvent {
     pub tenant_id: Option<String>,
 }
 
-/// What a realtime emitter decided, before a delete's `DELETE` ran, about who may hear of it
-/// (Node's `Realtime.snapshotReadAccess`): opaque to `PgService`, which hands it back with the
-/// delete's events. The emitter downcasts it to its own type.
-pub type RealtimeDeleteDecision = Arc<dyn std::any::Any + Send + Sync>;
+/// What a realtime emitter decided, before a write ran, about who may hear of it (Node's
+/// `Realtime.snapshotReadAccess`): opaque to `PgService`, which hands it back with the write's
+/// events. The emitter downcasts it to its own type.
+pub type RealtimeWriteDecision = Arc<dyn std::any::Any + Send + Sync>;
 
 /// Async realtime event emitter trait.
 #[async_trait]
@@ -1246,7 +1246,7 @@ pub trait RealtimeEventEmitter: Send + Sync {
         table: &'static PgTableDescriptor,
         rows: &[PgRow],
         props: &InteractionProps,
-    ) -> Option<RealtimeDeleteDecision> {
+    ) -> Option<RealtimeWriteDecision> {
         let _ = (table, rows, props);
         None
     }
@@ -1257,7 +1257,36 @@ pub trait RealtimeEventEmitter: Send + Sync {
     async fn emit_realtime_delete(
         &self,
         event: RealtimeEvent,
-        decision: Option<RealtimeDeleteDecision>,
+        decision: Option<RealtimeWriteDecision>,
+    ) {
+        let _ = decision;
+        self.emit_realtime(event).await;
+    }
+
+    /// Node's `getRealtimeAccessBeforeUpdate`: asked by an update before its `UPDATE`, with the
+    /// rows it is about to change by project (`ids_by_tenant`) and the columns it writes
+    /// (`written`). An emitter that tells the update decides who among
+    /// the pages listening could read the rows before it - when the write names a column some
+    /// read of the table may be narrowed by ([`crate::read_narrowing`]), as it may then take a
+    /// row away from someone. What it decides comes back with each of the update's events
+    /// (`emit_realtime_update`). The update waits for it: an emitter bounds it itself, as Node's
+    /// `BEFORE_WRITE_DECISION_TIMEOUT_IN_MS` does. By default nothing is decided.
+    async fn decide_before_update(
+        &self,
+        table: &'static PgTableDescriptor,
+        ids_by_tenant: &[(String, Vec<String>)],
+        written: &[String],
+    ) -> Option<RealtimeWriteDecision> {
+        let _ = (table, ids_by_tenant, written);
+        None
+    }
+
+    /// An update's event, one per row it changed, with what `decide_before_update` decided for
+    /// the update. By default it is told as any other event (`emit_realtime`).
+    async fn emit_realtime_update(
+        &self,
+        event: RealtimeEvent,
+        decision: Option<RealtimeWriteDecision>,
     ) {
         let _ = decision;
         self.emit_realtime(event).await;
@@ -6108,6 +6137,10 @@ impl PgService {
             .mark_write(props, table.table_name, &[])
             .await;
         let record_tenants = self.tenants_of_ids(table, &update_row_ids).await;
+        // Who could read the rows before the write, while they still read as they were: an
+        // update may take one away from someone, whose open page is then told too.
+        let readers_before =
+            boxed(|| self.decide_realtime_before_update(table, &update_row_ids, update_by)).await;
         type RowChangeReport = (Uuid, Option<(PgRow, Option<String>, WorkflowUpdateMeta)>);
         let mut updated_ids = Vec::with_capacity(rows.len());
         let mut row_change_reports: Vec<RowChangeReport> = Vec::with_capacity(rows.len());
@@ -6253,8 +6286,15 @@ impl PgService {
                     .await;
                 }
             }
-            boxed(|| self.emit_realtime(table, DatabaseRequestType::Update, &record_id, tenant_id))
-                .await;
+            boxed(|| {
+                self.emit_realtime_with(
+                    table,
+                    (DatabaseRequestType::Update, readers_before.clone()),
+                    &record_id,
+                    tenant_id,
+                )
+            })
+            .await;
         }
         Ok(updated_ids)
     }
@@ -6479,6 +6519,14 @@ impl PgService {
             .snapshot_published_images_before_delete(table, &ids)
             .await;
 
+        // Who could read the rows before they are gone (Node's `getRealtimeAccessBeforeDelete`):
+        // once deleted, no read finds them, so a page is told of the delete on that account.
+        let readers_before = if hard_delete {
+            None
+        } else {
+            boxed(|| self.decide_realtime_before_delete(table, &ids, &pre_delete_snapshots, props))
+                .await
+        };
         let compiled = compile_delete(table, &branches, hard_delete, props)?;
         // A rule limited to these rows alone is switched off first, with a note of why, and put
         // back if the DELETE fails: the database takes a deleted row out of every rule's list,
@@ -6552,7 +6600,7 @@ impl PgService {
                 self.emit_post_write_events(
                     table,
                     (DatabaseRequestType::Delete, table.workflow_delete),
-                    &id.to_string(),
+                    (&id.to_string(), readers_before.clone()),
                     &snapshot,
                     props,
                 )
@@ -8258,7 +8306,7 @@ impl PgService {
         &self,
         table: &PgTableDescriptor,
         (op, starts_workflows): (DatabaseRequestType, bool),
-        record_id: &str,
+        (record_id, readers_before): (&str, Option<RealtimeWriteDecision>),
         row: &PgRow,
         props: &InteractionProps,
     ) {
@@ -8273,7 +8321,33 @@ impl PgService {
             row,
         )
         .await;
-        self.emit_realtime(table, op, record_id, tenant_id).await;
+        self.emit_realtime_with(table, (op, readers_before), record_id, tenant_id)
+            .await;
+    }
+
+    /// Node's `getRealtimeAccessBeforeDelete`: who could read the rows `ids` before this delete,
+    /// asked of the realtime emitter before the `DELETE`, with each row's project as read before
+    /// it (`snapshots`).
+    async fn decide_realtime_before_delete(
+        &self,
+        table: &'static PgTableDescriptor,
+        ids: &[Uuid],
+        snapshots: &HashMap<Uuid, PgRow>,
+        props: &InteractionProps,
+    ) -> Option<RealtimeWriteDecision> {
+        let rt = self.config.realtime_emitter.as_ref()?;
+        if ids.is_empty() {
+            return None;
+        }
+        let rows: Vec<PgRow> = ids
+            .iter()
+            .map(|id| {
+                let mut row = snapshots.get(id).cloned().unwrap_or_default();
+                row.insert("_id".to_string(), Value::String(id.to_string()));
+                row
+            })
+            .collect();
+        rt.decide_before_delete(table, &rows, props).await
     }
 
     /// Node's `updateColumnsByIdWithoutHooks`: OneUptime's own write of a record's columns, made
@@ -8706,6 +8780,20 @@ impl PgService {
         record_id: &str,
         tenant_id: Option<String>,
     ) {
+        self.emit_realtime_with(table, (op, None), record_id, tenant_id)
+            .await;
+    }
+
+    /// `emit_realtime`, with what the realtime emitter decided before the write about who could
+    /// read its rows then (`decide_before_update`, `decide_before_delete`), if it decided
+    /// anything.
+    async fn emit_realtime_with(
+        &self,
+        table: &PgTableDescriptor,
+        (op, decision): (DatabaseRequestType, Option<RealtimeWriteDecision>),
+        record_id: &str,
+        tenant_id: Option<String>,
+    ) {
         // The table's reads in the project are the primary's for a while, marked before a page
         // open on it hears of the change and reads it again (Node's `markTableWrite`, in
         // `onTriggerRealtime`). Nothing without a read replica.
@@ -8716,14 +8804,45 @@ impl PgService {
                 .await;
         }
         if let Some(ref rt) = self.config.realtime_emitter {
-            rt.emit_realtime(RealtimeEvent {
+            let event = RealtimeEvent {
                 table_name: table.table_name.to_string(),
                 event_type: op.verb().to_string(),
                 record_id: record_id.to_string(),
                 tenant_id,
-            })
-            .await;
+            };
+            match (op, decision) {
+                (DatabaseRequestType::Update, Some(decision)) => {
+                    rt.emit_realtime_update(event, Some(decision)).await;
+                }
+                (DatabaseRequestType::Delete, Some(decision)) => {
+                    rt.emit_realtime_delete(event, Some(decision)).await;
+                }
+                _ => rt.emit_realtime(event).await,
+            }
         }
+    }
+
+    /// Node's `getRealtimeAccessBeforeUpdate`: who could read the rows `ids` before this update,
+    /// asked of the realtime emitter before the `UPDATE` while the rows still read as they were.
+    /// The rows' events go to the project the update's events name.
+    async fn decide_realtime_before_update(
+        &self,
+        table: &'static PgTableDescriptor,
+        ids: &[Uuid],
+        update_by: &UpdateBy,
+    ) -> Option<RealtimeWriteDecision> {
+        let rt = self.config.realtime_emitter.as_ref()?;
+        if ids.is_empty() || update_by.data.is_empty() && update_by.list_changes.is_none() {
+            return None;
+        }
+        let tenant_id = Self::event_tenant_id(table, &update_by.data, &update_by.props)?;
+        let mut written: Vec<String> = update_by.data.keys().cloned().collect();
+        if let Some(changes) = &update_by.list_changes {
+            written.extend(changes.keys().cloned());
+        }
+        let ids_by_tenant = [(tenant_id, ids.iter().map(Uuid::to_string).collect())];
+        rt.decide_before_update(table, &ids_by_tenant, &written)
+            .await
     }
 
     /// Best-effort post-create media (`ShownImages`, `PublishedImages`) and
@@ -13451,6 +13570,141 @@ mod tests {
                 .check_moved_private_parent(notes, &update_by, &branches())
                 .await?;
         }
+        Ok(())
+    }
+
+    /// An update asks the realtime emitter, before its `UPDATE`, who could read its rows - with
+    /// the rows by project and the columns it writes - and each of its events carries what the
+    /// emitter decided; a delete asks before its `DELETE`, with each row's id and project read
+    /// while they are there, and each of its events carries the answer too (Node's
+    /// `getRealtimeAccessBeforeUpdate` and `getRealtimeAccessBeforeDelete`, #15590).
+    #[tokio::test]
+    async fn a_write_asks_the_realtime_emitter_who_could_read_its_rows_before_it(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        /// What an update asked: its rows by project, and the columns it writes.
+        type UpdateAsked = (Vec<(String, Vec<String>)>, Vec<String>);
+
+        #[derive(Default)]
+        struct Deciding {
+            updates_asked: Mutex<Vec<UpdateAsked>>,
+            deletes_asked: Mutex<Vec<Vec<PgRow>>>,
+            told: Mutex<Vec<(String, String, Option<String>)>>,
+        }
+
+        fn said(decision: Option<&RealtimeWriteDecision>) -> Option<String> {
+            decision
+                .and_then(|decision| decision.downcast_ref::<String>())
+                .cloned()
+        }
+
+        #[async_trait]
+        impl RealtimeEventEmitter for Deciding {
+            async fn emit_realtime(&self, event: RealtimeEvent) {
+                self.told
+                    .lock()
+                    .push((event.event_type, event.record_id, None));
+            }
+
+            async fn decide_before_update(
+                &self,
+                _table: &'static PgTableDescriptor,
+                ids_by_tenant: &[(String, Vec<String>)],
+                written: &[String],
+            ) -> Option<RealtimeWriteDecision> {
+                self.updates_asked
+                    .lock()
+                    .push((ids_by_tenant.to_vec(), written.to_vec()));
+                Some(Arc::new("asked before the update".to_string()))
+            }
+
+            async fn emit_realtime_update(
+                &self,
+                event: RealtimeEvent,
+                decision: Option<RealtimeWriteDecision>,
+            ) {
+                self.told
+                    .lock()
+                    .push((event.event_type, event.record_id, said(decision.as_ref())));
+            }
+
+            async fn decide_before_delete(
+                &self,
+                _table: &'static PgTableDescriptor,
+                rows: &[PgRow],
+                _props: &InteractionProps,
+            ) -> Option<RealtimeWriteDecision> {
+                self.deletes_asked.lock().push(rows.to_vec());
+                Some(Arc::new("asked before the delete".to_string()))
+            }
+
+            async fn emit_realtime_delete(
+                &self,
+                event: RealtimeEvent,
+                decision: Option<RealtimeWriteDecision>,
+            ) {
+                self.told
+                    .lock()
+                    .push((event.event_type, event.record_id, said(decision.as_ref())));
+            }
+        }
+
+        const INCIDENT: &str = "44444444-4444-4444-8444-444444444444";
+        let exec = Arc::new(InMemoryPgExecutor::new());
+        let deciding = Arc::new(Deciding::default());
+        let config = PgServiceConfig {
+            realtime_emitter: Some(deciding.clone()),
+            ..PgServiceConfig::default()
+        };
+        let service = PgService::new(exec.clone(), config);
+        let incident = find_pg_table("Incident").ok_or("Incident")?;
+        exec.seed_row(
+            "Incident",
+            row_of(json!({"_id": INCIDENT, "projectId": P1, "title": "Primary down"})),
+        );
+        let owner = tenant_props(P1, vec![UserPermission::allow("ProjectOwner")]);
+        let id = Uuid::parse_str(INCIDENT)?;
+
+        service
+            .update_one_by_id(
+                incident,
+                id,
+                row_of(json!({"isPrivate": true})),
+                None,
+                &owner,
+            )
+            .await?;
+        assert_eq!(
+            *deciding.updates_asked.lock(),
+            vec![(
+                vec![(P1.to_string(), vec![INCIDENT.to_string()])],
+                vec!["isPrivate".to_string()]
+            )]
+        );
+
+        service
+            .delete_one_by_id(incident, id, false, &owner)
+            .await?;
+        let asked = deciding.deletes_asked.lock().clone();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0].len(), 1);
+        assert_eq!(asked[0][0].get("_id"), Some(&json!(INCIDENT)));
+        assert_eq!(asked[0][0].get("projectId"), Some(&json!(P1)));
+
+        assert_eq!(
+            *deciding.told.lock(),
+            vec![
+                (
+                    "update".to_string(),
+                    INCIDENT.to_string(),
+                    Some("asked before the update".to_string())
+                ),
+                (
+                    "delete".to_string(),
+                    INCIDENT.to_string(),
+                    Some("asked before the delete".to_string())
+                ),
+            ]
+        );
         Ok(())
     }
 
