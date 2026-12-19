@@ -32,7 +32,7 @@ pub fn api_up_service(metric: &str) -> Option<&'static str> {
         "openstack_sharev2_up" => "sharev2",
         "openstack_loadbalancer_up" => "load-balancer",
         "openstack_designate_up" => "dns",
-        "openstack_gnocchi_up" => "metric",
+        "openstack_gnocchi_up" => "gnocchi",
         "openstack_object_store_up" => "object-store",
         "openstack_barbican_up" => "key-manager",
         "openstack_trove_up" => "database",

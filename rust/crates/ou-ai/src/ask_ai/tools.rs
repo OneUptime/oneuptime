@@ -10,15 +10,29 @@
 //! Project Owner or Project Admin, OneUptime or a server admin). Anyone else is offered fewer
 //! tools, never more data than they may read.
 //!
+//! The two reads a workflow's draft is written with ([`ASK_AI_WORKFLOW_READS`]) are Ask AI's
+//! own: they read the Builder's components, and only the project's custom field names, as the
+//! person. They are offered, as Node offered them, to whoever may read the project's workflows.
+//!
 //! Left out for everyone, because on this server they would answer with something that is not
 //! the project's data: the docs tools (`search_docs`, `read_docs`, `find_dashboard_page`), the
-//! code readers (`search_code`, `read_code_file`), the workflow drafting helpers, the data
-//! security rule drafter, and the tools whose records are read from tables this server does not
-//! fill (security, data security, data observability, profiles and feature flags).
+//! code readers (`search_code`, `read_code_file`), the data security rule drafter, and the tools
+//! whose records are read from tables this server does not fill (security, data security, data
+//! observability, profiles and feature flags).
 
 use ou_db_pg::record_privacy::{private_record_columns, should_bypass_record_privacy};
 use ou_db_pg::table_permission::ModelPermissions;
 use ou_db_pg::{find_table, DatabaseRequestType, HeldPermissions, InteractionProps, RbacEngine};
+
+use crate::setup_actions::holds_any_of;
+use crate::setup_actions::workflow::{
+    CHECK_WORKFLOW_DRAFT, FIND_WORKFLOW_COMPONENTS, WORKFLOW_COMPONENTS_CITATION,
+    WORKFLOW_DRAFT_CITATION,
+};
+
+/// The reads Ask AI answers itself, as the person: what a workflow can be made of, and whether
+/// a draft holds together (`FindWorkflowComponentsTool`, `CheckWorkflowDraftTool`).
+pub const ASK_AI_WORKFLOW_READS: [&str; 2] = [FIND_WORKFLOW_COMPONENTS, CHECK_WORKFLOW_DRAFT];
 
 /// One tool Ask AI may offer, and the tables what it returns is read from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -208,11 +222,21 @@ fn holds_private_records(table: &str) -> bool {
     !private_record_columns(table).is_empty()
 }
 
+/// Whether `held` may read the project's workflows, as Node's workflow reads asked
+/// (`requiredPermissions`): one of Workflow's read permissions, and no block on any of them.
+fn reads_workflows(held: &HeldPermissions) -> bool {
+    read_permissions_of("Workflow").is_some_and(|(names, _)| holds_any_of(held, &names))
+}
+
 /// The names of the tools Ask AI offers `props`, with ClickHouse's when this server reads it.
 pub fn offered_tool_names(props: &InteractionProps, reads_clickhouse: bool) -> Vec<String> {
     let sees_everything = props.is_root || props.is_master_admin;
     let reads_private_records = should_bypass_record_privacy(props);
     let held = RbacEngine::held_permissions_for(props, props.normalized_tenant_id().as_deref());
+    let workflow_reads = ASK_AI_WORKFLOW_READS
+        .iter()
+        .filter(|_| sees_everything || reads_workflows(&held))
+        .map(|name| (*name).to_string());
     all_tools()
         .filter(|tool| reads_clickhouse || !tool.reads_clickhouse)
         .filter(|tool| {
@@ -229,6 +253,7 @@ pub fn offered_tool_names(props: &InteractionProps, reads_clickhouse: bool) -> V
                     .all(|table| reads_whole_table(&held, table))
         })
         .map(|tool| tool.name.to_string())
+        .chain(workflow_reads)
         .collect()
 }
 
@@ -275,6 +300,8 @@ pub fn citation_label(tool_name: &str) -> String {
         "get_change_details" => "Change",
         "list_code_repositories" => "Code repositories",
         "find_code_for_exception" => "Code for exception",
+        FIND_WORKFLOW_COMPONENTS => WORKFLOW_COMPONENTS_CITATION,
+        CHECK_WORKFLOW_DRAFT => WORKFLOW_DRAFT_CITATION,
         other => return other.replace('_', " "),
     };
     label.to_string()
@@ -341,7 +368,10 @@ mod tests {
     fn an_owner_is_offered_every_tool_and_clickhouse_decides_the_telemetry_tools() {
         let owner = member_with(&["ProjectOwner"]);
         let with_clickhouse = offered_tool_names(&owner, true);
-        assert_eq!(with_clickhouse.len(), all_tools().count());
+        assert_eq!(
+            with_clickhouse.len(),
+            all_tools().count() + ASK_AI_WORKFLOW_READS.len()
+        );
         let without = offered_tool_names(&owner, false);
         assert!(without.iter().all(|name| name != "search_logs"));
         assert!(without.iter().any(|name| name == "query_incidents"));
@@ -369,6 +399,20 @@ mod tests {
         let offered = offered_tool_names(&nobody, true);
         assert!(!offered.iter().any(|name| name == "query_monitors"));
         assert!(!offered.iter().any(|name| name == "search_logs"));
+        assert!(!offered
+            .iter()
+            .any(|name| name == "find_workflow_components"));
+    }
+
+    #[test]
+    fn whoever_may_read_the_workflows_is_offered_the_workflow_reads() {
+        let reader = member_with(&["ReadWorkflow"]);
+        let offered = offered_tool_names(&reader, false);
+        for read in ASK_AI_WORKFLOW_READS {
+            assert!(offered.iter().any(|name| name == read), "{read}");
+        }
+        assert!(!offered.iter().any(|name| name == "query_monitors"));
+        assert_eq!(citation_label("check_workflow_draft"), "Workflow draft");
     }
 
     #[test]

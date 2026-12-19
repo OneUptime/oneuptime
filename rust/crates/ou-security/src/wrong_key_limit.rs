@@ -39,6 +39,9 @@ use axum::body::Body;
 use axum::http::{Response, StatusCode};
 use ou_config::setup::is_shipped_secret_value;
 use ou_crypto::derive_purpose_key;
+use ou_runtime::app_metrics::access::{
+    count_rate_limit_refusal, count_rate_limit_unavailable, RateLimitGranularity,
+};
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::future::Future;
@@ -234,10 +237,12 @@ pub(crate) async fn count_different_wrong_keys(
     let refused = match counted {
         Ok(Ok(refused)) => refused,
         Ok(Err(error)) => {
+            count_rate_limit_unavailable();
             log_count_failed(spec, count_failed_logged_at_ms, now_ms, &error.to_string());
             return WrongKeyCount::NotCounted;
         }
         Err(_) => {
+            count_rate_limit_unavailable();
             log_count_failed(
                 spec,
                 count_failed_logged_at_ms,
@@ -247,10 +252,15 @@ pub(crate) async fn count_different_wrong_keys(
             return WrongKeyCount::NotCounted;
         }
     };
+    // Each refusal counted by the limit's words (`ClientRateLimitCounter.countDifferent`).
     let (ipv6_network_64, is_first_refusal_in_window) = match refused {
         DistinctRefusal::Allowed => return WrongKeyCount::Allowed,
-        DistinctRefusal::Address { first_in_window } => (None, first_in_window),
+        DistinctRefusal::Address { first_in_window } => {
+            count_rate_limit_refusal(spec.scope, RateLimitGranularity::Address);
+            (None, first_in_window)
+        }
         DistinctRefusal::Ipv6Network { first_in_window } => {
+            count_rate_limit_refusal(spec.scope, RateLimitGranularity::Ipv6Network);
             (client.ipv6_network_64.clone(), first_in_window)
         }
     };
