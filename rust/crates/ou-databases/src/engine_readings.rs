@@ -459,7 +459,7 @@ pub fn merge_readings(
     ));
     // Most recent first; a stable sort keeps the earlier order among equal times, as
     // JavaScript's does.
-    entries.sort_by(|a, b| b.1.at.cmp(&a.1.at));
+    entries.sort_by_key(|(_, entry)| std::cmp::Reverse(entry.at));
     EngineReadings {
         instances: entries.into_iter().take(MAX_INSTANCES).collect(),
     }
