@@ -4,12 +4,19 @@
 //!
 //! At the hourly limit an attack too large for a policy needs a person now, so they are paged:
 //! an alert of the project, and a page of each of them through their own notification rules (a
-//! direct page, which the on-call pager runs as it runs every person's page). Never fails: what a
-//! policy did stands whether or not anyone could be paged, and the log says why not.
+//! direct page, which the on-call pager runs as it runs every person's page). A block lifted
+//! because a signed-in user was seen from its address, and a trial run that finished, are an
+//! email each. Never fails: what a policy did stands whether or not anyone could be told, and the
+//! log says why not.
 
 use ou_db_pg::project_people::{users_holding, ProjectPerson, PROJECT_OWNER};
 use ou_db_pg::{find_table, InteractionProps, PgRow, PgService};
-use serde_json::{json, Value};
+use ou_markdown::email::render_email_markdown;
+use ou_notifications::email_log::EmailAbout;
+use ou_notifications::email_service::{EmailSendOptions, OutgoingEmail};
+use ou_notifications::email_templates::EmailEnvelope;
+use ou_workers::ExecutorDeps;
+use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -156,4 +163,66 @@ async fn try_page(
         }
     }
     Ok(paged > 0)
+}
+
+/// Emails the project's security owners `message_in_markdown` under `subject`, in the
+/// `SimpleMessage` email (`SecurityAutomaticResponseOwners.tell`). How many were sent; one
+/// owner's failure is logged and nobody else's.
+pub async fn tell(
+    deps: &ExecutorDeps,
+    project_id: Uuid,
+    subject: &str,
+    message_in_markdown: &str,
+) -> usize {
+    let owners = match find(&deps.service, project_id).await {
+        Ok(owners) => owners,
+        Err(error) => {
+            tracing::error!(%project_id, subject, %error, "SecurityAutomaticResponseOwners: could not tell the project's security owners");
+            return 0;
+        }
+    };
+    let html = render_email_markdown(message_in_markdown);
+    let mail = deps.effective_mail_service();
+    let mut sent = 0;
+    for owner in owners {
+        let Some(address) = owner
+            .email
+            .as_deref()
+            .map(str::trim)
+            .filter(|email| !email.is_empty())
+        else {
+            continue;
+        };
+        let mut vars = Map::new();
+        vars.insert("subject".into(), json!(subject));
+        vars.insert("message".into(), json!(html));
+        let email = OutgoingEmail {
+            to_email: address.to_string(),
+            envelope: EmailEnvelope {
+                subject: subject.to_string(),
+                is_subject_literal: true,
+                template_type: Some("SimpleMessage.hbs".to_string()),
+                vars,
+                body: None,
+                language: None,
+            },
+            ..OutgoingEmail::default()
+        };
+        let options = EmailSendOptions {
+            project_id: Some(project_id.to_string()),
+            timeout: Some(std::time::Duration::from_secs(20)),
+            about: EmailAbout {
+                user_id: Some(owner.id.to_string()),
+                ..EmailAbout::default()
+            },
+            ..EmailSendOptions::default()
+        };
+        match mail.send(&email, &options).await {
+            Ok(_) => sent += 1,
+            Err(error) => {
+                tracing::warn!(%project_id, user = %owner.id, subject, %error, "SecurityAutomaticResponseOwners: could not email a security owner");
+            }
+        }
+    }
+    sent
 }

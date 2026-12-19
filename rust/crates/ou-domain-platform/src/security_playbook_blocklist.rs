@@ -1,14 +1,15 @@
 //! Blocklist Reconciler (`#14476`). The playbook runs are `ou-domain-security`'s.
 //!
 //! - `SecurityBlocklist:ReconcileSecurityBlocklist`, `SecurityBlocklist:ReconcileProject`,
-//!   `SecurityBlocklist:ExpireSecurityBlocks`, `SecurityAutomaticResponse:RecordBlocksTakingHold`,
-//!   `SecurityAutomaticResponse:LiftOnDoubt`, `SecurityAutomaticResponse:FinishTrials`:
-//!   removes expired/lifted blocks first, enforces active blocks across Firewall Feeds,
-//!   Cloudflare, CrowdStrike, Defender, CrowdSec, and Cloud WAFs, writes real
-//!   `"SecurityBlockEnforcement"` rows, and ONLY stamps `SecurityCase.blockedAt` when
-//!   real enforcement is `Applied`!
+//!   `SecurityBlocklist:ExpireSecurityBlocks`: removes expired/lifted blocks first, enforces
+//!   active blocks across Firewall Feeds, Cloudflare, CrowdStrike, Defender, CrowdSec, and Cloud
+//!   WAFs, and writes real `"SecurityBlockEnforcement"` rows.
+//! - `SecurityAutomaticResponse:RecordBlocksTakingHold`, `SecurityAutomaticResponse:LiftOnDoubt`,
+//!   `SecurityAutomaticResponse:FinishTrials`: the automatic response policies' sweeps
+//!   ([`crate::security_automatic_response`]); their decisions are `ou-domain-security`'s.
 
 use crate::live_data_source::resolve_and_validate_url;
+use crate::security_automatic_response::{doubt, recorder, trial};
 use async_trait::async_trait;
 use axum::http::{header, HeaderMap, HeaderValue, Method};
 use bytes::Bytes;
@@ -841,20 +842,32 @@ impl DomainJobExecutor for SecurityPlaybookBlocklistExecutor {
                 })
             }
             "SecurityAutomaticResponse:RecordBlocksTakingHold" => {
-                let count = record_blocks_taking_hold(&self.deps.pool)
+                let held = recorder::record_blocks_taking_hold(&self.deps, Utc::now())
                     .await
                     .map_err(HandlerError::Failed)?;
                 Ok(JobExecutionResult {
-                    records_processed: count,
+                    records_processed: held,
+                    summary: format!("{held} automatic block(s) took hold"),
+                })
+            }
+            "SecurityAutomaticResponse:LiftOnDoubt" => {
+                let lifted = doubt::lift_on_doubt(&self.deps, Utc::now())
+                    .await
+                    .map_err(HandlerError::Failed)?;
+                Ok(JobExecutionResult {
+                    records_processed: lifted,
                     summary: format!(
-                        "Recorded confirmed Applied block timestamps on {count} security case(s)"
+                        "Lifted {lifted} automatic block(s) a signed-in user was seen from"
                     ),
                 })
             }
-            "SecurityAutomaticResponse:LiftOnDoubt" | "SecurityAutomaticResponse:FinishTrials" => {
+            "SecurityAutomaticResponse:FinishTrials" => {
+                let finished = trial::finish_due_trials(&self.deps, Utc::now())
+                    .await
+                    .map_err(HandlerError::Failed)?;
                 Ok(JobExecutionResult {
-                    records_processed: 0,
-                    summary: format!("{}: evaluated automatic response state", spec.name),
+                    records_processed: finished,
+                    summary: format!("Finished {finished} trial run(s)"),
                 })
             }
             other => Err(HandlerError::Failed(format!(

@@ -273,21 +273,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         15514,
         "Works out each project's usage, the Spend page and what could be reclaimed, and raises budget alerts, as Node did; the labels and owners the rules on an OpenStack project or domain add to a project budget's alert are not added.",
     ),
-    not_run(
-        "SecurityAutomaticResponse:FinishTrials",
-        14511,
-        "Finished automatic-response trials whose time was up; nothing here does.",
-    ),
-    not_run(
-        "SecurityAutomaticResponse:LiftOnDoubt",
-        14511,
-        "Lifted automatic blocks once doubt was raised about them; nothing here does.",
-    ),
-    partial(
-        "SecurityAutomaticResponse:RecordBlocksTakingHold",
-        14511,
-        "Stamps when a case was blocked only; Node also marked the action rows, wrote a case line and failed blocks not applied within 30 minutes.",
-    ),
     partial(
         "SecurityBlocklist:ReconcileProject",
         14511,
