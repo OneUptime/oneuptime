@@ -459,6 +459,126 @@ async fn live_pg_a_call_through_the_rust_gateway_is_answered_and_its_keypad_1_ac
     Ok(())
 }
 
+/// A call the app places through the gateway whose PBX refuses the
+/// connection is reported failed to the app's own status callback route: the
+/// call is an error, with the gateway's words for why, and the on-call page
+/// is told it failed - not left calling.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn live_pg_a_call_whose_pbx_cannot_be_reached_is_reported_failed_to_the_app() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: "sip-contract-enc-key-0123456789ab".to_owned(),
+            ..PgServiceConfig::default()
+        },
+    ));
+    let (project, user, timeline) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    seed(&pool, project, user, timeline).await?;
+
+    let state = Arc::new(
+        NotificationRouterState {
+            alt_callback_secrets: AltProviderCallbackSecrets {
+                sip_gateway_secrets: vec![SECRET.to_owned()],
+                ..AltProviderCallbackSecrets::default()
+            },
+            ..NotificationRouterState::default()
+        }
+        .with_pg_stores(pool.clone(), Arc::clone(&service), None),
+    );
+    let app = Router::new().nest("/notification", keyed_router(Arc::clone(&state)));
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let app_url = format!("http://{}", listener.local_addr()?);
+    let app_task = tokio::spawn(axum::serve(listener, app).into_future());
+
+    let store = PgNotificationDataStore::new(pool.clone(), Arc::clone(&service));
+    let call_log = store
+        .create_call_log(&NewCallLog {
+            project_id: Some(project.to_string()),
+            to_number: "+15551113333".to_owned(),
+            call_data: json!({ "message": "Disk full on db-2" }),
+            status: "Calling".to_owned(),
+            status_callback_token: Some(TOKEN.to_owned()),
+            user_on_call_log_timeline_id: Some(timeline.to_string()),
+            ..NewCallLog::default()
+        })
+        .await?;
+    let call_log_id = Uuid::try_parse(&call_log)?;
+
+    let gateway = SipVoiceGatewayServer::new(GatewayServerConfig {
+        port: 0,
+        host: Some("127.0.0.1".to_string()),
+        gateway_secret: Some(SECRET.to_string()),
+        tts_engine: TtsPreference::Only(TtsBackendKind::Synthetic),
+        ..GatewayServerConfig::default()
+    });
+    let gateway_url = format!("http://127.0.0.1:{}", gateway.start().await?);
+
+    // Nothing listens on the PBX's port.
+    let closed = std::net::TcpListener::bind("127.0.0.1:0")?
+        .local_addr()?
+        .port();
+    let record = ProjectCallSmsConfigRecord {
+        id: Uuid::new_v4().to_string(),
+        project_id: project.to_string(),
+        provider_type: Some("SipVoiceGateway".to_owned()),
+        twilio_account_sid: None,
+        twilio_auth_token: None,
+        twilio_primary_phone_number: None,
+        twilio_call_voice: None,
+        provider_config: Some(json!({
+            "gatewayUrl": gateway_url,
+            "fromNumber": "+15550000000",
+            "sipPbxHost": "127.0.0.1",
+            "sipPbxPort": closed,
+            "sipTransport": "tcp",
+            "sipDomain": REALM,
+        })),
+        provider_secrets: Some(json!({ "gatewaySecret": SECRET }).to_string()),
+    };
+    let mut cfg =
+        project_call_sms_config_to_alternative_config(&record, true).ok_or("no provider config")?;
+    cfg.status_callback_url =
+        alt_provider_status_callback_url(&app_url, cfg.kind, &call_log, TOKEN, true)
+            .map(|url| with_provider_config(&url, true));
+    cfg.call_id = Some(call_log.clone());
+    let mut policy = SsrfPolicy::default();
+    policy.allowlist.extend(AllowlistEntry::parse("127.0.0.1"));
+    let dispatcher = AlternativeTelephonyDispatcher::new().with_ssrf_policy(policy);
+
+    // The gateway takes the call: what became of it comes later.
+    let placed = dispatcher
+        .dispatch(&cfg, "+15551113333", "Disk full on db-2.", true)
+        .await?;
+    assert_eq!(placed.status_code, 202);
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let message = loop {
+        let (call, message) = call_status(&pool, call_log_id).await?;
+        let page = page_status(&pool, timeline).await?;
+        if call.as_deref() == Some("Error") && page.as_deref() == Some("Error") {
+            break message.unwrap_or_default();
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(format!(
+                "the failure never reached the app: call {call:?}, page {page:?}"
+            )
+            .into());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(
+        message,
+        format!("connect ECONNREFUSED 127.0.0.1:{closed} (SIP 0)")
+    );
+
+    gateway.stop().await;
+    app_task.abort();
+    Ok(())
+}
+
 /// An Incoming Call Policy of two rules, on the project's SIP Voice Gateway
 /// settings: the first responder by their incoming-call number, the second by
 /// their call number. Its phone number.
