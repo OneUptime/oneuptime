@@ -7,6 +7,9 @@
 //!   named by OneUptime AI (`DataSecurity:GroupIssues`). It is registered here over
 //!   [`crate::data_security::executor`]'s, which groups but names nothing: a server's registry
 //!   holds this one, with the project's AI.
+//! - The exposure a Critical issue opened a security case for, assessed on its own
+//!   (`DataSecurity:AssessExposure`): this server starts the assessment, and writes none of it up
+//!   yet ([`crate::data_security::exposure::run`]).
 //! - Every day, OneUptime AI's owners for the stores that have none, in each project with
 //!   automatic Data Security AI on (`DataSecurity:ProposeStoreOwners` queues
 //!   `DataSecurity:ProposeProjectStoreOwners` per project); a few minutes after a store's owners
@@ -22,12 +25,15 @@ use super::jobs::{
 };
 use super::owners::rules::propose_owner_rules;
 use super::owners::run::run as propose_store_owners;
+use crate::data_security::exposure::assessment::Desk;
+use crate::data_security::exposure::run::run as assess_exposure;
 use crate::data_security::grouper::Grouper;
-use crate::data_security::jobs::{AI_EVALUATE_ISSUE_JOB, GROUP_ISSUES_JOB};
+use crate::data_security::jobs::{AI_EVALUATE_ISSUE_JOB, ASSESS_EXPOSURE_JOB, GROUP_ISSUES_JOB};
 use async_trait::async_trait;
 use chrono::Utc;
 use ou_ai::ProjectLlm;
 use ou_db_pg::server_products::{ProductKey, ServerProductsSource};
+use ou_model_hooks::DashboardUrl;
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::executors::support::ExecutorDeps;
@@ -36,8 +42,9 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 /// The jobs [`DataSecurityAiExecutor`] runs.
-pub const JOBS: [&str; 5] = [
+pub const JOBS: [&str; 6] = [
     AI_EVALUATE_ISSUE_JOB,
+    ASSESS_EXPOSURE_JOB,
     GROUP_ISSUES_JOB,
     PROPOSE_OWNER_RULES_JOB,
     PROPOSE_STORE_OWNERS_JOB,
@@ -150,6 +157,39 @@ impl DomainJobExecutor for DataSecurityAiExecutor {
                         done(u64::from(evaluation.did_act), summary)
                     }
                 })
+            }
+            ASSESS_EXPOSURE_JOB => {
+                let (Some(project_id), Some(security_case_id), Some(issue_id)) = (
+                    id_in(&ctx.payload, "projectId"),
+                    id_in(&ctx.payload, "securityCaseId"),
+                    id_in(&ctx.payload, "dataSecurityIssueId"),
+                ) else {
+                    return Ok(done(0, "The job names no security case".into()));
+                };
+                let dashboard = DashboardUrl::from_env(&self.deps.env);
+                let desk = Desk {
+                    service: self.deps.service.as_ref(),
+                    pool: &self.deps.pool,
+                    clickhouse: self.deps.clickhouse.as_ref(),
+                    dashboard: &dashboard,
+                    project_id,
+                    now: Utc::now(),
+                };
+                let outcome = assess_exposure(&desk, security_case_id, issue_id).await;
+                Ok(done(
+                    u64::from(outcome.started),
+                    match (outcome.started, outcome.skipped) {
+                        (true, _) => format!(
+                            "Security case {security_case_id}: its exposure assessment started"
+                        ),
+                        (false, Some(why)) => {
+                            format!("Security case {security_case_id}: {}", why.as_str())
+                        }
+                        (false, None) => format!(
+                            "Security case {security_case_id}: its exposure could not be assessed"
+                        ),
+                    },
+                ))
             }
             GROUP_ISSUES_JOB => {
                 let Some(project_id) = id_in(&ctx.payload, "projectId") else {

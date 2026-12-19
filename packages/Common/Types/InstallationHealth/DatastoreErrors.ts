@@ -63,24 +63,28 @@ export enum InstallationHealthPingedDatastore {
 /*
  * OneUptime's pool of connections to PostgreSQL's primary, in the process
  * that answered (#12767): the connections it may open, those open and of
- * them idle, and the queries waiting for one - as the check began, and as
- * it ended.
+ * them idle; whether it was full - every connection it may open in use, none
+ * idle - as the check began and as it ended; and how long a new query, the
+ * check's own, waited for a connection. Node's pool counted the queries
+ * waiting for one (node-postgres' waitingCount); the server's pool, sqlx's,
+ * counts none, so a new query's wait stands for them (#15684).
  */
 export interface InstallationHealthPostgresPool {
   max: number | null;
   total: number;
   idle: number;
-  waitingAtStart: number;
-  waiting: number;
+  isFullAtStart: boolean;
+  isFullAtEnd: boolean;
+  waitedInMs: number;
 }
 
-// Whether queries waited for a connection both as the check began and as it ended.
+// Whether the pool was full both as the check began and as it ended.
 export const isPostgresPoolExhausted: (
   pool: InstallationHealthPostgresPool | null | undefined,
 ) => boolean = (
   pool: InstallationHealthPostgresPool | null | undefined,
 ): boolean => {
-  return Boolean(pool && pool.waitingAtStart > 0 && pool.waiting > 0);
+  return Boolean(pool && pool.isFullAtStart && pool.isFullAtEnd);
 };
 
 /*

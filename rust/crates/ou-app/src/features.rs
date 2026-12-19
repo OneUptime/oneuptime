@@ -977,6 +977,30 @@ async fn drain_handles(
         }
     }
 
+    // What the drop filters discarded since the last write (`flushDroppedCounts`).
+    if let Some(recorder) = ou_telemetry::drop_filter_drops::installed() {
+        let remaining = shutdown_budget.remaining();
+        if tokio::time::timeout(remaining, recorder.flush_all())
+            .await
+            .is_err()
+        {
+            tracing::warn!(
+                "graceful shutdown: the drop filters' counts of what they dropped were not written within budget"
+            );
+        }
+    }
+
+    // Every SMPP session kept bound unbinds from its SMSC (`SmppConnectionPool.closeAll`, at
+    // `ShutdownPriority.DataStores`): one dropped without an unbind leaves its SMSC holding the
+    // bind until it times out, and some take no new one from the account meanwhile.
+    let remaining = shutdown_budget.remaining();
+    if tokio::time::timeout(remaining, ou_notifications::smpp_session::close_all())
+        .await
+        .is_err()
+    {
+        tracing::warn!("graceful shutdown: the SMPP sessions did not unbind within budget");
+    }
+
     report
 }
 
@@ -1622,6 +1646,15 @@ fn admin(context: &Context<'_>, builder: &mut Builder) {
             context.datastores.postgres.clone(),
             |name| context.env.get(name).map(str::to_string),
         ),
+    ));
+    // The server setup checklist, for each of its steps that is open.
+    let state = state.with_server_setup_source(crate::core_domain::server_setup_source(
+        context.config,
+        context.env,
+        context.datastores,
+        context.database,
+        context.edition,
+        context.datastores.cache_backend(),
     ));
     builder.mount(None, ADMIN_ROUTER, build_admin_router(state));
     builder.wired(ADMIN_ROUTER, context.log_levels.wiring());
@@ -3584,10 +3617,92 @@ pub(crate) fn runbook_step_executor_on(
 
 /// The project's AI service (`ou_ai::AiService`) for the background jobs: the runbook AI steps
 /// and the queued AI investigations call the provider through it, as the API's do.
+/// What the AI of the background jobs is made of: its store, usage, billing, notifier and
+/// model (`build_ai_core`, from the composition the jobs have).
+pub(crate) struct AiParts {
+    pub(crate) store: Arc<ou_ai::store::pg::PgAiStore>,
+    pub(crate) usage: ou_ai::usage::AiUsage,
+    pub(crate) billing: ou_ai::billing::AiBilling,
+    notifier: Arc<dyn ou_ai::notifications::AiNotificationSender>,
+    dashboard_url: String,
+}
+
 pub(crate) fn build_ai_service_for_composition(
     composition: &Composition,
     signing_key: &TokenSigningKey,
 ) -> Arc<ou_ai::AiService> {
+    let parts = ai_parts_for_composition(composition, signing_key);
+    let llm: Arc<dyn ou_ai::LlmCompletionBackend> = Arc::new(ou_ai::LLMClient::new());
+    Arc::new(
+        ou_ai::AiService::new(
+            parts.store.clone(),
+            parts.store.clone(),
+            parts.store,
+            parts.usage,
+            parts.billing,
+            llm,
+        )
+        .with_notifier(parts.notifier)
+        .with_dashboard_url(Some(parts.dashboard_url)),
+    )
+}
+
+/// Code's tasks for the background jobs (`CodeTaskRuns` as the Workers start them): the state
+/// Code's own routes run on, built from the composition the jobs have - for the second round
+/// the production checks start on their own for a regressed fix (#14464). It starts tasks as
+/// OneUptime, so its resolver is never asked who is calling.
+pub(crate) fn code_tasks_for_jobs(
+    composition: &Composition,
+    resolver: Arc<dyn AuthResolver>,
+    signing_key: &TokenSigningKey,
+) -> Arc<ou_ai::code_task::CodeTaskApiState> {
+    let parts = ai_parts_for_composition(composition, signing_key);
+    let mut warnings = Vec::new();
+    let server_products = ou_db_pg::server_products::ServerProducts::from_env(
+        composition.database.service(),
+        &composition.env,
+        &mut warnings,
+    );
+    let block_private = code_hosts_block_private_addresses(&composition.env, &mut warnings);
+    for warning in &warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
+    let keeps_tokens_off_global_runners = crate::billing_enabled(&composition.env)
+        || composition
+            .env
+            .get_non_empty("GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY")
+            .is_some_and(|value| value.trim().eq_ignore_ascii_case("true"));
+    let mut code_state = ou_ai::code_task::CodeTaskApiState::new(
+        resolver,
+        composition.database.service(),
+        composition.datastores.postgres.clone(),
+        parts.store.clone(),
+        parts.store.clone(),
+        parts.usage.clone(),
+        parts.billing.clone(),
+    )
+    .with_server_products(server_products)
+    .with_try_again_counters(composition.datastores.atomic_cache())
+    .with_task_locks(ou_cache::redis_semaphore::Semaphore::from_backend(
+        composition.datastores.cache.as_deref(),
+    ))
+    .with_connection_tokens_kept_off_global_runners(keeps_tokens_off_global_runners)
+    .with_code_hosts(ou_ai::code_fix::pull_request_opener::CodeHosts::guarded(
+        composition.database.service(),
+        block_private,
+    ))
+    .with_live(ou_ai::code_fix::live::CodeTaskLive::new(
+        composition.datastores.postgres.clone(),
+        composition.database.emitters().realtime,
+    ))
+    .with_clickhouse(composition.datastores.clickhouse.clone());
+    if let Some(github_app) = github_app(&composition.env) {
+        code_state = code_state.with_github_app(Arc::new(github_app));
+    }
+    Arc::new(code_state)
+}
+
+fn ai_parts_for_composition(composition: &Composition, signing_key: &TokenSigningKey) -> AiParts {
     let store = Arc::new(ou_ai::store::pg::PgAiStore::new(
         composition.datastores.postgres.clone(),
         composition.database.service(),
@@ -3633,12 +3748,13 @@ pub(crate) fn build_ai_service_for_composition(
         .with_notifier(Arc::clone(&notifier))
         .with_operator_slack_webhook(operator_slack_webhook)
         .with_atomic_cache(composition.datastores.atomic_cache());
-    let llm: Arc<dyn ou_ai::LlmCompletionBackend> = Arc::new(ou_ai::LLMClient::new());
-    Arc::new(
-        ou_ai::AiService::new(store.clone(), store.clone(), store, usage, billing, llm)
-            .with_notifier(notifier)
-            .with_dashboard_url(Some(dashboard_url)),
-    )
+    AiParts {
+        store,
+        usage,
+        billing,
+        notifier,
+        dashboard_url,
+    }
 }
 
 /// The redaction a model is shown text with (Node's `ToolResultSerializer.redact(text).text`), the
@@ -3817,6 +3933,99 @@ mod tests {
         assert!(!report.workers_finished);
         assert!(report.otlp_awaited);
         assert!(report.otlp_finished);
+    }
+
+    /// As the server stops, every SMPP session it kept bound unbinds from its SMSC (Node's
+    /// `SmppConnectionPool.closeAll` at `ShutdownPriority.DataStores`).
+    #[tokio::test]
+    async fn drain_background_tasks_unbinds_every_smpp_session(
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        use ou_notifications::smpp_session::active_session_count;
+        use ou_notifications::smpp_snpp::{decode_smpp_pdu, SmppCommandId, SMPP_HEADER_LENGTH};
+        use ou_notifications::voice_sms::{
+            AlternativeProviderConfig, AlternativeTelephonyDispatcher, TelephonyProviderKind,
+        };
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        fn frame(command_id: u32, sequence: u32, body: &[u8]) -> Vec<u8> {
+            let length = u32::try_from(SMPP_HEADER_LENGTH + body.len()).unwrap_or(u32::MAX);
+            let mut out = length.to_be_bytes().to_vec();
+            out.extend_from_slice(&command_id.to_be_bytes());
+            out.extend_from_slice(&0u32.to_be_bytes());
+            out.extend_from_slice(&sequence.to_be_bytes());
+            out.extend_from_slice(body);
+            out
+        }
+
+        // An SMSC that binds the transceiver and notes the unbind it is sent.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        let unbound = Arc::new(AtomicBool::new(false));
+        let noted = Arc::clone(&unbound);
+        tokio::spawn(async move {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            loop {
+                let mut header = [0u8; SMPP_HEADER_LENGTH];
+                if stream.read_exact(&mut header).await.is_err() {
+                    return;
+                }
+                let length =
+                    u32::from_be_bytes([header[0], header[1], header[2], header[3]]) as usize;
+                let mut full = header.to_vec();
+                full.resize(length.max(SMPP_HEADER_LENGTH), 0);
+                if stream
+                    .read_exact(&mut full[SMPP_HEADER_LENGTH..])
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                let Ok(pdu) = decode_smpp_pdu(&full) else {
+                    return;
+                };
+                let answer = frame(pdu.command_id | 0x8000_0000, pdu.sequence_number, b"\0");
+                if pdu.command_id == SmppCommandId::Unbind as u32 {
+                    noted.store(true, Ordering::SeqCst);
+                    let _ = stream.write_all(&answer).await;
+                    return;
+                }
+                if stream.write_all(&answer).await.is_err() {
+                    return;
+                }
+            }
+        });
+        // A text the server sends over SMPP keeps the account's session bound.
+        let dispatcher =
+            AlternativeTelephonyDispatcher::new().with_ssrf_policy(ou_http_kit::SsrfPolicy {
+                allowlist: ou_http_kit::AllowlistEntry::parse("127.0.0.1")
+                    .into_iter()
+                    .collect(),
+                ..ou_http_kit::SsrfPolicy::default()
+            });
+        let smpp = AlternativeProviderConfig {
+            kind: TelephonyProviderKind::Smpp,
+            base_url: format!("smpp://127.0.0.1:{port}"),
+            api_key: "esme-drain".to_owned(),
+            api_secret: Some("secret".to_owned()),
+            from: "OneUptime".to_owned(),
+            ..AlternativeProviderConfig::default()
+        };
+        dispatcher
+            .dispatch(&smpp, "+15552223333", "Checkout API is down", false)
+            .await?;
+        assert_eq!(active_session_count(), 1);
+
+        Routes::default()
+            .drain_background_tasks(Duration::from_secs(2))
+            .await;
+        assert!(
+            unbound.load(Ordering::SeqCst),
+            "the SMSC was sent no unbind"
+        );
+        assert_eq!(active_session_count(), 0);
+        Ok(())
     }
 
     #[tokio::test]

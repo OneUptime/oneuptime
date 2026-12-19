@@ -148,7 +148,36 @@ async fn a_session_that_could_not_be_ended_is_not_said_to_be() -> TestResult {
     Ok(())
 }
 
+/// Cookies whose names the server could never have set - as another app on the same domain
+/// may set them: `a:b`, `a@b`, `foo[bar]`, a name with a space - are passed over, and the
+/// sign-out still ends the session and takes its cookies away (#14077: Node's failed with a 500
+/// "argument name is invalid" and left them set).
+async fn a_sign_out_passes_over_cookie_names_it_could_never_have_set() -> TestResult {
+    let app = App::new()?;
+    let ada = app.store.upsert_user(user(ADA, &password())?).await?;
+    let held = sign_in(&app).await?;
+    let others = ["a:b", "a@b", "foo[bar]", "a b"];
+    let mut cookies: Vec<(&str, &str)> = others.iter().map(|name| (*name, "1")).collect();
+    cookies.push((
+        cookie_names::USER_REFRESH_TOKEN,
+        held.refresh_token.as_str(),
+    ));
+    cookies.push((cookie_names::USER_TOKEN, held.access_token.as_str()));
+    let (status, headers, answer) = sign_out(&app, &cookies, &Value::Null).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert!(app.store.list_user_sessions(&ada.id).await?.is_empty());
+    let removed = removed(&headers);
+    for name in [cookie_names::USER_REFRESH_TOKEN, cookie_names::USER_TOKEN] {
+        assert!(removed.iter().any(|r| r == name), "{name}: {removed:?}");
+    }
+    for name in others {
+        assert!(!removed.iter().any(|r| r == name), "{name}: {removed:?}");
+    }
+    Ok(())
+}
+
 ou_auth::twin_tests!(
     a_sign_out_ends_the_session_by_any_credential_it_still_holds,
     a_session_that_could_not_be_ended_is_not_said_to_be,
+    a_sign_out_passes_over_cookie_names_it_could_never_have_set,
 );

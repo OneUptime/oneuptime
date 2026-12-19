@@ -3585,6 +3585,51 @@
   "problem": null
  },
  {
+  "resourceType": "DockerHost",
+  "pattern": "docker ps -a",
+  "problem": "\"docker ps -a\" is a read-only command (lists containers; it changes nothing). Reads never need approval, so an allowlist entry for one pre-approves nothing."
+ },
+ {
+  "resourceType": "DockerHost",
+  "pattern": "docker logs --tail 100 web",
+  "problem": "\"docker logs --tail 100 web\" is a read-only command (reads a bounded slice of one container's log; it changes nothing). Reads never need approval, so an allowlist entry for one pre-approves nothing."
+ },
+ {
+  "resourceType": "DockerHost",
+  "pattern": "docker restart web",
+  "problem": null
+ },
+ {
+  "resourceType": "DockerHost",
+  "pattern": "docker restart *",
+  "problem": null
+ },
+ {
+  "resourceType": "DockerHost",
+  "pattern": "docker stop web",
+  "problem": null
+ },
+ {
+  "resourceType": "DockerHost",
+  "pattern": "docker rm -f web",
+  "problem": "\"docker rm -f web\" can never match a command that runs: docker rm is never allowed for a Docker or Podman host: it deletes containers. Allowed for a Docker or Podman host — reads: docker ps, docker container inspect NAME, docker logs --tail 200 NAME, docker stats --no-stream, docker top NAME, docker events --since 30m --until 0s, docker info, docker version, docker system df, docker images, docker network ls, docker network inspect NAME, docker volume ls, docker volume inspect NAME, docker port NAME, docker diff NAME; changes: docker restart|start|unpause NAME, docker stop|pause NAME, docker kill -s SIGNAL NAME, docker update --memory|--memory-swap|--memory-reservation|--cpus|--cpu-shares|--restart|--pids-limit VALUE NAME."
+ },
+ {
+  "resourceType": "DockerHost",
+  "pattern": "docker exec web sh",
+  "problem": "\"docker exec web sh\" can never match a command that runs: docker exec is never allowed for a Docker or Podman host: it runs a program inside a container. Allowed for a Docker or Podman host — reads: docker ps, docker container inspect NAME, docker logs --tail 200 NAME, docker stats --no-stream, docker top NAME, docker events --since 30m --until 0s, docker info, docker version, docker system df, docker images, docker network ls, docker network inspect NAME, docker volume ls, docker volume inspect NAME, docker port NAME, docker diff NAME; changes: docker restart|start|unpause NAME, docker stop|pause NAME, docker kill -s SIGNAL NAME, docker update --memory|--memory-swap|--memory-reservation|--cpus|--cpu-shares|--restart|--pids-limit VALUE NAME."
+ },
+ {
+  "resourceType": "DockerHost",
+  "pattern": "docker system prune -af",
+  "problem": "\"docker system prune -af\" can never match a command that runs: docker system prune is never allowed for a Docker or Podman host: it deletes containers, networks, images and caches in bulk. Allowed for a Docker or Podman host — reads: docker ps, docker container inspect NAME, docker logs --tail 200 NAME, docker stats --no-stream, docker top NAME, docker events --since 30m --until 0s, docker info, docker version, docker system df, docker images, docker network ls, docker network inspect NAME, docker volume ls, docker volume inspect NAME, docker port NAME, docker diff NAME; changes: docker restart|start|unpause NAME, docker stop|pause NAME, docker kill -s SIGNAL NAME, docker update --memory|--memory-swap|--memory-reservation|--cpus|--cpu-shares|--restart|--pids-limit VALUE NAME."
+ },
+ {
+  "resourceType": "DockerHost",
+  "pattern": "docker update --restart always web",
+  "problem": null
+ },
+ {
   "resourceType": "PodmanHost",
   "pattern": "",
   "problem": "An allowlist entry cannot be blank."
@@ -3687,6 +3732,51 @@
  {
   "resourceType": "PodmanHost",
   "pattern": "docker stop web",
+  "problem": null
+ },
+ {
+  "resourceType": "PodmanHost",
+  "pattern": "docker ps -a",
+  "problem": "\"docker ps -a\" is a read-only command (lists containers; it changes nothing). Reads never need approval, so an allowlist entry for one pre-approves nothing."
+ },
+ {
+  "resourceType": "PodmanHost",
+  "pattern": "docker logs --tail 100 web",
+  "problem": "\"docker logs --tail 100 web\" is a read-only command (reads a bounded slice of one container's log; it changes nothing). Reads never need approval, so an allowlist entry for one pre-approves nothing."
+ },
+ {
+  "resourceType": "PodmanHost",
+  "pattern": "docker restart web",
+  "problem": null
+ },
+ {
+  "resourceType": "PodmanHost",
+  "pattern": "docker restart *",
+  "problem": null
+ },
+ {
+  "resourceType": "PodmanHost",
+  "pattern": "docker stop web",
+  "problem": null
+ },
+ {
+  "resourceType": "PodmanHost",
+  "pattern": "docker rm -f web",
+  "problem": "\"docker rm -f web\" can never match a command that runs: docker rm is never allowed for a Docker or Podman host: it deletes containers. Allowed for a Docker or Podman host — reads: docker ps, docker container inspect NAME, docker logs --tail 200 NAME, docker stats --no-stream, docker top NAME, docker events --since 30m --until 0s, docker info, docker version, docker system df, docker images, docker network ls, docker network inspect NAME, docker volume ls, docker volume inspect NAME, docker port NAME, docker diff NAME; changes: docker restart|start|unpause NAME, docker stop|pause NAME, docker kill -s SIGNAL NAME, docker update --memory|--memory-swap|--memory-reservation|--cpus|--cpu-shares|--restart|--pids-limit VALUE NAME."
+ },
+ {
+  "resourceType": "PodmanHost",
+  "pattern": "docker exec web sh",
+  "problem": "\"docker exec web sh\" can never match a command that runs: docker exec is never allowed for a Docker or Podman host: it runs a program inside a container. Allowed for a Docker or Podman host — reads: docker ps, docker container inspect NAME, docker logs --tail 200 NAME, docker stats --no-stream, docker top NAME, docker events --since 30m --until 0s, docker info, docker version, docker system df, docker images, docker network ls, docker network inspect NAME, docker volume ls, docker volume inspect NAME, docker port NAME, docker diff NAME; changes: docker restart|start|unpause NAME, docker stop|pause NAME, docker kill -s SIGNAL NAME, docker update --memory|--memory-swap|--memory-reservation|--cpus|--cpu-shares|--restart|--pids-limit VALUE NAME."
+ },
+ {
+  "resourceType": "PodmanHost",
+  "pattern": "docker system prune -af",
+  "problem": "\"docker system prune -af\" can never match a command that runs: docker system prune is never allowed for a Docker or Podman host: it deletes containers, networks, images and caches in bulk. Allowed for a Docker or Podman host — reads: docker ps, docker container inspect NAME, docker logs --tail 200 NAME, docker stats --no-stream, docker top NAME, docker events --since 30m --until 0s, docker info, docker version, docker system df, docker images, docker network ls, docker network inspect NAME, docker volume ls, docker volume inspect NAME, docker port NAME, docker diff NAME; changes: docker restart|start|unpause NAME, docker stop|pause NAME, docker kill -s SIGNAL NAME, docker update --memory|--memory-swap|--memory-reservation|--cpus|--cpu-shares|--restart|--pids-limit VALUE NAME."
+ },
+ {
+  "resourceType": "PodmanHost",
+  "pattern": "docker update --restart always web",
   "problem": null
  },
  {
@@ -3795,6 +3885,36 @@
   "problem": null
  },
  {
+  "resourceType": "DockerSwarmCluster",
+  "pattern": "docker service ls",
+  "problem": "\"docker service ls\" is a read-only command (lists the swarm's services; it changes nothing). Reads never need approval, so an allowlist entry for one pre-approves nothing."
+ },
+ {
+  "resourceType": "DockerSwarmCluster",
+  "pattern": "docker service update --force web",
+  "problem": null
+ },
+ {
+  "resourceType": "DockerSwarmCluster",
+  "pattern": "docker service scale web=3",
+  "problem": null
+ },
+ {
+  "resourceType": "DockerSwarmCluster",
+  "pattern": "docker service scale *",
+  "problem": "\"docker service scale *\" can never match a command that runs: docker service scale: \"placeholder-1\" is not SERVICE=REPLICAS with a replica count up to 999999 (e.g. web=3)."
+ },
+ {
+  "resourceType": "DockerSwarmCluster",
+  "pattern": "docker node update --availability drain node-1",
+  "problem": null
+ },
+ {
+  "resourceType": "DockerSwarmCluster",
+  "pattern": "docker service rm web",
+  "problem": "\"docker service rm web\" can never match a command that runs: docker service rm is never allowed for a Docker Swarm cluster: it deletes a service and all of its tasks. Allowed for a Docker Swarm cluster — reads: docker node ls, docker node ps [NODE], docker node inspect NODE, docker service ls, docker service ps SERVICE, docker service inspect SERVICE, docker service logs --tail 200 SERVICE, docker stack ls, docker stack ps STACK, docker stack services STACK, and this manager's engine reads (docker ps, docker container inspect NAME, docker logs --tail 200 NAME, docker info, docker version, docker network ls, ...); changes: docker service update --force SERVICE, docker service rollback SERVICE, docker service scale SERVICE=N, docker service update --image|--replicas|--limit-cpu|--limit-memory|--reserve-cpu|--reserve-memory|--update-parallelism|--update-delay|--update-failure-action VALUE SERVICE, docker node update --availability active|pause|drain NODE."
+ },
+ {
   "resourceType": "ProxmoxCluster",
   "pattern": "",
   "problem": "An allowlist entry cannot be blank."
@@ -3900,6 +4020,36 @@
   "problem": null
  },
  {
+  "resourceType": "ProxmoxCluster",
+  "pattern": "pvesh get /cluster/resources",
+  "problem": "\"pvesh get /cluster/resources\" is a read-only command (reads /cluster/resources from the Proxmox VE API and changes nothing). Reads never need approval, so an allowlist entry for one pre-approves nothing."
+ },
+ {
+  "resourceType": "ProxmoxCluster",
+  "pattern": "pvesh create /nodes/pve1/qemu/100/status/start",
+  "problem": null
+ },
+ {
+  "resourceType": "ProxmoxCluster",
+  "pattern": "pvesh create /nodes/*/qemu/*/status/reboot",
+  "problem": "\"pvesh create /nodes/*/qemu/*/status/reboot\" can never match a command that runs: \"/nodes/*/qemu/*/status/reboot\" holds a character no API path OneUptime AI may read has (paths use letters, digits and . _ - : @ !)."
+ },
+ {
+  "resourceType": "ProxmoxCluster",
+  "pattern": "pvesh create /nodes/pve1/qemu/100/status/stop",
+  "problem": null
+ },
+ {
+  "resourceType": "ProxmoxCluster",
+  "pattern": "pvesh create /nodes/pve1/qemu/100/migrate --target pve2",
+  "problem": null
+ },
+ {
+  "resourceType": "ProxmoxCluster",
+  "pattern": "pvesh delete /nodes/pve1/qemu/100",
+  "problem": "\"pvesh delete /nodes/pve1/qemu/100\" can never match a command that runs: pvesh delete removes objects (an HTTP DELETE), which OneUptime AI never does; pvesh create may only start, resume, reboot, shut down, stop or suspend one guest (/nodes/{node}/{qemu|lxc}/{vmid}/status/ followed by start, resume, reboot, shutdown, stop or suspend), reset one VM (/nodes/{node}/qemu/{vmid}/status/reset), migrate one guest (/nodes/{node}/{qemu|lxc}/{vmid}/migrate --target {node}), or start, restart or reload one node service (/nodes/{node}/services/{service}/ followed by start, restart or reload)."
+ },
+ {
   "resourceType": "VMwareVCenter",
   "pattern": "",
   "problem": "An allowlist entry cannot be blank."
@@ -4002,6 +4152,36 @@
  {
   "resourceType": "VMwareVCenter",
   "pattern": "govc vm.power -off web-01",
+  "problem": null
+ },
+ {
+  "resourceType": "VMwareVCenter",
+  "pattern": "govc ls /dc1/vm",
+  "problem": "\"govc ls /dc1/vm\" is a read-only command (lists inventory objects). Reads never need approval, so an allowlist entry for one pre-approves nothing."
+ },
+ {
+  "resourceType": "VMwareVCenter",
+  "pattern": "govc vm.power -on web-1",
+  "problem": null
+ },
+ {
+  "resourceType": "VMwareVCenter",
+  "pattern": "govc vm.power -off *",
+  "problem": null
+ },
+ {
+  "resourceType": "VMwareVCenter",
+  "pattern": "govc vm.power -reset web-1",
+  "problem": null
+ },
+ {
+  "resourceType": "VMwareVCenter",
+  "pattern": "govc vm.destroy web-1",
+  "problem": "\"govc vm.destroy web-1\" can never match a command that runs: govc vm.destroy is refused: it creates, deletes, re-registers or reconfigures a virtual machine. This policy allows read commands: about, version, datacenter.info, ls, find, vm.info, host.info, host.service.ls, host.date.info, datastore.info, pool.info, events, tasks, metric.ls, metric.sample, object.collect, tags.ls; changes: vm.power, vm.migrate, host.maintenance.enter, host.maintenance.exit."
+ },
+ {
+  "resourceType": "VMwareVCenter",
+  "pattern": "govc vm.migrate -host esx-2 web-1",
   "problem": null
  },
  {
@@ -4110,6 +4290,36 @@
   "problem": null
  },
  {
+  "resourceType": "CephCluster",
+  "pattern": "ceph health detail",
+  "problem": "\"ceph health detail\" is a read-only command (reads every health check and what it affects). Reads never need approval, so an allowlist entry for one pre-approves nothing."
+ },
+ {
+  "resourceType": "CephCluster",
+  "pattern": "ceph osd out 3",
+  "problem": null
+ },
+ {
+  "resourceType": "CephCluster",
+  "pattern": "ceph osd in *",
+  "problem": null
+ },
+ {
+  "resourceType": "CephCluster",
+  "pattern": "ceph osd set noout",
+  "problem": null
+ },
+ {
+  "resourceType": "CephCluster",
+  "pattern": "ceph osd unset noout",
+  "problem": null
+ },
+ {
+  "resourceType": "CephCluster",
+  "pattern": "ceph osd pool delete rbd rbd --yes-i-really-really-mean-it",
+  "problem": "\"ceph osd pool delete rbd rbd --yes-i-really-really-mean-it\" can never match a command that runs: \"--yes-i-really-really-mean-it\" is not accepted: it confirms a destructive change, and destructive changes never run."
+ },
+ {
   "resourceType": "DatabaseServer",
   "pattern": "",
   "problem": "An allowlist entry cannot be blank."
@@ -4213,6 +4423,36 @@
   "resourceType": "DatabaseServer",
   "pattern": "db terminate-session 12345",
   "problem": null
+ },
+ {
+  "resourceType": "DatabaseServer",
+  "pattern": "db ping now",
+  "problem": "\"db ping now\" can never match a command that runs: db ping takes no argument (got \"now\"; usage: db ping)."
+ },
+ {
+  "resourceType": "DatabaseServer",
+  "pattern": "db sessions --limit 10",
+  "problem": "\"db sessions --limit 10\" is a read-only command (db sessions is a read-only diagnostic: it lists the sessions (connections, clients or operations) and what each one is running). Reads never need approval, so an allowlist entry for one pre-approves nothing."
+ },
+ {
+  "resourceType": "DatabaseServer",
+  "pattern": "db cancel-query 1234",
+  "problem": null
+ },
+ {
+  "resourceType": "DatabaseServer",
+  "pattern": "db cancel-query *",
+  "problem": null
+ },
+ {
+  "resourceType": "DatabaseServer",
+  "pattern": "db terminate-session 1234",
+  "problem": null
+ },
+ {
+  "resourceType": "DatabaseServer",
+  "pattern": "db drop-table users",
+  "problem": "\"db drop-table users\" can never match a command that runs: \"drop-table\" is not a db operation; the db operations are ping, version, sessions, current-ops, long-queries, blocking, locks, replication, connections, database-sizes, table-sizes, top-statements, settings, slowlog, info, innodb-status, memory, keyspace (read-only) and cancel-query and terminate-session (changes)."
  },
  {
   "resourceType": "Host",
@@ -4543,6 +4783,61 @@
   "resourceType": "Host",
   "pattern": "systemctl stop nginx",
   "problem": null
+ },
+ {
+  "resourceType": "Host",
+  "pattern": "systemctl status nginx",
+  "problem": "\"systemctl status nginx\" is a read-only command (systemctl status shows the status and recent log lines of units (or of the whole service manager); it changes nothing). Reads never need approval, so an allowlist entry for one pre-approves nothing."
+ },
+ {
+  "resourceType": "Host",
+  "pattern": "systemctl restart nginx",
+  "problem": null
+ },
+ {
+  "resourceType": "Host",
+  "pattern": "systemctl restart *",
+  "problem": null
+ },
+ {
+  "resourceType": "Host",
+  "pattern": "systemctl reload nginx.service",
+  "problem": null
+ },
+ {
+  "resourceType": "Host",
+  "pattern": "systemctl stop *",
+  "problem": null
+ },
+ {
+  "resourceType": "Host",
+  "pattern": "systemctl reboot now",
+  "problem": "\"systemctl reboot now\" can never match a command that runs: systemctl reboot is never allowed: it powers off, reboots, suspends or changes the run state of the whole host; systemctl reads with status, is-active, is-failed, is-enabled, is-system-running, list-units, list-unit-files, list-timers, list-sockets, list-jobs, list-dependencies and show UNIT -p PROPERTY, and changes units with restart, start, reload, try-restart, reload-or-restart, reset-failed and stop (flags: --no-pager, -l, -a, -q, -n N, -o short|cat|json, --plain, --no-legend, --failed, --state=S, --type=T, --reverse, --value)."
+ },
+ {
+  "resourceType": "Host",
+  "pattern": "journalctl -u nginx -n 100",
+  "problem": "\"journalctl -u nginx -n 100\" is a read-only command (journalctl reads a bounded slice of the journal). Reads never need approval, so an allowlist entry for one pre-approves nothing."
+ },
+ {
+  "resourceType": "Host",
+  "pattern": "kill -HUP 1234",
+  "problem": null
+ },
+ {
+  "resourceType": "Host",
+  "pattern": "kill -9 *",
+  "problem": null
+ },
+ {
+  "resourceType": "Host",
+  "pattern": "cat /etc/shadow",
+  "problem": "\"cat /etc/shadow\" has fewer than two words after \"cat\", so it can never name a change to pre-approve. Write out the full command, with a * for each word that may vary."
+ },
+ {
+  "resourceType": "Host",
+  "pattern": "df -h /",
+  "problem": "\"df -h /\" is a read-only command (df shows filesystem space and inode use; it changes nothing). Reads never need approval, so an allowlist entry for one pre-approves nothing."
  },
  {
   "resourceType": "AwsAccount",
@@ -4965,6 +5260,56 @@
   "problem": null
  },
  {
+  "resourceType": "OpenStackCloud",
+  "pattern": "openstack server list --all-projects",
+  "problem": "\"openstack server list --all-projects\" can never match a command that runs: openstack server list --all-projects reads across a cloud, so it always pages: add --limit N, up to 200, and continue with --marker and the last ID it printed."
+ },
+ {
+  "resourceType": "OpenStackCloud",
+  "pattern": "openstack server start 358ee736-ba74-40ba-a354-7ead413c5df6",
+  "problem": null
+ },
+ {
+  "resourceType": "OpenStackCloud",
+  "pattern": "openstack server start *",
+  "problem": null
+ },
+ {
+  "resourceType": "OpenStackCloud",
+  "pattern": "openstack server reboot --hard *",
+  "problem": null
+ },
+ {
+  "resourceType": "OpenStackCloud",
+  "pattern": "openstack server evacuate *",
+  "problem": "\"openstack server evacuate *\" rebuilds 1 instance of a dead host on another, which loses what was on their local disks, which always asks a person, in every mode. An allowlist entry pre-approves nothing here."
+ },
+ {
+  "resourceType": "OpenStackCloud",
+  "pattern": "openstack server evacuate * --host compute-02",
+  "problem": "\"openstack server evacuate * --host compute-02\" rebuilds 1 instance of a dead host on another, which loses what was on their local disks, which always asks a person, in every mode. An allowlist entry pre-approves nothing here."
+ },
+ {
+  "resourceType": "OpenStackCloud",
+  "pattern": "openstack server delete *",
+  "problem": "\"openstack server delete *\" can never match a command that runs: \"openstack server delete placeholder-1\": it deletes, and nothing OneUptime AI runs on a cloud ever deletes. If that is the fix, say so in the report, for a person to do."
+ },
+ {
+  "resourceType": "OpenStackCloud",
+  "pattern": "openstack compute service set --disable --disable-reason \"disk failing\" * nova-compute",
+  "problem": null
+ },
+ {
+  "resourceType": "OpenStackCloud",
+  "pattern": "openstack network agent set --enable *",
+  "problem": null
+ },
+ {
+  "resourceType": "OpenStackCloud",
+  "pattern": "openstack dry-run server start *",
+  "problem": "\"openstack dry-run server start *\" is a read-only command (reads what server start would touch, and changes nothing). Reads never need approval, so an allowlist entry for one pre-approves nothing."
+ },
+ {
   "resourceType": "XcpNgPool",
   "pattern": "",
   "problem": "An allowlist entry cannot be blank."
@@ -5068,5 +5413,35 @@
   "resourceType": "XcpNgPool",
   "pattern": "xo-cli rest post vms/613f541c-4bed-fc77-7ca8-2db6b68f079c/actions/clean_reboot",
   "problem": null
+ },
+ {
+  "resourceType": "XcpNgPool",
+  "pattern": "xo-cli rest get vms",
+  "problem": "\"xo-cli rest get vms\" is a read-only command (reads vms from Xen Orchestra's REST API and changes nothing; passwords, keys and tokens in it are redacted before anyone sees the output). Reads never need approval, so an allowlist entry for one pre-approves nothing."
+ },
+ {
+  "resourceType": "XcpNgPool",
+  "pattern": "xo-cli rest post vms/*/actions/start",
+  "problem": "\"xo-cli rest post vms/*/actions/start\" can never match a command that runs: \"vms/*/actions/start\" holds a character no path OneUptime AI may use has (paths use letters, digits and . _ -)."
+ },
+ {
+  "resourceType": "XcpNgPool",
+  "pattern": "xo-cli rest post vms/*/actions/clean_reboot",
+  "problem": "\"xo-cli rest post vms/*/actions/clean_reboot\" can never match a command that runs: \"vms/*/actions/clean_reboot\" holds a character no path OneUptime AI may use has (paths use letters, digits and . _ -)."
+ },
+ {
+  "resourceType": "XcpNgPool",
+  "pattern": "xo-cli rest post vms/*/actions/migrate_send",
+  "problem": "\"xo-cli rest post vms/*/actions/migrate_send\" can never match a command that runs: \"vms/*/actions/migrate_send\" holds a character no path OneUptime AI may use has (paths use letters, digits and . _ -)."
+ },
+ {
+  "resourceType": "XcpNgPool",
+  "pattern": "xo-cli rest post vms/*/actions/hard_shutdown",
+  "problem": "\"xo-cli rest post vms/*/actions/hard_shutdown\" can never match a command that runs: \"vms/*/actions/hard_shutdown\" holds a character no path OneUptime AI may use has (paths use letters, digits and . _ -)."
+ },
+ {
+  "resourceType": "XcpNgPool",
+  "pattern": "xo-cli rest delete vms/*",
+  "problem": "\"xo-cli rest delete vms/*\" can never match a command that runs: deleting anything (an HTTP DELETE) is never allowed; xo-cli rest post may only start, resume, unpause, reboot (clean_reboot, hard_reboot), shut down (clean_shutdown, hard_shutdown), suspend, pause, snapshot or migrate (hostId=<host uuid>, within the pool) one VM (vms/<uuid>/actions/<action>), plug one PBD (pbds/<uuid>/actions/plug), run one backup schedule (schedules/<uuid>/actions/run), or enable or restart the toolstack of one host (hosts/<uuid>/actions/enable, restart_toolstack)."
  }
 ]

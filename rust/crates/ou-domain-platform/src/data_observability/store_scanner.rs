@@ -1,11 +1,14 @@
 //! The stores' jobs that are not Data Security's own: Data Observability's collection of a
-//! store's tables and checks ([`super::collection`]), the count of its watched tables, and the
-//! jobs that read clouds, BI tools and telemetry, which this server does not run yet
-//! (`ou_workers::not_ported`): each says so rather than claim it read anything.
+//! store's tables and checks ([`super::collection`]), the count of its watched tables, the hourly
+//! read of every BI tool ([`super::bi::sync`]), and the jobs that read clouds and telemetry,
+//! which this server does not run yet (`ou_workers::not_ported`): each says so rather than claim
+//! it read anything.
 //!
 //! A store's content is sampled by Data Security's own jobs
 //! (`crate::data_security::content_scan`).
 
+use crate::data_observability::bi::job_bi_transport;
+use crate::data_observability::bi::sync::sync_all_bi_connections;
 use crate::data_observability::collection::{
     claim_and_queue_due_stores, collect_store, CollectionContext, EgressDatabaseHostGuard,
 };
@@ -180,12 +183,27 @@ impl DomainJobExecutor for DataStoreScannerExecutor {
                     summary: format!("Updated watched table counts for {count} stores"),
                 })
             }
+            // Every enabled BI tool's dashboards, a few tools at a time (`DataBiSync.syncAll`).
+            "DataObservability:SyncBiDashboards" => {
+                let transport = job_bi_transport(&self.deps);
+                let count = sync_all_bi_connections(
+                    &self.deps.service,
+                    &self.deps.pool,
+                    transport.as_ref(),
+                    chrono::Utc::now(),
+                )
+                .await
+                .map_err(|e| HandlerError::Failed(e.to_string()))?;
+                Ok(JobExecutionResult {
+                    records_processed: u64::try_from(count).unwrap_or(0),
+                    summary: format!("Read {count} BI tools"),
+                })
+            }
             // Honest non-faking handlers: never advance cursors or stamp fake lastReadAt
             "DataSecurity:ReadDueConnections"
             | "DataSecurity:ReadConnection"
             | "DataSecurity:ScanTelemetry"
-            | "DataSecurity:ScanProjectTelemetry"
-            | "DataObservability:SyncBiDashboards" => Ok(JobExecutionResult {
+            | "DataSecurity:ScanProjectTelemetry" => Ok(JobExecutionResult {
                 records_processed: 0,
                 summary: format!(
                     "{}: no server-side external connector rows eligible; no cursors or timestamps fabricated",
