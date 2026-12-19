@@ -953,11 +953,12 @@ async fn a_monitor_on_a_metric_nobody_deprecates_reads_nothing_more() -> TestRes
     )
     .await?;
     w.read(now).await?;
+    // The topics' key metrics are read as ever; the publish operations are not.
     let filters = w.fake.filters.lock().clone();
     assert!(
         !filters
             .iter()
-            .any(|filter| filter.contains("pubsub.googleapis.com")),
+            .any(|filter| filter.contains(PUBLISH_OPERATIONS)),
         "{filters:?}"
     );
     Ok(())

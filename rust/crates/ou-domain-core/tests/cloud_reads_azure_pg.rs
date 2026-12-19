@@ -1443,9 +1443,13 @@ async fn a_monitor_still_on_cosmos_db_s_server_side_latency_keeps_it_read_of_its
     .await?;
     let pulled = w.read(now).await?;
     assert_eq!(pulled.last_error, None, "{:?}", pulled.summary);
+    // Read with the account's other latency of the same aggregation, in one call.
     let asked = cosmos_asked(&w);
     assert!(
-        asked.contains(&("ServerSideLatency".to_string(), "Average".to_string())),
+        asked
+            .iter()
+            .any(|(names, aggregation)| aggregation == "Average"
+                && names.split(',').any(|name| name == "ServerSideLatency")),
         "{asked:?}"
     );
     let imported = w.ingest.imported.lock().clone();
