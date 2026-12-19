@@ -87,6 +87,7 @@ pub mod realtime_connections;
 pub mod receiving_history;
 pub mod runtime_config;
 pub mod scheduled_jobs;
+pub mod server_setup;
 pub mod server_setup_backups;
 pub mod shared_visitor_addresses;
 pub mod status_health;
@@ -198,6 +199,7 @@ pub struct AdminState {
     license: Option<Arc<dyn enterprise_license::LicenseSource>>,
     extended_channels: Option<Arc<dyn extended_channels::ExtendedChannelSource>>,
     workspace_apps: Option<Arc<dyn workspace_apps::WorkspaceAppSource>>,
+    server_setup: Option<Arc<dyn server_setup::ServerSetupSource>>,
     device_poll_capacity: Option<Arc<dyn global_probes_behind::DevicePollCapacitySource>>,
     process_registry_keys: process_registry::ProcessRegistryKeys,
     enterprise_features: Arc<dyn EnterpriseFeatures>,
@@ -508,6 +510,7 @@ impl AdminState {
             license: None,
             extended_channels: None,
             workspace_apps: None,
+            server_setup: None,
             device_poll_capacity: None,
             enterprise_features: Arc::new(CommunityEditionFeatures),
             process_registry_keys: process_registry::ProcessRegistryKeys::default(),
@@ -630,6 +633,17 @@ impl AdminState {
         apps: Arc<dyn workspace_apps::WorkspaceAppSource>,
     ) -> Self {
         self.workspace_apps = Some(apps);
+        self
+    }
+
+    /// Where the server's setup checklist is read: OneUptime Health says
+    /// each open step of it (`server-setup`). Without one, the check is not
+    /// made.
+    pub fn with_server_setup_source(
+        mut self,
+        setup: Arc<dyn server_setup::ServerSetupSource>,
+    ) -> Self {
+        self.server_setup = Some(setup);
         self
     }
 
@@ -982,6 +996,7 @@ impl AdminState {
             .with_enterprise_features(Arc::clone(&self.enterprise_features))
             .with_extended_channel_source(self.extended_channels.clone())
             .with_workspace_app_source(self.workspace_apps.clone())
+            .with_server_setup_source(self.server_setup.clone())
             .with_device_poll_capacity(self.device_poll_capacity.clone())
             .with_probe_scheduling_key(self.probe_scheduling_cache_key())
             .with_process_registry_keys(self.process_registry_keys.clone())
