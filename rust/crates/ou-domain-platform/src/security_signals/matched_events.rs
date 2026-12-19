@@ -5,8 +5,12 @@
 //! matches each request outcome had - so the case shows what matched after the events pass
 //! their retention or the rule changes.
 
+use crate::security_data_hooks::network_address_block::{AddressFamily, NetworkAddressBlock};
+use crate::threat_intel::range_sql::{
+    address_family_sql, canonical_observable_sql, range_network_sql,
+};
 use chrono::{DateTime, SecondsFormat, Utc};
-use ou_db_ch::{format_clickhouse_datetime64, ChParamType, Statement};
+use ou_db_ch::{format_clickhouse_datetime64, ChParamType, ParamOptions, Statement};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -415,12 +419,98 @@ pub struct MatchedEventsRead<'a> {
     pub group_expression: Option<&'a Statement>,
     /// The groups' values.
     pub group_values: &'a [String],
+    /// Group by each of an event's observables, written as a threat intel feed's indicators are
+    /// kept, in place of `group_expression`: the event is kept under each indicator it carries
+    /// (`groupByObservable`).
+    pub group_by_observable: bool,
+    /// With `group_by_observable`: the address ranges among the groups, each one's group value
+    /// its text (`groupRanges`), and the addresses inside them the source saw, written as
+    /// indicators are kept (`groupRangeAddresses`). An event naming one of those addresses is
+    /// kept under the first range that holds it.
+    pub group_ranges: &'a [NetworkAddressBlock],
+    /// See `group_ranges`.
+    pub group_range_addresses: &'a [String],
+    /// Event classes the source never reads, such as its own Detection Findings
+    /// (`excludeClassUids`).
+    pub exclude_class_uids: &'a [i64],
+}
+
+impl MatchedEventsRead<'_> {
+    /// Whether the read keeps events by group (`groupExpression || groupByObservable`).
+    pub fn is_grouped(&self) -> bool {
+        self.group_expression.is_some() || self.group_by_observable
+    }
+
+    /// How many groups the read keeps events for: the ones it names, once each, or the one group
+    /// of a source that does not group (`getMatchedEventsReadGroupCount`).
+    pub fn group_count(&self) -> usize {
+        if !self.is_grouped() {
+            return 1;
+        }
+        self.group_values
+            .iter()
+            .collect::<BTreeSet<&String>>()
+            .len()
+    }
+}
+
+/// The first address of a range, as text the database reads: "198.51.100.0", "2001:db8::"
+/// (`getRangeNetworkText`).
+pub fn range_network_text(block: &NetworkAddressBlock) -> &str {
+    block
+        .text
+        .split_once('/')
+        .map_or(block.text.as_str(), |(network, _)| network)
+}
+
+/// The text of the first of `ranges` that holds `address`, '' for none: how the events a match
+/// keeps are each filed under their range (`buildFirstRangeHoldingSql`).
+pub fn push_first_range_holding(
+    stmt: &mut Statement,
+    address: &str,
+    ranges: &[NetworkAddressBlock],
+) {
+    stmt.push_sql(&format!(
+        "arrayFirst((__range_text, __range_network, __range_family, __range_length) -> __range_family = {} AND {} = {}, ",
+        address_family_sql(address),
+        range_network_sql(address, "__range_family", "__range_length"),
+        range_network_sql("__range_network", "__range_family", "__range_length"),
+    ));
+    // A feed's ranges are indicators, which no record ClickHouse keeps may hold.
+    let texts: Vec<String> = ranges.iter().map(|range| range.text.clone()).collect();
+    let networks: Vec<String> = ranges
+        .iter()
+        .map(|range| range_network_text(range).to_string())
+        .collect();
+    stmt.push_text_array_param(&texts, ParamOptions::keep_out_of_plan());
+    stmt.push_sql(", ");
+    stmt.push_text_array_param(&networks, ParamOptions::keep_out_of_plan());
+    stmt.push_sql(", ");
+    let families: Vec<String> = ranges
+        .iter()
+        .map(|range| match range.family {
+            AddressFamily::V4 => "4".to_string(),
+            AddressFamily::V6 => "6".to_string(),
+        })
+        .collect();
+    stmt.push_param(ChParamType::ArrayInt32, format!("[{}]", families.join(",")));
+    stmt.push_sql(", ");
+    let lengths: Vec<String> = ranges
+        .iter()
+        .map(|range| range.prefix_length.to_string())
+        .collect();
+    stmt.push_param(ChParamType::ArrayInt32, format!("[{}]", lengths.join(",")));
+    stmt.push_sql(")");
 }
 
 fn push_from_where(stmt: &mut Statement, read: &MatchedEventsRead<'_>) {
     stmt.push_sql(" FROM ");
     stmt.push_identifier(read.database);
-    stmt.push_sql(".SecurityEventItemV1 WHERE projectId = ");
+    stmt.push_sql(".SecurityEventItemV1");
+    if read.group_by_observable {
+        stmt.push_sql(" ARRAY JOIN observables AS keptObservable");
+    }
+    stmt.push_sql(" WHERE projectId = ");
     stmt.push_param(ChParamType::String, read.project_id);
     stmt.push_sql(" AND time >= ");
     stmt.push_param(
@@ -435,19 +525,43 @@ fn push_from_where(stmt: &mut Statement, read: &MatchedEventsRead<'_>) {
     stmt.push_sql(" AND (");
     stmt.append(read.condition);
     stmt.push_sql(")");
-    if let Some(group) = read.group_expression {
+    for class_uid in read.exclude_class_uids {
+        // The code's own numbers.
+        stmt.push_sql(&format!(" AND classUid != {class_uid}"));
+    }
+    if read.is_grouped() {
         stmt.push_sql(" AND has(");
         stmt.push_param(
             ChParamType::ArrayString,
             ou_db_ch::to_array_text(read.group_values),
         );
         stmt.push_sql(", ");
-        stmt.append(group);
+        push_group(stmt, read);
         stmt.push_sql(")");
     }
 }
 
+/// What each event is kept under (`getGroupExpression`).
 fn push_group(stmt: &mut Statement, read: &MatchedEventsRead<'_>) {
+    if read.group_by_observable {
+        let canonical = canonical_observable_sql("keptObservable");
+        if read.group_ranges.is_empty() || read.group_range_addresses.is_empty() {
+            stmt.push_sql(&canonical);
+            return;
+        }
+        stmt.push_sql("if(has(");
+        stmt.push_param(
+            ChParamType::ArrayString,
+            ou_db_ch::to_array_text(read.group_values),
+        );
+        stmt.push_sql(&format!(", {canonical}), {canonical}, if(has("));
+        // The events' own addresses: no record ClickHouse keeps may hold them.
+        stmt.push_text_array_param(read.group_range_addresses, ParamOptions::keep_out_of_plan());
+        stmt.push_sql(&format!(", {canonical}), "));
+        push_first_range_holding(stmt, "keptObservable", read.group_ranges);
+        stmt.push_sql(", ''))");
+        return;
+    }
     match read.group_expression {
         Some(group) => {
             stmt.append(group);
