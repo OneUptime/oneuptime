@@ -863,8 +863,14 @@ impl SubscriberNotifier for LiveSubscriberNotifier {
         });
     }
 
+    /// Hands the notice to a task of its own, as Node's `notifyTeamOfUnsubscribe` sent its
+    /// emails without waiting for them (`MailService.sendMail(...).catch`): the unsubscribe is
+    /// answered without waiting for the team's email to go out.
     async fn send_team_unsubscribe_notice(&self, notice: TeamUnsubscribeNotice) {
-        self.send_team_notice(notice).await;
+        let notifier = self.clone();
+        tokio::spawn(async move {
+            notifier.send_team_notice(notice).await;
+        });
     }
 }
 
@@ -2745,6 +2751,7 @@ mod tests {
     use crate::state::SubscriberMessageTemplate;
     use crate::state::{
         SubscriberNotificationKind, SubscriberNotificationMessage, SubscriberNotifier,
+        TeamUnsubscribeNotice,
     };
     use async_trait::async_trait;
     use axum::http::{header, HeaderMap, HeaderValue};
@@ -3454,14 +3461,15 @@ mod tests {
         }
     }
 
-    /// #15827: a visitor's sign-up, confirmation and manage link are answered without waiting
-    /// for the message to go out, as Node's routes answered: the notifier hands the message to
-    /// a task of its own, which sends it once the mail server takes it.
-    #[tokio::test]
-    async fn a_subscriber_s_message_is_sent_without_holding_up_its_route() {
-        let smtp_id = "smtp-held";
+    /// A live notifier whose mail server holds every email until the returned gate lets it go,
+    /// and the emails it took.
+    fn held_notifier() -> (
+        LiveSubscriberNotifier,
+        Arc<tokio::sync::Notify>,
+        Arc<Mutex<Vec<CapturedEmail>>>,
+    ) {
         let mut smtp_row = Map::new();
-        smtp_row.insert("_id".to_string(), json!(smtp_id));
+        smtp_row.insert("_id".to_string(), json!("smtp-held"));
         smtp_row.insert("hostname".to_string(), json!("smtp.acme.test"));
         smtp_row.insert("port".to_string(), json!(587));
         smtp_row.insert("fromEmail".to_string(), json!("status@acme.test"));
@@ -3479,18 +3487,55 @@ mod tests {
             gate: Arc::clone(&gate),
             sent: Arc::clone(&sent),
         });
+        // The server's own mail settings, for what is sent without the page's SMTP.
+        let server_email: std::collections::BTreeMap<String, String> = [
+            ("GLOBAL_EMAIL_SERVER_TYPE", "custom-smtp"),
+            ("GLOBAL_EMAIL_FROM_EMAIL", "noreply@oneuptime.test"),
+            ("GLOBAL_EMAIL_FROM_NAME", "OneUptime"),
+            ("GLOBAL_EMAIL_SMTP_HOST", "smtp.oneuptime.test"),
+            ("GLOBAL_EMAIL_SMTP_PORT", "587"),
+            ("GLOBAL_EMAIL_SMTP_USERNAME", "mailer"),
+            ("GLOBAL_EMAIL_SMTP_PASSWORD", "test-password"),
+        ]
+        .into_iter()
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .collect();
         let mail = Arc::new(MailService::new(
             store,
             transports,
-            ServerEmailEnvironmentReading::default(),
+            ou_notifications::email_settings::read_server_email_environment(&server_email),
             EmailRenderSettings::default(),
             "https://oneuptime.test/admin".to_string(),
         ));
-        let notifier = LiveSubscriberNotifier::with_mail_service(mail);
+        (LiveSubscriberNotifier::with_mail_service(mail), gate, sent)
+    }
+
+    /// Lets the held mail server take its emails, and waits until it took `count`.
+    async fn release_and_wait_for(
+        gate: &tokio::sync::Notify,
+        sent: &Mutex<Vec<CapturedEmail>>,
+        count: usize,
+    ) -> Vec<CapturedEmail> {
+        for _ in 0..100 {
+            gate.notify_waiters();
+            if sent.lock().len() >= count {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        sent.lock().clone()
+    }
+
+    /// #15827: a visitor's sign-up, confirmation and manage link are answered without waiting
+    /// for the message to go out, as Node's routes answered: the notifier hands the message to
+    /// a task of its own, which sends it once the mail server takes it.
+    #[tokio::test]
+    async fn a_subscriber_s_message_is_sent_without_holding_up_its_route() {
+        let (notifier, gate, sent) = held_notifier();
         let message = SubscriberNotificationMessage {
             channel: "email".to_string(),
             destination: "lena@example.com".to_string(),
-            smtp_config_id: Some(smtp_id.to_string()),
+            smtp_config_id: Some("smtp-held".to_string()),
             ..phone_message(SubscriberNotificationKind::Confirmation, "Acme", None)
         };
 
@@ -3504,16 +3549,42 @@ mod tests {
         assert!(sent.lock().is_empty());
 
         // Sent once the mail server takes it.
-        gate.notify_one();
-        for _ in 0..100 {
-            if !sent.lock().is_empty() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        let sent = sent.lock().clone();
+        let sent = release_and_wait_for(&gate, &sent, 1).await;
         assert_eq!(sent.len(), 1, "{sent:?}");
         assert_eq!(sent[0].to, "lena@example.com");
         assert!(sent[0].subject.contains("Acme"), "{}", sent[0].subject);
+    }
+
+    /// The team's email about a subscriber it added unsubscribing is sent without holding up
+    /// the unsubscribe, as Node's `notifyTeamOfUnsubscribe` sent it (`sendMail(...).catch`).
+    #[tokio::test]
+    async fn the_team_s_unsubscribe_notice_is_sent_without_holding_up_the_unsubscribe() {
+        let (notifier, gate, sent) = held_notifier();
+        let notice = TeamUnsubscribeNotice {
+            project_id: "11111111-1111-4111-8111-111111111111".to_string(),
+            status_page_id: "22222222-2222-4222-8222-222222222222".to_string(),
+            subscriber_id: "33333333-3333-4333-8333-333333333333".to_string(),
+            page_title: "Acme".to_string(),
+            channel: "email".to_string(),
+            contact: "lena@example.com".to_string(),
+            source: "Unsubscribe Link".to_string(),
+            recipient_emails: vec!["owner@acme.test".to_string()],
+            unsubscribed_at: chrono::Utc::now(),
+        };
+
+        let answered = tokio::time::timeout(
+            Duration::from_secs(2),
+            notifier.send_team_unsubscribe_notice(notice),
+        )
+        .await;
+        assert!(
+            answered.is_ok(),
+            "the unsubscribe waited for the mail server"
+        );
+        assert!(sent.lock().is_empty());
+
+        let sent = release_and_wait_for(&gate, &sent, 1).await;
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0].to, "owner@acme.test");
     }
 }
