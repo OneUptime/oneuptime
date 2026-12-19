@@ -12,6 +12,7 @@ mod checks_and_badges;
 mod circuit_breaker;
 mod data_security;
 mod exposure;
+mod issue_groups;
 mod lineage;
 mod pages;
 mod products;

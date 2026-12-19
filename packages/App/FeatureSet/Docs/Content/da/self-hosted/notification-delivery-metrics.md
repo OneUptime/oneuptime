@@ -72,6 +72,8 @@ Det gælder for hver metrik, OneUptime sender om sig selv. En backend, der selv 
 
 ## Metrikkerne
 
+This release records the messages handed to providers and how long each provider took, and not yet `notification.trigger.count`, `notification.time_to_send`, `notification.send.lag`, `notification.delivery.count` and `notification.delivery.duration`: the panels and objectives that read those stay empty.
+
 | Metrik | Type | Enhed | Hvad den besvarer |
 | --- | --- | --- | --- |
 | `notification.trigger.count` | Tæller | `1` | Hvor mange poster der kaldte på notifikationer |
