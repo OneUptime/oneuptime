@@ -31,7 +31,7 @@ flowchart TB
 | 단계 유형 | 실행 위치 | 방식 |
 | --- | --- | --- |
 | Manual | 사람 | 누군가 단계를 완료하거나 건너뛸 때까지 실행이 기다립니다. |
-| JavaScript | Runner | `isolated-vm` 샌드박스 안에서. |
+| JavaScript | Runner | Runner 자체의 JavaScript 샌드박스 안에서. |
 | HTTP request | OneUptime Worker | 아웃바운드 HTTP 호출. |
 | Bash | Runner | `bash -c <script>`. |
 | SSH | Runner | 시크릿 [변수](/docs/runbooks/variables)로 로그인해 머신에서 bash로 스크립트를 실행하는 SSH 연결. |
@@ -46,7 +46,7 @@ JavaScript, Bash, SSH, kubectl 단계는 **OneUptime Worker에서 절대 실행�
 
 1. Runbook 단계 작성자가 단계를 작성할 때 드롭다운에서 Runner를 고릅니다.
 2. 단계가 실행되면 Worker는 `targetAgentId`를 그 Runner의 ID(아무것도 고르지 않은 단계라면 프로젝트 기본 Runner의 ID)로, 상태를 `Pending`으로 설정한 행을 `RunnerJob`에 넣습니다. 기본 Runner가 없고 글로벌 Runner를 사용하는 프로젝트에서 아무것도 고르지 않은 JavaScript 단계에는 대신 `runsOnGlobalRunner`가 설정됩니다.
-3. 바로 그 Runner(그 Runner만)가 작업을 원자적으로 가져가 로컬에서 실행하고(Bash와 kubectl은 `bash -c <script>`, JavaScript는 `isolated-vm` 샌드박스, SSH는 머신으로의 연결로, 모두 지정한 변수를 채워서 실행) 결과를 돌려보냅니다. `runsOnGlobalRunner`가 있는 작업은 어느 글로벌 Runner든 가져갈 수 있습니다.
+3. 바로 그 Runner(그 Runner만)가 작업을 원자적으로 가져가 로컬에서 실행하고(Bash와 kubectl은 `bash -c <script>`, JavaScript는 자체 JavaScript 샌드박스, SSH는 머신으로의 연결로, 모두 지정한 변수를 채워서 실행) 결과를 돌려보냅니다. `runsOnGlobalRunner`가 있는 작업은 어느 글로벌 Runner든 가져갈 수 있습니다.
 4. Worker는 그 결과로 Runbook을 재개합니다.
 
 `RUNBOOK_BASH_ENABLED` 환경 플래그는 더 이상 없습니다. 이 단계들이 배포에서 작동하는지는 오직 프로젝트에 **런북 실행**이 켜진 연결된 Runner가 있는지에 달려 있습니다. JavaScript 단계는 글로벌 Runner에서도 작동합니다.
@@ -95,7 +95,7 @@ Manual 단계가 API로 체크되면 실행은 다음 단계부터 계속하기 
 
 ## 보안 강화 참고 사항
 
-- **JavaScript, Bash, SSH, kubectl**는 OneUptime Worker가 아니라 여러분이 관리하는 Runner 호스트에서 실행됩니다. JavaScript는 메모리 128 MB의 별도 `isolated-vm` 격리 환경에서 실행되며 Runner의 파일 시스템이나 프로세스에 접근할 수 없습니다. `axios`로 HTTP 요청을 보낼 수 있지만 사설 네트워크, 루프백, 링크 로컬 주소로 가는 요청은 거부됩니다. Bash는 `bash -c`로 실행되며 타임아웃은 Runner에서 적용됩니다. 아무것도 고르지 않은 JavaScript 단계는 프로젝트 기본 Runner에서, 그것이 없으면 글로벌 Runner에서 실행됩니다.
+- **JavaScript, Bash, SSH, kubectl**는 OneUptime Worker가 아니라 여러분이 관리하는 Runner 호스트에서 실행됩니다. JavaScript는 Runner 자체의 JavaScript 샌드박스(메모리 128 MB의 별도 인터프리터)에서 실행되며 Runner의 파일 시스템이나 프로세스에 접근할 수 없습니다. `axios`로 HTTP 요청을 보낼 수 있지만 사설 네트워크, 루프백, 링크 로컬 주소로 가는 요청은 거부됩니다. Bash는 `bash -c`로 실행되며 타임아웃은 Runner에서 적용됩니다. 아무것도 고르지 않은 JavaScript 단계는 프로젝트 기본 Runner에서, 그것이 없으면 글로벌 Runner에서 실행됩니다.
 - **SSH 단계**는 단계가 지정한 호스트 키 중 하나를 머신이 제시할 때만 로그인합니다. 아무것도 지정하지 않은 단계는 어떤 키든 허용하며, 출력에 머신이 제시한 키를 표시하므로 그 키를 단계에 지정할 수 있습니다.
 - **HTTP 단계**는 관대한 상태 검증기를 쓰므로 4xx나 5xx 응답이 예외로 던져지지 않고 실패한 단계로 기록되며, 기록된 출력은 상대편이 실제로 돌려준 내용을 반영합니다. 리디렉션은 따라가지 않습니다. Worker는 클라우드 메타데이터 엔드포인트 같은 루프백 또는 링크 로컬 주소를 절대 호출하지 않습니다. OneUptime Cloud에서는 사설 네트워크 주소도 거부하며, 자체 호스팅 OneUptime은 `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=true`일 때 거부합니다.
 - **AI 단계**는 인시던트의 비공개 메모나 Slack과 Microsoft Teams 메시지를 절대 보지 않으며, 이전 단계의 출력은 시크릿이 있는지 검사해 모델에 닿기 전에 가립니다. 포함된 이미지와 긴 인코딩 데이터는 프롬프트에서 제외됩니다. [AI](/docs/runbooks/authoring#ai)를 참조하세요.

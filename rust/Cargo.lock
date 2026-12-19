@@ -3823,6 +3823,7 @@ dependencies = [
  "rand 0.8.8",
  "rcgen",
  "regex-automata",
+ "regex-syntax",
  "rustls",
  "serde",
  "serde_json",
