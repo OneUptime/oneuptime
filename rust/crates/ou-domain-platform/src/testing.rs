@@ -7,19 +7,20 @@
 //! PostgreSQL as the rows Node's services write for them.
 
 use crate::node_rows::{ContentRead, NodeRow};
+use crate::oncall_calendar_feed::ScheduleSegments;
 use crate::pg_store::{id_of, PgPlatformStore, SYSTEM_ACTOR};
 use crate::state::{
-    ActiveFormPrivateUserSession, AttachmentHolder, AttachmentOwner, CalendarFeedKind,
-    CalendarFeedRecord, CalendarFeedSchedule, CalendarShiftEvent, DashboardRecord,
-    DataSourceRecord, FormFollowUpDetail, FormFollowUpRecord, FormFollowerRecord, FormRecord,
-    FormSecuritySettings, HashedSecret, InMemoryPlatformStore, NoticeRecipient, PlatformConfig,
-    PlatformStore, PlaybookRunStatus, ScheduledMaintenanceRecord, SecurityBlocklistFeedRecord,
-    SecurityCaseRecord, SecurityPlaybookRunRecord, ShortLinkRecord, SloBurnRateRuleRecord,
-    SloErrorBudgetPolicyTierRecord, SloRecord, StatusPageBadgeRecord, StatusPageContent,
-    StatusPageDomainRecord, StatusPageMasterPageRecord, StatusPageRecord, StatusPageSubscriberFull,
-    StatusPageSubscriberPolicy, StatusPageSubscriberRecord, StoreResult, StoredFile,
-    SubscriberMessageTemplate, TopologyInventoryItemRecord, TopologyInventoryRelationshipRecord,
-    UnsubscribedSubscriberOutcome,
+    ActiveFormPrivateUserSession, AttachmentHolder, AttachmentOwner, CalendarFeedFacts,
+    CalendarFeedKind, CalendarFeedRecord, CalendarFeedSchedule, CalendarShiftEvent,
+    DashboardRecord, DataSourceRecord, FormFollowUpDetail, FormFollowUpRecord, FormFollowerRecord,
+    FormRecord, FormSecuritySettings, HashedSecret, InMemoryPlatformStore, NoticeRecipient,
+    PlatformConfig, PlatformStore, PlaybookRunStatus, ScheduledMaintenanceRecord,
+    SecurityBlocklistFeedRecord, SecurityCaseRecord, SecurityPlaybookRunRecord, ShortLinkRecord,
+    SloBurnRateRuleRecord, SloErrorBudgetPolicyTierRecord, SloRecord, StatusPageBadgeRecord,
+    StatusPageContent, StatusPageDomainRecord, StatusPageMasterPageRecord, StatusPageRecord,
+    StatusPageSubscriberFull, StatusPageSubscriberPolicy, StatusPageSubscriberRecord, StoreResult,
+    StoredFile, SubscriberMessageTemplate, TopologyInventoryItemRecord,
+    TopologyInventoryRelationshipRecord, UnsubscribedSubscriberOutcome,
 };
 use crate::topology::{
     TopologyCollectionRequest, TopologyCollectionSearchRequest,
@@ -2282,22 +2283,56 @@ impl PlatformStore for TwinStore {
         }
     }
 
-    async fn list_calendar_feed_schedules(
+    async fn read_calendar_feed_facts(
         &self,
         feed: &CalendarFeedRecord,
         schedule_filter: Option<&str>,
         window_start: DateTime<Utc>,
         window_end: DateTime<Utc>,
-    ) -> StoreResult<Vec<CalendarFeedSchedule>> {
+    ) -> StoreResult<CalendarFeedFacts> {
         match &self.postgres {
             Some(store) => {
                 store
-                    .list_calendar_feed_schedules(feed, schedule_filter, window_start, window_end)
+                    .read_calendar_feed_facts(feed, schedule_filter, window_start, window_end)
                     .await
             }
             None => {
                 self.memory
-                    .list_calendar_feed_schedules(feed, schedule_filter, window_start, window_end)
+                    .read_calendar_feed_facts(feed, schedule_filter, window_start, window_end)
+                    .await
+            }
+        }
+    }
+
+    async fn materialize_calendar_schedules(
+        &self,
+        project_id: &str,
+        schedules: &[CalendarFeedSchedule],
+        window_start: DateTime<Utc>,
+        window_end: DateTime<Utc>,
+        now: DateTime<Utc>,
+    ) -> StoreResult<Vec<ScheduleSegments>> {
+        match &self.postgres {
+            Some(store) => {
+                store
+                    .materialize_calendar_schedules(
+                        project_id,
+                        schedules,
+                        window_start,
+                        window_end,
+                        now,
+                    )
+                    .await
+            }
+            None => {
+                self.memory
+                    .materialize_calendar_schedules(
+                        project_id,
+                        schedules,
+                        window_start,
+                        window_end,
+                        now,
+                    )
                     .await
             }
         }

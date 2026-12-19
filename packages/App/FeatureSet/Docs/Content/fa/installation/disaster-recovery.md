@@ -48,6 +48,8 @@ Docker Compose هر پایگاه داده را در یک ولوم Docker نگه 
 
 کلیدها روی هیچ ولومی نیستند: چارت آن‌ها را در Secret `<release>-secrets` نگه می‌دارد، مگر اینکه آن‌ها را در مقادیر خودتان تعیین کرده باشید. `helm uninstall` آن Secret و ولوم‌ها را سر جایشان باقی می‌گذارد، و حذف فضای نام هر دو را حذف می‌کند. یک کپی از کلیدها را بیرون از خوشه نگه دارید: [کلیدهایتان را نگه دارید](/docs/installation/kubernetes#کلیدهایتان-را-نگه-دارید) را ببینید.
 
+The telemetry the app's and the ingest's pods accepted and have not yet written to ClickHouse is on no volume either: a Deployment's pods keep no disk. As a pod stops while ClickHouse is away, it hands those rows to another pod of its Deployment, which keeps them in its own log and writes them to ClickHouse once it can. A pod that stops with no other running, or that is stopped before it is done, loses them.
+
 ## با یک پشتیبان چقدر داده از دست می‌رود
 
 بازیابی، لحظه‌ای را برمی‌گرداند که پشتیبانش گرفته شده است، و آنچه پس از آن نوشته شده از دست می‌رود: فاصله میان دو پشتیبان همان مقداری است که ممکن است از دست بدهید، یعنی نقطه بازیابی شما. مدتی که بازیابی طول می‌کشد، یعنی زمان بازیابی شما، به اندازه داده‌ها و به دیسک‌هایتان بستگی دارد.

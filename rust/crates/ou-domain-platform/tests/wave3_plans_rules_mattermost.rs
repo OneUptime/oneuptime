@@ -248,6 +248,8 @@ async fn pg_calendar_feed_evaluates_real_project_plan_and_subscription_status() 
         plan_enabled: true,
         owner_is_project_member: true,
         include_covering_shifts: true,
+        include_coverage_gaps: false,
+        minimum_gap_minutes: 60,
         encrypted_token: ou_crypto::encrypt("plain-tok", &config.encryption_secret),
         token_hash: token_hash.to_string(),
         token_hint: "tok1".to_string(),

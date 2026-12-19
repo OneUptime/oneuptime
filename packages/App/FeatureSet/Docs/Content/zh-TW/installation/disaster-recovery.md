@@ -48,6 +48,8 @@ chart 把每個資料存放區保存在一個 PersistentVolumeClaim 上，其中
 
 金鑰不在磁碟區上：chart 把它們保存在 `<release>-secrets` Secret 中，除非你在 values 中設定了它們。`helm uninstall` 會保留該 Secret 和磁碟區，而刪除命名空間會把兩者都刪除。請在叢集之外保存一份金鑰：請參閱 [保管你的金鑰](/docs/installation/kubernetes#保管你的金鑰)。
 
+The telemetry the app's and the ingest's pods accepted and have not yet written to ClickHouse is on no volume either: a Deployment's pods keep no disk. As a pod stops while ClickHouse is away, it hands those rows to another pod of its Deployment, which keeps them in its own log and writes them to ClickHouse once it can. A pod that stops with no other running, or that is stopped before it is done, loses them.
+
 ## 備份可能遺失多少
 
 還原會帶回備份建立的那一刻，並遺失之後寫入的內容：兩次備份之間的時間，就是你可能遺失的量，也就是你的復原點。還原需要多久，也就是你的復原時間，取決於資料的大小和你的磁碟。

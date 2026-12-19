@@ -157,6 +157,12 @@ spec:
             {{- include "oneuptime.env.capacityPlan" $ | nindent 12 }}
             - name: PORT
               value: {{ $.Values.app.ports.http | quote }}
+            # Where this pod hands the telemetry its log still holds as it stops
+            # while ClickHouse is away: another pod of this Deployment, which keeps it
+            # in its own log and writes it to ClickHouse (#14872). A Deployment's
+            # pods keep no disk, so it would go with the pod.
+            - name: TELEMETRY_WAL_HANDOFF_URL
+              value: {{ printf "http://%s-app.%s.svc.%s:%v" $.Release.Name $.Release.Namespace $.Values.global.clusterDomain $.Values.app.ports.http | quote }}
             {{- if and $.Values.app.role (ne (toString $.Values.app.role) "all") }}
             - name: APP_ROLE
               value: {{ include "oneuptime.envValue" $.Values.app.role }}

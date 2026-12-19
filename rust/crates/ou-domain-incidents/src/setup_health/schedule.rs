@@ -19,7 +19,7 @@ use chrono::{DateTime, Duration, Utc};
 pub const ON_CALL_HOURS_LOOKAHEAD_DAYS: i64 = 62;
 
 /// Seconds a hole between shifts may last and still be no gap (`CONTIGUITY_TOLERANCE_SECONDS`).
-const CONTIGUITY_TOLERANCE_SECONDS: i64 = 5;
+pub const CONTIGUITY_TOLERANCE_SECONDS: i64 = 5;
 
 // ============================================================================
 // Moment's comparisons at second granularity (`OneUptimeDate`)
@@ -129,8 +129,10 @@ fn has_current_shift(shifts: &[Shift], now: DateTime<Utc>) -> bool {
 }
 
 /// Where nobody is on call within `[window_start, window_end]`: before the first shift and
-/// between shifts, never after the last (`ScheduleShiftUtil.getCoverageGaps`).
-fn coverage_gaps(
+/// between shifts, never after the last, each hole longer than `minimum_gap_seconds`
+/// ([`CONTIGUITY_TOLERANCE_SECONDS`] where the caller has no other) (`ScheduleShiftUtil.getCoverageGaps`).
+/// `shifts` are by start.
+pub fn coverage_gaps(
     shifts: &[Shift],
     window_start: DateTime<Utc>,
     window_end: DateTime<Utc>,

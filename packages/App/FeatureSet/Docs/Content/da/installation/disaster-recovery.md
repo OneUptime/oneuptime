@@ -48,6 +48,8 @@ Chartet gemmer hvert datalager på en PersistentVolumeClaim, hvor `<release>` er
 
 Nøglerne ligger ikke på et volume: chartet gemmer dem i Secret'en `<release>-secrets`, medmindre du sætter dem i dine værdier. `helm uninstall` lader den Secret og volumes blive, og sletning af namespacet sletter begge. Opbevar en kopi af nøglerne uden for klyngen: se [Gem dine nøgler](/docs/installation/kubernetes#gem-dine-nøgler).
 
+The telemetry the app's and the ingest's pods accepted and have not yet written to ClickHouse is on no volume either: a Deployment's pods keep no disk. As a pod stops while ClickHouse is away, it hands those rows to another pod of its Deployment, which keeps them in its own log and writes them to ClickHouse once it can. A pod that stops with no other running, or that is stopped before it is done, loses them.
+
 ## Hvor meget en backup kan miste
 
 En gendannelse bringer det øjeblik tilbage, hvor dens backup blev taget, og mister det, der blev skrevet efter: tiden mellem to backups er, hvor meget du kan miste, dit gendannelsespunkt. Hvor lang tid en gendannelse tager, din gendannelsestid, afhænger af datamængden og dine diske.

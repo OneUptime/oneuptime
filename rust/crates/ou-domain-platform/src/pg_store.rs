@@ -7,12 +7,13 @@
 //! read and write, so either release reads what the other wrote.
 
 use crate::node_rows::{ContentRead, NodeRow};
+use crate::oncall_calendar_feed::ScheduleSegments;
 use crate::security_protected_addresses::{ProtectedAddressGroup, ProtectedAddresses};
 use crate::state::{
-    ActiveFormPrivateUserSession, AttachmentHolder, AttachmentOwner, CalendarFeedKind,
-    CalendarFeedRecord, CalendarFeedSchedule, CalendarShiftEvent, DashboardRecord,
-    DataSourceRecord, FormFollowUpDetail, FormFollowUpRecord, FormFollowerRecord, FormRecord,
-    FormSecuritySettings, HashedSecret, NoticeRecipient, PlatformConfig, PlatformStore,
+    ActiveFormPrivateUserSession, AttachmentHolder, AttachmentOwner, CalendarFeedFacts,
+    CalendarFeedKind, CalendarFeedRecord, CalendarFeedSchedule, CalendarShiftEvent,
+    DashboardRecord, DataSourceRecord, FormFollowUpDetail, FormFollowUpRecord, FormFollowerRecord,
+    FormRecord, FormSecuritySettings, HashedSecret, NoticeRecipient, PlatformConfig, PlatformStore,
     PlaybookRunStatus, ScheduledMaintenanceRecord, SecurityBlocklistFeedRecord, SecurityCaseRecord,
     SecurityPlaybookRunRecord, ShortLinkRecord, SloBurnRateRuleRecord,
     SloErrorBudgetPolicyTierRecord, SloRecord, StatusPageBadgeRecord, StatusPageContent,
@@ -139,6 +140,14 @@ impl PgPlatformStore {
     /// The pool the store reads and writes through.
     pub fn pool(&self) -> &PgPool {
         &self.pool
+    }
+
+    /// The installation's encryption secret, and the one before it while it is rotated.
+    pub(crate) fn encryption_secrets(&self) -> (&str, Option<&str>) {
+        (
+            &self.encryption_secret,
+            self.previous_encryption_secret.as_deref(),
+        )
     }
 
     /// A value as Node keeps an encrypted column (`Encryption.encrypt`).
@@ -1315,14 +1324,26 @@ impl PlatformStore for PgPlatformStore {
             .await
     }
 
-    async fn list_calendar_feed_schedules(
+    async fn read_calendar_feed_facts(
         &self,
         feed: &CalendarFeedRecord,
         schedule_filter: Option<&str>,
         window_start: DateTime<Utc>,
         window_end: DateTime<Utc>,
-    ) -> StoreResult<Vec<CalendarFeedSchedule>> {
-        self.pg_list_calendar_feed_schedules(feed, schedule_filter, window_start, window_end)
+    ) -> StoreResult<CalendarFeedFacts> {
+        self.pg_read_calendar_feed_facts(feed, schedule_filter, window_start, window_end)
+            .await
+    }
+
+    async fn materialize_calendar_schedules(
+        &self,
+        project_id: &str,
+        schedules: &[CalendarFeedSchedule],
+        window_start: DateTime<Utc>,
+        window_end: DateTime<Utc>,
+        now: DateTime<Utc>,
+    ) -> StoreResult<Vec<ScheduleSegments>> {
+        self.pg_materialize_calendar_schedules(project_id, schedules, window_start, window_end, now)
             .await
     }
 
