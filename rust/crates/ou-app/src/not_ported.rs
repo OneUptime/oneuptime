@@ -303,6 +303,13 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Started following a linked fix at once: took a telemetry leak's baseline, set a pull request merged already waiting for the deploy that ships it and checked it, and said on the issue's timeline that OneUptime follows it to production.",
     },
     NotPortedHook {
+        table: "SecurityAutomaticResponsePolicy",
+        when: &[When::Update],
+        gap: Gap::Partial,
+        issue: 14511,
+        missing: "Ran the Rule Library's rules a ready policy acts on in real time once it was turned into its trial run or on, adding those the project had not got; here the project's rules stay as it left them.",
+    },
+    NotPortedHook {
         table: "SecurityBlockCloudWaf",
         when: &[When::Create],
         gap: Gap::Partial,
