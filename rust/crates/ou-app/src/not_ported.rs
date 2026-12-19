@@ -305,6 +305,20 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         ],
         issue: 14511,
     },
+    NotPortedRoute {
+        answer: "What reads an added metric is not served by this OneUptime server yet.",
+        routes: &[
+            "POST /api/cloud-connection/resource-metrics/:cloudResourceId/readers",
+        ],
+        issue: 15682,
+    },
+    NotPortedRoute {
+        answer: "Why a key metric did not report is not served by this OneUptime server yet.",
+        routes: &[
+            "POST /api/cloud-connection/resource-metrics/:cloudResourceId/unreported",
+        ],
+        issue: 15682,
+    },
 ];
 
 /// The tables whose Node service did something on a create, update, delete
