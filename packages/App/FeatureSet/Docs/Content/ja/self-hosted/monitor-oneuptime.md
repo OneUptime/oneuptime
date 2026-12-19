@@ -539,7 +539,7 @@ OneUptime がプロジェクトのために取り込むログ、メトリクス�
 
 各 `notification.*` メトリクスが数えるものと、その属性の値は、 [通知配信メトリクス](/docs/self-hosted/notification-delivery-metrics) にあります。
 
-This release records the incidents, alerts and episodes that call for notifications, the notifications handed to providers and how the providers said they ended, and not yet how long after their trigger or the time they were due they went out, or the on-call work around them: `notification.time_to_send`, `notification.send.lag`, `oneuptime.on_call.policy_start.failure.count`, `oneuptime.create_chain.unfinished_at_shutdown.count`, `oneuptime.scheduled_maintenance.state_change.failure.count`, `oncall_shift_reminders`, `oncall_calendar_render_duration_ms` and `oncall_calendar_render_events`. A post into a Slack, Microsoft Teams, Mattermost or Matrix channel is counted but not timed, and an on-call page sent to a custom channel does not say which channel it went to.
+This release records the incidents, alerts and episodes that call for notifications, the notifications handed to providers and how the providers said they ended, the on-call policies that could not start and the maintenance events that could not move on time, the on-call shift reminders and calendar feeds, and not yet how long after their trigger or the time they were due they went out: `notification.time_to_send` and `notification.send.lag`. `oneuptime.create_chain.unfinished_at_shutdown.count` stays empty: before a Rust server answers a create, it has run the record's rules, written its on-call policies' runs and queued the job that opens its channels, which runs even if that server stops, so nothing a create sets off is lost when a server stops. A post into a Slack, Microsoft Teams, Mattermost or Matrix channel is counted but not timed, and an on-call page sent to a custom channel does not say which channel it went to.
 
 | メトリクス | 種類 | 単位 | 属性 | 測るもの |
 | --- | --- | --- | --- | --- |
@@ -550,7 +550,7 @@ This release records the incidents, alerts and episodes that call for notificati
 | `notification.send.lag` | ヒストグラム | `ms` | `notification.channel`, `notification.schedule`, `notification.trigger.type`, `notification.custom_channel.id`, `notification.custom_channel.name` | 後から送る通知が、予定の時刻からどれだけ後にプロバイダーに届いたか |
 | `notification.delivery.count` | カウンター | `1` | `notification.channel`, `notification.provider`, `notification.provider.config`, `notification.on_call_page`, `outcome` | プロバイダーが受け付けた通知の、プロバイダーが報告する最終結果 |
 | `notification.delivery.duration` | ヒストグラム | `ms` | `notification.channel`, `notification.provider`, `notification.provider.config`, `notification.on_call_page`, `outcome` | プロバイダーが受け付けてから、それぞれが終わるまでの時間 |
-| `oneuptime.on_call.policy_start.failure.count` | カウンター | `1` | `on_call.page.role` | 新しいインシデント、アラート、エピソードが呼び出すはずだったのに開始できず、誰も呼び出されなかったオンコールポリシー |
+| `oneuptime.on_call.policy_start.failure.count` | カウンター | `1` | `on_call.page.role`, `notification.trigger.type` | 新しいインシデント、アラート、エピソードが呼び出すはずだったのに開始できず、誰も呼び出されなかったオンコールポリシー |
 | `oneuptime.create_chain.unfinished_at_shutdown.count` | カウンター | `1` | `notification.trigger.type` | サーバーが停止したとき、ルール、呼び出し、チャネルがまだ実行中だったインシデント、アラート、エピソード |
 | `oneuptime.scheduled_maintenance.state_change.failure.count` | カウンター | `1` | `scheduled_maintenance.state_change` | 予定どおりに開始または終了できなかったメンテナンスイベント。それぞれ再試行されます |
 | `oncall_shift_reminders` | カウンター | `1` | `oneuptime.oncall_shift_reminder.outcome` | オンコールのシフトのリマインダーと変更の通知。結果ごと |
