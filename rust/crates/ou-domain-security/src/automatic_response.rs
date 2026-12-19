@@ -63,7 +63,10 @@ pub fn decision_of(ctx: &WorkerJobContext) -> Result<DecideJob, HandlerError> {
 /// # Errors
 ///
 /// The job names no decision, or the decision could not be made.
-pub async fn run_decision(deps: &ExecutorDeps, ctx: &WorkerJobContext) -> Result<String, HandlerError> {
+pub async fn run_decision(
+    deps: &ExecutorDeps,
+    ctx: &WorkerJobContext,
+) -> Result<String, HandlerError> {
     let job = decision_of(ctx)?;
     let protected = worker_protected_addresses(deps);
     let starter = EngineBlockStarter {
