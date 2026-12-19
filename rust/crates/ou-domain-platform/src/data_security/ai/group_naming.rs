@@ -133,6 +133,9 @@ pub fn read_name_answer(content: &str) -> Option<NameAnswer> {
     })
 }
 
+/// A group's row as the naming reads it: its id, facts, counts and what its name was written from.
+type GroupRow = (Uuid, Option<Value>, i32, i32, Option<String>);
+
 /// A group as the naming reads it.
 #[derive(Debug, Clone)]
 struct NamedGroup {
@@ -182,7 +185,7 @@ async fn name_open_groups(
         return Ok(0);
     }
     let language = project_language(pool, project_id).await;
-    let groups: Vec<(Uuid, Option<Value>, i32, i32, Option<String>)> = sqlx::query_as(
+    let groups: Vec<GroupRow> = sqlx::query_as(
         r#"SELECT "_id", "facts", "issueCount", "openIssueCount", "nameFactsHash"
            FROM "DataSecurityIssueGroup"
            WHERE "projectId" = $1 AND "_id" = ANY($2) AND "deletedAt" IS NULL
