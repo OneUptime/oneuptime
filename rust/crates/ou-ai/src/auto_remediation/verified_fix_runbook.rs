@@ -498,7 +498,7 @@ mod tests {
         let taken = vec![" fix: API ".to_string(), "Fix: api (2)".to_string()];
         assert_eq!(unique_name("Fix: api", &taken), "Fix: api (3)");
         let long = "x".repeat(100);
-        let named = unique_name(&long, &[long.clone()]);
+        let named = unique_name(&long, std::slice::from_ref(&long));
         assert_eq!(js::length(&named), 100);
         assert!(named.ends_with("… (2)"));
         assert_eq!(cut("  a \n b\t c ", 120), "a b c");
