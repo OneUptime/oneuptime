@@ -69,7 +69,21 @@ const fn ch(name: &'static str, tables: &'static [&'static str]) -> AskAiTool {
 
 /// The tools Ask AI may offer on this server, in the toolbox's order.
 pub const ASK_AI_TOOLS: [AskAiTool; 39] = [
-    pg("lookup_context", &["Monitor", "MonitorStatus", "Service"]),
+    // The project's services, its metrics' names, or a signal's attribute keys - a security
+    // event's are not read (`lookup_context`). The keys of a metric OneUptime records itself
+    // (`MutableMetricItem`) are read as any metric's, held to who may read metrics, as Node
+    // held them (`TelemetryReadAccess.getModelForTelemetryType`).
+    ch(
+        "lookup_context",
+        &[
+            "Service",
+            "MetricType",
+            "LogItemV3",
+            "MetricItemV3",
+            "SpanItemV3",
+            "ExceptionItemV3",
+        ],
+    ),
     pg(
         "query_incidents",
         &["Incident", "IncidentSeverity", "IncidentState"],
@@ -262,7 +276,7 @@ pub fn offered_tool_names(props: &InteractionProps, reads_clickhouse: bool) -> V
 /// What a citation of `tool_name` is called on its chip.
 pub fn citation_label(tool_name: &str) -> String {
     let label = match tool_name {
-        "lookup_context" => "Services and monitors",
+        "lookup_context" => "Services, metrics and attribute keys",
         "query_incidents" | "search_incidents" => "Incidents",
         "get_incident_timeline" => "Incident timeline",
         "query_alerts" | "search_alerts" => "Alerts",
