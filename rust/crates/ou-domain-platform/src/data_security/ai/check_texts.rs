@@ -1,6 +1,7 @@
-//! What each check says to OneUptime AI about a failure: why it matters, and how to fix it on a
-//! store of its kind (the `whyItMatters` and `remediation` steps of Node's
-//! `Types/DataSecurity/DataSecurityCheckCatalog.ts` at `9d77202ce4e`, generated from it).
+//! What each check says to OneUptime AI about a failure: why it matters, how to fix it on a
+//! store of its kind, and what it looks for (the `whyItMatters`, `remediation` and `description`
+//! of Node's `Types/DataSecurity/DataSecurityCheckCatalog.ts` at `9d77202ce4e`, generated from
+//! it).
 
 /// One check's words: why a failure matters, and its fix's steps by kind, provider or `default`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -675,3 +676,50 @@ pub const CHECK_TEXTS: &[CheckTexts] = &[
         ],
     },
 ];
+
+/// `description` of each check in Node's catalog: what it looks for, in OneUptime's words.
+pub const CHECK_DESCRIPTIONS: &[(&str, &str)] = &[
+    ("public-read", "The store's policy, ACL or IAM bindings let anyone read its data without signing in."),
+    ("public-write", "The store's policy, ACL or IAM bindings let anyone write or delete its data."),
+    ("public-access-not-blocked", "S3 Block Public Access is not fully on for the bucket or its account, so one policy change can make it public."),
+    ("internet-reachable", "The database has a public endpoint or public network access turned on."),
+    ("open-to-all-addresses", "A firewall rule or authorized network allows 0.0.0.0/0 or the whole address range."),
+    ("snapshot-public", "A database snapshot is shared publicly, so any cloud account can restore a full copy."),
+    ("snapshot-shared-externally", "A database snapshot is shared with accounts outside your connected ones."),
+    ("shared-with-external-accounts", "The store's policy grants access to accounts, tenants or projects that are not connected to OneUptime."),
+    ("readable-without-credentials", "It answered OneUptime without credentials: whoever can reach its address can read its data, and change it when it has no access control at all."),
+    ("not-encrypted-at-rest", "Storage encryption is turned off."),
+    ("no-customer-managed-key", "The store holds Restricted data but is encrypted with the provider's default key, not a customer-managed one."),
+    ("encryption-in-transit-not-enforced", "The store accepts connections that do not use TLS."),
+    ("weak-tls", "The minimum TLS version is 1.0 or 1.1."),
+    ("no-backups", "Automated backups are off, or kept for fewer than 7 days."),
+    ("no-point-in-time-recovery", "The table or database cannot be restored to a moment before a mistake."),
+    ("deletion-protection-off", "Deletion protection is off."),
+    ("deleted-data-not-recoverable", "Versioning and soft delete are both off."),
+    ("access-not-logged", "Reads of the store are not logged: no access logs, no data-access audit logs."),
+    ("shared-key-access", "The storage account allows shared key access, which bypasses Microsoft Entra ID and leaves no per-person audit trail."),
+    ("object-acls-enabled", "Object ACLs are on, so one object can be made public while the bucket looks private."),
+    ("many-readers", "More identities than most teams can review hold read access to the store."),
+    ("unused-access", "Roles and users that have not been used in 90 days still hold access to the store's sensitive data."),
+    ("secrets-stored", "Passwords, API keys, tokens or private keys were found in the store's data."),
+    ("card-security-codes-stored", "CVV or CVC codes were found. PCI DSS forbids keeping them after a payment is authorised, encrypted or not."),
+    ("card-numbers-readable", "Full card numbers were found in readable form. PCI DSS requires them to be unreadable wherever they are stored."),
+    ("plaintext-passwords", "A password field holds values that are not password hashes (bcrypt, argon2, scrypt or PBKDF2)."),
+    ("production-data-in-non-production", "Values found in a production store were also found here, in a development, test or staging store."),
+    ("stale-sensitive-data", "The store holds sensitive data and has had no reads or writes for 90 days."),
+    ("new-personal-data-column", "A column added in the last 14 days has a name that says it holds personal data."),
+    ("no-owner", "The store holds sensitive data and has no owner."),
+    ("sensitive-data-in-telemetry", "Logs, traces, metrics, exceptions, replays or AI conversations carry sensitive data that no rule masks at ingest."),
+    ("secrets-in-telemetry", "Passwords, API keys or tokens appear in logs, traces, metrics, exceptions or AI conversations."),
+    ("residency-violation", "The store's region, or a region its data is replicated to, breaks a residency rule."),
+    ("sensitive-data-to-ai", "AI conversations recorded in OneUptime carry sensitive data to a model provider."),
+    ("sensitive-data-in-ai-store", "A store tagged as AI training or retrieval data holds Restricted data."),
+];
+
+/// A check's `description`: what it looks for, in OneUptime's words.
+pub fn check_description(check_id: &str) -> Option<&'static str> {
+    CHECK_DESCRIPTIONS
+        .iter()
+        .find(|(id, _)| *id == check_id)
+        .map(|(_, description)| *description)
+}

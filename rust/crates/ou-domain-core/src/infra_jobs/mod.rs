@@ -39,6 +39,7 @@ pub mod discovery_scans;
 pub mod openstack;
 pub mod openstack_budgets;
 pub mod openstack_capacity;
+pub mod openstack_notices_send;
 pub mod openstack_usage;
 pub mod packet_capture;
 pub mod site_rollups;

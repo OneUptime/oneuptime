@@ -26,9 +26,10 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use data_encoding::HEXLOWER;
 use ou_config::{ConfigWarning, EnvSource};
 use ou_db_pg::{find_table, CreateBy, DbError, InteractionProps, PgRow, PgService};
+use ou_domain_core::openstack_notice_writer::{prepare_for_incident, IncidentOnAPart};
 use ou_workers::monitor_resources::{
     configured_resources, device_id_for_monitor, linked_resources, series_resources,
-    ResolvedResources,
+    ResolvedResources, ResourceKind,
 };
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -499,6 +500,11 @@ impl<'a> MonitorRecordResources<'a> {
         }
     }
 
+    /// The monitor's steps, as the evaluation read them.
+    pub fn monitor_steps(&self) -> Option<&'a Value> {
+        self.monitor_steps
+    }
+
     /// What the monitor's configuration names (`getResourceContext`).
     async fn configured(&self, pool: &PgPool, opening: &Opening<'_>) -> &ResolvedResources {
         self.configured
@@ -593,6 +599,7 @@ fn misc_data_props(
     template: &Map<String, Value>,
     extra_owner_user_ids: &[Uuid],
     extra_owner_team_ids: &[Uuid],
+    open_stack_notices: Option<Value>,
 ) -> Map<String, Value> {
     let mut misc = Map::new();
     let users = merge_owner_ids(owner_ids(template, "ownerUserIds"), extra_owner_user_ids);
@@ -617,7 +624,7 @@ fn misc_data_props(
                 Some(json!({"userId": user, "roleId": role}))
             })
             .collect();
-        if !member_roles.is_empty() {
+        if !member_roles.is_empty() || open_stack_notices.is_some() {
             let mut additions = Map::new();
             if let Some(name) = opening
                 .monitor
@@ -627,7 +634,13 @@ fn misc_data_props(
             {
                 additions.insert("monitorName".to_string(), json!(name));
             }
-            additions.insert("memberRoles".to_string(), Value::Array(member_roles));
+            if !member_roles.is_empty() {
+                additions.insert("memberRoles".to_string(), Value::Array(member_roles));
+            }
+            // Who is to be told of an incident on an OpenStack part (`openStackNotices`).
+            if let Some(notices) = open_stack_notices {
+                additions.insert("openStackNotices".to_string(), notices);
+            }
             misc.insert(
                 "monitorCreateAdditions".to_string(),
                 Value::Object(additions),
@@ -1316,12 +1329,36 @@ impl MonitorRecords {
         if let Some(notes) = notes {
             data.insert("remediationNotes".to_string(), json!(notes.text));
         }
+        // Whoever asked to hear about a project this reaches, once they have seen who that tells
+        // (`OpenStackProjectNotices.prepareForIncident`): decided now, written down by the
+        // incident's first steps.
+        let open_stack_notices = if kind == RecordKind::Incident {
+            prepare_for_incident(
+                &self.service,
+                &self.pool,
+                &IncidentOnAPart {
+                    project_id,
+                    cloud_id: about
+                        .ids(ResourceKind::OpenStackCloud)
+                        .first()
+                        .and_then(|id| Uuid::parse_str(id).ok()),
+                    is_private: template.get("isPrivate") == Some(&Value::Bool(true)),
+                    series_labels,
+                    monitor_steps: opening.resources.monitor_steps(),
+                    now: Utc::now(),
+                },
+            )
+            .await
+        } else {
+            None
+        };
         let misc = misc_data_props(
             kind,
             opening,
             template,
             &extra_owner_users,
             &extra_owner_teams,
+            open_stack_notices,
         );
         let created = self.create(kind.table(), data, misc).await?;
         let id = created

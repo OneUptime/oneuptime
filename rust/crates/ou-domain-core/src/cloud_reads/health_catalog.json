@@ -1,0 +1,2263 @@
+{
+ "staleMs": 3600000,
+ "highestOfTheirSeries": [
+  [
+   "gcp",
+   "agent.googleapis.com/disk/percent_used"
+  ]
+ ],
+ "types": [
+  {
+   "provider": "aws",
+   "type": "AWS::AmazonMQ::Broker",
+   "readingKeys": [
+    "aws/amazonmq/cpuutilization"
+   ],
+   "rules": [
+    {
+     "kind": "percentAtOrAbove",
+     "args": [
+      {
+       "key": "aws/amazonmq/cpuutilization",
+       "reason": "CPU at {{percent}}",
+       "warnAt": 95
+      }
+     ],
+     "readings": [
+      "aws/amazonmq/cpuutilization"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "aws",
+   "type": "AWS::ApiGateway::RestApi",
+   "readingKeys": [
+    "aws/apigateway/5xxerror",
+    "aws/apigateway/count",
+    "aws/apigateway/latency"
+   ],
+   "rules": [
+    {
+     "kind": "failedShare",
+     "args": [
+      {
+       "failures": [
+        "aws/apigateway/5xxerror"
+       ],
+       "total": "aws/apigateway/count",
+       "reason": "{{percent}} of requests failed"
+      }
+     ],
+     "readings": [
+      "aws/apigateway/5xxerror",
+      "aws/apigateway/count"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "aws",
+   "type": "AWS::ApiGatewayV2::Api",
+   "readingKeys": [
+    "aws/apigateway/5xx",
+    "aws/apigateway/count",
+    "aws/apigateway/latency"
+   ],
+   "rules": [
+    {
+     "kind": "failedShare",
+     "args": [
+      {
+       "failures": [
+        "aws/apigateway/5xx"
+       ],
+       "total": "aws/apigateway/count",
+       "reason": "{{percent}} of requests failed"
+      }
+     ],
+     "readings": [
+      "aws/apigateway/5xx",
+      "aws/apigateway/count"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "aws",
+   "type": "AWS::AppRunner::Service",
+   "readingKeys": [
+    "aws/apprunner/5xxstatusresponses",
+    "aws/apprunner/cpuutilization",
+    "aws/apprunner/memoryutilization",
+    "aws/apprunner/requestlatency",
+    "aws/apprunner/requests"
+   ],
+   "rules": [
+    {
+     "kind": "failedShare",
+     "args": [
+      {
+       "failures": [
+        "aws/apprunner/5xxstatusresponses"
+       ],
+       "total": "aws/apprunner/requests",
+       "reason": "{{percent}} of requests failed"
+      }
+     ],
+     "readings": [
+      "aws/apprunner/5xxstatusresponses",
+      "aws/apprunner/requests"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "aws",
+   "type": "AWS::AppSync::GraphQLApi",
+   "readingKeys": [
+    "aws/appsync/5xxerror",
+    "aws/appsync/latency"
+   ],
+   "rules": [
+    {
+     "kind": "warnsOnCount",
+     "args": [
+      "aws/appsync/5xxerror",
+      {
+       "one": "{{count}} server error",
+       "other": "{{count}} server errors"
+      }
+     ],
+     "readings": [
+      "aws/appsync/5xxerror"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "aws",
+   "type": "AWS::AutoScaling::AutoScalingGroup",
+   "readingKeys": [
+    "aws/autoscaling/groupdesiredcapacity",
+    "aws/autoscaling/groupinserviceinstances"
+   ],
+   "rules": [
+    {
+     "kind": "inline",
+     "readings": [
+      "aws/autoscaling/groupinserviceinstances",
+      "aws/autoscaling/groupdesiredcapacity"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "aws",
+   "type": "AWS::CertificateManager::Certificate",
+   "readingKeys": []
+  },
+  {
+   "provider": "aws",
+   "type": "AWS::CloudFront::Distribution",
+   "readingKeys": [
+    "aws/cloudfront/5xxerrorrate",
+    "aws/cloudfront/bytesdownloaded",
+    "aws/cloudfront/requests"
+   ],
+   "rules": [
+    {
+     "kind": "percentAtOrAbove",
+     "args": [
+      {
+       "key": "aws/cloudfront/5xxerrorrate",
+       "reason": "{{percent}} of requests failed",
+       "warnAt": 5,
+       "criticalAt": 50
+      }
+     ],
+     "readings": [
+      "aws/cloudfront/5xxerrorrate"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "aws",
+   "type": "AWS::Cognito::UserPool",
+   "readingKeys": [
+    "aws/cognito/signinsuccesses",
+    "aws/cognito/signinthrottles",
+    "aws/cognito/signupthrottles",
+    "aws/cognito/tokenrefreshthrottles"
+   ],
+   "rules": [
+    {
+     "kind": "warnsWhenAnyAboveZero",
+     "args": [
+      [
+       "aws/cognito/signinthrottles",
+       "aws/cognito/tokenrefreshthrottles",
+       "aws/cognito/signupthrottles"
+      ],
+      "Throttled"
+     ],
+     "readings": [
+      "aws/cognito/signinthrottles",
+      "aws/cognito/tokenrefreshthrottles",
+      "aws/cognito/signupthrottles"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "aws",
+   "type": "AWS::DocDB::DBCluster",
+   "readingKeys": [
+    "aws/docdb/cpuutilization",
+    "aws/docdb/databaseconnections",
+    "aws/docdb/freeablememory"
+   ],
+   "rules": [
+    {
+     "kind": "percentAtOrAbove",
+     "args": [
+      {
+       "key": "aws/docdb/cpuutilization",
+       "reason": "CPU at {{percent}}",
+       "warnAt": 95
+      }
+     ],
+     "readings": [
+      "aws/docdb/cpuutilization"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "aws",
+   "type": "AWS::DocDB::DBInstance",
+   "readingKeys": [
+    "aws/docdb/cpuutilization",
+    "aws/docdb/databaseconnections",
+    "aws/docdb/freeablememory"
+   ],
+   "rules": [
+    {
+     "kind": "percentAtOrAbove",
+     "args": [
+      {
+       "key": "aws/docdb/cpuutilization",
+       "reason": "CPU at {{percent}}",
+       "warnAt": 95
+      }
+     ],
+     "readings": [
+      "aws/docdb/cpuutilization"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "aws",
+   "type": "AWS::DynamoDB::Table",
+   "readingKeys": [
+    "aws/dynamodb/readthrottleevents",
+    "aws/dynamodb/writethrottleevents"
+   ],
+   "rules": [
+    {
+     "kind": "warnsWhenAnyAboveZero",
+     "args": [
+      [
+       "aws/dynamodb/readthrottleevents",
+       "aws/dynamodb/writethrottleevents"
+      ],
+      "Throttled"
+     ],
+     "readings": [
+      "aws/dynamodb/readthrottleevents",
+      "aws/dynamodb/writethrottleevents"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "aws",
+   "type": "AWS::EC2::Instance",
+   "readingKeys": [
+    "aws/ec2/cpuutilization",
+    "aws/ec2/networkin",
+    "aws/ec2/networkout",
+    "aws/ec2/statuscheckfailed"
+   ],
+   "rules": [
+    {
+     "kind": "failsWhenAboveZero",
+     "args": [
+      "aws/ec2/statuscheckfailed",
+      "Failing its status checks"
+     ],
+     "readings": [
+      "aws/ec2/statuscheckfailed"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "aws",
+   "type": "AWS::EC2::NatGateway",
+   "readingKeys": [
+    "aws/natgateway/activeconnectioncount",
+    "aws/natgateway/bytesouttodestination",
+    "aws/natgateway/errorportallocation"
+   ],
+   "rules": [
+    {
+     "kind": "warnsWhenAboveZero",
+     "args": [
+      "aws/natgateway/errorportallocation",
+      "Out of ports for new connections"
+     ],
+     "readings": [
+      "aws/natgateway/errorportallocation"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "aws",
+   "type": "AWS::EC2::Volume",
+   "readingKeys": [
+    "aws/ebs/volumequeuelength",
+    "aws/ebs/volumereadops",
+    "aws/ebs/volumewriteops"
+   ]
+  },
+  {
+   "provider": "aws",
+   "type": "AWS::EC2::VPNConnection",
+   "readingKeys": [
+    "aws/vpn/tunnelstate"
+   ],
+   "rules": [
+    {
+     "kind": "failsWhenZero",
+     "args": [
+      "aws/vpn/tunnelstate",
+      "VPN tunnels down"
+     ],
+     "readings": [
+      "aws/vpn/tunnelstate"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "aws",
+   "type": "AWS::ECS::Cluster",
+   "readingKeys": [
+    "aws/ecs/cpuutilization",
+    "aws/ecs/memoryutilization"
+   ],
+   "rules": [
+    {
+     "kind": "percentAtOrAbove",
+     "args": [
+      {
+       "key": "aws/ecs/memoryutilization",
+       "reason": "Memory {{percent}} used",
+       "warnAt": 95
+      }
+     ],
+     "readings": [
+      "aws/ecs/memoryutilization"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "aws",
+   "type": "AWS::ECS::Service",
+   "readingKeys": [
+    "aws/ecs/cpuutilization",
+    "aws/ecs/memoryutilization"
+   ],
+   "rules": [
+    {
+     "kind": "percentAtOrAbove",
+     "args": [
+      {
+       "key": "aws/ecs/memoryutilization",
+       "reason": "Memory {{percent}} used",
+       "warnAt": 95
+      }
+     ],
+     "readings": [
+      "aws/ecs/memoryutilization"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "aws",
+   "type": "AWS::EFS::FileSystem",
+   "readingKeys": [
+    "aws/efs/percentiolimit"
+   ],
+   "rules": [
+    {
+     "kind": "percentAtOrAbove",
+     "args": [
+      {
+       "key": "aws/efs/percentiolimit",
+       "reason": "I/O at {{percent}} of its limit",
+       "warnAt": 95
+      }
+     ],
+     "readings": [
+      "aws/efs/percentiolimit"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "aws",
+   "type": "AWS::ElastiCache::CacheCluster",
+   "readingKeys": [
+    "aws/elasticache/cpuutilization",
+    "aws/elasticache/currconnections",
+    "aws/elasticache/databasememoryusagepercentage"
+   ],
+   "rules": [
+    {
+     "kind": "percentAtOrAbove",
+     "args": [
+      {
+       "key": "aws/elasticache/cpuutilization",
+       "reason": "CPU at {{percent}}",
+       "warnAt": 95
+      }
+     ],
+     "readings": [
+      "aws/elasticache/cpuutilization"
+     ]
+    },
+    {
+     "kind": "percentAtOrAbove",
+     "args": [
+      {
+       "key": "aws/elasticache/databasememoryusagepercentage",
+       "reason": "Memory {{percent}} used",
+       "warnAt": 95
+      }
+     ],
+     "readings": [
+      "aws/elasticache/databasememoryusagepercentage"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "aws",
+   "type": "AWS::ElastiCache::ReplicationGroup",
+   "readingKeys": [
+    "aws/elasticache/cpuutilization",
+    "aws/elasticache/currconnections",
+    "aws/elasticache/databasememoryusagepercentage"
+   ],
+   "rules": [
+    {
+     "kind": "percentAtOrAbove",
+     "args": [
+      {
+       "key": "aws/elasticache/cpuutilization",
+       "reason": "CPU at {{percent}}",
+       "warnAt": 95
+      }
+     ],
+     "readings": [
+      "aws/elasticache/cpuutilization"
+     ]
+    },
+    {
+     "kind": "percentAtOrAbove",
+     "args": [
+      {
+       "key": "aws/elasticache/databasememoryusagepercentage",
+       "reason": "Memory {{percent}} used",
+       "warnAt": 95
+      }
+     ],
+     "readings": [
+      "aws/elasticache/databasememoryusagepercentage"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "aws",
+   "type": "AWS::ElastiCache::ServerlessCache",
+   "readingKeys": [
+    "aws/elasticache/cpuutilization",
+    "aws/elasticache/currconnections",
+    "aws/elasticache/databasememoryusagepercentage"
+   ],
+   "rules": [
+    {
+     "kind": "percentAtOrAbove",
+     "args": [
+      {
+       "key": "aws/elasticache/cpuutilization",
+       "reason": "CPU at {{percent}}",
+       "warnAt": 95
+      }
+     ],
+     "readings": [
+      "aws/elasticache/cpuutilization"
+     ]
+    },
+    {
+     "kind": "percentAtOrAbove",
+     "args": [
+      {
+       "key": "aws/elasticache/databasememoryusagepercentage",
+       "reason": "Memory {{percent}} used",
+       "warnAt": 95
+      }
+     ],
+     "readings": [
+      "aws/elasticache/databasememoryusagepercentage"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "aws",
+   "type": "AWS::ElasticBeanstalk::Environment",
+   "readingKeys": [
+    "aws/elasticbeanstalk/environmenthealth"
+   ],
+   "rules": [
+    {
+     "kind": "inline",
+     "readings": [
+      "aws/elasticbeanstalk/environmenthealth"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "aws",
+   "type": "AWS::ElasticLoadBalancing::LoadBalancer",
+   "readingKeys": [
+    "aws/elb/httpcode_backend_5xx",
+    "aws/elb/latency",
+    "aws/elb/requestcount",
+    "aws/elb/unhealthyhostcount"
+   ],
+   "rules": [
+    {
+     "kind": "warnsOnCount",
+     "args": [
+      "aws/elb/unhealthyhostcount",
+      {
+       "one": "{{count}} unhealthy host",
+       "other": "{{count}} unhealthy hosts"
+      }
+     ],
+     "readings": [
+      "aws/elb/unhealthyhostcount"
+     ]
+    },
+    {
+     "kind": "failedShare",
+     "args": [
+      {
+       "failures": [
+        "aws/elb/httpcode_backend_5xx"
+       ],
+       "total": "aws/elb/requestcount",
+       "reason": "{{percent}} of requests failed"
+      }
+     ],
+     "readings": [
+      "aws/elb/httpcode_backend_5xx",
+      "aws/elb/requestcount"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "aws",
+   "type": "AWS::ElasticLoadBalancingV2::LoadBalancer",
+   "readingKeys": [
+    "aws/applicationelb/httpcode_elb_5xx_count",
+    "aws/applicationelb/httpcode_target_5xx_count",
+    "aws/applicationelb/requestcount",
+    "aws/applicationelb/targetresponsetime",
+    "aws/networkelb/activeflowcount",
+    "aws/networkelb/processedbytes"
+   ],
+   "rules": [
+    {
+     "kind": "failedShare",
+     "args": [
+      {
+       "failures": [
+        "aws/applicationelb/httpcode_target_5xx_count",
+        "aws/applicationelb/httpcode_elb_5xx_count"
+       ],
+       "total": "aws/applicationelb/requestcount",
+       "reason": "{{percent}} of requests failed"
+      }
+     ],
+     "readings": [
+      "aws/applicationelb/httpcode_target_5xx_count",
+      "aws/applicationelb/httpcode_elb_5xx_count",
+      "aws/applicationelb/requestcount"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "aws",
+   "type": "AWS::Events::Rule",
+   "readingKeys": [
+    "aws/events/failedinvocations"
+   ],
+   "rules": [
+    {
+     "kind": "warnsOnCount",
+     "args": [
+      "aws/events/failedinvocations",
+      {
+       "one": "{{count}} failed invocation",
+       "other": "{{count}} failed invocations"
+      }
+     ],
+     "readings": [
+      "aws/events/failedinvocations"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "aws",
+   "type": "AWS::GlobalAccelerator::Accelerator",
+   "readingKeys": [
+    "aws/globalaccelerator/healthyendpointcount",
+    "aws/globalaccelerator/newflowcount",
+    "aws/globalaccelerator/processedbytesin",
+    "aws/globalaccelerator/processedbytesout",
+    "aws/globalaccelerator/unhealthyendpointcount"
+   ],
+   "rules": [
+    {
+     "kind": "failsWhenZero",
+     "args": [
+      "aws/globalaccelerator/healthyendpointcount",
+      "Not available"
+     ],
+     "readings": [
+      "aws/globalaccelerator/healthyendpointcount"
+     ]
+    },
+    {
+     "kind": "warnsOnCount",
+     "args": [
+      "aws/globalaccelerator/unhealthyendpointcount",
+      {
+       "one": "{{count}} unhealthy endpoint",
+       "other": "{{count}} unhealthy endpoints"
+      }
+     ],
+     "readings": [
+      "aws/globalaccelerator/unhealthyendpointcount"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "aws",
+   "type": "AWS::Kinesis::Stream",
+   "readingKeys": [
+    "aws/kinesis/getrecords.iteratoragemilliseconds"
+   ],
+   "rules": [
+    {
+     "kind": "backlogAge",
+     "args": [
+      {
+       "key": "aws/kinesis/getrecords.iteratoragemilliseconds",
+       "reason": {
+        "hours": {
+         "one": "Consumers {{count}} hour behind",
+         "other": "Consumers {{count}} hours behind"
+        },
+        "days": {
+         "one": "Consumers {{count}} day behind",
+         "other": "Consumers {{count}} days behind"
+        }
+       },
+       "secondsPerUnit": 0.001
+      }
+     ],
+     "readings": [
+      "aws/kinesis/getrecords.iteratoragemilliseconds"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "aws",
+   "type": "AWS::KinesisFirehose::DeliveryStream",
+   "readingKeys": [
+    "aws/firehose/deliverytos3.success"
+   ],
+   "rules": [
+    {
+     "kind": "inline",
+     "readings": [
+      "aws/firehose/deliverytos3.success"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "aws",
+   "type": "AWS::Lambda::Function",
+   "readingKeys": [
+    "aws/lambda/duration",
+    "aws/lambda/errors",
+    "aws/lambda/invocations",
+    "aws/lambda/throttles"
+   ],
+   "rules": [
+    {
+     "kind": "failedShare",
+     "args": [
+      {
+       "failures": [
+        "aws/lambda/errors"
+       ],
+       "total": "aws/lambda/invocations",
+       "reason": "{{percent}} of invocations failed"
+      }
+     ],
+     "readings": [
+      "aws/lambda/errors",
+      "aws/lambda/invocations"
+     ]
+    },
+    {
+     "kind": "warnsWhenAboveZero",
+     "args": [
+      "aws/lambda/throttles",
+      "Throttled"
+     ],
+     "readings": [
+      "aws/lambda/throttles"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "aws",
+   "type": "AWS::MSK::Cluster",
+   "readingKeys": [
+    "aws/kafka/activecontrollercount"
+   ],
+   "rules": [
+    {
+     "kind": "failsWhenZero",
+     "args": [
+      "aws/kafka/activecontrollercount",
+      "No active controller"
+     ],
+     "readings": [
+      "aws/kafka/activecontrollercount"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "aws",
+   "type": "AWS::NetworkFirewall::Firewall",
+   "readingKeys": [
+    "aws/networkfirewall/droppedpackets",
+    "aws/networkfirewall/otherdroppedpackets",
+    "aws/networkfirewall/receivedpackets"
+   ],
+   "rules": [
+    {
+     "kind": "warnsOnCount",
+     "args": [
+      "aws/networkfirewall/otherdroppedpackets",
+      {
+       "one": "{{count}} packet dropped outside its rules",
+       "other": "{{count}} packets dropped outside its rules"
+      }
+     ],
+     "readings": [
+      "aws/networkfirewall/otherdroppedpackets"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "aws",
+   "type": "AWS::OpenSearchService::Domain",
+   "readingKeys": [
+    "aws/es/clusterstatus.red",
+    "aws/es/cpuutilization"
+   ],
+   "rules": [
+    {
+     "kind": "failsWhenAboveZero",
+     "args": [
+      "aws/es/clusterstatus.red",
+      "Cluster status red"
+     ],
+     "readings": [
+      "aws/es/clusterstatus.red"
+     ]
+    },
+    {
+     "kind": "percentAtOrAbove",
+     "args": [
+      {
+       "key": "aws/es/cpuutilization",
+       "reason": "CPU at {{percent}}",
+       "warnAt": 95
+      }
+     ],
+     "readings": [
+      "aws/es/cpuutilization"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "aws",
+   "type": "AWS::RDS::DBCluster",
+   "readingKeys": [
+    "aws/rds/cpuutilization",
+    "aws/rds/databaseconnections"
+   ],
+   "rules": [
+    {
+     "kind": "percentAtOrAbove",
+     "args": [
+      {
+       "key": "aws/rds/cpuutilization",
+       "reason": "CPU at {{percent}}",
+       "warnAt": 95
+      }
+     ],
+     "readings": [
+      "aws/rds/cpuutilization"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "aws",
+   "type": "AWS::RDS::DBInstance",
+   "readingKeys": [
+    "aws/rds/cpuutilization",
+    "aws/rds/databaseconnections",
+    "aws/rds/freeablememory",
+    "aws/rds/freestoragespace",
+    "aws/rds/readlatency",
+    "aws/rds/writelatency"
+   ],
+   "rules": [
+    {
+     "kind": "storageFromFreeBytes",
+     "args": [
+      "aws/rds/freestoragespace"
+     ],
+     "readings": [
+      "aws/rds/freestoragespace"
+     ],
+     "properties": [
+      "AllocatedStorage"
+     ]
+    },
+    {
+     "kind": "percentAtOrAbove",
+     "args": [
+      {
+       "key": "aws/rds/cpuutilization",
+       "reason": "CPU at {{percent}}",
+       "warnAt": 95
+      }
+     ],
+     "readings": [
+      "aws/rds/cpuutilization"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "aws",
+   "type": "AWS::Redshift::Cluster",
+   "readingKeys": [
+    "aws/redshift/cpuutilization",
+    "aws/redshift/databaseconnections",
+    "aws/redshift/percentagediskspaceused"
+   ],
+   "rules": [
+    {
+     "kind": "percentAtOrAbove",
+     "args": [
+      {
+       "key": "aws/redshift/percentagediskspaceused",
+       "reason": "{{percent}} full",
+       "warnAt": 90,
+       "criticalAt": 95
+      }
+     ],
+     "readings": [
+      "aws/redshift/percentagediskspaceused"
+     ]
+    },
+    {
+     "kind": "percentAtOrAbove",
+     "args": [
+      {
+       "key": "aws/redshift/cpuutilization",
+       "reason": "CPU at {{percent}}",
+       "warnAt": 95
+      }
+     ],
+     "readings": [
+      "aws/redshift/cpuutilization"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "aws",
+   "type": "AWS::Route53::HealthCheck",
+   "readingKeys": [
+    "aws/route53/healthcheckstatus"
+   ],
+   "rules": [
+    {
+     "kind": "failsWhenZero",
+     "args": [
+      "aws/route53/healthcheckstatus",
+      "Health check failing"
+     ],
+     "readings": [
+      "aws/route53/healthcheckstatus"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "aws",
+   "type": "AWS::SageMaker::Endpoint",
+   "readingKeys": [
+    "aws/sagemaker/invocation5xxerrors",
+    "aws/sagemaker/invocations"
+   ],
+   "rules": [
+    {
+     "kind": "failedShare",
+     "args": [
+      {
+       "failures": [
+        "aws/sagemaker/invocation5xxerrors"
+       ],
+       "total": "aws/sagemaker/invocations",
+       "reason": "{{percent}} of invocations failed"
+      }
+     ],
+     "readings": [
+      "aws/sagemaker/invocation5xxerrors",
+      "aws/sagemaker/invocations"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "aws",
+   "type": "AWS::SNS::Topic",
+   "readingKeys": [
+    "aws/sns/numberofmessagespublished",
+    "aws/sns/numberofnotificationsfailed"
+   ],
+   "rules": [
+    {
+     "kind": "warnsOnCount",
+     "args": [
+      "aws/sns/numberofnotificationsfailed",
+      {
+       "one": "{{count}} failed delivery",
+       "other": "{{count}} failed deliveries"
+      }
+     ],
+     "readings": [
+      "aws/sns/numberofnotificationsfailed"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "aws",
+   "type": "AWS::SQS::Queue",
+   "readingKeys": [
+    "aws/sqs/approximateageofoldestmessage",
+    "aws/sqs/approximatenumberofmessagesvisible",
+    "aws/sqs/numberofmessagessent"
+   ],
+   "rules": [
+    {
+     "kind": "backlogAge",
+     "args": [
+      {
+       "key": "aws/sqs/approximateageofoldestmessage",
+       "reason": {
+        "hours": {
+         "one": "Oldest message waiting {{count}} hour",
+         "other": "Oldest message waiting {{count}} hours"
+        },
+        "days": {
+         "one": "Oldest message waiting {{count}} day",
+         "other": "Oldest message waiting {{count}} days"
+        }
+       },
+       "secondsPerUnit": 1
+      }
+     ],
+     "readings": [
+      "aws/sqs/approximateageofoldestmessage"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "aws",
+   "type": "AWS::StepFunctions::StateMachine",
+   "readingKeys": [
+    "aws/states/executionsfailed",
+    "aws/states/executionsstarted",
+    "aws/states/executiontime"
+   ],
+   "rules": [
+    {
+     "kind": "warnsOnCount",
+     "args": [
+      "aws/states/executionsfailed",
+      {
+       "one": "{{count}} failed execution",
+       "other": "{{count}} failed executions"
+      }
+     ],
+     "readings": [
+      "aws/states/executionsfailed"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "aws",
+   "type": "AWS::WAFv2::WebACL",
+   "readingKeys": [
+    "aws/wafv2/allowedrequests",
+    "aws/wafv2/blockedrequests"
+   ],
+   "rules": [
+    {
+     "kind": "inline",
+     "readings": [
+      "aws/wafv2/allowedrequests",
+      "aws/wafv2/blockedrequests"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "azure",
+   "type": "Microsoft.ApiManagement/service",
+   "readingKeys": [
+    "capacity",
+    "duration",
+    "requests"
+   ],
+   "rules": [
+    {
+     "kind": "percentAtOrAbove",
+     "args": [
+      {
+       "key": "capacity",
+       "reason": "Capacity at {{percent}}",
+       "warnAt": 90
+      }
+     ],
+     "readings": [
+      "capacity"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "azure",
+   "type": "Microsoft.App/containerApps",
+   "readingKeys": [
+    "requests",
+    "restartcount",
+    "workingsetbytes"
+   ],
+   "rules": [
+    {
+     "kind": "warnsOnCount",
+     "args": [
+      "restartcount",
+      {
+       "one": "{{count}} restart",
+       "other": "{{count}} restarts"
+      }
+     ],
+     "readings": [
+      "restartcount"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "azure",
+   "type": "Microsoft.Cache/redis",
+   "readingKeys": [
+    "connectedclients",
+    "serverload",
+    "usedmemorypercentage"
+   ],
+   "rules": [
+    {
+     "kind": "percentAtOrAbove",
+     "args": [
+      {
+       "key": "serverload",
+       "reason": "Server load at {{percent}}",
+       "warnAt": 90
+      }
+     ],
+     "readings": [
+      "serverload"
+     ]
+    },
+    {
+     "kind": "percentAtOrAbove",
+     "args": [
+      {
+       "key": "usedmemorypercentage",
+       "reason": "Memory {{percent}} used",
+       "warnAt": 95
+      }
+     ],
+     "readings": [
+      "usedmemorypercentage"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "azure",
+   "type": "Microsoft.Cdn/profiles",
+   "readingKeys": [
+    "percentage5xx",
+    "requestcount",
+    "totallatency"
+   ],
+   "rules": [
+    {
+     "kind": "percentAtOrAbove",
+     "args": [
+      {
+       "key": "percentage5xx",
+       "reason": "{{percent}} of requests failed",
+       "warnAt": 5,
+       "criticalAt": 50
+      }
+     ],
+     "readings": [
+      "percentage5xx"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "azure",
+   "type": "Microsoft.CognitiveServices/accounts",
+   "readingKeys": [
+    "latency",
+    "totalcalls",
+    "totalerrors"
+   ],
+   "rules": [
+    {
+     "kind": "failedShare",
+     "args": [
+      {
+       "failures": [
+        "totalerrors"
+       ],
+       "total": "totalcalls",
+       "reason": "{{percent}} of requests failed"
+      }
+     ],
+     "readings": [
+      "totalerrors",
+      "totalcalls"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "azure",
+   "type": "Microsoft.Compute/disks",
+   "readingKeys": [
+    "composite_disk_read_bytes/sec",
+    "composite_disk_read_operations/sec",
+    "composite_disk_write_bytes/sec",
+    "composite_disk_write_operations/sec"
+   ]
+  },
+  {
+   "provider": "azure",
+   "type": "Microsoft.Compute/virtualMachines",
+   "readingKeys": [
+    "available_memory_bytes",
+    "disk_read_bytes",
+    "disk_write_bytes",
+    "network_in_total",
+    "network_out_total",
+    "percentage_cpu",
+    "vmavailabilitymetric"
+   ],
+   "rules": [
+    {
+     "kind": "failsWhenZero",
+     "args": [
+      "vmavailabilitymetric",
+      "Not available"
+     ],
+     "readings": [
+      "vmavailabilitymetric"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "azure",
+   "type": "Microsoft.Compute/virtualMachineScaleSets",
+   "readingKeys": [
+    "available_memory_bytes",
+    "network_in_total",
+    "network_out_total",
+    "percentage_cpu"
+   ]
+  },
+  {
+   "provider": "azure",
+   "type": "Microsoft.ContainerService/managedClusters",
+   "readingKeys": [
+    "kube_pod_status_ready",
+    "node_cpu_usage_percentage",
+    "node_memory_working_set_percentage"
+   ]
+  },
+  {
+   "provider": "azure",
+   "type": "Microsoft.DataFactory/factories",
+   "readingKeys": [
+    "pipelinefailedruns"
+   ],
+   "rules": [
+    {
+     "kind": "warnsOnCount",
+     "args": [
+      "pipelinefailedruns",
+      {
+       "one": "{{count}} failed run",
+       "other": "{{count}} failed runs"
+      }
+     ],
+     "readings": [
+      "pipelinefailedruns"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "azure",
+   "type": "Microsoft.DBforMySQL/flexibleServers",
+   "readingKeys": [
+    "aborted_connections",
+    "active_connections",
+    "cpu_percent",
+    "memory_percent",
+    "storage_percent"
+   ],
+   "rules": [
+    {
+     "kind": "percentAtOrAbove",
+     "args": [
+      {
+       "key": "storage_percent",
+       "reason": "{{percent}} full",
+       "warnAt": 90,
+       "criticalAt": 95
+      }
+     ],
+     "readings": [
+      "storage_percent"
+     ]
+    },
+    {
+     "kind": "percentAtOrAbove",
+     "args": [
+      {
+       "key": "cpu_percent",
+       "reason": "CPU at {{percent}}",
+       "warnAt": 95
+      }
+     ],
+     "readings": [
+      "cpu_percent"
+     ]
+    },
+    {
+     "kind": "percentAtOrAbove",
+     "args": [
+      {
+       "key": "memory_percent",
+       "reason": "Memory {{percent}} used",
+       "warnAt": 95
+      }
+     ],
+     "readings": [
+      "memory_percent"
+     ]
+    },
+    {
+     "kind": "warnsOnCount",
+     "args": [
+      "aborted_connections",
+      {
+       "one": "{{count}} failed connection",
+       "other": "{{count}} failed connections"
+      }
+     ],
+     "readings": [
+      "aborted_connections"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "azure",
+   "type": "Microsoft.DBforPostgreSQL/flexibleServers",
+   "readingKeys": [
+    "active_connections",
+    "connections_failed",
+    "cpu_percent",
+    "memory_percent",
+    "storage_percent"
+   ],
+   "rules": [
+    {
+     "kind": "percentAtOrAbove",
+     "args": [
+      {
+       "key": "storage_percent",
+       "reason": "{{percent}} full",
+       "warnAt": 90,
+       "criticalAt": 95
+      }
+     ],
+     "readings": [
+      "storage_percent"
+     ]
+    },
+    {
+     "kind": "percentAtOrAbove",
+     "args": [
+      {
+       "key": "cpu_percent",
+       "reason": "CPU at {{percent}}",
+       "warnAt": 95
+      }
+     ],
+     "readings": [
+      "cpu_percent"
+     ]
+    },
+    {
+     "kind": "percentAtOrAbove",
+     "args": [
+      {
+       "key": "memory_percent",
+       "reason": "Memory {{percent}} used",
+       "warnAt": 95
+      }
+     ],
+     "readings": [
+      "memory_percent"
+     ]
+    },
+    {
+     "kind": "warnsOnCount",
+     "args": [
+      "connections_failed",
+      {
+       "one": "{{count}} failed connection",
+       "other": "{{count}} failed connections"
+      }
+     ],
+     "readings": [
+      "connections_failed"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "azure",
+   "type": "Microsoft.DocumentDB/databaseAccounts",
+   "readingKeys": [
+    "datausagev2",
+    "documentcountv2",
+    "indexusagev2",
+    "normalizedruconsumption",
+    "serversidelatencydirect",
+    "serversidelatencygateway",
+    "totalrequests"
+   ],
+   "holds": {
+    "datausagev2": 2400000,
+    "indexusagev2": 2400000,
+    "documentcountv2": 2400000
+   },
+   "rules": [
+    {
+     "kind": "percentAtOrAbove",
+     "args": [
+      {
+       "key": "normalizedruconsumption",
+       "reason": "Request units at {{percent}}",
+       "warnAt": 100
+      }
+     ],
+     "readings": [
+      "normalizedruconsumption"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "azure",
+   "type": "Microsoft.EventHub/namespaces",
+   "readingKeys": [
+    "incomingmessages",
+    "outgoingmessages",
+    "servererrors",
+    "throttledrequests"
+   ],
+   "rules": [
+    {
+     "kind": "warnsOnCount",
+     "args": [
+      "servererrors",
+      {
+       "one": "{{count}} server error",
+       "other": "{{count}} server errors"
+      }
+     ],
+     "readings": [
+      "servererrors"
+     ]
+    },
+    {
+     "kind": "warnsWhenAboveZero",
+     "args": [
+      "throttledrequests",
+      "Throttled"
+     ],
+     "readings": [
+      "throttledrequests"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "azure",
+   "type": "Microsoft.KeyVault/vaults",
+   "readingKeys": [
+    "availability",
+    "serviceapihit",
+    "serviceapilatency"
+   ],
+   "rules": [
+    {
+     "kind": "percentBelow",
+     "args": [
+      {
+       "key": "availability",
+       "reason": "Availability {{percent}}",
+       "warnBelow": 99.9,
+       "criticalBelow": 90
+      }
+     ],
+     "readings": [
+      "availability"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "azure",
+   "type": "Microsoft.Logic/workflows",
+   "readingKeys": [
+    "runlatency",
+    "runsfailed",
+    "runsstarted"
+   ],
+   "rules": [
+    {
+     "kind": "warnsOnCount",
+     "args": [
+      "runsfailed",
+      {
+       "one": "{{count}} failed run",
+       "other": "{{count}} failed runs"
+      }
+     ],
+     "readings": [
+      "runsfailed"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "azure",
+   "type": "Microsoft.Network/applicationGateways",
+   "readingKeys": [
+    "applicationgatewaytotaltime",
+    "failedrequests",
+    "throughput",
+    "totalrequests",
+    "unhealthyhostcount"
+   ],
+   "rules": [
+    {
+     "kind": "warnsOnCount",
+     "args": [
+      "unhealthyhostcount",
+      {
+       "one": "{{count}} unhealthy host",
+       "other": "{{count}} unhealthy hosts"
+      }
+     ],
+     "readings": [
+      "unhealthyhostcount"
+     ]
+    },
+    {
+     "kind": "failedShare",
+     "args": [
+      {
+       "failures": [
+        "failedrequests"
+       ],
+       "total": "totalrequests",
+       "reason": "{{percent}} of requests failed"
+      }
+     ],
+     "readings": [
+      "failedrequests",
+      "totalrequests"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "azure",
+   "type": "Microsoft.Network/azureFirewalls",
+   "readingKeys": [
+    "firewallhealth",
+    "snatportutilization",
+    "throughput"
+   ],
+   "rules": [
+    {
+     "kind": "percentBelow",
+     "args": [
+      {
+       "key": "firewallhealth",
+       "reason": "Firewall health {{percent}}",
+       "warnBelow": 100,
+       "criticalBelow": 50
+      }
+     ],
+     "readings": [
+      "firewallhealth"
+     ]
+    },
+    {
+     "kind": "percentAtOrAbove",
+     "args": [
+      {
+       "key": "snatportutilization",
+       "reason": "SNAT ports at {{percent}}",
+       "warnAt": 95
+      }
+     ],
+     "readings": [
+      "snatportutilization"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "azure",
+   "type": "Microsoft.Network/loadBalancers",
+   "readingKeys": [
+    "bytecount",
+    "dipavailability",
+    "vipavailability"
+   ],
+   "rules": [
+    {
+     "kind": "percentBelow",
+     "args": [
+      {
+       "key": "vipavailability",
+       "reason": "Availability {{percent}}",
+       "warnBelow": 99.9,
+       "criticalBelow": 90
+      }
+     ],
+     "readings": [
+      "vipavailability"
+     ]
+    },
+    {
+     "kind": "percentBelow",
+     "args": [
+      {
+       "key": "dipavailability",
+       "reason": "Health probes {{percent}} up",
+       "warnBelow": 100,
+       "criticalBelow": 50
+      }
+     ],
+     "readings": [
+      "dipavailability"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "azure",
+   "type": "Microsoft.Network/natGateways",
+   "readingKeys": [
+    "bytecount",
+    "datapathavailability",
+    "snatconnectioncount"
+   ],
+   "rules": [
+    {
+     "kind": "percentBelow",
+     "args": [
+      {
+       "key": "datapathavailability",
+       "reason": "Availability {{percent}}",
+       "warnBelow": 99.9,
+       "criticalBelow": 90
+      }
+     ],
+     "readings": [
+      "datapathavailability"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "azure",
+   "type": "Microsoft.Network/publicIPAddresses",
+   "readingKeys": [
+    "bytecount",
+    "ifunderddosattack",
+    "vipavailability"
+   ],
+   "rules": [
+    {
+     "kind": "failsWhenAboveZero",
+     "args": [
+      "ifunderddosattack",
+      "Under a DDoS attack"
+     ],
+     "readings": [
+      "ifunderddosattack"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "azure",
+   "type": "Microsoft.ServiceBus/namespaces",
+   "readingKeys": [
+    "activemessages",
+    "deadletteredmessages",
+    "incomingmessages",
+    "outgoingmessages",
+    "servererrors",
+    "throttledrequests"
+   ],
+   "rules": [
+    {
+     "kind": "warnsOnCount",
+     "args": [
+      "deadletteredmessages",
+      {
+       "one": "{{count}} dead-lettered message",
+       "other": "{{count}} dead-lettered messages"
+      }
+     ],
+     "readings": [
+      "deadletteredmessages"
+     ]
+    },
+    {
+     "kind": "warnsOnCount",
+     "args": [
+      "servererrors",
+      {
+       "one": "{{count}} server error",
+       "other": "{{count}} server errors"
+      }
+     ],
+     "readings": [
+      "servererrors"
+     ]
+    },
+    {
+     "kind": "warnsWhenAboveZero",
+     "args": [
+      "throttledrequests",
+      "Throttled"
+     ],
+     "readings": [
+      "throttledrequests"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "azure",
+   "type": "Microsoft.Sql/managedInstances",
+   "readingKeys": [
+    "avg_cpu_percent"
+   ],
+   "rules": [
+    {
+     "kind": "percentAtOrAbove",
+     "args": [
+      {
+       "key": "avg_cpu_percent",
+       "reason": "CPU at {{percent}}",
+       "warnAt": 95
+      }
+     ],
+     "readings": [
+      "avg_cpu_percent"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "azure",
+   "type": "Microsoft.Sql/servers/databases",
+   "readingKeys": [
+    "connection_failed",
+    "cpu_percent",
+    "deadlock",
+    "dtu_consumption_percent",
+    "sessions_percent",
+    "storage_percent"
+   ],
+   "rules": [
+    {
+     "kind": "percentAtOrAbove",
+     "args": [
+      {
+       "key": "storage_percent",
+       "reason": "{{percent}} full",
+       "warnAt": 90,
+       "criticalAt": 95
+      }
+     ],
+     "readings": [
+      "storage_percent"
+     ]
+    },
+    {
+     "kind": "percentAtOrAbove",
+     "args": [
+      {
+       "key": "cpu_percent",
+       "reason": "CPU at {{percent}}",
+       "warnAt": 95
+      }
+     ],
+     "readings": [
+      "cpu_percent"
+     ]
+    },
+    {
+     "kind": "percentAtOrAbove",
+     "args": [
+      {
+       "key": "dtu_consumption_percent",
+       "reason": "DTUs at {{percent}}",
+       "warnAt": 95
+      }
+     ],
+     "readings": [
+      "dtu_consumption_percent"
+     ]
+    },
+    {
+     "kind": "percentAtOrAbove",
+     "args": [
+      {
+       "key": "sessions_percent",
+       "reason": "Sessions at {{percent}}",
+       "warnAt": 90
+      }
+     ],
+     "readings": [
+      "sessions_percent"
+     ]
+    },
+    {
+     "kind": "warnsOnCount",
+     "args": [
+      "connection_failed",
+      {
+       "one": "{{count}} failed connection",
+       "other": "{{count}} failed connections"
+      }
+     ],
+     "readings": [
+      "connection_failed"
+     ]
+    },
+    {
+     "kind": "warnsOnCount",
+     "args": [
+      "deadlock",
+      {
+       "one": "{{count}} deadlock",
+       "other": "{{count}} deadlocks"
+      }
+     ],
+     "readings": [
+      "deadlock"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "azure",
+   "type": "Microsoft.Sql/servers/elasticpools",
+   "readingKeys": [
+    "cpu_percent",
+    "storage_percent"
+   ],
+   "rules": [
+    {
+     "kind": "percentAtOrAbove",
+     "args": [
+      {
+       "key": "storage_percent",
+       "reason": "{{percent}} full",
+       "warnAt": 90,
+       "criticalAt": 95
+      }
+     ],
+     "readings": [
+      "storage_percent"
+     ]
+    },
+    {
+     "kind": "percentAtOrAbove",
+     "args": [
+      {
+       "key": "cpu_percent",
+       "reason": "CPU at {{percent}}",
+       "warnAt": 95
+      }
+     ],
+     "readings": [
+      "cpu_percent"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "azure",
+   "type": "Microsoft.Storage/storageAccounts",
+   "readingKeys": [
+    "availability",
+    "successe2elatency",
+    "transactions",
+    "usedcapacity"
+   ],
+   "holds": {
+    "usedcapacity": 14400000
+   },
+   "rules": [
+    {
+     "kind": "percentBelow",
+     "args": [
+      {
+       "key": "availability",
+       "reason": "Availability {{percent}}",
+       "warnBelow": 99.9,
+       "criticalBelow": 90
+      }
+     ],
+     "readings": [
+      "availability"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "azure",
+   "type": "Microsoft.Web/serverfarms",
+   "readingKeys": [
+    "cpupercentage",
+    "httpqueuelength",
+    "memorypercentage"
+   ],
+   "rules": [
+    {
+     "kind": "percentAtOrAbove",
+     "args": [
+      {
+       "key": "memorypercentage",
+       "reason": "Memory {{percent}} used",
+       "warnAt": 95
+      }
+     ],
+     "readings": [
+      "memorypercentage"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "azure",
+   "type": "Microsoft.Web/sites",
+   "readingKeys": [
+    "filesystemusage",
+    "functionexecutioncount",
+    "healthcheckstatus",
+    "http5xx",
+    "httpresponsetime",
+    "memoryworkingset",
+    "requests"
+   ],
+   "holds": {
+    "healthcheckstatus": 2400000,
+    "filesystemusage": 68400000
+   },
+   "rules": [
+    {
+     "kind": "failedShare",
+     "args": [
+      {
+       "failures": [
+        "http5xx"
+       ],
+       "total": "requests",
+       "reason": "{{percent}} of requests failed"
+      }
+     ],
+     "readings": [
+      "http5xx",
+      "requests"
+     ]
+    },
+    {
+     "kind": "percentBelow",
+     "args": [
+      {
+       "key": "healthcheckstatus",
+       "reason": "Health check failing",
+       "warnBelow": 100,
+       "criticalBelow": 50
+      }
+     ],
+     "readings": [
+      "healthcheckstatus"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "azure",
+   "type": "Microsoft.Web/sites/slots",
+   "readingKeys": [
+    "http5xx",
+    "httpresponsetime",
+    "memoryworkingset",
+    "requests"
+   ],
+   "rules": [
+    {
+     "kind": "failedShare",
+     "args": [
+      {
+       "failures": [
+        "http5xx"
+       ],
+       "total": "requests",
+       "reason": "{{percent}} of requests failed"
+      }
+     ],
+     "readings": [
+      "http5xx",
+      "requests"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "gcp",
+   "type": "cloud_function",
+   "readingKeys": [
+    "cloudfunctions.googleapis.com/function/execution_count"
+   ]
+  },
+  {
+   "provider": "gcp",
+   "type": "cloud_run_revision",
+   "readingKeys": [
+    "run.googleapis.com/container/instance_count",
+    "run.googleapis.com/request_count",
+    "run.googleapis.com/request_latencies"
+   ]
+  },
+  {
+   "provider": "gcp",
+   "type": "cloud_tasks_queue",
+   "readingKeys": [
+    "cloudtasks.googleapis.com/queue/depth"
+   ]
+  },
+  {
+   "provider": "gcp",
+   "type": "cloudsql_database",
+   "readingKeys": [
+    "cloudsql.googleapis.com/database/cpu/utilization",
+    "cloudsql.googleapis.com/database/disk/utilization",
+    "cloudsql.googleapis.com/database/memory/utilization",
+    "cloudsql.googleapis.com/database/network/connections"
+   ],
+   "rules": [
+    {
+     "kind": "percentAtOrAbove",
+     "args": [
+      {
+       "key": "cloudsql.googleapis.com/database/disk/utilization",
+       "reason": "{{percent}} full",
+       "warnAt": 90,
+       "criticalAt": 95,
+       "scale": 100
+      }
+     ],
+     "readings": [
+      "cloudsql.googleapis.com/database/disk/utilization"
+     ]
+    },
+    {
+     "kind": "percentAtOrAbove",
+     "args": [
+      {
+       "key": "cloudsql.googleapis.com/database/cpu/utilization",
+       "reason": "CPU at {{percent}}",
+       "warnAt": 95,
+       "scale": 100
+      }
+     ],
+     "readings": [
+      "cloudsql.googleapis.com/database/cpu/utilization"
+     ]
+    },
+    {
+     "kind": "percentAtOrAbove",
+     "args": [
+      {
+       "key": "cloudsql.googleapis.com/database/memory/utilization",
+       "reason": "Memory {{percent}} used",
+       "warnAt": 95,
+       "scale": 100
+      }
+     ],
+     "readings": [
+      "cloudsql.googleapis.com/database/memory/utilization"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "gcp",
+   "type": "gce_instance",
+   "readingKeys": [
+    "agent.googleapis.com/disk/percent_used",
+    "agent.googleapis.com/memory/percent_used",
+    "compute.googleapis.com/instance/cpu/utilization",
+    "compute.googleapis.com/instance/network/received_bytes_count",
+    "compute.googleapis.com/instance/network/sent_bytes_count"
+   ],
+   "rules": [
+    {
+     "kind": "percentAtOrAbove",
+     "args": [
+      {
+       "key": "agent.googleapis.com/memory/percent_used",
+       "reason": "Memory {{percent}} used",
+       "warnAt": 95
+      }
+     ],
+     "readings": [
+      "agent.googleapis.com/memory/percent_used"
+     ]
+    },
+    {
+     "kind": "percentAtOrAbove",
+     "args": [
+      {
+       "key": "agent.googleapis.com/disk/percent_used",
+       "reason": "{{percent}} full",
+       "warnAt": 90,
+       "criticalAt": 95
+      }
+     ],
+     "readings": [
+      "agent.googleapis.com/disk/percent_used"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "gcp",
+   "type": "gcs_bucket",
+   "readingKeys": [
+    "storage.googleapis.com/api/request_count",
+    "storage.googleapis.com/storage/total_bytes"
+   ]
+  },
+  {
+   "provider": "gcp",
+   "type": "https_lb_rule",
+   "readingKeys": [
+    "loadbalancing.googleapis.com/https/request_count",
+    "loadbalancing.googleapis.com/https/total_latencies"
+   ]
+  },
+  {
+   "provider": "gcp",
+   "type": "pubsub_subscription",
+   "readingKeys": [
+    "pubsub.googleapis.com/subscription/num_undelivered_messages",
+    "pubsub.googleapis.com/subscription/oldest_unacked_message_age"
+   ],
+   "rules": [
+    {
+     "kind": "backlogAge",
+     "args": [
+      {
+       "key": "pubsub.googleapis.com/subscription/oldest_unacked_message_age",
+       "reason": {
+        "hours": {
+         "one": "Oldest message waiting {{count}} hour",
+         "other": "Oldest message waiting {{count}} hours"
+        },
+        "days": {
+         "one": "Oldest message waiting {{count}} day",
+         "other": "Oldest message waiting {{count}} days"
+        }
+       },
+       "secondsPerUnit": 1
+      }
+     ],
+     "readings": [
+      "pubsub.googleapis.com/subscription/oldest_unacked_message_age"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "gcp",
+   "type": "pubsub_topic",
+   "readingKeys": [
+    "pubsub.googleapis.com/topic/message_sizes_count"
+   ]
+  },
+  {
+   "provider": "gcp",
+   "type": "redis_instance",
+   "readingKeys": [
+    "redis.googleapis.com/clients/connected",
+    "redis.googleapis.com/stats/memory/usage_ratio"
+   ],
+   "rules": [
+    {
+     "kind": "percentAtOrAbove",
+     "args": [
+      {
+       "key": "redis.googleapis.com/stats/memory/usage_ratio",
+       "reason": "Memory {{percent}} used",
+       "warnAt": 95,
+       "scale": 100
+      }
+     ],
+     "readings": [
+      "redis.googleapis.com/stats/memory/usage_ratio"
+     ]
+    }
+   ]
+  },
+  {
+   "provider": "gcp",
+   "type": "spanner_instance",
+   "readingKeys": [
+    "spanner.googleapis.com/instance/cpu/utilization"
+   ],
+   "rules": [
+    {
+     "kind": "percentAtOrAbove",
+     "args": [
+      {
+       "key": "spanner.googleapis.com/instance/cpu/utilization",
+       "reason": "CPU at {{percent}}",
+       "warnAt": 90,
+       "scale": 100
+      }
+     ],
+     "readings": [
+      "spanner.googleapis.com/instance/cpu/utilization"
+     ]
+    }
+   ]
+  }
+ ]
+}

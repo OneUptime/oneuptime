@@ -13,16 +13,24 @@
 //!
 //! A setup action waits for the person's approval in every permission mode, Auto-run included,
 //! and the actions one answer asks for run in their plan's order ([`SetupAction::plan_order`]).
+//!
+//! Ask AI's other actions ([`ACTIONS`]) are made the same way, but are no setup action
+//! ([`SetupAction::is_setup_action`]): the conversation's permission mode decides whether one
+//! waits for the person's approval or runs at once, as Node's ordinary mutations did -
+//! `create_workflow` ([`workflow`]).
 
 pub mod monitor;
 pub mod monitor_records;
+pub mod plan_limits;
 pub mod reads;
+pub mod runner;
 pub mod service_monitor;
 pub mod service_recommendations;
 pub mod slo;
 pub mod status_page;
 pub mod website;
 pub mod words;
+pub mod workflow;
 
 use std::sync::Arc;
 
@@ -63,6 +71,8 @@ pub struct SetupActionContext {
     pub products: Option<ServerProducts>,
     /// Where the server is reached (`<protocol>://<host>`), for the link of what it publishes.
     pub public_origin: Option<String>,
+    /// What the project's plan holds a setup to before its card is shown.
+    pub plan_limits: plan_limits::PlanLimits,
 }
 
 impl std::fmt::Debug for SetupActionContext {
@@ -237,6 +247,13 @@ pub trait SetupAction: Send + Sync + std::fmt::Debug {
     fn products(&self) -> &'static [ou_db_pg::server_products::ProductKey];
     /// Where it runs in its plan once approved, lowest first (`SETUP_PLAN_ORDER`).
     fn plan_order(&self) -> u32;
+    /// Whether it is one of the setup actions (`ObservabilityTool.setupAction`): it asks for
+    /// the person's approval in every permission mode, Auto-run included, takes from the model
+    /// only what its schema takes, and is part of its answer's plan. An action that is not
+    /// one asks only in Ask for approval, and runs at once in Auto-run.
+    fn is_setup_action(&self) -> bool {
+        true
+    }
     /// Its card's title, from its arguments (`buildActionTitle`).
     fn title(&self, args: &Map<String, Value>) -> Sentence;
     /// The arguments it runs with and what its card says (`prepareMutation`). Reads only, as
@@ -266,21 +283,25 @@ pub trait SetupAction: Send + Sync + std::fmt::Debug {
     }
 }
 
-/// The setup actions this server runs, in the toolbox's order.
-pub static SETUP_ACTIONS: [&dyn SetupAction; 5] = [
+/// The actions Ask AI makes on this server, in the toolbox's order: the setup actions, then
+/// `create_workflow`.
+pub static ACTIONS: [&dyn SetupAction; 6] = [
     &website::SetUpWebsiteMonitoring,
     &monitor::SetUpMonitor,
     &service_monitor::SetUpServiceMonitor,
     &slo::SetUpSlo,
     &status_page::PublishStatusPage,
+    &workflow::CreateWorkflow,
 ];
 
-/// The setup action of this name.
+/// The action of this name.
+pub fn action(name: &str) -> Option<&'static dyn SetupAction> {
+    ACTIONS.iter().copied().find(|action| action.name() == name)
+}
+
+/// The setup action of this name (`AIToolbox.isSetupAction`).
 pub fn setup_action(name: &str) -> Option<&'static dyn SetupAction> {
-    SETUP_ACTIONS
-        .iter()
-        .copied()
-        .find(|action| action.name() == name)
+    action(name).filter(|action| action.is_setup_action())
 }
 
 /// The order a turn's approved calls run in (`orderForRun`): as asked, except setup actions,
@@ -340,7 +361,7 @@ fn is_granted_any(held: &HeldPermissions, group: &[&str]) -> bool {
 
 /// Whether the person holds one of the group, and no block on any of it (`holdsAnyOf` with
 /// `labelledBlocksRefuse`).
-fn holds_any_of(held: &HeldPermissions, group: &[&str]) -> bool {
+pub(crate) fn holds_any_of(held: &HeldPermissions, group: &[&str]) -> bool {
     !is_blocked_from_any(held, group) && is_granted_any(held, group)
 }
 

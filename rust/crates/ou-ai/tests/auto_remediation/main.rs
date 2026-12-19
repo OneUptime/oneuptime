@@ -7,6 +7,8 @@
 mod approval;
 mod autonomy;
 mod commands;
+mod mcp_round;
+mod plan;
 mod queue;
 mod service;
 mod signals;

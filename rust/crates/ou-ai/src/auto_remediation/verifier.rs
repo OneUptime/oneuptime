@@ -36,7 +36,9 @@ use super::command_rollback::{interrupted, undo_commands};
 use super::feed::{say, FixNote};
 use super::git_ops::RevertWatch;
 use super::git_ops_inspector::put_back_now;
+use super::mcp_compensation::RollbackOutcome;
 use super::mcp_plan::{McpCallPlan, McpCallStatus};
+use super::mcp_rollback::undo_mcp_changes;
 use super::runbook_rollback::{roll_back_runbook, ForwardRun};
 use super::stored_plan::change;
 use super::suggestion::{
@@ -863,11 +865,60 @@ async fn undo(
         SuggestionType::CommandPlan => undo_commands(services, suggestion)
             .await
             .and_then(|undone| undone.status.map(|_| undone.summary)),
-        SuggestionType::McpToolCalls => None,
+        // Its changes are undone by the undo tools its servers name; the note no longer says
+        // that nothing was undone. Once the undo settled, OneUptime AI tries again through the
+        // servers, proposing what it finds (`rollBackMcpAndFollowUp`,
+        // `triggerCompensatingFollowUp`).
+        SuggestionType::McpToolCalls => {
+            let Some(undone) = undo_mcp_changes(services, suggestion).await else {
+                return;
+            };
+            if undone.outcome == RollbackOutcome::AlreadyAttempted {
+                return;
+            }
+            if undone.outcome != RollbackOutcome::NoRollbackConfigured {
+                let note = without_nothing_was_undone(&outcome.note);
+                add_to_note(&services.pool, suggestion, &note, &undone.summary).await;
+            }
+            crate::fix_rules::start_follow_up_mcp_fix(
+                &services.pool,
+                suggestion.project_id,
+                suggestion.auto_remediation_rule_id,
+                suggestion.incident_id,
+                suggestion.alert_id,
+            )
+            .await;
+            return;
+        }
     };
     if let Some(undone) = undone {
         add_to_note(&services.pool, suggestion, &outcome.note, &undone).await;
     }
+}
+
+/// A note without the "Nothing was undone" it ended with, for one whose undo ran
+/// (`stripNothingWasUndoneSuffix`: `/\s*Nothing was undone(?:: review the changes that were
+/// made)?\.?\s*$/i`).
+fn without_nothing_was_undone(note: &str) -> String {
+    let trimmed = note.trim_end_matches(crate::llm::is_js_white_space);
+    for ending in [
+        "nothing was undone: review the changes that were made.",
+        "nothing was undone: review the changes that were made",
+        "nothing was undone.",
+        "nothing was undone",
+    ] {
+        let Some(start) = trimmed.len().checked_sub(ending.len()) else {
+            continue;
+        };
+        if trimmed.is_char_boundary(start) && trimmed[start..].eq_ignore_ascii_case(ending) {
+            return trimmed[..start]
+                .trim_matches(crate::llm::is_js_white_space)
+                .to_string();
+        }
+    }
+    trimmed
+        .trim_matches(crate::llm::is_js_white_space)
+        .to_string()
 }
 
 /// Keeps `note`, and what undoing the fix came to after it, as what its verification found.
@@ -887,6 +938,27 @@ async fn add_to_note(pool: &PgPool, suggestion: &Suggestion, note: &str, undone:
             suggestion_id = %suggestion.id,
             %error,
             "what undoing a fix came to was not kept in its note"
+        );
+    }
+}
+
+#[cfg(test)]
+mod note_tests {
+    use super::without_nothing_was_undone;
+
+    #[test]
+    fn a_note_whose_undo_ran_no_longer_says_nothing_was_undone() {
+        assert_eq!(
+            without_nothing_was_undone("The fix through MCP servers did not complete — a change failed. Nothing was undone: review the changes that were made."),
+            "The fix through MCP servers did not complete — a change failed."
+        );
+        assert_eq!(
+            without_nothing_was_undone("It was made. nothing was undone.  "),
+            "It was made."
+        );
+        assert_eq!(
+            without_nothing_was_undone("Kept as it is."),
+            "Kept as it is."
         );
     }
 }

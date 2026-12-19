@@ -8,6 +8,11 @@
 //! (`NoneApplicable`).
 //!
 //! One module per Node file, named after it:
+//! - [`plan_runner`]: the run that picks a fix's runbook, proposes it or starts it, or says none
+//!   applies (`RemediationPlanRunner.executePlan`), on [`fix_run`] (`AIInvestigationEngine`),
+//!   reading for the fix's readers ([`read_audience`]: `RemediationReadAudience`), with how each
+//!   runbook went before ([`track_record`]: `RemediationTrackRecordReader`) and the tool a round
+//!   says why it ends without a fix with ([`round_run`]: `RemediationRoundRun`).
 //! - [`stranded`]: a fix whose run ended without settling it is settled, saying why
 //!   (`AutoRemediation:SettleStrandedSuggestions`,
 //!   `RemediationPlanRunner.settleStrandedPlanningSuggestions`).
@@ -22,6 +27,12 @@
 //!   [`command_rollback`]: each undone when they did not help; [`agent_job`], [`command_access`]
 //!   and [`stored_plan`]: handed to the agent of their cluster or resource, where that still
 //!   lets OneUptime AI change it, and recorded as they go (`CommandPlanExecutor`).
+//! - [`mcp_fix_runner`]: a fix through the project's MCP servers, worked out by an AI run that
+//!   records each change for approval or makes it (`McpRemediationRunner.executeRun`).
+//! - [`mcp_changes`]: the changes through MCP servers a person approved, made one after the
+//!   other (`McpRemediationRunner.executeApprovedCalls`); [`mcp_rollback`]: each undone by the
+//!   undo tool its server names when they did not help (`executeCompensatingRollback`), as
+//!   [`mcp_compensation`] binds it (`CompensatingAction`).
 //! - [`git_ops_inspector`], [`git_ops_owner`] and [`revert_watch`]: who declares the object a
 //!   kubectl command changes, and whether the change still stands (`GitOpsInspector`,
 //!   `GitOpsOwnership`, `KubectlRevertWatch`).
@@ -43,6 +54,7 @@ use ou_db_pg::workspace_messaging::WorkspaceMessaging;
 use ou_db_pg::PgService;
 use sqlx::PgPool;
 
+use crate::external_mcp::toolkit::ExternalMcpAccess;
 use crate::toolbox::ClickHouseQueryClient;
 
 /// An enum stored by name, as Node's string enums are: `as_str` is the name, `from_value` the
@@ -89,13 +101,21 @@ pub mod command_access;
 pub mod command_plan;
 pub mod command_rollback;
 pub mod feed;
+pub(crate) mod fix_run;
 pub mod git_ops;
 pub mod git_ops_inspector;
 pub mod git_ops_owner;
+pub mod mcp_changes;
+pub mod mcp_compensation;
+pub mod mcp_fix_runner;
 pub mod mcp_plan;
+pub mod mcp_rollback;
+pub mod plan_runner;
+pub mod read_audience;
 pub mod resource_type;
 pub mod revert_watch;
 pub mod round_name;
+pub mod round_run;
 pub mod runbook_rollback;
 pub mod runbook_start;
 mod stored_plan;
@@ -105,6 +125,7 @@ pub mod suggestion;
 pub mod telemetry_baseline;
 pub mod telemetry_recovery;
 pub mod telemetry_signals;
+pub mod track_record;
 pub mod verifier;
 
 /// What OneUptime goes by when the installation set no name of its own.
@@ -126,6 +147,9 @@ pub struct RemediationServices {
     pub clickhouse: Option<Arc<dyn ClickHouseQueryClient>>,
     /// The products the server has on; none where they all are.
     pub server_products: Option<ServerProducts>,
+    /// What the projects' MCP servers are reached with: a fix of changes through them is made,
+    /// and undone, through it. Without it, none is made or undone.
+    pub external_mcp: Option<ExternalMcpAccess>,
 }
 
 impl std::fmt::Debug for RemediationServices {
@@ -147,7 +171,15 @@ impl RemediationServices {
             product_name: DEFAULT_PRODUCT_NAME.to_string(),
             clickhouse: None,
             server_products: None,
+            external_mcp: None,
         }
+    }
+
+    /// The same, reaching the projects' MCP servers with `external_mcp`.
+    #[must_use]
+    pub fn with_external_mcp(mut self, external_mcp: Option<ExternalMcpAccess>) -> Self {
+        self.external_mcp = external_mcp;
+        self
     }
 
     /// The same, reading telemetry from `clickhouse`.

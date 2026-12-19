@@ -403,9 +403,11 @@ async fn a_rule_says_that_its_runbook_could_not_be_started() -> TestResult {
     .bind(world.incident_id)
     .fetch_one(&world.pool)
     .await?;
-    // Under the names the Dashboard reads: it leaves out what it does not know.
-    assert_eq!(decision[0]["lane"], json!("Rule"));
-    assert_eq!(decision[0]["reason"], json!("RuleRunbookNotStarted"));
+    // Under the names the Dashboard reads: it leaves out what it does not know. A rule that runs
+    // its runbooks every time lets no OneUptime AI fix the incident, which it says first.
+    assert_eq!(decision[0]["reason"], json!("NoAiFixRuleMatched"));
+    assert_eq!(decision[1]["lane"], json!("Rule"));
+    assert_eq!(decision[1]["reason"], json!("RuleRunbookNotStarted"));
     Ok(())
 }
 
@@ -693,5 +695,82 @@ async fn a_persons_reads_of_a_round_and_presses_of_try_again_are_counted() -> Te
         assert!(retry_after.is_some());
     }
     assert_eq!(runs(&world).await?, before);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn approving_a_fix_through_mcp_servers_queues_its_changes_while_its_servers_are_on(
+) -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let server: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "ExternalMcpServer" (version, "projectId", name, url, "isEnabled")
+           VALUES (1, $1, 'kagent', 'https://mcp.example.com/mcp', TRUE) RETURNING "_id""#,
+    )
+    .bind(world.project_id)
+    .fetch_one(&world.pool)
+    .await?;
+    let plan = json!({"calls": [
+        {"sequence": 1, "serverId": server.to_string(), "serverNameSnapshot": "kagent",
+         "toolName": "restart_deployment", "arguments": {"name": "web"}, "status": "Proposed"},
+    ]});
+    let fix: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "AutoRemediationSuggestion" (version, "projectId", "incidentId", status,
+               "executionMode", "suggestionType", "ruleNameSnapshot", "mcpToolCallPlan")
+           VALUES (1, $1, $2, 'Suggested', 'Suggest', 'McpToolCalls', 'Fix checkout', $3)
+           RETURNING "_id""#,
+    )
+    .bind(world.project_id)
+    .bind(world.incident_id)
+    .bind(&plan)
+    .fetch_one(&world.pool)
+    .await?;
+    let approve = || {
+        approve_and_execute_suggestion_pg(
+            &world.pool,
+            world.project_id,
+            fix,
+            Approver::NotSignedIn(None),
+            None,
+            None,
+            "Dashboard",
+        )
+    };
+
+    // A server it uses was turned off since it was proposed: nothing is approved.
+    sqlx::query(r#"UPDATE "ExternalMcpServer" SET "isEnabled" = FALSE WHERE "_id" = $1"#)
+        .bind(server)
+        .execute(&world.pool)
+        .await?;
+    let refused = approve().await.err().ok_or("it is refused")?;
+    assert_eq!(
+        refused,
+        (
+            StatusCode::BAD_REQUEST,
+            "The MCP server \"kagent\" this fix uses was turned off or removed, so the fix cannot be made. Turn the server on again under Project Settings → AI → External MCP Servers, or dismiss the suggestion.".to_string()
+        )
+    );
+    assert_eq!(world.fix(fix).await?["status"], json!("Suggested"));
+
+    // On again: approved, watched from now, and its changes are on the workers' queue.
+    sqlx::query(r#"UPDATE "ExternalMcpServer" SET "isEnabled" = TRUE WHERE "_id" = $1"#)
+        .bind(server)
+        .execute(&world.pool)
+        .await?;
+    let approved = approve().await.map_err(|(_, why)| why)?;
+    assert_eq!(approved.status, "Approved");
+    let fix_row = world.fix(fix).await?;
+    assert_eq!(fix_row["status"], json!("Approved"));
+    assert_eq!(fix_row["verificationStatus"], json!("Pending"));
+    let queued: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "ou_jobs" WHERE queue = 'Worker'
+            AND payload->>'jobName' = 'AutoRemediation:RunApprovedPlan'
+            AND payload->'data'->>'suggestionId' = $1"#,
+    )
+    .bind(fix.to_string())
+    .fetch_one(&world.pool)
+    .await?;
+    assert_eq!(queued, 1);
+    assert!(world.incident_feed().await?.iter().any(|entry| entry.markdown
+        == "⚡ Approved the **fix through MCP servers** (1 change). The changes are being made; verification will watch the monitors for recovery."));
     Ok(())
 }

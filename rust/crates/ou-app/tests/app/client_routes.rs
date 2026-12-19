@@ -64,11 +64,6 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     // #14464: the Code product.
     ("POST", "/api/code-task/review-again/{}", "#14464"),
     ("POST", "/api/code-task/review-pull-request/{}", "#14464"),
-    // #14466: Test connection of the AI provider accounts and company AI tools whose connector
-    // is not ported yet.
-    ("POST", "/api/llm-observability-connection/test", "#14466"),
-    // #15135: Fix with AI on a finding of a telemetry product's AI section.
-    ("POST", "/api/telemetry-ai/fix", "#15135"),
     // #14511: the Security product's routes that refuse (ou_app::not_ported).
     ("POST", "/api/detection-rule/draft-with-ai", "#14511"),
     ("POST", "/api/detection-rule/retrohunt", "#14511"),
@@ -140,7 +135,6 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/data-security/audit-evidence/edit", "#14516"),
     ("POST", "/api/data-security/compliance", "#14516"),
     ("POST", "/api/data-security/issue-groups", "#14516"),
-    ("POST", "/api/data-security/record-of-processing", "#14516"),
     ("POST", "/api/data-security/resource-compliance", "#14516"),
     ("POST", "/api/data-security/resource-scope", "#14516"),
     ("POST", "/api/data-store-finding/{}/drop-metric", "#14516"),
@@ -152,7 +146,6 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/data-store/{}/impact-assessment", "#14516"),
     ("POST", "/api/data-store/{}/impact-assessment/draft", "#14516"),
     ("POST", "/api/data-store/{}/impact-assessment/edit", "#14516"),
-    ("POST", "/api/data-store/{}/record-field", "#14516"),
     ("POST", "/api/data-store/{}/respond", "#14516"),
     ("POST", "/api/data-store/{}/response-actions", "#14516"),
     ("POST", "/api/security-case/{}/exposure-assessment", "#14516"),

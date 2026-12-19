@@ -156,3 +156,50 @@ fn the_callers_stack_does_not_limit_the_script() -> Result<(), Box<dyn std::erro
     );
     Ok(())
 }
+
+/// A bridge that hands each request to another process, as a global Runner's JavaScript step's
+/// does: it opens no socket here.
+#[derive(Debug)]
+struct ElsewhereBridge;
+
+#[async_trait]
+impl HttpBridge for ElsewhereBridge {
+    async fn execute(
+        &self,
+        request: HttpBridgeRequest,
+    ) -> Result<HttpBridgeResponse, SandboxError> {
+        Ok(HttpBridgeResponse {
+            status: 200,
+            status_text: "OK".to_string(),
+            headers: Vec::new(),
+            body: format!("made elsewhere: {}", request.url).into_bytes(),
+            body_failure: None,
+        })
+    }
+
+    fn opens_sockets(&self) -> bool {
+        false
+    }
+}
+
+/// A script whose bridge opens no socket runs on a runtime with a clock and no I/O driver (whose
+/// start opens a socket pair, which a step's no-network filter refuses): its timers and its HTTP
+/// work as anywhere else.
+#[tokio::test]
+async fn a_script_whose_requests_are_made_elsewhere_runs_with_timers_and_http() {
+    let result = SandboxRunner::new()
+        .run_code(
+            "await sleep(20); const answer = await axios.get('https://example.com/a'); return answer.data;",
+            SandboxOptions {
+                http_bridge: Some(Arc::new(ElsewhereBridge)),
+                ..SandboxOptions::default()
+            },
+        )
+        .await;
+    assert_eq!(result.script_error, None);
+    assert_eq!(
+        result.return_value,
+        json!("made elsewhere: https://example.com/a")
+    );
+    assert!(ou_sandbox::PinnedHttpBridge::new(Default::default()).opens_sockets());
+}

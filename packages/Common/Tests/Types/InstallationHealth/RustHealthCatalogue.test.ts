@@ -54,6 +54,13 @@ import InstallationHealthUtil, {
   INSTALLATION_HEALTH_LIVE_UPDATES_CONNECTIONS,
   INSTALLATION_HEALTH_REALTIME_CONNECTION_ERRORS_WORDS,
   INSTALLATION_HEALTH_ADDRESS_MISMATCH_FIX,
+  INSTALLATION_HEALTH_COMPOSE_PROBE_FIX,
+  INSTALLATION_HEALTH_COMPOSE_PROBE_FIX_ON,
+  INSTALLATION_HEALTH_PROBE_BEHIND_BY_WORDS,
+  INSTALLATION_HEALTH_PROBE_WORK_REFUSED_FIX,
+  INSTALLATION_HEALTH_ABOUT_DEVICES,
+  INSTALLATION_HEALTH_PROBE_DEVICE_POLL_FIX,
+  INSTALLATION_HEALTH_PROBE_DEVICE_POLL_FIX_ON,
 } from "../../../Types/InstallationHealth/InstallationHealth";
 import DatastoreErrorsUtil, {
   INSTALLATION_HEALTH_DATASTORE_ERROR_FIXES,
@@ -145,6 +152,7 @@ import {
 } from "../../../Types/InstallationHealth/PostgresFindings";
 import {
   INSTALLATION_HEALTH_POSTGRES_DISK_FIXES,
+  INSTALLATION_HEALTH_POSTGRES_DISK_FULL_FIX,
   INSTALLATION_HEALTH_POSTGRES_DISK_WORDS,
   INSTALLATION_HEALTH_POSTGRES_IDLE_SLOT_FIX,
 } from "../../../Types/InstallationHealth/PostgresDisk";
@@ -180,6 +188,39 @@ import {
   INSTALLATION_HEALTH_TRUSTED_CA_NO_CERTIFICATES_WORDS,
 } from "../../../Types/InstallationHealth/TrustedCaCertificatesHealth";
 import { GLOBAL_PROBE_LEFT_BEHIND_AFTER_MS } from "../../../Types/Probe/GlobalProbesDisconnected";
+import { ADDRESS_CHECK_FINDING_WORDS } from "../../../Types/InstallationHealth/AddressCheckFindings";
+import {
+  PROXY_FIXES,
+  PROXY_FIXES_ON_QUICKSTART,
+  ProxyFixWords,
+} from "../../../Types/InstallationHealth/ProxyFixes";
+import {
+  DatastoreEndOfLife,
+  DatastoreSupport,
+  END_OF_LIFE_WARNING_MONTHS,
+  SUPPORTED_DATASTORE_VERSIONS,
+} from "../../../Types/Datastore/SupportedVersions";
+import {
+  DATASTORE_VERSION_WORDS,
+  DATASTORE_VERSIONS_GUIDE,
+} from "../../../Types/InstallationHealth/DatastoreVersionHealth";
+import { INSTALLATION_HEALTH_AUDIT_LOG_ENTRIES } from "../../../Types/InstallationHealth/QueueFailedJobsHealth";
+import {
+  GLOBAL_PROBE_RELEASE_FIXES,
+  GLOBAL_PROBE_RELEASE_WORDS,
+} from "../../../Types/InstallationHealth/ComponentVersions";
+import {
+  INSTALLATION_HEALTH_UPGRADE_IN_PROGRESS_WORDS,
+  INSTALLATION_HEALTH_UPGRADE_REFUSED_WORDS,
+  INSTALLATION_HEALTH_UPGRADE_STOPPED_FIX,
+  INSTALLATION_HEALTH_UPGRADE_STUCK_FIX,
+  INSTALLATION_HEALTH_UPGRADE_STUCK_WORDS,
+} from "../../../Types/InstallationHealth/UpgradeHealth";
+import {
+  INSTALLATION_HEALTH_CLICKHOUSE_SCHEMA_ERROR_FIX_ON,
+  INSTALLATION_HEALTH_CLICKHOUSE_SCHEMA_FIX,
+  INSTALLATION_HEALTH_CLICKHOUSE_SCHEMA_WORDS,
+} from "../../../Types/InstallationHealth/MigrationStepsHealth";
 import { PRESET_TITLES } from "../../../Types/Product/ServerProducts";
 import { ServerInstallKind } from "../../../Types/ServerSetup/ServerInstallKind";
 import { describe, expect, test } from "@jest/globals";
@@ -255,6 +296,38 @@ const wordsWithFixes: (
         return [
           [name, said.words],
           [`${name}Fix`, said.fix],
+        ];
+      },
+    ),
+  );
+};
+
+/*
+ * The fix for the proxy in front of OneUptime (ProxyFixes), by
+ * "<kind>.<proxy>", and "<kind>.any" where the address check named no proxy
+ * (address_check_findings.rs).
+ */
+const proxyFixWords: (
+  fixes: Readonly<Partial<Record<string, ProxyFixWords>>>,
+) => Record<string, string> = (
+  fixes: Readonly<Partial<Record<string, ProxyFixWords>>>,
+): Record<string, string> => {
+  return Object.fromEntries(
+    Object.entries(fixes).flatMap(
+      ([kind, words]: [string, ProxyFixWords | undefined]): Array<
+        [string, string]
+      > => {
+        if (!words) {
+          return [];
+        }
+
+        return [
+          [`${kind}.any`, words.any],
+          ...Object.entries(words.byProxy).map(
+            ([proxy, fix]: [string, string | undefined]): [string, string] => {
+              return [`${kind}.${proxy}`, fix || ""];
+            },
+          ),
         ];
       },
     ),
@@ -446,6 +519,8 @@ const catalogue: () => Record<string, unknown> = (): Record<
     ),
     guides: sortedObject([
       ...Object.entries(INSTALLATION_HEALTH_GUIDES),
+      // The upgrade guide's versions OneUptime runs on, which the datastore version findings link to (datastore_versions.rs).
+      ["datastoreSupportedVersions", DATASTORE_VERSIONS_GUIDE],
       // Each Slack and Microsoft Teams app's guide to what to do when it does not work (workspace_apps.rs).
       ...Object.values(WorkspaceApp).map(
         (app: WorkspaceApp): [string, string] => {
@@ -567,6 +642,11 @@ const catalogue: () => Record<string, unknown> = (): Record<
             INSTALLATION_HEALTH_NETWORK_WORDS.dnsWithoutResolvers.fix,
         },
         networkServices: INSTALLATION_HEALTH_NETWORK_SERVICE_TITLES,
+        // What the address check saw that its findings' words do not say (address_check_findings.rs).
+        addressCheck: ADDRESS_CHECK_FINDING_WORDS,
+        // The fix for the proxy in front of OneUptime, by what is wrong and the proxy the check named.
+        proxyFix: proxyFixWords(PROXY_FIXES),
+        proxyFixOnQuickstart: proxyFixWords(PROXY_FIXES_ON_QUICKSTART),
         // The Slack and Microsoft Teams apps (workspace_apps.rs): each problem's words, and each app's title.
         workspaceApp: Object.fromEntries(
           Object.values(WorkspaceAppProblem).map(
@@ -599,8 +679,38 @@ const catalogue: () => Record<string, unknown> = (): Record<
             INSTALLATION_HEALTH_REALTIME_CONNECTION_ERRORS_WORDS.unknownSession
               .fix,
         },
+        // A global probe behind, once how far is known (global_probes_behind.rs).
+        probeBehindBy: INSTALLATION_HEALTH_PROBE_BEHIND_BY_WORDS,
+        // One behind on its network devices that is catching up (global_probes_behind.rs).
+        probeDevicePollFix: {
+          catchingUp: INSTALLATION_HEALTH_PROBE_DEVICE_POLL_FIX.catchingUp,
+        },
+        // A global probe on another release than the server's, or whose replicas differ, and how to update it (global_probe_release.rs).
+        globalProbeRelease: GLOBAL_PROBE_RELEASE_WORDS,
+        globalProbeReleaseFix: GLOBAL_PROBE_RELEASE_FIXES,
+        // A datastore's version past its end of life, and the move off one older than OneUptime runs on (datastore_versions.rs).
+        datastoreVersion: {
+          endOfLifeAfter: DATASTORE_VERSION_WORDS.endOfLife.wordsAfter,
+          unsupportedFix: DATASTORE_VERSION_WORDS.unsupported.fix,
+        },
+        // An upgrade to a newer release that has not finished (upgrade_health.rs): its words and fixes by how it goes.
+        upgradeInProgress: INSTALLATION_HEALTH_UPGRADE_IN_PROGRESS_WORDS,
+        upgradeStuck: INSTALLATION_HEALTH_UPGRADE_STUCK_WORDS,
+        upgradeStuckFix: INSTALLATION_HEALTH_UPGRADE_STUCK_FIX,
+        upgradeStoppedFix: INSTALLATION_HEALTH_UPGRADE_STOPPED_FIX,
+        upgradeRefused: INSTALLATION_HEALTH_UPGRADE_REFUSED_WORDS,
+        // What the latest ClickHouse schema sync could not do (upgrade_health.rs).
+        clickhouseSchema: INSTALLATION_HEALTH_CLICKHOUSE_SCHEMA_WORDS,
+        clickhouseSchemaFix: {
+          dataMigrationsLeft:
+            INSTALLATION_HEALTH_CLICKHOUSE_SCHEMA_FIX.dataMigrationsLeft,
+        },
         postgresDisk: {
           usageWithSlot: INSTALLATION_HEALTH_POSTGRES_DISK_WORDS.usageWithSlot,
+          // A write PostgreSQL refused for its full disk, and PostgreSQL stopped after one (postgres_health.rs).
+          refused: INSTALLATION_HEALTH_POSTGRES_DISK_WORDS.refused,
+          refusedWithSlot: INSTALLATION_HEALTH_POSTGRES_DISK_WORDS.refusedWithSlot,
+          stopped: INSTALLATION_HEALTH_POSTGRES_DISK_WORDS.stopped,
           chartFix: INSTALLATION_HEALTH_POSTGRES_DISK_FIXES.chart,
           cnpgFix: INSTALLATION_HEALTH_POSTGRES_DISK_FIXES.cnpg,
         },
@@ -666,6 +776,8 @@ const catalogue: () => Record<string, unknown> = (): Record<
         clickhouseReadOnlySessionExpired:
           INSTALLATION_HEALTH_CLICKHOUSE_READ_ONLY_SESSION_EXPIRED_WORDS,
         ownChecksCapacity: INSTALLATION_HEALTH_OWN_CHECKS_CAPACITY_WORDS,
+        // A behind global probe's fix while App replicas refuse the probes their work (global_probes_behind.rs).
+        probeWorkRefusedFix: INSTALLATION_HEALTH_PROBE_WORK_REFUSED_FIX,
         globalRunnerSilentWithOthers:
           INSTALLATION_HEALTH_GLOBAL_RUNNER_SILENT_WITH_OTHERS_WORDS,
         telemetryLostQueues: TELEMETRY_LOST_QUEUES_WORDS,
@@ -692,11 +804,59 @@ const catalogue: () => Record<string, unknown> = (): Record<
         "postgresDiskExternal",
         installWords(INSTALLATION_HEALTH_POSTGRES_DISK_FIXES.external),
       ],
+      // PostgreSQL's full disk where the size of its volume is not known (postgres_health.rs).
+      ["postgresDiskFull", installWords(INSTALLATION_HEALTH_POSTGRES_DISK_FULL_FIX)],
       [
         "valkeyNoMemoryLimit",
         installWords({
           both: INSTALLATION_HEALTH_VALKEY_NO_MEMORY_LIMIT.fix,
           byInstallKind: INSTALLATION_HEALTH_VALKEY_NO_MEMORY_LIMIT.fixOn,
+        }),
+      ],
+      // A behind global probe that Docker Compose runs, by its own setting (global_probes_behind.rs).
+      [
+        "composeProbeFix.monitorChecks",
+        installWords({
+          both: INSTALLATION_HEALTH_COMPOSE_PROBE_FIX.monitorChecks,
+          byInstallKind: INSTALLATION_HEALTH_COMPOSE_PROBE_FIX_ON.monitorChecks,
+        }),
+      ],
+      [
+        "composeProbeFix.devicePolls",
+        installWords({
+          both: INSTALLATION_HEALTH_COMPOSE_PROBE_FIX.devicePolls,
+          byInstallKind: INSTALLATION_HEALTH_COMPOSE_PROBE_FIX_ON.devicePolls,
+        }),
+      ],
+      [
+        "composeProbeFix.devicePollsOneCopy",
+        installWords({
+          both: INSTALLATION_HEALTH_COMPOSE_PROBE_FIX.devicePollsOneCopy,
+          byInstallKind:
+            INSTALLATION_HEALTH_COMPOSE_PROBE_FIX_ON.devicePollsOneCopy,
+        }),
+      ],
+      // What a global probe behind on its network devices needs to keep up, on its one copy or more (global_probes_behind.rs).
+      [
+        "probeDevicePollFix.oneCopy",
+        installWords({
+          both: INSTALLATION_HEALTH_PROBE_DEVICE_POLL_FIX.oneCopy,
+          byInstallKind: INSTALLATION_HEALTH_PROBE_DEVICE_POLL_FIX_ON.oneCopy,
+        }),
+      ],
+      [
+        "probeDevicePollFix.copies",
+        installWords({
+          both: INSTALLATION_HEALTH_PROBE_DEVICE_POLL_FIX.copies,
+          byInstallKind: INSTALLATION_HEALTH_PROBE_DEVICE_POLL_FIX_ON.copies,
+        }),
+      ],
+      // A ClickHouse schema sync an error stopped: what runs it again (upgrade_health.rs).
+      [
+        "clickhouseSchemaErrorFix",
+        installWords({
+          both: INSTALLATION_HEALTH_CLICKHOUSE_SCHEMA_FIX.error,
+          byInstallKind: INSTALLATION_HEALTH_CLICKHOUSE_SCHEMA_ERROR_FIX_ON,
         }),
       ],
       [
@@ -845,6 +1005,10 @@ const catalogue: () => Record<string, unknown> = (): Record<
         ),
         // The live updates connections refused, or opened on long-polling (realtime_connections.rs).
         liveUpdatesConnections: INSTALLATION_HEALTH_LIVE_UPDATES_CONNECTIONS,
+        // How many devices a global probe polls a minute, or needs to (global_probes_behind.rs).
+        aboutDevices: INSTALLATION_HEALTH_ABOUT_DEVICES,
+        // The audit log entries ClickHouse did not store, a failed job each at least (health_findings.rs).
+        auditLogEntries: INSTALLATION_HEALTH_AUDIT_LOG_ENTRIES,
         telemetryRefusedLimit: TELEMETRY_REFUSED_LIMIT,
         telemetryRefusedMoreProjects: TELEMETRY_REFUSED_MORE_PROJECTS,
       }).map(
@@ -857,7 +1021,26 @@ const catalogue: () => Record<string, unknown> = (): Record<
       ),
     ),
     presetTitles: sortedObject(Object.entries(PRESET_TITLES)),
+    // The datastore versions OneUptime runs on (datastore_versions.rs, Datastore/SupportedVersions).
+    datastoreVersions: SUPPORTED_DATASTORE_VERSIONS.map(
+      (support: DatastoreSupport): Record<string, unknown> => {
+        return {
+          datastore: support.datastore,
+          precision: support.precision,
+          minimum: support.minimum,
+          newestTested: support.newestTested,
+          recommended: support.recommended,
+          endOfLife: support.endOfLife.map(
+            (entry: DatastoreEndOfLife): { version: string; date: string } => {
+              return { version: entry.version, date: entry.date };
+            },
+          ),
+        };
+      },
+    ),
     limits: {
+      // From this many months before a datastore version's end of life, it is worth moving off.
+      endOfLifeWarningMonths: END_OF_LIFE_WARNING_MONTHS,
       queueBacklog: QUEUE_BACKLOG_LIMIT,
       clickhouseDiskWarnFreePercent: CLICKHOUSE_DISK_WARN_FREE_PERCENT,
       clickhouseDiskFixFreePercent: CLICKHOUSE_DISK_FIX_FREE_PERCENT,

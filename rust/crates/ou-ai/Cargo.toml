@@ -24,6 +24,8 @@ hex.workspace = true
 http.workspace = true
 hyper.workspace = true
 ou-base-api.workspace = true
+# The plan's active monitor limit, as a create of a monitor says it (`setup_actions::plan_limits`).
+ou-billing.workspace = true
 ou-cache.workspace = true
 ou-code-host.workspace = true
 ou-config.workspace = true
@@ -50,6 +52,9 @@ ou-security.workspace = true
 ou-security-connectors.workspace = true
 ou-telemetry.workspace = true
 ou-wire.workspace = true
+# The Workflow Builder's components and checks, which Ask AI builds a workflow from a draft with
+# (`setup_actions::workflow`).
+ou-workflow = { version = "18.8.0", path = "../ou-workflow" }
 parking_lot.workspace = true
 rand.workspace = true
 regex-automata.workspace = true
@@ -83,5 +88,8 @@ ou-runbook.workspace = true
 # Test connection of an AI provider account asks a fake provider (tests only).
 ou-security-connectors = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
+# A read of a company AI tool writes its conversations through a trace ingest whose WAL is kept
+# in a directory of the test's own (tests only).
+tempfile.workspace = true
 tower.workspace = true
 tracing-subscriber.workspace = true

@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use chrono::Utc;
-use ou_db_pg::server_products::ServerProducts;
+use ou_db_pg::server_products::{product_off_message, ProductKey, ServerProducts};
 use ou_db_pg::{DbError, InteractionProps, PgService};
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -47,9 +47,12 @@ use crate::redaction::{RedactionOptions, ToolResultSerializer};
 use crate::run_limits::AiRunLimitsSource;
 use crate::service::{AiLogRequest, AiLogResponse, ProjectLlm};
 use crate::setup_actions::words::CardWords;
+use crate::setup_actions::workflow::{
+    check_workflow_draft_text, find_workflow_components, is_workflow_read, CHECK_WORKFLOW_DRAFT,
+};
 use crate::setup_actions::{
-    arguments_the_schema_takes, check_before_approval, order_for_run, setup_action, PlannedCall,
-    SetupAction, SetupActionContext,
+    action, arguments_the_schema_takes, check_before_approval, order_for_run, setup_action,
+    PlannedCall, SetupAction, SetupActionContext,
 };
 use crate::tokens::{count, AiTokenUsageSum};
 use crate::tool_frame::{fit_to_frame, frame};
@@ -133,6 +136,8 @@ pub struct ActionDeps {
     pub products: Option<ServerProducts>,
     /// Where the server is reached (`<protocol>://<host>`).
     pub public_origin: Option<String>,
+    /// What the project's plan holds a setup to before its card is shown.
+    pub plan_limits: crate::setup_actions::plan_limits::PlanLimits,
 }
 
 impl std::fmt::Debug for ActionDeps {
@@ -328,12 +333,12 @@ impl Turn {
         offered_actions(self.request.permission_mode)
     }
 
-    /// The setup action of this name, when the turn offers it.
+    /// The action of this name, when the turn offers it.
     fn offered_action(&self, name: &str) -> Option<&'static dyn SetupAction> {
         self.offered_actions()
             .iter()
             .any(|offered| offered.name == name)
-            .then(|| setup_action(name))
+            .then(|| action(name))
             .flatten()
     }
 
@@ -353,6 +358,7 @@ impl Turn {
             billing_enabled: deps.billing_enabled,
             products: deps.products.clone(),
             public_origin: deps.public_origin.clone(),
+            plan_limits: deps.plan_limits.clone(),
         })
     }
 }
@@ -507,17 +513,23 @@ impl ObservabilityToolExecutor for TurnTools {
                 .run_action(action, arguments, tool_arguments, started, call_id)
                 .await);
         }
-        let executed = match self
-            .mcp
-            .as_ref()
-            .filter(|_| McpRunToolkit::is_tool(tool_name))
-        {
-            Some(mcp) => Ok(mcp.execute(tool_name, arguments).await),
-            None => {
-                turn.deps
-                    .tools
-                    .execute_observability_tool(project_id, tool_name, arguments)
-                    .await
+        // The reads a workflow's draft is written with are Ask AI's own, read as the person.
+        let is_workflow_read = is_workflow_read(tool_name);
+        let executed = if is_workflow_read {
+            Ok(self.run_workflow_read(tool_name, arguments).await)
+        } else {
+            match self
+                .mcp
+                .as_ref()
+                .filter(|_| McpRunToolkit::is_tool(tool_name))
+            {
+                Some(mcp) => Ok(mcp.execute(tool_name, arguments).await),
+                None => {
+                    turn.deps
+                        .tools
+                        .execute_observability_tool(project_id, tool_name, arguments)
+                        .await
+                }
             }
         };
         let duration_in_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -549,11 +561,19 @@ impl ObservabilityToolExecutor for TurnTools {
         };
 
         // Redacted before it is cut, so a cut never leaves half a secret; what the model is
-        // shown is what the egress line counts.
-        let redacted = ToolResultSerializer::redact_and_omit_embedded_data(
-            &outcome.text,
-            RedactionOptions::default(),
-        );
+        // shown is what the egress line counts. The Builder's own catalog, with the project's
+        // custom field names, holds no secret: an example read as `[redacted-ip]` helps no one.
+        let redacted = if is_workflow_read {
+            crate::redaction::RedactionResult {
+                text: outcome.text.clone(),
+                redaction_count: 0,
+            }
+        } else {
+            ToolResultSerializer::redact_and_omit_embedded_data(
+                &outcome.text,
+                RedactionOptions::default(),
+            )
+        };
         let row_count = outcome.row_count.unwrap_or(0);
         let (citation_id, framed, bytes_sent, is_truncated) = {
             let mut tally = turn.tally.lock();
@@ -616,6 +636,47 @@ impl TurnTools {
         })
         .await;
         Instant::now()
+    }
+
+    /// Runs one of the reads a workflow's draft is written with, as the person
+    /// (`AIToolbox.executeTool`): refused while the server has switched Workflows off, its
+    /// custom fields left out where the turn makes no actions.
+    async fn run_workflow_read(
+        &self,
+        tool_name: &str,
+        arguments: &Map<String, Value>,
+    ) -> ToolExecutionOutcome {
+        let ctx = self.turn.action_context(Vec::new());
+        if let Some(products) = ctx.as_ref().and_then(|ctx| ctx.products.as_ref()) {
+            if let Some(off) = products.first_off(&[ProductKey::Workflows]).await {
+                let message = product_off_message(off);
+                return ToolExecutionOutcome {
+                    success: false,
+                    text: format!("Not done: {message} Do not retry it, and do not offer to set it up another way. Tell the user plainly that it was not done, and who can switch it on."),
+                    row_count: None,
+                    error_message: Some(message),
+                };
+            }
+        }
+        let read = if tool_name == CHECK_WORKFLOW_DRAFT {
+            Ok(check_workflow_draft_text(arguments))
+        } else {
+            find_workflow_components(arguments, ctx.as_ref()).await
+        };
+        match read {
+            Ok(read) => ToolExecutionOutcome {
+                success: true,
+                text: read.text,
+                row_count: Some(read.row_count),
+                error_message: None,
+            },
+            Err(error) => ToolExecutionOutcome {
+                success: false,
+                text: format!("Error executing {tool_name}: {error}. Adjust the arguments and try again, or answer with the data you already have."),
+                row_count: None,
+                error_message: Some(error),
+            },
+        }
     }
 
     /// Runs a call of an action a person approved on its card (`executeToolCall` from
@@ -1192,8 +1253,10 @@ async fn pause(
 
 /// Decides each call of the turn's actions before it runs (Node's `runAgentLoop` mutation
 /// gate): refused in a read-only conversation; prepared - the arguments it runs with written
-/// out, its card's words read as the person - then checked before any card is shown; then,
-/// for a setup action in every mode, left on the answer for the person to approve.
+/// out, its card's words read as the person; then, where it asks for approval - a setup action
+/// in every mode, any other action in Ask for approval - checked before any card is shown and
+/// left on the answer for the person to approve. In Auto-run an action that is no setup action
+/// runs at once, with no card: running it asks the same checks.
 #[derive(Debug)]
 struct TurnActionGate {
     turn: Arc<Turn>,
@@ -1283,10 +1346,27 @@ impl ActionGate for TurnActionGate {
         };
         // A setup action takes from the model only what its schema takes, then what its
         // prepare works out, read as the person: what the person approves is what runs.
-        let prepared = action
-            .prepare(arguments_the_schema_takes(action, &call.arguments), &ctx)
-            .await;
+        let arguments = if action.is_setup_action() {
+            arguments_the_schema_takes(action, &call.arguments)
+        } else {
+            call.arguments.clone()
+        };
+        let prepared = action.prepare(arguments, &ctx).await;
         call.arguments = prepared.arguments;
+        // Asked for approval: every action in Ask for approval, and a setup action in every
+        // mode. Auto-run runs any other at once, recorded as approved just before it runs.
+        let asks_for_approval = action.is_setup_action()
+            || turn.request.permission_mode == PermissionMode::AskForApproval;
+        if !asks_for_approval {
+            turn.tally.lock().tool_actions.upsert(
+                call,
+                false,
+                ActionStatus::Approved,
+                None,
+                &prepared.words,
+            );
+            return ActionVerdict::Run;
+        }
         if let Some(refused) = check_before_approval(action, &call.arguments, &ctx).await {
             let error_message = refused
                 .error_message
@@ -1303,7 +1383,7 @@ impl ActionGate for TurnActionGate {
                 counted: true,
             };
         }
-        // A setup action asks for the person's approval in every mode, Auto-run included.
+        // It waits for the person's approval.
         turn.tally.lock().tool_actions.upsert(
             call,
             true,

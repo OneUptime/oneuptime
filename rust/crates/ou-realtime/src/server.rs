@@ -8,8 +8,8 @@ use crate::access::{
     RealtimeReaderIdentity, RealtimeReaders, RealtimeSessions,
 };
 use crate::bus::{
-    tag_of, ActiveRoomRegistry, BatchKey, ClusterMessage, EngineAnswer, ModelEventBatcher,
-    RealtimeBus,
+    tag_of, waiting_events, ActiveRoomRegistry, BatchKey, ClusterMessage, EngineAnswer,
+    ModelEventBatcher, RealtimeBus,
 };
 use crate::postmortem::{
     InMemoryPostmortemDocumentStore, PostmortemDocumentKnownState, PostmortemDocumentStore,
@@ -44,10 +44,13 @@ use futures::StreamExt as _;
 use ou_admin::realtime_connections::{
     RealtimeConnectionCounts, RealtimeConnectionErrorKind, RealtimeTransport,
 };
+use ou_runtime::app_metrics::realtime::{
+    self as live_updates, count_events, observe_live_updates, EventOutcome, LiveUpdatesNow,
+};
 use parking_lot::Mutex;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -257,6 +260,12 @@ impl ConnectedSocket {
     }
 }
 
+/// Answers a request to follow records with `outcome`, counted (`recordJoin`).
+fn answer_join(sock: &ConnectedSocket, ack_id: Option<u64>, outcome: JoinOutcome) {
+    live_updates::count_join(outcome.as_str());
+    sock.send_ack(ack_id, json!(JoinAnswer { outcome }));
+}
+
 /// A relayed request's wait for its answer, given up however the request ends: answered,
 /// timed out, or left by its client.
 struct PendingRelay<'a> {
@@ -459,7 +468,7 @@ impl RealtimeServer {
         postmortem_timings: PostmortemWriteBackTimings,
     ) -> Arc<Self> {
         let join_access = Arc::new(RealtimeJoinAccess::new(provider.clone(), sessions.clone()));
-        Arc::new(Self {
+        let server = Arc::new(Self {
             provider,
             postmortem_store,
             readers,
@@ -479,7 +488,19 @@ impl RealtimeServer {
             timer_generation: AtomicU64::new(0),
             master_api_key_invalidations: AtomicU64::new(0),
             connection_counts: Mutex::new(None),
-        })
+        });
+        // What it holds, read each time the metrics are sent (`registerRealtimeGauges`): the
+        // server built last, as a process runs one.
+        let observed = Arc::downgrade(&server);
+        observe_live_updates(move || {
+            let server = observed.upgrade()?;
+            Some(LiveUpdatesNow {
+                connections: server.connected_socket_count(),
+                rooms: server.rooms().scope_count(),
+                pending_events: waiting_events(),
+            })
+        });
+        server
     }
 
     /// One connection refused, for `kind` (engine.io's `connection_error`).
@@ -490,8 +511,10 @@ impl RealtimeServer {
         }
     }
 
-    /// One connection taken on `transport`, or its upgrade.
+    /// One connection taken on `transport`, or its upgrade: in the metrics, and in what the
+    /// health page reads.
     fn count_connection(&self, transport: RealtimeTransport) {
+        live_updates::count_connection(transport.as_str());
         let counts = self.connection_counts.lock().clone();
         if let Some(counts) = counts {
             counts.record_connection(transport);
@@ -877,8 +900,16 @@ impl RealtimeServer {
             model_name: model_name.to_string(),
             event_type,
         };
-        for id in model_ids {
+        for (at, id) in model_ids.iter().enumerate() {
             if !self.batcher.enqueue(key.clone(), id.clone()) {
+                // The rest are dropped with it, each counted, as Node drops each past the limit.
+                let rest = u64::try_from(model_ids.len() - at - 1).unwrap_or(u64::MAX);
+                count_events(
+                    &key.model_name,
+                    key.event_type.as_str(),
+                    EventOutcome::Dropped,
+                    rest,
+                );
                 break;
             }
         }
@@ -963,6 +994,8 @@ impl RealtimeServer {
             )
             .await;
 
+        // The changes told to at least one page (`recordEvent`'s `delivered`).
+        let mut delivered: HashSet<&str> = HashSet::new();
         for (sid, subscribed_rooms) in candidate_sockets {
             // A socket hears only while it has a session and is still connected.
             let Some((ident, sock)) = socket_identities.get(&sid).zip(self.get_socket(&sid)) else {
@@ -980,13 +1013,22 @@ impl RealtimeServer {
                 });
                 if subscribed_rooms.contains(&model_room) {
                     sock.emit_event(&model_room, payload.clone());
+                    delivered.insert(mid.as_str());
                 }
                 let rec_room = record_room_id(tenant_id, model_name, mid);
                 if subscribed_rooms.contains(&rec_room) {
                     sock.emit_event(&rec_room, payload);
+                    delivered.insert(mid.as_str());
                 }
             }
         }
+        let delivered = u64::try_from(delivered.len()).unwrap_or(u64::MAX);
+        count_events(
+            model_name,
+            event_type.as_str(),
+            EventOutcome::Delivered,
+            delivered,
+        );
     }
 
     /// Emits `{}` to `{tenantId}-ProjectUsage` locally and across HA replicas.
@@ -1440,21 +1482,11 @@ impl RealtimeServer {
             client_events::LISTEN_TO_MODEL_EVENT => {
                 let Ok(req) = serde_json::from_value::<ListenToModelEventPayload>(payload.clone())
                 else {
-                    sock.send_ack(
-                        ack_id,
-                        json!(JoinAnswer {
-                            outcome: JoinOutcome::InvalidRequest
-                        }),
-                    );
+                    answer_join(sock, ack_id, JoinOutcome::InvalidRequest);
                     return;
                 };
                 let Some(room) = req.target_room_id() else {
-                    sock.send_ack(
-                        ack_id,
-                        json!(JoinAnswer {
-                            outcome: JoinOutcome::InvalidRequest
-                        }),
-                    );
+                    answer_join(sock, ack_id, JoinOutcome::InvalidRequest);
                     return;
                 };
 
@@ -1483,7 +1515,7 @@ impl RealtimeServer {
                     | JoinOutcome::Failed => {}
                 }
 
-                sock.send_ack(ack_id, json!(JoinAnswer { outcome }));
+                answer_join(sock, ack_id, outcome);
             }
 
             client_events::STOP_LISTEN_TO_MODEL_EVENT => {
@@ -1498,21 +1530,11 @@ impl RealtimeServer {
                 let Ok(req) =
                     serde_json::from_value::<ListenToProjectUsagePayload>(payload.clone())
                 else {
-                    sock.send_ack(
-                        ack_id,
-                        json!(JoinAnswer {
-                            outcome: JoinOutcome::InvalidRequest
-                        }),
-                    );
+                    answer_join(sock, ack_id, JoinOutcome::InvalidRequest);
                     return;
                 };
                 let Some(room) = req.target_room_id() else {
-                    sock.send_ack(
-                        ack_id,
-                        json!(JoinAnswer {
-                            outcome: JoinOutcome::InvalidRequest
-                        }),
-                    );
+                    answer_join(sock, ack_id, JoinOutcome::InvalidRequest);
                     return;
                 };
 
@@ -1536,7 +1558,7 @@ impl RealtimeServer {
                     | JoinOutcome::Failed => {}
                 }
 
-                sock.send_ack(ack_id, json!(JoinAnswer { outcome }));
+                answer_join(sock, ack_id, outcome);
             }
 
             client_events::STOP_LISTEN_TO_PROJECT_USAGE => {
@@ -1819,10 +1841,13 @@ async fn handle_get(
 
     match query.transport.as_deref() {
         Some("websocket") => {
+            // A WebSocket request without its Upgrade header - a proxy in front dropped it - is
+            // answered as engine.io answers it (`Server.errors.BAD_REQUEST`): the address check
+            // reads that as the proxy's doing, not OneUptime's (#15383).
             let Ok(upgrade) = ws else {
                 // engine.io's TRANSPORT_HANDSHAKE_ERROR: a proxy dropped the Upgrade header.
                 server.count_refusal(RealtimeConnectionErrorKind::UpgradeNotForwarded);
-                return (StatusCode::BAD_REQUEST, "WebSocket upgrade required").into_response();
+                return engine_io_bad_request().into_response();
             };
             // A long-polling session moves to a WebSocket only on the replica holding it, and
             // only once, one probe at a time: one held elsewhere is not relayed, and its page
@@ -1857,6 +1882,15 @@ async fn handle_get(
             (StatusCode::BAD_REQUEST, "Transport unknown").into_response()
         }
     }
+}
+
+/// engine.io's answer to a request it cannot take: 400, `{"code": 3, "message": "Bad request"}`.
+fn engine_io_bad_request() -> impl IntoResponse {
+    (
+        StatusCode::BAD_REQUEST,
+        [(header::CONTENT_TYPE, "application/json")],
+        json!({ "code": 3, "message": "Bad request" }).to_string(),
+    )
 }
 
 async fn handle_post(

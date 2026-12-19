@@ -620,6 +620,7 @@ mod tests {
             grain: "PT1M".to_string(),
             unit: "Count".to_string(),
             supported_aggregations: Vec::new(),
+            ..SelectedMetric::default()
         }
     }
 

@@ -12,6 +12,7 @@ use crate::ai_context::AiContextActivity;
 use crate::ai_rules::{ai_context_rules, mcp_server_allowance, RuleEntity};
 use crate::ask_ai::history::strip_fabricated_citation_markers;
 use crate::ask_ai::prompt::build_run_system_prompt;
+use crate::auto_remediation::{mcp_fix_runner, plan_runner, RemediationServices};
 use crate::code_fix::fix_from_incident::{auto_enqueue_from_recommended_investigation, FixSubject};
 use crate::code_fix::instrumentation_fix::enqueue_for_inconclusive_investigation;
 use crate::external_mcp::toolkit::{
@@ -293,7 +294,7 @@ pub struct InvestigationToRun {
 
 /// What an attempt stops with once its run is another's (`AI_RUN_ATTEMPT_SUPERSEDED_MESSAGE`):
 /// the stale sweep, a shutdown's hand-back or a cancel moved the run on.
-const ATTEMPT_SUPERSEDED: &str =
+pub(crate) const ATTEMPT_SUPERSEDED: &str =
     "This attempt stopped: the run was handed to another attempt or ended while it was working.";
 
 /// Each attempt of a run numbers its activity in a block of its own, above every row before it
@@ -303,18 +304,18 @@ const ATTEMPT_SEQUENCE_STRIDE: i32 = 1_000_000;
 /// One attempt of a run, as its claim numbered it. Only the attempt that still holds the run
 /// says it is alive, completes it or fails it.
 #[derive(Debug, Clone, Copy, Default)]
-struct Attempt {
+pub(crate) struct Attempt {
     run_id: Uuid,
     /// Which claim of the run it is.
-    number: i32,
+    pub(crate) number: i32,
     /// How many of the claims a server shutting down gave back.
-    handed_back: i32,
+    pub(crate) handed_back: i32,
     /// Where its activity starts.
-    first_event: i32,
+    pub(crate) first_event: i32,
 }
 
 impl Attempt {
-    async fn load(pool: &PgPool, run_id: Uuid) -> Self {
+    pub(crate) async fn load(pool: &PgPool, run_id: Uuid) -> Self {
         let read = async {
             let row = sqlx::query(
                 r#"SELECT COALESCE("attemptCount", 0) AS "number",
@@ -351,7 +352,7 @@ impl Attempt {
     /// Ends the attempt as failed (`failOrRequeue`): the run is queued again for later when a
     /// repeat could fix it, else it is over, and the rules that fix what it investigated go on.
     /// What a repeat cannot fix - the record is gone - `may_not_be_repeated`.
-    async fn fail(
+    pub(crate) async fn fail(
         self,
         pool: &PgPool,
         activity: &RunActivity,
@@ -395,7 +396,7 @@ impl Attempt {
 
     /// Says the run is alive every minute, between its steps too: one slow model call can
     /// outlast the stale sweep.
-    fn keep_alive(self, pool: PgPool) -> tokio::task::JoinHandle<()> {
+    pub(crate) fn keep_alive(self, pool: PgPool) -> tokio::task::JoinHandle<()> {
         tokio::spawn(async move {
             let mut ticker = tokio::time::interval(Duration::from_secs(60));
             ticker.tick().await;
@@ -416,9 +417,9 @@ impl Attempt {
 
 /// Whether the run is no longer this attempt's: the loop asks before each call.
 #[derive(Debug)]
-struct RunTaken {
-    pool: PgPool,
-    attempt: Attempt,
+pub(crate) struct RunTaken {
+    pub(crate) pool: PgPool,
+    pub(crate) attempt: Attempt,
 }
 
 #[async_trait]
@@ -959,12 +960,13 @@ fn executed(
     }
 }
 
-/// Why a run that was to work out a fix ends at once.
-const FIXES_NOT_WORKED_OUT: &str =
+/// Why a run that was to work out a fix ends at once: a round of commands on a cluster, a
+/// resource or a Runner (#14877).
+pub(crate) const FIXES_NOT_WORKED_OUT: &str =
     "OneUptime AI does not work out fixes by itself on this server yet, so nothing was changed.";
 
 /// Ends a claimed run that cannot be run, for good, with why.
-async fn refuse_run(pool: &PgPool, project_id: Uuid, run_id: Uuid, why: &str) -> String {
+pub(crate) async fn refuse_run(pool: &PgPool, project_id: Uuid, run_id: Uuid, why: &str) -> String {
     let attempt = Attempt::load(pool, run_id).await;
     let activity = RunActivity::new(pool.clone(), project_id, run_id, attempt.first_event);
     attempt.fail(pool, &activity, why, true).await;
@@ -987,6 +989,10 @@ pub struct QueuedRunServices {
     /// The model service OneUptime AI's own writes go through: the fix pull request an
     /// investigation queues on its own.
     pub model_service: Option<Arc<PgService>>,
+    /// What a run that works out a fix settles it through: the fix's row, the feed and the
+    /// channels of its incident or alert, the runbook it starts. Without them such a run ends
+    /// at once, saying that fixes are not worked out here.
+    pub remediation: Option<RemediationServices>,
 }
 
 /// Entry point exposed for `ou-workers/src/consumers/ai_investigation.rs`:
@@ -1025,8 +1031,23 @@ pub async fn execute_queued_ai_run(
         let sc: Option<Uuid> = row.try_get("triggeredBySecurityCaseId").ok().flatten();
         let insight: Option<Uuid> = row.try_get("triggeredByAiInsightId").ok().flatten();
         let run_type: Option<String> = row.try_get("runType").ok().flatten();
-        // A run that was to work out a fix is no investigation: it ends saying so, and posts
-        // nothing (#14876).
+        // A run that picks a fix's runbook is the fix's (`RemediationPlanRunner.executePlan`),
+        // routed on its type before the incident or alert it also names.
+        if run_type.as_deref() == Some("RemediationPlan") {
+            if let Some(remediation) = &services.remediation {
+                return plan_runner::execute_plan(services, remediation, rid, pid, pref).await;
+            }
+        }
+        // As is one that works out a fix's changes through MCP servers
+        // (`RemediationExecutionRunner.executeRemediation`).
+        if run_type.as_deref() == Some("RemediationExecution") {
+            if let Some(remediation) = &services.remediation {
+                return mcp_fix_runner::execute_remediation(services, remediation, rid, pid, pref)
+                    .await;
+            }
+        }
+        // A run that was to compose a fix's commands is no investigation: it ends saying so,
+        // and posts nothing (#14877).
         let is_fix = run_type.is_some_and(|run_type| run_type.starts_with("Remediation"));
         let (kind, sid) = if is_fix {
             return Err(refuse_run(pool, pid, rid, FIXES_NOT_WORKED_OUT).await);

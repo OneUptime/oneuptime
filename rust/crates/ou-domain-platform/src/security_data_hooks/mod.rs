@@ -42,11 +42,12 @@
 //! - `SecurityEventDestination`, `SecurityEventConnection`: [`security_event_destination`],
 //!   [`security_event_connection`], the addresses their forms name held to what the server may
 //!   reach ([`egress`]).
-//! - `SecurityUserErasureRequest`, `SecurityBlocklistFeed`, `SecurityBlockCloudWaf`:
-//!   [`security_record_hooks`].
+//! - `SecurityUserErasureRequest`, `SecurityBlocklistFeed`: [`security_record_hooks`].
+//! - `SecurityBlockCloudWaf` (`SecurityBlockCloudWafService`): [`security_block_cloud_waf`].
 //! - `SecurityHunt` (`SecurityHuntService`): [`security_hunt`].
 //! - `ThreatIntelFeed` (`ThreatIntelFeedService`): [`threat_intel_feed`].
 //! - `SecurityWatchlist` (`SecurityWatchlistService`): [`security_watchlist`].
+//! - `SecurityWatchlistItem` (`SecurityWatchlistItemService`): [`security_watchlist_item`].
 //! - `ServiceLevelObjective`, `ServiceLevelObjectiveBurnRateRule`,
 //!   `ServiceLevelObjectiveErrorBudgetPolicyTier`: [`slo_hooks`].
 
@@ -80,6 +81,7 @@ pub mod pull_request_links;
 pub mod rule_criteria;
 pub mod security_automatic_response_policy;
 pub mod security_block;
+pub mod security_block_cloud_waf;
 pub mod security_block_enforcement;
 pub mod security_block_indicator;
 pub mod security_block_rules;
@@ -103,6 +105,7 @@ pub mod security_protected_entity;
 pub mod security_record_hooks;
 pub mod security_telemetry_source;
 pub mod security_watchlist;
+pub mod security_watchlist_item;
 pub mod slo_hooks;
 pub mod threat_intel_feed;
 
@@ -129,6 +132,7 @@ use detection_rule_exception::DetectionRuleExceptionHooks;
 use ou_db_pg::{HookRegistryError, PgHookRegistry};
 use security_automatic_response_policy::SecurityAutomaticResponsePolicyHooks;
 use security_block::SecurityBlockHooks;
+use security_block_cloud_waf::SecurityBlockCloudWafHooks;
 use security_block_enforcement::SecurityBlockEnforcementHooks;
 use security_block_targets::PgBlockTargets;
 use security_case::SecurityCaseHooks;
@@ -142,11 +146,10 @@ use security_event_destination::SecurityEventDestinationHooks;
 use security_hunt::SecurityHuntHooks;
 use security_log_source::SecurityLogSourceHooks;
 use security_protected_entity::SecurityProtectedEntityHooks;
-use security_record_hooks::{
-    SecurityBlockCloudWafHooks, SecurityBlocklistFeedHooks, SecurityUserErasureRequestHooks,
-};
+use security_record_hooks::{SecurityBlocklistFeedHooks, SecurityUserErasureRequestHooks};
 use security_telemetry_source::SecurityTelemetrySourceHooks;
 use security_watchlist::SecurityWatchlistHooks;
+use security_watchlist_item::SecurityWatchlistItemHooks;
 use slo_hooks::{
     SloBurnRateRuleHooks, SloErrorBudgetPolicyTierHooks, SloValidationAndCleanupHooks,
 };
@@ -215,6 +218,10 @@ pub fn register_model_hooks(
     )?;
     registry.register("ThreatIntelFeed", Arc::new(ThreatIntelFeedHooks::default()))?;
     registry.register_additional("SecurityWatchlist", Arc::new(SecurityWatchlistHooks))?;
+    registry.register_additional(
+        "SecurityWatchlistItem",
+        Arc::new(SecurityWatchlistItemHooks),
+    )?;
     registry.register_additional(
         "SecurityCase",
         Arc::new(SecurityCaseHooks::new(deps.clone())),

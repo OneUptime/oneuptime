@@ -57,6 +57,11 @@ pub use http_guards::{
     MAX_MULTIPART_FILES, MAX_MULTIPART_FILE_BYTES, MCP_OAUTH_REQUEST_BODY_BYTES,
     OPAMP_MESSAGE_MAX_BYTES, REPORT_REQUEST_BODY_JSON_VALUES, STATUS_PAGE_FALLBACK_CSP,
 };
+/// The rate limit metrics (`oneuptime.rate_limit.rejected.count`, `.unavailable.count`), for the
+/// limiters that count in a store of their own rather than with [`count_client_request`].
+pub use ou_runtime::app_metrics::access::{
+    count_rate_limit_refusal, count_rate_limit_unavailable, RateLimitGranularity,
+};
 pub use rate_limit::{
     build_rate_limit_response, count_client_request, mcp_oauth_rate_limit_middleware,
     resolve_subscriber_notification_user_key, sanitize_key_segment, seconds_until_window_end,
@@ -68,7 +73,7 @@ pub use rate_limit::{
     OnCallCalendarFeedRateLimit, OnCallCalendarFeedRateLimitConfig,
     OnCallCalendarFeedRateLimitScope, PublicDashboardRateLimit, PublicDashboardRateLimitBucket,
     PublicDashboardRateLimitConfig, PublicDashboardRateLimitScope, RateLimitDecision,
-    RateLimitStore, RateLimitStoreError, SecurityBlocklistFeedRateLimit,
+    RateLimitScopeName, RateLimitStore, RateLimitStoreError, SecurityBlocklistFeedRateLimit,
     SecurityBlocklistFeedRateLimitScope, SubscriberNotificationPreviewRateLimit,
     SubscriberNotificationRateLimitScope, SubscriberNotificationTestSendRateLimit, SystemClock,
     VerificationBucketConfig, VerificationCodeRateLimit, VerificationCodeRateLimitBucket,

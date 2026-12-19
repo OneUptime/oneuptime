@@ -545,7 +545,7 @@ pub fn resolvers_of(conf: &str) -> Vec<String> {
 }
 
 /// The code of an I/O error, as Node names it.
-fn io_code(error: &std::io::Error) -> String {
+pub(crate) fn io_code(error: &std::io::Error) -> String {
     use std::io::ErrorKind;
     match error.kind() {
         ErrorKind::ConnectionRefused => "ECONNREFUSED",
@@ -565,7 +565,7 @@ fn io_code(error: &std::io::Error) -> String {
 }
 
 /// Why a name did not resolve, as Node's `dns.lookup` names it.
-fn lookup_code(error: &std::io::Error) -> String {
+pub(crate) fn lookup_code(error: &std::io::Error) -> String {
     if error.to_string().contains("Temporary failure") {
         "EAI_AGAIN".to_string()
     } else {

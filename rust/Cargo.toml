@@ -41,6 +41,7 @@ members = [
     "crates/ou-workers",
     "crates/ou-monitor",
     "crates/ou-sandbox",
+    "crates/ou-js-step-sandbox",
     "crates/ou-workflow",
     "crates/ou-kubectl-policy",
     "crates/ou-resource-policy",
@@ -55,6 +56,7 @@ members = [
     "crates/ou-log-redaction",
     "crates/ou-data-classifier",
     "crates/ou-notifications",
+    "crates/ou-sip-gateway",
     "crates/ou-ops",
     "crates/ou-domain-core",
     "crates/ou-domain-incidents",
@@ -74,6 +76,7 @@ members = [
     "bins/oneuptime-agent",
     "bins/oneuptime-cli",
     "bins/oneuptime-ingress",
+    "bins/oneuptime-sip-voice-gateway",
 ]
 
 [workspace.package]
@@ -144,6 +147,11 @@ rustls-pki-types = "1"
 # The ingress's sidecar: whether it runs as root (to give a private key to nginx's
 # workers) and whether nginx's master process runs (oneuptime-ingress).
 rustix = { version = "1", features = ["process"] }
+# A global Runner's JavaScript step's no-network filter (ou-js-step-sandbox): a
+# seccomp program set without `unsafe` of our own, and the constants it is
+# written with.
+seccompiler = { version = "0.5", default-features = false }
+libc = "0.2"
 # The system's certificate store, as OpenSSL finds it (`SSL_CERT_FILE`, `SSL_CERT_DIR`).
 rustls-native-certs = "0.8"
 scrypt = "0.11"
@@ -154,6 +162,7 @@ sha2 = "0.10"
 # An IPv6-only socket beside the IPv4 one: what the probe's receivers listen on (ou-probe).
 socket2 = "0.6"
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "chrono", "json"] }
+stringprep = "0.1"
 subtle = "2"
 tempfile = "3"
 thiserror = "2"
@@ -219,11 +228,13 @@ ou-realtime = { version = "18.8.0", path = "crates/ou-realtime" }
 ou-runbook = { version = "18.8.0", path = "crates/ou-runbook" }
 ou-runtime = { version = "18.8.0", path = "crates/ou-runtime" }
 ou-sandbox = { version = "18.8.0", path = "crates/ou-sandbox" }
+ou-js-step-sandbox = { version = "18.8.0", path = "crates/ou-js-step-sandbox" }
 ou-schema-ir = { version = "18.8.0", path = "crates/ou-schema-ir" }
 ou-security = { version = "18.8.0", path = "crates/ou-security" }
 ou-security-connectors = { version = "18.8.0", path = "crates/ou-security-connectors" }
 ou-security-rules = { version = "18.8.0", path = "crates/ou-security-rules" }
 ou-setup = { version = "18.8.0", path = "crates/ou-setup" }
+ou-sip-gateway = { version = "18.8.0", path = "crates/ou-sip-gateway" }
 ou-telemetry = { version = "18.8.0", path = "crates/ou-telemetry" }
 ou-testkit = { version = "18.8.0", path = "crates/ou-testkit" }
 ou-tz = { version = "18.8.0", path = "crates/ou-tz" }

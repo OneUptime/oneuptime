@@ -154,6 +154,7 @@ mod tests {
             project_id: Uuid::from_u128(1),
             now: Utc::now(),
             telemetry: None,
+            cache: None,
         };
         let looks = Arc::new(AtomicUsize::new(0));
         let look = SharedLook::new(Counting {

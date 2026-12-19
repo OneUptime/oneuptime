@@ -173,7 +173,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/data-security/audit-evidence/edit",
             "POST /api/data-security/compliance",
             "POST /api/data-security/issue-groups",
-            "POST /api/data-security/record-of-processing",
             "POST /api/data-security/resource-compliance",
             "POST /api/data-security/resource-scope",
             "POST /api/data-store-finding/:id/drop-metric",
@@ -185,7 +184,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/data-store/:id/impact-assessment",
             "POST /api/data-store/:id/impact-assessment/draft",
             "POST /api/data-store/:id/impact-assessment/edit",
-            "POST /api/data-store/:id/record-field",
             "POST /api/data-store/:id/respond",
             "POST /api/data-store/:id/response-actions",
             "POST /api/security-case/:caseId/exposure-assessment",
@@ -218,13 +216,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/security-trusted-proxies/automatic",
         ],
         issue: 14511,
-    },
-    NotPortedRoute {
-        answer: "Fix with AI on a finding of Metrics is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/telemetry-ai/fix",
-        ],
-        issue: 15135,
     },
     NotPortedRoute {
         answer: "Importing values into a watchlist is not served by this OneUptime server yet.",
@@ -357,13 +348,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 15042,
     },
     NotPortedRoute {
-        answer: "Testing {title} connections is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/llm-observability-connection/test",
-        ],
-        issue: 14466,
-    },
-    NotPortedRoute {
         answer: "Triaging a security case with OneUptime AI is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-case/:caseId/ai-triage/start",
@@ -465,6 +449,13 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::Partial,
         issue: 15134,
         missing: "Refused an AI allowlist entry its AI agent never runs as a change.",
+    },
+    NotPortedHook {
+        table: "SecurityBlockCloudWaf",
+        when: &[When::Create],
+        gap: Gap::Partial,
+        issue: 14524,
+        missing: "Added an Azure WAF or Cloud Armor policy once its cloud said the connection may write it; here such a policy is refused, saying OneUptime could not ask its cloud.",
     },
     NotPortedHook {
         table: "SecurityCasePullRequest",

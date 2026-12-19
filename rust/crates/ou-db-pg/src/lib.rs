@@ -9,6 +9,7 @@ pub mod baseline;
 pub mod create_scope;
 pub mod data_check_health;
 pub mod data_store_kinds;
+pub mod disk_full_writes;
 pub mod encrypted_json;
 pub mod enterprise_features;
 mod file_references;
@@ -35,6 +36,8 @@ pub mod project_references;
 pub mod props;
 pub mod query;
 pub mod rbac;
+pub mod read_audience;
+pub mod read_audience_reader;
 pub mod read_replica;
 pub mod record_privacy;
 pub mod rehash_on_use;
@@ -132,6 +135,10 @@ pub use rbac::{
     RbacQueryResult, RbacUpdateResult, MIN_ROTATED_SCIM_BEARER_TOKEN_LENGTH, PLAN_UNKNOWN_MESSAGE,
     SUBSCRIPTION_UNPAID_MESSAGE,
 };
+pub use read_audience::{AudienceCondition, NarrowedThrough, ReadAudience};
+pub use read_audience_reader::{
+    ReadAudienceOptions, ReadAudienceSubject, ReadNarrowingPermissions, ReadNarrowingRow,
+};
 pub use read_replica::{
     MarkingRealtimeEmitter, ReadReplicaFallbacks, ReadReplicaRouter, ReadReplicaRouting,
     ReadReplicaStats, ReplicaReads, LISTS_FROM_REPLICA_TABLES,
@@ -139,15 +146,16 @@ pub use read_replica::{
 pub use rehash_on_use::RehashOnUse;
 pub use service::{
     can_emit_workflow_for_record, compile_list_lock, compile_list_write, compute_move_in_list,
-    parse_list_changes, AuditEmitter, AuditEvent, CountByGroupExecRequest, CountByGroupResult,
-    CountByGroupRow, CountExecRequest, CountResult, CreateResult, DeleteExecRequest,
-    FindExecRequest, FindResult, InMemoryPgExecutor, InsertExecRequest, ListChange, ListChanges,
-    ListPlace, LockListExecRequest, LockedList, M2mWrite, ModelEventEmitters, MoveInListResult,
-    MovedRow, NoopPgHooks, OneRowOfWrite, PgDriverErrorInfo, PgExecutor, PgHooks, PgRow, PgService,
-    PgServiceConfig, PostgresErrorTranslator, PubSubRealtimeEmitter, RealtimeDeleteDecision,
-    RealtimeEvent, RealtimeEventEmitter, RecordingAuditEmitter, RecordingRealtimeEmitter,
-    RecordingWorkflowEmitter, SignInSettingsClearedAudit, Slug, SqlxPgExecutor, UpdateExecRequest,
-    WorkflowTriggerEmitter, WorkflowTriggerEvent, SLUG_SUFFIX_LENGTH,
+    parse_list_changes, AuditEmitter, AuditEvent, AuditUpdate, CountByGroupExecRequest,
+    CountByGroupResult, CountByGroupRow, CountExecRequest, CountResult, CreateResult,
+    DeleteExecRequest, FindExecRequest, FindResult, InMemoryPgExecutor, InsertExecRequest,
+    ListChange, ListChanges, ListPlace, LockListExecRequest, LockedList, M2mWrite,
+    ModelEventEmitters, MoveInListResult, MovedRow, NoopPgHooks, OneRowOfWrite, PgDriverErrorInfo,
+    PgExecutor, PgHooks, PgRow, PgService, PgServiceConfig, PostgresErrorTranslator,
+    PubSubRealtimeEmitter, RealtimeDeleteDecision, RealtimeEvent, RealtimeEventEmitter,
+    RecordingAuditEmitter, RecordingRealtimeEmitter, RecordingWorkflowEmitter,
+    SignInSettingsClearedAudit, Slug, SqlxPgExecutor, UpdateExecRequest, WorkflowTriggerEmitter,
+    WorkflowTriggerEvent, SLUG_SUFFIX_LENGTH,
 };
 pub use workspace_messaging::{
     NotPortedWorkspaceMessaging, WorkspaceMessaging, WorkspaceMessagingRelay,
