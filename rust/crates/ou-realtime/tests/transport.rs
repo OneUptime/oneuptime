@@ -481,6 +481,7 @@ async fn what_another_replica_sends_reaches_the_pages_here() -> TestResult {
             model_name: "Incident".to_string(),
             event_type: ModelEventType::Create,
             model_ids: vec![record.clone()],
+            readers_before: None,
         },
         ClusterMessage::PostmortemEvent {
             origin: origin.clone(),

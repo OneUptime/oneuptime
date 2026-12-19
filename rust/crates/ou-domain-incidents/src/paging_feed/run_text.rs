@@ -1,0 +1,547 @@
+//! The feed entries of an on-call run itself (Node's `OnCallFeedText.getRunStartedMarkdown`,
+//! `getRunWaitingMarkdown`, `getRunStatusMarkdown` and `getDirectPageStatusMarkdown`): that a
+//! policy started paging, or waits to, and how a run ended - one entry each, written to the
+//! feed of the record the run pages about.
+//!
+//! ```text
+//! On-call policy PolicyX started paging.
+//! Workflow Escalate outages started on-call policy PolicyX.
+//! On-call policy PolicyX is not paging yet. Waiting for working hours. Paging starts Wed 09:00 (UTC).
+//! On-call policy PolicyX started paging early. The alert now matches on-call rule "P1 alerts".
+//! On-call policy PolicyX went through every escalation rule and stopped paging.
+//! On-call policy PolicyX stopped paging because the incident is acknowledged or resolved.
+//! Workflow Escalate outages stopped paging: nobody acknowledged.
+//! On-call policy PolicyX stopped with an error.
+//! ```
+//!
+//! The statuses a run passes through on its way - scheduled, started, executing - are not
+//! news: its start is said once, and every page it sends is an entry of its own
+//! ([`super::text`]).
+
+use super::text::DirectPagePager;
+use super::text::{as_sentence, direct_page_pager, has_markdown, join, m, md, policy, t, trimmed};
+use crate::escalation::{RUN_NOBODY_NOTIFIED_MESSAGE, RUN_WENT_THROUGH_EVERY_RULE_MESSAGE};
+use ou_markdown::MarkdownText;
+
+/// A run's status: it waits to page (`OnCallDutyPolicyStatus.Waiting`).
+pub const RUN_WAITING: &str = "Waiting";
+/// It is about to page.
+pub const RUN_SCHEDULED: &str = "Scheduled";
+/// It started paging.
+pub const RUN_STARTED: &str = "Started";
+/// It is paging.
+pub const RUN_EXECUTING: &str = "Executing";
+/// It ended.
+pub const RUN_COMPLETED: &str = "Execution Completed";
+/// It ended having paged nobody.
+pub const RUN_COMPLETED_NO_ONE_NOTIFIED: &str = "Execution Completed - No One Notified";
+/// It failed.
+pub const RUN_ERROR: &str = "Error";
+
+/// A run that stopped because everybody it paged escalated it
+/// (`ON_CALL_POLICY_RUN_EVERYBODY_PASSED_ON_MESSAGE`).
+pub const RUN_EVERYBODY_PASSED_ON_MESSAGE: &str =
+    "Execution completed: everybody it paged escalated it.";
+/// The same ending as runs wrote it before (`LEGACY_ON_CALL_POLICY_RUN_EVERYBODY_PASSED_ON_MESSAGE`).
+const LEGACY_RUN_EVERYBODY_PASSED_ON_MESSAGE: &str =
+    "Execution completed: everybody it paged passed it on.";
+/// Who can put right a run that paged nobody (`ON_CALL_POLICY_RUN_NOBODY_NOTIFIED_FIX`).
+pub const RUN_NOBODY_NOTIFIED_FIX: &str = "This policy's owners should add responders to its escalation rules, or check who is on call in its schedules.";
+/// A run that paged nobody, as runs wrote it before
+/// (`LEGACY_ON_CALL_POLICY_RUN_NOBODY_NOTIFIED_MESSAGE`).
+const LEGACY_RUN_NOBODY_NOTIFIED_MESSAGE: &str = "Execution completed, but no one was notified. Every escalation rule in this policy reached no one - usually because the on-call schedules it targets had nobody on call.";
+/// How a run that stopped because its record was handled says so
+/// (`ON_CALL_POLICY_RUN_RECORD_HANDLED_MESSAGE_START`): "Execution completed because incident
+/// is acknowledged or resolved."
+pub const RUN_RECORD_HANDLED_MESSAGE_START: &str = "Execution completed because ";
+/// How a run that waited, and whose record was handled first, says so
+/// (`ON_CALL_POLICY_RUN_ENDED_WHILE_WAITING_MESSAGE_START`): "Execution completed without
+/// paging because alert is acknowledged or resolved."
+pub const RUN_ENDED_WHILE_WAITING_MESSAGE_START: &str =
+    "Execution completed without paging because ";
+
+/// "Execution completed because incident is acknowledged or resolved."
+/// (`getOnCallPolicyRunRecordHandledMessage`).
+pub fn run_record_handled_message(noun: &str) -> String {
+    format!("{RUN_RECORD_HANDLED_MESSAGE_START}{noun} is acknowledged or resolved.")
+}
+
+/// "Execution completed because incident is resolved." (`getOnCallPolicyRunRecordResolvedMessage`).
+pub fn run_record_resolved_message(noun: &str) -> String {
+    format!("{RUN_RECORD_HANDLED_MESSAGE_START}{noun} is resolved.")
+}
+
+/// "Execution completed without paging because alert is acknowledged or resolved."
+/// (`getOnCallPolicyRunEndedWhileWaitingMessage`).
+pub fn run_ended_while_waiting_message(noun: &str) -> String {
+    format!("{RUN_ENDED_WHILE_WAITING_MESSAGE_START}{noun} is acknowledged or resolved.")
+}
+
+/// Whether a run ended because everybody it paged escalated it, in either words
+/// (`isOnCallPolicyRunEverybodyPassedOnMessage`).
+fn is_everybody_passed_on(message: &str) -> bool {
+    message == RUN_EVERYBODY_PASSED_ON_MESSAGE || message == LEGACY_RUN_EVERYBODY_PASSED_ON_MESSAGE
+}
+
+/// Whether a run ended having paged nobody at all, in either words
+/// (`isOnCallPolicyRunNobodyNotifiedMessage`).
+fn is_nobody_notified(message: &str) -> bool {
+    message == RUN_NOBODY_NOTIFIED_MESSAGE || message == LEGACY_RUN_NOBODY_NOTIFIED_MESSAGE
+}
+
+/// A run starting (`getRunStartedMarkdown`'s input).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RunStartedFeedTextInput {
+    /// The policy, as a link to it in the Dashboard.
+    pub policy_link: MarkdownText,
+    /// A person started it by hand: the sentence follows their name in the feed.
+    pub is_started_by_someone: bool,
+    /// The workflow whose step started it.
+    pub started_by_workflow_name: Option<String>,
+    /// Why a run that waited started before its moment.
+    pub started_early_reason: Option<String>,
+    /// An observer's page: its people are kept informed.
+    pub is_observer_page: bool,
+}
+
+/// A run that waits to page, as it is created (`getRunWaitingMarkdown`'s input).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RunWaitingFeedTextInput {
+    /// The policy, as a link to it in the Dashboard.
+    pub policy_link: MarkdownText,
+    /// A person started it by hand.
+    pub is_started_by_someone: bool,
+    /// The workflow whose step started it.
+    pub started_by_workflow_name: Option<String>,
+    /// Why it waits and until when: the run's status message.
+    pub waiting_message: Option<String>,
+    /// An observer's page: it will page as observers.
+    pub is_observer_page: bool,
+}
+
+/// Where a policy's run stands (`OnCallRunStatusFeedTextInput`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RunStatusFeedTextInput {
+    /// The run's status, in Node's words.
+    pub status: String,
+    /// The policy, as a link to it in the Dashboard.
+    pub policy_link: MarkdownText,
+    /// What the run says about where it stands: why it ended, the error.
+    pub status_message: Option<String>,
+}
+
+/// Where a direct page stands (`OnCallDirectPageStatusFeedTextInput`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DirectPageStatusFeedTextInput {
+    /// The run's status, in Node's words.
+    pub status: String,
+    /// Who started the page.
+    pub pager: DirectPagePager,
+    /// What the run says about where it stands.
+    pub status_message: Option<String>,
+}
+
+/// " as observers", for an observer's page.
+fn as_observers(is_observer_page: bool) -> MarkdownText {
+    if is_observer_page {
+        md(&[" as observers"], &[])
+    } else {
+        MarkdownText::default()
+    }
+}
+
+/// A run starting (`OnCallFeedText.getRunStartedMarkdown`). Started by hand, the sentence
+/// follows the person's name in the feed ("started on-call policy PolicyX."); by a workflow's
+/// step, it names the workflow; a run that waited and started before its moment says why.
+pub fn run_started_markdown(input: &RunStartedFeedTextInput) -> String {
+    let observers = as_observers(input.is_observer_page);
+    let link = &input.policy_link;
+    if input.is_started_by_someone {
+        return md(
+            &["started on-call policy **", "**", "."],
+            &[m(link), m(&observers)],
+        )
+        .to_string();
+    }
+    let workflow_name = trimmed(input.started_by_workflow_name.as_ref());
+    if !workflow_name.is_empty() {
+        return md(
+            &["Workflow **", "** started on-call policy **", "**", "."],
+            &[t(workflow_name), m(link), m(&observers)],
+        )
+        .to_string();
+    }
+    let reason = trimmed(input.started_early_reason.as_ref());
+    let policy = policy(link, false);
+    if !reason.is_empty() {
+        return join(
+            &[
+                md(
+                    &["", " started paging", " early."],
+                    &[m(&policy), m(&observers)],
+                ),
+                as_sentence(reason),
+            ],
+            " ",
+        )
+        .to_string();
+    }
+    md(&["", " started paging", "."], &[m(&policy), m(&observers)]).to_string()
+}
+
+/// A run that waits to page, as it is created (`OnCallFeedText.getRunWaitingMarkdown`): "On-call
+/// policy PolicyX is not paging yet." and the run's status message, which says why and until
+/// when. Started by a person or a workflow, it reads as a start does, then says it waits.
+pub fn run_waiting_markdown(input: &RunWaitingFeedTextInput) -> String {
+    let observers = as_observers(input.is_observer_page);
+    let link = &input.policy_link;
+    let workflow_name = trimmed(input.started_by_workflow_name.as_ref());
+    let mut sentences = vec![if input.is_started_by_someone {
+        md(
+            &["started on-call policy **", "**", ". It is not paging yet."],
+            &[m(link), m(&observers)],
+        )
+    } else if !workflow_name.is_empty() {
+        md(
+            &[
+                "Workflow **",
+                "** started on-call policy **",
+                "**",
+                ". It is not paging yet.",
+            ],
+            &[t(workflow_name), m(link), m(&observers)],
+        )
+    } else {
+        md(
+            &["", " is not paging", " yet."],
+            &[m(&policy(link, false)), m(&observers)],
+        )
+    }];
+    let message = trimmed(input.waiting_message.as_ref());
+    if !message.is_empty() {
+        sentences.push(as_sentence(message));
+    }
+    join(&sentences, " ").to_string()
+}
+
+/// Whether a run's new status is news for its record's feed (`isRunStatusFeedNews`): how it
+/// ended - it stopped, paged nobody, or failed - never a status it passes through on its way.
+pub fn is_run_status_feed_news(status: Option<&str>) -> bool {
+    status.is_some_and(|status| {
+        !status.is_empty()
+            && ![RUN_WAITING, RUN_SCHEDULED, RUN_STARTED, RUN_EXECUTING].contains(&status)
+    })
+}
+
+/// How a policy's run that ended says so (`getRunStatusSentences`): the fixed words the run was
+/// given as it ended, read back into a sentence; any other message kept after it.
+fn run_status_sentences(input: &RunStatusFeedTextInput) -> Vec<MarkdownText> {
+    let policy = policy(&input.policy_link, false);
+    let message = trimmed(input.status_message.as_ref());
+    let with_message = |first: MarkdownText| {
+        let mut sentences = vec![first];
+        if !message.is_empty() {
+            sentences.push(as_sentence(message));
+        }
+        sentences
+    };
+    let said = |literals: &[&str]| md(literals, &[m(&policy)]);
+    match input.status.as_str() {
+        RUN_WAITING => with_message(said(&["", " is not paging yet."])),
+        RUN_SCHEDULED => vec![said(&["", " is scheduled to start paging."])],
+        RUN_STARTED => vec![said(&["", " started paging."])],
+        RUN_EXECUTING => with_message(said(&["", " is paging."])),
+        RUN_COMPLETED => {
+            if message == RUN_WENT_THROUGH_EVERY_RULE_MESSAGE {
+                return vec![said(&[
+                    "",
+                    " went through every escalation rule and stopped paging.",
+                ])];
+            }
+            // It waited to page, and its record was handled first: it never paged.
+            if let Some(why) = message.strip_prefix(RUN_ENDED_WHILE_WAITING_MESSAGE_START) {
+                return vec![md(
+                    &["", " did not page anyone because the ", ""],
+                    &[m(&policy), m(&as_sentence(why.trim()))],
+                )];
+            }
+            if is_everybody_passed_on(message) {
+                return vec![said(&[
+                    "",
+                    " stopped paging: everybody it paged escalated it, and nobody was left to page.",
+                ])];
+            }
+            if let Some(why) = message.strip_prefix(RUN_RECORD_HANDLED_MESSAGE_START) {
+                return vec![md(
+                    &["", " stopped paging because the ", ""],
+                    &[m(&policy), m(&as_sentence(why.trim()))],
+                )];
+            }
+            with_message(said(&["", " stopped paging."]))
+        }
+        // No level had anybody to page: who can put that right.
+        RUN_COMPLETED_NO_ONE_NOTIFIED => {
+            let first = said(&["", " went through every escalation rule and paged nobody."]);
+            if is_nobody_notified(message) {
+                vec![first, as_sentence(RUN_NOBODY_NOTIFIED_FIX)]
+            } else {
+                with_message(first)
+            }
+        }
+        RUN_ERROR => with_message(said(&["", " stopped with an error."])),
+        other => with_message(md(&["", " is now **", "**."], &[m(&policy), t(other)])),
+    }
+}
+
+/// Where a policy's run stands now (`OnCallFeedText.getRunStatusMarkdown`).
+pub fn run_status_markdown(input: &RunStatusFeedTextInput) -> String {
+    join(&run_status_sentences(input), "\n\n").to_string()
+}
+
+/// How a direct page that ended says so (`getDirectPageStatusSentences`). A page a person
+/// started is "The page from **Simon Lee**"; a workflow's names the workflow.
+fn direct_page_status_sentences(input: &DirectPageStatusFeedTextInput) -> Vec<MarkdownText> {
+    let pager = direct_page_pager(&input.pager, false);
+    let message = trimmed(input.status_message.as_ref());
+    let with_message = |first: MarkdownText| {
+        let mut sentences = vec![first];
+        if !message.is_empty() {
+            sentences.push(as_sentence(message));
+        }
+        sentences
+    };
+    let is_started_by_person = trimmed(input.pager.workflow_name.as_ref()).is_empty()
+        && has_markdown(input.pager.started_by_user.as_ref());
+    let stopped = if is_started_by_person {
+        md(&["The page from ", " stopped"], &[m(&pager)])
+    } else {
+        md(&["", " stopped paging"], &[m(&pager)])
+    };
+    match input.status.as_str() {
+        RUN_SCHEDULED => vec![md(&["", " is about to page."], &[m(&pager)])],
+        RUN_STARTED => vec![md(&["", " started paging."], &[m(&pager)])],
+        RUN_EXECUTING => with_message(md(&["", " is paging."], &[m(&pager)])),
+        RUN_COMPLETED => {
+            // Everybody's notifications went out, and nobody acknowledged.
+            if message == RUN_WENT_THROUGH_EVERY_RULE_MESSAGE {
+                return vec![md(&["", ": nobody acknowledged."], &[m(&stopped)])];
+            }
+            if is_everybody_passed_on(message) {
+                return vec![md(
+                    &[
+                        "",
+                        ": everybody it paged escalated it, and nobody was left to page.",
+                    ],
+                    &[m(&stopped)],
+                )];
+            }
+            if let Some(why) = message.strip_prefix(RUN_RECORD_HANDLED_MESSAGE_START) {
+                return vec![md(
+                    &["", " because the ", ""],
+                    &[m(&stopped), m(&as_sentence(why.trim()))],
+                )];
+            }
+            with_message(md(&["", "."], &[m(&stopped)]))
+        }
+        // Each target's own entry says why it was not paged.
+        RUN_COMPLETED_NO_ONE_NOTIFIED => vec![md(&["", " paged nobody."], &[m(&pager)])],
+        RUN_ERROR => with_message(if is_started_by_person {
+            md(&["The page from ", " stopped with an error."], &[m(&pager)])
+        } else {
+            md(&["", " stopped with an error."], &[m(&pager)])
+        }),
+        other => with_message(md(&["", " is now **", "**."], &[m(&pager), t(other)])),
+    }
+}
+
+/// Where a direct page stands now (`OnCallFeedText.getDirectPageStatusMarkdown`).
+pub fn direct_page_status_markdown(input: &DirectPageStatusFeedTextInput) -> String {
+    join(&direct_page_status_sentences(input), "\n\n").to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_markdown::{FeedMarkdown, MarkdownArg};
+
+    fn link() -> MarkdownText {
+        FeedMarkdown::link(
+            MarkdownArg::Text("Payments"),
+            "https://oneuptime.example.com/dashboard/p/on-call-duty/policies/x",
+        )
+    }
+
+    fn status(status: &str, message: &str) -> String {
+        run_status_markdown(&RunStatusFeedTextInput {
+            status: status.to_string(),
+            policy_link: link(),
+            status_message: Some(message.to_string()),
+        })
+    }
+
+    fn direct(status: &str, pager: DirectPagePager, message: &str) -> String {
+        direct_page_status_markdown(&DirectPageStatusFeedTextInput {
+            status: status.to_string(),
+            pager,
+            status_message: Some(message.to_string()),
+        })
+    }
+
+    #[test]
+    fn a_run_start_is_told_as_node_tells_it() {
+        let policy = link().to_string();
+        let started = |someone: bool, workflow: Option<&str>, early: Option<&str>, obs: bool| {
+            run_started_markdown(&RunStartedFeedTextInput {
+                policy_link: link(),
+                is_started_by_someone: someone,
+                started_by_workflow_name: workflow.map(str::to_string),
+                started_early_reason: early.map(str::to_string),
+                is_observer_page: obs,
+            })
+        };
+        assert_eq!(
+            started(false, None, None, false),
+            format!("On-call policy **{policy}** started paging.")
+        );
+        assert_eq!(
+            started(false, None, None, true),
+            format!("On-call policy **{policy}** started paging as observers.")
+        );
+        assert_eq!(
+            started(true, Some("Escalate"), None, false),
+            format!("started on-call policy **{policy}**.")
+        );
+        assert_eq!(
+            started(false, Some(" Escalate outages "), None, true),
+            format!(
+                "Workflow **Escalate outages** started on-call policy **{policy}** as observers."
+            )
+        );
+        assert_eq!(
+            started(false, None, Some("The alert now matches a rule"), false),
+            format!(
+                "On-call policy **{policy}** started paging early. The alert now matches a rule."
+            )
+        );
+    }
+
+    #[test]
+    fn a_run_wait_is_told_with_its_message() {
+        let policy = link().to_string();
+        let waiting = |someone: bool, workflow: Option<&str>, message: &str| {
+            run_waiting_markdown(&RunWaitingFeedTextInput {
+                policy_link: link(),
+                is_started_by_someone: someone,
+                started_by_workflow_name: workflow.map(str::to_string),
+                waiting_message: Some(message.to_string()),
+                is_observer_page: false,
+            })
+        };
+        assert_eq!(
+            waiting(false, None, "Waiting. Paging starts Wed 09:00 (UTC)."),
+            format!(
+                "On-call policy **{policy}** is not paging yet. Waiting. Paging starts Wed 09:00 (UTC)."
+            )
+        );
+        assert_eq!(
+            waiting(true, None, ""),
+            format!("started on-call policy **{policy}**. It is not paging yet.")
+        );
+        assert_eq!(
+            waiting(false, Some("Page SRE"), "Held"),
+            format!("Workflow **Page SRE** started on-call policy **{policy}**. It is not paging yet. Held.")
+        );
+    }
+
+    #[test]
+    fn only_a_runs_ending_is_news() {
+        for passing in ["Waiting", "Scheduled", "Started", "Executing", ""] {
+            assert!(!is_run_status_feed_news(Some(passing)), "{passing}");
+        }
+        assert!(!is_run_status_feed_news(None));
+        for ending in [RUN_COMPLETED, RUN_COMPLETED_NO_ONE_NOTIFIED, RUN_ERROR] {
+            assert!(is_run_status_feed_news(Some(ending)), "{ending}");
+        }
+    }
+
+    #[test]
+    fn a_policys_run_ending_is_told_in_nodes_words() {
+        let policy = link().to_string();
+        assert_eq!(
+            status(RUN_COMPLETED, RUN_WENT_THROUGH_EVERY_RULE_MESSAGE),
+            format!("On-call policy **{policy}** went through every escalation rule and stopped paging.")
+        );
+        assert_eq!(
+            status(RUN_COMPLETED, &run_record_handled_message("incident")),
+            format!("On-call policy **{policy}** stopped paging because the incident is acknowledged or resolved.")
+        );
+        assert_eq!(
+            status(RUN_COMPLETED, &run_ended_while_waiting_message("alert")),
+            format!("On-call policy **{policy}** did not page anyone because the alert is acknowledged or resolved.")
+        );
+        assert_eq!(
+            status(RUN_COMPLETED, RUN_EVERYBODY_PASSED_ON_MESSAGE),
+            format!("On-call policy **{policy}** stopped paging: everybody it paged escalated it, and nobody was left to page.")
+        );
+        assert_eq!(
+            status(RUN_COMPLETED, "Acknowledged via phone keypad."),
+            format!(
+                "On-call policy **{policy}** stopped paging.\n\nAcknowledged via phone keypad."
+            )
+        );
+        assert_eq!(
+            status(RUN_COMPLETED_NO_ONE_NOTIFIED, RUN_NOBODY_NOTIFIED_MESSAGE),
+            format!("On-call policy **{policy}** went through every escalation rule and paged nobody.\n\n{RUN_NOBODY_NOTIFIED_FIX}")
+        );
+        assert_eq!(
+            status(RUN_ERROR, "Policy Execution timed out"),
+            format!(
+                "On-call policy **{policy}** stopped with an error.\n\nPolicy Execution timed out."
+            )
+        );
+        assert_eq!(
+            status("Paused", ""),
+            format!("On-call policy **{policy}** is now **Paused**.")
+        );
+    }
+
+    #[test]
+    fn a_direct_pages_ending_names_who_started_it() {
+        let workflow = DirectPagePager {
+            workflow_name: Some("Escalate outages".to_string()),
+            started_by_user: None,
+        };
+        let person = DirectPagePager {
+            workflow_name: None,
+            started_by_user: Some(md(&["[Simon Lee](https://x/u)"], &[])),
+        };
+        assert_eq!(
+            direct(
+                RUN_COMPLETED,
+                workflow.clone(),
+                RUN_WENT_THROUGH_EVERY_RULE_MESSAGE
+            ),
+            "Workflow **Escalate outages** stopped paging: nobody acknowledged."
+        );
+        assert_eq!(
+            direct(RUN_COMPLETED, person.clone(), &run_record_handled_message("alert")),
+            "The page from **[Simon Lee](https://x/u)** stopped because the alert is acknowledged or resolved."
+        );
+        assert_eq!(
+            direct(RUN_ERROR, person, "Paging timed out."),
+            "The page from **[Simon Lee](https://x/u)** stopped with an error.\n\nPaging timed out."
+        );
+        assert_eq!(
+            direct(RUN_ERROR, workflow.clone(), ""),
+            "Workflow **Escalate outages** stopped with an error."
+        );
+        assert_eq!(
+            direct(RUN_COMPLETED_NO_ONE_NOTIFIED, workflow, "x"),
+            "Workflow **Escalate outages** paged nobody."
+        );
+        assert_eq!(
+            direct(RUN_COMPLETED, DirectPagePager::default(), "Done"),
+            "OneUptime stopped paging.\n\nDone."
+        );
+    }
+}

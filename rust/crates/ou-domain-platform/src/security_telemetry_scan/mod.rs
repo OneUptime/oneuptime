@@ -14,11 +14,11 @@
 //! filed under one service a kind ("OneUptime Traces").
 //!
 //! Each event an indicator of the project's threat intel feeds names is stamped with it
-//! (`crate::threat_intel::enricher`) before it is stored.
+//! (`crate::threat_intel::enricher`) before it is stored, and a window's traffic with an address
+//! a feed knows is a finding of its own.
 //!
-//! Not here yet: traffic with the addresses threat intel feeds know, following a request into
-//! its trace, naming what a Hash scrub rule hid (the vaults) and what the project's ingestion
-//! budgets refused.
+//! Not here yet: following a request into its trace, naming what a Hash scrub rule hid (the
+//! vaults) and what the project's ingestion budgets refused.
 //! Cloud audit logs are read as a cloud account's logs are collected, not by this scan.
 
 pub mod probes;
@@ -37,10 +37,13 @@ use crate::security_event_rows::{
     TelemetryServiceMetadata,
 };
 use crate::security_sensitive_files::{SensitiveFileScan, SensitiveFileSites};
+use crate::security_threat_intel_lookup::find_active_indicators_by_values;
 use crate::security_trusted_proxies::trusted_proxies_of;
+use crate::threat_intel::enricher::has_indicators_for_project;
 use chrono::{DateTime, Duration, NaiveTime, Utc};
 use futures::stream::{self, StreamExt};
 use ou_db_ch::ClickHouseClient;
+use ou_security::log_parsers::js::js_trim;
 use ou_security::log_parsers::TrustedProxies;
 use ou_security::normalized_event::NormalizedEvent;
 use ou_security::telemetry_signals::audit::{
@@ -48,9 +51,9 @@ use ou_security::telemetry_signals::audit::{
     AuditScanRecord, MassDeleteRow, AUDIT_SECURITY_RESOURCE_TYPES, MASS_DELETE_MIN_DELETES,
 };
 use ou_security::telemetry_signals::flow::{
-    build_large_transfer_event, FlowPairRow, FlowRowBase, FlowWindow, NetworkSweepRow, PortScanRow,
-    LARGE_TRANSFER_MIN_BYTES, MAX_FLOW_ROWS_PER_SIGNAL, NETWORK_SWEEP_MIN_HOSTS,
-    PORT_SCAN_MIN_PORTS,
+    build_large_transfer_event, build_threat_intel_traffic_event, select_threat_intel_candidates,
+    FlowPairRow, FlowRowBase, FlowWindow, NetworkSweepRow, PortScanRow, LARGE_TRANSFER_MIN_BYTES,
+    MAX_FLOW_ROWS_PER_SIGNAL, NETWORK_SWEEP_MIN_HOSTS, PORT_SCAN_MIN_PORTS,
 };
 use ou_security::telemetry_signals::rum::{
     build_user_in_two_countries_event, RumScanSession, RumUserCountriesRow,
@@ -222,23 +225,136 @@ async fn read_flows(
         &swept,
     )
     .await;
-    events.extend(pairs_of(statements::PAIR_LARGE_TRANSFER).filter_map(|row| {
-        build_large_transfer_event(
-            &FlowPairRow {
-                base: flow_base(row),
-                src_ip: rows::text(row, "srcIp"),
-                dst_ip: rows::text(row, "dstIp"),
-                dst_port: rows::whole(row, "topPort"),
-                protocol: rows::whole(row, "topProtocol"),
-            },
-            &flow_window,
-        )
-    }));
+    events.extend(
+        pairs_of(statements::PAIR_LARGE_TRANSFER)
+            .filter_map(|row| build_large_transfer_event(&flow_pair(row), &flow_window)),
+    );
+    let (known_bad, threat_intel_rows) =
+        read_threat_intel_traffic(clickhouse, window, &flow_window).await;
+    events.extend(known_bad);
     Ok(WindowRead {
         events,
-        records_read: (pairs.len() + sweeps.len()) as u64 + read_again,
+        records_read: (pairs.len() + sweeps.len()) as u64 + read_again + threat_intel_rows,
         ..WindowRead::default()
     })
+}
+
+/// A pair of addresses' row (`toFlowPairRow`).
+fn flow_pair(row: &Value) -> FlowPairRow {
+    FlowPairRow {
+        base: flow_base(row),
+        src_ip: rows::text(row, "srcIp"),
+        dst_ip: rows::text(row, "dstIp"),
+        dst_port: rows::whole(row, "topPort"),
+        protocol: rows::whole(row, "topProtocol"),
+    }
+}
+
+/// The busiest public addresses of a window threat intel is asked about
+/// (`MAX_THREAT_INTEL_ADDRESSES`).
+const MAX_THREAT_INTEL_ADDRESSES: usize = 2000;
+/// The addresses of a window the database is asked for, before the public ones are kept
+/// (`MAX_FLOW_ADDRESSES_READ`).
+const MAX_FLOW_ADDRESSES_READ: usize = 5000;
+
+/// `readThreatIntelTraffic`: traffic with an address a feed knows - the window's busiest public
+/// addresses looked up among the project's active indicators (by themselves or by a range that
+/// holds them), then the traffic of each one found. Nothing is read for a project with no threat
+/// intel, and a lookup that fails is logged: the window's other findings are stored. The events,
+/// and the records read.
+async fn read_threat_intel_traffic(
+    clickhouse: &ClickHouseClient,
+    window: &TelemetryScanWindow,
+    flow_window: &FlowWindow,
+) -> (Vec<NormalizedEvent>, u64) {
+    let mut events: Vec<NormalizedEvent> = Vec::new();
+    let mut read = 0;
+    if let Err(error) =
+        threat_intel_traffic(clickhouse, window, flow_window, &mut events, &mut read).await
+    {
+        tracing::warn!(project_id = %window.project_id, error = %error, "FlowSecurityScan: could not check the project's network flows against threat intel; the window's other findings are stored.");
+    }
+    (events, read)
+}
+
+async fn threat_intel_traffic(
+    clickhouse: &ClickHouseClient,
+    window: &TelemetryScanWindow,
+    flow_window: &FlowWindow,
+    events: &mut Vec<NormalizedEvent>,
+    read: &mut u64,
+) -> Result<(), String> {
+    if !has_indicators_for_project(clickhouse, window.project_id).await? {
+        return Ok(());
+    }
+    let address_rows = clickhouse
+        .query_statement_json_values(
+            &statements::flow_addresses(clickhouse.database(), window, MAX_FLOW_ADDRESSES_READ),
+            &statements::settings(),
+        )
+        .await
+        .map_err(|error| error.to_string())?;
+    *read += address_rows.len() as u64;
+    let addresses: Vec<String> = address_rows
+        .iter()
+        .map(|row| rows::text(row, "address"))
+        .collect();
+    let candidates = select_threat_intel_candidates(&addresses, MAX_THREAT_INTEL_ADDRESSES);
+    if candidates.is_empty() {
+        return Ok(());
+    }
+    let indicators = find_active_indicators_by_values(
+        clickhouse,
+        &window.project_id.to_string(),
+        &candidates,
+        Utc::now(),
+    )
+    .await?;
+    // The addresses listed, by themselves or by a range that holds them, in the order found.
+    let mut known: Vec<String> = Vec::new();
+    for indicator in &indicators {
+        let value = js_trim(indicator.matched_value()).to_string();
+        if candidates.contains(&value) && !known.contains(&value) {
+            known.push(value);
+        }
+    }
+    if known.is_empty() {
+        return Ok(());
+    }
+    let asked: Vec<String> = known
+        .iter()
+        .take(MAX_FLOW_ROWS_PER_SIGNAL)
+        .cloned()
+        .collect();
+    let traffic = clickhouse
+        .query_statement_json_values(
+            &statements::flows_of_addresses(
+                clickhouse.database(),
+                window,
+                &asked,
+                MAX_FLOW_ROWS_PER_SIGNAL,
+            ),
+            &statements::settings(),
+        )
+        .await
+        .map_err(|error| error.to_string())?;
+    *read += traffic.len() as u64;
+    for row in &traffic {
+        let pair = flow_pair(row);
+        let known_address = if known.contains(&pair.dst_ip) {
+            pair.dst_ip.clone()
+        } else if known.contains(&pair.src_ip) {
+            pair.src_ip.clone()
+        } else {
+            String::new()
+        };
+        events.extend(build_threat_intel_traffic_event(
+            &pair,
+            flow_window,
+            &known_address,
+        ));
+    }
+    Ok(())
 }
 
 /// Who reads security events, and who reads each kind of record the audit log names

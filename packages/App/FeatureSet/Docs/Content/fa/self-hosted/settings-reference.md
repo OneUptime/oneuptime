@@ -781,6 +781,7 @@ npm run config -- check --kubernetes --namespace oneuptime
 | `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS` | Max simultaneous ClickHouse INSERTs per container. | a whole number, 1 or more | `4` | `app.telemetryFanInMaxConcurrentInserts`, `worker.telemetryFanInMaxConcurrentInserts`, `telemetryWriter.telemetryFanInMaxConcurrentInserts` | npm start / helm upgrade |
 | `TELEMETRY_FANIN_RETRY_BASE_DELAY_MS` |  | a whole number of milliseconds, 1 or more | `250` | `app.telemetryFanInRetryBaseDelayMs`, `worker.telemetryFanInRetryBaseDelayMs`, `telemetryWriter.telemetryFanInRetryBaseDelayMs` | npm start / helm upgrade |
 | `TELEMETRY_FANIN_RETRY_MAX_DELAY_MS` |  | a whole number of milliseconds, 1 or more | `10000` | `app.telemetryFanInRetryMaxDelayMs`, `worker.telemetryFanInRetryMaxDelayMs`, `telemetryWriter.telemetryFanInRetryMaxDelayMs` | npm start / helm upgrade |
+| `TELEMETRY_WAL_DIR` | The directory where each container keeps the telemetry it has accepted and not yet written to ClickHouse (its write-ahead log), each in a directory of its own there; one that starts writes what those no running container holds to ClickHouse. Docker Compose mounts its telemetry-wal volume there. Empty: /var/lib/oneuptime/telemetry-wal on Docker Compose, and oneuptime-telemetry-wal in the system's temporary directory elsewhere. | text |  | extraEnv | npm start / helm upgrade |
 | `TELEMETRY_WAIT_FOR_ASYNC_INSERT` | Ack mode for telemetry ClickHouse inserts, and for every other analytics row OneUptime creates (audit log entries, incident and alert metrics, API creates). | true or false | `true` | `telemetryWaitForAsyncInsert` | npm start / helm upgrade |
 | `TELEMETRY_WRITER_URL` | Dedicated telemetry-writer tier (advanced. | an address |  |  | npm start / helm upgrade |
 | `TELEMETRY_WRITER_REQUEST_TIMEOUT_MS` | How long a shipped insert may take end-to-end. | a whole number of milliseconds, 1 or more | `90000` | extraEnv | npm start / helm upgrade |
@@ -1069,6 +1070,7 @@ npm run config -- check --kubernetes --namespace oneuptime
 | `PORT` | The port a service listens on inside its container. OneUptime sets it for each service: ONEUPTIME_HTTP_PORT is the port OneUptime is published on. | text |  |  | npm start / helm upgrade |
 | `PROBE_INGEST_URL` |  | text |  |  | npm start / helm upgrade |
 | `RUN_DATABASE_MIGRATIONS_ON_BOOT` |  | true or false | `true` |  | npm start / helm upgrade |
+| `TELEMETRY_WAL_HANDOFF_URL` | Where a pod hands the telemetry its write-ahead log still holds as it stops, when ClickHouse did not take it (#14872): the Kubernetes Service of its own Deployment, whose other pods keep it in their logs and write it to ClickHouse. The Helm chart sets it on the app's and the ingest's pods; Docker Compose keeps the log on a volume instead (TELEMETRY_WAL_DIR). | an address |  |  | npm start / helm upgrade |
 | `UPDATE_CHANNEL` | The release channel the update check offers releases of (#12895): Docker Compose sets it to APP_TAG, the chart to updateCheck.channel. | text |  | `updateCheck.channel` | npm start / helm upgrade |
 
 ## Families of names

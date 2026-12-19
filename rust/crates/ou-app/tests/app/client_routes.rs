@@ -63,23 +63,16 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     // #14511: the Security product's routes that refuse (ou_app::not_ported).
     ("POST", "/api/detection-rule/draft-with-ai", "#14511"),
     ("POST", "/api/detection-rule/retrohunt", "#14511"),
-    ("POST", "/api/security-automatic-response-policy/overview", "#14511"),
     ("POST", "/api/security-block-cloud-waf/candidates", "#14511"),
     ("POST", "/api/security-block-cloud-waf/check-access", "#14511"),
     ("POST", "/api/security-block-cloud-waf/{}/check", "#14511"),
     ("POST", "/api/security-block-cloud-waf/{}/put-back", "#14511"),
     ("POST", "/api/security-block-cloud-waf/{}/remove", "#14511"),
-    ("POST", "/api/security-block/check", "#14511"),
-    ("POST", "/api/security-block/destinations", "#14511"),
-    ("POST", "/api/security-block/for-values", "#14511"),
-    ("POST", "/api/security-block/repeat-offenders", "#14511"),
     ("POST", "/api/security-case-context/impact", "#14511"),
     ("POST", "/api/security-case-context/matches", "#14511"),
     ("POST", "/api/security-case-context/story", "#14511"),
     ("POST", "/api/security-case/connections", "#14511"),
     ("POST", "/api/security-case/connections/telemetry", "#14511"),
-    ("POST", "/api/security-case/entity-activity", "#14511"),
-    ("POST", "/api/security-case/incident-security", "#14511"),
     ("POST", "/api/security-case/resource-security", "#14511"),
     ("POST", "/api/security-case/resource-security-scope", "#14511"),
     ("POST", "/api/security-case/{}/ai-response/actions/{}/approve", "#14511"),
@@ -124,6 +117,10 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/data-store/{}/respond", "#14516"),
     ("POST", "/api/data-store/{}/response-actions", "#14516"),
     ("POST", "/api/security-case/{}/exposure-assessment/read-logs", "#14516"),
+    // #15682: what a cloud resource's Metrics tab asks of what reads an added metric and why a
+    // key metric did not report, which refuse (ou_app::not_ported).
+    ("POST", "/api/cloud-connection/resource-metrics/{}/readers", "#15682"),
+    ("POST", "/api/cloud-connection/resource-metrics/{}/unreported", "#15682"),
 ];
 
 /// The routes the clients call that the Enterprise Edition's module serves

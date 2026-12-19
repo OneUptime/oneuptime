@@ -1,15 +1,15 @@
 //! Blocklist Reconciler (`#14476`). The playbook runs are `ou-domain-security`'s.
 //!
 //! - `SecurityBlocklist:ReconcileSecurityBlocklist`, `SecurityBlocklist:ReconcileProject`,
-//!   `SecurityBlocklist:ExpireSecurityBlocks`, `SecurityAutomaticResponse:RecordBlocksTakingHold`,
-//!   `SecurityAutomaticResponse:LiftOnDoubt`, `SecurityAutomaticResponse:Decide`,
-//!   `SecurityAutomaticResponse:FinishTrials`:
-//!   removes expired/lifted blocks first, enforces active blocks across Firewall Feeds,
-//!   Cloudflare, CrowdStrike, Defender, CrowdSec, and Cloud WAFs, writes real
-//!   `"SecurityBlockEnforcement"` rows, and ONLY stamps `SecurityCase.blockedAt` when
-//!   real enforcement is `Applied`!
+//!   `SecurityBlocklist:ExpireSecurityBlocks`: removes expired/lifted blocks first, enforces
+//!   active blocks across Firewall Feeds, Cloudflare, CrowdStrike, Defender, CrowdSec, and Cloud
+//!   WAFs, and writes real `"SecurityBlockEnforcement"` rows.
+//! - `SecurityAutomaticResponse:RecordBlocksTakingHold`, `SecurityAutomaticResponse:LiftOnDoubt`,
+//!   `SecurityAutomaticResponse:FinishTrials`: the automatic response policies' sweeps
+//!   ([`crate::security_automatic_response`]); their decisions are `ou-domain-security`'s.
 
 use crate::live_data_source::resolve_and_validate_url;
+use crate::security_automatic_response::{doubt, recorder, trial};
 use async_trait::async_trait;
 use axum::http::{header, HeaderMap, HeaderValue, Method};
 use bytes::Bytes;
@@ -695,40 +695,6 @@ pub async fn expire_security_blocks(
     Ok(rows.len() as u64)
 }
 
-/// Stamps `SecurityCase.blockedAt` and `timeToBlockInSeconds` ONLY when at least
-/// one `"SecurityBlockEnforcement"` row for an active block on the case has
-/// `state = 'Applied'` (`#14476` Finding 2 — never stamps without real enforcement!).
-pub async fn record_blocks_taking_hold(pool: &PgPool) -> Result<u64, String> {
-    let res = sqlx::query(
-        r#"UPDATE "SecurityCase" sc
-           SET "blockedAt" = applied."firstAppliedAt",
-               "timeToBlockInSeconds" = GREATEST(
-                   0,
-                   EXTRACT(EPOCH FROM (applied."firstAppliedAt" - COALESCE(sc."firstDetectedAt", sc."createdAt")))::int
-               ),
-               "updatedAt" = NOW()
-           FROM (
-               SELECT sb."securityCaseId", MIN(sbe."appliedAt") AS "firstAppliedAt"
-               FROM "SecurityBlock" sb
-               JOIN "SecurityBlockEnforcement" sbe
-                 ON sbe."securityBlockId" = sb."_id" AND sbe."deletedAt" IS NULL
-               WHERE sb."deletedAt" IS NULL
-                 AND sb."securityCaseId" IS NOT NULL
-                 AND sb."state" = 'Active'
-                 AND sbe."state" = 'Applied'
-                 AND sbe."appliedAt" IS NOT NULL
-               GROUP BY sb."securityCaseId"
-           ) applied
-           WHERE sc."_id" = applied."securityCaseId"
-             AND sc."deletedAt" IS NULL
-             AND sc."blockedAt" IS NULL"#,
-    )
-    .execute(pool)
-    .await
-    .map_err(|err| format!("Failed to record blocks taking hold: {err}"))?;
-    Ok(res.rows_affected())
-}
-
 async fn insert_case_feed(
     pool: &PgPool,
     project_id: Uuid,
@@ -842,22 +808,34 @@ impl DomainJobExecutor for SecurityPlaybookBlocklistExecutor {
                 })
             }
             "SecurityAutomaticResponse:RecordBlocksTakingHold" => {
-                let count = record_blocks_taking_hold(&self.deps.pool)
+                let held = recorder::record_blocks_taking_hold(&self.deps, Utc::now())
                     .await
                     .map_err(HandlerError::Failed)?;
                 Ok(JobExecutionResult {
-                    records_processed: count,
+                    records_processed: held,
+                    summary: format!("{held} automatic block(s) took hold"),
+                })
+            }
+            "SecurityAutomaticResponse:LiftOnDoubt" => {
+                let lifted = doubt::lift_on_doubt(&self.deps, Utc::now())
+                    .await
+                    .map_err(HandlerError::Failed)?;
+                Ok(JobExecutionResult {
+                    records_processed: lifted,
                     summary: format!(
-                        "Recorded confirmed Applied block timestamps on {count} security case(s)"
+                        "Lifted {lifted} automatic block(s) a signed-in user was seen from"
                     ),
                 })
             }
-            "SecurityAutomaticResponse:LiftOnDoubt"
-            | "SecurityAutomaticResponse:Decide"
-            | "SecurityAutomaticResponse:FinishTrials" => Ok(JobExecutionResult {
-                records_processed: 0,
-                summary: format!("{}: evaluated automatic response state", spec.name),
-            }),
+            "SecurityAutomaticResponse:FinishTrials" => {
+                let finished = trial::finish_due_trials(&self.deps, Utc::now())
+                    .await
+                    .map_err(HandlerError::Failed)?;
+                Ok(JobExecutionResult {
+                    records_processed: finished,
+                    summary: format!("Finished {finished} trial run(s)"),
+                })
+            }
             other => Err(HandlerError::Failed(format!(
                 "SecurityPlaybookBlocklistExecutor does not handle `{other}`"
             ))),

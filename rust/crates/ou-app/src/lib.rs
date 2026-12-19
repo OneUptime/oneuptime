@@ -36,6 +36,7 @@ pub mod data_observability_desk;
 pub mod database;
 pub mod datastore_wait;
 pub mod datastores;
+pub mod docs_site_links;
 pub mod edition;
 pub mod enterprise;
 pub mod features;

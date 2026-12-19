@@ -101,12 +101,12 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "AIAgent:SyncPullRequestStates",
         14464,
-        "Reads each open AI pull request's state and CI from GitHub, GitLab, Forgejo or Gitea, repairs failing CI, keeps the repository's lessons from a merged or closed one, and starts the production watch of a merged fix of an exception, a slow operation, an incident's or an alert's root cause, a slow function in a profile, a telemetry improvement, a log problem, a metric problem, or a right-sizing; Node also started the watch of the fixes whose production checks are not ported here.",
+        "Reads each open AI pull request's state and CI from GitHub, GitLab, Forgejo or Gitea, repairs failing CI, keeps the repository's lessons from a merged or closed one, and starts the production watch of a merged fix of an exception, a slow operation, an incident's or an alert's root cause, a slow function in a profile, a telemetry improvement, a log problem, a metric problem, a right-sizing, or a frontend UX problem; Node also started the watch of the fixes whose production checks are not ported here.",
     ),
     partial(
         "AIAgent:VerifyFixesInProduction",
         14464,
-        "Checks merged exception fixes (an exception, a failing operation, missing stack traces), slow operations' fixes, fixes of incidents' and alerts' root causes (their monitors' recurrence, noted on the incident's or alert's feed), profile fixes (the function's own-code share), telemetry improvements (whether what they add arrives), log fixes (their lines' rate, share or trace context), metric fixes (an attribute's values, a pattern's names, a histogram's buckets, missing metrics or a drift), right-sizing pull requests (their cost, against their workload's OOMKills, CPU throttling and p99) and outside pull requests registered for their deploy's health, and after a verdict comments on the pull request (only a link on a public repository), lowers the lane's autonomy in its repository when it regressed, and queues a second-round fix where the project opted in; Node also checked the fixes of frontend UX, LLM quality, telemetry leaks and stores' configuration, and the pull requests linked to Data Security issues.",
+        "Checks merged exception fixes (an exception, a failing operation, missing stack traces), slow operations' fixes, fixes of incidents' and alerts' root causes (their monitors' recurrence, noted on the incident's or alert's feed), profile fixes (the function's own-code share), telemetry improvements (whether what they add arrives), log fixes (their lines' rate, share or trace context), metric fixes (an attribute's values, a pattern's names, a histogram's buckets, missing metrics or a drift), right-sizing pull requests (their cost, against their workload's OOMKills, CPU throttling and p99), frontend UX fixes (frustration per session on a route, a Web Vital's p75, or a funnel step's conversion) and outside pull requests registered for their deploy's health, and after a verdict comments on the pull request (only a link on a public repository), lowers the lane's autonomy in its repository when it regressed, and queues a second-round fix where the project opted in; Node also checked the fixes of LLM quality, telemetry leaks and stores' configuration, and the pull requests linked to Data Security issues.",
     ),
     partial(
         "AIInsight:ScanForInsights",
@@ -231,32 +231,12 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "DetectionRules:EvaluateDetectionRules",
         14511,
-        "Its alerts and incidents are not linked to the records their entities name, and its new cases are neither screened by automatic response policies nor triaged by OneUptime AI.",
+        "Its alerts and incidents are not linked to the records their entities name, and its new cases are not triaged by OneUptime AI.",
     ),
     partial(
         "DetectionRules:EvaluateRealTime",
         14511,
-        "Has EvaluateDetectionRules's gaps: the records its alerts and incidents name, automatic response policies and AI triage.",
-    ),
-    not_run(
-        "SecurityAutomaticResponse:Decide",
-        14511,
-        "Decided whether to block an attacker automatically; nothing here decides it.",
-    ),
-    not_run(
-        "SecurityAutomaticResponse:FinishTrials",
-        14511,
-        "Finished automatic-response trials whose time was up; nothing here does.",
-    ),
-    not_run(
-        "SecurityAutomaticResponse:LiftOnDoubt",
-        14511,
-        "Lifted automatic blocks once doubt was raised about them; nothing here does.",
-    ),
-    partial(
-        "SecurityAutomaticResponse:RecordBlocksTakingHold",
-        14511,
-        "Stamps when a case was blocked only; Node also marked the action rows, wrote a case line and failed blocks not applied within 30 minutes.",
+        "Has EvaluateDetectionRules's gaps: the records its alerts and incidents name and AI triage.",
     ),
     partial(
         "SecurityBlocklist:ReconcileProject",
@@ -326,7 +306,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "SecurityEvents:ScanTelemetryForSecurityEvents",
         14511,
-        "Reads traces, network flows, the audit log and session replay with Node's cursors, but not traffic with addresses a threat intel feed knows, and does not follow a request into its trace, name what a scrub rule hid or trust the project's own load balancers; cloud audit logs are not read for security events.",
+        "Reads traces, network flows, the audit log and session replay with Node's cursors, but does not follow a request into its trace, name what a scrub rule hid or trust the project's own load balancers; cloud audit logs are not read for security events.",
     ),
     partial(
         "SecurityPlaybooks:RunPlaybook",

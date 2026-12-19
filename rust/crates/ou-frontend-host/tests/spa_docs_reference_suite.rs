@@ -1001,14 +1001,14 @@ async fn api_reference_self_hosted_vs_billing_guides_datatypes_etag_and_static()
         "master-admin-apis",
     ] {
         let html = engine
-            .render_page_html("en", guide)
+            .render_page_html("en", guide, None)
             .await
             .ok_or_else(|| format!("missing guide {guide}"))?;
         assert!(html.contains("<html"));
     }
     if let Some(dt) = engine.catalog.data_types_by_path.values().next() {
         let dt_html = engine
-            .render_page_html("en", dt.path)
+            .render_page_html("en", dt.path, None)
             .await
             .ok_or("missing datatype html")?;
         assert!(dt_html.contains(dt.name));
@@ -1016,7 +1016,10 @@ async fn api_reference_self_hosted_vs_billing_guides_datatypes_etag_and_static()
     if let Some(res) = engine.catalog.resources.first() {
         let ex = generate_model_code_examples(res, "https://oneuptime.test");
         assert!(!ex.js_create.is_empty());
-        assert!(engine.render_page_html("en", &res.path).await.is_some());
+        assert!(engine
+            .render_page_html("en", &res.path, None)
+            .await
+            .is_some());
     }
 
     // Router endpoints: root negotiate, sitemap, search-index raw + gzip + 304 ETag, static, redirects, 404s

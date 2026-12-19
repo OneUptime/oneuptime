@@ -39,7 +39,7 @@ use ou_domain_platform::security_detection::{
 };
 use ou_domain_platform::security_entity_risk::recorder::EntityRisk;
 use ou_domain_platform::security_playbook_blocklist::{
-    expire_security_blocks, reconcile_project_blocklist, record_blocks_taking_hold,
+    expire_security_blocks, reconcile_project_blocklist,
 };
 use ou_domain_platform::state::{
     BlocklistFeedEntry, InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider,
@@ -846,7 +846,7 @@ async fn wave3e_security_cases_playbooks_blocklists_and_feed_parity() -> TestRes
     .await?;
     assert_eq!(dup_resp.status, StatusCode::BAD_REQUEST);
 
-    // 4. Cloudflare mock block/unblock + record_blocks_taking_hold (#14476)
+    // 4. Cloudflare mock block/unblock (#14476)
     let cf_blocks = Arc::new(AtomicUsize::new(0));
     let cf_unblocks = Arc::new(AtomicUsize::new(0));
     let cf_b = Arc::clone(&cf_blocks);
@@ -910,15 +910,6 @@ async fn wave3e_security_cases_playbooks_blocklists_and_feed_parity() -> TestRes
     .await?;
     let _ = reconcile_project_blocklist(&deps, project_id, &policy).await?;
     assert_eq!(cf_blocks.load(Ordering::SeqCst), 1);
-
-    // Confirmed Applied enforcement -> record_blocks_taking_hold stamps SecurityCase.blockedAt!
-    assert_eq!(record_blocks_taking_hold(&pool).await?, 1);
-    let blocked_at: Option<chrono::DateTime<Utc>> =
-        sqlx::query_scalar(r#"SELECT "blockedAt" FROM "SecurityCase" WHERE "_id" = $1"#)
-            .bind(case_id)
-            .fetch_one(&pool)
-            .await?;
-    assert!(blocked_at.is_some());
 
     // Expire block -> reconcile removes rule from Cloudflare!
     sqlx::query(

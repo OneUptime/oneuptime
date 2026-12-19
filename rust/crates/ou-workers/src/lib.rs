@@ -214,6 +214,19 @@ pub trait WorkerQueueBackend: Send + Sync + fmt::Debug {
     /// Enqueues a single job; returns `Ok(None)` if deduplicated by an active `idempotency_key`.
     async fn enqueue(&self, job: &EnqueueJob) -> Result<Option<i64>, WorkerError>;
 
+    /// Enqueues `jobs` in as few round trips as the backend can, as BullMQ's `addBulk` added
+    /// them in one: one statement on PostgreSQL. Answers how many it took; a job whose
+    /// `idempotency_key` an active job of its queue holds is left out.
+    async fn enqueue_all(&self, jobs: &[EnqueueJob]) -> Result<u64, WorkerError> {
+        let mut taken = 0_u64;
+        for job in jobs {
+            if self.enqueue(job).await?.is_some() {
+                taken += 1;
+            }
+        }
+        Ok(taken)
+    }
+
     /// Enqueues multiple jobs in batches capped at [`MAX_JOBS_PER_BULK_ADD`].
     async fn enqueue_bulk(&self, jobs: &[EnqueueJob]) -> Result<Vec<Option<i64>>, WorkerError> {
         let mut results = Vec::with_capacity(jobs.len());
@@ -394,6 +407,13 @@ impl WorkerQueueBackend for PgQueueBackend {
     async fn enqueue(&self, job: &EnqueueJob) -> Result<Option<i64>, WorkerError> {
         self.inner
             .enqueue(job)
+            .await
+            .map_err(|e| WorkerError::Queue(e.to_string()))
+    }
+
+    async fn enqueue_all(&self, jobs: &[EnqueueJob]) -> Result<u64, WorkerError> {
+        self.inner
+            .enqueue_many(jobs)
             .await
             .map_err(|e| WorkerError::Queue(e.to_string()))
     }
@@ -664,6 +684,7 @@ pub struct InMemoryQueueBackend {
     dead_letters: Mutex<Vec<InMemoryJobRow>>,
     failures: Mutex<Vec<(i64, JobFailure)>>,
     fail_backlog_reads: AtomicBool,
+    fail_enqueues: AtomicBool,
 }
 
 impl InMemoryQueueBackend {
@@ -675,7 +696,14 @@ impl InMemoryQueueBackend {
             dead_letters: Mutex::new(Vec::new()),
             failures: Mutex::new(Vec::new()),
             fail_backlog_reads: AtomicBool::new(false),
+            fail_enqueues: AtomicBool::new(false),
         }
+    }
+
+    /// Simulates a queue error when a job is enqueued, for tests of what a caller does when
+    /// the queue refuses.
+    pub fn set_fail_enqueues(&self, fail: bool) {
+        self.fail_enqueues.store(fail, Ordering::SeqCst);
     }
 
     /// Simulates a queue error when reading a queue's backlog (`backlog_size`, for HTTP 500
@@ -757,6 +785,9 @@ impl InMemoryQueueBackend {
 #[async_trait]
 impl WorkerQueueBackend for InMemoryQueueBackend {
     async fn enqueue(&self, job: &EnqueueJob) -> Result<Option<i64>, WorkerError> {
+        if self.fail_enqueues.load(Ordering::SeqCst) {
+            return Err(WorkerError::Queue("simulated enqueue failure".to_string()));
+        }
         let mut guard = self.jobs.lock();
         if let Some(idem) = &job.idempotency_key {
             let duplicate = guard.values().any(|existing| {

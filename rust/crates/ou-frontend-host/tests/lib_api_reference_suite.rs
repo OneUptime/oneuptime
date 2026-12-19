@@ -163,14 +163,14 @@ async fn models_are_documented_where_resources_ts_documents_them() -> TestResult
 
     let engine = reference(true);
     let log_page = engine
-        .render_page_html("en", "logs")
+        .render_page_html("en", "logs", None)
         .await
         .ok_or("no logs page")?;
     assert!(log_page.contains(
         "<h1>Log</h1>\n<p>ClickHouse Analytics resource `LogItemV3` served at `/api/logs`.</p>"
     ));
     let monitor_page = engine
-        .render_page_html("en", "monitor")
+        .render_page_html("en", "monitor", None)
         .await
         .ok_or("no monitor page")?;
     assert!(monitor_page.contains(
@@ -185,7 +185,7 @@ async fn models_are_documented_where_resources_ts_documents_them() -> TestResult
 async fn a_page_is_drawn_once_and_kept() -> TestResult {
     let engine = reference(true);
     let first = engine
-        .render_page_html("de", "pagination")
+        .render_page_html("de", "pagination", None)
         .await
         .ok_or("no page")?;
     assert!(first.starts_with("<!DOCTYPE html>\n<html lang=\"de\" dir=\"ltr\">"));
@@ -194,17 +194,22 @@ async fn a_page_is_drawn_once_and_kept() -> TestResult {
         "<link rel=\"canonical\" href=\"{ORIGIN}/reference/de/pagination\">"
     )));
     assert_eq!(
-        engine.render_page_html("de", "pagination").await,
+        engine.render_page_html("de", "pagination", None).await,
         Some(first)
     );
-    assert_eq!(engine.render_page_html("en", "no-such-page").await, None);
     assert_eq!(
-        engine.render_page_html("en", "master-admin-apis").await,
+        engine.render_page_html("en", "no-such-page", None).await,
+        None
+    );
+    assert_eq!(
+        engine
+            .render_page_html("en", "master-admin-apis", None)
+            .await,
         None
     );
     let self_hosted = reference(false);
     let master = self_hosted
-        .render_page_html("fa", "master-admin-apis")
+        .render_page_html("fa", "master-admin-apis", None)
         .await
         .ok_or("no master admin page")?;
     assert!(master.starts_with("<!DOCTYPE html>\n<html lang=\"fa\" dir=\"rtl\">"));
@@ -221,7 +226,7 @@ async fn a_page_is_drawn_once_and_kept() -> TestResult {
 #[tokio::test]
 async fn links_in_running_text_are_underlined() -> TestResult {
     let introduction = reference(false)
-        .render_page_html("en", "introduction")
+        .render_page_html("en", "introduction", None)
         .await
         .ok_or("the introduction is a page")?;
     let content = introduction
@@ -1247,7 +1252,7 @@ async fn a_resource_page_shows_its_code_examples() -> TestResult {
         .ok_or("no monitor")?;
     let examples = generate_model_code_examples(monitor, ORIGIN);
     let page = engine
-        .render_page_html("en", "monitor")
+        .render_page_html("en", "monitor", None)
         .await
         .ok_or("no page")?;
     for shown in [
@@ -1507,17 +1512,17 @@ async fn data_types_are_data_types_ts_own() -> TestResult {
 
     let engine = reference(true);
     let data_type = engine
-        .render_page_html("en", "domain-name")
+        .render_page_html("en", "domain-name", None)
         .await
         .ok_or("no domain-name page")?;
     assert!(data_type.contains("<h1>Domain</h1>\n<p>A domain name type (e.g., example.com).</p>"));
     let model = engine
-        .render_page_html("en", "domain")
+        .render_page_html("en", "domain", None)
         .await
         .ok_or("no domain page")?;
     assert!(model
         .contains("<h1>Domain</h1>\n<p>Database resource `Domain` served at `/api/domain`.</p>"));
-    assert_eq!(engine.render_page_html("en", "json").await, None);
+    assert_eq!(engine.render_page_html("en", "json", None).await, None);
     Ok(())
 }
 
@@ -1578,7 +1583,7 @@ async fn featured_resources_are_listed_by_name() -> TestResult {
         ]
     );
     let page = engine
-        .render_page_html("de", "introduction")
+        .render_page_html("de", "introduction", None)
         .await
         .ok_or("no page")?;
     let featured_section = page
@@ -1753,7 +1758,7 @@ async fn monitor_reference_has_fields_permissions_valid_create_example_and_mount
 
     // 2. Rendered Monitor page includes stylesheet, permissions table, model fields, endpoints.
     let html = engine
-        .render_page_html("en", "monitor")
+        .render_page_html("en", "monitor", None)
         .await
         .ok_or("monitor page")?;
     assert!(html.contains("<style>"), "page must include styles");
@@ -1781,7 +1786,7 @@ async fn monitor_reference_has_fields_permissions_valid_create_example_and_mount
         ("data-types", "MonitorSteps"),
     ] {
         let guide_html = engine
-            .render_page_html("en", slug)
+            .render_page_html("en", slug, None)
             .await
             .ok_or_else(|| format!("missing guide {slug}"))?;
         assert!(
