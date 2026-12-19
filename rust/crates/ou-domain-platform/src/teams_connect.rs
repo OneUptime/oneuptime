@@ -16,8 +16,6 @@
 //! past. Only then is the tenant's Graph token fetched and the project bound to
 //! it.
 
-use std::collections::HashSet;
-
 use axum::http::{header, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -34,9 +32,11 @@ use std::collections::HashMap;
 use url::Url;
 use uuid::Uuid;
 
-use crate::dashboards_integrations::{
-    json_error_response, pinned_json_call, platform_origin, MANAGE_CONNECTION_PERMISSIONS,
+use crate::connect_callback::{
+    answer_refusal, authorization_answer, caller_ids, could_not_finish, refused, save_person_link,
+    started_by_is_member, started_by_may_manage, Refusal,
 };
+use crate::dashboards_integrations::{json_error_response, pinned_json_call, platform_origin};
 use crate::oauth_state::{
     self, ConnectCallbackError, ConnectProvider, ConnectStartPage, WorkspaceOAuthFlow,
     WorkspaceOAuthStateRecord,
@@ -93,6 +93,9 @@ pub struct TeamsConnectApp {
     pub graph_origin: String,
     /// What the requests to Microsoft may reach.
     pub ssrf_policy: SsrfPolicy,
+    /// `APP_VERSION`, as the image sets it: the app package's version
+    /// (`AppVersion`).
+    pub app_version: Option<String>,
 }
 
 impl Default for TeamsConnectApp {
@@ -113,6 +116,7 @@ impl TeamsConnectApp {
             sign_in_origin: hosts.sign_in_origin.trim_end_matches('/').to_owned(),
             graph_origin: hosts.graph_origin.trim_end_matches('/').to_owned(),
             ssrf_policy: SsrfPolicy::default(),
+            app_version: None,
         }
     }
 
@@ -132,6 +136,10 @@ impl TeamsConnectApp {
             client_id: read("MICROSOFT_TEAMS_APP_CLIENT_ID"),
             client_secret: read("MICROSOFT_TEAMS_APP_CLIENT_SECRET"),
             app_tenant_id: read("MICROSOFT_TEAMS_APP_TENANT_ID"),
+            app_version: env
+                .get("APP_VERSION")
+                .filter(|version| !version.is_empty())
+                .map(str::to_owned),
             ..Self::for_cloud(cloud)
         }
     }
@@ -260,26 +268,6 @@ fn is_other_tenant(signed_in_to: Option<&str>, project_tenant: Option<&str>) -> 
 // ---------------------------------------------------------------------------
 // The admin consent sign-in's ID token (`getVerifiedTenantIdFromIdToken`)
 // ---------------------------------------------------------------------------
-
-/// Why an admin consent sign-in was refused, as the page is told.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Refusal {
-    /// The code the Dashboard's page reads.
-    pub code: ConnectCallbackError,
-    /// Why, for the log only.
-    pub reason: String,
-}
-
-fn refused(code: ConnectCallbackError, reason: impl Into<String>) -> Refusal {
-    Refusal {
-        code,
-        reason: reason.into(),
-    }
-}
-
-fn could_not_finish(reason: impl Into<String>) -> Refusal {
-    refused(ConnectCallbackError::CouldNotFinish, reason)
-}
 
 /// The tenant the admin consent sign-in's ID token names, once every claim
 /// that ties it to this flow checks out: `tid` a tenant id, `aud` this app,
@@ -426,107 +414,6 @@ pub fn read_organization(
 }
 
 // ---------------------------------------------------------------------------
-// Who started the flow, asked again at the callback (`WorkspaceOAuthCallbackAccess`)
-// ---------------------------------------------------------------------------
-
-/// What the person who started a flow holds in its project now: `None` when
-/// they are no longer a member of it.
-async fn started_by_holds(
-    pool: &PgPool,
-    record: &WorkspaceOAuthStateRecord,
-) -> Result<Option<(bool, HashSet<String>)>, sqlx::Error> {
-    let (Ok(project), Ok(user)) = (
-        Uuid::parse_str(&record.project_id),
-        Uuid::parse_str(&record.user_id),
-    ) else {
-        return Ok(None);
-    };
-    let is_master_admin: bool = sqlx::query_scalar(
-        r#"SELECT COALESCE("isMasterAdmin", false) FROM "User"
-           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(user)
-    .fetch_optional(pool)
-    .await?
-    .unwrap_or(false);
-    let rows = sqlx::query(
-        r#"SELECT tp."permission", COALESCE(tp."isBlockPermission", false) AS "isBlock"
-           FROM "TeamMember" tm
-           JOIN "TeamPermission" tp
-             ON tp."teamId" = tm."teamId" AND tp."projectId" = tm."projectId"
-            AND tp."deletedAt" IS NULL
-           WHERE tm."projectId" = $1 AND tm."userId" = $2
-             AND tm."hasAcceptedInvitation" = true AND tm."deletedAt" IS NULL"#,
-    )
-    .bind(project)
-    .bind(user)
-    .fetch_all(pool)
-    .await?;
-    if rows.is_empty() {
-        return Ok(None);
-    }
-    let mut allowed = HashSet::new();
-    let mut blocked = HashSet::new();
-    for row in rows {
-        let permission: String = row.try_get("permission")?;
-        if row.try_get::<bool, _>("isBlock")? {
-            blocked.insert(permission);
-        } else {
-            allowed.insert(permission);
-        }
-    }
-    Ok(Some((
-        is_master_admin,
-        allowed.difference(&blocked).cloned().collect(),
-    )))
-}
-
-/// `assertStartedByMayManageConnection`: the person who started the flow is
-/// still a member who may manage the project's workspace connections.
-async fn started_by_may_manage(
-    state: &PlatformDomainState,
-    record: &WorkspaceOAuthStateRecord,
-) -> Result<(), Refusal> {
-    let Some(pool) = state.store.pg_pool() else {
-        return Ok(());
-    };
-    match started_by_holds(pool, record).await {
-        Ok(Some((true, _))) => Ok(()),
-        Ok(Some((false, held)))
-            if MANAGE_CONNECTION_PERMISSIONS
-                .iter()
-                .any(|permission| held.contains(*permission)) =>
-        {
-            Ok(())
-        }
-        Ok(_) => Err(refused(
-            ConnectCallbackError::NoPermission,
-            TEAMS_CONNECT_PERMISSION_MESSAGE,
-        )),
-        Err(err) => Err(could_not_finish(err.to_string())),
-    }
-}
-
-/// `assertStartedByIsMember`: the person who started the sign-in is still a
-/// member of the project.
-async fn started_by_is_member(
-    state: &PlatformDomainState,
-    record: &WorkspaceOAuthStateRecord,
-) -> Result<(), Refusal> {
-    let Some(pool) = state.store.pg_pool() else {
-        return Ok(());
-    };
-    match started_by_holds(pool, record).await {
-        Ok(Some(_)) => Ok(()),
-        Ok(None) => Err(refused(
-            ConnectCallbackError::NotAMember,
-            "The person who started the sign-in is no longer a member of the project.",
-        )),
-        Err(err) => Err(could_not_finish(err.to_string())),
-    }
-}
-
-// ---------------------------------------------------------------------------
 // The project's connection (`WorkspaceProjectAuthTokenService`)
 // ---------------------------------------------------------------------------
 
@@ -622,62 +509,6 @@ async fn save_project_connection(
             .execute(pool)
             .await
             .map_err(|err| could_not_finish(err.to_string()))?;
-        }
-    }
-    Ok(())
-}
-
-/// `WorkspaceUserAuthTokenService.refreshAuthToken`: the person's Microsoft
-/// Teams account in the project.
-async fn save_user_connection(
-    pool: &PgPool,
-    project: Uuid,
-    user: Uuid,
-    workspace_user_id: &str,
-    encrypted_token: &str,
-    misc_data: &Value,
-) -> Result<(), sqlx::Error> {
-    let existing: Option<Uuid> = sqlx::query_scalar(
-        r#"SELECT "_id" FROM "WorkspaceUserAuthToken"
-           WHERE "projectId" = $1 AND "userId" = $2 AND "workspaceType" = 'MicrosoftTeams'
-             AND "deletedAt" IS NULL
-           LIMIT 1"#,
-    )
-    .bind(project)
-    .bind(user)
-    .fetch_optional(pool)
-    .await?;
-    match existing {
-        Some(id) => {
-            sqlx::query(
-                r#"UPDATE "WorkspaceUserAuthToken"
-                   SET "authToken" = $2, "workspaceUserId" = $3, "miscData" = $4,
-                       "updatedAt" = NOW(), "version" = "version" + 1
-                   WHERE "_id" = $1"#,
-            )
-            .bind(id)
-            .bind(encrypted_token)
-            .bind(workspace_user_id)
-            .bind(misc_data)
-            .execute(pool)
-            .await?;
-        }
-        None => {
-            sqlx::query(
-                r#"INSERT INTO "WorkspaceUserAuthToken" (
-                       "_id", "createdAt", "updatedAt", "version", "projectId", "userId",
-                       "workspaceType", "workspaceUserId", "authToken", "miscData",
-                       "createdByActorType"
-                   ) VALUES ($1, NOW(), NOW(), 1, $2, $3, 'MicrosoftTeams', $4, $5, $6, 'System')"#,
-            )
-            .bind(Uuid::new_v4())
-            .bind(project)
-            .bind(user)
-            .bind(workspace_user_id)
-            .bind(encrypted_token)
-            .bind(misc_data)
-            .execute(pool)
-            .await?;
         }
     }
     Ok(())
@@ -846,16 +677,6 @@ fn user_sign_in_redirect_uri(state: &PlatformDomainState) -> String {
     format!("{}/api/microsoft-teams/auth", platform_origin(state))
 }
 
-/// `{ authorizationUrl }`, with the cookie that binds the state to this
-/// browser.
-fn authorization_answer(url: &str, set_cookie: &str) -> Response {
-    let mut answer = Json(json!({ "authorizationUrl": url })).into_response();
-    if let Ok(cookie) = HeaderValue::from_str(set_cookie) {
-        answer.headers_mut().append(header::SET_COOKIE, cookie);
-    }
-    answer
-}
-
 fn with_query(base: &str, pairs: &[(&str, &str)]) -> Result<String, Response> {
     let mut url = Url::parse(base)
         .map_err(|err| json_error_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?;
@@ -866,32 +687,6 @@ fn with_query(base: &str, pairs: &[(&str, &str)]) -> Result<String, Response> {
         }
     }
     Ok(url.to_string())
-}
-
-/// The caller's project and person, once the route's checks passed.
-fn caller_ids(headers: &RequestHeaders) -> Result<(Uuid, Uuid), Response> {
-    let principal = headers.principal().ok_or_else(|| {
-        json_error_response(
-            StatusCode::UNAUTHORIZED,
-            "Authentication required. Please sign in to access this resource.",
-        )
-    })?;
-    let project = principal
-        .project_id
-        .as_deref()
-        .and_then(|id| Uuid::parse_str(id.trim()).ok())
-        .ok_or_else(|| json_error_response(StatusCode::BAD_REQUEST, "Project ID is required."))?;
-    let user = principal
-        .user_id
-        .as_deref()
-        .and_then(|id| Uuid::parse_str(id.trim()).ok())
-        .ok_or_else(|| {
-            json_error_response(
-                StatusCode::UNAUTHORIZED,
-                "Authentication required. Please sign in to access this resource.",
-            )
-        })?;
-    Ok((project, user))
 }
 
 /// `GET /microsoft-teams/admin-consent`: the Microsoft address where an admin
@@ -984,21 +779,12 @@ pub(crate) async fn admin_consent_callback(
             ConnectCallbackError::LinkInvalid,
         );
     };
-    let finished = match started_by_may_manage(state, &record).await {
-        Ok(()) => finish_admin_consent(state, headers, query, &record).await,
-        Err(refusal) => Err(refusal),
-    };
-    match finished {
-        Ok(answer) => answer,
-        Err(refusal) => {
-            tracing::info!(
-                code = refusal.code.as_str(),
-                "Microsoft Teams admin consent refused: {}",
-                refusal.reason
-            );
-            oauth_state::redirect_with_error(&state.config, provider, Some(&record), refusal.code)
-        }
-    }
+    let finished =
+        match started_by_may_manage(state, &record, TEAMS_CONNECT_PERMISSION_MESSAGE).await {
+            Ok(()) => finish_admin_consent(state, headers, query, &record).await,
+            Err(refusal) => Err(refusal),
+        };
+    finished.unwrap_or_else(|refusal| answer_refusal(state, provider, &record, &refusal))
 }
 
 async fn finish_admin_consent(
@@ -1356,17 +1142,7 @@ pub(crate) async fn user_sign_in_callback(
         Ok(()) => finish_user_sign_in(state, query, &record).await,
         Err(refusal) => Err(refusal),
     };
-    match finished {
-        Ok(answer) => answer,
-        Err(refusal) => {
-            tracing::info!(
-                code = refusal.code.as_str(),
-                "Microsoft Teams sign-in refused: {}",
-                refusal.reason
-            );
-            oauth_state::redirect_with_error(&state.config, provider, Some(&record), refusal.code)
-        }
-    }
+    finished.unwrap_or_else(|refusal| answer_refusal(state, provider, &record, &refusal))
 }
 
 async fn finish_user_sign_in(
@@ -1452,9 +1228,17 @@ async fn finish_user_sign_in(
         "email": email,
     });
     let encrypted = encrypt_secret(access_token, &state.config.encryption_secret);
-    save_user_connection(pool, project, user, teams_user_id, &encrypted, &misc_data)
-        .await
-        .map_err(|err| could_not_finish(err.to_string()))?;
+    save_person_link(
+        pool,
+        project,
+        user,
+        "MicrosoftTeams",
+        teams_user_id,
+        &encrypted,
+        &misc_data,
+    )
+    .await
+    .map_err(|err| could_not_finish(err.to_string()))?;
 
     let consented = connection
         .as_ref()

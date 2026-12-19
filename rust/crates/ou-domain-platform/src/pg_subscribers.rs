@@ -5,8 +5,9 @@
 
 use crate::pg_store::{failed, id_of, id_text, PgPlatformStore, SYSTEM_ACTOR};
 use crate::state::{
-    StatusPageSubscriberFull, StatusPageSubscriberPolicy, StatusPageSubscriberRecord, StoreResult,
-    SubscriberMessageTemplate, UnsubscribedSubscriberOutcome,
+    NoticeRecipient, StatusPageSubscriberFull, StatusPageSubscriberPolicy,
+    StatusPageSubscriberRecord, StoreResult, SubscriberMessageTemplate,
+    UnsubscribedSubscriberOutcome,
 };
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -662,17 +663,17 @@ impl PgPlatformStore {
         Ok(found_count == requested.len() as i64)
     }
 
-    pub(crate) async fn pg_find_status_page_owner_emails(
+    pub(crate) async fn pg_find_status_page_notice_recipients(
         &self,
         status_page_id: &str,
         creator_user_id: Option<&str>,
-    ) -> StoreResult<Vec<String>> {
+    ) -> StoreResult<Vec<NoticeRecipient>> {
         let Some(page_uuid) = id_of(status_page_id) else {
             return Ok(Vec::new());
         };
         let creator_uuid = creator_user_id.and_then(id_of);
-        let emails: Vec<String> = sqlx::query_scalar(
-            r#"SELECT DISTINCT lower(TRIM(u."email")) AS "email"
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            r#"SELECT DISTINCT u."_id"::text AS "userId", lower(TRIM(u."email")) AS "email"
                FROM "StatusPage" sp
                JOIN "TeamMember" pm
                  ON pm."projectId" = sp."projectId"
@@ -704,13 +705,56 @@ impl PgPlatformStore {
                            AND ot."deletedAt" IS NULL
                      )
                  )
-               ORDER BY lower(TRIM(u."email")) ASC"#,
+               ORDER BY "email" ASC, "userId" ASC"#,
         )
         .bind(page_uuid)
         .bind(creator_uuid)
         .fetch_all(self.pool())
         .await
         .map_err(failed)?;
-        Ok(emails)
+        Ok(rows
+            .into_iter()
+            .map(|(user_id, email)| NoticeRecipient { user_id, email })
+            .collect())
+    }
+
+    pub(crate) async fn pg_find_user_name_or_email(
+        &self,
+        user_id: &str,
+    ) -> StoreResult<Option<String>> {
+        let Some(user_uuid) = id_of(user_id) else {
+            return Ok(None);
+        };
+        let found: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+            r#"SELECT u."name", u."email" FROM "User" u
+               WHERE u."_id" = $1 AND u."deletedAt" IS NULL"#,
+        )
+        .bind(user_uuid)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(failed)?;
+        // `creator.name || creator.email`, as JavaScript's `||` reads them.
+        Ok(found.and_then(|(name, email)| {
+            name.filter(|name| !name.is_empty())
+                .or(email.filter(|email| !email.is_empty()))
+        }))
+    }
+
+    pub(crate) async fn pg_find_status_page_name(
+        &self,
+        status_page_id: &str,
+    ) -> StoreResult<Option<String>> {
+        let Some(page_uuid) = id_of(status_page_id) else {
+            return Ok(None);
+        };
+        sqlx::query_scalar(
+            r#"SELECT COALESCE(NULLIF(sp."name", ''), NULLIF(sp."pageTitle", ''), 'Status Page')
+               FROM "StatusPage" sp
+               WHERE sp."_id" = $1 AND sp."deletedAt" IS NULL"#,
+        )
+        .bind(page_uuid)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(failed)
     }
 }

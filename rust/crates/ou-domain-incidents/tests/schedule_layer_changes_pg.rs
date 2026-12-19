@@ -42,6 +42,7 @@ use ou_notifications::email_settings::{
 };
 use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
+use ou_runtime::app_metrics::notification::ON_CALL_SHIFT_REMINDERS;
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
@@ -447,6 +448,12 @@ async fn a_layer_change_made_through_the_api_tells_catch_ups_and_reassigned_shif
             (seeded.bob, 60, "reminder".to_string(), seeded.turn),
         ]
     );
+    // Each counted by how it went (`OnCallShiftReminderRunner.recordMetric`). The counts are this
+    // process's, and nextest runs each test in a process of its own.
+    let told = |outcome: &str| {
+        ON_CALL_SHIFT_REMINDERS.sum_of(&[("oneuptime.oncall_shift_reminder.outcome", outcome)])
+    };
+    assert_eq!((told("catch_up_sent"), told("reassigned_sent")), (1.0, 1.0));
 
     // Told once: the next runs tell nobody.
     assert_eq!(run_job(&deps, job).await?, 0);
@@ -455,6 +462,7 @@ async fn a_layer_change_made_through_the_api_tells_catch_ups_and_reassigned_shif
         0
     );
     assert!(mailbox.take().is_empty());
+    assert_eq!((told("catch_up_sent"), told("reassigned_sent")), (1.0, 1.0));
     Ok(())
 }
 

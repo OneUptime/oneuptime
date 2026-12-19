@@ -27,8 +27,9 @@
 //! - `POST /auto-remediation/declared-code-owner`, `/declared-code-change` and
 //!   `/declared-code-changes` ([`declared_code_changes`], Node's `DeclaredCodeChanges` behind
 //!   `AutoRemediationAPI`): a step of OneUptime AI's fix that a GitOps controller would put back,
-//!   asked for as a Code task in the repository that declares its workload - the repositories
-//!   that may, the task asked as asking in Code is, and each step's task as it stands.
+//!   or that sets a value of a cloud resource declared as code, asked for as a Code task in the
+//!   repository that declares it - the repositories that may, the task asked as asking in Code
+//!   is, and each step's task as it stands.
 //! - `POST /telemetry-ai/readiness`, `/logs`, `/fix-suggestion` and `/fix` ([`telemetry_ai`]):
 //!   the AI section of a telemetry product's menu - whether OneUptime AI can open pull requests
 //!   for the product's problems, and what it did with them.
@@ -122,10 +123,10 @@ pub use access::{
 };
 pub use context::context_not_served_message;
 pub use declared_code_changes::{
-    DECLARED_CLOUD_CODE_NOT_SERVED_MESSAGE, DECLARED_CODE_NOT_DECLARED_MESSAGE,
-    DECLARED_CODE_NOT_LASTING_MESSAGE, DECLARED_CODE_REPOSITORY_REQUIRED_MESSAGE,
-    DECLARED_CODE_ROLLED_BACK_MESSAGE, DECLARED_CODE_SEQUENCE_MESSAGE,
-    DECLARED_CODE_STEP_NOT_FOUND_MESSAGE, OPEN_FIX_PULL_REQUEST_ACTION,
+    DECLARED_CODE_NOT_DECLARED_MESSAGE, DECLARED_CODE_NOT_LASTING_MESSAGE,
+    DECLARED_CODE_REPOSITORY_REQUIRED_MESSAGE, DECLARED_CODE_ROLLED_BACK_MESSAGE,
+    DECLARED_CODE_SEQUENCE_MESSAGE, DECLARED_CODE_STEP_NOT_FOUND_MESSAGE,
+    OPEN_FIX_PULL_REQUEST_ACTION,
 };
 pub use fix_retry::{
     CODE_TASK_TRY_AGAIN_EXCEPTION_ARCHIVED_MESSAGE, CODE_TASK_TRY_AGAIN_EXCEPTION_GONE_MESSAGE,

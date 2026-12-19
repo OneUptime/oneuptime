@@ -1214,7 +1214,7 @@ impl InsightDetector for LlmToolLoopDetector {
         let recent_start = ctx.now - ChronoDuration::hours(LLM_TOOL_LOOP_RECENT_WINDOW_HOURS);
         let baseline_start =
             recent_start - ChronoDuration::hours(LLM_TOOL_LOOP_BASELINE_WINDOW_HOURS);
-        let min_repeats = effective_min_repeats(1.0);
+        let min_repeats = effective_min_repeats(ctx.sensitivity_multiplier);
         let tools = tool_sequence_statement(
             ctx.project_id,
             recent_start,
@@ -1244,7 +1244,12 @@ impl InsightDetector for LlmToolLoopDetector {
             .map(read_conversation_tool_sequence_row)
             .collect();
         let turns: Vec<ServiceTurnsRow> = turns_rows.iter().map(read_service_turns_row).collect();
-        let findings = evaluate_tool_loop_data(&conversations, &turns, &restricted, 1.0);
+        let findings = evaluate_tool_loop_data(
+            &conversations,
+            &turns,
+            &restricted,
+            ctx.sensitivity_multiplier,
+        );
         if findings.is_empty() {
             return Ok(Vec::new());
         }

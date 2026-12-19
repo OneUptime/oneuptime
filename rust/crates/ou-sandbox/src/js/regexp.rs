@@ -466,7 +466,10 @@ fn needs_backtrack_engine(pattern: &str, multiline: bool) -> bool {
         }
         if b == b'(' && i + 2 < len && bytes[i + 1] == b'?' {
             let c = bytes[i + 2];
-            if c == b'=' || c == b'!' {
+            // A look-ahead, a modifier group (`(?i:...)`, `(?-s:...)`), whose flags hold inside
+            // it alone, or a group JavaScript has not (`(?x:...)`, `(?P<name>...)`), which Rust's
+            // regex would read as its own: the backtracking engine reads them as V8 does.
+            if !matches!(c, b':' | b'<') {
                 return true;
             }
             if c == b'<' && i + 3 < len && matches!(bytes[i + 3], b'=' | b'!') {
@@ -610,8 +613,9 @@ fn fold_javascript_case_of_set(set: &mut ClassSet) {
 }
 
 /// A class's item with the characters it matches beside its own: a literal's other cases, and
-/// those of every character of a range. `\w`, `\d`, `\s` and their negations match no letter
-/// that another case would add to.
+/// those of every character of a range. A class within it is folded as any other, `\w`, `\d`,
+/// `\s` and their negations among them (`class_escape`); a Perl class is written only for `[^]`,
+/// which matches every character already.
 fn fold_javascript_case_of_item(item: &mut ClassSetItem) {
     let others = match item {
         ClassSetItem::Literal(literal) => regexp_case::others_of_range(literal.c, literal.c),
@@ -651,9 +655,35 @@ fn literal_item(span: Span, c: char) -> ClassSetItem {
     })
 }
 
+/// What JavaScript's `\s` matches, as the items of a class: its WhiteSpace and LineTerminator
+/// characters. That is Unicode's `White_Space`, which `regex-syntax`'s `\s` reads, without
+/// U+0085 (NEXT LINE) and with U+FEFF (ZERO WIDTH NO-BREAK SPACE); the backtracking engine's
+/// `is_js_whitespace` holds the same characters.
+macro_rules! js_white_space {
+    () => {
+        "\\t\\n\\x0B\\x0C\\r\\x20\\u{A0}\\u{1680}\\u{2000}-\\u{200A}\\u{2028}\\u{2029}\\u{202F}\\u{205F}\\u{3000}\\u{FEFF}"
+    };
+}
+
+/// A class escape as a class of what JavaScript matches by it: `\w` and `\d` are ASCII, unlike
+/// `regex-syntax`'s, and `\s` is JavaScript's white space. Inside a class it is a class too,
+/// which `regex-syntax` unites with the rest, so a negated one stays negated and none is read as
+/// one end of a range: `[\W]` is `[[^A-Za-z0-9_]]`, and `[\w-x]` matches `-` and `x` beside
+/// the word characters, as JavaScript reads it.
+fn class_escape(escape: u8) -> &'static str {
+    match escape {
+        b'w' => "[A-Za-z0-9_]",
+        b'W' => "[^A-Za-z0-9_]",
+        b'd' => "[0-9]",
+        b'D' => "[^0-9]",
+        b's' => concat!("[", js_white_space!(), "]"),
+        _ => concat!("[^", js_white_space!(), "]"),
+    }
+}
+
 /// Translates ECMAScript regex syntax into Rust `regex-syntax` accepted by
-/// `regex-automata::meta::Regex`, matching ECMAScript ASCII `\w`/`\d`/`\b`,
-/// JS LineTerminator `.`, and non-unicode identity escapes (`#14459` Finding 1). With
+/// `regex-automata::meta::Regex`, matching ECMAScript's `\w`/`\d`/`\s` (`class_escape`), ASCII
+/// `\b`, JS LineTerminator `.`, and non-unicode identity escapes (`#14459` Finding 1). With
 /// `unicode_case_folding` it folds case as Unicode does (`(?i)`), as JavaScript's `i` flag does
 /// with the `u` flag.
 fn translate_js_pattern(
@@ -664,8 +694,7 @@ fn translate_js_pattern(
     unicode: bool,
 ) -> Result<String, SandboxError> {
     let mut out = String::with_capacity(pattern.len() + 32);
-    // Use `(?-u)` when unicode flag is absent so `.`, `\b`, `\w`, `\d` stay ASCII-exact
-    // (we expand `\w`, `\d`, `\s`, `\b` explicitly below to match ECMAScript precisely).
+    // `.`, `\b`, `\w`, `\d` and `\s` are written out below to match ECMAScript precisely.
     if unicode_case_folding || multiline || dot_all {
         out.push_str("(?");
         if unicode_case_folding {
@@ -694,29 +723,8 @@ fn translate_js_pattern(
                     out.push('/');
                     i += 2;
                 }
-                // ECMAScript `\w` / `\W` / `\d` / `\D` are ASCII-only (unlike Rust's Unicode `\w`).
-                b'w' => {
-                    out.push_str(if in_class {
-                        "A-Za-z0-9_"
-                    } else {
-                        "[A-Za-z0-9_]"
-                    });
-                    i += 2;
-                }
-                b'W' => {
-                    out.push_str(if in_class {
-                        "(?-u:\\W)"
-                    } else {
-                        "[^A-Za-z0-9_]"
-                    });
-                    i += 2;
-                }
-                b'd' => {
-                    out.push_str(if in_class { "0-9" } else { "[0-9]" });
-                    i += 2;
-                }
-                b'D' => {
-                    out.push_str(if in_class { "(?-u:\\D)" } else { "[^0-9]" });
+                b'w' | b'W' | b'd' | b'D' | b's' | b'S' => {
+                    out.push_str(class_escape(next));
                     i += 2;
                 }
                 b'b' if !in_class => {

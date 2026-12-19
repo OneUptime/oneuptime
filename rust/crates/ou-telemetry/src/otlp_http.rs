@@ -24,6 +24,7 @@ use crate::correlation::{
     extract_resource_entity_keys, key_for_database_endpoint, key_for_database_server_row,
     DatabaseCallEntityKeys, EntityType, MessagingEntityKeys, OpenStackTraceEntityKeys,
 };
+use crate::database_engine_readings::EngineReadingsBatch;
 use crate::decompress::{
     check_content_length_header, decompress_payload_with_limit, parse_content_encoding,
     DecompressError, MAX_DECOMPRESSED_OTLP_BODY_BYTES, MAX_OTLP_REQUEST_BYTES,
@@ -48,6 +49,7 @@ use crate::host_readings::{
 };
 use crate::ingest_refusals::count_switched_off;
 use crate::inventory::openstack::events::{EventBuffer, EventRecorder};
+use crate::inventory::snapshot_throttle::SnapshotThrottle;
 use crate::inventory::{self, LogInventoryBatch, MetricInventoryBatch};
 use crate::metric_catalog::MetricTypeEntry;
 use crate::openstack_log_defaults;
@@ -1073,6 +1075,7 @@ impl OtlpIngestService {
         let mut swap_rate_rows: HashMap<(String, String, String), SwapRateRows> = HashMap::new();
         let mut heartbeats = HostHeartbeats::of(&req.resource_metrics);
         let mut left_out = LeftOutData::default();
+        let mut engine_readings = EngineReadingsBatch::default();
 
         for sent in &req.resource_metrics {
             if self
@@ -1193,6 +1196,14 @@ impl OtlpIngestService {
                 volume_claim.as_deref(),
                 now,
             );
+            // What a database's engine reports, as its alert templates read it.
+            if let Some(database_id) = resolved.database_id() {
+                engine_readings.observe(
+                    database_id,
+                    inventory::attributes_of(rm),
+                    &rm.scope_metrics,
+                );
+            }
             if let Some(vcenter_id) = resolved
                 .infra_ids
                 .get(&NonServiceResourceKind::VMwareVCenter)
@@ -1375,6 +1386,11 @@ impl OtlpIngestService {
                     self.store_openstack_summaries(authorized, worked_out.openstack_summaries)
                         .await;
                 }
+            }
+            if !engine_readings.is_empty() {
+                engine_readings
+                    .flush(pool, &SnapshotThrottle::global())
+                    .await;
             }
         }
         self.service_resolver
