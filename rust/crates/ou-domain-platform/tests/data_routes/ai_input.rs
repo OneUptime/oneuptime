@@ -52,7 +52,7 @@ async fn the_reader_sees_the_models_and_the_input_an_issue_would_send() -> TestR
                    VALUES ('{riskiest}', 1, '{{project}}', '{store}', 'i1', 'public-read',
                            'Anyone on the internet can read it', 'Critical', 'Open', 90),
                           ('{other}', 1, '{{project}}', '{store}', 'i2', 'not-encrypted-at-rest',
-                           NULL, 'High', 'Resolved', 10)"#
+                           '', 'High', 'Resolved', 10)"#
             ),
         ])
         .await?;
@@ -122,7 +122,7 @@ async fn the_reader_sees_the_models_and_the_input_an_issue_would_send() -> TestR
         )
         .await?;
     assert_eq!(answer["example"]["dataSecurityIssueId"], other.to_string());
-    // An issue with no title goes by its check.
+    // An issue with an empty title goes by its check.
     assert_eq!(answer["example"]["issueTitle"], "not-encrypted-at-rest");
 
     // Who reads the stores but not their issues is told why there is no example.

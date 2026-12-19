@@ -124,10 +124,7 @@ impl AiInput<'_> {
             None => match self
                 .one_provider(
                     Map::from_iter([("projectId".to_string(), project)]),
-                    Some(&Map::from_iter([(
-                        "createdAt".to_string(),
-                        json!("Ascending"),
-                    )])),
+                    Some(&Map::from_iter([("createdAt".to_string(), json!("ASC"))])),
                     props,
                 )
                 .await
@@ -208,7 +205,7 @@ impl AiInput<'_> {
             ("_id".to_string(), json!(true)),
             ("title".to_string(), json!(true)),
         ]);
-        let sort = Map::from_iter([("riskScore".to_string(), json!("Descending"))]);
+        let sort = Map::from_iter([("riskScore".to_string(), json!("DESC"))]);
         let found = match self
             .service
             .find_by(table, query, Some(&select), Some(&sort), 0, 1, props, false)
