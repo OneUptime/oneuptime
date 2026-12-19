@@ -523,29 +523,42 @@ describe("denominators, units and caps", () => {
   test("the cached process count's refresh rate is the host heartbeat window", () => {
     /*
      * The metrics ingest's host enrichment (ou-telemetry's host_readings.rs)
-     * writes Host.processCount in the same statement that marks the host
-     * connected and seen, so the count moves when the heartbeat does. Node
-     * held that write to once a minute; Rust does not yet (#14649).
+     * writes Host.processCount with the host's other facts and readings
+     * through the host's heartbeat, as Node's HostService.updateLastSeen
+     * did: at most once a sixty-second window, across every ingest process
+     * (#14649).
      */
-    const hostReadings: string = fs
-      .readFileSync(
-        path.resolve(
-          __dirname,
-          "../../../../../rust/crates/ou-telemetry/src/host_readings.rs",
-        ),
-        "utf8",
-      )
-      .replace(/\s+/g, " ");
-    const heartbeatStart: number = hostReadings.indexOf(
-      `r#"UPDATE "Host" SET "otelCollectorStatus" = 'connected',`,
+    const readRust: (file: string) => string = (file: string): string => {
+      return fs
+        .readFileSync(
+          path.resolve(__dirname, "../../../../../rust/crates", file),
+          "utf8",
+        )
+        .replace(/\s+/g, " ");
+    };
+    const hostReadings: string = readRust("ou-telemetry/src/host_readings.rs");
+    expect(hostReadings).toContain(
+      "heartbeat::write_heartbeat( pool, &heartbeat::HOST,",
     );
-    const heartbeatEnd: number = hostReadings.indexOf('"#', heartbeatStart + 3);
-    expect(heartbeatStart).toBeGreaterThan(-1);
-    expect(heartbeatEnd).toBeGreaterThan(heartbeatStart);
-    const heartbeat: string = hostReadings.slice(heartbeatStart, heartbeatEnd);
+    expect(hostReadings).toContain(
+      'metadata.push(("processCount", MetadataValue::Integer(count)));',
+    );
+    expect(hostReadings).not.toContain('r#"UPDATE "Host"');
 
-    expect(heartbeat).toContain('"lastSeenAt" = CURRENT_TIMESTAMP');
-    expect(heartbeat).toContain('"processCount" = COALESCE(');
+    const heartbeat: string = readRust(
+      "ou-telemetry/src/inventory/heartbeat.rs",
+    );
+    const hostStart: number = heartbeat.indexOf(
+      "pub const HOST: HeartbeatTarget = HeartbeatTarget {",
+    );
+    expect(hostStart).toBeGreaterThan(-1);
+    const host: string = heartbeat.slice(
+      hostStart,
+      heartbeat.indexOf("};", hostStart),
+    );
+    expect(host).toContain('table: "Host",');
+    expect(host).toContain('cache_namespace: "host-last-seen",');
+    expect(host).toContain("throttle_seconds: 60,");
   });
 
   test("the Windows fallback of the Processes tile is disclosed", () => {

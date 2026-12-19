@@ -84,10 +84,31 @@ function filtersPaths(filters) {
   );
 }
 
+/*
+ * Whether a pull_request trigger runs while the pull request can still change:
+ * one limited to `closed` checks nothing of it, as Cancel Closed PR Runs,
+ * which only cancels a closed pull request's runs (#15024).
+ */
+function checksPullRequests(filters) {
+  const types = filters && filters.types;
+
+  return !(
+    Array.isArray(types) &&
+    types.length > 0 &&
+    types.every((type) => {
+      return type === "closed";
+    })
+  );
+}
+
 // The workflows every pull request runs, by file.
 const everyPullRequest = workflows.filter(({ workflow }) => {
   const on = triggers(workflow);
-  return has(on, "pull_request") && !filtersPaths(on.pull_request);
+  return (
+    has(on, "pull_request") &&
+    !filtersPaths(on.pull_request) &&
+    checksPullRequests(on.pull_request)
+  );
 });
 
 describe("workflows that check every pull request", () => {
