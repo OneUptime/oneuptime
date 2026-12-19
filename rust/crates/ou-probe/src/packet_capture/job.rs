@@ -262,11 +262,6 @@ impl PacketCaptures {
         self
     }
 
-    /// The settings captures run with.
-    pub fn settings(&self) -> &PacketCaptureSettings {
-        &self.settings
-    }
-
     /// The ids of the captures this probe is running (`getRunningPacketCaptureIds`).
     pub fn running_ids(&self) -> Vec<String> {
         self.running.lock().keys().cloned().collect()

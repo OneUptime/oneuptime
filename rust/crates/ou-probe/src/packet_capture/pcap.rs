@@ -26,7 +26,8 @@ const MAGIC_NANOSECONDS: u32 = 0xa1b2_3c4d;
 const MAGIC_MICROSECONDS_SWAPPED: u32 = 0xd4c3_b2a1;
 const MAGIC_NANOSECONDS_SWAPPED: u32 = 0x4d3c_b2a1;
 
-/// What a buffer holds (`PcapInspection`).
+/// What a buffer holds (`PcapInspection`): what the tests read a capture file with.
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PcapInspection {
     /// Whether the buffer starts with a pcap global header.
@@ -104,6 +105,7 @@ fn walk(buffer: &[u8], little_endian: bool, max_bytes: usize) -> (usize, usize) 
 }
 
 /// The packets a buffer holds (`PcapFile.inspect`).
+#[cfg(test)]
 pub fn inspect(buffer: &[u8]) -> PcapInspection {
     let Some(little_endian) = byte_order(buffer) else {
         return PcapInspection {

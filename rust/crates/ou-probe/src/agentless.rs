@@ -141,11 +141,6 @@ impl AgentlessCoordinator {
         self.client.sync_snmp_trap_receiver(payload).await
     }
 
-    /// The packet captures this probe runs ([`crate::packet_capture`]).
-    pub fn packet_captures(&self) -> &PacketCaptures {
-        &self.packet_captures
-    }
-
     /// Reports what this probe can capture on (`POST /probe/packet-capture/capability`).
     pub async fn report_packet_capture_capability_once(&self) -> Result<Value, ProbeClientError> {
         self.packet_captures.report_capability_once().await
