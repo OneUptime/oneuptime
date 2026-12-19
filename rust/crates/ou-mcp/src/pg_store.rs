@@ -884,35 +884,36 @@ impl PgMcpBackend {
                 let initial_select = Self::default_select_columns(table, tool, arguments);
                 let service = Arc::clone(&self.service);
                 let props_cloned = props.clone();
-                let (row, stripped) = execute_read_with_column_retry_reporting_status(initial_select, |cols| {
-                    let service = Arc::clone(&service);
-                    let props = props_cloned.clone();
-                    let tbl_name = table_name.clone();
-                    async move {
-                        let sel = select_map(&cols);
-                        match service
-                            .find_one_by_id(table, id, sel.as_ref(), &props)
-                            .await
-                        {
-                            Ok(Some(row)) => Ok(Value::Object(row)),
-                            Ok(None) => Err(BackendReadError::Refused(
-                                McpToolFailure::of_refusal(&DbError::NotFound(format!(
-                                    "{tbl_name} '{id}' not found"
-                                ))),
-                            )),
-                            Err(err) => {
-                                if let Some(col) = extract_restricted_column(&err) {
-                                    Err(BackendReadError::RestrictedColumn(col))
-                                } else {
+                let (row, stripped) =
+                    execute_read_with_column_retry_reporting_status(initial_select, |cols| {
+                        let service = Arc::clone(&service);
+                        let props = props_cloned.clone();
+                        let tbl_name = table_name.clone();
+                        async move {
+                            let sel = select_map(&cols);
+                            match service
+                                .find_one_by_id(table, id, sel.as_ref(), &props)
+                                .await
+                            {
+                                Ok(Some(row)) => Ok(Value::Object(row)),
+                                Ok(None) => {
                                     Err(BackendReadError::Refused(McpToolFailure::of_refusal(
-                                        &err,
+                                        &DbError::NotFound(format!("{tbl_name} '{id}' not found")),
                                     )))
+                                }
+                                Err(err) => {
+                                    if let Some(col) = extract_restricted_column(&err) {
+                                        Err(BackendReadError::RestrictedColumn(col))
+                                    } else {
+                                        Err(BackendReadError::Refused(McpToolFailure::of_refusal(
+                                            &err,
+                                        )))
+                                    }
                                 }
                             }
                         }
-                    }
-                })
-                .await?;
+                    })
+                    .await?;
                 Ok(json!({ "data": row, "strippedColumns": stripped }))
             }
             McpOperation::List => {
@@ -984,9 +985,9 @@ impl PgMcpBackend {
                                     if let Some(col) = extract_restricted_column(&err) {
                                         Err(BackendReadError::RestrictedColumn(col))
                                     } else {
-                                        Err(BackendReadError::Refused(
-                                            McpToolFailure::of_refusal(&err),
-                                        ))
+                                        Err(BackendReadError::Refused(McpToolFailure::of_refusal(
+                                            &err,
+                                        )))
                                     }
                                 }
                             }
