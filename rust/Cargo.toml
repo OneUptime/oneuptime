@@ -156,6 +156,7 @@ sha2 = "0.10"
 # An IPv6-only socket beside the IPv4 one: what the probe's receivers listen on (ou-probe).
 socket2 = "0.6"
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "chrono", "json"] }
+stringprep = "0.1"
 subtle = "2"
 tempfile = "3"
 thiserror = "2"
