@@ -22,8 +22,8 @@ use ou_base_api::{
     ResolvedApiKey, SsoCheckStatus, UserSessionClaims,
 };
 use ou_db_pg::{
-    DbError, InMemoryPgExecutor, PgDriverErrorInfo, PgServiceConfig, UserGlobalAccessPermission,
-    UserPermission, UserTenantAccessPermission,
+    DbError, InMemoryPgExecutor, PgDriverErrorInfo, PgServiceConfig, TakenBy,
+    UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
 use ou_wire::WireErrorResponse;
 use serde_json::{json, Value};
@@ -32,6 +32,15 @@ use std::error::Error;
 use std::sync::Arc;
 use tower::ServiceExt as _;
 use uuid::Uuid;
+
+/// Who holds a taken name or value, as the case gives it to Node's exception (`NameHolder`).
+fn holder_of(case: &Value) -> Option<TakenBy> {
+    let holder = case.get("holder")?;
+    Some(TakenBy {
+        is_archived: holder["isArchived"] == true,
+        id: holder["id"].as_str().map(str::to_string),
+    })
+}
 
 /// The Rust error each of Node's exceptions stands for.
 fn error_of(case: &Value) -> Result<DbError, String> {
@@ -45,12 +54,14 @@ fn error_of(case: &Value) -> Result<DbError, String> {
             message,
             key_columns,
             constraint,
+            taken_by: holder_of(case).map(Box::new),
         },
         "ValueTaken" => DbError::ValueTaken {
             message,
             key_columns,
             constraint,
             field: case["field"].as_str().map(str::to_string),
+            taken_by: holder_of(case).map(Box::new),
         },
         "NotAuthenticated" => DbError::NotAuthenticated(message),
         "PaymentRequired" => DbError::PaymentRequired(message),
@@ -82,8 +93,9 @@ fn as_answer(wire: WireErrorResponse) -> Value {
 fn every_error_is_answered_as_node_answers_it() -> Result<(), Box<dyn Error>> {
     let answers: Value = serde_json::from_str(include_str!("fixtures/node_error_answers.json"))?;
     let cases = answers["answers"].as_array().ok_or("no answers")?;
-    // Every kind, each with a request id to refer to and without one.
-    assert_eq!(cases.len(), 38);
+    // Every kind, each with a request id to refer to and without one; and a name or value
+    // whose holder is known, archived or not, readable or not (#15074).
+    assert_eq!(cases.len(), 42);
     for case in cases {
         let error = error_of(case)?;
         let request_id = case["requestId"].as_str();
