@@ -626,6 +626,7 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "NetworkSite:RecomputeStaleRollups",
     "OpenStack:RefreshCapacity",
     "OpenStack:RefreshUsage",
+    "OpenStack:SendProjectNotices",
     "Probe:UpdateBehind",
     "ProbeStatusMonitor:CheckProbeStatus",
     "Rum:ProcessSessionErasureRequests",

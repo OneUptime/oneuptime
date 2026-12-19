@@ -265,7 +265,7 @@ impl DomainJobExecutor for DomainSweepsExecutor {
             "OpenStack:RefreshCapacity"
             | "OpenStack:RefreshUsage"
             | "OpenStack:SendProjectNotices" => {
-                domain_jobs::run_openstack_job(&self.deps, spec.name, &ctx.deadline).await?
+                domain_jobs::run_openstack_job(spec.name, &ctx.deadline).await?
             }
             "Proxmox:CleanupStaleResources" => {
                 cleanup_stale_proxmox_resources(&self.deps, &ctx.deadline).await?

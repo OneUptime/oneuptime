@@ -3256,6 +3256,7 @@ dependencies = [
  "chrono",
  "ou-kubernetes",
  "ou-markdown",
+ "ou-monitor-text",
  "serde",
  "serde_json",
 ]
