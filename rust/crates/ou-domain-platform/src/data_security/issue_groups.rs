@@ -129,6 +129,28 @@ pub trait GroupFixState: Send + Sync + std::fmt::Debug {
     ) -> Option<Value>;
 }
 
+/// A group's row: its id, key, check, cause, facts, AI name and Code task.
+type GroupRow = (
+    Uuid,
+    String,
+    String,
+    String,
+    Option<Value>,
+    Option<String>,
+    Option<Uuid>,
+);
+
+/// A store's row, as grouping reads it: its id, name, kind, provider, region, account and tags.
+type StoreRow = (
+    Uuid,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<Value>,
+);
+
 fn db(error: sqlx::Error) -> DbError {
     DbError::Database(error.to_string())
 }
@@ -143,15 +165,7 @@ async fn read_groups(
     now: DateTime<Utc>,
 ) -> Result<Vec<KeptGroup>, DbError> {
     const COLUMNS: &str = r#""_id", "groupKey", "checkId", "cause", "facts", "name", "codeTaskId""#;
-    let rows: Vec<(
-        Uuid,
-        String,
-        String,
-        String,
-        Option<Value>,
-        Option<String>,
-        Option<Uuid>,
-    )> = if asked.is_empty() {
+    let rows: Vec<GroupRow> = if asked.is_empty() {
         let mut open: Vec<_> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             r#"SELECT {COLUMNS} FROM "DataSecurityIssueGroup"
                    WHERE "projectId" = $1 AND "openIssueCount" > 0 AND "deletedAt" IS NULL
@@ -310,15 +324,7 @@ async fn stores_of(
 ) -> Result<Vec<GroupStore>, DbError> {
     let mut stores = Vec::new();
     for batch in ids.chunks(STORE_PAGE_SIZE) {
-        let rows: Vec<(
-            Uuid,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            Option<Value>,
-        )> = sqlx::query_as(
+        let rows: Vec<StoreRow> = sqlx::query_as(
             r#"SELECT "_id", "name", "kind", "provider", "region", "cloudAccountNumber", "cloudTags"
                    FROM "DataStore"
                    WHERE "projectId" = $1 AND "_id" = ANY($2) AND "deletedAt" IS NULL"#,
