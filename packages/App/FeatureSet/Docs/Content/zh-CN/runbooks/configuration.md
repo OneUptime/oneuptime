@@ -31,7 +31,7 @@ flowchart TB
 | 步骤类型 | 运行位置 | 方式 |
 | --- | --- | --- |
 | Manual | 人员 | 执行一直等待，直到有人完成或跳过该步骤。 |
-| JavaScript | Runner | 在 `isolated-vm` 沙箱中。 |
+| JavaScript | Runner | 在 Runner 自己的 JavaScript 沙箱中。 |
 | HTTP request | OneUptime Worker | 一次出站 HTTP 调用。 |
 | Bash | Runner | `bash -c <script>`。 |
 | SSH | Runner | 用机密 [变量](/docs/runbooks/variables) 登录、在机器上用 bash 运行脚本的 SSH 连接。 |
@@ -46,7 +46,7 @@ JavaScript、Bash、SSH 和 kubectl 步骤 **从不在 OneUptime Worker 上运�
 
 1. Runbook 步骤的作者在编写步骤时从下拉列表中选择一个 Runner。
 2. 步骤运行时，Worker 在 `RunnerJob` 中插入一行，`targetAgentId` 设为该 Runner 的 ID（未选择 Runner 的步骤则设为项目默认 Runner 的 ID），状态为 `Pending`。 在没有默认 Runner 且使用全局 Runner 的项目中，未选择 Runner 的 JavaScript 步骤会改为获得 `runsOnGlobalRunner`。
-3. 正是这个 Runner（且只有它）以原子方式领取作业，在本地运行——Bash 和 kubectl 通过 `bash -c <script>`，JavaScript 在 `isolated-vm` 沙箱中，SSH 通过到机器的连接，每种都填入其引用的变量——并发回结果。 任何全局 Runner 都可以领取带有 `runsOnGlobalRunner` 的作业。
+3. 正是这个 Runner（且只有它）以原子方式领取作业，在本地运行——Bash 和 kubectl 通过 `bash -c <script>`，JavaScript 在其自己的 JavaScript 沙箱中，SSH 通过到机器的连接，每种都填入其引用的变量——并发回结果。 任何全局 Runner 都可以领取带有 `runsOnGlobalRunner` 的作业。
 4. Worker 用该结果继续执行 Runbook。
 
 不再有 `RUNBOOK_BASH_ENABLED` 环境标志。这些步骤在某个部署中能否工作，完全取决于项目中是否有已连接且开启了 **执行运行手册** 的 Runner。 JavaScript 步骤也可以在全局 Runner 上运行。
@@ -95,7 +95,7 @@ Runbook 变量不在 `RunbookAdmin` 的范围内，该角色只读取变量，�
 
 ## 加固说明
 
-- **JavaScript、Bash、SSH 和 kubectl** 在你掌控的 Runner 主机上运行，而不是在 OneUptime Worker 上。JavaScript 在独立的 `isolated-vm` 隔离环境中运行，拥有 128 MB 内存，无法访问 Runner 的文件系统或进程；它可以用 `axios` 发送 HTTP 请求，但发往私有网络、环回地址和链路本地地址的请求会被拒绝。Bash 通过 `bash -c` 运行，其超时在 Runner 上强制执行。 未选择 Runner 的 JavaScript 步骤会在项目默认 Runner 上运行；如果没有设置，则在全局 Runner 上运行。
+- **JavaScript、Bash、SSH 和 kubectl** 在你掌控的 Runner 主机上运行，而不是在 OneUptime Worker 上。JavaScript 在 Runner 自己的 JavaScript 沙箱中运行，这是一个独立的解释器，拥有 128 MB 内存，无法访问 Runner 的文件系统或进程；它可以用 `axios` 发送 HTTP 请求，但发往私有网络、环回地址和链路本地地址的请求会被拒绝。Bash 通过 `bash -c` 运行，其超时在 Runner 上强制执行。 未选择 Runner 的 JavaScript 步骤会在项目默认 Runner 上运行；如果没有设置，则在全局 Runner 上运行。
 - **SSH 步骤** 只有在机器出示步骤填写的某个主机密钥时才会登录。未填写主机密钥的步骤接受任何密钥，并在输出中注明机器出示的密钥，以便填写到步骤中。
 - **HTTP 步骤** 使用宽松的状态校验，因此 4xx 或 5xx 响应会被记录为失败的步骤，而不是作为异常抛出，记录的输出反映的是上游实际返回的内容。不跟随重定向。Worker 从不调用环回地址或链路本地地址，例如云元数据端点；在 OneUptime Cloud 上，它还会拒绝私有网络地址，自托管的 OneUptime 在设置 `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=true` 时也会拒绝。
 - **AI 步骤** 永远看不到事件的私有备注，也看不到 Slack 和 Microsoft Teams 的消息；前面步骤的输出会被扫描是否含有机密信息，并在到达模型之前被遮盖。嵌入的图片和很长的编码数据不会进入提示词。参见 [AI](/docs/runbooks/authoring#ai)。

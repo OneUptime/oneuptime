@@ -10,6 +10,8 @@ use axum::http::{Method, StatusCode};
 use common::{send, send_json, TestResult};
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::state::*;
+use ou_domain_platform::status_page_subscribers::NewSubscriberMessages;
+use ou_model_hooks::StatusPageSubscriberMessages;
 use serde_json::json;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -445,5 +447,136 @@ async fn a_page_s_default_language_and_own_templates_are_read_from_postgres() ->
     assert_eq!(read("Slack").await?, None);
     assert_eq!(read("Microsoft Teams").await?, None);
     assert_eq!(read("Email").await?, None);
+    Ok(())
+}
+
+/// A subscriber on `page_id` of `project_id`, at `contact` (`email:`, `sms:` or `webhook:` and
+/// its address), as the model API creates one.
+fn created_subscriber(
+    page_id: &str,
+    project_id: &str,
+    contact: &str,
+    is_confirmed: bool,
+) -> StatusPageSubscriberFull {
+    let (kind, address) = contact.split_once(':').unwrap_or(("email", contact));
+    let mut sub = StatusPageSubscriberFull::from_record(StatusPageSubscriberRecord {
+        id: Uuid::new_v4().to_string(),
+        status_page_id: page_id.to_string(),
+        project_id: project_id.to_string(),
+        subscriber_email: (kind == "email").then(|| address.to_string()),
+        unsubscribe_token: "a".repeat(64),
+        is_confirmed,
+        is_unsubscribed: false,
+        subscribed_resource_ids: Vec::new(),
+    });
+    sub.subscriber_phone = (kind == "sms").then(|| address.to_string());
+    sub.subscriber_webhook = (kind == "webhook").then(|| address.to_string());
+    sub.subscription_confirmation_token = Some("b".repeat(64));
+    sub.is_added_by_team = true;
+    sub
+}
+
+/// #15673: a subscriber the team creates through the API is sent what Node's `onCreateSuccess`
+/// sent every new subscriber: its confirmation while it is not confirmed, else its welcome when
+/// it was created to be sent one - in its language, else the page's; a webhook the team added
+/// held to the rule for the team's own URLs. A page that is archived sends nothing.
+#[tokio::test]
+async fn a_subscriber_the_team_adds_is_sent_its_confirmation_or_welcome() -> TestResult {
+    let notifier = Arc::new(RecordingSubscriberNotifier::default());
+    let (platform, store) = common::platform_parts();
+    let state = Arc::new(
+        platform.with_subscriber_notifier(Arc::clone(&notifier) as Arc<dyn SubscriberNotifier>),
+    );
+    let project_id = Uuid::new_v4().to_string();
+    let page_id = Uuid::new_v4().to_string();
+    store.seed_subscriber_policy(FrenchPage::policy(&page_id, &project_id));
+    let messages = NewSubscriberMessages::new(Arc::clone(&state));
+    let sent_for = |sub: StatusPageSubscriberFull| {
+        let store = Arc::clone(&store);
+        let messages = &messages;
+        let notifier = Arc::clone(&notifier);
+        async move {
+            let before = notifier.messages().len();
+            let id = sub.record.id.clone();
+            store.seed_subscriber_full(sub);
+            messages.subscriber_created(&id).await;
+            notifier.messages().get(before).cloned()
+        }
+    };
+
+    // The team's own, confirmed: welcomed, in the page's language.
+    let welcomed = sent_for(created_subscriber(
+        &page_id,
+        &project_id,
+        "email:ops@acme.test",
+        true,
+    ))
+    .await
+    .ok_or("no welcome")?;
+    assert_eq!(welcomed.kind, SubscriberNotificationKind::Subscribed);
+    assert_eq!(welcomed.channel, "email");
+    assert_eq!(welcomed.language.as_deref(), Some("fr"));
+    assert!(welcomed.action_url.contains("/update-subscription/"));
+    assert!(welcomed.is_added_by_team);
+
+    // Not confirmed: the link that confirms it.
+    let confirming = sent_for(created_subscriber(
+        &page_id,
+        &project_id,
+        "email:new@acme.test",
+        false,
+    ))
+    .await
+    .ok_or("no confirmation")?;
+    assert_eq!(confirming.kind, SubscriberNotificationKind::Confirmation);
+    assert!(
+        confirming
+            .action_url
+            .ends_with(&format!("verification-token={}", "b".repeat(64))),
+        "{}",
+        confirming.action_url
+    );
+
+    // Its own language; a text.
+    let mut texted = created_subscriber(&page_id, &project_id, "sms:+33612345678", true);
+    texted.language = Some("de".to_string());
+    let text = sent_for(texted).await.ok_or("no text")?;
+    assert_eq!(
+        (text.channel.as_str(), text.language.as_deref()),
+        ("sms", Some("de"))
+    );
+
+    // A webhook the team added.
+    let posted = sent_for(created_subscriber(
+        &page_id,
+        &project_id,
+        "webhook:https://hooks.acme.test/status",
+        true,
+    ))
+    .await
+    .ok_or("no post")?;
+    assert_eq!(posted.channel, "webhook");
+    assert!(posted.is_added_by_team);
+
+    // Created not to be welcomed: nothing.
+    let mut quiet = created_subscriber(&page_id, &project_id, "email:quiet@acme.test", true);
+    quiet.send_you_have_subscribed_message = false;
+    assert_eq!(sent_for(quiet).await, None);
+
+    // An archived page sends nothing.
+    store.seed_subscriber_policy(StatusPageSubscriberPolicy {
+        is_archived: true,
+        ..FrenchPage::policy(&page_id, &project_id)
+    });
+    assert_eq!(
+        sent_for(created_subscriber(
+            &page_id,
+            &project_id,
+            "email:late@acme.test",
+            true,
+        ))
+        .await,
+        None
+    );
     Ok(())
 }
