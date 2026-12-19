@@ -567,3 +567,87 @@ describe("ONEUPTIME_KEEP_OLD_DEFAULTS", () => {
     expect(keptOf(text)).toEqual(kept);
   });
 });
+
+/*
+ * VALKEY_HOST=valkey, the default up to 18.8.0, points OneUptime at the
+ * bundled Valkey, which Compose now starts only with the ha profile, or the
+ * scale overlay with a profile. Empty, the app keeps its cache in its own
+ * process, or, with the overlay and a profile, reaches the bundled Valkey
+ * all the same, so npm run update moves it; but where the ha profile or a
+ * tier's runs processes that share the Valkey, or a tier on another server
+ * shares this one's, emptying it could leave the app apart from them: there
+ * it is said, and left. It used to be left with the scale overlay and no
+ * profile too, which pointed the app at a Valkey Compose did not start
+ * (#14660).
+ */
+describe("VALKEY_HOST", () => {
+  const VALKEY = "VALKEY_HOST";
+  const SCALE_OVERLAY =
+    "COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml";
+
+  const configWith = (lines) => {
+    return ["VALKEY_HOST=valkey"].concat(lines, [""]).join("\n");
+  };
+
+  test.each([
+    ["the stock install", []],
+    ["the scale overlay alone", [SCALE_OVERLAY]],
+    [
+      "the scale overlay with its pgbouncer profile alone",
+      [SCALE_OVERLAY, "COMPOSE_PROFILES=pgbouncer"],
+    ],
+    ["ClamAV's profile", ["COMPOSE_PROFILES=clamav"]],
+    [
+      "PgBouncer on another server",
+      ["ONEUPTIME_TIERS_ON_OTHER_HOSTS=pgbouncer"],
+    ],
+  ])(
+    "with %s, where emptying it leaves no process apart, moves to empty, and says so",
+    (_name, lines) => {
+      const result = update(configWith(lines));
+
+      expect(readSettings(result.contents).get(VALKEY)).toBe("");
+      expect(result.said).toEqual([
+        {
+          level: "ok",
+          text: `Changed VALKEY_HOST in config.env from valkey, the default up to OneUptime 18.8.0, to empty: ${entryOf(VALKEY).why}.`,
+        },
+      ]);
+    },
+  );
+
+  test.each([
+    ["the ha profile", ["COMPOSE_PROFILES=ha"]],
+    [
+      "the scale overlay's worker profile",
+      [SCALE_OVERLAY, "COMPOSE_PROFILES=worker"],
+    ],
+    [
+      "the critical-worker profile beside ClamAV's",
+      [SCALE_OVERLAY, "COMPOSE_PROFILES=clamav, critical-worker"],
+    ],
+    [
+      "the telemetry-writer profile",
+      [SCALE_OVERLAY, "COMPOSE_PROFILES=Telemetry-Writer"],
+    ],
+    [
+      "workers on another server that share this one's Valkey",
+      [SCALE_OVERLAY, "ONEUPTIME_TIERS_ON_OTHER_HOSTS=worker"],
+    ],
+    [
+      "telemetry writers on another server",
+      ["ONEUPTIME_TIERS_ON_OTHER_HOSTS=pgbouncer,telemetry-writer"],
+    ],
+  ])("with %s, is said, and left", (_name, lines) => {
+    const contents = configWith(lines);
+    const result = update(contents);
+
+    expect(result.contents).toBe(contents);
+    expect(result.said).toEqual([
+      {
+        level: "warn",
+        text: `VALKEY_HOST in config.env is valkey, the default up to OneUptime 18.8.0. OneUptime ships it empty now: ${entryOf(VALKEY).why}. It is left, as config.env runs a Compose HA or scale profile that starts Valkey, or names a tier on another server that shares it. To take the new default, empty VALKEY_HOST in config.env. To keep valkey, add ONEUPTIME_KEEP_OLD_DEFAULTS=VALKEY_HOST to config.env.`,
+      },
+    ]);
+  });
+});
