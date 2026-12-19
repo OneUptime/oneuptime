@@ -1681,7 +1681,9 @@ pub fn apply_special_log_parsers(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::otlp_codec::{log_record_to_row, OtlpLogRecord, RowMaterializeContext};
+    use crate::otlp_codec::{
+        log_record_to_row, OtlpLogRecord, OtlpResource, RowMaterializeContext,
+    };
 
     fn sample_ctx() -> RowMaterializeContext {
         RowMaterializeContext {
@@ -1784,14 +1786,18 @@ mod tests {
     #[test]
     fn openstack_log_parser_extracts_fields_and_scrubs_secrets() {
         let mut rec = OtlpLogRecord::default();
-        rec.attributes.push(KeyValue {
-            key: "openstack.cloud.name".to_string(),
-            value: AnyValue::String("edge-cloud".to_string()),
-        });
+        // The cloud's collector names the cloud on its resource.
+        let resource = OtlpResource {
+            attributes: vec![KeyValue {
+                key: "openstack.cloud.name".to_string(),
+                value: AnyValue::String("edge-cloud".to_string()),
+            }],
+            ..OtlpResource::default()
+        };
         rec.body = Some(AnyValue::String(
             "2026-10-30 10:00:00.123 1234 ERROR nova.compute.manager [req-glob-1 req-loc-2 user1 proj1 - -] [instance: 1cd8b1e6-41ab-4e40-a4c6-b8b1a7d1f9f0] rabbit://guest:s3cr3tpass@mq.local/ password=mytopsecret token=gAAAAABn1234567890abcdefghijklmnopqrstuvwxyz No valid host was found".to_string(),
         ));
-        let mut row = log_record_to_row(&rec, None, None, &sample_ctx());
+        let mut row = log_record_to_row(&rec, Some(&resource), None, &sample_ctx());
         apply_special_log_parsers(&mut row, false);
         assert_eq!(row.severity_text, "Error");
         assert_eq!(row.severity_number, 17);
