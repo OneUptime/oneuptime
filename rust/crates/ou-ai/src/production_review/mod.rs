@@ -33,6 +33,7 @@ pub mod host;
 pub mod limits;
 pub mod poller;
 pub mod queue;
+pub mod read_filter;
 pub mod report;
 pub mod repository_profile;
 pub mod runner;

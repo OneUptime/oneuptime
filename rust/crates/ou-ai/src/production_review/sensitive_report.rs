@@ -521,3 +521,113 @@ mod tests {
         assert_eq!(kept[0]["key"], json!("k10"));
     }
 }
+
+/// The severity each infrastructure check gives a store of each sensitivity
+/// (`getDataSecurityCheck(checkId).severityBySensitivity`), for the checks a pull request's
+/// infrastructure points are of: on a Restricted, a Confidential, an Internal and a Public store.
+/// Data Security's catalog is the source; a test of `ou-domain-platform` holds this to it.
+pub const INFRASTRUCTURE_CHECK_SEVERITIES: [(&str, [Option<&str>; 4]); 17] = [
+    (
+        "public-read",
+        [
+            Some("Critical"),
+            Some("Critical"),
+            Some("High"),
+            Some("Low"),
+        ],
+    ),
+    (
+        "public-write",
+        [
+            Some("Critical"),
+            Some("Critical"),
+            Some("Critical"),
+            Some("High"),
+        ],
+    ),
+    (
+        "public-access-not-blocked",
+        [Some("High"), Some("Medium"), Some("Low"), None],
+    ),
+    (
+        "internet-reachable",
+        [Some("High"), Some("High"), Some("Medium"), Some("Low")],
+    ),
+    (
+        "open-to-all-addresses",
+        [
+            Some("Critical"),
+            Some("Critical"),
+            Some("High"),
+            Some("Medium"),
+        ],
+    ),
+    (
+        "snapshot-public",
+        [
+            Some("Critical"),
+            Some("Critical"),
+            Some("Critical"),
+            Some("High"),
+        ],
+    ),
+    (
+        "snapshot-shared-externally",
+        [Some("High"), Some("High"), Some("Medium"), Some("Low")],
+    ),
+    (
+        "not-encrypted-at-rest",
+        [Some("High"), Some("Medium"), Some("Low"), None],
+    ),
+    (
+        "encryption-in-transit-not-enforced",
+        [Some("High"), Some("Medium"), Some("Low"), None],
+    ),
+    (
+        "weak-tls",
+        [Some("Medium"), Some("Medium"), Some("Low"), None],
+    ),
+    (
+        "no-backups",
+        [Some("High"), Some("Medium"), Some("Low"), None],
+    ),
+    (
+        "no-point-in-time-recovery",
+        [Some("Medium"), Some("Low"), None, None],
+    ),
+    (
+        "deletion-protection-off",
+        [Some("Medium"), Some("Low"), None, None],
+    ),
+    (
+        "deleted-data-not-recoverable",
+        [Some("Medium"), Some("Low"), None, None],
+    ),
+    (
+        "access-not-logged",
+        [Some("High"), Some("Medium"), Some("Low"), None],
+    ),
+    (
+        "shared-key-access",
+        [Some("Medium"), Some("Low"), None, None],
+    ),
+    (
+        "object-acls-enabled",
+        [Some("Low"), Some("Low"), None, None],
+    ),
+];
+
+/// The severity an infrastructure check gives a store of `sensitivity`, when it raises one.
+pub fn infrastructure_severity(check_id: &str, sensitivity: &str) -> Option<&'static str> {
+    let index = match sensitivity {
+        "Restricted" => 0,
+        "Confidential" => 1,
+        "Internal" => 2,
+        "Public" => 3,
+        _ => return None,
+    };
+    INFRASTRUCTURE_CHECK_SEVERITIES
+        .iter()
+        .find(|(id, _)| *id == check_id)
+        .and_then(|(_, severities)| severities[index])
+}

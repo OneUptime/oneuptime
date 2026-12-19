@@ -944,7 +944,7 @@ impl Runs<'_> {
     pub(crate) async fn outcomes_of(
         &self,
         run_ids: &[Uuid],
-    ) -> Result<HashMap<Uuid, Value>, DbError> {
+    ) -> Result<HashMap<Uuid, (Value, Option<Value>)>, DbError> {
         let mut outcomes = HashMap::new();
         if run_ids.is_empty() {
             return Ok(outcomes);
@@ -952,7 +952,7 @@ impl Runs<'_> {
         let rows = fetch(
             self.pool,
             format!(
-                "SELECT \"_id\", \"taskOutcome\" FROM \"AIRun\" WHERE \"projectId\" = $1 AND \
+                "SELECT \"_id\", \"taskOutcome\", \"taskContext\" FROM \"AIRun\" WHERE \"projectId\" = $1 AND \
                  \"runType\" = '{CODE_FIX}' AND \"deletedAt\" IS NULL AND \"_id\" = ANY($2::uuid[])"
             ),
             vec![
@@ -968,7 +968,11 @@ impl Runs<'_> {
             ) else {
                 continue;
             };
-            outcomes.insert(id, outcome);
+            let context = row
+                .try_get::<Option<Value>, _>("taskContext")
+                .ok()
+                .flatten();
+            outcomes.insert(id, (outcome, context));
         }
         Ok(outcomes)
     }
