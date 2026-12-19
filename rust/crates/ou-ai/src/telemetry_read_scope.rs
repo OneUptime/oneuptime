@@ -7,7 +7,7 @@
 //! (see `PgClickHouseToolExecutor::with_telemetry_scopes`).
 
 use async_trait::async_trait;
-use ou_db_pg::InteractionProps;
+use ou_db_pg::{InteractionProps, RbacEngine};
 
 /// A resource id no row carries, for "reads nothing" (`TelemetryReadScopeUtil.NO_RESOURCE_ID`):
 /// an empty list would read as no filter.
@@ -76,6 +76,23 @@ impl TelemetryScope {
     }
 }
 
+/// Who may always read the company AI tools' chats, their services' spans
+/// (`LLM_CONVERSATION_ADMIN_PERMISSIONS`).
+pub const COMPANY_AI_CHAT_READERS: [&str; 2] = ["ProjectOwner", "ProjectAdmin"];
+
+/// Whether `props` may read the company AI tools' chats (`LlmConversationPrivacy`): OneUptime
+/// itself, a server admin, or someone a project's owner or admin role is granted to and not
+/// taken from by a team's block.
+pub fn reads_company_ai_chats(props: &InteractionProps) -> bool {
+    if props.is_root || props.is_master_admin {
+        return true;
+    }
+    let held = RbacEngine::held_permissions_for(props, props.normalized_tenant_id().as_deref());
+    COMPANY_AI_CHAT_READERS
+        .iter()
+        .any(|role| held.allowed.contains(*role) && !held.blocked.contains(*role))
+}
+
 /// Works out whose telemetry someone may read, table by table: `ou-analytics-api`'s read scopes
 /// on a server.
 #[async_trait]
@@ -92,6 +109,44 @@ pub trait TelemetryReadScopes: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_db_pg::{UserPermission, UserTenantAccessPermission};
+
+    #[test]
+    fn only_owners_and_admins_read_the_company_ai_tools_chats() {
+        const PROJECT: &str = "a1111111-1111-4111-8111-111111111111";
+        let with = |permissions: Vec<UserPermission>| {
+            let mut props = InteractionProps::for_user("user", Some(PROJECT.to_owned()));
+            props.user_tenant_access_permission.insert(
+                PROJECT.to_owned(),
+                UserTenantAccessPermission {
+                    permissions,
+                    is_sso_sign_in_awaited: false,
+                },
+            );
+            props
+        };
+        assert!(reads_company_ai_chats(&with(vec![UserPermission::allow(
+            "ProjectOwner"
+        )])));
+        assert!(reads_company_ai_chats(&with(vec![UserPermission::allow(
+            "ProjectAdmin"
+        )])));
+        for permission in ["ProjectMember", "Viewer", "TelemetryAdmin", "ReadTelemetryServiceTraces"] {
+            assert!(
+                !reads_company_ai_chats(&with(vec![UserPermission::allow(permission)])),
+                "{permission}"
+            );
+        }
+        let blocked = UserPermission {
+            is_block_permission: true,
+            ..UserPermission::allow("ProjectAdmin")
+        };
+        assert!(!reads_company_ai_chats(&with(vec![
+            UserPermission::allow("ProjectAdmin"),
+            blocked
+        ])));
+        assert!(reads_company_ai_chats(&InteractionProps::root()));
+    }
 
     #[test]
     fn a_scope_is_written_as_conditions_on_the_resource() {
