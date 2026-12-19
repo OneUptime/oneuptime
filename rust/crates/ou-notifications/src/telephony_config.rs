@@ -4,11 +4,15 @@
 //! user-local timestamp formatting, and channel verification message builders
 //! (`#14451`, `#14454`, `#14455`, `#14422`).
 
+use std::sync::LazyLock;
+
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_pg::{find_table, InteractionProps, PgRow, PgService};
+use regex_automata::meta::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sqlx::{PgPool, Row};
+use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
 use crate::email_log::clip_text;
@@ -803,6 +807,237 @@ pub fn to_gsm7_message(text: &str) -> String {
     cleaned.trim().to_owned()
 }
 
+// ============================================================================
+// 3b. A whole text message as OneUptime writes its own (`Gsm7Text.writeSmsMessage`, #15502)
+// ============================================================================
+
+/// A whole text message as OneUptime writes its own (a status page's to its subscribers,
+/// `SubscriberSms.writeDefaultSubscriberSms`): in GSM-7's characters wherever a character has
+/// a look-alike ([`to_gsm7_message`]), when that leaves none GSM-7 lacks outside its links; a
+/// text in another script - Cyrillic, Japanese, Persian - goes out in UCS-2 whatever its
+/// punctuation, so it keeps every character as written ([`to_ucs2_message`]): there a
+/// look-alike costs as much and only reads worse. No space at either end.
+pub fn write_sms_message(text: &str) -> String {
+    let gsm7 = to_gsm7_message(text);
+    let gsm7 = gsm7.trim();
+    if is_gsm7_outside_links(gsm7) {
+        gsm7.to_owned()
+    } else {
+        to_ucs2_message(text).trim().to_owned()
+    }
+}
+
+/// Whether a message's words are all GSM-7's characters, its links aside
+/// (`isGsm7OutsideLinks`): a link goes out exactly as written, whatever it holds, so it does not
+/// decide how the words around it are written.
+pub fn is_gsm7_outside_links(text: &str) -> bool {
+    fn word_is_gsm7(word: &mut String) -> bool {
+        let gsm7 = is_link_word(word) || word.chars().all(is_gsm7_char);
+        word.clear();
+        gsm7
+    }
+    let mut word = String::new();
+    for ch in text.chars() {
+        if is_js_whitespace(ch) {
+            if !word_is_gsm7(&mut word) || !is_gsm7_char(ch) {
+                return false;
+            }
+            continue;
+        }
+        word.push(ch);
+    }
+    word_is_gsm7(&mut word)
+}
+
+/// A whole message as [`to_ucs2_text`] writes it, but for its links, which go out exactly as
+/// written (`toUcs2Message`). Spaces are single, and none is left where a character was left out.
+pub fn to_ucs2_message(text: &str) -> String {
+    fn flush(written: &mut String, word: &mut String) {
+        if is_link_word(word) {
+            written.push_str(word);
+        } else {
+            written.push_str(&to_ucs2_text(word));
+        }
+        word.clear();
+    }
+    let mut written = String::new();
+    let mut word = String::new();
+    for ch in text.chars() {
+        if is_js_whitespace(ch) {
+            flush(&mut written, &mut word);
+            let mut buf = [0u8; 4];
+            written.push_str(&to_ucs2_text(ch.encode_utf8(&mut buf)));
+            continue;
+        }
+        word.push(ch);
+    }
+    flush(&mut written, &mut word);
+    collapse_spaces(&written)
+}
+
+/// A text that goes out in UCS-2 whatever its punctuation (`toUcs2Text`): every character as
+/// written (in NFC) but for what says nothing - an emoji (a sign with a look-alike, such as
+/// (c) or <->, is text and stays), invisible formatting (a joiner between two letters of a
+/// script it shapes stays, and so do the marks that keep a value's own direction in a sentence
+/// read from the right), control and private-use characters, and a mark with nothing before it
+/// to carry it. A space of any kind, and a tab, is a space.
+pub fn to_ucs2_text(text: &str) -> String {
+    let characters: Vec<char> = text.nfc().collect();
+    let mut written = String::new();
+    for (index, &ch) in characters.iter().enumerate() {
+        if ch == '\n' || ch == '\r' {
+            written.push(ch);
+            continue;
+        }
+        if ch == '\t' || is_space_character(ch) {
+            written.push(' ');
+            continue;
+        }
+        if ch == ZERO_WIDTH_JOINER || ch == ZERO_WIDTH_NON_JOINER {
+            // Kept only between two letters of a script that is kept as written.
+            let before = index
+                .checked_sub(1)
+                .and_then(|i| characters.get(i))
+                .copied();
+            let after = characters.get(index + 1).copied();
+            if is_kept_script_letter(before) && is_kept_script_letter(after) {
+                written.push(ch);
+            }
+            continue;
+        }
+        if BIDI_MARKS.contains(&ch) {
+            written.push(ch);
+            continue;
+        }
+        if (is_emoji_part(ch) && gsm7_look_alike(ch).is_none())
+            || has_unicode_class(&FORMAT_CHARACTER, ch)
+            || has_unicode_class(&CONTROL_CHARACTER, ch)
+            || has_unicode_class(&PRIVATE_USE_CHARACTER, ch)
+        {
+            continue;
+        }
+        if has_unicode_class(&MARK, ch) && written.is_empty() {
+            continue;
+        }
+        written.push(ch);
+    }
+    written
+}
+
+/// Joiners that shape the letters of some scripts (Persian, the Indic ones).
+const ZERO_WIDTH_NON_JOINER: char = '\u{200C}';
+const ZERO_WIDTH_JOINER: char = '\u{200D}';
+
+/// The invisible marks that say which way a run of text reads (`BIDI_MARKS`): the isolates a
+/// Persian sentence puts around an English title, the left-to-right, right-to-left and Arabic
+/// letter marks.
+const BIDI_MARKS: [char; 7] = [
+    '\u{200E}', '\u{200F}', '\u{061C}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}',
+];
+
+static PICTOGRAPH: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"\p{Extended_Pictographic}").ok());
+static EMOJI_MODIFIER: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"\p{Emoji_Modifier}").ok());
+static REGIONAL_INDICATOR: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"\p{Regional_Indicator}").ok());
+static FORMAT_CHARACTER: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"\p{Cf}").ok());
+static CONTROL_CHARACTER: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"\p{Cc}").ok());
+/// A private-use character (an icon font's glyph): nothing a reader can read. (A lone
+/// surrogate, Node's other unreadable character, is no `char`.)
+static PRIVATE_USE_CHARACTER: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"\p{Co}").ok());
+static SPACE_CHARACTER: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"[\p{Zs}\p{Zl}\p{Zp}]").ok());
+static MARK: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"\p{M}").ok());
+static LETTER_OR_MARK: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"[\p{L}\p{M}]").ok());
+
+/// Whether `ch` is of the Unicode class `class` matches, as Node's `/\p{...}/u` tests it.
+fn has_unicode_class(class: &LazyLock<Option<Regex>>, ch: char) -> bool {
+    let mut buf = [0u8; 4];
+    let text: &str = ch.encode_utf8(&mut buf);
+    class.as_ref().is_some_and(|regex| regex.is_match(text))
+}
+
+fn is_space_character(ch: char) -> bool {
+    has_unicode_class(&SPACE_CHARACTER, ch)
+}
+
+/// What JavaScript's `\s` matches.
+fn is_js_whitespace(ch: char) -> bool {
+    matches!(
+        ch,
+        '\t' | '\n' | '\u{000B}' | '\u{000C}' | '\r' | ' ' | '\u{00A0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200A}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202F}'
+                | '\u{205F}'
+                | '\u{3000}'
+                | '\u{FEFF}'
+    )
+}
+
+fn is_gsm7_char(ch: char) -> bool {
+    is_gsm7_basic_char(ch) || is_gsm7_extended_char(ch)
+}
+
+/// Whether the character is part of an emoji: a pictograph or what dresses one (`isEmojiPart`).
+fn is_emoji_part(ch: char) -> bool {
+    has_unicode_class(&PICTOGRAPH, ch)
+        || has_unicode_class(&EMOJI_MODIFIER, ch)
+        || has_unicode_class(&REGIONAL_INDICATOR, ch)
+        || matches!(
+            ch,
+            '\u{FE0E}' | '\u{FE0F}' | '\u{20E3}' | '\u{E0020}'..='\u{E007F}'
+        )
+}
+
+/// A letter (or mark) GSM-7 lacks, of a script the text keeps as written: the neighbours a
+/// joiner shapes (`isKeptScriptLetter`).
+fn is_kept_script_letter(ch: Option<char>) -> bool {
+    ch.is_some_and(|ch| {
+        has_unicode_class(&LETTER_OR_MARK, ch) && !is_gsm7_char(ch) && !is_emoji_part(ch)
+    })
+}
+
+/// Whether a word of a message is (or starts with) a link (`isLinkWord`): after an opening
+/// bracket or quote, `https://` or `http://`.
+fn is_link_word(word: &str) -> bool {
+    let rest = word.trim_start_matches(['(', '<', '[', '"', '\'']);
+    let lower = rest.to_ascii_lowercase();
+    lower.starts_with("https://") || lower.starts_with("http://")
+}
+
+/// The text with every run of spaces one space, and no space at the start or end of a line
+/// (`collapseSpaces`).
+fn collapse_spaces(text: &str) -> String {
+    let mut collapsed = String::with_capacity(text.len());
+    let mut pending_space = false;
+    let mut last: Option<char> = None;
+    for ch in text.chars() {
+        if ch == ' ' {
+            pending_space = true;
+            continue;
+        }
+        if ch == '\n' || ch == '\r' {
+            pending_space = false;
+            collapsed.push(ch);
+            last = Some(ch);
+            continue;
+        }
+        if pending_space {
+            if last.is_some_and(|last| last != '\n' && last != '\r') {
+                collapsed.push(' ');
+            }
+            pending_space = false;
+        }
+        collapsed.push(ch);
+        last = Some(ch);
+    }
+    collapsed
+}
+
 fn split_preserving_urls(text: &str) -> Vec<&str> {
     let mut parts = Vec::new();
     let mut rest = text;
@@ -1455,5 +1690,74 @@ mod tests {
         let utc_12 = format_time_in_user_preference(dt, Some("UTC"), Some("12h"));
         assert_eq!(utc_12, "Jun 15, 2026, 02:30 PM (UTC)");
         Ok(())
+    }
+
+    #[test]
+    fn the_unicode_classes_node_s_sms_writer_reads_are_known() {
+        for (class, sample) in [
+            (&PICTOGRAPH, '🔥'),
+            (&EMOJI_MODIFIER, '\u{1F3FB}'),
+            (&REGIONAL_INDICATOR, '\u{1F1E9}'),
+            (&FORMAT_CHARACTER, '\u{200B}'),
+            (&CONTROL_CHARACTER, '\u{0007}'),
+            (&PRIVATE_USE_CHARACTER, '\u{E000}'),
+            (&SPACE_CHARACTER, '\u{3000}'),
+            (&MARK, '\u{0301}'),
+            (&LETTER_OR_MARK, 'Ж'),
+        ] {
+            assert!(class.is_some(), "a class did not compile");
+            assert!(has_unicode_class(class, sample), "{sample:?}");
+            assert!(!has_unicode_class(class, '1'), "{sample:?}");
+        }
+    }
+
+    /// Node's `writeSmsMessage`: a text GSM-7 can carry once its punctuation has look-alikes
+    /// is written with them; a text in another script keeps its punctuation as written,
+    /// dropping only what says nothing; links go out exactly as written either way.
+    #[test]
+    fn a_text_in_another_script_keeps_its_punctuation_as_node_wrote_it() {
+        // German: the curly quotes and the dash have look-alikes, and nothing else is missing.
+        assert_eq!(
+            write_sms_message("„Kasse“ – gestört 🔥 https://status.example/x?a=1"),
+            "\"Kasse\" - gestört https://status.example/x?a=1"
+        );
+        // Japanese: a full-width colon and brackets stay; the emoji goes.
+        assert_eq!(
+            write_sms_message("事件：Acme（欧洲）🚨 https://status.example/i/1"),
+            "事件：Acme（欧洲） https://status.example/i/1"
+        );
+        // Russian: its guillemets and its dash stay as written.
+        assert_eq!(
+            write_sms_message("Подтвердите подписку на «Acme» — https://status.example/c?t=1"),
+            "Подтвердите подписку на «Acme» — https://status.example/c?t=1"
+        );
+        // Persian: the isolates around an English title and the joiner between two letters
+        // stay; a zero-width space and a joiner after a space do not.
+        assert_eq!(
+            write_sms_message(
+                "وضعیت \u{2068}Acme (Critical)\u{2069}\u{200B} می\u{200C}شود \u{200C}x"
+            ),
+            "وضعیت \u{2068}Acme (Critical)\u{2069} می\u{200C}شود x"
+        );
+        // A mark with nothing before it, a tab, and spaces left by an emoji.
+        assert_eq!(to_ucs2_message("\u{0301}Ж\tЖ 🚨  Ж\n"), "Ж Ж Ж\n");
+        // NFC: a letter and its combining accent are one character.
+        assert_eq!(to_ucs2_text("Cafe\u{0301} Ж"), "Caf\u{00E9} Ж");
+        // Signs with a look-alike are text, and stay in UCS-2.
+        assert_eq!(to_ucs2_text("© ™ ↔"), "© ™ ↔");
+    }
+
+    #[test]
+    fn a_message_s_links_do_not_decide_how_its_words_are_written() {
+        assert!(is_gsm7_outside_links(
+            "Confirm: https://status.example/ü?x=é"
+        ));
+        assert!(is_gsm7_outside_links(
+            "(https://a.example/é) [http://b.example/ß]"
+        ));
+        assert!(!is_gsm7_outside_links("Ж https://status.example"));
+        assert!(!is_gsm7_outside_links("tab\there"));
+        assert!(is_gsm7_outside_links("Line one\nLine two"));
+        assert!(is_gsm7_outside_links(""));
     }
 }
