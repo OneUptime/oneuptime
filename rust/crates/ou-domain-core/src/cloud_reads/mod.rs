@@ -25,25 +25,34 @@
 //!   Cloud connection's projects from Cloud Asset Inventory ([`gcp_inventory`]) and of an AWS
 //!   account from Cloud Control and its services' own lists ([`aws_inventory`],
 //!   [`aws_inventory_catalog`], [`aws_service_listings`]);
-//! - [`readings`]: what each resource's newest metrics say of it, judged by [`health`].
+//! - [`readings`]: what each resource's newest metrics say of it, judged by [`health`];
+//! - [`lanes`]: the inventory and what changed in the accounts, kept as change events: CloudTrail
+//!   and AWS Health ([`aws_changes`]), the Azure Activity Log ([`azure_changes`]), Google Cloud's
+//!   audit log and Service Health ([`gcp_changes`]), written once each ([`changes`]) from where
+//!   the last read stopped ([`change_window`]).
 
 pub mod aws_added;
 pub mod aws_catalog;
+pub mod aws_changes;
 pub mod aws_cloudwatch;
 pub mod aws_inventory;
 pub mod aws_inventory_catalog;
 pub mod aws_read;
 pub mod aws_service_listings;
 pub mod azure_catalog;
+pub mod azure_changes;
 pub mod azure_inventory;
 pub mod azure_metric_memory;
 pub mod azure_metric_reads;
 pub mod azure_metrics;
 pub mod azure_read;
+pub mod change_window;
+pub mod changes;
 pub mod collection;
 pub mod collector_queues;
 pub mod gcp_added;
 pub mod gcp_catalog;
+pub mod gcp_changes;
 pub mod gcp_inventory;
 pub mod gcp_read;
 pub mod gcp_split;

@@ -161,7 +161,7 @@ impl KeptAppServiceReads {
 
     /// Takes one live read of `account`'s last minute, in this process (Node's
     /// `CloudLiveReadRateLimit.takeLocal`): `false` when none is left.
-    fn take_local(&mut self, account: &str, now_ms: i64) -> bool {
+    pub(crate) fn take_local(&mut self, account: &str, now_ms: i64) -> bool {
         let in_the_last_minute =
             |taken_at: &i64| now_ms - taken_at < LIVE_READ_WINDOW_MS && *taken_at <= now_ms;
         let mut recent: Vec<i64> = self

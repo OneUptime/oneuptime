@@ -83,6 +83,7 @@ use ou_security::event_normalizer::{normalize_connection_event, SecurityEventFor
 use ou_security::{
     CacheRateLimitStore, ClientIpResolver, ClusterKeyAuthorization, WrongClusterKeyLimit,
 };
+use ou_telemetry::drop_filter_drops::{self, DropFilterDropRecorder, PgDropCountWriter};
 use ou_telemetry::key_refusals::{self, KeyRefusalRecorder, PgKeyRefusalWriter};
 use ou_telemetry::scrub_rules::PgScrubRuleStore;
 use ou_telemetry::telemetry_config::TelemetryConfigVersions;
@@ -287,6 +288,13 @@ fn build_otlp_runtime_parts(
         .service
         .wal_writer
         .set_loss_sink(Arc::new(LostToTheLedger(ledger)));
+    // What the projects' drop filters discard is added to each filter's row, for its page
+    // (`DropFilterDropRecorder`): one recorder for the process.
+    if drop_filter_drops::installed().is_none() {
+        drop_filter_drops::install(Some(DropFilterDropRecorder::new(Arc::new(
+            PgDropCountWriter::new(datastores.postgres.clone()),
+        ))));
+    }
     Ok(runtime)
 }
 

@@ -22,6 +22,7 @@ use crate::docker_engine::DOCKER_ENGINE_COMMAND_POLICY;
 use crate::docker_swarm::DOCKER_SWARM_COMMAND_POLICY;
 use crate::govc::GOVC_COMMAND_POLICY;
 use crate::host::HOST_COMMAND_POLICY;
+use crate::openstack::OPENSTACK_COMMAND_POLICY;
 use crate::proxmox::PROXMOX_COMMAND_POLICY;
 use crate::types::{
     AiResourceType, ResourceCommandTier, RESOURCE_AI_ALLOW_WRITES_ENV,
@@ -108,7 +109,7 @@ pub fn tool_policy(resource_type: AiResourceType) -> Option<&'static dyn Resourc
         AiResourceType::GoogleCloudProject => Some(&GCP_CLOUD_COMMAND_POLICY),
         AiResourceType::XcpNgPool => Some(&XCP_NG_COMMAND_POLICY),
         AiResourceType::DatabaseServer => Some(&DATABASE_COMMAND_POLICY),
-        AiResourceType::OpenStackCloud => None,
+        AiResourceType::OpenStackCloud => Some(&OPENSTACK_COMMAND_POLICY),
     }
 }
 
