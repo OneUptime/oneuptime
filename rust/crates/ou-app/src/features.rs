@@ -76,6 +76,7 @@ use ou_domain_core::cloud_tags::routes::{routes as cloud_tag_routes, CoverageRou
 use ou_domain_incidents::twilio::TwilioStatusCallbackSignatures;
 use ou_domain_platform::security_playbook_decision::PlatformPlaybookApprovalPresses;
 use ou_frontend_host::api_reference::ApiReferenceEngine;
+use ou_frontend_host::docs::feedback_store::PgDocsFeedbackStore;
 use ou_frontend_host::docs::{load_docs_locales, DocsContentStore, DocsEngine, DocsNavGroup};
 use ou_frontend_host::pg_resolver::{PgFrontendResolver, PgFrontendSettings};
 use ou_frontend_host::spa::InstallScriptHost;
@@ -3273,7 +3274,13 @@ fn docs(context: &Context<'_>, builder: &mut Builder) {
         Default::default(),
         load_docs_locales(&docs.join("Locales")),
     )
-    .with_tailwind_directory(&docs.join("build").join("tailwind"));
+    .with_tailwind_directory(&docs.join("build").join("tailwind"))
+    // "Was this page helpful?" kept for this server's admins while a master admin keeps them
+    // (`DocsFeedbackStore.useKeeper(ProductFeedbackService)`).
+    .with_feedback_store(PgDocsFeedbackStore::new(
+        context.datastores.postgres.clone(),
+        app_version(context.env),
+    ));
     engine.google_tag_manager = google_tag_manager(context.env);
     builder.mount(
         Some(FeatureSet::Docs),
@@ -3692,10 +3699,11 @@ pub(crate) fn build_ai_service_for_composition(
 
 /// Code's tasks for the background jobs (`CodeTaskRuns` as the Workers start them): the state
 /// Code's own routes run on, built from the composition the jobs have - for the second round
-/// the production checks start on their own for a regressed fix (#14464), and the pull
-/// requests the AI Insights scan opens on its own (#14466), with the traces and profiles they
-/// carry read through `telemetry` and an exception's own AI task started through
-/// `project_llm`. It starts tasks as OneUptime, so its resolver is never asked who is calling.
+/// the production checks start on their own for a regressed fix (#14464), the pull requests the
+/// AI Insights scan opens on its own (#14466), with the traces and profiles they carry read
+/// through `telemetry` and an exception's own AI task started through `project_llm`, and the
+/// lasting pull request of a kubectl fix a GitOps controller puts back (#14900). It starts tasks
+/// as OneUptime, so its resolver is only asked for a project's plan.
 pub(crate) fn code_tasks_for_jobs(
     composition: &Composition,
     resolver: Arc<dyn AuthResolver>,

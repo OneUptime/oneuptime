@@ -576,7 +576,7 @@ async fn atomic_unsubscribe_read_only_get_and_team_notice_on_live_postgres() -> 
         .contains("no-store"));
     let get_json = get_resp.json()?;
     assert_eq!(get_json["state"], "Subscribed");
-    assert_eq!(get_json["channel"], "email");
+    assert_eq!(get_json["channel"], "Email");
     assert_eq!(get_json["contact"], "customer@client.test");
     assert_eq!(get_json["wasAddedByTeam"], true);
 

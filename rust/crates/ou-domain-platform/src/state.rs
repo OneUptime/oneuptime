@@ -1385,9 +1385,11 @@ pub struct TeamUnsubscribeNotice {
     pub subscriber_id: String,
     /// Status Page title.
     pub page_title: String,
-    /// Contact channel (`email`, `sms`, `slack`, `microsoft-teams`, `webhook`).
+    /// The subscriber's channel, as Node's `StatusPageSubscriberUnsubscribeChannel` names it
+    /// (`Email`, `SMS`, `Slack`, `MicrosoftTeams`, `Webhook`).
     pub channel: String,
-    /// Contact description (unmasked email/phone/workspace/webhook).
+    /// Its contact on it: the email address, the phone number (not masked), the workspace's
+    /// name, or the webhook's host.
     pub contact: String,
     /// Source of unsubscribe (`unsubscribe-link`, `manage-subscription`, etc.).
     pub source: String,

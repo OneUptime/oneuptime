@@ -332,7 +332,7 @@ impl InsightDetector for TraceLatencyRegressionDetector {
                 windows.recent_p99_ms,
                 windows.prior_p99_ms,
                 windows.prior_sample_count,
-                1.0,
+                ctx.sensitivity_multiplier,
             );
             if !decision.is_regression {
                 continue;

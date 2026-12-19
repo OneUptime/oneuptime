@@ -479,6 +479,7 @@ pub async fn start_with_auth(
         server_products.clone(),
         format!("{}/dashboard", composition.config.base_url()),
         external_mcp.clone(),
+        Arc::clone(&jobs_code_tasks),
     );
     // The queue of OneUptime AI's runs, and what waits for its turn in it.
     let run_queue: Arc<dyn DomainJobExecutor> = Arc::new(AiRunQueueExecutor {

@@ -798,7 +798,7 @@ impl InsightDetector for RumFrustrationSpikeDetector {
             .into_iter()
             .filter_map(|row| {
                 let app = by_id.get(&row.rum_application_id.to_lowercase())?;
-                let decision = evaluate_route_spike(&row, 1.0);
+                let decision = evaluate_route_spike(&row, ctx.sensitivity_multiplier);
                 decision.is_spike.then(|| Qualifying {
                     app: (*app).clone(),
                     row,
