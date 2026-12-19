@@ -839,7 +839,8 @@ async fn the_ladder_lengthens_a_block_and_the_hourly_limit_stops_and_pages() -> 
     .bind(w.project)
     .execute(&w.pool)
     .await?;
-    let on = w.policy("PasswordGuessing", "On").await?;
+    // A project has one policy of each ready kind: the one that is on is its own.
+    let on = w.policy("Custom", "On").await?;
     let made = w
         .detection("198.51.100.60", &["T1110"], kept_from("198.51.100.60"))
         .await?;
@@ -941,8 +942,9 @@ async fn a_block_that_took_hold_is_said_on_the_case_and_one_never_made_fails() -
     let w = world(&pool, &ch).await?;
     let policy = w.policy("PasswordGuessing", "On").await?;
     let block = w.block(ATTACKER, 1).await?;
+    // Decided just now: its block holds at Cloudflare from now on.
     let held = w
-        .action(policy, ATTACKER, ("Blocked", false, 1), (Some(block), None))
+        .action(policy, ATTACKER, ("Blocked", false, 0), (Some(block), None))
         .await?;
     sqlx::query(
         r#"INSERT INTO "SecurityBlockEnforcement" ("_id", "version", "projectId", "securityBlockId",
@@ -1059,7 +1061,8 @@ async fn a_block_is_lifted_once_a_signed_in_user_is_seen_from_its_address() -> T
     let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse_tables(&TABLES).await?);
     let w = world(&pool, &ch).await?;
     let on = w.policy("PasswordGuessing", "On").await?;
-    let trial = w.policy("PasswordGuessing", "TrialRun").await?;
+    // A project has one policy of each ready kind: the one in its trial run is its own.
+    let trial = w.policy("Custom", "TrialRun").await?;
     let block = w.block(ATTACKER, 120).await?;
     let live = w
         .action(on, ATTACKER, ("Blocked", false, 120), (Some(block), None))
