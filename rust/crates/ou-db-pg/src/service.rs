@@ -41,7 +41,7 @@ use crate::record_privacy::{
 use crate::related_columns::filter_conditions;
 use crate::relation_id;
 use crate::rule_emptied_limits;
-use crate::session_audit::SessionAuditEvent;
+use crate::session_audit::{SessionAuditEvent, SignInFailureAuditEvent};
 use crate::table_permission::column_write_refusal;
 use crate::unique_constraints::{
     is_numbers_taken_name, normalize_unique_name_key, numbered_name, unique_column_by_specs,
@@ -1014,6 +1014,12 @@ pub trait AuditEmitter: Send + Sync {
     /// log says where.
     async fn record_sign_in_settings_cleared(&self, _events: &[SignInSettingsClearedAudit]) {}
 
+    /// Records failed sign-ins to existing accounts in every project each account's person is a
+    /// member of (`AuditLogService.recordSignInFailures`, issue #6788). Nowhere, unless an
+    /// edition with an audit log says where. Never fails: an entry that cannot be written is
+    /// logged.
+    async fn record_sign_in_failures(&self, _events: Vec<SignInFailureAuditEvent>) {}
+
     /// Records an Update a write OneUptime made for a person round the database's hooks - a
     /// merge of exceptions, written with raw SQL - once it has committed (Node's
     /// `AuditLogService.recordUpdate`): each column `after` holds, from its value in `before` to
@@ -1046,6 +1052,7 @@ pub struct AuditUpdate {
 pub struct RecordingAuditEmitter {
     events: Mutex<Vec<AuditEvent>>,
     session_events: Mutex<Vec<SessionAuditEvent>>,
+    sign_in_failures: Mutex<Vec<SignInFailureAuditEvent>>,
     updates: Mutex<Vec<AuditUpdate>>,
 }
 
@@ -1058,6 +1065,11 @@ impl RecordingAuditEmitter {
     /// Returns a snapshot of every session event recorded.
     pub fn session_events(&self) -> Vec<SessionAuditEvent> {
         self.session_events.lock().clone()
+    }
+
+    /// Returns a snapshot of every failed sign-in recorded.
+    pub fn sign_in_failures(&self) -> Vec<SignInFailureAuditEvent> {
+        self.sign_in_failures.lock().clone()
     }
 
     /// Returns a snapshot of every Update recorded with its columns.
@@ -1074,6 +1086,10 @@ impl AuditEmitter for RecordingAuditEmitter {
 
     async fn record_session_events(&self, events: Vec<SessionAuditEvent>) {
         self.session_events.lock().extend(events);
+    }
+
+    async fn record_sign_in_failures(&self, events: Vec<SignInFailureAuditEvent>) {
+        self.sign_in_failures.lock().extend(events);
     }
 
     async fn record_update(&self, update: AuditUpdate) {
