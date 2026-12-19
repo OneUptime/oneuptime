@@ -405,6 +405,7 @@ struct LoadedStatusPage {
     send_subscriber_notifications: bool,
     allow_choose_resources: bool,
     allow_choose_event_types: bool,
+    allow_choose_categories: bool,
     limit_to_private_users: bool,
     allowed_email_domains: Vec<String>,
     subscriber_timezones: Vec<String>,
@@ -421,6 +422,8 @@ struct LoadedSubscriber {
     teams_webhook: Option<String>,
     is_subscribed_to_all_resources: bool,
     is_subscribed_to_all_event_types: bool,
+    all_categories: bool,
+    category_ids: HashSet<Uuid>,
     event_types: Vec<String>,
     unsubscribe_token: String,
     is_added_by_team: bool,
@@ -1186,9 +1189,6 @@ async fn load_event_payload(
             .bind(id)
             .fetch_all(pool)
             .await?;
-            if monitors.is_empty() {
-                return Ok(None);
-            }
             let is_scoped: bool = r.try_get("isScopedToStatusPages").unwrap_or(false);
             let scoped_pages = if is_scoped {
                 let ids: Vec<Uuid> = sqlx::query_scalar(
@@ -1201,6 +1201,9 @@ async fn load_event_payload(
             } else {
                 None
             };
+            if monitors.is_empty() && scoped_pages.as_ref().is_none_or(Vec::is_empty) {
+                return Ok(None);
+            }
             let incident_labels: Vec<String> = sqlx::query_scalar(
                 r#"SELECT l."name"
                    FROM "IncidentLabel" il
@@ -1882,10 +1885,12 @@ async fn load_episode_member_reaches(
 ///
 /// A page whose flag cannot be read counts as showing only scoped incidents,
 /// as Node's `showsOnlyScopedIncidents` fails closed.
+/// Standalone advisories may reach explicit pages without monitors; episode members may not.
 async fn resolve_pages_for_reaches(
     pool: &PgPool,
     project_id: Uuid,
     reaches: &[IncidentReach],
+    allow_standalone_advisories: bool,
 ) -> Result<ReachedStatusPages, sqlx::Error> {
     let is_scoped = reaches.iter().any(|reach| reach.scoped_page_ids.is_some());
 
@@ -1909,13 +1914,18 @@ async fn resolve_pages_for_reaches(
             continue;
         };
         let monitors = distinct_ids(reach.monitor_ids.iter().copied());
-        if scope.is_empty() || monitors.is_empty() {
+        if scope.is_empty() {
             continue;
         }
-        batches.push((
-            resolve_resources_by_page(pool, project_id, &monitors).await?,
-            Some(scope),
-        ));
+        let resources = if monitors.is_empty() {
+            if !allow_standalone_advisories {
+                continue;
+            }
+            scope.iter().map(|page| (*page, Vec::new())).collect()
+        } else {
+            resolve_resources_by_page(pool, project_id, &monitors).await?
+        };
+        batches.push((resources, Some(scope)));
     }
 
     let candidate_page_ids = distinct_ids(
@@ -2013,6 +2023,7 @@ async fn load_status_pages(
                   COALESCE("sendSubscriberNotifications", TRUE) AS "sendSubscriberNotifications",
                   COALESCE("allowSubscribersToChooseResources", FALSE) AS "allowChooseResources",
                   COALESCE("allowSubscribersToChooseEventTypes", FALSE) AS "allowChooseEvents",
+                  COALESCE("allowSubscribersToChooseIncidentCategories", FALSE) AS "allowChooseCategories",
                   COALESCE("limitSubscribersToPrivateUsers", FALSE) AS "limitPrivate",
                   "allowedSubscriberEmailDomains",
                   "subscriberTimezones",
@@ -2097,6 +2108,7 @@ async fn load_status_pages(
                 .unwrap_or(true),
             allow_choose_resources: row.try_get("allowChooseResources").unwrap_or(false),
             allow_choose_event_types: row.try_get("allowChooseEvents").unwrap_or(false),
+            allow_choose_categories: row.try_get("allowChooseCategories").unwrap_or(false),
             limit_to_private_users: row.try_get("limitPrivate").unwrap_or(false),
             allowed_email_domains: parse_allowed_domains(allowed_raw.as_deref()),
             subscriber_timezones: parse_subscriber_timezones(tz_raw.as_ref()),
@@ -2199,6 +2211,8 @@ async fn query_subscribers_batch(
                   "slackIncomingWebhookUrl", "microsoftTeamsIncomingWebhookUrl",
                   COALESCE("isSubscribedToAllResources", TRUE) AS "allRes",
                   COALESCE("isSubscribedToAllEventTypes", TRUE) AS "allEv",
+                  COALESCE("isSubscribedToAllIncidentCategories", TRUE) AS "allCategories",
+                  ARRAY(SELECT c."statusPageIncidentCategoryId" FROM "StatusPageSubscriberStatusPageIncidentCategory" c WHERE c."statusPageSubscriberId" = "StatusPageSubscriber"."_id") AS "categoryIds",
                   "statusPageEventTypes", "unsubscribeToken",
                   COALESCE("isAddedByTeam", FALSE) AS "addedByTeam",
                   "language"
@@ -2317,6 +2331,11 @@ async fn query_subscribers_batch(
             teams_webhook,
             is_subscribed_to_all_resources: row.try_get("allRes").unwrap_or(true),
             is_subscribed_to_all_event_types: row.try_get("allEv").unwrap_or(true),
+            all_categories: row.try_get("allCategories")?,
+            category_ids: row
+                .try_get::<Vec<Uuid>, _>("categoryIds")?
+                .into_iter()
+                .collect(),
             event_types,
             unsubscribe_token: token,
             is_added_by_team: row.try_get("addedByTeam").unwrap_or(false),
@@ -3135,9 +3154,14 @@ async fn deliver_event_to_subscribers(
     // address across pages when one of the incidents is scoped.
     let (resources_by_page, candidate_page_ids, use_dedupe) =
         if let Some(ref reaches) = payload.incident_reaches {
-            let reached = resolve_pages_for_reaches(&deps.pool, payload.project_id, reaches)
-                .await
-                .map_err(|e| format!("failed to resolve status page resources: {e}"))?;
+            let reached = resolve_pages_for_reaches(
+                &deps.pool,
+                payload.project_id,
+                reaches,
+                payload.incident_id.is_some(),
+            )
+            .await
+            .map_err(|e| format!("failed to resolve status page resources: {e}"))?;
             let page_ids: Vec<Uuid> = reached.resources_by_page.keys().copied().collect();
             (reached.resources_by_page, page_ids, reached.is_scoped)
         } else {
@@ -3263,6 +3287,15 @@ async fn deliver_event_to_subscribers(
                 | SubscriberNotificationJobKind::AnnouncementUpdated
         ) && affected_res_ids.is_empty();
 
+        let category_ids: HashSet<Uuid> = if let Some(incident_id) = payload.incident_id {
+            sqlx::query_scalar::<_, Uuid>(r#"SELECT c."_id" FROM "StatusPageIncidentCategory" c
+                JOIN "IncidentLabel" il ON il."labelId" = c."labelId"
+                WHERE il."incidentId" = $1 AND c."statusPageId" = $2 AND c."projectId" = $3 AND c."deletedAt" IS NULL"#)
+                .bind(incident_id).bind(page.id).bind(payload.project_id).fetch_all(&deps.pool).await
+                .map_err(|error| format!("failed to resolve incident categories: {error}"))?.into_iter().collect()
+        } else {
+            HashSet::new()
+        };
         let mut page_sent = 0u64;
         let mut page_failed = 0u64;
         let mut page_unreached = 0u64;
@@ -3291,6 +3324,15 @@ async fn deliver_event_to_subscribers(
                 .subscribers
                 .into_iter()
                 .filter(|sub| {
+                    // Uncategorized incidents bypass categories, retaining resource and event rules.
+                    if !category_matches(
+                        page.allow_choose_categories,
+                        sub.all_categories,
+                        &category_ids,
+                        &sub.category_ids,
+                    ) {
+                        return false;
+                    }
                     if page.allow_choose_resources
                         && !sub.is_subscribed_to_all_resources
                         && !is_announcement_without_resources
@@ -6178,6 +6220,144 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn live_pg_category_delivery_keeps_uncategorized_resource_and_event_preferences(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let (service, mail, sent) = recording_mail_service(&pool);
+        let deps = ExecutorDeps::new(
+            pool.clone(),
+            service,
+            Arc::new(ou_cache::LocalCacheBackend::new(128)),
+        )
+        .with_mail_service(mail);
+        let project = Uuid::new_v4();
+        let page = Uuid::new_v4();
+        let label = Uuid::new_v4();
+        let category = Uuid::new_v4();
+        let incident = Uuid::new_v4();
+        let state = Uuid::new_v4();
+        let severity = Uuid::new_v4();
+        let matching = Uuid::new_v4();
+        let other = Uuid::new_v4();
+        sqlx::query(r#"INSERT INTO "Project" ("_id", "name", "slug", "version") VALUES ($1, 'Project', $2, 1)"#)
+            .bind(project).bind(project.to_string()).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "StatusPage" ("_id", "projectId", "name", "slug", "version", "isPublicStatusPage", "allowSubscribersToChooseIncidentCategories", "allowSubscribersToChooseResources", "allowSubscribersToChooseEventTypes") VALUES ($1, $2, 'Advisories', $3, 1, TRUE, TRUE, TRUE, TRUE)"#)
+            .bind(page).bind(project).bind(page.to_string()).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "Label" ("_id", "projectId", "name", "slug", "color", "version") VALUES ($1, $2, 'Internal security', $3, '#123456', 1)"#)
+            .bind(label).bind(project).bind(label.to_string()).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "StatusPageIncidentCategory" ("_id", "projectId", "statusPageId", "labelId", "publicName", "version") VALUES ($1, $2, $3, $4, 'Security advisories', 1)"#)
+            .bind(category).bind(project).bind(page).bind(label).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "IncidentState" ("_id", "projectId", "name", "slug", "color", "order", "version", "isCreatedState") VALUES ($1, $2, 'Investigating', $3, '#123456', 1, 1, TRUE)"#)
+            .bind(state).bind(project).bind(state.to_string()).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "IncidentSeverity" ("_id", "projectId", "name", "slug", "color", "order", "version") VALUES ($1, $2, 'Major', $3, '#123456', 1, 1)"#)
+            .bind(severity).bind(project).bind(severity.to_string()).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "Incident" ("_id", "projectId", "title", "slug", "version", "currentIncidentStateId", "incidentSeverityId", "isVisibleOnStatusPage", "isScopedToStatusPages") VALUES ($1, $2, 'Security notice', $3, 1, $4, $5, TRUE, TRUE)"#)
+            .bind(incident).bind(project).bind(incident.to_string()).bind(state).bind(severity).execute(&pool).await?;
+        sqlx::query(
+            r#"INSERT INTO "IncidentStatusPage" ("incidentId", "statusPageId") VALUES ($1, $2)"#,
+        )
+        .bind(incident)
+        .bind(page)
+        .execute(&pool)
+        .await?;
+        sqlx::query(r#"INSERT INTO "IncidentLabel" ("incidentId", "labelId") VALUES ($1, $2)"#)
+            .bind(incident)
+            .bind(label)
+            .execute(&pool)
+            .await?;
+        for (id, email) in [
+            (matching, "matching@example.com"),
+            (other, "other@example.com"),
+        ] {
+            sqlx::query(r#"INSERT INTO "StatusPageSubscriber" ("_id", "projectId", "statusPageId", "version", "subscriberEmail", "unsubscribeToken", "isSubscriptionConfirmed", "isSubscribedToAllIncidentCategories", "isSubscribedToAllResources", "isSubscribedToAllEventTypes") VALUES ($1, $2, $3, 1, $4, $5, TRUE, FALSE, TRUE, TRUE)"#)
+                .bind(id).bind(project).bind(page).bind(email).bind("a".repeat(64)).execute(&pool).await?;
+        }
+        sqlx::query(r#"INSERT INTO "StatusPageSubscriberStatusPageIncidentCategory" ("statusPageSubscriberId", "statusPageIncidentCategoryId") VALUES ($1, $2)"#)
+            .bind(matching).bind(category).execute(&pool).await?;
+        let kind = SubscriberNotificationJobKind::IncidentCreated;
+        let payload = load_event_payload(&pool, kind, incident, project, Utc::now())
+            .await?
+            .ok_or("standalone advisory payload")?;
+        assert!(payload.monitor_ids.is_empty());
+        assert!(resolve_pages_for_reaches(
+            &pool,
+            project,
+            payload
+                .incident_reaches
+                .as_deref()
+                .ok_or("incident reach")?,
+            false,
+        )
+        .await?
+        .resources_by_page
+        .is_empty());
+        let dispatcher = ChannelDispatcher::from_executor_deps(&deps);
+        deliver_event_to_subscribers(
+            &deps,
+            &dispatcher,
+            kind,
+            &payload,
+            &JobDeadline::none(),
+            false,
+        )
+        .await
+        .map_err(std::io::Error::other)?;
+        assert_eq!(
+            sent.lock()
+                .await
+                .iter()
+                .map(|message| message.0.as_str())
+                .collect::<Vec<_>>(),
+            vec!["matching@example.com"]
+        );
+        sent.lock().await.clear();
+        sqlx::query(r#"DELETE FROM "IncidentLabel" WHERE "incidentId" = $1"#)
+            .bind(incident)
+            .execute(&pool)
+            .await?;
+        deliver_event_to_subscribers(
+            &deps,
+            &dispatcher,
+            kind,
+            &payload,
+            &JobDeadline::none(),
+            false,
+        )
+        .await
+        .map_err(std::io::Error::other)?;
+        assert_eq!(sent.lock().await.len(), 2);
+        sent.lock().await.clear();
+        sqlx::query(r#"UPDATE "StatusPageSubscriber" SET "isSubscribedToAllEventTypes" = FALSE, "statusPageEventTypes" = '[]'::jsonb WHERE "_id" = $1"#).bind(other).execute(&pool).await?;
+        deliver_event_to_subscribers(
+            &deps,
+            &dispatcher,
+            kind,
+            &payload,
+            &JobDeadline::none(),
+            false,
+        )
+        .await
+        .map_err(std::io::Error::other)?;
+        assert_eq!(sent.lock().await.len(), 1);
+        sent.lock().await.clear();
+        sqlx::query(r#"UPDATE "StatusPageSubscriber" SET "isSubscribedToAllResources" = FALSE WHERE "_id" = $1"#).bind(matching).execute(&pool).await?;
+        deliver_event_to_subscribers(
+            &deps,
+            &dispatcher,
+            kind,
+            &payload,
+            &JobDeadline::none(),
+            false,
+        )
+        .await
+        .map_err(std::io::Error::other)?;
+        assert!(sent.lock().await.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn live_pg_incident_notifications_coordination_reminders_reports_and_rollups(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
@@ -6618,6 +6798,7 @@ mod tests {
             send_subscriber_notifications: true,
             allow_choose_resources: true,
             allow_choose_event_types: true,
+            allow_choose_categories: false,
             limit_to_private_users: false,
             allowed_email_domains: Vec::new(),
             subscriber_timezones: vec!["UTC".to_string()],
@@ -6767,6 +6948,7 @@ mod tests {
             send_subscriber_notifications: true,
             allow_choose_resources: false,
             allow_choose_event_types: false,
+            allow_choose_categories: false,
             limit_to_private_users: false,
             allowed_email_domains: Vec::new(),
             subscriber_timezones: vec!["America/New_York".to_string(), "UTC".to_string()],
@@ -7344,6 +7526,7 @@ mod tests {
             send_subscriber_notifications: true,
             allow_choose_resources: false,
             allow_choose_event_types: false,
+            allow_choose_categories: false,
             limit_to_private_users: false,
             allowed_email_domains: Vec::new(),
             subscriber_timezones: parse_subscriber_timezones(Some(zones)),
@@ -7531,6 +7714,7 @@ mod tests {
             send_subscriber_notifications: true,
             allow_choose_resources: false,
             allow_choose_event_types: false,
+            allow_choose_categories: false,
             limit_to_private_users: false,
             allowed_email_domains: Vec::new(),
             subscriber_timezones: vec!["UTC".to_string()],
@@ -8617,5 +8801,30 @@ mod tests {
         assert_eq!(contrast_text_color("#ffffff"), "#000000");
         assert_eq!(contrast_text_color("#fff"), "#000000");
         assert_eq!(contrast_text_color("#1e293b"), "#ffffff");
+    }
+}
+
+fn category_matches(
+    enabled: bool,
+    all: bool,
+    incident: &HashSet<Uuid>,
+    selected: &HashSet<Uuid>,
+) -> bool {
+    !enabled || all || incident.is_empty() || !incident.is_disjoint(selected)
+}
+
+#[cfg(test)]
+mod category_tests {
+    use super::*;
+    #[test]
+    fn category_delivery_includes_uncategorized_and_preserves_explicit_empty_selection() {
+        let id = Uuid::from_u128(1);
+        let selected = HashSet::from([id]);
+        let empty = HashSet::new();
+        assert!(category_matches(true, false, &empty, &empty));
+        assert!(category_matches(true, false, &selected, &selected));
+        assert!(!category_matches(true, false, &selected, &empty));
+        assert!(category_matches(true, true, &selected, &empty));
+        assert!(category_matches(false, false, &selected, &empty));
     }
 }

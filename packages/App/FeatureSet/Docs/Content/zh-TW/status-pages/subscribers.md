@@ -139,6 +139,12 @@ flowchart TB
 
 **訂閱者時區** 在同一畫面的 **更多設定** 下（請參閱[下文](#電子郵件頁尾自訂-smtp-與-twilio)）。
 
+**Incident categories** let you publish advisories without changing monitor availability. Under **Subscriber Settings**, map an internal incident label to a public name and description. The category name replaces that internal label on the public page. Its filter URL is `/incidents?category=<category-id>`; `/incidents?category=uncategorized` lists incidents with no mapped category.
+
+Turn on **Allow Subscribers to Choose Incident Categories** to add category choices beside the existing resource and event choices. Existing subscribers receive every category, including categories added later. A subscriber who chooses specific categories receives matching incidents; uncategorized incidents bypass the category choice and still follow their resource and event choices.
+
+To publish a standalone advisory, create a visible incident with no monitors, enable its status page scope and explicitly select its status pages. Its notes and resolution stay with the incident without marking a monitor down. A monitorless incident with no selected pages is not published.
+
 ## 電子郵件的雙重確認
 
 電子郵件訂閱者一律需要確認。當使用電子郵件地址建立訂閱者、而且建立時不是已確認狀態時，**訂閱已確認**（`isSubscriptionConfirmed`）會被強制設為 `false`，並產生一個 32 個字元的隨機 **Subscription Confirmation Token**。接著 OneUptime 會寄出一個確認連結，形式為 `{statusPageUrl}/confirm-subscription/{statusPageSubscriberId}?verification-token={token}`。訪客會進入 **確認訂閱** 頁面，確認完成後會看到 *訂閱確認成功*。
@@ -260,7 +266,7 @@ Slack、Microsoft Teams 和 Webhook 訂閱者會跳過這一步，你的團隊�
 
 - 選擇一個狀態頁面即可查看它的郵件，以及它的主旨和每個管道的「最多」數量；
 - 有一行說明使用哪個範本以及原因，例如由於頁面沒有 **自訂 SMTP 設定**，頁面的自訂範本不會被使用；
-- 當不會傳送任何內容時（沒有監測器、私人或隱藏的事件、**通知狀態頁面訂閱者** 已關閉，或者沒有顯示該事件的狀態頁面），它會說明這一點，而不是顯示郵件。
+- when nothing will be sent (a monitorless incident with no selected status pages, a private or hidden incident, **Notify Status Page Subscribers** switched off, or no status page that shows the incident) it says so instead of showing an email.
 
 只會預覽你能看到的狀態頁面；其他的只計數。郵件會顯示在一個不執行指令碼的沙箱框架中。其中的取消訂閱連結只是範例，因為每位訂閱者的郵件都附有他們自己的連結。
 

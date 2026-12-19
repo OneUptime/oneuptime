@@ -69,6 +69,12 @@ Your custom CSS and HTML apply in both themes; [Custom HTML, CSS and JavaScript]
 
 The **Header Links** table holds the links in the status page's header, such as your website, your docs or a support portal. Each link has a **Title** and a **Link** (a URL, placeholder `https://link.com`), and you reorder them by dragging. With none, the table says what they are for, with **Add Header Link** under it.
 
+To add a tab in the page itself, enter a **Title**, leave **Link** empty, and open **More fields** to enter a **Navigation Path**: `/incidents`, `/announcements`, or `/scheduled-events`. An incident path can select a category, such as `/incidents?category=security` (or `category=uncategorized`). A tab appears only while its destination is published.
+
+The built-in tabs keep working, and selecting the built-in Incidents tab clears the category filter. External links still open in a new tab.
+
+You can add up to three custom tabs and external links in total. Drag them to set their order, or turn on **Hidden** under **More fields** to keep a row without showing it to visitors. Check the live preview after saving.
+
 ### Intro text
 
 **Intro Text** is the first thing visitors read on the status page's overview, above the announcements, the overall status and your resources. **Edit Intro Text** opens a markdown field. It was called **Overview Page Description**. Use it for a sentence of context: what this page covers, and where to go for support. An image you put in it is shown to every visitor of the page.

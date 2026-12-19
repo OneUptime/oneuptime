@@ -69,6 +69,12 @@
 
 Таблица **Ссылки заголовка** содержит ссылки в заголовке страницы статуса, например на ваш сайт, документацию или портал поддержки. У каждой ссылки есть **Заголовок** и **Ссылка** (URL, подсказка `https://link.com`), а порядок меняется перетаскиванием. Если ссылок нет, таблица говорит, для чего они, а под этим — **Добавить: Ссылка заголовка**.
 
+To add a tab in the page itself, enter a **Title**, leave **Link** empty, and open **More fields** to enter a **Navigation Path**: `/incidents`, `/announcements`, or `/scheduled-events`. An incident path can select a category, such as `/incidents?category=security` (or `category=uncategorized`). A tab appears only while its destination is published.
+
+The built-in tabs keep working, and selecting the built-in Incidents tab clears the category filter. External links still open in a new tab.
+
+You can add up to three custom tabs and external links in total. Drag them to set their order, or turn on **Hidden** under **More fields** to keep a row without showing it to visitors. Check the live preview after saving.
+
 ### Вступительный текст
 
 **Вступительный текст** — первое, что посетители читают в обзоре страницы статуса, над объявлениями, общим статусом и вашими ресурсами. **Изменить вступительный текст** открывает поле markdown. Раньше он назывался **Описание страницы обзора**. Используйте его для фразы с контекстом: что охватывает эта страница и куда обращаться за поддержкой. Изображение, которое вы туда вставите, видно каждому посетителю страницы.

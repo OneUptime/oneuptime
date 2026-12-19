@@ -139,6 +139,12 @@ Docker Compose पर, इन्हें `config.env` में सेट क�
 
 **सब्सक्राइबर टाइमज़ोन** उसी स्क्रीन पर **और सेटिंग्स** में है ([नीचे](#ईमेल-फ़ुटर-कस्टम-smtp-और-twilio) देखें)।
 
+**Incident categories** let you publish advisories without changing monitor availability. Under **Subscriber Settings**, map an internal incident label to a public name and description. The category name replaces that internal label on the public page. Its filter URL is `/incidents?category=<category-id>`; `/incidents?category=uncategorized` lists incidents with no mapped category.
+
+Turn on **Allow Subscribers to Choose Incident Categories** to add category choices beside the existing resource and event choices. Existing subscribers receive every category, including categories added later. A subscriber who chooses specific categories receives matching incidents; uncategorized incidents bypass the category choice and still follow their resource and event choices.
+
+To publish a standalone advisory, create a visible incident with no monitors, enable its status page scope and explicitly select its status pages. Its notes and resolution stay with the incident without marking a monitor down. A monitorless incident with no selected pages is not published.
+
 ## ईमेल का डबल ऑप्ट-इन
 
 ईमेल सब्सक्राइबर हमेशा पुष्टि करते हैं। जब कोई सब्सक्राइबर ईमेल पते के साथ बनाया जाता है और पहले से पुष्ट रूप में नहीं बनाया गया होता, तो **सदस्यता की पुष्टि हुई** (`isSubscriptionConfirmed`) को ज़बरदस्ती `false` किया जाता है और 32 अक्षरों का एक यादृच्छिक **Subscription Confirmation Token** बनाया जाता है। फिर OneUptime `{statusPageUrl}/confirm-subscription/{statusPageSubscriberId}?verification-token={token}` जैसे रूप वाला पुष्टि लिंक ईमेल करता है। विज़िटर **सदस्यता की पुष्टि करें** पृष्ठ पर पहुँचता है और, पुष्टि हो जाने पर, उसे *सदस्यता की पुष्टि सफलतापूर्वक हो गई* दिखता है।
@@ -260,7 +266,7 @@ SMS लॉग (स्थिति पृष्ठ पर और प्रोज�
 
 - किसी स्थिति पृष्ठ का ईमेल देखने के लिए उसे चुनें, उसके विषय और हर चैनल की "अधिकतम" संख्या के साथ;
 - एक पंक्ति बताती है कि कौन-सा टेम्पलेट इस्तेमाल होता है और क्यों, जैसे कि पृष्ठ का कस्टम टेम्पलेट इस्तेमाल नहीं होता क्योंकि पृष्ठ का कोई **कस्टम SMTP कॉन्फ़िग** नहीं है;
-- जब कुछ भी नहीं भेजा जाएगा (कोई मॉनिटर नहीं, निजी या छिपी घटना, **स्थिति पृष्ठ ग्राहकों को सूचित करें** बंद, या घटना दिखाने वाला कोई स्थिति पृष्ठ नहीं), तो यह ईमेल दिखाने के बजाय यही बताता है।
+- when nothing will be sent (a monitorless incident with no selected status pages, a private or hidden incident, **Notify Status Page Subscribers** switched off, or no status page that shows the incident) it says so instead of showing an email.
 
 केवल वही स्थिति पृष्ठ पूर्वावलोकन में आते हैं जिन्हें आप देख सकते हैं; बाकी गिने जाते हैं। ईमेल एक सैंडबॉक्स फ़्रेम में दिखाया जाता है जो कोई स्क्रिप्ट नहीं चलाता। उसका सदस्यता समाप्ति लिंक एक नमूना है, क्योंकि हर सब्सक्राइबर के ईमेल में उसका अपना लिंक होता है।
 

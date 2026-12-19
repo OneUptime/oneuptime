@@ -1,3 +1,5 @@
+import { STATUS_PAGE_NAVIGATION_PATH } from "Common/Models/DatabaseModels/StatusPageHeaderLink";
+import { JSONObject } from "Common/Types/JSON";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import {
@@ -31,6 +33,7 @@ export interface ComponentProps {
   showScheduledMaintenanceEventsOnStatusPage: boolean;
   showSubscriberPageOnStatusPage: boolean;
   hasForms?: boolean | undefined;
+  headerLinks?: Array<JSONObject> | undefined;
 }
 
 interface NavItem {
@@ -50,6 +53,7 @@ const DashboardNavbar: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const { t } = useTranslation();
+  const category: string | null = Navigation.getQueryStringByName("category");
   const navContainerRef: React.RefObject<HTMLDivElement> =
     useRef<HTMLDivElement>(null);
 
@@ -98,7 +102,10 @@ const DashboardNavbar: FunctionComponent<ComponentProps> = (
         id: item.id,
         title: item.title,
         icon: item.icon,
-        route: item.route,
+        route:
+          Navigation.isOnThisPage(item.route) && category
+            ? new Route(item.route.toString() + "?")
+            : item.route,
         isActive,
       });
     };
@@ -143,6 +150,44 @@ const DashboardNavbar: FunctionComponent<ComponentProps> = (
           PageMap.PREVIEW_SCHEDULED_EVENT_LIST,
         ),
         matchPrefix: true,
+      });
+    }
+
+    for (const link of props.headerLinks || []) {
+      const path: string = (link["navigationPath"] as string) || "";
+      if (!STATUS_PAGE_NAVIGATION_PATH.test(path)) {
+        continue;
+      }
+
+      const [pathname, query] = path.split("?") as [string, string?];
+      // The built-in tab already knows whether this list is visible and its preview route.
+      const destination: NavItem | undefined = navItems.find(
+        (item: NavItem) => {
+          return item.route.toString().split("?")[0]?.endsWith(pathname);
+        },
+      );
+      if (!destination) {
+        continue;
+      }
+
+      const isActive: boolean =
+        destination.isActive &&
+        Navigation.isOnThisPage(
+          new Route(destination.route.toString().split("?")[0]!),
+        ) &&
+        new URLSearchParams(query).get("category") === category;
+      if (isActive) {
+        destination.isActive = false;
+      }
+
+      navItems.push({
+        id: `status-view-${link["_id"]}`,
+        title: link["title"] as string,
+        icon: destination.icon,
+        route: query
+          ? new Route(`${destination.route.toString().split("?")[0]}?${query}`)
+          : destination.route,
+        isActive,
       });
     }
 

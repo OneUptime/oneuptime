@@ -139,6 +139,12 @@ Gut für: eine Seite, die mehrere Produkte abdeckt. Ein Kunde, der nur Ihre API 
 
 **Zeitzonen der Abonnenten** liegt unter **Weitere Einstellungen** auf demselben Bildschirm (siehe [unten](#e-mail-fußzeile-eigenes-smtp-und-twilio)).
 
+**Incident categories** let you publish advisories without changing monitor availability. Under **Subscriber Settings**, map an internal incident label to a public name and description. The category name replaces that internal label on the public page. Its filter URL is `/incidents?category=<category-id>`; `/incidents?category=uncategorized` lists incidents with no mapped category.
+
+Turn on **Allow Subscribers to Choose Incident Categories** to add category choices beside the existing resource and event choices. Existing subscribers receive every category, including categories added later. A subscriber who chooses specific categories receives matching incidents; uncategorized incidents bypass the category choice and still follow their resource and event choices.
+
+To publish a standalone advisory, create a visible incident with no monitors, enable its status page scope and explicitly select its status pages. Its notes and resolution stay with the incident without marking a monitor down. A monitorless incident with no selected pages is not published.
+
 ## Double Opt-in per E-Mail
 
 E-Mail-Abonnenten bestätigen immer. Wird ein Abonnent mit einer E-Mail-Adresse angelegt und nicht bereits als bestätigt angelegt, wird **Ist Abonnement bestätigt** (`isSubscriptionConfirmed`) auf `false` gesetzt und ein zufälliges, 32 Zeichen langes **Token zur Abonnementbestätigung** erzeugt. OneUptime schickt dann einen Bestätigungslink der Form `{statusPageUrl}/confirm-subscription/{statusPageSubscriberId}?verification-token={token}`. Der Besucher landet auf einer Seite **Abonnement bestätigen** und sieht, sobald es durchgeht, *Abonnement erfolgreich bestätigt*.
@@ -260,7 +266,7 @@ Der Status der Benachrichtigung steht auf der Seite **Postmortem** des Vorfalls;
 
 - Wählen Sie eine Statusseite, um ihre E-Mail zu sehen, mit ihrem Betreff und ihren „bis zu“-Zahlen pro Kanal;
 - eine Zeile sagt, welche Vorlage verwendet wird und warum, zum Beispiel dass die eigene Vorlage der Seite nicht verwendet wird, weil die Seite keine **Benutzerdefinierte SMTP-Konfiguration** hat;
-- wenn nichts verschickt wird (keine Monitore, ein privater oder ausgeblendeter Vorfall, ausgeschaltetes **Statusseiten-Abonnenten benachrichtigen** oder keine Statusseite, die den Vorfall zeigt), sagt sie das, statt eine E-Mail zu zeigen.
+- when nothing will be sent (a monitorless incident with no selected status pages, a private or hidden incident, **Notify Status Page Subscribers** switched off, or no status page that shows the incident) it says so instead of showing an email.
 
 Nur die Statusseiten, die Sie sehen können, werden in der Vorschau gezeigt; die anderen werden gezählt. Die E-Mail wird in einem abgeschotteten Rahmen gezeigt, der keine Skripte ausführt. Ihr Abmeldelink ist ein Beispiel, denn die E-Mail jedes Abonnenten trägt ihren eigenen.
 

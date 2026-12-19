@@ -208,6 +208,8 @@ async function renderPage(channels: Channels = EVERY_CHANNEL): Promise<void> {
         enableWebhookSubscribers={Boolean(channels.enableWebhookSubscribers)}
         allowSubscribersToChooseResources={false}
         allowSubscribersToChooseEventTypes={false}
+        allowSubscribersToChooseIncidentCategories={false}
+        incidentCategories={[]}
       />,
     );
   });

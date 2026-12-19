@@ -46,6 +46,16 @@ pub fn normalize_unique_name_key(value: &str) -> String {
 /// All `@UniqueColumnBy` rules from Node's database models.
 pub const UNIQUE_COLUMN_BY_SPECS: &[UniqueColumnBySpec] = &[
     UniqueColumnBySpec {
+        table_name: "StatusPageIncidentCategory",
+        column: "labelId",
+        scope_columns: &["statusPageId"],
+    },
+    UniqueColumnBySpec {
+        table_name: "StatusPageIncidentCategory",
+        column: "publicName",
+        scope_columns: &["statusPageId"],
+    },
+    UniqueColumnBySpec {
         table_name: "AlertCustomField",
         column: "name",
         scope_columns: &["projectId"],

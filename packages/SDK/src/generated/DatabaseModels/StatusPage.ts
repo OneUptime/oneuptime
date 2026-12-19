@@ -21,6 +21,7 @@ import type { User } from "./User";
 export interface StatusPage {
   _id?: string | null;
   allowSubscribersToChooseEventTypes?: boolean | null;
+  allowSubscribersToChooseIncidentCategories?: boolean | null;
   allowSubscribersToChooseResources?: boolean | null;
   allowedSubscriberEmailDomains?: string | null;
   archivedAt?: Date | null;
@@ -130,6 +131,7 @@ export interface StatusPage {
 export type StatusPageColumn =
   | "_id"
   | "allowSubscribersToChooseEventTypes"
+  | "allowSubscribersToChooseIncidentCategories"
   | "allowSubscribersToChooseResources"
   | "allowedSubscriberEmailDomains"
   | "archivedAt"
@@ -272,6 +274,7 @@ export const StatusPageDescriptor: DatabaseModelDescriptor<
   columns: {
     _id: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, primary: true, computed: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     allowSubscribersToChooseEventTypes: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    allowSubscribersToChooseIncidentCategories: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     allowSubscribersToChooseResources: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     allowedSubscriberEmailDomains: { type: "Very Long Text", sqlType: "text", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     archivedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },

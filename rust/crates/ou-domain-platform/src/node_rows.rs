@@ -117,6 +117,20 @@ pub enum Filter {
     /// when `only_show_scoped` is true, requires `isScopedToStatusPages = true` AND
     /// a matching `"IncidentStatusPage"` row for `status_page_id`; otherwise requires
     /// `isScopedToStatusPages = false` OR a matching `"IncidentStatusPage"` row.
+    /// Monitors on the page, or a monitorless advisory explicitly scoped to it.
+    IncidentReach {
+        /// Page receiving the advisory.
+        status_page_id: Uuid,
+        /// Monitors the page displays.
+        monitor_ids: Vec<Uuid>,
+    },
+    /// Public categories matched through their project labels; None means uncategorized.
+    IncidentCategory {
+        /// Page whose label mappings define categories.
+        status_page_id: Uuid,
+        /// A live category on that page, or uncategorized.
+        category_id: Option<Uuid>,
+    },
     IncidentScope {
         /// Status page being rendered.
         status_page_id: Uuid,

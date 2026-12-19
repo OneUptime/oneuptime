@@ -1501,15 +1501,28 @@ async fn status_page_summary(
     ))
 }
 
+#[derive(Deserialize, Default)]
+struct IncidentCategoryQuery {
+    category: Option<String>,
+}
+
 async fn status_page_incidents(
     State(state): State<Arc<PlatformDomainState>>,
     method: Method,
     headers: RequestHeaders,
     Path(id_or_domain): Path<String>,
+    Query(query): Query<IncidentCategoryQuery>,
 ) -> Result<Response, PlatformError> {
     if state.store.pg_pool().is_some() {
-        return status_page_content::incidents(&state, &method, &headers, &id_or_domain, None)
-            .await;
+        return status_page_content::incidents(
+            &state,
+            &method,
+            &headers,
+            &id_or_domain,
+            None,
+            query.category.as_deref(),
+        )
+        .await;
     }
     let page = resolve_readable_status_page(&state, &headers, &id_or_domain).await?;
     let content = state.store.status_page_content(&page.id).await?;
@@ -1534,6 +1547,7 @@ async fn status_page_incident_item(
             &headers,
             &id_or_domain,
             Some(&incident_id),
+            None,
         )
         .await;
     }
@@ -1934,12 +1948,16 @@ fn keep_owned_status_page_image<'a>(
 }
 
 fn serialize_master_page_link(link: &StatusPageMasterPageLink) -> Value {
-    json!({
+    let mut value = json!({
         "_id": link.id,
         "title": link.title,
-        "link": { "_type": "URL", "value": link.link },
+        "link": link.link.as_ref().map(|target| json!({ "_type": "URL", "value": target })),
         "order": link.order,
-    })
+    });
+    if let Some(path) = &link.navigation_path {
+        value["navigationPath"] = json!(path);
+    }
+    value
 }
 
 fn opt_str_value(value: &Option<String>) -> Value {
@@ -2036,6 +2054,10 @@ fn build_master_page_payload(
     sp.insert(
         "allowSubscribersToChooseResources".to_string(),
         Value::Bool(page.allow_subscribers_to_choose_resources),
+    );
+    sp.insert(
+        "allowSubscribersToChooseIncidentCategories".to_string(),
+        Value::Bool(page.allow_subscribers_to_choose_incident_categories),
     );
     sp.insert(
         "allowSubscribersToChooseEventTypes".to_string(),
@@ -2163,6 +2185,7 @@ fn build_master_page_payload(
     let header_links: Vec<Value> = page
         .header_links
         .iter()
+        .filter(|link| !link.is_hidden)
         .map(serialize_master_page_link)
         .collect();
 
@@ -2203,7 +2226,9 @@ async fn status_page_master_page(
         return Err(PlatformError::BadData(STATUS_PAGE_NOT_FOUND.to_string()));
     }
     let is_open_to_everyone = is_status_page_open_to_everyone(&page);
-    let payload = build_master_page_payload(&page, allow_customizations, include_image_files);
+    let mut payload = build_master_page_payload(&page, allow_customizations, include_image_files);
+    payload["incidentCategories"] =
+        crate::incident_categories::public_categories(&state, &page.id).await?;
     Ok(status_page_content::status_page_json(
         &method,
         &headers,

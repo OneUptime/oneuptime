@@ -559,6 +559,7 @@ import { StatusPageFooterLinkDescriptor } from "./DatabaseModels/StatusPageFoote
 import { StatusPageGroupDescriptor } from "./DatabaseModels/StatusPageGroup";
 import { StatusPageHeaderLinkDescriptor } from "./DatabaseModels/StatusPageHeaderLink";
 import { StatusPageHistoryChartBarColorRuleDescriptor } from "./DatabaseModels/StatusPageHistoryChartBarColorRule";
+import { StatusPageIncidentCategoryDescriptor } from "./DatabaseModels/StatusPageIncidentCategory";
 import { StatusPageLabelRuleDescriptor } from "./DatabaseModels/StatusPageLabelRule";
 import { StatusPageMonitorGroupRuleDescriptor } from "./DatabaseModels/StatusPageMonitorGroupRule";
 import { StatusPageMonitorRuleDescriptor } from "./DatabaseModels/StatusPageMonitorRule";
@@ -1211,6 +1212,7 @@ export * from "./DatabaseModels/StatusPageFooterLink";
 export * from "./DatabaseModels/StatusPageGroup";
 export * from "./DatabaseModels/StatusPageHeaderLink";
 export * from "./DatabaseModels/StatusPageHistoryChartBarColorRule";
+export * from "./DatabaseModels/StatusPageIncidentCategory";
 export * from "./DatabaseModels/StatusPageLabelRule";
 export * from "./DatabaseModels/StatusPageMonitorGroupRule";
 export * from "./DatabaseModels/StatusPageMonitorRule";
@@ -1865,6 +1867,7 @@ export const DATABASE_MODEL_DESCRIPTORS: ReadonlyArray<AnyDatabaseModelDescripto
   StatusPageGroupDescriptor,
   StatusPageHeaderLinkDescriptor,
   StatusPageHistoryChartBarColorRuleDescriptor,
+  StatusPageIncidentCategoryDescriptor,
   StatusPageLabelRuleDescriptor,
   StatusPageMonitorGroupRuleDescriptor,
   StatusPageMonitorRuleDescriptor,

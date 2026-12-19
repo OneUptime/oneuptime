@@ -73,6 +73,7 @@ import {
   readIncidentListMode,
 } from "../../Utils/IncidentGrouping";
 import useAsyncEffect from "use-async-effect";
+import { Location, useLocation } from "react-router-dom";
 
 /*
  * The cards the list draws, in the page's mode (Common/Utils/StatusPage/
@@ -178,6 +179,10 @@ const Overview: FunctionComponent<PageComponentProps> = (
   props: PageComponentProps,
 ): ReactElement => {
   const { t, i18n: i18nInstance } = useTranslation();
+  const location: Location = useLocation();
+  const category: string | null = new URLSearchParams(location.search).get(
+    "category",
+  );
   const translator: Translator = useTranslator();
   const searchInputRef: React.RefObject<HTMLInputElement> =
     useRef<HTMLInputElement>(null);
@@ -239,10 +244,16 @@ const Overview: FunctionComponent<PageComponentProps> = (
   const [historyInDays, setHistoryInDays] = useState<number>(
     DEFAULT_STATUS_PAGE_HISTORY_IN_DAYS,
   );
+  const [selectedCategory, setSelectedCategory] = useState<{
+    publicName: string;
+    publicDescription?: string | undefined;
+  } | null>(null);
+  const requestNumber: React.MutableRefObject<number> = React.useRef<number>(0);
 
   StatusPageUtil.checkIfUserHasLoggedIn();
 
   useAsyncEffect(async () => {
+    const thisRequest: number = ++requestNumber.current;
     try {
       if (!StatusPageUtil.getStatusPageId()) {
         return;
@@ -262,11 +273,17 @@ const Overview: FunctionComponent<PageComponentProps> = (
        * OneUptime, keeps for a few seconds; a page that is not is answered
        * no-store, kept by none.
        */
+      setError(null);
+      setSelectedCategory(null);
+      const incidentsUrl: URL = URL.fromString(
+        STATUS_PAGE_API_URL.toString(),
+      ).addRoute(`/incidents/${id.toString()}`);
+      if (category) {
+        incidentsUrl.addQueryParam("category", category);
+      }
       const incidentsRead: Promise<HTTPResponse<JSONObject>> =
         API.get<JSONObject>({
-          url: URL.fromString(STATUS_PAGE_API_URL.toString()).addRoute(
-            `/incidents/${id.toString()}`,
-          ),
+          url: incidentsUrl,
           headers: API.getDefaultHeaders(),
         });
 
@@ -274,20 +291,22 @@ const Overview: FunctionComponent<PageComponentProps> = (
        * The episodes read is refused on a page that has episodes turned off,
        * and fails the tab in no case: the tab then lists none.
        */
-      const episodesRead: Promise<JSONObject> = API.get<JSONObject>({
-        url: URL.fromString(STATUS_PAGE_API_URL.toString()).addRoute(
-          `/episodes/${id.toString()}`,
-        ),
-        headers: API.getDefaultHeaders(),
-      })
-        .then((episodesResponse: HTTPResponse<JSONObject>): JSONObject => {
-          return episodesResponse.isSuccess()
-            ? episodesResponse.data
-            : noEpisodes();
-        })
-        .catch((): JSONObject => {
-          return noEpisodes();
-        });
+      const episodesRead: Promise<JSONObject> = category
+        ? Promise.resolve(noEpisodes())
+        : API.get<JSONObject>({
+            url: URL.fromString(STATUS_PAGE_API_URL.toString()).addRoute(
+              `/episodes/${id.toString()}`,
+            ),
+            headers: API.getDefaultHeaders(),
+          })
+            .then((episodesResponse: HTTPResponse<JSONObject>): JSONObject => {
+              return episodesResponse.isSuccess()
+                ? episodesResponse.data
+                : noEpisodes();
+            })
+            .catch((): JSONObject => {
+              return noEpisodes();
+            });
 
       const incidentsResponse: HTTPResponse<JSONObject> = await incidentsRead;
       const episodesData: JSONObject = await episodesRead;
@@ -296,7 +315,33 @@ const Overview: FunctionComponent<PageComponentProps> = (
         throw incidentsResponse;
       }
 
+      if (thisRequest !== requestNumber.current) {
+        return;
+      }
+
       const incidentsData: JSONObject = incidentsResponse.data;
+      const categoryRows: Array<JSONObject> = Array.isArray(
+        incidentsData["incidentCategories"],
+      )
+        ? (incidentsData["incidentCategories"] as Array<JSONObject>)
+        : [];
+      const currentCategory: JSONObject | undefined = categoryRows.find(
+        (item: JSONObject): boolean => {
+          return item["_id"] === category;
+        },
+      );
+      if (
+        currentCategory &&
+        typeof currentCategory["publicName"] === "string"
+      ) {
+        setSelectedCategory({
+          publicName: currentCategory["publicName"],
+          publicDescription:
+            typeof currentCategory["publicDescription"] === "string"
+              ? currentCategory["publicDescription"]
+              : undefined,
+        });
+      }
 
       setHistoryInDays(readHistoryInDays(incidentsData));
 
@@ -372,10 +417,9 @@ const Overview: FunctionComponent<PageComponentProps> = (
       setEpisodePublicNotes(episodePublicNotes);
       setEpisodeStateTimelines(episodeStateTimelines);
 
-      const mode: StatusPageIncidentListMode = readIncidentListMode(
-        incidentsData,
-        episodesData,
-      );
+      const mode: StatusPageIncidentListMode = category
+        ? StatusPageIncidentListMode.Separate
+        : readIncidentListMode(incidentsData, episodesData);
       const incidentsOfEpisodes: Dictionary<Array<Incident>> =
         readEpisodeIncidents(rawEpisodesArray);
       const incidentIdsOfEpisodes: Dictionary<Array<string>> =
@@ -398,13 +442,16 @@ const Overview: FunctionComponent<PageComponentProps> = (
       setIsLoading(false);
       props.onLoadComplete();
     } catch (err) {
+      if (thisRequest !== requestNumber.current) {
+        return;
+      }
       if (err instanceof HTTPErrorResponse) {
         await StatusPageUtil.checkIfTheUserIsAuthenticated(err);
       }
       setError(API.getFriendlyMessage(err));
       setIsLoading(false);
     }
-  }, []);
+  }, [category]);
 
   type GetEventHistoryListComponentProps = (
     events: Array<EventWithDate>,
@@ -749,6 +796,18 @@ const Overview: FunctionComponent<PageComponentProps> = (
 
   return renderPage(
     <>
+      {selectedCategory && (
+        <section className="mb-5">
+          <h2 className="text-lg font-semibold">
+            {selectedCategory.publicName}
+          </h2>
+          {selectedCategory.publicDescription && (
+            <p className="mt-1 text-sm text-gray-600">
+              {selectedCategory.publicDescription}
+            </p>
+          )}
+        </section>
+      )}
       {hasEvents ? (
         <div
           className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-center"

@@ -198,7 +198,7 @@ pub(crate) mod test_support {
     /// migrate` leaves a new installation's, and a pool; none to skip.
     pub(crate) async fn migrated(
     ) -> Result<Option<(TestPgDatabase, PgPool)>, ou_db_pg::testing::TestingError> {
-        ou_db_pg::testing::fresh_pool().await
+        ou_db_pg::testing::fresh_baseline_pool().await
     }
 
     /// ENCRYPTION_SECRET `secret`, replacing `previous`.

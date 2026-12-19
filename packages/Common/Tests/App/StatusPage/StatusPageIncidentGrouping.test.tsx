@@ -1,6 +1,13 @@
 /**
  * @timezone UTC
  */
+import {
+  Location,
+  MemoryRouter,
+  useLocation,
+  useNavigate,
+} from "react-router-dom";
+import NavBar from "../../../../App/FeatureSet/StatusPage/src/Components/NavBar/NavBar";
 import "@testing-library/jest-dom";
 import {
   act,
@@ -373,6 +380,94 @@ function respondForMode(mode: string | undefined): void {
   };
 }
 
+function CategoryNavigation(props: { categoryId: string }): React.ReactElement {
+  const location: Location = useLocation();
+  window.history.replaceState({}, "", location.pathname + location.search);
+  Navigation.setLocation(location);
+  Navigation.setNavigateHook(useNavigate());
+  return (
+    <NavBar
+      isPreview={false}
+      show={true}
+      isPrivateStatusPage={false}
+      enableEmailSubscribers={false}
+      enableSMSSubscribers={false}
+      showIncidentsOnStatusPage={true}
+      showAnnouncementsOnStatusPage={false}
+      showScheduledMaintenanceEventsOnStatusPage={false}
+      showSubscriberPageOnStatusPage={false}
+      headerLinks={[
+        {
+          _id: "security",
+          title: "Security advisories",
+          navigationPath: `/incidents?category=${props.categoryId}`,
+        },
+        {
+          _id: "outages",
+          title: "Outages",
+          navigationPath: "/incidents?category=uncategorized",
+        },
+      ]}
+    />
+  );
+}
+
+test("configured navigation tabs reload category filters and the built-in tab clears them", async () => {
+  Navigation.navigate = realNavigate;
+  const categoryId: string = ObjectID.generate().toString();
+  const seen: Array<string> = [];
+  mockRespondToRead = (url: string): ReadResponse => {
+    seen.push(url);
+    if (url.includes("/episodes/")) {
+      return ok(episodesAnswer("Separate", []));
+    }
+
+    return ok({
+      ...incidentsAnswer("Separate"),
+      incidentCategories: [
+        {
+          _id: categoryId,
+          publicName: "Security advisories",
+          publicDescription: "Updates about vulnerabilities.",
+        },
+      ],
+    });
+  };
+
+  await act(async () => {
+    render(
+      <MemoryRouter initialEntries={["/incidents"]}>
+        <CategoryNavigation categoryId={categoryId} />
+        <IncidentList
+          pageRoute={new Route("/incidents")}
+          onLoadComplete={() => {}}
+        />
+      </MemoryRouter>,
+    );
+  });
+  expect(screen.queryByText("Updates about vulnerabilities.")).toBeNull();
+  await act(async () => {
+    fireEvent.click(screen.getByRole("link", { name: "Security advisories" }));
+  });
+  expect(seen[seen.length - 1]).toContain(`?category=${categoryId}`);
+  expect(screen.getByText("Updates about vulnerabilities.")).toBeVisible();
+  expect(
+    screen.getByRole("link", { name: "Security advisories" }),
+  ).toHaveAttribute("aria-current", "page");
+  await act(async () => {
+    fireEvent.click(screen.getByRole("link", { name: "Outages" }));
+  });
+  expect(seen[seen.length - 1]).toContain("?category=uncategorized");
+  expect(screen.queryByText("Updates about vulnerabilities.")).toBeNull();
+  await act(async () => {
+    fireEvent.click(screen.getByRole("link", { name: "Incidents" }));
+  });
+  const incidentReads: Array<string> = seen.filter((url: string): boolean => {
+    return url.includes("/incidents/");
+  });
+  expect(incidentReads[incidentReads.length - 1]).not.toContain("category=");
+});
+
 type PageComponent = React.FunctionComponent<{
   pageRoute: Route;
   onLoadComplete: () => void;
@@ -380,7 +475,11 @@ type PageComponent = React.FunctionComponent<{
 
 async function renderPage(Component: PageComponent): Promise<void> {
   await act(async () => {
-    render(<Component pageRoute={new Route("/")} onLoadComplete={() => {}} />);
+    render(
+      <MemoryRouter>
+        <Component pageRoute={new Route("/")} onLoadComplete={() => {}} />
+      </MemoryRouter>,
+    );
   });
 
   await act(async () => {

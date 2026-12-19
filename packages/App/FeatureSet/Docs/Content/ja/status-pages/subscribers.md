@@ -139,6 +139,12 @@ Docker Compose では、`config.env` で設定してから `npm start` をもう
 
 **購読者のタイムゾーン** は同じ画面の **その他の設定** にあります（[後述](#メールフッターカスタム-smtptwilio) を参照）。
 
+**Incident categories** let you publish advisories without changing monitor availability. Under **Subscriber Settings**, map an internal incident label to a public name and description. The category name replaces that internal label on the public page. Its filter URL is `/incidents?category=<category-id>`; `/incidents?category=uncategorized` lists incidents with no mapped category.
+
+Turn on **Allow Subscribers to Choose Incident Categories** to add category choices beside the existing resource and event choices. Existing subscribers receive every category, including categories added later. A subscriber who chooses specific categories receives matching incidents; uncategorized incidents bypass the category choice and still follow their resource and event choices.
+
+To publish a standalone advisory, create a visible incident with no monitors, enable its status page scope and explicitly select its status pages. Its notes and resolution stay with the incident without marking a monitor down. A monitorless incident with no selected pages is not published.
+
 ## メールのダブルオプトイン
 
 メールの購読者は必ず確認します。メールアドレスで購読者が作成され、確認済みとして作成されていない場合、 **購読を確認済み**（`isSubscriptionConfirmed`）は `false` に強制され、ランダムな 32 文字の **購読確認トークン** が生成されます。その後、OneUptime は `{statusPageUrl}/confirm-subscription/{statusPageSubscriberId}?verification-token={token}` の形式の確認リンクをメールで送ります。訪問者は **購読を確認** ページに移動し、確認が完了すると *購読が正常に確認されました* と表示されます。
@@ -260,7 +266,7 @@ SMS ログ（ステータスページとプロジェクトの設定にある **�
 
 - ステータスページを選ぶと、件名とチャネルごとの「最大」件数とともに、そのメールが表示されます。
 - 使われるテンプレートとその理由を示す行があります。たとえば、ページに **カスタム SMTP 設定** がないため、ページのカスタムテンプレートは使われない、などです。
-- 何も送られない場合（モニターがない、プライベートまたは非表示のインシデント、 **ステータスページの購読者に通知** がオフ、インシデントを表示するステータスページがない）は、メールの代わりにそのことを表示します。
+- when nothing will be sent (a monitorless incident with no selected status pages, a private or hidden incident, **Notify Status Page Subscribers** switched off, or no status page that shows the incident) it says so instead of showing an email.
 
 プレビューされるのは見られるステータスページだけで、ほかは件数として数えられます。メールはスクリプトを実行しないサンドボックス化された枠で表示されます。購読解除リンクはサンプルです。各購読者のメールにはそれぞれのリンクが付くためです。
 

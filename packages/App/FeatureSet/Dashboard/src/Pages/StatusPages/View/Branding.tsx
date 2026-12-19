@@ -1,3 +1,5 @@
+import { getAdvancedFormSection } from "Common/UI/Components/Forms/Utils/AdvancedFormSection";
+import { FormFieldCollapsibleSection } from "Common/UI/Components/Forms/Types/Field";
 import PageComponentProps from "../../PageComponentProps";
 import StatusPageCustomCode from "./CustomHtmlCss";
 import HistoryChartBarColorPreview from "../../../Components/StatusPage/HistoryChartBarColorPreview";
@@ -48,11 +50,13 @@ import Tabs from "Common/UI/Components/Tabs/Tabs";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import Navigation from "Common/UI/Utils/Navigation";
 import ProjectUtil from "Common/UI/Utils/Project";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import StatusPage from "Common/Models/DatabaseModels/StatusPage";
 import StatusPageFooterLink from "Common/Models/DatabaseModels/StatusPageFooterLink";
-import StatusPageHeaderLink from "Common/Models/DatabaseModels/StatusPageHeaderLink";
+import StatusPageHeaderLink, {
+  STATUS_PAGE_NAVIGATION_PATH,
+} from "Common/Models/DatabaseModels/StatusPageHeaderLink";
 import StatusPageHistoryChartBarColorRule from "Common/Models/DatabaseModels/StatusPageHistoryChartBarColorRule";
 import React, {
   Fragment,
@@ -105,6 +109,9 @@ const codeToLabel: Record<string, string> = Object.fromEntries(
 export const STATUS_PAGE_APPEARANCE_TABS_TEST_ID: string =
   "status-page-appearance-tabs";
 
+const headerLinkMoreFields: FormFieldCollapsibleSection<StatusPageHeaderLink> =
+  getAdvancedFormSection<StatusPageHeaderLink>();
+
 const getAppearanceTabByName: (
   name: string,
 ) => StatusPageAppearanceTab | undefined = (
@@ -128,6 +135,31 @@ const StatusPageBrandingContent: FunctionComponent<BrandingContentProps> = (
 ): ReactElement => {
   const translator: Translator = useTranslator();
   const modelId: ObjectID = Navigation.getLastParamAsObjectID(1);
+
+  const prepareHeaderLink: (
+    item: StatusPageHeaderLink,
+  ) => Promise<StatusPageHeaderLink> = (item: StatusPageHeaderLink) => {
+    const path: string = item.navigationPath?.trim() || "";
+    if (Boolean(path) === Boolean(item.link)) {
+      throw new BadDataException(
+        translator.translateText(
+          translationKey("Enter one destination: a link or a navigation path."),
+        )!,
+      );
+    }
+    if (path && !STATUS_PAGE_NAVIGATION_PATH.test(path)) {
+      throw new BadDataException(
+        translator.translateText(
+          translationKey(
+            "Use a status page path such as /incidents?category=security.",
+          ),
+        )!,
+      );
+    }
+    item.navigationPath = path || null!;
+    item.link = item.link || null!;
+    return Promise.resolve(item);
+  };
 
   const rawTab: string | null =
     props.searchFromRouter !== undefined
@@ -413,8 +445,9 @@ const StatusPageBrandingContent: FunctionComponent<BrandingContentProps> = (
           }
           item.statusPageId = modelId;
           item.projectId = new ObjectID(props.currentProject._id);
-          return Promise.resolve(item);
+          return prepareHeaderLink(item);
         }}
+        onBeforeUpdate={prepareHeaderLink}
         onCreateSuccess={(
           item: StatusPageHeaderLink,
         ): Promise<StatusPageHeaderLink> => {
@@ -424,7 +457,7 @@ const StatusPageBrandingContent: FunctionComponent<BrandingContentProps> = (
         onFetchSuccess={(links: Array<StatusPageHeaderLink>): void => {
           const signature: string = links
             .map((link: StatusPageHeaderLink): string => {
-              return `${link._id || ""}:${link.title || ""}:${link.order ?? ""}`;
+              return `${link._id || ""}:${link.title || ""}:${link.order ?? ""}:${link.link || ""}:${link.navigationPath || ""}:${link.isHidden || false}`;
             })
             .join("|");
           if (
@@ -463,11 +496,28 @@ const StatusPageBrandingContent: FunctionComponent<BrandingContentProps> = (
             },
             title: "Link",
             fieldType: FormFieldSchemaType.URL,
-            required: true,
             placeholder: "https://link.com",
             // "URL to a website or any other resource" says no more.
             hideColumnDescription: true,
             disableSpellCheck: true,
+          },
+          {
+            field: { navigationPath: true },
+            collapsibleSection: headerLinkMoreFields,
+            title: "Navigation Path",
+            fieldType: FormFieldSchemaType.Text,
+            placeholder: "/incidents?category=security",
+            description:
+              "To add a tab, enter /incidents, /announcements, or /scheduled-events. Leave Link empty.",
+            hideColumnDescription: true,
+            disableSpellCheck: true,
+          },
+          {
+            field: { isHidden: true },
+            collapsibleSection: headerLinkMoreFields,
+            title: "Hidden",
+            fieldType: FormFieldSchemaType.Toggle,
+            hideColumnDescription: true,
           },
         ]}
         showRefreshButton={true}
@@ -503,6 +553,16 @@ const StatusPageBrandingContent: FunctionComponent<BrandingContentProps> = (
             title: "Link",
             type: FieldType.URL,
             hideOnMobile: true,
+          },
+          {
+            field: { navigationPath: true },
+            title: "Navigation Path",
+            type: FieldType.Text,
+          },
+          {
+            field: { isHidden: true },
+            title: "Hidden",
+            type: FieldType.Boolean,
           },
         ]}
       />

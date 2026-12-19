@@ -3497,7 +3497,19 @@ async fn subscriber_audience_counts_who_the_pages_tell() -> TestResult {
         .await?;
     assert_refused(&answer, StatusCode::NOT_FOUND, "Incident not found");
 
-    let page = |id: &str, on: bool, count: usize| json!({ "statusPageId": id, "name": "Acme Status", "enableNotifications": on, "subscriberCount": count });
+    let page = |id: &str, on: bool, email: usize, sms: usize, webhook: usize| {
+        json!({
+            "statusPageId": id,
+            "name": "Acme Status",
+            "enableNotifications": on,
+            "subscriberCount": email + sms + webhook,
+            "subscriberCounts": {
+                "email": if on { email } else { 0 },
+                "sms": if on { sms } else { 0 },
+                "webhook": if on { webhook } else { 0 }
+            }
+        })
+    };
     let mut told = Vec::new();
     for exclude in [json!(false), json!("yes"), json!(true)] {
         let (status, mut body) = w
@@ -3513,13 +3525,31 @@ async fn subscriber_audience_counts_who_the_pages_tell() -> TestResult {
         }
         told.push(body);
     }
-    let everyone = json!({ "totalSubscribers": 6, "emailSubscribers": 3, "smsSubscribers": 2, "webhookSubscribers": 1, "statusPages": [page(SP_1, true, 6), page(SP_3, false, 4)] });
+    let everyone = json!({
+        "hasMonitors": true,
+        "isScoped": true,
+        "isHiddenFromStatusPages": false,
+        "totalSubscribers": 6,
+        "emailSubscribers": 3,
+        "smsSubscribers": 2,
+        "webhookSubscribers": 1,
+        "statusPages": [page(SP_1, true, 3, 2, 1), page(SP_3, false, 4, 0, 0)]
+    });
     assert_eq!(
         told,
         vec![
             everyone.clone(),
             everyone,
-            json!({ "totalSubscribers": 0, "emailSubscribers": 0, "smsSubscribers": 0, "webhookSubscribers": 0, "statusPages": [page(SP_3, false, 4)] })
+            json!({
+                "hasMonitors": true,
+                "isScoped": true,
+                "isHiddenFromStatusPages": false,
+                "totalSubscribers": 0,
+                "emailSubscribers": 0,
+                "smsSubscribers": 0,
+                "webhookSubscribers": 0,
+                "statusPages": [page(SP_3, false, 4, 0, 0)]
+            })
         ]
     );
 
@@ -3531,7 +3561,20 @@ async fn subscriber_audience_counts_who_the_pages_tell() -> TestResult {
         )
         .await?;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["statusPages"], json!([page(SP_3, false, 4)]));
+    assert_eq!(body["statusPages"], json!([page(SP_3, false, 4, 0, 0)]));
+
+    let (status, body) = w
+        .post(
+            uri,
+            &owner,
+            json!({ "monitorIds": [], "statusPageIds": [SP_1] }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["hasMonitors"], false);
+    assert_eq!(body["isScoped"], true);
+    assert_eq!(body["totalSubscribers"], 6);
+    assert_eq!(body["statusPages"], json!([page(SP_1, true, 3, 2, 1)]));
     Ok(())
 }
 

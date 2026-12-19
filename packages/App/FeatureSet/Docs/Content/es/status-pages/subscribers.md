@@ -139,6 +139,12 @@ Las elecciones quedan en el registro del suscriptor como **Suscrito a todos los 
 
 **Zonas horarias del suscriptor** está en **Más ajustes** en la misma pantalla (consulta [más abajo](#pie-de-correo-smtp-personalizado-y-twilio)).
 
+**Incident categories** let you publish advisories without changing monitor availability. Under **Subscriber Settings**, map an internal incident label to a public name and description. The category name replaces that internal label on the public page. Its filter URL is `/incidents?category=<category-id>`; `/incidents?category=uncategorized` lists incidents with no mapped category.
+
+Turn on **Allow Subscribers to Choose Incident Categories** to add category choices beside the existing resource and event choices. Existing subscribers receive every category, including categories added later. A subscriber who chooses specific categories receives matching incidents; uncategorized incidents bypass the category choice and still follow their resource and event choices.
+
+To publish a standalone advisory, create a visible incident with no monitors, enable its status page scope and explicitly select its status pages. Its notes and resolution stay with the incident without marking a monitor down. A monitorless incident with no selected pages is not published.
+
 ## Doble confirmación por correo electrónico
 
 Los suscriptores por correo electrónico siempre confirman. Cuando se crea un suscriptor con una dirección de correo electrónico y no se creó ya confirmado, **Suscripción confirmada** (`isSubscriptionConfirmed`) se fuerza a `false` y se genera un **Token de confirmación de la suscripción** aleatorio de 32 caracteres. OneUptime envía entonces un enlace de confirmación con la forma `{statusPageUrl}/confirm-subscription/{statusPageSubscriberId}?verification-token={token}`. El visitante llega a una página **Confirmar suscripción** y, cuando se completa, ve *Suscripción confirmada con éxito*.
@@ -260,7 +266,7 @@ El estado de la notificación está en la página **Post mortem** del incidente;
 
 - elige una página de estado para ver su correo, con su asunto y sus recuentos «hasta» por canal;
 - una línea dice qué plantilla se usa y por qué, por ejemplo que no se usa la plantilla personalizada de la página porque la página no tiene **Configuración de SMTP personalizado**;
-- cuando no se va a enviar nada (sin monitores, un incidente privado u oculto, **Notificar a suscriptores de la página de estado** desactivado, o ninguna página de estado que muestre el incidente) lo dice en lugar de mostrar un correo.
+- when nothing will be sent (a monitorless incident with no selected status pages, a private or hidden incident, **Notify Status Page Subscribers** switched off, or no status page that shows the incident) it says so instead of showing an email.
 
 Solo se previsualizan las páginas de estado que puedes ver; las demás se cuentan. El correo se muestra en un marco aislado que no ejecuta scripts. Su enlace de baja es de ejemplo, porque el correo de cada suscriptor lleva el suyo.
 

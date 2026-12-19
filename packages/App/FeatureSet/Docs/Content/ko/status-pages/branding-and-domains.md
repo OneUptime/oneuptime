@@ -69,6 +69,12 @@ OneUptime에 있는 페이지 주소 `/status-page/:id`에서는 **라이트** �
 
 **헤더 링크** 표에는 웹사이트, 문서, 지원 포털처럼 상태 페이지 헤더에 있는 링크가 들어 있습니다. 각 링크에는 **제목**과 **링크**(URL, 자리 표시자 `https://link.com`)가 있으며, 끌어서 순서를 바꿉니다. 링크가 없으면 표에 링크의 용도가 표시되고 그 아래에 **헤더 링크 추가**가 있습니다.
 
+To add a tab in the page itself, enter a **Title**, leave **Link** empty, and open **More fields** to enter a **Navigation Path**: `/incidents`, `/announcements`, or `/scheduled-events`. An incident path can select a category, such as `/incidents?category=security` (or `category=uncategorized`). A tab appears only while its destination is published.
+
+The built-in tabs keep working, and selecting the built-in Incidents tab clears the category filter. External links still open in a new tab.
+
+You can add up to three custom tabs and external links in total. Drag them to set their order, or turn on **Hidden** under **More fields** to keep a row without showing it to visitors. Check the live preview after saving.
+
 ### 소개 문구
 
 **소개 문구**는 방문자가 상태 페이지 개요에서 공지, 전체 상태, 리소스보다 위에서 가장 먼저 읽는 내용입니다. **소개 문구 편집**은 markdown 필드를 엽니다. 예전 이름은 **개요 페이지 설명**이었습니다. 이 페이지가 무엇을 다루는지, 지원은 어디서 받는지 같은 맥락을 한 문장으로 쓰는 데 사용하세요. 여기에 넣은 이미지는 페이지의 모든 방문자에게 표시됩니다.

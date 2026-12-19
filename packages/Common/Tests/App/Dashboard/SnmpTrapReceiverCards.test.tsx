@@ -902,7 +902,7 @@ describe("a device on a global probe's refused SNMPv3 traps", () => {
     // What a global probe's row holds: what belongs to no project.
     report = { isEnabled: true, port: 162, engineId: ENGINE_ID, refusals: [] };
     share = [
-      refusal({}),
+      refusal({ lastSeenAt: minutesAgo(1) }),
       // Another device of this project, at an address of its own.
       refusal({
         sourceAddress: "10.20.0.9",

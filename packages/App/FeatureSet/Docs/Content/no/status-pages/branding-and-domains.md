@@ -69,6 +69,12 @@ Den egendefinerte CSS-en og HTML-en din gjelder i begge temaene; [Egendefinert H
 
 Tabellen **Topptekstlenker** inneholder lenkene i statussidens topptekst, som nettstedet ditt, dokumentasjonen din eller en kundestøtteportal. Hver lenke har en **Tittel** og en **Lenke** (en URL, plassholder `https://link.com`), og du endrer rekkefølgen ved å dra. Uten lenker sier tabellen hva de er til, med **Legg til Topptekstlenke** under.
 
+To add a tab in the page itself, enter a **Title**, leave **Link** empty, and open **More fields** to enter a **Navigation Path**: `/incidents`, `/announcements`, or `/scheduled-events`. An incident path can select a category, such as `/incidents?category=security` (or `category=uncategorized`). A tab appears only while its destination is published.
+
+The built-in tabs keep working, and selecting the built-in Incidents tab clears the category filter. External links still open in a new tab.
+
+You can add up to three custom tabs and external links in total. Drag them to set their order, or turn on **Hidden** under **More fields** to keep a row without showing it to visitors. Check the live preview after saving.
+
 ### Introtekst
 
 **Introtekst** er det første besøkende leser på statussidens oversikt, over kunngjøringene, den samlede statusen og ressursene dine. **Rediger introtekst** åpner et markdown-felt. Den het tidligere **Beskrivelse av oversiktsside**. Bruk den til en setning med kontekst: hva siden dekker, og hvor man får hjelp. Et bilde du legger i den, vises til alle som besøker siden.

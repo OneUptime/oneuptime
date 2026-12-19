@@ -212,6 +212,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn this_process_is_read_from_proc() {
         let me = ProcessStatus::of("self");
         assert!(me.as_ref().is_some_and(|me| me.uids.len() == 4), "{me:?}");

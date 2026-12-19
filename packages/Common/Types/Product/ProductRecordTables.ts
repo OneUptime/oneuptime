@@ -203,6 +203,7 @@ export const PRODUCT_RECORD_TABLES: Readonly<
     "StatusPageGroup",
     "StatusPageHeaderLink",
     "StatusPageHistoryChartBarColorRule",
+    "StatusPageIncidentCategory",
     "StatusPageLabelRule",
     "StatusPageMonitorGroupRule",
     "StatusPageMonitorRule",

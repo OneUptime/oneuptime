@@ -190,6 +190,7 @@ pub const PRODUCT_RECORD_TABLES: &[(ProductKey, &[&str])] = &[
             "StatusPageGroup",
             "StatusPageHeaderLink",
             "StatusPageHistoryChartBarColorRule",
+            "StatusPageIncidentCategory",
             "StatusPageLabelRule",
             "StatusPageMonitorGroupRule",
             "StatusPageMonitorRule",

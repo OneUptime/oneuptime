@@ -478,6 +478,62 @@ async fn an_update_that_swaps_a_valid_id_for_a_foreign_one_is_refused() -> TestR
 }
 
 #[tokio::test]
+async fn status_page_navigation_uses_existing_project_permissions() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(seeded().await?);
+    let service = service_with(&pool, PgHookRegistry::new());
+    let links = table("StatusPageHeaderLink")?;
+    let created = service
+        .create(
+            links,
+            row(json!({
+                "statusPageId": STATUS_PAGE,
+                "title": "Security",
+                "navigationPath": "/incidents?category=security",
+                "isHidden": true
+            })),
+            &project_owner(),
+            vec![],
+        )
+        .await?;
+    let id = created.record["_id"].as_str().ok_or("no link id")?;
+    let query = row(json!({"_id": id}));
+    let select = row(json!({"navigationPath": true, "isHidden": true}));
+    let found = service
+        .find_by(
+            links,
+            query.clone(),
+            Some(&select),
+            None,
+            0,
+            1,
+            &project_owner(),
+            false,
+        )
+        .await?;
+    let record = found.rows.first().ok_or("no link")?;
+    assert_eq!(record["navigationPath"], "/incidents?category=security");
+    assert_eq!(record["isHidden"], true);
+    service
+        .update_by(
+            links,
+            UpdateBy::new(
+                query,
+                row(json!({"link": "https://docs.example.com", "navigationPath": null, "isHidden": false})),
+                project_owner(),
+            ),
+        )
+        .await?;
+    let saved: (String, Option<String>, bool) = sqlx::query_as(
+        r#"SELECT "link", "navigationPath", "isHidden" FROM "StatusPageHeaderLink" WHERE "_id" = $1"#,
+    )
+    .bind(Uuid::parse_str(id)?)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(saved, ("https://docs.example.com".to_string(), None, false));
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_status_page_link_names_the_projects_status_page() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(seeded().await?);
     let service = service_with(&pool, PgHookRegistry::new());

@@ -139,6 +139,12 @@ Nyttig for: en side som dekker flere produkter. En kunde som bare bruker API-et 
 
 **Tidssoner for abonnenter** ligger under **Flere innstillinger** på samme skjerm (se [nedenfor](#e-postbunntekst-egendefinert-smtp-og-twilio)).
 
+**Incident categories** let you publish advisories without changing monitor availability. Under **Subscriber Settings**, map an internal incident label to a public name and description. The category name replaces that internal label on the public page. Its filter URL is `/incidents?category=<category-id>`; `/incidents?category=uncategorized` lists incidents with no mapped category.
+
+Turn on **Allow Subscribers to Choose Incident Categories** to add category choices beside the existing resource and event choices. Existing subscribers receive every category, including categories added later. A subscriber who chooses specific categories receives matching incidents; uncategorized incidents bypass the category choice and still follow their resource and event choices.
+
+To publish a standalone advisory, create a visible incident with no monitors, enable its status page scope and explicitly select its status pages. Its notes and resolution stay with the incident without marking a monitor down. A monitorless incident with no selected pages is not published.
+
 ## Dobbel bekreftelse på e-post
 
 E-postabonnenter bekrefter alltid. Når en abonnent opprettes med en e-postadresse og ikke ble opprettet som allerede bekreftet, tvinges **Abonnement bekreftet** (`isSubscriptionConfirmed`) til `false`, og et tilfeldig **Subscription Confirmation Token** på 32 tegn genereres. OneUptime sender deretter en bekreftelseslenke på formen `{statusPageUrl}/confirm-subscription/{statusPageSubscriberId}?verification-token={token}`. Den besøkende havner på en side **Bekreft abonnement** og ser, når det har gått gjennom, *Abonnement bekreftet*.
@@ -260,7 +266,7 @@ Varslingsets status står på hendelsens side **Etteranalyse**; et som mislyktes
 
 - velg en statusside for å se e-posten dens, med emnet og "opptil"-tallene per kanal;
 - en linje sier hvilken mal som brukes og hvorfor, for eksempel at sidens egendefinerte mal ikke brukes fordi siden ikke har noen **Egendefinert SMTP-konfigurasjon**;
-- når ingenting vil bli sendt (ingen monitorer, en privat eller skjult hendelse, **Varsle statussideabonnenter** av, eller ingen statusside som viser hendelsen), sier den det i stedet for å vise en e-post.
+- when nothing will be sent (a monitorless incident with no selected status pages, a private or hidden incident, **Notify Status Page Subscribers** switched off, or no status page that shows the incident) it says so instead of showing an email.
 
 Bare statussidene du kan se, forhåndsvises; de andre telles. E-posten vises i en isolert ramme som ikke kjører skript. Avmeldingslenken i den er et eksempel, fordi hver abonnents e-post har sin egen.
 

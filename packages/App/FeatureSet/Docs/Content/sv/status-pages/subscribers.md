@@ -139,6 +139,12 @@ Bra för: en sida som täcker flera produkter. En kund som bara använder ditt A
 
 **Prenumeranters tidszoner** finns under **Fler inställningar** på samma skärm (se [nedan](#e-postsidfot-anpassad-smtp-och-twilio)).
 
+**Incident categories** let you publish advisories without changing monitor availability. Under **Subscriber Settings**, map an internal incident label to a public name and description. The category name replaces that internal label on the public page. Its filter URL is `/incidents?category=<category-id>`; `/incidents?category=uncategorized` lists incidents with no mapped category.
+
+Turn on **Allow Subscribers to Choose Incident Categories** to add category choices beside the existing resource and event choices. Existing subscribers receive every category, including categories added later. A subscriber who chooses specific categories receives matching incidents; uncategorized incidents bypass the category choice and still follow their resource and event choices.
+
+To publish a standalone advisory, create a visible incident with no monitors, enable its status page scope and explicitly select its status pages. Its notes and resolution stay with the incident without marking a monitor down. A monitorless incident with no selected pages is not published.
+
 ## Dubbel opt-in för e-post
 
 E-postprenumeranter bekräftar alltid. När en prenumerant skapas med en e-postadress och inte skapades som redan bekräftad tvingas **Prenumeration bekräftad** (`isSubscriptionConfirmed`) till `false`, och en slumpmässig **Subscription Confirmation Token** på 32 tecken genereras. OneUptime skickar sedan en bekräftelselänk på formen `{statusPageUrl}/confirm-subscription/{statusPageSubscriberId}?verification-token={token}`. Besökaren hamnar på en sida **Bekräfta prenumeration** och ser, när det har gått igenom, *Prenumeration bekräftad*.
@@ -260,7 +266,7 @@ Aviseringens status finns på incidentens sida **Efteranalys**; en som misslycka
 
 - välj en statussida för att se dess e-postmeddelande, med ämnet och antalen "upp till" per kanal;
 - en rad säger vilken mall som används och varför, till exempel att sidans anpassade mall inte används eftersom sidan inte har någon **Anpassad SMTP-konfiguration**;
-- när inget kommer att skickas (inga monitorer, en privat eller dold incident, **Meddela statussideprenumeranter** av, eller ingen statussida som visar incidenten) säger den det i stället för att visa ett e-postmeddelande.
+- when nothing will be sent (a monitorless incident with no selected status pages, a private or hidden incident, **Notify Status Page Subscribers** switched off, or no status page that shows the incident) it says so instead of showing an email.
 
 Bara statussidorna du kan se förhandsgranskas; de andra räknas. E-postmeddelandet visas i en isolerad ram som inte kör skript. Dess avregistreringslänk är ett exempel, eftersom varje prenumerants e-postmeddelande har en egen.
 

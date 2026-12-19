@@ -185,7 +185,10 @@ export default class IncidentSubscriberAudience {
   public static reachesAnyone(
     audience: IncidentSubscriberAudienceResult,
   ): boolean {
-    if (audience.isHiddenFromStatusPages || !audience.hasMonitors) {
+    if (
+      audience.isHiddenFromStatusPages ||
+      (!audience.hasMonitors && !audience.isScoped)
+    ) {
       return false;
     }
 

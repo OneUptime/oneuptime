@@ -1064,6 +1064,7 @@ async fn get_subscriber_audience(
     let pages = state.incidents_store.list_status_pages(&project_id).await?;
     let mut target_status_page_ids: HashSet<String> = HashSet::new();
     let mut excluded_page_ids: HashSet<String> = HashSet::new();
+    let (has_monitors, is_scoped, is_hidden_from_status_pages);
 
     if has_incident_id {
         let raw_id = body_map
@@ -1082,6 +1083,10 @@ async fn get_subscriber_audience(
         if !can_access_related_record(&incident.privacy, &project_id, &props, &teams) {
             return Err(DomainError::NotFound("Incident not found".to_string()));
         }
+        has_monitors = !incident.monitor_ids.is_empty();
+        is_scoped = !incident.status_page_ids.is_empty();
+        is_hidden_from_status_pages =
+            incident.privacy.is_private || !incident.is_visible_on_status_page;
         for sp_id in &incident.status_page_ids {
             target_status_page_ids.insert(sp_id.to_lowercase());
         }
@@ -1112,6 +1117,9 @@ async fn get_subscriber_audience(
             "statusPageIds",
             MAX_SUBSCRIBER_AUDIENCE_IDS,
         )?;
+        has_monitors = !monitor_ids.is_empty();
+        is_scoped = !status_page_ids.is_empty();
+        is_hidden_from_status_pages = false;
         // `IncidentSubscriberAudienceBuilder.assertBelongToProject`: every monitor and every
         // status page of a draft has to be one of the project's.
         for mon_id in monitor_ids {
@@ -1158,11 +1166,19 @@ async fn get_subscriber_audience(
                 "name": page.name,
                 "enableNotifications": page.enable_notifications,
                 "subscriberCount": page.email_subscriber_count + page.sms_subscriber_count + page.webhook_subscriber_count,
+                "subscriberCounts": {
+                    "email": if page.enable_notifications { page.email_subscriber_count } else { 0 },
+                    "sms": if page.enable_notifications { page.sms_subscriber_count } else { 0 },
+                    "webhook": if page.enable_notifications { page.webhook_subscriber_count } else { 0 },
+                },
             }));
         }
     }
 
     Ok(json_no_cache(&json!({
+        "hasMonitors": has_monitors,
+        "isScoped": is_scoped,
+        "isHiddenFromStatusPages": is_hidden_from_status_pages,
         "totalSubscribers": email_count + sms_count + webhook_count,
         "emailSubscribers": email_count,
         "smsSubscribers": sms_count,
