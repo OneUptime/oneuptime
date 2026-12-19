@@ -103,7 +103,8 @@ pub use statement::{
     MAX_WILDCARD_PATTERNS,
 };
 pub use telemetry_writer::{
-    TelemetryWriterClient, TelemetryWriterSettings, ROWS_REFUSED, TELEMETRY_WRITER_INSERT_ROUTE,
+    TelemetryWriterClient, TelemetryWriterSettings, ROWS_REFUSED,
+    TELEMETRY_WAL_HANDOFF_FROM_HEADER, TELEMETRY_WAL_HANDOFF_ROUTE, TELEMETRY_WRITER_INSERT_ROUTE,
 };
 pub use wal::{
     IngestBuffer, LocalDiskWal, WalConfig, WalRecord, DEFAULT_WAL_MAX_DEAD_LETTER_BYTES,

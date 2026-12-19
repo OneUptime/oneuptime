@@ -424,6 +424,11 @@ impl Composition {
                     )?);
                     // Through the telemetry writers when TELEMETRY_WRITER_URL names them (#14694).
                     let delivery = ingest::wal_delivery_client(self, &signing_key)?;
+                    // What ClickHouse did not take as this process stops goes to another
+                    // replica, when TELEMETRY_WAL_HANDOFF_URL names them (#14872).
+                    if let Some(handoff) = ingest::wal_handoff(self, &signing_key)? {
+                        runtime.service.wal_writer.set_handoff(handoff);
+                    }
                     let (shutdown_tx, shutdown_rx) = watch::channel(false);
                     let handles = runtime.spawn_background_tasks(delivery, shutdown_rx);
                     let mut bg = self.started.background.lock().await;
