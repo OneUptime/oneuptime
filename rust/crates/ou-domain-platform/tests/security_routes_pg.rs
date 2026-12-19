@@ -986,9 +986,10 @@ async fn a_block_is_checked_before_it_is_made_as_the_block_would_be_told() -> Te
     let project = seed_project(&pool, "", false).await?;
     let covering = seed_block_check_project(&pool, &project).await?;
     let state = pg_state(&pool);
-    let admin = (project.as_str(), "SecurityAdmin");
+    // A Security Admin who may read hosts: Node names a host only to one who may read it.
+    let admin = (project.as_str(), "SecurityAdmin,ReadHost");
 
-    // An address a host holds: what protects it, as a Security Admin may be told it.
+    // An address a host holds: what protects it, as one who may read hosts is told it.
     let answered = check_block(&state, admin, json!({ "value": " 203.0.113.7 " })).await?;
     assert_eq!(answered.status, StatusCode::OK, "{}", answered.text()?);
     let body: Value = answered.json()?;
