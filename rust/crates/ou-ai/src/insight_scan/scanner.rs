@@ -125,17 +125,16 @@ impl ScannedProject {
         looks
     }
 
-    /// The detectors that run for the project, each kind once (Node's
-    /// `getDetectorsForProject`): AI Insights' while it is on, in Node's order - the likeliest
-    /// code problems first, so the per-scan cap drops the softest findings - its metric and
-    /// data drift only when their daily look is due; then each lane's while that is
-    /// on and its look is due (`is_due`) - the Profiles lane's slow code; the Traces lane's
-    /// failing, slow and untraced operations, the three sharing one look at the project's
-    /// traces; the Exceptions lane's AI Insights' own two and the services whose exceptions
-    /// carry no stack trace; the Logs lane's error, missing and noisy logs, the three sharing
-    /// one look at the project's logs; and the Metrics lane's high-cardinality metrics,
-    /// histogram buckets that do not fit, and missing metrics and request metrics, the four
-    /// sharing one look at the project's metrics.
+    /// The detectors that run for the project, each kind once (Node's `getDetectorsForProject`): AI
+    /// Insights' while it is on, in Node's order - the likeliest code problems first, so the
+    /// per-scan cap drops the softest findings - its metric and data drift only when their daily
+    /// look is due, its feature flag regressions last; then each lane's while that is on and its
+    /// look is due (`is_due`) - the Profiles lane's slow code; the Traces lane's failing, slow and
+    /// untraced operations, the three sharing one look at the project's traces; the Exceptions
+    /// lane's AI Insights' own two and the services whose exceptions carry no stack trace; the Logs
+    /// lane's error, missing and noisy logs, the three sharing one look at the project's logs; and
+    /// the Metrics lane's high-cardinality metrics, histogram buckets that do not fit, and missing
+    /// metrics and request metrics, the four sharing one look at the project's metrics.
     pub fn detectors(
         &self,
         is_due: &dyn Fn(LookSchedule) -> bool,
@@ -777,6 +776,7 @@ mod tests {
                 "LlmCostRegression",
                 "MetricDrift",
                 "DataDrift",
+                "FeatureFlagRegression",
                 "ExceptionMissingStackTrace"
             ]
         );
@@ -792,7 +792,8 @@ mod tests {
                 "LlmToolLoop",
                 "LlmCostRegression",
                 "MetricDrift",
-                "DataDrift"
+                "DataDrift",
+                "FeatureFlagRegression"
             ]
         );
     }
@@ -816,7 +817,8 @@ mod tests {
                 "DeployRegression",
                 "LlmBadAnswerSpike",
                 "LlmToolLoop",
-                "LlmCostRegression"
+                "LlmCostRegression",
+                "FeatureFlagRegression"
             ]
         );
         // Metric drift at 05:00 UTC, data drift an hour later: two looks, each claimed once.

@@ -11,13 +11,14 @@
 //! The detectors that run here are [`PORTED_INSIGHT_TYPES`]: AI Insights' new and rising
 //! exceptions, trace latency regressions ([`latency`]), error log spikes, regressions right after a
 //! deploy ([`deploys`]), the AI calls' bad answers, tool loops and cost regressions
-//! ([`llm_bad_answers`], [`llm_tool_loops`], [`llm_costs`]), and its metric and data drift (each
-//! one look a day, [`metric_drift`], [`data_drift`]); the Exceptions lane's missing stack traces,
-//! the Profiles lane's slow code, the Traces lane's failing, slow and untraced operations (one look
-//! at the project's traces an hour, shared by the lane's three detectors, [`lane_look`]), the Logs
-//! lane's error, missing and noisy logs (one look at its logs an hour, [`logs`]) and the Metrics
-//! lane's high-cardinality metrics, histogram buckets that do not fit, and missing metrics and
-//! request metrics (one look at its metrics an hour, [`metrics`]). Every other detector of Node's
+//! ([`llm_bad_answers`], [`llm_tool_loops`], [`llm_costs`]), its metric and data drift (each one
+//! look a day, [`metric_drift`], [`data_drift`]) and the feature flag variants that regressed a
+//! service ([`feature_flags`]); the Exceptions lane's missing stack traces, the Profiles lane's
+//! slow code, the Traces lane's failing, slow and untraced operations (one look at the project's
+//! traces an hour, shared by the lane's three detectors, [`lane_look`]), the Logs lane's error,
+//! missing and noisy logs (one look at its logs an hour, [`logs`]) and the Metrics lane's
+//! high-cardinality metrics, histogram buckets that do not fit, and missing metrics and request
+//! metrics (one look at its metrics an hour, [`metrics`]). Every other detector of Node's
 //! ([`NOT_PORTED_INSIGHT_TYPES`]) does not run on this server, and the AI Insights and telemetry AI
 //! settings pages say so. Neither does what Node did with a new finding after filing it: its fix
 //! pull request, the priority ranking before the cap, the correlation of findings into one episode
