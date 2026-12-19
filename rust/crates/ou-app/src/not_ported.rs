@@ -200,13 +200,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Importing values into a watchlist is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-watchlist/import",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
         answer: "Lifting CrowdSec's bans is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-event-connection/:connectionId/crowdsec/lift-ban",
@@ -227,13 +220,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/code-task/review-pull-request/:repositoryId",
         ],
         issue: 14464,
-    },
-    NotPortedRoute {
-        answer: "Reading a list from its address is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-watchlist/read-now",
-        ],
-        issue: 14511,
     },
     NotPortedRoute {
         answer: "Reading an incident's security cases is not served by this OneUptime server yet.",
@@ -276,13 +262,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/security-block/destinations",
             "POST /api/security-block/for-values",
             "POST /api/security-block/repeat-offenders",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
-        answer: "Reading which rules read a watchlist is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-watchlist/readers",
         ],
         issue: 14511,
     },
