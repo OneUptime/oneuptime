@@ -38,13 +38,22 @@
 //!
 //! Exit codes ([`crate::exit`]): 64 usage, 70 an internal failure, 72 no filter.
 
+#[cfg(target_os = "linux")]
 use seccompiler::sock_filter;
 use std::ffi::OsString;
 
 /// `struct seccomp_data`'s system call number, at its start.
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 const SECCOMP_DATA_NR_OFFSET: u32 = 0;
 
 /// `struct seccomp_data`'s architecture, after the number.
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 const SECCOMP_DATA_ARCH_OFFSET: u32 = 4;
 
 /// This build's system call table, as the kernel names it (`AUDIT_ARCH_*`: the ELF machine, a
@@ -60,7 +69,7 @@ pub const AUDIT_ARCH: Option<u32> = Some(183 | 0x8000_0000 | 0x4000_0000);
 pub const AUDIT_ARCH: Option<u32> = None;
 
 /// x32's calls are x86_64's, with this bit set in their number.
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 const X32_SYSCALL_BIT: u32 = 0x4000_0000;
 
 /// The system calls the filter refuses, each with the error it answers.
@@ -83,10 +92,18 @@ pub const REFUSED: [(libc::c_long, libc::c_int); 9] = [
     (libc::SYS_pidfd_getfd, libc::EPERM),
 ];
 
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 fn statement(code: u32, k: u32) -> sock_filter {
     jump(code, k, 0, 0)
 }
 
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 fn jump(code: u32, k: u32, jt: u8, jf: u8) -> sock_filter {
     sock_filter {
         code: u16::try_from(code).unwrap_or(u16::MAX),
@@ -136,11 +153,12 @@ pub fn no_network_filter() -> Option<Vec<sock_filter>> {
     Some(program)
 }
 
-/// No filter where this build's architecture is not one it knows.
-#[cfg(not(all(
+/// No filter where this build's architecture is not one it knows. Off Linux there is none to
+/// set at all, and [`main`] refuses to run anything.
+#[cfg(all(
     target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-)))]
+    not(any(target_arch = "x86_64", target_arch = "aarch64"))
+))]
 pub fn no_network_filter() -> Option<Vec<sock_filter>> {
     None
 }
@@ -149,6 +167,7 @@ pub fn no_network_filter() -> Option<Vec<sock_filter>> {
 /// `no_new_privs` first: without it, a process with no privilege may set no filter. The filter
 /// holds for this process's calling thread and every thread and process it starts after: the
 /// programs here call it before they start any.
+#[cfg(target_os = "linux")]
 pub fn keep_off_network() -> bool {
     no_network_filter().is_some_and(|program| seccompiler::apply_filter(&program).is_ok())
 }

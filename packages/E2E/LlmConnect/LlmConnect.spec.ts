@@ -662,11 +662,12 @@ test.describe("connecting Cursor", () => {
       providers.getByTestId("llm-connection-reading-note"),
     ).toHaveText("Still reading earlier usage");
     /*
-     * The list says over its rows which accounts this server reads so far,
-     * and a Cursor team's is not one of them yet (#14466).
+     * The list says over its rows when this server reads each account: a
+     * Cursor team's by the hour, as Node did, every other one every 15
+     * minutes (#15613 reads every provider of the catalog).
      */
     await expect(providers).toContainText(
-      "accounts so far; no usage or cost arrives yet from the others.",
+      "Read every 15 minutes, Cursor every hour.",
     );
     await expect(
       page.getByTestId("llm-connection-tile-connected-cursor"),
