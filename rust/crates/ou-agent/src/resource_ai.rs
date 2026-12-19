@@ -256,7 +256,8 @@ pub fn evaluate_resource_argv(
         | AiResourceType::GoogleCloudProject => {
             ou_resource_policy::evaluate_argv(resource_type, argv)
         }
-        AiResourceType::OpenStackCloud => crate::openstack_ai::evaluate_openstack_argv(argv),
+        // Node's closed list of reads and ten changes (ou_resource_policy::openstack).
+        AiResourceType::OpenStackCloud => ou_resource_policy::evaluate_argv(resource_type, argv),
         // Node's XCP-ng AI agent ran only `xo-cli rest get <path>` and `xo-cli rest post
         // <collection>/<uuid>/actions/<action>` as its policy read them (XcpNgCommandPolicy), on
         // paths it built itself; that policy and executor are not in this build, so every command
@@ -889,12 +890,7 @@ pub fn fixes_need_a_second_opt_in(resource_type: AiResourceType) -> bool {
 /// Why an entry of the write or protected targets means nothing to this type's tool, or `None`
 /// (`describeTargetEntryProblem`).
 pub fn describe_target_entry_problem(resource_type: AiResourceType, entry: &str) -> Option<String> {
-    match resource_type {
-        AiResourceType::OpenStackCloud => {
-            crate::openstack_ai::describe_openstack_target_entry_problem(entry)
-        }
-        other => ou_resource_policy::describe_target_entry_problem(other, entry),
-    }
+    ou_resource_policy::describe_target_entry_problem(resource_type, entry)
 }
 
 /// A word shown inside a message, cut so a huge entry cannot flood it (`shorten`).
@@ -1030,14 +1026,6 @@ impl PrepareGuard {
                 &config.write_targets,
                 protected_targets,
                 resource_type,
-            );
-        }
-        if resource_type == AiResourceType::OpenStackCloud {
-            return crate::openstack_ai::get_openstack_write_scope_refusal(
-                result,
-                config.allow_writes,
-                &config.write_targets,
-                protected_targets,
             );
         }
         get_write_scope_refusal(
@@ -3727,7 +3715,7 @@ mod tests {
                     "server".into(),
                     "reboot".into(),
                     "--soft".into(),
-                    "srv-1".into(),
+                    "358ee736-ba74-40ba-a354-7ead413c5df6".into(),
                 ],
             )
             .tier,
