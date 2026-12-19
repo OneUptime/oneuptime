@@ -7,11 +7,14 @@
 //! [`redis_semaphore`] holds Node's `Semaphore` locks and permit pools (redis-semaphore's
 //! `Mutex` and `Semaphore`), on Valkey as Node keeps them, or in the process.
 
+mod failed_sign_ins;
 mod paced_attempts;
 
+pub use failed_sign_ins::{FailedSignInBound, FailedSignInCount};
 pub use paced_attempts::{AttemptPace, PacedAttempt};
 
 use async_trait::async_trait;
+use failed_sign_ins::{FailedSignInsCounted, COUNT_FAILED_SIGN_IN_LUA};
 use fred::clients::SubscriberClient;
 use fred::prelude::*;
 use fred::types::config::{Server, TlsConnector};
@@ -537,6 +540,21 @@ pub trait AtomicCacheBackend: Send + Sync {
             "paced attempts are not supported by this backend".to_string(),
         ))
     }
+
+    /// Counts one failed sign-in of an account under `key` at `now_ms` (milliseconds since the
+    /// epoch), bounded by `bound`: whether it is recorded now, and how many attempts its entry
+    /// stands for ([`FailedSignInCount`]).
+    async fn count_failed_sign_in(
+        &self,
+        key: &str,
+        now_ms: i64,
+        bound: &FailedSignInBound,
+    ) -> Result<FailedSignInCount, CacheError> {
+        let _ = (key, now_ms, bound);
+        Err(CacheError::Backend(
+            "failed sign-ins are not counted by this backend".to_string(),
+        ))
+    }
 }
 
 /// Asynchronous publish/subscribe messaging interface.
@@ -845,6 +863,39 @@ impl AtomicCacheBackend for LocalCacheBackend {
             })
             .await?;
         decided.ok_or_else(|| CacheError::Backend("the attempt was not counted".to_string()))
+    }
+
+    async fn count_failed_sign_in(
+        &self,
+        key: &str,
+        now_ms: i64,
+        bound: &FailedSignInBound,
+    ) -> Result<FailedSignInCount, CacheError> {
+        let now = Instant::now();
+        let mut decided = None;
+        self.cache
+            .entry_by_ref(key)
+            .and_try_compute_with(|held| {
+                let held = held.filter(|held| now < held.value().expires_at);
+                let counted = match &held {
+                    None => Ok(FailedSignInsCounted::default()),
+                    Some(held) => {
+                        FailedSignInsCounted::from_value(&held.value().value).ok_or_else(|| {
+                            CacheError::Backend("the failed sign-ins cannot be read".to_string())
+                        })
+                    }
+                };
+                std::future::ready(counted.map(|counted| {
+                    let (after, count) = counted.attempt(now_ms, bound);
+                    decided = Some(count);
+                    Op::Put(TimedEntry {
+                        value: after.to_value(),
+                        expires_at: now + bound.kept_for,
+                    })
+                }))
+            })
+            .await?;
+        decided.ok_or_else(|| CacheError::Backend("the failed sign-in was not counted".to_string()))
     }
 }
 
@@ -1683,6 +1734,27 @@ impl AtomicCacheBackend for ValkeyCacheBackend {
             .await?;
         read_answer(&answer)
             .ok_or_else(|| CacheError::Backend("the attempts in a row cannot be read".to_string()))
+    }
+
+    async fn count_failed_sign_in(
+        &self,
+        key: &str,
+        now_ms: i64,
+        bound: &FailedSignInBound,
+    ) -> Result<FailedSignInCount, CacheError> {
+        let seconds = bound.kept_for.as_secs().max(1);
+        let args = vec![
+            now_ms,
+            millis(bound.window),
+            i64::try_from(bound.recorded_per_window).unwrap_or(i64::MAX),
+            i64::try_from(seconds).unwrap_or(i64::MAX),
+        ];
+        let answer: Vec<i64> = self
+            .client
+            .eval(COUNT_FAILED_SIGN_IN_LUA, vec![key], args)
+            .await?;
+        failed_sign_ins::read_answer(&answer)
+            .ok_or_else(|| CacheError::Backend("the failed sign-ins cannot be read".to_string()))
     }
 }
 
