@@ -2423,8 +2423,10 @@ pub mod realtime {
     /// Those this release does not record yet: none.
     pub static NOT_RECORDED: [&Metric; 0] = [];
 
-    /// Those a Rust server has nothing to record of: it asks the other servers nothing about
-    /// who follows a change, it sends each change to them all, and each tells its own pages.
+    /// Those a Rust server has nothing to record of: it does not look for the pages listening on
+    /// the other servers. It sends each change to them all, and each tells its own pages; before
+    /// a write that may take a record away from someone, it asks them all who among their own
+    /// pages could read it (`BEFORE_WRITE_DECISION_DURATION`).
     pub static NO_COUNTERPART: [&Metric; 2] = [&CLUSTER_RPC_DURATION, &CLUSTER_RPC_TIMEOUT_COUNT];
 
     /// A gauge of what live updates hold, and its value of it.

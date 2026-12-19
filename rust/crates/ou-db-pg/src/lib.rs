@@ -154,10 +154,10 @@ pub use service::{
     ListChange, ListChanges, ListPlace, LockListExecRequest, LockedList, M2mWrite,
     ModelEventEmitters, MoveInListResult, MovedRow, NoopPgHooks, OneRowOfWrite, PgDriverErrorInfo,
     PgExecutor, PgHooks, PgRow, PgService, PgServiceConfig, PostgresErrorTranslator,
-    PubSubRealtimeEmitter, RealtimeDeleteDecision, RealtimeEvent, RealtimeEventEmitter,
-    RealtimeWriteDecision, RecordingAuditEmitter, RecordingRealtimeEmitter,
-    RecordingWorkflowEmitter, SignInSettingsClearedAudit, Slug, SqlxPgExecutor, UpdateExecRequest,
-    WorkflowTriggerEmitter, WorkflowTriggerEvent, SLUG_SUFFIX_LENGTH,
+    PubSubRealtimeEmitter, RealtimeEvent, RealtimeEventEmitter, RealtimeWriteDecision,
+    RecordingAuditEmitter, RecordingRealtimeEmitter, RecordingWorkflowEmitter,
+    SignInSettingsClearedAudit, Slug, SqlxPgExecutor, UpdateExecRequest, WorkflowTriggerEmitter,
+    WorkflowTriggerEvent, SLUG_SUFFIX_LENGTH,
 };
 pub use workspace_messaging::{
     NotPortedWorkspaceMessaging, WorkspaceMessaging, WorkspaceMessagingRelay,

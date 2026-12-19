@@ -1211,10 +1211,7 @@ pub struct RealtimeEvent {
 /// What a realtime emitter decided, before a write ran, about who may hear of it (Node's
 /// `Realtime.snapshotReadAccess`): opaque to `PgService`, which hands it back with the write's
 /// events. The emitter downcasts it to its own type.
-pub type RealtimeDeleteDecision = Arc<dyn std::any::Any + Send + Sync>;
-
-/// The same decision, for any write: an update's as a delete's.
-pub type RealtimeWriteDecision = RealtimeDeleteDecision;
+pub type RealtimeWriteDecision = Arc<dyn std::any::Any + Send + Sync>;
 
 /// Async realtime event emitter trait.
 #[async_trait]
@@ -1233,7 +1230,7 @@ pub trait RealtimeEventEmitter: Send + Sync {
         table: &'static PgTableDescriptor,
         rows: &[PgRow],
         props: &InteractionProps,
-    ) -> Option<RealtimeDeleteDecision> {
+    ) -> Option<RealtimeWriteDecision> {
         let _ = (table, rows, props);
         None
     }
@@ -1244,7 +1241,7 @@ pub trait RealtimeEventEmitter: Send + Sync {
     async fn emit_realtime_delete(
         &self,
         event: RealtimeEvent,
-        decision: Option<RealtimeDeleteDecision>,
+        decision: Option<RealtimeWriteDecision>,
     ) {
         let _ = decision;
         self.emit_realtime(event).await;
@@ -1252,7 +1249,7 @@ pub trait RealtimeEventEmitter: Send + Sync {
 
     /// Node's `getRealtimeAccessBeforeUpdate`: asked by an update before its `UPDATE`, with the
     /// rows it is about to change by project (`ids_by_tenant`) and the columns it writes
-    /// (`written`), with the caller's `props`. An emitter that tells the update decides who among
+    /// (`written`). An emitter that tells the update decides who among
     /// the pages listening could read the rows before it - when the write names a column some
     /// read of the table may be narrowed by ([`crate::read_narrowing`]), as it may then take a
     /// row away from someone. What it decides comes back with each of the update's events
