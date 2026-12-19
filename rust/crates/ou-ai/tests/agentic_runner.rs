@@ -601,10 +601,11 @@ async fn an_answer_cut_off_at_the_length_limit_is_continued() -> TestResult {
     let result = run.run(&request).await?;
     assert_eq!(result.stop_reason, Some(AIRunStopReason::TimeLimit));
     assert_eq!(script.asked.lock().len(), 1);
-    // Without a call timeout of its own, the continuation is made.
+    // Without a call timeout of its own, the continuation is made. A model call needs a second of
+    // the run left, so the deadline leaves room for a loaded machine.
     let (run, script) = runner(vec![cut(), answer("!")]);
     request.request_timeout_in_ms = None;
-    request.deadline_at_ms = Some(chrono::Utc::now().timestamp_millis() + 1_500);
+    request.deadline_at_ms = Some(chrono::Utc::now().timestamp_millis() + 10_000);
     let result = run.run(&request).await?;
     assert_eq!((result.content.as_str(), result.stop_reason), ("b!", None));
     assert_eq!(script.asked.lock().len(), 2);
