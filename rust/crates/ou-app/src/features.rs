@@ -2300,6 +2300,18 @@ fn ai(
     .with_log_store(log_store)
     .with_notifier(ai_core.notifier)
     .with_dashboard_url(ai_core.dashboard_url)
+    // What the project's plan holds Ask AI's setup actions to before their card is shown, as
+    // a create of a monitor or a status page asks it on OneUptime Cloud (#15375).
+    .with_plan_limits(ou_ai::setup_actions::plan_limits::PlanLimits {
+        pay_as_you_go: context.database.pay_as_you_go(),
+        free_plan_active_monitors: usize::try_from(ou_config::free_plan_active_monitor_limit(
+            context.env,
+            &mut Vec::new(),
+        ))
+        .unwrap_or(usize::MAX),
+        free_plan_status_pages: ou_config::FreePlanLimits::from_env(context.env, &mut Vec::new())
+            .status_pages,
+    })
     .with_live_billing(
         ai_core.billing,
         ai_core.store as Arc<dyn ou_ai::store::ProjectAiStore>,
