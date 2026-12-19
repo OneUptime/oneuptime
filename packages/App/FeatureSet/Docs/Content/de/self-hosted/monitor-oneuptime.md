@@ -336,7 +336,7 @@ Jedes Attribut enthält einen von wenigen Werten, etwa den Namen einer Warteschl
 
 Eine Metrik erscheint, sobald OneUptime sie zum ersten Mal aufzeichnet: die einer Sonde nur in den Sonden und die eines Jobs, sobald ein Job läuft.
 
-This release records the tables of HTTP requests, background jobs and queues, scheduled jobs, health checks, logs and faults, telemetry ingestion, workflows, runbooks, the runner and AI, and probes, but for what the note above each leaves out. It does not record the other tables yet, so their metrics, and the panels and alerts that read them, stay empty: databases; Valkey, caches and locks; notifications and on-call; live updates; and sign-ins, limits, billing and integrations. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
+This release records the tables of HTTP requests; background jobs and queues; scheduled jobs; Valkey, caches and locks; health checks, logs and faults; telemetry ingestion; probes; live updates; workflows, runbooks, the runner and AI; and sign-ins, limits, billing and integrations, but for what the note above each leaves out. It does not record the other tables yet, so their metrics, and the panels and alerts that read them, stay empty: databases, and notifications and on-call. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
 
 ### HTTP-Anfragen
 
@@ -396,6 +396,8 @@ Das eigene PostgreSQL, ClickHouse und Valkey von OneUptime. `db.system.name` nen
 | `oneuptime.db.queue_job_connections.waiting` | Gauge | `1` | — | Hintergrundjobs, die gerade auf eine PostgreSQL-Verbindung ihres Anteils warten |
 
 ### Valkey, Caches und Sperren
+
+This release records the reconnections to Valkey and whether it is connected, the lookups of the cache every server shares, and the locks and permits, and not yet the in-memory caches' lookups and `oneuptime.cache.eviction.count`. `oneuptime.cache.rule_set.generation.count` stays empty: a Rust server keeps no project's rules between the incidents and alerts it creates, reading them each time, so no generation of them starts.
 
 | Metrik | Typ | Einheit | Attribute | Was sie misst |
 | --- | --- | --- | --- | --- |
@@ -557,6 +559,8 @@ Was jede Metrik `notification.*` zählt und welche Werte ihre Attribute haben, s
 
 Die Seiten, die Personen geöffnet haben, verfolgen die Datensätze, die sie zeigen, über Live-Updates.
 
+This release records the pages connected and what they follow, the requests to follow records, the connections by transport, and the changes queued, told and dropped, and not yet who could read a record before a write: `oneuptime.realtime.before_write.decision.duration` and `oneuptime.realtime.before_write.decision.skipped.count`. `oneuptime.realtime.cluster.rpc.duration` and `oneuptime.realtime.cluster.rpc.timeout.count` stay empty: a Rust server asks the other servers nothing about who follows a change, it sends each change to them all, and each tells its own pages.
+
 | Metrik | Typ | Einheit | Attribute | Was sie misst |
 | --- | --- | --- | --- | --- |
 | `oneuptime.realtime.connections.active` | Gauge | `1` | — | Gerade verbundene Browser |
@@ -596,6 +600,8 @@ This release records the workflow runs and components, the runbook runs and step
 | `oneuptime.mcp.tool.call.duration` | Histogramm | `ms` | `mcp.tool.name`, `outcome` | Wie lange jeder dauerte |
 
 ### Anmeldungen, Limits, Abrechnung und Integrationen
+
+This release records the sign-in attempts and the requests the rate limits refused, and not yet `oneuptime.connection_read.due_unclaimed`, `oneuptime.license.sync.count`, `oneuptime.billing.webhook.count`, `oneuptime.billing.metered_report.count`, `oneuptime.billing.metered_report.pass.count`, `oneuptime.billing.metered_report.pass.duration`, `oneuptime.billing.metered_report.pass.projects_left` and `oneuptime.marketplace.usage_report.count`.
 
 | Metrik | Typ | Einheit | Attribute | Was sie misst |
 | --- | --- | --- | --- | --- |

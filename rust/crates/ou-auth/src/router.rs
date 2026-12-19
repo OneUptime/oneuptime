@@ -137,6 +137,7 @@ use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use ou_config::{js, EnvSource};
 use ou_db_pg::{PermissionRefreshRelay, PermissionRefresher};
+use ou_runtime::app_metrics::access::{count_auth_attempt, AuthMethod};
 use ou_security::disposable_email::DISPOSABLE_EMAIL_SIGN_IN_TITLE;
 use ou_security::email_domain_blocklist;
 use ou_security::{
@@ -512,17 +513,49 @@ fn limited(
     ))
 }
 
+/// Counts each sign-in attempt by `method` once it is answered (`trackAuthAttempt`).
+async fn count_sign_in_attempt(
+    State(method): State<AuthMethod>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let response = next.run(request).await;
+    count_auth_attempt(method, response.status().as_u16());
+    response
+}
+
+/// `route`, its attempts counted as sign-ins by `method`: inside the rate limit, as Node counted
+/// them in the route's handler, so an attempt the limit refused is not one.
+fn sign_in(route: IdentityRoute, method: AuthMethod) -> IdentityRoute {
+    route.route_layer(from_fn_with_state(method, count_sign_in_attempt))
+}
+
 fn identity_core_routes(limits: &Arc<AttemptLimits>) -> Router<Arc<IdentityAppState>> {
     use IdentityRateLimitBucket as Bucket;
     let limited = |route, bucket| limited(route, limits, bucket);
     Router::new()
         // Core authentication & account lifecycle
-        .route("/login", limited(post(handle_login), Bucket::Login))
+        .route(
+            "/login",
+            limited(
+                sign_in(post(handle_login), AuthMethod::Password),
+                Bucket::Login,
+            ),
+        )
         .route(
             "/login-with-magic-link",
-            limited(post(handle_login_with_magic_link), Bucket::MagicLink),
+            limited(
+                sign_in(post(handle_login_with_magic_link), AuthMethod::MagicLink),
+                Bucket::MagicLink,
+            ),
         )
-        .route("/signup", limited(post(handle_signup), Bucket::SignUp))
+        .route(
+            "/signup",
+            limited(
+                sign_in(post(handle_signup), AuthMethod::SignUp),
+                Bucket::SignUp,
+            ),
+        )
         .route(
             "/sign-up-invitation",
             limited(post(handle_sign_up_invitation), Bucket::SignUpInvitation),
@@ -554,7 +587,10 @@ fn identity_core_routes(limits: &Arc<AttemptLimits>) -> Router<Arc<IdentityAppSt
         )
         .route(
             "/refresh-token",
-            limited(post(handle_refresh_token), Bucket::RefreshToken),
+            limited(
+                sign_in(post(handle_refresh_token), AuthMethod::RefreshToken),
+                Bucket::RefreshToken,
+            ),
         )
         .route("/logout", post(handle_logout))
         // Second factor & Passkeys
@@ -605,7 +641,10 @@ fn identity_core_routes(limits: &Arc<AttemptLimits>) -> Router<Arc<IdentityAppSt
         )
         .route(
             "/passkey-login",
-            limited(post(handle_passkey_login), Bucket::Passkey),
+            limited(
+                sign_in(post(handle_passkey_login), AuthMethod::Passkey),
+                Bucket::Passkey,
+            ),
         )
         .route(
             "/mobile-passkey-exchange",

@@ -111,22 +111,22 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "AIAgent:SyncPullRequestStates",
         14464,
-        "Reads each open AI pull request's state and CI from GitHub, GitLab, Forgejo or Gitea, repairs failing CI, keeps the repository's lessons from a merged or closed one on GitHub, and starts the production watch of a merged fix of an exception, a slow operation, or an incident's or an alert's root cause; Node also kept them from GitLab's, Forgejo's and Gitea's, and started the watch of the fixes whose production checks are not ported here.",
+        "Reads each open AI pull request's state and CI from GitHub, GitLab, Forgejo or Gitea, repairs failing CI, keeps the repository's lessons from a merged or closed one, and starts the production watch of a merged fix of an exception, a slow operation, an incident's or an alert's root cause, a slow function in a profile, a telemetry improvement, or a log problem; Node also started the watch of the fixes whose production checks are not ported here.",
     ),
     partial(
         "AIAgent:VerifyFixesInProduction",
         14464,
-        "Checks merged exception fixes (an exception, a failing operation, missing stack traces), slow operations' fixes, fixes of incidents' and alerts' root causes (their monitors' recurrence, noted on the incident's or alert's feed) and outside pull requests registered for their deploy's health; Node also checked the fixes of telemetry, profiles, log patterns, metrics, frontend UX, cost, LLM quality, telemetry leaks and stores' configuration, and the pull requests linked to Data Security issues, and after a verdict commented on the pull request, queued a second-round fix and lowered the repository's autonomy.",
+        "Checks merged exception fixes (an exception, a failing operation, missing stack traces), slow operations' fixes, fixes of incidents' and alerts' root causes (their monitors' recurrence, noted on the incident's or alert's feed), profile fixes (the function's own-code share), telemetry improvements (whether what they add arrives), log fixes (their lines' rate, share or trace context) and outside pull requests registered for their deploy's health; Node also checked the fixes of metrics, frontend UX, cost, LLM quality, telemetry leaks and stores' configuration, and the pull requests linked to Data Security issues, and after a verdict commented on the pull request, queued a second-round fix and lowered the repository's autonomy.",
     ),
     partial(
         "AIInsight:ScanForInsights",
         14466,
-        "Files new and rising exceptions, exceptions without a stack trace, error log spikes, slow code in profiles, slow, failing and untraced operations in traces, and error, missing and noisy logs; Node also ran 15 other detectors over metrics, trace latency, RUM, deploys, feature flags and LLM data, opened a fix's pull request for a fault in the code, and ranked and correlated what it filed.",
+        "Files new and rising exceptions, exceptions without a stack trace, trace latency regressions, error log spikes, metric and data drift, slow code in profiles, slow, failing and untraced operations in traces, error, missing and noisy logs, and high-cardinality metrics, histograms whose buckets do not fit and services missing metrics or request metrics; Node also ran 8 other detectors over deploys, feature flags, RUM, product funnels and LLM data, opened pull requests on its own for what the lanes and AI Insights filed, and ranked and correlated what it filed.",
     ),
     partial(
         "AutoRemediation:VerifyRemediations",
         14507,
-        "Undoes no fix of changes through MCP servers and starts no follow-up round after a fix that did not help; opens no lasting pull request for a kubectl change a GitOps controller put back.",
+        "Starts no follow-up round after a fix that did not help; opens no lasting pull request for a kubectl change a GitOps controller put back.",
     ),
     not_run(
         "Cloud:MoveOffRetiredCloudMetrics",
@@ -136,7 +136,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "CloudConnection:Read",
         14927,
-        "Signs in to AWS, Azure or Google Cloud, records the connection's status and reads what its accounts, and on AWS its resources, cost (Cost Explorer, Cost Management, the BigQuery billing export), and an AWS account's - or every account of an AWS Organization's - resources and key metrics from CloudWatch, and an Azure connection's resources from Resource Manager and their key metrics from Azure Monitor - in regional batches, asked again while Azure is busy, and leaving out for a day the metrics Azure said it does not serve - and a Google Cloud connection's projects' resources and key metrics from Cloud Monitoring, and every resource of an Azure connection's subscriptions with its tags, properties, relationships and endpoints from Resource Graph, and ties the project's apps to the resources they run as; Node also read the metrics people added to the reads, every resource of an AWS account and of a Google Cloud project, what changed in the accounts, the ways to spend less their cloud recommends and what their commitments cover, and kept on each resource the readings that say whether it is well.",
+        "Signs in to AWS, Azure or Google Cloud, records the connection's status and reads what its accounts, and on AWS its resources, cost (Cost Explorer, Cost Management, the BigQuery billing export), and an AWS account's - or every account of an AWS Organization's - resources, key metrics and the metrics people added to them from CloudWatch, and an Azure connection's resources from Resource Manager and their key metrics and the metrics people added to them from Azure Monitor - in regional batches, asked again while Azure is busy, and leaving out for a day the metrics Azure said it does not serve - and a Google Cloud connection's projects' resources and key metrics from Cloud Monitoring, and every resource of an Azure connection's subscriptions with its tags, properties, relationships and endpoints from Resource Graph, and of a Google Cloud connection's projects from Cloud Asset Inventory, and of an AWS account's from Cloud Control, and ties the project's apps to the resources they run as; Node also read the metrics people added to the reads of Google Cloud, and the retired metrics a monitor or a chart still reads, the AWS resources their services list themselves (classic load balancers, EKS clusters, WAF web ACLs, Network Firewall firewalls, Global Accelerator accelerators, Cognito user pools, AppSync APIs, SageMaker endpoints and Elastic Beanstalk environments) and what a load balancer passes on, what changed in the accounts, the ways to spend less their cloud recommends and what their commitments cover, and kept on each resource the readings that say whether it is well.",
     ),
     not_run(
         "DataObservability:CheckBiRefreshes",
@@ -146,7 +146,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "DataObservability:CollectDueStores",
         14516,
-        "Collects PostgreSQL, MySQL and MariaDB databases with their checks, but records the other engines Node read (SQL Server, Redshift, Snowflake, BigQuery, ClickHouse, Databricks, Athena, Oracle, MongoDB, Dataverse) and buckets' watched paths as not collected, keeps no sample of failing rows, and adds new tables past a project's free ones where watched tables are charged.",
+        "Collects PostgreSQL, MySQL and MariaDB databases with their checks, but records the other engines Node read (SQL Server, Redshift, Snowflake, BigQuery, ClickHouse, Databricks, Athena, Oracle, MongoDB, Dataverse) and buckets' watched paths as not collected, and adds new tables past a project's free ones where watched tables are charged.",
     ),
     partial(
         "DataObservability:CountWatchedTables",
@@ -166,7 +166,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "DataSecurity:AiEvaluateIssue",
         14516,
-        "Analyzes each new or reopened issue and records what each kind of work did, but proposes no owners for a store with none and no scrub rules for a telemetry issue, and the analysis names no code that declares the store, all of which Node did.",
+        "Analyzes each new or reopened issue, proposes owners for a store with none and records what each kind of work did, but proposes no scrub rules for a telemetry issue, weighs no code owners of the file that declares a store when it proposes its owners, and the analysis names no code that declares the store, all of which Node did.",
     ),
     not_run(
         "DataSecurity:AssessExposure",
@@ -203,20 +203,10 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14516,
         "Had OneUptime AI judge a store's findings; nothing here does.",
     ),
-    not_run(
-        "DataSecurity:ProposeOwnerRules",
-        14516,
-        "Had OneUptime AI propose owner rules; nothing here does.",
-    ),
-    not_run(
+    partial(
         "DataSecurity:ProposeProjectStoreOwners",
         14516,
-        "Had OneUptime AI propose owners for a project's stores; nothing here does.",
-    ),
-    not_run(
-        "DataSecurity:ProposeStoreOwners",
-        14516,
-        "Queued store owner proposals for projects with automatic AI on; nothing here proposes them.",
+        "Has OneUptime AI propose owners for a project's stores that have none from their cloud tags, the services that use them, who changed them and who added them; Node also weighed the code owners of the file that declares each store, in a repository connected to Code.",
     ),
     not_run(
         "DataSecurity:ProposeTelemetryFixes",
@@ -276,12 +266,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "InstanceHealth:RecordFindings",
         14998,
-        "Records what this release's checks of OneUptime Health find, keeps their answer for the Admin Dashboard to serve, and writes the upgrade reports; Node also checked the server setup checklist, and found more within the checks made here.",
-    ),
-    partial(
-        "LlmObservability:PullConnection",
-        14466,
-        "Reads OpenAI, Anthropic, Azure OpenAI and Microsoft Foundry, Google Vertex AI and Amazon Bedrock accounts' usage and cost into telemetry; a Cursor, Claude Enterprise or Microsoft 365 Copilot connection records a failed read saying nothing was imported, where Node pulled its usage and conversations.",
+        "Records what this release's checks of OneUptime Health find, keeps their answer for the Admin Dashboard to serve, and writes the upgrade reports; Node also checked the server setup checklist, and found more within the checks made here: global probes behind, ClickHouse's disk forecast and refused inserts, telemetry kept past its retention, and PostgreSQL's full pool, stripped session settings and full disk.",
     ),
     partial(
         "OpenStack:RefreshUsage",

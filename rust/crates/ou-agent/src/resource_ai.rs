@@ -40,7 +40,6 @@ use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{watch, Semaphore};
 use tracing::{debug, info, warn};
 
@@ -203,112 +202,6 @@ fn denied_policy(argv: &[String], reason: impl Into<String>) -> ResourceCommandP
     }
 }
 
-fn allowed_policy(
-    tier: ResourceCommandTier,
-    argv: &[String],
-    verb: impl Into<String>,
-    reason: impl Into<String>,
-    targets: Vec<String>,
-    requires_human: bool,
-) -> ResourceCommandPolicyResult {
-    ResourceCommandPolicyResult {
-        tier,
-        reason: reason.into(),
-        program: argv.first().cloned().unwrap_or_default(),
-        args: argv.get(1..).map(<[String]>::to_vec).unwrap_or_default(),
-        verb: verb.into(),
-        display_command: render_resource_display_command(argv),
-        targets,
-        requires_human,
-    }
-}
-
-fn extract_positional_targets(args: &[String], skip_first: usize) -> Vec<String> {
-    let mut targets = Vec::new();
-    let mut skip_next = false;
-    for arg in args.iter().skip(skip_first) {
-        if skip_next {
-            skip_next = false;
-            continue;
-        }
-        if let Some(flag) = arg.strip_prefix("--") {
-            if !flag.contains('=')
-                && matches!(
-                    flag,
-                    "signal" | "time" | "format" | "filter" | "tail" | "since" | "until"
-                )
-            {
-                skip_next = true;
-            }
-            continue;
-        }
-        if arg.starts_with('-') && arg.len() > 1 {
-            if matches!(arg.as_str(), "-t" | "-s" | "-f" | "-n" | "-u") {
-                skip_next = true;
-            }
-            continue;
-        }
-        if !arg.is_empty() {
-            targets.push(arg.clone());
-        }
-    }
-    targets
-}
-
-fn evaluate_simple_catalog(
-    argv: &[String],
-    read_verbs: &[&str],
-    safe_write_verbs: &[&str],
-    risky_write_verbs: &[&str],
-    human_verbs: &[&str],
-) -> ResourceCommandPolicyResult {
-    let args = &argv[1..];
-    let Some(verb) = args.first().map(String::as_str) else {
-        return denied_policy(argv, "missing subcommand");
-    };
-    if read_verbs.contains(&verb) {
-        return allowed_policy(
-            ResourceCommandTier::Read,
-            argv,
-            verb,
-            format!("read-only {} {verb}", argv[0]),
-            Vec::new(),
-            false,
-        );
-    }
-    let targets = extract_positional_targets(args, 1);
-    if safe_write_verbs.contains(&verb) {
-        if targets.is_empty() {
-            return denied_policy(argv, format!("{} {verb} requires a target", argv[0]));
-        }
-        return allowed_policy(
-            ResourceCommandTier::SafeWrite,
-            argv,
-            verb,
-            format!("safe write: {} {verb}", argv[0]),
-            targets,
-            human_verbs.contains(&verb),
-        );
-    }
-    if risky_write_verbs.contains(&verb) {
-        if targets.is_empty() {
-            return denied_policy(argv, format!("{} {verb} requires a target", argv[0]));
-        }
-        return allowed_policy(
-            ResourceCommandTier::RiskyWrite,
-            argv,
-            verb,
-            format!("risky write: {} {verb}", argv[0]),
-            targets,
-            human_verbs.contains(&verb),
-        );
-    }
-    denied_policy(
-        argv,
-        format!("{} subcommand \"{verb}\" is not allowed", argv[0]),
-    )
-}
-
 /// Evaluate an argv against the resource-type command policy (total & fail-closed).
 ///
 /// A type whose Node policy is ported (`ou_resource_policy::has_tool_policy`) is judged by it
@@ -352,23 +245,9 @@ pub fn evaluate_resource_argv(
         | AiResourceType::VMwareVCenter
         | AiResourceType::CephCluster
         | AiResourceType::Host => ou_resource_policy::evaluate_argv(resource_type, argv),
-        AiResourceType::DatabaseServer => evaluate_simple_catalog(
-            argv,
-            &[
-                "ping",
-                "status",
-                "connections",
-                "locks",
-                "slow_queries",
-                "replication",
-                "tables",
-                "settings",
-                "explain",
-            ],
-            &["cancel_query", "analyze"],
-            &["terminate_backend", "vacuum"],
-            &["terminate_backend"],
-        ),
+        // Node's closed catalog of diagnostics (`db <operation> [argument] [--flag value]...`,
+        // ou_resource_policy::database), never SQL or a database command.
+        AiResourceType::DatabaseServer => ou_resource_policy::evaluate_argv(resource_type, argv),
         // Judged above by Node's closed catalog of cloud operations (`cloud <operation>
         // [RESOURCE] [--flag value]...`, ou_resource_policy::cloud), never as an aws, az or
         // gcloud command.
@@ -893,6 +772,51 @@ impl ResourceAiConfig {
             posture["dataObservability"] =
                 serde_json::to_value(data_observability_posture(&self.data_observability))
                     .unwrap_or(Value::Null);
+        }
+        posture
+    }
+
+    /// The posture with what the executor last saw of its resource (Node's `buildPosture`): its
+    /// version, whether it answered and why not, its facts - the configuration's identity facts
+    /// winning over the executor's - and the targets it protects; and when it was reported.
+    /// Without an answer, what the configuration says.
+    pub fn build_posture_probed(
+        &self,
+        protected_targets: &[String],
+        probe: Option<&crate::posture::NormalizedProbe>,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Value {
+        let protected = match probe {
+            Some(probe) => merge_targets(&[protected_targets, &probe.protected_targets]),
+            None => protected_targets.to_vec(),
+        };
+        let within_bounds = protected.len() <= MAX_POSTURE_LIST_ENTRIES
+            && self.write_targets.len() <= MAX_POSTURE_LIST_ENTRIES;
+        let shown: Vec<String> = protected
+            .iter()
+            .take(MAX_POSTURE_LIST_ENTRIES)
+            .cloned()
+            .collect();
+        let mut posture = self.build_posture(&shown);
+        if !within_bounds {
+            posture["allowWrites"] = json!(false);
+        }
+        posture["reportedAt"] = json!(now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+        if let Some(probe) = probe {
+            posture["reachable"] = json!(probe.reachable);
+            if let Some(version) = &probe.tool_version {
+                posture["toolVersion"] = json!(version);
+            }
+            if let (false, Some(reason)) = (probe.reachable, &probe.reach_error) {
+                posture["reachError"] = json!(reason);
+            }
+            posture["details"] = Value::Object(crate::posture::read_details(
+                probe
+                    .details
+                    .clone()
+                    .into_iter()
+                    .chain(self.database.details.clone()),
+            ));
         }
         posture
     }
@@ -1652,7 +1576,25 @@ impl ResourceAiIngestClient {
         previous_agent_key: Option<&str>,
         resource_id: Option<&str>,
     ) -> Result<ResourceRegisterResponse, AgentError> {
-        let posture = config.build_posture(protected_targets);
+        self.register_with_posture(
+            config,
+            protected_targets,
+            config.build_posture(protected_targets),
+            previous_agent_key,
+            resource_id,
+        )
+        .await
+    }
+
+    /// The same, with the posture as the agent built it (what its executor last saw too).
+    pub async fn register_with_posture(
+        &self,
+        config: &ResourceAiConfig,
+        protected_targets: &[String],
+        posture: Value,
+        previous_agent_key: Option<&str>,
+        resource_id: Option<&str>,
+    ) -> Result<ResourceRegisterResponse, AgentError> {
         let mut body = json!({
             "agentId": config.agent_id,
             "agentVersion": config.agent_version,
@@ -2658,281 +2600,6 @@ pub async fn execute_proxmox_api_command(
     }
 }
 
-/// Executes native Redis/Valkey RESP diagnostics over TCP (zero external CLI required),
-/// or invokes engine diagnostic tools (`psql`, `mysql`, `mongosh`) for `DatabaseServer`.
-pub async fn execute_database_command(
-    env: &EnvSource,
-    cmd: &GuardedCommand,
-) -> ResourceCommandExecutionResult {
-    let engine = env
-        .get_non_empty("ONEUPTIME_AI_DATABASE_ENGINE")
-        .or_else(|| env.get_non_empty("DATABASE_ENGINE"))
-        .or_else(|| cmd.args.first().cloned())
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let endpoint = env
-        .get_non_empty("ONEUPTIME_AI_DATABASE_ENDPOINT")
-        .or_else(|| env.get_non_empty("DATABASE_ENDPOINT"))
-        .unwrap_or_else(|| "127.0.0.1".to_string());
-    let username = env
-        .get_non_empty("ONEUPTIME_AI_DATABASE_USERNAME")
-        .or_else(|| env.get_non_empty("DATABASE_USERNAME"))
-        .unwrap_or_default();
-    let password = env
-        .get_non_empty("ONEUPTIME_AI_DATABASE_PASSWORD")
-        .or_else(|| env.get_non_empty("DATABASE_PASSWORD"))
-        .unwrap_or_default();
-    let database = env
-        .get_non_empty("ONEUPTIME_AI_DATABASE_NAME")
-        .or_else(|| env.get_non_empty("DATABASE_NAME"))
-        .unwrap_or_default();
-    let tls_mode = env
-        .get_non_empty("ONEUPTIME_AI_DATABASE_TLS_MODE")
-        .or_else(|| env.get_non_empty("DATABASE_TLS_MODE"));
-    let ca_file = env
-        .get_non_empty("ONEUPTIME_AI_DATABASE_CA_FILE")
-        .or_else(|| env.get_non_empty("DATABASE_CA_FILE"));
-    let timeout = Duration::from_millis(cmd.timeout_in_ms.clamp(1_000, 300_000));
-
-    let op = cmd
-        .args
-        .last()
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_else(|| "status".to_string());
-
-    if matches!(engine.as_str(), "redis" | "valkey" | "keydb" | "dragonfly") {
-        let addr = if endpoint.contains(':') {
-            endpoint.clone()
-        } else {
-            format!("{endpoint}:6379")
-        };
-        let resp_cmd: Vec<&str> = match op.as_str() {
-            "ping" => vec!["PING"],
-            "clients" | "connections" => vec!["CLIENT", "LIST"],
-            "slowlog" | "slow-queries" => vec!["SLOWLOG", "GET", "20"],
-            "memory" => vec!["MEMORY", "STATS"],
-            _ => vec!["INFO"],
-        };
-        return execute_redis_resp_command(&addr, &username, &password, &resp_cmd, timeout).await;
-    }
-
-    if matches!(engine.as_str(), "postgres" | "postgresql") {
-        let (host, port) = endpoint
-            .rsplit_once(':')
-            .map_or((endpoint.as_str(), "5432"), |(h, p)| (h, p));
-        let sql = match op.as_str() {
-            "connections" | "activity" => {
-                "SELECT pid, usename, datname, state, wait_event_type, wait_event, left(query, 200) AS query FROM pg_stat_activity ORDER BY backend_start DESC LIMIT 50;"
-            }
-            "locks" => {
-                "SELECT pid, locktype, mode, granted, relation::regclass FROM pg_locks WHERE NOT granted LIMIT 50;"
-            }
-            "replication" => "SELECT * FROM pg_stat_replication;",
-            _ => "SELECT version(), now(), pg_is_in_recovery();",
-        };
-        let mut extra_env = vec![
-            ("PGHOST".to_string(), host.to_string()),
-            ("PGPORT".to_string(), port.to_string()),
-        ];
-        if !username.is_empty() {
-            extra_env.push(("PGUSER".to_string(), username));
-        }
-        if !password.is_empty() {
-            extra_env.push(("PGPASSWORD".to_string(), password));
-        }
-        if !database.is_empty() {
-            extra_env.push(("PGDATABASE".to_string(), database));
-        }
-        if let Some(mode) = tls_mode {
-            extra_env.push(("PGSSLMODE".to_string(), mode));
-        }
-        if let Some(ca) = ca_file {
-            extra_env.push(("PGSSLROOTCERT".to_string(), ca));
-        }
-        let args = vec!["-X".to_string(), "-c".to_string(), sql.to_string()];
-        return run_command_with_env(
-            AiResourceType::DatabaseServer,
-            "psql",
-            &args,
-            &extra_env,
-            timeout,
-            "db",
-        )
-        .await;
-    }
-
-    if matches!(engine.as_str(), "mysql" | "mariadb" | "percona") {
-        let (host, port) = endpoint
-            .rsplit_once(':')
-            .map_or((endpoint.as_str(), "3306"), |(h, p)| (h, p));
-        let sql = match op.as_str() {
-            "connections" | "processlist" => "SHOW FULL PROCESSLIST;",
-            "replication" => "SHOW REPLICA STATUS\\G",
-            _ => "SHOW GLOBAL STATUS WHERE Variable_name IN ('Uptime','Threads_connected','Threads_running','Slow_queries');",
-        };
-        let mut args = vec![
-            format!("--host={host}"),
-            format!("--port={port}"),
-            "-e".to_string(),
-            sql.to_string(),
-        ];
-        if !username.is_empty() {
-            args.push(format!("--user={username}"));
-        }
-        if let Some(ca) = ca_file {
-            args.push(format!("--ssl-ca={ca}"));
-        }
-        let mut extra_env = Vec::new();
-        if !password.is_empty() {
-            extra_env.push(("MYSQL_PWD".to_string(), password));
-        }
-        return run_command_with_env(
-            AiResourceType::DatabaseServer,
-            "mysql",
-            &args,
-            &extra_env,
-            timeout,
-            "db",
-        )
-        .await;
-    }
-
-    if matches!(engine.as_str(), "mongodb" | "mongo") {
-        let js = match op.as_str() {
-            "connections" => "JSON.stringify(db.serverStatus().connections)",
-            "replication" => "JSON.stringify(rs.status())",
-            _ => "JSON.stringify(db.serverStatus().uptime)",
-        };
-        let mut args = vec![
-            endpoint,
-            "--quiet".to_string(),
-            "--eval".to_string(),
-            js.to_string(),
-        ];
-        if !username.is_empty() {
-            args.push("--username".to_string());
-            args.push(username);
-        }
-        if !password.is_empty() {
-            args.push("--password".to_string());
-            args.push(password);
-        }
-        if let Some(ca) = ca_file {
-            args.push("--tls".to_string());
-            args.push("--tlsCAFile".to_string());
-            args.push(ca);
-        }
-        return run_command_with_env(
-            AiResourceType::DatabaseServer,
-            "mongosh",
-            &args,
-            &[],
-            timeout,
-            "db",
-        )
-        .await;
-    }
-
-    ResourceCommandExecutionResult {
-        success: false,
-        exit_code: -1,
-        stdout: String::new(),
-        stderr: String::new(),
-        truncated: false,
-        error: Some(format!(
-            "unsupported or unconfigured database engine '{engine}'; set ONEUPTIME_AI_DATABASE_ENGINE (postgres, mysql, redis, mongodb)"
-        )),
-    }
-}
-
-fn encode_resp_array(parts: &[&str]) -> Vec<u8> {
-    let mut out = format!("*{}\r\n", parts.len()).into_bytes();
-    for p in parts {
-        out.extend_from_slice(format!("${}\r\n{p}\r\n", p.len()).as_bytes());
-    }
-    out
-}
-
-async fn execute_redis_resp_command(
-    addr: &str,
-    username: &str,
-    password: &str,
-    cmd_parts: &[&str],
-    timeout: Duration,
-) -> ResourceCommandExecutionResult {
-    let res = tokio::time::timeout(timeout, async {
-        let mut stream = tokio::net::TcpStream::connect(addr)
-            .await
-            .map_err(|e| format!("failed to connect to Redis/Valkey at {addr}: {e}"))?;
-        if !password.is_empty() {
-            let auth_wire = if username.is_empty() {
-                encode_resp_array(&["AUTH", password])
-            } else {
-                encode_resp_array(&["AUTH", username, password])
-            };
-            stream
-                .write_all(&auth_wire)
-                .await
-                .map_err(|e| format!("failed writing AUTH: {e}"))?;
-            let mut auth_buf = [0u8; 512];
-            let n = stream
-                .read(&mut auth_buf)
-                .await
-                .map_err(|e| format!("failed reading AUTH response: {e}"))?;
-            let auth_text = String::from_utf8_lossy(&auth_buf[..n]);
-            if auth_text.starts_with('-') {
-                return Err(format!("Redis/Valkey AUTH failed: {}", auth_text.trim()));
-            }
-        }
-        stream
-            .write_all(&encode_resp_array(cmd_parts))
-            .await
-            .map_err(|e| format!("failed writing command: {e}"))?;
-        let mut buf = vec![0u8; 64 * 1024];
-        let n = stream
-            .read(&mut buf)
-            .await
-            .map_err(|e| format!("failed reading response: {e}"))?;
-        Ok::<String, String>(String::from_utf8_lossy(&buf[..n]).to_string())
-    })
-    .await;
-
-    match res {
-        Ok(Ok(text)) => redacted_exec_result(
-            AiResourceType::DatabaseServer,
-            "db",
-            true,
-            0,
-            &text,
-            "",
-            None,
-        ),
-        Ok(Err(err)) => {
-            let err_copy = err.clone();
-            redacted_exec_result(
-                AiResourceType::DatabaseServer,
-                "db",
-                false,
-                1,
-                "",
-                &err_copy,
-                Some(err),
-            )
-        }
-        Err(_) => ResourceCommandExecutionResult {
-            success: false,
-            exit_code: 124,
-            stdout: String::new(),
-            stderr: String::new(),
-            truncated: false,
-            error: Some(format!(
-                "Redis/Valkey command timed out after {}ms",
-                timeout.as_millis()
-            )),
-        },
-    }
-}
-
 /// Executes guarded commands across all 13 `AiResourceType` variants with real drivers,
 /// credential env mapping, container `nsenter` support, and native API clients.
 pub async fn execute_resource_guarded_command(
@@ -2967,7 +2634,9 @@ pub async fn execute_resource_guarded_command(
         }
         AiResourceType::ProxmoxCluster => execute_proxmox_api_command(env, guarded).await,
         AiResourceType::XcpNgPool => crate::xcp_ng_ai::execute(config, env, guarded).await,
-        AiResourceType::DatabaseServer => execute_database_command(env, guarded).await,
+        AiResourceType::DatabaseServer => {
+            crate::database_ai::execute_database_command(env, guarded).await
+        }
         AiResourceType::Host => {
             let use_nsenter = program_override.is_none()
                 && env
@@ -3372,7 +3041,19 @@ async fn run_resource_ai_loop(
         ),
         &crate::cloud_ai::protected_targets(&config, &ctx.env),
     ]);
-    let posture = config.build_posture(&protected_targets);
+    // What the executor sees of its resource: once before the agent registers, then every
+    // minute on a task of its own, so no heartbeat and no command waits for a slow resource.
+    let prober = crate::posture::PostureProber::new(config.resource_type, &ctx.env);
+    prober.refresh().await;
+    let mut posture_refresh = tokio::task::JoinSet::new();
+    {
+        let (prober, stop) = (prober.clone(), shutdown.clone());
+        posture_refresh.spawn(async move {
+            prober
+                .refresh_every(crate::posture::DEFAULT_PROBE_REFRESH, stop)
+                .await
+        });
+    }
 
     // Build Proxmox guest power-task poller up front so it runs even while registration retries.
     let pve_poller = if config.proxmox_guest_tasks_enabled {
@@ -3447,10 +3128,16 @@ async fn run_resource_ai_loop(
         }
         if registered_agent_id.is_none() {
             ctx.health.set_phase("registering");
+            let posture = config.build_posture_probed(
+                &protected_targets,
+                prober.latest().as_ref(),
+                chrono::Utc::now(),
+            );
             match client
-                .register_with_continuity(
+                .register_with_posture(
                     &config,
                     &protected_targets,
+                    posture,
                     previous_agent_key.as_deref(),
                     resource_id.as_deref(),
                 )
@@ -3515,6 +3202,11 @@ async fn run_resource_ai_loop(
                 return Ok(());
             }
             _ = heartbeat_tick.tick() => {
+                let posture = config.build_posture_probed(
+                    &protected_targets,
+                    prober.latest().as_ref(),
+                    chrono::Utc::now(),
+                );
                 if let Err(err) = client
                     .heartbeat_with_posture(&agent_id, Some(&config.agent_version), Some(&posture))
                     .await
@@ -4652,42 +4344,44 @@ mod tests {
         );
         assert_eq!(ho(&["kill", "not-a-pid"]), ResourceCommandTier::Denied);
 
-        // Simple catalog missing subcommand / missing target / unknown subcommand
+        // The db catalog: one operation, its one session for a change, nothing else.
+        let db = |words: &[&str]| {
+            let argv: Vec<String> = std::iter::once("db")
+                .chain(words.iter().copied())
+                .map(str::to_string)
+                .collect();
+            evaluate_resource_argv(AiResourceType::DatabaseServer, &argv)
+        };
+        assert_eq!(db(&[]).tier, ResourceCommandTier::Denied);
+        assert_eq!(db(&["cancel-query"]).tier, ResourceCommandTier::Denied);
+        let cancel = db(&["cancel-query", "42"]);
+        assert_eq!(cancel.tier, ResourceCommandTier::SafeWrite);
+        assert_eq!(cancel.targets, vec!["session:42".to_string()]);
         assert_eq!(
-            evaluate_resource_argv(AiResourceType::DatabaseServer, &["db".into()]).tier,
-            ResourceCommandTier::Denied
+            db(&["terminate-session", "42"]).tier,
+            ResourceCommandTier::RiskyWrite
         );
+        assert_eq!(db(&["terminate-session"]).tier, ResourceCommandTier::Denied);
+        // The old rules' words are not the catalog's.
+        for words in [
+            &["cancel_query", "42"][..],
+            &["terminate_backend", "42"],
+            &["vacuum", "orders"],
+            &["analyze", "orders"],
+            &["explain", "select 1"],
+            &["drop_table"],
+            &["sql", "select 1"],
+            &["sessions", "--host", "evil"],
+        ] {
+            assert_eq!(db(words).tier, ResourceCommandTier::Denied, "{words:?}");
+        }
         assert_eq!(
-            evaluate_resource_argv(
-                AiResourceType::DatabaseServer,
-                &["db".into(), "cancel_query".into()]
-            )
-            .tier,
-            ResourceCommandTier::Denied
-        );
-        assert_eq!(
-            evaluate_resource_argv(
-                AiResourceType::DatabaseServer,
-                &["db".into(), "cancel_query".into(), "42".into()]
-            )
-            .tier,
-            ResourceCommandTier::SafeWrite
-        );
-        assert_eq!(
-            evaluate_resource_argv(
-                AiResourceType::DatabaseServer,
-                &["db".into(), "terminate_backend".into()]
-            )
-            .tier,
-            ResourceCommandTier::Denied
-        );
-        assert_eq!(
-            evaluate_resource_argv(
-                AiResourceType::DatabaseServer,
-                &["db".into(), "drop_table".into()]
-            )
-            .tier,
-            ResourceCommandTier::Denied
+            db(&["sessions", "--limit=20"]).args,
+            vec![
+                "sessions".to_string(),
+                "--limit".to_string(),
+                "20".to_string()
+            ]
         );
 
         // PrepareGuard edge errors & write scope
@@ -7217,6 +6911,7 @@ mod tests {
     struct LoopFake {
         register_bodies: Vec<Value>,
         heartbeat_agent_ids: Vec<Value>,
+        heartbeat_postures: Vec<Value>,
         claims: usize,
         disconnects: usize,
         other_requests: Vec<String>,
@@ -7251,7 +6946,9 @@ mod tests {
                 "/resource-ai-agent-ingest/heartbeat",
                 post(
                     move |State(st): State<SharedLoopFake>, Json(body): Json<Value>| async move {
-                        st.lock().heartbeat_agent_ids.push(body["agentId"].clone());
+                        let mut seen = st.lock();
+                        seen.heartbeat_agent_ids.push(body["agentId"].clone());
+                        seen.heartbeat_postures.push(body["posture"].clone());
                         heartbeat_status
                     },
                 ),
@@ -7324,6 +7021,103 @@ mod tests {
             }
         })
         .await
+    }
+
+    /// A Database AI agent of `env`'s database against the fake ingest API at `base`.
+    fn database_loop_config(base: &str, env: &EnvSource) -> ResourceAiConfig {
+        let mut cfg = ResourceAiConfig::from_env(env, Some(AiResourceType::DatabaseServer));
+        cfg.oneuptime_url = base.to_string();
+        cfg.ingestion_key = "k".to_string();
+        cfg.agent_id = "db-agent".to_string();
+        cfg.poll_interval = Duration::from_millis(20);
+        cfg.heartbeat_interval = Duration::from_millis(20);
+        cfg.claim_wait_seconds = 1;
+        cfg
+    }
+
+    #[tokio::test]
+    async fn a_database_agents_posture_says_what_its_executor_saw_of_the_database(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some(valkey) = ou_testkit::service_url(ou_testkit::VALKEY_URL_VAR)? else {
+            return Ok(());
+        };
+        let valkey = url::Url::parse(&valkey)?;
+        let endpoint = format!(
+            "{}:{}",
+            valkey.host_str().unwrap_or("127.0.0.1"),
+            valkey.port().unwrap_or(6379)
+        );
+        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let closed_port = closed.local_addr()?.port();
+        drop(closed);
+        for (endpoint, reachable) in [
+            (endpoint, true),
+            (format!("127.0.0.1:{closed_port}"), false),
+        ] {
+            let (base, state) = start_loop_fake(false).await?;
+            let env = EnvSource::from_pairs([
+                ("DATABASE_SYSTEM", "valkey"),
+                ("DATABASE_ENDPOINT", endpoint.as_str()),
+                ("DATABASE_SERVER_ADDRESS", "cache.internal"),
+                ("DATABASE_SERVER_PORT", "6379"),
+            ]);
+            let cfg = database_loop_config(&base, &env);
+            assert_eq!(cfg.resource_identifier, "valkey|cache.internal:6379");
+            let (tx, rx) = watch::channel(false);
+            let run = tokio::spawn(run_resource_ai_loop("resource-ai", cfg, loop_ctx(env)?, rx));
+            wait_until(|| state.lock().heartbeat_postures.len() >= 2).await?;
+            tx.send(true)?;
+            joined(run).await??;
+            let seen = state.lock();
+            let registered = &seen.register_bodies[0]["posture"];
+            for posture in [registered, &seen.heartbeat_postures[1]] {
+                assert_eq!(posture["reachable"], json!(reachable), "{posture}");
+                // What the configuration says of the database wins; the executor adds its own.
+                assert_eq!(posture["details"]["serverAddress"], "cache.internal");
+                assert_eq!(posture["details"]["serverPort"], 6379);
+                assert_eq!(posture["details"]["databaseSystem"], "valkey");
+                assert_eq!(posture["details"]["databaseEngine"], "redis");
+                assert_eq!(posture["details"]["tls"], "off");
+                assert_eq!(posture["details"]["agentLogin"], false);
+                assert!(posture["reportedAt"]
+                    .as_str()
+                    .is_some_and(|at| at.ends_with('Z') && at.len() == 24));
+                if reachable {
+                    assert!(posture["toolVersion"]
+                        .as_str()
+                        .is_some_and(|version| version.starts_with("Valkey ")));
+                    assert!(posture.get("reachError").is_none(), "{posture}");
+                    assert!(posture["details"]["serverVersion"].is_string());
+                } else {
+                    assert!(posture.get("toolVersion").is_none(), "{posture}");
+                    // Said in full by the executor, kept to the posture's bound.
+                    let said = format!("Could not connect to the Valkey server at 127.0.0.1:{closed_port}: nothing accepts connections at 127.0.0.1:{closed_port} (DATABASE_ENDPOINT). Check the address, that the server is up, and that it listens on an address the agent's container can reach. Inside the agent's container 127.0.0.1 is the container itself: use host.docker.internal:{closed_port}, or run the agent with network_mode: host like the collector.");
+                    assert_eq!(
+                        posture["reachError"],
+                        json!(ou_database_agent::js::utf16_prefix(
+                            &said,
+                            MAX_POSTURE_STRING_LENGTH
+                        ))
+                    );
+                }
+            }
+        }
+        // An agent whose executor has no look of its own reports what its configuration says.
+        let (base, state) = start_loop_fake(false).await?;
+        let (tx, rx) = watch::channel(false);
+        let run = tokio::spawn(run_resource_ai_loop(
+            "resource-ai",
+            loop_config(&base),
+            loop_ctx(EnvSource::new())?,
+            rx,
+        ));
+        wait_until(|| !state.lock().heartbeat_postures.is_empty()).await?;
+        tx.send(true)?;
+        joined(run).await??;
+        let host = &state.lock().register_bodies[0]["posture"];
+        assert!(host.get("reachable").is_none(), "{host}");
+        assert!(host["reportedAt"].is_string());
+        Ok(())
     }
 
     #[tokio::test]
@@ -7417,6 +7211,32 @@ mod tests {
         let cluster = &seen.otlp_metrics[0]["resourceMetrics"][0]["resource"]["attributes"][0];
         assert_eq!(cluster["key"], "proxmox.cluster.name");
         assert_eq!(cluster["value"]["stringValue"], "host-1");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_agent_removes_the_job_directories_an_earlier_run_left_behind(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let orphan = spawn_sandbox::create_job_dir_in(&spawn_sandbox::job_dir_parent())?;
+        let orphan_path = orphan.path().to_path_buf();
+        // A command of an earlier run of the agent, which stopped before the command ended.
+        std::mem::forget(orphan);
+        let (base, state) = start_loop_fake(false).await?;
+        let (tx, rx) = watch::channel(false);
+        let run = tokio::spawn(run_resource_ai_loop(
+            "resource-ai",
+            loop_config(&base),
+            loop_ctx(EnvSource::new())?,
+            rx,
+        ));
+        wait_until(|| !state.lock().register_bodies.is_empty()).await?;
+        tx.send(true)?;
+        joined(run).await??;
+        assert!(
+            !orphan_path.exists(),
+            "{} was left behind",
+            orphan_path.display()
+        );
         Ok(())
     }
 

@@ -965,10 +965,6 @@ export const TELEMETRY_AI_SWITCHES: Readonly<
       description: translationKey(
         "Every hour OneUptime looks for metrics to improve and metrics that are missing, and files them in Insights. Changes no code.",
       ),
-      // Not looked for by the server's scan yet (#14466).
-      note: translationKey(
-        "This server does not look for metrics to improve or missing metrics yet.",
-      ),
     },
     {
       column: "enableAutomaticMetricRemediation",

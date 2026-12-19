@@ -1584,6 +1584,22 @@ fn admin(context: &Context<'_>, builder: &mut Builder) {
                 context.edition.is_enterprise(),
             ),
         ));
+    // The address check: HTTP_PROTOCOL://HOST opened as a visitor opens it, through whatever
+    // stands in front of OneUptime, with the readiness proof only this installation answers
+    // (#15383).
+    let proof_key = context.signing_key.active_key().to_string();
+    let state =
+        state.with_address_check_options(ou_admin::address_check::AddressCheckOptions::new(
+            context
+                .config
+                .http_protocol
+                .trim()
+                .eq_ignore_ascii_case("https"),
+            &context.config.host,
+            Arc::new(move |at| {
+                ou_domain_platform::custom_domain_readiness::create_proof(&proof_key, at)
+            }),
+        ));
     // Where the server's Slack and Microsoft Teams apps stand, for each problem of either.
     let state = state.with_workspace_app_source(Arc::new(
         ou_workers::executors::workspace_app_health::HealthWorkspaceApps::new(
@@ -2182,10 +2198,13 @@ fn ai(
         Arc::clone(&ai_core.ai_service) as Arc<dyn ou_ai::ProjectLlm>,
         Arc::clone(&code_fix_readiness),
     );
+    // A regressed fix's second round is told the occurrences of its exception since its
+    // deploy (#14464).
     code_state = code_state
         .with_live(live.clone())
         .with_telemetry(Arc::new(telemetry))
-        .with_exception_fixes(exception_fixes);
+        .with_exception_fixes(exception_fixes)
+        .with_clickhouse(context.datastores.clickhouse.clone());
     let code_state = Arc::new(code_state);
     // A saving's pull request starts its task through Code's own state (#14929).
     let for_savings = Arc::clone(&code_state);
@@ -2463,7 +2482,7 @@ fn approval_inbox_parts(context: &Context<'_>) -> crate::approval_inbox::Approva
 
 /// What the projects' own MCP servers are reached with (#14466): their sign-ins decrypted with
 /// this deployment's key, under its timeouts and its rules for outgoing requests.
-pub(crate) fn external_mcp_access(
+pub fn external_mcp_access(
     env: &EnvSource,
     datastores: &Datastores,
     database: &AppDatabase,
@@ -2572,7 +2591,13 @@ fn analytics_state(
             .with_pg_pool(context.datastores.postgres.clone())
             .with_encryption_secret(keys::encryption_secret(context.env))
             .with_previous_encryption_secret(context.env.previous_encryption_secret())
-            .with_compatible_query_limit(Arc::new(query_limit)),
+            .with_compatible_query_limit(Arc::new(query_limit))
+            // Where a merge of exceptions is recorded for the person who asked (Node's
+            // `TelemetryExceptionMerge.recordInAuditLog`).
+            .with_audit_log(crate::enterprise::audit_log_recorder(
+                context.edition.module(),
+                context.datastores,
+            )),
     )
 }
 

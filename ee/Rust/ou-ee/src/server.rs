@@ -43,6 +43,7 @@ use ou_config::{EnvSource, FreePlanLimits};
 use ou_db_pg::{AuditEmitter, HookRegistryError, PgHookRegistry};
 use ou_domain_core::billing_projects::ProjectBillingHooks as CoreProjectBillingHooks;
 use ou_frontend_host::spa::ProductBranding;
+use ou_notifications::slack::SlackClient;
 use ou_workers::catalog::DomainExecutorRegistry;
 use ou_workers::ExecutorDeps;
 use parking_lot::RwLock;
@@ -52,7 +53,7 @@ use crate::backup_api::build_pg_backup_router;
 use crate::billing::StripeBillingProvider;
 use crate::billing_hooks::{
     register_billing_model_hooks, BillingHookRuntime, BillingHookRuntimeCell,
-    MarketplacePlanChanges, VercelHookAccess,
+    MarketplacePlanChanges, PlanChangeNoticeSettings, VercelHookAccess,
 };
 use crate::caller::EeAuth;
 use crate::cloud_marketplace_adapters::{CloudMarketplaceAdapters, CloudMarketplaceSettings};
@@ -547,6 +548,24 @@ impl OneUptimeEnterprise {
         // The app's model hooks say what is wrong with these settings.
         self.billing_hook_runtime
             .set_free_plan_limits(FreePlanLimits::from_env(env, &mut Vec::new()));
+        // A plan change's owners are emailed and its operator's Slack channel told.
+        let public_url = public_url_from_env(env);
+        self.billing_hook_runtime
+            .set_plan_change_notices(PlanChangeNoticeSettings {
+                mailer: Some(Arc::new(NotificationBillingMailer::from_env(
+                    datastores.postgres.clone(),
+                    env,
+                    datastores
+                        .cache
+                        .as_ref()
+                        .map(|c| Arc::clone(c) as Arc<dyn CacheBackend>),
+                    &public_url,
+                ))),
+                dashboard_url: format!("{public_url}/dashboard"),
+                operator_slack_webhook: env
+                    .get_non_empty("NOTIFICATION_SLACK_WEBHOOK_ON_SUBSCRIPTION_UPDATE"),
+                slack: SlackClient::default(),
+            });
     }
 }
 

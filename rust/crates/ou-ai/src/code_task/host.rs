@@ -135,6 +135,16 @@ impl RepositoryReaders {
         self
     }
 
+    /// The GitHub App GitHub's repositories are read through, when this server has one.
+    pub(crate) fn github_app(&self) -> Option<&Arc<GitHubApp>> {
+        self.github_app.as_ref()
+    }
+
+    /// What the repositories of GitLab, Forgejo, Gitea and Git servers are read through.
+    pub(crate) fn code_hosts(&self) -> Option<&CodeHosts> {
+        self.code_hosts.as_ref()
+    }
+
     /// The reader of `repository`, whose connection is usable and whose server OneUptime
     /// reaches (`getReachableReader`, after its checks) - or why there is none.
     pub(crate) async fn reader(
