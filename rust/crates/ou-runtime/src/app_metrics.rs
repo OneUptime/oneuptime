@@ -2688,14 +2688,11 @@ pub mod notification {
         &ON_CALL_CALENDAR_RENDER_EVENTS,
     ];
 
-    /// Those this release does not record yet: every one but the notifications handed to
-    /// providers.
-    pub static NOT_RECORDED: [&Metric; 11] = [
-        &TRIGGER_COUNT,
+    /// Those this release does not record yet: how long after their trigger or due time the
+    /// pages went out, and the on-call work around them.
+    pub static NOT_RECORDED: [&Metric; 8] = [
         &TIME_TO_SEND,
         &SEND_LAG,
-        &DELIVERY_COUNT,
-        &DELIVERY_DURATION,
         &ON_CALL_POLICY_START_FAILURE_COUNT,
         &CREATE_CHAIN_UNFINISHED_AT_SHUTDOWN_COUNT,
         &SCHEDULED_MAINTENANCE_STATE_CHANGE_FAILURE_COUNT,
@@ -2703,6 +2700,44 @@ pub mod notification {
         &ON_CALL_CALENDAR_RENDER_DURATION,
         &ON_CALL_CALENDAR_RENDER_EVENTS,
     ];
+
+    /// The kind of record that calls for notifications (`NotificationTriggerType`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum TriggerType {
+        Incident,
+        Alert,
+        IncidentEpisode,
+        AlertEpisode,
+    }
+
+    impl TriggerType {
+        /// As `notification.trigger.type` says it.
+        pub const fn as_str(self) -> &'static str {
+            match self {
+                Self::Incident => "incident",
+                Self::Alert => "alert",
+                Self::IncidentEpisode => "incident_episode",
+                Self::AlertEpisode => "alert_episode",
+            }
+        }
+    }
+
+    /// Counts one record created that notifies people (`recordTrigger`): by its kind, whether
+    /// a monitor or a grouping rule created it (`automatic`) or a person (`manual`), and the
+    /// type of the monitor that did, when one did. A monitor's type is one of a fixed set.
+    pub fn count_trigger(kind: TriggerType, is_automatic: bool, monitor_type: Option<&str>) {
+        let mut attributes = vec![
+            (TRIGGER_TYPE, kind.as_str()),
+            (
+                TRIGGER_SOURCE,
+                if is_automatic { "automatic" } else { "manual" },
+            ),
+        ];
+        if let Some(monitor_type) = monitor_type.map(str::trim).filter(|t| !t.is_empty()) {
+            attributes.push((MONITOR_TYPE, monitor_type));
+        }
+        TRIGGER_COUNT.add(1.0, &attributes);
+    }
 }
 
 /// The probes' metrics, and those the `app` servers record of the work they hand the
@@ -3613,6 +3648,32 @@ mod tests {
                 metric.name
             );
         }
+    }
+
+    #[test]
+    fn a_record_that_notifies_people_is_counted_by_its_kind_source_and_monitor_type() {
+        notification::count_trigger(
+            notification::TriggerType::Alert,
+            true,
+            Some(" Incoming Request "),
+        );
+        notification::count_trigger(notification::TriggerType::IncidentEpisode, false, None);
+        notification::count_trigger(notification::TriggerType::IncidentEpisode, false, Some(""));
+        assert_eq!(
+            notification::TRIGGER_COUNT.sum_of(&[
+                ("notification.trigger.type", "alert"),
+                ("notification.trigger.source", "automatic"),
+                ("monitor.type", "Incoming Request"),
+            ]),
+            1.0
+        );
+        assert_eq!(
+            notification::TRIGGER_COUNT.sum_of(&[
+                ("notification.trigger.type", "incident_episode"),
+                ("notification.trigger.source", "manual"),
+            ]),
+            2.0
+        );
     }
 
     #[test]

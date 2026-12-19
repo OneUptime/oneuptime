@@ -35,6 +35,8 @@ use axum::response::Response;
 use chrono::{DateTime, Utc};
 use ou_base_api::router::middleware_error_answer;
 use ou_cache::redis_semaphore::{HeldLock, LockRequest};
+use ou_code_host::github::binding::bound_installation_id;
+use ou_code_host::kind::CodeRepositoryType;
 use ou_code_host::task_type::CodeFixTaskType;
 use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::{DbError, InteractionProps};
@@ -43,7 +45,10 @@ use sqlx::types::Json as SqlJson;
 use sqlx::Row;
 use uuid::Uuid;
 
-use super::access::Repository;
+use super::access::{
+    connection_summaries, not_reachable_message, ConnectionState, Repository,
+    CODE_TASK_REPOSITORY_NOT_CONNECTED_MESSAGE, CODE_TASK_REPOSITORY_NOT_FOUND_MESSAGE,
+};
 use super::context::{carried_records, read_list, ContextBuilder, ContextInput};
 use super::fix_retry;
 use super::present::{
@@ -55,12 +60,16 @@ use super::{
     answer, assert_authenticated_project_member, body_of, caller, next_err, read_id, request_id_of,
     wire, CodeTaskApiState,
 };
+use crate::code_fix::github_review::GitHubTaskContext;
 use crate::code_fix::on_its_way::{FixesOnTheirWay, Problem, RunFacts};
 use crate::code_fix::task_number::next_task_number;
 use crate::production_review::ask::{
-    pull_request_number_refused_message, read_pull_request_number,
+    pull_request_number_refused_message, read_pull_request_number, AskRefused, AskedRepository,
     PRODUCTION_REVIEWS_NOT_SERVED_MESSAGE, PRODUCTION_REVIEW_NO_PULL_REQUESTS_MESSAGE,
 };
+use crate::production_review::queue::{ProductionReviewRequest, ReviewedHost};
+use crate::production_review::report::ProductionReviewTrigger;
+use crate::production_review::task_context::{reviewed_pull_request, ProductionReviewTaskContext};
 
 /// `CODE_TASK_BUSY_MESSAGE`.
 pub const CODE_TASK_BUSY_MESSAGE: &str =
@@ -333,6 +342,9 @@ pub(crate) struct TurnLinks {
     pub(crate) alert_id: Option<Uuid>,
     /// The Data Security issue it is about.
     pub(crate) data_security_issue_id: Option<Uuid>,
+    /// The LLM provider it is written with, when one was picked for it (an AI rule's): none
+    /// for the project's own.
+    pub(crate) llm_provider_id: Option<Uuid>,
     /// The fix of OneUptime AI's it was asked from, when a person asked for a step of the fix
     /// to be made in the code that declares what it changes
     /// (`triggeredByAutoRemediationSuggestionId`): the fix's card reads it, and the run is read
@@ -490,9 +502,9 @@ impl TaskRuns<'_> {
              \"taskContext\", \"title\", \"taskNumber\", \"carriedIncidentIds\", \
              \"carriedAlertIds\", \"triggeredByAiInsightId\", \"triggeredByTelemetryExceptionId\", \
              \"triggeredByIncidentId\", \"triggeredByAlertId\", \"triggeredByDataSecurityIssueId\", \
-             \"triggeredByAutoRemediationSuggestionId\", \"createdAt\", \"updatedAt\") VALUES ($1, 1, \
-             $2, '{CODE_FIX}', 'CodeRequest', 'Queued', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, \
-             $14, $15, $16, now(), now())"
+             \"triggeredByAutoRemediationSuggestionId\", \"llmProviderId\", \"createdAt\", \"updatedAt\") \
+             VALUES ($1, 1, $2, '{CODE_FIX}', 'CodeRequest', 'Queued', $3, $4, $5, $6, $7, $8, $9, $10, \
+             $11, $12, $13, $14, $15, $16, $17, now(), now())"
         )))
         .bind(id)
         .bind(self.project_id)
@@ -510,6 +522,7 @@ impl TaskRuns<'_> {
         .bind(turn.links.alert_id)
         .bind(turn.links.data_security_issue_id)
         .bind(turn.links.auto_remediation_suggestion_id)
+        .bind(turn.links.llm_provider_id)
         .execute(&self.state.pool)
         .await
         .map_err(failed)?;
@@ -1232,8 +1245,11 @@ pub(crate) async fn stop(
 }
 
 /// `POST /code-task/review-again/:taskId` (`reviewAgain`): a pull request's production review
-/// asked for again, by whoever may ask AI in its repository. This server reviews no pull
-/// request yet: past Node's checks, it says so (#14464).
+/// asked for again, now - its task queued again
+/// ([`crate::production_review::queue::ProductionReviewQueue`]), as a push or a
+/// command asks. For whoever may ask AI in its repository; the repository must still be
+/// reached - through the GitHub App, or its GitLab, Forgejo or Gitea connection. A server that
+/// reviews no pull request says so past Node's checks.
 pub(crate) async fn review_again(
     State(state): State<Arc<CodeTaskApiState>>,
     Path(task_id): Path<String>,
@@ -1252,32 +1268,104 @@ pub(crate) async fn review_again(
                 CODE_TASK_NOT_A_PRODUCTION_REVIEW_MESSAGE.to_string(),
             ));
         }
-        let may_ask = match &repository {
-            Some(repository) => {
-                state
-                    .access(&props, project_id)
-                    .can_ask(repository.id)
-                    .await?
-            }
-            None => false,
+        let refused = || DbError::NotAuthorized(CODE_TASK_REVIEW_AGAIN_REFUSED_MESSAGE.to_string());
+        let Some(repository) = repository else {
+            return Err(refused());
         };
-        if !may_ask {
-            return Err(DbError::NotAuthorized(
-                CODE_TASK_REVIEW_AGAIN_REFUSED_MESSAGE.to_string(),
-            ));
+        if !state
+            .access(&props, project_id)
+            .can_ask(repository.id)
+            .await?
+        {
+            return Err(refused());
         }
-        Err(DbError::BadData(
-            PRODUCTION_REVIEWS_NOT_SERVED_MESSAGE.to_string(),
-        ))
+        let Some(reviews) = state.production_reviews() else {
+            return Err(DbError::BadData(
+                PRODUCTION_REVIEWS_NOT_SERVED_MESSAGE.to_string(),
+            ));
+        };
+        let not_a_review =
+            || DbError::BadData(CODE_TASK_NOT_A_PRODUCTION_REVIEW_MESSAGE.to_string());
+        let task_context = task.task_context.as_ref();
+        let (Some(reviewed), Some(review)) = (
+            reviewed_pull_request(task_context),
+            ProductionReviewTaskContext::read(task_context),
+        ) else {
+            return Err(not_a_review());
+        };
+        let title = task.title.clone().unwrap_or_default();
+        let host = if reviewed.provider == CodeRepositoryType::GitHub {
+            // On GitHub, through the installation the project is bound to, which must be the
+            // one the repository was connected through.
+            let installation_id = reachable_installation_id(&state, project_id, repository.id)
+                .await?
+                .ok_or_else(|| {
+                    DbError::BadData(CODE_TASK_REPOSITORY_NOT_CONNECTED_MESSAGE.to_string())
+                })?;
+            let github = GitHubTaskContext::read(task_context)
+                .filter(|github| github.pull_request_number.is_some())
+                .ok_or_else(not_a_review)?;
+            ReviewedHost::GitHub {
+                installation_id,
+                organization_name: repository
+                    .organization_name
+                    .clone()
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or(github.organization_name),
+                repository_name: repository
+                    .repository_name
+                    .clone()
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or(github.repository_name),
+            }
+        } else {
+            // On GitLab, Forgejo or Gitea, through its connection, which must still work and
+            // be on the host the review was asked on.
+            let summaries = connection_summaries(state.db(), project_id, &[repository.id]).await?;
+            match summaries.get(&repository.id) {
+                Some(summary)
+                    if summary.provider == reviewed.provider
+                        && summary.state == ConnectionState::Connected
+                        && summary.is_reachable_from_server => {}
+                summary => return Err(DbError::BadData(not_reachable_message(summary))),
+            }
+            ReviewedHost::CodeHost {
+                provider: reviewed.provider,
+                pull_request_url: None,
+            }
+        };
+        reviews
+            .queue()
+            .request(&ProductionReviewRequest {
+                project_id,
+                code_repository_id: repository.id,
+                pull_request_number: reviewed.number,
+                pull_request_title: title,
+                head_sha: review.head_sha().to_string(),
+                is_from_fork: reviewed.is_from_fork,
+                trigger: ProductionReviewTrigger::OneUptime,
+                is_author_trusted: review.is_author_trusted(),
+                requested_by_login: None,
+                requested_by_user_id: user_of(&props),
+                is_immediate: true,
+                host,
+            })
+            .await
+            .map_err(|error| {
+                DbError::Database(format!("Asking for a production review failed: {error}"))
+            })?;
+        Ok(json!({ "taskId": task.id.to_string() }))
     }
     .await;
     answer(result, &props)
 }
 
 /// `POST /code-task/review-pull-request/:repositoryId` (`reviewPullRequest`): one of a
-/// repository's pull requests reviewed against production now, by its number, asked by whoever
-/// may ask AI in the repository. This server reviews no pull request yet: past Node's checks,
-/// it says so (#14464).
+/// repository's pull requests reviewed against production now, by its number - any of them,
+/// one from a fork, a bot or anyone else too, which is never reviewed on its own
+/// ([`crate::production_review::ask`]). For whoever may ask AI in the repository. Body:
+/// `{ number }` - 12, "12", "#12" or "!12". Answers the review's task. A server that reviews no
+/// pull request says so past Node's checks.
 pub(crate) async fn review_pull_request(
     State(state): State<Arc<CodeTaskApiState>>,
     Path(repository_id): Path<String>,
@@ -1292,29 +1380,99 @@ pub(crate) async fn review_pull_request(
     let result: Result<Value, DbError> = async {
         let repository_id = read_id(Some(&json!(repository_id)), "repository")?;
         let access = state.access(&props, project_id);
-        let repository = access.get_readable_repository(repository_id).await?;
+        let readable = access.get_readable_repository(repository_id).await?;
         if !access.can_ask(repository_id).await? {
             return Err(DbError::NotAuthorized(
                 CODE_TASK_REVIEW_PULL_REQUEST_REFUSED_MESSAGE.to_string(),
             ));
         }
-        let provider = repository.provider();
-        if read_pull_request_number(body.get("number")).is_none() {
+        let provider = readable.provider();
+        let Some(number) = read_pull_request_number(body.get("number")) else {
             return Err(DbError::BadData(pull_request_number_refused_message(
                 provider,
             )));
-        }
-        if !provider.has_production_review() {
+        };
+        let Some(reviews) = state.production_reviews() else {
+            if !provider.has_production_review() {
+                return Err(DbError::BadData(
+                    PRODUCTION_REVIEW_NO_PULL_REQUESTS_MESSAGE.to_string(),
+                ));
+            }
             return Err(DbError::BadData(
-                PRODUCTION_REVIEW_NO_PULL_REQUESTS_MESSAGE.to_string(),
+                PRODUCTION_REVIEWS_NOT_SERVED_MESSAGE.to_string(),
             ));
-        }
-        Err(DbError::BadData(
-            PRODUCTION_REVIEWS_NOT_SERVED_MESSAGE.to_string(),
-        ))
+        };
+        // How it is reached, read as OneUptime itself: never part of what a reader sees.
+        let repository = asked_repository(&state, project_id, repository_id)
+            .await?
+            .ok_or_else(|| DbError::NotFound(CODE_TASK_REPOSITORY_NOT_FOUND_MESSAGE.to_string()))?;
+        let run = reviews
+            .ask(project_id, &repository, number, user_of(&props))
+            .await
+            .map_err(|refused| match refused {
+                AskRefused::BadData(message) => DbError::BadData(message),
+                AskRefused::Failed(message) => DbError::Database(message),
+            })?;
+        Ok(json!({ "taskId": run.id.to_string() }))
     }
     .await;
     answer(result, &props)
+}
+
+/// The repository a review is asked for, as OneUptime itself reads it - how it is reached is no
+/// reader's to see (`CODE_HOST_REPOSITORY_SELECT`) - or none.
+async fn asked_repository(
+    state: &CodeTaskApiState,
+    project_id: Uuid,
+    repository_id: Uuid,
+) -> Result<Option<AskedRepository>, DbError> {
+    let failed =
+        |error: sqlx::Error| DbError::Database(format!("Reading a repository failed: {error}"));
+    let Some(row) = sqlx::query(
+        r#"SELECT "repositoryHostedAt", "gitHubAppInstallationId", "organizationName",
+                  "repositoryName"
+           FROM "CodeRepository"
+           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(repository_id)
+    .bind(project_id)
+    .fetch_optional(state.pool())
+    .await
+    .map_err(failed)?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(AskedRepository {
+        id: repository_id,
+        provider: CodeRepositoryType::read(
+            row.try_get::<Option<String>, _>("repositoryHostedAt")
+                .map_err(failed)?
+                .as_deref(),
+        ),
+        github_app_installation_id: row.try_get("gitHubAppInstallationId").map_err(failed)?,
+        organization_name: row.try_get("organizationName").map_err(failed)?,
+        repository_name: row.try_get("repositoryName").map_err(failed)?,
+    }))
+}
+
+/// `CodeTaskGate.getReachableInstallationId`: the GitHub App installation AI reaches the
+/// repository through - the one bound to the project, which must be the one the repository
+/// was connected through - or none.
+async fn reachable_installation_id(
+    state: &CodeTaskApiState,
+    project_id: Uuid,
+    repository_id: Uuid,
+) -> Result<Option<String>, DbError> {
+    let Some(bound) = bound_installation_id(state.db(), project_id).await? else {
+        return Ok(None);
+    };
+    let repository = asked_repository(state, project_id, repository_id).await?;
+    Ok(repository
+        .filter(|repository| {
+            repository.provider == CodeRepositoryType::GitHub
+                && repository.github_app_installation_id.as_deref() == Some(bound.as_str())
+        })
+        .map(|_| bound))
 }
 
 #[cfg(test)]

@@ -734,7 +734,7 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
         StatusCode::OK
     );
 
-    // 7. Code-Fix Server APIs & AutoMergeEligibilityGate & OpenPullRequestCap
+    // 7. Code-Fix Server APIs & AutoMergeEligibilityGate
     assert_eq!(
         send_json(
             &app,
@@ -850,11 +850,6 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
 
     let ineligible = AutoMergeEligibilityGate::evaluate(false, false, 20, true);
     assert!(!ineligible.eligible && ineligible.blockers.len() == 4);
-    let cap = OpenPullRequestCap::new(1);
-    assert!(cap.try_reserve("r1"));
-    assert!(!cap.try_reserve("r1"));
-    cap.release("r1");
-    assert!(cap.try_reserve("r1"));
 
     // 8. Billing, Usage & LLM Provider / External MCP Server config APIs
     assert_eq!(

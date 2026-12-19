@@ -13,7 +13,12 @@
 //! [`record_writer`]) is read from the stores and the facts kept beside their drafts
 //! ([`compliance_facts`]), with where their data goes ([`cloud_region_country`]), how long
 //! telemetry is kept ([`store_telemetry_retention`]), whether a store needs an impact assessment
-//! ([`impact_assessment`]) and who may change it ([`store_change_access`]).
+//! ([`impact_assessment`]) and who may change it ([`store_change_access`]). What OneUptime AI drafts of
+//! them is held to those facts before it is kept ([`held_text`]).
+//!
+//! Each framework is scored over the stores in its scope ([`compliance`]), on the project's
+//! Compliance page and on the pages of the resources the stores are on, less what those resources
+//! turned off ([`resource_compliance`]).
 //!
 //! [`executor`] runs the jobs; [`schedules`] and [`jobs`] decide and queue them.
 
@@ -21,6 +26,7 @@ pub mod access;
 pub mod ai;
 pub mod checks;
 pub mod cloud_region_country;
+pub mod compliance;
 pub mod compliance_facts;
 pub mod content_scan;
 pub mod declared_store_record;
@@ -33,6 +39,7 @@ pub mod feed;
 pub mod flows;
 pub mod grouper;
 pub mod grouping;
+pub mod held_text;
 pub mod identities;
 pub mod impact_assessment;
 pub mod integrations;
@@ -47,6 +54,7 @@ pub mod record_of_processing;
 pub mod record_reader;
 pub mod record_writer;
 pub mod resolution;
+pub mod resource_compliance;
 pub mod risk;
 pub mod routes;
 pub mod row_changes;

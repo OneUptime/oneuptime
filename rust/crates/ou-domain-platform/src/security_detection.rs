@@ -29,11 +29,7 @@ use crate::security_connections::SecurityConnections;
 use async_trait::async_trait;
 use axum::http::{header, HeaderMap, HeaderValue, Method};
 use chrono::{DateTime, Duration, Utc};
-use ou_crypto::decrypt_with_rotation;
-use ou_db_ch::{
-    format_clickhouse_datetime, format_clickhouse_datetime64, ChParamType, ClickHouseClient,
-    QuerySettings, Statement,
-};
+use ou_db_ch::{format_clickhouse_datetime64, ChParamType, QuerySettings, Statement};
 use ou_http_kit::client::{send_pinned_request_direct, RetryConfig};
 use ou_http_kit::ssrf::SsrfPolicy;
 use ou_security::entity_risk::{
@@ -41,8 +37,8 @@ use ou_security::entity_risk::{
     EntityRiskObservation,
 };
 use ou_security::watchlist::{
-    ip_in_cidr, parse_cidr, parse_watchlist_url_body, OBSERVABLE_FILE_HASH_MD5,
-    OBSERVABLE_FILE_HASH_SHA1, OBSERVABLE_FILE_HASH_SHA256,
+    ip_in_cidr, parse_cidr, OBSERVABLE_FILE_HASH_MD5, OBSERVABLE_FILE_HASH_SHA1,
+    OBSERVABLE_FILE_HASH_SHA256,
 };
 use ou_security_connectors::redaction::short_error_text;
 use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult, JobSpec};
@@ -71,260 +67,6 @@ pub use crate::detection_rule_evaluator::{evaluate_due_detection_rules, Detectio
 // ============================================================================
 // 3. Threat Intelligence Polling & Indicator Matching (#14474 Finding 4)
 // ============================================================================
-
-/// Polls due enabled `"ThreatIntelFeed"` rows, parses indicators (plain list,
-/// CSV, JSON, STIX/TAXII 2.1), writes them into ClickHouse `ThreatIntelIndicatorItemV1`,
-/// and NEVER writes fake `"Checked feed poll schedule."` on failure.
-pub async fn poll_threat_intel_feeds(
-    deps: &ExecutorDeps,
-    ssrf_policy: &SsrfPolicy,
-) -> Result<u64, String> {
-    let Some(ch) = deps.clickhouse.as_ref() else {
-        return Err(
-            "ClickHouse is unavailable; cannot ingest threat intel indicators.".to_string(),
-        );
-    };
-    let rows = sqlx::query(
-        r#"SELECT "_id", "projectId", "name", "feedType", "listUrl", "apiRootUrl",
-                  "collectionId", "apiToken", "indicatorConfidence"
-           FROM "ThreatIntelFeed"
-           WHERE "deletedAt" IS NULL
-             AND COALESCE("isEnabled", false) = true
-             AND (
-               "lastPolledAt" IS NULL
-               OR "lastPolledAt" + (GREATEST(COALESCE("pollIntervalInMinutes", 60), 1) || ' minutes')::interval <= NOW()
-             )
-           ORDER BY "lastPolledAt" ASC NULLS FIRST, "_id" ASC
-           LIMIT 50"#,
-    )
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(|err| format!("Failed to fetch due ThreatIntelFeeds: {err}"))?;
-
-    let now = Utc::now();
-    let mut total_indicators = 0u64;
-
-    for r in rows {
-        let feed_id: Uuid = r.try_get("_id").map_err(|e| e.to_string())?;
-        let project_id: Uuid = r.try_get("projectId").map_err(|e| e.to_string())?;
-        let feed_name: String = r.try_get("name").unwrap_or_default();
-        let list_url: Option<String> = r.try_get("listUrl").unwrap_or(None);
-        let api_root: Option<String> = r.try_get("apiRootUrl").unwrap_or(None);
-        let collection_id: Option<String> = r.try_get("collectionId").unwrap_or(None);
-        let raw_token: Option<String> = r.try_get("apiToken").unwrap_or(None);
-        let confidence: i32 = r
-            .try_get::<Option<i32>, _>("indicatorConfidence")
-            .unwrap_or(Some(80))
-            .unwrap_or(80);
-
-        let prev_secret = deps.env.previous_encryption_secret();
-        let token = raw_token.as_deref().map(|t| {
-            decrypt_with_rotation(t, deps.service.encryption_secret(), prev_secret.as_deref())
-                .unwrap_or_else(|_| t.to_string())
-        });
-
-        let target_url = if let Some(u) = list_url.filter(|s| !s.trim().is_empty()) {
-            Some(u)
-        } else if let (Some(root), Some(col)) = (
-            api_root.filter(|s| !s.trim().is_empty()),
-            collection_id.filter(|s| !s.trim().is_empty()),
-        ) {
-            Some(format!(
-                "{}/collections/{col}/objects/",
-                root.trim_end_matches('/')
-            ))
-        } else {
-            None
-        };
-
-        let Some(url) = target_url else {
-            let _ = sqlx::query(
-                r#"UPDATE "ThreatIntelFeed"
-                   SET "lastError" = 'Feed has neither listUrl nor TAXII apiRootUrl+collectionId configured.',
-                       "updatedAt" = NOW()
-                   WHERE "_id" = $1"#,
-            )
-            .bind(feed_id)
-            .execute(&deps.pool)
-            .await;
-            continue;
-        };
-
-        let auth = token
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .map(|t| format!("Bearer {t}"));
-        match http_get_text(ssrf_policy, &url, auth.as_deref()).await {
-            Ok(body) => {
-                let parsed = parse_threat_intel_indicators(&body);
-                let inserted = insert_threat_intel_indicators_to_ch(
-                    ch, project_id, feed_id, &feed_name, confidence, &parsed, now,
-                )
-                .await;
-                match inserted {
-                    Ok(cnt) => {
-                        total_indicators += cnt;
-                        let summary = format!("Ingested {cnt} indicator(s) from feed.");
-                        let _ = sqlx::query(
-                            r#"UPDATE "ThreatIntelFeed"
-                               SET "lastPolledAt" = $2,
-                                   "lastPollSummary" = $3,
-                                   "lastError" = NULL,
-                                   "updatedAt" = NOW()
-                               WHERE "_id" = $1"#,
-                        )
-                        .bind(feed_id)
-                        .bind(now)
-                        .bind(&summary)
-                        .execute(&deps.pool)
-                        .await;
-                    }
-                    Err(err) => {
-                        let _ = sqlx::query(
-                            r#"UPDATE "ThreatIntelFeed" SET "lastError" = $2, "updatedAt" = NOW() WHERE "_id" = $1"#,
-                        )
-                        .bind(feed_id)
-                        .bind(err.chars().take(1000).collect::<String>())
-                        .execute(&deps.pool)
-                        .await;
-                    }
-                }
-            }
-            Err(err) => {
-                let _ = sqlx::query(
-                    r#"UPDATE "ThreatIntelFeed" SET "lastError" = $2, "updatedAt" = NOW() WHERE "_id" = $1"#,
-                )
-                .bind(feed_id)
-                .bind(err.chars().take(1000).collect::<String>())
-                .execute(&deps.pool)
-                .await;
-            }
-        }
-    }
-
-    Ok(total_indicators)
-}
-
-fn parse_threat_intel_indicators(body: &str) -> Vec<(String, String)> {
-    let trimmed = body.trim();
-    if trimmed.is_empty() {
-        return Vec::new();
-    }
-    let mut out = Vec::new();
-    // Try STIX 2.1 TAXII envelope `{ "objects": [...] }`
-    if trimmed.starts_with('{') {
-        if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
-            if let Some(objs) = val.get("objects").and_then(Value::as_array) {
-                for obj in objs {
-                    if let Some(pattern) = obj.get("pattern").and_then(Value::as_str) {
-                        if let Some((ty, val_str)) = extract_stix_pattern_value(pattern) {
-                            out.push((ty, val_str));
-                        }
-                    }
-                }
-                if !out.is_empty() {
-                    return out;
-                }
-            }
-        }
-    }
-
-    // Fallback: plain list / CSV / JSON indicator list via watchlist parser
-    for (val, _note) in parse_watchlist_url_body(trimmed) {
-        let ty = classify_indicator_type(&val);
-        out.push((ty.to_string(), val));
-    }
-    out
-}
-
-fn extract_stix_pattern_value(pattern: &str) -> Option<(String, String)> {
-    // Parse simple STIX 2.1 patterns like `[ipv4-addr:value = '198.51.100.1']`
-    let (_, rhs) = pattern.split_once('=')?;
-    let val = rhs
-        .trim()
-        .trim_end_matches(']')
-        .trim()
-        .trim_matches('\'')
-        .trim_matches('"')
-        .trim();
-    if val.is_empty() {
-        return None;
-    }
-    Some((classify_indicator_type(val).to_string(), val.to_string()))
-}
-
-fn classify_indicator_type(value: &str) -> &'static str {
-    let v = value.trim();
-    if parse_cidr(v).is_some() {
-        return "cidr";
-    }
-    if v.parse::<std::net::IpAddr>().is_ok() {
-        return "ip";
-    }
-    if v.starts_with("http://") || v.starts_with("https://") {
-        return "url";
-    }
-    if v.len() == 64 && v.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return "sha256";
-    }
-    if v.len() == 40 && v.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return "sha1";
-    }
-    if v.len() == 32 && v.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return "md5";
-    }
-    if v.contains('@') {
-        return "email";
-    }
-    "domain"
-}
-
-async fn insert_threat_intel_indicators_to_ch(
-    ch: &ClickHouseClient,
-    project_id: Uuid,
-    feed_id: Uuid,
-    feed_name: &str,
-    confidence: i32,
-    indicators: &[(String, String)],
-    now: DateTime<Utc>,
-) -> Result<u64, String> {
-    if indicators.is_empty() {
-        return Ok(0);
-    }
-    let valid_from = format_clickhouse_datetime64(now);
-    let valid_until = format_clickhouse_datetime64(now + Duration::days(30));
-    let retention = format_clickhouse_datetime(now + Duration::days(90));
-    let created = format_clickhouse_datetime(now);
-    let version = u64::try_from(now.timestamp_millis().max(1)).unwrap_or(1);
-
-    let mut ndjson = String::new();
-    for (ty, val) in indicators {
-        let row = json!({
-            "_id": Uuid::new_v4().to_string(),
-            "projectId": project_id.to_string(),
-            "feedId": feed_id.to_string(),
-            "feedName": feed_name,
-            "stixId": format!("indicator--{}", Uuid::new_v4()),
-            "indicatorType": ty,
-            "indicatorValue": val,
-            "indicatorName": val,
-            "confidence": confidence,
-            "stixLabels": [],
-            "validFrom": valid_from,
-            "validUntil": valid_until,
-            "revoked": false,
-            "version": version,
-            "retentionDate": retention,
-            "createdAt": created,
-        });
-        ndjson.push_str(&row.to_string());
-        ndjson.push('\n');
-    }
-    ch.insert_json_each_row_bytes("ThreatIntelIndicatorItemV1", ndjson.as_bytes())
-        .await
-        .map_err(|err| format!("Failed writing ThreatIntelIndicatorItemV1: {err}"))?;
-    Ok(indicators.len() as u64)
-}
 
 /// Matches recent `SecurityEventItemV1` rows against active ClickHouse
 /// `ThreatIntelIndicatorItemV1` rows (supporting exact IP, CIDR, domain, URL,
@@ -591,133 +333,6 @@ fn find_matching_threat_indicator(
 // ============================================================================
 // 5. Security Watchlists URL Import & Expiry (#14474 Finding 6)
 // ============================================================================
-
-/// When a URL-sourced watchlist imported at `now` on `schedule` is read again.
-fn next_import_at(schedule: &str, now: DateTime<Utc>) -> DateTime<Utc> {
-    match schedule.trim().to_ascii_lowercase().as_str() {
-        "hourly" | "every hour" => now + Duration::hours(1),
-        "weekly" | "every week" => now + Duration::days(7),
-        _ => now + Duration::days(1),
-    }
-}
-
-/// Fetches remote URLs for due `"SecurityWatchlist"` rows, upserts parsed items,
-/// updates `valueCount`, and writes `lastImportError` on failure.
-pub async fn read_watchlists_from_urls(
-    deps: &ExecutorDeps,
-    ssrf_policy: &SsrfPolicy,
-    now: DateTime<Utc>,
-) -> Result<u64, String> {
-    let rows = sqlx::query(
-        r#"SELECT "_id", "projectId", "importUrl", "importSchedule"
-           FROM "SecurityWatchlist"
-           WHERE "deletedAt" IS NULL
-             AND "importUrl" IS NOT NULL
-             AND trim("importUrl") != ''
-             AND ("nextImportAt" IS NULL OR "nextImportAt" <= $1)
-           ORDER BY "nextImportAt" ASC NULLS FIRST
-           LIMIT 50"#,
-    )
-    .bind(now)
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(|err| format!("Failed to fetch URL watchlists: {err}"))?;
-
-    let mut imported_lists = 0u64;
-    for r in rows {
-        let wl_id: Uuid = r.try_get("_id").map_err(|e| e.to_string())?;
-        let project_id: Uuid = r.try_get("projectId").map_err(|e| e.to_string())?;
-        let import_url: String = r.try_get("importUrl").unwrap_or_default();
-        let schedule: String = r
-            .try_get::<Option<String>, _>("importSchedule")
-            .unwrap_or(None)
-            .unwrap_or_else(|| "Daily".to_string());
-        let next_import = next_import_at(&schedule, now);
-
-        match http_get_text(ssrf_policy, &import_url, None).await {
-            Ok(body) => {
-                let parsed = parse_watchlist_url_body(&body);
-                for (value, note) in &parsed {
-                    let exists: Option<Uuid> = sqlx::query_scalar(
-                        r#"SELECT "_id" FROM "SecurityWatchlistItem"
-                           WHERE "securityWatchlistId" = $1 AND lower("value") = lower($2) AND "deletedAt" IS NULL
-                           LIMIT 1"#,
-                    )
-                    .bind(wl_id)
-                    .bind(value)
-                    .fetch_optional(&deps.pool)
-                    .await
-                    .unwrap_or(None);
-                    if exists.is_none() {
-                        let _ = sqlx::query(
-                            r#"INSERT INTO "SecurityWatchlistItem" (
-                                   "_id", "projectId", "securityWatchlistId", "value", "note",
-                                   "version", "createdByActorType", "createdAt", "updatedAt"
-                               )
-                               VALUES ($1, $2, $3, $4, $5, 1, 'System', $6, $6)"#,
-                        )
-                        .bind(Uuid::new_v4())
-                        .bind(project_id)
-                        .bind(wl_id)
-                        .bind(value)
-                        .bind(note.as_deref())
-                        .bind(now)
-                        .execute(&deps.pool)
-                        .await;
-                    }
-                }
-                let value_count: i64 = sqlx::query_scalar(
-                    r#"SELECT COUNT(*)::bigint FROM "SecurityWatchlistItem"
-                       WHERE "securityWatchlistId" = $1 AND "deletedAt" IS NULL
-                         AND ("expiresAt" IS NULL OR "expiresAt" > $2)"#,
-                )
-                .bind(wl_id)
-                .bind(now)
-                .fetch_one(&deps.pool)
-                .await
-                .unwrap_or(0);
-
-                let _ = sqlx::query(
-                    r#"UPDATE "SecurityWatchlist"
-                       SET "valueCount" = $2,
-                           "lastImportAt" = $3,
-                           "lastImportSucceededAt" = $3,
-                           "nextImportAt" = $4,
-                           "lastImportError" = NULL,
-                           "lastImportErrorDetail" = NULL,
-                           "updatedAt" = NOW()
-                       WHERE "_id" = $1"#,
-                )
-                .bind(wl_id)
-                .bind(value_count as i32)
-                .bind(now)
-                .bind(next_import)
-                .execute(&deps.pool)
-                .await;
-                imported_lists += 1;
-            }
-            Err(err) => {
-                let short_err: String = err.chars().take(500).collect();
-                let _ = sqlx::query(
-                    r#"UPDATE "SecurityWatchlist"
-                       SET "lastImportAt" = $2,
-                           "nextImportAt" = $3,
-                           "lastImportError" = 'FetchFailed',
-                           "lastImportErrorDetail" = $4,
-                           "updatedAt" = NOW()
-                       WHERE "_id" = $1"#,
-                )
-                .bind(wl_id)
-                .bind(now)
-                .bind(next_import)
-                .bind(&short_err)
-                .execute(&deps.pool)
-                .await;
-            }
-        }
-    }
-    Ok(imported_lists)
-}
 
 /// Deletes expired `"SecurityWatchlistItem"` rows and refreshes `valueCount` on
 /// every affected `"SecurityWatchlist"`.
@@ -1649,12 +1264,23 @@ impl DomainJobExecutor for SecurityDetectionAndOpsExecutor {
                 })
             }
             "ThreatIntel:PollThreatIntelFeeds" => {
-                let n = poll_threat_intel_feeds(&self.deps, &policy)
+                // Feeds are polled while a minute of the job's time is left; a feed left over is
+                // still due next minute and goes on from its own cursor.
+                let budget = ctx
+                    .deadline
+                    .remaining_ms(now)
+                    .map_or(StdDuration::from_secs(9 * 60), StdDuration::from_millis)
+                    .saturating_sub(StdDuration::from_secs(60));
+                let pass = crate::threat_intel::poller::ThreatIntelPolls::new(self.deps.clone())
+                    .poll_due_feeds(now, budget)
                     .await
                     .map_err(HandlerError::Failed)?;
                 Ok(JobExecutionResult {
-                    records_processed: n,
-                    summary: format!("Polled threat intel feeds and ingested {n} indicators"),
+                    records_processed: pass.polled,
+                    summary: format!(
+                        "Polled {} threat intel feeds in {} projects: {} could not be polled, {} were left for the next minute",
+                        pass.polled, pass.projects, pass.failed, pass.left
+                    ),
                 })
             }
             "ThreatIntel:MatchThreatIntelIndicators" => {
@@ -1699,12 +1325,24 @@ impl DomainJobExecutor for SecurityDetectionAndOpsExecutor {
                 })
             }
             "SecurityWatchlists:ReadListsFromUrls" => {
-                let n = read_watchlists_from_urls(&self.deps, &policy, now)
-                    .await
-                    .map_err(HandlerError::Failed)?;
+                // Lists are read while a minute of the job's time is left; a list left over is
+                // still due next minute.
+                let budget = ctx
+                    .deadline
+                    .remaining_ms(now)
+                    .map_or(StdDuration::from_secs(4 * 60), StdDuration::from_millis)
+                    .saturating_sub(StdDuration::from_secs(60));
+                let pass =
+                    crate::security_watchlists::url_read::WatchlistUrlReads::new(self.deps.clone())
+                        .read_due_lists(now, budget)
+                        .await
+                        .map_err(HandlerError::Failed)?;
                 Ok(JobExecutionResult {
-                    records_processed: n,
-                    summary: format!("Imported {n} URL-backed security watchlist(s)"),
+                    records_processed: pass.read,
+                    summary: format!(
+                        "Read {} watchlists from their addresses in {} projects: {} kept their values after a read that failed, {} were being read elsewhere, {} were left for the next minute",
+                        pass.read, pass.projects, pass.failed, pass.busy, pass.left
+                    ),
                 })
             }
             "SecurityWatchlists:RemoveExpiredValues" => {

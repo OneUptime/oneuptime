@@ -3665,21 +3665,18 @@ impl ChannelDispatcher {
                             .and_then(Value::as_str)
                             .map(str::trim)
                             .filter(|s| !s.is_empty());
-                        let app_id =
-                            self.env
-                                .get_non_empty("MICROSOFT_TEAMS_APP_ID")
-                                .or_else(|| {
-                                    misc.get("botId")
-                                        .or_else(|| misc.get("appId"))
-                                        .and_then(Value::as_str)
-                                        .map(str::to_owned)
-                                });
-                        let app_secret = self
+                        // The server's app, by the names its settings give it.
+                        let app_id = self
                             .env
-                            .get_non_empty("MICROSOFT_TEAMS_APP_PASSWORD")
+                            .get_non_empty("MICROSOFT_TEAMS_APP_CLIENT_ID")
                             .or_else(|| {
-                                self.env.get_non_empty("MICROSOFT_TEAMS_APP_CLIENT_SECRET")
+                                misc.get("botId")
+                                    .or_else(|| misc.get("appId"))
+                                    .and_then(Value::as_str)
+                                    .map(str::to_owned)
                             });
+                        let app_secret =
+                            self.env.get_non_empty("MICROSOFT_TEAMS_APP_CLIENT_SECRET");
 
                         // Fetch a real Bot Framework access token when app credentials + tenantId
                         // are configured (Node `MicrosoftTeams.getBotAccessToken`), falling back

@@ -363,13 +363,14 @@ async fn remediation_commands_and_pull_requests_are_gated() -> TestResult {
         .create_remediation_suggestion(sug)
         .await?;
 
+    // A kubectl plan changes no cloud account: nothing to dry-run.
     let (status, _) = post(
         &app,
         "/auto-remediation/dry-run",
         json!({"projectId": "p1", "suggestionId": "sug-p1"}),
     )
     .await?;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::BAD_REQUEST);
     let (status, _) = post(
         &app,
         "/auto-remediation/approve",
@@ -454,10 +455,6 @@ fn the_domain_helpers_decide_as_they_say() {
     let handoff = RemediationHandoff::default();
     assert!(!handoff.try_settle(RemediationHandoffState::PendingRca, None));
     assert_eq!(handoff.snapshot().0, RemediationHandoffState::PendingRca);
-
-    let cap = OpenPullRequestCap::new(1);
-    cap.release("never-reserved");
-    assert!(cap.try_reserve("never-reserved"));
 
     let state = AiState::new(provider());
     assert_eq!(state.default_provider.llm_type, LlmType::OpenAI);

@@ -1135,6 +1135,7 @@ async fn poll_and_settle_receipt_group(
         crate::delivery_reports::count_push_receipt(
             receipt.status.eq_ignore_ascii_case("ok"),
             receipt.error_code.as_deref(),
+            entry.via_relay,
             entry.user_on_call_log_timeline_id.is_some(),
             entry.project_id.as_deref(),
         );

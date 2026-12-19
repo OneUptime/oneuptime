@@ -17,7 +17,9 @@ use ou_ai::code_fix::code_host_run_reply::CodeHostRunOutcomeSweep;
 use ou_ai::code_fix::pull_request_opener::CodeHosts;
 use ou_ai::code_webhooks::code_host::{CodeHostDelivery, CodeHostProvider};
 use ou_ai::code_webhooks::{CodeWebhooks, WebhookOutcome};
+use ou_ai::production_review::queue::ProductionReviewQueue;
 use ou_ai::store::{AiPipelineStore, PgAiPipelinesStore, PullRequestRecord};
+use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_code_host::hosts::http::UnguardedTransportForTests;
 use ou_db_pg::{InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
@@ -878,9 +880,11 @@ async fn ai_merge_requests_are_followed_as_the_host_says_them() -> TestResult {
             Some("Green".to_string())
         )
     );
+    // Closed already, a redelivery finds nothing open to record, and a merged merge request
+    // is not reviewed: said as the review says it (`handlePullRequestEvent`).
     assert_eq!(
         on(merged, "Merge Request Hook").await?.outcome,
-        "no-fix-pull-request"
+        "action-not-reviewed"
     );
 
     let closed = json!({
@@ -895,5 +899,201 @@ async fn ai_merge_requests_are_followed_as_the_host_says_them() -> TestResult {
         .await?;
     assert_eq!(outcome.outcome, "fix-pull-request-closed");
     assert_eq!(h.pull_request_row(on_forgejo).await?.0, "closed");
+    Ok(())
+}
+
+/// A merge request event of GitLab's: `action` on merge request `iid`, opened by user 4
+/// `octo` and done by `sender`.
+fn merge_request_event(action: &str, iid: i64, sender: (i64, &str)) -> Value {
+    json!({
+        "object_kind": "merge_request",
+        "user": { "id": sender.0, "username": sender.1 },
+        "object_attributes": {
+            "iid": iid,
+            "action": action,
+            "state": "opened",
+            "title": "Faster checkout",
+            "url": format!("https://gitlab.test/acme/api/-/merge_requests/{iid}"),
+            "source_project_id": 101,
+            "target_project_id": 101,
+            "source_branch": "faster",
+            "target_branch": "main",
+            "last_commit": { "id": "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567" },
+            "oldrev": (action == "update").then_some("9f8e7d6c5b4a39281706f5e4d3c2b1a098765432"),
+            "author_id": 4,
+        },
+    })
+}
+
+#[tokio::test]
+async fn a_production_review_is_asked_in_the_conversation_and_by_a_merge_request_that_changed(
+) -> TestResult {
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    let webhooks = h
+        .webhooks
+        .clone()
+        .with_production_reviews(ProductionReviewQueue::new(
+            h.pool.clone(),
+            Semaphore::in_process(),
+        ));
+    let on = |event: &'static str, payload: Value| {
+        let webhooks = webhooks.clone();
+        let repository_id = h.gitlab;
+        async move {
+            webhooks
+                .handle_code_host_event(CodeHostDelivery {
+                    provider: CodeHostProvider::GitLab,
+                    repository_id,
+                    event,
+                    delivery_id: Some("delivery-1"),
+                    payload: &payload,
+                })
+                .await
+        }
+    };
+    h.host
+        .merge_requests
+        .lock()
+        .insert("12".to_string(), merge_request(12, "opened", 101));
+    h.host
+        .merge_requests
+        .lock()
+        .insert("13".to_string(), merge_request(13, "merged", 101));
+
+    // Asked by someone who can write: queued now, and the review is the answer.
+    let asked = on(
+        "Note Hook",
+        note(
+            4,
+            "octo",
+            "merge_requests",
+            12,
+            "@oneuptime production review",
+        ),
+    )
+    .await?;
+    assert_eq!(
+        (asked.handled, asked.outcome.as_str()),
+        (true, "production-review-queued")
+    );
+    let runs = h.runs().await?;
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    let review = &runs[0];
+    assert_eq!(Some(review.id), asked.ai_run_id);
+    assert_eq!(
+        (review.status.as_str(), review.task_type.as_deref()),
+        ("Queued", Some("GitHubPullRequestProductionReview"))
+    );
+    assert_eq!(
+        (
+            &review.context["codeHostPullRequest"]["provider"],
+            &review.context["codeHostPullRequest"]["pullRequestNumber"],
+            &review.context["codeHostPullRequest"]["pullRequestUrl"],
+        ),
+        (
+            &json!("GitLab"),
+            &json!(12),
+            &json!("https://gitlab.test/acme/api/-/merge_requests/12"),
+        )
+    );
+    let kept = &review.context["productionReview"];
+    assert_eq!(
+        (
+            &kept["trigger"],
+            &kept["headSha"],
+            &kept["isAuthorTrusted"],
+            &kept["requestedByLogin"],
+        ),
+        (
+            &json!("GitHubCommand"),
+            &json!("0a1b2c3d"),
+            &json!(true),
+            &json!("octo"),
+        )
+    );
+    assert!(h.host.written().is_empty(), "{:?}", h.host.written());
+
+    // A merged one: said so in the host's words, and nothing asked.
+    let closed = on(
+        "Note Hook",
+        note(
+            4,
+            "octo",
+            "merge_requests",
+            13,
+            "@oneuptime production review",
+        ),
+    )
+    .await?;
+    assert_eq!(
+        (closed.handled, closed.outcome.as_str()),
+        (true, "pull-request-not-open")
+    );
+    let written = h.host.written();
+    assert_eq!(written.len(), 1, "{written:?}");
+    assert!(
+        written[0].1.contains(
+            "> This merge request is already closed, so there is nothing for me to review."
+        ),
+        "{written:?}"
+    );
+    assert_eq!(h.runs().await?.len(), 1);
+
+    // A merge request that opened: not reviewed on its own while Production Review is off;
+    // with it on, it is - its author can push - and a push asks again for the same task.
+    let off = on(
+        "Merge Request Hook",
+        merge_request_event("open", 14, (4, "octo")),
+    )
+    .await?;
+    assert_eq!(
+        (off.handled, off.outcome.as_str()),
+        (false, "production-review-off")
+    );
+    sqlx::query(
+        r#"UPDATE "CodeRepository" SET "isProductionReviewEnabled" = true WHERE "_id" = $1"#,
+    )
+    .bind(h.gitlab)
+    .execute(&h.pool)
+    .await?;
+    let opened = on(
+        "Merge Request Hook",
+        merge_request_event("open", 14, (4, "octo")),
+    )
+    .await?;
+    assert_eq!(
+        (opened.handled, opened.outcome.as_str()),
+        (true, "production-review-queued")
+    );
+    let pushed = on(
+        "Merge Request Hook",
+        merge_request_event("update", 14, (4, "octo")),
+    )
+    .await?;
+    assert_eq!((pushed.handled, pushed.ai_run_id), (true, opened.ai_run_id));
+    let runs = h.runs().await?;
+    assert_eq!(runs.len(), 2, "{runs:?}");
+    let kept = &runs[1].context["productionReview"];
+    assert_eq!(
+        (
+            &kept["trigger"],
+            &kept["requestNumber"],
+            &kept["isAuthorTrusted"]
+        ),
+        (&json!("PullRequestChanged"), &json!(2), &json!(true))
+    );
+    // Pushed by a guest, who cannot push: not reviewed on its own.
+    let by_guest = on(
+        "Merge Request Hook",
+        merge_request_event("update", 14, (5, "guest")),
+    )
+    .await?;
+    assert_eq!(
+        (by_guest.handled, by_guest.outcome.as_str()),
+        (false, "sender-cannot-write")
+    );
+    assert_eq!(h.host.written().len(), 1);
     Ok(())
 }

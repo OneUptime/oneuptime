@@ -15,8 +15,10 @@ use base64::Engine as _;
 use chrono::{DateTime, Duration, Utc};
 use ou_ai::code_fix::ci_repair::CiRepairs;
 use ou_ai::code_webhooks::{CodeWebhooks, WebhookOutcome};
+use ou_ai::production_review::queue::ProductionReviewQueue;
 use ou_ai::store::{AiPipelineStore, AiRunRecord, PgAiPipelinesStore, PullRequestRecord};
 use ou_ai::{ClosedLoopEventNotification, ClosedLoopEventPublisher, GitHubApp};
+use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::{AtomicCacheBackend, CacheBackend, LocalCacheBackend};
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
@@ -1651,5 +1653,248 @@ async fn a_server_without_a_github_app_answers_nothing() -> TestResult {
     assert_eq!(without.app_slug().await, None);
     assert!(h.github.seen().is_empty());
     assert!(h.runs().await?.is_empty());
+    Ok(())
+}
+
+/// The production review a run's task keeps, `taskContext.productionReview`.
+async fn production_review_of(pool: &PgPool, run_id: Uuid) -> Result<Value, sqlx::Error> {
+    let context: Option<Value> =
+        sqlx::query_scalar(r#"SELECT "taskContext" FROM "AIRun" WHERE "_id" = $1"#)
+            .bind(run_id)
+            .fetch_one(pool)
+            .await?;
+    Ok(context
+        .and_then(|context| context.get("productionReview").cloned())
+        .unwrap_or(Value::Null))
+}
+
+#[tokio::test]
+async fn a_production_review_is_asked_in_the_thread_and_by_a_pull_request_that_changed(
+) -> TestResult {
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    let webhooks = h
+        .webhooks
+        .clone()
+        .with_production_reviews(ProductionReviewQueue::new(
+            h.pool.clone(),
+            Semaphore::in_process(),
+        ));
+    h.github.pull_request(5, "open", "fix-race", "acme/web");
+    h.github.pull_request(6, "closed", "old-branch", "acme/web");
+
+    // Asked in a pull request's thread by someone who can write: queued now, its review the
+    // answer, and the ask seen with eyes alone.
+    let asked = webhooks
+        .handle_github_event(
+            "issue_comment",
+            Some("delivery-1"),
+            &pull_request_comment("octo", 5, "@oneuptime-ai production review"),
+        )
+        .await?;
+    assert_eq!(
+        (asked.handled, asked.outcome.as_str()),
+        (true, "production-review-queued")
+    );
+    let runs = h.runs().await?;
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    let review = &runs[0];
+    assert_eq!(Some(review.id), asked.ai_run_id);
+    assert_eq!(
+        (review.status.as_str(), review.task_type.as_deref()),
+        ("Queued", Some("GitHubPullRequestProductionReview"))
+    );
+    assert_eq!(review.repository_id, Some(h.repository_id));
+    assert_eq!(review.github["pullRequestNumber"], json!(5));
+    assert_eq!(
+        review.github["installationId"],
+        json!(INSTALLATION.to_string())
+    );
+    let kept = production_review_of(&h.pool, review.id).await?;
+    assert_eq!(
+        (
+            &kept["trigger"],
+            &kept["headSha"],
+            &kept["isAuthorTrusted"],
+            &kept["requestedByLogin"],
+            &kept["requestNumber"],
+        ),
+        (
+            &json!("GitHubCommand"),
+            &json!(HEAD_SHA),
+            &json!(true),
+            &json!("octo"),
+            &json!(1),
+        )
+    );
+    assert!(h.github.comments().is_empty(), "{:?}", h.github.comments());
+    assert_eq!(
+        h.github.reactions(),
+        ["/repos/acme/web/issues/comments/777/reactions eyes"]
+    );
+
+    // A closed one: said so, and nothing asked.
+    h.github.forget();
+    let closed = webhooks
+        .handle_github_event(
+            "issue_comment",
+            Some("delivery-1"),
+            &pull_request_comment("octo", 6, "@oneuptime-ai production review"),
+        )
+        .await?;
+    assert_eq!(
+        (closed.handled, closed.outcome.as_str()),
+        (true, "pull-request-not-open")
+    );
+    let comments = h.github.comments();
+    assert_eq!(comments.len(), 1, "{comments:?}");
+    assert!(
+        comments[0].1.contains(
+            "> This pull request is already closed, so there is nothing for me to review."
+        ),
+        "{comments:?}"
+    );
+    assert_eq!(h.runs().await?.len(), 1);
+
+    // A pull request that opened in a repository with Production Review off is not reviewed
+    // on its own; with it on, it is - its author and whoever pushed can write - and a push asks
+    // again for the same task.
+    let opened = |action: &str, number: i64, sender: &str| {
+        delivered(
+            sender,
+            json!({
+                "action": action,
+                "pull_request": {
+                    "number": number,
+                    "state": "open",
+                    "draft": false,
+                    "title": "Faster checkout",
+                    "user": { "login": "octo", "type": "User" },
+                    "head": { "ref": "faster", "sha": HEAD_SHA, "repo": { "full_name": "acme/web" } },
+                    "base": { "ref": "main" },
+                },
+            }),
+        )
+    };
+    let off = webhooks
+        .handle_github_event(
+            "pull_request",
+            Some("delivery-1"),
+            &opened("opened", 7, "octo"),
+        )
+        .await?;
+    assert_eq!(
+        (off.handled, off.outcome.as_str()),
+        (false, "production-review-off")
+    );
+    sqlx::query(
+        r#"UPDATE "CodeRepository" SET "isProductionReviewEnabled" = true WHERE "_id" = $1"#,
+    )
+    .bind(h.repository_id)
+    .execute(&h.pool)
+    .await?;
+    let on = webhooks
+        .handle_github_event(
+            "pull_request",
+            Some("delivery-1"),
+            &opened("opened", 7, "octo"),
+        )
+        .await?;
+    assert_eq!((on.handled, on.outcome.as_str()), (true, "queued"));
+    let pushed = webhooks
+        .handle_github_event(
+            "pull_request",
+            Some("delivery-1"),
+            &opened("synchronize", 7, "maintainer"),
+        )
+        .await?;
+    assert_eq!((pushed.handled, pushed.ai_run_id), (true, on.ai_run_id));
+    let runs = h.runs().await?;
+    assert_eq!(runs.len(), 2, "{runs:?}");
+    let kept = production_review_of(&h.pool, on.ai_run_id.ok_or("no review")?).await?;
+    assert_eq!(
+        (
+            &kept["trigger"],
+            &kept["requestNumber"],
+            &kept["requestedByLogin"]
+        ),
+        (
+            &json!("PullRequestChanged"),
+            &json!(2),
+            &json!("maintainer")
+        )
+    );
+    // Pushed by someone who cannot write: not reviewed on its own.
+    let by_reader = webhooks
+        .handle_github_event(
+            "pull_request",
+            Some("delivery-1"),
+            &opened("synchronize", 7, "reader"),
+        )
+        .await?;
+    assert_eq!(
+        (by_reader.handled, by_reader.outcome.as_str()),
+        (false, "sender-cannot-write")
+    );
+    // Nothing was said in any thread for any of it.
+    assert_eq!(h.github.comments().len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_ai_pull_request_s_close_is_recorded_and_it_is_not_reviewed() -> TestResult {
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    let webhooks = h
+        .webhooks
+        .clone()
+        .with_production_reviews(ProductionReviewQueue::new(
+            h.pool.clone(),
+            Semaphore::in_process(),
+        ));
+    sqlx::query(
+        r#"UPDATE "CodeRepository" SET "isProductionReviewEnabled" = true WHERE "_id" = $1"#,
+    )
+    .bind(h.repository_id)
+    .execute(&h.pool)
+    .await?;
+    let exception = h.exception().await?;
+    let (_, pull_request) = h
+        .fix_with_pull_request("FixException", Some(exception), 31)
+        .await?;
+    let closed = webhooks
+        .handle_github_event(
+            "pull_request",
+            Some("delivery-1"),
+            &delivered(
+                "octo",
+                json!({
+                    "action": "closed",
+                    "pull_request": {
+                        "number": 31,
+                        "state": "closed",
+                        "merged": false,
+                        "user": { "login": "octo", "type": "User" },
+                        "head": { "ref": "oneuptime/fix-1", "sha": HEAD_SHA, "repo": { "full_name": "acme/web" } },
+                    },
+                }),
+            ),
+        )
+        .await?;
+    // The review does nothing with a closed pull request, so what the delivery recorded is
+    // what it says.
+    assert_eq!(
+        (closed.handled, closed.outcome.as_str()),
+        (true, "fix-pull-request-closed")
+    );
+    assert_eq!(h.pull_request_row(pull_request).await?.0, "closed");
+    let reviews: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "AIRun" WHERE "codeFixTaskType" = 'GitHubPullRequestProductionReview'"#,
+    )
+    .fetch_one(&h.pool)
+    .await?;
+    assert_eq!(reviews, 0);
     Ok(())
 }
