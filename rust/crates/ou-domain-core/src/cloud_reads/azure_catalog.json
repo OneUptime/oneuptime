@@ -7,55 +7,73 @@
    "type": "Microsoft.Compute/virtualMachines",
    "metrics": [
     {
-     "name": "Percentage CPU"
+     "name": "Percentage CPU",
+     "group": "compute"
     },
     {
-     "name": "Available Memory Bytes"
+     "name": "Available Memory Bytes",
+     "group": "memory"
     },
     {
-     "name": "Network In Total"
+     "name": "Network In Total",
+     "group": "network"
     },
     {
-     "name": "Network Out Total"
+     "name": "Network Out Total",
+     "group": "network"
     },
     {
-     "name": "Disk Read Bytes"
+     "name": "Disk Read Bytes",
+     "group": "storage"
     },
     {
-     "name": "Disk Write Bytes"
+     "name": "Disk Write Bytes",
+     "group": "storage"
     },
     {
-     "name": "VmAvailabilityMetric"
+     "name": "VmAvailabilityMetric",
+     "group": "availability"
     },
     {
-     "name": "CPU Credits Remaining"
+     "name": "CPU Credits Remaining",
+     "group": "compute",
+     "onlyWhen": "burstable"
     },
     {
-     "name": "Available Memory Percentage"
+     "name": "Available Memory Percentage",
+     "group": "memory"
     },
     {
-     "name": "Disk Read Operations/Sec"
+     "name": "Disk Read Operations/Sec",
+     "group": "storage"
     },
     {
-     "name": "Disk Write Operations/Sec"
+     "name": "Disk Write Operations/Sec",
+     "group": "storage"
     },
     {
-     "name": "OS Disk Queue Depth"
+     "name": "OS Disk Queue Depth",
+     "group": "storage"
     },
     {
-     "name": "OS Disk Latency"
+     "name": "OS Disk Latency",
+     "group": "storage"
     },
     {
-     "name": "VM Uncached IOPS Consumed Percentage"
+     "name": "VM Uncached IOPS Consumed Percentage",
+     "group": "storage"
     },
     {
-     "name": "VM Uncached Bandwidth Consumed Percentage"
+     "name": "VM Uncached Bandwidth Consumed Percentage",
+     "group": "storage"
     },
     {
-     "name": "Inbound Flows"
+     "name": "Inbound Flows",
+     "group": "network"
     },
     {
-     "name": "Outbound Flows"
+     "name": "Outbound Flows",
+     "group": "network"
     }
    ]
   },
@@ -63,49 +81,65 @@
    "type": "Microsoft.Compute/virtualMachineScaleSets",
    "metrics": [
     {
-     "name": "Percentage CPU"
+     "name": "Percentage CPU",
+     "group": "compute"
     },
     {
-     "name": "Available Memory Bytes"
+     "name": "Available Memory Bytes",
+     "group": "memory"
     },
     {
-     "name": "Network In Total"
+     "name": "Network In Total",
+     "group": "network"
     },
     {
-     "name": "Network Out Total"
+     "name": "Network Out Total",
+     "group": "network"
     },
     {
-     "name": "VmAvailabilityMetric"
+     "name": "VmAvailabilityMetric",
+     "group": "availability"
     },
     {
-     "name": "CPU Credits Remaining"
+     "name": "CPU Credits Remaining",
+     "group": "compute",
+     "onlyWhen": "burstable"
     },
     {
-     "name": "Available Memory Percentage"
+     "name": "Available Memory Percentage",
+     "group": "memory"
     },
     {
-     "name": "Disk Read Bytes"
+     "name": "Disk Read Bytes",
+     "group": "storage"
     },
     {
-     "name": "Disk Write Bytes"
+     "name": "Disk Write Bytes",
+     "group": "storage"
     },
     {
-     "name": "Disk Read Operations/Sec"
+     "name": "Disk Read Operations/Sec",
+     "group": "storage"
     },
     {
-     "name": "Disk Write Operations/Sec"
+     "name": "Disk Write Operations/Sec",
+     "group": "storage"
     },
     {
-     "name": "OS Disk Queue Depth"
+     "name": "OS Disk Queue Depth",
+     "group": "storage"
     },
     {
-     "name": "VM Uncached IOPS Consumed Percentage"
+     "name": "VM Uncached IOPS Consumed Percentage",
+     "group": "storage"
     },
     {
-     "name": "Inbound Flows"
+     "name": "Inbound Flows",
+     "group": "network"
     },
     {
-     "name": "Outbound Flows"
+     "name": "Outbound Flows",
+     "group": "network"
     }
    ]
   },
@@ -113,19 +147,24 @@
    "type": "Microsoft.Compute/disks",
    "metrics": [
     {
-     "name": "Composite Disk Read Bytes/sec"
+     "name": "Composite Disk Read Bytes/sec",
+     "group": "storage"
     },
     {
-     "name": "Composite Disk Write Bytes/sec"
+     "name": "Composite Disk Write Bytes/sec",
+     "group": "storage"
     },
     {
-     "name": "Composite Disk Read Operations/sec"
+     "name": "Composite Disk Read Operations/sec",
+     "group": "storage"
     },
     {
-     "name": "Composite Disk Write Operations/sec"
+     "name": "Composite Disk Write Operations/sec",
+     "group": "storage"
     },
     {
-     "name": "DiskPaidBurstIOPS"
+     "name": "DiskPaidBurstIOPS",
+     "group": "storage"
     }
    ]
   },
@@ -133,59 +172,80 @@
    "type": "Microsoft.Web/sites",
    "metrics": [
     {
-     "name": "Requests"
+     "name": "Requests",
+     "group": "traffic"
     },
     {
-     "name": "Http5xx"
+     "name": "Http5xx",
+     "group": "errors"
     },
     {
-     "name": "Http4xx"
+     "name": "Http4xx",
+     "group": "errors"
     },
     {
-     "name": "HttpResponseTime"
+     "name": "HttpResponseTime",
+     "group": "latency"
     },
     {
      "name": "HealthCheckStatus",
-     "grain": "PT5M"
+     "group": "availability",
+     "grain": "PT5M",
+     "onlyWhen": "setup"
     },
     {
-     "name": "CpuTime"
+     "name": "CpuTime",
+     "group": "compute"
     },
     {
-     "name": "MemoryWorkingSet"
+     "name": "MemoryWorkingSet",
+     "group": "memory"
     },
     {
-     "name": "FunctionExecutionCount"
+     "name": "FunctionExecutionCount",
+     "group": "traffic",
+     "onlyWhen": "kind"
     },
     {
-     "name": "Http2xx"
+     "name": "Http2xx",
+     "group": "traffic"
     },
     {
-     "name": "RequestsInApplicationQueue"
+     "name": "RequestsInApplicationQueue",
+     "group": "backlog"
     },
     {
-     "name": "PrivateBytes"
+     "name": "PrivateBytes",
+     "group": "memory"
     },
     {
-     "name": "Threads"
+     "name": "Threads",
+     "group": "compute"
     },
     {
-     "name": "Handles"
+     "name": "Handles",
+     "group": "compute"
     },
     {
-     "name": "AppConnections"
+     "name": "AppConnections",
+     "group": "connections"
     },
     {
-     "name": "BytesReceived"
+     "name": "BytesReceived",
+     "group": "network"
     },
     {
-     "name": "BytesSent"
+     "name": "BytesSent",
+     "group": "network"
     },
     {
-     "name": "FunctionExecutionUnits"
+     "name": "FunctionExecutionUnits",
+     "group": "compute",
+     "onlyWhen": "kind"
     },
     {
      "name": "FileSystemUsage",
+     "group": "storage",
      "grain": "PT6H"
     }
    ]
@@ -194,22 +254,28 @@
    "type": "Microsoft.Web/sites/slots",
    "metrics": [
     {
-     "name": "Requests"
+     "name": "Requests",
+     "group": "traffic"
     },
     {
-     "name": "Http5xx"
+     "name": "Http5xx",
+     "group": "errors"
     },
     {
-     "name": "Http4xx"
+     "name": "Http4xx",
+     "group": "errors"
     },
     {
-     "name": "HttpResponseTime"
+     "name": "HttpResponseTime",
+     "group": "latency"
     },
     {
-     "name": "CpuTime"
+     "name": "CpuTime",
+     "group": "compute"
     },
     {
-     "name": "MemoryWorkingSet"
+     "name": "MemoryWorkingSet",
+     "group": "memory"
     }
    ]
   },
@@ -217,25 +283,32 @@
    "type": "Microsoft.Web/serverfarms",
    "metrics": [
     {
-     "name": "CpuPercentage"
+     "name": "CpuPercentage",
+     "group": "compute"
     },
     {
-     "name": "MemoryPercentage"
+     "name": "MemoryPercentage",
+     "group": "memory"
     },
     {
-     "name": "HttpQueueLength"
+     "name": "HttpQueueLength",
+     "group": "backlog"
     },
     {
-     "name": "DiskQueueLength"
+     "name": "DiskQueueLength",
+     "group": "storage"
     },
     {
-     "name": "BytesReceived"
+     "name": "BytesReceived",
+     "group": "network"
     },
     {
-     "name": "BytesSent"
+     "name": "BytesSent",
+     "group": "network"
     },
     {
-     "name": "TcpEstablished"
+     "name": "TcpEstablished",
+     "group": "connections"
     }
    ]
   },
@@ -243,22 +316,28 @@
    "type": "Microsoft.Web/staticSites",
    "metrics": [
     {
-     "name": "SiteHits"
+     "name": "SiteHits",
+     "group": "traffic"
     },
     {
-     "name": "SiteErrors"
+     "name": "SiteErrors",
+     "group": "errors"
     },
     {
-     "name": "FunctionHits"
+     "name": "FunctionHits",
+     "group": "traffic"
     },
     {
-     "name": "FunctionErrors"
+     "name": "FunctionErrors",
+     "group": "errors"
     },
     {
-     "name": "CdnRequestCount"
+     "name": "CdnRequestCount",
+     "group": "traffic"
     },
     {
-     "name": "BytesSent"
+     "name": "BytesSent",
+     "group": "network"
     }
    ]
   },
@@ -266,49 +345,65 @@
    "type": "Microsoft.Sql/servers/databases",
    "metrics": [
     {
-     "name": "cpu_percent"
+     "name": "cpu_percent",
+     "group": "compute"
     },
     {
-     "name": "dtu_consumption_percent"
+     "name": "dtu_consumption_percent",
+     "group": "compute",
+     "onlyWhen": "tier"
     },
     {
-     "name": "storage_percent"
+     "name": "storage_percent",
+     "group": "storage"
     },
     {
-     "name": "connection_failed"
+     "name": "connection_failed",
+     "group": "connections"
     },
     {
-     "name": "deadlock"
+     "name": "deadlock",
+     "group": "errors"
     },
     {
-     "name": "sessions_percent"
+     "name": "sessions_percent",
+     "group": "connections"
     },
     {
-     "name": "availability"
+     "name": "availability",
+     "group": "availability"
     },
     {
-     "name": "workers_percent"
+     "name": "workers_percent",
+     "group": "compute"
     },
     {
-     "name": "log_write_percent"
+     "name": "log_write_percent",
+     "group": "storage"
     },
     {
-     "name": "physical_data_read_percent"
+     "name": "physical_data_read_percent",
+     "group": "storage"
     },
     {
-     "name": "storage"
+     "name": "storage",
+     "group": "storage"
     },
     {
-     "name": "connection_successful"
+     "name": "connection_successful",
+     "group": "connections"
     },
     {
-     "name": "connection_failed_user_error"
+     "name": "connection_failed_user_error",
+     "group": "connections"
     },
     {
-     "name": "blocked_by_firewall"
+     "name": "blocked_by_firewall",
+     "group": "connections"
     },
     {
-     "name": "sessions_count"
+     "name": "sessions_count",
+     "group": "connections"
     }
    ]
   },
@@ -316,34 +411,46 @@
    "type": "Microsoft.Sql/servers/elasticpools",
    "metrics": [
     {
-     "name": "cpu_percent"
+     "name": "cpu_percent",
+     "group": "compute"
     },
     {
-     "name": "eDTU_used"
+     "name": "eDTU_used",
+     "group": "compute",
+     "onlyWhen": "tier"
     },
     {
-     "name": "storage_percent"
+     "name": "storage_percent",
+     "group": "storage"
     },
     {
-     "name": "dtu_consumption_percent"
+     "name": "dtu_consumption_percent",
+     "group": "compute",
+     "onlyWhen": "tier"
     },
     {
-     "name": "workers_percent"
+     "name": "workers_percent",
+     "group": "compute"
     },
     {
-     "name": "sessions_percent"
+     "name": "sessions_percent",
+     "group": "connections"
     },
     {
-     "name": "log_write_percent"
+     "name": "log_write_percent",
+     "group": "storage"
     },
     {
-     "name": "physical_data_read_percent"
+     "name": "physical_data_read_percent",
+     "group": "storage"
     },
     {
-     "name": "allocated_data_storage_percent"
+     "name": "allocated_data_storage_percent",
+     "group": "storage"
     },
     {
-     "name": "storage_used"
+     "name": "storage_used",
+     "group": "storage"
     }
    ]
   },
@@ -351,25 +458,32 @@
    "type": "Microsoft.Sql/managedInstances",
    "metrics": [
     {
-     "name": "avg_cpu_percent"
+     "name": "avg_cpu_percent",
+     "group": "compute"
     },
     {
-     "name": "storage_space_used_mb"
+     "name": "storage_space_used_mb",
+     "group": "storage"
     },
     {
-     "name": "avg_workers_percent"
+     "name": "avg_workers_percent",
+     "group": "compute"
     },
     {
-     "name": "reserved_storage_mb"
+     "name": "reserved_storage_mb",
+     "group": "storage"
     },
     {
-     "name": "io_requests"
+     "name": "io_requests",
+     "group": "storage"
     },
     {
-     "name": "io_bytes_read"
+     "name": "io_bytes_read",
+     "group": "storage"
     },
     {
-     "name": "io_bytes_written"
+     "name": "io_bytes_written",
+     "group": "storage"
     }
    ]
   },
@@ -377,58 +491,78 @@
    "type": "Microsoft.DBforPostgreSQL/flexibleServers",
    "metrics": [
     {
-     "name": "cpu_percent"
+     "name": "cpu_percent",
+     "group": "compute"
     },
     {
-     "name": "memory_percent"
+     "name": "memory_percent",
+     "group": "memory"
     },
     {
-     "name": "storage_percent"
+     "name": "storage_percent",
+     "group": "storage"
     },
     {
-     "name": "active_connections"
+     "name": "active_connections",
+     "group": "connections"
     },
     {
-     "name": "connections_failed"
+     "name": "connections_failed",
+     "group": "connections"
     },
     {
-     "name": "is_db_alive"
+     "name": "is_db_alive",
+     "group": "availability"
     },
     {
-     "name": "cpu_credits_remaining"
+     "name": "cpu_credits_remaining",
+     "group": "compute",
+     "onlyWhen": "burstable"
     },
     {
-     "name": "storage_used"
+     "name": "storage_used",
+     "group": "storage"
     },
     {
-     "name": "txlogs_storage_used"
+     "name": "txlogs_storage_used",
+     "group": "storage"
     },
     {
-     "name": "disk_iops_consumed_percentage"
+     "name": "disk_iops_consumed_percentage",
+     "group": "storage"
     },
     {
-     "name": "disk_queue_depth"
+     "name": "disk_queue_depth",
+     "group": "storage"
     },
     {
-     "name": "read_iops"
+     "name": "read_iops",
+     "group": "storage"
     },
     {
-     "name": "write_iops"
+     "name": "write_iops",
+     "group": "storage"
     },
     {
-     "name": "connections_succeeded"
+     "name": "connections_succeeded",
+     "group": "connections"
     },
     {
-     "name": "maximum_used_transactionIDs"
+     "name": "maximum_used_transactionIDs",
+     "group": "storage"
     },
     {
-     "name": "network_bytes_ingress"
+     "name": "network_bytes_ingress",
+     "group": "network"
     },
     {
-     "name": "network_bytes_egress"
+     "name": "network_bytes_egress",
+     "group": "network"
     },
     {
-     "name": "physical_replication_delay_in_seconds"
+     "name": "physical_replication_delay_in_seconds",
+     "group": "replication",
+     "onlyWhen": "replica"
     }
    ]
   },
@@ -436,49 +570,65 @@
    "type": "Microsoft.DBforMySQL/flexibleServers",
    "metrics": [
     {
-     "name": "cpu_percent"
+     "name": "cpu_percent",
+     "group": "compute"
     },
     {
-     "name": "memory_percent"
+     "name": "memory_percent",
+     "group": "memory"
     },
     {
-     "name": "storage_percent"
+     "name": "storage_percent",
+     "group": "storage"
     },
     {
-     "name": "active_connections"
+     "name": "active_connections",
+     "group": "connections"
     },
     {
-     "name": "aborted_connections"
+     "name": "aborted_connections",
+     "group": "connections"
     },
     {
-     "name": "io_consumption_percent"
+     "name": "io_consumption_percent",
+     "group": "storage"
     },
     {
-     "name": "storage_used"
+     "name": "storage_used",
+     "group": "storage"
     },
     {
-     "name": "total_connections"
+     "name": "total_connections",
+     "group": "connections"
     },
     {
-     "name": "Queries"
+     "name": "Queries",
+     "group": "traffic"
     },
     {
-     "name": "Slow_queries"
+     "name": "Slow_queries",
+     "group": "latency"
     },
     {
-     "name": "Threads_running"
+     "name": "Threads_running",
+     "group": "compute"
     },
     {
-     "name": "lock_deadlocks"
+     "name": "lock_deadlocks",
+     "group": "errors"
     },
     {
-     "name": "network_bytes_ingress"
+     "name": "network_bytes_ingress",
+     "group": "network"
     },
     {
-     "name": "network_bytes_egress"
+     "name": "network_bytes_egress",
+     "group": "network"
     },
     {
-     "name": "replication_lag"
+     "name": "replication_lag",
+     "group": "replication",
+     "onlyWhen": "replica"
     }
    ]
   },
@@ -486,40 +636,54 @@
    "type": "Microsoft.DocumentDB/databaseAccounts",
    "metrics": [
     {
-     "name": "TotalRequests"
+     "name": "TotalRequests",
+     "group": "traffic"
     },
     {
-     "name": "TotalRequestUnits"
+     "name": "TotalRequestUnits",
+     "group": "traffic"
     },
     {
-     "name": "NormalizedRUConsumption"
+     "name": "NormalizedRUConsumption",
+     "group": "compute"
     },
     {
-     "name": "ServerSideLatencyDirect"
+     "name": "ServerSideLatencyDirect",
+     "group": "latency",
+     "onlyWhen": "kind"
     },
     {
-     "name": "ServerSideLatencyGateway"
+     "name": "ServerSideLatencyGateway",
+     "group": "latency",
+     "onlyWhen": "kind"
     },
     {
-     "name": "ThrottledRequestPercentage"
+     "name": "ThrottledRequestPercentage",
+     "group": "errors"
     },
     {
-     "name": "ReplicationLatency"
+     "name": "ReplicationLatency",
+     "group": "replication",
+     "onlyWhen": "setup"
     },
     {
      "name": "ServiceAvailability",
+     "group": "availability",
      "grain": "PT1H"
     },
     {
      "name": "DataUsageV2",
+     "group": "storage",
      "grain": "PT5M"
     },
     {
      "name": "IndexUsageV2",
+     "group": "storage",
      "grain": "PT5M"
     },
     {
      "name": "DocumentCountV2",
+     "group": "storage",
      "grain": "PT5M"
     }
    ]
@@ -528,52 +692,69 @@
    "type": "Microsoft.Cache/redis",
    "metrics": [
     {
-     "name": "percentProcessorTime"
+     "name": "percentProcessorTime",
+     "group": "compute"
     },
     {
-     "name": "usedmemorypercentage"
+     "name": "usedmemorypercentage",
+     "group": "memory"
     },
     {
-     "name": "connectedclients"
+     "name": "connectedclients",
+     "group": "connections"
     },
     {
-     "name": "serverLoad"
+     "name": "serverLoad",
+     "group": "compute"
     },
     {
-     "name": "errors"
+     "name": "errors",
+     "group": "errors"
     },
     {
-     "name": "operationsPerSecond"
+     "name": "operationsPerSecond",
+     "group": "traffic"
     },
     {
-     "name": "cacheRead"
+     "name": "cacheRead",
+     "group": "network"
     },
     {
-     "name": "cacheWrite"
+     "name": "cacheWrite",
+     "group": "network"
     },
     {
-     "name": "cachehits"
+     "name": "cachehits",
+     "group": "cache"
     },
     {
-     "name": "cachemisses"
+     "name": "cachemisses",
+     "group": "cache"
     },
     {
-     "name": "evictedkeys"
+     "name": "evictedkeys",
+     "group": "cache"
     },
     {
-     "name": "expiredkeys"
+     "name": "expiredkeys",
+     "group": "cache"
     },
     {
-     "name": "totalkeys"
+     "name": "totalkeys",
+     "group": "cache"
     },
     {
-     "name": "usedmemory"
+     "name": "usedmemory",
+     "group": "memory"
     },
     {
-     "name": "LatencyP99"
+     "name": "LatencyP99",
+     "group": "latency"
     },
     {
-     "name": "GeoReplicationHealthy"
+     "name": "GeoReplicationHealthy",
+     "group": "replication",
+     "onlyWhen": "setup"
     }
    ]
   },
@@ -581,49 +762,65 @@
    "type": "Microsoft.Cache/redisEnterprise",
    "metrics": [
     {
-     "name": "serverLoad"
+     "name": "serverLoad",
+     "group": "compute"
     },
     {
-     "name": "percentProcessorTime"
+     "name": "percentProcessorTime",
+     "group": "compute"
     },
     {
-     "name": "usedmemorypercentage"
+     "name": "usedmemorypercentage",
+     "group": "memory"
     },
     {
-     "name": "usedmemory"
+     "name": "usedmemory",
+     "group": "memory"
     },
     {
-     "name": "connectedclients"
+     "name": "connectedclients",
+     "group": "connections"
     },
     {
-     "name": "operationsPerSecond"
+     "name": "operationsPerSecond",
+     "group": "traffic"
     },
     {
-     "name": "cacheRead"
+     "name": "cacheRead",
+     "group": "network"
     },
     {
-     "name": "cacheWrite"
+     "name": "cacheWrite",
+     "group": "network"
     },
     {
-     "name": "cachehits"
+     "name": "cachehits",
+     "group": "cache"
     },
     {
-     "name": "cachemisses"
+     "name": "cachemisses",
+     "group": "cache"
     },
     {
-     "name": "evictedkeys"
+     "name": "evictedkeys",
+     "group": "cache"
     },
     {
-     "name": "expiredkeys"
+     "name": "expiredkeys",
+     "group": "cache"
     },
     {
-     "name": "totalkeys"
+     "name": "totalkeys",
+     "group": "cache"
     },
     {
-     "name": "cacheLatency"
+     "name": "cacheLatency",
+     "group": "latency"
     },
     {
-     "name": "geoReplicationHealthy"
+     "name": "geoReplicationHealthy",
+     "group": "replication",
+     "onlyWhen": "setup"
     }
    ]
   },
@@ -631,26 +828,33 @@
    "type": "Microsoft.Storage/storageAccounts",
    "metrics": [
     {
-     "name": "Transactions"
+     "name": "Transactions",
+     "group": "traffic"
     },
     {
-     "name": "Availability"
+     "name": "Availability",
+     "group": "availability"
     },
     {
-     "name": "SuccessE2ELatency"
+     "name": "SuccessE2ELatency",
+     "group": "latency"
     },
     {
      "name": "UsedCapacity",
+     "group": "storage",
      "grain": "PT1H"
     },
     {
-     "name": "SuccessServerLatency"
+     "name": "SuccessServerLatency",
+     "group": "latency"
     },
     {
-     "name": "Ingress"
+     "name": "Ingress",
+     "group": "network"
     },
     {
-     "name": "Egress"
+     "name": "Egress",
+     "group": "network"
     }
    ]
   },
@@ -658,16 +862,20 @@
    "type": "Microsoft.KeyVault/vaults",
    "metrics": [
     {
-     "name": "ServiceApiHit"
+     "name": "ServiceApiHit",
+     "group": "traffic"
     },
     {
-     "name": "ServiceApiLatency"
+     "name": "ServiceApiLatency",
+     "group": "latency"
     },
     {
-     "name": "Availability"
+     "name": "Availability",
+     "group": "availability"
     },
     {
-     "name": "SaturationShoebox"
+     "name": "SaturationShoebox",
+     "group": "compute"
     }
    ]
   },
@@ -675,22 +883,28 @@
    "type": "Microsoft.ServiceBus/namespaces",
    "metrics": [
     {
-     "name": "IncomingMessages"
+     "name": "IncomingMessages",
+     "group": "traffic"
     },
     {
-     "name": "OutgoingMessages"
+     "name": "OutgoingMessages",
+     "group": "traffic"
     },
     {
-     "name": "ActiveMessages"
+     "name": "ActiveMessages",
+     "group": "backlog"
     },
     {
-     "name": "DeadletteredMessages"
+     "name": "DeadletteredMessages",
+     "group": "backlog"
     },
     {
-     "name": "ServerErrors"
+     "name": "ServerErrors",
+     "group": "errors"
     },
     {
-     "name": "ThrottledRequests"
+     "name": "ThrottledRequests",
+     "group": "errors"
     }
    ],
    "splitByDimension": "EntityName"
@@ -699,16 +913,20 @@
    "type": "Microsoft.EventHub/namespaces",
    "metrics": [
     {
-     "name": "IncomingMessages"
+     "name": "IncomingMessages",
+     "group": "traffic"
     },
     {
-     "name": "OutgoingMessages"
+     "name": "OutgoingMessages",
+     "group": "traffic"
     },
     {
-     "name": "ThrottledRequests"
+     "name": "ThrottledRequests",
+     "group": "errors"
     },
     {
-     "name": "ServerErrors"
+     "name": "ServerErrors",
+     "group": "errors"
     }
    ],
    "splitByDimension": "EntityName"
@@ -717,31 +935,40 @@
    "type": "Microsoft.EventGrid/topics",
    "metrics": [
     {
-     "name": "PublishSuccessCount"
+     "name": "PublishSuccessCount",
+     "group": "traffic"
     },
     {
-     "name": "PublishFailCount"
+     "name": "PublishFailCount",
+     "group": "errors"
     },
     {
-     "name": "PublishSuccessLatencyInMs"
+     "name": "PublishSuccessLatencyInMs",
+     "group": "latency"
     },
     {
-     "name": "MatchedEventCount"
+     "name": "MatchedEventCount",
+     "group": "traffic"
     },
     {
-     "name": "DeliverySuccessCount"
+     "name": "DeliverySuccessCount",
+     "group": "traffic"
     },
     {
-     "name": "DeliveryAttemptFailCount"
+     "name": "DeliveryAttemptFailCount",
+     "group": "errors"
     },
     {
-     "name": "DroppedEventCount"
+     "name": "DroppedEventCount",
+     "group": "errors"
     },
     {
-     "name": "DeadLetteredCount"
+     "name": "DeadLetteredCount",
+     "group": "backlog"
     },
     {
-     "name": "DestinationProcessingDurationInMs"
+     "name": "DestinationProcessingDurationInMs",
+     "group": "latency"
     }
    ]
   },
@@ -749,31 +976,40 @@
    "type": "Microsoft.EventGrid/systemTopics",
    "metrics": [
     {
-     "name": "PublishSuccessCount"
+     "name": "PublishSuccessCount",
+     "group": "traffic"
     },
     {
-     "name": "PublishFailCount"
+     "name": "PublishFailCount",
+     "group": "errors"
     },
     {
-     "name": "PublishSuccessLatencyInMs"
+     "name": "PublishSuccessLatencyInMs",
+     "group": "latency"
     },
     {
-     "name": "MatchedEventCount"
+     "name": "MatchedEventCount",
+     "group": "traffic"
     },
     {
-     "name": "DeliverySuccessCount"
+     "name": "DeliverySuccessCount",
+     "group": "traffic"
     },
     {
-     "name": "DeliveryAttemptFailCount"
+     "name": "DeliveryAttemptFailCount",
+     "group": "errors"
     },
     {
-     "name": "DroppedEventCount"
+     "name": "DroppedEventCount",
+     "group": "errors"
     },
     {
-     "name": "DeadLetteredCount"
+     "name": "DeadLetteredCount",
+     "group": "backlog"
     },
     {
-     "name": "DestinationProcessingDurationInMs"
+     "name": "DestinationProcessingDurationInMs",
+     "group": "latency"
     }
    ]
   },
@@ -781,37 +1017,48 @@
    "type": "Microsoft.EventGrid/namespaces",
    "metrics": [
     {
-     "name": "SuccessfulPublishedEvents"
+     "name": "SuccessfulPublishedEvents",
+     "group": "traffic"
     },
     {
-     "name": "FailedPublishedEvents"
+     "name": "FailedPublishedEvents",
+     "group": "errors"
     },
     {
-     "name": "PublishLatencyInMilliseconds"
+     "name": "PublishLatencyInMilliseconds",
+     "group": "latency"
     },
     {
-     "name": "SuccessfulReceivedEvents"
+     "name": "SuccessfulReceivedEvents",
+     "group": "traffic"
     },
     {
-     "name": "DeadLetteredCount"
+     "name": "DeadLetteredCount",
+     "group": "backlog"
     },
     {
-     "name": "DroppedEventCount"
+     "name": "DroppedEventCount",
+     "group": "errors"
     },
     {
-     "name": "Mqtt.Connections"
+     "name": "Mqtt.Connections",
+     "group": "connections"
     },
     {
-     "name": "Mqtt.SuccessfulPublishedMessages"
+     "name": "Mqtt.SuccessfulPublishedMessages",
+     "group": "traffic"
     },
     {
-     "name": "Mqtt.FailedPublishedMessages"
+     "name": "Mqtt.FailedPublishedMessages",
+     "group": "errors"
     },
     {
-     "name": "Mqtt.ThrottlingEnforcements"
+     "name": "Mqtt.ThrottlingEnforcements",
+     "group": "errors"
     },
     {
-     "name": "Mqtt.Throughput"
+     "name": "Mqtt.Throughput",
+     "group": "network"
     }
    ]
   },
@@ -819,31 +1066,40 @@
    "type": "Microsoft.ContainerService/managedClusters",
    "metrics": [
     {
-     "name": "node_cpu_usage_percentage"
+     "name": "node_cpu_usage_percentage",
+     "group": "compute"
     },
     {
-     "name": "node_memory_working_set_percentage"
+     "name": "node_memory_working_set_percentage",
+     "group": "memory"
     },
     {
-     "name": "kube_pod_status_ready"
+     "name": "kube_pod_status_ready",
+     "group": "availability"
     },
     {
-     "name": "node_disk_usage_percentage"
+     "name": "node_disk_usage_percentage",
+     "group": "storage"
     },
     {
-     "name": "node_network_in_bytes"
+     "name": "node_network_in_bytes",
+     "group": "network"
     },
     {
-     "name": "node_network_out_bytes"
+     "name": "node_network_out_bytes",
+     "group": "network"
     },
     {
-     "name": "apiserver_cpu_usage_percentage"
+     "name": "apiserver_cpu_usage_percentage",
+     "group": "compute"
     },
     {
-     "name": "apiserver_memory_usage_percentage"
+     "name": "apiserver_memory_usage_percentage",
+     "group": "memory"
     },
     {
-     "name": "etcd_database_usage_percentage"
+     "name": "etcd_database_usage_percentage",
+     "group": "storage"
     }
    ]
   },
@@ -852,34 +1108,44 @@
    "metrics": [
     {
      "name": "Requests",
+     "group": "traffic",
      "splitBy": "statusCodeCategory"
     },
     {
-     "name": "UsageNanoCores"
+     "name": "UsageNanoCores",
+     "group": "compute"
     },
     {
-     "name": "WorkingSetBytes"
+     "name": "WorkingSetBytes",
+     "group": "memory"
     },
     {
-     "name": "RestartCount"
+     "name": "RestartCount",
+     "group": "availability"
     },
     {
-     "name": "ResponseTime"
+     "name": "ResponseTime",
+     "group": "latency"
     },
     {
-     "name": "CpuPercentage"
+     "name": "CpuPercentage",
+     "group": "compute"
     },
     {
-     "name": "MemoryPercentage"
+     "name": "MemoryPercentage",
+     "group": "memory"
     },
     {
-     "name": "Replicas"
+     "name": "Replicas",
+     "group": "compute"
     },
     {
-     "name": "RxBytes"
+     "name": "RxBytes",
+     "group": "network"
     },
     {
-     "name": "TxBytes"
+     "name": "TxBytes",
+     "group": "network"
     }
    ]
   },
@@ -887,16 +1153,20 @@
    "type": "Microsoft.ContainerInstance/containerGroups",
    "metrics": [
     {
-     "name": "CpuUsage"
+     "name": "CpuUsage",
+     "group": "compute"
     },
     {
-     "name": "MemoryUsage"
+     "name": "MemoryUsage",
+     "group": "memory"
     },
     {
-     "name": "NetworkBytesReceivedPerSecond"
+     "name": "NetworkBytesReceivedPerSecond",
+     "group": "network"
     },
     {
-     "name": "NetworkBytesTransmittedPerSecond"
+     "name": "NetworkBytesTransmittedPerSecond",
+     "group": "network"
     }
    ]
   },
@@ -904,28 +1174,44 @@
    "type": "Microsoft.Network/loadBalancers",
    "metrics": [
     {
-     "name": "VipAvailability"
+     "name": "VipAvailability",
+     "group": "availability",
+     "onlyWhen": "tier"
     },
     {
-     "name": "DipAvailability"
+     "name": "DipAvailability",
+     "group": "availability",
+     "onlyWhen": "tier"
     },
     {
-     "name": "ByteCount"
+     "name": "ByteCount",
+     "group": "traffic",
+     "onlyWhen": "tier"
     },
     {
-     "name": "PacketCount"
+     "name": "PacketCount",
+     "group": "traffic",
+     "onlyWhen": "tier"
     },
     {
-     "name": "SYNCount"
+     "name": "SYNCount",
+     "group": "connections",
+     "onlyWhen": "tier"
     },
     {
-     "name": "SnatConnectionCount"
+     "name": "SnatConnectionCount",
+     "group": "connections",
+     "onlyWhen": "tier"
     },
     {
-     "name": "UsedSnatPorts"
+     "name": "UsedSnatPorts",
+     "group": "connections",
+     "onlyWhen": "tier"
     },
     {
-     "name": "AllocatedSnatPorts"
+     "name": "AllocatedSnatPorts",
+     "group": "connections",
+     "onlyWhen": "tier"
     }
    ]
   },
@@ -933,40 +1219,54 @@
    "type": "Microsoft.Network/applicationGateways",
    "metrics": [
     {
-     "name": "TotalRequests"
+     "name": "TotalRequests",
+     "group": "traffic"
     },
     {
-     "name": "FailedRequests"
+     "name": "FailedRequests",
+     "group": "errors"
     },
     {
-     "name": "UnhealthyHostCount"
+     "name": "UnhealthyHostCount",
+     "group": "availability"
     },
     {
-     "name": "ApplicationGatewayTotalTime"
+     "name": "ApplicationGatewayTotalTime",
+     "group": "latency"
     },
     {
-     "name": "Throughput"
+     "name": "Throughput",
+     "group": "network"
     },
     {
-     "name": "HealthyHostCount"
+     "name": "HealthyHostCount",
+     "group": "availability"
     },
     {
-     "name": "BackendLastByteResponseTime"
+     "name": "BackendLastByteResponseTime",
+     "group": "latency"
     },
     {
-     "name": "CurrentConnections"
+     "name": "CurrentConnections",
+     "group": "connections"
     },
     {
-     "name": "BytesReceived"
+     "name": "BytesReceived",
+     "group": "network"
     },
     {
-     "name": "BytesSent"
+     "name": "BytesSent",
+     "group": "network"
     },
     {
-     "name": "CapacityUnits"
+     "name": "CapacityUnits",
+     "group": "compute",
+     "onlyWhen": "tier"
     },
     {
-     "name": "ComputeUnits"
+     "name": "ComputeUnits",
+     "group": "compute",
+     "onlyWhen": "tier"
     }
    ]
   },
@@ -974,22 +1274,28 @@
    "type": "Microsoft.Network/publicIPAddresses",
    "metrics": [
     {
-     "name": "VipAvailability"
+     "name": "VipAvailability",
+     "group": "availability"
     },
     {
-     "name": "ByteCount"
+     "name": "ByteCount",
+     "group": "traffic"
     },
     {
-     "name": "IfUnderDDoSAttack"
+     "name": "IfUnderDDoSAttack",
+     "group": "errors"
     },
     {
-     "name": "PacketCount"
+     "name": "PacketCount",
+     "group": "traffic"
     },
     {
-     "name": "SynCount"
+     "name": "SynCount",
+     "group": "connections"
     },
     {
-     "name": "PacketsDroppedDDoS"
+     "name": "PacketsDroppedDDoS",
+     "group": "errors"
     }
    ]
   },
@@ -997,16 +1303,24 @@
    "type": "Microsoft.Network/networkInterfaces",
    "metrics": [
     {
-     "name": "BytesReceivedRate"
+     "name": "BytesReceivedRate",
+     "group": "network",
+     "onlyWhen": "kind"
     },
     {
-     "name": "BytesSentRate"
+     "name": "BytesSentRate",
+     "group": "network",
+     "onlyWhen": "kind"
     },
     {
-     "name": "PacketsReceivedRate"
+     "name": "PacketsReceivedRate",
+     "group": "network",
+     "onlyWhen": "kind"
     },
     {
-     "name": "PacketsSentRate"
+     "name": "PacketsSentRate",
+     "group": "network",
+     "onlyWhen": "kind"
     }
    ]
   },
@@ -1014,25 +1328,32 @@
    "type": "Microsoft.Network/azureFirewalls",
    "metrics": [
     {
-     "name": "FirewallHealth"
+     "name": "FirewallHealth",
+     "group": "availability"
     },
     {
-     "name": "Throughput"
+     "name": "Throughput",
+     "group": "network"
     },
     {
-     "name": "SNATPortUtilization"
+     "name": "SNATPortUtilization",
+     "group": "connections"
     },
     {
-     "name": "DataProcessed"
+     "name": "DataProcessed",
+     "group": "traffic"
     },
     {
-     "name": "FirewallLatencyPng"
+     "name": "FirewallLatencyPng",
+     "group": "latency"
     },
     {
-     "name": "ApplicationRuleHit"
+     "name": "ApplicationRuleHit",
+     "group": "traffic"
     },
     {
-     "name": "NetworkRuleHit"
+     "name": "NetworkRuleHit",
+     "group": "traffic"
     }
    ]
   },
@@ -1040,22 +1361,28 @@
    "type": "Microsoft.Network/natGateways",
    "metrics": [
     {
-     "name": "ByteCount"
+     "name": "ByteCount",
+     "group": "traffic"
     },
     {
-     "name": "SNATConnectionCount"
+     "name": "SNATConnectionCount",
+     "group": "connections"
     },
     {
-     "name": "DatapathAvailability"
+     "name": "DatapathAvailability",
+     "group": "availability"
     },
     {
-     "name": "PacketCount"
+     "name": "PacketCount",
+     "group": "traffic"
     },
     {
-     "name": "PacketDropCount"
+     "name": "PacketDropCount",
+     "group": "errors"
     },
     {
-     "name": "TotalConnectionCount"
+     "name": "TotalConnectionCount",
+     "group": "connections"
     }
    ]
   },
@@ -1063,31 +1390,43 @@
    "type": "Microsoft.Network/virtualNetworkGateways",
    "metrics": [
     {
-     "name": "AverageBandwidth"
+     "name": "AverageBandwidth",
+     "group": "network"
     },
     {
-     "name": "TunnelAverageBandwidth"
+     "name": "TunnelAverageBandwidth",
+     "group": "network"
     },
     {
-     "name": "TunnelIngressBytes"
+     "name": "TunnelIngressBytes",
+     "group": "network"
     },
     {
-     "name": "TunnelEgressBytes"
+     "name": "TunnelEgressBytes",
+     "group": "network"
     },
     {
-     "name": "TunnelIngressPacketDropCount"
+     "name": "TunnelIngressPacketDropCount",
+     "group": "errors"
     },
     {
-     "name": "TunnelEgressPacketDropCount"
+     "name": "TunnelEgressPacketDropCount",
+     "group": "errors"
     },
     {
-     "name": "BgpPeerStatus"
+     "name": "BgpPeerStatus",
+     "group": "availability",
+     "onlyWhen": "setup"
     },
     {
-     "name": "P2SConnectionCount"
+     "name": "P2SConnectionCount",
+     "group": "connections",
+     "onlyWhen": "setup"
     },
     {
-     "name": "P2SBandwidth"
+     "name": "P2SBandwidth",
+     "group": "network",
+     "onlyWhen": "setup"
     }
    ]
   },
@@ -1095,22 +1434,28 @@
    "type": "Microsoft.Network/expressRouteCircuits",
    "metrics": [
     {
-     "name": "BgpAvailability"
+     "name": "BgpAvailability",
+     "group": "availability"
     },
     {
-     "name": "ArpAvailability"
+     "name": "ArpAvailability",
+     "group": "availability"
     },
     {
-     "name": "BitsInPerSecond"
+     "name": "BitsInPerSecond",
+     "group": "network"
     },
     {
-     "name": "BitsOutPerSecond"
+     "name": "BitsOutPerSecond",
+     "group": "network"
     },
     {
-     "name": "IngressBandwidthUtilization"
+     "name": "IngressBandwidthUtilization",
+     "group": "network"
     },
     {
-     "name": "EgressBandwidthUtilization"
+     "name": "EgressBandwidthUtilization",
+     "group": "network"
     }
    ]
   },
@@ -1118,22 +1463,28 @@
    "type": "Microsoft.Network/frontdoors",
    "metrics": [
     {
-     "name": "RequestCount"
+     "name": "RequestCount",
+     "group": "traffic"
     },
     {
-     "name": "BackendHealthPercentage"
+     "name": "BackendHealthPercentage",
+     "group": "availability"
     },
     {
-     "name": "TotalLatency"
+     "name": "TotalLatency",
+     "group": "latency"
     },
     {
-     "name": "BackendRequestLatency"
+     "name": "BackendRequestLatency",
+     "group": "latency"
     },
     {
-     "name": "BackendRequestCount"
+     "name": "BackendRequestCount",
+     "group": "traffic"
     },
     {
-     "name": "ResponseSize"
+     "name": "ResponseSize",
+     "group": "network"
     }
    ]
   },
@@ -1141,10 +1492,12 @@
    "type": "Microsoft.Network/trafficmanagerprofiles",
    "metrics": [
     {
-     "name": "ProbeAgentCurrentEndpointStateByProfileResourceId"
+     "name": "ProbeAgentCurrentEndpointStateByProfileResourceId",
+     "group": "availability"
     },
     {
-     "name": "QpsByEndpoint"
+     "name": "QpsByEndpoint",
+     "group": "traffic"
     }
    ]
   },
@@ -1153,10 +1506,12 @@
    "metrics": [
     {
      "name": "QueryVolume",
+     "group": "traffic",
      "grain": "PT1H"
     },
     {
      "name": "RecordSetCapacityUtilization",
+     "group": "storage",
      "grain": "PT1H"
     }
    ]
@@ -1165,31 +1520,40 @@
    "type": "Microsoft.Cdn/profiles",
    "metrics": [
     {
-     "name": "RequestCount"
+     "name": "RequestCount",
+     "group": "traffic"
     },
     {
-     "name": "Percentage5XX"
+     "name": "Percentage5XX",
+     "group": "errors"
     },
     {
-     "name": "TotalLatency"
+     "name": "TotalLatency",
+     "group": "latency"
     },
     {
-     "name": "Percentage4XX"
+     "name": "Percentage4XX",
+     "group": "errors"
     },
     {
-     "name": "OriginLatency"
+     "name": "OriginLatency",
+     "group": "latency"
     },
     {
-     "name": "OriginHealthPercentage"
+     "name": "OriginHealthPercentage",
+     "group": "availability"
     },
     {
-     "name": "ByteHitRatio"
+     "name": "ByteHitRatio",
+     "group": "cache"
     },
     {
-     "name": "OriginRequestCount"
+     "name": "OriginRequestCount",
+     "group": "traffic"
     },
     {
-     "name": "ResponseSize"
+     "name": "ResponseSize",
+     "group": "network"
     }
    ]
   },
@@ -1197,22 +1561,28 @@
    "type": "Microsoft.ApiManagement/service",
    "metrics": [
     {
-     "name": "Requests"
+     "name": "Requests",
+     "group": "traffic"
     },
     {
-     "name": "Duration"
+     "name": "Duration",
+     "group": "latency"
     },
     {
-     "name": "Capacity"
+     "name": "Capacity",
+     "group": "compute"
     },
     {
-     "name": "BackendDuration"
+     "name": "BackendDuration",
+     "group": "latency"
     },
     {
-     "name": "CpuPercent_Gateway"
+     "name": "CpuPercent_Gateway",
+     "group": "compute"
     },
     {
-     "name": "MemoryPercent_Gateway"
+     "name": "MemoryPercent_Gateway",
+     "group": "memory"
     }
    ]
   },
@@ -1220,52 +1590,74 @@
    "type": "Microsoft.CognitiveServices/accounts",
    "metrics": [
     {
-     "name": "TotalCalls"
+     "name": "TotalCalls",
+     "group": "traffic"
     },
     {
-     "name": "TotalErrors"
+     "name": "TotalErrors",
+     "group": "errors"
     },
     {
-     "name": "Latency"
+     "name": "Latency",
+     "group": "latency"
     },
     {
-     "name": "SuccessfulCalls"
+     "name": "SuccessfulCalls",
+     "group": "traffic"
     },
     {
-     "name": "ClientErrors"
+     "name": "ClientErrors",
+     "group": "errors"
     },
     {
-     "name": "ServerErrors"
+     "name": "ServerErrors",
+     "group": "errors"
     },
     {
-     "name": "BlockedCalls"
+     "name": "BlockedCalls",
+     "group": "errors"
     },
     {
-     "name": "Ratelimit"
+     "name": "Ratelimit",
+     "group": "errors"
     },
     {
-     "name": "DataIn"
+     "name": "DataIn",
+     "group": "network"
     },
     {
-     "name": "DataOut"
+     "name": "DataOut",
+     "group": "network"
     },
     {
-     "name": "AzureOpenAIRequests"
+     "name": "AzureOpenAIRequests",
+     "group": "traffic",
+     "onlyWhen": "kind"
     },
     {
-     "name": "AzureOpenAIAvailabilityRate"
+     "name": "AzureOpenAIAvailabilityRate",
+     "group": "availability",
+     "onlyWhen": "kind"
     },
     {
-     "name": "AzureOpenAITimeToResponse"
+     "name": "AzureOpenAITimeToResponse",
+     "group": "latency",
+     "onlyWhen": "kind"
     },
     {
-     "name": "ProcessedPromptTokens"
+     "name": "ProcessedPromptTokens",
+     "group": "traffic",
+     "onlyWhen": "kind"
     },
     {
-     "name": "GeneratedTokens"
+     "name": "GeneratedTokens",
+     "group": "traffic",
+     "onlyWhen": "kind"
     },
     {
-     "name": "TokenTransaction"
+     "name": "TokenTransaction",
+     "group": "traffic",
+     "onlyWhen": "kind"
     }
    ]
   },
@@ -1273,20 +1665,25 @@
    "type": "Microsoft.ContainerRegistry/registries",
    "metrics": [
     {
-     "name": "TotalPullCount"
+     "name": "TotalPullCount",
+     "group": "traffic"
     },
     {
-     "name": "TotalPushCount"
+     "name": "TotalPushCount",
+     "group": "traffic"
     },
     {
      "name": "StorageUsed",
+     "group": "storage",
      "grain": "PT1H"
     },
     {
-     "name": "SuccessfulPullCount"
+     "name": "SuccessfulPullCount",
+     "group": "traffic"
     },
     {
-     "name": "SuccessfulPushCount"
+     "name": "SuccessfulPushCount",
+     "group": "traffic"
     }
    ]
   },
@@ -1294,31 +1691,40 @@
    "type": "Microsoft.Logic/workflows",
    "metrics": [
     {
-     "name": "RunsStarted"
+     "name": "RunsStarted",
+     "group": "traffic"
     },
     {
-     "name": "RunsFailed"
+     "name": "RunsFailed",
+     "group": "errors"
     },
     {
-     "name": "RunLatency"
+     "name": "RunLatency",
+     "group": "latency"
     },
     {
-     "name": "RunsSucceeded"
+     "name": "RunsSucceeded",
+     "group": "traffic"
     },
     {
-     "name": "RunFailurePercentage"
+     "name": "RunFailurePercentage",
+     "group": "errors"
     },
     {
-     "name": "RunThrottledEvents"
+     "name": "RunThrottledEvents",
+     "group": "errors"
     },
     {
-     "name": "ActionsFailed"
+     "name": "ActionsFailed",
+     "group": "errors"
     },
     {
-     "name": "ActionThrottledEvents"
+     "name": "ActionThrottledEvents",
+     "group": "errors"
     },
     {
-     "name": "TriggersFailed"
+     "name": "TriggersFailed",
+     "group": "errors"
     }
    ]
   },
@@ -1326,31 +1732,40 @@
    "type": "Microsoft.DataFactory/factories",
    "metrics": [
     {
-     "name": "PipelineSucceededRuns"
+     "name": "PipelineSucceededRuns",
+     "group": "traffic"
     },
     {
-     "name": "PipelineFailedRuns"
+     "name": "PipelineFailedRuns",
+     "group": "errors"
     },
     {
-     "name": "PipelineCancelledRuns"
+     "name": "PipelineCancelledRuns",
+     "group": "errors"
     },
     {
-     "name": "ActivitySucceededRuns"
+     "name": "ActivitySucceededRuns",
+     "group": "traffic"
     },
     {
-     "name": "ActivityFailedRuns"
+     "name": "ActivityFailedRuns",
+     "group": "errors"
     },
     {
-     "name": "TriggerSucceededRuns"
+     "name": "TriggerSucceededRuns",
+     "group": "traffic"
     },
     {
-     "name": "TriggerFailedRuns"
+     "name": "TriggerFailedRuns",
+     "group": "errors"
     },
     {
-     "name": "IntegrationRuntimeCpuPercentage"
+     "name": "IntegrationRuntimeCpuPercentage",
+     "group": "compute"
     },
     {
-     "name": "IntegrationRuntimeQueueLength"
+     "name": "IntegrationRuntimeQueueLength",
+     "group": "backlog"
     }
    ]
   },
@@ -1358,16 +1773,20 @@
    "type": "Microsoft.Synapse/workspaces",
    "metrics": [
     {
-     "name": "IntegrationPipelineRunsEnded"
+     "name": "IntegrationPipelineRunsEnded",
+     "group": "traffic"
     },
     {
-     "name": "IntegrationActivityRunsEnded"
+     "name": "IntegrationActivityRunsEnded",
+     "group": "traffic"
     },
     {
-     "name": "BuiltinSqlPoolRequestsEnded"
+     "name": "BuiltinSqlPoolRequestsEnded",
+     "group": "traffic"
     },
     {
-     "name": "BuiltinSqlPoolDataProcessedBytes"
+     "name": "BuiltinSqlPoolDataProcessedBytes",
+     "group": "traffic"
     }
    ]
   },
@@ -1375,34 +1794,44 @@
    "type": "Microsoft.Kusto/clusters",
    "metrics": [
     {
-     "name": "KeepAlive"
+     "name": "KeepAlive",
+     "group": "availability"
     },
     {
-     "name": "CPU"
+     "name": "CPU",
+     "group": "compute"
     },
     {
-     "name": "CacheUtilizationFactor"
+     "name": "CacheUtilizationFactor",
+     "group": "cache"
     },
     {
-     "name": "IngestionUtilization"
+     "name": "IngestionUtilization",
+     "group": "compute"
     },
     {
-     "name": "IngestionLatencyInSeconds"
+     "name": "IngestionLatencyInSeconds",
+     "group": "latency"
     },
     {
-     "name": "QueryDuration"
+     "name": "QueryDuration",
+     "group": "latency"
     },
     {
-     "name": "TotalNumberOfConcurrentQueries"
+     "name": "TotalNumberOfConcurrentQueries",
+     "group": "traffic"
     },
     {
-     "name": "TotalNumberOfThrottledQueries"
+     "name": "TotalNumberOfThrottledQueries",
+     "group": "errors"
     },
     {
-     "name": "TotalNumberOfThrottledCommands"
+     "name": "TotalNumberOfThrottledCommands",
+     "group": "errors"
     },
     {
-     "name": "InstanceCount"
+     "name": "InstanceCount",
+     "group": "compute"
     }
    ]
   },
@@ -1410,31 +1839,40 @@
    "type": "Microsoft.StreamAnalytics/streamingjobs",
    "metrics": [
     {
-     "name": "ResourceUtilization"
+     "name": "ResourceUtilization",
+     "group": "compute"
     },
     {
-     "name": "ProcessCPUUsagePercentage"
+     "name": "ProcessCPUUsagePercentage",
+     "group": "compute"
     },
     {
-     "name": "InputEvents"
+     "name": "InputEvents",
+     "group": "traffic"
     },
     {
-     "name": "OutputEvents"
+     "name": "OutputEvents",
+     "group": "traffic"
     },
     {
-     "name": "Errors"
+     "name": "Errors",
+     "group": "errors"
     },
     {
-     "name": "DeserializationError"
+     "name": "DeserializationError",
+     "group": "errors"
     },
     {
-     "name": "DroppedOrAdjustedEvents"
+     "name": "DroppedOrAdjustedEvents",
+     "group": "errors"
     },
     {
-     "name": "InputEventsSourcesBacklogged"
+     "name": "InputEventsSourcesBacklogged",
+     "group": "backlog"
     },
     {
-     "name": "OutputWatermarkDelaySeconds"
+     "name": "OutputWatermarkDelaySeconds",
+     "group": "backlog"
     }
    ]
   },
@@ -1442,13 +1880,16 @@
    "type": "Microsoft.Search/searchServices",
    "metrics": [
     {
-     "name": "SearchLatency"
+     "name": "SearchLatency",
+     "group": "latency"
     },
     {
-     "name": "SearchQueriesPerSecond"
+     "name": "SearchQueriesPerSecond",
+     "group": "traffic"
     },
     {
-     "name": "ThrottledSearchQueriesPercentage"
+     "name": "ThrottledSearchQueriesPercentage",
+     "group": "errors"
     }
    ]
   },
@@ -1456,31 +1897,40 @@
    "type": "Microsoft.SignalRService/SignalR",
    "metrics": [
     {
-     "name": "ConnectionCount"
+     "name": "ConnectionCount",
+     "group": "connections"
     },
     {
-     "name": "MessageCount"
+     "name": "MessageCount",
+     "group": "traffic"
     },
     {
-     "name": "ConnectionQuotaUtilization"
+     "name": "ConnectionQuotaUtilization",
+     "group": "connections"
     },
     {
-     "name": "SystemErrors"
+     "name": "SystemErrors",
+     "group": "errors"
     },
     {
-     "name": "UserErrors"
+     "name": "UserErrors",
+     "group": "errors"
     },
     {
-     "name": "ServerLoad"
+     "name": "ServerLoad",
+     "group": "compute"
     },
     {
-     "name": "ServerConnectionLatency"
+     "name": "ServerConnectionLatency",
+     "group": "latency"
     },
     {
-     "name": "InboundTraffic"
+     "name": "InboundTraffic",
+     "group": "network"
     },
     {
-     "name": "OutboundTraffic"
+     "name": "OutboundTraffic",
+     "group": "network"
     }
    ]
   },
@@ -1488,28 +1938,38 @@
    "type": "Microsoft.Insights/components",
    "metrics": [
     {
-     "name": "requests/count"
+     "name": "requests/count",
+     "group": "traffic"
     },
     {
-     "name": "requests/failed"
+     "name": "requests/failed",
+     "group": "errors"
     },
     {
-     "name": "requests/duration"
+     "name": "requests/duration",
+     "group": "latency"
     },
     {
-     "name": "exceptions/count"
+     "name": "exceptions/count",
+     "group": "errors"
     },
     {
-     "name": "dependencies/failed"
+     "name": "dependencies/failed",
+     "group": "errors"
     },
     {
-     "name": "dependencies/duration"
+     "name": "dependencies/duration",
+     "group": "latency"
     },
     {
-     "name": "availabilityResults/availabilityPercentage"
+     "name": "availabilityResults/availabilityPercentage",
+     "group": "availability",
+     "onlyWhen": "setup"
     },
     {
-     "name": "pageViews/count"
+     "name": "pageViews/count",
+     "group": "traffic",
+     "onlyWhen": "setup"
     }
    ]
   },
@@ -1517,37 +1977,48 @@
    "type": "Microsoft.Devices/IotHubs",
    "metrics": [
     {
-     "name": "connectedDeviceCount"
+     "name": "connectedDeviceCount",
+     "group": "connections"
     },
     {
-     "name": "totalDeviceCount"
+     "name": "totalDeviceCount",
+     "group": "connections"
     },
     {
-     "name": "d2c.telemetry.ingress.success"
+     "name": "d2c.telemetry.ingress.success",
+     "group": "traffic"
     },
     {
-     "name": "d2c.telemetry.ingress.allProtocol"
+     "name": "d2c.telemetry.ingress.allProtocol",
+     "group": "traffic"
     },
     {
-     "name": "d2c.telemetry.ingress.sendThrottle"
+     "name": "d2c.telemetry.ingress.sendThrottle",
+     "group": "errors"
     },
     {
-     "name": "throttledRequests"
+     "name": "throttledRequests",
+     "group": "errors"
     },
     {
-     "name": "d2c.telemetry.egress.dropped"
+     "name": "d2c.telemetry.egress.dropped",
+     "group": "errors"
     },
     {
-     "name": "dailyMessageQuotaUsed"
+     "name": "dailyMessageQuotaUsed",
+     "group": "compute"
     },
     {
-     "name": "d2c.endpoints.latency.builtIn.events"
+     "name": "d2c.endpoints.latency.builtIn.events",
+     "group": "latency"
     },
     {
-     "name": "c2d.methods.failure"
+     "name": "c2d.methods.failure",
+     "group": "errors"
     },
     {
-     "name": "jobs.failed"
+     "name": "jobs.failed",
+     "group": "errors"
     }
    ]
   }
