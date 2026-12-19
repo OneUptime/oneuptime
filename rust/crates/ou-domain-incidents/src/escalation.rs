@@ -1817,7 +1817,9 @@ impl EscalationEngine {
                 name: Some(name.to_string()),
             }));
         }
-        let policy_id = run.map(|run| run.on_call_duty_policy_id).unwrap_or_default();
+        let policy_id = run
+            .map(|run| run.on_call_duty_policy_id)
+            .unwrap_or_default();
         let policy = self.oncall_store.get_policy(&policy_id).await?;
         Ok(merged_page_message(
             policy.as_ref().map(|policy| policy.name.as_str()),

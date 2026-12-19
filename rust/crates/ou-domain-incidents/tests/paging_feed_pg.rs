@@ -1691,7 +1691,11 @@ async fn a_policys_page_of_somebody_a_workflow_paged_names_the_workflow() -> Tes
     assert_eq!(w.transports.sent.lock().len(), 1);
 
     let policy_run = w.start().await?;
-    assert_eq!(w.transports.sent.lock().len(), 1, "Ada is not emailed twice");
+    assert_eq!(
+        w.transports.sent.lock().len(),
+        1,
+        "Ada is not emailed twice"
+    );
     let lines = w.lines(&policy_run).await?;
     assert!(
         lines.contains(&(
