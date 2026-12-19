@@ -13,7 +13,12 @@ use ou_config::EnvSource;
 use ou_crypto::{decrypt_with_rotation, encrypt, legacy_hash_bare, ENCRYPTED_VALUE_PREFIX};
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use ou_notifications::email_templates::EmailEnvelope;
+use ou_workers::catalog::{
+    find_job_spec, is_run_by_a_domain_crate, DomainExecutorRegistry, DomainJobExecutor,
+};
+use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
+use ou_workers::executors::domain_sweeps::DomainSweepsExecutor;
 use ou_workers::executors::platform_jobs::{
     build_clickhouse_pruning_plan, build_drop_partition_sql, is_daily_partition_id,
     is_prunable_local_table, select_prunable_candidates, ClickhouseDiskSnapshot, ClickhousePartRow,
@@ -3185,11 +3190,11 @@ async fn all_inventory_domains_honor_connected_anchors_special_rules_and_receivi
 
 // ============================================================================
 // 10. #14407 & #14409 — Never swallow ClickHouse failures in GDPR erasure;
-//     scope MoveOffRetiredCloudMetrics to Metrics
+//     leave MoveOffRetiredCloudMetrics to the executor that runs Node's moves
 // ============================================================================
 
 #[tokio::test]
-async fn clickhouse_failure_never_marks_gdpr_erasure_completed_and_metrics_migration_is_scoped(
+async fn clickhouse_failure_never_marks_gdpr_erasure_completed_and_the_metrics_move_is_not_guessed(
 ) -> TestResult {
     ou_testkit::trace_everything();
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
@@ -3240,54 +3245,35 @@ async fn clickhouse_failure_never_marks_gdpr_erasure_completed_and_metrics_migra
     //    read failing the run and writing nothing is held in
     //    `ou-domain-core/tests/cloud_budgets_pg_ch.rs` (#14468).
 
-    // 3. Cloud:MoveOffRetiredCloudMetrics migrates Metrics monitors only and leaves others alone.
-    let mon_status_id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "MonitorStatus" (version, "projectId", name, slug, color, priority, "isOperationalState")
-           VALUES (1, $1, 'Operational', 'operational', '#10b981', 1, TRUE) RETURNING _id"#,
-    )
-    .bind(project_id)
-    .fetch_one(&pool)
-    .await?;
-    let metrics_mon: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "Monitor"
-           (version, "projectId", name, slug, "monitorType", "currentMonitorStatusId", "monitorSteps")
-           VALUES (1, $1, 'Cosmos Latency', 'cosmos-lat', 'Metrics', $2, $3) RETURNING _id"#,
-    )
-    .bind(project_id)
-    .bind(mon_status_id)
-    .bind(json!({"metric": "ServerSideLatency"}))
-    .fetch_one(&pool)
-    .await?;
-    let web_mon: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "Monitor"
-           (version, "projectId", name, slug, "monitorType", "currentMonitorStatusId", "monitorSteps")
-           VALUES (1, $1, 'Web Check', 'web-check', 'Website', $2, $3) RETURNING _id"#,
-    )
-    .bind(project_id)
-    .bind(mon_status_id)
-    .bind(json!({"note": "ServerSideLatency"}))
-    .fetch_one(&pool)
-    .await?;
-
-    let moved = run_job(
-        &base_deps,
-        "Cloud:MoveOffRetiredCloudMetrics",
-        JobDeadline::none(),
-    )
-    .await?;
-    assert_eq!(moved.records_processed, 1);
-    let updated_steps: Value =
-        sqlx::query_scalar(r#"SELECT "monitorSteps" FROM "Monitor" WHERE _id = $1"#)
-            .bind(metrics_mon)
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(updated_steps["metric"], "ServerSideLatencyGateway");
-    let untouched_steps: Value =
-        sqlx::query_scalar(r#"SELECT "monitorSteps" FROM "Monitor" WHERE _id = $1"#)
-            .bind(web_mon)
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(untouched_steps["note"], "ServerSideLatency");
+    // 3. Cloud:MoveOffRetiredCloudMetrics runs in ou-domain-core now (`retired_cloud_metrics`,
+    //    #14927): Node's moves - which metric, by what each Cosmos DB account reported, with
+    //    compare-and-set and the feeds - are held in
+    //    `ou-domain-core/tests/retired_cloud_metrics_pg_ch.rs`. A server without that crate's
+    //    executors neither schedules nor takes it, and its executor here refuses it, naming the
+    //    one that runs it: the text replace it ran before matched none of Node's metric names.
+    let move_off = find_job_spec("Cloud:MoveOffRetiredCloudMetrics", false)
+        .ok_or("the catalog has the job")?;
+    assert!(is_run_by_a_domain_crate(move_off.name));
+    assert!(!DomainExecutorRegistry::all_ported(&base_deps).runs(move_off));
+    let refused = DomainSweepsExecutor::new(base_deps)
+        .execute(
+            move_off,
+            &WorkerJobContext::new(
+                move_off.name,
+                move_off.queue,
+                json!({}),
+                JobDeadline::none(),
+            ),
+        )
+        .await
+        .err()
+        .ok_or("the fallback refuses the job")?;
+    assert!(
+        refused
+            .to_string()
+            .contains("ou_domain_core::retired_cloud_metrics"),
+        "{refused}"
+    );
 
     Ok(())
 }

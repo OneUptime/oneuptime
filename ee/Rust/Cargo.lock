@@ -2455,6 +2455,7 @@ name = "ou-config"
 version = "18.8.0"
 dependencies = [
  "serde",
+ "serde_json",
  "thiserror",
 ]
 
