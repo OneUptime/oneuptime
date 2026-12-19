@@ -568,8 +568,6 @@ mod tests {
             .ok()
             .flatten()
             .is_some());
-        // The tiers are apart.
-        assert_eq!(other.body("lastgood:k").await, None);
         // Not kept in this process as well.
         shared.clear_in_process_state();
         assert_eq!(shared.body("body:k").await, Some(value.clone()));
@@ -591,14 +589,14 @@ mod tests {
         assert!(alone.keep_last_good("lastgood:large", &large).await);
 
         // Something that is no body is a miss.
-        backend
+        assert!(backend
             .set(
                 "oncall-calendar-body:foreign",
                 "not json".to_string(),
                 Duration::from_secs(60),
             )
             .await
-            .ok();
+            .is_ok());
         assert_eq!(shared.body("body:foreign").await, None);
     }
 

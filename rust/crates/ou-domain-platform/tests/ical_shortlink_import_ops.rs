@@ -2352,7 +2352,11 @@ async fn an_on_call_feed_is_rendered_once_in_five_minutes_and_never_shows_a_sche
     let (_, secondary_place, secondary_shift) =
         schedule_with_shift(&pool, project, user, "Secondary", now + Duration::hours(3)).await?;
 
-    let config = PlatformConfig::default();
+    // A server without billing, where every project may have its calendar feeds.
+    let config = PlatformConfig {
+        is_billing_enabled: false,
+        ..PlatformConfig::default()
+    };
     let store = Arc::new(PgPlatformStore::new(pool.clone(), &config));
     let state = Arc::new(PlatformDomainState::with_components(
         config,
