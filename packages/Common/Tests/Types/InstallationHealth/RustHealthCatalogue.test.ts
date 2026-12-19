@@ -7,6 +7,8 @@ import InstallationHealthUtil, {
   INSTALLATION_HEALTH_BUNDLED_GLOBAL_RUNNER_FIX_ON,
   INSTALLATION_HEALTH_CHECK_ADMIN_PATHS,
   INSTALLATION_HEALTH_CHECK_TITLES,
+  INSTALLATION_HEALTH_CLICKHOUSE_AUTHENTICATION_FIX,
+  INSTALLATION_HEALTH_CLICKHOUSE_AUTHENTICATION_FIX_ON,
   INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX,
   INSTALLATION_HEALTH_CLICKHOUSE_QUEUED_FILES,
   INSTALLATION_HEALTH_CLICKHOUSE_READ_ONLY_SESSION_EXPIRED_WORDS,
@@ -152,6 +154,7 @@ import {
 } from "../../../Types/InstallationHealth/PostgresFindings";
 import {
   INSTALLATION_HEALTH_POSTGRES_DISK_FIXES,
+  INSTALLATION_HEALTH_POSTGRES_DISK_FULL_FIX,
   INSTALLATION_HEALTH_POSTGRES_DISK_WORDS,
   INSTALLATION_HEALTH_POSTGRES_IDLE_SLOT_FIX,
 } from "../../../Types/InstallationHealth/PostgresDisk";
@@ -204,6 +207,8 @@ import {
   DATASTORE_VERSIONS_GUIDE,
 } from "../../../Types/InstallationHealth/DatastoreVersionHealth";
 import { INSTALLATION_HEALTH_AUDIT_LOG_ENTRIES } from "../../../Types/InstallationHealth/QueueFailedJobsHealth";
+import AnalyticsTableName from "../../../Types/AnalyticsDatabase/AnalyticsTableName";
+import { getClickhouseTableTitle } from "../../../Types/AnalyticsDatabase/ClickhouseReplicationHealth";
 import {
   GLOBAL_PROBE_RELEASE_FIXES,
   GLOBAL_PROBE_RELEASE_WORDS,
@@ -706,6 +711,10 @@ const catalogue: () => Record<string, unknown> = (): Record<
         },
         postgresDisk: {
           usageWithSlot: INSTALLATION_HEALTH_POSTGRES_DISK_WORDS.usageWithSlot,
+          // A write PostgreSQL refused for its full disk, and PostgreSQL stopped after one (postgres_health.rs).
+          refused: INSTALLATION_HEALTH_POSTGRES_DISK_WORDS.refused,
+          refusedWithSlot: INSTALLATION_HEALTH_POSTGRES_DISK_WORDS.refusedWithSlot,
+          stopped: INSTALLATION_HEALTH_POSTGRES_DISK_WORDS.stopped,
           chartFix: INSTALLATION_HEALTH_POSTGRES_DISK_FIXES.chart,
           cnpgFix: INSTALLATION_HEALTH_POSTGRES_DISK_FIXES.cnpg,
         },
@@ -791,6 +800,14 @@ const catalogue: () => Record<string, unknown> = (): Record<
           byInstallKind: INSTALLATION_HEALTH_BUNDLED_GLOBAL_RUNNER_FIX_ON,
         }),
       ],
+      // What to set when ClickHouse refuses OneUptime's password (clickhouse_insert_refusals.rs).
+      [
+        "clickhouseAuthenticationFix",
+        installWords({
+          both: INSTALLATION_HEALTH_CLICKHOUSE_AUTHENTICATION_FIX,
+          byInstallKind: INSTALLATION_HEALTH_CLICKHOUSE_AUTHENTICATION_FIX_ON,
+        }),
+      ],
       [
         "postgresConnectionsBehindPgBouncer",
         installWords(INSTALLATION_HEALTH_POSTGRES_CONNECTIONS_PGBOUNCER_FIX),
@@ -799,6 +816,8 @@ const catalogue: () => Record<string, unknown> = (): Record<
         "postgresDiskExternal",
         installWords(INSTALLATION_HEALTH_POSTGRES_DISK_FIXES.external),
       ],
+      // PostgreSQL's full disk where the size of its volume is not known (postgres_health.rs).
+      ["postgresDiskFull", installWords(INSTALLATION_HEALTH_POSTGRES_DISK_FULL_FIX)],
       [
         "valkeyNoMemoryLimit",
         installWords({
@@ -1014,6 +1033,14 @@ const catalogue: () => Record<string, unknown> = (): Record<
       ),
     ),
     presetTitles: sortedObject(Object.entries(PRESET_TITLES)),
+    // OneUptime's ClickHouse tables by what they hold, as a finding names them (clickhouse_retention.rs).
+    clickhouseTableTitles: sortedObject(
+      Object.values(AnalyticsTableName).map(
+        (table: string): [string, string] => {
+          return [table, getClickhouseTableTitle(table)];
+        },
+      ),
+    ),
     // The datastore versions OneUptime runs on (datastore_versions.rs, Datastore/SupportedVersions).
     datastoreVersions: SUPPORTED_DATASTORE_VERSIONS.map(
       (support: DatastoreSupport): Record<string, unknown> => {

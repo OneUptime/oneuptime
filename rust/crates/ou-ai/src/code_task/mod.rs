@@ -91,7 +91,7 @@ use crate::code_fix::live::CodeTaskLive;
 use crate::code_fix::pull_request_opener::CodeHosts;
 use crate::store::{LlmProviderStore, ProjectAiStore};
 use crate::usage::AiUsage;
-pub use host::RepositoryReaders;
+pub use host::{CodeFile, RepositoryReaders, Tree};
 use telemetry::TelemetryReads;
 
 pub use access::{

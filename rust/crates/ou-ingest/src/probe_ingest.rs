@@ -3,7 +3,7 @@
 //! `ProbeSchedulingLimiter`, All 19 `ProbeIngest/*` Route Groups, and
 //! `POST /incoming-email/sendgrid/{secret}`.
 
-use crate::auth::{JobEnqueuer, MemoryJobEnqueuer, REDACTED};
+use crate::auth::{ingestion_disabled_ok_response, JobEnqueuer, MemoryJobEnqueuer, REDACTED};
 use crate::probe_heartbeat::ProbeHeartbeatStores;
 use crate::probe_scheduling::{
     hold_until_answered, while_answering, PROBE_SCHEDULING_BUSY_MESSAGE,
@@ -63,7 +63,7 @@ use ou_security::{
     ClientIpResolver, ComponentKeyKind, GzipBodyError, JsonElementLimit, JsonElementTally,
     RequestBodyLimit, WrongComponentKeyLimit, WrongKeyRefusal,
 };
-use ou_telemetry::auth::IngestionBudgetGate;
+use ou_telemetry::auth::{IngestionBudgetGate, TelemetryIngestionSwitch};
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -389,6 +389,10 @@ pub struct ProbeIngestState {
     pub network_device_poll_fetch_limit: i64,
     /// Each probe's last pending count (`ProbePendingCount`).
     pub pending_counts: PendingCounts,
+    /// Whether telemetry ingestion is switched off (`DISABLE_TELEMETRY_INGESTION`): the flows
+    /// and the syslog a probe forwards are then answered and dropped, as every other telemetry
+    /// route's are (#15347).
+    pub ingestion_switch: Arc<TelemetryIngestionSwitch>,
 }
 
 /// How long a probe waits for its pending count when its last one is kept
@@ -495,6 +499,7 @@ impl ProbeIngestState {
             scheduling_metrics: Arc::new(ProbeSchedulingMetrics::new("oneuptime-app")),
             network_device_poll_fetch_limit: DEFAULT_NETWORK_DEVICE_POLL_FETCH_LIMIT,
             pending_counts: PendingCounts::default(),
+            ingestion_switch: Arc::new(TelemetryIngestionSwitch::new(false)),
         }
         .observing_scheduling_lanes()
     }
@@ -560,6 +565,13 @@ impl ProbeIngestState {
     }
 
     /// Counts the syslog a probe forwards against its projects' ingestion budgets.
+    /// Reads whether telemetry ingestion is switched off from `switch`.
+    #[must_use]
+    pub fn with_ingestion_switch(mut self, switch: Arc<TelemetryIngestionSwitch>) -> Self {
+        self.ingestion_switch = switch;
+        self
+    }
+
     pub fn with_budget_gate(mut self, gate: Arc<dyn IngestionBudgetGate>) -> Self {
         self.budget_gate = Some(gate);
         self
@@ -1117,10 +1129,21 @@ pub fn router(state: ProbeIngestState) -> Router {
         )
         // 8. SnmpTrapReceiver
         .route("/probe/snmp-trap/receiver", post(snmp_trap_receiver))
-        // 9. NetworkFlow
-        .route("/probe/network-flow", post(probe_network_flow))
-        // 10. Syslog
-        .route("/probe/syslog", post(probe_syslog))
+        // 9. NetworkFlow and 10. Syslog: telemetry, dropped while its ingestion is switched off.
+        .route(
+            "/probe/network-flow",
+            post(probe_network_flow).route_layer(axum::middleware::from_fn_with_state(
+                state.ingestion_switch.clone(),
+                answer_while_ingestion_is_switched_off,
+            )),
+        )
+        .route(
+            "/probe/syslog",
+            post(probe_syslog).route_layer(axum::middleware::from_fn_with_state(
+                state.ingestion_switch.clone(),
+                answer_while_ingestion_is_switched_off,
+            )),
+        )
         // 11-15. All 5 collection routers: host, vmware, xcp-ng, storage-array, openstack
         .route("/probe/host/work", post(host_work))
         .route("/probe/host/collection", post(host_collection_ingest))
@@ -1192,6 +1215,20 @@ pub fn router(state: ProbeIngestState) -> Router {
             ingest_metrics_middleware,
         ))
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
+}
+
+/// While telemetry ingestion is switched off, a probe's flows and syslog are answered `200 {}` and
+/// dropped before their batch is read or their probe asked for, and counted as refused
+/// (`TelemetryIngestionDisabled.middleware`, mounted first on both routes).
+async fn answer_while_ingestion_is_switched_off(
+    State(switch): State<Arc<TelemetryIngestionSwitch>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if switch.is_disabled() {
+        return ingestion_disabled_ok_response();
+    }
+    next.run(request).await
 }
 
 /// The probe routes that take in telemetry, counted in the telemetry ingestion metrics as Node

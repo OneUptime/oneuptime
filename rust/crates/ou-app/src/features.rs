@@ -604,6 +604,12 @@ impl Composition {
                     Arc::clone(&valkey),
                 ));
             }
+            // And the writes PostgreSQL refuses it for its full disk, for
+            // OneUptime Health to say on every process (#12766).
+            ou_db_pg::disk_full_writes::install(Arc::clone(&valkey) as Arc<dyn CacheBackend>);
+            // And the inserts ClickHouse refuses it for a reason no retry gets
+            // past, by table and reason (#12765).
+            ou_admin::clickhouse_insert_refusals::install(Arc::clone(&valkey));
             // And its own record, as Node's `ProcessRegistry.start` (#14998): its
             // view every ten seconds, which Health > Processes lists, and how
             // each of its boots ended.
@@ -2870,6 +2876,8 @@ fn mcp(context: &Context<'_>, builder: &mut Builder) {
             Arc::clone(&resolver),
         )));
     backend = backend.with_code_commits(Arc::new(code_commits));
+    // search_code and read_code_file read a repository's files as Code's pages do.
+    backend = backend.with_code_readers(Arc::new(repository_readers(context)));
     // search_docs and read_docs read the docs /docs serves; without them, they say so.
     match McpDocs::from_app_files(&context.files.app()) {
         Some(docs) => backend = backend.with_docs_reader(Arc::new(docs)),
