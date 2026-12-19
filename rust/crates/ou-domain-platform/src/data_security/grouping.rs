@@ -1322,7 +1322,7 @@ mod tests {
 
     #[test]
     fn a_name_pattern_s_group_is_narrowed_from_their_names() -> Result<(), String> {
-        let theirs = vec![
+        let theirs = [
             reader_store("store-1", "acme-exports-01"),
             reader_store("store-2", "acme-exports-02"),
         ];
