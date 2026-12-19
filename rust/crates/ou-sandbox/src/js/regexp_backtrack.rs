@@ -15,6 +15,7 @@
 //! terminates cleanly instead of stalling the sandbox thread.
 
 use crate::error::SandboxError;
+use crate::js::regexp_case;
 use std::collections::HashMap;
 
 /// Maximum backtracking matcher steps per `match_at` attempt (prevents ReDoS hangs).
@@ -130,25 +131,45 @@ fn is_js_whitespace(ch: char) -> bool {
     )
 }
 
-fn chars_equal(a: char, b: char, ignore_case: bool) -> bool {
+/// How characters of another case match: not at all, as JavaScript's `i` flag does without the
+/// `u` flag (`regexp_case`), or with it, as Unicode folds case.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CaseMatching {
+    Exact,
+    JavaScript,
+    Unicode,
+}
+
+impl CaseMatching {
+    const fn of(ignore_case: bool, unicode: bool) -> Self {
+        match (ignore_case, unicode) {
+            (false, _) => Self::Exact,
+            (true, false) => Self::JavaScript,
+            (true, true) => Self::Unicode,
+        }
+    }
+}
+
+fn chars_equal(a: char, b: char, case: CaseMatching) -> bool {
     if a == b {
         return true;
     }
-    if !ignore_case {
-        return false;
+    match case {
+        CaseMatching::Exact => false,
+        CaseMatching::JavaScript => regexp_case::matches(a, b),
+        CaseMatching::Unicode if a.is_ascii() && b.is_ascii() => a.eq_ignore_ascii_case(&b),
+        CaseMatching::Unicode => a.to_lowercase().eq(b.to_lowercase()),
     }
-    if a.is_ascii() && b.is_ascii() {
-        return a.eq_ignore_ascii_case(&b);
-    }
-    a.to_lowercase().eq(b.to_lowercase())
 }
 
-fn class_item_matches(item: &ClassItem, ch: char, ignore_case: bool) -> bool {
+fn class_item_matches(item: &ClassItem, ch: char, case: CaseMatching) -> bool {
     match item {
-        ClassItem::Single(target) => chars_equal(*target, ch, ignore_case),
+        ClassItem::Single(target) => chars_equal(*target, ch, case),
         ClassItem::Range(lo, hi) => {
-            if !ignore_case {
+            if case == CaseMatching::Exact {
                 ch >= *lo && ch <= *hi
+            } else if case == CaseMatching::JavaScript {
+                regexp_case::in_range(ch, *lo, *hi)
             } else if lo.is_ascii() && hi.is_ascii() && ch.is_ascii() {
                 let c = ch.to_ascii_lowercase();
                 let l = lo.to_ascii_lowercase();
@@ -858,6 +879,8 @@ struct Matcher<'a> {
     /// The flags the node being matched is read with: the expression's own, or those of the
     /// modifier group it is in.
     flags: Flags,
+    /// The expression's `u` flag, which decides how case is folded where `i` holds.
+    unicode: bool,
 }
 
 impl<'a> Matcher<'a> {
@@ -871,7 +894,15 @@ impl<'a> Matcher<'a> {
                 multiline: re.multiline,
                 dot_all: re.dot_all,
             },
+            unicode: re.unicode,
         }
+    }
+
+    /// How case is matched where the node being matched is read: as JavaScript folds it, or
+    /// Unicode with the `u` flag, wherever `i` holds - the expression's own, or its modifier
+    /// group's.
+    const fn case_matching(&self) -> CaseMatching {
+        CaseMatching::of(self.flags.ignore_case, self.unicode)
     }
 
     fn byte_offset_of(&self, char_idx: usize) -> usize {
@@ -920,7 +951,7 @@ impl<'a> Matcher<'a> {
             }
             Node::Literal(expected) => {
                 let &(_, ch) = self.chars.get(pos)?;
-                if chars_equal(*expected, ch, self.flags.ignore_case) {
+                if chars_equal(*expected, ch, self.case_matching()) {
                     cont(self, pos + 1, caps)
                 } else {
                     None
@@ -938,7 +969,7 @@ impl<'a> Matcher<'a> {
                 let &(_, ch) = self.chars.get(pos)?;
                 let hit = items
                     .iter()
-                    .any(|it| class_item_matches(it, ch, self.flags.ignore_case));
+                    .any(|it| class_item_matches(it, ch, self.case_matching()));
                 if hit ^ *negated {
                     cont(self, pos + 1, caps)
                 } else {
@@ -1054,7 +1085,7 @@ impl<'a> Matcher<'a> {
                     if !chars_equal(
                         self.chars[cap_start + offset].1,
                         self.chars[pos + offset].1,
-                        self.flags.ignore_case,
+                        self.case_matching(),
                     ) {
                         return None;
                     }

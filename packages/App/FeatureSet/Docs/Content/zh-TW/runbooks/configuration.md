@@ -31,7 +31,7 @@ flowchart TB
 | 步驟類型 | 執行位置 | 方式 |
 | --- | --- | --- |
 | Manual | 人員 | 執行會一直等待，直到有人完成或略過該步驟。 |
-| JavaScript | Runner | 在 `isolated-vm` 沙箱中。 |
+| JavaScript | Runner | 在 Runner 自己的 JavaScript 沙箱中。 |
 | HTTP request | OneUptime Worker | 一次對外 HTTP 呼叫。 |
 | Bash | Runner | `bash -c <script>`。 |
 | SSH | Runner | 用機密 [變數](/docs/runbooks/variables) 登入、在機器上以 bash 執行指令碼的 SSH 連線。 |
@@ -46,7 +46,7 @@ JavaScript、Bash、SSH 和 kubectl 步驟 **絕不在 OneUptime Worker 上執�
 
 1. Runbook 步驟的作者在撰寫步驟時從下拉式清單中選擇一個 Runner。
 2. 步驟執行時，Worker 在 `RunnerJob` 中插入一列，`targetAgentId` 設為該 Runner 的 ID（未選擇 Runner 的步驟則設為專案預設 Runner 的 ID），狀態為 `Pending`。 在沒有預設 Runner 且使用全域 Runner 的專案中，未選擇 Runner 的 JavaScript 步驟會改為取得 `runsOnGlobalRunner`。
-3. 正是這個 Runner（而且只有它）以不可分割的方式認領工作，在本機執行——Bash 和 kubectl 透過 `bash -c <script>`，JavaScript 在 `isolated-vm` 沙箱中，SSH 透過到機器的連線，每種都填入其引用的變數——並傳回結果。 任何全域 Runner 都可以認領帶有 `runsOnGlobalRunner` 的工作。
+3. 正是這個 Runner（而且只有它）以不可分割的方式認領工作，在本機執行——Bash 和 kubectl 透過 `bash -c <script>`，JavaScript 在其自己的 JavaScript 沙箱中，SSH 透過到機器的連線，每種都填入其引用的變數——並傳回結果。 任何全域 Runner 都可以認領帶有 `runsOnGlobalRunner` 的工作。
 4. Worker 以該結果繼續執行 Runbook。
 
 不再有 `RUNBOOK_BASH_ENABLED` 環境旗標。這些步驟在某個部署中能否運作，完全取決於專案中是否有已連線且開啟了 **執行運行手冊** 的 Runner。 JavaScript 步驟也可以在全域 Runner 上執行。
@@ -95,7 +95,7 @@ Runbook 變數不在 `RunbookAdmin` 的範圍內，該角色只讀取變數，�
 
 ## 強化說明
 
-- **JavaScript、Bash、SSH 和 kubectl** 在您掌控的 Runner 主機上執行，而不是在 OneUptime Worker 上。JavaScript 在獨立的 `isolated-vm` 隔離環境中執行，擁有 128 MB 記憶體，無法存取 Runner 的檔案系統或處理程序；它可以用 `axios` 發出 HTTP 請求，但發往私人網路、回送和鏈路本機位址的請求會被拒絕。Bash 以 `bash -c` 執行，其逾時在 Runner 上強制執行。 未選擇 Runner 的 JavaScript 步驟會在專案預設 Runner 上執行；如果沒有設定，則在全域 Runner 上執行。
+- **JavaScript、Bash、SSH 和 kubectl** 在您掌控的 Runner 主機上執行，而不是在 OneUptime Worker 上。JavaScript 在 Runner 自己的 JavaScript 沙箱中執行，這是一個獨立的直譯器，擁有 128 MB 記憶體，無法存取 Runner 的檔案系統或處理程序；它可以用 `axios` 發出 HTTP 請求，但發往私人網路、回送和鏈路本機位址的請求會被拒絕。Bash 以 `bash -c` 執行，其逾時在 Runner 上強制執行。 未選擇 Runner 的 JavaScript 步驟會在專案預設 Runner 上執行；如果沒有設定，則在全域 Runner 上執行。
 - **SSH 步驟** 只有在機器出示步驟填寫的某把主機金鑰時才會登入。未填寫主機金鑰的步驟接受任何金鑰，並在輸出中註明機器出示的金鑰，以便填寫到步驟中。
 - **HTTP 步驟** 使用寬鬆的狀態驗證，因此 4xx 或 5xx 回應會被記錄為失敗的步驟，而不是作為例外擲回，記錄的輸出也會反映上游實際傳回的內容。不會追蹤重新導向。Worker 絕不呼叫回送或鏈路本機位址，例如雲端中繼資料端點；在 OneUptime Cloud 上，它也會拒絕私人網路位址，自行託管的 OneUptime 則在設定 `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=true` 時拒絕。
 - **AI 步驟** 永遠看不到事件的私人備註，也看不到 Slack 和 Microsoft Teams 的訊息；前面步驟的輸出會被掃描是否含有機密資訊，並在到達模型之前被遮蔽。內嵌圖片和很長的編碼資料不會進入提示詞。請參閱 [AI](/docs/runbooks/authoring#ai)。

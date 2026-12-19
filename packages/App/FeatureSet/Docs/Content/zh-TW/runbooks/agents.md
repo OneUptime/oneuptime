@@ -36,7 +36,7 @@ flowchart TB
 3. Runner 每 5 秒向 OneUptime 要求一次工作，每 60 秒回報一次自己仍在運作。
 4. 撰寫 JavaScript、Bash、SSH 或 kubectl 步驟時，您從步驟 **更多欄位** 中的下拉式清單選擇 Runner。步驟會繫結到該 Runner。 未選擇 Runner 的步驟會在您設定的專案預設 Runner 上執行；如果沒有設定，JavaScript 步驟會在 **全域 Runner** 上執行。
 5. 步驟執行時，Worker 會把一項 `targetAgentId` 設為該 Runner 的工作放入佇列。只有該 Runner 能認領它。
-6. Runner 在本機執行該工作（Bash 和 kubectl 使用 `bash -c <script>`，JavaScript 使用 `isolated-vm` 沙箱，SSH 使用在機器上以 bash 執行指令碼的 SSH 連線），記錄結果，隱藏其中步驟的機密，然後回傳。Worker 用該結果繼續執行 Runbook。
+6. Runner 在本機執行該工作（Bash 和 kubectl 使用 `bash -c <script>`，JavaScript 使用 Runner 自己的 JavaScript 沙箱，SSH 使用在機器上以 bash 執行指令碼的 SSH 連線），記錄結果，隱藏其中步驟的機密，然後回傳。Worker 用該結果繼續執行 Runbook。
 
 Runner 只需要連到您 OneUptime 執行個體的 **對外 HTTPS** 。它不接受任何連入連線。
 
@@ -66,7 +66,7 @@ Runner 只保存自己的 ID 和金鑰。其餘一切都隨它認領的工作一
 
 全域 Runner 會執行許多專案的步驟，因此每個步驟都與其他所有步驟彼此隔離：
 
-- 每個步驟都在自己的 `isolated-vm` 沙箱中執行，這個沙箱為該步驟建立，並在步驟結束後丟棄：沒有檔案、沒有處理程序、沒有環境變數，也不會從一個步驟保留任何東西到下一個步驟。沙箱本身在只為該步驟啟動的獨立處理程序中執行，並以獨立的使用者身分執行：該處理程序不持有 Runner 的金鑰、設定或檔案，並隨步驟一同結束。 此外，步驟的行程沒有自己的網路——它無法開啟任何通訊端——所以即使程式碼逃出了沙箱，它自己也觸達不到任何東西，既不是你的叢集，也不是你的 Docker Compose 網路、Kubernetes API 或雲端中繼資料端點；由 Runner 經過同樣的檢查代它發出步驟的 HTTP 請求。這在 Docker Compose 和 Kubernetes 上都成立，包括 OpenShift 的受限安全情境，而且無需任何額外的 capability。
+- 每個步驟都在自己的 JavaScript 沙箱中執行，這個沙箱為該步驟建立，並在步驟結束後丟棄：沒有檔案、沒有處理程序、沒有環境變數，也不會從一個步驟保留任何東西到下一個步驟。沙箱本身在只為該步驟啟動的獨立處理程序中執行，並以獨立的使用者身分執行：該處理程序不持有 Runner 的金鑰、設定或檔案，並隨步驟一同結束。 此外，步驟的行程沒有自己的網路——它無法開啟任何通訊端——所以即使程式碼逃出了沙箱，它自己也觸達不到任何東西，既不是你的叢集，也不是你的 Docker Compose 網路、Kubernetes API 或雲端中繼資料端點；由 Runner 經過同樣的檢查代它發出步驟的 HTTP 請求。這在 Docker Compose 和 Kubernetes 上都成立，包括 OpenShift 的受限安全情境，而且無需任何額外的 capability。
 - 它的 HTTP 請求只能到達公用網際網路位址，絕不會到達私人、回送或鏈路本機位址或雲端中繼資料端點，因此全域 Runner 永遠無法存取您的網路。
 - 只有當機密變數的 **全域 Runner 可以使用** 開關開啟時，它才會收到該變數，而且只用於該變數所屬專案的步驟。
 - 一個專案在全域 Runner 上同時最多執行三個步驟，因此沒有專案能獨占它們。
@@ -181,7 +181,7 @@ docker rm -f oneuptime-runner
 點選 **儲存步驟** 。執行到達該步驟時，Worker 會為該 Runner 的 ID 放入一項工作，只有該 Runner 能認領它。 選擇 **全域 Runner** 的步驟會等待任何一個空閒的全域 Runner。
 :::
 
-Bash 以 `bash -c` 執行。JavaScript 在 Runner 上的 `isolated-vm` 沙箱中執行，無法存取檔案系統或處理程序；它可以用 `axios` 呼叫公開的 HTTP API，但無法呼叫私人網路上的位址。SSH 和 kubectl 步驟使用機密 [Runbook 變數](/docs/runbooks/variables) 登入，該變數必須在 **可以使用它的 Runner** 中列出步驟的 Runner。
+Bash 以 `bash -c` 執行。JavaScript 在 Runner 自己的 JavaScript 沙箱中執行，無法存取檔案系統或處理程序；它可以用 `axios` 呼叫公開的 HTTP API，但無法呼叫私人網路上的位址。SSH 和 kubectl 步驟使用機密 [Runbook 變數](/docs/runbooks/variables) 登入，該變數必須在 **可以使用它的 Runner** 中列出步驟的 Runner。
 
 需要多個 Runner？分別建立，並為每個步驟指定合適的 Runner。若要備援，可以再執行一個 Runner 並把步驟分配給兩者，或者準備一個步驟指向另一個 Runner 的備用 Runbook。
 

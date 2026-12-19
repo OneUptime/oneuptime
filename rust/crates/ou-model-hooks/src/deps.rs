@@ -14,6 +14,7 @@ use ou_db_pg::{AccessChangeRelay, PermissionRefreshRelay};
 use sqlx::PgPool;
 
 use crate::js;
+use crate::subscriber_messages::StatusPageSubscriberMessagesRelay;
 use ou_db_pg::private_user_invitations::PrivateUserInvitationsRelay;
 
 /// The cache a hook keeps what it shares with the other servers in: the app's Valkey
@@ -62,6 +63,9 @@ pub struct ModelHookDeps {
     /// What counts and sends the invitation a new private user of a status page, a dashboard
     /// or a form is emailed: the app fills it once it has its mail service.
     pub private_user_invitations: PrivateUserInvitationsRelay,
+    /// What sends a status page subscriber created through the API its confirmation or its
+    /// welcome (`onCreateSuccess`): the app fills it once it has the status page domain.
+    pub status_page_subscriber_messages: StatusPageSubscriberMessagesRelay,
 }
 
 impl fmt::Debug for ModelHookDeps {
@@ -159,6 +163,15 @@ impl ModelHookDeps {
         invitations: PrivateUserInvitationsRelay,
     ) -> Self {
         self.private_user_invitations = invitations;
+        self
+    }
+
+    /// The same, a new status page subscriber's own messages sent through `messages`.
+    pub fn with_status_page_subscriber_messages(
+        mut self,
+        messages: StatusPageSubscriberMessagesRelay,
+    ) -> Self {
+        self.status_page_subscriber_messages = messages;
         self
     }
 }

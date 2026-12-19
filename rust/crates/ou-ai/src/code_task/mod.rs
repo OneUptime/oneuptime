@@ -14,6 +14,9 @@
 //!   has Code switched off, and while AI cannot work in the repository ([`gate`]: the plan,
 //!   permission, the AI switch, the connection, the LLM provider, the daily limits and a
 //!   Runner online).
+//! - `POST /code-task/review-pull-request/:repositoryId` and `/review-again/:taskId`: a pull
+//!   request reviewed against production now, by its number or again
+//!   ([`crate::production_review::ask`]).
 //! - `POST /code-fix-run/get/:runId` and `/logs/:runId`: a run, its events and LLM calls.
 //! - `GET /ai-agent-task-pull-request/outcome-stats`: how AI's pull requests fared; and
 //!   `POST /ai-agent-task-pull-request/revert-pull-request` and `/retry-regressed-fix`: a merged
@@ -99,6 +102,7 @@ use crate::code_fix::exception_fix::ExceptionFixes;
 use crate::code_fix::live::CodeTaskLive;
 use crate::code_fix::pull_request_opener::CodeHosts;
 use crate::code_webhooks::ProductNameSource;
+use crate::production_review::ask::ProductionReviewAsk;
 use crate::store::{LlmProviderStore, ProjectAiStore};
 use crate::usage::AiUsage;
 pub use host::{CodeFile, RepositoryReaders, Tree};
@@ -190,6 +194,8 @@ pub struct CodeTaskApiState {
     /// Where an exception's occurrences are read: a regressed fix's second round is told those
     /// since its deploy.
     clickhouse: Option<ClickHouseClient>,
+    /// Where a person asks for a pull request's production review, by its number or again.
+    production_reviews: Option<ProductionReviewAsk>,
     /// What posts to an incident's or alert's Slack, Microsoft Teams and Mattermost channels: a
     /// pull request asked for from a fix of one is said there, as on its feed.
     messaging: Arc<dyn WorkspaceMessaging>,
@@ -228,6 +234,7 @@ impl CodeTaskApiState {
             telemetry: None,
             exception_fixes: None,
             clickhouse: None,
+            production_reviews: None,
             messaging: Arc::new(NotPortedWorkspaceMessaging),
             product_name: None,
         }
@@ -281,6 +288,14 @@ impl CodeTaskApiState {
         }
         .filter(|name| !name.trim().is_empty())
         .unwrap_or_else(|| crate::auto_remediation::DEFAULT_PRODUCT_NAME.to_string())
+    }
+
+    /// Asks for pull requests' production reviews with `reviews`: one by its number, or one
+    /// reviewed again. Without it, both are refused, saying this server does not review pull
+    /// requests.
+    pub fn with_production_reviews(mut self, reviews: ProductionReviewAsk) -> Self {
+        self.production_reviews = Some(reviews);
+        self
     }
 
     /// Reads GitHub's repositories - their branches and files - through the GitHub App `app`.
@@ -347,6 +362,11 @@ impl CodeTaskApiState {
     /// Where exceptions' occurrences are read, when this server reads them here.
     pub(crate) fn clickhouse(&self) -> Option<&ClickHouseClient> {
         self.clickhouse.as_ref()
+    }
+
+    /// Where pull requests' production reviews are asked for, when this server reviews them.
+    pub(crate) fn production_reviews(&self) -> Option<&ProductionReviewAsk> {
+        self.production_reviews.as_ref()
     }
 
     /// The Dashboard's address a task's links start with, when it is known.
