@@ -40,7 +40,7 @@ flowchart TB
 
 ## 原生 SMPP v3.4
 
-使用 OneUptime 的純 Node SMPP v3.4 收發器用戶端，直接連線至內部企業 SMSC、私有 LTE/5G 核心網或電信業者 MPLS 繫結：
+使用 OneUptime 的 SMPP v3.4 收發器用戶端，直接連線至內部企業 SMSC、私有 LTE/5G 核心網或電信業者 MPLS 繫結：
 
 - 支援 TCP（預設連接埠 `2775`）與 TLS（預設連接埠 `2776`），並支援自訂內部 CA PEM 驗證。
 - 自動協商 GSM-7 與 UCS-2 Unicode 編碼，並將長警示分割為多段 UDH 串接簡訊。
@@ -57,7 +57,7 @@ flowchart TB
 
 ## 離線 SIP 語音閘道
 
-獨立的 **SIP 語音閘道**（`packages/SipVoiceGateway`）可將任何內部部署 SIP PBX（Wazo Platform、Asterisk、FreePBX、Cisco CUCM、Avaya Aura、3CX、FreeSWITCH、Kamailio）轉變為完全互動式的 OneUptime 語音供應商，不需任何雲端 TTS 或 CPaaS 呼叫：
+獨立的 **SIP 語音閘道**（`rust/crates/ou-sip-gateway`）可將任何內部部署 SIP PBX（Wazo Platform、Asterisk、FreePBX、Cisco CUCM、Avaya Aura、3CX、FreeSWITCH、Kamailio）轉變為完全互動式的 OneUptime 語音供應商，不需任何雲端 TTS 或 CPaaS 呼叫：
 
 - **訊號傳輸：** 基於 UDP、TCP 或 TLS 的 RFC 3261 SIP，支援 RFC 2617 MD5 與 RFC 7616 SHA-256 Digest 驗證。
 - **媒體：** RFC 3550 8 kHz G.711 PCMU（`PT 0`）與 PCMA（`PT 8`）RTP 串流。

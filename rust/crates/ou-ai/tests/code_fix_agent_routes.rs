@@ -402,10 +402,32 @@ async fn code_fix_routes_enforce_runner_auth_run_ownership_and_global_runner_res
         .await?;
 
     store.bind_project_github_installation(&project_id, "4242");
+    // What OneUptime remembers of the repository: a lesson about the file the stack trace names.
+    let lessons =
+        ou_ai::code_fix::lessons::store::LessonStore::new(Arc::new(LocalCacheBackend::new(64)));
+    lessons
+        .record(
+            &project_id,
+            &repo_id,
+            &[ou_ai::code_fix::lessons::model::LessonCandidate {
+                source: ou_ai::code_fix::lessons::model::LessonSource::ReviewComment,
+                category: ou_ai::code_fix::lessons::model::LessonCategory::ErrorHandling,
+                summary: "Check the cart before reading its customer".to_string(),
+                guidance: "checkout.ts reads cart.customer before the cart is loaded.".to_string(),
+                file_patterns: vec!["checkout.ts".to_string()],
+                pull_request_number: Some(12),
+                pull_request_url: None,
+                confidence: Some(0.8),
+                human_confirmed: true,
+            }],
+            chrono::Utc::now(),
+        )
+        .await;
     let github = MockGitHub::default();
     let state = Arc::new(
         AiState::with_pipeline_store(default_provider(), billing, llm.clone(), store.clone())
-            .with_github_app(Arc::new(github.serve().await?)),
+            .with_github_app(Arc::new(github.serve().await?))
+            .with_lesson_store(lessons),
     );
     let app = build_app_pipelines_router(state);
 
@@ -558,6 +580,16 @@ async fn code_fix_routes_enforce_runner_auth_run_ownership_and_global_runner_res
     .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(body["repositories"][0]["id"], json!(repo_id));
+    // The exception's fix is told what OneUptime remembers of the repository, for the file its
+    // stack trace names (Node's `exceptionMemoryBrief`).
+    let memory = body["repositories"][0]["memoryBrief"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(memory.starts_with("### Repository lessons\n"), "{body}");
+    assert!(
+        memory.contains("\"Check the cart before reading its customer\""),
+        "{memory}"
+    );
     // Global Runner MUST NEVER receive setupCommand / buildCommand / testCommand!
     assert_eq!(body["repositories"][0]["setupCommand"], Value::Null);
     assert_eq!(body["repositories"][0]["buildCommand"], Value::Null);

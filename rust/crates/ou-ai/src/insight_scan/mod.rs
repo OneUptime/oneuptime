@@ -9,8 +9,8 @@
 //! ([`crate::insight_triage`]). Nothing runs while the server has AI Insights switched off.
 //!
 //! The detectors that run here are [`PORTED_INSIGHT_TYPES`]: AI Insights' new and rising
-//! exceptions, trace latency regressions ([`latency`]), error log spikes, and its metric and
-//! data drift (each one look a day, [`metric_drift`], [`data_drift`]); the Exceptions lane's
+//! exceptions, trace latency regressions ([`latency`]), error log spikes, regressions right
+//! after a deploy ([`deploys`]), and its metric and data drift (each one look a day, [`metric_drift`], [`data_drift`]); the Exceptions lane's
 //! missing stack traces, the Profiles
 //! lane's slow code, the Traces lane's failing, slow and untraced operations (one look at the
 //! project's traces an hour, shared by the lane's three detectors, [`lane_look`]), the Logs
@@ -23,6 +23,7 @@
 //! findings into one episode and the detector tuning learnt from verdicts.
 
 pub mod data_drift;
+pub mod deploys;
 pub mod error_logs;
 pub mod exception_text;
 pub mod exceptions;
@@ -78,6 +79,8 @@ pub const LOG_MISSING_LOGGING: &str = "LogMissingLogging";
 pub const LOG_NOISY_PATTERN: &str = "LogNoisyPattern";
 /// `AIInsightType.TraceLatencyRegression`.
 pub const TRACE_LATENCY_REGRESSION: &str = "TraceLatencyRegression";
+/// `AIInsightType.DeployRegression`.
+pub const DEPLOY_REGRESSION: &str = "DeployRegression";
 /// `AIInsightType.MetricDrift`.
 pub const METRIC_DRIFT: &str = "MetricDrift";
 /// `AIInsightType.DataDrift`.
@@ -92,11 +95,12 @@ pub const METRIC_MISSING_METRICS: &str = "MetricMissingMetrics";
 pub const METRIC_MISSING_REQUEST_METRICS: &str = "MetricMissingRequestMetrics";
 
 /// The insight types whose detectors run on this server.
-pub const PORTED_INSIGHT_TYPES: [&str; 18] = [
+pub const PORTED_INSIGHT_TYPES: [&str; 19] = [
     NEW_EXCEPTION,
     EXCEPTION_SPIKE,
     TRACE_LATENCY_REGRESSION,
     ERROR_LOG_SPIKE,
+    DEPLOY_REGRESSION,
     METRIC_DRIFT,
     DATA_DRIFT,
     EXCEPTION_MISSING_STACK_TRACE,
@@ -116,8 +120,7 @@ pub const PORTED_INSIGHT_TYPES: [&str; 18] = [
 /// Node's detectors that do not run on this server, by the insight type each files: AI
 /// Insights' own (`Detectors/Index.ts` `getAllDetectors`) and the telemetry lanes'
 /// (`getTelemetryAiDetectors`).
-pub const NOT_PORTED_INSIGHT_TYPES: [&str; 8] = [
-    "DeployRegression",
+pub const NOT_PORTED_INSIGHT_TYPES: [&str; 7] = [
     "LlmBadAnswerSpike",
     "LlmToolLoop",
     "LlmCostRegression",
@@ -176,6 +179,9 @@ pub struct DetectorContext<'a> {
     /// The Profiler's reads, as OneUptime: the detectors that read profiles find nothing
     /// without them.
     pub telemetry: Option<&'a (dyn crate::code_task::telemetry::TelemetryReads + 'static)>,
+    /// The scan's cache, for what a detector keeps between scans (a change already checked);
+    /// without one, a detector reads it all again.
+    pub cache: Option<&'a (dyn ou_cache::AtomicCacheBackend + 'static)>,
 }
 
 /// The reads are a service, not data: only what the scan is about is printed.

@@ -1,5 +1,5 @@
 {{- /*
-Standalone offline SIP Voice Gateway (packages/SipVoiceGateway) for air-gapped
+Standalone offline SIP Voice Gateway (rust/crates/ou-sip-gateway) for air-gapped
 on-call phone alerts over a local SIP PBX (UDP/TCP/TLS) with offline Piper ONNX
 or eSpeak-NG TTS. Off by default (sipVoiceGateway.enabled: false).
 */}}

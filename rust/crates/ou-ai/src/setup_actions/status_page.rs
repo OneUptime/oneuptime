@@ -10,13 +10,14 @@ use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 use super::monitor_records::{parse_website_address, RecordWords};
+use super::plan_limits::{read_status_page_plan_refusal, status_page_plan_refused};
 use super::reads::{read_as_person, read_setup_records_language, row_id, LIMIT_PER_PROJECT};
 use super::slo::read_names;
 use super::website::{find_monitor_checking_address, SET_UP_WEBSITE_MONITORING};
 use super::words::{json_text, list, CardWords, Sentence};
 use super::{
     arg_string, create_permissions, ActionFailure, ActionResult, PlannedCall, Prepared,
-    SetupAction, SetupActionContext, SetupRefusal,
+    SetupAction, SetupActionContext, SetupRefusal, ToolRefusal,
 };
 
 /// The tool's name (`PUBLISH_STATUS_PAGE_TOOL_NAME`).
@@ -475,6 +476,14 @@ impl SetupAction for PublishStatusPage {
             return Some(SetupRefusal::told(
                 "Nothing proposed: a status page's name needs at least two characters. Ask the person what to call it.",
             ));
+        }
+        // The project's plan, asked before the card (#7250): on OneUptime Cloud's Free plan a
+        // project has its few status pages, and an unpaid subscription adds none.
+        if let Ok(Some(refusal)) = read_status_page_plan_refusal(ctx).await {
+            return Some(SetupRefusal {
+                told_model: status_page_plan_refused(&refusal),
+                refusal: Some(ToolRefusal::Plan),
+            });
         }
         // Unreadable now: running it says why.
         match read_monitors_to_show(ctx, &read_names(args, "monitors")).await {
