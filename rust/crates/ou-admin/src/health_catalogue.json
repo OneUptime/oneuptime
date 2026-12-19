@@ -1557,6 +1557,12 @@
       "docker-compose-quickstart": "Check that the global-runner service is running, and read its log for the reason: docker compose -f compose.quickstart.yml logs global-runner. To run without it, set GLOBAL_RUNNER_REPLICAS=0 in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d.",
       "kubernetes": "Check that the globalRunner deployment is running, and read its log for the reason. To run without it, set globalRunner.enabled to false in your Helm values, then run helm upgrade."
     },
+    "clickhouseAuthenticationFix": {
+      "both": "ClickHouse no longer takes OneUptime's user name and password. Set CLICKHOUSE_USER and CLICKHOUSE_PASSWORD in config.env, or the ClickHouse user and password in the Helm values, to the ones ClickHouse has, and restart OneUptime.",
+      "docker-compose": "ClickHouse no longer takes OneUptime's user name and password. Set CLICKHOUSE_USER and CLICKHOUSE_PASSWORD in config.env to the ones ClickHouse has, and run npm start.",
+      "docker-compose-quickstart": "ClickHouse no longer takes OneUptime's user name and password. Set CLICKHOUSE_USER and CLICKHOUSE_PASSWORD in .env beside compose.quickstart.yml to the ones ClickHouse has, then run docker compose -f compose.quickstart.yml up -d and docker compose -f compose.quickstart.yml restart, so every service reads them.",
+      "kubernetes": "ClickHouse no longer takes OneUptime's user name and password. Set the ClickHouse user and password in the Helm values to the ones ClickHouse has, and run helm upgrade."
+    },
     "clickhouseSchemaErrorFix": {
       "both": "Fix what the error names, such as a ClickHouse host that is down or out of disk, then run the sync again: on Kubernetes, run helm upgrade, whose migrate Job syncs the schema; on Docker Compose, restart OneUptime.",
       "docker-compose-quickstart": "Fix what the error names, such as a ClickHouse host that is down or out of disk, then run the sync again: restart OneUptime with docker compose -f compose.quickstart.yml restart app."
@@ -2090,6 +2096,43 @@
     "everything": "Everything",
     "incident-response": "Incident response",
     "monitoring-and-status-pages": "Monitoring and status pages"
+  },
+  "clickhouseTableTitles": {
+    "AuditLogV2": "Audit Log",
+    "ChangeEventV1": "Change Event",
+    "CloudCostV1": "Cloud Cost",
+    "ExceptionItemV3": "Exception Instance",
+    "KubernetesCostAllocationV1": "Kubernetes Cost Allocation",
+    "LogCountBaseline": "Log Count Baseline",
+    "LogItemV3": "Log",
+    "MetricBaselineHourly": "Metric Baseline Hourly",
+    "MetricItemAggMV1m": "Metric Item Agg MV1m",
+    "MetricItemAggMV1mByContainer": "Metric Item Agg MV1m By Container",
+    "MetricItemAggMV1mByHostV2": "Metric Item Agg MV1m By Host V2",
+    "MetricItemAggMV1mByK8sCluster": "Metric Item Agg MV1m By K8s Cluster",
+    "MetricItemAggMV1mByService": "Metric Item Agg MV1m By Service",
+    "MetricItemV3": "Metric",
+    "MonitorLogV4": "Monitor Log",
+    "MutableMetricItem": "Mutable Metric",
+    "NetworkFlowV1": "Network Flow",
+    "NetworkTrafficUsageV1": "Network Traffic Usage",
+    "ProfileItemV3": "Profile",
+    "ProfileSampleItemV3": "Profile Sample",
+    "ProfileStackV1": "Profile Stack",
+    "RumProductAnalyticsEventV1": "Rum Product Analytics Event",
+    "RumProductAnalyticsSessionV1": "Rum Product Analytics Session",
+    "RumProductAnalyticsUserV1": "Rum Product Analytics User",
+    "RumSessionChunkV1": "Rum Session Chunk",
+    "RumSessionV1": "Rum Session",
+    "ScrubRuleValueCountV1": "Scrub Rule Value Count",
+    "SecurityAddressVaultV1": "Security Address Vault",
+    "SecurityEventItemV1": "Security Event",
+    "SecurityEventLateArrivalV1": "Security Event Late Arrival",
+    "SecurityUserVaultV1": "Security User Vault",
+    "SloHistory": "Slo History",
+    "SpanCountBaseline": "Span Count Baseline",
+    "SpanItemV3": "Span",
+    "ThreatIntelIndicatorItemV1": "Threat Intel Indicator"
   },
   "datastoreVersions": [
     {
