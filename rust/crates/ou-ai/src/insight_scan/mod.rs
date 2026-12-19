@@ -11,17 +11,18 @@
 //! The detectors that run here are [`PORTED_INSIGHT_TYPES`]: AI Insights' new and rising
 //! exceptions, trace latency regressions ([`latency`]), error log spikes, regressions right after a
 //! deploy ([`deploys`]), the AI calls' bad answers, tool loops and cost regressions
-//! ([`llm_bad_answers`], [`llm_tool_loops`], [`llm_costs`]), and its metric and data drift (each
-//! one look a day, [`metric_drift`], [`data_drift`]); the Exceptions lane's missing stack traces,
-//! the Profiles lane's slow code, the Traces lane's failing, slow and untraced operations (one look
-//! at the project's traces an hour, shared by the lane's three detectors, [`lane_look`]), the Logs
-//! lane's error, missing and noisy logs (one look at its logs an hour, [`logs`]) and the Metrics
-//! lane's high-cardinality metrics, histogram buckets that do not fit, and missing metrics and
-//! request metrics (one look at its metrics an hour, [`metrics`]). Every other detector of Node's
-//! ([`NOT_PORTED_INSIGHT_TYPES`]) does not run on this server, and the AI Insights and telemetry AI
-//! settings pages say so. Neither does what Node did with a new finding after filing it: its fix
-//! pull request, the priority ranking before the cap, the correlation of findings into one episode
-//! and the detector tuning learnt from verdicts.
+//! ([`llm_bad_answers`], [`llm_tool_loops`], [`llm_costs`]), spikes of user frustration and Core
+//! Web Vitals regressions in web and mobile apps ([`rum_frustration`], [`rum_web_vitals`]), and its
+//! metric and data drift (each one look a day, [`metric_drift`], [`data_drift`]); the Exceptions
+//! lane's missing stack traces, the Profiles lane's slow code, the Traces lane's failing, slow and
+//! untraced operations (one look at the project's traces an hour, shared by the lane's three
+//! detectors, [`lane_look`]), the Logs lane's error, missing and noisy logs (one look at its logs
+//! an hour, [`logs`]) and the Metrics lane's high-cardinality metrics, histogram buckets that do
+//! not fit, and missing metrics and request metrics (one look at its metrics an hour, [`metrics`]).
+//! Every other detector of Node's ([`NOT_PORTED_INSIGHT_TYPES`]) does not run on this server, and
+//! the AI Insights and telemetry AI settings pages say so. Neither does what Node did with a new
+//! finding after filing it: its fix pull request, the priority ranking before the cap, the
+//! correlation of findings into one episode and the detector tuning learnt from verdicts.
 
 pub mod data_drift;
 pub mod deploys;
@@ -42,6 +43,9 @@ pub mod metric_drift;
 pub mod metric_insight;
 pub mod metrics;
 pub mod profiles;
+pub mod rum_frustration;
+pub mod rum_ux;
+pub mod rum_web_vitals;
 pub mod scanner;
 pub mod stack_traces;
 pub mod store;
@@ -96,6 +100,10 @@ pub const LLM_COST_REGRESSION: &str = "LlmCostRegression";
 pub const METRIC_DRIFT: &str = "MetricDrift";
 /// `AIInsightType.DataDrift`.
 pub const DATA_DRIFT: &str = "DataDrift";
+/// `AIInsightType.RumFrustrationSpike`.
+pub const RUM_FRUSTRATION_SPIKE: &str = "RumFrustrationSpike";
+/// `AIInsightType.RumWebVitalsRegression`.
+pub const RUM_WEB_VITALS_REGRESSION: &str = "RumWebVitalsRegression";
 /// `AIInsightType.MetricHighCardinality`.
 pub const METRIC_HIGH_CARDINALITY: &str = "MetricHighCardinality";
 /// `AIInsightType.MetricHistogramBuckets`.
@@ -106,7 +114,7 @@ pub const METRIC_MISSING_METRICS: &str = "MetricMissingMetrics";
 pub const METRIC_MISSING_REQUEST_METRICS: &str = "MetricMissingRequestMetrics";
 
 /// The insight types whose detectors run on this server.
-pub const PORTED_INSIGHT_TYPES: [&str; 22] = [
+pub const PORTED_INSIGHT_TYPES: [&str; 24] = [
     NEW_EXCEPTION,
     EXCEPTION_SPIKE,
     TRACE_LATENCY_REGRESSION,
@@ -115,6 +123,8 @@ pub const PORTED_INSIGHT_TYPES: [&str; 22] = [
     LLM_BAD_ANSWER_SPIKE,
     LLM_TOOL_LOOP,
     LLM_COST_REGRESSION,
+    RUM_FRUSTRATION_SPIKE,
+    RUM_WEB_VITALS_REGRESSION,
     METRIC_DRIFT,
     DATA_DRIFT,
     EXCEPTION_MISSING_STACK_TRACE,
@@ -134,9 +144,7 @@ pub const PORTED_INSIGHT_TYPES: [&str; 22] = [
 /// Node's detectors that do not run on this server, by the insight type each files: AI
 /// Insights' own (`Detectors/Index.ts` `getAllDetectors`) and the telemetry lanes'
 /// (`getTelemetryAiDetectors`).
-pub const NOT_PORTED_INSIGHT_TYPES: [&str; 4] = [
-    "RumFrustrationSpike",
-    "RumWebVitalsRegression",
+pub const NOT_PORTED_INSIGHT_TYPES: [&str; 2] = [
     "ProductFunnelDrop",
     "FeatureFlagRegression",
 ];

@@ -9,8 +9,10 @@
 //! ([`planner`]): for a store's "Nobody owns this sensitive store" issue, as the engine's Judge
 //! work, and once a day for the stores that are new ([`run`]). Where three or more stores' owners
 //! rest on the same fact, the owner rule that says so is proposed too ([`rule_groups`],
-//! [`rules`]). [`proposal`] holds what all of them say.
+//! [`rules`]). [`proposal`] holds what all of them say. Approving a proposal adds its owners, or
+//! makes its rule, as the person who approved ([`actions`], [`writes`]).
 
+pub mod actions;
 pub mod answer;
 pub mod evidence;
 pub mod planner;
@@ -20,3 +22,4 @@ pub mod reader;
 pub mod rule_groups;
 pub mod rules;
 pub mod run;
+pub mod writes;

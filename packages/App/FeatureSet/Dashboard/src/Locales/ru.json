@@ -70253,7 +70253,7 @@
   "Read every 15 minutes. Each answer arrives as an AI call of the person who asked, in Conversations.": "Считывается каждые 15 минут. Каждый ответ поступает как вызов ИИ от человека, который задал вопрос, в разделе «Разговоры».",
   "Read every 15 minutes, Cursor every hour. Usage and cost arrive in Usage, under Provider accounts, and a budget can count them.": "Считывается каждые 15 минут, Cursor — каждый час. Использование и стоимость появляются в разделе «Использование», во вкладке «Аккаунты провайдеров», и их может учитывать бюджет.",
   "What your people ask the AI tools your company pays for, as conversations by person. Only Project Owners and Project Admins can read them, unless you choose otherwise.": "Что ваши сотрудники спрашивают у ИИ-инструментов, за которые платит ваша компания, в виде разговоров по людям. Читать их могут только Владельцы проекта и Администраторы проекта, если вы не выберете иное.",
-  "This server does not yet look for regressions behind a feature flag, in Real User Monitoring or in funnels.": "Этот сервер пока не ищет регрессии за флагом функции, в мониторинге реальных пользователей и в воронках.",
+  "This server does not look yet for product funnel drops or feature flag regressions.": "Этот сервер пока не ищет провалы в воронках продукта и регрессии из-за флагов функций.",
   "Blocked Email Domains": "Заблокированные почтовые домены",
   "What each account used and what it cost, by day, model, project, key and person. A key and a click, no code. Usage arrives in Usage, under Provider accounts.": "Что использовал каждый аккаунт и сколько это стоило, по дням, моделям, проектам, ключам и людям. Ключ и клик, без кода. Использование появляется в разделе «Использование», во вкладке «Аккаунты провайдеров»."
 }

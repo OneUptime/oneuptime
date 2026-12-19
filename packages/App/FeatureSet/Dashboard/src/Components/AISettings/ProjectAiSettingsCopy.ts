@@ -748,12 +748,12 @@ export const AI_INSIGHTS_SWITCHES: Array<
     ),
     /*
      * What the server's scan does not look for yet (#14466): of Node's
-     * detectors, the feature flag, RUM and funnel regressions do not run
-     * (ou-ai's insight_scan, NOT_PORTED_INSIGHT_TYPES). A note is a switch
+     * detectors, the funnel and feature flag regressions do not run (ou-ai's
+     * insight_scan, NOT_PORTED_INSIGHT_TYPES). A note is a switch
      * description: at most 150 characters (ShortDescriptionsGuard).
      */
     note: translationKey(
-      "This server does not yet look for regressions behind a feature flag, in Real User Monitoring or in funnels.",
+      "This server does not look yet for product funnel drops or feature flag regressions.",
     ),
   },
   {
