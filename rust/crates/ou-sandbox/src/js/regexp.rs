@@ -466,7 +466,10 @@ fn needs_backtrack_engine(pattern: &str, multiline: bool) -> bool {
         }
         if b == b'(' && i + 2 < len && bytes[i + 1] == b'?' {
             let c = bytes[i + 2];
-            if c == b'=' || c == b'!' {
+            // A look-ahead, a modifier group (`(?i:...)`, `(?-s:...)`), whose flags hold inside
+            // it alone, or a group JavaScript has not (`(?x:...)`, `(?P<name>...)`), which Rust's
+            // regex would read as its own: the backtracking engine reads them as V8 does.
+            if !matches!(c, b':' | b'<') {
                 return true;
             }
             if c == b'<' && i + 3 < len && matches!(bytes[i + 3], b'=' | b'!') {
