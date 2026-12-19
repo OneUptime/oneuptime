@@ -472,7 +472,7 @@
     },
     "postgres-pool-exhausted": {
       "title": "PostgreSQL connection pool",
-      "words": "OneUptime's PostgreSQL pool was full as this check began and as it ended: all {{max}} connections this process may open were in use, and {{waiting}} waited for one.",
+      "words": "OneUptime's PostgreSQL pool was full as this check began and as it ended: all {{max}} connections this process may open were in use, and a new query waited up to {{waited}} for one.",
       "fix": "Find what holds them: OneUptime Health's PostgreSQL lock waits and long transactions name the sessions in their way. If OneUptime needs more connections, raise DATABASE_MAX_OPEN_CONNECTIONS in config.env, or deployment.databaseMaxOpenConnections in the Helm values, within PostgreSQL's max_connections.",
       "guide": "/docs/self-hosted/oneuptime-health#postgresql-connection-pool",
       "fixOn": {

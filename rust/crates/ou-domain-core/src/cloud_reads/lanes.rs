@@ -7,13 +7,23 @@
 //! A lane's failure is a warning on the read, never its failure - except a credential that is
 //! refused, which fails the read the way the metrics would.
 //!
-//! Inventories read here: an AWS account's from Cloud Control ([`super::aws_inventory`]), an
-//! Azure connection's subscriptions ([`super::azure_inventory`]) and a Google Cloud
-//! connection's projects ([`super::gcp_inventory`]). Not yet: the AWS types their services list
-//! themselves, which the jobs' register says (#14927).
+//! After the inventory, on every read, it keeps what changed in the accounts since the last read
+//! as change events ([`run_changes`]): CloudTrail and AWS Health ([`super::aws_changes`]), the
+//! Azure Activity Log ([`super::azure_changes`]), Google Cloud's audit log and Service Health
+//! ([`super::gcp_changes`]), each change written once ([`super::changes`]) from where the last
+//! read stopped ([`super::change_window`]).
+//!
+//! Inventories read here: an AWS account's from Cloud Control and its services' own lists
+//! ([`super::aws_inventory`]), an Azure connection's subscriptions ([`super::azure_inventory`])
+//! and a Google Cloud connection's projects ([`super::gcp_inventory`]).
 
+use super::aws_changes;
 use super::aws_inventory;
+use super::azure_changes;
 use super::azure_inventory;
+use super::change_window::{forget_stale_places, restore_window, snapshot_window};
+use super::changes::{record, ChangeSink};
+use super::gcp_changes;
 use super::gcp_inventory;
 use super::inventory::{accounts_listed_in_full, InventoryAccount, InventoryResult};
 use super::resource_sync::{sync_inventory, SyncResult};
@@ -268,4 +278,74 @@ mod tests {
         state.insert(INVENTORY_LISTED_AT.to_string(), Value::from("not a time"));
         assert!(is_inventory_due(&state, now));
     }
+}
+
+/// What reading the accounts' changes and health events may take, each read
+/// (`CLOUD_CHANGES_MAX_REQUESTS`, `CLOUD_CHANGES_MAX_DURATION_MS`).
+pub const CLOUD_CHANGES_MAX_REQUESTS: u32 = 300;
+pub const CLOUD_CHANGES_MAX_DURATION: Duration = Duration::from_secs(90);
+
+/// `CHANGES_NOT_SAVED_WARNING`.
+pub const CHANGES_NOT_SAVED_WARNING: &str =
+    "Some changes could not be saved this time: they are read again on the next read.";
+
+/// What the changes lane did (`CloudChangesLaneOutcome`).
+#[derive(Debug, Default)]
+pub struct ChangesLaneOutcome {
+    pub ran: bool,
+    pub warnings: Vec<String>,
+    /// The change events written.
+    pub recorded: usize,
+}
+
+/// `runChanges`: what changed in the connection's accounts since the last read, kept as change
+/// events. The reader moves the state's cursors on as it reads; when what it brought in cannot
+/// all be written, or the read fails part way, the cursors go back and the next read reads that
+/// stretch again. Only a refused credential is the lane's error.
+pub async fn run_changes(
+    ask: &LaneAsk<'_>,
+    sink: &ChangeSink<'_>,
+    state: &mut Map<String, Value>,
+) -> Result<ChangesLaneOutcome, CloudError> {
+    let Some(duration) = lane_duration(CLOUD_CHANGES_MAX_DURATION, ask.deadline, Instant::now())
+    else {
+        return Ok(ChangesLaneOutcome::default());
+    };
+    let budget = ReadBudget::new(CLOUD_CHANGES_MAX_REQUESTS, duration);
+    let snapshot = snapshot_window(state);
+    let read = match ask.provider {
+        "aws" => aws_changes::read_changes(ask.clouds, ask.settings, state, ask.now, &budget).await,
+        "azure" => {
+            azure_changes::read_changes(ask.clouds, ask.settings, state, ask.now, &budget).await
+        }
+        "gcp" => gcp_changes::read_changes(ask.clouds, ask.settings, state, ask.now, &budget).await,
+        _ => return Ok(ChangesLaneOutcome::default()),
+    };
+    let result = match read {
+        Ok(result) => result,
+        Err(error) => {
+            // Nothing this read brought in was written: it is read again.
+            restore_window(state, &snapshot, None);
+            if is_refused_credential(&error) {
+                return Err(error);
+            }
+            return Ok(ChangesLaneOutcome {
+                ran: true,
+                warnings: vec![format!("Could not read what changed: {}", error.message)],
+                recorded: 0,
+            });
+        }
+    };
+    let outcome = record(sink, ask.project_id, ask.provider, &result.changes, ask.now).await;
+    let mut warnings = result.warnings;
+    if !outcome.unwritten.is_empty() {
+        restore_window(state, &snapshot, Some(&outcome.unwritten));
+        warnings.push(CHANGES_NOT_SAVED_WARNING.to_string());
+    }
+    forget_stale_places(state, ask.now);
+    Ok(ChangesLaneOutcome {
+        ran: true,
+        warnings,
+        recorded: outcome.recorded,
+    })
 }
