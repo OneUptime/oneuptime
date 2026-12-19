@@ -96,6 +96,7 @@ pub mod service_map_details;
 pub mod sigma_clickhouse;
 pub mod sigma_correlations;
 pub mod slack_connect;
+pub mod slack_settings;
 pub mod slo;
 pub mod slo_evaluator;
 pub mod slo_feed;
