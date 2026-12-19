@@ -1597,19 +1597,37 @@ pub const CALL_READ_TOOL_NAME: &str = "oneuptime_call_read_tool";
 // ============================================================================
 
 /// Error returned by backend CRUD reads when a selected column is restricted for the caller.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum BackendReadError {
     /// Backend refused `column` in `select`; caller should strip it and retry.
     RestrictedColumn(String),
     /// Non-retryable backend error.
     Other(String),
+    /// The read was refused as its route would have refused it, with that route's status code
+    /// and answer.
+    Refused(McpToolFailure),
 }
 
 /// Executes a read query while stripping any restricted column rejected by the backend up to 10 times.
 pub async fn execute_read_with_column_retry<F, Fut>(
     initial_select: Vec<String>,
-    mut run_query: F,
+    run_query: F,
 ) -> Result<(Value, Vec<String>), String>
+where
+    F: FnMut(Vec<String>) -> Fut,
+    Fut: std::future::Future<Output = Result<Value, BackendReadError>>,
+{
+    execute_read_with_column_retry_reporting_status(initial_select, run_query)
+        .await
+        .map_err(|failure| failure.message)
+}
+
+/// [`execute_read_with_column_retry`], with a refused read's status code and answer kept
+/// ([`BackendReadError::Refused`]), for the error result `tools/call` answers with.
+pub async fn execute_read_with_column_retry_reporting_status<F, Fut>(
+    initial_select: Vec<String>,
+    mut run_query: F,
+) -> Result<(Value, Vec<String>), McpToolFailure>
 where
     F: FnMut(Vec<String>) -> Fut,
     Fut: std::future::Future<Output = Result<Value, BackendReadError>>,
@@ -1623,18 +1641,19 @@ where
                 let before = select.len();
                 select.retain(|c| c != &col);
                 if select.len() == before {
-                    return Err(format!(
+                    return Err(McpToolFailure::from(format!(
                         "Backend rejected column '{col}' which was not in select list"
-                    ));
+                    )));
                 }
                 stripped.push(col);
             }
-            Err(BackendReadError::Other(msg)) => return Err(msg),
+            Err(BackendReadError::Other(msg)) => return Err(McpToolFailure::from(msg)),
+            Err(BackendReadError::Refused(failure)) => return Err(failure),
         }
     }
-    Err(format!(
+    Err(McpToolFailure::from(format!(
         "Read query failed after stripping {MAX_SELECT_COLUMN_RETRIES} restricted columns"
-    ))
+    )))
 }
 
 /// Authenticated execution context passed to `McpToolBackend::execute_tool`.
@@ -1832,6 +1851,19 @@ impl McpToolFailure {
             status_code: Some(status_code),
             details: (!details.is_null()).then_some(details),
         }
+    }
+
+    /// A read or a write the model service refused, as the route that makes it refuses it: the
+    /// status code of what the refusal is (a permission refused, a record not found, a value
+    /// refused, a plan to pay for), and the body the route answers. Node's tools went through
+    /// those routes, so their refusals came back as `OneUptimeApiError`s of that answer.
+    pub fn of_refusal(error: &ou_db_pg::DbError) -> Self {
+        let answer = error.to_wire_error(ou_wire::ErrorField::Message, None);
+        Self::from_api(
+            format!("API request failed: {} - {error}", answer.status),
+            answer.status,
+            Value::Object(answer.body),
+        )
     }
 }
 

@@ -1034,24 +1034,30 @@ impl LiveDataSourceExecutor {
     ) -> Result<sqlx::PgPool, String> {
         let (host, port) = database_host_port(source, 5432)?;
         let ips = resolve_and_validate_host(&host, port, &self.ssrf_policy).await?;
-        // Dial the address the egress guard approved, never the host name
-        // again: a name that resolves public for the check and internal a
-        // moment later (DNS rebinding) must never be reached. sqlx's Prefer /
-        // Require modes do not check the certificate's host name, so pinning
-        // the IP changes nothing about TLS.
-        let validated_ip = ips
-            .first()
-            .copied()
-            .ok_or_else(|| "Could not resolve host for PostgreSQL.".to_string())?;
+        if ips.is_empty() {
+            return Err("Could not resolve host for PostgreSQL.".to_string());
+        }
+        let ssl_mode = postgres_ssl_mode(source.additional_options.as_ref());
 
+        // Dialed only at an address the egress guard approved (`hostaddr`), never by the host
+        // name again: a name that resolves public for the check and internal a moment later
+        // (DNS rebinding) is never reached. The name is still the one a checked certificate
+        // must name, as Node's `pg`, connecting by name, checked it.
         let mut opts = PgConnectOptions::new()
-            .host(&validated_ip.to_string())
+            .host(&host)
             .port(port)
-            .ssl_mode(postgres_ssl_mode(source.additional_options.as_ref()))
+            .ssl_mode(ssl_mode)
             .options([
                 ("default_transaction_read_only", "on"),
                 ("statement_timeout", "30000"),
             ]);
+        // A checked certificate may be signed by one of the public CAs or, as Node trusted
+        // them, by a certificate of the file NODE_EXTRA_CA_CERTS names.
+        if matches!(ssl_mode, PgSslMode::VerifyFull) {
+            if let Some(pem) = ou_http_kit::process_extra_certificates_pem() {
+                opts = opts.ssl_root_cert_from_pem(pem);
+            }
+        }
         if let Some(ref db) = source.database_name {
             if !db.trim().is_empty() {
                 opts = opts.database(db.trim());
@@ -1067,17 +1073,19 @@ impl LiveDataSourceExecutor {
                 opts = opts.password(pass);
             }
         }
-        PgPoolOptions::new()
-            .max_connections(1)
-            .acquire_timeout(timeout)
-            .connect_with(opts)
-            .await
-            .map_err(|err| {
-                format!(
-                    "Could not connect to PostgreSQL data source: {}",
-                    truncate_chars(&err.to_string(), ERROR_TEXT_MAX_CHARS)
-                )
-            })
+        first_answering(&ips, |ip| {
+            PgPoolOptions::new()
+                .max_connections(1)
+                .acquire_timeout(timeout)
+                .connect_with(opts.clone().hostaddr(ip))
+        })
+        .await
+        .map_err(|err| {
+            format!(
+                "Could not connect to PostgreSQL data source: {}",
+                truncate_chars(&err.to_string(), ERROR_TEXT_MAX_CHARS)
+            )
+        })
     }
 
     async fn test_postgres(&self, source: &DataSourceRecord) -> Result<(), String> {
@@ -2090,6 +2098,28 @@ fn required_http_url(source: &DataSourceRecord, label: &str) -> Result<String, S
     Ok(trimmed.to_string())
 }
 
+/// What `connect` makes of the first of `addresses` that answers, each tried in turn, as Node's
+/// `pg`, dialing a name, tried each family: an address nothing answers at (refused,
+/// unreachable, or silent until the timeout) gives way to the next, and any other failure - a
+/// password or a certificate refused - is the answer. `addresses` holds one at least.
+async fn first_answering<T, F, Fut>(addresses: &[IpAddr], mut connect: F) -> Result<T, sqlx::Error>
+where
+    F: FnMut(IpAddr) -> Fut,
+    Fut: std::future::Future<Output = Result<T, sqlx::Error>>,
+{
+    let mut unanswered = None;
+    for &address in addresses {
+        match connect(address).await {
+            Ok(connected) => return Ok(connected),
+            Err(error @ (sqlx::Error::Io(_) | sqlx::Error::PoolTimedOut)) => {
+                unanswered = Some(error);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Err(unanswered.unwrap_or(sqlx::Error::PoolTimedOut))
+}
+
 fn database_host_port(
     source: &DataSourceRecord,
     default_port: u16,
@@ -2968,6 +2998,57 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn the_next_address_is_tried_only_where_nothing_answered(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let first: IpAddr = "::1".parse()?;
+        let second: IpAddr = "127.0.0.1".parse()?;
+        let refused =
+            || sqlx::Error::Io(std::io::Error::from(std::io::ErrorKind::ConnectionRefused));
+
+        // Refused at the first address, or silent there until the timeout: the next answers.
+        for unanswered in [refused(), sqlx::Error::PoolTimedOut] {
+            let mut tried = Vec::new();
+            let mut unanswered = Some(unanswered);
+            let connected = first_answering(&[first, second], |address| {
+                tried.push(address);
+                let failure = unanswered.take();
+                async move {
+                    match failure {
+                        Some(failure) => Err(failure),
+                        None => Ok(address),
+                    }
+                }
+            })
+            .await?;
+            assert_eq!(connected, second);
+            assert_eq!(tried, [first, second]);
+        }
+
+        // A password or a certificate refused at the first is the answer: no other is tried.
+        let mut tried = Vec::new();
+        let refusal = first_answering(&[first, second], |address| {
+            tried.push(address);
+            async {
+                Err::<IpAddr, _>(sqlx::Error::Protocol(
+                    "password authentication failed".to_string(),
+                ))
+            }
+        })
+        .await;
+        assert!(
+            matches!(refusal, Err(sqlx::Error::Protocol(_))),
+            "{refusal:?}"
+        );
+        assert_eq!(tried, [first]);
+
+        // Nothing answers anywhere: why the last did not.
+        let none =
+            first_answering(&[first, second], |_| async { Err::<IpAddr, _>(refused()) }).await;
+        assert!(matches!(none, Err(sqlx::Error::Io(_))), "{none:?}");
+        Ok(())
+    }
 
     #[test]
     fn sql_query_guard_allows_safe_queries_and_blocks_writes_and_smuggling() {

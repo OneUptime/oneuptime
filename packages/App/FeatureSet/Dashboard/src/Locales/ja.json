@@ -42230,7 +42230,7 @@
   "Runs in a lightweight Node sandbox without a browser.": "ブラウザーなしの軽量な Node サンドボックスで実行されます。",
   "Runs in a real browser (Chromium or Firefox) via Playwright.": "Playwright 経由で実際のブラウザー（Chromium または Firefox）で実行されます。",
   "Runs in a sandbox that reaches the internet only, for up to {{minutes}} minutes. To reach your network, pick one of your Runners.": "インターネットにだけ届くサンドボックスで、最長 {{minutes}} 分間実行されます。自社のネットワークに届けるには、自社の Runner を選択してください。",
-  "Runs in an {{sandbox}} sandbox, with no file or process access. It can call public APIs with {{axios}}. Use {{returnValue}} to hand a result to the next steps.": "{{sandbox}} サンドボックスで実行され、ファイルやプロセスにはアクセスできません。{{axios}} で公開 API を呼び出せます。結果を次のステップに渡すには {{returnValue}} を使います。",
+  "Runs in the Runner's own JavaScript sandbox, with no file or process access. It can call public APIs with {{axios}}. Use {{returnValue}} to hand a result to the next steps.": "Runner 独自の JavaScript サンドボックスで実行され、ファイルやプロセスにはアクセスできません。{{axios}} で公開 API を呼び出せます。結果を次のステップに渡すには {{returnValue}} を使います。",
   "Runs inside the production EU cluster. Can reach internal services.": "本番 EU クラスター内で実行されます。内部サービスにアクセスできます。",
   "Runs kubectl commands on a runner: {{script}}": "ランナーで kubectl コマンドを実行: {{script}}",
   "Runs next when Zabbix could not be reached, or refused the update.": "Zabbix に接続できなかった、または更新が拒否されたときに次に実行されます。",
@@ -70253,7 +70253,6 @@
   "Read every 15 minutes. Each answer arrives as an AI call of the person who asked, in Conversations.": "15 分ごとに読み取ります。各回答は、質問したユーザーの AI 呼び出しとして [会話] に届きます。",
   "Read every 15 minutes, Cursor every hour. Usage and cost arrive in Usage, under Provider accounts, and a budget can count them.": "15 分ごと (Cursor は 1 時間ごと) に読み取ります。使用量とコストは [使用量] の [プロバイダー アカウント] に届き、予算で集計できます。",
   "What your people ask the AI tools your company pays for, as conversations by person. Only Project Owners and Project Admins can read them, unless you choose otherwise.": "会社が費用を払っている AI ツールに社員が尋ねている内容を、ユーザーごとの会話として表示します。ほかの設定を選ばない限り、閲覧できるのはプロジェクト所有者とプロジェクト管理者だけです。",
-  "This server does not look yet for feature flag regressions.": "このサーバーは、機能フラグによるリグレッションをまだ探しません。",
   "Blocked Email Domains": "ブロックされたメールドメイン",
   "What each account used and what it cost, by day, model, project, key and person. A key and a click, no code. Usage arrives in Usage, under Provider accounts.": "各アカウントの使用量とコストを、日、モデル、プロジェクト、キー、ユーザーごとに表示します。キーとクリックだけで、コードは不要です。使用量は [使用量] の [プロバイダー アカウント] に届きます。"
 }

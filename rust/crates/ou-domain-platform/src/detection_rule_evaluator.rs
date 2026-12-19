@@ -46,6 +46,10 @@ use crate::detection_rule_exceptions::{
 use crate::security_case_ingest::{
     record_detections, SecurityDetectionSignal, SOURCE_DETECTION_RULE,
 };
+use crate::security_entity_risk::recorder::{EntityRisk, RiskFinding};
+use crate::security_entity_risk::score::{
+    risk_points_for_severity, Observation as RiskObservation,
+};
 use crate::security_event_alerting::{
     open_deduped_records, resolve_severity_id, AlertableMatch, SecurityRecordKind,
 };
@@ -72,7 +76,6 @@ use crate::sigma_correlations::{Correlation, CorrelationRead, TEMPORAL_CANDIDATE
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_db_ch::{format_clickhouse_datetime64, ChParamType, ClickHouseClient, Statement};
-use ou_security::entity_risk::{risk_points_for_severity, EntityRiskObservation};
 use ou_security::sigma::rule_set::describe_timespan;
 use ou_security::sigma::{DetectionRuleDefinition, DetectionRuleHeader, SigmaCorrelationType};
 use ou_security_rules::reader::RuleReader;
@@ -1803,6 +1806,10 @@ async fn read_matched_events_of(
         condition: &condition,
         group_expression: definition.group.as_ref(),
         group_values: &values,
+        group_by_observable: false,
+        group_ranges: &[],
+        group_range_addresses: &[],
+        exclude_class_uids: &[],
     };
     let share = matched_events_share(values.len());
     let settings = detection_read_settings();
@@ -2095,39 +2102,36 @@ async fn record_risk(
     if points <= 0 {
         return;
     }
-    for group in opened {
-        let entities: Vec<Value> = group_entities(rule, group)
-            .iter()
-            .map(SecurityEntity::to_json)
-            .collect();
-        let (firing_key, _) =
-            firing_keys_of(context, rule, read.firing.as_ref(), &group.group_value);
-        let observation = EntityRiskObservation {
-            source_key: format!("rule:{}", rule.id),
-            source: SOURCE_DETECTION_RULE.to_string(),
-            source_name: rule_name.to_string(),
-            severity: severity.to_string(),
-            points,
-            seen_at_ms: seen_at.timestamp_millis(),
-            mitre_tactics: definition.header.mitre_tactics.clone(),
-            mitre_techniques: definition.header.mitre_techniques.clone(),
-            detection_rule_id: Some(rule.id.to_string()),
-            threat_intel_feed_id: None,
-            security_event_connection_id: None,
-            firing_key,
-        };
-        if let Err(error) = crate::security_detection::record_entity_risk_for_entities(
-            &context.deps.pool,
-            rule.project_id,
-            &entities,
-            &observation,
-            seen_at,
-        )
-        .await
-        {
-            tracing::warn!(rule_id = %rule.id, error = %error, "DetectionRuleEvaluator: the risk of a match could not be recorded");
-        }
-    }
+    let findings: Vec<RiskFinding> = opened
+        .iter()
+        .map(|group| {
+            let (firing_key, former_firing_keys) =
+                firing_keys_of(context, rule, read.firing.as_ref(), &group.group_value);
+            RiskFinding {
+                project_id: rule.project_id,
+                entities: group_entities(rule, group)
+                    .iter()
+                    .map(|entity| (entity.entity_type.clone(), entity.value.clone()))
+                    .collect(),
+                observation: RiskObservation {
+                    source_key: format!("rule:{}", rule.id),
+                    source: SOURCE_DETECTION_RULE.to_string(),
+                    source_name: rule_name.to_string(),
+                    severity: severity.to_string(),
+                    points,
+                    seen_at,
+                    mitre_tactics: definition.header.mitre_tactics.clone(),
+                    mitre_techniques: definition.header.mitre_techniques.clone(),
+                    detection_rule_id: Some(rule.id.to_string()),
+                    threat_intel_feed_id: None,
+                    security_event_connection_id: None,
+                    firing_key,
+                    former_firing_keys,
+                },
+            }
+        })
+        .collect();
+    EntityRisk::new(context.deps.clone()).record(findings).await;
 }
 
 #[cfg(test)]
