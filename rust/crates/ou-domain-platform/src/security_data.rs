@@ -4250,10 +4250,7 @@ pub(crate) const DS_AI_PROPOSAL: Unserved = data_security_route!(
 );
 
 /// `/data-security/:action`.
-static DATA_SECURITY_ACTIONS: [(&str, Unserved); 6] = [
-    ("compliance", DS_READ),
-    ("resource-scope", DS_READ),
-    ("resource-compliance", DS_READ),
+static DATA_SECURITY_ACTIONS: [(&str, Unserved); 3] = [
     ("ai-input", DS_READ),
     ("audit-evidence", DS_READ_ISSUES),
     ("issue-groups", DS_READ_ISSUES),

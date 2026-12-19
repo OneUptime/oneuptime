@@ -15,12 +15,17 @@
 //! telemetry is kept ([`store_telemetry_retention`]), whether a store needs an impact assessment
 //! ([`impact_assessment`]) and who may change it ([`store_change_access`]).
 //!
+//! Each framework is scored over the stores in its scope ([`compliance`]), on the project's
+//! Compliance page and on the pages of the resources the stores are on, less what those resources
+//! turned off ([`resource_compliance`]).
+//!
 //! [`executor`] runs the jobs; [`schedules`] and [`jobs`] decide and queue them.
 
 pub mod access;
 pub mod ai;
 pub mod checks;
 pub mod cloud_region_country;
+pub mod compliance;
 pub mod compliance_facts;
 pub mod content_scan;
 pub mod declared_store_record;
@@ -46,6 +51,7 @@ pub mod record_of_processing;
 pub mod record_reader;
 pub mod record_writer;
 pub mod resolution;
+pub mod resource_compliance;
 pub mod risk;
 pub mod routes;
 pub mod row_changes;

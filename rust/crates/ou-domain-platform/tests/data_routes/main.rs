@@ -10,6 +10,7 @@ mod alerts;
 mod bi;
 mod checks_and_badges;
 mod circuit_breaker;
+mod compliance;
 mod data_security;
 mod exposure;
 mod lineage;
