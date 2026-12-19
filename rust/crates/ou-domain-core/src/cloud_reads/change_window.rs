@@ -154,7 +154,7 @@ pub fn keep_new_changes(
         .into_iter()
         .filter(|(_, at)| *at >= keep_from)
         .collect();
-    kept.sort_by(|a, b| b.1.cmp(&a.1));
+    kept.sort_by_key(|entry| std::cmp::Reverse(entry.1));
     kept.truncate(CLOUD_CHANGE_RECENT_IDS_MAX);
     if kept.is_empty() {
         if let Some(Value::Object(recent)) = state.get_mut("recentChanges") {
