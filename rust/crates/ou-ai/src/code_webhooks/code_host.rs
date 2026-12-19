@@ -503,7 +503,9 @@ impl CodeWebhooks {
             return Ok(WebhookOutcome::handled("unsupported-on-surface"));
         }
         match command.command_type {
-            GitHubCommandType::ProductionReview => self.request_code_host_production_review(context).await,
+            GitHubCommandType::ProductionReview => {
+                self.request_code_host_production_review(context).await
+            }
             GitHubCommandType::Help => {
                 context
                     .reply(&reply_composer::help(handle, term, false))
