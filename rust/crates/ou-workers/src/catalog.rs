@@ -594,6 +594,7 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "DashboardCerts:RenewCerts",
     "DashboardCerts:VerifyCnameWhoseCnameisNotVerified",
     "DataSecurity:AiEvaluateIssue",
+    "DataSecurity:AssessExposure",
     "DataSecurity:Discover",
     "DataSecurity:DiscoverProject",
     "DataSecurity:EvaluateAll",

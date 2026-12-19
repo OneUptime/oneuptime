@@ -442,11 +442,21 @@ pub struct AnalysisFacts {
 
 /// `effectiveSensitivity`.
 pub(crate) fn effective_sensitivity(store: &StoreRecord) -> String {
-    let level = store
-        .sensitivity_override
-        .as_deref()
+    effective_sensitivity_of(
+        store.sensitivity.as_deref(),
+        store.sensitivity_override.as_deref(),
+    )
+}
+
+/// `effectiveSensitivity` of a store's two columns: a person's word, else the scans'; Public for
+/// anything else.
+pub(crate) fn effective_sensitivity_of(
+    sensitivity: Option<&str>,
+    sensitivity_override: Option<&str>,
+) -> String {
+    let level = sensitivity_override
         .filter(|level| !level.is_empty())
-        .or(store.sensitivity.as_deref())
+        .or(sensitivity)
         .unwrap_or_default();
     if ["Public", "Internal", "Confidential", "Restricted"].contains(&level) {
         level.to_string()

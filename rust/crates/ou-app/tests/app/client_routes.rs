@@ -145,12 +145,8 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/data-store/{}/impact-assessment/edit", "#14516"),
     ("POST", "/api/data-store/{}/respond", "#14516"),
     ("POST", "/api/data-store/{}/response-actions", "#14516"),
-    ("POST", "/api/security-case/{}/exposure-assessment", "#14516"),
-    ("POST", "/api/security-case/{}/exposure-assessment/assess", "#14516"),
     ("POST", "/api/security-case/{}/exposure-assessment/draft", "#14516"),
     ("POST", "/api/security-case/{}/exposure-assessment/edit", "#14516"),
-    ("POST", "/api/security-case/{}/exposure-assessment/held-for", "#14516"),
-    ("POST", "/api/security-case/{}/exposure-assessment/people", "#14516"),
     ("POST", "/api/security-case/{}/exposure-assessment/read-logs", "#14516"),
 ];
 

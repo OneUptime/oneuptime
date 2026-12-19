@@ -672,7 +672,20 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         // DataSecurity exposure assessment mounted under /security-case/{caseId} (matching param name!)
         .route(
             "/security-case/{caseId}/exposure-assessment",
-            refusing(MethodFilter::POST, &EXPOSURE_ASSESSMENT),
+            post(crate::data_security::exposure::routes::read_assessment),
+        )
+        // A person starts it, and says where the people live and whose data it is.
+        .route(
+            "/security-case/{caseId}/exposure-assessment/assess",
+            post(crate::data_security::exposure::routes::assess_exposure),
+        )
+        .route(
+            "/security-case/{caseId}/exposure-assessment/people",
+            post(crate::data_security::exposure::routes::people_places),
+        )
+        .route(
+            "/security-case/{caseId}/exposure-assessment/held-for",
+            post(crate::data_security::exposure::routes::data_held_for),
         )
         .route(
             "/security-case/{caseId}/exposure-assessment/{action}",
@@ -4416,7 +4429,7 @@ static ISSUE_GROUP_ACTIONS: [(&str, Unserved); 2] = [
 ];
 
 /// `EXPOSURE_ASSESSMENT_READ_PERMISSIONS`: `/security-case/:id/exposure-assessment`.
-static EXPOSURE_ASSESSMENT: Unserved = data_security_route!(
+pub(crate) static EXPOSURE_ASSESSMENT: Unserved = data_security_route!(
     "ProjectOwner",
     "ProjectAdmin",
     "SecurityAdmin",
@@ -4426,7 +4439,7 @@ static EXPOSURE_ASSESSMENT: Unserved = data_security_route!(
 );
 
 /// `EXPOSURE_ASSESSMENT_CHANGE_PERMISSIONS`.
-const DS_ASSESS_EXPOSURE: Unserved = data_security_route!(
+pub(crate) const DS_ASSESS_EXPOSURE: Unserved = data_security_route!(
     "ProjectOwner",
     "ProjectAdmin",
     "SecurityAdmin",
@@ -4434,13 +4447,11 @@ const DS_ASSESS_EXPOSURE: Unserved = data_security_route!(
     "EditSecurityCase",
 );
 
-/// `/security-case/:id/exposure-assessment/:action`.
-static EXPOSURE_ASSESSMENT_ACTIONS: [(&str, Unserved); 6] = [
-    ("assess", DS_ASSESS_EXPOSURE),
+/// `/security-case/:id/exposure-assessment/:action`: the actions not served yet (`assess`,
+/// `people` and `held-for` are, on paths of their own).
+static EXPOSURE_ASSESSMENT_ACTIONS: [(&str, Unserved); 3] = [
     ("draft", DS_ASSESS_EXPOSURE),
     ("edit", DS_ASSESS_EXPOSURE),
-    ("people", DS_ASSESS_EXPOSURE),
-    ("held-for", DS_ASSESS_EXPOSURE),
     ("read-logs", DS_ASSESS_EXPOSURE),
 ];
 
