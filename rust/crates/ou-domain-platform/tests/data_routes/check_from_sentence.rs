@@ -4,7 +4,7 @@
 //! refused.
 
 use crate::common::TestResult;
-use crate::support::{refused, Platform};
+use crate::support::{refused, Caller, Platform};
 use async_trait::async_trait;
 use axum::http::StatusCode;
 use ou_ai::store::{LlmLogRecord, LlmLogStatus};
@@ -72,6 +72,9 @@ impl ProjectLlm for Model {
         })
     }
 }
+
+/// A request refused before the model is asked: who asked, with what, and the answer.
+type Refused<'a> = (&'a Caller, Value, StatusCode, &'static str);
 
 const NEGATIVE_TOTALS: &str =
     r#"SELECT COUNT(*) AS value FROM "public"."orders" WHERE "total" < 0"#;
@@ -363,7 +366,7 @@ async fn nothing_is_asked_of_the_model_for_a_request_node_refused_first() -> Tes
     let unchecked = orders(&platform, "Elasticsearch").await?;
     let elsewhere = Uuid::new_v4();
     let bad = StatusCode::BAD_REQUEST;
-    let cases: Vec<(&Vec<(&str, &str)>, Value, StatusCode, &str)> = vec![
+    let cases: Vec<Refused> = vec![
         (
             &ada,
             json!({ "sentence": "a rule" }),
