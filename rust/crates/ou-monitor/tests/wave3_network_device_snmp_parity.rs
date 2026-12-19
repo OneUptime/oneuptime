@@ -35,8 +35,8 @@ use ou_monitor::network_device_stale::{
 };
 use ou_monitor::network_device_walk::process_network_device_poll;
 use ou_monitor::probe_flow_syslog::{
-    build_network_flow_v1_rows, build_probe_syslog_log_item_v3_rows,
-    insert_network_flows_clickhouse, insert_syslog_rows_clickhouse,
+    build_network_flow_v1_rows, build_probe_syslog_logs, insert_network_flows_clickhouse,
+    insert_syslog_rows_clickhouse,
 };
 use ou_monitor::receiving_coverage::ReceivingCoverage;
 use ou_monitor::records::{MonitorRecords, RecordKind};
@@ -1010,7 +1010,7 @@ async fn snmp_poll_pipeline_trap_routing_stale_sweep_and_flow_syslog_clickhouse(
     assert_eq!(ch_flows[0]["srcName"], "app-1.internal");
     assert!(ch_flows[0]["yr"].as_u64().unwrap_or(0) >= 2024);
 
-    let syslog_rows = build_probe_syslog_log_item_v3_rows(
+    let syslog_rows: Vec<Value> = build_probe_syslog_logs(
         &pg.pool,
         env.probe_id,
         Some(env.project_id),
@@ -1037,9 +1037,11 @@ async fn snmp_poll_pipeline_trap_routing_stale_sweep_and_flow_syslog_clickhouse(
             }),
         ],
         now,
-        15,
     )
-    .await;
+    .await
+    .into_iter()
+    .map(|log| log.row)
+    .collect();
     assert_eq!(syslog_rows.len(), 2);
     assert_eq!(
         insert_syslog_rows_clickhouse(&ch.client, &syslog_rows).await?,
