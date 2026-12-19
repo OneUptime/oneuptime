@@ -434,6 +434,15 @@ html.dark :is(
   border-color: var(--ou-border-default);
 }
 
+/* A side-only neutral border (the stuck table Actions column's start rule). */
+html.dark [class~="border-s-gray-200"] {
+  border-inline-start-color: var(--ou-border-default) !important;
+}
+
+html.dark [class~="border-s-transparent"] {
+  border-inline-start-color: transparent !important;
+}
+
 html.dark :is(
     .border-gray-300,
     [class~="sm:border-gray-300"],

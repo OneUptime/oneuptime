@@ -41,6 +41,7 @@ import {
   TABLE_SELECTED_ROW_CLASS_NAME,
   TABLE_STICKY_END_BODY_CELL_CLASS_NAME,
   TABLE_STUCK_END_CELL_CLASS_NAME,
+  TABLE_UNSTUCK_END_CELL_CLASS_NAME,
   TABLE_WRAP_CELL_OTHER_WAY_LINE_CLASS_NAME,
   getTableCellPaddingClassName,
 } from "./TableLayout";
@@ -203,10 +204,11 @@ export interface ComponentProps<T extends GenericObject> {
    */
   isLastRow?: boolean | undefined;
   /*
-   * The rows scroll sideways (the columns are wider than the card): the
-   * Actions cell, which sticks at the right edge, is ruled off from the
-   * cells passing under it.
+   * Cells pass under the row's Actions cell, which sticks at the right
+   * edge: it is ruled off from them.
    */
+  isStickyEndStuck?: boolean | undefined;
+  // The rows scroll sideways: the edge is drawn, transparent at their end.
   isOverflowing?: boolean | undefined;
   /*
    * A cell after the columns, as the header draws one, to take the room
@@ -1111,7 +1113,11 @@ const TableRow: TableRowFunction = <T extends GenericObject>(
               const stickyClassName: string = isActions
                 ? ` ${TABLE_STICKY_END_BODY_CELL_CLASS_NAME}${
                     props.isOverflowing
-                      ? ` ${TABLE_STUCK_END_CELL_CLASS_NAME}`
+                      ? ` ${
+                          props.isStickyEndStuck
+                            ? TABLE_STUCK_END_CELL_CLASS_NAME
+                            : TABLE_UNSTUCK_END_CELL_CLASS_NAME
+                        }`
                       : ""
                   }`
                 : "";
