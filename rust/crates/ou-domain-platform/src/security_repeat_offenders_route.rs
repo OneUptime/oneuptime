@@ -296,10 +296,11 @@ pub(crate) async fn post_repeat_offenders(
             }
             .into_response();
         };
+        // A row's time, as text or as a typed `{ "_type": "DateTime", "value": ... }`.
         if let Some(created) = row
             .get("createdAt")
-            .and_then(Value::as_str)
-            .and_then(|text| DateTime::parse_from_rfc3339(text).ok())
+            .and_then(|created| created.get("value").unwrap_or(created).as_str())
+            .and_then(|text| DateTime::parse_from_rfc3339(text.trim()).ok())
         {
             before = created.with_timezone(&Utc);
         }
