@@ -36,12 +36,13 @@ use ou_workers::execution::JobDeadline;
 use ou_workers::executors::support::ExecutorDeps;
 use ou_workers::owner_dispatch::OwnerNotificationKind;
 use ou_workers::user_notifications::{
-    AutoRechargeHandler, ChannelDispatcher, ExceptionAssignmentNotice, NotificationAbout,
-    NotificationChannelsScope, SendUserNotificationRequest, UserNotificationService,
-    EVENT_ALERT_ADDED_TO_EPISODE, EVENT_ALERT_EPISODE_CREATED, EVENT_ALERT_EPISODE_NOTE_POSTED,
-    EVENT_ALERT_EPISODE_OWNER_ADDED, EVENT_ALERT_EPISODE_STATE_CHANGED, EVENT_ALERT_NOTE_POSTED,
-    EVENT_ALERT_OWNER_ADDED, EVENT_ALERT_STATE_CHANGED, EVENT_EXCEPTION_ASSIGNED,
-    EVENT_INCIDENT_ADDED_TO_EPISODE, EVENT_INCIDENT_CREATED_OWNER, EVENT_INCIDENT_EPISODE_CREATED,
+    register_auto_recharge_handler, AutoRechargeHandler, ChannelDispatcher,
+    ExceptionAssignmentNotice, NotificationAbout, NotificationChannelsScope,
+    SendUserNotificationRequest, UserNotificationService, EVENT_ALERT_ADDED_TO_EPISODE,
+    EVENT_ALERT_EPISODE_CREATED, EVENT_ALERT_EPISODE_NOTE_POSTED, EVENT_ALERT_EPISODE_OWNER_ADDED,
+    EVENT_ALERT_EPISODE_STATE_CHANGED, EVENT_ALERT_NOTE_POSTED, EVENT_ALERT_OWNER_ADDED,
+    EVENT_ALERT_STATE_CHANGED, EVENT_EXCEPTION_ASSIGNED, EVENT_INCIDENT_ADDED_TO_EPISODE,
+    EVENT_INCIDENT_CREATED_OWNER, EVENT_INCIDENT_EPISODE_CREATED,
     EVENT_INCIDENT_EPISODE_NOTE_POSTED, EVENT_INCIDENT_EPISODE_OWNER_ADDED,
     EVENT_INCIDENT_EPISODE_STATE_CHANGED, EVENT_INCIDENT_MEMBER_ADDED, EVENT_INCIDENT_NOTE_POSTED,
     EVENT_INCIDENT_OWNER_ADDED, EVENT_INCIDENT_STATE_CHANGED, EVENT_MONITOR_CREATED,
@@ -1177,12 +1178,7 @@ struct FakeAutoRecharge {
 
 #[async_trait]
 impl AutoRechargeHandler for FakeAutoRecharge {
-    async fn attempt_auto_recharge(
-        &self,
-        _project_id: Uuid,
-        _current_balance_cents: i32,
-        _recharge_amount_usd: i32,
-    ) -> Result<i32, String> {
+    async fn recharge_if_balance_is_low(&self, _project_id: Uuid) -> Result<i32, String> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         if self.succeed {
             Ok(self.new_balance_cents)
@@ -1307,6 +1303,8 @@ async fn strict_project_call_sms_routing_auto_recharge_owner_warning_and_custom_
         new_balance_cents: 5,
         succeed: false,
     });
+    // Every message's gate asks the Auto Recharge the server registered.
+    register_auto_recharge_handler(Some(Arc::clone(&failing_recharge) as _));
     let dispatcher_low = ChannelDispatcher::new(
         pool.clone(),
         Some(Arc::clone(&mail)),
@@ -1314,8 +1312,7 @@ async fn strict_project_call_sms_routing_auto_recharge_owner_warning_and_custom_
         true,
         "https://app.example.com",
     )
-    .with_twilio_base_url(mock_twilio_url.clone())
-    .with_auto_recharge_handler(Arc::clone(&failing_recharge) as _);
+    .with_twilio_base_url(mock_twilio_url.clone());
 
     let low_out = dispatcher_low
         .send_sms(
@@ -1353,6 +1350,7 @@ async fn strict_project_call_sms_routing_auto_recharge_owner_warning_and_custom_
         new_balance_cents: 2500,
         succeed: true,
     });
+    register_auto_recharge_handler(Some(Arc::clone(&working_recharge) as _));
     let dispatcher_ok = ChannelDispatcher::new(
         pool.clone(),
         Some(Arc::clone(&mail)),
@@ -1365,7 +1363,6 @@ async fn strict_project_call_sms_routing_auto_recharge_owner_warning_and_custom_
         allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
         ..SsrfPolicy::default()
     })
-    .with_auto_recharge_handler(Arc::clone(&working_recharge) as _)
     .with_enterprise_features(Arc::new(EveryFeature));
 
     let ok_out = dispatcher_ok

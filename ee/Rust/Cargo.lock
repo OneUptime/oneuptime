@@ -3238,6 +3238,7 @@ dependencies = [
  "md-5 0.10.6",
  "ou-auth",
  "ou-base-api",
+ "ou-billing",
  "ou-cache",
  "ou-db-pg",
  "ou-delivery-ledger",
