@@ -62,7 +62,7 @@ pub const READ_ONLY_CONNECTION_REFUSAL: &str = "This connection was authorized a
 const SIGN_IN_INSTEAD: &str = "Connect this MCP client by signing in to OneUptime (OAuth)";
 
 /// Where the setup actions this server does not run yet are tracked.
-const NOT_PORTED_ISSUE: &str = "https://github.com/OneUptime/oneuptime/issues/14784";
+const NOT_PORTED_ISSUE: &str = "https://github.com/OneUptime/oneuptime/issues/15674";
 
 /// Whether `action` is one of the setup actions run outside the chat
 /// (`isSetupActionRunOutsideChat`).

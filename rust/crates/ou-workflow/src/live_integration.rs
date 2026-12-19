@@ -15,7 +15,7 @@ use http::header::CONTENT_TYPE;
 use http::{HeaderMap, HeaderValue, Method};
 use ou_config::EnvSource;
 use ou_crypto::decrypt_with_rotation;
-use ou_delivery_ledger::{reason, DeliveryChannel, DeliveryDispatch};
+use ou_delivery_ledger::{reason, DeliveryChannel, DeliveryDispatch, DeliveryProvider};
 use ou_http_kit::{send_pinned_request_direct, RetryConfig, SsrfPolicy};
 use ou_notifications::custom_channel::webhook_ssrf_policy_from_process_env;
 use ou_notifications::email::{
@@ -777,6 +777,7 @@ impl LiveIntegrationBackend {
         }
 
         if let Some(twilio) = &self.twilio_client {
+            delivery.set_provider(DeliveryProvider::Twilio);
             let sent = twilio.send_sms(&to, &message, None).await;
             if let Err(e) = &sent {
                 delivery.set_failure_reason(telephony_failure_reason(e));
@@ -802,6 +803,7 @@ impl LiveIntegrationBackend {
                 in_language: None,
                 status_callback_url: None,
             });
+            delivery.set_provider(DeliveryProvider::SmsAndCallGateway);
             let outcome = gateway.send(CallAndSmsGatewayEvent::Sms, &payload).await;
             if !outcome.delivered {
                 delivery.set_failure_reason(outcome.status_code.and_then(reason::of_http_status));
@@ -860,6 +862,7 @@ impl LiveIntegrationBackend {
         }
 
         if let Some(twilio) = &self.twilio_client {
+            delivery.set_provider(DeliveryProvider::Twilio);
             let steps = [TwimlStep::Say { message }];
             let placed = twilio
                 .make_call(&to, &steps, "en-US", None, None, None)
@@ -888,6 +891,7 @@ impl LiveIntegrationBackend {
                 in_language: None,
                 status_callback_url: None,
             });
+            delivery.set_provider(DeliveryProvider::SmsAndCallGateway);
             let outcome = gateway.send(CallAndSmsGatewayEvent::Call, &payload).await;
             if !outcome.delivered {
                 delivery.set_failure_reason(outcome.status_code.and_then(reason::of_http_status));

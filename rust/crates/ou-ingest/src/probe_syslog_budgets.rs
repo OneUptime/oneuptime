@@ -1,4 +1,4 @@
-//! A probe's syslog batch, held to the logs budgets of the projects its lines
+//! A probe's syslog batch, held to the logs budgets of the projects its logs
 //! are for (Node's `ProbeSyslogIngestService.admitProjects`).
 //!
 //! A probe forwards what a network hears, for the devices of any number of
@@ -6,41 +6,36 @@
 //! be refused: a project over its daily logs budget has its share dropped, and
 //! counted as dropped, and no per-second rate applies. No ingestion key sent
 //! it, so only the project's budget counts it, and those of the teams that own
-//! the devices and of the labels on them.
+//! the services its logs are filed under and of the labels on them.
 
 use ou_telemetry::auth::{BatchCount, BudgetSignal, IngestionBudgetGate};
-use ou_telemetry::batch_meter::BatchMeter;
+use ou_telemetry::batch_meter::{BatchMeter, MeteredResource};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-/// What a device with no name is called, and what is kept for no device
-/// (`DEFAULT_SERVICE_NAME`).
-const UNNAMED_DEVICES: &str = "network-devices";
-
-/// A batch's rows that may be stored, and what they count once they are.
+/// What each project's admitted logs of a batch count, once they are stored.
 #[derive(Debug)]
 pub struct HeldBatch<'a> {
-    /// The rows each project has room for, in the batch's order.
-    pub rows: Vec<Value>,
-    meters: Vec<BatchMeter<'a>>,
+    /// The meter of each project whose share was admitted.
+    meters: BTreeMap<String, BatchMeter<'a>>,
 }
 
 impl<'a> HeldBatch<'a> {
-    /// Counts each project's share of `rows` against its budgets, and leaves
-    /// out what is over one.
-    pub async fn of(gate: &'a dyn IngestionBudgetGate, rows: Vec<Value>) -> HeldBatch<'a> {
-        let text = |row: &Value, field: &str| -> String {
-            row[field].as_str().unwrap_or_default().to_string()
-        };
-        // A project's share is the lines its devices sent.
-        let mut shares: BTreeMap<String, u64> = BTreeMap::new();
-        for row in &rows {
-            let line = row["body"].as_str().map_or(0, str::len);
-            *shares.entry(text(row, "projectId")).or_default() +=
-                u64::try_from(line).unwrap_or(u64::MAX);
-        }
-        let mut meters: BTreeMap<String, BatchMeter<'a>> = BTreeMap::new();
+    /// Counts each project's share of a batch - each log's project and what it counts
+    /// (`getCountedBytes`), in `shares` - against its budgets. A project over its daily logs
+    /// budget has its share dropped: none of its logs is admitted. A budget that cannot be
+    /// read admits its share, uncounted.
+    pub async fn of(
+        gate: &'a dyn IngestionBudgetGate,
+        shares: impl IntoIterator<Item = (String, u64)>,
+    ) -> HeldBatch<'a> {
+        let mut totals: BTreeMap<String, u64> = BTreeMap::new();
         for (project_id, bytes) in shares {
+            let total = totals.entry(project_id).or_default();
+            *total = total.saturating_add(bytes);
+        }
+        let mut meters = BTreeMap::new();
+        for (project_id, bytes) in totals {
             let admitted = gate
                 .admit_or_drop(&project_id, "", BudgetSignal::Logs, bytes)
                 .await;
@@ -51,38 +46,39 @@ impl<'a> HeldBatch<'a> {
                 meters.insert(project_id, meter);
             }
         }
-        let rows = rows
-            .into_iter()
-            .filter(|row| {
-                let Some(meter) = meters.get_mut(&text(row, "projectId")) else {
-                    return false;
-                };
-                let name = row["attributes"]["networkDevice.name"]
-                    .as_str()
-                    .filter(|name| !name.is_empty())
-                    .unwrap_or(UNNAMED_DEVICES);
-                let device = meter.admit(
-                    &text(row, "primaryEntityId"),
-                    &text(row, "primaryEntityType"),
-                    name,
-                    1,
-                );
-                if let Some(device) = device {
-                    meter.record_row(device, None, row);
-                }
-                device.is_some()
-            })
-            .collect();
-        HeldBatch {
-            rows,
-            meters: meters.into_values().collect(),
+        HeldBatch { meters }
+    }
+
+    /// Whether `project_id`'s share was admitted.
+    pub fn is_admitted(&self, project_id: &str) -> bool {
+        self.meters.contains_key(project_id)
+    }
+
+    /// Offers one log of `project_id`, filed under the resource `id` of `kind` called `name`
+    /// (`TelemetryIngestAttribution.admitResource`): what to count its row on, or `None` when
+    /// it is dropped, as its project's budget, or a budget of the resource's team or labels, is
+    /// used up.
+    pub fn admit(
+        &mut self,
+        project_id: &str,
+        id: &str,
+        kind: &str,
+        name: &str,
+    ) -> Option<MeteredResource> {
+        self.meters.get_mut(project_id)?.admit(id, kind, name, 1)
+    }
+
+    /// Counts a row of `project_id` that is to be stored, on what [`Self::admit`] gave.
+    pub fn record_row(&mut self, project_id: &str, resource: MeteredResource, row: &Value) {
+        if let Some(meter) = self.meters.get_mut(project_id) {
+            meter.record_row(resource, None, row);
         }
     }
 
     /// Settles what each project counted to the rows it stored: to none when
     /// the batch could not be, as the probe sends it again.
     pub async fn settle(self, is_stored: bool) {
-        for meter in self.meters {
+        for meter in self.meters.into_values() {
             meter.settle(is_stored).await;
         }
     }

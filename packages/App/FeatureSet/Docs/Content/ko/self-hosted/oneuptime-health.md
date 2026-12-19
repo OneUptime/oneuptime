@@ -752,6 +752,27 @@ kubectl logs deploy/my-oneuptime-app --tail=200
 모든 프로젝트가 거부되면 `valkey.master.resources.limits.memory`를 높인 다음, 큐에 왜 그렇게 많이 쌓였는지 찾으세요. 워커가 뒤처졌거나 ClickHouse가 워커가 저장하려는 것을 거부하고 있을 것입니다. 한 프로젝트만 거부되면 그 프로젝트의 **수집 예산** 페이지에서 예산을 설정하거나 `telemetry.projectQueueLimit` 값을 높이세요. 그런 다음 `helm upgrade`를 실행하세요.
 :::
 
+### 텔레메트리 버퍼가 거의 참
+
+텔레메트리를 받는 각 OneUptime 프로세스는 ClickHouse가 저장할 때까지 텔레메트리를 자기 디스크의 버퍼에 보관합니다. ClickHouse가 텔레메트리가 도착하는 속도보다 느리게 저장하면 버퍼가 찹니다. 85%부터는 버퍼가 다시 68% 아래로 내려갈 때까지 프로세스가 모든 프로젝트의 텔레메트리를 거부하고, 절반이 차면 버퍼의 절반 이상을 차지하는 프로젝트의 텔레메트리를 거부합니다. 보낸 쪽에는 나중에 다시 시도하라고 알립니다. 어느 경우든 모니터는 계속 검사합니다.
+
+:::tabs
+@tab Docker Compose
+```bash
+npm run logs -- app | grep -i "wal drain"
+echo "SELECT name, value, last_error_time, last_error_message FROM system.errors WHERE last_error_time > now() - INTERVAL 1 HOUR ORDER BY value DESC LIMIT 10;" | sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
+```
+
+먼저 ClickHouse를 느리게 하는 원인을 해결하세요. 방법은 [ClickHouse 삽입 배압](#clickhouse-삽입-배압)과 [ClickHouse 디스크](#clickhouse-디스크)에 있습니다. 버퍼의 대부분을 차지하는 프로젝트라면 그 프로젝트의 **수집 예산** 페이지에서 예산을 설정하세요. ClickHouse가 따라잡는 동안 버퍼가 더 많이 담게 하려면 `config.env`의 `TELEMETRY_FANIN_MAX_PENDING_BYTES`를 높이세요. 버퍼는 디스크에서 그 값의 네 배까지 커질 수 있습니다. 그런 다음 `npm start`를 실행하세요.
+@tab Kubernetes
+```bash
+kubectl logs deploy/my-oneuptime-app --tail=500 | grep -i "wal drain"
+echo "SELECT name, value, last_error_time, last_error_message FROM system.errors WHERE last_error_time > now() - INTERVAL 1 HOUR ORDER BY value DESC LIMIT 10;" | kubectl exec -i my-oneuptime-clickhouse-shard0-0 -c clickhouse -- sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
+```
+
+먼저 ClickHouse를 느리게 하는 원인을 해결하세요. 방법은 [ClickHouse 삽입 배압](#clickhouse-삽입-배압)과 [ClickHouse 디스크](#clickhouse-디스크)에 있습니다. 버퍼의 대부분을 차지하는 프로젝트라면 그 프로젝트의 **수집 예산** 페이지에서 예산을 설정하세요. 앱 파드마다 자기 버퍼가 있으므로, ClickHouse가 따라잡는 동안 버퍼가 더 많이 담게 하려면 `app.telemetryFanInMaxPendingBytes`를 높이세요. 버퍼는 파드의 디스크에서 그 값의 네 배까지 커질 수 있습니다. 그런 다음 `helm upgrade`를 실행하세요.
+:::
+
 ### 시계 불일치
 
 OneUptime app의 시계와 데이터 저장소의 시계가 다릅니다. OneUptime은 양쪽이 기록한 시간을 비교하므로, 모니터와 프로브가 늦거나 오프라인인 것처럼 보이고 차트에서 데이터가 빠질 수 있습니다. 시계가 어긋난 곳마다 chrony나 systemd-timesyncd로 시간 동기화를 켜세요.

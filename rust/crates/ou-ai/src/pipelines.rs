@@ -13,6 +13,7 @@ use crate::api::{
 };
 use crate::ask_ai;
 use crate::auto_remediation::approval::{Approver, Decision, Person};
+use crate::auto_remediation::cloud_dry_run;
 use crate::auto_remediation::command_plan::CommandPlan;
 use crate::auto_remediation::suggestion::Subject;
 use crate::billing::AiBilling;
@@ -116,13 +117,12 @@ use ou_code_host::github::app::conversation::ConversationRepository;
 use ou_code_host::github::app::{GitHubApp, PullRequestReview};
 use ou_code_host::kind::CodeRepositoryType;
 use ou_code_host::task_type::CodeFixTaskType;
-use ou_db_pg::server_products::ServerProducts;
+use ou_db_pg::server_products::{ProductKey, ServerProducts};
 use ou_db_pg::trial_features::{
     assert_may_use, NothingHeldBack, TrialFeatureGate, TrialHeldBackFeature,
 };
 use ou_db_pg::{InteractionProps, UserType};
 use ou_http_kit::PinnedDnsResolver;
-use ou_model_hooks::resource_rules::apply_rules_to_discovered_resource;
 use ou_security::{ClientIpResolver, ComponentKeyKind, WrongComponentKeyLimit, WrongKeyRefusal};
 use ou_telemetry::exception::sha256_hex;
 use parking_lot::RwLock;
@@ -343,44 +343,77 @@ impl AutoMergeEligibilityGate {
     }
 }
 
-/// Enforces a per-repository ceiling on simultaneously open AI code-fix pull requests.
-#[derive(Debug)]
-pub struct OpenPullRequestCap {
-    max_open_prs: usize,
-    open_by_repo: RwLock<HashMap<String, usize>>,
+/// What a repository's open pull request cap decides (`OpenPullRequestCapDecision`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OpenPullRequestCapDecision {
+    /// Whether the run may open another AI fix pull request.
+    pub allowed: bool,
+    /// The repository's cap: `None` is no cap, and 0 or less pauses AI fix pull requests.
+    pub limit: Option<i32>,
+    /// The cap pauses AI fix pull requests outright (0 or less).
+    pub paused: bool,
+    /// The repository's open AI fix pull requests (0 when they were not counted).
+    pub open_count: usize,
 }
 
+/// A repository's cap on its open AI fix pull requests (Node's `OpenPullRequestCap`): its own
+/// **Max Open Fix Pull Requests**, decided at the repository-token gate
+/// ([`OpenPullRequestCap::evaluate`]). Unset is no cap, as every AI limit is off until someone
+/// sets it, and 0 pauses AI fix pull requests for the repository.
+#[derive(Debug, Clone, Copy)]
+pub struct OpenPullRequestCap;
+
 impl OpenPullRequestCap {
-    /// Creates a cap allowing at most `max_open_prs` concurrent AI PRs per repository.
-    pub fn new(max_open_prs: usize) -> Self {
-        Self {
-            max_open_prs: max_open_prs.max(1),
-            open_by_repo: RwLock::new(HashMap::new()),
+    /// What a repository's cap `configured_limit` decides with `open_count` AI fix pull requests
+    /// open (`OpenPullRequestCap.evaluate`): unset is no cap; 0 or less pauses AI fix pull
+    /// requests; a number lets one more open while fewer than it are.
+    pub fn evaluate(
+        configured_limit: Option<i32>,
+        open_count: usize,
+    ) -> OpenPullRequestCapDecision {
+        let Some(limit) = configured_limit else {
+            return OpenPullRequestCapDecision {
+                allowed: true,
+                limit: None,
+                paused: false,
+                open_count,
+            };
+        };
+        if limit <= 0 {
+            return OpenPullRequestCapDecision {
+                allowed: false,
+                limit: Some(limit),
+                paused: true,
+                open_count,
+            };
+        }
+        OpenPullRequestCapDecision {
+            allowed: usize::try_from(limit).is_ok_and(|limit| open_count < limit),
+            limit: Some(limit),
+            paused: false,
+            open_count,
         }
     }
 
-    /// Reserves a slot for `repo_key`, returning `false` if already at cap.
-    pub fn try_reserve(&self, repo_key: &str) -> bool {
-        let mut guard = self.open_by_repo.write();
-        let count = guard.entry(repo_key.to_string()).or_insert(0);
-        if *count >= self.max_open_prs {
-            return false;
+    /// What the run is told when `decision` lets no pull request open for the repository
+    /// `repository_name` (`OpenPullRequestCap.describeRejection`): the setting that decides it,
+    /// and what frees a slot.
+    pub fn describe_rejection(
+        decision: &OpenPullRequestCapDecision,
+        repository_name: &str,
+    ) -> String {
+        if decision.paused {
+            return format!(
+                "AI fix pull requests are blocked for repository {repository_name} \u{2014} its \"Max Open Fix Pull Requests\" setting is 0. Raise or unset the setting on the repository's Settings page to allow AI fix pull requests again."
+            );
         }
-        *count += 1;
-        true
-    }
-
-    /// Releases a closed/merged PR slot for `repo_key`.
-    pub fn release(&self, repo_key: &str) {
-        let mut guard = self.open_by_repo.write();
-        if let Some(count) = guard.get_mut(repo_key) {
-            *count = count.saturating_sub(1);
-        }
-    }
-
-    /// Returns the configured maximum number of simultaneously open AI PRs per repository.
-    pub fn max_open_prs(&self) -> usize {
-        self.max_open_prs
+        let limit = decision
+            .limit
+            .map_or_else(|| "null".to_string(), |limit| limit.to_string());
+        format!(
+            "Repository {repository_name} is at its open AI fix pull request cap ({} open of a maximum {limit}). Review and merge or close the open AI pull requests to free a slot, or raise the \"Max Open Fix Pull Requests\" setting on the repository's Settings page, or clear it for no cap.",
+            decision.open_count
+        )
     }
 }
 
@@ -572,8 +605,6 @@ pub struct AiState {
     pub agentic_runner: Arc<AgenticStepRunner>,
     /// Subject-level investigation concurrency lock.
     pub subject_lock: Arc<InvestigationSubjectLock>,
-    /// Per-repository open PR cap for code-fix tasks.
-    pub pr_cap: Arc<OpenPullRequestCap>,
     /// Default provider configuration used when a request omits one.
     pub default_provider: LLMProviderConfig,
     /// Pluggable persistence backend for AI pipelines (in-memory for tests, PostgreSQL for production).
@@ -659,6 +690,10 @@ pub struct AiState {
     /// (`AutoRemediationRoundRateLimit`): Valkey, which every server shares, in production; none
     /// counts nothing.
     round_counters: Option<Arc<dyn AtomicCacheBackend>>,
+    /// Whose telemetry someone may read (`ou-analytics-api`'s read scopes): what a citation's
+    /// telemetry is held to when it is loaded again for someone who may read only some
+    /// resources' (#14462). Without it, that telemetry is not loaded for them.
+    telemetry_read_scopes: Option<Arc<dyn crate::telemetry_read_scope::TelemetryReadScopes>>,
 }
 
 impl std::fmt::Debug for AiState {
@@ -769,7 +804,6 @@ impl AiState {
             observability_executor: obs,
             agentic_runner,
             subject_lock: Arc::new(InvestigationSubjectLock::new()),
-            pr_cap: Arc::new(OpenPullRequestCap::new(5)),
             default_provider,
             pipeline_store,
             auth_resolver: None,
@@ -801,7 +835,26 @@ impl AiState {
             wrong_keys_shared: false,
             lesson_store: None,
             round_counters: None,
+            telemetry_read_scopes: None,
         }
+    }
+
+    /// Works out whose telemetry someone may read with `scopes`, for a citation's telemetry
+    /// loaded again for someone who may read only some resources' (#14462).
+    #[must_use]
+    pub fn with_telemetry_read_scopes(
+        mut self,
+        scopes: Arc<dyn crate::telemetry_read_scope::TelemetryReadScopes>,
+    ) -> Self {
+        self.telemetry_read_scopes = Some(scopes);
+        self
+    }
+
+    /// Whose telemetry someone may read, where the server worked it out.
+    pub(crate) fn telemetry_read_scopes(
+        &self,
+    ) -> Option<&Arc<dyn crate::telemetry_read_scope::TelemetryReadScopes>> {
+        self.telemetry_read_scopes.as_ref()
     }
 
     /// Counts each person's reads of an AI fix's round and presses of Try again in `counters`
@@ -2228,7 +2281,8 @@ pub fn build_pipelines_router(state: Arc<AiState>) -> Router {
             "/ai-insight/highlights",
             post(crate::insights_api::ai_insight_highlights),
         )
-        // Auto-Remediation (all 10 Node AutoRemediationAPI routes)
+        // Auto-Remediation: Node's AutoRemediationAPI routes, but for the three a fix's step asks
+        // for in the code that declares it with, which are Code's (`code_task`).
         .route("/auto-remediation/approve", post(auto_remediation_approve))
         .route("/auto-remediation/dry-run", post(auto_remediation_dry_run))
         .route("/auto-remediation/dismiss", post(auto_remediation_dismiss))
@@ -2244,18 +2298,6 @@ pub fn build_pipelines_router(state: Arc<AiState>) -> Router {
         .route(
             "/auto-remediation/round-try-again",
             post(auto_remediation_round_try_again),
-        )
-        .route(
-            "/auto-remediation/declared-code-owner",
-            post(auto_remediation_declared_code_owner),
-        )
-        .route(
-            "/auto-remediation/declared-code-change",
-            post(auto_remediation_declared_code_change),
-        )
-        .route(
-            "/auto-remediation/declared-code-changes",
-            post(auto_remediation_declared_code_changes),
         )
         // Security AI
         .route(
@@ -2506,7 +2548,8 @@ pub fn build_app_pipelines_router(state: Arc<AiState>) -> Router {
             "/ai-insight/highlights",
             post(crate::insights_api::ai_insight_highlights),
         )
-        // Auto-Remediation (all 10 Node AutoRemediationAPI routes)
+        // Auto-Remediation: Node's AutoRemediationAPI routes, but for the three a fix's step asks
+        // for in the code that declares it with, which are Code's (`code_task`).
         .route("/auto-remediation/approve", post(auto_remediation_approve))
         .route("/auto-remediation/dry-run", post(auto_remediation_dry_run))
         .route("/auto-remediation/dismiss", post(auto_remediation_dismiss))
@@ -2522,18 +2565,6 @@ pub fn build_app_pipelines_router(state: Arc<AiState>) -> Router {
         .route(
             "/auto-remediation/round-try-again",
             post(auto_remediation_round_try_again),
-        )
-        .route(
-            "/auto-remediation/declared-code-owner",
-            post(auto_remediation_declared_code_owner),
-        )
-        .route(
-            "/auto-remediation/declared-code-change",
-            post(auto_remediation_declared_code_change),
-        )
-        .route(
-            "/auto-remediation/declared-code-changes",
-            post(auto_remediation_declared_code_changes),
         )
         // Provider / external MCP tests
         .route("/llm-provider/test", post(llm_provider_test))
@@ -3081,7 +3112,8 @@ async fn ai_insight_triage_run(
     })))
 }
 
-// --- Auto-Remediation handlers (all 10 Node AutoRemediationAPI routes, #14463 #2 & #3) ---
+// --- Auto-Remediation handlers (Node's AutoRemediationAPI routes, #14463 #2 & #3; the declared code
+// change routes are Code's, `code_task::declared_code_changes`) ---
 
 fn require_suggestion_id(body: &Map<String, Value>) -> Result<&str, AiError> {
     opt_str(body, "suggestionId")
@@ -3241,47 +3273,91 @@ async fn auto_remediation_dry_run(
     // Asked by someone who could approve the fix: the same bar holds - reading the fix,
     // starting runbook executions, reaching a private record, and an edit of every resource
     // the plan changes (Node's `RemediationApproval.startDryRun`).
-    if let (Some(props), Some(service), Ok(fix), Ok(project)) = (
+    let person = match (
         caller.as_ref(),
         state.pipeline_store.pg_service(),
         Uuid::parse_str(suggestion_id.trim()),
         Uuid::parse_str(&existing.project_id),
     ) {
-        let person = Person {
-            service: &service,
-            props,
-        };
+        (Some(props), Some(service), Ok(fix), Ok(project)) => Some((props, service, fix, project)),
+        _ => None,
+    };
+    if let Some((props, service, fix, project)) = &person {
         let subject = fix_signal(&existing).map(|signal| match signal {
             Signal::Incident(id) => Subject::Incident(id),
             Signal::Alert(id) => Subject::Alert(id),
         });
-        person
-            .assert_may_decide(Decision::Approve, project, fix, subject)
+        Person { service, props }
+            .assert_may_decide(Decision::Approve, *project, *fix, subject)
             .await?;
-        if let Some(plan) = CommandPlan::parse(existing.command_plan.as_ref()) {
-            person.assert_may_change_what(project, &plan).await?;
+    }
+    if existing.status != "Suggested" || existing.suggestion_type != "CommandPlan" {
+        return Err(AiError::BadData(
+            "Only a fix that waits for approval can be checked with a dry run.".to_string(),
+        ));
+    }
+    // Its record, and the Cloud AI agent it asks: not while either is switched off on the server
+    // (`RemediationFixProducts.ofDryRun`).
+    if let Some(products) = state.server_products() {
+        if existing.incident_id.is_some() {
+            products.assert_product_is_on(ProductKey::Incidents).await?;
         }
+        if existing.alert_id.is_some() {
+            products.assert_product_is_on(ProductKey::Alerts).await?;
+        }
+        products.assert_product_is_on(ProductKey::Cloud).await?;
     }
-    if existing.status != "Suggested" {
-        return Err(AiError::BadData(format!(
-            "Dry run requires a 'Suggested' remediation (current status: '{}').",
-            existing.status
-        )));
-    }
-    let change_count = existing
-        .command_plan
+    let plan = CommandPlan::parse(existing.command_plan.as_ref());
+    let changes = plan
         .as_ref()
-        .and_then(|p| p.get("commands"))
-        .and_then(Value::as_array)
-        .map_or(0, Vec::len);
+        .map_or(0, |plan| cloud_dry_run::changes_to_dry_run(plan).len());
+    if changes == 0 {
+        return Err(AiError::BadData(NOTHING_TO_DRY_RUN_MESSAGE.to_string()));
+    }
+    if let (Some((props, service, _, project)), Some(plan)) = (&person, plan.as_ref()) {
+        Person { service, props }
+            .assert_may_change_what(*project, plan)
+            .await?;
+    }
+    let pool = state.pipeline_store.pg_pool().ok_or_else(|| {
+        AiError::Internal(
+            "This server keeps no fixes in PostgreSQL, so it cannot send their dry runs to an agent."
+                .to_string(),
+        )
+    })?;
+    let fix = Uuid::parse_str(suggestion_id.trim())
+        .map_err(|_| AiError::BadData("suggestionId is required.".to_string()))?;
+    // Answered once each change is marked as being checked: the card's read right after shows
+    // the dry run on its way and polls until the answers land on the plan's steps.
+    let started = cloud_dry_run::start(pool, fix)
+        .await
+        .map_err(|error| AiError::Internal(format!("The dry run could not be started: {error}")))?;
+    let (started, changes) = match started {
+        cloud_dry_run::Start::Started { changes } => (true, changes),
+        // Another dry run of it marked its changes already.
+        cloud_dry_run::Start::Busy => (false, changes),
+        cloud_dry_run::Start::NotAwaitingApproval => {
+            return Err(AiError::BadData(
+                "This fix no longer waits for approval, so there is nothing to dry-run."
+                    .to_string(),
+            ))
+        }
+        cloud_dry_run::Start::NothingToCheck => {
+            return Err(AiError::BadData(NOTHING_TO_DRY_RUN_MESSAGE.to_string()))
+        }
+    };
     Ok(Json(json!({
         "suggestionId": existing.id,
         "remediationId": existing.id,
-        "started": change_count > 0,
-        "changes": change_count,
+        "started": started,
+        "changes": changes,
         "ok": true
     })))
 }
+
+/// What Dry run again says of a fix with no cloud change to check (`startDryRun`).
+const NOTHING_TO_DRY_RUN_MESSAGE: &str =
+    "This fix changes no cloud account, so there is nothing to dry-run.";
 
 /// The incident or alert a fix is about.
 fn fix_signal(fix: &AutoRemediationSuggestionRecord) -> Option<Signal> {
@@ -3522,6 +3598,11 @@ async fn auto_remediation_save_as_runbook(
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
     let caller = authenticate_user(&state, &headers, Some(&body)).await?;
+    // A runbook is made in Runbooks: not while it is switched off on the server
+    // (`ServerProductRoutes.refuseWhileOff(ProductKey.Runbooks)`).
+    if let Some(products) = state.server_products() {
+        products.assert_product_is_on(ProductKey::Runbooks).await?;
+    }
     let access = member_or(&state, caller.as_ref(), PipelineAccess::Write);
     let project_id = require_authorized_project_id(&body, caller.as_ref(), access)?;
     let acting_user = effective_user_id(&body, caller.as_ref());
@@ -3537,81 +3618,252 @@ async fn auto_remediation_save_as_runbook(
             ))
         })?;
     authorize_resource_project(Some(&body), caller.as_ref(), &existing.project_id, access)?;
+    let fix = Uuid::parse_str(suggestion_id.trim())
+        .map_err(|_| AiError::BadData("suggestionId is required.".to_string()))?;
     // The fix read with the person's own permissions (`findReadableSuggestionId`).
     if let Some(viewer) = Viewer::of(&state, caller.as_ref(), &existing.project_id) {
-        let id = Uuid::parse_str(suggestion_id.trim())
-            .map_err(|_| AiError::BadData("suggestionId is required.".to_string()))?;
-        viewer.assert_reads_fix(id).await?;
+        viewer.assert_reads_fix(fix).await?;
     }
-    // The runbook is made with the person's own permissions (`VerifiedFixRunbookSave`).
-    if let (Some(props), Some(_)) = (caller.as_ref(), state.pipeline_store.pg_service()) {
-        let runbooks = crate::hooks::table("Runbook")?;
-        if !props.is_root
-            && !props.is_master_admin
-            && !holds_any_permission(props, &existing.project_id, runbooks.create_permissions())
-        {
-            return Err(AiError::Forbidden(
-                "You do not have permission to create runbooks in this project, so this fix cannot be saved as one.".to_string(),
-            ));
-        }
-    }
-
-    let runbook_name = format!(
-        "Saved Fix {}",
-        existing.id.chars().take(8).collect::<String>()
-    );
-    let runbook_id = if let (Some(pool), Ok(pid)) =
-        (state.pipeline_store.pg_pool(), Uuid::parse_str(&project_id))
-    {
-        let rb_id = Uuid::new_v4();
-        let slug = format!("saved-fix-{}", rb_id.simple());
-        let user_uuid = acting_user.as_deref().and_then(|s| Uuid::parse_str(s).ok());
-        let steps = existing
-            .command_plan
-            .as_ref()
-            .and_then(|p| p.get("commands"))
-            .cloned()
-            .unwrap_or_else(|| json!([]));
-        sqlx::query(
-            r#"INSERT INTO "Runbook" ("_id", version, "projectId", name, slug, description, "isEnabled", steps, "createdByUserId")
-               VALUES ($1, 1, $2, $3, $4, 'Saved from verified OneUptime AI remediation.', FALSE, $5, $6)"#,
+    let pool = state.pipeline_store.pg_pool().ok_or_else(|| {
+        AiError::Internal(
+            "This server keeps no fixes in PostgreSQL, so none can be saved as a runbook."
+                .to_string(),
         )
-        .bind(rb_id)
-        .bind(pid)
-        .bind(&runbook_name)
-        .bind(&slug)
-        .bind(&steps)
-        .bind(user_uuid)
-        .execute(pool)
-        .await
-        .map_err(|e| AiError::Internal(format!("failed to create Runbook: {e}")))?;
-        // Made through `RunbookService.create`, it took its project's label and owner rules
-        // (`onCreateSuccess`).
-        let record = rb_id.to_string();
-        apply_rules_to_discovered_resource(pool, "Runbook", &project_id, &record).await;
-        record
-    } else {
-        Uuid::new_v4().to_string()
-    };
-
-    let _ = state
-        .pipeline_store
-        .update_remediation_suggestion(
-            suggestion_id,
-            AutoRemediationSuggestionUpdate {
-                saved_as_runbook_id: Some(runbook_id.clone()),
-                ..AutoRemediationSuggestionUpdate::default()
-            },
-        )
-        .await?;
-
+    })?;
+    let service = state.pipeline_store.pg_service();
+    let saved = save_verified_fix_as_runbook(
+        pool,
+        service.as_deref(),
+        fix,
+        &project_id,
+        caller.as_ref(),
+        acting_user.as_deref(),
+    )
+    .await?;
     Ok(Json(json!({
         "suggestionId": existing.id,
         "remediationId": existing.id,
-        "runbookId": runbook_id,
-        "runbookName": runbook_name,
+        "runbookId": saved.0.to_string(),
+        "runbookName": saved.1,
         "ok": true
     })))
+}
+
+/// Writes the verified fix `fix` down as a runbook, as the person asking
+/// (`VerifiedFixRunbookSave.save`): only a verified fix of OneUptime AI's own commands or MCP
+/// changes, once. The runbook is created with their permissions - whoever may not create runbooks
+/// is refused as on the Runbooks page - starts turned off, and is named after the fix, unique in
+/// the project. The fix then names it, and its incident's or alert's feed says so. The runbook's
+/// id and name.
+async fn save_verified_fix_as_runbook(
+    pool: &sqlx::PgPool,
+    service: Option<&ou_db_pg::PgService>,
+    fix: Uuid,
+    project_id: &str,
+    caller: Option<&InteractionProps>,
+    acting_user: Option<&str>,
+) -> Result<(Uuid, String), AiError> {
+    use crate::auto_remediation::mcp_plan::McpCallPlan;
+    use crate::auto_remediation::suggestion::{SuggestionType, VerificationStatus};
+    use crate::auto_remediation::verified_fix_runbook::{self, SubjectText};
+
+    let read = |error: sqlx::Error| AiError::Internal(format!("failed to read the fix: {error}"));
+    let row = sqlx::query(
+        r#"SELECT s."projectId", s."incidentId", s."alertId", s."suggestionType",
+                  s."verificationStatus", s."commandPlan", s."mcpToolCallPlan",
+                  s."savedAsRunbookId",
+                  i.title AS "incidentTitle", i."incidentNumber",
+                  i."incidentNumberWithPrefix",
+                  a.title AS "alertTitle", a."alertNumber", a."alertNumberWithPrefix"
+           FROM "AutoRemediationSuggestion" s
+           LEFT JOIN "Incident" i ON i."_id" = s."incidentId"
+           LEFT JOIN "Alert" a ON a."_id" = s."alertId"
+           WHERE s."_id" = $1 AND s."deletedAt" IS NULL"#,
+    )
+    .bind(fix)
+    .fetch_optional(pool)
+    .await
+    .map_err(read)?
+    .ok_or_else(|| {
+        AiError::BadData(
+            "Auto-remediation suggestion not found (or you do not have access to it).".to_string(),
+        )
+    })?;
+    let fix_project: Uuid = row.try_get("projectId").map_err(read)?;
+    let incident_id: Option<Uuid> = row.try_get("incidentId").map_err(read)?;
+    let alert_id: Option<Uuid> = row.try_get("alertId").map_err(read)?;
+    let text = |column: &str| -> Result<Option<String>, AiError> {
+        row.try_get::<Option<String>, _>(column).map_err(read)
+    };
+    let handle = |with_prefix: Option<String>, number: Option<i32>| {
+        with_prefix
+            .filter(|handle| !handle.is_empty())
+            .or_else(|| number.map(|number| format!("#{number}")))
+            .unwrap_or_default()
+    };
+    let subject = if incident_id.is_some() {
+        SubjectText {
+            kind: "incident",
+            handle: handle(
+                text("incidentNumberWithPrefix")?,
+                row.try_get("incidentNumber").map_err(read)?,
+            ),
+            title: text("incidentTitle")?.unwrap_or_default(),
+        }
+    } else if alert_id.is_some() {
+        SubjectText {
+            kind: "alert",
+            handle: handle(
+                text("alertNumberWithPrefix")?,
+                row.try_get("alertNumber").map_err(read)?,
+            ),
+            title: text("alertTitle")?.unwrap_or_default(),
+        }
+    } else {
+        SubjectText {
+            kind: "incident",
+            ..SubjectText::default()
+        }
+    };
+    let command_plan = CommandPlan::parse(
+        row.try_get::<Option<Value>, _>("commandPlan")
+            .map_err(read)?
+            .as_ref(),
+    );
+    let mcp_plan = McpCallPlan::parse(
+        row.try_get::<Option<Value>, _>("mcpToolCallPlan")
+            .map_err(read)?
+            .as_ref(),
+    );
+    let saved_as: Option<Uuid> = row.try_get("savedAsRunbookId").map_err(read)?;
+    let saved_as = saved_as.map(|id| id.to_string());
+    let input = verified_fix_runbook::Input {
+        suggestion_type: text("suggestionType")?
+            .as_deref()
+            .and_then(SuggestionType::from_value),
+        verification_status: text("verificationStatus")?
+            .as_deref()
+            .and_then(VerificationStatus::from_value),
+        command_plan: command_plan.as_ref(),
+        mcp_plan: mcp_plan.as_ref(),
+        saved_as_runbook_id: saved_as.as_deref(),
+        subject: &subject,
+    };
+    if let Some(refusal) = verified_fix_runbook::refusal(&input) {
+        return Err(AiError::BadData(refusal.message().to_string()));
+    }
+    let draft = verified_fix_runbook::build(&input);
+
+    // Names that start the same, to make this one unique (`QueryHelper.startsWith`).
+    let prefix = js_trim_lowercase(&draft.name)
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_");
+    let taken: Vec<String> = sqlx::query_scalar(
+        r#"SELECT name FROM "Runbook"
+           WHERE "projectId" = $1 AND "deletedAt" IS NULL AND CAST(name AS TEXT) ILIKE $2
+           LIMIT 1000"#,
+    )
+    .bind(fix_project)
+    .bind(format!("{prefix}%"))
+    .fetch_all(pool)
+    .await
+    .map_err(read)?;
+    let name = verified_fix_runbook::unique_name(&draft.name, &taken);
+
+    // As the person: their permission to create runbooks is asked, and the runbook is theirs.
+    // Its steps are OneUptime's - what its verified fix ran - so they are written as the
+    // server's (`ServerSetColumns`), and it starts turned off: nobody runs it, and OneUptime AI
+    // never picks it, until it is reviewed and turned on.
+    let props = caller.cloned().unwrap_or_else(|| {
+        let mut props = InteractionProps::root();
+        props.tenant_id = Some(project_id.to_string());
+        props.user_id = acting_user.map(str::to_string);
+        props
+    });
+    let service = service.ok_or_else(|| {
+        AiError::Internal(
+            "This server cannot create a runbook as the person who asks, so the fix was not saved as one."
+                .to_string(),
+        )
+    })?;
+    let table = crate::hooks::table("Runbook")?;
+    let mut data = Map::new();
+    data.insert("projectId".to_string(), json!(fix_project.to_string()));
+    data.insert("name".to_string(), json!(name));
+    data.insert("description".to_string(), json!(draft.description));
+    data.insert("isEnabled".to_string(), json!(false));
+    let mut create_by = ou_db_pg::CreateBy::new(data, props.clone());
+    create_by
+        .server_set_columns
+        .insert("steps".to_string(), json!(draft.steps));
+    let created = service.create_with(table, create_by).await?;
+    let runbook = created
+        .record
+        .get("_id")
+        .and_then(Value::as_str)
+        .and_then(|id| Uuid::parse_str(id).ok())
+        .ok_or_else(|| {
+            AiError::BadData("The runbook was not saved. Try again in a moment.".to_string())
+        })?;
+    sqlx::query(
+        r#"UPDATE "AutoRemediationSuggestion" SET "savedAsRunbookId" = $2 WHERE "_id" = $1"#,
+    )
+    .bind(fix)
+    .bind(runbook)
+    .execute(pool)
+    .await
+    .map_err(|error| {
+        AiError::Internal(format!(
+            "The runbook was saved, but the fix could not name it: {error}"
+        ))
+    })?;
+
+    // Best effort: the runbook is saved whatever the feed says.
+    let markdown = ou_markdown::escape::FeedMarkdown::template(
+        &[
+            "📘 Saved OneUptime AI's verified fix as the runbook **",
+            "**. It stays off until someone reviews its steps and turns it on.",
+        ],
+        &[ou_markdown::escape::MarkdownArg::Text(&name)],
+    )
+    .to_string();
+    let feed = match (incident_id, alert_id) {
+        (Some(incident), _) => Some((
+            ou_model_hooks::incident_feed::INCIDENT_FEED,
+            incident,
+            ou_model_hooks::incident_feed::IncidentFeedEventType::AUTO_REMEDIATION.as_str(),
+        )),
+        (None, Some(alert)) => Some((
+            ou_model_hooks::alert_feed::ALERT_FEED,
+            alert,
+            ou_model_hooks::alert_feed::AlertFeedEventType::AUTO_REMEDIATION.as_str(),
+        )),
+        (None, None) => None,
+    };
+    if let Some((feed, record, event_type)) = feed {
+        let item = ou_model_hooks::feed::FeedItem {
+            record_id: record.to_string(),
+            project_id: fix_project.to_string(),
+            event_type: event_type.to_string(),
+            feed_info_in_markdown: markdown,
+            display_color: Some(crate::auto_remediation::feed::INDIGO_500.to_string()),
+            user_id: props.user_id.clone(),
+            ..ou_model_hooks::feed::FeedItem::default()
+        };
+        if ou_model_hooks::feed::create_feed_item(service, feed, item)
+            .await
+            .is_none()
+        {
+            tracing::error!(%fix, "the saved runbook could not be said on its fix's feed");
+        }
+    }
+    Ok((runbook, name))
+}
+
+/// `text.toLowerCase().trim()`, as `QueryHelper.startsWith` reads its prefix.
+fn js_trim_lowercase(text: &str) -> String {
+    ou_model_hooks::js::trim(&text.to_lowercase()).to_string()
 }
 
 async fn auto_remediation_try_again(
@@ -3944,180 +4196,6 @@ async fn auto_remediation_round_try_again(
     }
 
     Ok(Json(json!({ "runId": new_run_id.to_string() })))
-}
-
-async fn auto_remediation_declared_code_owner(
-    State(state): State<Arc<AiState>>,
-    headers: HeaderMap,
-    Json(body): Json<Map<String, Value>>,
-) -> Result<Json<Value>, AiError> {
-    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    let access = member_or(&state, caller.as_ref(), PipelineAccess::Read);
-    let project_id = require_authorized_project_id(&body, caller.as_ref(), access)?;
-    let suggestion_id = require_suggestion_id(&body)?;
-    let existing = state
-        .pipeline_store
-        .get_remediation_suggestion(suggestion_id)
-        .await?
-        .ok_or_else(|| {
-            AiError::NotFound(format!(
-                "Auto-remediation suggestion '{suggestion_id}' not found."
-            ))
-        })?;
-    authorize_resource_project(Some(&body), caller.as_ref(), &existing.project_id, access)?;
-    // The fix read with the person's own permissions (`findReadableSuggestionId`).
-    if let Some(viewer) = Viewer::of(&state, caller.as_ref(), &existing.project_id) {
-        let id = Uuid::parse_str(suggestion_id.trim())
-            .map_err(|_| AiError::BadData("suggestionId is required.".to_string()))?;
-        viewer.assert_reads_fix(id).await?;
-    }
-    let sequence = body.get("sequence").and_then(Value::as_i64).unwrap_or(1);
-    let repos = state
-        .pipeline_store
-        .list_project_code_repositories(&project_id)
-        .await?;
-    let candidates: Vec<Value> = repos
-        .iter()
-        .map(|r| {
-            json!({
-                "codeRepositoryId": r.id,
-                "name": r.name,
-                "organizationName": r.organization_name,
-                "repositoryName": r.repository_name,
-            })
-        })
-        .collect();
-    Ok(Json(json!({
-        "sequence": sequence,
-        "managedAsCode": !candidates.is_empty(),
-        "codeKind": "gitops",
-        "sentence": "Connected repositories available for lasting code change.",
-        "target": null,
-        "hasRepository": !candidates.is_empty(),
-        "candidates": candidates
-    })))
-}
-
-async fn auto_remediation_declared_code_change(
-    State(state): State<Arc<AiState>>,
-    headers: HeaderMap,
-    Json(body): Json<Map<String, Value>>,
-) -> Result<Json<Value>, AiError> {
-    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    let access = member_or(&state, caller.as_ref(), PipelineAccess::Write);
-    let project_id = require_authorized_project_id(&body, caller.as_ref(), access)?;
-    let suggestion_id = require_suggestion_id(&body)?;
-    let code_repo_id = opt_str(&body, "codeRepositoryId")
-        .ok_or_else(|| AiError::BadData("codeRepositoryId is required.".to_string()))?;
-    let existing = state
-        .pipeline_store
-        .get_remediation_suggestion(suggestion_id)
-        .await?
-        .ok_or_else(|| {
-            AiError::NotFound(format!(
-                "Auto-remediation suggestion '{suggestion_id}' not found."
-            ))
-        })?;
-    authorize_resource_project(Some(&body), caller.as_ref(), &existing.project_id, access)?;
-    // The fix read with the person's own permissions (`findReadableSuggestionId`).
-    if let Some(viewer) = Viewer::of(&state, caller.as_ref(), &existing.project_id) {
-        let id = Uuid::parse_str(suggestion_id.trim())
-            .map_err(|_| AiError::BadData("suggestionId is required.".to_string()))?;
-        viewer.assert_reads_fix(id).await?;
-    }
-    let sequence = body.get("sequence").and_then(Value::as_i64).unwrap_or(1);
-    let task_id = Uuid::new_v4().to_string();
-    let mut run = AiRunRecord::new(task_id.clone(), project_id, "CodeFix", "Queued");
-    run.code_repository_id = Some(code_repo_id.to_string());
-    run.task_context = Some(json!({
-        "declaredCodeChange": {
-            "suggestionId": suggestion_id,
-            "sequence": sequence
-        }
-    }));
-    state.pipeline_store.create_run(run).await?;
-    Ok(Json(json!({
-        "taskId": task_id,
-        "wasAlreadyAsked": false
-    })))
-}
-
-async fn auto_remediation_declared_code_changes(
-    State(state): State<Arc<AiState>>,
-    headers: HeaderMap,
-    Json(body): Json<Map<String, Value>>,
-) -> Result<Json<Value>, AiError> {
-    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    let access = member_or(&state, caller.as_ref(), PipelineAccess::Read);
-    let project_id = require_authorized_project_id(&body, caller.as_ref(), access)?;
-    let suggestion_id = require_suggestion_id(&body)?;
-    let existing = state
-        .pipeline_store
-        .get_remediation_suggestion(suggestion_id)
-        .await?
-        .ok_or_else(|| {
-            AiError::NotFound(format!(
-                "Auto-remediation suggestion '{suggestion_id}' not found."
-            ))
-        })?;
-    authorize_resource_project(Some(&body), caller.as_ref(), &existing.project_id, access)?;
-    // The fix read with the person's own permissions (`findReadableSuggestionId`).
-    if let Some(viewer) = Viewer::of(&state, caller.as_ref(), &existing.project_id) {
-        let id = Uuid::parse_str(suggestion_id.trim())
-            .map_err(|_| AiError::BadData("suggestionId is required.".to_string()))?;
-        viewer.assert_reads_fix(id).await?;
-    }
-
-    let mut changes = Vec::new();
-    if let (Some(pool), Ok(pid)) = (state.pipeline_store.pg_pool(), Uuid::parse_str(&project_id)) {
-        let rows = sqlx::query(
-            r#"SELECT r."_id", r."status", r."taskContext", cr."name" AS "repoName",
-                      pr."pullRequestUrl", pr."pullRequestNumber"
-               FROM "AIRun" r
-               LEFT JOIN "CodeRepository" cr ON cr."_id" = r."codeRepositoryId"
-               LEFT JOIN "AIAgentTaskPullRequest" pr ON pr."aiRunId" = r."_id" AND pr."deletedAt" IS NULL
-               WHERE r."projectId" = $1
-                 AND r."runType" = 'CodeFix'
-                 AND r."deletedAt" IS NULL
-                 AND r."taskContext"->'declaredCodeChange'->>'suggestionId' = $2
-               ORDER BY r."createdAt" DESC
-               LIMIT 20"#,
-        )
-        .bind(pid)
-        .bind(suggestion_id)
-        .fetch_all(pool)
-        .await
-        .unwrap_or_default();
-        for r in rows {
-            let status: String = r.try_get("status").unwrap_or_default();
-            let pr_url: Option<String> = r.try_get("pullRequestUrl").ok().flatten();
-            let state_label = if pr_url.is_some() {
-                "opened"
-            } else {
-                match status.as_str() {
-                    "Queued" => "waiting",
-                    "Running" => "writing",
-                    "Completed" => "ended",
-                    _ => "failed",
-                }
-            };
-            let seq = r
-                .try_get::<Option<Value>, _>("taskContext")
-                .ok()
-                .flatten()
-                .and_then(|v| v.get("declaredCodeChange")?.get("sequence")?.as_i64())
-                .unwrap_or(1);
-            changes.push(json!({
-                "sequence": seq,
-                "taskId": r.try_get::<Uuid, _>("_id").map(|u| u.to_string()).unwrap_or_default(),
-                "repositoryName": r.try_get::<Option<String>, _>("repoName").ok().flatten().unwrap_or_default(),
-                "state": state_label,
-                "pullRequestUrl": pr_url,
-                "pullRequestNumber": r.try_get::<Option<i32>, _>("pullRequestNumber").ok().flatten(),
-            }));
-        }
-    }
-    Ok(Json(json!({ "changes": changes })))
 }
 
 // --- Security AI handlers ---
@@ -5911,29 +5989,28 @@ async fn code_fix_get_repository_token(
         .link_run_to_repository(&run.id, &repo.id)
         .await?;
 
+    // The repository's own cap (`OpenPullRequestCap.checkForRepository`): unset is no cap and
+    // 0 pauses, neither of which needs the count.
     if !is_cap_exempt(&state, &run, &repo.id).await? {
-        let configured_limit = repo
-            .max_open_fix_pull_requests
-            .and_then(|n| usize::try_from(n).ok())
-            .unwrap_or_else(|| state.pr_cap.max_open_prs());
-        if configured_limit == 0 {
-            return Err(AiError::BadData(format!(
-                "Automated fix pull requests are paused for repository '{}/{}'.",
-                repo.organization_name, repo.repository_name
-            )));
-        }
-        let open_count = state
-            .pipeline_store
-            .count_open_pull_requests_for_repo(
-                Some(&run.project_id),
-                &repo.organization_name,
-                &repo.repository_name,
-            )
-            .await?;
-        if open_count >= configured_limit {
-            return Err(AiError::BadData(format!(
-                "open pull request cap reached for repository '{}/{}' ({open_count}/{configured_limit})",
-                repo.organization_name, repo.repository_name
+        let configured_limit = repo.max_open_fix_pull_requests;
+        let uncounted = OpenPullRequestCap::evaluate(configured_limit, 0);
+        let decision = if uncounted.paused || uncounted.limit.is_none() {
+            uncounted
+        } else {
+            let open_count = state
+                .pipeline_store
+                .count_open_pull_requests_for_repo(
+                    Some(&run.project_id),
+                    &repo.organization_name,
+                    &repo.repository_name,
+                )
+                .await?;
+            OpenPullRequestCap::evaluate(configured_limit, open_count)
+        };
+        if !decision.allowed {
+            return Err(AiError::BadData(OpenPullRequestCap::describe_rejection(
+                &decision,
+                &format!("{}/{}", repo.organization_name, repo.repository_name),
             )));
         }
     }

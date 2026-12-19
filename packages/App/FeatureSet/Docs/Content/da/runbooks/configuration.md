@@ -31,7 +31,7 @@ flowchart TB
 | Trintype | Kører på | Hvordan |
 | --- | --- | --- |
 | Manual | En person | Kørslen venter, indtil nogen fuldfører trinnet eller springer det over. |
-| JavaScript | En Runner | I en `isolated-vm`-sandkasse. |
+| JavaScript | En Runner | I Runnerens egen JavaScript-sandkasse. |
 | HTTP request | OneUptime Worker | Et udgående HTTP-kald. |
 | Bash | En Runner | `bash -c <script>`. |
 | SSH | En Runner | En SSH-forbindelse, der kører scriptet med bash på maskinen, logget ind med en hemmelig [variabel](/docs/runbooks/variables). |
@@ -46,7 +46,7 @@ Udsendelsesmodellen:
 
 1. Den, der skriver runbook-trinnet, vælger en Runner på rullelisten.
 2. Når trinnet kører, indsætter Workeren en række i `RunnerJob` med `targetAgentId` sat til den Runners ID, eller til projektets standard-Runners for et trin, der ikke valgte nogen, og status `Pending`. Et JavaScript-trin, der ikke valgte nogen, får i et projekt uden standard-Runner, der bruger globale Runnere, i stedet `runsOnGlobalRunner`.
-3. Netop den Runner (og kun den) overtager jobbet atomisk, kører det lokalt — Bash og kubectl via `bash -c <script>`, JavaScript i en `isolated-vm`-sandkasse, SSH gennem en forbindelse til maskinen, hver med de variabler, den nævner, indsat — og sender resultatet tilbage. Enhver global Runner må overtage et job med `runsOnGlobalRunner`.
+3. Netop den Runner (og kun den) overtager jobbet atomisk, kører det lokalt — Bash og kubectl via `bash -c <script>`, JavaScript i sin egen JavaScript-sandkasse, SSH gennem en forbindelse til maskinen, hver med de variabler, den nævner, indsat — og sender resultatet tilbage. Enhver global Runner må overtage et job med `runsOnGlobalRunner`.
 4. Workeren fortsætter runbooket med resultatet.
 
 Der findes ikke længere et miljøflag `RUNBOOK_BASH_ENABLED`. Om disse trin virker i en installation, afhænger alene af, om projektet har en forbundet Runner med **Kører runbooks** slået til. Et JavaScript-trin virker også på en global Runner.
@@ -95,7 +95,7 @@ Jobbet for en udførelse i kø kan gå tabt, før en Worker tager det: Valkey bl
 
 ## Hærdningsnoter
 
-- **JavaScript, Bash, SSH og kubectl** kører på en Runner-vært, du kontrollerer, ikke på OneUptime Worker. JavaScript kører i sit eget `isolated-vm`-isolat med 128 MB hukommelse og uden adgang til Runnerens filsystem eller processer; det kan sende HTTP-anmodninger med `axios`, men anmodninger til private netværk, loopback- og link-local-adresser afvises. Bash kører via `bash -c`, med en timeout, der håndhæves på Runneren. Et JavaScript-trin, der ikke vælger nogen, kører på projektets standard-Runner eller, hvis der ikke er angivet en, på en global Runner.
+- **JavaScript, Bash, SSH og kubectl** kører på en Runner-vært, du kontrollerer, ikke på OneUptime Worker. JavaScript kører i Runnerens egen JavaScript-sandkasse, en separat fortolker med 128 MB hukommelse og uden adgang til Runnerens filsystem eller processer; det kan sende HTTP-anmodninger med `axios`, men anmodninger til private netværk, loopback- og link-local-adresser afvises. Bash kører via `bash -c`, med en timeout, der håndhæves på Runneren. Et JavaScript-trin, der ikke vælger nogen, kører på projektets standard-Runner eller, hvis der ikke er angivet en, på en global Runner.
 - **SSH-trin** logger kun ind, når maskinen præsenterer en af de værtsnøgler, trinnet angiver. Et trin, der ikke angiver nogen, accepterer enhver nøgle, og dets output nævner den, maskinen præsenterede, så den kan angives i trinnet.
 - **HTTP-trin** bruger en tilladende statusvalidering, så et 4xx- eller 5xx-svar registreres som et mislykket trin i stedet for at blive kastet som en undtagelse, og det registrerede output viser, hvad modparten faktisk returnerede. Omdirigeringer følges ikke. Workeren kalder aldrig loopback- eller link-local-adresser, f.eks. et cloud-metadataendpoint; på OneUptime Cloud afviser den også private netværksadresser, og en selvhostet OneUptime afviser dem med `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=true`.
 - **AI-trin** ser aldrig private hændelsesnoter eller beskeder fra Slack og Microsoft Teams, og tidligere trins output gennemsøges for hemmeligheder, som sløres, før det når modellen. Indlejrede billeder og lange kodede data udelades af prompten. Se [AI](/docs/runbooks/authoring#ai).

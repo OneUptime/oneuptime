@@ -201,6 +201,13 @@ export const INSTALLATION_HEALTH_FINDING_COMPONENTS: Readonly<
     InstallationHealthComponent.BackgroundQueues,
   [InstallationHealthFindingId.TelemetryRefusedUnchecked]:
     InstallationHealthComponent.BackgroundQueues,
+  // The processes' own telemetry buffer on disk, and the projects filling it.
+  [InstallationHealthFindingId.TelemetryRefusedBuffer]:
+    InstallationHealthComponent.Processes,
+  [InstallationHealthFindingId.TelemetryRefusedBufferProject]:
+    InstallationHealthComponent.Processes,
+  [InstallationHealthFindingId.TelemetryRefusedBufferMoreProjects]:
+    InstallationHealthComponent.Processes,
   [InstallationHealthFindingId.ClockSkew]:
     InstallationHealthComponent.Processes,
   [InstallationHealthFindingId.ClockSkewUnchecked]:

@@ -31,7 +31,7 @@ flowchart TB
 | Type d'étape | S'exécute sur | Comment |
 | --- | --- | --- |
 | Manual | Une personne | L'exécution attend que quelqu'un termine ou ignore l'étape. |
-| JavaScript | Un agent Runbook | Dans un bac à sable `isolated-vm`. |
+| JavaScript | Un agent Runbook | Dans le bac à sable JavaScript propre à l'agent. |
 | HTTP request | Le Worker OneUptime | Un appel HTTP sortant. |
 | Bash | Un agent Runbook | `bash -c <script>`. |
 | SSH | Un agent Runbook | Une connexion SSH qui exécute le script avec bash sur la machine, connectée avec une [variable](/docs/runbooks/variables) secrète. |
@@ -46,7 +46,7 @@ Le modèle d'envoi :
 
 1. L'auteur de l'étape de runbook choisit un agent Runbook dans la liste déroulante en écrivant l'étape.
 2. Quand l'étape s'exécute, le Worker insère une ligne dans `RunnerJob` dont `targetAgentId` vaut l'ID de cet agent, ou celui de l'agent par défaut du projet pour une étape qui n'en a choisi aucun, et dont le statut est `Pending`. Une étape JavaScript qui n'en a choisi aucun, dans un projet sans agent par défaut qui utilise les agents globaux, reçoit plutôt `runsOnGlobalRunner`.
-3. Cet agent précis (et lui seul) prend la tâche en charge de façon atomique, l'exécute localement — Bash et kubectl via `bash -c <script>`, JavaScript dans un bac à sable `isolated-vm`, SSH par une connexion à la machine, chacun avec les variables qu'il nomme insérées — et renvoie le résultat. N'importe quel agent global peut prendre en charge une tâche avec `runsOnGlobalRunner`.
+3. Cet agent précis (et lui seul) prend la tâche en charge de façon atomique, l'exécute localement — Bash et kubectl via `bash -c <script>`, JavaScript dans son propre bac à sable JavaScript, SSH par une connexion à la machine, chacun avec les variables qu'il nomme insérées — et renvoie le résultat. N'importe quel agent global peut prendre en charge une tâche avec `runsOnGlobalRunner`.
 4. Le Worker reprend le runbook avec le résultat.
 
 Il n'existe plus d'indicateur d'environnement `RUNBOOK_BASH_ENABLED`. Le fonctionnement de ces étapes dans un déploiement dépend uniquement de la présence, dans le projet, d'un agent Runbook connecté avec **Exécute les runbooks** activé. Une étape JavaScript fonctionne aussi sur un agent Runbook global.
@@ -95,7 +95,7 @@ La tâche d'une exécution en file peut être perdue avant qu'un Worker ne la pr
 
 ## Notes de durcissement
 
-- **JavaScript, Bash, SSH et kubectl** s'exécutent sur un hôte d'agent Runbook que vous contrôlez, pas sur le Worker OneUptime. JavaScript tourne dans un isolat `isolated-vm` distinct avec 128 Mo de mémoire et sans accès au système de fichiers ni aux processus de l'agent ; il peut faire des requêtes HTTP avec `axios`, mais les requêtes vers les réseaux privés et les adresses de bouclage et de lien local sont refusées. Bash s'exécute via `bash -c`, avec un délai appliqué sur l'agent. Une étape JavaScript qui n'en choisit aucun s'exécute sur l'agent Runbook par défaut du projet ou, s'il n'y en a pas, sur un agent Runbook global.
+- **JavaScript, Bash, SSH et kubectl** s'exécutent sur un hôte d'agent Runbook que vous contrôlez, pas sur le Worker OneUptime. JavaScript tourne dans le bac à sable JavaScript propre à l'agent, un interpréteur distinct avec 128 Mo de mémoire et sans accès au système de fichiers ni aux processus de l'agent ; il peut faire des requêtes HTTP avec `axios`, mais les requêtes vers les réseaux privés et les adresses de bouclage et de lien local sont refusées. Bash s'exécute via `bash -c`, avec un délai appliqué sur l'agent. Une étape JavaScript qui n'en choisit aucun s'exécute sur l'agent Runbook par défaut du projet ou, s'il n'y en a pas, sur un agent Runbook global.
 - **Les étapes SSH** ne se connectent que si la machine présente l'une des clés d'hôte que l'étape indique. Une étape qui n'en indique aucune accepte toute clé, et sa sortie nomme celle que la machine a présentée, à indiquer dans l'étape.
 - **Les étapes HTTP** utilisent une validation de statut permissive : une réponse 4xx ou 5xx est enregistrée comme étape en échec au lieu de lever une exception, et la sortie capturée reflète ce que le service distant a vraiment renvoyé. Les redirections ne sont pas suivies. Le Worker n'appelle jamais d'adresses de bouclage ou de lien local, comme un point de métadonnées cloud ; sur OneUptime Cloud, il refuse aussi les adresses de réseau privé, et un OneUptime auto-hébergé les refuse avec `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=true`.
 - **Les étapes IA** ne voient jamais les notes privées d'incident ni les messages Slack et Microsoft Teams, et la sortie des étapes précédentes est analysée à la recherche de secrets, qui sont masqués avant d'atteindre le modèle. Les images intégrées et les longues données encodées sont laissées hors du prompt. Voir [AI](/docs/runbooks/authoring#ai).

@@ -1,11 +1,12 @@
 //! A Forgejo or Gitea server - Codeberg among them - read with an access token through
 //! its v1 API (Node's `ForgejoApi`): Forgejo keeps Gitea's API, so one client reads both.
 //! Who the token is, what the server is, the repositories it can push to, a repository, its
-//! branches' names and a file's text, a pull request opened or found open, its reviewers,
-//! its state, and the CI on a ref.
+//! branches and a file's text and version, a branch made and files committed to it, a pull
+//! request opened or found open, its reviewers, its state, and the CI on a ref.
 
 use std::sync::Arc;
 
+use base64::Engine;
 use serde_json::{json, Map, Value};
 
 use super::address::encode_path;
@@ -18,6 +19,10 @@ use super::types::{
     read_moment, read_string, CodeHostAccount, CodeHostBranchNames, CodeHostComment,
     CodeHostOpenedPullRequest, CodeHostPullRequestDetails, CodeHostPullRequestStatus,
     CodeHostRepository, CodeHostRepositoryPage, CodeHostServerInfo, MAX_BRANCH_NAMES,
+};
+use super::writes::{
+    expected_of, files_moved_message, CodeHostBranch, CodeHostCommitMade, CodeHostFileContent,
+    CodeHostFileExpected, CodeHostFileWrite,
 };
 use crate::ci_status::{CodeHostCiSummary, FixPullRequestCiCheckRunCounts};
 use crate::code_owners::CodeOwnerReviewers;
@@ -41,6 +46,12 @@ const MAX_BRANCH_PAGES: i64 = 6;
 
 /// The pages of open pull requests looked through for one (`MAX_OPEN_PULL_REQUEST_PAGES`).
 const MAX_OPEN_PULL_REQUEST_PAGES: i64 = 5;
+
+/// What Forgejo and Gitea say when they refuse a commit held to the files as they were read
+/// (issue #6331): an update whose blob is no longer the one read, a create of a file made
+/// meanwhile, an update of one deleted (`FILE_MOVED_REFUSALS`).
+const FORGEJO_FILE_MOVED_REFUSALS: [&str; 3] =
+    ["sha does not match", "already exists", "does not exist"];
 
 /// A server that writes this into its version is Forgejo (`readForgejoServerProduct`).
 const FORGEJO_VERSION_MARK: &str = "+gitea";
@@ -223,6 +234,288 @@ impl ForgejoApi {
             number,
             html_url: read_string(pull_request.get("html_url")),
             state,
+        })
+    }
+
+    /// A repository by its owner and name (`getRepository`).
+    pub async fn get_repository(
+        &self,
+        owner: &str,
+        name: &str,
+    ) -> Result<CodeHostRepository, CodeHostHttpError> {
+        let answer = self
+            .client
+            .get_json(&repository_path(owner, name), Vec::new())
+            .await?;
+        answer
+            .json
+            .as_ref()
+            .and_then(|json| self.read_repository(json))
+            .ok_or_else(|| bad_answer("the repository"))
+    }
+
+    /// The branch the repository itself says is the default, not a stored copy
+    /// (`getDefaultBranchName`).
+    pub async fn default_branch_name(
+        &self,
+        owner: &str,
+        name: &str,
+    ) -> Result<String, CodeHostHttpError> {
+        Ok(self.get_repository(owner, name).await?.default_branch)
+    }
+
+    /// One branch's head and protection, or none when it is not there (`getBranch`).
+    pub async fn branch(
+        &self,
+        owner: &str,
+        name: &str,
+        branch_name: &str,
+    ) -> Result<Option<CodeHostBranch>, CodeHostHttpError> {
+        let path = format!(
+            "{}/branches/{}",
+            repository_path(owner, name),
+            encode_path(branch_name)
+        );
+        let answer = match self.client.get_json(&path, Vec::new()).await {
+            Ok(answer) => answer,
+            Err(error) if error.kind == CodeHostHttpErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let branch = as_object(answer.json.as_ref(), "the branch")?;
+        Ok(Some(CodeHostBranch {
+            name: Some(read_string(branch.get("name")))
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| branch_name.to_string()),
+            head_sha: read_string(
+                branch
+                    .get("commit")
+                    .and_then(Value::as_object)
+                    .and_then(|commit| commit.get("id")),
+            ),
+            is_protected: branch.get("protected") == Some(&Value::Bool(true)),
+        }))
+    }
+
+    /// A branch made from another (`createBranch`): true when it was made, false when a branch
+    /// of that name is there already (409). The branch it is made from is sent under both of
+    /// the API's names for it: `old_ref_name`, and the `old_branch_name` a server older than it
+    /// reads.
+    pub async fn create_branch(
+        &self,
+        owner: &str,
+        name: &str,
+        branch_name: &str,
+        from_branch_name: &str,
+    ) -> Result<bool, CodeHostHttpError> {
+        let made = self
+            .client
+            .post_json(
+                &format!("{}/branches", repository_path(owner, name)),
+                &json!({
+                    "new_branch_name": branch_name,
+                    "old_ref_name": from_branch_name,
+                    "old_branch_name": from_branch_name,
+                }),
+            )
+            .await;
+        match made {
+            Ok(_) => Ok(true),
+            Err(error) if error.kind == CodeHostHttpErrorKind::Conflict => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// The text of the file at `file_path` on `reference`, with its blob SHA
+    /// (`getFileContent`): none when there is no such file, it is a folder, or it is binary.
+    pub async fn file_content(
+        &self,
+        owner: &str,
+        name: &str,
+        reference: &str,
+        file_path: &str,
+    ) -> Result<Option<CodeHostFileContent>, CodeHostHttpError> {
+        let Some(file) = self
+            .contents_answer(owner, name, reference, file_path)
+            .await?
+        else {
+            return Ok(None);
+        };
+        // A folder is a list of its entries.
+        if file.get("type").and_then(Value::as_str) != Some("file") {
+            return Ok(None);
+        }
+        let Some(encoded) = file.get("content").and_then(Value::as_str) else {
+            return Err(CodeHostHttpError::new(
+                CodeHostHttpErrorKind::BadResponse,
+                format!("{file_path} is more than the server returns at once."),
+            ));
+        };
+        Ok(
+            decode_base64_text(encoded).map(|content| CodeHostFileContent {
+                content,
+                blob_sha: Some(read_string(file.get("sha"))).filter(|sha| !sha.is_empty()),
+            }),
+        )
+    }
+
+    /// The SHA of the file at `file_path` on `reference` - what an update of it names - or
+    /// none when there is none (`getFileSha`). A folder there cannot be written as a file.
+    pub async fn file_sha(
+        &self,
+        owner: &str,
+        name: &str,
+        reference: &str,
+        file_path: &str,
+    ) -> Result<Option<String>, CodeHostHttpError> {
+        let Some(entry) = self
+            .contents_answer(owner, name, reference, file_path)
+            .await?
+        else {
+            return Ok(None);
+        };
+        if !entry.is_object() || entry.get("type").and_then(Value::as_str) != Some("file") {
+            return Err(CodeHostHttpError::new(
+                CodeHostHttpErrorKind::Rejected,
+                format!("{file_path} is a folder in the repository, not a file."),
+            ));
+        }
+        let sha = read_string(entry.get("sha"));
+        if sha.is_empty() {
+            return Err(bad_answer("the file"));
+        }
+        Ok(Some(sha))
+    }
+
+    /// The contents API's answer for `file_path` on `reference`; none when there is nothing
+    /// there.
+    async fn contents_answer(
+        &self,
+        owner: &str,
+        name: &str,
+        reference: &str,
+        file_path: &str,
+    ) -> Result<Option<Value>, CodeHostHttpError> {
+        let answer = self
+            .client
+            .get_json(
+                &format!(
+                    "{}/contents/{}",
+                    repository_path(owner, name),
+                    encode_path(file_path)
+                ),
+                vec![("ref", Some(reference.into()))],
+            )
+            .await;
+        match answer {
+            Ok(answer) => Ok(Some(answer.json.unwrap_or(Value::Null))),
+            Err(error) if error.kind == CodeHostHttpErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// One commit on `branch_name` that writes each file whole (`commitFiles`): the contents
+    /// API's several files at once (Forgejo and Gitea 1.20 and later). Each is created, or
+    /// updated where it is there already - with the SHA of the file it replaces, as the API
+    /// asks - and sent in base64.
+    ///
+    /// A file held to how it was read (`expected`, issue #6331) is not read again: its update
+    /// names the blob that was read, and its create needs the file still not there. The server
+    /// refuses the whole commit otherwise - a push that landed since - and nothing is written
+    /// ([`files_moved_message`]). A file it is not held to is read here and written over as it
+    /// is now.
+    pub async fn commit_files(
+        &self,
+        owner: &str,
+        name: &str,
+        branch_name: &str,
+        commit_message: &str,
+        files: &[CodeHostFileWrite],
+        expected: &[CodeHostFileExpected],
+    ) -> Result<CodeHostCommitMade, CodeHostHttpError> {
+        let mut operations: Vec<Value> = Vec::with_capacity(files.len());
+        let mut held: Vec<String> = Vec::new();
+        for file in files {
+            let expectation = expected_of(expected, &file.file_path);
+            if expectation.is_some() {
+                held.push(file.file_path.clone());
+            }
+            let sha = match expectation {
+                Some(expectation) => expectation.blob_sha.clone(),
+                None => {
+                    self.file_sha(owner, name, branch_name, &file.file_path)
+                        .await?
+                }
+            };
+            let mut operation = json!({
+                "operation": if sha.is_some() { "update" } else { "create" },
+                "path": file.file_path,
+                "content": base64::engine::general_purpose::STANDARD.encode(file.content.as_bytes()),
+            });
+            if let Some(sha) = sha {
+                operation["sha"] = json!(sha);
+            }
+            operations.push(operation);
+        }
+        let provider = self.client.provider_name().to_string();
+        let answer = match self
+            .client
+            .post_json(
+                &format!("{}/contents", repository_path(owner, name)),
+                &json!({
+                    "branch": branch_name,
+                    "message": commit_message,
+                    "files": operations,
+                }),
+            )
+            .await
+        {
+            Ok(answer) => answer,
+            // A file it was held to moved since it was read: refused, nothing written.
+            Err(error)
+                if !held.is_empty()
+                    && FORGEJO_FILE_MOVED_REFUSALS
+                        .iter()
+                        .any(|refusal| error.message.contains(refusal)) =>
+            {
+                let status = error.status;
+                let moved = CodeHostHttpError::new(
+                    CodeHostHttpErrorKind::Rejected,
+                    files_moved_message(
+                        &held,
+                        &format!("{provider} refused the commit: a file it writes changed on the branch after it was read."),
+                    ),
+                );
+                return Err(match status {
+                    Some(status) => moved.with_status(status),
+                    None => moved,
+                });
+            }
+            // The branch was just read, so a server that does not know the route is one older
+            // than 1.20, which writes one file at a time.
+            Err(error)
+                if error.kind == CodeHostHttpErrorKind::NotFound || error.status == Some(405) =>
+            {
+                let status = error.status;
+                let refused = CodeHostHttpError::new(
+                    CodeHostHttpErrorKind::Rejected,
+                    format!("{provider} did not take the commit. Writing several files in one commit needs Forgejo or Gitea 1.20 or later."),
+                );
+                return Err(match status {
+                    Some(status) => refused.with_status(status),
+                    None => refused,
+                });
+            }
+            Err(error) => return Err(error),
+        };
+        let body = as_object(answer.json.as_ref(), "the commit it made")?;
+        let commit = as_object(body.get("commit"), "the commit it made")?;
+        let commit_sha = read_string(commit.get("sha"));
+        if !is_commit_sha(&commit_sha) {
+            return Err(bad_answer("the commit it made"));
+        }
+        Ok(CodeHostCommitMade {
+            commit_sha,
+            html_url: read_string(commit.get("html_url")),
         })
     }
 
