@@ -288,6 +288,7 @@ mod tests {
             workspace_type: workspace,
             event_type: WorkspaceEventType::Incident,
             json,
+            is_broken: false,
         }
     }
 

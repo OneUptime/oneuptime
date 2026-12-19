@@ -270,6 +270,10 @@ fn build_otlp_runtime_parts(
     if let Some(dir) = wal_dir {
         config.wal_config = WalBatcherConfig::from_env(dir, env);
     }
+    // The root can be a volume every container of the app mounts (Docker Compose's
+    // `telemetry-wal`): this process keeps its log in a directory of its own there, and takes
+    // over those a stopped one left (#14872).
+    config.wal_config.wal.shared_root = true;
     config.billing_enabled = crate::billing_enabled(env);
     config.subscription_plans = SubscriptionPlans::from_env(crate::env_vars(env, env_names));
     config.billing_service = billing_service(env, edition, enterprise);

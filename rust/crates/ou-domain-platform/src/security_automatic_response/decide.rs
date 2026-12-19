@@ -31,8 +31,8 @@
 //! decided.
 
 use super::markdown::{
-    describe_block_count, describe_signed_in_user_names, limit_markdown, spared_markdown,
-    trial_markdown,
+    describe_block_count, describe_signed_in_user_names, limit_markdown,
+    limit_page_description_markdown, spared_markdown, trial_markdown,
 };
 use super::owners;
 use super::policy::{
@@ -996,11 +996,13 @@ pub async fn read_limit(pool: &PgPool, project_id: Uuid) -> Result<i64, String> 
 }
 
 /// The page at the limit, once an hour a project: the first time its policies stop, its security
-/// owners are paged; until an hour has passed since, the next stops say they were
-/// (`SecurityAutomaticResponse.pageAtLimit`).
+/// owners are paged about `policy_name` leaving `address` alone; until an hour has passed since,
+/// the next stops say they were (`SecurityAutomaticResponse.pageAtLimit`).
 async fn page_at_limit(
     deps: &ExecutorDeps,
     job: &DecideJob,
+    policy_name: &str,
+    address: &str,
     limit: i64,
     now: DateTime<Utc>,
 ) -> Result<bool, String> {
@@ -1009,7 +1011,8 @@ async fn page_at_limit(
     }
     let count = describe_block_count(limit);
     let title = format!("Automatic response stopped at its limit of {count} an hour");
-    Ok(owners::page(&deps.service, job.project_id, &title).await)
+    let description = limit_page_description_markdown(policy_name, address, limit);
+    Ok(owners::page(deps, job.project_id, &title, description.as_str()).await)
 }
 
 /// One line on the case's timeline, as OneUptime. Never fails.
@@ -1358,7 +1361,7 @@ async fn decide_locked(with: &DecideDeps<'_>, job: &DecideJob) -> Result<Option<
         let was_paged = if is_trial_run {
             false
         } else {
-            page_at_limit(deps, job, limit, now).await?
+            page_at_limit(deps, job, &deciding.policy_name, &address, limit, now).await?
         };
         let detail = describe_limit(limit, is_trial_run);
         let action_id = deciding

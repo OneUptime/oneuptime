@@ -26,6 +26,7 @@ Docker Compose는 각 데이터 저장소를 프로젝트 이름을 딴 Docker �
 | `oneuptime_valkey` | 없음. 단, `VALKEY_APPEND_ONLY=yes`이면 OneUptime의 캐시를 담습니다. | 보존해야 할 것은 없습니다. 실행을 기다리는 작업은 PostgreSQL에 있습니다. | 복원할 것이 없습니다. OneUptime이 캐시를 다시 채웁니다. | 아니요. Valkey가 응답하지 않는 동안: **Valkey** (`valkey`). 볼륨에 쓸 수 없을 때: **Valkey 영속성** (`valkey-persistence-failed`). |
 | `oneuptime_clamav` | `COMPOSE_PROFILES=clamav`로 ClamAV를 실행할 때, ClamAV의 악성 코드 시그니처. | 시그니처를 새로 내려받아야 합니다. ClamAV가 응답할 때까지 업로드가 거부됩니다. | 복원할 것이 없습니다. ClamAV가 시작할 때 시그니처를 내려받습니다. | 아니요. |
 | `oneuptime_sip-voice-gateway-voices` | `COMPOSE_PROFILES=sip-voice-gateway`로 SIP Voice Gateway를 실행할 때, 이를 위해 넣어 둔 Piper 음성. | 그 음성들. 다시 넣을 때까지 게이트웨이는 이미지에 포함된 eSpeak-NG로 통화를 읽어 줍니다. | Piper `.onnx` 파일과 해당 `.onnx.json` 파일을 다시 넣습니다([에어갭 환경 SMS 및 통화](/docs/self-hosted/air-gapped-sms-and-calls) 참고). | 아니요. |
+| `oneuptime_telemetry-wal` | The logs, metrics and traces the app accepted and has not yet written to ClickHouse, each app container's in a folder of its own. It is empty but for the time ClickHouse is away or busy. | That telemetry, though its senders were told it was received. While ClickHouse answers, nothing: the app writes what it accepts to ClickHouse within seconds. | Nothing to restore: Docker makes the volume again at the next `npm start`. A container that starts writes to ClickHouse what the containers that stopped left in it. | No. While ClickHouse does not answer: **ClickHouse** (`clickhouse`). |
 
 `oneuptime` 폴더에 있는 두 가지도 그만큼 중요합니다:
 
