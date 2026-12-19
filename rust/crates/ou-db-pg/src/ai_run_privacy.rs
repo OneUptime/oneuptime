@@ -18,12 +18,16 @@
 //! `PgService` holds the reads to them through the tables' hooks (`ScopePredicate::AiRun`), and
 //! the Code pages' own statements write them in (`ou-ai`).
 //!
-//! Data Security issues are read as Node reads them for a reader who may read every issue, or
-//! none: a reader whose Data Security permission is held to labels or to owned records reads no
-//! run about an issue, which keeps from them every run Node keeps from them (and a few it shows).
+//! Data Security issues are read as Node reads them (`getDataSecurityIssueReadScope`): a reader
+//! who may read every issue reads every run about one; one who may read none reads none; and one
+//! whose Data Security permission is held to labels or to owned data stores reads a fix task
+//! whose every issue they may read - the issue it is for, the issues in its context, and those
+//! that name it as their fix - as the API holds their reads of the issues themselves.
 
-use crate::props::{DbError, InteractionProps, PermissionScope};
-use crate::query::{ParamBinder, SqlParam};
+use crate::metadata::find_table;
+use crate::props::{DatabaseRequestType, DbError, InteractionProps, PermissionScope};
+use crate::query::{ParamBinder, ScopePredicate, SqlParam};
+use crate::rbac::RbacEngine;
 use crate::record_privacy::{
     private_record_columns, should_bypass_record_privacy, PrivateRecordCondition,
     PrivateRecordKind, RecordReach, ALERT, INCIDENT,
@@ -79,7 +83,7 @@ const DATA_SECURITY_ISSUE_READERS: [&str; 6] = [
 ];
 
 /// What the conditions read of who reads, taken from their props when the read is asked.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct AiRunReader {
     /// The person who reads; `None` for one who is no person (an API key), who asked for no run.
     pub user_id: Option<Uuid>,
@@ -91,11 +95,17 @@ pub struct AiRunReader {
     /// Whether they read every Data Security issue of the project
     /// (`getDataSecurityIssueReadScope` is `all`).
     pub reads_every_data_security_issue: bool,
+    /// For one who reads some of the project's Data Security issues and not every one
+    /// (`getDataSecurityIssueReadScope` is `labelled`): what holds their reads of an issue, as the
+    /// API holds them - the labels and owners of its data store. `None` for one who reads every
+    /// issue, or none.
+    pub readable_data_security_issues: Option<Vec<ScopePredicate>>,
 }
 
 impl AiRunReader {
     /// What the conditions read of `props`.
     pub fn of(props: &InteractionProps) -> Self {
+        let data_security = data_security_issue_read_scope(props);
         Self {
             user_id: props
                 .user_id
@@ -103,13 +113,17 @@ impl AiRunReader {
                 .and_then(|id| Uuid::parse_str(id).ok()),
             reads_every_run: props.is_root || props.is_master_admin,
             sees_every_private_record: should_bypass_record_privacy(props),
-            reads_every_data_security_issue: reads_every_data_security_issue(props),
+            reads_every_data_security_issue: data_security == DataSecurityIssueReadScope::All,
+            readable_data_security_issues: match data_security {
+                DataSecurityIssueReadScope::Labelled(scope) => Some(scope),
+                DataSecurityIssueReadScope::All | DataSecurityIssueReadScope::None => None,
+            },
         }
     }
 }
 
 /// A rule on rows about OneUptime AI's runs (`ScopePredicate::AiRun`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum AiRunCondition {
     /// The AI runs themselves the reader may read (`applyAIRunPrivacyFilter`): the project's code
     /// fixes and their own runs, each about nothing they may not see.
@@ -257,7 +271,10 @@ fn own_conditions(
         }
     }
     if !reader.reads_every_data_security_issue {
-        conditions.push(no_data_security_condition(alias, binder));
+        conditions.push(match &reader.readable_data_security_issues {
+            Some(issue) => readable_data_security_condition(alias, issue, binder)?,
+            None => no_data_security_condition(alias, binder),
+        });
     }
     Ok(conditions)
 }
@@ -413,6 +430,127 @@ pub fn reads_every_data_security_issue(props: &InteractionProps) -> bool {
     is_held && !is_blocked && !is_narrowed
 }
 
+/// How much of the project's Data Security issues a reader reads (`DataSecurityIssueReadScope`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum DataSecurityIssueReadScope {
+    /// Every one.
+    All,
+    /// None.
+    None,
+    /// Those the scope the API reads `DataSecurityIssue` with for them holds them to: their grants
+    /// held to labels or to owned data stores, and their blocks of labels.
+    Labelled(Vec<ScopePredicate>),
+}
+
+/// How much of the project's Data Security issues `props` reads (`getDataSecurityIssueReadScope`):
+/// every one for OneUptime, a server admin, and a member whose Data Security read permission
+/// reaches the whole project; none for one who may not read the table, or reads across projects;
+/// and otherwise those the API reads for them.
+pub fn data_security_issue_read_scope(props: &InteractionProps) -> DataSecurityIssueReadScope {
+    if reads_every_data_security_issue(props) {
+        return DataSecurityIssueReadScope::All;
+    }
+    let (Some(tenant), Some(table)) = (
+        props
+            .tenant_id
+            .as_deref()
+            .filter(|_| !props.is_multi_tenant_request),
+        find_table("DataSecurityIssue"),
+    ) else {
+        return DataSecurityIssueReadScope::None;
+    };
+    let rbac = RbacEngine::default();
+    let held = RbacEngine::held_permissions_for(props, Some(tenant));
+    // One who may not read the table reads no issue (`holdsModelPermission`).
+    if rbac
+        .check_table_permission(table, props, DatabaseRequestType::Read, &held)
+        .is_err()
+    {
+        return DataSecurityIssueReadScope::None;
+    }
+    match rbac.build_record_scope_predicates(table, props, DatabaseRequestType::Read, &held) {
+        Ok(scope) if scope.is_empty() => DataSecurityIssueReadScope::All,
+        Ok(scope) => DataSecurityIssueReadScope::Labelled(scope),
+        Err(_) => DataSecurityIssueReadScope::None,
+    }
+}
+
+/// What keeps a run about a Data Security issue from a reader who reads some issues and not every
+/// one (`getDataSecurityKeyConditions`, scope `labelled`), on the run aliased `alias`: every issue
+/// it is for must be one they read (`issue`, the scope their reads of an issue are held to) - the
+/// issue it names, each issue in its task's context, and each issue that names it as its fix -
+/// and a Data Security fix recipe must be the fix of one such issue.
+fn readable_data_security_condition(
+    alias: &str,
+    issue: &[ScopePredicate],
+    binder: &mut ParamBinder,
+) -> Result<String, DbError> {
+    let types = binder.push(SqlParam::TextArray(
+        DATA_SECURITY_FIX_TASK_TYPES
+            .iter()
+            .map(ToString::to_string)
+            .collect(),
+    ));
+    let readable = |issue_alias: &str, binder: &mut ParamBinder| {
+        let mut parts = vec![format!("{issue_alias}.\"deletedAt\" IS NULL")];
+        for predicate in issue {
+            parts.push(predicate.compile(issue_alias, binder)?);
+        }
+        Ok::<String, DbError>(parts.join(" AND "))
+    };
+    let single = binder.next_alias("airdsissue");
+    let readable_single = readable(&single, binder)?;
+    let entries = binder.next_alias("airdsentry");
+    let ids = binder.next_alias("airdsids");
+    let context_issue = binder.next_alias("airdsctx");
+    let readable_context = readable(&context_issue, binder)?;
+    let unreadable = binder.next_alias("airdslinked");
+    let readable_unlinked = readable(&unreadable, binder)?;
+    let fixed = binder.next_alias("airdsfixed");
+    let readable_fixed = readable(&fixed, binder)?;
+    let named = format!("{alias}.\"triggeredByDataSecurityIssueId\"");
+    let context = format!("{alias}.\"taskContext\"");
+    let list = |path: &str| {
+        format!(
+            "CASE WHEN jsonb_typeof({context}->{path}) = 'array' THEN {context}->{path} ELSE \
+             CAST('[]' AS jsonb) END"
+        )
+    };
+    let stores = list("'infrastructureFix'->'stores'");
+    let leaks = list("'telemetryLeakFix'->'leaks'");
+    let leak_issues = list("'telemetryLeakFix'->'issues'");
+    let as_id = format!(
+        "CASE WHEN char_length({entries}.\"v\") = 36 AND {entries}.\"v\" ~* \
+         '{CARRIED_ID_PATTERN}' THEN CAST({entries}.\"v\" AS uuid) END"
+    );
+    let single_clause = format!(
+        "({named} IS NULL OR EXISTS (SELECT 1 FROM \"DataSecurityIssue\" {single} WHERE \
+         {single}.\"_id\" = {named} AND {readable_single}))"
+    );
+    let context_clause = format!(
+        "({context} IS NULL OR NOT EXISTS (SELECT 1 FROM (SELECT {as_id} AS \"id\" FROM (SELECT \
+         \"elem\"->>'issueId' AS \"v\" FROM jsonb_array_elements({stores}) AS \"elem\" UNION ALL \
+         SELECT \"elem\"->>'issueId' AS \"v\" FROM jsonb_array_elements({leaks}) AS \"elem\" UNION \
+         ALL SELECT \"elem\"->>'issueId' AS \"v\" FROM jsonb_array_elements({leak_issues}) AS \
+         \"elem\") AS {entries}) AS {ids} WHERE NOT ({ids}.\"id\" IS NOT NULL AND EXISTS (SELECT 1 \
+         FROM \"DataSecurityIssue\" {context_issue} WHERE {context_issue}.\"_id\" = {ids}.\"id\" \
+         AND {readable_context}))))"
+    );
+    let linked_clause = format!(
+        "NOT EXISTS (SELECT 1 FROM \"DataSecurityIssue\" {unreadable} WHERE \
+         {unreadable}.\"codeFixTaskId\" = {alias}.\"_id\" AND {unreadable}.\"deletedAt\" IS NULL \
+         AND NOT ({readable_unlinked}))"
+    );
+    let recipe_clause = format!(
+        "({alias}.\"codeFixTaskType\" IS NULL OR {alias}.\"codeFixTaskType\" <> \
+         ALL({types}::text[]) OR EXISTS (SELECT 1 FROM \"DataSecurityIssue\" {fixed} WHERE \
+         {fixed}.\"codeFixTaskId\" = {alias}.\"_id\" AND {readable_fixed}))"
+    );
+    Ok(format!(
+        "({single_clause} AND {context_clause} AND {linked_clause} AND {recipe_clause})"
+    ))
+}
+
 /// What keeps every run about a Data Security issue from a reader who may not read every issue
 /// (`getDataSecurityKeyConditions`, scope `none`): the run names no issue, fixes none, and no
 /// issue names it as its fix.
@@ -466,6 +604,7 @@ mod tests {
                 reads_every_run: false,
                 sees_every_private_record: false,
                 reads_every_data_security_issue: false,
+                readable_data_security_issues: None,
             }
         );
         let admin = AiRunReader::of(&member("ProjectAdmin"));
