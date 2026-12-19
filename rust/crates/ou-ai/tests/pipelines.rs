@@ -455,10 +455,6 @@ fn the_domain_helpers_decide_as_they_say() {
     assert!(!handoff.try_settle(RemediationHandoffState::PendingRca, None));
     assert_eq!(handoff.snapshot().0, RemediationHandoffState::PendingRca);
 
-    let cap = OpenPullRequestCap::new(1);
-    cap.release("never-reserved");
-    assert!(cap.try_reserve("never-reserved"));
-
     let state = AiState::new(provider());
     assert_eq!(state.default_provider.llm_type, LlmType::OpenAI);
 }

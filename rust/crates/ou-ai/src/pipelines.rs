@@ -356,50 +356,14 @@ pub struct OpenPullRequestCapDecision {
     pub open_count: usize,
 }
 
-/// Enforces a per-repository ceiling on simultaneously open AI code-fix pull requests.
-///
-/// At the repository-token gate the ceiling is the repository's own **Max Open Fix Pull
-/// Requests** ([`OpenPullRequestCap::evaluate`]): unset is no cap, as every AI limit is off
-/// until someone sets it, and 0 pauses AI fix pull requests for the repository.
-#[derive(Debug)]
-pub struct OpenPullRequestCap {
-    max_open_prs: usize,
-    open_by_repo: RwLock<HashMap<String, usize>>,
-}
+/// A repository's cap on its open AI fix pull requests (Node's `OpenPullRequestCap`): its own
+/// **Max Open Fix Pull Requests**, decided at the repository-token gate
+/// ([`OpenPullRequestCap::evaluate`]). Unset is no cap, as every AI limit is off until someone
+/// sets it, and 0 pauses AI fix pull requests for the repository.
+#[derive(Debug, Clone, Copy)]
+pub struct OpenPullRequestCap;
 
 impl OpenPullRequestCap {
-    /// Creates a cap allowing at most `max_open_prs` concurrent AI PRs per repository.
-    pub fn new(max_open_prs: usize) -> Self {
-        Self {
-            max_open_prs: max_open_prs.max(1),
-            open_by_repo: RwLock::new(HashMap::new()),
-        }
-    }
-
-    /// Reserves a slot for `repo_key`, returning `false` if already at cap.
-    pub fn try_reserve(&self, repo_key: &str) -> bool {
-        let mut guard = self.open_by_repo.write();
-        let count = guard.entry(repo_key.to_string()).or_insert(0);
-        if *count >= self.max_open_prs {
-            return false;
-        }
-        *count += 1;
-        true
-    }
-
-    /// Releases a closed/merged PR slot for `repo_key`.
-    pub fn release(&self, repo_key: &str) {
-        let mut guard = self.open_by_repo.write();
-        if let Some(count) = guard.get_mut(repo_key) {
-            *count = count.saturating_sub(1);
-        }
-    }
-
-    /// Returns the configured maximum number of simultaneously open AI PRs per repository.
-    pub fn max_open_prs(&self) -> usize {
-        self.max_open_prs
-    }
-
     /// What a repository's cap `configured_limit` decides with `open_count` AI fix pull requests
     /// open (`OpenPullRequestCap.evaluate`): unset is no cap; 0 or less pauses AI fix pull
     /// requests; a number lets one more open while fewer than it are.
