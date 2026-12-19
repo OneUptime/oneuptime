@@ -20,7 +20,8 @@
 //!   Azure connection's subscriptions from Resource Graph ([`azure_inventory`]), of a Google
 //!   Cloud connection's projects from Cloud Asset Inventory ([`gcp_inventory`]) and of an AWS
 //!   account from Cloud Control and its services' own lists ([`aws_inventory`],
-//!   [`aws_inventory_catalog`], [`aws_service_listings`]).
+//!   [`aws_inventory_catalog`], [`aws_service_listings`]);
+//! - [`readings`]: what each resource's newest metrics say of it, judged by [`health`].
 
 pub mod aws_added;
 pub mod aws_catalog;
@@ -38,8 +39,10 @@ pub mod azure_read;
 pub mod gcp_catalog;
 pub mod gcp_inventory;
 pub mod gcp_read;
+pub mod health;
 pub mod inventory;
 pub mod lanes;
 pub mod payload;
+pub mod readings;
 pub mod resource_sync;
 pub mod windows;

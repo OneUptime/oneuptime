@@ -1,7 +1,7 @@
 # CodeQL JavaScript/TypeScript catch-all shard: every JS/TS file outside
 # packages/Common and packages/App (ee/, packages/Home,
 # packages/MobileApp, packages/E2E, packages/SDK,
-# packages/Nginx, packages/SipVoiceGateway, agents/, Scripts/, Tests/, and
+# packages/Nginx, agents/, Scripts/, Tests/, and
 # any new package or directory added in the future).
 #
 # Because this shard omits `paths` and excludes only the directories owned by

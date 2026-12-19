@@ -9,7 +9,7 @@
 //!
 //! is read by the policy's [`parse_database_command`] (the SAME parse that tiered it, so the
 //! words are never read twice) into one catalog operation, which the engine's diagnostics module
-//! ([`postgres`], [`mysql`], [`redis`]) runs as the statements or commands it owns, never text
+//! ([`postgres`], [`mysql`], [`redis`], [`mongo`]) runs as the statements or commands it owns, never text
 //! the model wrote:
 //!
 //! - before anything connects: the operation is refused when the catalog ranks it above the
@@ -32,16 +32,18 @@
 //! output - "never ran". An error answer from the server has exit code 1; a command that
 //! outlived its budget is "Killed (timeout ...)": both read as "ran", so a write that may have
 //! landed is never forgotten or repeated.
-//!
-//! MongoDB is not run yet: its commands are refused before anything connects.
 
+pub mod bson;
 pub mod drivers;
+pub mod mongo;
+pub mod mongo_wire;
 pub mod mysql;
 pub mod net;
 pub mod output;
 pub mod postgres;
 pub mod redis;
 pub mod resp;
+pub mod scram;
 pub mod settings;
 pub mod types;
 pub mod value;
@@ -192,7 +194,9 @@ fn describe_engine_error(err: &DbError, settings: &DatabaseSettings) -> Option<S
             &settings.credential_source,
             &settings.server_name,
         ),
-        DatabaseEngine::MongoDb => None,
+        DatabaseEngine::MongoDb => {
+            mongo::describe_mongo_error(err, &settings.username, &settings.credential_source)
+        }
     }
 }
 
@@ -326,7 +330,7 @@ impl OpenConnection {
             Self::Postgres(sql) => postgres::run_postgres_diagnostic(sql.as_mut(), run).await,
             Self::MySql(sql) => mysql::run_mysql_diagnostic(sql.as_mut(), run).await,
             Self::Redis(redis) => redis::run_redis_diagnostic(redis.as_mut(), run).await,
-            Self::Mongo(_) => Err(DbError::message("MongoDB is not run by this agent yet")),
+            Self::Mongo(mongo) => mongo::run_mongo_diagnostic(mongo.as_mut(), run).await,
         }
     }
 
@@ -335,7 +339,7 @@ impl OpenConnection {
             Self::Postgres(sql) => postgres::probe_postgres(sql.as_mut()).await,
             Self::MySql(sql) => mysql::probe_mysql(sql.as_mut()).await,
             Self::Redis(redis) => redis::probe_redis(redis.as_mut(), server_name).await,
-            Self::Mongo(_) => Err(DbError::message("MongoDB is not run by this agent yet")),
+            Self::Mongo(mongo) => mongo::probe_mongo(mongo.as_mut()).await,
         }
     }
 
@@ -466,13 +470,6 @@ impl DatabaseExecutor {
             .or_else(|| describe_engine_argument_problem(settings.engine, &command))
         {
             return Err(format!("{refused}: {reason}."));
-        }
-        if settings.engine == DatabaseEngine::MongoDb {
-            return Err(format!(
-                "{refused}: this agent does not run \"{}\" on {} yet, so nothing was run.",
-                cmd.display_command,
-                DatabaseEngine::MongoDb.display_name()
-            ));
         }
         Ok(DatabaseCall {
             display_command: cmd.display_command.clone(),
@@ -756,12 +753,6 @@ impl DatabaseExecutor {
             Val::Str(settings.credential_source.clone()),
         ));
         details.push(("agentLogin".to_string(), Val::Bool(settings.is_agent_login)));
-        if settings.engine == DatabaseEngine::MongoDb {
-            return unreachable(
-                "The Database AI agent does not run its diagnostics on MongoDB yet, so it does not check the server.".to_string(),
-                details,
-            );
-        }
         let connect_timeout_ms = self
             .posture_connect_timeout_ms
             .min(self.posture_timeout_ms)

@@ -14,8 +14,11 @@
 //!    in the deploy's version when the service's telemetry names it, else after the rollout
 //!    grace; a failing operation's failure rate; the share of a service's exceptions that carry
 //!    a stack trace; a slow operation's p99 ([`performance`]); the incidents or alerts the
-//!    monitors of an investigated incident or alert raise ([`recurrence`]). A fix whose target
-//!    passed while the service got worse is regressed ([`super::side_effect_guard`]).
+//!    monitors of an investigated incident or alert raise ([`recurrence`]); a slow function's
+//!    own-code share of its service's profiles ([`profile`]); whether what a telemetry
+//!    improvement adds arrives ([`telemetry_fix`]); a log problem's lines ([`log_fix`]). A fix
+//!    whose target passed while the service got worse is regressed
+//!    ([`super::side_effect_guard`]).
 //! 3. Verified, regressed or unverifiable is final. A verified exception fix resolves the
 //!    exception and a regressed one reopens it, and the insight that asked for the fix is
 //!    resolved or put back in front of people. A regressed fix teaches its repository not to
@@ -25,9 +28,9 @@
 //! that could not be checked, or that a run had no time left for, is checked again next time.
 //!
 //! Not ported yet (the job's entry in `ou_workers::not_ported`): the checks of the other
-//! recipes (a telemetry improvement, a profile, a log pattern, a metric, a frontend's UX, a cost
-//! right-sizing, an AI app's LLM quality, a telemetry leak and a store's configuration) - a fix
-//! Node watched with one of them is left as it is, never decided here; the pull requests people
+//! recipes (a metric, a frontend's UX, a cost right-sizing, an AI app's LLM quality, a telemetry
+//! leak and a store's configuration) - a fix Node watched with one of them is left as it is,
+//! never decided here; the pull requests people
 //! link to Data Security issues as their fixes; and what follows a decided fix in Node - the
 //! comment on its pull request and the second-round fix of a regressed one
 //! (`FixRegressionFollowUp`), and the autonomy a regressed fix costs
@@ -71,6 +74,7 @@ use super::verdict::{
 use crate::change_impact::MIN_AFTER_WINDOW_MINUTES;
 use crate::code_fix::lessons::capture::{CaptureOutcome, LessonCapture};
 use crate::code_fix::pull_request_opener::CodeHosts;
+use crate::code_task::telemetry::TelemetryReads;
 use crate::insight_scan::exceptions::group_fingerprints;
 use crate::pipelines::{ClosedLoopEventNotification, ClosedLoopEventPublisher};
 use crate::recent_changes::{
@@ -78,11 +82,17 @@ use crate::recent_changes::{
 };
 use crate::AiError;
 
+mod log_fix;
 mod performance;
+mod profile;
 mod recurrence;
+mod telemetry_fix;
 
+pub use log_fix::LogPatternFixBaseline;
 pub use performance::PerformanceFixBaseline;
+pub use profile::ProfileFixBaseline;
 pub use recurrence::RecurrenceFixBaseline;
+pub use telemetry_fix::TelemetryFixBaseline;
 
 /// The job's name, as Node's `RunCron` knows it.
 pub const VERIFY_FIXES_IN_PRODUCTION_JOB_NAME: &str = "AIAgent:VerifyFixesInProduction";
@@ -350,6 +360,25 @@ pub struct ExternalWatch {
     #[serde(default)]
     pub target_subject_kind: Option<String>,
     #[serde(default)]
+    pub target_function_name: Option<String>,
+    #[serde(default)]
+    pub target_file_name: Option<String>,
+    #[serde(default)]
+    pub target_profile_type: Option<String>,
+    /// The log problem a log fix it watches is for (`LogPatternFixKind`).
+    #[serde(default)]
+    pub target_log_kind: Option<String>,
+    #[serde(default)]
+    pub target_log_pattern: Option<String>,
+    #[serde(default)]
+    pub target_log_search_text: Option<String>,
+    /// `Spans`, `Logs`: what a telemetry improvement it watches adds to.
+    #[serde(default)]
+    pub target_telemetry_signals: Option<Vec<Value>>,
+    /// The texts a telemetry improvement it watches adds.
+    #[serde(default)]
+    pub target_telemetry_candidates: Option<Vec<String>>,
+    #[serde(default)]
     pub guardrail_watch_hours: Option<f64>,
 }
 
@@ -427,6 +456,8 @@ struct FixInsight {
 /// The run that opened a fix, as the checks read it (`readRun`).
 #[derive(Debug, Clone, Default)]
 struct FixRun {
+    /// Its recipe (`codeFixTaskType`).
+    task_type: Option<String>,
     insight_id: Option<Uuid>,
     exception_id: Option<Uuid>,
     /// The incident or the alert an investigation's fix was opened for.
@@ -531,6 +562,8 @@ pub struct FixProductionVerifier {
     /// What keeps the lesson a regressed fix teaches its repository; none keeps none.
     lessons: Option<LessonCapture>,
     known_compares: Arc<Mutex<KnownCompares>>,
+    /// What a profile fix's function is measured with: the Profiler's reads, as OneUptime.
+    profiles: Option<Arc<dyn TelemetryReads>>,
 }
 
 impl std::fmt::Debug for FixProductionVerifier {
@@ -658,7 +691,16 @@ impl FixProductionVerifier {
             publisher: None,
             lessons: None,
             known_compares: Arc::new(Mutex::new(KnownCompares::default())),
+            profiles: None,
         }
+    }
+
+    /// A profile fix's function is measured with `profiles` - the Profiler's reads, as
+    /// OneUptime; without them, its profiles cannot be read, which the check says once it is
+    /// over.
+    pub fn with_profiles(mut self, profiles: Arc<dyn TelemetryReads>) -> Self {
+        self.profiles = Some(profiles);
+        self
     }
 
     /// GitHub's compares are asked as the OneUptime GitHub App.
@@ -771,6 +813,18 @@ impl FixProductionVerifier {
                 self.verify_recurrence_fix(fix, run).await?;
                 Ok(Checked::Checked)
             }
+            Some(FixProductionCheck::Profile) => {
+                self.verify_profile_fix(fix, run).await?;
+                Ok(Checked::Checked)
+            }
+            Some(FixProductionCheck::Telemetry) => {
+                self.verify_telemetry_fix(fix, run).await?;
+                Ok(Checked::Checked)
+            }
+            Some(FixProductionCheck::LogPattern) => {
+                self.verify_log_fix(fix, run).await?;
+                Ok(Checked::Checked)
+            }
             Some(check) => {
                 tracing::debug!(
                     "Fix verification: fix pull request {} is watched with the {} check, which this server does not run yet; it is left as it is.",
@@ -798,7 +852,7 @@ impl FixProductionVerifier {
             return Ok(None);
         };
         let row = sqlx::query(
-            r#"SELECT "projectId", "codeTaskId", "triggeredByAiInsightId",
+            r#"SELECT "projectId", "codeTaskId", "codeFixTaskType", "triggeredByAiInsightId",
                       "triggeredByTelemetryExceptionId", "triggeredByIncidentId",
                       "triggeredByAlertId", "taskContext"
                FROM "AIRun" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
@@ -815,6 +869,7 @@ impl FixProductionVerifier {
             return Ok(None);
         }
         let mut run = FixRun {
+            task_type: text_column(&row, "codeFixTaskType"),
             insight_id: row
                 .try_get("triggeredByAiInsightId")
                 .map_err(database_error)?,
