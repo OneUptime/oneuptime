@@ -2723,6 +2723,29 @@ pub enum TelephonyProviderKind {
     Snpp,
 }
 
+impl TelephonyProviderKind {
+    /// What a message through it is handed to, as `notification.send.count` names it
+    /// (`getCallAndSmsProvider`).
+    pub fn delivery_provider(self) -> ou_delivery_ledger::DeliveryProvider {
+        use ou_delivery_ledger::DeliveryProvider;
+        match self {
+            Self::Twilio => DeliveryProvider::Twilio,
+            Self::Gateway => DeliveryProvider::SmsAndCallGateway,
+            Self::HttpTemplate => DeliveryProvider::HttpTemplate,
+            Self::AwsEndUserMessaging => DeliveryProvider::AwsEndUserMessaging,
+            Self::AmazonSns => DeliveryProvider::AmazonSns,
+            Self::Telnyx => DeliveryProvider::Telnyx,
+            Self::Vonage => DeliveryProvider::Vonage,
+            Self::Plivo => DeliveryProvider::Plivo,
+            Self::AzureAcs => DeliveryProvider::AzureCommunicationServices,
+            Self::Sinch => DeliveryProvider::Sinch,
+            Self::SipVoiceGateway => DeliveryProvider::SipVoiceGateway,
+            Self::Smpp => DeliveryProvider::Smpp,
+            Self::Snpp => DeliveryProvider::Snpp,
+        }
+    }
+}
+
 /// Configuration for dispatching through any alternative telephony provider.
 #[derive(Clone)]
 pub struct AlternativeProviderConfig {

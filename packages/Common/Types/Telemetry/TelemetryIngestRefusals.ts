@@ -22,6 +22,14 @@
  * reads every process's and adds them up here: a project that every pod
  * refuses is one refusal, not one a pod.
  *
+ * This release refuses for a reason the Node release never had, its own
+ * telemetry buffer on disk (#15526), written in the same snapshot under
+ * fields of its own, which a Node release's reader ignores: every project's
+ * bulk telemetry while the process's buffer is nearly full, and one
+ * project's while that buffer is half full and the project holds most of
+ * it. A snapshot without them, as a Node release's process writes it,
+ * still reads, and refuses none of them.
+ *
  * Pure, with no Node or browser APIs.
  */
 
@@ -48,6 +56,16 @@ export interface TelemetryIngestRefusedProjectSnapshot {
   estimatedQueuedBatches: number;
 }
 
+/*
+ * One project one process refuses for holding most of its telemetry buffer
+ * on disk, as it writes it (#15526): this release's own.
+ */
+export interface TelemetryIngestWalRefusedProjectSnapshot {
+  projectId: string;
+  // Its share of the telemetry the buffer holds, in whole percent.
+  sharePercent: number;
+}
+
 // What one process that takes telemetry refuses, as it writes it.
 export interface TelemetryIngestRefusalsSnapshot {
   // Which process: its host name and process id.
@@ -69,6 +87,23 @@ export interface TelemetryIngestRefusalsSnapshot {
   // Whether that is a separate queue Valkey (VALKEY_QUEUE_HOST, valkey.queue).
   isQueueValkeySeparate: boolean;
   projects: Array<TelemetryIngestRefusedProjectSnapshot>;
+  /*
+   * This release's own (#15526): the Node release had no buffer on disk, so
+   * its processes write none of these, and its readers ignore them. The share of the process's telemetry buffer on
+   * disk from which it refuses every project's bulk telemetry, and the share
+   * under which it takes it again (0: that refusal is off).
+   */
+  walHighWaterPercent?: number;
+  walReleasePercent?: number;
+  // The share of a half-full buffer from which one project is refused (0: off).
+  walProjectSharePercent?: number;
+  // Every project's bulk telemetry is refused: its buffer is past the line.
+  isRefusingAllForWal?: boolean;
+  // What its buffer holds, on disk and in memory, and may hold; null when it did not read it.
+  walUsedBytes?: number | null;
+  walMaxBytes?: number | null;
+  // The projects it refuses for holding most of its half-full buffer.
+  walProjects?: Array<TelemetryIngestWalRefusedProjectSnapshot>;
 }
 
 // Every project's bulk telemetry refused, with the Valkey memory it is refused for.
@@ -77,6 +112,32 @@ export interface TelemetryIngestRefusingAll {
   maxMemoryInBytes: number | null;
   valkeyMemoryLimitPercent: number;
   isQueueValkeySeparate: boolean;
+}
+
+/*
+ * Every project's bulk telemetry refused on the hosts whose processes'
+ * telemetry buffer on disk is nearly full, with the fullest buffer.
+ */
+export interface TelemetryIngestRefusingAllForWal {
+  // The hosts those processes run on, each once, in order.
+  hosts: Array<string>;
+  // What the fullest buffer holds and may hold.
+  usedBytes: number | null;
+  maxBytes: number | null;
+  // The share its process refuses from, and the share under which it takes telemetry again.
+  highWaterPercent: number;
+  releasePercent: number;
+}
+
+// One project refused for holding most of a half-full buffer, whichever processes refuse it.
+export interface TelemetryIngestWalRefusedProject {
+  projectId: string;
+  // Its name, when PostgreSQL could say; null otherwise.
+  projectName: string | null;
+  // The most of any process's buffer it holds, in whole percent.
+  sharePercent: number;
+  // The share from which it is refused, as that process has it.
+  shareLimitPercent: number;
 }
 
 // One project's signal refused, whichever processes refuse it.
@@ -108,10 +169,20 @@ export interface TelemetryIngestRefusals {
   refusingAll: TelemetryIngestRefusingAll | null;
   // Each project and signal refused, the most waiting first.
   projects: Array<TelemetryIngestRefusedProject>;
+  // This release's own (#15526): every project's refused for a buffer that is nearly full.
+  refusingAllForWal?: TelemetryIngestRefusingAllForWal | null;
+  // Each project refused for holding most of a buffer, the largest share first.
+  walProjects?: Array<TelemetryIngestWalRefusedProject>;
 }
 
 // The most refusals one snapshot is read with: a sample of the queue names far fewer.
 export const TELEMETRY_INGEST_REFUSALS_MAX_PROJECTS: number = 500;
+
+/*
+ * The most projects one snapshot is read with as refused for its buffer: no
+ * more can each hold a whole percent of it.
+ */
+export const TELEMETRY_INGEST_WAL_REFUSALS_MAX_PROJECTS: number = 100;
 
 const PROJECT_ID_PATTERN: RegExp =
   /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
@@ -137,6 +208,79 @@ const readBytes: (value: unknown) => number | null = (
     : null;
 };
 
+// A share as a process writes one, in whole percent from 0 to 100; 0 when it wrote none to read.
+const readPercent: (value: unknown) => number = (value: unknown): number => {
+  return isWholeCount(value) ? Math.min(value, 100) : 0;
+};
+
+/*
+ * The projects a process refuses for holding most of its buffer, as it
+ * wrote them: none where it wrote no share they are refused from. One that
+ * cannot be read is left out.
+ */
+const readWalProjects: (
+  value: unknown,
+  sharePercent: number,
+) => Array<TelemetryIngestWalRefusedProjectSnapshot> = (
+  value: unknown,
+  sharePercent: number,
+): Array<TelemetryIngestWalRefusedProjectSnapshot> => {
+  if (!Array.isArray(value) || sharePercent === 0) {
+    return [];
+  }
+
+  const projects: Array<TelemetryIngestWalRefusedProjectSnapshot> = [];
+
+  for (const entry of (value as Array<unknown>).slice(
+    0,
+    TELEMETRY_INGEST_WAL_REFUSALS_MAX_PROJECTS,
+  )) {
+    const project: Record<string, unknown> | null =
+      entry && typeof entry === "object" && !Array.isArray(entry)
+        ? (entry as Record<string, unknown>)
+        : null;
+
+    if (
+      !project ||
+      typeof project["projectId"] !== "string" ||
+      !PROJECT_ID_PATTERN.test(project["projectId"]) ||
+      typeof project["sharePercent"] !== "number" ||
+      !Number.isFinite(project["sharePercent"]) ||
+      project["sharePercent"] < 0
+    ) {
+      continue;
+    }
+
+    projects.push({
+      projectId: project["projectId"].toLowerCase(),
+      sharePercent: Math.min(Math.round(project["sharePercent"]), 100),
+    });
+  }
+
+  return projects;
+};
+
+// The host a process runs on, from its name: "<host>:<process id>".
+const hostOf: (processName: string) => string = (
+  processName: string,
+): string => {
+  const colon: number = processName.lastIndexOf(":");
+
+  return colon >= 0 ? processName.slice(0, colon) : processName;
+};
+
+// How full a buffer is, as a share of what it may hold; 0 when that is not known.
+const walShareOf: (snapshot: TelemetryIngestRefusalsSnapshot) => number = (
+  snapshot: TelemetryIngestRefusalsSnapshot,
+): number => {
+  const used: number | null | undefined = snapshot.walUsedBytes;
+  const max: number | null | undefined = snapshot.walMaxBytes;
+
+  return typeof used === "number" && typeof max === "number" && max > 0
+    ? used / max
+    : 0;
+};
+
 export const isTelemetryIngestRefusalSignal: (
   value: unknown,
 ) => value is TelemetryIngestRefusalSignal = (
@@ -155,6 +299,9 @@ export default class TelemetryIngestRefusalsUtil {
    * A snapshot as a process wrote it, read strictly: anything else - a
    * value another release wrote in another shape, or not JSON at all - is
    * null, and says nothing. A refusal in it that cannot be read is left out.
+   * This release's own fields may be missing, as from a Node release's
+   * process: it refuses none of those. A refusal for the buffer is read with
+   * the line it is past.
    */
   public static parseSnapshot(
     value: unknown,
@@ -220,6 +367,11 @@ export default class TelemetryIngestRefusalsUtil {
       });
     }
 
+    const walHighWaterPercent: number = readPercent(row["walHighWaterPercent"]);
+    const walProjectSharePercent: number = readPercent(
+      row["walProjectSharePercent"],
+    );
+
     return {
       process: processName,
       readAt: row["readAt"] as number,
@@ -230,6 +382,14 @@ export default class TelemetryIngestRefusalsUtil {
       maxMemoryInBytes: readBytes(row["maxMemoryInBytes"]),
       isQueueValkeySeparate: row["isQueueValkeySeparate"] === true,
       projects: projects,
+      walHighWaterPercent: walHighWaterPercent,
+      walReleasePercent: readPercent(row["walReleasePercent"]),
+      walProjectSharePercent: walProjectSharePercent,
+      isRefusingAllForWal:
+        row["isRefusingAllForWal"] === true && walHighWaterPercent > 0,
+      walUsedBytes: readBytes(row["walUsedBytes"]),
+      walMaxBytes: readBytes(row["walMaxBytes"]),
+      walProjects: readWalProjects(row["walProjects"], walProjectSharePercent),
     };
   }
 
@@ -237,14 +397,22 @@ export default class TelemetryIngestRefusalsUtil {
   public static isRefusingAnything(
     snapshot: TelemetryIngestRefusalsSnapshot,
   ): boolean {
-    return snapshot.isRefusingAll || snapshot.projects.length > 0;
+    return (
+      snapshot.isRefusingAll ||
+      snapshot.projects.length > 0 ||
+      snapshot.isRefusingAllForWal === true ||
+      (snapshot.walProjects || []).length > 0
+    );
   }
 
   /*
    * Every process's snapshot added up: every project refused while any
    * process refuses everyone's, and each project's signal once, with the
-   * most any process estimates waiting, the most waiting first. Names are
-   * left for the reader to fill in.
+   * most any process estimates waiting, the most waiting first. Likewise for
+   * the buffers (#15526): every host whose process refuses everyone's for
+   * its buffer, with the fullest buffer, and each project refused for
+   * holding most of one once, with the largest share any process says.
+   * Names are left for the reader to fill in.
    */
   public static merge(data: {
     snapshots: Array<TelemetryIngestRefusalsSnapshot>;
@@ -254,8 +422,42 @@ export default class TelemetryIngestRefusalsUtil {
     let refusingAll: TelemetryIngestRefusingAll | null = null;
     let refusingAllShare: number = -1;
     const projects: Map<string, TelemetryIngestRefusedProject> = new Map();
+    const walHosts: Array<string> = [];
+    let fullestWal: TelemetryIngestRefusalsSnapshot | null = null;
+    let fullestWalShare: number = -1;
+    const walProjects: Map<string, TelemetryIngestWalRefusedProject> =
+      new Map();
 
     for (const snapshot of data.snapshots) {
+      if (snapshot.isRefusingAllForWal === true) {
+        const host: string = hostOf(snapshot.process);
+
+        if (!walHosts.includes(host)) {
+          walHosts.push(host);
+        }
+
+        const share: number = walShareOf(snapshot);
+
+        if (share > fullestWalShare) {
+          fullestWalShare = share;
+          fullestWal = snapshot;
+        }
+      }
+
+      for (const project of snapshot.walProjects || []) {
+        const existing: TelemetryIngestWalRefusedProject | undefined =
+          walProjects.get(project.projectId);
+
+        if (!existing || project.sharePercent > existing.sharePercent) {
+          walProjects.set(project.projectId, {
+            projectId: project.projectId,
+            projectName: null,
+            sharePercent: project.sharePercent,
+            shareLimitPercent: snapshot.walProjectSharePercent || 0,
+          });
+        }
+      }
+
       if (snapshot.isRefusingAll) {
         // The fullest reading of the Valkey any process refuses by.
         const share: number =
@@ -296,6 +498,15 @@ export default class TelemetryIngestRefusalsUtil {
       }
     }
 
+    // In code-unit order, as the server sorts them.
+    const inOrder: (left: string, right: string) => number = (
+      left: string,
+      right: string,
+    ): number => {
+      return left < right ? -1 : left > right ? 1 : 0;
+    };
+    const fullest: TelemetryIngestRefusalsSnapshot | null = fullestWal;
+
     return {
       valkeyMemoryLimitPercent: data.valkeyMemoryLimitPercent,
       projectQueueLimit: data.projectQueueLimit,
@@ -313,6 +524,26 @@ export default class TelemetryIngestRefusalsUtil {
           );
         },
       ),
+      refusingAllForWal: fullest
+        ? {
+            hosts: walHosts.sort(inOrder),
+            usedBytes: fullest.walUsedBytes ?? null,
+            maxBytes: fullest.walMaxBytes ?? null,
+            highWaterPercent: fullest.walHighWaterPercent || 0,
+            releasePercent: fullest.walReleasePercent || 0,
+          }
+        : null,
+      walProjects: Array.from(walProjects.values()).sort(
+        (
+          left: TelemetryIngestWalRefusedProject,
+          right: TelemetryIngestWalRefusedProject,
+        ): number => {
+          return (
+            right.sharePercent - left.sharePercent ||
+            inOrder(left.projectId, right.projectId)
+          );
+        },
+      ),
     };
   }
 
@@ -327,6 +558,8 @@ export default class TelemetryIngestRefusalsUtil {
       isRead: false,
       refusingAll: null,
       projects: [],
+      refusingAllForWal: null,
+      walProjects: [],
     };
   }
 }

@@ -834,10 +834,6 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         )
         .merge(crate::data_observability::bi::routes::routes())
         .merge(crate::data_observability::lineage::routes::routes())
-        .route(
-            "/data-observability/{action}",
-            refusing_actions(MethodFilter::POST, &DO_ACTIONS),
-        )
         // -- DataSecurityAPI --
         .merge(crate::data_security::routes::routes())
         .route(
@@ -4122,9 +4118,6 @@ pub(crate) const DO_CONNECT: Unserved = Unserved::thrown(
     DATA_OBSERVABILITY_NOT_SERVED,
 );
 
-/// `/data-observability/:action`.
-static DO_ACTIONS: [(&str, Unserved); 1] = [("watched-tables", DO_READ)];
-
 /// `/data-observability/alerts/:id/:action`.
 static DO_ALERT_ACTIONS: [(&str, Unserved); 1] = [("explanation", DO_READ)];
 
@@ -4194,7 +4187,7 @@ pub(crate) const DS_OPERATE: Unserved = data_security_route!(
 );
 
 /// `EXPLAIN_ISSUE_PERMISSIONS`: who reads the issues.
-const DS_READ_ISSUES: Unserved = data_security_route!(
+pub(crate) const DS_READ_ISSUES: Unserved = data_security_route!(
     "ProjectOwner",
     "ProjectAdmin",
     "SecurityAdmin",
@@ -4257,13 +4250,12 @@ pub(crate) const DS_AI_PROPOSAL: Unserved = data_security_route!(
 );
 
 /// `/data-security/:action`.
-static DATA_SECURITY_ACTIONS: [(&str, Unserved); 6] = [
+static DATA_SECURITY_ACTIONS: [(&str, Unserved); 5] = [
     ("compliance", DS_READ),
     ("resource-scope", DS_READ),
     ("resource-compliance", DS_READ),
     ("ai-input", DS_READ),
     ("audit-evidence", DS_READ_ISSUES),
-    ("issue-groups", DS_READ_ISSUES),
 ];
 
 /// `/data-security/audit-evidence/:action`.
