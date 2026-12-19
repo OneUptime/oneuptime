@@ -60,6 +60,7 @@ use ou_db_pg::{
 use ou_model_hooks::column_value::to_stored_boolean;
 use ou_model_hooks::edit_entries::select_to_tell;
 use ou_model_hooks::feed::{BLUE_500, GREEN_500, RED_500};
+use ou_model_hooks::openstack_scoped_rules::{self, ScopedRecord, ScopedRulesMatch};
 use ou_model_hooks::owner_picks::{check_owners_picked_on_create, OwnerPicks};
 use ou_model_hooks::record_entries::RecordFeeds;
 use ou_model_hooks::service_references::check_create_for_table;
@@ -1078,9 +1079,18 @@ impl ModelHooks for RecordHooks {
                 names.noun, names.service
             ),
         );
+        // What a monitor adds, in Node's order (`applyToIncident`, `applyToAlert`): what the rules
+        // on an OpenStack project or domain it reaches add, then - for an incident - who is to be
+        // told of an OpenStack part, then the member roles.
+        finish_open_stack_rules(
+            ctx,
+            self.postgres.as_ref(),
+            self.record,
+            (&project_id, &record_id),
+            create_by,
+        )
+        .await;
         if self.record == Record::Incident {
-            // What a monitor adds, in Node's order (`applyToIncident`): who is to be told of an
-            // OpenStack part, then the member roles.
             record_open_stack_notices(
                 ctx,
                 self.postgres.as_ref(),
@@ -2789,6 +2799,39 @@ pub(super) fn written_by_api_key(props: &mut InteractionProps, by: &InteractionP
         props.api_key_id = Some(api_key_id.clone());
         props.api_key_name = Some(js::slice(name, 100).to_string());
     }
+}
+
+/// Node's `MonitorCreateAdditionsUtil`, for an incident or an alert on an OpenStack part: what
+/// the rules on the projects and domains it reaches add (`miscDataProps.monitorCreateAdditions
+/// .openStackRules`, from OneUptime's own write only) - their owners, told as each rule says, and
+/// the feed's lines of which rules did it (`OpenStackScopedRules.finishIncident`, `finishAlert`).
+/// Their labels went on with the create. Never fails the record.
+async fn finish_open_stack_rules(
+    ctx: HookContext<'_>,
+    postgres: Option<&sqlx::PgPool>,
+    record: Record,
+    (project_id, record_id): (&str, &str),
+    create_by: &CreateBy,
+) {
+    let matched = create_by
+        .misc_data_props
+        .get("monitorCreateAdditions")
+        .filter(|_| create_by.props.is_root)
+        .and_then(|additions| additions.get("openStackRules"))
+        .and_then(ScopedRulesMatch::from_json);
+    let (Some(matched), Some(pool)) = (matched, postgres.or(ctx.service.primary_pool())) else {
+        return;
+    };
+    let (Ok(project_id), Ok(record_id)) = (Uuid::parse_str(project_id), Uuid::parse_str(record_id))
+    else {
+        return;
+    };
+    let scoped = match record {
+        Record::Incident => ScopedRecord::Incident,
+        Record::Alert => ScopedRecord::Alert,
+    };
+    openstack_scoped_rules::finish(ctx.service, pool, scoped, project_id, record_id, &matched)
+        .await;
 }
 
 /// Node's `MonitorCreateAdditionsUtil`, for an incident on an OpenStack part: the notices a
