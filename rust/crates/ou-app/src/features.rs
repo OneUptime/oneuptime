@@ -24,6 +24,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::docs_site_links::AppDocsSiteLinks;
 use axum::extract::{ConnectInfo, Request};
 use axum::http::uri::PathAndQuery;
 use axum::http::{HeaderMap, Uri};
@@ -79,6 +80,7 @@ use ou_frontend_host::api_reference::ApiReferenceEngine;
 use ou_frontend_host::docs::feedback_store::PgDocsFeedbackStore;
 use ou_frontend_host::docs::{load_docs_locales, DocsContentStore, DocsEngine, DocsNavGroup};
 use ou_frontend_host::pg_resolver::{PgFrontendResolver, PgFrontendSettings};
+use ou_frontend_host::site_links::DocsSiteLinksReader;
 use ou_frontend_host::spa::InstallScriptHost;
 use ou_ingest::rum_metrics::RumMetrics;
 use ou_mcp::event_broadcaster::McpEventBroadcaster;
@@ -2621,6 +2623,7 @@ fn approval_inbox_parts(context: &Context<'_>) -> crate::approval_inbox::Approva
             context.database,
             context.config,
             context.env,
+            context.edition,
         ),
         products,
     }
@@ -3296,6 +3299,9 @@ fn docs(context: &Context<'_>, builder: &mut Builder) {
         app_version(context.env),
     ));
     engine.google_tag_manager = google_tag_manager(context.env);
+    // Each page's links follow the server's Help and Support settings
+    // (`DocsSiteLinksStore.useReader(DocsSiteLinks.getLinks)`).
+    let engine = engine.with_site_links(docs_site_links(context));
     builder.mount(
         Some(FeatureSet::Docs),
         "ou_frontend_host::docs::DocsEngine (/docs)",
@@ -3312,6 +3318,23 @@ fn install(context: &Context<'_>, builder: &mut Builder) {
     );
 }
 
+/// What the docs' and the API reference's pages link to, as the server's Help and Support
+/// settings say, a reader's session read as every page reads it.
+fn docs_site_links(context: &Context<'_>) -> Arc<dyn DocsSiteLinksReader> {
+    let sessions = PgFrontendResolver::new(
+        context.datastores.postgres.clone(),
+        Arc::clone(context.auth),
+        PgFrontendSettings {
+            billing_enabled: crate::billing_enabled(context.env),
+            host: context.config.host.clone(),
+        },
+    );
+    Arc::new(AppDocsSiteLinks::new(
+        context.edition.module().cloned(),
+        Arc::new(sessions),
+    ))
+}
+
 fn api_reference(context: &Context<'_>, builder: &mut Builder) {
     let engine = ApiReferenceEngine::new(
         context.config.base_url(),
@@ -3324,7 +3347,8 @@ fn api_reference(context: &Context<'_>, builder: &mut Builder) {
                 .join("APIReference")
                 .join("Static"),
         ),
-    );
+    )
+    .with_site_links(docs_site_links(context));
     builder.mount(
         Some(FeatureSet::ApiReference),
         "ou_frontend_host::api_reference::ApiReferenceEngine (/reference)",

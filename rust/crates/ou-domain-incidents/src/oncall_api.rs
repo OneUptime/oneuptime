@@ -3759,6 +3759,8 @@ async fn test_page_person(
         started_by_user_id: Some(caller_id.clone()),
         walks_escalation: false,
         is_observer_page: false,
+        triggered_by_workflow_id: None,
+        triggered_by_workflow_name: None,
     };
     state.oncall_store.upsert_execution_log(run.clone()).await?;
 
@@ -3774,6 +3776,9 @@ async fn test_page_person(
             escalation_rule_id: None,
             escalation_rule_order: None,
             alerted_user_id: Some(target_uid.clone()),
+            team_id: None,
+            schedule_id: None,
+            overrided_by_user_id: None,
             status: "Executing".to_string(),
             status_message: SENDING_NOTIFICATION_TO_USER_MESSAGE.to_string(),
             is_skipped: false,

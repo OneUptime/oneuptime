@@ -15,7 +15,7 @@ use base64::Engine as _;
 use bytes::Bytes;
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_db_pg::find_table;
-use ou_db_pg::session_audit::SessionAuditEvent;
+use ou_db_pg::session_audit::{SessionAuditEvent, SignInFailureAuditEvent};
 use ou_http_kit::{send_pinned_request_direct, RetryConfig, SsrfPolicy};
 use ou_schema_ir::{PgColumnDescriptor, PgTableDescriptor};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_TYPE};
@@ -726,6 +726,53 @@ pub fn build_session_audit_changes(event: &SessionAuditEvent, project_id: Uuid) 
         ("signedInAt", at(event.signed_in_at)),
         ("lastActiveAt", at(event.last_active_at)),
         ("endedAt", at(event.ended_at)),
+    ]
+    .into_iter()
+    .filter_map(|(field, value)| {
+        let value = value?.trim().to_string();
+        (!value.is_empty()).then(|| json!({ "field": field, "newValue": value }))
+    })
+    .collect()
+}
+
+/// The fields of `project_id`'s entry about a failed sign-in, in Node's order
+/// (`AuditLogSessionEntries.getSignInFailureEntryChanges`, issue #6788): why it failed, how many
+/// attempts the entry stands for when more than its own, how it tried to sign in - a project's
+/// own single sign-on provider named in that project's entry alone - the device, the address and
+/// the place, and when the first of its attempts was made. Never anything the person typed.
+pub fn build_sign_in_failure_changes(
+    event: &SignInFailureAuditEvent,
+    project_id: Uuid,
+) -> Vec<Value> {
+    let failed_attempts = event.failed_attempts.max(1);
+    let stands_for_more = failed_attempts > 1;
+    let is_single_sign_on = matches!(
+        event.sign_in_method.as_deref(),
+        Some("SAML single sign-on" | "OpenID Connect single sign-on")
+    );
+    let provider = event
+        .sso_provider
+        .clone()
+        .filter(|_| is_single_sign_on)
+        .filter(|_| event.sso_project_id.is_none_or(|owner| owner == project_id));
+    [
+        ("reason", Some(event.reason.description().to_string())),
+        (
+            "failedAttempts",
+            stands_for_more.then(|| failed_attempts.to_string()),
+        ),
+        ("signInMethod", event.sign_in_method.clone()),
+        ("ssoProvider", provider),
+        ("device", event.device.clone()),
+        ("ipAddress", event.ip_address.clone()),
+        ("location", event.location.clone()),
+        (
+            "firstFailedAt",
+            event
+                .first_failed_at
+                .filter(|_| stands_for_more)
+                .map(|at| at.to_rfc3339_opts(SecondsFormat::Millis, true)),
+        ),
     ]
     .into_iter()
     .filter_map(|(field, value)| {
@@ -3001,6 +3048,63 @@ mod tests {
 
         let _ = shutdown_tx.send(());
         let _ = srv.await;
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_sign_in_entry_says_why_how_and_from_where_never_what_was_typed(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use ou_db_pg::session_audit::SignInFailureReason;
+        let project = Uuid::from_u128(1);
+        let other_project = Uuid::from_u128(2);
+        let first = DateTime::parse_from_rfc3339("2026-12-19T09:00:00Z")?.with_timezone(&Utc);
+        let refused = SignInFailureAuditEvent {
+            user_id: Uuid::from_u128(3),
+            attempt_id: Uuid::from_u128(4),
+            reason: SignInFailureReason::SingleSignOnRefused,
+            sign_in_method: Some("SAML single sign-on".to_string()),
+            sso_provider: Some("Okta".to_string()),
+            sso_project_id: Some(project),
+            device: Some("Chrome 130 on macOS".to_string()),
+            ip_address: Some("203.0.113.9".to_string()),
+            location: Some(" ".to_string()),
+            failed_attempts: 4,
+            first_failed_at: Some(first),
+        };
+        assert_eq!(
+            build_sign_in_failure_changes(&refused, project),
+            vec![
+                json!({ "field": "reason", "newValue": "Single sign-on refused" }),
+                json!({ "field": "failedAttempts", "newValue": "4" }),
+                json!({ "field": "signInMethod", "newValue": "SAML single sign-on" }),
+                json!({ "field": "ssoProvider", "newValue": "Okta" }),
+                json!({ "field": "device", "newValue": "Chrome 130 on macOS" }),
+                json!({ "field": "ipAddress", "newValue": "203.0.113.9" }),
+                json!({ "field": "firstFailedAt", "newValue": "2026-12-19T09:00:00.000Z" }),
+            ]
+        );
+        // A project's own provider is named in that project's entry alone.
+        let elsewhere = build_sign_in_failure_changes(&refused, other_project);
+        assert!(!elsewhere
+            .iter()
+            .any(|change| change["field"] == "ssoProvider"));
+        // One attempt: no count and no first time; a provider is named only for single sign-on.
+        let wrong_password = SignInFailureAuditEvent {
+            reason: SignInFailureReason::WrongPassword,
+            sign_in_method: Some("Password".to_string()),
+            sso_project_id: None,
+            failed_attempts: 1,
+            ..refused
+        };
+        assert_eq!(
+            build_sign_in_failure_changes(&wrong_password, project),
+            vec![
+                json!({ "field": "reason", "newValue": "Wrong password" }),
+                json!({ "field": "signInMethod", "newValue": "Password" }),
+                json!({ "field": "device", "newValue": "Chrome 130 on macOS" }),
+                json!({ "field": "ipAddress", "newValue": "203.0.113.9" }),
+            ]
+        );
         Ok(())
     }
 }

@@ -9,12 +9,12 @@
 
 use crate::admin_health_clickhouse::DEFAULT_CLICKHOUSE_CLUSTER_NAME;
 use crate::audit_export::{
-    build_session_audit_changes, build_test_export_record, decrypt_json_secrets,
-    deliver_audit_export_batch, deliver_audit_export_batch_with_retries, export_backoff_minutes,
-    format_export_record, infer_root_resource_column, is_audit_reported_column,
-    is_audit_secret_column, is_audit_table_exempt, is_operation_excluded_from_audit,
-    limit_audit_value, looks_like_secret_name, merge_secret_overrides,
-    resource_name_columns_for_table, AUDIT_NAME_LIKE_COLUMNS,
+    build_session_audit_changes, build_sign_in_failure_changes, build_test_export_record,
+    decrypt_json_secrets, deliver_audit_export_batch, deliver_audit_export_batch_with_retries,
+    export_backoff_minutes, format_export_record, infer_root_resource_column,
+    is_audit_reported_column, is_audit_secret_column, is_audit_table_exempt,
+    is_operation_excluded_from_audit, limit_audit_value, looks_like_secret_name,
+    merge_secret_overrides, resource_name_columns_for_table, AUDIT_NAME_LIKE_COLUMNS,
 };
 use crate::caller::{thrown, with_callers, Caller, EeAuth, NOT_YOUR_PROJECTS_DATA};
 use crate::governance::{
@@ -51,7 +51,7 @@ use ou_cache::redis_semaphore::{HeldLock, LockRequest, Semaphore};
 use ou_cache::{CacheBackend, ValkeyCacheBackend};
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
-use ou_db_pg::session_audit::{SessionAuditEvent, SessionOwner};
+use ou_db_pg::session_audit::{SessionAuditEvent, SessionOwner, SignInFailureAuditEvent};
 use ou_db_pg::{
     find_table, project_people, AuditEmitter, AuditEvent, AuditUpdate, DbError, HookContext,
     HookRegistryError, ModelHooks, OnDelete, OnUpdate, PgHookRegistry, PgService, PgServiceConfig,
@@ -1026,6 +1026,52 @@ impl PgAuditLogRecorder {
         Ok(count)
     }
 
+    /// Records failed sign-ins to existing accounts (`AuditLogRecorder.recordSignInFailures`,
+    /// issue #6788), each filed as a sign-in is: in every project the account's person is a
+    /// member of that records audit logs, whether or not it stores system events, and nowhere
+    /// else. The entry is about the attempt - a Sign-In Attempt, by the attempt's id, which every
+    /// project's entry about it shares - named by the device it came from, rolling up to the
+    /// account; its actor is the account. How many entries it wrote.
+    pub async fn record_people_s_sign_in_failures(
+        &self,
+        events: &[SignInFailureAuditEvent],
+        now: DateTime<Utc>,
+    ) -> Result<u64, String> {
+        let mut rows = Vec::new();
+        for event in events {
+            let projects = self.recording_projects_of(event.user_id, now).await?;
+            // Read only once one of their projects records it.
+            if projects.is_empty() {
+                continue;
+            }
+            let (name, email) = self.lookup_user(event.user_id).await;
+            let user_id = event.user_id.to_string();
+            for (project_id, retention_days) in projects {
+                let changes = Value::Array(build_sign_in_failure_changes(event, project_id));
+                rows.push(serde_json::json!({
+                    "_id": Uuid::now_v7().to_string(),
+                    "projectId": project_id.to_string(),
+                    "resourceType": "Sign-In Attempt",
+                    "resourceId": event.attempt_id.to_string(),
+                    "resourceName": event.device.as_deref().unwrap_or("Unknown device"),
+                    "rootResourceType": "User",
+                    "rootResourceId": user_id,
+                    "action": "SignInFailed",
+                    "userId": user_id,
+                    "userName": name,
+                    "userEmail": email,
+                    "userType": "User",
+                    "changes": changes.to_string(),
+                    "createdAt": format_ch_datetime(now),
+                    "retentionDate": format_ch_datetime(now + ChronoDuration::days(retention_days)),
+                }));
+            }
+        }
+        let count = rows.len() as u64;
+        self.write_audit_rows(&rows).await?;
+        Ok(count)
+    }
+
     /// Records an event of a session (Node's `AuditLogRecorder.recordSessionEvents` and
     /// `recordStatusPageSessionEvents`): a person's in every project they are a member of that
     /// records audit logs, a status page reader's in the status page's project alone - whether or
@@ -1219,6 +1265,13 @@ impl AuditEmitter for PgAuditLogRecorder {
         let recorded = self.record_people_s_sign_in_settings_cleared(events, Utc::now());
         if let Err(err) = recorded.await {
             tracing::warn!(%err, "AuditLog: failed to record cleared sign-in settings");
+        }
+    }
+
+    async fn record_sign_in_failures(&self, events: Vec<SignInFailureAuditEvent>) {
+        let recorded = self.record_people_s_sign_in_failures(&events, Utc::now());
+        if let Err(err) = recorded.await {
+            tracing::warn!(%err, "AuditLog: failed to record failed sign-ins");
         }
     }
 

@@ -1189,6 +1189,10 @@ impl PlatformStore for PgPlatformStore {
         self.pg_hold_blocklist_feed_to_protections(feed).await
     }
 
+    fn protected_addresses(&self) -> Option<Arc<ProtectedAddresses>> {
+        Some(Arc::clone(&self.protected_addresses))
+    }
+
     async fn list_automatic_protections(
         &self,
         project_id: &str,
