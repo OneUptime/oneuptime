@@ -2720,6 +2720,7 @@ dependencies = [
  "ou-db-pg",
  "ou-delivery-ledger",
  "ou-domain-core",
+ "ou-domain-incidents",
  "ou-http-kit",
  "ou-i18n",
  "ou-jobs",

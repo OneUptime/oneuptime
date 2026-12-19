@@ -317,6 +317,41 @@ pub fn limit_markdown(
     )
 }
 
+/// What the page at the hourly limit tells the security owners, as its alert's description
+/// (`SecurityAutomaticResponse.pageAtLimit`'s `descriptionInMarkdown`): the policies stopped, and
+/// which policy left which address alone. A policy's name is a person's to write: placed as
+/// text, never as Markdown.
+pub fn limit_page_description_markdown(
+    policy_name: &str,
+    address: &str,
+    limit: i64,
+) -> MarkdownText {
+    let count = describe_block_count(limit);
+    let code = FeedMarkdown::code(address);
+    let stopped = md(
+        &[
+            "Your automatic response policies reached your project's limit of ",
+            " an hour, so they stopped blocking. An attack this large needs a person.",
+        ],
+        &[MarkdownArg::Text(&count)],
+    );
+    let left_alone = md(
+        &[
+            "The ",
+            " policy did not act on ",
+            ". Open Security Events -> Playbooks -> Automatic Response to see what the policies did, or to change the limit under More settings, and the case to block addresses by hand.",
+        ],
+        &[MarkdownArg::Text(policy_name), MarkdownArg::Markdown(&code)],
+    );
+    FeedMarkdown::join(
+        &[
+            MarkdownArg::Markdown(&stopped),
+            MarkdownArg::Markdown(&left_alone),
+        ],
+        "\n\n",
+    )
+}
+
 /// A block lifted on doubt: a signed-in user was seen from the address
 /// (`automaticResponseLiftedOnDoubtMarkdown`).
 pub fn lifted_on_doubt_markdown(
@@ -357,6 +392,14 @@ pub fn lifted_on_doubt_markdown(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_page_at_the_limit_says_what_stopped_and_names_the_policy_as_text() {
+        assert_eq!(
+            limit_page_description_markdown("Password *Guessing*", "35.205.11.131", 1).as_str(),
+            "Your automatic response policies reached your project's limit of 1 automatic block an hour, so they stopped blocking. An attack this large needs a person.\n\nThe Password \\*Guessing\\* policy did not act on `35.205.11.131`. Open Security Events -> Playbooks -> Automatic Response to see what the policies did, or to change the limit under More settings, and the case to block addresses by hand."
+        );
+    }
 
     #[test]
     fn a_time_after_the_first_request_is_said_in_seconds_minutes_then_hours() {
