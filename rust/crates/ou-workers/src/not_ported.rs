@@ -134,11 +134,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Collects PostgreSQL, MySQL and MariaDB databases with their checks, but records the other engines Node read (SQL Server, Redshift, Snowflake, BigQuery, ClickHouse, Databricks, Athena, Oracle, MongoDB, Dataverse) and buckets' watched paths as not collected.",
     ),
     partial(
-        "DataObservability:CountWatchedTables",
-        14516,
-        "Counts each project's watched tables with billing on, and keeps the count where no price is named; where the watched tables' price is named, it tells the payment provider nothing of their cost, which Node reported, and keeps no count.",
-    ),
-    partial(
         "DataObservability:DiscoverTableUsage",
         14516,
         "Reads which services read and write each table from their database spans; Node also read the jobs that ran - Kubernetes Jobs and functions on a timer - from their traces, with the tables each touched.",
