@@ -2178,6 +2178,9 @@ pub enum LicenseServerRateLimitScope {
     Ip,
 }
 
+// A refusal is counted under Node's name of the counter that refused it.
+ou_security::rate_limit_scope_names!(LicenseServerRateLimitScope { LicenseKey => "license-key", Ip => "ip" });
+
 /// Fixed-window limiter for the license server's anonymous routes, counted as
 /// `LicenseServerRateLimit.ts` counts them, through ou-security's port of
 /// `ClientRateLimitCounter`: a counter per (key, client address) and one per client

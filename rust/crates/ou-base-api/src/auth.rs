@@ -225,6 +225,11 @@ pub trait AuthResolver: Send + Sync {
     async fn get_current_plan(&self, _project_id: &str) -> Result<Option<ProjectPlan>, DbError> {
         Ok(None)
     }
+    /// `ProjectService.forgetCurrentPlan`: `project_id`'s plan was just changed on this server,
+    /// so what this server keeps of the project's plan is read again on its next request, and
+    /// the new plan applies at once here. Other servers keep theirs until it runs out, within
+    /// the minute. Nothing for a resolver that keeps no plan.
+    async fn forget_current_plan(&self, _project_id: &str) {}
     /// Checks whether the request satisfies `project_id`'s SSO requirement.
     async fn check_project_sso(
         &self,
