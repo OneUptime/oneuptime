@@ -498,6 +498,38 @@ impl World {
         .await?)
     }
 
+    /// Has Ana emailed at `address` at once about a new alert of the project's severity, by a rule
+    /// of her own, as a person's default rules do.
+    async fn email_rule_for_alerts(&self, address: &str) -> TestResult {
+        let email = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "UserEmail" ("_id", "projectId", "userId", "email", "verificationCode",
+                   "isVerified", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, '123456', TRUE, 1, NOW(), NOW())"#,
+        )
+        .bind(email)
+        .bind(self.project)
+        .bind(self.ana)
+        .bind(address)
+        .execute(&self.pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "UserNotificationRule" ("_id", "projectId", "userId", "ruleType",
+                   "alertSeverityId", "userEmailId", "notifyAfterMinutes", "isOptOut", "version",
+                   "createdAt", "updatedAt")
+               SELECT $1, $2, $3, 'When alert on-call policy is executed', s."_id", $4, 0, FALSE,
+                      1, NOW(), NOW()
+               FROM "AlertSeverity" s WHERE s."projectId" = $2"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(self.project)
+        .bind(self.ana)
+        .bind(email)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     /// The mail sent since the last look: to whom, and its subject and HTML.
     fn mail(&self) -> Vec<(String, String, String)> {
         self.mailbox
@@ -799,7 +831,9 @@ async fn the_guardrails_spare_an_address_and_say_why() -> TestResult {
 }
 
 /// The repeat-offender ladder lengthens the block of an address blocked before - an expired block
-/// counts, a lifted one does not - and the project's hourly limit stops the policies.
+/// counts, a lifted one does not - and the project's hourly limit stops the policies and pages the
+/// project's security owners, once an hour: an alert of the project, and a direct page of each of
+/// them about it through their own notification rules.
 #[tokio::test]
 async fn the_ladder_lengthens_a_block_and_the_hourly_limit_stops_and_pages() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
@@ -838,6 +872,9 @@ async fn the_ladder_lengthens_a_block_and_the_hourly_limit_stops_and_pages() -> 
     .bind(w.project)
     .execute(&w.pool)
     .await?;
+    // Ana, its Security Admin, is emailed at once about a new alert of the project's severity.
+    let on_call_email = "ana-on-call@acme.example.com";
+    w.email_rule_for_alerts(on_call_email).await?;
     // A project has one policy of each ready kind: the one that is on is its own.
     let on = w.policy("Custom", "On").await?;
     let made = w
@@ -857,13 +894,12 @@ async fn the_ladder_lengthens_a_block_and_the_hourly_limit_stops_and_pages() -> 
         .iter()
         .map(|action| (action.outcome.as_str(), action.paged))
         .collect();
-    // This server does not page people directly yet: nobody is paged, nothing is written for a
-    // page, and each stop says the owners could not be paged.
+    // The first stop paged the security owners; the next, within the hour, did not page again.
     assert_eq!(
         outcomes,
         [
             ("Blocked", false),
-            ("StoppedAtLimit", false),
+            ("StoppedAtLimit", true),
             ("StoppedAtLimit", false)
         ]
     );
@@ -871,23 +907,128 @@ async fn the_ladder_lengthens_a_block_and_the_hourly_limit_stops_and_pages() -> 
         actions[1].detail.as_deref(),
         Some("The project's policies reached its limit of 1 automatic block an hour.")
     );
-    let alerts: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "Alert" WHERE "projectId" = $1"#)
-        .bind(w.project)
-        .fetch_one(&w.pool)
-        .await?;
-    assert_eq!(alerts, 0);
-    let pages: i64 =
-        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "UserOnCallLog" WHERE "projectId" = $1"#)
-            .bind(w.project)
-            .fetch_one(&w.pool)
-            .await?;
-    assert_eq!(pages, 0);
+
+    // The page is an alert of the project, in its created state, saying what stopped and where it
+    // came from...
+    let alerts: Vec<(Uuid, String, Option<String>, Option<String>, Option<Uuid>)> = sqlx::query_as(
+        r#"SELECT "_id", "title", "description", "rootCause", "currentAlertStateId"
+               FROM "Alert" WHERE "projectId" = $1"#,
+    )
+    .bind(w.project)
+    .fetch_all(&w.pool)
+    .await?;
+    assert_eq!(alerts.len(), 1, "{alerts:?}");
+    let (alert, title, description, root_cause, state) = &alerts[0];
+    assert_eq!(
+        title,
+        "Automatic response stopped at its limit of 1 automatic block an hour"
+    );
+    assert_eq!(
+        description.as_deref(),
+        Some("Your automatic response policies reached your project's limit of 1 automatic block an hour, so they stopped blocking. An attack this large needs a person.\n\nThe Password Guessing policy did not act on `198.51.100.61`. Open Security Events -> Playbooks -> Automatic Response to see what the policies did, or to change the limit under More settings, and the case to block addresses by hand.")
+    );
+    assert_eq!(
+        root_cause.as_deref(),
+        Some("Paged by an automatic response policy of Security Events.")
+    );
+    assert!(state.is_some(), "the alert is in its created state");
+
+    // ...and a direct page of Ana about it: a run with no policy behind it, her page, and the
+    // email her rule sent.
+    let runs: Vec<(Option<Uuid>, String, String, Option<Uuid>)> = sqlx::query_as(
+        r#"SELECT "onCallDutyPolicyId", "status", "statusMessage", "triggeredByAlertId"
+           FROM "OnCallDutyPolicyExecutionLog" WHERE "projectId" = $1"#,
+    )
+    .bind(w.project)
+    .fetch_all(&w.pool)
+    .await?;
+    assert_eq!(
+        runs,
+        [(
+            None,
+            "Executing".to_string(),
+            "1 person was paged.".to_string(),
+            Some(*alert)
+        )]
+    );
+    let pages: Vec<(Uuid, Option<Uuid>)> = sqlx::query_as(
+        r#"SELECT "userId", "triggeredByAlertId" FROM "UserOnCallLog" WHERE "projectId" = $1"#,
+    )
+    .bind(w.project)
+    .fetch_all(&w.pool)
+    .await?;
+    assert_eq!(pages, [(w.ana, Some(*alert))]);
+    let paged: Vec<String> = w
+        .mail()
+        .into_iter()
+        .filter(|(to, ..)| to == on_call_email)
+        .map(|(_, subject, _)| subject)
+        .collect();
+    assert_eq!(paged.len(), 1, "{paged:?}");
+
+    // The case says so on both stops.
     let lines = w.lines().await?;
     let limited: Vec<&String> = lines.iter().filter(|line| line.starts_with("⚠️")).collect();
     assert_eq!(limited.len(), 2);
-    assert!(limited.iter().all(|line| line.ends_with(
-        "OneUptime could not page your security owners: make sure the project has a Security Admin or a Project Owner who can be paged."
-    )));
+    assert!(
+        limited.iter().all(|line| line
+            .ends_with("Your security owners were paged: an attack this large needs a person.")),
+        "{limited:?}"
+    );
+    Ok(())
+}
+
+/// At the hourly limit a project with nobody to page - no Security Admin and no Project Owner -
+/// pages nobody and raises no alert, and the case says the owners could not be paged.
+#[tokio::test]
+async fn the_hourly_limit_of_a_project_with_nobody_to_page_says_so() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse_tables(&TABLES).await?);
+    let w = world(&pool, &ch).await?;
+    sqlx::query(r#"DELETE FROM "TeamPermission" WHERE "projectId" = $1"#)
+        .bind(w.project)
+        .execute(&w.pool)
+        .await?;
+    sqlx::query(
+        r#"UPDATE "Project" SET "securityAutomaticResponseMaxBlocksPerHour" = 1 WHERE "_id" = $1"#,
+    )
+    .bind(w.project)
+    .execute(&w.pool)
+    .await?;
+    let on = w.policy("Custom", "On").await?;
+    for address in ["198.51.100.60", "198.51.100.61"] {
+        let detection = w.detection(address, &["T1110"], kept_from(address)).await?;
+        w.decide(on, detection, address).await?;
+    }
+    let outcomes: Vec<(String, bool)> = w
+        .actions(on)
+        .await?
+        .into_iter()
+        .map(|action| (action.outcome, action.paged))
+        .collect();
+    assert_eq!(
+        outcomes,
+        [
+            ("Blocked".to_string(), false),
+            ("StoppedAtLimit".to_string(), false)
+        ]
+    );
+    for table in ["Alert", "OnCallDutyPolicyExecutionLog", "UserOnCallLog"] {
+        let rows: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"SELECT COUNT(*) FROM "{table}" WHERE "projectId" = $1"#
+        )))
+        .bind(w.project)
+        .fetch_one(&w.pool)
+        .await?;
+        assert_eq!(rows, 0, "{table}");
+    }
+    let lines = w.lines().await?;
+    assert!(
+        lines.iter().any(|line| line.starts_with("⚠️") && line.ends_with(
+            "OneUptime could not page your security owners: make sure the project has a Security Admin or a Project Owner who can be paged."
+        )),
+        "{lines:?}"
+    );
     Ok(())
 }
 
