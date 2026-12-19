@@ -59,6 +59,7 @@ export const SERVICE_BINARIES: ReadonlyArray<string> = [
   "rust/bins/oneuptime",
   "rust/bins/oneuptime-runner",
   "rust/bins/oneuptime-ingress",
+  "rust/bins/oneuptime-sip-voice-gateway",
   "ee/Rust/oneuptime-enterprise",
 ];
 
@@ -1097,7 +1098,7 @@ export const COMPOSE_SERVICE_PROGRAMS: Readonly<
   ingress: ComposeProgram.Services,
   home: ComposeProgram.Services,
   "browser-runner": "packages/BrowserRunner/src",
-  "sip-voice-gateway": "packages/SipVoiceGateway/src",
+  "sip-voice-gateway": ComposeProgram.Services,
   "test-server": "packages/TestServer",
   e2e: "packages/E2E",
   postgres: ComposeProgram.ThirdParty,

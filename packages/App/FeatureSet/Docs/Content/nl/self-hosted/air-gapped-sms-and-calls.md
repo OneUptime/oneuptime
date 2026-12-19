@@ -40,7 +40,7 @@ Plak voor interne zelfondertekende certificaten uw interne CA-certificaat in **A
 
 ## Native SMPP v3.4
 
-Maak rechtstreeks verbinding met een interne bedrijfs-SMSC, een privé-LTE/5G-core of een MPLS-verbinding van een telecomprovider met behulp van de pure Node SMPP v3.4-transceiverclient van OneUptime:
+Maak rechtstreeks verbinding met een interne bedrijfs-SMSC, een privé-LTE/5G-core of een MPLS-verbinding van een telecomprovider met behulp van de SMPP v3.4-transceiverclient van OneUptime:
 
 - Ondersteunt TCP (standaardpoort `2775`) en TLS (standaardpoort `2776`) met verificatie via een aangepaste interne CA-PEM.
 - Onderhandelt automatisch over GSM-7- en UCS-2-Unicode-codering en splitst lange waarschuwingen in meerdelige UDH-geconcateneerde segmenten.
@@ -57,7 +57,7 @@ Voor ziekenhuizen, productievloeren en nutsbedrijven die on-premises pagingtermi
 
 ## Offline SIP Voice Gateway
 
-De zelfstandige **SIP Voice Gateway** (`packages/SipVoiceGateway`) maakt van elke on-premises SIP-PBX (Wazo Platform, Asterisk, FreePBX, Cisco CUCM, Avaya Aura, 3CX, FreeSWITCH, Kamailio) een volledig interactieve spraakprovider voor OneUptime zonder cloud-TTS of CPaaS-aanroepen:
+De zelfstandige **SIP Voice Gateway** (`rust/crates/ou-sip-gateway`) maakt van elke on-premises SIP-PBX (Wazo Platform, Asterisk, FreePBX, Cisco CUCM, Avaya Aura, 3CX, FreeSWITCH, Kamailio) een volledig interactieve spraakprovider voor OneUptime zonder cloud-TTS of CPaaS-aanroepen:
 
 - **Signalering:** RFC 3261 SIP over UDP, TCP of TLS met RFC 2617 MD5- en RFC 7616 SHA-256-Digest-authenticatie.
 - **Media:** RFC 3550 8 kHz G.711 PCMU (`PT 0`) en PCMA (`PT 8`) RTP-streaming.

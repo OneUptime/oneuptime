@@ -249,6 +249,16 @@ pub fn parse_room_id(room: &str) -> Option<ParsedRoom> {
     })
 }
 
+/// The scope a room is counted under, `<project>:<table>` (`parseRoomScope`): what follows the
+/// project's id up to the next `-`, for the rooms of a table's changes and of its records; none
+/// for a room that names no table so (the project's usage).
+pub fn room_scope(room: &str) -> Option<String> {
+    let tenant_id = room_tenant_id(room)?;
+    let remainder = room.get(37..)?;
+    let table = remainder.split_once('-')?.0;
+    (!table.is_empty()).then(|| format!("{tenant_id}:{table}"))
+}
+
 /// The project a room belongs to, lowercased (`getTenantIdOfRoom`): every room is named after its
 /// project first, an id and `-`, whatever follows it.
 pub fn room_tenant_id(room: &str) -> Option<String> {
@@ -325,6 +335,20 @@ pub enum JoinOutcome {
     InvalidRequest,
     /// Transient backend error during authorization.
     Failed,
+}
+
+impl JoinOutcome {
+    /// The outcome as Node names it (`ListenToModelEventOutcome`).
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Joined => "Joined",
+            Self::AuthenticationRequired => "AuthenticationRequired",
+            Self::SsoRequired => "SsoRequired",
+            Self::NotAuthorized => "NotAuthorized",
+            Self::InvalidRequest => "InvalidRequest",
+            Self::Failed => "Failed",
+        }
+    }
 }
 
 /// Acknowledgement envelope `{ "outcome": ... }` for model/usage room joins.

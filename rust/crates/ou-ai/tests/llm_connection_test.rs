@@ -1341,18 +1341,14 @@ async fn the_connect_page_tests_a_claude_enterprise_key_by_counting_its_chats() 
 }
 
 #[tokio::test]
-async fn a_saved_connection_is_tested_only_in_its_project_and_by_a_ported_connector() -> RouteResult
-{
+async fn a_saved_connection_is_tested_only_in_its_project_and_by_its_providers_connector(
+) -> RouteResult {
     let Some(route) = route(None).await? else {
         return Ok(());
     };
     let anthropic = save_connection(&route, "anthropic", json!({ "adminKey": STORED_KEY })).await?;
-    let cursor = save_connection(
-        &route,
-        "cursor",
-        json!({ "apiKey": "crsr_0123456789abcdefghij" }),
-    )
-    .await?;
+    // A row of a provider no catalog lists, as an older release may have left one.
+    let unlisted = save_connection(&route, "openai-compatible", json!({ "apiKey": "key" })).await?;
 
     // Another project's admin cannot test it, and is not told whether it exists.
     let (status, result) = post_test(
@@ -1379,18 +1375,20 @@ async fn a_saved_connection_is_tested_only_in_its_project_and_by_a_ported_connec
         (StatusCode::FORBIDDEN, &result["message"])
     );
 
-    // A provider whose connector is not ported here is not tested, and says so.
+    // A provider no catalog lists is not tested: the form is told which providers there are.
     let (status, result) = post_test(
         &route,
         route.project_a,
         &route.owner_a,
-        json!({ "connectionId": cursor.to_string() }),
+        json!({ "connectionId": unlisted.to_string() }),
     )
     .await?;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{result}");
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(result["status"], json!("fail"));
+    assert_eq!(result["failureKind"], json!("settings"));
     assert_eq!(
         result["message"],
-        json!("Testing Cursor connections is not served by this OneUptime server yet. These settings were not checked.")
+        json!("Provider must be one of the AI providers and AI tools OneUptime can connect to.")
     );
     assert!(route.api.requests().is_empty(), "nobody is asked");
     Ok(())
@@ -1725,18 +1723,13 @@ async fn an_azure_subscription_is_read_with_its_tokens_priced() -> RouteResult {
 }
 
 #[tokio::test]
-async fn a_read_that_fails_says_why_and_a_provider_not_ported_says_nothing_was_imported(
+async fn a_read_that_fails_says_why_and_a_provider_no_catalog_lists_is_read_by_nobody(
 ) -> RouteResult {
     let Some(route) = route(None).await? else {
         return Ok(());
     };
     let refused = save_connection(&route, "openai", json!({ "adminKey": REFUSED_KEY })).await?;
-    let cursor = save_connection(
-        &route,
-        "cursor",
-        json!({ "apiKey": "crsr_0123456789abcdefghij" }),
-    )
-    .await?;
+    let unknown = save_connection(&route, "openai-compatible", json!({ "apiKey": "key" })).await?;
     sqlx::query(
         r#"UPDATE "LlmObservabilityConnection"
               SET "lastPullResult" = '{"readSince": "2026-11-01T00:00:00.000Z", "costUsd": 4}'::jsonb,
@@ -1797,13 +1790,13 @@ async fn a_read_that_fails_says_why_and_a_provider_not_ported_says_nothing_was_i
             < 2
     );
 
-    // A provider whose connector is not ported is asked nothing, and says so.
+    // A provider no catalog lists is asked nothing, and says so.
     let before = route.api.requests().len();
-    let outcome = read_connection(&stores, cursor, now).await;
+    let outcome = read_connection(&stores, unknown, now).await;
     assert_eq!(outcome.status, ReadStatus::Failed);
     assert_eq!(
         outcome.error.as_deref(),
-        Some("Reading Cursor connections is not available on this server yet, so nothing was imported.")
+        Some("Provider must be one of the AI providers and AI tools OneUptime can connect to.")
     );
     assert_eq!(route.api.requests().len(), before);
 
@@ -1822,7 +1815,7 @@ async fn a_read_that_fails_says_why_and_a_provider_not_ported_says_nothing_was_i
         telemetry_ingestion_disabled: true,
         ..stores
     };
-    let outcome = read_connection(&plan, cursor, now).await;
+    let outcome = read_connection(&plan, unknown, now).await;
     assert_eq!(outcome.status, ReadStatus::Skipped);
     Ok(())
 }
