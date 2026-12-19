@@ -17,7 +17,9 @@
 //! ([`crate::stack_frame_enricher`]).
 //!
 //! What OneUptime remembers of the repository goes with it (`memoryBrief`): the repository's
-//! lessons for the files the task is about ([`crate::code_fix::lessons::brief`]).
+//! lessons for the files the task is about, its past fixes' outcomes in production, and the team
+//! notes and recurring failures of the services the task names - as every reader of the project
+//! may see them ([`crate::code_fix::lessons::brief`]).
 
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -132,6 +134,27 @@ fn candidate_paths(request: &[Value], task: &Turn, earlier_turns: &[Turn]) -> Ve
         }
     }
     crate::code_fix::lessons::brief::candidate_file_paths(paths.iter().map(String::as_str))
+}
+
+/// The services a task is about, as its memory is read for them (`collectServiceIds`): those its
+/// request's context names, and the telemetry service it was started for.
+fn service_ids(request: &[Value], task: &Turn) -> Vec<String> {
+    let mut ids: Vec<String> = request
+        .iter()
+        .filter_map(|item| item.get("serviceId").and_then(Value::as_str))
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+        .collect();
+    if let Some(id) = task
+        .task_context
+        .as_ref()
+        .and_then(|context| context.get("telemetryServiceId"))
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+    {
+        ids.push(id.to_string());
+    }
+    ids
 }
 
 /// Redacted the way the AI toolbox redacts what it gives a model (`redact`).
@@ -851,6 +874,15 @@ pub(crate) async fn build(input: BriefInput<'_>) -> Result<Value, DbError> {
     let task_number = task.task_number.filter(|number| *number != 0);
     let dashboard = input.dashboard_url.trim_end_matches('/');
 
+    // The name a service may share with the repository, for the memory below.
+    let repository_name = ["repositoryName", "name"].into_iter().find_map(|key| {
+        input
+            .repository
+            .get(key)
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty())
+            .map(str::to_string)
+    });
     let mut repository = input.repository;
     if let Some(branch) = &base_branch {
         repository.insert("mainBranchName".to_string(), json!(branch));
@@ -934,14 +966,40 @@ pub(crate) async fn build(input: BriefInput<'_>) -> Result<Value, DbError> {
         }),
     );
     brief.insert("conversation".to_string(), Value::Array(conversation));
-    // What OneUptime remembers of the repository, for the files the task is about.
+    // What OneUptime remembers of the repository, for the files and services the task is about,
+    // as every reader of the project may see it.
     if let Some(lessons) = input.lessons {
-        let memory = crate::code_fix::lessons::brief::build_for_code_fix_task(
-            lessons,
-            &input.project_id.to_string(),
-            &input.repository_id.to_string(),
-            &candidate_paths(&request.context, &task, &earlier_turns),
-            chrono::Utc::now(),
+        use crate::code_fix::lessons::brief::{
+            build_for_code_fix_task, MemoryBriefInput, MemoryDatabase, MemoryStores,
+        };
+        let candidates = candidate_paths(&request.context, &task, &earlier_turns);
+        let service_ids = service_ids(&request.context, &task);
+        let service_name = task
+            .task_context
+            .as_ref()
+            .and_then(|context| context.get("serviceName"))
+            .and_then(Value::as_str)
+            .filter(|name| !name.is_empty());
+        let mut memory_input =
+            MemoryBriefInput::new(input.project_id, input.repository_id, &candidates);
+        memory_input.repository_name = repository_name.as_deref();
+        memory_input.service_ids = &service_ids;
+        memory_input.service_name = service_name;
+        memory_input.exclude_incident_id = run
+            .triggered_by_incident_id
+            .or(task.triggered_by_incident_id);
+        memory_input.exclude_alert_id = run.triggered_by_alert_id.or(task.triggered_by_alert_id);
+        memory_input.exclude_run_id = Some(run.id);
+        memory_input.exclude_code_task_id = Some(task.id);
+        let memory = build_for_code_fix_task(
+            MemoryStores {
+                lessons,
+                database: Some(MemoryDatabase {
+                    db: input.db,
+                    pool: input.pool,
+                }),
+            },
+            &memory_input,
         )
         .await;
         if !memory.is_empty() {
