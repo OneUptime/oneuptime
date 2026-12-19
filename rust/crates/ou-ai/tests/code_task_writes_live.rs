@@ -3536,3 +3536,424 @@ async fn a_small_regressed_fix_is_reverted_through_githubs_api_with_no_runner() 
     assert_eq!(github.sent.lock().len(), writes_before);
     Ok(())
 }
+
+/// The token the GitLab and Forgejo here take, built when the test runs.
+fn code_host_token() -> String {
+    ["glpat", "revert", "token", "2468"].join("-")
+}
+
+/// The commit the merged fix's file was last changed by, as GitLab names it.
+const FIX_FILE_LAST_COMMIT: &str = "9f8e7d6c5b4a39281706f5e4d3c2b1a098765432";
+
+/// The commit OneUptime's revert is made as.
+const REVERT_COMMIT_SHA: &str = "abcdefabcdefabcdefabcdefabcdefabcdefabcd";
+
+/// A GitLab and a Forgejo on one port, each with the repository acme/shop: the merged fix's
+/// commit, its file `src/cart.ts` before and after it and on `main`, branches made, a commit of
+/// whole files and a merge or pull request opened - and every write kept.
+#[derive(Clone, Default)]
+struct FakeCodeHost {
+    writes: Arc<parking_lot::Mutex<Vec<(String, String, Value)>>>,
+}
+
+impl FakeCodeHost {
+    async fn serve(&self) -> Result<String, Box<dyn std::error::Error>> {
+        async fn answer(
+            axum::extract::State(host): axum::extract::State<FakeCodeHost>,
+            method: Method,
+            uri: axum::http::Uri,
+            headers: HeaderMap,
+            body: axum::body::Bytes,
+        ) -> (StatusCode, axum::Json<Value>) {
+            let header = |name: &str| {
+                headers
+                    .get(name)
+                    .and_then(|value| value.to_str().ok())
+                    .unwrap_or_default()
+                    .to_string()
+            };
+            if header("private-token") != code_host_token()
+                && header("authorization") != format!("token {}", code_host_token())
+            {
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    axum::Json(json!({ "message": "401 Unauthorized" })),
+                );
+            }
+            let base = format!("http://{}", header("host"));
+            let asked = uri
+                .path_and_query()
+                .map_or("", |asked| asked.as_str())
+                .replace("%7E", "~");
+            let file = |content: &str, blob: &str, last: &str| {
+                json!({
+                    "type": "file", "encoding": "base64", "blob_id": blob, "sha": blob,
+                    "last_commit_id": last,
+                    "content": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, content),
+                })
+            };
+            let merged = file(
+                "const total = cart.sum() ?? 0;\n",
+                "blob-merged",
+                MERGED_FIX_SHA,
+            );
+            let before = file(
+                "const total = cart.sum();\n",
+                "blob-before",
+                FIX_FILE_LAST_COMMIT,
+            );
+            let gitlab_file = "/api/v4/projects/101/repository/files/src%2Fcart.ts?ref=";
+            let forgejo_file = "/api/v1/repos/acme/shop/contents/src/cart.ts?ref=";
+            let file_at = |reference: &str| {
+                if reference == format!("{MERGED_FIX_SHA}~1") {
+                    Some(before.clone())
+                } else if reference == MERGED_FIX_SHA
+                    || reference == "main"
+                    || reference.starts_with("oneuptime-revert-")
+                {
+                    Some(merged.clone())
+                } else {
+                    None
+                }
+            };
+            if matches!(method, Method::POST) {
+                host.writes.lock().push((
+                    method.to_string(),
+                    asked.clone(),
+                    serde_json::from_slice(&body).unwrap_or(Value::Null),
+                ));
+            }
+            let found = match (method.as_str(), asked.as_str()) {
+                // GitLab.
+                ("GET", "/api/v4/projects/101") => Some(json!({
+                    "id": 101, "path": "shop", "path_with_namespace": "acme/shop",
+                    "namespace": { "full_path": "acme" }, "default_branch": "main",
+                    "visibility": "private", "web_url": format!("{base}/acme/shop"),
+                })),
+                ("GET", path)
+                    if path
+                        == format!("/api/v4/projects/101/repository/commits/{MERGED_FIX_SHA}") =>
+                {
+                    Some(json!({
+                        "id": MERGED_FIX_SHA, "title": "Fix the checkout crash",
+                        "message": "Fix the checkout crash\n\nSee merge request acme/shop!42",
+                        "author_name": "Ada",
+                    }))
+                }
+                ("GET", path)
+                    if path.starts_with(&format!(
+                        "/api/v4/projects/101/repository/commits/{MERGED_FIX_SHA}/diff"
+                    )) =>
+                {
+                    Some(json!([{
+                        "old_path": "src/cart.ts", "new_path": "src/cart.ts",
+                        "diff": "@@ -1 +1 @@\n-const total = cart.sum();\n+const total = cart.sum() ?? 0;\n",
+                    }]))
+                }
+                ("GET", "/api/v4/projects/101/repository/branches/main") => Some(json!({
+                    "name": "main", "commit": { "id": FIX_FILE_LAST_COMMIT }, "protected": true,
+                })),
+                ("GET", path) if path.starts_with(gitlab_file) => {
+                    file_at(&path[gitlab_file.len()..])
+                }
+                ("POST", "/api/v4/projects/101/repository/branches") => {
+                    Some(json!({ "name": "made" }))
+                }
+                ("POST", "/api/v4/projects/101/repository/commits") => Some(json!({
+                    "id": REVERT_COMMIT_SHA,
+                    "web_url": format!("{base}/acme/shop/-/commit/{REVERT_COMMIT_SHA}"),
+                })),
+                ("POST", "/api/v4/projects/101/merge_requests") => Some(json!({
+                    "id": 5077, "iid": 77, "state": "opened",
+                    "web_url": format!("{base}/acme/shop/-/merge_requests/77"),
+                })),
+                // Forgejo.
+                ("GET", "/api/v1/repos/acme/shop") => Some(json!({
+                    "id": 7, "name": "shop", "full_name": "acme/shop",
+                    "owner": { "login": "acme", "visibility": "public" },
+                    "default_branch": "main", "private": true,
+                    "permissions": { "push": true },
+                })),
+                ("GET", path)
+                    if path.starts_with(&format!(
+                        "/api/v1/repos/acme/shop/git/commits/{MERGED_FIX_SHA}?"
+                    )) =>
+                {
+                    Some(json!({
+                        "sha": MERGED_FIX_SHA,
+                        "commit": { "message": "Fix the checkout crash (#42)", "author": { "name": "Ada" } },
+                        "files": [{ "filename": "src/cart.ts", "status": "modified" }],
+                    }))
+                }
+                ("GET", "/api/v1/repos/acme/shop/branches/main") => Some(json!({
+                    "name": "main", "commit": { "id": FIX_FILE_LAST_COMMIT }, "protected": false,
+                })),
+                ("GET", path) if path.starts_with(forgejo_file) => {
+                    file_at(&path[forgejo_file.len()..])
+                }
+                ("POST", "/api/v1/repos/acme/shop/branches") => Some(json!({ "name": "made" })),
+                ("POST", "/api/v1/repos/acme/shop/contents") => Some(json!({
+                    "commit": {
+                        "sha": REVERT_COMMIT_SHA,
+                        "html_url": format!("{base}/acme/shop/commit/{REVERT_COMMIT_SHA}"),
+                    },
+                })),
+                ("POST", "/api/v1/repos/acme/shop/pulls") => Some(json!({
+                    "id": 9077, "number": 77, "state": "open",
+                    "html_url": format!("{base}/acme/shop/pulls/77"),
+                })),
+                _ => None,
+            };
+            match found {
+                Some(found) if method == Method::POST => (StatusCode::CREATED, axum::Json(found)),
+                Some(found) => (StatusCode::OK, axum::Json(found)),
+                None => (
+                    StatusCode::NOT_FOUND,
+                    axum::Json(json!({ "message": "404 Not Found" })),
+                ),
+            }
+        }
+        let router = Router::new().fallback(answer).with_state(self.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let address = listener.local_addr()?;
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        Ok(format!("http://{address}"))
+    }
+
+    /// What was posted to `path`.
+    fn posted(&self, path: &str) -> Vec<Value> {
+        self.writes
+            .lock()
+            .iter()
+            .filter(|(_, asked, _)| asked == path)
+            .map(|(_, _, body)| body.clone())
+            .collect()
+    }
+}
+
+/// A regressed fix on GitLab and on Forgejo whose merge commit only modified a file nobody changed
+/// since is reverted through the host's API at once, through the repository's connection, with no
+/// Runner: a branch of its own made from `main`, one commit writing the file back as it was before
+/// the commit - held on GitLab to the last commit that changed it, on Forgejo to its blob - and
+/// the merge or pull request opened, telling what production showed, the repository being
+/// private.
+#[tokio::test]
+async fn a_small_regressed_fix_on_gitlab_or_forgejo_is_reverted_through_its_api_with_no_runner(
+) -> TestResult {
+    use base64::Engine as _;
+    const BRANCH: &str = "oneuptime-revert-pr-42-1a2b3c4";
+    let host = FakeCodeHost::default();
+    let base = host.serve().await?;
+    let h = ou_testkit::or_skip!(
+        harness_with(|state, service, _| state
+            .with_code_hosts(ou_ai::code_fix::pull_request_opener::CodeHosts::new(
+                service,
+                Arc::new(ou_code_host::hosts::http::UnguardedTransportForTests),
+            ))
+            .with_dashboard_url("https://oneuptime.example/dashboard"))
+        .await?
+    );
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(h.pool.clone(), None)),
+        PgServiceConfig::default(),
+    );
+    let table = ou_db_pg::metadata::find_table("CodeRepositoryConnection").ok_or("no table")?;
+    for (provider, pull_request, before_content) in [
+        (
+            "GitLab",
+            "c0de1000-0000-4000-8000-0000000000f6",
+            "const total = cart.sum();\n",
+        ),
+        (
+            "Forgejo",
+            "c0de1000-0000-4000-8000-0000000000f7",
+            "const total = cart.sum();\n",
+        ),
+    ] {
+        let (connection, repository) = (Uuid::new_v4(), Uuid::new_v4());
+        service
+            .create(
+                table,
+                json!({
+                    "_id": connection.to_string(),
+                    "projectId": PROJ,
+                    "provider": provider,
+                    "hostUrl": base,
+                    "accountLogin": "oneuptime-bot",
+                    "credentials": json!({ "token": code_host_token(), "username": "oneuptime-bot" }).to_string(),
+                    "isReachableFromServer": true,
+                })
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+                &InteractionProps::root(),
+                Vec::new(),
+            )
+            .await?;
+        sqlx::query(
+            r#"INSERT INTO "CodeRepository" ("_id", "version", "projectId", "name", "slug",
+                   "repositoryHostedAt", "organizationName", "repositoryName", "mainBranchName",
+                   "codeRepositoryConnectionId", "repositoryUrl", "gitLabProjectId", "runnerId")
+               VALUES ($1, 1, $2::uuid, 'shop', $3, $4, 'acme', 'shop', 'main', $5, $6, $7, $8::uuid)"#,
+        )
+        .bind(repository)
+        .bind(PROJ)
+        .bind(format!("shop-{repository}"))
+        .bind(provider)
+        .bind(connection)
+        .bind(format!("{base}/acme/shop"))
+        .bind((provider == "GitLab").then_some("101"))
+        .bind(RUNNER)
+        .execute(&h.pool)
+        .await?;
+        let (term_url, mark) = if provider == "GitLab" {
+            (format!("{base}/acme/shop/-/merge_requests"), "!")
+        } else {
+            (format!("{base}/acme/shop/pulls"), "#")
+        };
+        sqlx::query(
+            r#"INSERT INTO "AIAgentTaskPullRequest" ("_id", "version", "projectId", "codeRepositoryId",
+                   "title", "pullRequestUrl", "pullRequestNumber", "pullRequestState", "mergeCommitSha",
+                   "baseRefName", "productionCheck", "productionStatus", "productionSummary",
+                   "deployedVersion")
+               VALUES ($1::uuid, 1, $2::uuid, $3, 'Fix the checkout crash', $4, 42, 'merged', $5,
+                   'main', 'Exception', 'Regressed', 'It happened 18 times since the deploy', '3.1.0')"#,
+        )
+        .bind(pull_request)
+        .bind(PROJ)
+        .bind(repository)
+        .bind(format!("{term_url}/42"))
+        .bind(MERGED_FIX_SHA)
+        .execute(&h.pool)
+        .await?;
+        let runs_before = h.count_runs().await?;
+
+        let (status, body) = h
+            .post(
+                "/ai-agent-task-pull-request/revert-pull-request",
+                &h.owner,
+                json!({ "pullRequestId": pull_request }),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{provider}: {body}");
+        assert_eq!(
+            body,
+            json!({
+                "mode": "Opened",
+                "alreadyExisted": false,
+                "branchName": BRANCH,
+                "pullRequestUrl": format!("{term_url}/77"),
+                "pullRequestNumber": 77,
+                "commitSha": REVERT_COMMIT_SHA,
+            }),
+            "{provider}"
+        );
+        // No task was started: nothing for a Runner to do.
+        assert_eq!(h.count_runs().await?, runs_before, "{provider}");
+        let title = format!("Revert \"Fix the checkout crash\" ({mark}42)");
+        let message = format!("{title}\n\nThis reverts commit {MERGED_FIX_SHA}.");
+        let content = base64::engine::general_purpose::STANDARD.encode(before_content);
+        let (opened, description) = if provider == "GitLab" {
+            assert_eq!(
+                host.posted("/api/v4/projects/101/repository/branches"),
+                [json!({ "branch": BRANCH, "ref": "main" })]
+            );
+            // Held to the last commit that changed the file, as it was read on the new branch.
+            assert_eq!(
+                host.posted("/api/v4/projects/101/repository/commits"),
+                [json!({
+                    "branch": BRANCH,
+                    "commit_message": message,
+                    "actions": [{
+                        "action": "update", "file_path": "src/cart.ts", "content": content,
+                        "encoding": "base64", "last_commit_id": MERGED_FIX_SHA,
+                    }],
+                })]
+            );
+            let opened = host.posted("/api/v4/projects/101/merge_requests");
+            assert_eq!(opened.len(), 1, "{opened:?}");
+            assert_eq!(opened[0]["source_branch"], json!(BRANCH));
+            assert_eq!(opened[0]["target_branch"], json!("main"));
+            let description = opened[0]["description"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            (opened[0].clone(), description)
+        } else {
+            assert_eq!(
+                host.posted("/api/v1/repos/acme/shop/branches"),
+                [
+                    json!({ "new_branch_name": BRANCH, "old_ref_name": "main", "old_branch_name": "main" })
+                ]
+            );
+            // Held to the blob it replaces, as it was read on the new branch.
+            assert_eq!(
+                host.posted("/api/v1/repos/acme/shop/contents"),
+                [json!({
+                    "branch": BRANCH,
+                    "message": message,
+                    "files": [{
+                        "operation": "update", "path": "src/cart.ts", "content": content,
+                        "sha": "blob-merged",
+                    }],
+                })]
+            );
+            let opened = host.posted("/api/v1/repos/acme/shop/pulls");
+            assert_eq!(opened.len(), 1, "{opened:?}");
+            assert_eq!(opened[0]["head"], json!(BRANCH));
+            assert_eq!(opened[0]["base"], json!("main"));
+            let description = opened[0]["body"].as_str().unwrap_or_default().to_string();
+            (opened[0].clone(), description)
+        };
+        assert_eq!(opened["title"], json!(title), "{provider}");
+        // A link's text that starts with "!" keeps it as text, not an image's mark.
+        let (term, link_label) = if provider == "GitLab" {
+            ("merge request", "\\!42")
+        } else {
+            ("pull request", "#42")
+        };
+        assert!(
+            description.starts_with(&format!(
+                "### OneUptime: Revert regressed {term} {mark}42\n\nReverts commit `{MERGED_FIX_SHA}` after production verification marked the merged fix as regressed.\n\nOriginal {term}: [{link_label}]({term_url}/42)\n\n**Why this revert was opened**\n- **Deployed version:** `3.1.0`\n- **Production verdict:** It happened 18 times since the deploy"
+            )),
+            "{provider}: {description}"
+        );
+        // The fix keeps the revert, and a second click answers it again.
+        let baseline: Value = sqlx::query_scalar(
+            r#"SELECT "productionBaseline" FROM "AIAgentTaskPullRequest" WHERE "_id" = $1::uuid"#,
+        )
+        .bind(pull_request)
+        .fetch_one(&h.pool)
+        .await?;
+        assert_eq!(baseline["revert"]["mode"], json!("Opened"), "{provider}");
+        assert_eq!(
+            baseline["revert"]["branchName"],
+            json!(BRANCH),
+            "{provider}"
+        );
+        assert_eq!(
+            baseline["revert"]["pullRequestUrl"],
+            json!(format!("{term_url}/77")),
+            "{provider}"
+        );
+        assert_eq!(
+            baseline["revert"]["commitSha"],
+            json!(REVERT_COMMIT_SHA),
+            "{provider}"
+        );
+        let writes_before = host.writes.lock().len();
+        let (status, again) = h
+            .post(
+                "/ai-agent-task-pull-request/revert-pull-request",
+                &h.owner,
+                json!({ "pullRequestId": pull_request }),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{provider}: {again}");
+        assert_eq!(again["alreadyExisted"], json!(true), "{provider}");
+        assert_eq!(host.writes.lock().len(), writes_before, "{provider}");
+    }
+    Ok(())
+}

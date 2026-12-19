@@ -14,61 +14,13 @@ use super::conversation::ConversationRepository;
 use super::{encode, GitHubApp, GitHubAppError};
 use crate::hosts::address::encode_path;
 use crate::hosts::types::decode_base64_text;
+use crate::hosts::writes::{
+    files_moved_message, CodeHostBranch, CodeHostCommitMade, CodeHostFileBlob, CodeHostFileContent,
+    CodeHostFileExpected, CodeHostFileWrite,
+};
 
 /// The permissions a repository's contents are written with.
 pub const CODE_WRITE_PERMISSIONS: &[(&str, &str)] = &[("contents", "write"), ("metadata", "read")];
-
-/// A branch, as GitHub has it (`GitHubBranchInfo`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GitHubBranch {
-    pub name: String,
-    pub head_sha: String,
-    pub is_protected: bool,
-}
-
-/// What a commit would find at a path (`GitHubFileBlob`): the version of the file there, none
-/// where there is no file, or why it could not be read.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FileBlob {
-    Found {
-        file_path: String,
-        blob_sha: Option<String>,
-    },
-    Unreadable {
-        file_path: String,
-        failure: String,
-    },
-}
-
-/// A file and its version at a ref (`CodeHostFileContent`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FileContent {
-    pub content: String,
-    pub blob_sha: Option<String>,
-}
-
-/// A file written whole (`CodeHostFileWrite`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FileWrite {
-    pub file_path: String,
-    pub content: String,
-}
-
-/// A file a commit is held to: as it was read (`CodeHostFileExpected`) - none where there was
-/// no file.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FileExpected {
-    pub file_path: String,
-    pub blob_sha: Option<String>,
-}
-
-/// The commit made (`GitHubCommitResult`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CommitMade {
-    pub commit_sha: String,
-    pub branch_name: String,
-    pub html_url: String,
-}
 
 /// A repository's writer: the App, with a token for its contents.
 pub struct CodeWriter<'a> {
@@ -88,10 +40,6 @@ impl std::fmt::Debug for CodeWriter<'_> {
             .finish_non_exhaustive()
     }
 }
-
-/// What the commit's files were refused for (`CodeHostFilesMovedError`): changed on the
-/// branch after they were read.
-pub const FILES_MOVED_MESSAGE: &str = "The files changed after they were read";
 
 impl GitHubApp {
     /// A writer of `repository`'s contents.
@@ -167,7 +115,10 @@ impl CodeWriter<'_> {
     }
 
     /// A branch's head and protection, or none when it is not there (`getBranch`).
-    pub async fn branch(&self, branch_name: &str) -> Result<Option<GitHubBranch>, GitHubAppError> {
+    pub async fn branch(
+        &self,
+        branch_name: &str,
+    ) -> Result<Option<CodeHostBranch>, GitHubAppError> {
         let answer = self
             .call(
                 reqwest::Method::GET,
@@ -182,7 +133,7 @@ impl CodeWriter<'_> {
         if !answer.is_success() {
             return Err(self.refused("a branch", &answer));
         }
-        Ok(Some(GitHubBranch {
+        Ok(Some(CodeHostBranch {
             name: answer
                 .body
                 .get("name")
@@ -237,7 +188,7 @@ impl CodeWriter<'_> {
         &self,
         reference: &str,
         file_path: &str,
-    ) -> Result<Option<FileContent>, GitHubAppError> {
+    ) -> Result<Option<CodeHostFileContent>, GitHubAppError> {
         let answer = self
             .call(
                 reqwest::Method::GET,
@@ -267,19 +218,25 @@ impl CodeWriter<'_> {
             )));
         }
         let encoded = file.get("content").and_then(Value::as_str).unwrap_or("");
-        Ok(decode_base64_text(encoded).map(|content| FileContent {
-            content,
-            blob_sha: file
-                .get("sha")
-                .and_then(Value::as_str)
-                .filter(|sha| !sha.is_empty())
-                .map(str::to_string),
-        }))
+        Ok(
+            decode_base64_text(encoded).map(|content| CodeHostFileContent {
+                content,
+                blob_sha: file
+                    .get("sha")
+                    .and_then(Value::as_str)
+                    .filter(|sha| !sha.is_empty())
+                    .map(str::to_string),
+            }),
+        )
     }
 
     /// What is at each path on `branch_name` as a commit there would find it
     /// (`getFileBlobShas`): one answer per path, in their order.
-    pub async fn file_blob_shas(&self, branch_name: &str, file_paths: &[String]) -> Vec<FileBlob> {
+    pub async fn file_blob_shas(
+        &self,
+        branch_name: &str,
+        file_paths: &[String],
+    ) -> Vec<CodeHostFileBlob> {
         let mut blobs = Vec::with_capacity(file_paths.len());
         for file_path in file_paths {
             let answer = self
@@ -295,19 +252,20 @@ impl CodeWriter<'_> {
                 )
                 .await;
             blobs.push(match answer {
-                Err(_) => FileBlob::Unreadable {
+                Err(_) => CodeHostFileBlob::Unreadable {
                     file_path: file_path.clone(),
                     failure: "GitHub could not be reached.".to_string(),
                 },
-                Ok(answer) if answer.status == 404 => FileBlob::Found {
+                Ok(answer) if answer.status == 404 => CodeHostFileBlob::Found {
                     file_path: file_path.clone(),
                     blob_sha: None,
+                    last_commit_id: None,
                 },
-                Ok(answer) if !answer.is_success() => FileBlob::Unreadable {
+                Ok(answer) if !answer.is_success() => CodeHostFileBlob::Unreadable {
                     file_path: file_path.clone(),
                     failure: format!("GitHub answered {} for it.", answer.status),
                 },
-                Ok(answer) if answer.body.is_array() => FileBlob::Unreadable {
+                Ok(answer) if answer.body.is_array() => CodeHostFileBlob::Unreadable {
                     file_path: file_path.clone(),
                     failure: "It is a folder on GitHub.".to_string(),
                 },
@@ -317,11 +275,12 @@ impl CodeWriter<'_> {
                     .and_then(Value::as_str)
                     .filter(|sha| !sha.is_empty())
                 {
-                    Some(sha) => FileBlob::Found {
+                    Some(sha) => CodeHostFileBlob::Found {
                         file_path: file_path.clone(),
                         blob_sha: Some(sha.to_string()),
+                        last_commit_id: None,
                     },
-                    None => FileBlob::Unreadable {
+                    None => CodeHostFileBlob::Unreadable {
                         file_path: file_path.clone(),
                         failure: "GitHub did not say which version it is.".to_string(),
                     },
@@ -340,9 +299,9 @@ impl CodeWriter<'_> {
         &self,
         branch_name: &str,
         commit_message: &str,
-        files: &[FileWrite],
-        expected: &[FileExpected],
-    ) -> Result<CommitMade, GitHubAppError> {
+        files: &[CodeHostFileWrite],
+        expected: &[CodeHostFileExpected],
+    ) -> Result<CodeHostCommitMade, GitHubAppError> {
         if files.is_empty() {
             return Err(GitHubAppError::Failed(
                 "No file changes were provided to commit.".to_string(),
@@ -356,14 +315,20 @@ impl CodeWriter<'_> {
             {
                 Some(made) => return Ok(made),
                 None if expected.is_empty() || attempt >= 2 => {
-                    return Err(GitHubAppError::Failed(format!(
-                        "{FILES_MOVED_MESSAGE}: GitHub did not move the branch: it changed while the commit was being made."
-                    )))
+                    let file_paths: Vec<String> =
+                        files.iter().map(|file| file.file_path.clone()).collect();
+                    return Err(GitHubAppError::Failed(files_moved_message(
+                        &file_paths,
+                        "GitHub did not move the branch: it changed while the commit was being made.",
+                    )));
                 }
                 None => {}
             }
         }
-        Err(GitHubAppError::Failed(FILES_MOVED_MESSAGE.to_string()))
+        Err(GitHubAppError::Failed(files_moved_message(
+            &[],
+            "GitHub did not move the branch.",
+        )))
     }
 
     /// One commit on the branch's head as it is now, and the branch moved to it as a
@@ -372,10 +337,10 @@ impl CodeWriter<'_> {
         &self,
         branch_name: &str,
         commit_message: &str,
-        files: &[FileWrite],
-        expected: &[FileExpected],
+        files: &[CodeHostFileWrite],
+        expected: &[CodeHostFileExpected],
         blob_shas: &mut HashMap<String, String>,
-    ) -> Result<Option<CommitMade>, GitHubAppError> {
+    ) -> Result<Option<CodeHostCommitMade>, GitHubAppError> {
         // 1. Where the branch points.
         let reference = self
             .call(
@@ -461,9 +426,9 @@ impl CodeWriter<'_> {
             }
         }
         if !moved.is_empty() {
-            return Err(GitHubAppError::Failed(format!(
-                "{FILES_MOVED_MESSAGE}: GitHub has a file the commit writes otherwise than it was read ({}).",
-                moved.join(", ")
+            return Err(GitHubAppError::Failed(files_moved_message(
+                &moved,
+                "GitHub has a file the commit writes otherwise than it was read.",
             )));
         }
         // 4. A blob per file, carrying its path's mode forward.
@@ -569,13 +534,12 @@ impl CodeWriter<'_> {
             }
             return Err(self.refused("moving the branch", &moved));
         }
-        Ok(Some(CommitMade {
+        Ok(Some(CodeHostCommitMade {
             html_url: format!(
                 "https://github.com/{}/{}/commit/{commit_sha}",
                 self.organization_name, self.repository_name
             ),
             commit_sha,
-            branch_name: branch_name.to_string(),
         }))
     }
 }
