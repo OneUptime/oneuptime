@@ -395,6 +395,7 @@ fn is_for_admins(uri: &str) -> bool {
             && !uri.ends_with("/activity")
             && !uri.ends_with("/published")
             && !uri.ends_with("/unreported")
+            && !uri.ends_with("/collection")
 }
 
 /// Every route of the module, each with a body that it answers for
@@ -4253,7 +4254,7 @@ async fn the_cloud_and_controller_routes_take_a_project_owner_or_admin() -> Test
         let reply = route.call(&fx).by_member().send().await?;
         let refusal = if route.uri.starts_with("/api/network-controller-connection/") {
             OPERATE_CONTROLLERS_REFUSED
-        } else if route.uri.contains("/resource-metrics/") && !route.uri.ends_with("/collection") {
+        } else if route.uri.contains("/resource-metrics/") {
             CHANGE_CLOUD_READS_REFUSED
         } else {
             OPERATE_CLOUD_REFUSED

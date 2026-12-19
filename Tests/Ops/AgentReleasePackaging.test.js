@@ -898,8 +898,12 @@ describe(`${SCRIPTS}/PackageRustAgentRelease.sh end-to-end packaging and determi
         "utf8",
       ),
     );
+    // The release's tag, never a branch, whose files may move (#14914).
     expect(localeYaml.LicenseUrl).toBe(
-      "https://github.com/OneUptime/oneuptime/blob/main/LICENSE",
+      "https://github.com/OneUptime/oneuptime/blob/18.8.0/LICENSE",
+    );
+    expect(localeYaml.ReleaseNotesUrl).toBe(
+      "https://github.com/OneUptime/oneuptime/releases/tag/18.8.0",
     );
   });
 
