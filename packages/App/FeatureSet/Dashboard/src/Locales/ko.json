@@ -42230,7 +42230,7 @@
   "Runs in a lightweight Node sandbox without a browser.": "브라우저 없이 경량 Node 샌드박스에서 실행됩니다.",
   "Runs in a real browser (Chromium or Firefox) via Playwright.": "Playwright를 통해 실제 브라우저(Chromium 또는 Firefox)에서 실행됩니다.",
   "Runs in a sandbox that reaches the internet only, for up to {{minutes}} minutes. To reach your network, pick one of your Runners.": "인터넷에만 닿는 샌드박스에서 최대 {{minutes}}분 동안 실행됩니다. 내 네트워크에 닿으려면 내 Runner 중 하나를 선택하세요.",
-  "Runs in an {{sandbox}} sandbox, with no file or process access. It can call public APIs with {{axios}}. Use {{returnValue}} to hand a result to the next steps.": "{{sandbox}} 샌드박스에서 실행되며 파일이나 프로세스에 접근할 수 없습니다. {{axios}}로 공개 API를 호출할 수 있습니다. 다음 단계에 결과를 넘기려면 {{returnValue}}를 사용하세요.",
+  "Runs in the Runner's own JavaScript sandbox, with no file or process access. It can call public APIs with {{axios}}. Use {{returnValue}} to hand a result to the next steps.": "Runner 자체의 JavaScript 샌드박스에서 실행되며 파일이나 프로세스에 접근할 수 없습니다. {{axios}}로 공개 API를 호출할 수 있습니다. 다음 단계에 결과를 넘기려면 {{returnValue}}를 사용하세요.",
   "Runs inside the production EU cluster. Can reach internal services.": "프로덕션 EU 클러스터 내부에서 실행됩니다. 내부 서비스에 접근할 수 있습니다.",
   "Runs kubectl commands on a runner: {{script}}": "러너에서 kubectl 명령 실행: {{script}}",
   "Runs next when Zabbix could not be reached, or refused the update.": "Zabbix에 연결할 수 없었거나 업데이트를 거부했을 때 다음으로 실행됩니다.",
@@ -70253,7 +70253,6 @@
   "Read every 15 minutes. Each answer arrives as an AI call of the person who asked, in Conversations.": "15분마다 읽습니다. 각 답변은 질문한 사람의 AI 호출로 대화에 도착합니다.",
   "Read every 15 minutes, Cursor every hour. Usage and cost arrive in Usage, under Provider accounts, and a budget can count them.": "15분마다, Cursor는 1시간마다 읽습니다. 사용량과 비용은 사용량의 공급자 계정에 도착하며 예산으로 집계할 수 있습니다.",
   "What your people ask the AI tools your company pays for, as conversations by person. Only Project Owners and Project Admins can read them, unless you choose otherwise.": "회사가 비용을 내는 AI 도구에 구성원이 묻는 내용을 사람별 대화로 보여 줍니다. 다르게 선택하지 않는 한 프로젝트 소유자와 프로젝트 관리자만 읽을 수 있습니다.",
-  "This server does not look yet for bad LLM answers, LLM tool loops, rising LLM costs or feature flag regressions.": "이 서버는 아직 잘못된 LLM 답변, LLM 도구 반복 호출, LLM 비용 증가, 기능 플래그로 인한 회귀를 찾지 않습니다.",
   "Blocked Email Domains": "차단된 이메일 도메인",
   "What each account used and what it cost, by day, model, project, key and person. A key and a click, no code. Usage arrives in Usage, under Provider accounts.": "각 계정의 사용 내역과 비용을 일, 모델, 프로젝트, 키, 사람별로 보여 줍니다. 키와 클릭 한 번이면 되고 코드는 필요 없습니다. 사용량은 사용량의 공급자 계정에 도착합니다."
 }

@@ -7,6 +7,7 @@ use crate::agent_command::{self, AgentKind};
 use crate::agentic::{ObservabilityToolExecutor, ToolExecutionOutcome};
 use crate::command_switches;
 use crate::llm::LLMToolDefinition;
+use crate::telemetry_read_scope::TelemetryScope;
 use async_trait::async_trait;
 use bytes::Bytes;
 use chrono::{Duration as ChronoDuration, Utc};
@@ -15,7 +16,7 @@ use ou_http_kit::{send_pinned_request_direct, AllowlistEntry, RetryConfig, SsrfP
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -1676,13 +1677,34 @@ pub struct PgClickHouseToolExecutor {
     timeout: Duration,
     /// What the tools that set things up create records with.
     writer: Option<ToolRecordWriter>,
+    /// The resources whose telemetry the person the tools run for may read, by telemetry
+    /// table; none for a run that reads the whole project's.
+    telemetry_scopes: Option<BTreeMap<String, TelemetryScope>>,
     /// What reads a cloud account live, when not the one the server installed.
     cloud_live_reader: Option<Arc<dyn crate::cloud_live_read::CloudLiveReader>>,
     /// What reads the incidents domain (Setup Health), when not the one the server installed.
     incidents_tool_reader: Option<Arc<dyn crate::incidents_tool_reads::IncidentsToolReader>>,
     /// The live reads this run made: commands of its own, counted against its quota.
     live_reads: Arc<std::sync::atomic::AtomicI64>,
+    /// Whether the spans of the company AI tools' services (their people's chats with Claude
+    /// Enterprise or Microsoft 365 Copilot) are read too: only for someone who may read them,
+    /// a project's owners and admins (`LlmConversationPrivacy`). Left out otherwise, and always
+    /// for a run as OneUptime, whose findings others read (`restrictSystemScope`).
+    reads_company_ai_chats: bool,
 }
+
+/// Why a read of spans is not run: which services' chats it must leave out could not be read,
+/// and a read that cannot leave them out reads nothing (Node's lookup fails closed).
+pub const COMPANY_AI_CHATS_NOT_LEFT_OUT_MESSAGE: &str =
+    "These spans could not be read without the company AI tools' chats, so nothing was read.";
+
+/// The only telemetry table the company AI tools' chats are kept in.
+const SPANS_TABLE: &str = "SpanItemV3";
+
+/// Why a telemetry query held to someone's resources is not run: it reads a table whose scope
+/// was not worked out, or is not of the shape the scope is written into.
+pub const TELEMETRY_NOT_HELD_MESSAGE: &str =
+    "This telemetry could not be read only from the resources you may read, so nothing was read.";
 
 impl PgClickHouseToolExecutor {
     /// Creates a live executor backed by PostgreSQL and an optional ClickHouse query client.
@@ -1697,10 +1719,90 @@ impl PgClickHouseToolExecutor {
             caller,
             timeout: TOOL_EXECUTION_TIMEOUT,
             writer: None,
+            telemetry_scopes: None,
             cloud_live_reader: None,
             incidents_tool_reader: None,
             live_reads: Arc::default(),
+            reads_company_ai_chats: false,
         }
+    }
+
+    /// Reads the company AI tools' chats too: for someone who may read them
+    /// ([`crate::telemetry_read_scope::reads_company_ai_chats`]).
+    #[must_use]
+    pub fn reading_company_ai_chats(mut self) -> Self {
+        self.reads_company_ai_chats = true;
+        self
+    }
+
+    /// `sql`, the project's company AI tools' services left out when it reads spans and the
+    /// tools may not read those chats (`LlmConversationPrivacy`): beside the project's
+    /// condition, as a scope goes. A read of spans of any other shape is refused.
+    async fn without_company_ai_chats(&self, sql: String) -> Result<String, String> {
+        if self.reads_company_ai_chats || !sql.contains(SPANS_TABLE) {
+            return Ok(sql);
+        }
+        let refused = || COMPANY_AI_CHATS_NOT_LEFT_OUT_MESSAGE.to_string();
+        let project = format!("projectId = '{}'", self.caller.project_id);
+        if ch_table_of(&sql).as_deref() != Some(SPANS_TABLE)
+            || sql.matches(project.as_str()).count() != 1
+        {
+            return Err(refused());
+        }
+        let restricted =
+            crate::insight_scan::restricted_service_ids(&self.pool, self.caller.project_id)
+                .await
+                .map_err(|error| {
+                    tracing::warn!(%error, "the company AI tools' services were not read");
+                    refused()
+                })?;
+        if restricted.is_empty() {
+            return Ok(sql);
+        }
+        let mut left_out: Vec<String> = restricted
+            .iter()
+            .map(|id| format!("'{}'", ch_escape(&id.to_lowercase())))
+            .collect();
+        left_out.sort();
+        Ok(sql.replacen(
+            project.as_str(),
+            &format!(
+                "{project} AND primaryEntityId NOT IN ({})",
+                left_out.join(", ")
+            ),
+            1,
+        ))
+    }
+
+    /// Reads telemetry only from the resources `scopes` lets the person the tools run for read,
+    /// table by table (Node's `ToolArgs.scopeServiceIds`): a query of a table `scopes` does not
+    /// name is not run.
+    #[must_use]
+    pub fn with_telemetry_scopes(mut self, scopes: BTreeMap<String, TelemetryScope>) -> Self {
+        self.telemetry_scopes = Some(scopes);
+        self
+    }
+
+    /// `sql`, held to the resources whose telemetry the tools may read: its table's scope goes
+    /// beside its project's condition, the one place every telemetry query names its project.
+    /// A query whose table has no scope, or that is not of that shape, is refused.
+    fn scoped_ch_sql(&self, sql: &str) -> Result<String, String> {
+        let Some(scopes) = &self.telemetry_scopes else {
+            return Ok(sql.to_string());
+        };
+        let not_held = || TELEMETRY_NOT_HELD_MESSAGE.to_string();
+        let table = ch_table_of(sql).ok_or_else(not_held)?;
+        let scope = scopes.get(&table).ok_or_else(not_held)?;
+        if scope.is_project_wide() {
+            return Ok(sql.to_string());
+        }
+        let project = format!("projectId = '{}'", self.caller.project_id);
+        if sql.matches(project.as_str()).count() != 1 {
+            return Err(not_held());
+        }
+        let mut held = vec![project.clone()];
+        held.extend(scope.conditions());
+        Ok(sql.replacen(project.as_str(), &held.join(" AND "), 1))
     }
 
     /// Reads cloud accounts live through `reader` rather than the server's.
@@ -2184,7 +2286,7 @@ impl PgClickHouseToolExecutor {
             .await?;
         let limit = arg_limit(args, 50, 200);
         let states = sqlx::query(
-            r#"SELECT t."createdAt", s."name" AS "stateName", t."rootCause"
+            r#"SELECT t."_id", t."createdAt", s."name" AS "stateName", t."rootCause"
                FROM "IncidentStateTimeline" t
                LEFT JOIN "IncidentState" s ON s."_id" = t."incidentStateId"
                WHERE t."projectId" = $1 AND t."incidentId" = $2 AND t."deletedAt" IS NULL
@@ -2199,7 +2301,7 @@ impl PgClickHouseToolExecutor {
         .map_err(|e| format!("get_incident_timeline states failed: {e}"))?;
 
         let feeds = sqlx::query(
-            r#"SELECT "createdAt", "incidentFeedEventType", "feedInfoInMarkdown"
+            r#"SELECT "_id", "createdAt", "incidentFeedEventType", "feedInfoInMarkdown"
                FROM "IncidentFeed"
                WHERE "projectId" = $1 AND "incidentId" = $2 AND "deletedAt" IS NULL
                ORDER BY "createdAt" ASC
@@ -2216,6 +2318,7 @@ impl PgClickHouseToolExecutor {
         for r in &states {
             events.push(json!({
                 "kind": "stateChange",
+                "id": r.try_get::<Uuid, _>("_id").map(|u| u.to_string()).unwrap_or_default(),
                 "at": r.try_get::<chrono::DateTime<Utc>, _>("createdAt").ok().map(|t| t.to_rfc3339()),
                 "state": r.try_get::<Option<String>, _>("stateName").ok().flatten(),
                 "rootCause": r.try_get::<Option<String>, _>("rootCause").ok().flatten(),
@@ -2224,6 +2327,7 @@ impl PgClickHouseToolExecutor {
         for r in &feeds {
             events.push(json!({
                 "kind": "feed",
+                "id": r.try_get::<Uuid, _>("_id").map(|u| u.to_string()).unwrap_or_default(),
                 "at": r.try_get::<chrono::DateTime<Utc>, _>("createdAt").ok().map(|t| t.to_rfc3339()),
                 "eventType": r.try_get::<Option<String>, _>("incidentFeedEventType").ok().flatten(),
                 "markdown": r.try_get::<Option<String>, _>("feedInfoInMarkdown").ok().flatten(),
@@ -2300,7 +2404,7 @@ impl PgClickHouseToolExecutor {
             .await?;
         let limit = arg_limit(args, 50, 200);
         let states = sqlx::query(
-            r#"SELECT t."createdAt", s."name" AS "stateName", t."rootCause"
+            r#"SELECT t."_id", t."createdAt", s."name" AS "stateName", t."rootCause"
                FROM "AlertStateTimeline" t
                LEFT JOIN "AlertState" s ON s."_id" = t."alertStateId"
                WHERE t."projectId" = $1 AND t."alertId" = $2 AND t."deletedAt" IS NULL
@@ -2315,7 +2419,7 @@ impl PgClickHouseToolExecutor {
         .map_err(|e| format!("get_alert_timeline states failed: {e}"))?;
 
         let feeds = sqlx::query(
-            r#"SELECT "createdAt", "alertFeedEventType", "feedInfoInMarkdown"
+            r#"SELECT "_id", "createdAt", "alertFeedEventType", "feedInfoInMarkdown"
                FROM "AlertFeed"
                WHERE "projectId" = $1 AND "alertId" = $2 AND "deletedAt" IS NULL
                ORDER BY "createdAt" ASC
@@ -2332,6 +2436,7 @@ impl PgClickHouseToolExecutor {
         for r in &states {
             events.push(json!({
                 "kind": "stateChange",
+                "id": r.try_get::<Uuid, _>("_id").map(|u| u.to_string()).unwrap_or_default(),
                 "at": r.try_get::<chrono::DateTime<Utc>, _>("createdAt").ok().map(|t| t.to_rfc3339()),
                 "state": r.try_get::<Option<String>, _>("stateName").ok().flatten(),
                 "rootCause": r.try_get::<Option<String>, _>("rootCause").ok().flatten(),
@@ -2340,6 +2445,7 @@ impl PgClickHouseToolExecutor {
         for r in &feeds {
             events.push(json!({
                 "kind": "feed",
+                "id": r.try_get::<Uuid, _>("_id").map(|u| u.to_string()).unwrap_or_default(),
                 "at": r.try_get::<chrono::DateTime<Utc>, _>("createdAt").ok().map(|t| t.to_rfc3339()),
                 "eventType": r.try_get::<Option<String>, _>("alertFeedEventType").ok().flatten(),
                 "markdown": r.try_get::<Option<String>, _>("feedInfoInMarkdown").ok().flatten(),
@@ -2962,7 +3068,9 @@ impl PgClickHouseToolExecutor {
                     .to_string(),
             );
         };
-        ch.query_json_rows(sql).await
+        let sql = self.scoped_ch_sql(sql)?;
+        let sql = self.without_company_ai_chats(sql).await?;
+        ch.query_json_rows(&sql).await
     }
 
     async fn tool_ch_search_logs(&self, args: &Value) -> Result<ToolExecutionOutcome, String> {
@@ -2983,7 +3091,7 @@ impl PgClickHouseToolExecutor {
             conds.push(format!("traceId = '{}'", ch_escape(trace_id)));
         }
         if let Some(svc) = arg_uuid(args, "serviceId") {
-            conds.push(format!("serviceId = '{svc}'"));
+            conds.push(format!("primaryEntityId = '{svc}'"));
         }
         if let Some(sevs) = args.get("severityTexts").and_then(Value::as_array) {
             let quoted: Vec<String> = sevs
@@ -2996,7 +3104,7 @@ impl PgClickHouseToolExecutor {
             }
         }
         let sql = format!(
-            "SELECT time, serviceId, severityText, traceId, spanId, body FROM LogItemV3 WHERE {} ORDER BY time DESC LIMIT {limit}",
+            "SELECT time, primaryEntityId AS serviceId, severityText, traceId, spanId, body FROM LogItemV3 WHERE {} ORDER BY time DESC LIMIT {limit}",
             conds.join(" AND ")
         );
         let rows = self.run_ch_query(&sql).await?;
@@ -3012,7 +3120,7 @@ impl PgClickHouseToolExecutor {
             format!("time <= parseDateTime64BestEffort('{end}')"),
         ];
         if let Some(svc) = arg_uuid(args, "serviceId") {
-            conds.push(format!("serviceId = '{svc}'"));
+            conds.push(format!("primaryEntityId = '{svc}'"));
         }
         if let Some(body) = arg_str(args, "bodySearchText") {
             conds.push(format!(
@@ -3040,7 +3148,7 @@ impl PgClickHouseToolExecutor {
             conds.push(format!("name = '{}'", ch_escape(name)));
         }
         if let Some(svc) = arg_uuid(args, "serviceId").or_else(|| arg_uuid(args, "entityId")) {
-            conds.push(format!("serviceId = '{svc}'"));
+            conds.push(format!("primaryEntityId = '{svc}'"));
         }
         let agg = match arg_str(args, "aggregationType").unwrap_or("Avg") {
             "Max" | "max" => "max(value)",
@@ -3085,7 +3193,7 @@ impl PgClickHouseToolExecutor {
             format!("startTime <= parseDateTime64BestEffort('{end}')"),
         ];
         if let Some(svc) = arg_uuid(args, "serviceId") {
-            conds.push(format!("serviceId = '{svc}'"));
+            conds.push(format!("primaryEntityId = '{svc}'"));
         }
         if let Some(name) = arg_str(args, "nameSearchText").or_else(|| arg_str(args, "query")) {
             conds.push(format!(
@@ -3097,7 +3205,7 @@ impl PgClickHouseToolExecutor {
             conds.push("hasException = true".to_string());
         }
         let sql = format!(
-            "SELECT serviceId, name, count() AS spanCount, avg(durationUnixNano) / 1000000.0 AS avgDurationMs, quantile(0.99)(durationUnixNano) / 1000000.0 AS p99DurationMs, countIf(statusCode = 2) AS errorCount FROM SpanItemV3 WHERE {} GROUP BY serviceId, name ORDER BY errorCount DESC, p99DurationMs DESC LIMIT {limit}",
+            "SELECT primaryEntityId AS serviceId, name, count() AS spanCount, avg(durationUnixNano) / 1000000.0 AS avgDurationMs, quantile(0.99)(durationUnixNano) / 1000000.0 AS p99DurationMs, countIf(statusCode = 2) AS errorCount FROM SpanItemV3 WHERE {} GROUP BY primaryEntityId, name ORDER BY errorCount DESC, p99DurationMs DESC LIMIT {limit}",
             conds.join(" AND ")
         );
         let rows = self.run_ch_query(&sql).await?;
@@ -3110,7 +3218,7 @@ impl PgClickHouseToolExecutor {
             return Err("traceId is required.".to_string());
         };
         let sql = format!(
-            "SELECT traceId, spanId, parentSpanId, serviceId, name, kind, startTime, durationUnixNano, statusCode, statusMessage FROM SpanItemV3 WHERE projectId = '{}' AND traceId = '{}' ORDER BY startTime ASC LIMIT 200",
+            "SELECT traceId, spanId, parentSpanId, primaryEntityId AS serviceId, name, kind, startTime, durationUnixNano, statusCode, statusMessage FROM SpanItemV3 WHERE projectId = '{}' AND traceId = '{}' ORDER BY startTime ASC LIMIT 200",
             self.caller.project_id,
             ch_escape(trace_id)
         );
@@ -3128,7 +3236,7 @@ impl PgClickHouseToolExecutor {
         let mut ch_changes = Vec::new();
         if self.clickhouse.is_some() {
             let sql = format!(
-                "SELECT changeId, time, serviceId, title, summary, changeType, source FROM ChangeEventV1 WHERE projectId = '{}' AND time >= parseDateTime64BestEffort('{start}') AND time <= parseDateTime64BestEffort('{end}') ORDER BY time DESC LIMIT {limit}",
+                "SELECT _id AS changeId, time, primaryEntityId AS serviceId, title, description AS summary, eventType AS changeType FROM ChangeEventV1 WHERE projectId = '{}' AND time >= parseDateTime64BestEffort('{start}') AND time <= parseDateTime64BestEffort('{end}') ORDER BY time DESC LIMIT {limit}",
                 self.caller.project_id
             );
             if let Ok(rows) = self.run_ch_query(&sql).await {
@@ -3136,7 +3244,7 @@ impl PgClickHouseToolExecutor {
             }
         }
         let status_rows = sqlx::query(
-            r#"SELECT m."name" AS "monitorName", ms."name" AS "statusName", t."startsAt"
+            r#"SELECT t."monitorId", m."name" AS "monitorName", ms."name" AS "statusName", t."startsAt"
                FROM "MonitorStatusTimeline" t
                INNER JOIN "Monitor" m ON m."_id" = t."monitorId"
                LEFT JOIN "MonitorStatus" ms ON ms."_id" = t."monitorStatusId"
@@ -3153,6 +3261,7 @@ impl PgClickHouseToolExecutor {
             .iter()
             .map(|r| {
                 json!({
+                    "monitorId": r.try_get::<Uuid, _>("monitorId").map(|u| u.to_string()).unwrap_or_default(),
                     "monitor": r.try_get::<Option<String>, _>("monitorName").ok().flatten(),
                     "status": r.try_get::<Option<String>, _>("statusName").ok().flatten(),
                     "startsAt": r.try_get::<Option<chrono::DateTime<Utc>>, _>("startsAt").ok().flatten().map(|t| t.to_rfc3339()),
@@ -3174,7 +3283,7 @@ impl PgClickHouseToolExecutor {
             return Err("changeId is required.".to_string());
         };
         let sql = format!(
-            "SELECT * FROM ChangeEventV1 WHERE projectId = '{}' AND changeId = '{}' LIMIT 1",
+            "SELECT _id AS changeId, time, primaryEntityId AS serviceId, primaryEntityType, eventType AS changeType, title, description AS summary, attributes FROM ChangeEventV1 WHERE projectId = '{}' AND _id = '{}' LIMIT 1",
             self.caller.project_id,
             ch_escape(change_id)
         );
@@ -3241,7 +3350,7 @@ impl PgClickHouseToolExecutor {
         let limit = arg_limit(args, 25, 100);
         let (start, end) = ch_time_window(args, 60);
         let sql = format!(
-            "SELECT serviceId, name, count() AS spans, countIf(statusCode = 2) AS errors FROM SpanItemV3 WHERE projectId = '{}' AND startTime >= parseDateTime64BestEffort('{start}') AND startTime <= parseDateTime64BestEffort('{end}') GROUP BY serviceId, name ORDER BY errors DESC LIMIT {limit}",
+            "SELECT primaryEntityId AS serviceId, name, count() AS spans, countIf(statusCode = 2) AS errors FROM SpanItemV3 WHERE projectId = '{}' AND startTime >= parseDateTime64BestEffort('{start}') AND startTime <= parseDateTime64BestEffort('{end}') GROUP BY primaryEntityId, name ORDER BY errors DESC LIMIT {limit}",
             self.caller.project_id
         );
         let rows = self.run_ch_query(&sql).await?;
@@ -3260,7 +3369,7 @@ impl PgClickHouseToolExecutor {
         let limit = arg_limit(args, 25, 100);
         let (start, end) = ch_time_window(args, 60);
         let sql = format!(
-            "SELECT profileType, serviceId, count() AS profileCount FROM ProfileItemV3 WHERE projectId = '{}' AND startTime >= parseDateTime64BestEffort('{start}') AND startTime <= parseDateTime64BestEffort('{end}') GROUP BY profileType, serviceId LIMIT {limit}",
+            "SELECT profileType, primaryEntityId AS serviceId, count() AS profileCount FROM ProfileItemV3 WHERE projectId = '{}' AND startTime >= parseDateTime64BestEffort('{start}') AND startTime <= parseDateTime64BestEffort('{end}') GROUP BY profileType, primaryEntityId LIMIT {limit}",
             self.caller.project_id
         );
         let rows = self.run_ch_query(&sql).await?;
@@ -3309,7 +3418,7 @@ impl PgClickHouseToolExecutor {
             return Ok(json_outcome(json!({ "indicators": [], "count": 0 }), 0));
         }
         let sql = format!(
-            "SELECT indicatorValue, indicatorType, confidence, source FROM ThreatIntelIndicatorItemV1 WHERE projectId = '{}' AND indicatorValue IN ({}) LIMIT 50",
+            "SELECT indicatorValue, indicatorType, confidence, feedName AS source FROM ThreatIntelIndicatorItemV1 WHERE projectId = '{}' AND indicatorValue IN ({}) LIMIT 50",
             self.caller.project_id,
             values.join(",")
         );
@@ -3986,12 +4095,28 @@ impl PgClickHouseToolExecutor {
 pub struct ProjectScopedToolExecutor {
     pool: PgPool,
     clickhouse: Option<Arc<dyn ClickHouseQueryClient>>,
+    /// Whether the company AI tools' chats are read too
+    /// ([`PgClickHouseToolExecutor::reading_company_ai_chats`]).
+    reads_company_ai_chats: bool,
 }
 
 impl ProjectScopedToolExecutor {
-    /// Reads on `pool` and, for telemetry, `clickhouse`.
+    /// Reads on `pool` and, for telemetry, `clickhouse`, leaving out the company AI tools'
+    /// chats.
     pub fn new(pool: PgPool, clickhouse: Option<Arc<dyn ClickHouseQueryClient>>) -> Self {
-        Self { pool, clickhouse }
+        Self {
+            pool,
+            clickhouse,
+            reads_company_ai_chats: false,
+        }
+    }
+
+    /// Reads the company AI tools' chats too: for someone who may read them
+    /// ([`crate::telemetry_read_scope::reads_company_ai_chats`]).
+    #[must_use]
+    pub fn reading_company_ai_chats(mut self) -> Self {
+        self.reads_company_ai_chats = true;
+        self
     }
 
     /// Whether telemetry (logs, metrics, traces, exceptions) can be read.
@@ -4010,7 +4135,7 @@ impl ObservabilityToolExecutor for ProjectScopedToolExecutor {
     ) -> Result<ToolExecutionOutcome, String> {
         let project_uuid = Uuid::parse_str(project_id.trim())
             .map_err(|_| format!("Invalid projectId '{project_id}'."))?;
-        PgClickHouseToolExecutor::new(
+        let executor = PgClickHouseToolExecutor::new(
             self.pool.clone(),
             self.clickhouse.clone(),
             ToolCallerContext {
@@ -4021,9 +4146,19 @@ impl ObservabilityToolExecutor for ProjectScopedToolExecutor {
                 allowed_label_ids: Vec::new(),
                 shared_report_of: None,
             },
-        )
-        .execute_observability_tool(project_id, tool_name, arguments)
-        .await
+        );
+        let executor = if self.reads_company_ai_chats {
+            executor.reading_company_ai_chats()
+        } else {
+            executor
+        };
+        executor
+            .execute_observability_tool(project_id, tool_name, arguments)
+            .await
+    }
+
+    fn for_company_ai_chat_readers(&self) -> Option<Arc<dyn ObservabilityToolExecutor>> {
+        Some(Arc::new(self.clone().reading_company_ai_chats()))
     }
 }
 
@@ -4047,6 +4182,21 @@ impl ObservabilityToolExecutor for PgClickHouseToolExecutor {
                 self.timeout.as_secs()
             )),
         }
+    }
+}
+
+/// The one table a telemetry query reads: what follows its only ` FROM `; none for a query that
+/// reads more than one, or none.
+fn ch_table_of(sql: &str) -> Option<String> {
+    let mut tables = sql.match_indices(" FROM ").map(|(at, from)| {
+        sql[at + from.len()..]
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect::<String>()
+    });
+    match (tables.next(), tables.next()) {
+        (Some(table), None) if !table.is_empty() => Some(table),
+        _ => None,
     }
 }
 

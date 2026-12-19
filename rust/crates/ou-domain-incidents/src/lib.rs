@@ -50,6 +50,7 @@ pub mod state_timeline;
 #[cfg(feature = "testing")]
 pub mod testing;
 pub mod twilio;
+pub mod video_call_messages;
 pub mod who_is_told;
 
 pub use live_ai::LiveAiDraftProvider;

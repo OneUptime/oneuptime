@@ -22,6 +22,10 @@
 //! follow, reply in and stop, and any Runner that takes Code requests can work it. Its context
 //! is a Profile item read now: telemetry expires, and the conversation must show what the AI was
 //! given.
+//!
+//! OneUptime starts the same task on its own for a slow-code finding of the Profiles product,
+//! when its AI rules say so ([`start_on_its_own`], Node's `ProfileInsightFix`), with the
+//! finding's profile as its evidence.
 
 use chrono::{DateTime, Utc};
 use ou_db_pg::{DbError, InteractionProps};
@@ -39,7 +43,9 @@ use super::profile_evidence::{
 use super::subject_run::{has_connected_repository, is_ai_enabled};
 use super::suggested_fixes::SuggestedFixes;
 use super::suggestion::{code_fix_offer, Offer, OfferInput};
-use super::telemetry_ai_fix::link_insight;
+use super::telemetry_ai_fix::{link_insight, LaneFinding};
+use super::telemetry_ai_routing::{daily_share_skip, repository_to_fix_in, AutomaticFix, FixSkip};
+use crate::ai_rules::TelemetryWork;
 use crate::code_task::access::{select_of, table, text_at, Repository};
 use crate::code_task::context::{ContextBuilder, ContextInput, ProfileInput, ProfileWindowInput};
 use crate::code_task::gate::Blocker;
@@ -829,6 +835,75 @@ pub fn describe_window(start: DateTime<Utc>, end: DateTime<Utc>) -> String {
     }
 }
 
+/// What a profile fix's request is composed of (`composeRequestMessage`'s data).
+struct RequestFacts<'a> {
+    function_name: &'a str,
+    file_name: &'a str,
+    category: Option<ProfileCategory>,
+    /// What the profile measures, in words: "CPU time".
+    kind_noun: String,
+    reason: ProfileFixReason,
+    service_name: Option<&'a str>,
+    own_share: f64,
+    window_sample_count: f64,
+    window: ProfileWindow,
+    /// The share and window it is compared with, when it is.
+    before: Option<(f64, ProfileWindow)>,
+    is_started_by_oneuptime: bool,
+}
+
+/// `composeRequestMessage`: what the AI is asked, in plain words. Its first line is the task's
+/// title. A task OneUptime starts on its own says so, and may end with no change.
+fn compose_request_message(facts: RequestFacts<'_>) -> String {
+    let name = match facts.function_name.is_empty() {
+        true => "this function",
+        false => facts.function_name,
+    };
+    let place = match facts.file_name.is_empty() {
+        true => String::new(),
+        false => format!(" in {}", facts.file_name),
+    };
+    let goal = match facts.category {
+        Some(ProfileCategory::Memory | ProfileCategory::Allocations) => "use less memory",
+        Some(ProfileCategory::Locks) => "wait less on locks",
+        _ => "faster",
+    };
+    let of = match facts.service_name {
+        Some(service) => format!("{service}'s {}", facts.kind_noun),
+        None => facts.kind_noun,
+    };
+    let finding = match (facts.before, facts.reason) {
+        (Some((own_share_before, before)), ProfileFixReason::Grew) => format!(
+            "Its share of {of} grew from {} to {} (counting the library and runtime code it calls) {}.",
+            format_share(own_share_before),
+            format_share(facts.own_share),
+            describe_window(before.start, facts.window.end)
+        ),
+        _ => format!(
+            "It takes {} of {of} (counting the library and runtime code it calls), in {} samples {}.",
+            format_share(facts.own_share),
+            with_commas(facts.window_sample_count),
+            describe_window(facts.window.start, facts.window.end)
+        ),
+    };
+    let ask = "The profile attached shows who calls it, what it spends its time calling, and its hottest line. Find why it is costly, change the code so it does less work, keep its behaviour the same, and add or update tests that show it still works.";
+    let (finding, ask) = match facts.is_started_by_oneuptime {
+        true => (
+            format!("OneUptime found this in the service's profiles on its own. {finding}"),
+            format!("{ask} If it cannot be made meaningfully faster without changing what it does, or the cost is not in this repository's code, say why and change nothing."),
+        ),
+        false => (finding, ask.to_string()),
+    };
+    [
+        format!("Make {name}{place} {goal}"),
+        String::new(),
+        finding,
+        String::new(),
+        ask,
+    ]
+    .join("\n")
+}
+
 /// `buildRequestMessage`: what the AI is asked, in plain words - and what the person sees, and
 /// may edit, before sending. Its first line is the task's title.
 pub fn build_request_message(
@@ -836,46 +911,253 @@ pub fn build_request_message(
     reason: ProfileFixReason,
     service_name: Option<&str>,
 ) -> String {
-    let name = match evidence.function_name.is_empty() {
-        true => "this function",
-        false => evidence.function_name.as_str(),
-    };
-    let place = match evidence.file_name.is_empty() {
-        true => String::new(),
-        false => format!(" in {}", evidence.file_name),
-    };
-    let goal = match evidence.kind.category {
-        Some(ProfileCategory::Memory | ProfileCategory::Allocations) => "use less memory",
-        Some(ProfileCategory::Locks) => "wait less on locks",
-        _ => "faster",
-    };
-    let noun = evidence.kind.describe();
-    let of = match service_name {
-        Some(service) => format!("{service}'s {noun}"),
-        None => noun,
-    };
-    let finding = match (&evidence.before, reason) {
-        (Some(before), ProfileFixReason::Grew) => format!(
-            "Its share of {of} grew from {} to {} (counting the library and runtime code it calls) {}.",
-            format_share(before.own_share),
-            format_share(evidence.own_share),
-            describe_window(before.window.start, evidence.window.end)
+    compose_request_message(RequestFacts {
+        function_name: &evidence.function_name,
+        file_name: &evidence.file_name,
+        category: evidence.kind.category,
+        kind_noun: evidence.kind.describe(),
+        reason,
+        service_name,
+        own_share: evidence.own_share,
+        window_sample_count: evidence.window_sample_count,
+        window: evidence.window,
+        before: evidence
+            .before
+            .as_ref()
+            .map(|before| (before.own_share, before.window)),
+        is_started_by_oneuptime: false,
+    })
+}
+
+/// A slow-code finding's profile, as its evidence keeps it (`ProfileInsightEvidence`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProfileInsightEvidence {
+    /// The service whose profiles it was found in.
+    pub service_id: Uuid,
+    pub function_name: String,
+    pub file_name: String,
+    pub line_number: f64,
+    /// The raw type or kind the profile was read as.
+    pub profile_type: String,
+    pub category: Option<ProfileCategory>,
+    pub reason: ProfileFixReason,
+    /// Its share of the window, in percent.
+    pub own_share: f64,
+    pub window_sample_count: f64,
+    pub window: ProfileWindow,
+    /// Its share of the window it was compared with, and that window, when it was.
+    pub before: Option<(f64, ProfileWindow)>,
+}
+
+impl ProfileInsightEvidence {
+    /// The finding's `evidence.profile`, when it names its service.
+    pub fn of_finding(evidence: &Value) -> Option<Self> {
+        let profile = evidence.get("profile")?;
+        let text = |key: &str| {
+            profile
+                .get(key)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string()
+        };
+        let number = |key: &str| profile.get(key).and_then(Value::as_f64);
+        let time = |key: &str| {
+            profile
+                .get(key)
+                .and_then(Value::as_str)
+                .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
+                .map(|at| at.with_timezone(&Utc))
+        };
+        let service_id = Uuid::parse_str(profile.get("serviceId")?.as_str()?.trim()).ok()?;
+        let window = ProfileWindow {
+            start: time("windowStartTime")?,
+            end: time("windowEndTime")?,
+        };
+        let before = match (
+            number("ownShareBefore"),
+            time("baselineStartTime"),
+            time("baselineEndTime"),
+        ) {
+            (Some(share), Some(start), Some(end)) => Some((share, ProfileWindow { start, end })),
+            _ => None,
+        };
+        Some(Self {
+            service_id,
+            function_name: text("functionName"),
+            file_name: text("fileName"),
+            line_number: number("lineNumber").unwrap_or(0.0),
+            profile_type: text("profileType"),
+            category: ProfileCategory::parse(&text("category")),
+            reason: match text("reason").as_str() {
+                "Grew" => ProfileFixReason::Grew,
+                _ => ProfileFixReason::Hot,
+            },
+            own_share: number("ownShare").unwrap_or(0.0),
+            window_sample_count: number("windowSampleCount").unwrap_or(0.0),
+            window,
+            before,
+        })
+    }
+}
+
+/// `buildRequestMessageForInsight`: what OneUptime asks of a slow-code finding's task, from
+/// the profile the finding keeps.
+pub fn build_request_message_for_insight(
+    profile: &ProfileInsightEvidence,
+    service_name: Option<&str>,
+) -> String {
+    compose_request_message(RequestFacts {
+        function_name: &profile.function_name,
+        file_name: &profile.file_name,
+        category: profile.category,
+        kind_noun: profile.category.map_or_else(
+            || format!("the \"{}\" profile", profile.profile_type),
+            |category| category.noun().to_string(),
         ),
-        _ => format!(
-            "It takes {} of {of} (counting the library and runtime code it calls), in {} samples {}.",
-            format_share(evidence.own_share),
-            with_commas(evidence.window_sample_count),
-            describe_window(evidence.window.start, evidence.window.end)
-        ),
+        reason: profile.reason,
+        service_name,
+        own_share: profile.own_share,
+        window_sample_count: profile.window_sample_count,
+        window: profile.window,
+        before: profile.before,
+        is_started_by_oneuptime: true,
+    })
+}
+
+/// `pickRepository`: the repository the function's file is in, of the connected ones the rules
+/// allow - or the only such repository, when its file is not found in any (a profile can name a
+/// file by a path the repository does not use). None when there is no telling.
+async fn pick_repository(
+    code: &CodeTaskApiState,
+    project_id: Uuid,
+    profile: &ProfileInsightEvidence,
+    repositories: &[Repository],
+) -> Option<Repository> {
+    if !profile.file_name.is_empty() && normalize_path(&profile.file_name).is_some() {
+        let read = code
+            .read_trees(project_id, repositories.to_vec(), None)
+            .await;
+        let frame = Frame {
+            file_name: profile.file_name.clone(),
+            line_number: profile.line_number.max(0.0).floor() as i64,
+        };
+        let links = match_frames(&[frame], &read, false);
+        let found = links
+            .first()
+            .and_then(|link| link.get("repositoryId"))
+            .and_then(Value::as_str);
+        if let Some(located) = found.and_then(|found| {
+            repositories
+                .iter()
+                .find(|repository| repository.id.to_string() == found)
+        }) {
+            return Some(located.clone());
+        }
+    }
+    match repositories {
+        [only] => Some(only.clone()),
+        _ => None,
+    }
+}
+
+/// `ProfileInsightFix.startOrSkip`: the task OneUptime starts on its own for a slow-code
+/// finding, as the Profiles product's AI rules decided (`work`) - the request the Profiler's
+/// Fix with AI makes, with the finding's profile as its context, in the repository that holds
+/// the function's file of those the rules allow, written as OneUptime's own with the rules' LLM
+/// provider. A person's fix of the same function on its way is the finding's fix. Skipped, to be
+/// looked at again on the next scan, while the day's share is used up, no allowed repository is
+/// connected or holds the file, Code's gate says no, or the repository is at its cap.
+pub(crate) async fn start_on_its_own(
+    code: &CodeTaskApiState,
+    finding: &LaneFinding,
+    project_id: Uuid,
+    work: &TelemetryWork,
+) -> Result<AutomaticFix, DbError> {
+    let Some(profile) = ProfileInsightEvidence::of_finding(&finding.evidence) else {
+        return Ok(AutomaticFix::Skipped(FixSkip::NoEvidence));
     };
-    [
-        format!("Make {name}{place} {goal}"),
-        String::new(),
-        finding,
-        String::new(),
-        "The profile attached shows who calls it, what it spends its time calling, and its hottest line. Find why it is costly, change the code so it does less work, keep its behaviour the same, and add or update tests that show it still works.".to_string(),
-    ]
-    .join("\n")
+    if let Some(skip) = daily_share_skip(code, project_id).await? {
+        return Ok(AutomaticFix::Skipped(skip));
+    }
+    let function = Problem::of_profile_function(
+        profile.service_id,
+        &profile.function_name,
+        &profile.file_name,
+    );
+    let mut connection = code.pool().acquire().await.map_err(failed)?;
+    let on_its_way = find_turn_on_its_way(&mut connection, project_id, &function)
+        .await
+        .map_err(failed)?;
+    drop(connection);
+    if let Some(turn) = on_its_way {
+        return Ok(AutomaticFix::Started(turn.task_id()));
+    }
+    let root = InteractionProps::root();
+    let allowed: Vec<Repository> = code
+        .locatable_repositories(&root, project_id)
+        .await?
+        .into_iter()
+        .filter(|repository| {
+            work.repositories.is_every_repository
+                || work
+                    .repositories
+                    .repository_ids
+                    .contains(&repository.id.to_string().to_lowercase())
+        })
+        .collect();
+    if allowed.is_empty() {
+        return Ok(AutomaticFix::Skipped(FixSkip::NoRepository));
+    }
+    let Some(picked) = pick_repository(code, project_id, &profile, &allowed).await else {
+        return Ok(AutomaticFix::Skipped(FixSkip::RepositoryNotFound));
+    };
+    let repository = match repository_to_fix_in(code, project_id, picked.id).await? {
+        Ok(repository) => repository,
+        Err(skip) => return Ok(AutomaticFix::Skipped(skip)),
+    };
+    let context = ContextBuilder {
+        db: code.db(),
+        props: &root,
+        project_id,
+        telemetry: code.telemetry().map(|reads| &**reads),
+        source_maps: Some(code.pool()),
+    }
+    .build(&[ContextInput::Profile(ProfileInput {
+        service_id: profile.service_id,
+        function_name: profile.function_name.clone(),
+        file_name: Some(profile.file_name.clone()),
+        profile_type: Some(profile.profile_type.clone()),
+        window: ProfileWindowInput::Between(profile.window.start, profile.window.end),
+        before: profile.before.map(|(_, before)| (before.start, before.end)),
+    })])
+    .await?;
+    let message = build_request_message_for_insight(
+        &profile,
+        finding
+            .service_name
+            .as_deref()
+            .filter(|service| !service.is_empty()),
+    );
+    let task_id = start_task(
+        code,
+        project_id,
+        StartedTask {
+            user_id: None,
+            repository_id: repository.id,
+            message: &message,
+            context,
+            ai_insight_id: Some(finding.id),
+            // Never beside a person's fix of the function started the same moment.
+            holds_to: &[function],
+            base_branch: None,
+            links: TurnLinks {
+                llm_provider_id: work.llm_provider_id,
+                ..TurnLinks::default()
+            },
+        },
+    )
+    .await?;
+    Ok(AutomaticFix::Started(task_id))
 }
 
 #[cfg(test)]
@@ -1045,6 +1327,59 @@ mod tests {
         assert_eq!(
             describe_window(at("2026-10-20T23:30:00Z"), at("2026-10-21T00:30:00Z")),
             "between 2026-10-20 23:30 and 2026-10-21 00:30 UTC"
+        );
+    }
+
+    #[test]
+    fn a_slow_code_findings_task_asks_what_the_profiler_asks_and_says_oneuptime_found_it() {
+        let evidence = json!({ "profile": {
+            "serviceId": "7F1F0000-0000-4000-8000-0000000000D1", "functionName": "parse",
+            "fileName": "src/orders/parser.ts", "lineNumber": 12, "profileType": "cpu",
+            "category": "cpu", "reason": "Grew", "ownShare": 40, "ownShareBefore": 10,
+            "windowSampleCount": 1600,
+            "windowStartTime": "2026-12-18T08:00:00.000Z", "windowEndTime": "2026-12-18T09:00:00.000Z",
+            "baselineStartTime": "2026-12-18T06:00:00.000Z", "baselineEndTime": "2026-12-18T07:00:00.000Z",
+        } });
+        let profile = ProfileInsightEvidence::of_finding(&evidence);
+        let Some(profile) = profile else {
+            return assert_eq!(evidence, Value::Null, "the profile was not read");
+        };
+        assert_eq!(
+            profile.service_id.to_string(),
+            "7f1f0000-0000-4000-8000-0000000000d1"
+        );
+        assert_eq!(
+            build_request_message_for_insight(&profile, Some("checkout")),
+            [
+                "Make parse in src/orders/parser.ts faster",
+                "",
+                "OneUptime found this in the service's profiles on its own. Its share of checkout's CPU time grew from 10% to 40% (counting the library and runtime code it calls) between 06:00 and 09:00 UTC on 2026-12-18.",
+                "",
+                "The profile attached shows who calls it, what it spends its time calling, and its hottest line. Find why it is costly, change the code so it does less work, keep its behaviour the same, and add or update tests that show it still works. If it cannot be made meaningfully faster without changing what it does, or the cost is not in this repository's code, say why and change nothing.",
+            ]
+            .join("\n")
+        );
+        // A raw type of no kind is named; memory is made to use less.
+        let raw = ProfileInsightEvidence {
+            category: None,
+            profile_type: "inuse_space".to_string(),
+            reason: ProfileFixReason::Hot,
+            before: None,
+            ..profile.clone()
+        };
+        assert!(build_request_message_for_insight(&raw, None).contains(
+            "It takes 40% of the \"inuse_space\" profile (counting the library and runtime code it calls), in 1,600 samples"
+        ));
+        let memory = ProfileInsightEvidence {
+            category: Some(ProfileCategory::Memory),
+            ..profile
+        };
+        assert!(build_request_message_for_insight(&memory, None)
+            .starts_with("Make parse in src/orders/parser.ts use less memory\n"));
+        // A finding that names no service has no profile to fix by.
+        assert_eq!(
+            ProfileInsightEvidence::of_finding(&json!({ "profile": { "functionName": "parse" } })),
+            None
         );
     }
 }

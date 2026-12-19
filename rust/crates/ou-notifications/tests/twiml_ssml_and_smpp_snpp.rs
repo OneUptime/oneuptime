@@ -7,9 +7,10 @@ use axum::http::StatusCode;
 use axum::routing::post;
 use axum::Router;
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
+use ou_notifications::smpp_encoding::segment_sms_message;
 use ou_notifications::smpp_snpp::{
-    decode_smpp_pdu, encode_smpp_message_body, encode_snpp_data_block, parse_snpp_response_line,
-    SmppCommandId, SMPP_HEADER_LENGTH, SMPP_STATUS_ROK,
+    decode_smpp_pdu, encode_snpp_data_block, infer_address_ton_npi, parse_snpp_response_line,
+    SmppCommandId, SmppSettings, SnppSettings, SMPP_HEADER_LENGTH, SMPP_STATUS_ROK,
 };
 use ou_notifications::{
     build_first_spoken_twiml, build_plivo_voice_xml, build_polly_ssml, build_speech_attempts,
@@ -19,10 +20,11 @@ use ou_notifications::{
     CallSpeechOptions, TelephonyError, TelephonyProviderKind, TwilioClient, TwimlStep,
     CALL_LANGUAGE_VOICES, CALL_VOICES,
 };
+use serde_json::json;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -135,11 +137,10 @@ fn make_smpp_resp(command_id: u32, status: u32, seq: u32, body: &[u8]) -> Vec<u8
 
 #[tokio::test]
 async fn smpp_v34_live_tcp_bind_submit_unbind_exchange() -> TestResult {
-    let (dc_ascii, _) = encode_smpp_message_body("hello");
-    assert_eq!(dc_ascii, 0x00);
-    let (dc_ucs2, bytes_ucs2) = encode_smpp_message_body("Alert 🚨");
-    assert_eq!(dc_ucs2, 0x08);
-    assert!(bytes_ucs2.len() > "Alert ".len() * 2);
+    assert_eq!(segment_sms_message("hello", 0).data_coding, 0x00);
+    let ucs2 = segment_sms_message("Alert 🚨", 0);
+    assert_eq!(ucs2.data_coding, 0x08);
+    assert!(ucs2.segments[0].len() > "Alert ".len() * 2);
 
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
@@ -218,6 +219,338 @@ async fn smpp_v34_live_tcp_bind_submit_unbind_exchange() -> TestResult {
     Ok(())
 }
 
+/// A `submit_sm` as an SMSC reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SubmittedSm {
+    source: (u8, u8, String),
+    dest: (u8, u8, String),
+    esm_class: u8,
+    registered_delivery: u8,
+    data_coding: u8,
+    short_message: Vec<u8>,
+}
+
+fn c_string(body: &[u8], at: &mut usize) -> String {
+    let rest = body.get(*at..).unwrap_or_default();
+    let end = rest.iter().position(|&b| b == 0).unwrap_or(rest.len());
+    let text = String::from_utf8_lossy(&rest[..end]).into_owned();
+    *at += end + 1;
+    text
+}
+
+fn octet(body: &[u8], at: &mut usize) -> u8 {
+    let value = body.get(*at).copied().unwrap_or(0);
+    *at += 1;
+    value
+}
+
+fn read_submit_sm(body: &[u8]) -> SubmittedSm {
+    let mut at = 0;
+    let _service_type = c_string(body, &mut at);
+    let (source_ton, source_npi) = (octet(body, &mut at), octet(body, &mut at));
+    let source = (source_ton, source_npi, c_string(body, &mut at));
+    let (dest_ton, dest_npi) = (octet(body, &mut at), octet(body, &mut at));
+    let dest = (dest_ton, dest_npi, c_string(body, &mut at));
+    let esm_class = octet(body, &mut at);
+    let _protocol_id = octet(body, &mut at);
+    let _priority = octet(body, &mut at);
+    let _schedule = c_string(body, &mut at);
+    let _validity = c_string(body, &mut at);
+    let registered_delivery = octet(body, &mut at);
+    let _replace = octet(body, &mut at);
+    let data_coding = octet(body, &mut at);
+    let _default_msg_id = octet(body, &mut at);
+    let length = usize::from(octet(body, &mut at));
+    let short_message = body.get(at..at + length).unwrap_or_default().to_vec();
+    SubmittedSm {
+        source,
+        dest,
+        esm_class,
+        registered_delivery,
+        data_coding,
+        short_message,
+    }
+}
+
+/// An SMSC that binds, takes each `submit_sm` as `MSG-<n>`, and keeps the bind's body and
+/// every `submit_sm` it was sent.
+async fn recording_smsc(
+) -> Result<(u16, Arc<std::sync::Mutex<(Vec<u8>, Vec<SubmittedSm>)>>), std::io::Error> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let seen: Arc<std::sync::Mutex<(Vec<u8>, Vec<SubmittedSm>)>> = Arc::default();
+    let kept = Arc::clone(&seen);
+    tokio::spawn(async move {
+        let Ok((mut stream, _)) = listener.accept().await else {
+            return;
+        };
+        let mut taken = 0u32;
+        loop {
+            let mut hdr = [0u8; SMPP_HEADER_LENGTH];
+            if stream.read_exact(&mut hdr).await.is_err() {
+                break;
+            }
+            let len = u32::from_be_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]) as usize;
+            let mut full = hdr.to_vec();
+            if len > SMPP_HEADER_LENGTH {
+                let mut body = vec![0u8; len - SMPP_HEADER_LENGTH];
+                if stream.read_exact(&mut body).await.is_err() {
+                    break;
+                }
+                full.extend_from_slice(&body);
+            }
+            let Ok(pdu) = decode_smpp_pdu(&full) else {
+                break;
+            };
+            let resp = if pdu.command_id == SmppCommandId::BindTransceiver as u32 {
+                if let Ok(mut seen) = kept.lock() {
+                    seen.0 = pdu.body.clone();
+                }
+                make_smpp_resp(
+                    SmppCommandId::BindTransceiverResp as u32,
+                    SMPP_STATUS_ROK,
+                    pdu.sequence_number,
+                    b"mock-smsc\0",
+                )
+            } else if pdu.command_id == SmppCommandId::SubmitSm as u32 {
+                if let Ok(mut seen) = kept.lock() {
+                    seen.1.push(read_submit_sm(&pdu.body));
+                }
+                taken += 1;
+                make_smpp_resp(
+                    SmppCommandId::SubmitSmResp as u32,
+                    SMPP_STATUS_ROK,
+                    pdu.sequence_number,
+                    format!("MSG-{taken}\0").as_bytes(),
+                )
+            } else {
+                make_smpp_resp(
+                    pdu.command_id | 0x8000_0000,
+                    SMPP_STATUS_ROK,
+                    pdu.sequence_number,
+                    &[],
+                )
+            };
+            let _ = stream.write_all(&resp).await;
+            if pdu.command_id == SmppCommandId::Unbind as u32 {
+                break;
+            }
+        }
+    });
+    Ok((port, seen))
+}
+
+/// A text longer than one SMS goes out over SMPP in concatenated parts, as Node's
+/// `SmppSmsProvider` sent it: GSM-7 septets, each part led by its User Data Header
+/// (`esm_class` 0x40), the delivery receipt asked for on the first part only, and the first
+/// part's message id the message's; the account's system type in the bind, and its own TON and
+/// NPI on the sender and the recipient.
+#[tokio::test]
+async fn a_long_text_goes_out_over_smpp_in_parts_with_the_account_s_settings() -> TestResult {
+    let (port, seen) = recording_smsc().await?;
+    let dispatcher = AlternativeTelephonyDispatcher::new().with_ssrf_policy(SsrfPolicy {
+        allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
+        ..SsrfPolicy::default()
+    });
+    let cfg = AlternativeProviderConfig {
+        kind: TelephonyProviderKind::Smpp,
+        base_url: format!("smpp://127.0.0.1:{port}"),
+        api_key: "esme-parts".to_owned(),
+        api_secret: Some("esme-pass".to_owned()),
+        from: "OneUptime Alerts".to_owned(),
+        smpp: SmppSettings {
+            system_type: "OU".to_owned(),
+            dest_addr_ton: Some(2),
+            dest_addr_npi: Some(9),
+            ..SmppSettings::default()
+        },
+        ..AlternativeProviderConfig::default()
+    };
+    // 200 characters, one of them an extension character: two parts.
+    let text = format!("Checkout API is down @ {}{}", "x".repeat(170), "[eu]");
+    let res = dispatcher
+        .dispatch(&cfg, "+15552223333", &text, false)
+        .await?;
+    assert_eq!(res.external_id.as_deref(), Some("MSG-1"));
+    ou_notifications::smpp_session::close_all().await;
+
+    let (bind, submitted) = seen.lock().map_err(|_| "poisoned")?.clone();
+    // system_id, password, system_type.
+    assert!(bind.starts_with(b"esme-parts\0esme-pass\0OU\0"), "{bind:?}");
+    assert_eq!(submitted.len(), 2, "{submitted:?}");
+    let septets = ou_notifications::smpp_encoding::encode_gsm7(&text);
+    for (index, part) in submitted.iter().enumerate() {
+        // The alphanumeric sender cut to 11 characters (TON 5, NPI 0); the recipient's digits
+        // with the account's own TON and NPI.
+        assert_eq!(part.source, (5, 0, "OneUptime A".to_owned()));
+        assert_eq!(part.dest, (2, 9, "15552223333".to_owned()));
+        assert_eq!(part.esm_class, 0x40);
+        assert_eq!(part.data_coding, 0x00);
+        assert_eq!(part.registered_delivery, u8::from(index == 0));
+        assert_eq!(part.short_message[..3], [0x05, 0x00, 0x03]);
+        assert_eq!(
+            part.short_message[4..6],
+            [2, u8::try_from(index + 1).unwrap_or(0)]
+        );
+    }
+    // Both parts share one reference, and together they are the text, `@` written as GSM-7's
+    // 0x00 and `[` and `]` as their escapes.
+    assert_eq!(submitted[0].short_message[3], submitted[1].short_message[3]);
+    let joined: Vec<u8> = submitted
+        .iter()
+        .flat_map(|part| part.short_message[6..].to_vec())
+        .collect();
+    assert_eq!(joined, septets);
+    assert!(joined.contains(&0x00));
+    Ok(())
+}
+
+/// Each address's type of number and numbering plan, as Node's `inferAddressTonNpi` gave them:
+/// a number written with `+` is international, six digits or fewer without it a short code,
+/// more an international number too; anything else an alphanumeric sender ID cut to 11
+/// characters; the account's own TON and NPI win.
+#[test]
+fn smpp_addresses_get_node_s_type_of_number_and_numbering_plan() {
+    let inferred = |raw: &str| infer_address_ton_npi(raw, None, None);
+    assert_eq!(inferred("+15552223333"), ("15552223333".to_owned(), 1, 1));
+    assert_eq!(inferred(" 15552223333 "), ("15552223333".to_owned(), 1, 1));
+    assert_eq!(inferred("123456"), ("123456".to_owned(), 0, 1));
+    assert_eq!(inferred("+123456"), ("123456".to_owned(), 1, 1));
+    assert_eq!(inferred("1234567"), ("1234567".to_owned(), 1, 1));
+    assert_eq!(
+        inferred("OneUptime Alerts"),
+        ("OneUptime A".to_owned(), 5, 0)
+    );
+    assert_eq!(inferred("+"), ("+".to_owned(), 5, 0));
+    assert_eq!(inferred(""), (String::new(), 0, 0));
+    assert_eq!(
+        infer_address_ton_npi("+15552223333", Some(2), Some(9)),
+        ("15552223333".to_owned(), 2, 9)
+    );
+    assert_eq!(
+        infer_address_ton_npi("", Some(1), None),
+        (String::new(), 1, 0)
+    );
+}
+
+/// An SMPP account's settings are read as Node's `SmppSmsProvider` read them: the sender as
+/// `sourceAddr` before `fromNumber`, the system type, the bind mode, the account's timings and
+/// its own TON and NPI, the CA among the secrets first, the password as written, and switches
+/// and numbers written as text too; a port or bind mode Node refused is refused in its words,
+/// before anything is sent.
+#[tokio::test]
+async fn an_smpp_account_s_settings_are_read_as_node_read_them() -> TestResult {
+    let body = json!({
+        "customProviderConfig": {
+            "providerType": "SMPP",
+            "providerConfig": {
+                "host": "smsc.internal",
+                "port": "2776",
+                "useTls": "true",
+                "systemId": "esme",
+                "systemType": "OU",
+                "sourceAddr": "OneUptime",
+                "fromNumber": "+15550000000",
+                "bindMode": "transmitter",
+                "enquireLinkIntervalMs": 5000,
+                "responseTimeoutMs": "7000",
+                "sourceAddrTon": 5,
+                "sourceAddrNpi": "0",
+                "destAddrTon": 257,
+                "destAddrNpi": 1,
+                "rejectUnauthorized": "false",
+                "customCaPem": "config-ca"
+            },
+            "providerSecrets": { "password": "secret", "customCaPem": "secrets-ca" }
+        }
+    });
+    let cfg = ou_notifications::router::parse_custom_provider_config(&body, false)
+        .ok_or("no SMPP config")?;
+    assert_eq!(cfg.kind, TelephonyProviderKind::Smpp);
+    assert_eq!(cfg.base_url, "smpp://smsc.internal:2776");
+    assert!(cfg.use_tls);
+    assert_eq!(cfg.api_key, "esme");
+    assert_eq!(cfg.api_secret.as_deref(), Some("secret"));
+    assert_eq!(cfg.from, "OneUptime");
+    assert_eq!(cfg.custom_ca_pem.as_deref(), Some("secrets-ca"));
+    assert_eq!(cfg.reject_unauthorized, Some(false));
+    assert_eq!(
+        cfg.smpp,
+        SmppSettings {
+            system_type: "OU".to_owned(),
+            bind_mode: Some("transmitter".to_owned()),
+            enquire_link_interval_ms: Some(5000),
+            response_timeout_ms: Some(7000),
+            source_addr_ton: Some(5),
+            source_addr_npi: Some(0),
+            // 257 & 0xff, as Node's encoder wrote it.
+            dest_addr_ton: Some(1),
+            dest_addr_npi: Some(1),
+        }
+    );
+    // The dashboard's sender, and nothing else set: the defaults.
+    let plain = ou_notifications::router::parse_custom_provider_config(
+        &json!({
+            "customProviderConfig": {
+                "providerType": "SMPP",
+                "providerConfig": { "host": "smsc.internal", "systemId": "esme", "fromNumber": "+15550000000" },
+                "providerSecrets": { "password": "secret" }
+            }
+        }),
+        false,
+    )
+    .ok_or("no plain SMPP config")?;
+    assert_eq!(plain.base_url, "smpp://smsc.internal:2775");
+    assert_eq!(plain.from, "+15550000000");
+    assert_eq!(plain.smpp, SmppSettings::default());
+
+    let account = |config: serde_json::Value, password: &str| {
+        ou_notifications::router::parse_custom_provider_config(
+            &json!({
+                "customProviderConfig": {
+                    "providerType": "SMPP",
+                    "providerConfig": config,
+                    "providerSecrets": { "password": password }
+                }
+            }),
+            false,
+        )
+        .ok_or("no SMPP config")
+    };
+    // The password is sent as it was written, its spaces too (`readRawString`).
+    let spaced = account(
+        json!({ "host": "smsc.internal", "systemId": "esme" }),
+        " pass word ",
+    )?;
+    assert_eq!(spaced.api_secret.as_deref(), Some(" pass word "));
+    // `isValidPort` and `VALID_SMPP_BIND_MODES`, in Node's words.
+    let dispatcher = AlternativeTelephonyDispatcher::new();
+    for (config, refusal) in [
+        (
+            json!({ "host": "smsc.internal", "systemId": "esme", "port": 70000 }),
+            "SMPP: Port must be an integer between 1 and 65535.",
+        ),
+        (
+            json!({ "host": "smsc.internal", "systemId": "esme", "port": "2775.5" }),
+            "SMPP: Port must be an integer between 1 and 65535.",
+        ),
+        (
+            json!({ "host": "smsc.internal", "systemId": "esme", "bindMode": "receiver" }),
+            "SMPP: Bind Mode must be \"transceiver\" or \"transmitter\".",
+        ),
+    ] {
+        let refused = account(config, "secret")?;
+        let said = dispatcher
+            .dispatch(&refused, "+15552223333", "Checkout API is down", false)
+            .await
+            .err()
+            .map(|err| err.to_string())
+            .unwrap_or_default();
+        assert!(said.contains(refusal), "{said}");
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn snpp_rfc1861_live_tcp_dialogue_and_dot_stuffing() -> TestResult {
     assert_eq!(
@@ -287,6 +620,311 @@ async fn snpp_rfc1861_live_tcp_dialogue_and_dot_stuffing() -> TestResult {
         Some("Message Sent Successfully")
     );
     let _ = server_task.await;
+    Ok(())
+}
+
+/// A fake SNPP gateway on 127.0.0.1 - over TLS with `tls` - that greets after `delay`, takes
+/// `DATA` when `data_code` is 354 (a level-1 server answers 500), answers every other command
+/// as taken, and keeps each line it was sent.
+async fn fake_snpp(
+    tls: Option<Arc<rustls::ServerConfig>>,
+    data_code: u16,
+    delay: Duration,
+) -> Result<(u16, Arc<Mutex<Vec<String>>>), std::io::Error> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let lines: Arc<Mutex<Vec<String>>> = Arc::default();
+    let kept = Arc::clone(&lines);
+    tokio::spawn(async move {
+        while let Ok((tcp, _)) = listener.accept().await {
+            let kept = Arc::clone(&kept);
+            let tls = tls.clone();
+            tokio::spawn(async move {
+                match tls {
+                    Some(config) => {
+                        if let Ok(stream) =
+                            tokio_rustls::TlsAcceptor::from(config).accept(tcp).await
+                        {
+                            serve_snpp(stream, kept, data_code, delay).await;
+                        }
+                    }
+                    None => serve_snpp(tcp, kept, data_code, delay).await,
+                }
+            });
+        }
+    });
+    Ok((port, lines))
+}
+
+async fn serve_snpp<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: S,
+    lines: Arc<Mutex<Vec<String>>>,
+    data_code: u16,
+    delay: Duration,
+) {
+    tokio::time::sleep(delay).await;
+    let mut reader = BufReader::new(stream);
+    if reader
+        .get_mut()
+        .write_all(b"220 SNPP Gateway Ready\r\n")
+        .await
+        .is_err()
+    {
+        return;
+    }
+    let mut in_data = false;
+    loop {
+        let mut line = String::new();
+        match reader.read_line(&mut line).await {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        let line = line.trim_end_matches(['\r', '\n']).to_string();
+        if let Ok(mut kept) = lines.lock() {
+            kept.push(line.clone());
+        }
+        let answer: &[u8] = if in_data {
+            if line != "." {
+                continue;
+            }
+            in_data = false;
+            b"250 Message OK\r\n"
+        } else {
+            match line.to_ascii_uppercase().as_str() {
+                "DATA" if data_code == 354 => {
+                    in_data = true;
+                    b"354 Begin Input; End with <CRLF>'.'<CRLF>\r\n"
+                }
+                "DATA" => b"500 Command Not Implemented\r\n",
+                "SEND" => b"250 Message Sent Successfully\r\n",
+                "QUIT" => {
+                    let _ = reader.get_mut().write_all(b"221 OK, Goodbye\r\n").await;
+                    break;
+                }
+                _ => b"250 OK\r\n",
+            }
+        };
+        if reader.get_mut().write_all(answer).await.is_err() {
+            break;
+        }
+    }
+}
+
+fn snpp_account(port: u16, settings: SnppSettings) -> AlternativeProviderConfig {
+    AlternativeProviderConfig {
+        kind: TelephonyProviderKind::Snpp,
+        base_url: format!("snpp://127.0.0.1:{port}"),
+        api_key: "ops-login".to_owned(),
+        api_secret: Some("ops-pass".to_owned()),
+        snpp: settings,
+        ..AlternativeProviderConfig::default()
+    }
+}
+
+fn loopback_dispatcher() -> AlternativeTelephonyDispatcher {
+    AlternativeTelephonyDispatcher::new().with_ssrf_policy(SsrfPolicy {
+        allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
+        ..SsrfPolicy::default()
+    })
+}
+
+fn lines_of(lines: &Arc<Mutex<Vec<String>>>) -> Vec<String> {
+    lines.lock().map(|kept| kept.clone()).unwrap_or_default()
+}
+
+/// An SNPP account's settings, as Node's `SnppSmsProvider` honoured them (#15672): a page goes
+/// out with `DATA` when the account says so, even on one line; a level-1 gateway without
+/// `DATA` is sent a page of several lines with `MESS` on one, unless the account asks for
+/// `DATA`; and the gateway's every answer is waited for the account's own timeout.
+#[tokio::test]
+async fn an_snpp_account_s_multi_line_and_timeout_settings_are_honoured() -> TestResult {
+    let dispatcher = loopback_dispatcher();
+    let multi_line = SnppSettings {
+        use_multi_line_data: true,
+        timeout_ms: None,
+    };
+
+    let (port, lines) = fake_snpp(None, 354, Duration::ZERO).await?;
+    let sent = dispatcher
+        .dispatch(
+            &snpp_account(port, multi_line.clone()),
+            "5551234",
+            "Pump warning",
+            false,
+        )
+        .await?;
+    assert_eq!(sent.status_code, 250);
+    assert_eq!(
+        lines_of(&lines),
+        [
+            "LOGI ops-login ops-pass",
+            "PAGE 5551234",
+            "DATA",
+            "Pump warning",
+            ".",
+            "SEND",
+            "QUIT"
+        ]
+    );
+
+    let (port, lines) = fake_snpp(None, 500, Duration::ZERO).await?;
+    dispatcher
+        .dispatch(
+            &snpp_account(port, SnppSettings::default()),
+            "5551234",
+            "Line one\nLine two",
+            false,
+        )
+        .await?;
+    let seen = lines_of(&lines);
+    assert_eq!(seen[2..4], ["DATA", "MESS Line one Line two"], "{seen:?}");
+    let refused = dispatcher
+        .dispatch(
+            &snpp_account(port, multi_line),
+            "5551234",
+            "Line one",
+            false,
+        )
+        .await
+        .err()
+        .map(|err| err.to_string())
+        .unwrap_or_default();
+    assert!(refused.contains("SNPP DATA rejected (500)"), "{refused}");
+
+    let (port, _) = fake_snpp(None, 354, Duration::from_secs(3)).await?;
+    let started = std::time::Instant::now();
+    let slow = dispatcher
+        .dispatch(
+            &snpp_account(
+                port,
+                SnppSettings {
+                    use_multi_line_data: false,
+                    timeout_ms: Some(300),
+                },
+            ),
+            "5551234",
+            "Pump warning",
+            false,
+        )
+        .await
+        .err()
+        .map(|err| err.to_string())
+        .unwrap_or_default();
+    assert!(
+        slow.contains("SNPP: Timed out after 300ms waiting for server response."),
+        "{slow}"
+    );
+    assert!(started.elapsed() < Duration::from_secs(2));
+    Ok(())
+}
+
+/// Over TLS, an SNPP gateway whose certificate a private CA signed is refused, reached when the
+/// account trusts that CA (`customCaPem`), and reached unchecked with `rejectUnauthorized:
+/// false`, as Node's `SnppClient` reached it.
+#[tokio::test]
+async fn an_snpp_gateway_over_tls_is_trusted_by_the_account_s_own_ca() -> TestResult {
+    let ca = ou_http_kit::testing::TestCa::new("SNPP private CA").map_err(|err| err.to_string())?;
+    let (port, lines) = fake_snpp(
+        Some(Arc::new(
+            ca.server_config(&["127.0.0.1"])
+                .map_err(|err| err.to_string())?,
+        )),
+        354,
+        Duration::ZERO,
+    )
+    .await?;
+    let dispatcher = loopback_dispatcher();
+    let over_tls = |custom_ca_pem: Option<String>, reject_unauthorized: Option<bool>| {
+        AlternativeProviderConfig {
+            use_tls: true,
+            custom_ca_pem,
+            reject_unauthorized,
+            ..snpp_account(port, SnppSettings::default())
+        }
+    };
+    let untrusted = dispatcher
+        .dispatch(&over_tls(None, None), "5551234", "Pump warning", false)
+        .await
+        .err()
+        .map(|err| err.to_string())
+        .unwrap_or_default();
+    assert!(untrusted.contains("TLS handshake failed"), "{untrusted}");
+    for account in [over_tls(Some(ca.pem()), None), over_tls(None, Some(false))] {
+        let sent = dispatcher
+            .dispatch(&account, "5551234", "Pump warning", false)
+            .await?;
+        assert_eq!(sent.status_code, 250);
+    }
+    assert_eq!(
+        lines_of(&lines)
+            .iter()
+            .filter(|line| line.as_str() == "SEND")
+            .count(),
+        2
+    );
+    Ok(())
+}
+
+/// An SNPP account's settings are read as Node's `SnppSmsProvider` read them: switches and
+/// numbers written as text too, the CA among the secrets first, the password as written; a
+/// port Node refused is refused in its words.
+#[tokio::test]
+async fn an_snpp_account_s_settings_are_read_as_node_read_them() -> TestResult {
+    let cfg = ou_notifications::router::parse_custom_provider_config(
+        &json!({
+            "customProviderConfig": {
+                "providerType": "SNPP",
+                "providerConfig": {
+                    "host": "pager.internal",
+                    "port": "4444",
+                    "loginId": "ops",
+                    "useTls": "true",
+                    "useMultiLineData": "true",
+                    "timeoutMs": "5000",
+                    "rejectUnauthorized": "false",
+                    "customCaPem": "config-ca"
+                },
+                "providerSecrets": { "password": " pass word ", "customCaPem": "secrets-ca" }
+            }
+        }),
+        false,
+    )
+    .ok_or("no SNPP config")?;
+    assert_eq!(cfg.kind, TelephonyProviderKind::Snpp);
+    assert_eq!(cfg.base_url, "snpp://pager.internal:4444");
+    assert!(cfg.use_tls);
+    assert_eq!(cfg.api_key, "ops");
+    assert_eq!(cfg.api_secret.as_deref(), Some(" pass word "));
+    assert_eq!(cfg.custom_ca_pem.as_deref(), Some("secrets-ca"));
+    assert_eq!(cfg.reject_unauthorized, Some(false));
+    assert_eq!(
+        cfg.snpp,
+        SnppSettings {
+            use_multi_line_data: true,
+            timeout_ms: Some(5000),
+        }
+    );
+
+    let bad_port = ou_notifications::router::parse_custom_provider_config(
+        &json!({
+            "customProviderConfig": {
+                "providerType": "SNPP",
+                "providerConfig": { "host": "pager.internal", "port": -1 }
+            }
+        }),
+        false,
+    )
+    .ok_or("no SNPP config")?;
+    let refused = AlternativeTelephonyDispatcher::new()
+        .dispatch(&bad_port, "5551234", "Pump warning", false)
+        .await
+        .err()
+        .map(|err| err.to_string())
+        .unwrap_or_default();
+    assert!(
+        refused.contains("SNPP: Port must be an integer between 1 and 65535."),
+        "{refused}"
+    );
     Ok(())
 }
 

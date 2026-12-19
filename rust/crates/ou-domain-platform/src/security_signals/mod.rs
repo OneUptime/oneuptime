@@ -145,7 +145,7 @@ pub fn take_firing(kept: Option<&Value>, firing_key: Option<&str>) -> Vec<String
 pub fn entity_case_grouping_key(value: &str) -> String {
     format!(
         "entity:{}",
-        ou_security::entity_risk::entity_risk_key(value)
+        crate::security_entity_risk::score::entity_risk_key(value)
     )
 }
 

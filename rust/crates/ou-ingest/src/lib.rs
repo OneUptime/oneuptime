@@ -12,6 +12,7 @@
 pub mod auth;
 pub mod compatible;
 pub mod compatible_decoders;
+pub mod dataset_matching;
 pub mod dbt;
 pub mod dsym;
 pub mod dsym_hooks;

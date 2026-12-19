@@ -6,7 +6,7 @@
 use crate::pg_store::{failed, id_of, id_text, PgPlatformStore, SYSTEM_ACTOR};
 use crate::state::{
     StatusPageSubscriberFull, StatusPageSubscriberPolicy, StatusPageSubscriberRecord, StoreResult,
-    UnsubscribedSubscriberOutcome,
+    SubscriberMessageTemplate, UnsubscribedSubscriberOutcome,
 };
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -367,6 +367,7 @@ impl PgPlatformStore {
                       sp."logoFileId",
                       sp."smtpConfigId",
                       sp."callSmsConfigId",
+                      sp."defaultLanguage",
                       COALESCE(sp."enableCustomSubscriberEmailNotificationFooterText", false) AS "enableCustomFooter",
                       sp."subscriberEmailNotificationFooterText",
                       COALESCE(sp."enableEmailSubscribers", true) AS "enableEmailSubscribers",
@@ -466,6 +467,11 @@ impl PgPlatformStore {
             smtp_config_id,
             call_sms_config_id,
             custom_footer_text,
+            default_language: row
+                .try_get::<Option<String>, _>("defaultLanguage")
+                .map_err(failed)?
+                .map(|language| language.trim().to_string())
+                .filter(|language| !language.is_empty()),
             enable_email_subscribers: row.try_get("enableEmailSubscribers").map_err(failed)?,
             enable_sms_subscribers: row.try_get("enableSmsSubscribers").map_err(failed)?,
             enable_slack_subscribers: row.try_get("enableSlackSubscribers").map_err(failed)?,
@@ -481,6 +487,54 @@ impl PgPlatformStore {
             is_subscription_unpaid,
             project_subscriber_count: u64::try_from(subscriber_count).unwrap_or(0),
         }))
+    }
+
+    /// The page's own template of a subscriber message, for `event_type` on `method`
+    /// (`getTemplateForStatusPage`): the newest the page is linked to, with a body.
+    pub(crate) async fn pg_get_subscriber_message_template(
+        &self,
+        status_page_id: &str,
+        event_type: &str,
+        method: &str,
+    ) -> StoreResult<Option<SubscriberMessageTemplate>> {
+        let Some(page_uuid) = id_of(status_page_id) else {
+            return Ok(None);
+        };
+        let row = sqlx::query(
+            // Only links the page's own project made, to its own templates.
+            r#"SELECT t."emailSubject", t."templateBody"
+               FROM "StatusPageSubscriberNotificationTemplateStatusPage" j
+               JOIN "StatusPage" sp
+                 ON sp."_id" = j."statusPageId"
+                AND sp."projectId" = j."projectId"
+               JOIN "StatusPageSubscriberNotificationTemplate" t
+                 ON t."_id" = j."statusPageSubscriberNotificationTemplateId"
+                AND t."projectId" = j."projectId"
+                AND t."deletedAt" IS NULL
+               WHERE j."statusPageId" = $1
+                 AND j."deletedAt" IS NULL
+                 AND t."eventType" = $2
+                 AND t."notificationMethod" = $3
+               ORDER BY t."createdAt" DESC
+               LIMIT 1"#,
+        )
+        .bind(page_uuid)
+        .bind(event_type)
+        .bind(method)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(failed)?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let body: Option<String> = row.try_get("templateBody").map_err(failed)?;
+        let subject: Option<String> = row.try_get("emailSubject").map_err(failed)?;
+        Ok(body
+            .filter(|body| !body.trim().is_empty())
+            .map(|template_body| SubscriberMessageTemplate {
+                email_subject: subject.filter(|subject| !subject.trim().is_empty()),
+                template_body,
+            }))
     }
 
     pub(crate) async fn pg_signed_in_status_page_reader(

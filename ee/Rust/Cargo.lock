@@ -2160,6 +2160,7 @@ dependencies = [
  "ou-model-hooks",
  "ou-resource-policy",
  "ou-runtime",
+ "ou-sandbox",
  "ou-schema-ir",
  "ou-security",
  "ou-security-connectors",
@@ -2506,6 +2507,7 @@ dependencies = [
 name = "ou-databases"
 version = "18.8.0"
 dependencies = [
+ "regex-automata",
  "serde_json",
 ]
 
@@ -2522,6 +2524,7 @@ dependencies = [
  "ou-config",
  "ou-http-kit",
  "ou-runtime",
+ "ou-sandbox",
  "ou-schema-ir",
  "ou-testkit",
  "ou-wire",
@@ -2574,6 +2577,7 @@ dependencies = [
  "chrono",
  "fred",
  "ou-cache",
+ "ou-runtime",
  "tokio",
  "tracing",
 ]
@@ -3259,6 +3263,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tracing",
+ "unicode-normalization",
  "url",
  "uuid",
 ]
@@ -3344,6 +3349,7 @@ dependencies = [
  "quick-xml",
  "rand 0.8.8",
  "reqwest",
+ "rustix",
  "rustls",
  "rustls-pki-types",
  "serde",
@@ -3363,7 +3369,6 @@ dependencies = [
  "url",
  "uuid",
  "webpki-roots 0.26.11",
- "x509-parser",
 ]
 
 [[package]]
@@ -3483,6 +3488,7 @@ dependencies = [
  "percent-encoding",
  "rand 0.8.8",
  "regex-automata",
+ "regex-syntax",
  "serde",
  "serde_json",
  "sha1 0.10.7",

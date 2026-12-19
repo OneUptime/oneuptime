@@ -40,6 +40,9 @@ pub struct IncidentsToolRead {
     pub text: String,
     /// How many rows it is of: findings, or a monitor's criteria.
     pub row_count: usize,
+    /// The monitor `who_is_told` found, which a read for someone held to some monitors is held
+    /// to (an investigation's evidence, read again for its viewer).
+    pub found_monitor: Option<Uuid>,
 }
 
 impl IncidentsToolRead {
@@ -48,8 +51,27 @@ impl IncidentsToolRead {
         Self {
             text: json_with_one_space(data),
             row_count,
+            found_monitor: None,
         }
     }
+
+    /// The tool's answer.
+    pub fn into_outcome(self) -> ToolExecutionOutcome {
+        ToolExecutionOutcome {
+            success: true,
+            text: self.text,
+            row_count: Some(self.row_count),
+            error_message: None,
+        }
+    }
+}
+
+/// Node's `who_is_told` answer when it finds no monitor `named` names among those it may read
+/// (`findMonitor`).
+pub fn no_monitor_named(named: &str) -> String {
+    format!(
+        "No monitor named \"{named}\" in this project. Find it with query_monitors and pass its name or id."
+    )
 }
 
 /// What reads the incidents domain for the toolbox.
@@ -127,20 +149,30 @@ pub async fn run(
     tool_name: &str,
     args: &Value,
 ) -> Option<Result<ToolExecutionOutcome, String>> {
+    read(reader, project_id, props, tool_name, args)
+        .await
+        .map(|read| read.map(IncidentsToolRead::into_outcome))
+}
+
+/// What `tool_name` reads for `project_id` as `props` through `reader` (the installed one when
+/// none is given), or `None` when it is not one of these reads.
+pub async fn read(
+    reader: Option<Arc<dyn IncidentsToolReader>>,
+    project_id: Uuid,
+    props: &InteractionProps,
+    tool_name: &str,
+    args: &Value,
+) -> Option<Result<IncidentsToolRead, String>> {
     if !is_incidents_tool_read(tool_name) {
         return None;
     }
     let Some(reader) = reader.or_else(installed_incidents_tool_reader) else {
         return Some(Err(NOT_READ_HERE.to_string()));
     };
-    let read = if tool_name == WHO_IS_TOLD {
-        // `ToolArgs.getString`: trimmed, and nothing when empty.
-        let monitor = args
-            .get("monitor")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .unwrap_or_default();
-        reader.who_is_told(project_id, props, monitor).await
+    Some(if tool_name == WHO_IS_TOLD {
+        reader
+            .who_is_told(project_id, props, monitor_argument(args))
+            .await
     } else {
         reader
             .setup_health(
@@ -149,13 +181,16 @@ pub async fn run(
                 boolean_argument(args, "includeDismissed"),
             )
             .await
-    };
-    Some(read.map(|read| ToolExecutionOutcome {
-        success: true,
-        text: read.text,
-        row_count: Some(read.row_count),
-        error_message: None,
-    }))
+    })
+}
+
+/// The monitor `who_is_told` is asked about (`ToolArgs.getString`: trimmed, and nothing when
+/// empty).
+pub fn monitor_argument(args: &Value) -> &str {
+    args.get("monitor")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or_default()
 }
 
 #[cfg(test)]

@@ -12,7 +12,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use ou_ai::incidents_tool_reads::{IncidentsToolRead, IncidentsToolReader};
+use ou_ai::incidents_tool_reads::{no_monitor_named, IncidentsToolRead, IncidentsToolReader};
 use ou_ai::setup_actions::monitor_records::parse_website_address;
 use ou_db_pg::InteractionProps;
 use serde_json::Value;
@@ -128,9 +128,7 @@ impl IncidentsToolReader for IncidentsAiToolReader {
         monitor: &str,
     ) -> Result<IncidentsToolRead, String> {
         let Some(monitor_id) = self.find_monitor(project_id, monitor).await? else {
-            return Err(format!(
-                "No monitor named \"{monitor}\" in this project. Find it with query_monitors and pass its name or id."
-            ));
+            return Err(no_monitor_named(monitor));
         };
         // As the person may see it: what they may not read of the chain is taken out.
         let result = monitor_who_is_told(
@@ -148,6 +146,7 @@ impl IncidentsToolReader for IncidentsAiToolReader {
         Ok(IncidentsToolRead {
             text: describe_for_model(&result),
             row_count: criteria,
+            found_monitor: Some(monitor_id),
         })
     }
 }

@@ -521,7 +521,9 @@ impl DomainJobExecutor for NoRustExecutor {
 /// registering its own executor for each of them by name: `ou_ai` keeps the queue of OneUptime
 /// AI's runs, its insight scan reads with its detectors and redaction, its GitHub run
 /// outcomes answer a run's GitHub thread as the OneUptime GitHub App, its pull request sync
-/// reads OneUptime AI's pull requests from their code hosts, its minted token sweep revokes
+/// reads OneUptime AI's pull requests from their code hosts, its production reviews poll
+/// GitLab's, Forgejo's and Gitea's pull requests and review the ones that are due against
+/// production (with `ou_domain_platform`'s reads of their data), its minted token sweep revokes
 /// the short-lived GitLab tokens code fixes pushed with on GitLab, its sweeps over OneUptime
 /// AI's fixes settle those their runs left undone and see whether the others helped, and its
 /// evaluator has a rule whose fixes stopped helping ask again, its AI connections' reads read
@@ -558,8 +560,9 @@ impl DomainJobExecutor for NoRustExecutor {
 /// `ou_domain_security` takes a security playbook run's steps on its case and queues again
 /// or fails the runs their queue or worker lost, `ou_telemetry_jobs` meters telemetry usage and
 /// publishes it as metrics, erases the session recordings people ask to have erased, publishes
-/// the session replay budgets, works out the values of the measurements projects define and
-/// merges back the exceptions a failed lookup split before #11027, and
+/// the session replay budgets, works out the values of the measurements projects define,
+/// merges back the exceptions a failed lookup split before #11027 and finds the databases
+/// running in Kubernetes, Docker and Podman (`ou_telemetry_jobs::container_databases`), and
 /// `ou_monitor` judges the monitors checked on a schedule rather than by a result (telemetry,
 /// Probe Status, and silent Server, Incoming Request and Incoming Email ones), and keeps how far
 /// behind each probe is. The
@@ -567,7 +570,9 @@ impl DomainJobExecutor for NoRustExecutor {
 /// neither schedules nor takes them.
 pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "AI:EvaluateAdaptiveAutonomy",
+    "AIAgent:FindPullRequestsToReviewInProduction",
     "AIAgent:ReportGitHubRunOutcomes",
+    "AIAgent:ReviewPullRequestsInProduction",
     "AIAgent:RevokeMintedRepositoryTokens",
     "AIAgent:SyncPullRequestStates",
     "AIAgent:VerifyFixesInProduction",
@@ -597,6 +602,7 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "DashboardCerts:RenewCerts",
     "DashboardCerts:VerifyCnameWhoseCnameisNotVerified",
     "DataSecurity:AiEvaluateIssue",
+    "DataSecurity:AssessExposure",
     "DataSecurity:Discover",
     "DataSecurity:DiscoverProject",
     "DataSecurity:EvaluateAll",
@@ -608,6 +614,7 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "DataSecurity:ProposeStoreOwners",
     "DataSecurity:ScanDueStores",
     "DataSecurity:ScanStore",
+    "DatabaseServer:DiscoverContainerDatabases",
     "DeviceManagementConnection:Read",
     "DeviceManagementConnection:ReadDueConnections",
     "FormCerts:CheckOrderStatus",
@@ -1094,7 +1101,7 @@ pub fn register_catalog(
 #[cfg(test)]
 mod tests {
     use super::{
-        find_job_spec, register_catalog, DomainExecutorRegistry, InMemoryDomainExecutor,
+        find_job_spec, register_catalog, DomainExecutorRegistry, InMemoryDomainExecutor, JobKind,
         INCIDENT_SUBSCRIBER_JOB_TIMEOUT_MS, INCIDENT_SUBSCRIBER_NOTIFICATION_JOBS,
     };
     use crate::cron::JobDictionary;
@@ -1126,6 +1133,71 @@ mod tests {
                 INCIDENT_SUBSCRIBER_JOB_TIMEOUT_MS,
                 "expected JobDictionary timeout of 30m for {name}"
             );
+        }
+    }
+
+    /// The one-off jobs whose Node function set a time limit of its own
+    /// (`JobDictionary.setTimeoutInMs` next to the job, at `9d77202ce4e`), with that limit: the
+    /// worker cuts a run off at its catalog time limit, so a run Node let finish is not cut off
+    /// here (#15580). The constants Node used are resolved: `DATA_SECURITY_TURN_TIME_LIMIT_IN_MS`
+    /// (8 minutes) + 60 s, the connection reads' 9 minutes, `EMAIL_JOB_TIMEOUT_IN_MS`'s 2 minutes,
+    /// `TOOL_IMPORT_RUN_TIMEOUT_MS`'s 70.
+    const NODE_ONE_OFF_TIME_LIMITS_MS: &[(&str, u64)] = &[
+        ("CloudConnection:Read", 540_000),
+        ("CloudStream:ReadEventHubs", 55_000),
+        ("DataObservability:CollectStore", 300_000),
+        ("DataObservability:DiscoverTableUsage", 300_000),
+        ("DataSecurity:DiscoverProject", 600_000),
+        ("DataSecurity:ScanProjectTelemetry", 540_000),
+        ("DataSecurity:EvaluateProject", 600_000),
+        ("DataSecurity:ScanStore", 540_000),
+        ("DataSecurity:ReadConnection", 540_000),
+        ("DataSecurity:DiscoverDataTypes", 600_000),
+        ("DataSecurity:SuggestFieldTypes", 300_000),
+        ("DataSecurity:JudgeFindings", 300_000),
+        ("DataSecurity:TuneScans", 300_000),
+        ("DataSecurity:AiEvaluateIssue", 300_000),
+        ("DataSecurity:NotifyOwners", 300_000),
+        ("DataSecurity:ProposeProjectStoreOwners", 900_000),
+        ("DataSecurity:DraftRecords", 1_800_000),
+        ("DataSecurity:AssessExposure", 300_000),
+        ("DataSecurity:ProposeOwnerRules", 300_000),
+        ("DataSecurity:GroupIssues", 600_000),
+        ("DataSecurity:ProposeTelemetryFixes", 600_000),
+        ("DetectionRules:EvaluateRealTime", 300_000),
+        ("DeviceManagementConnection:Read", 540_000),
+        ("LlmObservability:PullConnection", 540_000),
+        ("MonitorTemplate:RunTemplateChanges", 3_600_000),
+        ("NetworkControllerConnection:AddDevices", 3_600_000),
+        ("NetworkControllerConnection:Read", 540_000),
+        ("NetworkDeviceDiscovery:RunDiscoveryImports", 3_600_000),
+        ("SecurityAutomaticResponse:Decide", 300_000),
+        ("SecurityEvents:RunSecurityEventConnection", 600_000),
+        ("SecurityPlaybooks:RunPlaybook", 600_000),
+        ("SignInSettingsCleared:SendEmail", 120_000),
+        ("ToolImport:RunToolImport", 4_200_000),
+    ];
+
+    #[test]
+    fn one_off_jobs_run_under_the_time_limits_node_gave_them() {
+        let dict = JobDictionary::new();
+        let registry = Arc::new(DomainExecutorRegistry::new(Arc::new(
+            InMemoryDomainExecutor::new(),
+        )));
+        let queues = read_worker_queues(None, None);
+        let _ = register_catalog(&dict, registry, false, false, false, &queues, false);
+        for &(name, node_ms) in NODE_ONE_OFF_TIME_LIMITS_MS {
+            let spec = find_job_spec(name, false);
+            assert_eq!(
+                spec.map(|spec| (spec.timeout_ms, spec.kind == JobKind::OneOff)),
+                Some((node_ms, true)),
+                "{name}: Node ran it as a one-off job under {node_ms} ms"
+            );
+            // One this release does not run yet is not in the dictionary: the
+            // day it runs, it runs under its catalog limit.
+            if !crate::not_ported::is_not_run(name) {
+                assert_eq!(dict.timeout_ms(name), node_ms, "{name}");
+            }
         }
     }
 }

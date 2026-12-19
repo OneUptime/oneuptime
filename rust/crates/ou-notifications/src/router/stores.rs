@@ -90,6 +90,35 @@ pub struct NewSmsLog {
     pub sms_cost_in_usd_cents: Option<i32>,
 }
 
+/// The `TelegramLog` or `WhatsAppLog` row of a message an internal send route was posted, as
+/// Node's `TelegramService` and `WhatsAppService` wrote it: to whom, what (or that it is
+/// sensitive), how it went and why, what it cost, and what it is about.
+#[derive(Debug, Clone, Default)]
+pub struct NewMessageLog {
+    pub project_id: Option<String>,
+    /// The chat id (Telegram) or phone number (WhatsApp).
+    pub to: String,
+    /// The bot's username (Telegram) or the sending number (WhatsApp).
+    pub from: Option<String>,
+    pub message_text: String,
+    pub status: String,
+    pub status_message: Option<String>,
+    pub provider_message_id: Option<String>,
+    pub cost_in_usd_cents: i32,
+    pub user_on_call_log_timeline_id: Option<String>,
+    pub incident_id: Option<String>,
+    pub alert_id: Option<String>,
+    pub monitor_id: Option<String>,
+    pub scheduled_maintenance_id: Option<String>,
+    pub status_page_id: Option<String>,
+    pub status_page_announcement_id: Option<String>,
+    pub user_id: Option<String>,
+    pub team_id: Option<String>,
+    pub on_call_duty_policy_id: Option<String>,
+    pub on_call_duty_policy_escalation_rule_id: Option<String>,
+    pub on_call_duty_policy_schedule_id: Option<String>,
+}
+
 /// `SmsLog` row fields read by `POST /sms/status-callback/{smsLogId}/{token}`.
 #[derive(Debug, Clone)]
 pub struct SmsLogCallbackRecord {
@@ -98,6 +127,9 @@ pub struct SmsLogCallbackRecord {
     pub status: Option<String>,
     pub status_callback_token: Option<String>,
     pub user_on_call_log_timeline_id: Option<String>,
+    /// When the log was written, as its provider took the message: how long its final status
+    /// took (`getMillisecondsSince(smsLog.createdAt)`).
+    pub created_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 /// Fields written to `CallLog` when a call is placed through `/call/make-call`.
@@ -134,6 +166,8 @@ pub struct CallLogCallbackRecord {
     pub status: Option<String>,
     pub status_callback_token: Option<String>,
     pub user_on_call_log_timeline_id: Option<String>,
+    /// When the log was written, as the call was placed: how long its outcome took.
+    pub created_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 /// Fields written to `WorkspaceNotificationLog` when a Slack/Teams message is sent.
@@ -330,6 +364,26 @@ pub trait NotificationDataStore: Send + Sync + fmt::Debug {
     }
 
     async fn create_sms_log(&self, record: &NewSmsLog) -> Result<String, DbError>;
+
+    /// Writes the `TelegramLog` of a message `/telegram/send` was posted: its id, or `None` for
+    /// a message of no project, which no project's log lists (a store without a database
+    /// keeps none).
+    async fn create_telegram_log(
+        &self,
+        _record: &NewMessageLog,
+    ) -> Result<Option<String>, DbError> {
+        Ok(None)
+    }
+
+    /// Writes the `WhatsAppLog` of a message `/whatsapp/send` was posted that Meta did not take
+    /// (one it took is kept by the WhatsApp status store, for its delivery reports): its id, or
+    /// `None` for a message of no project.
+    async fn create_whatsapp_log(
+        &self,
+        _record: &NewMessageLog,
+    ) -> Result<Option<String>, DbError> {
+        Ok(None)
+    }
 
     async fn find_sms_log_for_callback(
         &self,
@@ -968,6 +1022,113 @@ impl NotificationDataStore for PgNotificationDataStore {
         Ok(id.to_string())
     }
 
+    async fn create_telegram_log(&self, record: &NewMessageLog) -> Result<Option<String>, DbError> {
+        let Some(project_id) = parse_opt_uuid(record.project_id.as_ref()) else {
+            return Ok(None);
+        };
+        let id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "TelegramLog" (
+                   "_id", "createdAt", "updatedAt", "version", "projectId",
+                   "toChatId", "fromBotUsername", "messageText", "telegramMessageId",
+                   "status", "statusMessage", "telegramCostInUSDCents",
+                   "incidentId", "alertId", "monitorId", "scheduledMaintenanceId",
+                   "statusPageId", "statusPageAnnouncementId", "userId", "teamId",
+                   "onCallDutyPolicyId", "onCallDutyPolicyEscalationRuleId",
+                   "onCallDutyPolicyScheduleId"
+               ) VALUES (
+                   $1, NOW(), NOW(), 1, $2,
+                   $3, $4, $5, $6,
+                   $7, $8, $9,
+                   $10, $11, $12, $13,
+                   $14, $15, $16, $17,
+                   $18, $19, $20
+               )"#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(&record.to)
+        .bind(record.from.as_deref())
+        .bind(&record.message_text)
+        .bind(record.provider_message_id.as_deref())
+        .bind(&record.status)
+        .bind(record.status_message.as_deref())
+        .bind(record.cost_in_usd_cents)
+        .bind(parse_opt_uuid(record.incident_id.as_ref()))
+        .bind(parse_opt_uuid(record.alert_id.as_ref()))
+        .bind(parse_opt_uuid(record.monitor_id.as_ref()))
+        .bind(parse_opt_uuid(record.scheduled_maintenance_id.as_ref()))
+        .bind(parse_opt_uuid(record.status_page_id.as_ref()))
+        .bind(parse_opt_uuid(record.status_page_announcement_id.as_ref()))
+        .bind(parse_opt_uuid(record.user_id.as_ref()))
+        .bind(parse_opt_uuid(record.team_id.as_ref()))
+        .bind(parse_opt_uuid(record.on_call_duty_policy_id.as_ref()))
+        .bind(parse_opt_uuid(
+            record.on_call_duty_policy_escalation_rule_id.as_ref(),
+        ))
+        .bind(parse_opt_uuid(
+            record.on_call_duty_policy_schedule_id.as_ref(),
+        ))
+        .execute(&self.pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+        Ok(Some(id.to_string()))
+    }
+
+    async fn create_whatsapp_log(&self, record: &NewMessageLog) -> Result<Option<String>, DbError> {
+        let Some(project_id) = parse_opt_uuid(record.project_id.as_ref()) else {
+            return Ok(None);
+        };
+        let id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "WhatsAppLog" (
+                   "_id", "createdAt", "updatedAt", "version", "projectId",
+                   "toNumber", "fromNumber", "messageText", "whatsAppMessageId",
+                   "status", "statusMessage", "whatsAppCostInUSDCents",
+                   "incidentId", "alertId", "monitorId", "scheduledMaintenanceId",
+                   "statusPageId", "statusPageAnnouncementId", "userId", "teamId",
+                   "onCallDutyPolicyId", "onCallDutyPolicyEscalationRuleId",
+                   "onCallDutyPolicyScheduleId", "userOnCallLogTimelineId"
+               ) VALUES (
+                   $1, NOW(), NOW(), 1, $2,
+                   $3, $4, $5, $6,
+                   $7, $8, $9,
+                   $10, $11, $12, $13,
+                   $14, $15, $16, $17,
+                   $18, $19, $20, $21
+               )"#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(&record.to)
+        .bind(record.from.as_deref())
+        .bind(&record.message_text)
+        .bind(record.provider_message_id.as_deref())
+        .bind(&record.status)
+        .bind(record.status_message.as_deref())
+        .bind(record.cost_in_usd_cents)
+        .bind(parse_opt_uuid(record.incident_id.as_ref()))
+        .bind(parse_opt_uuid(record.alert_id.as_ref()))
+        .bind(parse_opt_uuid(record.monitor_id.as_ref()))
+        .bind(parse_opt_uuid(record.scheduled_maintenance_id.as_ref()))
+        .bind(parse_opt_uuid(record.status_page_id.as_ref()))
+        .bind(parse_opt_uuid(record.status_page_announcement_id.as_ref()))
+        .bind(parse_opt_uuid(record.user_id.as_ref()))
+        .bind(parse_opt_uuid(record.team_id.as_ref()))
+        .bind(parse_opt_uuid(record.on_call_duty_policy_id.as_ref()))
+        .bind(parse_opt_uuid(
+            record.on_call_duty_policy_escalation_rule_id.as_ref(),
+        ))
+        .bind(parse_opt_uuid(
+            record.on_call_duty_policy_schedule_id.as_ref(),
+        ))
+        .bind(parse_opt_uuid(record.user_on_call_log_timeline_id.as_ref()))
+        .execute(&self.pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+        Ok(Some(id.to_string()))
+    }
+
     async fn find_sms_log_for_callback(
         &self,
         sms_log_id: &str,
@@ -977,7 +1138,8 @@ impl NotificationDataStore for PgNotificationDataStore {
         };
         let row = sqlx::query(
             r#"
-            SELECT "_id", "projectId", "status", "statusCallbackToken", "userOnCallLogTimelineId"
+            SELECT "_id", "projectId", "status", "statusCallbackToken", "userOnCallLogTimelineId",
+                   "createdAt"
             FROM "SmsLog"
             WHERE "_id" = $1 AND "deletedAt" IS NULL
             "#,
@@ -995,6 +1157,10 @@ impl NotificationDataStore for PgNotificationDataStore {
             user_on_call_log_timeline_id: r
                 .get::<Option<Uuid>, _>("userOnCallLogTimelineId")
                 .map(|u| u.to_string()),
+            created_at: r
+                .try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("createdAt")
+                .ok()
+                .flatten(),
         }))
     }
 
@@ -1123,7 +1289,8 @@ impl NotificationDataStore for PgNotificationDataStore {
         };
         let row = sqlx::query(
             r#"
-            SELECT "_id", "projectId", "status", "statusCallbackToken", "userOnCallLogTimelineId"
+            SELECT "_id", "projectId", "status", "statusCallbackToken", "userOnCallLogTimelineId",
+                   "createdAt"
             FROM "CallLog"
             WHERE "_id" = $1 AND "deletedAt" IS NULL
             "#,
@@ -1141,6 +1308,10 @@ impl NotificationDataStore for PgNotificationDataStore {
             user_on_call_log_timeline_id: r
                 .get::<Option<Uuid>, _>("userOnCallLogTimelineId")
                 .map(|u| u.to_string()),
+            created_at: r
+                .try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("createdAt")
+                .ok()
+                .flatten(),
         }))
     }
 
@@ -1788,7 +1959,8 @@ impl NotificationDataStore for PgNotificationDataStore {
         }
         let row = sqlx::query(
             r#"
-            SELECT "_id", "projectId", "status", "statusCallbackToken", "userOnCallLogTimelineId"
+            SELECT "_id", "projectId", "status", "statusCallbackToken", "userOnCallLogTimelineId",
+                   "createdAt"
             FROM "SmsLog"
             WHERE "providerMessageId" = $1 AND "deletedAt" IS NULL
             ORDER BY "createdAt" DESC
@@ -1807,6 +1979,10 @@ impl NotificationDataStore for PgNotificationDataStore {
             user_on_call_log_timeline_id: r
                 .get::<Option<Uuid>, _>("userOnCallLogTimelineId")
                 .map(|u| u.to_string()),
+            created_at: r
+                .try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("createdAt")
+                .ok()
+                .flatten(),
         }))
     }
 
@@ -1820,7 +1996,8 @@ impl NotificationDataStore for PgNotificationDataStore {
         }
         let row = sqlx::query(
             r#"
-            SELECT "_id", "projectId", "status", "statusCallbackToken", "userOnCallLogTimelineId"
+            SELECT "_id", "projectId", "status", "statusCallbackToken", "userOnCallLogTimelineId",
+                   "createdAt"
             FROM "CallLog"
             WHERE "providerCallId" = $1 AND "deletedAt" IS NULL
             ORDER BY "createdAt" DESC
@@ -1839,6 +2016,10 @@ impl NotificationDataStore for PgNotificationDataStore {
             user_on_call_log_timeline_id: r
                 .get::<Option<Uuid>, _>("userOnCallLogTimelineId")
                 .map(|u| u.to_string()),
+            created_at: r
+                .try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("createdAt")
+                .ok()
+                .flatten(),
         }))
     }
 
@@ -2465,7 +2646,8 @@ impl NotificationDataStore for PgNotificationDataStore {
               AND "providerMessageId" = ANY($1)
               AND ($4::text IS NULL OR LOWER("toEmail") = LOWER($4))
               AND COALESCE("status", '') = ANY($5)
-            RETURNING "_id", "userOnCallLogTimelineId", "projectSmtpConfigId", "projectId"
+            RETURNING "_id", "userOnCallLogTimelineId", "projectSmtpConfigId", "projectId",
+                      "createdAt"
             "#,
         )
         .bind(&normalized_ids)
@@ -2482,13 +2664,24 @@ impl NotificationDataStore for PgNotificationDataStore {
             // How the mail service said it ended, for OneUptime Health > Delivery: counted as an
             // email of the server's own settings, as only theirs keep the mail service's id,
             // once, by the event that moved its log (`EmailEventRecorder.count`).
+            let project_id = row
+                .get::<Option<Uuid>, _>("projectId")
+                .map(|id| id.to_string());
             crate::delivery_reports::count_email_event(
                 kind == EmailDeliveryEventKind::Delivered,
                 kind == EmailDeliveryEventKind::Spam,
-                row.get::<Option<Uuid>, _>("userOnCallLogTimelineId")
-                    .is_some(),
-                row.get::<Option<Uuid>, _>("projectId")
-                    .map(|id| id.to_string()),
+                crate::delivery_reports::ReportedMessage {
+                    provider: crate::delivery_reports::email_event_provider(provider),
+                    config: ou_delivery_ledger::DeliveryConfig::Server,
+                    is_on_call_page: row
+                        .get::<Option<Uuid>, _>("userOnCallLogTimelineId")
+                        .is_some(),
+                    project_id: project_id.as_deref(),
+                    written_at: row
+                        .try_get::<Option<DateTime<Utc>>, _>("createdAt")
+                        .ok()
+                        .flatten(),
+                },
                 crate::delivery_reports::bounce_reason(code, detail),
             );
             if kind == EmailDeliveryEventKind::Bounced {

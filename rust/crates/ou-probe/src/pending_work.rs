@@ -23,6 +23,10 @@ pub const MAX_PROBE_PENDING_WORK_DUE_IN_MS: u64 = 24 * 60 * 60 * 1000;
 pub const MIN_PROBE_PENDING_WORK_REFRESH_MS: u64 = 5 * 1000;
 /// Maximum allowed `/probe/pending-work` refresh cadence (10 minutes).
 pub const MAX_PROBE_PENDING_WORK_REFRESH_MS: u64 = 10 * 60 * 1000;
+/// How long after its due time a feature woken when due is run (Node's `DUE_WAKE_MARGIN_MS`):
+/// a timer may fire a moment before the clock its due time was set on reaches it, and the tick
+/// must find the due time come ([`ProbePendingWorkGate::should_poll`]).
+pub const DUE_WAKE_MARGIN_MS: u64 = 1000;
 
 /// Feature keys matching `ProbePendingWorkFeature` in `Common/Types/Probe/ProbePendingWork.ts`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -105,6 +109,14 @@ impl ProbePendingWorkFeature {
             self,
             Self::MonitorTests | Self::NetworkDeviceDiagnostics | Self::PacketCaptures
         )
+    }
+
+    /// Whether the feature's job is also woken when its next work comes due, as the hints say
+    /// (Node's `setWaker` with `whenDue`, #12511): the jobs that tick less often than their work
+    /// comes due - Data Security's scans and Data Observability's collections, every five
+    /// minutes - so a scan due a minute after a tick does not wait four more.
+    pub const fn wakes_when_due(self) -> bool {
+        matches!(self, Self::DataSecurity | Self::DataObservability)
     }
 
     /// Default safety fallback interval in milliseconds.
@@ -196,6 +208,31 @@ impl ProbePendingWorkGate {
             }
         }
         woken
+    }
+
+    /// The timers the latest hints call for (Node's `armDueWakes`), each in place of the one an
+    /// earlier answer set: for every feature woken when due
+    /// ([`ProbePendingWorkFeature::wakes_when_due`]) whose hint says nothing is waiting, how long
+    /// from `now_ms` until its job is woken - its due time and [`DUE_WAKE_MARGIN_MS`]. The tick
+    /// run then polls, as the due time has come since the last poll. A due time past the
+    /// feature's fallback poll is left to a later answer, which comes before it; without hints
+    /// there is none.
+    pub fn due_wakes(&self, now_ms: u64) -> Vec<(ProbePendingWorkFeature, u64)> {
+        let guard = self.state.lock();
+        let Some(hints) = &guard.last_hints else {
+            return Vec::new();
+        };
+        guard
+            .due_at_ms
+            .iter()
+            .filter(|(feature, _)| feature.wakes_when_due() && hints.get(feature) == Some(&false))
+            .filter_map(|(&feature, &due_at_ms)| {
+                let delay_ms = due_at_ms
+                    .saturating_sub(now_ms)
+                    .saturating_add(DUE_WAKE_MARGIN_MS);
+                (delay_ms <= feature.default_fallback_interval_ms()).then_some((feature, delay_ms))
+            })
+            .collect()
     }
 
     /// Records what a feature's own list endpoint answered (`x-oneuptime-monitors-due-in-ms`).
@@ -381,6 +418,78 @@ fn extract_refresh_in_ms(response_data: &Value) -> Option<u64> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// A job that ticks less often than its work comes due is woken when it comes due (Node's
+    /// `armDueWakes`, #12511): Data Security's and Data Observability's, while their hints say
+    /// nothing is waiting, at their due time and the margin; a due time past their fallback
+    /// poll is left to a later answer, and so is every feature without hints.
+    #[test]
+    fn the_scans_are_woken_when_their_work_comes_due() {
+        let gate = ProbePendingWorkGate::new();
+        assert!(gate.due_wakes(0).is_empty(), "no hints, no timers");
+        gate.update_from_alive_response(
+            &json!({
+                "pendingWork": {
+                    "dataSecurity": false,
+                    "dataObservability": true,
+                    "networkDevices": false
+                },
+                "pendingWorkDueInMs": {
+                    "dataSecurity": 60_000,
+                    "dataObservability": 30_000,
+                    "networkDevices": 20_000
+                }
+            }),
+            10_000,
+        );
+        // Data Observability has work waiting, so it polls at its tick anyway; network devices
+        // tick every minute and are not woken when due.
+        assert_eq!(
+            gate.due_wakes(10_000),
+            vec![(
+                ProbePendingWorkFeature::DataSecurity,
+                60_000 + DUE_WAKE_MARGIN_MS
+            )]
+        );
+        // Asked later, the timer is set for what is left of the wait; a due time already
+        // passed wakes the job after the margin alone.
+        assert_eq!(
+            gate.due_wakes(40_000),
+            vec![(
+                ProbePendingWorkFeature::DataSecurity,
+                30_000 + DUE_WAKE_MARGIN_MS
+            )]
+        );
+        assert_eq!(
+            gate.due_wakes(90_000),
+            vec![(ProbePendingWorkFeature::DataSecurity, DUE_WAKE_MARGIN_MS)]
+        );
+        // The tick the timer runs polls: the due time has come since the last poll.
+        gate.mark_polled(ProbePendingWorkFeature::DataSecurity, 10_000);
+        assert!(!gate.should_poll(ProbePendingWorkFeature::DataSecurity, false, None, 69_000));
+        assert!(gate.should_poll(
+            ProbePendingWorkFeature::DataSecurity,
+            false,
+            None,
+            70_000 + DUE_WAKE_MARGIN_MS
+        ));
+
+        // A due time past the five-minute fallback poll: no timer, a later answer comes first.
+        gate.update_from_alive_response(
+            &json!({
+                "pendingWork": { "dataSecurity": false },
+                "pendingWorkDueInMs": { "dataSecurity": DEFAULT_PENDING_WORK_FALLBACK_INTERVAL_MS }
+            }),
+            100_000,
+        );
+        assert!(gate.due_wakes(100_000).is_empty());
+
+        // An answer without hints clears every timer.
+        gate.update_from_alive_response(&json!({}), 110_000);
+        assert!(gate.due_wakes(110_000).is_empty());
+        assert!(ProbePendingWorkFeature::DataObservability.wakes_when_due());
+        assert!(!ProbePendingWorkFeature::Monitors.wakes_when_due());
+    }
 
     #[test]
     fn fails_open_when_absent_or_stale_and_wakes_on_false_to_true() {

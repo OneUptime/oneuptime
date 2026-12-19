@@ -357,6 +357,28 @@
     }
   },
   {
+    "name": "find_code_for_exception",
+    "title": "Find Code For Exception",
+    "description": "Map an exception ID from top_exceptions to its connected repository, source files, and stack-trace line numbers.",
+    "toolsets": [
+      "sre",
+      "telemetry"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "exceptionId": {
+          "type": "string",
+          "description": "The exception id returned by top_exceptions (th…"
+        }
+      },
+      "required": [
+        "exceptionId"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
     "name": "search_code",
     "title": "Search Connected Code",
     "description": "Search file paths in a connected repository by file or directory name fragment.",
