@@ -6,19 +6,26 @@
 //! the interpreter would be all that stood between a step and those. So each step of a global
 //! Runner runs in a process started for it alone - the Runner's own binary, in its one-step mode
 //! ([`RUN_JAVASCRIPT_STEP_FLAG`]) - with the same interpreter, limits and egress policy, and
-//! around it:
+//! around it ([`crate::js_step_sandbox`] decides which of these the container allows, once):
 //!
+//! - a user of its own where the container allows it: the image's launcher
+//!   (`ou_js_step_sandbox::launcher`) starts the process as a user no other running step holds,
+//!   which the kernel then keeps from the Runner's environment, memory, signals and private
+//!   files, the Runner's key among them, and from every other step's;
+//! - no network where the kernel allows it: the image's no-network filter
+//!   (`ou_js_step_sandbox::no_network`) lets the process open no socket, so it reaches nothing
+//!   by itself. The interpreter's HTTP goes through the Runner on the step's channel instead, and
+//!   the Runner makes each call through the SSRF guard with its own policy for the step, which
+//!   the process is never told;
 //! - none of the Runner's environment: the process gets a `PATH`, a language and the few host
 //!   settings [`PASSED_THROUGH_ENVIRONMENT`] names (time zone, certificates), never the Runner's
 //!   key or settings ([`sandbox_environment`]);
-//! - none of its files: it starts in `/`, and, where the Runner may switch users (it runs as
-//!   root), as a user of its own from [`SANDBOX_FIRST_UID`] on, which the kernel then keeps from
-//!   the Runner's memory, signals and private files, and from every other step's;
-//! - no network of its own to speak of: the interpreter's HTTP goes through the Runner on the
-//!   step's channel, and the Runner makes each call through the SSRF guard with its own policy
-//!   for the step, which the process is never told;
+//! - none of its files: it starts in `/`; as a user of its own, it can also write no byte to a
+//!   file and dump no core;
 //! - a hard end: the process is killed when the step's time is up, plus
-//!   [`SANDBOX_DEADLINE_GRACE`];
+//!   [`SANDBOX_DEADLINE_GRACE`], and with it everything it started: as a user of its own, the
+//!   launcher's end ends it and the launcher then kills whatever that user still runs; as the
+//!   Runner's user, its process group is killed;
 //! - bounded answers: one reply of at most [`MAX_SANDBOX_REPLY_BYTES`], HTTP calls within
 //!   [`MAX_SANDBOX_HTTP_CALL_BYTES`] each and [`MAX_SANDBOX_HTTP_CHANNEL_BYTES`] in all, and at
 //!   most [`SANDBOX_LOG_BYTES`] of anything else it prints, which only the Runner's log sees.
@@ -31,8 +38,10 @@
 //! on its standard output; its standard error is its log.
 
 use crate::governance::RunnerJobResult;
+use crate::js_step_sandbox::{decide, SandboxDecision, SandboxIdentityPool, StepSandboxPrograms};
 use async_trait::async_trait;
 use ou_http_kit::{SsrfPolicy, TrustRoots};
+use ou_js_step_sandbox::exit;
 use ou_sandbox::{
     HttpBridge, HttpBridgeRequest, HttpBridgeResponse, PinnedHttpBridge, SandboxError,
     SandboxOptions, SandboxRunner,
@@ -40,17 +49,17 @@ use ou_sandbox::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
-use std::os::unix::fs::MetadataExt as _;
-use std::os::unix::process::CommandExt as _;
+use std::ffi::OsString;
+use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{
     AsyncBufReadExt as _, AsyncRead, AsyncReadExt as _, AsyncWriteExt as _, BufReader,
 };
-use tokio::sync::{mpsc, oneshot, Mutex};
+use tokio::sync::{mpsc, oneshot, Mutex, OnceCell};
 
 /// The argument that starts the Runner's binary in its one-step mode.
 pub const RUN_JAVASCRIPT_STEP_FLAG: &str = "--run-javascript-step";
@@ -94,13 +103,6 @@ pub const MAX_SANDBOX_HTTP_CHANNEL_BYTES: usize = 64 * 1024 * 1024;
 /// One answer to an HTTP call, as the process reads it (`MAX_SANDBOX_HTTP_RESULT_BYTES`).
 pub const MAX_SANDBOX_INPUT_LINE_BYTES: usize = 48 * 1024 * 1024;
 
-/// The first user a step's process runs as where the Runner may switch users; each step running
-/// at once has one of its own, [`SANDBOX_UIDS`] of them.
-pub const SANDBOX_FIRST_UID: u32 = 61_000;
-
-/// How many users the steps' processes take turns at.
-pub const SANDBOX_UIDS: u32 = 1_000;
-
 /// The step ran past its time limit (`STEP_RAN_OUT_OF_TIME_MESSAGE`).
 pub const STEP_RAN_OUT_OF_TIME_MESSAGE: &str =
     "The JavaScript step ran past its time limit and was stopped.";
@@ -116,8 +118,11 @@ pub const STEP_REPLY_TOO_LARGE_MESSAGE: &str =
 /// The step's process misused its channel (`STEP_HTTP_CHANNEL_MISUSED_MESSAGE`).
 pub const STEP_HTTP_CHANNEL_MISUSED_MESSAGE: &str = "The JavaScript step's sandbox sent the Runner something other than its HTTP requests, or more of them than a step may send, so it was stopped.";
 
-/// The Runner could not start the step as a user of its own (`STEP_NO_PRIVILEGE_MESSAGE`).
+/// The launcher could not start the step as a user of its own (`STEP_NO_PRIVILEGE_MESSAGE`).
 pub const STEP_NO_PRIVILEGE_MESSAGE: &str = "This global Runner could not start the JavaScript step as a user of its own (its container no longer lets it switch users), so the step was not run.";
+
+/// The filter could not keep the step off the network (`STEP_NO_NETWORK_FILTER_MESSAGE`).
+pub const STEP_NO_NETWORK_FILTER_MESSAGE: &str = "This global Runner could not start the JavaScript step without a network (its container no longer lets it filter the step's system calls), so the step was not run.";
 
 /// What the Runner hands the step's process first.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -185,37 +190,47 @@ pub fn sandbox_environment(base: &BTreeMap<String, String>) -> BTreeMap<String, 
     environment
 }
 
-/// Whether this process may run another as a user of its own: it runs as root.
-pub fn may_switch_users() -> bool {
-    std::fs::metadata("/proc/self").is_ok_and(|me| me.uid() == 0)
-}
-
-/// How the step's process is started.
+/// How a step's process is started: its program, and the programs that keep it apart.
 #[derive(Debug, Clone)]
 pub struct StepProcessCommand {
     /// The program: the Runner's own binary.
     pub program: PathBuf,
     /// Its arguments: the one-step mode's flag.
     pub args: Vec<String>,
-    /// Whether each step's process runs as a user of its own.
-    pub own_users: bool,
+    /// The launcher and the no-network filter, and the users the steps take turns at.
+    pub sandbox: StepSandboxPrograms,
 }
 
 impl StepProcessCommand {
-    /// The Runner's own binary in its one-step mode, as a user of its own where it may be.
+    /// The Runner's own binary in its one-step mode, kept apart by the programs the Runner's
+    /// image installs, where they are.
     pub fn of_this_binary() -> std::io::Result<Self> {
         Ok(Self {
             program: std::env::current_exe()?,
             args: vec![RUN_JAVASCRIPT_STEP_FLAG.to_string()],
-            own_users: may_switch_users(),
+            sandbox: StepSandboxPrograms::of_image(),
         })
+    }
+
+    /// The program the step's process runs, and its arguments (`getSandboxProgram`): behind the
+    /// no-network filter where the step gets no network. Through the launcher, it is what the
+    /// launcher runs as the step's user.
+    pub fn step_program(&self, decision: &SandboxDecision) -> Vec<OsString> {
+        let mut program = Vec::new();
+        if decision.no_network() {
+            if let Some(filter) = &self.sandbox.no_network {
+                program.push(filter.clone().into_os_string());
+            }
+        }
+        program.push(self.program.clone().into_os_string());
+        program.extend(self.args.iter().map(OsString::from));
+        program
     }
 }
 
 /// How one step's process ended (`ProcessEnd`).
 #[derive(Debug, Default)]
 struct ProcessEnd {
-    no_privilege: bool,
     result: Option<RunnerJobResult>,
     reply_too_large: bool,
     channel_misused: bool,
@@ -224,37 +239,73 @@ struct ProcessEnd {
     log: String,
 }
 
+/// A signal's name, as Node names the one that ended a process (`describeEnd`).
+fn signal_name(signal: i32) -> String {
+    let name = match signal {
+        1 => "SIGHUP",
+        2 => "SIGINT",
+        3 => "SIGQUIT",
+        4 => "SIGILL",
+        6 => "SIGABRT",
+        7 => "SIGBUS",
+        8 => "SIGFPE",
+        9 => "SIGKILL",
+        11 => "SIGSEGV",
+        13 => "SIGPIPE",
+        15 => "SIGTERM",
+        25 => "SIGXFSZ",
+        31 => "SIGSYS",
+        _ => return format!("signal {signal}"),
+    };
+    format!("signal {name}")
+}
+
 /// The step's outcome from how its process ended (`toStepOutcome`).
 fn step_outcome(end: ProcessEnd) -> RunnerJobResult {
-    let failed = |message: String| RunnerJobResult {
-        success: false,
-        output: String::new(),
-        exit_code: None,
-        error_message: Some(message),
-    };
-    if end.no_privilege {
-        return failed(STEP_NO_PRIVILEGE_MESSAGE.to_string());
-    }
     if end.timed_out {
-        return failed(STEP_RAN_OUT_OF_TIME_MESSAGE.to_string());
+        return failed_step(STEP_RAN_OUT_OF_TIME_MESSAGE.to_string());
     }
     if end.reply_too_large {
-        return failed(STEP_REPLY_TOO_LARGE_MESSAGE.to_string());
+        return failed_step(STEP_REPLY_TOO_LARGE_MESSAGE.to_string());
     }
     if end.channel_misused {
-        return failed(STEP_HTTP_CHANNEL_MISUSED_MESSAGE.to_string());
+        return failed_step(STEP_HTTP_CHANNEL_MISUSED_MESSAGE.to_string());
     }
     if let Some(result) = end.result {
         return result;
     }
+    let code = end.exit.and_then(|status| status.code());
+    if code == Some(i32::from(exit::NO_PRIVILEGE)) {
+        return failed_step(STEP_NO_PRIVILEGE_MESSAGE.to_string());
+    }
+    if code == Some(i32::from(exit::NO_FILTER)) {
+        return failed_step(STEP_NO_NETWORK_FILTER_MESSAGE.to_string());
+    }
     let how = match end.exit {
-        Some(status) => match status.code() {
-            Some(code) => format!("exit code {code}"),
-            None => "a signal".to_string(),
+        Some(status) => match (status.code(), status.signal()) {
+            (Some(code), _) => format!("exit code {code}"),
+            (None, Some(signal)) => signal_name(signal),
+            (None, None) => "exit code none".to_string(),
         },
         None => "exit code none".to_string(),
     };
-    failed(format!("{STEP_ENDED_WITHOUT_RESULT_MESSAGE} ({how})."))
+    failed_step(format!("{STEP_ENDED_WITHOUT_RESULT_MESSAGE} ({how})."))
+}
+
+fn failed_step(message: String) -> RunnerJobResult {
+    RunnerJobResult {
+        success: false,
+        output: String::new(),
+        exit_code: None,
+        error_message: Some(message),
+    }
+}
+
+/// What a global Runner decided once, and the users its steps take turns at.
+#[derive(Debug)]
+struct StepSandbox {
+    decision: OnceCell<SandboxDecision>,
+    identities: SandboxIdentityPool,
 }
 
 /// A global Runner's JavaScript steps, each in a process of its own (`runJavaScriptInOwnProcess`):
@@ -263,17 +314,29 @@ fn step_outcome(end: ProcessEnd) -> RunnerJobResult {
 pub struct ProcessJsStepEvaluator {
     command: StepProcessCommand,
     trust_roots: TrustRoots,
-    next_uid: Arc<AtomicU32>,
+    sandbox: Arc<StepSandbox>,
     deadline_grace: Duration,
+}
+
+/// How a step's process is started: through the launcher as `identity`, or by itself in a
+/// process group of its own.
+struct Launch {
+    program: OsString,
+    args: Vec<OsString>,
+    identity: Option<u32>,
 }
 
 impl ProcessJsStepEvaluator {
     /// An evaluator starting `command` for each step.
     pub fn new(command: StepProcessCommand, trust_roots: TrustRoots) -> Self {
+        let identities = SandboxIdentityPool::new(command.sandbox.identities.clone());
         Self {
             command,
             trust_roots,
-            next_uid: Arc::new(AtomicU32::new(0)),
+            sandbox: Arc::new(StepSandbox {
+                decision: OnceCell::new(),
+                identities,
+            }),
             deadline_grace: SANDBOX_DEADLINE_GRACE,
         }
     }
@@ -289,18 +352,59 @@ impl ProcessJsStepEvaluator {
         self
     }
 
-    /// The user the next step's process runs as, taking turns among [`SANDBOX_UIDS`].
-    fn next_user(&self) -> u32 {
-        SANDBOX_FIRST_UID + self.next_uid.fetch_add(1, Ordering::Relaxed) % SANDBOX_UIDS
+    /// How this Runner keeps its steps apart: decided at the first ask, with each program's own
+    /// check, and said once in its log (`JavaScriptSandbox.getDecision`).
+    pub async fn decision(&self) -> &SandboxDecision {
+        self.sandbox
+            .decision
+            .get_or_init(|| async {
+                let decision = decide(&self.command.sandbox).await;
+                decision.log();
+                decision
+            })
+            .await
     }
 
-    /// Runs one step in its own process and reports it as the Runner reports one.
+    /// Runs one step in its own process and reports it as the Runner reports one
+    /// (`runSandboxedStep`).
     pub async fn run(
         &self,
         request: StepRequest,
         policy: SsrfPolicy,
         base_environment: &BTreeMap<String, String>,
     ) -> RunnerJobResult {
+        let decision = self.decision().await;
+        let program = self.command.step_program(decision);
+        let launcher = self
+            .command
+            .sandbox
+            .launcher
+            .clone()
+            .filter(|_| decision.own_user());
+        let launch = match launcher {
+            Some(launcher) => {
+                let identity = match self.sandbox.identities.acquire() {
+                    Ok(identity) => identity,
+                    Err(message) => return failed_step(message.to_string()),
+                };
+                let mut args = vec![OsString::from("run"), OsString::from(identity.to_string())];
+                args.extend(program);
+                Launch {
+                    program: launcher.into_os_string(),
+                    args,
+                    identity: Some(identity),
+                }
+            }
+            None => {
+                let mut program = program.into_iter();
+                Launch {
+                    program: program.next().unwrap_or_default(),
+                    args: program.collect(),
+                    identity: None,
+                }
+            }
+        };
+
         let deadline =
             Duration::from_millis(request.timeout_ms).saturating_add(self.deadline_grace);
         let bridge: Arc<dyn HttpBridge> = Arc::new(
@@ -308,101 +412,166 @@ impl ProcessJsStepEvaluator {
                 .with_private_network_hint(request.private_network_hint.clone())
                 .with_trust_roots(self.trust_roots.clone()),
         );
-        let end = self
-            .run_process(request, bridge, base_environment, deadline)
-            .await;
+        let identity = launch.identity;
+        let end = run_process(launch, request, bridge, base_environment, deadline).await;
+        if let Some(identity) = identity {
+            self.release(identity).await;
+        }
         if !end.log.is_empty() {
             tracing::debug!(log = %end.log, "A JavaScript step's process wrote to its log.");
         }
         step_outcome(end)
     }
 
-    async fn run_process(
-        &self,
-        request: StepRequest,
-        bridge: Arc<dyn HttpBridge>,
-        base_environment: &BTreeMap<String, String>,
-        deadline: Duration,
-    ) -> ProcessEnd {
-        let mut command = std::process::Command::new(&self.command.program);
-        command
-            .args(&self.command.args)
-            .env_clear()
-            .envs(sandbox_environment(base_environment))
-            .current_dir("/")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        if self.command.own_users {
-            let uid = self.next_user();
-            command.uid(uid).gid(uid);
-        }
-        let mut command = tokio::process::Command::from(command);
-        command.kill_on_drop(true);
-        let mut child = match command.spawn() {
-            Ok(child) => child,
-            Err(error) => {
-                return ProcessEnd {
-                    no_privilege: self.command.own_users
-                        && error.kind() == std::io::ErrorKind::PermissionDenied,
-                    log: format!("Could not start the step's process: {error}"),
-                    ..ProcessEnd::default()
-                };
+    /// The step that ran as `identity` is over: whatever its user left running is killed, and the
+    /// number goes back only once nothing of it is alive (`SandboxIdentityPool.release`).
+    async fn release(&self, identity: u32) {
+        if let Some(launcher) = &self.command.sandbox.launcher {
+            let reaped = tokio::process::Command::new(launcher)
+                .arg("reap")
+                .arg(identity.to_string())
+                .env_clear()
+                .current_dir("/")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .kill_on_drop(true)
+                .status();
+            match tokio::time::timeout(crate::js_step_sandbox::CHECK_TIMEOUT, reaped).await {
+                Ok(Ok(status)) if status.success() => {}
+                Ok(Ok(status)) => tracing::warn!(
+                    "The JavaScript sandbox launcher could not clear user {identity} after a step ({}).",
+                    status
+                        .code()
+                        .map_or_else(|| "it did not finish".to_string(), |code| format!("exit code {code}"))
+                ),
+                Ok(Err(error)) => tracing::warn!(
+                    "The JavaScript sandbox launcher could not clear user {identity} after a step ({error})."
+                ),
+                Err(_) => tracing::warn!(
+                    "The JavaScript sandbox launcher could not clear user {identity} after a step (it did not finish)."
+                ),
             }
-        };
-        let (Some(mut stdin), Some(stdout), Some(stderr)) =
-            (child.stdin.take(), child.stdout.take(), child.stderr.take())
-        else {
-            let _ = child.kill().await;
-            return ProcessEnd::default();
-        };
+        }
+        let still_alive = tokio::task::spawn_blocking(move || {
+            ou_js_step_sandbox::identity::has_live_process_of_user(identity)
+        })
+        .await
+        .unwrap_or(true);
+        if still_alive {
+            tracing::warn!(
+                "A JavaScript step's user ({identity}) still has a process after the step ended, so no other step will run as it."
+            );
+        }
+        self.sandbox.identities.finish(identity, still_alive);
+    }
+}
 
-        let Ok(mut first) = serde_json::to_vec(&request) else {
-            let _ = child.kill().await;
-            return ProcessEnd::default();
-        };
-        first.push(b'\n');
-        let (answers_tx, mut answers_rx) = mpsc::unbounded_channel::<Vec<u8>>();
-        let writer = tokio::spawn(async move {
-            if stdin.write_all(&first).await.is_err() {
+/// Starts one step's process and waits for it to end, however it ends: a result, an exit
+/// without one, a result too large, a misused channel, or its deadline. While it runs, this
+/// process makes its HTTP calls (`runProcess`).
+async fn run_process(
+    launch: Launch,
+    request: StepRequest,
+    bridge: Arc<dyn HttpBridge>,
+    base_environment: &BTreeMap<String, String>,
+    deadline: Duration,
+) -> ProcessEnd {
+    let own_group = launch.identity.is_none();
+    let mut command = std::process::Command::new(&launch.program);
+    command
+        .args(&launch.args)
+        .env_clear()
+        .envs(sandbox_environment(base_environment))
+        .current_dir("/")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    // As the Runner's user, a process group of its own, which is killed whole: what the step
+    // started goes with it. Through the launcher, the launcher's end ends the step, and its
+    // `reap` whatever the step's user started.
+    if own_group {
+        command.process_group(0);
+    }
+    let mut command = tokio::process::Command::from(command);
+    command.kill_on_drop(true);
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            return ProcessEnd {
+                log: format!("Could not start the step's process: {error}"),
+                ..ProcessEnd::default()
+            };
+        }
+    };
+    let group = child
+        .id()
+        .and_then(|pid| i32::try_from(pid).ok())
+        .and_then(rustix::process::Pid::from_raw)
+        .filter(|_| own_group);
+    let kill_group = || {
+        if let Some(group) = group {
+            let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+        }
+    };
+    let (Some(mut stdin), Some(stdout), Some(stderr)) =
+        (child.stdin.take(), child.stdout.take(), child.stderr.take())
+    else {
+        kill_group();
+        let _ = child.kill().await;
+        return ProcessEnd::default();
+    };
+
+    let Ok(mut first) = serde_json::to_vec(&request) else {
+        kill_group();
+        let _ = child.kill().await;
+        return ProcessEnd::default();
+    };
+    first.push(b'\n');
+    let (answers_tx, mut answers_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+    let writer = tokio::spawn(async move {
+        if stdin.write_all(&first).await.is_err() {
+            return;
+        }
+        while let Some(line) = answers_rx.recv().await {
+            if stdin.write_all(&line).await.is_err() {
                 return;
             }
-            while let Some(line) = answers_rx.recv().await {
-                if stdin.write_all(&line).await.is_err() {
-                    return;
-                }
-            }
-        });
-        let log = tokio::spawn(read_bounded(stderr, SANDBOX_LOG_BYTES));
+        }
+    });
+    let log = tokio::spawn(read_bounded(stderr, SANDBOX_LOG_BYTES));
 
-        let channel = read_channel(stdout, bridge, answers_tx);
-        let mut end = ProcessEnd::default();
-        match tokio::time::timeout(deadline, channel).await {
-            Ok(read) => {
-                end.result = read.result;
-                end.reply_too_large = read.reply_too_large;
-                end.channel_misused = read.misused;
-            }
-            Err(_) => end.timed_out = true,
+    let channel = read_channel(stdout, bridge, answers_tx);
+    let mut end = ProcessEnd::default();
+    match tokio::time::timeout(deadline, channel).await {
+        Ok(read) => {
+            end.result = read.result;
+            end.reply_too_large = read.reply_too_large;
+            end.channel_misused = read.misused;
         }
-        if end.result.is_none() || end.timed_out || end.reply_too_large || end.channel_misused {
-            let _ = child.start_kill();
-        }
-        end.exit = tokio::time::timeout(Duration::from_secs(5), child.wait())
-            .await
-            .ok()
-            .and_then(Result::ok);
-        if end.exit.is_none() {
-            let _ = child.kill().await;
-        }
-        writer.abort();
-        end.log = tokio::time::timeout(Duration::from_secs(1), log)
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .unwrap_or_default();
-        end
+        Err(_) => end.timed_out = true,
     }
+    if end.result.is_none() || end.timed_out || end.reply_too_large || end.channel_misused {
+        kill_group();
+        let _ = child.start_kill();
+    }
+    end.exit = tokio::time::timeout(Duration::from_secs(5), child.wait())
+        .await
+        .ok()
+        .and_then(Result::ok);
+    if end.exit.is_none() {
+        kill_group();
+        let _ = child.kill().await;
+    }
+    // Whatever the group still holds goes with it.
+    kill_group();
+    writer.abort();
+    end.log = tokio::time::timeout(Duration::from_secs(1), log)
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_default();
+    end
 }
 
 /// What the Runner read of the step's channel.
@@ -525,6 +694,10 @@ impl crate::runner_runtime::JsStepEvaluator for ProcessJsStepEvaluator {
         let environment = crate::runner_runtime::process_environment();
         self.run(request, options.http_policy, &environment).await
     }
+
+    async fn sandbox_report(&self) -> Option<Value> {
+        Some(self.decision().await.report())
+    }
 }
 
 impl ProcessJsStepEvaluator {
@@ -566,6 +739,11 @@ struct ChannelHttpBridge {
 
 #[async_trait]
 impl HttpBridge for ChannelHttpBridge {
+    /// The Runner makes the step's requests: the step's process opens no socket.
+    fn opens_sockets(&self) -> bool {
+        false
+    }
+
     async fn execute(
         &self,
         request: HttpBridgeRequest,
