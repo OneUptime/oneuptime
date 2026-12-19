@@ -1146,6 +1146,9 @@ pub struct Builder {
     /// AI Results' readers, once the incidents domain made them: the MCP server's
     /// `get_ai_outcomes` reads through them, as the AI Results page's routes do.
     ai_outcomes: Option<Arc<dyn ou_mcp::McpAiOutcomes>>,
+    /// The identity routes' state, once the Identity feature set made it: the Enterprise
+    /// module's sign-ins (Sign in from Vercel) sign people in with it.
+    identity: Option<Arc<ou_auth::router::IdentityAppState>>,
 }
 
 /// The biggest answer an in-process call to the app's own routes reads.
@@ -1233,6 +1236,11 @@ impl McpApiClient for AppRouterApiClient {
 }
 
 impl Builder {
+    /// The identity routes' state, once the Identity feature set made it.
+    pub fn identity_state(&self) -> Option<Arc<ou_auth::router::IdentityAppState>> {
+        self.identity.clone()
+    }
+
     /// Mounts `router` for `feature_set`.
     pub fn mount(&mut self, feature_set: Option<FeatureSet>, name: &'static str, router: Router) {
         self.routes = std::mem::take(&mut self.routes).merge(router);
@@ -1639,6 +1647,15 @@ fn admin(context: &Context<'_>, builder: &mut Builder) {
             |name| context.env.get(name).map(str::to_string),
         ),
     ));
+    // The server setup checklist, for each of its steps that is open.
+    let state = state.with_server_setup_source(crate::core_domain::server_setup_source(
+        context.config,
+        context.env,
+        context.datastores,
+        context.database,
+        context.edition,
+        context.datastores.cache_backend(),
+    ));
     builder.mount(None, ADMIN_ROUTER, build_admin_router(state));
     builder.wired(ADMIN_ROUTER, context.log_levels.wiring());
 }
@@ -1655,10 +1672,14 @@ fn identity(context: &Context<'_>, builder: &mut Builder) {
         context.database,
         Some(context.datastores.cache_backend()),
     );
+    let state = crate::identity::state(context, app_cache, mailer);
+    if let Ok(state) = &state {
+        builder.identity = Some(Arc::clone(state));
+    }
     builder.mount_built(
         feature_set,
         IDENTITY_ROUTER,
-        crate::identity::router(context, app_cache, mailer),
+        state.map(ou_auth::router::build_identity_router),
         "a HOST a passkey's relying party can be named for",
     );
 }
@@ -2131,7 +2152,7 @@ fn not_served_yet(router: Router) -> Router {
 }
 
 /// The Code product's routes' name in the report.
-const CODE_TASK_ROUTER: &str = "ou_ai::code_task::build_code_task_router (the Code product: /api/code-task repositories, tasks, conversations and progress, and asking AI in a repository, replying to, retrying and stopping its tasks; /api/code-fix-run runs and logs; /api/ai-agent-task-pull-request/outcome-stats; /api/ai-readiness/code-fix) on PostgreSQL, telling callers apart with the shared PgAuthResolver";
+const CODE_TASK_ROUTER: &str = "ou_ai::code_task::build_code_task_router (the Code product: /api/code-task repositories, tasks, conversations and progress, and asking AI in a repository, replying to, retrying and stopping its tasks; /api/code-fix-run runs and logs; /api/ai-agent-task-pull-request/outcome-stats; /api/ai-readiness/code-fix; /api/auto-remediation/declared-code-owner, declared-code-change and declared-code-changes, a fix's step asked for in the code that declares it) on PostgreSQL, telling callers apart with the shared PgAuthResolver";
 
 /// Code's connection routes' name in the report.
 const CODE_CONNECTION_ROUTER: &str = "ou_ai::code_connect::build_code_connection_router (Code's GitLab, Forgejo, Gitea and Git connections: /api/code-repository-connection repositories, connect, connect-git, list and token) on PostgreSQL, reaching Git servers through the egress guard, telling callers apart with the shared PgAuthResolver";
@@ -2224,6 +2245,7 @@ fn ai(
     )
     .with_server_products(server_products)
     .with_try_again_counters(context.datastores.atomic_cache())
+    .with_dashboard_url(format!("{}/dashboard", context.config.base_url()))
     .with_task_locks(ou_cache::redis_semaphore::Semaphore::from_backend(
         context.datastores.cache.as_deref(),
     ))
@@ -2238,6 +2260,16 @@ fn ai(
     ));
     if let Some(github_app) = github_app(context.env) {
         code_state = code_state.with_github_app(Arc::new(github_app));
+    }
+    // A pull request asked for from a step of a fix is said on its incident's or alert's feed
+    // and channels, linking to its task, in the name the installation goes by.
+    code_state = code_state
+        .with_workspace_messaging(Arc::new(context.database.workspace_messaging()))
+        .with_dashboard_url(ai_core.dashboard_url.clone());
+    if let Some(module) = context.edition.module() {
+        code_state = code_state.with_product_name(Arc::new(crate::enterprise::EnterpriseBranding(
+            Arc::clone(module),
+        )));
     }
     // What a code-fix run does reaches its open pages as it happens.
     let live = ou_ai::code_fix::live::CodeTaskLive::new(
@@ -2455,6 +2487,13 @@ fn ai(
     // with Code's Try again.
     state_builder =
         state_builder.with_remediation_round_counters(context.datastores.atomic_cache());
+    // A citation's telemetry loaded again for someone who may read only some resources' is read
+    // from those alone, as the analytics routes work them out (#14462).
+    state_builder = state_builder.with_telemetry_read_scopes(Arc::new(
+        ou_analytics_api::read_scope::ReadScopes::new(Arc::new(PgResourceScopeStore::new(
+            context.datastores.postgres.clone(),
+        ))),
+    ));
     let pipeline_state = Arc::new(state_builder);
     let pipeline_wiring = vec![(
         "counts_wrong_agent_keys_together",
@@ -3666,6 +3705,7 @@ pub(crate) fn code_tasks_for_jobs(
     )
     .with_server_products(server_products)
     .with_try_again_counters(composition.datastores.atomic_cache())
+    .with_dashboard_url(format!("{}/dashboard", composition.config.base_url()))
     .with_task_locks(ou_cache::redis_semaphore::Semaphore::from_backend(
         composition.datastores.cache.as_deref(),
     ))
@@ -3793,6 +3833,7 @@ fn runbook(context: &Context<'_>, builder: &mut Builder) {
             context.database.service(),
             context.datastores.clickhouse.clone(),
             context.datastores.cache.clone(),
+            crate::data_observability_desk::watched_table_billing(context.env, context.database),
         ),
     ));
     let wiring = vec![

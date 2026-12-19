@@ -7,6 +7,7 @@ pub mod access_changes;
 pub mod ai_run_privacy;
 pub mod baseline;
 pub mod create_scope;
+pub mod creator_owner;
 pub mod data_check_health;
 pub mod data_store_kinds;
 pub mod disk_full_writes;
@@ -112,7 +113,7 @@ pub use metadata::{
 };
 pub use props::{
     holds_project_wide, DatabaseRequestType, DbError, InteractionProps, PermissionScope, PlanType,
-    UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission, UserType,
+    TakenBy, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission, UserType,
 };
 pub use query::{
     column_expr_sql, compile_branches_where, compile_capped_count, compile_count_by_group,
