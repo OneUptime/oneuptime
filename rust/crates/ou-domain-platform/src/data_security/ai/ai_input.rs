@@ -23,6 +23,9 @@ const SELF_HOSTED_TYPES: [&str; 2] = ["Ollama", "OpenAICompatible"];
 /// `MODEL_SELECT`.
 const MODEL_COLUMNS: [&str; 5] = ["_id", "name", "llmType", "modelName", "projectId"];
 
+/// An LLM provider's row: its id, name, type and model.
+type ProviderRow = (Uuid, Option<String>, Option<String>, Option<String>);
+
 /// Why no example is shown (`DataSecurityAiExampleUnavailableReason`).
 pub mod unavailable {
     /// The project has no open issue to show one for.
@@ -155,7 +158,7 @@ impl AiInput<'_> {
 
     /// The server's own LLM provider (`projectId` none, `isGlobalLlm`), newest first.
     async fn global_provider(&self) -> Result<Option<Map<String, Value>>, DbError> {
-        let row: Option<(Uuid, Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
+        let row: Option<ProviderRow> = sqlx::query_as(
             r#"SELECT "_id", "name", "llmType", "modelName" FROM "LlmProvider"
                WHERE "projectId" IS NULL AND "isGlobalLlm" = true AND "deletedAt" IS NULL
                ORDER BY "createdAt" DESC LIMIT 1"#,
