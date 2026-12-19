@@ -110,7 +110,7 @@ pub fn state_with_providers<C>(
 where
     C: CacheBackend + AtomicCacheBackend + DistributedLock + std::fmt::Debug + 'static,
 {
-    Arc::new(core_state(
+    let state = Arc::new(core_state(
         app,
         env,
         datastores,
@@ -122,7 +122,10 @@ where
         ai_service,
         events,
         token_signing_key,
-    ))
+    ));
+    // OneUptime AI reads a cloud account live through the clouds this state reaches.
+    crate::cloud_live_reads::install(&state, datastores.postgres.clone());
+    state
 }
 
 /// [`state_with_providers`]'s state before it is shared, for a caller that wires one more

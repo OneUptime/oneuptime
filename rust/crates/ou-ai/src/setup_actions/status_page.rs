@@ -9,6 +9,7 @@ use ou_db_pg::{find_table, CreateBy, DbError};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
+use super::cards::{ActionCard, CardFact, FactValue, LinePart};
 use super::monitor_records::{parse_website_address, RecordWords};
 use super::plan_limits::{read_status_page_plan_refusal, status_page_plan_refused};
 use super::reads::{read_as_person, read_setup_records_language, row_id, LIMIT_PER_PROJECT};
@@ -621,6 +622,74 @@ impl SetupAction for PublishStatusPage {
                 "type": "StatusPageView",
                 "params": { "statusPageId": status_page_id.to_string() }
             })),
+            card: Some(status_page_card(
+                &name,
+                status_page_id,
+                public_url.as_deref(),
+                &shown.iter().map(|monitor| monitor.name.as_str()).collect::<Vec<_>>(),
+                &result
+                    .failed
+                    .iter()
+                    .map(|(monitor, _)| monitor.name.as_str())
+                    .collect::<Vec<_>>(),
+            )),
         })
+    }
+}
+
+/// A status page's card (`AI_ACTION_CARD_KINDS.statusPage`, `AI_ACTION_CARD_LINES`,
+/// `AI_ACTION_CARD_FACTS`).
+const STATUS_PAGE_PUBLISHED_TITLE: &str = "Status page published";
+const STATUS_PAGE_KIND: &str = "Status page";
+const STATUS_PAGE_PUBLISHED_LINE: &str = "Published, public at its link";
+const PUBLIC_LINK_FACT: &str = "Public link";
+const SHOWS_FACT: &str = "It shows";
+const NOT_ADDED_FACT: &str = "Not added";
+
+/// The card a status page leaves once it is published (Node's `WidgetBuilder.actionCard` of
+/// `publish_status_page`): that it is public, its link, the monitors it shows, and those it
+/// could not add.
+fn status_page_card(
+    name: &str,
+    status_page_id: Uuid,
+    public_url: Option<&str>,
+    shown: &[&str],
+    not_added: &[&str],
+) -> ActionCard {
+    let mut facts = Vec::new();
+    if let Some(url) = public_url {
+        facts.push(CardFact::text(PUBLIC_LINK_FACT, url));
+    }
+    let names = |monitors: &[&str]| -> Vec<Sentence> {
+        monitors
+            .iter()
+            .map(|monitor| quoted_name(monitor))
+            .collect()
+    };
+    if !shown.is_empty() {
+        facts.push(CardFact {
+            label: SHOWS_FACT,
+            value: FactValue::List(names(shown)),
+        });
+    }
+    if !not_added.is_empty() {
+        facts.push(CardFact {
+            label: NOT_ADDED_FACT,
+            value: FactValue::List(names(not_added)),
+        });
+    }
+    ActionCard {
+        title: STATUS_PAGE_PUBLISHED_TITLE,
+        heading: name.to_string(),
+        kind: STATUS_PAGE_KIND,
+        line: vec![LinePart::Sentence(Sentence::plain(
+            STATUS_PAGE_PUBLISHED_LINE,
+        ))],
+        facts: Some(facts),
+        link: Some(json!({
+            "type": "StatusPageView",
+            "params": { "statusPageId": status_page_id.to_string() }
+        })),
+        test_page: None,
     }
 }

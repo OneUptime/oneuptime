@@ -819,26 +819,8 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
             "/data-observability/checks/apply",
             post(crate::data_observability::check_apply::post_check_apply),
         )
-        .route(
-            "/data-observability/bi-connections/{id}/{action}",
-            refusing_actions(MethodFilter::POST, &DO_BI_CONNECTION_ACTIONS),
-        )
-        .route(
-            "/data-observability/tables/lineage/answer",
-            refusing(MethodFilter::POST, &DO_READ_BY_KEY),
-        )
-        .route(
-            "/data-observability/tables/{action}",
-            refusing_actions(MethodFilter::POST, &DO_TABLE_ACTIONS),
-        )
-        .route(
-            "/data-observability/pipelines/lineage",
-            refusing(MethodFilter::POST, &DO_READ_BY_KEY),
-        )
-        .route(
-            "/data-observability/lineage/{action}",
-            refusing_actions(MethodFilter::POST, &DO_LINEAGE_ACTIONS),
-        )
+        .merge(crate::data_observability::bi::routes::routes())
+        .merge(crate::data_observability::lineage::routes::routes())
         .route(
             "/data-observability/{action}",
             refusing_actions(MethodFilter::POST, &DO_ACTIONS),
@@ -873,9 +855,10 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
             "/data-security-issue-group/{id}/{action}",
             refusing_actions(MethodFilter::POST, &ISSUE_GROUP_ACTIONS),
         )
+        // OneUptime AI's proposals, approved, dismissed or undone by a person.
         .route(
             "/data-security-ai-proposal/{id}/{action}",
-            refusing_actions(MethodFilter::POST, &AI_PROPOSAL_ACTIONS),
+            post(crate::data_security::ai::proposal_routes::proposal_action),
         )
         .route(
             "/data-security-actions/run",
@@ -4144,19 +4127,7 @@ pub(crate) const DO_CONNECT: Unserved = Unserved::thrown(
 static DO_ACTIONS: [(&str, Unserved); 1] = [("watched-tables", DO_READ)];
 
 /// `/data-observability/alerts/:id/:action`.
-static DO_ALERT_ACTIONS: [(&str, Unserved); 2] =
-    [("explanation", DO_READ), ("lineage", DO_READ_BY_KEY)];
-
-/// `/data-observability/bi-connections/:id/:action`.
-static DO_BI_CONNECTION_ACTIONS: [(&str, Unserved); 2] =
-    [("sync", DO_CONNECT), ("refresh-alert", DO_OPERATE)];
-
-/// `/data-observability/tables/:action`.
-static DO_TABLE_ACTIONS: [(&str, Unserved); 1] = [("lineage", DO_READ_BY_KEY)];
-
-/// `/data-observability/lineage/:action`.
-static DO_LINEAGE_ACTIONS: [(&str, Unserved); 2] =
-    [("map", DO_READ_BY_KEY), ("expand", DO_READ_BY_KEY)];
+static DO_ALERT_ACTIONS: [(&str, Unserved); 1] = [("explanation", DO_READ)];
 
 // ---- Data Security ----------------------------------------------------------
 
@@ -4277,7 +4248,7 @@ pub(crate) const DS_SIMILAR: Unserved = data_security_route!(
 );
 
 /// `AI_PROPOSAL_PERMISSIONS`.
-const DS_AI_PROPOSAL: Unserved = data_security_route!(
+pub(crate) const DS_AI_PROPOSAL: Unserved = data_security_route!(
     "ProjectOwner",
     "ProjectAdmin",
     "SecurityAdmin",
@@ -4412,13 +4383,6 @@ static ISSUE_GROUP_ACTIONS: [(&str, Unserved); 2] = [
             DATA_SECURITY_NOT_SERVED,
         ),
     ),
-];
-
-/// `/data-security-ai-proposal/:id/:action`.
-static AI_PROPOSAL_ACTIONS: [(&str, Unserved); 3] = [
-    ("approve", DS_AI_PROPOSAL),
-    ("dismiss", DS_AI_PROPOSAL),
-    ("undo", DS_AI_PROPOSAL),
 ];
 
 /// `EXPOSURE_ASSESSMENT_READ_PERMISSIONS`: `/security-case/:id/exposure-assessment`.
