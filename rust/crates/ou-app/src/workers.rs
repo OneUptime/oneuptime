@@ -35,6 +35,7 @@ use ou_ai::code_fix::github_deliveries::GitHubDeliveries;
 use ou_ai::code_fix::github_run_outcome_sweep::{self, GitHubRunOutcomeSweep};
 use ou_ai::code_fix::pull_request_opener::CodeHosts;
 use ou_ai::code_fix::pull_request_sync::{PullRequestSync, SYNC_PULL_REQUEST_STATES_JOB_NAME};
+use ou_ai::llm_connections::chat_import::{ChatSpanImporter, OtlpChatImporter};
 use ou_ai::llm_connections::read::{LLM_CONNECTION_PULL_DUE_JOB, LLM_CONNECTION_PULL_JOB};
 use ou_ai::{execute_queued_ai_run, ProjectLlm, QueuedRunServices};
 use ou_base_api::{AuthResolver, PgAuthResolver};
@@ -492,13 +493,33 @@ pub async fn start_with_auth(
     for warning in &egress_warnings {
         tracing::warn!(key = %warning.key, "{}", warning.message);
     }
-    // The projects' AI provider accounts are read through the same guard (#14466).
+    // The projects' AI provider accounts are read through the same guard (#14466), and the
+    // company AI tools' conversations kept through the trace ingest: this process's own where
+    // it runs Telemetry, else one of the reads' own, so the project's scrub rules always apply.
+    let chat_importer: Option<Arc<dyn ChatSpanImporter>> = match composition.otlp_service() {
+        Some(otlp) => Some(Arc::new(OtlpChatImporter::shared(otlp))),
+        None => {
+            match crate::ingest::build_chat_import_otlp_service(composition, &runbook_signing_key) {
+                Ok(otlp) => Some(Arc::new(OtlpChatImporter::draining(
+                    otlp,
+                    composition.datastores.clickhouse.clone(),
+                ))),
+                Err(error) => {
+                    tracing::warn!(
+                    "AI connections: company AI tools' conversations cannot be imported here: {error}"
+                );
+                    None
+                }
+            }
+        }
+    };
     let llm_reads: Arc<dyn DomainJobExecutor> = Arc::new(LlmConnectionReadsExecutor {
         pool: pool.clone(),
         service: composition.database.service(),
         clickhouse: composition.datastores.clickhouse.clone(),
         valkey: composition.datastores.cache.clone(),
         transport: ou_ai::llm_connections::guarded_transport(block_private, &env.app_version()),
+        chat_importer,
         telemetry_ingestion_disabled: crate::ingest::telemetry_ingestion_disabled(env),
     });
     executors.register_job(LLM_CONNECTION_PULL_DUE_JOB, Arc::clone(&llm_reads));
@@ -1294,6 +1315,8 @@ pub struct LlmConnectionReadsExecutor {
     pub valkey: Option<Arc<ou_cache::ValkeyCacheBackend>>,
     /// What providers are asked through: the egress guard.
     pub transport: Arc<dyn ou_ai::llm_connections::ConnectorTransport>,
+    /// Where company AI tools' conversations are kept: the trace ingest.
+    pub chat_importer: Option<Arc<dyn ChatSpanImporter>>,
     /// Whether the installation turned telemetry ingestion off.
     pub telemetry_ingestion_disabled: bool,
 }
@@ -1305,6 +1328,7 @@ impl std::fmt::Debug for LlmConnectionReadsExecutor {
                 "telemetry_ingestion_disabled",
                 &self.telemetry_ingestion_disabled,
             )
+            .field("imports_chats", &self.chat_importer.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -1345,6 +1369,7 @@ impl DomainJobExecutor for LlmConnectionReadsExecutor {
             clickhouse: Some(&self.clickhouse),
             valkey: self.valkey.as_deref(),
             transport: self.transport.as_ref(),
+            chat_importer: self.chat_importer.as_deref(),
             telemetry_ingestion_disabled: self.telemetry_ingestion_disabled,
         };
         let outcome =

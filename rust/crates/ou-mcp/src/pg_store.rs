@@ -52,6 +52,7 @@ use crate::catalog::{
 };
 use crate::closed_loop_tools::ClosedLoopTools;
 use crate::consent::ProjectDirectory;
+use crate::data_table_tools::run_data_table_tool;
 use crate::docs_tools::{run_docs_tool, McpDocsReader};
 use crate::oauth::{
     ClientAuthMethod, LiveAccessChecker, LiveUserAccess, McpOAuthScope, McpOAuthStore,
@@ -733,6 +734,14 @@ impl McpToolBackend for PgMcpBackend {
             return result.map_err(|failure| failure.message);
         }
 
+        // Whether a watched table is fresh, from Data Observability's route, as the caller
+        // (WorkflowTools' get_data_table_freshness).
+        if let Some(result) =
+            run_data_table_tool(self.api_client.as_deref(), ctx, &tool.name, arguments).await
+        {
+            return result.map_err(|failure| failure.message);
+        }
+
         // Logs, metrics, spans and the other telemetry, from the model's analytics route, as the
         // caller (#14465).
         if let Some(result) =
@@ -986,6 +995,12 @@ impl McpToolBackend for PgMcpBackend {
         // Setup Health reads its route too, and a refusal keeps the route's status code and answer.
         if let Some(result) =
             run_setup_health_tool(self.api_client.as_deref(), ctx, &tool.name, arguments).await
+        {
+            return result;
+        }
+        // So does a table's freshness.
+        if let Some(result) =
+            run_data_table_tool(self.api_client.as_deref(), ctx, &tool.name, arguments).await
         {
             return result;
         }

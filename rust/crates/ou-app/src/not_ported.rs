@@ -220,13 +220,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Fix with AI on a finding of Metrics is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/telemetry-ai/fix",
-        ],
-        issue: 15135,
-    },
-    NotPortedRoute {
         answer: "Importing values into a watchlist is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-watchlist/import",

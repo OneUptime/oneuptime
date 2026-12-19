@@ -96,6 +96,8 @@ pub struct ValkeyInfo {
     /// `aof_last_write_status` and `aof_last_bgrewrite_status`.
     pub aof_last_write: String,
     pub aof_last_rewrite: String,
+    /// `valkey_version`, the release it runs: none from a Redis in its place.
+    pub valkey_version: Option<String>,
 }
 
 impl ValkeyInfo {
@@ -120,6 +122,7 @@ impl ValkeyInfo {
             is_aof_enabled: fields.get("aof_enabled").map(|value| *value == "1"),
             aof_last_write: text("aof_last_write_status"),
             aof_last_rewrite: text("aof_last_bgrewrite_status"),
+            valkey_version: crate::datastore_versions::valkey_version_of(info),
         }
     }
 }
