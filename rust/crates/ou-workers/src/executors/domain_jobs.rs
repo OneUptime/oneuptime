@@ -462,27 +462,9 @@ pub async fn run_data_observability_job(
             .map_err(failed)?;
             Ok(res.rows_affected())
         }
-        "DataObservability:SyncBiDashboards" => {
-            let res = sqlx::query(
-                r#"UPDATE "DataBiConnection"
-                   SET "lastSyncedAt" = $1, "updatedAt" = $1
-                   WHERE "_id" IN (
-                       SELECT "_id" FROM "DataBiConnection"
-                       WHERE "deletedAt" IS NULL
-                         AND "isEnabled" = TRUE
-                         AND ("lastSyncedAt" IS NULL OR "lastSyncedAt" < $2)
-                       ORDER BY "_id" ASC
-                       LIMIT $3
-                   )"#,
-            )
-            .bind(now)
-            .bind(now - ChronoDuration::hours(1))
-            .bind(BATCH_LIMIT)
-            .execute(&deps.pool)
-            .await
-            .map_err(failed)?;
-            Ok(res.rows_affected())
-        }
+        // Read by `ou-domain-platform` (`data_observability::bi::sync`), which reads each tool
+        // itself: here, where nothing reads them, no tool is marked read.
+        "DataObservability:SyncBiDashboards" => Ok(0),
         "DataObservability:DiscoverTableUsageForProjects" => {
             let projects: Vec<Uuid> = sqlx::query_scalar(
                 r#"SELECT DISTINCT "projectId"

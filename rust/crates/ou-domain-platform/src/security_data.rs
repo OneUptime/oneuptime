@@ -819,10 +819,7 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
             "/data-observability/checks/apply",
             post(crate::data_observability::check_apply::post_check_apply),
         )
-        .route(
-            "/data-observability/bi-connections/{id}/{action}",
-            refusing_actions(MethodFilter::POST, &DO_BI_CONNECTION_ACTIONS),
-        )
+        .merge(crate::data_observability::bi::routes::routes())
         .merge(crate::data_observability::lineage::routes::routes())
         .route(
             "/data-observability/{action}",
@@ -4130,10 +4127,6 @@ static DO_ACTIONS: [(&str, Unserved); 1] = [("watched-tables", DO_READ)];
 
 /// `/data-observability/alerts/:id/:action`.
 static DO_ALERT_ACTIONS: [(&str, Unserved); 1] = [("explanation", DO_READ)];
-
-/// `/data-observability/bi-connections/:id/:action`.
-static DO_BI_CONNECTION_ACTIONS: [(&str, Unserved); 2] =
-    [("sync", DO_CONNECT), ("refresh-alert", DO_OPERATE)];
 
 // ---- Data Security ----------------------------------------------------------
 

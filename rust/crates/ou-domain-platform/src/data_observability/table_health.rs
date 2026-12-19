@@ -324,10 +324,59 @@ pub fn connection_secrets(connection_string: &str) -> Vec<String> {
             add(unquoted.to_string());
         }
     }
-    secrets.retain(|secret| secret.chars().count() >= 3);
+    // A JSON connection (Snowflake, BigQuery, Databricks) or a BI tool's credentials: each value
+    // of a key that names a secret.
+    if ou_database_agent::js::js_trim(connection_string).starts_with('{') {
+        if let Ok(value) = serde_json::from_str::<Value>(connection_string) {
+            add_json_secrets(&value, &mut add, 0);
+        }
+    }
+    secrets.retain(|secret| secret.encode_utf16().count() >= 3);
     // Longest first, the order kept among equals.
     secrets.sort_by_key(|secret| std::cmp::Reverse(secret.encode_utf16().count()));
     secrets
+}
+
+/// `SECRET_KEY`: a key whose value is a credential - a password, a token, a key, a secret
+/// (`/pass|pwd|secret|token|key|credential/i`).
+fn is_secret_key(key: &str) -> bool {
+    let key = key.to_ascii_lowercase();
+    ["pass", "pwd", "secret", "token", "key", "credential"]
+        .iter()
+        .any(|word| key.contains(word))
+}
+
+/// `addJsonSecrets`: each string whose key names a credential, as written and as JSON writes it
+/// inside its quotes, at most four objects deep.
+fn add_json_secrets(value: &Value, add: &mut dyn FnMut(String), depth: usize) {
+    if depth > 3 {
+        return;
+    }
+    let entries: Vec<(String, &Value)> = match value {
+        Value::Object(fields) => fields
+            .iter()
+            .map(|(key, item)| (key.clone(), item))
+            .collect(),
+        Value::Array(items) => items
+            .iter()
+            .enumerate()
+            .map(|(at, item)| (at.to_string(), item))
+            .collect(),
+        _ => return,
+    };
+    for (key, item) in entries {
+        match item {
+            Value::String(text) if is_secret_key(&key) => {
+                add(text.clone());
+                let quoted = serde_json::to_string(text).unwrap_or_default();
+                if let Some(inside) = quoted.strip_prefix('"').and_then(|q| q.strip_suffix('"')) {
+                    add(inside.to_string());
+                }
+            }
+            Value::Object(_) | Value::Array(_) => add_json_secrets(item, add, depth + 1),
+            _ => {}
+        }
+    }
 }
 
 fn percent_decode(text: &str) -> Option<String> {
@@ -790,6 +839,14 @@ mod tests {
             sanitize_error_message("password authentication failed for s3cr>t\nmore", &secrets),
             "password authentication failed for ****"
         );
+        let json = connection_secrets(
+            r#"{"account": "acme", "auth": {"privateKey": "-----BEGIN\nKEY", "user": "reader"}, "clientSecret": "s3cr3t"}"#,
+        );
+        assert!(json.contains(&"-----BEGIN\nKEY".to_string()));
+        assert!(json.contains(&r"-----BEGIN\nKEY".to_string()));
+        assert!(json.contains(&"s3cr3t".to_string()));
+        assert!(!json.contains(&"reader".to_string()));
+        assert!(!json.contains(&"acme".to_string()));
         let ado = connection_secrets("Server=x;User Id=a;Password='p@ss;word'");
         assert!(ado.iter().any(|s| s == "'p@ss"), "{ado:?}");
     }
