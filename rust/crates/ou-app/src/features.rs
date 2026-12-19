@@ -971,6 +971,19 @@ async fn drain_handles(
         }
     }
 
+    // What the drop filters discarded since the last write (`flushDroppedCounts`).
+    if let Some(recorder) = ou_telemetry::drop_filter_drops::installed() {
+        let remaining = shutdown_budget.remaining();
+        if tokio::time::timeout(remaining, recorder.flush_all())
+            .await
+            .is_err()
+        {
+            tracing::warn!(
+                "graceful shutdown: the drop filters' counts of what they dropped were not written within budget"
+            );
+        }
+    }
+
     report
 }
 
