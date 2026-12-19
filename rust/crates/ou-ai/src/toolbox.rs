@@ -7,6 +7,7 @@ use crate::agent_command::{self, AgentKind};
 use crate::agentic::{ObservabilityToolExecutor, ToolExecutionOutcome};
 use crate::command_switches;
 use crate::llm::LLMToolDefinition;
+use crate::telemetry_read_scope::TelemetryScope;
 use async_trait::async_trait;
 use bytes::Bytes;
 use chrono::{Duration as ChronoDuration, Utc};
@@ -15,7 +16,7 @@ use ou_http_kit::{send_pinned_request_direct, AllowlistEntry, RetryConfig, SsrfP
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -1211,6 +1212,16 @@ async fn assert_project_ai_enabled_and_quota(
     project_id: Uuid,
     ai_run_id: Option<Uuid>,
 ) -> Result<(), String> {
+    assert_project_ai_enabled_and_quota_counting(pool, project_id, ai_run_id, 0).await
+}
+
+/// The same, with `also` commands of the run that left no job (its live cloud reads).
+async fn assert_project_ai_enabled_and_quota_counting(
+    pool: &PgPool,
+    project_id: Uuid,
+    ai_run_id: Option<Uuid>,
+    also: i64,
+) -> Result<(), String> {
     let enabled: Option<bool> = sqlx::query_scalar(
         r#"SELECT COALESCE("enableAi", TRUE) FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
     )
@@ -1229,7 +1240,7 @@ async fn assert_project_ai_enabled_and_quota(
         .fetch_one(pool)
         .await
         .map_err(|e| format!("failed to check AI command quota: {e}"))?;
-        if count >= 25 {
+        if count + also >= 25 {
             return Err("AI run command quota exceeded (max 25 commands per run).".to_string());
         }
     }
@@ -1666,7 +1677,19 @@ pub struct PgClickHouseToolExecutor {
     timeout: Duration,
     /// What the tools that set things up create records with.
     writer: Option<ToolRecordWriter>,
+    /// The resources whose telemetry the person the tools run for may read, by telemetry
+    /// table; none for a run that reads the whole project's.
+    telemetry_scopes: Option<BTreeMap<String, TelemetryScope>>,
+    /// What reads a cloud account live, when not the one the server installed.
+    cloud_live_reader: Option<Arc<dyn crate::cloud_live_read::CloudLiveReader>>,
+    /// The live reads this run made: commands of its own, counted against its quota.
+    live_reads: Arc<std::sync::atomic::AtomicI64>,
 }
+
+/// Why a telemetry query held to someone's resources is not run: it reads a table whose scope
+/// was not worked out, or is not of the shape the scope is written into.
+pub const TELEMETRY_NOT_HELD_MESSAGE: &str =
+    "This telemetry could not be read only from the resources you may read, so nothing was read.";
 
 impl PgClickHouseToolExecutor {
     /// Creates a live executor backed by PostgreSQL and an optional ClickHouse query client.
@@ -1681,7 +1704,59 @@ impl PgClickHouseToolExecutor {
             caller,
             timeout: TOOL_EXECUTION_TIMEOUT,
             writer: None,
+            telemetry_scopes: None,
+            cloud_live_reader: None,
+            live_reads: Arc::default(),
         }
+    }
+
+    /// Reads telemetry only from the resources `scopes` lets the person the tools run for read,
+    /// table by table (Node's `ToolArgs.scopeServiceIds`): a query of a table `scopes` does not
+    /// name is not run.
+    #[must_use]
+    pub fn with_telemetry_scopes(mut self, scopes: BTreeMap<String, TelemetryScope>) -> Self {
+        self.telemetry_scopes = Some(scopes);
+        self
+    }
+
+    /// `sql`, held to the resources whose telemetry the tools may read: its table's scope goes
+    /// beside its project's condition, the one place every telemetry query names its project.
+    /// A query whose table has no scope, or that is not of that shape, is refused.
+    fn scoped_ch_sql(&self, sql: &str) -> Result<String, String> {
+        let Some(scopes) = &self.telemetry_scopes else {
+            return Ok(sql.to_string());
+        };
+        let not_held = || TELEMETRY_NOT_HELD_MESSAGE.to_string();
+        let mut tables = sql.match_indices(" FROM ").map(|(at, from)| {
+            sql[at + from.len()..]
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect::<String>()
+        });
+        let (Some(table), None) = (tables.next(), tables.next()) else {
+            return Err(not_held());
+        };
+        let scope = scopes.get(&table).ok_or_else(not_held)?;
+        if scope.is_project_wide() {
+            return Ok(sql.to_string());
+        }
+        let project = format!("projectId = '{}'", self.caller.project_id);
+        if sql.matches(project.as_str()).count() != 1 {
+            return Err(not_held());
+        }
+        let mut held = vec![project.clone()];
+        held.extend(scope.conditions());
+        Ok(sql.replacen(project.as_str(), &held.join(" AND "), 1))
+    }
+
+    /// Reads cloud accounts live through `reader` rather than the server's.
+    #[must_use]
+    pub fn with_cloud_live_reader(
+        mut self,
+        reader: Arc<dyn crate::cloud_live_read::CloudLiveReader>,
+    ) -> Self {
+        self.cloud_live_reader = Some(reader);
+        self
     }
 
     /// Creates the records the setup tools make through the app's `service`, as `props`, so
@@ -2146,7 +2221,7 @@ impl PgClickHouseToolExecutor {
             .await?;
         let limit = arg_limit(args, 50, 200);
         let states = sqlx::query(
-            r#"SELECT t."createdAt", s."name" AS "stateName", t."rootCause"
+            r#"SELECT t."_id", t."createdAt", s."name" AS "stateName", t."rootCause"
                FROM "IncidentStateTimeline" t
                LEFT JOIN "IncidentState" s ON s."_id" = t."incidentStateId"
                WHERE t."projectId" = $1 AND t."incidentId" = $2 AND t."deletedAt" IS NULL
@@ -2161,7 +2236,7 @@ impl PgClickHouseToolExecutor {
         .map_err(|e| format!("get_incident_timeline states failed: {e}"))?;
 
         let feeds = sqlx::query(
-            r#"SELECT "createdAt", "incidentFeedEventType", "feedInfoInMarkdown"
+            r#"SELECT "_id", "createdAt", "incidentFeedEventType", "feedInfoInMarkdown"
                FROM "IncidentFeed"
                WHERE "projectId" = $1 AND "incidentId" = $2 AND "deletedAt" IS NULL
                ORDER BY "createdAt" ASC
@@ -2178,6 +2253,7 @@ impl PgClickHouseToolExecutor {
         for r in &states {
             events.push(json!({
                 "kind": "stateChange",
+                "id": r.try_get::<Uuid, _>("_id").map(|u| u.to_string()).unwrap_or_default(),
                 "at": r.try_get::<chrono::DateTime<Utc>, _>("createdAt").ok().map(|t| t.to_rfc3339()),
                 "state": r.try_get::<Option<String>, _>("stateName").ok().flatten(),
                 "rootCause": r.try_get::<Option<String>, _>("rootCause").ok().flatten(),
@@ -2186,6 +2262,7 @@ impl PgClickHouseToolExecutor {
         for r in &feeds {
             events.push(json!({
                 "kind": "feed",
+                "id": r.try_get::<Uuid, _>("_id").map(|u| u.to_string()).unwrap_or_default(),
                 "at": r.try_get::<chrono::DateTime<Utc>, _>("createdAt").ok().map(|t| t.to_rfc3339()),
                 "eventType": r.try_get::<Option<String>, _>("incidentFeedEventType").ok().flatten(),
                 "markdown": r.try_get::<Option<String>, _>("feedInfoInMarkdown").ok().flatten(),
@@ -2262,7 +2339,7 @@ impl PgClickHouseToolExecutor {
             .await?;
         let limit = arg_limit(args, 50, 200);
         let states = sqlx::query(
-            r#"SELECT t."createdAt", s."name" AS "stateName", t."rootCause"
+            r#"SELECT t."_id", t."createdAt", s."name" AS "stateName", t."rootCause"
                FROM "AlertStateTimeline" t
                LEFT JOIN "AlertState" s ON s."_id" = t."alertStateId"
                WHERE t."projectId" = $1 AND t."alertId" = $2 AND t."deletedAt" IS NULL
@@ -2277,7 +2354,7 @@ impl PgClickHouseToolExecutor {
         .map_err(|e| format!("get_alert_timeline states failed: {e}"))?;
 
         let feeds = sqlx::query(
-            r#"SELECT "createdAt", "alertFeedEventType", "feedInfoInMarkdown"
+            r#"SELECT "_id", "createdAt", "alertFeedEventType", "feedInfoInMarkdown"
                FROM "AlertFeed"
                WHERE "projectId" = $1 AND "alertId" = $2 AND "deletedAt" IS NULL
                ORDER BY "createdAt" ASC
@@ -2294,6 +2371,7 @@ impl PgClickHouseToolExecutor {
         for r in &states {
             events.push(json!({
                 "kind": "stateChange",
+                "id": r.try_get::<Uuid, _>("_id").map(|u| u.to_string()).unwrap_or_default(),
                 "at": r.try_get::<chrono::DateTime<Utc>, _>("createdAt").ok().map(|t| t.to_rfc3339()),
                 "state": r.try_get::<Option<String>, _>("stateName").ok().flatten(),
                 "rootCause": r.try_get::<Option<String>, _>("rootCause").ok().flatten(),
@@ -2302,6 +2380,7 @@ impl PgClickHouseToolExecutor {
         for r in &feeds {
             events.push(json!({
                 "kind": "feed",
+                "id": r.try_get::<Uuid, _>("_id").map(|u| u.to_string()).unwrap_or_default(),
                 "at": r.try_get::<chrono::DateTime<Utc>, _>("createdAt").ok().map(|t| t.to_rfc3339()),
                 "eventType": r.try_get::<Option<String>, _>("alertFeedEventType").ok().flatten(),
                 "markdown": r.try_get::<Option<String>, _>("feedInfoInMarkdown").ok().flatten(),
@@ -2676,8 +2755,8 @@ impl PgClickHouseToolExecutor {
         .fetch_all(&self.pool)
         .await
         .map_err(|e| format!("who_is_told failed: {e}"))?;
-        let monitor_name: Option<String> = sqlx::query_scalar(
-            r#"SELECT "name" FROM "Monitor"
+        let monitor: Option<(Uuid, Option<String>)> = sqlx::query_as(
+            r#"SELECT "_id", "name" FROM "Monitor"
                WHERE "projectId" = $1 AND "deletedAt" IS NULL
                  AND (($2::uuid IS NOT NULL AND "_id" = $2) OR "name" ILIKE $3)
                LIMIT 1"#,
@@ -2699,9 +2778,12 @@ impl PgClickHouseToolExecutor {
             })
             .collect();
         let n = list.len();
+        let (monitor_id, monitor_name) =
+            monitor.map_or((None, None), |(id, name)| (Some(id), name));
         Ok(json_outcome(
             json!({
                 "monitor": monitor_name.unwrap_or_else(|| monitor_ref.to_string()),
+                "monitorId": monitor_id.map(|id| id.to_string()),
                 "onCallPolicies": list,
                 "count": n,
             }),
@@ -2731,24 +2813,7 @@ impl PgClickHouseToolExecutor {
         .fetch_one(&self.pool)
         .await
         .unwrap_or(0);
-        let mut findings = Vec::new();
-        if monitors == 0 {
-            findings.push(json!({"id": "no-monitors", "message": "No monitors configured yet."}));
-        }
-        if policies == 0 {
-            findings.push(
-                json!({"id": "no-on-call", "message": "No on-call duty policies configured yet."}),
-            );
-        }
-        Ok(json_outcome(
-            json!({
-                "monitors": monitors,
-                "onCallPolicies": policies,
-                "statusPages": status_pages,
-                "findings": findings,
-            }),
-            findings.len(),
-        ))
+        Ok(setup_health_answer(monitors, policies, status_pages))
     }
 
     async fn tool_data_observability(
@@ -2993,7 +3058,8 @@ impl PgClickHouseToolExecutor {
                     .to_string(),
             );
         };
-        ch.query_json_rows(sql).await
+        let sql = self.scoped_ch_sql(sql)?;
+        ch.query_json_rows(&sql).await
     }
 
     async fn tool_ch_search_logs(&self, args: &Value) -> Result<ToolExecutionOutcome, String> {
@@ -3167,7 +3233,7 @@ impl PgClickHouseToolExecutor {
             }
         }
         let status_rows = sqlx::query(
-            r#"SELECT m."name" AS "monitorName", ms."name" AS "statusName", t."startsAt"
+            r#"SELECT t."monitorId", m."name" AS "monitorName", ms."name" AS "statusName", t."startsAt"
                FROM "MonitorStatusTimeline" t
                INNER JOIN "Monitor" m ON m."_id" = t."monitorId"
                LEFT JOIN "MonitorStatus" ms ON ms."_id" = t."monitorStatusId"
@@ -3184,6 +3250,7 @@ impl PgClickHouseToolExecutor {
             .iter()
             .map(|r| {
                 json!({
+                    "monitorId": r.try_get::<Uuid, _>("monitorId").map(|u| u.to_string()).unwrap_or_default(),
                     "monitor": r.try_get::<Option<String>, _>("monitorName").ok().flatten(),
                     "status": r.try_get::<Option<String>, _>("statusName").ok().flatten(),
                     "startsAt": r.try_get::<Option<chrono::DateTime<Utc>>, _>("startsAt").ok().flatten().map(|t| t.to_rfc3339()),
@@ -3472,6 +3539,14 @@ impl PgClickHouseToolExecutor {
             return Err("command is required.".to_string());
         };
         let resource_type = arg_str(args, "resourceType").unwrap_or("").to_string();
+        // A cloud account's reads run here, on the server, through its read-only connection.
+        if let Some(cloud) =
+            ou_resource_policy::AiResourceType::parse(&resource_type).filter(|kind| kind.is_cloud())
+        {
+            if crate::cloud_live_read::is_cloud_server_read(cloud, command) {
+                return self.tool_cloud_live_read(cloud, resource_id, command).await;
+            }
+        }
         let enqueued = enqueue_resource_command_job(
             &self.pool,
             EnqueueResourceCommandJobRequest {
@@ -3489,6 +3564,91 @@ impl PgClickHouseToolExecutor {
         )
         .await?;
         agent_command::finished(&self.pool, &enqueued, AgentKind::Resource, command).await
+    }
+
+    /// One live read of a cloud account, run on the server through its read-only connection
+    /// (Node's `runCloudLiveRead`): counted against the run's quota like any command, its answer
+    /// framed as the cloud's data.
+    async fn tool_cloud_live_read(
+        &self,
+        resource_type: ou_resource_policy::AiResourceType,
+        cloud_account_id: Uuid,
+        command: &str,
+    ) -> Result<ToolExecutionOutcome, String> {
+        let project_id = self.caller.project_id;
+        let live_reads = self.live_reads.load(std::sync::atomic::Ordering::SeqCst);
+        assert_project_ai_enabled_and_quota_counting(
+            &self.pool,
+            project_id,
+            self.caller.ai_run_id,
+            live_reads,
+        )
+        .await?;
+        let switch = command_switches::needed(
+            &self.pool,
+            project_id,
+            "AiInvestigation",
+            self.caller.ai_run_id,
+        )
+        .await?;
+        command_switches::check_resource(
+            &self.pool,
+            project_id,
+            resource_type.info().wire_name,
+            cloud_account_id,
+            switch,
+        )
+        .await?;
+        let name: Option<String> = sqlx::query_scalar(
+            r#"SELECT "name" FROM "CloudAccount" WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(cloud_account_id)
+        .bind(project_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| format!("failed to read the cloud account: {e}"))?
+        .flatten();
+        let label = format!(
+            "{} \"{}\"",
+            resource_type.info().sentence_name,
+            name.unwrap_or_else(|| cloud_account_id.to_string())
+        );
+        let Some(reader) = self
+            .cloud_live_reader
+            .clone()
+            .or_else(crate::cloud_live_read::installed_cloud_live_reader)
+        else {
+            return Err(crate::cloud_live_read::live_read_failure(
+                &label,
+                Some("this server does not read cloud accounts live"),
+            ));
+        };
+        self.live_reads
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let outcome = reader
+            .read(crate::cloud_live_read::CloudLiveReadRequest {
+                project_id,
+                resource_type,
+                cloud_account_id,
+                command: command.to_string(),
+            })
+            .await;
+        if !outcome.ok {
+            return Err(crate::cloud_live_read::live_read_failure(
+                &label,
+                outcome.error_message.as_deref(),
+            ));
+        }
+        Ok(ToolExecutionOutcome {
+            success: true,
+            text: crate::cloud_live_read::live_read_text(
+                &label,
+                &outcome.display_command,
+                &outcome.output,
+            ),
+            row_count: Some(1),
+            error_message: None,
+        })
     }
 
     async fn tool_roll_back_change(&self, args: &Value) -> Result<ToolExecutionOutcome, String> {
@@ -3883,6 +4043,8 @@ impl PgClickHouseToolExecutor {
             products: None,
             public_origin: None,
             plan_limits: crate::setup_actions::plan_limits::PlanLimits::default(),
+            // An MCP client's agent draws no card: what a card offers is said in words.
+            is_outside_chat: true,
         })
     }
 
@@ -3984,6 +4146,34 @@ impl ObservabilityToolExecutor for PgClickHouseToolExecutor {
             )),
         }
     }
+}
+
+/// What `get_setup_health` answers for a project with `monitors` monitors, `policies` on-call
+/// policies and `status_pages` status pages.
+pub(crate) fn setup_health_answer(
+    monitors: i64,
+    policies: i64,
+    status_pages: i64,
+) -> ToolExecutionOutcome {
+    let mut findings = Vec::new();
+    if monitors == 0 {
+        findings.push(json!({"id": "no-monitors", "message": "No monitors configured yet."}));
+    }
+    if policies == 0 {
+        findings.push(
+            json!({"id": "no-on-call", "message": "No on-call duty policies configured yet."}),
+        );
+    }
+    let n = findings.len();
+    json_outcome(
+        json!({
+            "monitors": monitors,
+            "onCallPolicies": policies,
+            "statusPages": status_pages,
+            "findings": findings,
+        }),
+        n,
+    )
 }
 
 fn json_outcome(val: Value, row_count: usize) -> ToolExecutionOutcome {

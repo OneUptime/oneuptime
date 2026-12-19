@@ -138,10 +138,7 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         answer: "Data Observability is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/data-observability/alerts/:id/explanation",
-            "POST /api/data-observability/bi-connections/:id/refresh-alert",
-            "POST /api/data-observability/bi-connections/:id/sync",
             "POST /api/data-observability/checks/suggest",
-            "POST /api/data-observability/watched-tables",
         ],
         issue: 14516,
     },
@@ -177,12 +174,8 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/data-store/:id/impact-assessment/edit",
             "POST /api/data-store/:id/respond",
             "POST /api/data-store/:id/response-actions",
-            "POST /api/security-case/:caseId/exposure-assessment",
-            "POST /api/security-case/:caseId/exposure-assessment/assess",
             "POST /api/security-case/:caseId/exposure-assessment/draft",
             "POST /api/security-case/:caseId/exposure-assessment/edit",
-            "POST /api/security-case/:caseId/exposure-assessment/held-for",
-            "POST /api/security-case/:caseId/exposure-assessment/people",
             "POST /api/security-case/:caseId/exposure-assessment/read-logs",
         ],
         issue: 14516,
@@ -223,13 +216,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Loading evidence again for someone who may read only part of it is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/ai-investigation/evidence",
-        ],
-        issue: 14462,
-    },
-    NotPortedRoute {
         answer: "Opening a revert pull request for a deploy regression is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/ai-insight/deploy-regression-revert",
@@ -262,13 +248,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         answer: "Reading automatic response policies is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-automatic-response-policy/overview",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
-        answer: "Reading how far an erasure has got is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-user-erasure-request/progress",
         ],
         issue: 14511,
     },
@@ -331,14 +310,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        // The Enterprise Edition's Open in OneUptime: nobody is signed in.
-        answer: "Signing in from Vercel is not served by this OneUptime server yet.",
-        routes: &[
-            "GET /identity/vercel/sso",
-        ],
-        issue: 15042,
-    },
-    NotPortedRoute {
         answer: "Triaging a security case with OneUptime AI is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-case/:caseId/ai-triage/start",
@@ -372,13 +343,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Said in the alert's feed and channels that a video call started, with its Join button and who or which rule started it.",
     },
     NotPortedHook {
-        table: "CephCluster",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 15134,
-        missing: "Refused an AI allowlist entry its AI agent never runs as a change.",
-    },
-    NotPortedHook {
         table: "DataSecurityIssuePullRequest",
         when: &[When::Create],
         gap: Gap::Partial,
@@ -386,60 +350,11 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Started following a linked fix at once: took a telemetry leak's baseline, set a pull request merged already waiting for the deploy that ships it and checked it, and said on the issue's timeline that OneUptime follows it to production.",
     },
     NotPortedHook {
-        table: "DatabaseServer",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 15134,
-        missing: "Refused an AI allowlist entry its AI agent never runs as a change.",
-    },
-    NotPortedHook {
-        table: "DockerHost",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 15134,
-        missing: "Refused an AI allowlist entry its AI agent never runs as a change.",
-    },
-    NotPortedHook {
-        table: "DockerSwarmCluster",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 15134,
-        missing: "Refused an AI allowlist entry its AI agent never runs as a change.",
-    },
-    NotPortedHook {
-        table: "Host",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 15134,
-        missing: "Refused an AI allowlist entry its AI agent never runs as a change.",
-    },
-    NotPortedHook {
         table: "IncidentVideoCall",
         when: &[When::Create, When::Delete],
         gap: Gap::Partial,
         issue: 14887,
         missing: "Said in the incident's feed and channels that a video call started, with its Join button and who or which rule started it, and took back what was posted of a deleted call.",
-    },
-    NotPortedHook {
-        table: "OpenStackCloud",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 15134,
-        missing: "Refused an AI allowlist entry its AI agent never runs as a change.",
-    },
-    NotPortedHook {
-        table: "PodmanHost",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 15134,
-        missing: "Refused an AI allowlist entry its AI agent never runs as a change.",
-    },
-    NotPortedHook {
-        table: "ProxmoxCluster",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 15134,
-        missing: "Refused an AI allowlist entry its AI agent never runs as a change.",
     },
     NotPortedHook {
         table: "SecurityBlock",
@@ -461,20 +376,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::Partial,
         issue: 14524,
         missing: "Matched a pull request that was merged already when it was linked to the deploy that shipped it, and said on the case's timeline that OneUptime follows it to its deploy and then checks the attack is turned away.",
-    },
-    NotPortedHook {
-        table: "VMwareVCenter",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 15134,
-        missing: "Refused an AI allowlist entry its AI agent never runs as a change.",
-    },
-    NotPortedHook {
-        table: "XcpNgPool",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 15134,
-        missing: "Refused an AI allowlist entry its AI agent never runs as a change.",
     },
 ];
 

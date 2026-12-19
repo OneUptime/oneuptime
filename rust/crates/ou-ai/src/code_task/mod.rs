@@ -44,8 +44,9 @@ pub(crate) mod present;
 pub(crate) mod pull_requests;
 pub mod readiness;
 pub(crate) mod reads;
-mod revert;
+pub(crate) mod revert;
 mod round_two;
+pub use round_two::AutomaticRoundTwo;
 mod routes;
 pub(crate) mod runner;
 mod runners;
@@ -91,6 +92,7 @@ use crate::code_fix::pull_request_opener::CodeHosts;
 use crate::store::{LlmProviderStore, ProjectAiStore};
 use crate::usage::AiUsage;
 pub use host::{CodeFile, RepositoryReaders, Tree};
+pub use source_links::match_frame_to_repository_path;
 use telemetry::TelemetryReads;
 
 pub use access::{
@@ -150,6 +152,8 @@ pub struct CodeTaskApiState {
     /// Where Try again presses are counted (Valkey, or the process's own cache); none lets
     /// every press through, as Node does without Valkey.
     counters: Option<Arc<dyn AtomicCacheBackend>>,
+    /// The Dashboard's address, a revert's pull request links into.
+    dashboard_url: Option<String>,
     /// The locks a task's next turn is made under (`Semaphore`, as Node takes them).
     locks: Semaphore,
     /// Whether global Runners stay out of repositories reached with their connection's own
@@ -194,6 +198,7 @@ impl CodeTaskApiState {
             billing,
             server_products,
             counters: None,
+            dashboard_url: None,
             locks: Semaphore::in_process(),
             keeps_connection_tokens_off_global_runners: false,
             live: None,
@@ -296,6 +301,18 @@ impl CodeTaskApiState {
         self.clickhouse.as_ref()
     }
 
+    /// The Dashboard's address a task's links start with, when it is known.
+    pub(crate) fn dashboard_url(&self) -> Option<&str> {
+        self.dashboard_url.as_deref()
+    }
+
+    /// A task's links start with the Dashboard at `dashboard_url`.
+    #[must_use]
+    pub fn with_dashboard_url(mut self, dashboard_url: impl Into<String>) -> Self {
+        self.dashboard_url = Some(dashboard_url.into());
+        self
+    }
+
     /// What the repositories' branches, files and pull requests are read with.
     pub(crate) fn readers(&self) -> &RepositoryReaders {
         &self.readers
@@ -367,6 +384,27 @@ impl CodeTaskApiState {
         resource: ou_code_host::declared_code::DeclaredResource<'_>,
     ) -> Result<Vec<ou_code_host::declared_code::DeclaredCodeOwnerCandidate>, DbError> {
         declared_code_owner::find_candidates(self, project_id, declared, resource).await
+    }
+
+    /// The second round OneUptime starts on its own for the fix `pull_request_id`, newly
+    /// regressed in production, when the project opted in for its lane
+    /// (`FixRegressionFollowUp.triggerAutomaticRound2Fix`): what it did, and why not when it
+    /// did not. Never failing.
+    pub async fn start_automatic_round_two(
+        &self,
+        project_llm: &dyn crate::ProjectLlm,
+        project_id: Uuid,
+        pull_request_id: Uuid,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> round_two::AutomaticRoundTwo {
+        round_two::trigger_automatic_round_two_fix(
+            self,
+            project_llm,
+            project_id,
+            pull_request_id,
+            now,
+        )
+        .await
     }
 
     /// Starts a task in Code for `props` in the repository `repository_id`, asking `message`,

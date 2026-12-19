@@ -1,7 +1,8 @@
-//! The project's code, read for an agent (`search_code`, `read_code_file`): the paths of a
-//! repository's files that match, and a file's lines, numbered - here of a GitLab server of the
-//! test's own, through the repository's connection - with what looks like a secret hidden, and
-//! a plain Git repository said apart.
+//! The project's code, read for an agent (`find_code_for_exception`, `search_code`,
+//! `read_code_file`): the repository an exception's code is in and the files its stack trace
+//! names, the paths of a repository's files that match, and a file's lines, numbered - here of a
+//! GitLab server of the test's own, through the repository's connection - with what looks like a
+//! secret hidden, and a plain Git repository said apart.
 
 use axum::extract::RawQuery;
 use axum::http::{HeaderMap, StatusCode, Uri};
@@ -13,7 +14,7 @@ use serde_json::{json, Map, Value};
 use std::sync::Arc;
 use uuid::Uuid;
 
-use crate::harness::{mcp, seed, TestResult, PROJECT_A};
+use crate::harness::{mcp, seed, TestResult, CHECKOUT, DASHBOARD, PROJECT_A};
 
 /// The connection's token, which the fake GitLab takes.
 fn token() -> String {
@@ -295,6 +296,209 @@ async fn an_agent_finds_a_file_by_its_name_and_reads_its_lines_with_secrets_hidd
     assert!(
         theirs.starts_with("This project has no connected code repository"),
         "{theirs}"
+    );
+    Ok(())
+}
+
+/// An exception of project A's `checkout` service, thrown `occurrences` times, with
+/// `stack_trace` (none when it is `None`).
+async fn exception(
+    pool: &sqlx::PgPool,
+    exception_type: Option<&str>,
+    message: &str,
+    occurrences: i32,
+    stack_trace: Option<&str>,
+) -> Result<Uuid, Box<dyn std::error::Error>> {
+    let id = Uuid::new_v4();
+    let now = chrono::Utc::now();
+    sqlx::query(
+        r#"INSERT INTO "TelemetryException" (_id, version, "projectId", "primaryEntityId", message, "exceptionType", fingerprint, "occuranceCount", "firstSeenAt", "lastSeenAt", "isResolved", "isArchived", "stackTrace")
+           VALUES ($1, 1, $2, $3, $4, $5, md5($4), $6, $7, $7, false, false, $8)"#,
+    )
+    .bind(id)
+    .bind(Uuid::parse_str(PROJECT_A)?)
+    .bind(Uuid::parse_str(CHECKOUT)?)
+    .bind(message)
+    .bind(exception_type)
+    .bind(occurrences)
+    .bind(now)
+    .bind(stack_trace)
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+/// A Ruby app's trace: two frames of its own code, then a gem's.
+const RUBY_TRACE: &str = "NoMethodError: undefined method `amount' for nil:NilClass
+from /app/app/billing/charge.rb:12:in `total'
+from /app/app/models/user.rb:40:in `bill'
+from /usr/local/bundle/gems/rack-2.2.3/lib/rack/builder.rb:244:in `call'";
+
+#[tokio::test]
+async fn an_agent_finds_the_repository_files_and_lines_an_exception_was_thrown_at() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch, client) =
+        ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse_tables(&[]).await?);
+    seed(&pool).await?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let host_url = format!("http://{}", listener.local_addr()?);
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, Router::new().fallback(gitlab)).await;
+    });
+    let mcp = mcp(&pool, client, "")?;
+    let thrown = exception(
+        &pool,
+        Some("NoMethodError"),
+        "undefined method `amount' for nil:NilClass",
+        3,
+        Some(RUBY_TRACE),
+    )
+    .await?;
+    let ask = |id: Uuid| json!({ "exceptionId": id.to_string() });
+    let described = "exception: exceptionType=NoMethodError | message=undefined method `amount' for nil:NilClass | occurrences=3";
+
+    // No repository: the frames as they ran, the application's own alone, and none opens.
+    let unmatched = mcp
+        .read(&mcp.keys.member_a, "find_code_for_exception", ask(thrown))
+        .await?;
+    assert_eq!(
+        unmatched["data"],
+        json!(format!(
+            "{described}\nresolvedRepository: none \u{2014} could not match this stack trace to any connected repository you can read. Say so rather than guessing which repo or file it is.\n\nstack frames (most recent first):\n- file=/app/app/billing/charge.rb | line=12 | function=total | isApplicationCode=true | openableWithReadCodeFile=false\n- file=/app/app/models/user.rb | line=40 | function=bill | isApplicationCode=true | openableWithReadCodeFile=false"
+        ))
+    );
+    assert_eq!(unmatched["rowCount"], json!(2));
+    assert_eq!(
+        unmatched["citation"]["label"],
+        json!("Code location for exception (no repository matched)")
+    );
+    assert_eq!(
+        unmatched["citation"]["url"],
+        json!(format!("{DASHBOARD}/{PROJECT_A}/exceptions/unresolved"))
+    );
+
+    // The repository its files are in, matched by them, and their paths there, which open.
+    let checkout = repository(&pool, "checkout", Some(&host_url)).await?;
+    let found = mcp
+        .read(&mcp.keys.member_a, "find_code_for_exception", ask(thrown))
+        .await?;
+    assert_eq!(
+        found["data"],
+        json!(format!(
+            "{described}\nresolvedRepository: acme/checkout\nrepositoryId: {checkout}\nhowResolved: stack-trace (Matched app/billing/charge.rb, app/models/user.rb in acme/checkout)\nUse read_code_file with repositoryId={checkout} and a file path below that has openableWithReadCodeFile=true, passing aroundLine=<the frame's line>.\n\nstack frames (most recent first):\n- file=app/billing/charge.rb | line=12 | function=total | isApplicationCode=true | openableWithReadCodeFile=true\n- file=app/models/user.rb | line=40 | function=bill | isApplicationCode=true | openableWithReadCodeFile=true"
+        ))
+    );
+    assert_eq!(
+        found["citation"]["label"],
+        json!("Code location: acme/checkout (2 frames)")
+    );
+    // What it names opens.
+    let window = mcp
+        .read(
+            &mcp.keys.member_a,
+            "read_code_file",
+            json!({ "filePath": "app/billing/charge.rb", "aroundLine": 12, "repositoryId": checkout.to_string() }),
+        )
+        .await?;
+    assert!(
+        window["data"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("file: app/billing/charge.rb\nrepository: acme/checkout@main\nshowing lines 1-72 of 130"),
+        "{window}"
+    );
+
+    // Its only repository, though no frame's file is in it: said so, and the paths stay raw.
+    let elsewhere = exception(
+        &pool,
+        Some("TypeError"),
+        "x is undefined",
+        1,
+        Some("TypeError: x is undefined\n    at handle (/srv/api/server.js:10:5)"),
+    )
+    .await?;
+    let unopened = mcp
+        .read(
+            &mcp.keys.member_a,
+            "find_code_for_exception",
+            ask(elsewhere),
+        )
+        .await?;
+    assert_eq!(
+        unopened["data"],
+        json!(format!(
+            "exception: exceptionType=TypeError | message=x is undefined | occurrences=1\nresolvedRepository: acme/checkout\nrepositoryId: {checkout}\nhowResolved: only-repository (Only repository connected to this project)\nNone of these frames could be matched to a file in the repository's tree, so their paths are raw runtime paths and read_code_file will not open them. Use search_code to find the real path first.\n\nstack frames (most recent first):\n- file=/srv/api/server.js | line=10 | function=handle | isApplicationCode=true | openableWithReadCodeFile=false"
+        ))
+    );
+
+    // No stack trace: nothing to place. The message is whatever the app threw: redacted.
+    let bare = exception(&pool, None, "card declined for ana@example.com", 7, None).await?;
+    let placeless = mcp
+        .read(&mcp.keys.member_a, "find_code_for_exception", ask(bare))
+        .await?;
+    assert_eq!(
+        placeless["data"],
+        json!("exception: exceptionType=Error | message=card declined for [redacted-email] | occurrences=7\n\nThis exception has no stack trace recorded, so its code location cannot be determined. Consider search_code if you know roughly what the code is called.")
+    );
+    assert_eq!(placeless["rowCount"], json!(0));
+    assert_eq!(placeless["redactionCount"], json!(1));
+    assert_eq!(
+        placeless["citation"]["label"],
+        json!("Code location for exception (no stack trace)")
+    );
+
+    // A caller who reads the exception but not the repository is not told it.
+    let unlabelled = mcp
+        .read(
+            &mcp.keys.storefront_member_a,
+            "find_code_for_exception",
+            ask(thrown),
+        )
+        .await?;
+    let data = unlabelled["data"].as_str().unwrap_or_default();
+    assert!(
+        data.contains("\nresolvedRepository: none \u{2014} ") && !data.contains("checkout"),
+        "{data}"
+    );
+
+    // Another project's caller, an id that is none, and no id: nothing is read.
+    let (_, theirs) = mcp
+        .refusal(&mcp.keys.member_b, "find_code_for_exception", ask(thrown))
+        .await?;
+    assert_eq!(
+        theirs,
+        format!("No exception found with id {thrown} in this project.")
+    );
+    let (_, nonsense) = mcp
+        .refusal(
+            &mcp.keys.member_a,
+            "find_code_for_exception",
+            json!({ "exceptionId": "not-an-id" }),
+        )
+        .await?;
+    assert_eq!(
+        nonsense,
+        "No exception found with id not-an-id in this project."
+    );
+    let (_, none) = mcp
+        .refusal(&mcp.keys.member_a, "find_code_for_exception", json!({}))
+        .await?;
+    assert_eq!(
+        none,
+        "exceptionId is required. Get one from top_exceptions."
+    );
+
+    // Two repositories whose files both hold the frames': not guessed at.
+    repository(&pool, "billing", Some(&host_url)).await?;
+    let tied = mcp
+        .read(&mcp.keys.member_a, "find_code_for_exception", ask(thrown))
+        .await?;
+    assert!(
+        tied["data"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("\nresolvedRepository: none \u{2014} "),
+        "{tied}"
     );
     Ok(())
 }

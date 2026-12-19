@@ -4,6 +4,7 @@
 //! (`OTelIngestService.telemetryServiceFromName`, `getLogProcessingContext`, `buildLogRow`).
 
 use crate::auth::BudgetSignal;
+use crate::drop_filter_drops::DropFilterSignal;
 use crate::correlation::{entity_key, EntityType};
 use crate::entity_registry::{extract_registry_entities, reconcile_entities_in_pg};
 use crate::otlp_codec::{format_retention_date, LogItemV3, ScalarEntityKeys};
@@ -177,7 +178,7 @@ impl OtlpIngestService {
         if let Some(filter) =
             LogDropFilterService::dropping_filter(&log, &processing.drop_filters, rand::random)
         {
-            count_dropped(BudgetSignal::Logs, &processing.project_id, filter);
+            count_dropped(DropFilterSignal::Logs, &processing.project_id, filter);
             return None;
         }
         if !processing.scrub_rules.is_empty() {
