@@ -297,12 +297,12 @@ fn run_only_tool(
 pub fn build_all_tool_metadata() -> Vec<AiToolMetadata> {
     vec![
         // --- 66 Read Tools ---
-        read_tool("lookup_context", "Resolve service names to IDs, discover available metric names, or list telemetry attribute keys in this project.", json!({
-            "type": {"type": "string", "enum": ["services", "metricNames", "attributeKeys"]},
-            "nameSearch": {"type": "string"},
-            "telemetryType": {"type": "string"},
-            "metricName": {"type": "string"}
-        }), &[]),
+        read_tool("lookup_context", "Discover what exists in this project so other tools can be called with exact identifiers: telemetry services (name \u{2192} ID), metric names, and attribute keys for logs/traces/metrics \u{2014} for one metric too, to know what query_metrics can filter or group it by. ALWAYS resolve a service name to its ID here before filtering other tools by service.", json!({
+            "type": {"type": "string", "enum": ["services", "metricNames", "attributeKeys"], "description": "What to look up (required)."},
+            "nameSearch": {"type": "string", "description": "Filter results whose name contains this text."},
+            "telemetryType": {"type": "string", "enum": ["Log", "Trace", "Metric", "Exception"], "description": "For attributeKeys lookups: which signal's attribute keys to list."},
+            "metricName": {"type": "string", "description": "For attributeKeys lookups of telemetryType Metric: only the keys of this metric (e.g. state and cpu for system.cpu.utilization)."}
+        }), &["type"]),
         read_tool("query_incidents", "List or inspect incidents in this project with current state, severity, affected monitors, and owners.", json!({
             "incidentId": {"type": "string"},
             "state": {"type": "string"},
@@ -907,6 +907,17 @@ pub fn build_full_toolbox_definitions(
 pub trait ClickHouseQueryClient: Send + Sync + std::fmt::Debug {
     /// Executes a read-only ClickHouse SQL query and returns parsed JSON rows.
     async fn query_json_rows(&self, sql: &str) -> Result<Vec<Value>, String>;
+
+    /// The same, with `settings` for this read alone - a budget of rows read, say. A client that
+    /// cannot send them runs the read without them.
+    async fn query_json_rows_with_settings(
+        &self,
+        sql: &str,
+        settings: &[(&'static str, String)],
+    ) -> Result<Vec<Value>, String> {
+        let _ = settings;
+        self.query_json_rows(sql).await
+    }
 }
 
 /// HTTP ClickHouse client backed by `ou_http_kit` with `readonly=1` and
@@ -980,8 +991,27 @@ impl HttpClickHouseQueryClient {
 #[async_trait]
 impl ClickHouseQueryClient for HttpClickHouseQueryClient {
     async fn query_json_rows(&self, sql: &str) -> Result<Vec<Value>, String> {
+        self.query_json_rows_with_settings(sql, &[]).await
+    }
+
+    /// The settings go with the request, beside `readonly=1`: ClickHouse refuses a query's own
+    /// `SETTINGS` in read-only mode, and takes the request's.
+    async fn query_json_rows_with_settings(
+        &self,
+        sql: &str,
+        settings: &[(&'static str, String)],
+    ) -> Result<Vec<Value>, String> {
+        let extra: String = settings
+            .iter()
+            .map(|(name, value)| {
+                format!(
+                    "&{name}={}",
+                    url::form_urlencoded::byte_serialize(value.as_bytes()).collect::<String>()
+                )
+            })
+            .collect();
         let url = format!(
-            "{}/?default_format=JSONEachRow&readonly=1&max_execution_time=30",
+            "{}/?default_format=JSONEachRow&readonly=1&max_execution_time=30{extra}",
             self.base_url
         );
         let resolved_ips: Vec<IpAddr> = if let Ok(ip) = self.host.parse::<IpAddr>() {
@@ -2018,73 +2048,16 @@ impl PgClickHouseToolExecutor {
         }
     }
 
+    /// `lookup_context`: the project's services, its metrics' names or a signal's attribute keys,
+    /// as `type` asks ([`crate::lookup_context`]).
     async fn tool_lookup_context(&self, args: &Value) -> Result<ToolExecutionOutcome, String> {
-        let search = arg_str(args, "nameSearch").or_else(|| arg_str(args, "query"));
-        let pattern = search.map(|s| format!("%{s}%"));
-        let services = sqlx::query(
-            r#"SELECT "_id", "name", "slug", "description"
-               FROM "Service"
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL
-                 AND ($2::text IS NULL OR "name" ILIKE $2)
-               ORDER BY "name" ASC
-               LIMIT 50"#,
+        crate::lookup_context::lookup_context(
+            &self.pool,
+            self.clickhouse.as_deref(),
+            self.caller.project_id,
+            args,
         )
-        .bind(self.caller.project_id)
-        .bind(&pattern)
-        .fetch_all(&self.pool)
         .await
-        .map_err(|e| format!("lookup_context services failed: {e}"))?;
-
-        let service_rows: Vec<Value> = services
-            .iter()
-            .map(|r| {
-                json!({
-                    "id": r.try_get::<Uuid, _>("_id").map(|u| u.to_string()).unwrap_or_default(),
-                    "name": r.try_get::<Option<String>, _>("name").ok().flatten(),
-                    "slug": r.try_get::<Option<String>, _>("slug").ok().flatten(),
-                    "description": r.try_get::<Option<String>, _>("description").ok().flatten(),
-                })
-            })
-            .collect();
-
-        let monitors = sqlx::query(
-            r#"SELECT m."_id", m."name", m."monitorType", ms."name" AS "statusName",
-                      COALESCE(ms."isOperationalState", TRUE) AS "isOperational"
-               FROM "Monitor" m
-               LEFT JOIN "MonitorStatus" ms ON ms."_id" = m."currentMonitorStatusId" AND ms."deletedAt" IS NULL
-               WHERE m."projectId" = $1 AND m."deletedAt" IS NULL
-                 AND ($2::text IS NULL OR m."name" ILIKE $2)
-               ORDER BY m."name" ASC
-               LIMIT 50"#,
-        )
-        .bind(self.caller.project_id)
-        .bind(&pattern)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|e| format!("lookup_context monitors failed: {e}"))?;
-
-        let monitor_rows: Vec<Value> = monitors
-            .iter()
-            .map(|r| {
-                json!({
-                    "id": r.try_get::<Uuid, _>("_id").map(|u| u.to_string()).unwrap_or_default(),
-                    "name": r.try_get::<Option<String>, _>("name").ok().flatten(),
-                    "monitorType": r.try_get::<Option<String>, _>("monitorType").ok().flatten(),
-                    "status": r.try_get::<Option<String>, _>("statusName").ok().flatten(),
-                    "isOperational": r.try_get::<bool, _>("isOperational").unwrap_or(true),
-                })
-            })
-            .collect();
-
-        let count = service_rows.len() + monitor_rows.len();
-        Ok(json_outcome(
-            json!({
-                "projectId": self.caller.project_id.to_string(),
-                "services": service_rows,
-                "monitors": monitor_rows,
-            }),
-            count,
-        ))
     }
 
     async fn tool_query_incidents(&self, args: &Value) -> Result<ToolExecutionOutcome, String> {
