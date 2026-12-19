@@ -1343,9 +1343,11 @@ fn reported_seconds(value: Option<&Value>) -> Option<i32> {
         Value::String(text) => text.trim().parse::<f64>().ok(),
         _ => None,
     }?;
-    seconds
-        .is_finite()
-        .then(|| seconds.trunc().clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32)
+    seconds.is_finite().then(|| {
+        seconds
+            .trunc()
+            .clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32
+    })
 }
 
 /// A Vonage event of the dialled leg, as Node's `VonageCallProvider.parseDialStatusWebhook`
@@ -1510,7 +1512,11 @@ fn push_plivo_speak(out: &mut String, message: &str, language: &str, voice: Opti
 
 /// Plivo's hangup (`PlivoCallProvider.generateHangupResponse`): `<Hangup/>`, after a
 /// `<Speak>` of `message` when there is one.
-pub fn generate_hangup_plivo_xml(message: Option<&str>, language: &str, voice: Option<&str>) -> String {
+pub fn generate_hangup_plivo_xml(
+    message: Option<&str>,
+    language: &str,
+    voice: Option<&str>,
+) -> String {
     let mut inside = String::new();
     if let Some(text) = message.filter(|m| !m.is_empty()) {
         push_plivo_speak(&mut inside, text, language, voice);

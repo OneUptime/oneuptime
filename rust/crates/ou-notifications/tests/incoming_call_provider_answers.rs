@@ -82,7 +82,10 @@ fn vonage_request(public_url: &str, body: &Value) -> Result<Request<Body>, BoxEr
 }
 
 /// A Plivo webhook: `params` as a form, signed for `public_url`.
-fn plivo_request(public_url: &str, params: &BTreeMap<&str, &str>) -> Result<Request<Body>, BoxError> {
+fn plivo_request(
+    public_url: &str,
+    params: &BTreeMap<&str, &str>,
+) -> Result<Request<Body>, BoxError> {
     let mut form = url::form_urlencoded::Serializer::new(String::new());
     for (name, value) in params {
         form.append_pair(name, value);
@@ -92,7 +95,10 @@ fn plivo_request(public_url: &str, params: &BTreeMap<&str, &str>) -> Result<Requ
         .method("POST")
         .uri(route_of(public_url)?)
         .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-        .header("x-plivo-signature-v3", plivo_signature(public_url, params, &nonce))
+        .header(
+            "x-plivo-signature-v3",
+            plivo_signature(public_url, params, &nonce),
+        )
         .header("x-plivo-signature-v3-nonce", nonce)
         .body(Body::from(form.finish()))?)
 }
@@ -366,7 +372,10 @@ async fn vonage_is_answered_with_nccos_and_its_events_move_the_policy_on() -> Te
         ])
     );
     let log = hotline.call_log().await?;
-    assert_eq!(log.get::<String, _>("callerPhoneNumber"), format!("+{CALLER}"));
+    assert_eq!(
+        log.get::<String, _>("callerPhoneNumber"),
+        format!("+{CALLER}")
+    );
     assert_eq!(log.get::<String, _>("routingPhoneNumber"), hotline.number);
     assert_eq!(log.get::<String, _>("callProviderCallId"), "vonage-call-1");
 
@@ -441,8 +450,7 @@ async fn vonage_is_answered_with_nccos_and_its_events_move_the_policy_on() -> Te
 /// `busy` responder moves on to the next, and a caller who hangs up while the next one rings
 /// (`CallStatus` `completed`) ends the call.
 #[tokio::test]
-async fn plivo_is_answered_with_plivo_xml_and_its_dial_reports_move_the_policy_on() -> TestResult
-{
+async fn plivo_is_answered_with_plivo_xml_and_its_dial_reports_move_the_policy_on() -> TestResult {
     let Some((_database, hotline)) = Hotline::on(
         "Plivo",
         json!({ "authId": "MAPLIVO0000000000000", "callVoice": "WOMAN" }),
@@ -482,7 +490,10 @@ async fn plivo_is_answered_with_plivo_xml_and_its_dial_reports_move_the_policy_o
         )
     );
     let log = hotline.call_log().await?;
-    assert_eq!(log.get::<String, _>("callerPhoneNumber"), format!("+{CALLER}"));
+    assert_eq!(
+        log.get::<String, _>("callerPhoneNumber"),
+        format!("+{CALLER}")
+    );
     assert_eq!(log.get::<String, _>("callProviderCallId"), "plivo-call-1");
 
     // Busy: the next responder.
