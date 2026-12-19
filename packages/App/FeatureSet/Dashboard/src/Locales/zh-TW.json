@@ -70253,7 +70253,6 @@
   "Read every 15 minutes. Each answer arrives as an AI call of the person who asked, in Conversations.": "每 15 分鐘讀取一次。每個回答都會以提問者的 AI 呼叫出現在「對話」中。",
   "Read every 15 minutes, Cursor every hour. Usage and cost arrive in Usage, under Provider accounts, and a budget can count them.": "每 15 分鐘讀取一次，Cursor 每小時讀取一次。使用量與成本會出現在「使用量」的「提供者帳戶」下，預算可以統計它們。",
   "What your people ask the AI tools your company pays for, as conversations by person. Only Project Owners and Project Admins can read them, unless you choose otherwise.": "你的員工向公司付費的 AI 工具提出的問題，以依人員的對話形式呈現。除非你另行選擇，否則只有專案擁有者與專案管理員可以閱讀。",
-  "This server does not look yet for product funnel drops.": "此伺服器尚不尋找產品漏斗下滑。",
   "Blocked Email Domains": "已封鎖的電子郵件網域",
   "What each account used and what it cost, by day, model, project, key and person. A key and a click, no code. Usage arrives in Usage, under Provider accounts.": "每個帳戶的使用量與成本，依日、模型、專案、金鑰和人員統計。只需要一把金鑰，按一下即可，無需程式碼。使用量會出現在「使用量」的「提供者帳戶」下。"
 }

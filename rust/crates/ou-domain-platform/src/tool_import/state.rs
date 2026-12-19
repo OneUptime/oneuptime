@@ -13,11 +13,9 @@ use super::types::{
     note, note_with, NoteCode, NoteValue, ToolImportInviteTeam, ToolImportNote,
     ToolImportResourceKind as Kind, ToolImportSource,
 };
+use ou_db_pg::grant_ceiling;
 use ou_db_pg::metadata::{find_column, find_table};
-use ou_db_pg::{
-    DatabaseRequestType, DbError, InteractionProps, PermissionScope, PlanType, RbacEngine,
-    UserPermission,
-};
+use ou_db_pg::{DatabaseRequestType, DbError, InteractionProps, PlanType, RbacEngine};
 use ou_model_hooks::resource_defaults::{
     ALLOWED_STATUS_PAGE_COUNT_IN_FREE_PLAN, SUBSCRIBER_FREE_PLAN_LIMIT,
 };
@@ -484,107 +482,8 @@ fn column_create_refusal(
 }
 
 // ---- The grant ceiling (`TeamPermissionService`): someone may add a person
-// ---- only to a team whose every row they could hand on themselves.
-
-/// A caller's rows of one kind in its project (`getUserPermissions`): its
-/// allow rows, with the global permissions every caller holds, or its block
-/// rows; only the project's own while it waits on an SSO sign-in.
-fn caller_rows(props: &InteractionProps, project_id: &str, block: bool) -> Vec<UserPermission> {
-    let tenant = props.tenant_access(project_id);
-    let sso_awaited = tenant.is_some_and(|tenant| tenant.is_sso_sign_in_awaited);
-    let mut rows: Vec<UserPermission> = Vec::new();
-    if !block && !sso_awaited {
-        let mut global: Vec<String> = props
-            .user_global_access_permission
-            .as_ref()
-            .map(|access| access.global_permissions.clone())
-            .unwrap_or_default();
-        for (permission, held) in [("Public", true), ("CurrentUser", props.user_id.is_some())] {
-            if held && !global.iter().any(|row| row == permission) {
-                global.push(permission.to_string());
-            }
-        }
-        rows.extend(global.into_iter().map(|permission| UserPermission {
-            scope: None,
-            ..UserPermission::allow(permission)
-        }));
-    }
-    let own = tenant
-        .into_iter()
-        .flat_map(|tenant| tenant.permissions.iter());
-    rows.extend(own.filter(|row| row.is_block_permission == block).cloned());
-    rows
-}
-
-/// Whether a caller's row covers handing on a row of its permission at
-/// `scope` with `labels` (`permissionCoversGrant`).
-fn covers_grant(
-    caller: &UserPermission,
-    scope: Option<PermissionScope>,
-    labels: &[String],
-) -> bool {
-    if caller.scope != Some(PermissionScope::Owned) && !caller.is_limited_to_labels() {
-        return true;
-    }
-    let target = UserPermission {
-        label_ids: labels.to_vec(),
-        scope,
-        ..UserPermission::allow(caller.permission.clone())
-    };
-    if !target.is_limited_to_labels() || caller.scope == Some(PermissionScope::Owned) {
-        return false;
-    }
-    labels.iter().all(|label| {
-        caller
-            .label_ids
-            .iter()
-            .any(|held| held.eq_ignore_ascii_case(label))
-    })
-}
-
-/// `canGrantEveryPermission`: root, a master admin, or someone who holds
-/// Project Owner for the whole project with nothing blocking it
-/// (`holdsUnblockedProjectOwner`).
-pub fn can_grant_every_permission(props: &InteractionProps, project_id: &str) -> bool {
-    if props.is_root || props.is_master_admin {
-        return true;
-    }
-    let holds = caller_rows(props, project_id, false).iter().any(|row| {
-        row.permission == "ProjectOwner" && covers_grant(row, Some(PermissionScope::All), &[])
-    });
-    holds
-        && !caller_rows(props, project_id, true)
-            .iter()
-            .any(|row| row.permission == "ProjectOwner")
-}
-
-/// `assertCanGrantPermission`: whether a caller who may not hand on every
-/// permission may hand on `row` - they hold its permission at the same or a
-/// broader scope, and no block of theirs reaches it.
-fn can_grant(row: &UserPermission, props: &InteractionProps, project_id: &str) -> bool {
-    let can_delegate = caller_rows(props, project_id, false)
-        .iter()
-        .filter(|held| held.permission == row.permission)
-        .any(|held| covers_grant(held, row.scope, &row.label_ids));
-    let target_has_label_scope = row.is_limited_to_labels();
-    let is_blocked = caller_rows(props, project_id, true)
-        .iter()
-        .filter(|held| held.permission == row.permission)
-        .any(|held| {
-            !target_has_label_scope
-                || matches!(
-                    held.scope,
-                    Some(PermissionScope::All | PermissionScope::Owned)
-                )
-                || held.label_ids.is_empty()
-                || held.label_ids.iter().any(|label| {
-                    row.label_ids
-                        .iter()
-                        .any(|wanted| wanted.eq_ignore_ascii_case(label))
-                })
-        });
-    can_delegate && !is_blocked
-}
+// ---- only to a team whose every row they could hand on themselves. The
+// ---- ceiling is `ou_db_pg::grant_ceiling`'s, the one every team write is held to.
 
 struct TeamRow {
     id: String,
@@ -601,15 +500,6 @@ struct PermissionRow {
     label_ids: Vec<String>,
 }
 
-fn scope_of(scope: Option<&str>) -> Option<PermissionScope> {
-    match scope {
-        Some("All") => Some(PermissionScope::All),
-        Some("Owned") => Some(PermissionScope::Owned),
-        Some("Labels") => Some(PermissionScope::Labels),
-        _ => None,
-    }
-}
-
 /// `findTeamsCallerCannotGrant`: the teams (by id, lowercase) someone could
 /// not add a person to - every row of a team, allow or block, is handed on
 /// with it, and each is held to the ceiling every grant is held to.
@@ -619,7 +509,7 @@ fn teams_caller_cannot_grant(
     rows: &[PermissionRow],
 ) -> HashSet<String> {
     let mut refused = HashSet::new();
-    if props.is_root || props.is_master_admin || can_grant_every_permission(props, project_id) {
+    if grant_ceiling::can_grant_every_permission_in(props, project_id) {
         return refused;
     }
     for row in rows {
@@ -627,12 +517,14 @@ fn teams_caller_cannot_grant(
         if refused.contains(&team_id) {
             continue;
         }
-        let target = UserPermission {
-            label_ids: row.label_ids.clone(),
-            scope: scope_of(row.scope.as_deref()),
-            ..UserPermission::allow(row.permission.clone())
-        };
-        if !can_grant(&target, props, project_id) {
+        if !grant_ceiling::may_give_team_permission_in(
+            props,
+            project_id,
+            &row.permission,
+            grant_ceiling::scope_named(row.scope.as_deref()),
+            &row.label_ids,
+            None,
+        ) {
             refused.insert(team_id);
         }
     }
@@ -973,7 +865,8 @@ pub fn note_value(note: &ToolImportNote, key: &str) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ou_db_pg::UserTenantAccessPermission;
+    use ou_db_pg::grant_ceiling::can_grant_every_permission_in as can_grant_every_permission;
+    use ou_db_pg::{PermissionScope, UserPermission, UserTenantAccessPermission};
 
     const PROJECT: &str = "11111111-1111-4111-8111-111111111111";
     const PERSON: &str = "22222222-2222-4222-8222-222222222222";

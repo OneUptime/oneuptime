@@ -12,18 +12,18 @@
 //! exceptions, trace latency regressions ([`latency`]), error log spikes, regressions right after a
 //! deploy ([`deploys`]), the AI calls' bad answers, tool loops and cost regressions
 //! ([`llm_bad_answers`], [`llm_tool_loops`], [`llm_costs`]), spikes of user frustration and Core
-//! Web Vitals regressions in web and mobile apps ([`rum_frustration`], [`rum_web_vitals`]), its
-//! metric and data drift (each one look a day, [`metric_drift`], [`data_drift`]) and the feature
-//! flag variants that regressed a service ([`feature_flags`]); the Exceptions lane's missing stack
-//! traces, the Profiles lane's slow code, the Traces lane's failing, slow and untraced operations
-//! (one look at the project's traces an hour, shared by the lane's three detectors, [`lane_look`]),
-//! the Logs lane's error, missing and noisy logs (one look at its logs an hour, [`logs`]) and the
-//! Metrics lane's high-cardinality metrics, histogram buckets that do not fit, and missing metrics
-//! and request metrics (one look at its metrics an hour, [`metrics`]). Every other detector of
-//! Node's ([`NOT_PORTED_INSIGHT_TYPES`]) does not run on this server, and the AI Insights and
-//! telemetry AI settings pages say so. Neither does what Node did with a new finding after filing
-//! it: its fix pull request, the priority ranking before the cap, the correlation of findings into
-//! one episode and the detector tuning learnt from verdicts.
+//! Web Vitals regressions in web and mobile apps ([`rum_frustration`], [`rum_web_vitals`]), drops
+//! in their product funnels ([`product_funnel`]), its metric and data drift (each one look a day,
+//! [`metric_drift`], [`data_drift`]) and the feature flag variants that regressed a service
+//! ([`feature_flags`]); the Exceptions lane's missing stack traces, the Profiles lane's slow code,
+//! the Traces lane's failing, slow and untraced operations (one look at the project's traces an
+//! hour, shared by the lane's three detectors, [`lane_look`]), the Logs lane's error, missing and
+//! noisy logs (one look at its logs an hour, [`logs`]) and the Metrics lane's high-cardinality
+//! metrics, histogram buckets that do not fit, and missing metrics and request metrics (one look at
+//! its metrics an hour, [`metrics`]): every one of Node's detectors ([`NOT_PORTED_INSIGHT_TYPES`]
+//! lists none). What Node did with a new finding after filing it does not run here: its fix pull
+//! request, the priority ranking before the cap, the correlation of findings into one episode and
+//! the detector tuning learnt from verdicts.
 
 pub mod data_drift;
 pub mod deploys;
@@ -31,6 +31,7 @@ pub mod error_logs;
 pub mod exception_text;
 pub mod exceptions;
 pub mod feature_flags;
+pub mod funnel_read;
 pub mod lane_look;
 pub mod latency;
 pub mod llm_bad_answers;
@@ -44,6 +45,7 @@ pub mod looks;
 pub mod metric_drift;
 pub mod metric_insight;
 pub mod metrics;
+pub mod product_funnel;
 pub mod profiles;
 pub mod rum_frustration;
 pub mod rum_ux;
@@ -108,6 +110,8 @@ pub const DATA_DRIFT: &str = "DataDrift";
 pub const RUM_FRUSTRATION_SPIKE: &str = "RumFrustrationSpike";
 /// `AIInsightType.RumWebVitalsRegression`.
 pub const RUM_WEB_VITALS_REGRESSION: &str = "RumWebVitalsRegression";
+/// `AIInsightType.ProductFunnelDrop`.
+pub const PRODUCT_FUNNEL_DROP: &str = "ProductFunnelDrop";
 /// `AIInsightType.MetricHighCardinality`.
 pub const METRIC_HIGH_CARDINALITY: &str = "MetricHighCardinality";
 /// `AIInsightType.MetricHistogramBuckets`.
@@ -118,7 +122,7 @@ pub const METRIC_MISSING_METRICS: &str = "MetricMissingMetrics";
 pub const METRIC_MISSING_REQUEST_METRICS: &str = "MetricMissingRequestMetrics";
 
 /// The insight types whose detectors run on this server.
-pub const PORTED_INSIGHT_TYPES: [&str; 25] = [
+pub const PORTED_INSIGHT_TYPES: [&str; 26] = [
     NEW_EXCEPTION,
     EXCEPTION_SPIKE,
     TRACE_LATENCY_REGRESSION,
@@ -129,6 +133,7 @@ pub const PORTED_INSIGHT_TYPES: [&str; 25] = [
     LLM_COST_REGRESSION,
     RUM_FRUSTRATION_SPIKE,
     RUM_WEB_VITALS_REGRESSION,
+    PRODUCT_FUNNEL_DROP,
     METRIC_DRIFT,
     DATA_DRIFT,
     FEATURE_FLAG_REGRESSION,
@@ -148,8 +153,8 @@ pub const PORTED_INSIGHT_TYPES: [&str; 25] = [
 
 /// Node's detectors that do not run on this server, by the insight type each files: AI
 /// Insights' own (`Detectors/Index.ts` `getAllDetectors`) and the telemetry lanes'
-/// (`getTelemetryAiDetectors`).
-pub const NOT_PORTED_INSIGHT_TYPES: [&str; 1] = ["ProductFunnelDrop"];
+/// (`getTelemetryAiDetectors`). None: every one of them runs.
+pub const NOT_PORTED_INSIGHT_TYPES: [&str; 0] = [];
 
 /// `AIInsightSeverity.High`.
 pub const SEVERITY_HIGH: &str = "High";

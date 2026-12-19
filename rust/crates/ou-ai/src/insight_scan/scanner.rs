@@ -31,6 +31,7 @@ use super::logs::LogLook;
 use super::looks::{claim_look, LookSchedule};
 use super::metric_drift::{MetricDriftDetector, METRIC_DRIFT_LOOK};
 use super::metrics::MetricLook;
+use super::product_funnel::ProductFunnelDropDetector;
 use super::profiles::ProfileHotspotDetector;
 use super::rum_frustration::RumFrustrationSpikeDetector;
 use super::rum_web_vitals::RumWebVitalsRegressionDetector;
@@ -153,6 +154,7 @@ impl ScannedProject {
             detectors.push(Box::new(LlmCostRegressionDetector));
             detectors.push(Box::new(RumFrustrationSpikeDetector));
             detectors.push(Box::new(RumWebVitalsRegressionDetector));
+            detectors.push(Box::new(ProductFunnelDropDetector));
             // Two weeks of every series: read once a day, not every scan.
             if is_due(METRIC_DRIFT_LOOK) {
                 detectors.push(Box::new(MetricDriftDetector));
@@ -780,6 +782,7 @@ mod tests {
                 "LlmCostRegression",
                 "RumFrustrationSpike",
                 "RumWebVitalsRegression",
+                "ProductFunnelDrop",
                 "MetricDrift",
                 "DataDrift",
                 "FeatureFlagRegression",
@@ -799,6 +802,7 @@ mod tests {
                 "LlmCostRegression",
                 "RumFrustrationSpike",
                 "RumWebVitalsRegression",
+                "ProductFunnelDrop",
                 "MetricDrift",
                 "DataDrift",
                 "FeatureFlagRegression"
@@ -828,6 +832,7 @@ mod tests {
                 "LlmCostRegression",
                 "RumFrustrationSpike",
                 "RumWebVitalsRegression",
+                "ProductFunnelDrop",
                 "FeatureFlagRegression"
             ]
         );

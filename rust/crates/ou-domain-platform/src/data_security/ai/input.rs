@@ -30,7 +30,7 @@ use crate::data_security::kinds::{kind_info, TELEMETRY_KINDS};
 use chrono::{DateTime, Utc};
 use ou_ai::llm::LLMMessage;
 use ou_ai::{RedactionOptions, ToolResultSerializer};
-use ou_database_agent::js::utf16_prefix;
+use ou_database_agent::js::{utf16_len, utf16_prefix};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
@@ -442,11 +442,21 @@ pub struct AnalysisFacts {
 
 /// `effectiveSensitivity`.
 pub(crate) fn effective_sensitivity(store: &StoreRecord) -> String {
-    let level = store
-        .sensitivity_override
-        .as_deref()
+    effective_sensitivity_of(
+        store.sensitivity.as_deref(),
+        store.sensitivity_override.as_deref(),
+    )
+}
+
+/// `effectiveSensitivity` of a store's two columns: a person's word, else the scans'; Public for
+/// anything else.
+pub(crate) fn effective_sensitivity_of(
+    sensitivity: Option<&str>,
+    sensitivity_override: Option<&str>,
+) -> String {
+    let level = sensitivity_override
         .filter(|level| !level.is_empty())
-        .or(store.sensitivity.as_deref())
+        .or(sensitivity)
         .unwrap_or_default();
     if ["Public", "Internal", "Confidential", "Restricted"].contains(&level) {
         level.to_string()
@@ -1577,4 +1587,229 @@ impl Prompt {
             LLMMessage::user(self.data.to_json_text()),
         ]
     }
+}
+
+// ============================================================================
+// A pull request's Sensitive data section (`buildPullRequestReviewPrompt`)
+// ============================================================================
+//
+// A production review's rules read a pull request's diff for sensitive data the change writes
+// to telemetry, leaves open in a store or adds a column for. OneUptime AI reads what they found
+// beside the diff, to word, order and drop it. It is sent what the diff shows and OneUptime's own
+// words of each rule - never what production holds. The diff is the repository's code, written by
+// the pull request's author: every line of it is held to a length, with what looks like a
+// secret, an email address or an IP address left out, and text in it that reads like
+// instructions is marked.
+
+/// The most of a pull request's diff one read sends, and of one file's.
+pub const MAX_PULL_REQUEST_DIFF_LENGTH: usize = 16_000;
+pub const MAX_PULL_REQUEST_FILE_DIFF_LENGTH: usize = 4_000;
+/// The most one of a candidate's lines, and its title, take.
+const MAX_CANDIDATE_LINE_LENGTH: usize = 300;
+const MAX_PULL_REQUEST_TITLE_LENGTH: usize = 200;
+/// The lines around a candidate's own that go with it.
+pub const MAX_CANDIDATE_LINES: usize = 5;
+
+/// One candidate the rules found, as OneUptime AI reads it (`AiPullRequestCandidate`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AiPullRequestCandidate {
+    /// The id the answer names it by: "L1".
+    pub id: String,
+    /// Telemetry, Infrastructure or Migration.
+    pub kind: String,
+    /// The Data Security check that would find it after it merged.
+    pub check_id: String,
+    pub file: String,
+    pub line: u64,
+    /// The name the rule read, and what it sits in.
+    pub subject: String,
+    pub where_: Option<String>,
+    /// An infrastructure setting's value as the diff writes it.
+    pub value: Option<String>,
+    /// The kinds of data its name points at, by name.
+    pub data_types: Vec<String>,
+    pub sensitivity: String,
+    /// OneUptime's own sentence for it, and its fix.
+    pub sentence: String,
+    pub fix: String,
+    /// False: the repository's check fails on it, so it may be worded, never dropped.
+    pub may_drop: bool,
+    /// Its line as the change writes it, with the lines just around it.
+    pub lines: Vec<String>,
+}
+
+/// One file's diff, as the read sends it (`AiPullRequestFileDiff`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AiPullRequestFileDiff {
+    pub path: String,
+    pub patch: String,
+}
+
+/// `customerCode`: code a pull request's author wrote, as OneUptime AI is told it - its lines
+/// kept, each held to a length, what looks like a secret, an email address or an IP address left
+/// out with any embedded file, and the whole held to `max_length`. Recorded in `marks` at `path`
+/// when it reads like instructions to an AI.
+pub fn customer_code(value: &str, max_length: usize, path: &str, marks: &mut Marks) -> String {
+    if value.is_empty() {
+        return String::new();
+    }
+    let text = utf16_prefix(value, max_length.saturating_mul(2))
+        .split('\n')
+        .map(|line| utf16_prefix(line, MAX_CANDIDATE_LINE_LENGTH))
+        .collect::<Vec<_>>()
+        .join("\n");
+    marks.record(path, &collapse_white_space(&text));
+    let redacted =
+        ToolResultSerializer::redact_and_omit_embedded_data(&text, RedactionOptions::default());
+    ou_ai::prompt_text::field(Some(redacted.text.as_str()), max_length, None)
+}
+
+/// `text.replace(/\s+/g, " ")`.
+fn collapse_white_space(text: &str) -> String {
+    let mut collapsed = String::with_capacity(text.len());
+    let mut in_space = false;
+    for character in text.chars() {
+        if ou_database_agent::js::is_js_white_space(character) {
+            if !in_space {
+                collapsed.push(' ');
+            }
+            in_space = true;
+        } else {
+            collapsed.push(character);
+            in_space = false;
+        }
+    }
+    collapsed
+}
+
+/// `buildPullRequestReviewPrompt`: the read of a pull request's Sensitive data section - the
+/// candidates the rules found, each by an id the answer names it by, the diff of their files,
+/// and the pull request's title.
+pub fn build_pull_request_review_prompt(
+    instructions: &str,
+    pull_request_title: &str,
+    candidates: &[AiPullRequestCandidate],
+    files: &[AiPullRequestFileDiff],
+) -> Prompt {
+    let mut marks = Marks::default();
+    let mut diff_length: usize = 0;
+    let mut diff: Vec<Data> = Vec::new();
+    for (index, file) in files.iter().enumerate() {
+        if diff_length >= MAX_PULL_REQUEST_DIFF_LENGTH {
+            continue;
+        }
+        let patch = customer_code(
+            &file.patch,
+            MAX_PULL_REQUEST_FILE_DIFF_LENGTH.min(MAX_PULL_REQUEST_DIFF_LENGTH - diff_length),
+            &format!("diff[{index}].patch"),
+            &mut marks,
+        );
+        diff_length += utf16_len(&patch);
+        diff.push(Data::object(vec![
+            (
+                "file",
+                Data::text(customer_text(
+                    Some(&file.path),
+                    MAX_CODE_PATH_LENGTH,
+                    &format!("diff[{index}].file"),
+                    &mut marks,
+                )),
+            ),
+            ("patch", Data::text(patch)),
+        ]));
+    }
+    let title = customer_text(
+        Some(pull_request_title),
+        MAX_PULL_REQUEST_TITLE_LENGTH,
+        "pullRequestTitle",
+        &mut marks,
+    );
+    let candidates: Vec<Data> = candidates
+        .iter()
+        .enumerate()
+        .map(|(index, candidate)| {
+            let at = format!("candidates[{index}]");
+            // Marked in the order Node's object literal reads them.
+            let file = Some(Data::text(customer_text(
+                Some(&candidate.file),
+                MAX_CODE_PATH_LENGTH,
+                &format!("{at}.file"),
+                &mut marks,
+            )));
+            let mut text = |value: Option<&str>, path: &str| {
+                Some(Data::text(customer_text(
+                    value,
+                    MAX_WORD_LENGTH,
+                    &format!("{at}.{path}"),
+                    &mut marks,
+                )))
+            };
+            let name = text(Some(&candidate.subject), "name");
+            let in_ = text(candidate.where_.as_deref(), "in");
+            let value = text(candidate.value.as_deref(), "value");
+            let data_types: Vec<Data> = candidate
+                .data_types
+                .iter()
+                .take(3)
+                .enumerate()
+                .map(|(type_index, name)| {
+                    Data::text(customer_text(
+                        Some(name),
+                        MAX_WORD_LENGTH,
+                        &format!("{at}.dataTypes[{type_index}]"),
+                        &mut marks,
+                    ))
+                })
+                .collect();
+            let lines = customer_code(
+                &candidate.lines[..candidate.lines.len().min(MAX_CANDIDATE_LINES)].join("\n"),
+                MAX_CANDIDATE_LINE_LENGTH * MAX_CANDIDATE_LINES,
+                &format!("{at}.lines"),
+                &mut marks,
+            );
+            Data::without_empty(vec![
+                (
+                    "id",
+                    Some(Data::text(utf16_prefix(&candidate.id, MAX_WORD_LENGTH))),
+                ),
+                (
+                    "kind",
+                    Some(Data::text(utf16_prefix(&candidate.kind, MAX_WORD_LENGTH))),
+                ),
+                (
+                    "check",
+                    Some(Data::text(utf16_prefix(
+                        &candidate.check_id,
+                        MAX_WORD_LENGTH,
+                    ))),
+                ),
+                ("file", file),
+                (
+                    "line",
+                    Some(Data::int(i64::try_from(candidate.line).unwrap_or(i64::MAX))),
+                ),
+                ("name", name),
+                ("in", in_),
+                ("value", value),
+                ("dataTypes", Some(Data::List(data_types))),
+                (
+                    "sensitivity",
+                    Some(Data::text(utf16_prefix(
+                        &candidate.sensitivity,
+                        MAX_WORD_LENGTH,
+                    ))),
+                ),
+                ("rule", Some(Data::text(candidate.sentence.clone()))),
+                ("fix", Some(Data::text(candidate.fix.clone()))),
+                ("mayDrop", Some(Data::Bool(candidate.may_drop))),
+                ("lines", Some(Data::text(lines))),
+            ])
+        })
+        .collect();
+    let facts = Data::without_empty(vec![
+        ("pullRequestTitle", Some(Data::text(title))),
+        ("candidates", Some(Data::List(candidates))),
+        ("diff", Some(Data::List(diff))),
+    ]);
+    Prompt::new(instructions, facts, &marks)
 }

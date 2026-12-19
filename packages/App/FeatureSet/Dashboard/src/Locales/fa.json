@@ -70253,7 +70253,6 @@
   "Read every 15 minutes. Each answer arrives as an AI call of the person who asked, in Conversations.": "هر ۱۵ دقیقه خوانده می‌شود. هر پاسخ به‌صورت یک فراخوانی هوش مصنوعیِ فرد پرسشگر در گفتگوها می‌رسد.",
   "Read every 15 minutes, Cursor every hour. Usage and cost arrive in Usage, under Provider accounts, and a budget can count them.": "هر ۱۵ دقیقه خوانده می‌شود، Cursor هر ساعت. مصرف و هزینه در مصرف، زیر حساب‌های ارائه‌دهنده می‌رسند و یک بودجه می‌تواند آن‌ها را بشمارد.",
   "What your people ask the AI tools your company pays for, as conversations by person. Only Project Owners and Project Admins can read them, unless you choose otherwise.": "آنچه افراد شما از ابزارهای هوش مصنوعی که شرکتتان هزینه‌اش را می‌پردازد می‌پرسند، به‌صورت گفتگو بر اساس شخص. فقط مالکان پروژه و مدیران پروژه می‌توانند آن‌ها را بخوانند، مگر اینکه گزینه دیگری انتخاب کنید.",
-  "This server does not look yet for product funnel drops.": "این سرور هنوز به دنبال افت در قیف‌های محصول نمی‌گردد.",
   "Blocked Email Domains": "دامنه‌های ایمیل مسدودشده",
   "What each account used and what it cost, by day, model, project, key and person. A key and a click, no code. Usage arrives in Usage, under Provider accounts.": "مصرف و هزینه هر حساب بر اساس روز، مدل، پروژه، کلید و شخص. یک کلید و یک کلیک، بدون کد. مصرف در مصرف، زیر حساب‌های ارائه‌دهنده می‌رسد."
 }

@@ -13,8 +13,8 @@
 
 use super::aws::{
     assume_aws_write_role, aws_json, aws_query, aws_rest, base_credentials,
-    build_aws_session_policy, build_role_session_name, get_aws_caller_identity, read_aws_region,
-    AwsCaller, AwsCredentials, AwsEndpoint, AwsQuery, AwsRest,
+    build_aws_session_policy, build_role_session_name, get_aws_caller_identity, AwsCaller,
+    AwsCredentials, AwsEndpoint, AwsQuery, AwsRest,
 };
 use super::http::{read_array, read_integer, read_object, read_string, CloudHttpMethod};
 use super::run::{arrow, bounds_of, CloudChangeOutcome, CloudCommandRun, CloudError, CountBounds};
@@ -276,7 +276,8 @@ impl<'a> AwsChange<'a> {
                 },
                 &self.random_id,
             );
-            let sts_region = read_aws_region(self.env).unwrap_or_else(|| self.region.clone());
+            let sts_region =
+                super::posture::agent_aws_region(self.env).unwrap_or_else(|| self.region.clone());
             let assumed =
                 assume_aws_write_role(self.run, &base, &role, &session, &policy, Some(&sts_region))
                     .await
@@ -307,13 +308,16 @@ impl<'a> AwsChange<'a> {
             credentials.source = format!("the write role session {}", assumed.assumed_role_arn);
             (credentials, format!("The write role {role}"))
         } else {
-            let identity =
-                get_aws_caller_identity(self.run, &base, read_aws_region(self.env).as_deref())
-                    .await
-                    .map_err(|error| {
-                        self.run
-                            .read_failed("who the agent is (STS GetCallerIdentity)", error)
-                    })?;
+            let identity = get_aws_caller_identity(
+                self.run,
+                &base,
+                super::posture::agent_aws_region(self.env).as_deref(),
+            )
+            .await
+            .map_err(|error| {
+                self.run
+                    .read_failed("who the agent is (STS GetCallerIdentity)", error)
+            })?;
             if identity.account != self.account_id {
                 return self.run.refuse(format!(
                     "the agent's AWS credentials are for account {}, but it serves account {}, so nothing was changed",
