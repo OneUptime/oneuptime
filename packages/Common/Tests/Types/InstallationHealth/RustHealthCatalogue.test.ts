@@ -206,6 +206,8 @@ import {
   DATASTORE_VERSIONS_GUIDE,
 } from "../../../Types/InstallationHealth/DatastoreVersionHealth";
 import { INSTALLATION_HEALTH_AUDIT_LOG_ENTRIES } from "../../../Types/InstallationHealth/QueueFailedJobsHealth";
+import AnalyticsTableName from "../../../Types/AnalyticsDatabase/AnalyticsTableName";
+import { getClickhouseTableTitle } from "../../../Types/AnalyticsDatabase/ClickhouseReplicationHealth";
 import {
   GLOBAL_PROBE_RELEASE_FIXES,
   GLOBAL_PROBE_RELEASE_WORDS,
@@ -1111,6 +1113,14 @@ const catalogue: () => Record<string, unknown> = (): Record<
       ),
     ),
     presetTitles: sortedObject(Object.entries(PRESET_TITLES)),
+    // OneUptime's ClickHouse tables by what they hold, as a finding names them (clickhouse_retention.rs).
+    clickhouseTableTitles: sortedObject(
+      Object.values(AnalyticsTableName).map(
+        (table: string): [string, string] => {
+          return [table, getClickhouseTableTitle(table)];
+        },
+      ),
+    ),
     // The datastore versions OneUptime runs on (datastore_versions.rs, Datastore/SupportedVersions).
     datastoreVersions: SUPPORTED_DATASTORE_VERSIONS.map(
       (support: DatastoreSupport): Record<string, unknown> => {

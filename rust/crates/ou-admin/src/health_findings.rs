@@ -249,6 +249,10 @@ const CHECK_OF_FINDING: &[(&str, &str)] = &[
     ("clickhouse", "clickhouse"),
     ("valkey", "valkey"),
     ("clickhouse-disk", "clickhouse-disk"),
+    (
+        crate::clickhouse_disk_forecast::CLICKHOUSE_DISK_FORECAST,
+        "clickhouse-disk",
+    ),
     ("migrations-pending", "migrations"),
     ("migration-failed", "migrations"),
     ("startup-migration-failed", "migrations"),
@@ -1873,9 +1877,12 @@ impl PgInstallationHealthFindings {
                                 used_percent: (used_percent * 10.0).round() / 10.0,
                             });
                         }
-                        if let Some(mut found) = self.fullest_disk_finding(&disks) {
-                            // Its fix is offered when automatic pruning is off.
-                            if self.is_clickhouse_pruning_off().await {
+                        let found = self.disk_findings(ch, &disks).await;
+                        // Their fix is offered when automatic pruning is off.
+                        let is_pruning_off =
+                            !found.is_empty() && self.is_clickhouse_pruning_off().await;
+                        for mut found in found {
+                            if is_pruning_off {
                                 found.action = Some(HealthAction::new(
                                     "enable-clickhouse-pruning",
                                     std::collections::BTreeMap::new(),
@@ -1926,6 +1933,69 @@ impl PgInstallationHealthFindings {
     }
 
     /// The fullest disk, when less of it is free than the limits allow.
+    /// ClickHouse's disks (`diskFindings`): the fullest, when it is short of
+    /// room, and the one that fills soonest, within two weeks (#12799) - one
+    /// finding a disk, the forecast's when it names the fullest. Every
+    /// replica's disks that answer, named by their node, where they can be
+    /// read; else the disks of the replica asked.
+    async fn disk_findings(
+        &self,
+        client: &ClickHouseClient,
+        local: &[ClickHouseDiskStatus],
+    ) -> Vec<HealthFinding> {
+        let now = Utc::now();
+        let (readings, trends) = tokio::join!(
+            within_deadline(crate::instance_capacity_read::read_clickhouse_disks(
+                client,
+                &self.clickhouse_cluster,
+            )),
+            within_deadline(crate::instance_capacity_read::read_trends(&self.pool, now)),
+        );
+        let disks: Vec<ClickHouseDiskStatus> = match readings.ok().flatten() {
+            Some(readings) if !readings.is_empty() => readings
+                .into_iter()
+                .filter(|reading| reading.total_bytes > 0.0 && reading.used_bytes >= 0.0)
+                .map(|reading| {
+                    let total = reading.total_bytes as u64;
+                    let used = (reading.used_bytes.min(reading.total_bytes)) as u64;
+                    ClickHouseDiskStatus {
+                        name: crate::instance_capacity::clickhouse_disk_scope(
+                            &reading.host,
+                            &reading.disk_name,
+                        ),
+                        free_bytes: total.saturating_sub(used),
+                        total_bytes: total,
+                        used_percent: used as f64 / total as f64 * 100.0,
+                    }
+                })
+                .collect(),
+            _ => local.to_vec(),
+        };
+        let forecast = crate::clickhouse_disk_forecast::soonest_to_fill(
+            &disks,
+            &trends.unwrap_or_default(),
+            now,
+        )
+        .map(|soonest| {
+            crate::clickhouse_disk_forecast::forecast_finding(
+                &soonest,
+                self.thresholds.disk_fix_free_percent,
+                self.install_kind,
+            )
+        });
+        let mut found = Vec::new();
+        if let Some(fullest) = self.fullest_disk_finding(&disks) {
+            let is_forecast = forecast
+                .as_ref()
+                .is_some_and(|forecast| forecast.values.get("disk") == fullest.values.get("disk"));
+            if !is_forecast {
+                found.push(fullest);
+            }
+        }
+        found.extend(forecast);
+        found
+    }
+
     fn fullest_disk_finding(&self, disks: &[ClickHouseDiskStatus]) -> Option<HealthFinding> {
         let (disk, free_percent) = disks
             .iter()
@@ -3728,7 +3798,11 @@ mod tests {
             assert_eq!(check_of_finding(kind), Some(check));
         }
         // What Node's checks alone found is found by none of this release's.
-        assert_eq!(check_of_finding("retention-not-applied"), None);
+        assert_eq!(check_of_finding("clickhouse-inserts-refused"), None);
+        assert_eq!(
+            check_of_finding("retention-not-applied"),
+            Some(CLICKHOUSE_HEALTH_CHECK)
+        );
         assert_eq!(check_of_finding("update-available"), Some("version"));
     }
 
