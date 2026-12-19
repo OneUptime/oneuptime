@@ -1142,7 +1142,12 @@ impl PgInstallationHealthFindings {
         // one such, as Node's doctor read it (#12767).
         let is_pool_full = matches!(pg_ping, Err(PingFailure::PoolFull { .. }));
         let postgres = match pg_ping {
-            Ok(()) => {
+            Ok(full_pool) => {
+                // Full as the ping began and as it ended, its query waiting
+                // for a connection while PostgreSQL answers (#12767, #15684).
+                if let Some(full_pool) = full_pool {
+                    checks.push(full_pool.finding(self.install_kind));
+                }
                 let active_connections = sqlx::query_scalar::<_, i64>(
                     "SELECT COUNT(*) FROM pg_stat_activity WHERE datname = current_database()",
                 )

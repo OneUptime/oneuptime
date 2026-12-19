@@ -28,6 +28,7 @@ const { after, before, describe, test } = require("node:test");
 
 const { NGINX_DIRECTORY, readTemplate } = require("./NginxConfigParser");
 const { hasOpenssl, makeTestCertificates } = require("./TestCertificates");
+const { scriptPath } = require("./StubNginx");
 
 const HostCertificate = require("../HostCertificate");
 
@@ -658,7 +659,7 @@ describe("the HTTPS server nginx gets for HOST", { skip: envsubstSkip }, () => {
       const result = spawnSync("sh", [script], {
         encoding: "utf8",
         env: {
-          PATH: process.env.PATH,
+          PATH: scriptPath(),
           NGINX_ENVSUBST_TEMPLATE_DIR: templates,
           NGINX_ENVSUBST_OUTPUT_DIR: output,
           NGINX_IPV6_SUPPORT_FILE: path.join(directory, "no-ipv6"),
