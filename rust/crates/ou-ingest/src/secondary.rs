@@ -4981,6 +4981,8 @@ async fn kubernetes_cost_ingest(
     let cluster_id =
         resolve_kubernetes_cluster_id(state.pg_pool.as_ref(), &policy.project_id, cluster_name)
             .await;
+    let retention_days =
+        kubernetes_cluster_retention_days(&state, &policy.project_id, &cluster_id).await;
     let (cost_rows, metrics_req) = build_kubernetes_cost_rows_and_metrics(
         &policy.project_id,
         &cluster_id,
@@ -4988,7 +4990,7 @@ async fn kubernetes_cost_ingest(
         obj,
         allocations,
         now,
-        DEFAULT_SECONDARY_RETENTION_DAYS,
+        retention_days,
     );
 
     write_rows_http(
@@ -5013,6 +5015,75 @@ async fn kubernetes_cost_ingest(
     }
 
     Ok((StatusCode::OK, Json(json!({}))).into_response())
+}
+
+/// Days a cluster's Kubernetes cost allocations are kept (`metrics` pillar retention
+/// for the `KubernetesCluster`, else its project, held to the project's maximum).
+async fn kubernetes_cluster_retention_days(
+    state: &TelemetryState,
+    project_id: &str,
+    cluster_id: &str,
+) -> i64 {
+    let pool = state.pg_pool.as_ref().or_else(|| {
+        state
+            .otlp_service
+            .as_ref()
+            .and_then(|o| o.service_resolver.pg_pool())
+    });
+    if state.otlp_service.is_none() && pool.is_none() {
+        return DEFAULT_SECONDARY_RETENTION_DAYS;
+    }
+    let (cluster_days, cluster_config) = match (pool, Uuid::parse_str(cluster_id), Uuid::parse_str(project_id)) {
+        (Some(pool), Ok(cid), Ok(pid)) => match sqlx::query_as::<_, (Option<i32>, Option<Value>)>(
+            r#"SELECT "retainTelemetryDataForDays", "telemetryRetentionConfig" FROM "KubernetesCluster" WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL LIMIT 1"#,
+        ).bind(cid).bind(pid).fetch_optional(pool).await {
+            Ok(Some((d, c))) => (d.map(i64::from), c.filter(|v| !v.is_null())),
+            Ok(None) => (None, None),
+            Err(error) => { tracing::warn!(%error, cluster_id, "cluster retention read failed"); (None, None) }
+        },
+        _ => (None, None),
+    };
+    let (project_config, project_days, max_days) = if let Some(otlp) = state.otlp_service.as_deref()
+    {
+        let cfg = otlp
+            .pipeline_config
+            .get_project_config(project_id, BudgetSignal::Metrics)
+            .await;
+        (
+            cfg.project_retention_config,
+            (cfg.retention_days > 0).then_some(cfg.retention_days),
+            cfg.max_retention_days,
+        )
+    } else if let (Some(pool), Ok(pid)) = (pool, Uuid::parse_str(project_id)) {
+        match sqlx::query_as::<_, (Option<i32>, Option<Value>, Option<i32>)>(
+            r#"SELECT "defaultTelemetryRetentionInDays", "telemetryRetentionConfig", "maxTelemetryRetentionInDays" FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL LIMIT 1"#,
+        ).bind(pid).fetch_optional(pool).await {
+            Ok(Some((days, cfg, max))) => {
+                let max_days = match max.map(i64::from).filter(|&d| d >= 0) {
+                    Some(0) => None,
+                    Some(d) => Some(d),
+                    None => sqlx::query_scalar::<_, Option<i32>>(
+                        r#"SELECT "maxTelemetryRetentionInDays" FROM "GlobalConfig" WHERE "_id" = $1 AND "deletedAt" IS NULL LIMIT 1"#,
+                    ).bind(Uuid::nil()).fetch_optional(pool).await.ok().flatten().flatten()
+                        .map(i64::from).filter(|&d| d >= 1),
+                };
+                (cfg.filter(|v| !v.is_null()), days.map(i64::from).filter(|&d| d > 0), max_days)
+            }
+            Ok(None) => (None, None, None),
+            Err(error) => { tracing::warn!(%error, project_id, "project retention read failed"); (None, None, None) }
+        }
+    } else {
+        (None, None, None)
+    };
+    resolve_telemetry_retention_days(
+        TelemetryPillar::Metrics,
+        None,
+        cluster_config.as_ref(),
+        cluster_days,
+        project_config.as_ref(),
+        project_days,
+        max_days,
+    )
 }
 
 /// A Fivetran delivery (`verifyFivetranDelivery`): its body is read only to check the signature
@@ -5766,5 +5837,20 @@ mod tests {
         let dev_dbg = format!("{dev:?}");
         assert!(dev_dbg.contains("[REDACTED]"));
         assert!(!dev_dbg.contains("device-secret-digest-999"));
+    }
+
+    #[tokio::test]
+    async fn kubernetes_cost_retention_uses_window_start_and_default_without_stores(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (st, _, _, _, _) = TelemetryState::in_memory();
+        let d = kubernetes_cluster_retention_days(&st, "p", "c").await;
+        assert_eq!(d, DEFAULT_SECONDARY_RETENTION_DAYS);
+        let n = DateTime::parse_from_rfc3339("2026-12-19T09:00:00Z")?.with_timezone(&Utc);
+        let a = [json!({ "namespace": "p", "windowStart": "2026-10-01T14:30:00Z" })];
+        let (c, _) = build_kubernetes_cost_rows_and_metrics("p", "c", "k", &Map::new(), &a, n, 60);
+        let (p, _) = build_kubernetes_cost_rows_and_metrics("p", "c", "k", &Map::new(), &a, n, 25);
+        assert_eq!(c[0]["retentionDate"], "2026-11-30 14:30:00");
+        assert_eq!(p[0]["retentionDate"], "2026-10-26 14:30:00");
+        Ok(())
     }
 }
