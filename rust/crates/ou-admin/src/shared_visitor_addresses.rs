@@ -110,6 +110,18 @@ pub async fn read_shared_visitor_addresses(
     pool: &PgPool,
     now: DateTime<Utc>,
 ) -> Result<Vec<SharedVisitorAddress>, String> {
+    let mut shared = read_all_shared_visitor_addresses(pool, now).await?;
+    shared.truncate(LIST_LIMIT);
+    Ok(shared)
+}
+
+/// Every private address several people signed in from in the 30 days to
+/// `now`, the most shared first: the report counts them all
+/// (`addressCount`) and lists [`LIST_LIMIT`].
+pub async fn read_all_shared_visitor_addresses(
+    pool: &PgPool,
+    now: DateTime<Utc>,
+) -> Result<Vec<SharedVisitorAddress>, String> {
     let rows: Vec<SignInAddressRow> = sqlx::query_as(SHARED_VISITOR_ADDRESSES_QUERY)
         .bind(now - Duration::days(WINDOW_DAYS))
         .bind(MINIMUM_PEOPLE)
@@ -117,9 +129,7 @@ pub async fn read_shared_visitor_addresses(
         .fetch_all(pool)
         .await
         .map_err(|err| err.to_string())?;
-    let mut shared = find_shared_private_addresses(&rows);
-    shared.truncate(LIST_LIMIT);
-    Ok(shared)
+    Ok(find_shared_private_addresses(&rows))
 }
 
 /// What the addresses say is wrong (`runtimeConfigFindings`, its shared
