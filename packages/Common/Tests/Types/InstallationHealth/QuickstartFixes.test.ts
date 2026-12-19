@@ -558,8 +558,9 @@ const SCENARIOS: Array<{ name: string; facts: InstallationHealthFacts }> = [
         max: 50,
         total: 50,
         idle: 0,
-        waitingAtStart: 3,
-        waiting: 5,
+        isFullAtStart: true,
+        isFullAtEnd: true,
+        waitedInMs: 2000,
       },
       sharedVisitorAddresses: [{ address: "10.0.0.1", people: 6 }],
       runtimeConfig: {

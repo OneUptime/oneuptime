@@ -867,6 +867,7 @@ async fn a_rename_never_takes_another_variables_name() -> TestResult {
             message,
             key_columns,
             constraint,
+            ..
         }) => {
             assert_eq!(message, "A workflow variable named \" BETA \" already exists on this workflow. Variable names must be unique within a workflow.");
             assert!(key_columns.is_empty() && constraint.is_none());
