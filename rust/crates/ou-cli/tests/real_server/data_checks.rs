@@ -21,13 +21,15 @@ const ORDERS_ID: &str = "d2000000-0000-4000-8000-000000000001";
 const OPERATIONAL_ID: &str = "a9000000-0000-4000-8000-000000000001";
 const OFFLINE_ID: &str = "a9000000-0000-4000-8000-000000000002";
 
-/// The warehouse, a PostgreSQL database, and the table of it the project watches, with the
-/// columns the collection saw.
+/// The warehouse, a PostgreSQL database, with the database and host its collection found
+/// (`tableHealthTarget`), by which a dbt table is matched to it, and the table of it the project
+/// watches, with the columns the collection saw.
 async fn watch_orders(server: &RealServer) -> TestResult {
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         r#"
-INSERT INTO "DataStore" ("_id", "version", "projectId", "name", "storeKey", "kind") VALUES
-  ('{STORE_ID}', 1, '{PROJECT_ID}', 'warehouse', 'postgres://warehouse/analytics', 'PostgreSQL');
+INSERT INTO "DataStore" ("_id", "version", "projectId", "name", "storeKey", "kind", "tableHealthTarget") VALUES
+  ('{STORE_ID}', 1, '{PROJECT_ID}', 'warehouse', 'postgres://warehouse/analytics', 'PostgreSQL',
+   '{{"databaseName": "analytics", "host": "warehouse"}}');
 INSERT INTO "DataAsset" ("_id", "version", "projectId", "dataStoreId", "assetKey", "schemaName", "name", "columns") VALUES
   ('{ORDERS_ID}', 1, '{PROJECT_ID}', '{STORE_ID}', 'public.orders', 'public', 'orders',
    '[{{"name": "id", "type": "integer"}}, {{"name": "status", "type": "text"}}, {{"name": "email", "type": "text"}}]');
