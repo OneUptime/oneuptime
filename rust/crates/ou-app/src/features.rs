@@ -1576,6 +1576,13 @@ fn admin(context: &Context<'_>, builder: &mut Builder) {
                 context.edition.is_enterprise(),
             ),
         ));
+    // What a global probe behind on its network devices needs to keep up, as its page reads it.
+    let state = state.with_device_poll_capacity_source(Arc::new(
+        ou_domain_core::probe_capacity_health::HealthDevicePollCapacity::new(
+            context.datastores.postgres.clone(),
+            Some(context.datastores.cache_backend()),
+        ),
+    ));
     // The address check: HTTP_PROTOCOL://HOST opened as a visitor opens it, through whatever
     // stands in front of OneUptime, with the readiness proof only this installation answers
     // (#15383).

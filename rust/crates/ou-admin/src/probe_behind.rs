@@ -7,7 +7,8 @@
 //! on every connected probe for each kind of work, by the rules here; the
 //! probe's page, OneUptime Health and the master admins' Outage
 //! Notifications read them by the same rules, so none disagrees about which
-//! probe is behind.
+//! probe is behind. It is in ou-admin, whose checks read it, and
+//! `ou_workers::probe_behind` names it for the jobs.
 
 use chrono::{DateTime, Utc};
 use sqlx::postgres::PgRow;
