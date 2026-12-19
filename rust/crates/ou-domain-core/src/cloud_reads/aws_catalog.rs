@@ -110,6 +110,10 @@ pub struct AwsNamespaceKeyMetrics {
 #[serde(rename_all = "camelCase")]
 struct Catalog {
     key_metrics: Vec<AwsNamespaceKeyMetrics>,
+    /// The unit AWS documents for each metric, by namespace and metric name
+    /// (`AWS_DOCUMENTED_METRIC_UNITS`).
+    #[serde(default)]
+    documented_units: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
@@ -130,6 +134,24 @@ pub fn namespace_key_metrics(namespace: &str) -> Option<&'static AwsNamespaceKey
     key_metrics()
         .iter()
         .find(|entry| entry.namespace.to_lowercase() == wanted)
+}
+
+/// The unit AWS documents for a metric of a namespace (`getAwsDocumentedMetricUnit`): the
+/// catalog's for a key metric, else its service page's; "" when neither says. A name as
+/// CloudWatch matches it: exactly.
+pub fn documented_metric_unit(namespace: &str, metric_name: &str) -> String {
+    if let Some(unit) = key_metric(namespace, metric_name)
+        .map(|metric| metric.unit.as_str())
+        .filter(|unit| !unit.is_empty())
+    {
+        return unit.to_string();
+    }
+    CATALOG
+        .documented_units
+        .get(namespace)
+        .and_then(|units| units.get(metric_name))
+        .cloned()
+        .unwrap_or_default()
 }
 
 /// The metrics a sweep asks for, in order, whether the namespace has resources in a Region:

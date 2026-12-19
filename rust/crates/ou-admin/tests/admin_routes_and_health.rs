@@ -1789,22 +1789,21 @@ async fn cluster_key_doctor_support_bundle_backup_host_checks_and_address_check(
             .all(|finding| finding["id"] != "host-check-disk-low")));
     assert!(forgotten.get("hostChecks").is_none());
 
-    // 5. POST /api/admin/health/address-check
+    // 5. POST /api/admin/health/address-check: a process the server did not tell how to
+    // open its address says it cannot run the check, rather than answer one it did not make.
     let (st_addr, _, addr_body) = send(
         &router,
         Method::POST,
         "/api/admin/health/address-check",
-        &[
-            ("clusterkey", "test-cluster-key"),
-            ("x-forwarded-host", "admin.example.test"),
-            ("x-forwarded-proto", "https"),
-        ],
+        &[("clusterkey", "test-cluster-key")],
         None,
     )
     .await?;
-    assert_eq!(st_addr, StatusCode::OK);
-    assert_eq!(addr_body["result"]["hostsMatch"], true);
-    assert_eq!(addr_body["result"]["observedProto"], "https");
+    assert_eq!(st_addr, StatusCode::INTERNAL_SERVER_ERROR, "{addr_body}");
+    assert_eq!(
+        addr_body["error"],
+        "The address check cannot run in this process."
+    );
 
     Ok(())
 }
@@ -4287,6 +4286,235 @@ async fn the_network_check_reaches_each_host_the_settings_use_and_the_page_reads
         .await?
         .ok_or("the check was not kept")?;
     assert!(kept.contains("\"outcome\":\"refused\""), "{kept}");
+    Ok(())
+}
+
+/// OneUptime behind an Nginx that passes no Upgrade header on and takes bodies of 1 MB at
+/// most, as one stand-in on 127.0.0.1: it answers the readiness proof as OneUptime does, with
+/// the visitor's address and the ingress's in X-Forwarded-For, a WebSocket request without its
+/// Upgrade header as engine.io does, and a larger body with Nginx's own 413 page.
+async fn one_uptime_behind_a_small_nginx() -> Result<u16, std::io::Error> {
+    use axum::extract::Path;
+    use axum::response::IntoResponse;
+    use axum::routing::{get, post};
+
+    async fn proof(Path(proof): Path<String>, headers: axum::http::HeaderMap) -> impl IntoResponse {
+        let host = headers
+            .get(header::HOST)
+            .and_then(|host| host.to_str().ok())
+            .map(|host| host.rsplit_once(':').map_or(host, |(name, _)| name))
+            .unwrap_or_default()
+            .to_string();
+        (
+            [(header::SERVER, "nginx/1.24.0")],
+            axum::Json(json!({
+                "proof": proof,
+                "request": {
+                    "host": host,
+                    "isHttps": false,
+                    "forwardedFor": 2,
+                    "proxyHeaders": [],
+                    "via": null,
+                },
+            })),
+        )
+    }
+    async fn body(headers: axum::http::HeaderMap) -> impl IntoResponse {
+        // Refused before it is read, as Nginx refuses a body over client_max_body_size.
+        let length = headers
+            .get(header::CONTENT_LENGTH)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or(0);
+        if length > 1_000_000 {
+            return (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                [(header::SERVER, "nginx/1.24.0")],
+                "<html><body><center><h1>413 Request Entity Too Large</h1></center><hr><center>nginx/1.24.0</center></body></html>".to_string(),
+            );
+        }
+        (
+            StatusCode::OK,
+            [(header::SERVER, "nginx/1.24.0")],
+            "{}".to_string(),
+        )
+    }
+    async fn realtime() -> impl IntoResponse {
+        (
+            StatusCode::BAD_REQUEST,
+            [(header::SERVER, "nginx/1.24.0")],
+            axum::Json(json!({ "code": 3, "message": "Bad request" })),
+        )
+    }
+    let app = Router::new()
+        .route(
+            "/status-page-api/custom-domain-readiness/{proof}",
+            get(proof),
+        )
+        .route(
+            "/api/status-page/custom-domain-readiness/{proof}",
+            post(body),
+        )
+        .route("/realtime/", get(realtime));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    Ok(port)
+}
+
+/// The address check, asked for by the doctors with the cluster key, opens HOST as a visitor
+/// does and answers Node's `{ result, findings }` (#15383): through an Nginx that drops the
+/// Upgrade header and refuses bodies over 1 MB, WebSockets and the 5 MB body do not get
+/// through, and each finding says Nginx's fix. What it found is kept for a day: Network &
+/// domains reads it back in Your address, and its Run again (`{ address: true }`) runs it again
+/// beside the Network check.
+#[tokio::test]
+async fn the_address_check_opens_host_as_a_visitor_does_and_the_page_reads_it() -> TestResult {
+    let Some((_db, pool)) = fresh_pg().await? else {
+        return Ok(());
+    };
+    let port = one_uptime_behind_a_small_nginx().await?;
+    let auth = Arc::new(InMemoryAuthResolver::new("address-check-jwt-secret"));
+    let master_jwt = auth.sign_user_jwt(&UserSessionClaims {
+        user_id: Uuid::new_v4().to_string(),
+        session_id: Some("sess-address".to_string()),
+        is_master_admin: true,
+        exp: Some((Utc::now() + ChronoDuration::hours(1)).timestamp()),
+    })?;
+    let auth_hdr = format!("Bearer {master_jwt}");
+    let cache: Arc<dyn CacheBackend> = Arc::new(ou_cache::LocalCacheBackend::new(64));
+    let options = ou_admin::address_check::AddressCheckOptions {
+        allow_loopback: true,
+        ..ou_admin::address_check::AddressCheckOptions::new(
+            false,
+            &format!("127.0.0.1:{port}"),
+            Arc::new(|_| "0123456789abcdef0123456789abcdef.ab".to_string()),
+        )
+    };
+    let router = build_admin_router(
+        base_admin_state(pool.clone())
+            .with_auth_resolver(Arc::clone(&auth) as Arc<dyn AuthResolver>)
+            .with_cache(Arc::clone(&cache))
+            .with_network_settings(Arc::new(NetworkSettingsOf(
+                ou_admin::network_targets::NetworkCheckSettings::default(),
+            )))
+            .with_address_check_options(options),
+    );
+
+    let (st, _, checked) = send(
+        &router,
+        Method::POST,
+        "/api/admin/health/address-check",
+        &[("clusterkey", "test-cluster-key")],
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{checked}");
+    let result = &checked["result"];
+    assert_eq!(result["address"], format!("http://127.0.0.1:{port}"));
+    assert_eq!(result["proxy"], "nginx", "{result}");
+    assert_eq!(result["forwardedForCount"], 2);
+    let step = |name: &str| {
+        result["steps"]
+            .as_array()
+            .and_then(|steps| steps.iter().find(|step| step["step"] == name))
+            .cloned()
+            .unwrap_or(Value::Null)
+    };
+    assert_eq!(step("reach")["outcome"], "ok", "{result}");
+    assert_eq!(step("host")["outcome"], "ok", "{result}");
+    assert_eq!(
+        (
+            step("websocket")["outcome"].clone(),
+            step("websocket")["reason"].clone()
+        ),
+        (json!("failed"), json!("upgrade-dropped"))
+    );
+    assert_eq!(step("request-size")["reason"], "too-large", "{result}");
+    assert_eq!(step("request-size")["bytes"], 5_000_000);
+    assert_eq!(step("grpc")["reason"], "not-https");
+    // The findings, as the doctors print them: id, level, title, sentence and Nginx's fix.
+    let findings = checked["findings"].as_array().ok_or("findings")?;
+    let ids: Vec<&str> = findings
+        .iter()
+        .filter_map(|finding| finding["id"].as_str())
+        .collect();
+    assert_eq!(
+        ids,
+        vec!["proxy-blocks-websocket", "proxy-limits-request-size"]
+    );
+    assert_eq!(findings[1]["level"], "fix");
+    assert_eq!(findings[1]["title"], "Proxy");
+    assert_eq!(
+        findings[1]["fixSentence"],
+        "In Nginx, set client_max_body_size 50M; in the server block that passes requests on to OneUptime, then reload Nginx."
+    );
+    assert_eq!(
+        findings[1]["guidePath"],
+        "/docs/self-hosted/oneuptime-health#the-proxy-in-front-of-oneuptime"
+    );
+    // Kept for a day, where every App server reads it.
+    let kept = cache
+        .get(ou_admin::address_check::ADDRESS_CHECK_CACHE_KEY)
+        .await?
+        .ok_or("the check was not kept")?;
+    assert!(kept.contains("\"upgrade-dropped\""), "{kept}");
+
+    // Network & domains reads it back in Your address, with its findings first.
+    let headers = [("authorization", auth_hdr.as_str())];
+    let (st, _, read) = send(
+        &router,
+        Method::GET,
+        "/api/admin/health/network",
+        &headers,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{read}");
+    assert_eq!(read["page"]["address"], checked["result"]);
+    assert_eq!(
+        read["page"]["findings"]["address"][0]["id"],
+        "proxy-blocks-websocket"
+    );
+    assert_eq!(
+        read["page"]["findings"]["address"][1]["id"],
+        "proxy-limits-request-size"
+    );
+
+    // Its Run again runs the address check beside the Network check: a new one, read as it ran.
+    let (st, _, ran) = send(
+        &router,
+        Method::POST,
+        "/api/admin/health/network",
+        &headers,
+        Some(json!({ "address": true })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{ran}");
+    let again = &ran["page"]["address"];
+    assert_eq!(again["address"], format!("http://127.0.0.1:{port}"));
+    assert!(
+        again["checkedAt"].as_str().unwrap_or_default()
+            >= result["checkedAt"].as_str().unwrap_or_default(),
+        "{again}"
+    );
+    assert_eq!(
+        ran["page"]["findings"]["address"][0]["id"],
+        "proxy-blocks-websocket"
+    );
+    // Without the body asking for it, the Network check runs alone and the page reads the last one.
+    let (st, _, alone) = send(
+        &router,
+        Method::POST,
+        "/api/admin/health/network",
+        &headers,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{alone}");
+    assert_eq!(alone["page"]["address"]["checkedAt"], again["checkedAt"]);
     Ok(())
 }
 
