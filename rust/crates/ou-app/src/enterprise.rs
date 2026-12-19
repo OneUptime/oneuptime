@@ -50,6 +50,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use axum::Router;
 use ou_auth::crypto_tokens::TokenSigningKey;
+use ou_auth::router::IdentityAppState;
 use ou_auth::session_length::SessionLengthSource;
 use ou_base_api::PgAuthResolver;
 use ou_billing::BillingProvider;
@@ -94,6 +95,10 @@ pub struct EnterpriseContext<'a> {
     /// ([`Self::of_composition`]), before the resolver exists: a router
     /// that needs it then reports what it lacks rather than panicking.
     pub auth: Option<&'a Arc<PgAuthResolver>>,
+    /// The identity routes' state, once the Identity feature set made it: what a sign-in the
+    /// module serves - Sign in from Vercel - finds or makes the account and the session with,
+    /// under the rules of every other sign-in. None where the role has no identity routes.
+    pub identity: Option<&'a Arc<IdentityAppState>>,
 }
 
 impl<'a> EnterpriseContext<'a> {
@@ -106,7 +111,15 @@ impl<'a> EnterpriseContext<'a> {
             signing_key: context.signing_key,
             database: context.database,
             auth: Some(context.auth),
+            identity: None,
         }
+    }
+
+    /// The same, signing people in with the identity routes' `identity` state.
+    #[must_use]
+    pub fn with_identity(mut self, identity: Option<&'a Arc<IdentityAppState>>) -> Self {
+        self.identity = identity;
+        self
     }
 
     /// What `composition`'s feature sets are built from, once the
@@ -119,6 +132,7 @@ impl<'a> EnterpriseContext<'a> {
             signing_key,
             database: &composition.database,
             auth: None,
+            identity: None,
         }
     }
 }
@@ -446,7 +460,8 @@ pub fn mount(context: &Context<'_>, builder: &mut Builder) {
     let enabled = |feature_set: Option<FeatureSet>| {
         feature_set.is_none_or(|feature_set| context.config.enabled_features.contains(&feature_set))
     };
-    for router in module.routers(&EnterpriseContext::of(context)) {
+    let identity = builder.identity_state();
+    for router in module.routers(&EnterpriseContext::of(context).with_identity(identity.as_ref())) {
         let feature_set = router.mount.feature_set();
         if !enabled(feature_set) {
             continue;
