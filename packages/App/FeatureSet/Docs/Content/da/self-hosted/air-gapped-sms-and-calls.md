@@ -40,7 +40,7 @@ Ved interne selvsignerede certifikater skal du indsætte dit interne CA-certifik
 
 ## Indbygget SMPP v3.4
 
-Opret direkte forbindelse til en intern virksomheds-SMSC, et privat LTE/5G-kernenetværk eller en operatør-MPLS-forbindelse med OneUptimes rene Node SMPP v3.4-transceiverklient:
+Opret direkte forbindelse til en intern virksomheds-SMSC, et privat LTE/5G-kernenetværk eller en operatør-MPLS-forbindelse med OneUptimes SMPP v3.4-transceiverklient:
 
 - Understøtter TCP (standardport `2775`) og TLS (standardport `2776`) med brugerdefineret intern CA-PEM-verifikation.
 - Forhandler automatisk GSM-7- og UCS-2-Unicode-kodning og opdeler lange advarsler i flerdelte UDH-sammenkædede segmenter.
@@ -57,7 +57,7 @@ Til hospitaler, produktionsgulve og forsyningsanlæg, der driver lokale persons�
 
 ## Offline SIP Voice Gateway
 
-Den selvstændige **SIP Voice Gateway** (`packages/SipVoiceGateway`) gør enhver lokal SIP-PBX (Wazo Platform, Asterisk, FreePBX, Cisco CUCM, Avaya Aura, 3CX, FreeSWITCH, Kamailio) til en fuldt interaktiv OneUptime-taleudbyder helt uden cloud-TTS- eller CPaaS-kald:
+Den selvstændige **SIP Voice Gateway** (`rust/crates/ou-sip-gateway`) gør enhver lokal SIP-PBX (Wazo Platform, Asterisk, FreePBX, Cisco CUCM, Avaya Aura, 3CX, FreeSWITCH, Kamailio) til en fuldt interaktiv OneUptime-taleudbyder helt uden cloud-TTS- eller CPaaS-kald:
 
 - **Signalering:** RFC 3261 SIP over UDP, TCP eller TLS med RFC 2617 MD5- og RFC 7616 SHA-256 Digest-godkendelse.
 - **Medier:** RFC 3550 8 kHz G.711 PCMU (`PT 0`) og PCMA (`PT 8`) RTP-streaming.
