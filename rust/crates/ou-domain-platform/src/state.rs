@@ -4306,6 +4306,9 @@ pub struct PlatformDomainState {
     /// OneUptime AI's conversion of an imported dashboard's query; `None` on
     /// a server without OneUptime AI, where the route refuses as not served.
     pub import_query_converter: Option<Arc<dyn ImportQueryConverter>>,
+    /// The project's OneUptime AI, for the routes that ask it as the person waits (a check from
+    /// a sentence); `None` on a server without OneUptime AI, where they refuse as not served.
+    pub project_llm: Option<Arc<dyn ou_ai::ProjectLlm>>,
     /// What keeps the on-call user groups (Slack user groups, Microsoft Teams
     /// tags) in step, for the schedule page's card: the server's, with its
     /// Microsoft Teams app and its locks in Valkey; where none is set, one
@@ -4395,6 +4398,7 @@ impl PlatformDomainState {
             workspace_messaging: None,
             receiving_coverage,
             import_query_converter: None,
+            project_llm: None,
             workspace_user_groups: None,
             workspace_bot_posts: None,
             trial_gate: Arc::new(NothingHeldBack),
@@ -4630,6 +4634,12 @@ impl PlatformDomainState {
     /// Attaches OneUptime AI's conversion of an imported dashboard's query.
     pub fn with_import_query_converter(mut self, converter: Arc<dyn ImportQueryConverter>) -> Self {
         self.import_query_converter = Some(converter);
+        self
+    }
+
+    /// Attaches the project's OneUptime AI, for the routes that ask it as the person waits.
+    pub fn with_project_llm(mut self, llm: Arc<dyn ou_ai::ProjectLlm>) -> Self {
+        self.project_llm = Some(llm);
         self
     }
 

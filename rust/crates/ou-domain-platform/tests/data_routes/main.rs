@@ -6,6 +6,7 @@
 mod common;
 
 mod alerts;
+mod check_from_sentence;
 mod checks_and_badges;
 mod circuit_breaker;
 mod data_security;

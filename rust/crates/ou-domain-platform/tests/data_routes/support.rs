@@ -3,6 +3,7 @@
 use crate::common::{router, send, send_json, HttpResponse, TestResult};
 use axum::http::{Method, StatusCode};
 use axum::Router;
+use ou_ai::ProjectLlm;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::trial_features::{NothingHeldBack, TrialFeatureGate};
 use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
@@ -39,6 +40,23 @@ impl Platform {
     pub async fn start_with_gate(
         clickhouse: Option<ClickHouseClient>,
         trial_gate: Arc<dyn TrialFeatureGate>,
+    ) -> TestResult<Option<Self>> {
+        Self::start_composed(clickhouse, trial_gate, |state| state).await
+    }
+
+    /// The platform of a server whose OneUptime AI is `llm`: a test's model.
+    pub async fn start_asking(llm: Arc<dyn ProjectLlm>) -> TestResult<Option<Self>> {
+        Self::start_composed(None, Arc::new(NothingHeldBack), |state| {
+            state.with_project_llm(llm)
+        })
+        .await
+    }
+
+    /// The platform, its state composed further by `compose`.
+    async fn start_composed(
+        clickhouse: Option<ClickHouseClient>,
+        trial_gate: Arc<dyn TrialFeatureGate>,
+        compose: impl FnOnce(PlatformDomainState) -> PlatformDomainState,
     ) -> TestResult<Option<Self>> {
         let Some((database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(None);
@@ -81,6 +99,7 @@ impl Platform {
         )
         .with_hooked_service(service)
         .with_trial_gate(trial_gate);
+        let state = compose(state);
         let project: &'static str = Box::leak(Uuid::new_v4().to_string().into_boxed_str());
         let platform = Self {
             _database: database,

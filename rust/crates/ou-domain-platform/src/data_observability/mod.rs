@@ -35,6 +35,7 @@ pub mod bi_refresh;
 pub mod bi_refresh_check;
 pub mod check_alerts;
 pub mod check_apply;
+pub mod check_from_sentence;
 pub mod check_ingest;
 pub mod check_manifest;
 pub mod check_planner;
