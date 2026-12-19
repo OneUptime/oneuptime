@@ -9,7 +9,9 @@ use ou_admin::health_findings::PgInstallationHealthFindings;
 use ou_admin::status_health::InstallationHealthLevel;
 use ou_admin::telemetry_refusals::{
     TelemetryIngestRefusalsFleet, TelemetryIngestRefusalsWrite,
-    TelemetryIngestRefusedProjectSnapshot, TelemetryRefusalsKeys, TELEMETRY_REFUSALS_CHECK,
+    TelemetryIngestRefusedProjectSnapshot, TelemetryIngestWalRefusedProjectSnapshot,
+    TelemetryRefusalsKeys, TELEMETRY_REFUSALS_CHECK, TELEMETRY_REFUSED_BUFFER,
+    TELEMETRY_REFUSED_BUFFER_PROJECT,
 };
 use ou_cache::{CacheBackend, ValkeyCacheBackend};
 use sqlx::PgPool;
@@ -49,6 +51,7 @@ fn refusing(projects: &[(&str, &str, u64)]) -> TelemetryIngestRefusalsWrite {
                 },
             )
             .collect(),
+        ..TelemetryIngestRefusalsWrite::default()
     }
 }
 
@@ -199,6 +202,141 @@ async fn the_projects_the_processes_refuse_telemetry_from_are_named_once_each() 
             .delete(&format!("{}{process}", keys.process_prefix))
             .await?;
     }
+    valkey.delete(&keys.index).await?;
+    Ok(())
+}
+
+/// A process refuses every project's telemetry for its buffer on disk, and
+/// another refuses one project that holds most of its own: OneUptime Health
+/// says both, the first to fix and naming the host, the second naming the
+/// project from PostgreSQL. A Node release's snapshot beside them, without
+/// this release's fields, is read as before. Once the processes refuse
+/// nothing, nothing is said.
+#[tokio::test]
+async fn the_refusals_for_a_buffer_on_disk_are_said_beside_the_node_releases() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let Some(url) = ou_testkit::service_url(ou_testkit::VALKEY_URL_VAR)? else {
+        return Ok(());
+    };
+    let valkey = Arc::new(ValkeyCacheBackend::connect(&url).await?);
+    let keys = TelemetryRefusalsKeys::prefixed(&format!("ou-admin-test:{}:", Uuid::new_v4()));
+    let payments = insert_project(&pool, "Payments").await?;
+    let search = insert_project(&pool, "Search").await?;
+
+    let full = TelemetryIngestRefusalsFleet::new(Arc::clone(&valkey))
+        .with_keys(keys.clone())
+        .with_process_name("app-0:1");
+    let half_full = TelemetryIngestRefusalsFleet::new(Arc::clone(&valkey))
+        .with_keys(keys.clone())
+        .with_process_name("app-1:1");
+    let lines = TelemetryIngestRefusalsWrite {
+        wal_high_water_percent: 85,
+        wal_release_percent: 68,
+        wal_project_share_percent: 50,
+        wal_max_bytes: Some(1_000),
+        ..refusing(&[])
+    };
+    full.publish(&TelemetryIngestRefusalsWrite {
+        is_refusing_all_for_wal: true,
+        wal_used_bytes: Some(930),
+        ..lines.clone()
+    })
+    .await;
+    half_full
+        .publish(&TelemetryIngestRefusalsWrite {
+            wal_used_bytes: Some(600),
+            wal_projects: vec![TelemetryIngestWalRefusedProjectSnapshot {
+                project_id: payments.clone(),
+                share_percent: 74,
+            }],
+            ..lines.clone()
+        })
+        .await;
+    let node = format!(
+        r#"{{"readAt":1765000000000,"projectQueueLimit":10000,"valkeyMemoryLimitPercent":85,"isRefusingAll":false,"usedMemoryInBytes":null,"maxMemoryInBytes":null,"isQueueValkeySeparate":false,"projects":[{{"projectId":"{search}","signal":"metrics","estimatedQueuedBatches":10500}}],"process":"node-app:9"}}"#
+    );
+    valkey
+        .set(
+            &format!("{}node-app:9", keys.process_prefix),
+            node,
+            std::time::Duration::from_secs(60),
+        )
+        .await?;
+    valkey
+        .set_add_with_expiry(
+            &keys.index,
+            "node-app:9",
+            std::time::Duration::from_secs(60),
+        )
+        .await?;
+
+    let evaluate = || {
+        PgInstallationHealthFindings::new(pool.clone())
+            .with_cache(Arc::clone(&valkey) as Arc<dyn CacheBackend>)
+            .with_telemetry_refusals_keys(keys.clone())
+    };
+    let report = evaluate().evaluate_detailed().await;
+    let refused: Vec<&str> = ids(&report)
+        .into_iter()
+        .filter(|id| id.starts_with("telemetry-refused"))
+        .collect();
+    let payments_buffer = format!("{TELEMETRY_REFUSED_BUFFER_PROJECT}-{payments}");
+    let search_metrics = format!("telemetry-refused-project-{search}-metrics");
+    assert_eq!(
+        refused,
+        vec![
+            TELEMETRY_REFUSED_BUFFER,
+            search_metrics.as_str(),
+            payments_buffer.as_str()
+        ],
+        "{:?}",
+        ids(&report)
+    );
+    let buffer = report
+        .findings
+        .iter()
+        .find(|finding| finding.id == TELEMETRY_REFUSED_BUFFER)
+        .ok_or("the buffer's refusal")?;
+    assert_eq!(buffer.level, InstallationHealthLevel::Fix);
+    assert!(
+        buffer.sentence.contains("telemetry on app-0: the buffer on disk there, where telemetry waits to be stored in ClickHouse, is 93% full, and OneUptime refuses telemetry from 85% until it is under 68% again."),
+        "{}",
+        buffer.sentence
+    );
+    let project = report
+        .findings
+        .iter()
+        .find(|finding| finding.id == payments_buffer)
+        .ok_or("the project's refusal")?;
+    assert_eq!(project.level, InstallationHealthLevel::Warn);
+    assert!(
+        project.sentence.starts_with(
+            "OneUptime is refusing telemetry from Payments: it holds 74% of the telemetry waiting in a buffer on disk to be stored in ClickHouse"
+        ),
+        "{}",
+        project.sentence
+    );
+    assert_eq!(
+        project.admin_path.as_deref(),
+        Some(format!("/admin/projects/{payments}/ingestion-budgets").as_str())
+    );
+
+    // Both buffers emptied: the processes take back what they wrote.
+    full.publish(&lines).await;
+    half_full.publish(&lines).await;
+    valkey
+        .delete(&format!("{}node-app:9", keys.process_prefix))
+        .await?;
+    let report = evaluate().evaluate_detailed().await;
+    assert!(
+        !ids(&report)
+            .iter()
+            .any(|id| id.starts_with("telemetry-refused")),
+        "{:?}",
+        ids(&report)
+    );
     valkey.delete(&keys.index).await?;
     Ok(())
 }

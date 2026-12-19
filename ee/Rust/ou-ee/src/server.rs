@@ -88,6 +88,7 @@ use crate::pg_scim::{
     PgScimApiState, PgScimStore,
 };
 use crate::session_length::{PgSessionLengthStore, SessionLengthArea, SessionLengthProvider};
+use crate::session_length_change::register_session_length_hooks;
 use crate::vercel_marketplace_api::VercelMarketplaceApi;
 use crate::vercel_marketplace_provider::{build_vercel_marketplace_router, VercelProvider};
 use crate::vercel_marketplace_sign_in::build_vercel_sign_in_router;
@@ -582,6 +583,7 @@ impl EnterpriseModule for OneUptimeEnterprise {
         register_model_hooks_with_marketing(registry, Arc::clone(&self.license_marketing))?;
         register_billing_model_hooks(registry, Arc::clone(&self.billing_hook_runtime))?;
         register_governance_model_hooks(registry, Arc::clone(&self.audit_recorder_cell))?;
+        register_session_length_hooks(registry)?;
         register_scim_model_hooks(registry, Arc::clone(&self.scim_encryption_secret))
     }
 

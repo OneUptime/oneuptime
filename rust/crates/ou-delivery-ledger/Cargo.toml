@@ -11,6 +11,7 @@ workspace = true
 chrono.workspace = true
 fred.workspace = true
 ou-cache.workspace = true
+ou-runtime.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 

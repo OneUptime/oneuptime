@@ -1,10 +1,12 @@
 //! GitLab.com or a self-managed GitLab, read with an access token through its v4 API
 //! (Node's `GitLabApi`): who the token is, the projects it can push to, a project, its
-//! branches' names and a file's text, a merge request opened or found open, its reviewers,
-//! its state and pipeline, and a project access token OneUptime made revoked.
+//! branches and a file's text and version, a branch made and files committed to it, a merge
+//! request opened or found open, its reviewers, its state and pipeline, and a project access
+//! token OneUptime made revoked.
 
 use std::sync::Arc;
 
+use base64::Engine;
 use serde_json::{json, Map, Value};
 
 use super::address::{encode_path, trim_trailing_slashes};
@@ -18,6 +20,10 @@ use super::types::{
     CodeHostPullRequestDetails, CodeHostPullRequestStatus, CodeHostRepository,
     CodeHostRepositoryPage, MAX_BRANCH_NAMES,
 };
+use super::writes::{
+    expected_of, files_moved_message, CodeHostBranch, CodeHostCommitMade, CodeHostFileContent,
+    CodeHostFileExpected, CodeHostFileVersion, CodeHostFileWrite,
+};
 use crate::ci_status::{CodeHostCiSummary, FixPullRequestCiCheckRunCounts};
 use crate::pull_request_state::PullRequestState;
 
@@ -30,6 +36,16 @@ pub const GITLAB_PAGE_SIZE: i64 = 100;
 
 /// The pages of a project's tree read (`MAX_TREE_PAGES`).
 const MAX_TREE_PAGES: usize = 100;
+
+/// What GitLab says when it refuses a commit held to the files as they were read (issue
+/// #6331): an update whose last commit is no longer the one read, a create of a file made
+/// meanwhile, an update of one deleted (`FILE_MOVED_REFUSALS`).
+const GITLAB_FILE_MOVED_REFUSALS: [&str; 4] = [
+    "has changed since you started editing it",
+    "already exists",
+    "doesn't exist",
+    "does not exist",
+];
 
 /// The longest description GitLab keeps on a project access token.
 const MAX_ACCESS_TOKEN_DESCRIPTION_LENGTH: usize = 255;
@@ -240,6 +256,240 @@ impl GitLabApi {
             number,
             html_url: read_string(merge_request.get("web_url")),
             state,
+        })
+    }
+
+    /// The branch the project itself says is the default, not a stored copy
+    /// (`getDefaultBranchName`).
+    pub async fn default_branch_name(&self, project: &str) -> Result<String, CodeHostHttpError> {
+        Ok(self.get_repository(project).await?.default_branch)
+    }
+
+    /// One branch's head and protection, or none when it is not there (`getBranch`).
+    pub async fn branch(
+        &self,
+        project: &str,
+        branch_name: &str,
+    ) -> Result<Option<CodeHostBranch>, CodeHostHttpError> {
+        let path = format!(
+            "{}/repository/branches/{}",
+            project_path(project),
+            crate::js::encode_uri_component(branch_name)
+        );
+        let answer = match self.client.get_json(&path, Vec::new()).await {
+            Ok(answer) => answer,
+            Err(error) if error.kind == CodeHostHttpErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let branch = as_object(answer.json.as_ref(), "the branch")?;
+        Ok(Some(CodeHostBranch {
+            name: Some(read_string(branch.get("name")))
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| branch_name.to_string()),
+            head_sha: read_string(
+                branch
+                    .get("commit")
+                    .and_then(Value::as_object)
+                    .and_then(|commit| commit.get("id")),
+            ),
+            is_protected: branch.get("protected") == Some(&Value::Bool(true)),
+        }))
+    }
+
+    /// A branch made from another (`createBranch`): true when it was made, false when a branch
+    /// of that name is there already.
+    pub async fn create_branch(
+        &self,
+        project: &str,
+        branch_name: &str,
+        from_branch_name: &str,
+    ) -> Result<bool, CodeHostHttpError> {
+        if self.branch(project, branch_name).await?.is_some() {
+            return Ok(false);
+        }
+        let made = self
+            .client
+            .post_json(
+                &format!("{}/repository/branches", project_path(project)),
+                &json!({ "branch": branch_name, "ref": from_branch_name }),
+            )
+            .await;
+        match made {
+            Ok(_) => Ok(true),
+            // GitLab answers 400 for a branch made since it was looked for.
+            Err(error) if error.kind == CodeHostHttpErrorKind::Rejected => {
+                if self.branch(project, branch_name).await?.is_some() {
+                    Ok(false)
+                } else {
+                    Err(error)
+                }
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// The text of the file at `file_path` on `reference`, with its blob SHA
+    /// (`getFileContent`): none when there is no such file, or it is binary.
+    pub async fn file_content(
+        &self,
+        project: &str,
+        reference: &str,
+        file_path: &str,
+    ) -> Result<Option<CodeHostFileContent>, CodeHostHttpError> {
+        let Some(file) = self.file_answer(project, reference, file_path).await? else {
+            return Ok(None);
+        };
+        let encoding = read_string(file.get("encoding"));
+        if !matches!(encoding.as_str(), "" | "base64") {
+            return Err(CodeHostHttpError::new(
+                CodeHostHttpErrorKind::BadResponse,
+                format!("{file_path} came back in an encoding OneUptime does not read (\"{encoding}\")."),
+            ));
+        }
+        Ok(
+            decode_base64_text(&read_string(file.get("content"))).map(|content| {
+                CodeHostFileContent {
+                    content,
+                    blob_sha: Some(read_string(file.get("blob_id"))).filter(|sha| !sha.is_empty()),
+                }
+            }),
+        )
+    }
+
+    /// The file at `file_path` on `reference` as a commit made there now would find it, or
+    /// none where there is none (`getFileVersion`): its git blob SHA, and the last commit that
+    /// changed it, which a commit of it is held to - both from the one answer GitLab gives.
+    pub async fn file_version(
+        &self,
+        project: &str,
+        reference: &str,
+        file_path: &str,
+    ) -> Result<Option<CodeHostFileVersion>, CodeHostHttpError> {
+        let Some(file) = self.file_answer(project, reference, file_path).await? else {
+            return Ok(None);
+        };
+        let blob_sha = read_string(file.get("blob_id"));
+        if blob_sha.is_empty() {
+            return Err(bad_answer("the file"));
+        }
+        let last_commit_id = read_string(file.get("last_commit_id"));
+        Ok(Some(CodeHostFileVersion {
+            blob_sha,
+            last_commit_id: is_commit_sha(&last_commit_id).then_some(last_commit_id),
+        }))
+    }
+
+    /// GitLab's answer for the file at `file_path` on `reference`; none when there is none.
+    async fn file_answer(
+        &self,
+        project: &str,
+        reference: &str,
+        file_path: &str,
+    ) -> Result<Option<Value>, CodeHostHttpError> {
+        let answer = self
+            .client
+            .get_json(
+                &format!(
+                    "{}/repository/files/{}",
+                    project_path(project),
+                    crate::js::encode_uri_component(file_path)
+                ),
+                vec![("ref", Some(reference.into()))],
+            )
+            .await;
+        match answer {
+            Ok(answer) => Ok(Some(answer.json.unwrap_or(Value::Null))),
+            Err(error) if error.kind == CodeHostHttpErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// One commit on `branch_name` that writes each file whole (`commitFiles`): GitLab's
+    /// commits API, which takes several files at once. Each is created, or updated where it is
+    /// there already - which GitLab needs said - and sent in base64, so no text changes on its
+    /// way.
+    ///
+    /// A file held to how it was read (`expected`, issue #6331) is not looked for again: it is
+    /// created only if it was not there, and updated only while the last commit that changed it
+    /// is still the one read (`last_commit_id`). GitLab refuses the whole commit otherwise - a
+    /// push that landed since - and nothing is written ([`files_moved_message`]). A file it is
+    /// not held to is looked for here and written as GitLab has it now; so is one whose read
+    /// named no last commit, which a GitLab that says none cannot hold.
+    pub async fn commit_files(
+        &self,
+        project: &str,
+        branch_name: &str,
+        commit_message: &str,
+        files: &[CodeHostFileWrite],
+        expected: &[CodeHostFileExpected],
+    ) -> Result<CodeHostCommitMade, CodeHostHttpError> {
+        let mut actions: Vec<Value> = Vec::with_capacity(files.len());
+        let mut held: Vec<String> = Vec::new();
+        for file in files {
+            let expectation = expected_of(expected, &file.file_path);
+            let is_there = match expectation {
+                Some(expectation) => expectation.blob_sha.is_some(),
+                None => self
+                    .file_answer(project, branch_name, &file.file_path)
+                    .await?
+                    .is_some(),
+            };
+            if expectation.is_some() {
+                held.push(file.file_path.clone());
+            }
+            let mut action = json!({
+                "action": if is_there { "update" } else { "create" },
+                "file_path": file.file_path,
+                "content": base64::engine::general_purpose::STANDARD.encode(file.content.as_bytes()),
+                "encoding": "base64",
+            });
+            if let (true, Some(last_commit_id)) = (
+                is_there,
+                expectation.and_then(|expectation| expectation.last_commit_id.as_deref()),
+            ) {
+                action["last_commit_id"] = json!(last_commit_id);
+            }
+            actions.push(action);
+        }
+        let answer = match self
+            .client
+            .post_json(
+                &format!("{}/repository/commits", project_path(project)),
+                &json!({
+                    "branch": branch_name,
+                    "commit_message": commit_message,
+                    "actions": actions,
+                }),
+            )
+            .await
+        {
+            Ok(answer) => answer,
+            Err(error)
+                if !held.is_empty()
+                    && error.status == Some(400)
+                    && GITLAB_FILE_MOVED_REFUSALS
+                        .iter()
+                        .any(|refusal| error.message.contains(refusal)) =>
+            {
+                return Err(CodeHostHttpError::new(
+                    CodeHostHttpErrorKind::Rejected,
+                    files_moved_message(
+                        &held,
+                        "GitLab refused the commit: a file it writes changed on the branch after it was read.",
+                    ),
+                )
+                .with_status(400));
+            }
+            Err(error) => return Err(error),
+        };
+        let commit = as_object(answer.json.as_ref(), "the commit it made")?;
+        let commit_sha = read_string(commit.get("id"));
+        if !is_commit_sha(&commit_sha) {
+            return Err(bad_answer("the commit it made"));
+        }
+        Ok(CodeHostCommitMade {
+            commit_sha,
+            html_url: read_string(commit.get("web_url")),
         })
     }
 

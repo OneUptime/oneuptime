@@ -23,6 +23,7 @@
 
 pub mod dispatch;
 pub mod ledger;
+pub mod provider;
 pub mod reason;
 
 pub use dispatch::{
@@ -33,6 +34,7 @@ pub use ledger::{
     install, installed, record, DeliveryLedger, HourCount, LedgerRead, LedgerRecord, MinuteCount,
     ProjectsRead,
 };
+pub use provider::{CustomChannelIdentity, DeliveryDestination, DeliveryProvider};
 
 /// One minute, in milliseconds.
 pub const MINUTE_MS: i64 = 60 * 1000;
