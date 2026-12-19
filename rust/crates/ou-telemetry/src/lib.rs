@@ -22,6 +22,7 @@ pub mod database_servers;
 pub mod database_workloads;
 pub mod decompress;
 pub mod discovery;
+pub mod drop_filter_drops;
 pub mod entity_registry;
 pub mod exception;
 pub mod exception_held;

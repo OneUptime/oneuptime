@@ -211,6 +211,10 @@ pub struct Catalogue {
     pub preset_titles: BTreeMap<String, String>,
     /// The datastore versions OneUptime runs on (`SUPPORTED_DATASTORE_VERSIONS`).
     pub datastore_versions: Vec<DatastoreSupport>,
+    /// OneUptime's ClickHouse tables by what they hold: `LogItemV3` is `Log`
+    /// (`getClickhouseTableTitle`).
+    #[serde(default)]
+    pub clickhouse_table_titles: BTreeMap<String, String>,
     /// The limits.
     pub limits: CatalogueLimits,
 }

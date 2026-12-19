@@ -9,6 +9,10 @@ use ou_db_pg::DbError;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
+use super::cards::{
+    checked_every_minutes, ActionCard, CardFact, LinePart, ADDRESS_FACT, MONITOR_KIND,
+    MONITOR_SET_UP, OPENS_ALERTS_FOR_TEAM,
+};
 use super::monitor_records::{
     build_monitor_steps, destination_of, is_ip, is_valid_hostname, monitoring_interval_for_minutes,
     parse_website_address, read_check_every_minutes, HostDestination, MetricOperator,
@@ -697,7 +701,37 @@ impl SetupAction for SetUpMonitor {
                 "type": "MonitorView",
                 "params": { "monitorId": monitor_id.to_string() }
             })),
+            card: Some(monitor_card(&plan, &monitor_name, monitor_id)),
         })
+    }
+}
+
+/// The card a monitor leaves once it is set up (Node's `WidgetBuilder.actionCard` of
+/// `set_up_monitor`): how often it is checked, that a metric or log monitor opens alerts for the
+/// team unless it opens incidents, and what it checks.
+fn monitor_card(plan: &MonitorPlan, monitor_name: &str, monitor_id: Uuid) -> ActionCard {
+    let mut line = vec![LinePart::Sentence(checked_every_minutes(
+        plan.check_every_minutes,
+    ))];
+    if matches!(plan.kind, SetupMonitorKind::Metric | SetupMonitorKind::Log) && !plan.open_incident
+    {
+        line.push(LinePart::Sentence(Sentence::plain(OPENS_ALERTS_FOR_TEAM)));
+    }
+    ActionCard {
+        title: MONITOR_SET_UP,
+        heading: monitor_name.to_string(),
+        kind: MONITOR_KIND,
+        line,
+        facts: Some(if plan.target_display.is_empty() {
+            Vec::new()
+        } else {
+            vec![CardFact::text(ADDRESS_FACT, &plan.target_display)]
+        }),
+        link: Some(json!({
+            "type": "MonitorView",
+            "params": { "monitorId": monitor_id.to_string() }
+        })),
+        test_page: None,
     }
 }
 
