@@ -16,7 +16,7 @@ use crate::archivable_values::{
     ArchivableValueDefinition, ARCHIVED_COLUMN,
 };
 use crate::js;
-use ou_db_pg::{CreateBy, DbError, HookContext, InteractionProps, PgRow, UpdateBy};
+use ou_db_pg::{relation_id, CreateBy, DbError, HookContext, InteractionProps, PgRow, UpdateBy};
 use ou_wire::LIMIT_PER_PROJECT;
 use serde_json::{json, Map, Value};
 
@@ -107,12 +107,19 @@ pub async fn before_create(
                     false,
                 )
                 .await?;
-            if !namesakes.rows.is_empty() {
-                // Node's NameTakenException: the name is taken, and nothing was written.
+            if let Some(namesake) = namesakes.rows.first() {
+                // Node's NameTakenException: the name is taken by an archived value - named where
+                // the caller may read it (`NameTakenBy.getHolder`) - and nothing was written.
+                let holder = namesake.get("_id").and_then(relation_id::read);
                 return Err(DbError::NameTaken {
                     message: archived_namesake_refusal(definition, name),
                     key_columns: Vec::new(),
                     constraint: None,
+                    taken_by: Some(Box::new(
+                        ctx.service
+                            .taken_by(ctx.table, holder.as_deref(), true, &create_by.props)
+                            .await,
+                    )),
                 });
             }
         }
