@@ -412,59 +412,102 @@ impl ProcessJsStepEvaluator {
                 .with_private_network_hint(request.private_network_hint.clone())
                 .with_trust_roots(self.trust_roots.clone()),
         );
-        let identity = launch.identity;
+        // Given back, its user reaped, however the step ends: also if this future is dropped.
+        let lease = launch.identity.map(|identity| IdentityLease {
+            identity,
+            sandbox: Arc::clone(&self.sandbox),
+            launcher: self.command.sandbox.launcher.clone(),
+            released: false,
+        });
         let end = run_process(launch, request, bridge, base_environment, deadline).await;
-        if let Some(identity) = identity {
-            self.release(identity).await;
+        if let Some(lease) = lease {
+            lease.release().await;
         }
         if !end.log.is_empty() {
             tracing::debug!(log = %end.log, "A JavaScript step's process wrote to its log.");
         }
         step_outcome(end)
     }
+}
 
-    /// The step that ran as `identity` is over: whatever its user left running is killed, and the
-    /// number goes back only once nothing of it is alive (`SandboxIdentityPool.release`).
-    async fn release(&self, identity: u32) {
-        if let Some(launcher) = &self.command.sandbox.launcher {
-            let reaped = tokio::process::Command::new(launcher)
-                .arg("reap")
-                .arg(identity.to_string())
-                .env_clear()
-                .current_dir("/")
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .kill_on_drop(true)
-                .status();
-            match tokio::time::timeout(crate::js_step_sandbox::CHECK_TIMEOUT, reaped).await {
-                Ok(Ok(status)) if status.success() => {}
-                Ok(Ok(status)) => tracing::warn!(
-                    "The JavaScript sandbox launcher could not clear user {identity} after a step ({}).",
-                    status
-                        .code()
-                        .map_or_else(|| "it did not finish".to_string(), |code| format!("exit code {code}"))
-                ),
-                Ok(Err(error)) => tracing::warn!(
-                    "The JavaScript sandbox launcher could not clear user {identity} after a step ({error})."
-                ),
-                Err(_) => tracing::warn!(
-                    "The JavaScript sandbox launcher could not clear user {identity} after a step (it did not finish)."
-                ),
-            }
-        }
-        let still_alive = tokio::task::spawn_blocking(move || {
-            ou_js_step_sandbox::identity::has_live_process_of_user(identity)
-        })
-        .await
-        .unwrap_or(true);
-        if still_alive {
-            tracing::warn!(
-                "A JavaScript step's user ({identity}) still has a process after the step ended, so no other step will run as it."
-            );
-        }
-        self.sandbox.identities.finish(identity, still_alive);
+/// A step's user, held while its step runs, and given back by [`IdentityLease::release`], or,
+/// if the step's future is dropped first, as it is dropped.
+struct IdentityLease {
+    identity: u32,
+    sandbox: Arc<StepSandbox>,
+    launcher: Option<PathBuf>,
+    released: bool,
+}
+
+impl IdentityLease {
+    async fn release(mut self) {
+        self.released = true;
+        release_identity(
+            self.identity,
+            Arc::clone(&self.sandbox),
+            self.launcher.take(),
+        )
+        .await;
     }
+}
+
+impl Drop for IdentityLease {
+    fn drop(&mut self) {
+        if self.released {
+            return;
+        }
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(release_identity(
+                self.identity,
+                Arc::clone(&self.sandbox),
+                self.launcher.take(),
+            ));
+        }
+    }
+}
+
+/// The step that ran as `identity` is over: whatever its user left running is killed, and the
+/// number goes back only once nothing of it is alive (`SandboxIdentityPool.release`).
+async fn release_identity(identity: u32, sandbox: Arc<StepSandbox>, launcher: Option<PathBuf>) {
+    if let Some(launcher) = launcher {
+        let reaped = tokio::process::Command::new(launcher)
+            .arg("reap")
+            .arg(identity.to_string())
+            .env_clear()
+            .current_dir("/")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .status();
+        match tokio::time::timeout(crate::js_step_sandbox::CHECK_TIMEOUT, reaped).await {
+            Ok(Ok(status)) if status.success() => {}
+            Ok(Ok(status)) => tracing::warn!(
+                "The JavaScript sandbox launcher could not clear user {identity} after a step ({}).",
+                status.code().map_or_else(
+                    || "it did not finish".to_string(),
+                    |code| format!("exit code {code}")
+                )
+            ),
+            Ok(Err(error)) => tracing::warn!(
+                "The JavaScript sandbox launcher could not clear user {identity} after a step ({error})."
+            ),
+            Err(_) => tracing::warn!(
+                "The JavaScript sandbox launcher could not clear user {identity} after a step (it did not finish)."
+            ),
+        }
+    }
+    let still_alive = tokio::task::spawn_blocking(move || {
+        ou_js_step_sandbox::identity::has_live_process_of_user(identity)
+    })
+    .await
+    .unwrap_or(true);
+    if still_alive {
+        tracing::warn!(
+            "A JavaScript step's user ({identity}) still has a process after the step ended, so no other step will run as it."
+        );
+    }
+    sandbox.identities.finish(identity, still_alive);
 }
 
 /// Starts one step's process and waits for it to end, however it ends: a result, an exit
