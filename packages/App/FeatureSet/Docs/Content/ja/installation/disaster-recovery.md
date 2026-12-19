@@ -47,6 +47,8 @@ Docker Compose は、各データストアをプロジェクトにちなんだ�
 
 キーはボリュームにはありません。values で設定しない限り、チャートはキーを `<release>-secrets` Secret に保持します。`helm uninstall` はその Secret とボリュームを残しますが、namespace を削除すると両方とも削除されます。キーのコピーをクラスターの外に保管してください。 [キーを保管する](/docs/installation/kubernetes#キーを保管する) を参照してください。
 
+The telemetry the app's and the ingest's pods accepted and have not yet written to ClickHouse is on no volume either: a Deployment's pods keep no disk. As a pod stops while ClickHouse is away, it hands those rows to another pod of its Deployment, which keeps them in its own log and writes them to ClickHouse once it can. A pod that stops with no other running, or that is stopped before it is done, loses them.
+
 ## バックアップで失われうる量
 
 復元すると、バックアップを取った時点に戻り、その後に書き込まれたものは失われます。二つのバックアップの間隔が、失いうるデータの量、つまり復旧時点です。復元にかかる時間、つまり復旧時間は、データの大きさとディスクによって決まります。

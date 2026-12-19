@@ -47,6 +47,8 @@ Docker Compose держит каждое хранилище данных в то
 
 Ключи хранятся не на томе: чарт держит их в Secret `<release>-secrets`, если вы не задали их в значениях Helm. `helm uninstall` оставляет этот Secret и тома на месте, а удаление пространства имён удаляет и то и другое. Храните копию ключей за пределами кластера: см. [Сохраните ключи](/docs/installation/kubernetes#сохраните-ключи).
 
+The telemetry the app's and the ingest's pods accepted and have not yet written to ClickHouse is on no volume either: a Deployment's pods keep no disk. As a pod stops while ClickHouse is away, it hands those rows to another pod of its Deployment, which keeps them in its own log and writes them to ClickHouse once it can. A pod that stops with no other running, or that is stopped before it is done, loses them.
+
 ## Сколько может потерять резервная копия
 
 Восстановление возвращает момент, когда была сделана резервная копия, и теряет всё, что записано после него: время между двумя резервными копиями — это то, сколько вы можете потерять, ваша точка восстановления. Сколько длится восстановление — ваше время восстановления — зависит от объёма данных и от ваших дисков.

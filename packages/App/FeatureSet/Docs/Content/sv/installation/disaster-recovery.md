@@ -47,6 +47,8 @@ Diagrammet har varje datalager på en PersistentVolumeClaim, där `<release>` ä
 
 Nycklarna ligger inte på en volym: diagrammet har dem i Secret-objektet `<release>-secrets`, om du inte anger dem i dina värden. `helm uninstall` lämnar det Secret-objektet och volymerna kvar, och att ta bort namnrymden tar bort båda. Spara en kopia av nycklarna utanför klustret: se [Spara dina nycklar](/docs/installation/kubernetes#spara-dina-nycklar).
 
+The telemetry the app's and the ingest's pods accepted and have not yet written to ClickHouse is on no volume either: a Deployment's pods keep no disk. As a pod stops while ClickHouse is away, it hands those rows to another pod of its Deployment, which keeps them in its own log and writes them to ClickHouse once it can. A pod that stops with no other running, or that is stopped before it is done, loses them.
+
 ## Hur mycket en säkerhetskopia kan förlora
 
 En återställning tar tillbaka ögonblicket då dess säkerhetskopia togs, och förlorar det som skrevs efter det: tiden mellan två säkerhetskopior är hur mycket du kan förlora, din återställningspunkt. Hur lång tid en återställning tar, din återställningstid, beror på storleken på data och på dina diskar.

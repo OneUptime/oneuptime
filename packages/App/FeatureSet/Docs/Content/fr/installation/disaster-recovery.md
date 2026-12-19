@@ -47,6 +47,8 @@ Le chart garde chaque magasin de données sur un PersistentVolumeClaim, où `<re
 
 Les clés ne sont pas sur un volume : le chart les garde dans le Secret `<release>-secrets`, sauf si vous les définissez dans vos valeurs. `helm uninstall` laisse ce Secret et les volumes en place, et supprimer le namespace supprime les deux. Gardez une copie des clés hors du cluster : voir [Garder vos clés](/docs/installation/kubernetes#garder-vos-clés).
 
+The telemetry the app's and the ingest's pods accepted and have not yet written to ClickHouse is on no volume either: a Deployment's pods keep no disk. As a pod stops while ClickHouse is away, it hands those rows to another pod of its Deployment, which keeps them in its own log and writes them to ClickHouse once it can. A pod that stops with no other running, or that is stopped before it is done, loses them.
+
 ## Ce qu'une sauvegarde peut perdre
 
 Une restauration ramène l'instant où sa sauvegarde a été prise, et perd ce qui a été écrit après : le temps entre deux sauvegardes est ce que vous pouvez perdre, votre point de reprise. La durée d'une restauration, votre durée de reprise, dépend de la taille des données et de vos disques.

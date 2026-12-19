@@ -47,6 +47,8 @@ Das Chart speichert jeden Datenspeicher auf einem PersistentVolumeClaim, wobei `
 
 Die Schlüssel liegen auf keinem Volume: Das Chart bewahrt sie im Secret `<release>-secrets` auf, sofern Sie sie nicht in Ihren Werten setzen. `helm uninstall` lässt dieses Secret und die Volumes zurück, und das Löschen des Namespace löscht beide. Bewahren Sie eine Kopie der Schlüssel außerhalb des Clusters auf: siehe [Ihre Schlüssel aufbewahren](/docs/installation/kubernetes#ihre-schlüssel-aufbewahren).
 
+The telemetry the app's and the ingest's pods accepted and have not yet written to ClickHouse is on no volume either: a Deployment's pods keep no disk. As a pod stops while ClickHouse is away, it hands those rows to another pod of its Deployment, which keeps them in its own log and writes them to ClickHouse once it can. A pod that stops with no other running, or that is stopped before it is done, loses them.
+
 ## Wie viel ein Backup verlieren kann
 
 Eine Wiederherstellung bringt den Stand zum Zeitpunkt ihres Backups zurück und verliert, was danach geschrieben wurde. Wie viel Sie verlieren können, Ihr Wiederherstellungspunkt, ist also die Zeit zwischen zwei Backups. Wie lange eine Wiederherstellung dauert, Ihre Wiederherstellungszeit, hängt von der Größe der Daten und von Ihren Datenträgern ab.

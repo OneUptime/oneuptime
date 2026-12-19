@@ -47,6 +47,8 @@ El chart guarda cada almacén de datos en un PersistentVolumeClaim, donde `<rele
 
 Las claves no están en un volumen: el chart las guarda en el Secret `<release>-secrets`, salvo que las definas en tus valores. `helm uninstall` deja ese Secret y los volúmenes en su sitio, y eliminar el namespace elimina ambos. Guarda una copia de las claves fuera del clúster: consulta [Guardar tus claves](/docs/installation/kubernetes#guardar-tus-claves).
 
+The telemetry the app's and the ingest's pods accepted and have not yet written to ClickHouse is on no volume either: a Deployment's pods keep no disk. As a pod stops while ClickHouse is away, it hands those rows to another pod of its Deployment, which keeps them in its own log and writes them to ClickHouse once it can. A pod that stops with no other running, or that is stopped before it is done, loses them.
+
 ## Cuánto puede perder una copia de seguridad
 
 Una restauración devuelve los datos al momento en que se hizo su copia, y pierde lo que se escribió después: el tiempo entre dos copias es lo que puedes perder, tu punto de recuperación. Cuánto tarda una restauración, tu tiempo de recuperación, depende del tamaño de los datos y de tus discos.
