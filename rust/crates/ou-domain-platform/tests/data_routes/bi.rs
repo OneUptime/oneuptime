@@ -63,8 +63,8 @@ async fn seed(platform: &Platform, tool: &str, credentials: Value) -> TestResult
             &format!(
                 r#"INSERT INTO "DataBiConnection" ("_id", "version", "projectId", "name", "tool", "baseUrl",
                                                    "credentials", "isEnabled")
-                   VALUES ('{connection}', 1, '{{project}}', 'BI', '{tool}', 'https://bi.acme.com',
-                           '{}', true)"#,
+                   VALUES ('{connection}', 1, '{{project}}', '{tool} {connection}', '{tool}',
+                           'https://bi.acme.com', '{}', true)"#,
                 credentials.to_string().replace('\'', "''")
             ),
         ])

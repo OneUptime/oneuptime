@@ -64,7 +64,8 @@ static CTE_NAME: LazyLock<Option<Regex>> = LazyLock::new(|| {
 });
 static NEXT_IN_LIST: LazyLock<Option<Regex>> = LazyLock::new(|| {
     regex(&format!(
-        r"(?i)^\s*(?:(?:AS\s+)?({IDENT}))?\s*,\s*({})",
+        // Anchored where it is searched from: `^` would be the start of the whole query.
+        r"(?i)\s*(?:(?:AS\s+)?({IDENT}))?\s*,\s*({})",
         qualified()
     ))
 });
