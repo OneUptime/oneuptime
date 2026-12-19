@@ -934,7 +934,6 @@ async fn events_are_kept_on_a_case_as_oneuptime_reads_them_for_the_person_keepin
     Ok(())
 }
 
-
 /// A host web-3 of `project` at 203.0.113.7, and an active block of 198.51.100.0/24 that ends in
 /// an hour.
 async fn seed_block_check_project(pool: &PgPool, project: &str) -> TestResult<String> {
@@ -1025,7 +1024,9 @@ async fn a_block_is_checked_before_it_is_made_as_the_block_would_be_told() -> Te
     assert_eq!(body["coveredBy"]["_id"], covering.as_str());
     assert_eq!(body["coveredBy"]["value"], "198.51.100.0/24");
     assert_eq!(body["coveredBy"]["action"], "Block");
-    assert!(body["coveredBy"]["expiresAt"].as_str().is_some_and(|at| at.ends_with('Z')));
+    assert!(body["coveredBy"]["expiresAt"]
+        .as_str()
+        .is_some_and(|at| at.ends_with('Z')));
     assert_eq!(body["protection"], Value::Null);
     // Everywhere it is not covered: that block holds at the edge only.
     let body: Value = check_block(
@@ -1046,10 +1047,15 @@ async fn a_block_is_checked_before_it_is_made_as_the_block_would_be_told() -> Te
         "Enter the domain without *, such as evil.example. Microsoft Defender blocks the names under a domain along with it."
     );
     assert_eq!(body["protection"], Value::Null);
-    let body: Value = check_block(&state, admin, json!({ "value": "" })).await?.json()?;
+    let body: Value = check_block(&state, admin, json!({ "value": "" }))
+        .await?
+        .json()?;
     assert_eq!(body["value"], Value::Null);
     assert_eq!(body["indicatorType"], Value::Null);
-    assert_eq!(body["problem"], "Enter the address, domain, URL or file hash to block.");
+    assert_eq!(
+        body["problem"],
+        "Enter the address, domain, URL or file hash to block."
+    );
 
     // A domain nothing protects.
     let body: Value = check_block(&state, admin, json!({ "value": "evil.example" }))

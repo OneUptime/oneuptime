@@ -63,7 +63,10 @@ fn holder_json(holder: &Holder) -> Map<String, Value> {
         json!(holder.enforces_on_every_machine),
     );
     json.insert("blocks".to_string(), holder.blocks_json());
-    json.insert("quarantinesFiles".to_string(), json!(holder.quarantines_files));
+    json.insert(
+        "quarantinesFiles".to_string(),
+        json!(holder.quarantines_files),
+    );
     json
 }
 
@@ -195,7 +198,8 @@ async fn find(
     limit: usize,
     props: &ou_db_pg::InteractionProps,
 ) -> Result<Vec<Map<String, Value>>, DbError> {
-    let table = find_table(table).ok_or_else(|| DbError::Database(format!("Unknown table: {table}")))?;
+    let table =
+        find_table(table).ok_or_else(|| DbError::Database(format!("Unknown table: {table}")))?;
     let select: Map<String, Value> = select
         .iter()
         .map(|column| ((*column).to_string(), json!(true)))
@@ -307,7 +311,13 @@ pub(crate) async fn post_for_values(
             &service,
             "SecurityBlockEnforcement",
             query,
-            &["_id", "securityBlockId", "destinationName", "state", "lastConfirmedAt"],
+            &[
+                "_id",
+                "securityBlockId",
+                "destinationName",
+                "state",
+                "lastConfirmedAt",
+            ],
             in_force.len() * 20,
             &props,
         )
@@ -392,10 +402,14 @@ mod tests {
 
     #[test]
     fn the_values_asked_about_are_keyed_as_blocks_once_each_fifty_at_most() {
-        let many: Vec<Value> = (0..60).map(|last| json!(format!("198.51.100.{last}"))).collect();
+        let many: Vec<Value> = (0..60)
+            .map(|last| json!(format!("198.51.100.{last}")))
+            .collect();
         assert_eq!(asked_values(&json!({ "values": many })).len(), 50);
         assert_eq!(
-            asked_values(&json!({ "values": [" 198.51.100.7 ", "198.51.100.7", 42, "", "Evil.Example"] })),
+            asked_values(
+                &json!({ "values": [" 198.51.100.7 ", "198.51.100.7", 42, "", "Evil.Example"] })
+            ),
             ["198.51.100.7", "evil.example"]
         );
         assert!(asked_values(&json!({ "values": "198.51.100.7" })).is_empty());
@@ -411,8 +425,14 @@ mod tests {
             row
         };
         assert!(is_in_force(&block("Active", Value::Null), now));
-        assert!(is_in_force(&block("Active", json!((now + Duration::hours(1)).to_rfc3339())), now));
-        assert!(!is_in_force(&block("Active", json!((now - Duration::hours(1)).to_rfc3339())), now));
+        assert!(is_in_force(
+            &block("Active", json!((now + Duration::hours(1)).to_rfc3339())),
+            now
+        ));
+        assert!(!is_in_force(
+            &block("Active", json!((now - Duration::hours(1)).to_rfc3339())),
+            now
+        ));
         assert!(!is_in_force(&block("Lifted", Value::Null), now));
     }
 }

@@ -251,7 +251,9 @@ pub(crate) async fn find_covering_block_row(
     let candidates: Vec<Candidate> = in_force
         .iter()
         .map(|block| Candidate {
-            value: truthy_text_of(block, "value").unwrap_or_default().to_string(),
+            value: truthy_text_of(block, "value")
+                .unwrap_or_default()
+                .to_string(),
             reach: text_of(block, "reach").map(String::from),
         })
         .collect();
