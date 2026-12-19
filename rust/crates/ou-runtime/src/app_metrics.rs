@@ -2420,15 +2420,13 @@ pub mod realtime {
         &BEFORE_WRITE_DECISION_SKIPPED_COUNT,
     ];
 
-    /// Those this release does not record yet: who could read a record before a write, which a
-    /// Rust server does not decide yet (#15590).
-    pub static NOT_RECORDED: [&Metric; 2] = [
-        &BEFORE_WRITE_DECISION_DURATION,
-        &BEFORE_WRITE_DECISION_SKIPPED_COUNT,
-    ];
+    /// Those this release does not record yet: none.
+    pub static NOT_RECORDED: [&Metric; 0] = [];
 
-    /// Those a Rust server has nothing to record of: it asks the other servers nothing about
-    /// who follows a change, it sends each change to them all, and each tells its own pages.
+    /// Those a Rust server has nothing to record of: it does not look for the pages listening on
+    /// the other servers. It sends each change to them all, and each tells its own pages; before
+    /// a write that may take a record away from someone, it asks them all who among their own
+    /// pages could read it (`BEFORE_WRITE_DECISION_DURATION`).
     pub static NO_COUNTERPART: [&Metric; 2] = [&CLUSTER_RPC_DURATION, &CLUSTER_RPC_TIMEOUT_COUNT];
 
     /// A gauge of what live updates hold, and its value of it.
@@ -2513,6 +2511,63 @@ pub mod realtime {
                 (EVENT_TYPE, event_type),
                 (OUTCOME, outcome.as_str()),
             ],
+        );
+    }
+
+    /// How a decision of who could read a write's records before it ended
+    /// (`oneuptime.realtime.outcome`, Node's `BeforeWriteDecisionOutcome`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum BeforeWriteOutcome {
+        /// Nobody listening could read the records.
+        NobodyCouldRead,
+        /// Someone listening could: they hear of the write too.
+        SomeoneCouldRead,
+        /// Not decided in time: the write went ahead without it.
+        TimedOut,
+        /// Could not be decided.
+        Failed,
+    }
+
+    impl BeforeWriteOutcome {
+        /// The outcome as Node records it.
+        pub const fn as_str(self) -> &'static str {
+            match self {
+                Self::NobodyCouldRead => "nobody_could_read",
+                Self::SomeoneCouldRead => "someone_could_read",
+                Self::TimedOut => "timed_out",
+                Self::Failed => "failed",
+            }
+        }
+    }
+
+    /// Records how long a write of `table` (`Update` or `Delete`) waited, before it was made, to
+    /// learn who could read its records, and how that ended (`recordBeforeWriteDecision`).
+    pub fn record_before_write_decision(
+        table: &str,
+        event_type: &str,
+        outcome: BeforeWriteOutcome,
+        waited: std::time::Duration,
+    ) {
+        BEFORE_WRITE_DECISION_DURATION.record(
+            waited.as_secs_f64() * 1000.0,
+            &[
+                (TABLE, table),
+                (EVENT_TYPE, event_type),
+                (OUTCOME, outcome.as_str()),
+            ],
+        );
+    }
+
+    /// Counts `decisions` of who could read a write's records before it that were not made: the
+    /// write names no column any read of `table` is narrowed by
+    /// (`recordBeforeWriteDecisionsSkipped`).
+    pub fn count_before_write_decisions_skipped(table: &str, event_type: &str, decisions: u64) {
+        if decisions == 0 {
+            return;
+        }
+        BEFORE_WRITE_DECISION_SKIPPED_COUNT.add(
+            decisions as f64,
+            &[(TABLE, table), (EVENT_TYPE, event_type)],
         );
     }
 }
