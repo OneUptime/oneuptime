@@ -159,6 +159,27 @@ impl ChangeSafety {
     pub const fn is_riskier(self) -> bool {
         matches!(self, Self::ChangesAccess | Self::Deletes | Self::Pages)
     }
+
+    /// Every one, in Node's order.
+    pub const ALL: [Self; 10] = [
+        Self::ReadOnly,
+        Self::MaskOnly,
+        Self::OpensPullRequest,
+        Self::RecordsJudgement,
+        Self::ChangesAccess,
+        Self::Deletes,
+        Self::Pages,
+        Self::ChangesWhoIsTold,
+        Self::ChangesCloudSettings,
+        Self::ChangesWhatScansLookFor,
+    ];
+
+    /// The safety stored as `value`.
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|safety| safety.as_str() == value)
+    }
 }
 
 /// A kind of change OneUptime AI proposes (`DataSecurityAiProposalKind`). Stored: never rename
