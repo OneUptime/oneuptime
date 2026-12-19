@@ -82,10 +82,10 @@ pub struct PacketCaptures {
 
 impl std::fmt::Debug for PacketCaptures {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The running captures are left out: reading them takes a lock that may be held.
         f.debug_struct("PacketCaptures")
             .field("settings", &self.settings)
             .field("command", &self.command)
-            .field("running", &self.running_ids())
             .finish_non_exhaustive()
     }
 }
