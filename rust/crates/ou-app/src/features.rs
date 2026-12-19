@@ -2263,9 +2263,8 @@ fn ai(
     }
     // A pull request asked for from a step of a fix is said on its incident's or alert's feed
     // and channels, linking to its task, in the name the installation goes by.
-    code_state = code_state
-        .with_workspace_messaging(Arc::new(context.database.workspace_messaging()))
-        .with_dashboard_url(ai_core.dashboard_url.clone());
+    code_state =
+        code_state.with_workspace_messaging(Arc::new(context.database.workspace_messaging()));
     if let Some(module) = context.edition.module() {
         code_state = code_state.with_product_name(Arc::new(crate::enterprise::EnterpriseBranding(
             Arc::clone(module),

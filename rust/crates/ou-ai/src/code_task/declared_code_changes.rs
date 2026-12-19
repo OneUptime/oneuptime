@@ -783,9 +783,16 @@ async fn ask_for_change(
     Ok(json!({ "taskId": task_id.to_string(), "wasAlreadyAsked": false }))
 }
 
-/// The Dashboard's page of a Code task (`getCodeTaskPageUrl`).
+/// The Dashboard's page of a Code task (`getCodeTaskPageUrl`), at the Dashboard the server is
+/// told of - without a trailing `/` - or Node's own when it is told none
+/// (`http://localhost/dashboard`).
 fn task_page_url(state: &CodeTaskApiState, project_id: Uuid, task_id: Uuid) -> String {
-    format!("{}/{project_id}/code/tasks/{task_id}", state.dashboard_url)
+    let nodes_own = DashboardUrl::default();
+    let dashboard = match state.dashboard_url() {
+        Some(dashboard) => dashboard.trim_end_matches('/'),
+        None => nodes_own.as_str(),
+    };
+    format!("{dashboard}/{project_id}/code/tasks/{task_id}")
 }
 
 /// Says on the fix's incident's or alert's feed, and so in its channels, who asked for the pull
