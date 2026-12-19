@@ -42,6 +42,7 @@ use crate::record_channels::RecordChannels;
 use crate::slack::SlackClient;
 use crate::teams::MicrosoftTeamsClient;
 use crate::workspace_bot_posts::{PostBlock, PostButton, WorkspaceBotPosts};
+use crate::workspace_broken_state::BrokenNotice;
 use crate::workspace_connection::{matrix_credentials, mattermost_credentials};
 use crate::workspace_user_groups::teams::TeamsAppCredentials;
 use crate::{workspace_message_time, workspace_people};
@@ -390,6 +391,14 @@ impl LiveWorkspaceMessaging {
     #[must_use]
     pub fn with_ssrf_policy(mut self, policy: SsrfPolicy) -> Self {
         self.records.posts = self.records.posts.with_ssrf_policy(policy);
+        self
+    }
+
+    /// Overrides what tells a project's owners and admins that its connection stopped taking
+    /// posts: the mail service, and the Dashboard the email links to.
+    #[must_use]
+    pub fn with_broken_notice(mut self, notice: BrokenNotice) -> Self {
+        self.records.posts = self.records.posts.with_broken_notice(notice);
         self
     }
 

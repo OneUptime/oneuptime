@@ -1096,6 +1096,10 @@ const SETTINGS = {
     path: "telemetryWaitForAsyncInsert",
     as: asBoolean,
   },
+  TELEMETRY_WAL_DIR: {
+    reason:
+      "a directory inside the app's containers, where Docker Compose mounts its telemetry-wal volume: the chart's pods keep their own",
+  },
   TELEMETRY_WRITER_URL: { reason: COMPOSE_WIRING },
   TELEMETRY_WRITER_REQUEST_TIMEOUT_MS: { extraEnv: true },
   TELEMETRY_WRITER_MAX_BODY_BYTES: { extraEnv: true },
@@ -1269,6 +1273,22 @@ const SETTINGS = {
   ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN: {
     path: "billing.allowedActiveMonitorCountInFreePlan",
     as: asInteger,
+  },
+  WATCHED_TABLES_INCLUDED_PER_PROJECT: {
+    path: "billing.watchedTables.includedPerProject",
+    as: asInteger,
+  },
+  WATCHED_TABLE_PRICE_IN_USD: {
+    path: "billing.watchedTables.pricePerTableInUSD",
+    as: asNumber,
+  },
+  WATCHED_TABLE_VOLUME_THRESHOLD: {
+    path: "billing.watchedTables.volumeThreshold",
+    as: asInteger,
+  },
+  WATCHED_TABLE_VOLUME_PRICE_IN_USD: {
+    path: "billing.watchedTables.volumePricePerTableInUSD",
+    as: asNumber,
   },
   WATCHED_TABLE_STRIPE_PRICE_ID: {
     path: "billing.watchedTables.stripePriceId",

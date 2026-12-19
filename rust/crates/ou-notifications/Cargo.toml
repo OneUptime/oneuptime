@@ -20,6 +20,8 @@ hyper.workspace = true
 md-5.workspace = true
 ou-auth.workspace = true
 ou-base-api.workspace = true
+# The payment provider Auto Recharge charges a project's SMS and call balance through.
+ou-billing.workspace = true
 ou-cache.workspace = true
 ou-db-pg.workspace = true
 ou-delivery-ledger.workspace = true
@@ -48,6 +50,7 @@ thiserror.workspace = true
 tokio.workspace = true
 tokio-rustls.workspace = true
 tracing.workspace = true
+unicode-normalization.workspace = true
 url.workspace = true
 uuid.workspace = true
 
@@ -65,6 +68,8 @@ ou-db-pg = { workspace = true, features = ["testing"] }
 # A CA made at run time, and tests run again in a child process.
 ou-http-kit = { workspace = true, features = ["testing"] }
 ou-jobs.workspace = true
+# What the senders record in OneUptime's own metrics, read back.
+ou-runtime.workspace = true
 ou-schema-ir.workspace = true
 # The SIP voice gateway the image runs: the app's client is tested against it.
 ou-sip-gateway.workspace = true

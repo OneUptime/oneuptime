@@ -6,6 +6,14 @@ use axum::routing::post;
 use axum::Router;
 use flate2::read::GzDecoder;
 use logged::Logged;
+use ou_admin::health_catalogue::HealthFinding;
+use ou_admin::status_health::InstallationHealthLevel;
+use ou_admin::telemetry_refusals::{
+    read_telemetry_ingest_refusals, telemetry_refused_findings, TelemetryIngestRefusalsFleet,
+    TelemetryRefusalsKeys, TELEMETRY_REFUSED_BUFFER, TELEMETRY_REFUSED_BUFFER_PROJECT,
+};
+use ou_cache::{CacheBackend, ValkeyCacheBackend};
+use ou_config::setup::InstallKind;
 use ou_config::EnvSource;
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig, IngestBuffer, WalConfig};
 use ou_runtime::app_metrics::telemetry_ingest::{
@@ -654,6 +662,144 @@ async fn env_source_configures_wal_limits_and_shedder_enforces_fair_per_project_
         .is_none());
     let _ = ch_stop.send(());
 
+    Ok(())
+}
+
+/// What OneUptime Health says of the telemetry refused now, as it reads what
+/// the processes wrote (`telemetry-refusals`).
+async fn health_says(
+    fleet: &TelemetryIngestRefusalsFleet,
+) -> Result<Vec<HealthFinding>, Box<dyn std::error::Error>> {
+    let refusals = read_telemetry_ingest_refusals(fleet, None, 85).await?;
+    Ok(telemetry_refused_findings(
+        Some(&refusals),
+        None,
+        true,
+        InstallKind::Kubernetes,
+    ))
+}
+
+fn ids_of(findings: &[HealthFinding]) -> Vec<&str> {
+    findings.iter().map(|finding| finding.id.as_str()).collect()
+}
+
+/// A project's telemetry, committed to the WAL: `bytes` of NDJSON.
+async fn commit(writer: &WalBatchWriter, project_id: &str, bytes: usize) -> TestResult {
+    let line = format!("{{\"msg\":\"{}\"}}\n", "a".repeat(bytes - 11)).into_bytes();
+    writer
+        .commit_request_batches_for_project(project_id, vec![("LogItemV3".to_string(), line, 1)])
+        .await?;
+    Ok(())
+}
+
+/// The telemetry buffer on disk, filled for real (#15526): once a project
+/// holds most of a half-full WAL, the shedder refuses it and writes so where
+/// OneUptime Health reads it, and Health names the project, worth a look.
+/// Past the high-water mark every project's is refused, written under the
+/// WAL's own fields, and Health says so, to fix, with how full it is and
+/// the lines it refuses from. Once ClickHouse stores what it holds, the next
+/// refresh takes it all back and Health says nothing.
+#[tokio::test]
+async fn a_wal_filled_past_its_high_water_mark_is_said_by_oneuptime_health() -> TestResult {
+    let Some(url) = ou_testkit::service_url(ou_testkit::VALKEY_URL_VAR)? else {
+        return Ok(());
+    };
+    let valkey = Arc::new(ValkeyCacheBackend::connect(&url).await?);
+    let keys =
+        TelemetryRefusalsKeys::prefixed(&format!("ou-telemetry-test:{}:", uuid::Uuid::new_v4()));
+    let fleet = Arc::new(
+        TelemetryIngestRefusalsFleet::new(Arc::clone(&valkey))
+            .with_keys(keys.clone())
+            .with_process_name("app-0:1"),
+    );
+    let dir = tempfile::tempdir()?;
+    let mut small_wal = WalConfig::new(dir.path().join("wal-health"));
+    small_wal.max_total_bytes = 1_000;
+    let writer = Arc::new(WalBatchWriter::open(WalBatcherConfig::new(small_wal))?);
+    let shedder = ValkeyQueueShedder::new(
+        None,
+        Some(valkey.client().clone()),
+        QueueShedderSettings {
+            // Only the WAL refuses here.
+            project_queue_limit: 0,
+            valkey_memory_limit_percent: 0,
+            ..QueueShedderSettings::default()
+        },
+    )
+    .with_wal_writer(Arc::clone(&writer))
+    .with_refusals_fleet(Arc::clone(&fleet));
+    let key = format!("{}app-0:1", keys.process_prefix);
+
+    shedder.refresh().await;
+    assert!(health_says(&fleet).await?.is_empty());
+
+    // 1. A noisy project fills over half the WAL, a quiet one a little of it.
+    let noisy = uuid::Uuid::new_v4().to_string();
+    let quiet = uuid::Uuid::new_v4().to_string();
+    commit(&writer, &noisy, 531).await?;
+    commit(&writer, &quiet, 51).await?;
+    assert!(shedder.check_shed(&noisy, BudgetSignal::Logs).is_some());
+    assert!(shedder.check_shed(&quiet, BudgetSignal::Logs).is_none());
+    shedder.refresh().await;
+    let found = health_says(&fleet).await?;
+    let noisy_id = format!("{TELEMETRY_REFUSED_BUFFER_PROJECT}-{noisy}");
+    assert_eq!(ids_of(&found), vec![noisy_id.as_str()]);
+    assert_eq!(found[0].level, InstallationHealthLevel::Warn);
+    assert!(
+        found[0].sentence.starts_with(&format!(
+            "OneUptime is refusing telemetry from {noisy}: it holds 91% of the telemetry waiting in a buffer on disk to be stored in ClickHouse, and once that buffer is half full, OneUptime refuses a project that holds 50% of it or more."
+        )),
+        "{}",
+        found[0].sentence
+    );
+
+    // 2. Past the high-water mark: every project's is refused, the quiet one's too.
+    commit(&writer, &quiet, 250).await?;
+    assert!(shedder.check_shed(&quiet, BudgetSignal::Logs).is_some());
+    shedder.refresh().await;
+    let raw = valkey.get(&key).await?.ok_or("the snapshot is written")?;
+    let written: serde_json::Value = serde_json::from_str(&raw)?;
+    // Nothing a Node release's reader would take for Valkey's memory or the queue.
+    assert_eq!(written["isRefusingAll"], false);
+    assert_eq!(written["projects"], serde_json::json!([]));
+    assert_eq!(written["isRefusingAllForWal"], true);
+    assert_eq!(written["walHighWaterPercent"], 85);
+    assert_eq!(written["walReleasePercent"], 68);
+    assert_eq!(written["walProjectSharePercent"], 50);
+    assert_eq!(written["walMaxBytes"], 1_000);
+    assert_eq!(written["walProjects"][0]["projectId"], noisy.as_str());
+    let used = written["walUsedBytes"]
+        .as_u64()
+        .ok_or("how full the WAL is")?;
+    assert!((850..1_000).contains(&used), "{used}");
+    let found = health_says(&fleet).await?;
+    assert_eq!(
+        ids_of(&found),
+        vec![TELEMETRY_REFUSED_BUFFER, noisy_id.as_str()]
+    );
+    assert_eq!(found[0].level, InstallationHealthLevel::Fix);
+    assert_eq!(
+        found[0].sentence,
+        format!(
+            "OneUptime is refusing every project's logs, traces, metrics and other telemetry on app-0: the buffer on disk there, where telemetry waits to be stored in ClickHouse, is {}% full, and OneUptime refuses telemetry from 85% until it is under 68% again. Senders are told to retry later, so their telemetry arrives late, or never once a sender gives up. Monitors keep checking.",
+            used / 10
+        )
+    );
+    assert_eq!(
+        found[0].admin_path.as_deref(),
+        Some("/admin/health/clickhouse")
+    );
+
+    // 3. Stored in ClickHouse: the WAL empties, and the next refresh takes it all back.
+    let (ch_url, _, ch_stop) = start_mock_clickhouse().await?;
+    let ch = ClickHouseClient::new(ClickHouseConfig::new(ch_url))?;
+    writer.drain_wal_to_clickhouse(&ch).await?;
+    assert!(shedder.check_shed(&quiet, BudgetSignal::Logs).is_none());
+    shedder.refresh().await;
+    assert_eq!(valkey.get(&key).await?, None);
+    assert!(health_says(&fleet).await?.is_empty());
+    let _ = ch_stop.send(());
+    valkey.delete(&keys.index).await?;
     Ok(())
 }
 

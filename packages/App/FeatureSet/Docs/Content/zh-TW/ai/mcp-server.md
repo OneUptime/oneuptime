@@ -369,17 +369,14 @@ curl https://oneuptime.com/mcp/health
 curl https://oneuptime.com/mcp/tools
 ```
 
-## Tools not available yet
+## 尚未提供的工具
 
-This server does not offer the following tools of OneUptime's MCP server yet. They are not listed, and a client that calls one by name is told that nothing was done. They are tracked in [issue 14784](https://github.com/OneUptime/oneuptime/issues/14784).
+此伺服器尚未提供 OneUptime 的 MCP 伺服器的以下工具。它們不會被列出；依名稱呼叫其中某個工具的用戶端會被告知沒有執行任何操作，以及該工具在等待什麼、由哪個 issue 追蹤。
 
-- **Data Observability**: `get_data_table_lineage`
-- **Setting things up**: `apply_setup_health_fix`, `set_up_paging`, `add_to_on_call_policy`, `invite_people`, `set_how_to_reach_me`, `add_monitors_to_status_page`, `who_is_told`
-- **Data Security**: `query_data_security_proposals`, `draft_data_security_rule`, `scrub_data_security_finding`, `judge_data_security_finding`, `change_data_security_issue`, `set_data_store_owners`, `save_data_security_rule`, `respond_on_data_store`, `fix_data_security_issue_with_ai`, `decide_data_security_proposal`
-- **AI and automation**: `watch_pull_request_in_production`, `get_pull_request_production_verdict`
-- **Investigating**: `find_code_for_exception`
+- **設定**：`apply_setup_health_fix`、`set_up_paging`、`add_to_on_call_policy`、`invite_people`、`set_how_to_reach_me`、`add_monitors_to_status_page`、`who_is_told`，它們對應的詢問 AI 設定動作尚未移植（[issue 15674](https://github.com/OneUptime/oneuptime/issues/15674)）
+- **資料安全**：`query_data_security_proposals`、`draft_data_security_rule`、`scrub_data_security_finding`、`judge_data_security_finding`、`change_data_security_issue`、`set_data_store_owners`、`save_data_security_rule`、`respond_on_data_store`、`fix_data_security_issue_with_ai`、`decide_data_security_proposal`，它們對應的詢問 AI 資料安全操作尚未移植（[issue 14516](https://github.com/OneUptime/oneuptime/issues/14516)）
 
-Every other tool this page names works.
+本頁提到的其他所有工具皆可使用。
 
 ## 用於事件應變的工具
 
@@ -404,9 +401,9 @@ Every other tool this page names works.
 
 **`oneuptime_move_in_list`** 工具把有序清單中的一列（例如事件嚴重性、事件狀態或監測器狀態）移到另一列的位置，與在儀表板中拖曳它的效果相同：兩者之間的列各移動一位，它傳回編號有變動的每一列。傳入 `resource`（例如 `Incident Severity`）、該列的 `id`，以及 `placeOfId`，即它要占據其位置的那一列的 ID。用其 `update_` 工具寫入某列的編號只會放置該列，排在已有該編號的任何列旁邊。
 
-## Tools for investigating
+## 用於調查的工具
 
-These tools find out what happened in your project, from its telemetry, its infrastructure, its incidents and alerts, its monitors and SLOs, and the people who were paged. They change nothing, so a read-only connection can use them too:
+這些工具根據專案的遙測、基礎架構、事件和警示、監測器和 SLO，以及被呼叫的人，查明專案中發生了什麼。它們不做任何變更，因此唯讀連線也可以使用：
 
 - **`lookup_context`**: the project's services, its metric names and the attributes its telemetry carries, so the other tools are called with exact names
 - **`search_logs`** / **`log_histogram`**: the log lines that match, and how many there are of each severity over time
@@ -418,6 +415,7 @@ These tools find out what happened in your project, from its telemetry, its infr
 - **`recent_changes`**: deploys, changes in connected cloud accounts, new exceptions, monitors that went down or up, and maintenance, in one list, the newest first
 - **`get_change_details`**: one change from `recent_changes`, by its `changeId`: its service, version, commit and environment, and for a deploy whose commit is in a repository connected to OneUptime on GitHub, GitLab, Forgejo or Gitea that you can read, the commits it shipped since the service's previous deploy, with their pull or merge requests and the files they touched
 - **`query_feature_flag_impact`**: whether a variant of a feature flag your telemetry names (OpenTelemetry `feature_flag.*`) did worse than the flag's baseline: its span error rate, p99 latency, exceptions per span and RUM sessions with an error, the regressions first
+- **`find_code_for_exception`**: for an exception from `top_exceptions`, the repository connected to OneUptime its code is in and the files and lines its stack trace names, each with whether `read_code_file` opens it
 - **`search_code`** / **`read_code_file`**: the file paths of a repository connected to OneUptime that match a part of their name, and a file's lines, numbered, on its main branch, another branch or a commit, with values that look like secrets or personal data hidden
 - **`query_incidents`** / **`query_alerts`**: the open ones, or the latest, with their state, severity and owners; or one of them in full, by its ID
 - **`search_incidents`** / **`search_alerts`**: past ones that say what happened, in any words, the closest first
@@ -442,6 +440,8 @@ A tool reads what the API key or the person signed in may read in the dashboard,
 The **`confirm_or_dismiss_insight`** tool does what the **Confirm** and **Dismiss** buttons of an insight do: `verdict: "Confirmed"` says the finding was worth raising, and `verdict: "Dismissed"` says it was not and closes the insight. Confirming a dismissed insight opens it again. Your answers tell OneUptime which of its findings help. It changes the insight, so a read-only connection cannot use it; to list it, connect with `?toolsets=closed-loop`.
 
 The **`start_code_task`** tool asks AI to work in a repository, as the request box in **Code** does: `message` says what to investigate or fix, and an `incidentId`, `alertId` or `aiInsightId` gives it what you are looking at. It is held to what asking in **Code** is held to: the project's plan, permission to edit the repository, AI switched on in the project, the repository's connection, an LLM provider, the day's limits and a Runner online. The task starts from the repository's main branch, or from `baseBranch`, and opens a pull request when it changes code; `list_code_tasks` shows how it goes. It starts work, so a read-only connection cannot use it; to list it, connect with `?toolsets=closed-loop`.
+
+The **`watch_pull_request_in_production`** tool asks OneUptime to follow a pull request it did not open, a person's or another agent's, through its merge and deploy to a production verdict: `pullRequestUrl`, or `codeRepositoryId` and `pullRequestNumber`, names it, and `checkType` says what production must show, such as an exception that stops or a span that gets faster. The **`get_pull_request_production_verdict`** tool reads where a followed pull request stands: not started, waiting for its deploy, watching, verified, regressed or unverifiable, with what was deployed and when. Watching a pull request changes what OneUptime follows, so a read-only connection can only read verdicts.
 
 The **`trigger_runbook`** tool starts a run of a runbook, as **Run** on its page does: `runbookId` names it, an `incidentId`, `alertId` or `scheduledMaintenanceId` links the run to what it is about, and `inputs` gives its steps their values. It is held to what starting a run in the dashboard is held to: permission to run runbooks, a grant whose labels reach the runbook, an incident, alert or maintenance event you can read, and for a private incident or alert, its owners. It starts work, so a read-only connection cannot use it; to list it, connect with `?toolsets=closed-loop` or `?toolsets=workflows`.
 

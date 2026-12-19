@@ -316,7 +316,11 @@ x-common-env: &common-env
   VAPID_SUBJECT: "${VAPID_SUBJECT:-}"
   VERCEL_MARKETPLACE_CLIENT_ID: "${VERCEL_MARKETPLACE_CLIENT_ID:-}"
   VERCEL_MARKETPLACE_CLIENT_SECRET: "${VERCEL_MARKETPLACE_CLIENT_SECRET:-}"
+  WATCHED_TABLES_INCLUDED_PER_PROJECT: "${WATCHED_TABLES_INCLUDED_PER_PROJECT:-100}"
+  WATCHED_TABLE_PRICE_IN_USD: "${WATCHED_TABLE_PRICE_IN_USD:-1}"
   WATCHED_TABLE_STRIPE_PRICE_ID: "${WATCHED_TABLE_STRIPE_PRICE_ID:-}"
+  WATCHED_TABLE_VOLUME_PRICE_IN_USD: "${WATCHED_TABLE_VOLUME_PRICE_IN_USD:-0.25}"
+  WATCHED_TABLE_VOLUME_THRESHOLD: "${WATCHED_TABLE_VOLUME_THRESHOLD:-1000}"
   WORKFLOW_SCRIPT_TIMEOUT_IN_MS: "${WORKFLOW_SCRIPT_TIMEOUT_IN_MS:-5000}"
   WORKFLOW_TIMEOUT_IN_MS: "${WORKFLOW_TIMEOUT_IN_MS:-120000}"
   ZOOM_APP_CLIENT_ID: "${ZOOM_APP_CLIENT_ID:-}"
@@ -621,6 +625,7 @@ x-app-env: &app-env
   TELEMETRY_METRICS_DISTRIBUTED_FOREGROUND_INSERT: null
   TELEMETRY_MONITOR_EVALUATION_CONCURRENCY: null
   TELEMETRY_WAIT_FOR_ASYNC_INSERT: "${TELEMETRY_WAIT_FOR_ASYNC_INSERT:-true}"
+  TELEMETRY_WAL_DIR: "${TELEMETRY_WAL_DIR:-/var/lib/oneuptime/telemetry-wal}"
   TELEMETRY_WRITER_COMPRESS: null
   TELEMETRY_WRITER_MAX_BODY_BYTES: "${TELEMETRY_WRITER_MAX_BODY_BYTES:-30000000}"
   TELEMETRY_WRITER_MAX_INFLIGHT_BYTES: null
@@ -1104,6 +1109,10 @@ services:
       GLOBAL_RUNNER_KEY_FILE: /run/oneuptime-secrets/GLOBAL_RUNNER_KEY
     volumes:
       - server-secrets:/run/oneuptime-secrets:ro
+      # The telemetry the app has accepted and not yet written to ClickHouse
+      # (TELEMETRY_WAL_DIR), so a container replaced while ClickHouse is away
+      # loses none of it, as in docker-compose.base.yml (#14872).
+      - telemetry-wal:${TELEMETRY_WAL_DIR:-/var/lib/oneuptime/telemetry-wal}
       - *trusted-ca-certificates-file
     healthcheck:
       test: ["CMD", "/usr/local/bin/oneuptime-healthcheck"]
@@ -1475,6 +1484,9 @@ volumes:
   valkey:
   clamav:
   browser-runner-key:
+  # The telemetry the app has accepted and not yet written to ClickHouse
+  # (TELEMETRY_WAL_DIR, #14872).
+  telemetry-wal:
 
 networks:
   oneuptime:

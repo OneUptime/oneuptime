@@ -25,8 +25,9 @@ use ou_wire::HEADER_MULTI_TENANT;
 use serde_json::{json, Value};
 
 use crate::support::{
-    compose, config, get, identity_store, image, master_admin_cookie, mounted, post_json, request,
-    send, unreachable_pool, write, Answer, Services, TestResult, LIMIT, PLACEHOLDER,
+    compose, config, get, identity_store, image, master_admin_cookie, mounted,
+    on_a_stack_of_its_own, post_json, request, send, unreachable_pool, write, Answer, Services,
+    TestResult, LIMIT, PLACEHOLDER,
 };
 
 const CLUSTER: &str = concat!("compose-test-", "cluster-key");
@@ -183,8 +184,14 @@ async fn set_up_server_email(pool: &sqlx::PgPool) -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
-async fn the_all_role_mounts_what_has_real_stores() -> TestResult {
+#[test]
+fn the_all_role_mounts_what_has_real_stores() -> TestResult {
+    // On a thread with a stack of its own: the whole server's composition outgrew a test
+    // thread's 2 MiB in an unoptimized build (#15124).
+    on_a_stack_of_its_own(the_all_role_mounts_what_has_real_stores_on_its_stack)
+}
+
+async fn the_all_role_mounts_what_has_real_stores_on_its_stack() -> TestResult {
     let Some(services) = Services::start().await? else {
         return Ok(());
     };
@@ -291,7 +298,22 @@ async fn the_all_role_mounts_what_has_real_stores() -> TestResult {
     assert!(mounted_names
         .iter()
         .any(|name| name.starts_with("ou_ai::build_app_pipelines_router")));
-    assert!(server.routes.otlp_service().is_some());
+    // Its telemetry log is in a directory of TELEMETRY_WAL_DIR of its own, which a server that
+    // starts once this one stops takes over (#14872).
+    let wal_root = env
+        .get("TELEMETRY_WAL_DIR")
+        .ok_or("TELEMETRY_WAL_DIR is set")?;
+    assert_eq!(
+        server
+            .routes
+            .otlp_service()
+            .ok_or("the OTLP service runs")?
+            .wal_writer
+            .wal()
+            .config()
+            .dir,
+        std::path::Path::new(wal_root).join("replica-1")
+    );
     // In Community Edition with PostgreSQL, ClickHouse, Valkey and the image's files,
     // ZERO core routers remain unmounted: only AI credit charging waits for Enterprise billing.
     let not_mounted_entries = info["notMounted"]
@@ -937,6 +959,57 @@ async fn the_all_role_mounts_what_has_real_stores() -> TestResult {
     Ok(())
 }
 
+/// A server left with the ENCRYPTION_SECRET the repository ships, outside
+/// development, has something to fix: OneUptime Health finds
+/// `shipped-encryption-secret`, and `/status/health` says it is degraded, as
+/// Node's did. Its probe key is its own, so the secret alone does it.
+#[test]
+fn a_server_with_the_shipped_encryption_secret_answers_degraded() -> TestResult {
+    // On a thread with a stack of its own: the whole server's composition outgrew a test
+    // thread's 2 MiB in an unoptimized build (#15124).
+    on_a_stack_of_its_own(a_server_with_the_shipped_encryption_secret_answers_degraded_on_its_stack)
+}
+
+async fn a_server_with_the_shipped_encryption_secret_answers_degraded_on_its_stack() -> TestResult {
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let files = image()?;
+    let host = "oneuptime.example.com";
+    let env = services.env(&[
+        ("HOST", host),
+        ("ONEUPTIME_SECRET", CLUSTER),
+        ("ENCRYPTION_SECRET", "please-change-this-to-random-value"),
+        ("REGISTER_PROBE_KEY", PROBE_KEY),
+    ]);
+    let server = compose(&env, files.path(), Vec::new()).await?;
+    let router = &server.router;
+    tokio::time::timeout(LIMIT, async {
+        loop {
+            if let Ok(ready) = get(router, "/status/ready", &[]).await {
+                if ready.status == 200 {
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await?;
+    let health = get(router, "/status/health", &[]).await?;
+    assert_eq!(health.status, 503, "{}", health.body);
+    assert_eq!(health.json()?, json!({"status": "degraded"}));
+    let found = fixes_found(router, host).await?;
+    assert!(
+        found.iter().any(|id| id == "shipped-encryption-secret"),
+        "{found:?}"
+    );
+    assert!(
+        !found.iter().any(|id| id == "shipped-probe-key"),
+        "{found:?}"
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn what_lacks_a_store_or_a_file_is_not_mounted() -> TestResult {
     let Some(services) = Services::start().await? else {
@@ -1340,8 +1413,16 @@ async fn billing_enabled_mounts_all_telemetry_ingest_routers_and_enforces_payg_a
     Ok(())
 }
 
-#[tokio::test]
-async fn single_node_zero_valkey_mode_mounts_every_feature_set_and_serves_live_requests(
+#[test]
+fn single_node_zero_valkey_mode_mounts_every_feature_set_and_serves_live_requests() -> TestResult {
+    // On a thread with a stack of its own: the whole server's composition outgrew a test
+    // thread's 2 MiB in an unoptimized build (#15124).
+    on_a_stack_of_its_own(
+        single_node_zero_valkey_mode_mounts_every_feature_set_and_serves_live_requests_on_its_stack,
+    )
+}
+
+async fn single_node_zero_valkey_mode_mounts_every_feature_set_and_serves_live_requests_on_its_stack(
 ) -> TestResult {
     let Some(services) = Services::start().await? else {
         return Ok(());

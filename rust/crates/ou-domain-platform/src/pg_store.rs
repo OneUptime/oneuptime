@@ -7,17 +7,19 @@
 //! read and write, so either release reads what the other wrote.
 
 use crate::node_rows::{ContentRead, NodeRow};
+use crate::oncall_calendar_feed::ScheduleSegments;
 use crate::security_protected_addresses::{ProtectedAddressGroup, ProtectedAddresses};
 use crate::state::{
-    ActiveFormPrivateUserSession, AttachmentHolder, AttachmentOwner, CalendarFeedKind,
-    CalendarFeedRecord, CalendarShiftEvent, DashboardRecord, DataSourceRecord, FormFollowUpDetail,
-    FormFollowUpRecord, FormFollowerRecord, FormRecord, FormSecuritySettings, HashedSecret,
-    PlatformConfig, PlatformStore, PlaybookRunStatus, ScheduledMaintenanceRecord,
-    SecurityBlocklistFeedRecord, SecurityCaseRecord, SecurityPlaybookRunRecord, ShortLinkRecord,
-    SloBurnRateRuleRecord, SloErrorBudgetPolicyTierRecord, SloRecord, StatusPageBadgeRecord,
-    StatusPageContent, StatusPageDomainRecord, StatusPageMasterPageRecord, StatusPageRecord,
-    StatusPageSubscriberFull, StatusPageSubscriberPolicy, StatusPageSubscriberRecord, StoreResult,
-    StoredFile, UnsubscribedSubscriberOutcome,
+    ActiveFormPrivateUserSession, AttachmentHolder, AttachmentOwner, CalendarFeedFacts,
+    CalendarFeedKind, CalendarFeedRecord, CalendarFeedSchedule, DashboardRecord, DataSourceRecord,
+    FormFollowUpDetail, FormFollowUpRecord, FormFollowerRecord, FormRecord, FormSecuritySettings,
+    HashedSecret, NoticeRecipient, PlatformConfig, PlatformStore, PlaybookRunStatus,
+    ScheduledMaintenanceRecord, SecurityBlocklistFeedRecord, SecurityCaseRecord,
+    SecurityPlaybookRunRecord, ShortLinkRecord, SloBurnRateRuleRecord,
+    SloErrorBudgetPolicyTierRecord, SloRecord, StatusPageBadgeRecord, StatusPageContent,
+    StatusPageDomainRecord, StatusPageMasterPageRecord, StatusPageRecord, StatusPageSubscriberFull,
+    StatusPageSubscriberPolicy, StatusPageSubscriberRecord, StoreResult, StoredFile,
+    SubscriberMessageTemplate, UnsubscribedSubscriberOutcome, UserShiftSchedule,
 };
 use crate::topology::{
     TopologyCollectionRequest, TopologyCollectionSearchRequest,
@@ -138,6 +140,14 @@ impl PgPlatformStore {
     /// The pool the store reads and writes through.
     pub fn pool(&self) -> &PgPool {
         &self.pool
+    }
+
+    /// The installation's encryption secret, and the one before it while it is rotated.
+    pub(crate) fn encryption_secrets(&self) -> (&str, Option<&str>) {
+        (
+            &self.encryption_secret,
+            self.previous_encryption_secret.as_deref(),
+        )
     }
 
     /// A value as Node keeps an encrypted column (`Encryption.encrypt`).
@@ -918,6 +928,16 @@ impl PlatformStore for PgPlatformStore {
             .await
     }
 
+    async fn get_subscriber_message_template(
+        &self,
+        status_page_id: &str,
+        event_type: &str,
+        method: &str,
+    ) -> StoreResult<Option<SubscriberMessageTemplate>> {
+        self.pg_get_subscriber_message_template(status_page_id, event_type, method)
+            .await
+    }
+
     async fn signed_in_status_page_reader(
         &self,
         status_page_id: &str,
@@ -937,13 +957,21 @@ impl PlatformStore for PgPlatformStore {
             .await
     }
 
-    async fn find_status_page_owner_emails(
+    async fn find_status_page_notice_recipients(
         &self,
         status_page_id: &str,
         creator_user_id: Option<&str>,
-    ) -> StoreResult<Vec<String>> {
-        self.pg_find_status_page_owner_emails(status_page_id, creator_user_id)
+    ) -> StoreResult<Vec<NoticeRecipient>> {
+        self.pg_find_status_page_notice_recipients(status_page_id, creator_user_id)
             .await
+    }
+
+    async fn find_user_name_or_email(&self, user_id: &str) -> StoreResult<Option<String>> {
+        self.pg_find_user_name_or_email(user_id).await
+    }
+
+    async fn find_status_page_name(&self, status_page_id: &str) -> StoreResult<Option<String>> {
+        self.pg_find_status_page_name(status_page_id).await
     }
 
     async fn get_scheduled_maintenance(
@@ -1170,6 +1198,10 @@ impl PlatformStore for PgPlatformStore {
         self.pg_hold_blocklist_feed_to_protections(feed).await
     }
 
+    fn protected_addresses(&self) -> Option<Arc<ProtectedAddresses>> {
+        Some(Arc::clone(&self.protected_addresses))
+    }
+
     async fn list_automatic_protections(
         &self,
         project_id: &str,
@@ -1278,13 +1310,45 @@ impl PlatformStore for PgPlatformStore {
         self.pg_upsert_calendar_feed(feed).await
     }
 
-    async fn list_calendar_shifts(
+    async fn record_calendar_feed_fetch(&self, fetched: &CalendarFeedRecord) -> StoreResult<()> {
+        self.pg_record_calendar_feed_fetch(fetched).await
+    }
+
+    async fn list_member_project_ids(&self, user_id: &str) -> StoreResult<Vec<String>> {
+        self.pg_list_member_project_ids(user_id).await
+    }
+
+    async fn list_user_shift_schedules(
+        &self,
+        user_id: &str,
+        project_ids: &[String],
+        window_start: DateTime<Utc>,
+        window_end: DateTime<Utc>,
+    ) -> StoreResult<Vec<UserShiftSchedule>> {
+        self.pg_list_user_shift_schedules(user_id, project_ids, window_start, window_end)
+            .await
+    }
+
+    async fn read_calendar_feed_facts(
+        &self,
+        feed: &CalendarFeedRecord,
+        schedule_filter: Option<&str>,
+        window_start: DateTime<Utc>,
+        window_end: DateTime<Utc>,
+    ) -> StoreResult<CalendarFeedFacts> {
+        self.pg_read_calendar_feed_facts(feed, schedule_filter, window_start, window_end)
+            .await
+    }
+
+    async fn materialize_calendar_schedules(
         &self,
         project_id: &str,
-        user_id: Option<&str>,
-        schedule_id: Option<&str>,
-    ) -> StoreResult<Vec<CalendarShiftEvent>> {
-        self.pg_list_calendar_shifts(project_id, user_id, schedule_id)
+        schedules: &[CalendarFeedSchedule],
+        window_start: DateTime<Utc>,
+        window_end: DateTime<Utc>,
+        now: DateTime<Utc>,
+    ) -> StoreResult<Vec<ScheduleSegments>> {
+        self.pg_materialize_calendar_schedules(project_id, schedules, window_start, window_end, now)
             .await
     }
 

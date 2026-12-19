@@ -781,6 +781,7 @@ Sur Kubernetes, un paramètre défini différemment pour différentes parties de
 | `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS` | Max simultaneous ClickHouse INSERTs per container. | a whole number, 1 or more | `4` | `app.telemetryFanInMaxConcurrentInserts`, `worker.telemetryFanInMaxConcurrentInserts`, `telemetryWriter.telemetryFanInMaxConcurrentInserts` | npm start / helm upgrade |
 | `TELEMETRY_FANIN_RETRY_BASE_DELAY_MS` |  | a whole number of milliseconds, 1 or more | `250` | `app.telemetryFanInRetryBaseDelayMs`, `worker.telemetryFanInRetryBaseDelayMs`, `telemetryWriter.telemetryFanInRetryBaseDelayMs` | npm start / helm upgrade |
 | `TELEMETRY_FANIN_RETRY_MAX_DELAY_MS` |  | a whole number of milliseconds, 1 or more | `10000` | `app.telemetryFanInRetryMaxDelayMs`, `worker.telemetryFanInRetryMaxDelayMs`, `telemetryWriter.telemetryFanInRetryMaxDelayMs` | npm start / helm upgrade |
+| `TELEMETRY_WAL_DIR` | The directory where each container keeps the telemetry it has accepted and not yet written to ClickHouse (its write-ahead log), each in a directory of its own there; one that starts writes what those no running container holds to ClickHouse. Docker Compose mounts its telemetry-wal volume there. Empty: /var/lib/oneuptime/telemetry-wal on Docker Compose, and oneuptime-telemetry-wal in the system's temporary directory elsewhere. | text |  | extraEnv | npm start / helm upgrade |
 | `TELEMETRY_WAIT_FOR_ASYNC_INSERT` | Ack mode for telemetry ClickHouse inserts, and for every other analytics row OneUptime creates (audit log entries, incident and alert metrics, API creates). | true or false | `true` | `telemetryWaitForAsyncInsert` | npm start / helm upgrade |
 | `TELEMETRY_WRITER_URL` | Dedicated telemetry-writer tier (advanced. | an address |  |  | npm start / helm upgrade |
 | `TELEMETRY_WRITER_REQUEST_TIMEOUT_MS` | How long a shipped insert may take end-to-end. | a whole number of milliseconds, 1 or more | `90000` | extraEnv | npm start / helm upgrade |
@@ -917,6 +918,10 @@ Sur Kubernetes, un paramètre défini différemment pour différentes parties de
 | `WHATSAPP_TEXT_DEFAULT_COST_IN_CENTS` |  | a whole number, 0 or more | `0` | `billing.whatsAppTextDefaultValueInCents` | npm start / helm upgrade |
 | `CALL_HIGH_RISK_COST_IN_CENTS_PER_MINUTE` |  | a whole number, 0 or more | `0` | `billing.callHighRiskValueInCentsPerMinute` | npm start / helm upgrade |
 | `ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN` | This is the number of active monitors allowed in the free plan. | a whole number, 0 or more | `10` | `billing.allowedActiveMonitorCountInFreePlan` | npm start / helm upgrade |
+| `WATCHED_TABLES_INCLUDED_PER_PROJECT` | What Data Observability's watched tables cost. | a number, 0 or more |  | `billing.watchedTables.includedPerProject` | npm start / helm upgrade |
+| `WATCHED_TABLE_PRICE_IN_USD` | What each table past those costs a month, in USD. | a number, 0 or more |  | `billing.watchedTables.pricePerTableInUSD` | npm start / helm upgrade |
+| `WATCHED_TABLE_VOLUME_THRESHOLD` | Past this many tables, each further table costs WATCHED_TABLE_VOLUME_PRICE_IN_USD. | a number, 0 or more |  | `billing.watchedTables.volumeThreshold` | npm start / helm upgrade |
+| `WATCHED_TABLE_VOLUME_PRICE_IN_USD` |  | a number, 0 or more |  | `billing.watchedTables.volumePricePerTableInUSD` | npm start / helm upgrade |
 | `WATCHED_TABLE_STRIPE_PRICE_ID` | The Stripe price watched tables bill against. | text |  | `billing.watchedTables.stripePriceId` | npm start / helm upgrade |
 | `ANALYTICS_KEY` |  | text |  | `analytics.key` | npm start / helm upgrade |
 | `ANALYTICS_HOST` |  | text |  | `analytics.host` | npm start / helm upgrade |
@@ -1065,6 +1070,7 @@ Sur Kubernetes, un paramètre défini différemment pour différentes parties de
 | `PORT` | The port a service listens on inside its container. OneUptime sets it for each service: ONEUPTIME_HTTP_PORT is the port OneUptime is published on. | text |  |  | npm start / helm upgrade |
 | `PROBE_INGEST_URL` |  | text |  |  | npm start / helm upgrade |
 | `RUN_DATABASE_MIGRATIONS_ON_BOOT` |  | true or false | `true` |  | npm start / helm upgrade |
+| `TELEMETRY_WAL_HANDOFF_URL` | Where a pod hands the telemetry its write-ahead log still holds as it stops, when ClickHouse did not take it (#14872): the Kubernetes Service of its own Deployment, whose other pods keep it in their logs and write it to ClickHouse. The Helm chart sets it on the app's and the ingest's pods; Docker Compose keeps the log on a volume instead (TELEMETRY_WAL_DIR). | an address |  |  | npm start / helm upgrade |
 | `UPDATE_CHANNEL` | The release channel the update check offers releases of (#12895): Docker Compose sets it to APP_TAG, the chart to updateCheck.channel. | text |  | `updateCheck.channel` | npm start / helm upgrade |
 
 ## Families of names
@@ -1195,9 +1201,5 @@ Nothing reads these any more, so they do nothing: delete them where you set them
 | `VALKEY_QUEUE_SENTINEL_PASSWORD_FILE` | OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them. |  | 18.7.0 |
 | `VALKEY_QUEUE_SENTINEL_USERNAME` | OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them. |  | 18.7.0 |
 | `VALKEY_QUEUE_USERNAME` | OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them. | `externalValkey.queue.username` | 18.7.0 |
-| `WATCHED_TABLES_INCLUDED_PER_PROJECT` | OneUptime does not price or limit watched tables yet (#14516). | `billing.watchedTables.includedPerProject` | 18.7.0 |
-| `WATCHED_TABLE_PRICE_IN_USD` | OneUptime does not price or limit watched tables yet (#14516). | `billing.watchedTables.pricePerTableInUSD` | 18.7.0 |
-| `WATCHED_TABLE_VOLUME_PRICE_IN_USD` | OneUptime does not price or limit watched tables yet (#14516). | `billing.watchedTables.volumePricePerTableInUSD` | 18.7.0 |
-| `WATCHED_TABLE_VOLUME_THRESHOLD` | OneUptime does not price or limit watched tables yet (#14516). | `billing.watchedTables.volumeThreshold` | 18.7.0 |
 | `WORKER_NODE_MAX_HEAP_MB` | OneUptime's services run no Node.js any more, so there is no heap to size. | `worker.nodeMaxHeapMb` | 18.7.0 |
 | `WORKFLOW_QUOTA_CACHE_TTL_SECONDS` | OneUptime counts a project's workflow runs in PostgreSQL for each run, and keeps no cached count yet (#14693). |  | 18.7.0 |

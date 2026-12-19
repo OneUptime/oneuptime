@@ -3680,11 +3680,16 @@ pub trait OnCallStore: Send + Sync + fmt::Debug {
         &self,
         project_id: &str,
     ) -> Result<Vec<crate::escalation::ExecutionLogRecord>, DomainError>;
-    /// Upserts an execution log.
+    /// Upserts an execution log. A store that keeps the record's feed tells it of a run that
+    /// waited starting to page, and of how a run ended ([`crate::paging_feed::runs`]).
     async fn upsert_execution_log(
         &self,
         log: crate::escalation::ExecutionLogRecord,
     ) -> Result<(), DomainError>;
+    /// Tells the feed of the record the run `run_id` pages about what became of it, as Node's
+    /// `OnCallDutyPolicyExecutionLogService` did ([`crate::paging_feed::runs`]): for whoever
+    /// wrote the run without this store. A store that keeps no feed tells nothing.
+    async fn tell_run_feed(&self, _run_id: &str, _news: crate::paging_feed::RunFeedNews) {}
     /// Atomic CAS claim for advancing an execution log (`claimEscalationAdvance`).
     async fn claim_escalation_advance(
         &self,

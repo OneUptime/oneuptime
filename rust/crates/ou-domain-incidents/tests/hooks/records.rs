@@ -16,6 +16,7 @@ use ou_domain_incidents::hooks::{
     register_model_hooks, unreadable_status_pages_message, IncidentsHookDeps,
     MISSING_ON_CALL_POLICY_MESSAGE, NO_POSTGRES_MESSAGE,
 };
+use ou_domain_incidents::paging_feed::PagingFeed;
 use ou_domain_incidents::pg::PgOnCallStore;
 use ou_domain_incidents::policy_runs::execute_pending::{execute_pending_runs, ExecutePendingDeps};
 use ou_domain_incidents::policy_runs::run_message::RunMessageConfig;
@@ -24,6 +25,7 @@ use ou_domain_incidents::state::{
 };
 use ou_domain_incidents::state_timeline::only_state_delete_message;
 use ou_model_hooks::service_references::register_service_reference_hooks;
+use ou_model_hooks::DashboardUrl;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -294,6 +296,74 @@ async fn alert_timeline(
 /// The moment `text` says.
 fn at(text: &str) -> Result<DateTime<Utc>, chrono::ParseError> {
     Ok(DateTime::parse_from_rfc3339(text)?.with_timezone(&Utc))
+}
+
+/// `IncidentService`'s and `AlertService`'s `onCreateSuccess`: each record that notifies people
+/// is counted for whoever runs OneUptime (`notification.trigger.count`): one a person created as
+/// `manual`, and one OneUptime created as `automatic`, with the type of the monitor that raised
+/// it. The counts are this process's, and nextest runs each test in a process of its own.
+#[tokio::test]
+async fn each_incident_and_alert_created_is_counted_by_who_created_it() -> TestResult {
+    use ou_runtime::app_metrics::notification::TRIGGER_COUNT;
+    let (_db, pool) = ou_testkit::or_skip!(crate::common::database().await?);
+    seed(&pool).await?;
+    let service = records(&pool)?;
+    let (status, monitor) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query(
+        r#"INSERT INTO "MonitorStatus" ("_id", "projectId", "name", "slug", "color", "priority", "isOperationalState", "version")
+           VALUES ($1, $2::uuid, 'Operational', 'operational-trigger', '#16a34a', 1, true, 1)"#,
+    )
+    .bind(status)
+    .bind(PROJECT)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Monitor" ("_id", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId", "version")
+           VALUES ($1, $2::uuid, 'Checkout API', 'checkout-api-trigger', 'Incoming Request', $3, 1)"#,
+    )
+    .bind(monitor)
+    .bind(PROJECT)
+    .bind(status)
+    .execute(&pool)
+    .await?;
+
+    create(
+        &service,
+        "Incident",
+        json!({"title": "Checkout is down", "incidentSeverityId": SEVERITY}),
+        &member(USER_A),
+    )
+    .await?;
+    create(
+        &service,
+        "Alert",
+        json!({
+            "projectId": PROJECT,
+            "title": "Checkout is slow",
+            "alertSeverityId": ALERT_SEVERITY,
+            "monitorId": monitor.to_string(),
+            "isCreatedAutomatically": true,
+        }),
+        &InteractionProps::root(),
+    )
+    .await?;
+
+    assert_eq!(
+        TRIGGER_COUNT.sum_of(&[
+            ("notification.trigger.type", "incident"),
+            ("notification.trigger.source", "manual"),
+        ]),
+        1.0
+    );
+    assert_eq!(
+        TRIGGER_COUNT.sum_of(&[
+            ("notification.trigger.type", "alert"),
+            ("notification.trigger.source", "automatic"),
+            ("monitor.type", "Incoming Request"),
+        ]),
+        1.0
+    );
+    Ok(())
 }
 
 /// `IncidentService.onBeforeCreate` and `onCreateSuccess`: a new incident starts in its
@@ -1069,7 +1139,8 @@ async fn owners_are_picked_by_the_labels_a_record_is_created_with() -> TestResul
                 add("User"),
                 add("Team"),
             ];
-            // Not the person picked: the owners below are there because they were.
+            // Not the person picked: the picked owners below are there because they were, and
+            // the creator as the one who made it (Node's `autoOwnerOnCreate`, #14705).
             holding(Some(USER_B), grants)
         };
         let before = records_and_numbers(&pool).await?;
@@ -1089,17 +1160,22 @@ async fn owners_are_picked_by_the_labels_a_record_is_created_with() -> TestResul
         let created =
             create_with_misc(&service, table_name, data, picked.clone(), declarer()).await?;
         let record = id(&created);
-        for (kind, owner_column, owner) in [("User", "userId", USER_A), ("Team", "teamId", TEAM)] {
+        let mut users = vec![USER_A.to_string(), USER_B.to_string()];
+        users.sort();
+        for (kind, owner_column, owners) in [
+            ("User", "userId", users),
+            ("Team", "teamId", vec![TEAM.to_string()]),
+        ] {
             let owner_table = format!("{table_name}Owner{kind}");
             let record_column = format!("{}Id", table_name.to_lowercase());
             let sql = format!(
-                r#"SELECT "{owner_column}"::text FROM "{owner_table}" WHERE "{record_column}" = $1::uuid"#
+                r#"SELECT "{owner_column}"::text FROM "{owner_table}" WHERE "{record_column}" = $1::uuid ORDER BY 1"#
             );
-            let owners: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+            let found: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(&record)
                 .fetch_all(&pool)
                 .await?;
-            assert_eq!(owners, [owner.to_string()], "{owner_table}");
+            assert_eq!(found, owners, "{owner_table}");
         }
     }
     Ok(())
@@ -2762,5 +2838,185 @@ async fn incident_update_recomputes_status_page_scope_and_enforces_read_access()
         Some("false")
     );
 
+    Ok(())
+}
+
+/// The on-call entries of the feed `table` keeps for its record `record_id`, oldest first:
+/// what each says, and its colour.
+async fn on_call_feed(
+    pool: &PgPool,
+    table: &str,
+    record_column: &str,
+    record_id: &str,
+) -> Result<Vec<(String, String)>, sqlx::Error> {
+    let event_column = format!("{}FeedEventType", &record_column[..record_column.len() - 2]);
+    let sql = format!(
+        r#"SELECT "feedInfoInMarkdown", "displayColor" FROM "{table}"
+           WHERE "{record_column}" = $1::uuid AND "{event_column}" = 'OnCallPolicy'
+           ORDER BY "postedAt", "createdAt", "_id""#
+    );
+    sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(record_id)
+        .fetch_all(pool)
+        .await
+}
+
+/// `#15908`, Node's `OnCallDutyPolicyExecutionLogService.onCreateSuccess` and
+/// `onUpdateSuccess`: an incident's and an alert's policy run says in the record's feed that it
+/// started paging as it is created, and how it ended once its record is handled - once each, in
+/// Node's words and colours - while paging in between is no news of its own.
+#[test]
+fn an_on_call_runs_start_and_ending_are_told_once_each_in_its_records_feed() -> TestResult {
+    crate::common::on_a_deep_stack(runs_tell_their_records_feed)
+}
+
+async fn runs_tell_their_records_feed() -> TestResult {
+    const YELLOW: &str = "#ffbf53";
+    const GREEN: &str = "#22c55e";
+    let (_db, pool) = ou_testkit::or_skip!(crate::common::database().await?);
+    seed(&pool).await?;
+    let (level, level_user) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO "OnCallDutyPolicyEscalationRule" ("_id", "version", "projectId", "onCallDutyPolicyId", "name", "order", "escalateAfterInMinutes")
+           VALUES ('{level}', 1, '{PROJECT}', '{POLICY}', 'Level 1', 1, 15);
+           INSERT INTO "OnCallDutyPolicyEscalationRuleUser" ("_id", "version", "projectId", "onCallDutyPolicyId", "onCallDutyPolicyEscalationRuleId", "userId")
+           VALUES ('{level_user}', 1, '{PROJECT}', '{POLICY}', '{level}', '{USER_A}');"#
+    )))
+    .execute(&pool)
+    .await?;
+    let svc = records(&pool)?;
+    let root = root_in_project();
+    let policy =
+        format!("[Primary](http://localhost/dashboard/{PROJECT}/on-call-duty/policies/{POLICY})");
+    let started = (
+        format!("On-call policy **{policy}** started paging."),
+        YELLOW.to_string(),
+    );
+
+    // Each record starts its policy as it is created: the run says it started paging.
+    let incident = id(&create(
+        &svc,
+        "Incident",
+        json!({
+            "projectId": PROJECT,
+            "title": "Checkout down",
+            "incidentSeverityId": SEVERITY,
+            "onCallDutyPolicies": [{"_id": POLICY}],
+        }),
+        &root,
+    )
+    .await?);
+    let alert = id(&create(
+        &svc,
+        "Alert",
+        json!({
+            "projectId": PROJECT,
+            "title": "High CPU",
+            "alertSeverityId": ALERT_SEVERITY,
+            "onCallDutyPolicies": [{"_id": POLICY}],
+        }),
+        &root,
+    )
+    .await?);
+    assert_eq!(
+        on_call_feed(&pool, "IncidentFeed", "incidentId", &incident).await?,
+        vec![started.clone()]
+    );
+    assert_eq!(
+        on_call_feed(&pool, "AlertFeed", "alertId", &alert).await?,
+        vec![started.clone()]
+    );
+
+    // The worker pages both runs, through a store that tells the record's feed of each run it
+    // writes: paging says nothing more of the run itself.
+    let cache = LocalCacheBackend::new(128);
+    let oncall_store: Arc<dyn OnCallStore> = Arc::new(
+        PgOnCallStore::new(pool.clone(), String::new(), None).with_paging_feed(PagingFeed::new(
+            pool.clone(),
+            Arc::new(records(&pool)?),
+            DashboardUrl::default(),
+        )),
+    );
+    let dispatcher = Arc::new(RecordingNotificationDispatcher::paging_through(Arc::clone(
+        &oncall_store,
+    )));
+    let msg_cfg = RunMessageConfig::default();
+    let tick = || async {
+        execute_pending_runs(
+            ExecutePendingDeps {
+                pool: &pool,
+                cache: &cache,
+                oncall_store: Arc::clone(&oncall_store),
+                dispatcher: dispatcher.clone(),
+                run_message_config: &msg_cfg,
+            },
+            Utc::now() + chrono::Duration::seconds(5),
+            &|| false,
+        )
+        .await
+    };
+    assert_eq!(tick().await?.advanced, 2);
+    let runs: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "status" FROM "OnCallDutyPolicyExecutionLog"
+           WHERE "triggeredByIncidentId" = $1::uuid OR "triggeredByAlertId" = $2::uuid"#,
+    )
+    .bind(&incident)
+    .bind(&alert)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(runs, vec!["Executing".to_string(), "Executing".to_string()]);
+    let paging_entries = |feed: Vec<(String, String)>| {
+        feed.into_iter()
+            .filter(|(markdown, _)| !markdown.contains(" is paging "))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        paging_entries(on_call_feed(&pool, "IncidentFeed", "incidentId", &incident).await?),
+        vec![started.clone()]
+    );
+
+    // The incident is resolved and the alert acknowledged, through their timelines: each run
+    // stops, and says why.
+    create(
+        &svc,
+        "IncidentStateTimeline",
+        json!({"projectId": PROJECT, "incidentId": incident, "incidentStateId": RESOLVED}),
+        &root,
+    )
+    .await?;
+    create(
+        &svc,
+        "AlertStateTimeline",
+        json!({"projectId": PROJECT, "alertId": alert, "alertStateId": ALERT_ACKNOWLEDGED}),
+        &root,
+    )
+    .await?;
+    let stopped = |noun: &str| {
+        (
+            format!(
+                "On-call policy **{policy}** stopped paging because the {noun} is acknowledged or resolved."
+            ),
+            GREEN.to_string(),
+        )
+    };
+    assert_eq!(
+        paging_entries(on_call_feed(&pool, "IncidentFeed", "incidentId", &incident).await?),
+        vec![started.clone(), stopped("incident")]
+    );
+    assert_eq!(
+        paging_entries(on_call_feed(&pool, "AlertFeed", "alertId", &alert).await?),
+        vec![started.clone(), stopped("alert")]
+    );
+
+    // The worker's next minute finds nothing left to end: each was told once.
+    assert_eq!(tick().await?.ended, 0);
+    assert_eq!(
+        paging_entries(on_call_feed(&pool, "IncidentFeed", "incidentId", &incident).await?),
+        vec![started.clone(), stopped("incident")]
+    );
+    assert_eq!(
+        paging_entries(on_call_feed(&pool, "AlertFeed", "alertId", &alert).await?),
+        vec![started, stopped("alert")]
+    );
     Ok(())
 }

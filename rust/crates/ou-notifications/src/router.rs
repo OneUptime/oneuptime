@@ -27,6 +27,7 @@ use crate::whatsapp_store::{
     build_whatsapp_status_message, InMemoryWhatsAppStatusStore, WhatsAppSentRecord,
     WhatsAppStatusStore, WhatsAppStatusTransition,
 };
+use crate::workspace_broken_state::BrokenNotice;
 use crate::workspace_user_groups::TeamsAppCredentials;
 use axum::body::Bytes;
 use axum::extract::{OriginalUri, Path, Query, State};
@@ -39,7 +40,9 @@ use chrono::Utc;
 use ou_base_api::AuthResolver;
 use ou_cache::CacheBackend;
 use ou_db_pg::PgService;
-use ou_delivery_ledger::{DeliveryChannel, DeliveryConfig, DeliveryDispatch};
+use ou_delivery_ledger::{
+    DeliveryChannel, DeliveryConfig, DeliveryDestination, DeliveryDispatch, DeliveryProvider,
+};
 use ou_http_kit::SsrfPolicy;
 use ou_security::{
     ClientIpResolver, ClusterKeyAuthorization, InMemoryRateLimitStore, RateLimitStore,
@@ -119,6 +122,7 @@ pub use stores::{
 pub use twilio_callbacks::{
     TwilioStatusCallback, TwilioStatusCallbackChecks, TwilioStatusCallbackRequest,
 };
+pub use workspace_handlers::CHAT_AI_NOT_AVAILABLE;
 
 /// Provider secrets used by `POST /email/events/{provider}`.
 #[derive(Debug, Clone, Default)]
@@ -226,6 +230,11 @@ pub struct NotificationRouterState {
     /// Server-side Slack bot token fallback used when no per-project `WorkspaceProjectAuthToken`
     /// is loaded from `data_store` (`#13926`: `/api/slack/send` never reads tokens from caller JSON).
     pub slack_bot_token: Option<String>,
+    /// What tells a project's owners and admins that Slack uninstalled the app or revoked its
+    /// bot's token, and so their connection stopped working (`WorkspaceBrokenState`, #12939): the
+    /// Dashboard the email links to, at the server's `HOST` by default, and the mail service it
+    /// is sent with - [`Self::mail_service`] when it names none.
+    pub broken_notice: BrokenNotice,
     pub teams_client: Option<Arc<MicrosoftTeamsClient>>,
     /// Server-side Microsoft Teams bot token fallback used when no per-project
     /// `WorkspaceProjectAuthToken` is loaded from `data_store` (`#13926`).
@@ -280,6 +289,7 @@ impl std::fmt::Debug for NotificationRouterState {
             .field("has_expo_client", &self.expo_client.is_some())
             .field("push_relay_server_enabled", &self.push_relay_server_enabled)
             .field("has_slack_client", &self.slack_client.is_some())
+            .field("broken_notice", &self.broken_notice)
             .field("has_teams_client", &self.teams_client.is_some())
             .field("has_bot_verifier", &self.bot_verifier.is_some())
             .field("teams_app", &self.teams_app)
@@ -358,6 +368,7 @@ impl Default for NotificationRouterState {
             slack_signing_secret: None,
             slack_replay_store: Arc::new(InMemoryRateLimitStore::new()),
             slack_bot_token: None,
+            broken_notice: BrokenNotice::from_settings(|name| std::env::var(name).ok()),
             teams_client: None,
             teams_bot_token: None,
             teams_app: TeamsAppCredentials::default(),
@@ -1618,6 +1629,78 @@ fn sms_log_of(
     }
 }
 
+/// What Node's `TelegramService` and `WhatsAppService` log instead of a sensitive message.
+const SENSITIVE_MESSAGE_PLACEHOLDER: &str = "This message is sensitive and is not logged";
+
+/// The `TelegramLog` or `WhatsAppLog` row of a message a send route was posted, with what the
+/// body says it is about: `text` as logged (the placeholder for a sensitive one).
+fn message_log_of(
+    body: &Value,
+    to: &str,
+    text: &str,
+    status: &str,
+    status_message: String,
+) -> stores::NewMessageLog {
+    let is_sensitive = body
+        .get("isSensitive")
+        .or_else(|| body.get("is_sensitive"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let sms = sms_log_of(body, to, None, String::new(), status, None, None, None);
+    stores::NewMessageLog {
+        project_id: sms.project_id,
+        to: to.to_owned(),
+        from: None,
+        message_text: if is_sensitive {
+            SENSITIVE_MESSAGE_PLACEHOLDER.to_owned()
+        } else {
+            text.to_owned()
+        },
+        status: status.to_owned(),
+        status_message: Some(status_message),
+        provider_message_id: None,
+        cost_in_usd_cents: 0,
+        user_on_call_log_timeline_id: sms.user_on_call_log_timeline_id,
+        incident_id: sms.incident_id,
+        alert_id: sms.alert_id,
+        monitor_id: body_wire_str(body, &["monitorId", "monitor_id"]),
+        scheduled_maintenance_id: sms.scheduled_maintenance_id,
+        status_page_id: sms.status_page_id,
+        status_page_announcement_id: sms.status_page_announcement_id,
+        user_id: sms.user_id,
+        team_id: sms.team_id,
+        on_call_duty_policy_id: sms.on_call_duty_policy_id,
+        on_call_duty_policy_escalation_rule_id: sms.on_call_duty_policy_escalation_rule_id,
+        on_call_duty_policy_schedule_id: sms.on_call_duty_policy_schedule_id,
+    }
+}
+
+/// Which log a message is kept in.
+#[derive(Clone, Copy)]
+enum MessageLog {
+    Telegram,
+    WhatsApp,
+}
+
+/// Keeps `record` in the project's Telegram or WhatsApp log, as Node's services kept every
+/// message they were given; a log that cannot be written is said in the server's log.
+async fn keep_message_log(
+    state: &NotificationRouterState,
+    log: MessageLog,
+    record: &stores::NewMessageLog,
+) {
+    let Some(store) = &state.data_store else {
+        return;
+    };
+    let written = match log {
+        MessageLog::Telegram => store.create_telegram_log(record).await,
+        MessageLog::WhatsApp => store.create_whatsapp_log(record).await,
+    };
+    if let Err(error) = written {
+        tracing::error!(%error, "Failed to write the message's log");
+    }
+}
+
 /// The answer to an SMS `held` back for its project, its log written first as Node's
 /// `SmsService` wrote it: the status and why, at no cost.
 #[allow(clippy::too_many_arguments)]
@@ -1740,7 +1823,8 @@ async fn handle_sms_send(
     if let Some(mut alt) = alt_cfg {
         // A config the body names, or the project's own: the project's account, never paid
         // from its balance.
-        let mut delivery = route_delivery(DeliveryChannel::Sms, &body, DeliveryConfig::Project);
+        let mut delivery = route_delivery(DeliveryChannel::Sms, &body, DeliveryConfig::Project)
+            .via(alt.kind.delivery_provider());
         let provider_type = alt_callbacks::provider_kind_db_name(alt.kind);
         let from_number = (!alt.from.is_empty()).then(|| alt.from.clone());
         if let Some(held) =
@@ -1859,6 +1943,7 @@ async fn handle_sms_send(
             &request_id,
         );
     };
+    delivery.set_provider(DeliveryProvider::Twilio);
 
     // On the server's account where it bills, every segment is paid from the project's
     // balance (`shouldChargeForSMS`), at the high-risk price for a high-risk number.
@@ -2249,7 +2334,8 @@ async fn handle_call_make(
         }
         // A config the body names, or the project's own: the project's account, never paid
         // from its balance.
-        let mut delivery = route_delivery(DeliveryChannel::Call, &body, DeliveryConfig::Project);
+        let mut delivery = route_delivery(DeliveryChannel::Call, &body, DeliveryConfig::Project)
+            .via(alt.kind.delivery_provider());
         let provider_type = alt_callbacks::provider_kind_db_name(alt.kind);
         let from_number = (!alt.from.is_empty()).then(|| alt.from.clone());
         let call_data = if is_sensitive {
@@ -2392,6 +2478,7 @@ async fn handle_call_make(
             &request_id,
         );
     };
+    delivery.set_provider(DeliveryProvider::Twilio);
 
     let call_data = if is_sensitive {
         json!({ "sensitive": true })
@@ -2822,9 +2909,13 @@ async fn handle_sms_status_callback_per_log(
             crate::delivery_reports::count_sms_report(
                 log.status.as_deref(),
                 next_status,
-                crate::delivery_reports::provider_config_of_query(uri.query()),
-                log.user_on_call_log_timeline_id.is_some(),
-                log.project_id.as_deref(),
+                crate::delivery_reports::ReportedMessage {
+                    provider: DeliveryProvider::Twilio,
+                    config: crate::delivery_reports::provider_config_of_query(uri.query()),
+                    is_on_call_page: log.user_on_call_log_timeline_id.is_some(),
+                    project_id: log.project_id.as_deref(),
+                    written_at: log.created_at,
+                },
                 crate::delivery_reports::twilio_reason(error_code),
             );
         }
@@ -2920,25 +3011,26 @@ async fn handle_call_status_callback_per_log(
     // How the call ended, for OneUptime Health > Delivery (`recordCallEnd`): once a call, by its
     // status callback - a machine's answer written first by its answering machine callback is
     // an answered call too.
-    let config = crate::delivery_reports::provider_config_of_query(uri.query());
-    let is_on_call_page = log.user_on_call_log_timeline_id.is_some();
+    let message = crate::delivery_reports::ReportedMessage {
+        provider: DeliveryProvider::Twilio,
+        config: crate::delivery_reports::provider_config_of_query(uri.query()),
+        is_on_call_page: log.user_on_call_log_timeline_id.is_some(),
+        project_id: log.project_id.as_deref(),
+        written_at: log.created_at,
+    };
+    // How long the call lasted, in seconds, as Twilio says: what its answer's time leaves out.
+    let lasted = params
+        .get("CallDuration")
+        .and_then(|v| v.first())
+        .and_then(|seconds| seconds.trim().parse::<u64>().ok())
+        .map(std::time::Duration::from_secs);
     if log.status.as_deref() == Some("Voicemail") {
-        crate::delivery_reports::count_call_report(
-            "Voicemail",
-            config,
-            is_on_call_page,
-            log.project_id.as_deref(),
-        );
+        crate::delivery_reports::count_twilio_call_report("Voicemail", message, lasted);
     }
     if alt_callbacks::is_call_status_before_outcome(log.status.as_deref())
         || log.status.as_deref() == Some("Success")
     {
-        crate::delivery_reports::count_call_report(
-            next_status,
-            config,
-            is_on_call_page,
-            log.project_id.as_deref(),
-        );
+        crate::delivery_reports::count_twilio_call_report(next_status, message, lasted);
         let _ = store
             .update_call_log_status(&log.id, next_status, None, error_code)
             .await;
@@ -3369,9 +3461,13 @@ async fn handle_gateway_status_callback_per_log(
                     crate::delivery_reports::count_sms_report(
                         log.status.as_deref(),
                         next_status,
-                        ou_delivery_ledger::DeliveryConfig::Server,
-                        log.user_on_call_log_timeline_id.is_some(),
-                        log.project_id.as_deref(),
+                        crate::delivery_reports::ReportedMessage {
+                            provider: DeliveryProvider::SmsAndCallGateway,
+                            config: DeliveryConfig::Server,
+                            is_on_call_page: log.user_on_call_log_timeline_id.is_some(),
+                            project_id: log.project_id.as_deref(),
+                            written_at: log.created_at,
+                        },
                         None,
                     );
                 }
@@ -3428,9 +3524,13 @@ async fn handle_gateway_status_callback_per_log(
             // How the call ended on the server's own gateway (`recordCallEnd`).
             crate::delivery_reports::count_call_report(
                 next_status,
-                ou_delivery_ledger::DeliveryConfig::Server,
-                log.user_on_call_log_timeline_id.is_some(),
-                log.project_id.as_deref(),
+                crate::delivery_reports::ReportedMessage {
+                    provider: DeliveryProvider::SmsAndCallGateway,
+                    config: DeliveryConfig::Server,
+                    is_on_call_page: log.user_on_call_log_timeline_id.is_some(),
+                    project_id: log.project_id.as_deref(),
+                    written_at: log.created_at,
+                },
             );
             let _ = store
                 .update_call_log_status(&log.id, next_status, Some(msg), error_code)
@@ -3541,6 +3641,8 @@ async fn handle_telegram_send(
     {
         return answer;
     }
+    // Past the block, the Notification service's `TelegramService` sends it with the bot.
+    delivery.set_provider(DeliveryProvider::TelegramBotApi);
     let cost_cents = send_checks::costs(&state).telegram_default_cents;
     let should_charge = send_checks::is_billed(&state, false) && cost_cents > 0;
     if let Some(held) = send_checks::held_for_project(
@@ -3552,15 +3654,18 @@ async fn handle_telegram_send(
     )
     .await
     {
+        if let Some((status, why)) = send_checks::held_log(&held) {
+            let log = message_log_of(&body, &to, &text, status, why.to_owned());
+            keep_message_log(&state, MessageLog::Telegram, &log).await;
+        }
         return send_checks::held_answer(&held, None, &mut delivery, &request_id);
     }
+    let not_sent = |why: &str| message_log_of(&body, &to, &text, "Error", why.to_owned());
     let Some(client) = &state.telegram_client else {
         delivery.end_as_sent(false);
-        return answers::exception_answer(
-            ExceptionCode::BadDataException,
-            "Telegram bot is not configured on this server.",
-            &request_id,
-        );
+        let why = "Telegram bot is not configured on this server.";
+        keep_message_log(&state, MessageLog::Telegram, &not_sent(why)).await;
+        return answers::exception_answer(ExceptionCode::BadDataException, why, &request_id);
     };
     let mut bot_token = state
         .telegram_bot_token
@@ -3575,11 +3680,9 @@ async fn handle_telegram_send(
     }
     let Some(bot_token) = bot_token else {
         delivery.end_as_sent(false);
-        return answers::exception_answer(
-            ExceptionCode::BadDataException,
-            "Telegram bot token is not configured.",
-            &request_id,
-        );
+        let why = "Telegram bot token is not configured.";
+        keep_message_log(&state, MessageLog::Telegram, &not_sent(why)).await;
+        return answers::exception_answer(ExceptionCode::BadDataException, why, &request_id);
     };
 
     let parse_mode = body_wire_str(&body, &["parseMode", "parse_mode"]);
@@ -3592,21 +3695,38 @@ async fn handle_telegram_send(
         .send(
             &bot_token,
             &TelegramMessage {
-                to,
-                body: text,
+                to: to.clone(),
+                body: text.clone(),
                 parse_mode,
                 disable_web_page_preview,
             },
         )
         .await
     {
-        Ok(_msg_id) => {
+        Ok(message_id) => {
+            // `Sent`, by the id Telegram gave it, at what it costs where it is paid for.
+            let mut log = message_log_of(
+                &body,
+                &to,
+                &text,
+                "Sent",
+                format!("Message ID: {message_id}"),
+            );
+            log.provider_message_id = Some(message_id.to_string());
+            log.cost_in_usd_cents = if should_charge && send_checks::project_of(&body).is_some() {
+                cost_cents
+            } else {
+                0
+            };
+            keep_message_log(&state, MessageLog::Telegram, &log).await;
             delivery.end_as_sent(true);
             // Paid in one statement, from whatever the balance is now (`payForSentMessage`).
             send_checks::charge_for_project(&state, &body, cost_cents, should_charge).await;
             (StatusCode::OK, Json(json!({}))).into_response()
         }
         Err(e) => {
+            let log = message_log_of(&body, &to, &text, "Error", e.to_string());
+            keep_message_log(&state, MessageLog::Telegram, &log).await;
             delivery.set_failure_reason(crate::messaging_push::telegram_failure_reason(&e));
             delivery.end_as_sent(false);
             provider_failure(&headers, &e)
@@ -4134,13 +4254,16 @@ async fn handle_whatsapp_send(
     {
         return answer;
     }
+    // Past the block, the Notification service's `WhatsAppService` sends it through Meta.
+    delivery.set_provider(DeliveryProvider::MetaWhatsApp);
+    let logged_text =
+        body_wire_str(&body, &["templateText", "template_text", "body"]).unwrap_or_default();
+    let not_sent = |why: &str| message_log_of(&body, &to, &logged_text, "Error", why.to_owned());
     let Some(client) = &state.whatsapp_client else {
         delivery.end_as_sent(false);
-        return answers::exception_answer(
-            ExceptionCode::BadDataException,
-            "WhatsApp is not configured on this server.",
-            &request_id,
-        );
+        let why = "WhatsApp is not configured on this server.";
+        keep_message_log(&state, MessageLog::WhatsApp, &not_sent(why)).await;
+        return answers::exception_answer(ExceptionCode::BadDataException, why, &request_id);
     };
     let mut access_token = state
         .whatsapp_access_token
@@ -4164,11 +4287,9 @@ async fn handle_whatsapp_send(
     }
     let (Some(access_token), Some(phone_number_id)) = (access_token, phone_number_id) else {
         delivery.end_as_sent(false);
-        return answers::exception_answer(
-            ExceptionCode::BadDataException,
-            "WhatsApp credentials are not configured.",
-            &request_id,
-        );
+        let why = "WhatsApp credentials are not configured.";
+        keep_message_log(&state, MessageLog::WhatsApp, &not_sent(why)).await;
+        return answers::exception_answer(ExceptionCode::BadDataException, why, &request_id);
     };
     // Held to the project's switch and balance, as the Notification service's `WhatsAppService`
     // held it once it had the account to send with.
@@ -4183,6 +4304,11 @@ async fn handle_whatsapp_send(
     )
     .await
     {
+        if let Some((status, why)) = send_checks::held_log(&held) {
+            let mut log = message_log_of(&body, &to, &logged_text, status, why.to_owned());
+            log.from = Some(phone_number_id.clone());
+            keep_message_log(&state, MessageLog::WhatsApp, &log).await;
+        }
         return send_checks::held_answer(&held, None, &mut delivery, &request_id);
     }
 
@@ -4260,6 +4386,9 @@ async fn handle_whatsapp_send(
             (StatusCode::OK, Json(json!({}))).into_response()
         }
         Err(e) => {
+            let mut log = message_log_of(&body, &to, &template_text, "Error", e.to_string());
+            log.from = Some(phone_number_id.clone());
+            keep_message_log(&state, MessageLog::WhatsApp, &log).await;
             delivery.set_failure_reason(crate::messaging_push::whatsapp_failure_reason(&e));
             delivery.end_as_sent(false);
             provider_failure(&headers, &e)
@@ -4497,7 +4626,8 @@ async fn handle_outgoing_webhook_send(
         Err(resp) => return resp,
     };
     // On its own endpoint, as `WebhookService` counted it.
-    let mut delivery = route_delivery(DeliveryChannel::Webhook, &body, DeliveryConfig::Project);
+    let mut delivery = route_delivery(DeliveryChannel::Webhook, &body, DeliveryConfig::Project)
+        .via(DeliveryProvider::Webhook);
     let req: OutgoingWebhookRequest = match serde_json::from_value(body.clone()) {
         Ok(r) => r,
         Err(e) => {
@@ -4577,8 +4707,10 @@ async fn handle_slack_send(
         Ok(b) => b,
         Err(resp) => return resp,
     };
-    // On the project's own workspace connection.
-    let mut delivery = route_delivery(DeliveryChannel::Slack, &body, DeliveryConfig::Project);
+    // On the project's own workspace connection, into the channel it names.
+    let mut delivery = route_delivery(DeliveryChannel::Slack, &body, DeliveryConfig::Project)
+        .via(DeliveryProvider::Slack)
+        .to_destination(DeliveryDestination::Channel);
     let req: SlackSendRequest = match serde_json::from_value(body.clone()) {
         Ok(r) => r,
         Err(e) => {
@@ -4700,12 +4832,14 @@ async fn handle_teams_send(
         Ok(b) => b,
         Err(resp) => return resp,
     };
-    // On the project's own workspace connection.
+    // On the project's own workspace connection, into the conversation it names.
     let mut delivery = route_delivery(
         DeliveryChannel::MicrosoftTeams,
         &body,
         DeliveryConfig::Project,
-    );
+    )
+    .via(DeliveryProvider::MicrosoftTeams)
+    .to_destination(DeliveryDestination::Channel);
     let req: TeamsSendRequest = match serde_json::from_value(body.clone()) {
         Ok(r) => r,
         Err(e) => {

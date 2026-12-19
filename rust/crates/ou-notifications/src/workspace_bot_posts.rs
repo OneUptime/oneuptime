@@ -29,7 +29,10 @@ pub use channels::{ChannelRefused, ChannelTopic, MessageNotUpdated, MessagePlace
 use chrono::Utc;
 use ou_db_pg::workspace_messaging::{WorkspaceMention, WorkspaceType};
 use ou_db_pg::PgService;
-use ou_delivery_ledger::{DeliveryChannel, DeliveryConfig, DeliveryDispatch, DeliveryOutcome};
+use ou_delivery_ledger::{
+    DeliveryChannel, DeliveryConfig, DeliveryDestination, DeliveryDispatch, DeliveryOutcome,
+    DeliveryProvider,
+};
 use ou_http_kit::{trusting_process_roots, SsrfPolicy};
 use ou_markdown::{
     fit_text_to_length, is_teams_inline_image_supported, neutralize_chat_control_sequences,
@@ -57,9 +60,14 @@ use crate::slack::{
 use crate::teams::{
     validate_graph_next_link, MicrosoftTeamsClient, MicrosoftTeamsCloud, TeamsError,
 };
-use crate::workspace_app_health::MicrosoftTeamsPostOutcome;
-use crate::workspace_app_outcomes;
+use crate::workspace_broken_state::{
+    destination_of, record_posts, BrokenNotice, PayloadRule, PostOutcome, Refused,
+};
 use crate::workspace_connection::{read_project_auth, ProjectAuth};
+use crate::workspace_post_refusal::{
+    of_matrix, of_mattermost, of_microsoft_teams, of_microsoft_teams_words, of_slack, PostRefusal,
+    SLACK_WORKSPACE_NOT_ADDED_ERROR,
+};
 use crate::workspace_refusal::{
     channel_not_found_reason, describe_matrix_refusal, describe_mattermost_refusal,
     describe_slack_error, describe_teams_error, microsoft_teams_family, workspace_display_name,
@@ -179,6 +187,9 @@ pub struct BotPost<'a> {
     pub is_broadcast: bool,
     /// Channels it is not posted in, whatever names them.
     pub except_channel_ids: &'a [String],
+    /// The notification rules whose channel this is - an existing channel two rules name is
+    /// posted in once for both: how the post goes is written on them (#12939). None, no rule's.
+    pub rules: &'a [PayloadRule],
 }
 
 impl<'a> BotPost<'a> {
@@ -196,6 +207,7 @@ impl<'a> BotPost<'a> {
             threads: None,
             is_broadcast: false,
             except_channel_ids: &[],
+            rules: &[],
         }
     }
 
@@ -237,15 +249,29 @@ fn delivery_channel_of(workspace_type: WorkspaceType) -> DeliveryChannel {
     }
 }
 
-/// Counts `count` posts into channels of `workspace_type` for OneUptime Health > Delivery, each
-/// `outcome`, as the Node release's `WorkspaceChannelPosts` counted them: posted as the
-/// project's own bot, through its workspace connection, and never an on-call page (a page
-/// reaches a person in a direct message).
+/// The workspace's own service, as `notification.send.count` names it
+/// (`getDeliveryProviderOfWorkspace`).
+fn delivery_provider_of(workspace_type: WorkspaceType) -> DeliveryProvider {
+    match workspace_type {
+        WorkspaceType::Slack => DeliveryProvider::Slack,
+        WorkspaceType::MicrosoftTeams => DeliveryProvider::MicrosoftTeams,
+        WorkspaceType::Mattermost => DeliveryProvider::Mattermost,
+        WorkspaceType::Matrix => DeliveryProvider::Matrix,
+    }
+}
+
+/// Counts `count` posts into channels of `workspace_type` for OneUptime Health > Delivery and
+/// `notification.send.count`, each `outcome`, as the Node release's `WorkspaceChannelPosts`
+/// counted them: posted into a channel (`getChannelPostStart`) as the project's own bot,
+/// through its workspace connection, and never an on-call page (a page reaches a person in a
+/// direct message). They are counted once the message is over, so none has a time of its own.
 fn count_channel_posts(workspace_type: WorkspaceType, count: usize, outcome: DeliveryOutcome) {
     for _ in 0..count {
         DeliveryDispatch::start(delivery_channel_of(workspace_type))
+            .via(delivery_provider_of(workspace_type))
+            .to_destination(DeliveryDestination::Channel)
             .on_settings(DeliveryConfig::Project)
-            .end(outcome);
+            .end_untimed(outcome);
     }
 }
 
@@ -276,6 +302,9 @@ pub struct ChannelPostError {
     pub channel_name: String,
     /// Why, in words a person can act on.
     pub error: String,
+    /// What the workspace's refusal says of the project's connection or of the channel, when it
+    /// says either (#12939).
+    pub refusal: Option<PostRefusal>,
 }
 
 /// What became of a message in a workspace (`WorkspaceSendMessageResponse`).
@@ -287,6 +316,32 @@ pub struct BotPostResponse {
     pub errors: Vec<ChannelPostError>,
     /// Why nothing was sent at all: a project blocked or not connected.
     pub not_sent_reason: Option<String>,
+    /// How the post went, for the connection it was made with and the rules it was for: none
+    /// when it was not made (`WorkspacePostOutcome`).
+    pub(crate) outcome: Option<PostOutcome>,
+}
+
+/// Why a post was not made at all, in words a person can act on, and what the workspace's
+/// refusal says of the connection or the channel - what Node's post threw.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct NotPosted {
+    reason: String,
+    refusal: Option<PostRefusal>,
+}
+
+impl From<String> for NotPosted {
+    fn from(reason: String) -> Self {
+        Self {
+            reason,
+            refusal: None,
+        }
+    }
+}
+
+impl NotPosted {
+    fn refused(reason: String, refusal: Option<PostRefusal>) -> Self {
+        Self { reason, refusal }
+    }
 }
 
 impl BotPostResponse {
@@ -312,11 +367,69 @@ impl BotPostResponse {
     }
 
     fn error(&mut self, channel_id: &str, channel_name: &str, error: String) {
+        self.refused(channel_id, channel_name, error, None);
+    }
+
+    /// A channel not posted in, with what the workspace's refusal says.
+    fn refused(
+        &mut self,
+        channel_id: &str,
+        channel_name: &str,
+        error: String,
+        refusal: Option<PostRefusal>,
+    ) {
         self.errors.push(ChannelPostError {
             channel_id: channel_id.to_string(),
             channel_name: channel_name.to_string(),
             error,
+            refusal,
         });
+    }
+
+    /// How a post made with `auth` went (`WorkspacePostOutcome`): what stopped it as a whole
+    /// (`thrown`), then each channel's refusal, with the channel each was for.
+    fn outcome_of(
+        &self,
+        post: &BotPost<'_>,
+        auth: &ProjectAuth,
+        thrown: Option<&PostRefusal>,
+    ) -> Option<PostOutcome> {
+        let connection_id = auth.id?;
+        let mut refusals: Vec<Refused> = Vec::new();
+        if let Some(refusal) = thrown {
+            let first = post
+                .channel_names
+                .first()
+                .or(post.channel_ids.first())
+                .or(post.chat_ids.first())
+                .map_or("", String::as_str);
+            refusals.push(Refused {
+                refusal: refusal.clone(),
+                destination: destination_of(post.workspace_type, first),
+            });
+        }
+        for error in &self.errors {
+            let Some(refusal) = &error.refusal else {
+                continue;
+            };
+            let name = if error.channel_name.is_empty() {
+                &error.channel_id
+            } else {
+                &error.channel_name
+            };
+            refusals.push(Refused {
+                refusal: refusal.clone(),
+                destination: destination_of(post.workspace_type, name),
+            });
+        }
+        Some(PostOutcome {
+            workspace_type: post.workspace_type,
+            connection_id,
+            connection_was_broken: auth.is_broken,
+            rules: post.rules.to_vec(),
+            refusals,
+            is_posted: !self.threads.is_empty(),
+        })
     }
 
     fn posted(&mut self, channel: &Channel, parts: &PostedParts, is_thread_gone: bool) {
@@ -365,55 +478,6 @@ impl PostedParts {
             self.first = Some(message_id.clone());
         }
         self.last = message_id;
-    }
-}
-
-/// The longest Bot Framework answer a refusal of the bot keeps (`MAX_CODE_LENGTH`).
-const MAX_BOT_REFUSAL_LENGTH: usize = 200;
-
-/// The Bot Framework refusing the server's own Teams bot itself - a 401,
-/// `BotNotRegistered`: an app ID that is not the Azure Bot's, an Azure Bot
-/// deleted or of another type - whichever project's post found it out
-/// (#13054, `WorkspacePostRefusalUtil.ofMicrosoftTeams` with the `App`
-/// scope): its status and code, `403 BotNotRegistered`. Microsoft Entra ID
-/// refusing the app's credentials is the token request's to tell, and any
-/// other refusal is a project's connection's or a channel's.
-fn teams_bot_refusal(error: &TeamsError) -> Option<String> {
-    let TeamsError::Api {
-        status_code,
-        code,
-        message,
-    } = error
-    else {
-        return None;
-    };
-    if message.contains("AADSTS") {
-        return None;
-    }
-    let code = code.as_deref().unwrap_or_default().trim();
-    let family = microsoft_teams_family(Some(*status_code), code, message)?;
-    if !family.codes.contains(&"BotNotRegistered") {
-        return None;
-    }
-    let answer = [status_code.to_string(), code.to_string()]
-        .into_iter()
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ");
-    Some(answer.chars().take(MAX_BOT_REFUSAL_LENGTH).collect())
-}
-
-/// How the bot's posts of a message to one conversation went, told to
-/// OneUptime Health (#13054): a post that went out says the Bot Framework
-/// takes the bot, and clears a refusal; a refusal of the bot itself says it
-/// does not, for every project. Told, never waited for.
-fn tell_teams_post(is_posted: bool, error: Option<&TeamsError>) {
-    if is_posted {
-        let _ = workspace_app_outcomes::microsoft_teams_post(MicrosoftTeamsPostOutcome::Posted);
-    } else if let Some(refusal) = error.and_then(teams_bot_refusal) {
-        let _ = workspace_app_outcomes::microsoft_teams_post(MicrosoftTeamsPostOutcome::Refused(
-            refusal,
-        ));
     }
 }
 
@@ -764,6 +828,15 @@ pub(crate) struct ServerError {
 }
 
 impl ServerError {
+    /// A call that had no answer, or was not made: why, in words a person can act on.
+    fn unanswered(message: String) -> Self {
+        Self {
+            status: None,
+            code: String::new(),
+            message,
+        }
+    }
+
     /// Whether the server has no such post or event (`isMessageGoneError`).
     fn is_gone(&self) -> bool {
         self.status == Some(404) || self.code == "M_NOT_FOUND"
@@ -798,6 +871,7 @@ pub struct WorkspaceBotPosts {
     teams_app: TeamsAppCredentials,
     http: Client,
     ssrf_policy: SsrfPolicy,
+    notice: BrokenNotice,
 }
 
 impl fmt::Debug for WorkspaceBotPosts {
@@ -832,7 +906,16 @@ impl WorkspaceBotPosts {
                 .build()
                 .unwrap_or_default(),
             ssrf_policy: webhook_ssrf_policy_from_process_env(),
+            notice: BrokenNotice::from_settings(|name| std::env::var(name).ok()),
         }
+    }
+
+    /// What tells a project's owners and admins that its connection stopped taking posts: the
+    /// mail service, and the Dashboard the email links to.
+    #[must_use]
+    pub fn with_broken_notice(mut self, notice: BrokenNotice) -> Self {
+        self.notice = notice;
+        self
     }
 
     /// The Slack client posted through (a local fake in tests).
@@ -948,8 +1031,32 @@ impl WorkspaceBotPosts {
         self.post_as(project_id, &auth, post).await
     }
 
-    /// [`Self::post`], through a connection already read, of a project that is not blocked.
+    /// [`Self::post`], through a connection already read, of a project that is not blocked: one
+    /// message, whose post is written down on its connection and its rules.
     pub(crate) async fn post_as(
+        &self,
+        project_id: Uuid,
+        auth: &ProjectAuth,
+        post: &BotPost<'_>,
+    ) -> BotPostResponse {
+        let response = self.post_in_message(project_id, auth, post).await;
+        self.record_posts(project_id, response.outcome.as_slice())
+            .await;
+        response
+    }
+
+    /// Writes how the posts of one message went on the connections they were made with and the
+    /// rules they were for (`WorkspaceBrokenState.recordPosts`, #12939): a refusal of the
+    /// connection marks it - and its project's owners and admins are told once - a refusal of a
+    /// channel marks the rules posting there, and a post that went out clears both. Never fails.
+    pub(crate) async fn record_posts(&self, project_id: Uuid, posts: &[PostOutcome]) {
+        record_posts(&self.pool, &self.service, &self.notice, project_id, posts).await;
+    }
+
+    /// [`Self::post_as`], as one post of a message of several: what it says of its connection and
+    /// its rules is in its [`BotPostResponse::outcome`], for [`Self::record_posts`] to write once
+    /// the message's every post is made.
+    pub(crate) async fn post_in_message(
         &self,
         project_id: Uuid,
         auth: &ProjectAuth,
@@ -973,7 +1080,7 @@ impl WorkspaceBotPosts {
         // One post a channel, however many messages a long one is split into: each channel
         // posted in went, each not posted in failed, and a message that failed as a whole
         // failed in every channel it names (`recordRestAsFailed`).
-        match posted {
+        let (mut response, thrown) = match posted {
             Ok(response) => {
                 count_channel_posts(
                     post.workspace_type,
@@ -985,17 +1092,22 @@ impl WorkspaceBotPosts {
                     response.errors.len(),
                     DeliveryOutcome::Failed,
                 );
-                response
+                (response, None)
             }
-            Err(error) => {
+            Err(not_posted) => {
                 count_channel_posts(
                     post.workspace_type,
                     post.destination_count(),
                     DeliveryOutcome::Failed,
                 );
-                BotPostResponse::failed(post, error)
+                (
+                    BotPostResponse::failed(post, not_posted.reason),
+                    not_posted.refusal,
+                )
             }
-        }
+        };
+        response.outcome = response.outcome_of(post, auth, thrown.as_ref());
+        response
     }
 
     /// Whether a channel of that name is there for the project's bot (`doesChannelExist`), or
@@ -1014,7 +1126,8 @@ impl WorkspaceBotPosts {
             WorkspaceType::Slack => self
                 .find_slack_channel(&auth, channel_name, team_id)
                 .await
-                .map(|channel| channel.is_some()),
+                .map(|channel| channel.is_some())
+                .map_err(|not_posted| not_posted.reason),
             WorkspaceType::MicrosoftTeams => {
                 let Some(team_id) = team_id else {
                     return Err(
@@ -1024,14 +1137,18 @@ impl WorkspaceBotPosts {
                 self.find_teams_channel(project_id, &auth, team_id, channel_name)
                     .await
                     .map(|channel| channel.is_some())
+                    .map_err(|not_posted| not_posted.reason)
             }
             WorkspaceType::Mattermost => self
                 .find_mattermost_channel(&mattermost_server(&auth)?, channel_name, team_id)
                 .await
-                .map(|channel| channel.is_some()),
-            WorkspaceType::Matrix => {
-                Ok(self.find_matrix_room(&auth, channel_name).await?.is_some())
-            }
+                .map(|channel| channel.is_some())
+                .map_err(|err| err.message),
+            WorkspaceType::Matrix => self
+                .find_matrix_room(&auth, channel_name)
+                .await
+                .map(|room| room.is_some())
+                .map_err(|err| err.message),
         }
     }
 
@@ -1041,22 +1158,30 @@ impl WorkspaceBotPosts {
         &self,
         auth: &ProjectAuth,
         post: &BotPost<'_>,
-    ) -> Result<BotPostResponse, String> {
+    ) -> Result<BotPostResponse, NotPosted> {
         let token = auth.auth_token.as_str();
         let mut response = BotPostResponse::default();
         let mut channels: Vec<Channel> = Vec::new();
         for channel_name in post.channel_names {
             let name = channel_name.strip_prefix('#').unwrap_or(channel_name);
             if let Some(reason) = slack_workspace_not_added(auth, post.team_id) {
-                response.error("", name, reason);
+                // The channel's, not the connection's: it works in the other workspaces.
+                response.refused(
+                    "",
+                    name,
+                    reason,
+                    Some(PostRefusal::of_channel(SLACK_WORKSPACE_NOT_ADDED_ERROR)),
+                );
                 continue;
             }
             match self.find_slack_channel(auth, name, post.team_id).await? {
                 Some(channel) => channels.push(channel),
-                None => response.error(
+                // The rule's channel takes none of its posts (#12939).
+                None => response.refused(
                     "",
                     name,
                     channel_not_found_reason(WorkspaceType::Slack, name),
+                    Some(PostRefusal::of_channel("channel_not_found")),
                 ),
             }
         }
@@ -1106,13 +1231,13 @@ impl WorkspaceBotPosts {
                     let team_id = channel.team_id.as_deref().or(post.team_id);
                     let is_not_added = matches!(
                         &err,
-                        SlackError::Api { code, .. } if code == "team_access_not_granted"
+                        SlackError::Api { code, .. } if code == SLACK_WORKSPACE_NOT_ADDED_ERROR
                     );
                     let reason = is_not_added
                         .then(|| organization_not_added_message(auth, team_id?))
                         .flatten()
                         .unwrap_or_else(|| describe_slack_error(&err));
-                    response.error(&channel.id, &channel.name, reason);
+                    response.refused(&channel.id, &channel.name, reason, of_slack(&err));
                 }
             }
         }
@@ -1237,13 +1362,16 @@ impl WorkspaceBotPosts {
         auth: &ProjectAuth,
         channel_name: &str,
         team_id: Option<&str>,
-    ) -> Result<Option<Channel>, String> {
+    ) -> Result<Option<Channel>, NotPosted> {
         let wanted = channel_name
             .strip_prefix('#')
             .unwrap_or(channel_name)
             .to_lowercase();
         if let Some(reason) = slack_workspace_not_added(auth, team_id) {
-            return Err(reason);
+            return Err(NotPosted::refused(
+                reason,
+                Some(PostRefusal::of_channel(SLACK_WORKSPACE_NOT_ADDED_ERROR)),
+            ));
         }
         if let Some(cached) = cached_slack_channel(&auth.misc_data, &wanted, team_id) {
             return Ok(Some(cached));
@@ -1286,7 +1414,12 @@ impl WorkspaceBotPosts {
                         tracing::warn!(error = %err, "A workspace of a Slack organization did not list its channels.");
                         break;
                     }
-                    Err(err) => return Err(describe_slack_error(&err)),
+                    Err(err) => {
+                        return Err(NotPosted::refused(
+                            describe_slack_error(&err),
+                            of_slack(&err),
+                        ))
+                    }
                 };
                 if let Some(found) = channels
                     .into_iter()
@@ -1312,29 +1445,35 @@ impl WorkspaceBotPosts {
         project_id: Uuid,
         auth: &ProjectAuth,
         post: &BotPost<'_>,
-    ) -> Result<BotPostResponse, String> {
+    ) -> Result<BotPostResponse, NotPosted> {
         let mut response = BotPostResponse::default();
         let mut channels: Vec<Channel> = Vec::new();
         let team_id = post.team_id.map(str::trim).filter(|id| !id.is_empty());
         for channel_name in post.channel_names {
             let Some(team_id) = team_id else {
-                return Err("Team ID is required to resolve channel names.".to_string());
+                return Err("Team ID is required to resolve channel names."
+                    .to_string()
+                    .into());
             };
             match self
                 .find_teams_channel(project_id, auth, team_id, channel_name)
                 .await?
             {
                 Some(channel) => channels.push(channel),
-                None => response.error(
+                // The rule's channel takes none of its posts (#12939).
+                None => response.refused(
                     "",
                     channel_name,
                     channel_not_found_reason(WorkspaceType::MicrosoftTeams, channel_name),
+                    Some(PostRefusal::of_channel("ChannelNotFound")),
                 ),
             }
         }
         for channel_id in post.channel_ids {
             let Some(team_id) = team_id else {
-                return Err("Team ID is required to resolve channel IDs.".to_string());
+                return Err("Team ID is required to resolve channel IDs."
+                    .to_string()
+                    .into());
             };
             channels.push(
                 self.teams_channel_by_id(project_id, auth, team_id, channel_id)
@@ -1367,7 +1506,12 @@ impl WorkspaceBotPosts {
                 .await;
             match posted {
                 Ok((parts, is_thread_gone)) => response.posted(&channel, &parts, is_thread_gone),
-                Err(reason) => response.error(&channel.id, &channel.name, reason),
+                Err(not_posted) => response.refused(
+                    &channel.id,
+                    &channel.name,
+                    not_posted.reason,
+                    not_posted.refusal,
+                ),
             }
         }
         for chat_id in post.chat_ids {
@@ -1385,7 +1529,9 @@ impl WorkspaceBotPosts {
                 .await
             {
                 Ok(parts) => response.posted(&Channel::new(chat_id, &name), &parts, false),
-                Err(reason) => response.error(chat_id, &name, reason),
+                Err(not_posted) => {
+                    response.refused(chat_id, &name, not_posted.reason, not_posted.refusal);
+                }
             }
         }
         Ok(response)
@@ -1525,7 +1671,7 @@ impl WorkspaceBotPosts {
         auth: &ProjectAuth,
         team_id: &str,
         channel_name: &str,
-    ) -> Result<Option<Channel>, String> {
+    ) -> Result<Option<Channel>, NotPosted> {
         let token = self.graph_token(project_id, auth).await?;
         let wanted = channel_name.to_lowercase();
         let answer = self
@@ -1534,7 +1680,9 @@ impl WorkspaceBotPosts {
                 &token,
             )
             .await
-            .map_err(|err| describe_teams_error(&err))?;
+            .map_err(|err| {
+                NotPosted::refused(describe_teams_error(&err), of_microsoft_teams(&err, false))
+            })?;
         Ok(answer
             .get("value")
             .and_then(Value::as_array)
@@ -1695,11 +1843,16 @@ impl WorkspaceBotPosts {
         channel: &Channel,
         cards: &[TeamsCard],
         post: &BotPost<'_>,
-    ) -> Result<(PostedParts, bool), String> {
+    ) -> Result<(PostedParts, bool), NotPosted> {
+        // OneUptime's own words for a refusal, read as Microsoft's within them say it.
+        let said = |reason: String| {
+            let refusal = of_microsoft_teams_words(&reason);
+            NotPosted::refused(reason, refusal)
+        };
         self.assert_can_post_in_teams(auth)?;
         let membership = channel.membership_type.as_deref();
         if membership == Some("shared") {
-            return Err(format!("\"{}\" is a shared channel, and Microsoft Teams does not allow bots to post in shared channels. Please pick a standard or private channel instead.", channel.name));
+            return Err(said(format!("\"{}\" is a shared channel, and Microsoft Teams does not allow bots to post in shared channels. Please pick a standard or private channel instead.", channel.name)));
         }
         let installed = installed_teams(&auth.misc_data)
             .into_iter()
@@ -1710,7 +1863,7 @@ impl WorkspaceBotPosts {
                 .is_app_installed_in_team(project_id, auth, team_id)
                 .await;
             if state == InstallState::NotInstalled {
-                return Err(bot_not_in_team_message(&channel.name, membership));
+                return Err(said(bot_not_in_team_message(&channel.name, membership)));
             }
         }
         let stored_url = installed
@@ -1740,7 +1893,10 @@ impl WorkspaceBotPosts {
                             == MICROSOFT_TEAMS_REFUSALS.first()
                 );
                 if !is_roster {
-                    return Err(describe_teams_error(&err));
+                    return Err(NotPosted::refused(
+                        describe_teams_error(&err),
+                        of_microsoft_teams(&err, true),
+                    ));
                 }
                 // An install recorded here can be stale: asked again before it is worded.
                 if installed.is_some() {
@@ -1749,14 +1905,14 @@ impl WorkspaceBotPosts {
                         .await;
                 }
                 if state == InstallState::NotInstalled {
-                    return Err(bot_not_in_team_message(&channel.name, membership));
+                    return Err(said(bot_not_in_team_message(&channel.name, membership)));
                 }
-                Err(roster_rejection_message(
+                Err(said(roster_rejection_message(
                     &channel.name,
                     membership,
                     state,
                     &err,
-                ))
+                )))
             }
         }
     }
@@ -1768,10 +1924,10 @@ impl WorkspaceBotPosts {
         chat_id: &str,
         cards: &[TeamsCard],
         text: Option<&str>,
-    ) -> Result<PostedParts, String> {
+    ) -> Result<PostedParts, NotPosted> {
         self.assert_can_post_in_teams(auth)?;
         let Some(chat) = chat_of(&auth.misc_data, chat_id) else {
-            return Err("This chat is not connected to OneUptime. Please add the OneUptime app to the chat in Microsoft Teams and try again.".to_string());
+            return Err("This chat is not connected to OneUptime. Please add the OneUptime app to the chat in Microsoft Teams and try again.".to_string().into());
         };
         let stored_url = chat
             .get("serviceUrl")
@@ -1784,7 +1940,9 @@ impl WorkspaceBotPosts {
             .unwrap_or(chat_id);
         self.send_cards(stored_url, conversation, cards, text)
             .await
-            .map_err(|err| describe_teams_error(&err))
+            .map_err(|err| {
+                NotPosted::refused(describe_teams_error(&err), of_microsoft_teams(&err, true))
+            })
     }
 
     /// Sends cards to a conversation, each with the images it shows, or with their alt text when
@@ -1812,15 +1970,8 @@ impl WorkspaceBotPosts {
                 }
                 sent => sent,
             };
-            match sent {
-                Ok(activity) => parts.add(activity),
-                Err(err) => {
-                    tell_teams_post(parts.first.is_some(), Some(&err));
-                    return Err(err);
-                }
-            }
+            parts.add(sent?);
         }
-        tell_teams_post(parts.first.is_some(), None);
         Ok(parts)
     }
 
@@ -1893,7 +2044,7 @@ impl WorkspaceBotPosts {
         &self,
         auth: &ProjectAuth,
         post: &BotPost<'_>,
-    ) -> Result<BotPostResponse, String> {
+    ) -> Result<BotPostResponse, NotPosted> {
         let server = mattermost_server(auth)?;
         let mut response = BotPostResponse::default();
         let mut channels: Vec<Channel> = Vec::new();
@@ -1903,12 +2054,17 @@ impl WorkspaceBotPosts {
                 .await
             {
                 Ok(Some(channel)) => channels.push(channel),
-                Ok(None) => response.error(
+                // The rule's channel takes none of its posts (#13055), as Slack's (#12939).
+                Ok(None) => response.refused(
                     "",
                     name,
                     channel_not_found_reason(WorkspaceType::Mattermost, name),
+                    Some(PostRefusal::of_channel("channel_not_found")),
                 ),
-                Err(err) => response.error("", name, err),
+                Err(err) => {
+                    let refusal = of_mattermost(err.status, &err.code);
+                    response.refused("", name, err.message, refusal);
+                }
             }
         }
         for id in post.channel_ids {
@@ -1929,7 +2085,10 @@ impl WorkspaceBotPosts {
                     id,
                     "Mattermost answered with a channel OneUptime could not read.".to_string(),
                 ),
-                Err(err) => response.error(id, id, err.message),
+                Err(err) => {
+                    let refusal = of_mattermost(err.status, &err.code);
+                    response.refused(id, id, err.message, refusal);
+                }
             }
         }
         let message = mattermost_post(post.blocks, post.mentions, post.text);
@@ -1956,7 +2115,10 @@ impl WorkspaceBotPosts {
                     parts.add(id);
                     response.posted(&channel, &parts, is_thread_gone);
                 }
-                Err(err) => response.error(&channel.id, &channel.name, err.message),
+                Err(err) => {
+                    let refusal = of_mattermost(err.status, &err.code);
+                    response.refused(&channel.id, &channel.name, err.message, refusal);
+                }
             }
         }
         Ok(response)
@@ -2136,7 +2298,7 @@ impl WorkspaceBotPosts {
         server: &MattermostServer,
         channel_name: &str,
         team_id: Option<&str>,
-    ) -> Result<Option<Channel>, String> {
+    ) -> Result<Option<Channel>, ServerError> {
         let typed = channel_name.trim();
         let typed = typed.strip_prefix(['#', '~']).unwrap_or(typed);
         if typed.is_empty() {
@@ -2147,29 +2309,26 @@ impl WorkspaceBotPosts {
         let first = named
             .map(str::to_string)
             .or_else(|| server.team_id.clone().filter(|id| is_mattermost_id(id)));
-        let say = |err: ServerError| err.message;
         let mut teams: Vec<String> = first.iter().cloned().collect();
         if is_mattermost_channel_name(&handle) {
             for team in &teams {
                 if let Some(channel) = self
                     .mattermost_channel_by_handle(server, team, &handle)
-                    .await
-                    .map_err(say)?
+                    .await?
                 {
                     return Ok(Some(channel));
                 }
             }
         }
         if named.is_none() {
-            for team in self.mattermost_teams_of_bot(server).await.map_err(say)? {
+            for team in self.mattermost_teams_of_bot(server).await? {
                 if teams.contains(&team) {
                     continue;
                 }
                 if is_mattermost_channel_name(&handle) {
                     if let Some(channel) = self
                         .mattermost_channel_by_handle(server, &team, &handle)
-                        .await
-                        .map_err(say)?
+                        .await?
                     {
                         return Ok(Some(channel));
                     }
@@ -2177,7 +2336,9 @@ impl WorkspaceBotPosts {
                 teams.push(team);
             }
         }
-        let mut first_refusal = false;
+        // The first team refused the bot its channels: one it was taken out of. What Mattermost
+        // answered is kept with OneUptime's words for it, so the rule's channel is marked for it.
+        let mut first_refusal: Option<ServerError> = None;
         for team in &teams {
             match self
                 .mattermost_channel_by_display_name(server, team, &handle)
@@ -2192,19 +2353,20 @@ impl WorkspaceBotPosts {
                         .await
                         .is_ok_and(|teams| !teams.contains(team));
                     if !is_out {
-                        return Err(err.message);
+                        return Err(err);
                     }
-                    first_refusal = true;
+                    first_refusal = Some(err);
                 }
-                Err(err) => return Err(err.message),
+                Err(err) => return Err(err),
             }
         }
-        if first_refusal {
-            return Err(if named.is_some() {
+        if let Some(refusal) = first_refusal {
+            let message = if named.is_some() {
                 format!("OneUptime's bot is not a member of the Mattermost team chosen for the channel {typed}, so it cannot look for the channel there. Add the bot to that team in Mattermost, or choose another team, then try again.")
             } else {
                 format!("OneUptime's bot is no longer a member of the project's default Mattermost team, so it cannot look for the channel {typed} there, and its other teams do not have it. Add the bot back to that team in Mattermost, then try again.")
-            });
+            };
+            return Err(ServerError { message, ..refusal });
         }
         Ok(None)
     }
@@ -2217,11 +2379,13 @@ impl WorkspaceBotPosts {
         &self,
         auth: &ProjectAuth,
         name: &str,
-    ) -> Result<Option<Channel>, String> {
-        let (homeserver, token) = matrix_server(auth)?;
+    ) -> Result<Option<Channel>, ServerError> {
+        let (homeserver, token) = matrix_server(auth).map_err(ServerError::unanswered)?;
         let target = name.trim();
         if target.is_empty() {
-            return Err("Matrix room name or room ID is required.".to_string());
+            return Err(ServerError::unanswered(
+                "Matrix room name or room ID is required.".to_string(),
+            ));
         }
         let get = |path: String| {
             let (homeserver, token) = (homeserver.clone(), token.clone());
@@ -2278,12 +2442,10 @@ impl WorkspaceBotPosts {
                     }
                 }
                 Err(err) if err.status == Some(404) => {}
-                Err(err) => return Err(err.message),
+                Err(err) => return Err(err),
             }
         }
-        let joined = get("/_matrix/client/v3/joined_rooms".to_string())
-            .await
-            .map_err(|err| err.message)?;
+        let joined = get("/_matrix/client/v3/joined_rooms".to_string()).await?;
         let wanted = target.to_lowercase();
         for room_id in joined
             .get("joined_rooms")
@@ -2311,7 +2473,7 @@ impl WorkspaceBotPosts {
         &self,
         auth: &ProjectAuth,
         post: &BotPost<'_>,
-    ) -> Result<BotPostResponse, String> {
+    ) -> Result<BotPostResponse, NotPosted> {
         let mut response = BotPostResponse::default();
         let message = matrix_message(post.blocks, post.mentions, post.text);
         let mut posted_in: Vec<String> = Vec::new();
@@ -2327,7 +2489,8 @@ impl WorkspaceBotPosts {
                     continue;
                 }
                 Err(err) => {
-                    response.error("", name, err);
+                    let refusal = of_matrix(err.status, &err.code);
+                    response.refused("", name, err.message, refusal);
                     continue;
                 }
             };
@@ -2362,7 +2525,10 @@ impl WorkspaceBotPosts {
                     parts.add(event);
                     response.posted(&room, &parts, is_thread_gone);
                 }
-                Err(err) => response.error(&room.id, &room.name, err.message),
+                Err(err) => {
+                    let refusal = of_matrix(err.status, &err.code);
+                    response.refused(&room.id, &room.name, err.message, refusal);
+                }
             }
         }
         Ok(response)
@@ -2406,11 +2572,7 @@ impl WorkspaceBotPosts {
         path: &str,
         body: Option<&Value>,
     ) -> Result<Value, ServerError> {
-        let (homeserver, token) = matrix_server(auth).map_err(|message| ServerError {
-            status: None,
-            code: String::new(),
-            message,
-        })?;
+        let (homeserver, token) = matrix_server(auth).map_err(ServerError::unanswered)?;
         self.call_server(
             WorkspaceType::Matrix,
             method,
@@ -2584,52 +2746,6 @@ pub(crate) fn matrix_server(auth: &ProjectAuth) -> Result<(String, String), Stri
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_bot_framework_refusing_the_bot_is_the_servers_app_and_nothing_else_is() {
-        let api = |status_code: u16, code: Option<&str>, message: &str| TeamsError::Api {
-            status_code,
-            code: code.map(str::to_string),
-            message: message.to_string(),
-        };
-        assert_eq!(
-            teams_bot_refusal(&api(401, None, "{}")),
-            Some("401".to_string())
-        );
-        assert_eq!(
-            teams_bot_refusal(&api(
-                403,
-                Some("BotNotRegistered"),
-                r#"{"error":{"code":"BotNotRegistered","message":"Bot is not registered"}}"#
-            )),
-            Some("403 BotNotRegistered".to_string())
-        );
-        assert_eq!(
-            teams_bot_refusal(&api(401, Some("Unauthorized"), "")),
-            Some("401 Unauthorized".to_string())
-        );
-        // A team the app is not in, an admin's switch, Entra's refusal: not the bot's.
-        assert_eq!(
-            teams_bot_refusal(&api(403, Some("BotDisabledByAdmin"), "")),
-            None
-        );
-        assert_eq!(
-            teams_bot_refusal(&api(
-                403,
-                None,
-                "The bot is not part of the conversation roster."
-            )),
-            None
-        );
-        assert_eq!(
-            teams_bot_refusal(&api(401, None, "AADSTS7000222: secret expired")),
-            None
-        );
-        assert_eq!(
-            teams_bot_refusal(&TeamsError::Transport("reset".to_string())),
-            None
-        );
-    }
 
     #[test]
     fn a_card_draws_titles_and_markdown_and_no_divider() {

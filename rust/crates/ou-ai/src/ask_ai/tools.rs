@@ -199,7 +199,9 @@ pub fn all_tools() -> impl Iterator<Item = &'static AskAiTool> {
 
 /// The permissions any of which lets one read `table`, and its wildcard, or `None` for a table
 /// this server does not know (which no one is offered).
-fn read_permissions_of(table: &str) -> Option<(Vec<&'static str>, Option<&'static str>)> {
+pub(crate) fn read_permissions_of(
+    table: &str,
+) -> Option<(Vec<&'static str>, Option<&'static str>)> {
     if let Some(descriptor) = find_table(table) {
         let model = ModelPermissions::for_table(descriptor);
         return Some((

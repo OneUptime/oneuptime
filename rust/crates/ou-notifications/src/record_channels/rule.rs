@@ -48,6 +48,9 @@ pub(crate) struct ChannelRule {
     pub(crate) event_type: WorkspaceEventType,
     /// `notificationRule`.
     pub(crate) json: Value,
+    /// Whether a channel it posts in had refused its posts when it was read (`brokenSince`,
+    /// #12939).
+    pub(crate) is_broken: bool,
 }
 
 /// A condition type as a rule stores it (`ConditionType`).
@@ -477,6 +480,7 @@ mod tests {
             workspace_type: WorkspaceType::Slack,
             event_type,
             json,
+            is_broken: false,
         }
     }
 

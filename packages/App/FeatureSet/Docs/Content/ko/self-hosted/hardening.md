@@ -287,7 +287,7 @@ FIPS 140 검증 암호화가 필요한 경우:
 OneUptime의 nginx 인그레스가 TLS를 종단할 때(사용자 지정 도메인 상태 페이지 또는 `PROVISION_SSL=true` / `SSL_CERTIFICATE_FILE`을 사용하는 설치 주소), 기본적으로 `TLSv1.2 TLSv1.3`을 사용하며 기존 ECDHE 폴백보다 양자 내성 하이브리드 ML-KEM 키 교환 그룹을 우선합니다.
 
 - **기본 하이브리드 그룹:** `X25519MLKEM768`, `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`(기존 X25519 / NIST P-256 / P-384와 결합된 NIST FIPS 203 ML-KEM)이며, 하이브리드 그룹을 광고하지 않는 클라이언트에는 `X25519`, `prime256v1`, `secp384r1`, `secp521r1`로 자동 폴백됩니다.
-- **엄격한 TLS 1.3 또는 사용자 지정 그룹:** TLS 1.2를 비활성화하려면 `NGINX_SSL_PROTOCOLS="TLSv1.3"`(Helm에서는 `nginx.sslProtocols: "TLSv1.3"`)을 설정하고, OpenSSL 그룹 목록을 조정하려면 `NGINX_SSL_ECDH_CURVE`(Helm에서는 `nginx.sslEcdhCurve`)를 재정의하세요. 더 이상 사용되지 않는 프로토콜(`TLSv1`, `TLSv1.1`, `SSLv3`)은 허용되지 않습니다.
+- **엄격한 TLS 1.3 또는 사용자 지정 그룹:** TLS 1.2를 비활성화하려면 `NGINX_SSL_PROTOCOLS="TLSv1.3"`(Helm에서는 `nginx.sslProtocols: "TLSv1.3"`)을 설정하고, OpenSSL 그룹 목록을 조정하려면 `NGINX_SSL_ECDH_CURVE`(Helm에서는 `nginx.sslEcdhCurve`)를 재정의하세요. 더 이상 사용되지 않는 프로토콜(`TLSv1`, `TLSv1.1`, `SSLv3`)은 허용되지 않습니다. The ingress offers only the groups the OpenSSL its nginx links knows, in your order, and its log names any it left out, such as the ML-KEM groups before OpenSSL 3.5, or a typo: with none it knows, it offers `auto`, OpenSSL's own choice.
 - **가시성 및 검증:** 인그레스 액세스 로그의 모든 HTTPS 항목에 `tls_proto`, `tls_cipher`, `tls_group`(`$ssl_curve`)이 기록되므로 기존 ECDHE 대비 하이브리드 ML-KEM 협상 비율을 감사할 수 있습니다. OpenSSL 3.5 이상으로 라이브 엔드포인트를 테스트할 수도 있습니다.
 
 ```bash

@@ -3,6 +3,7 @@
 
 use crate::interface_addresses::read_host_addresses_setting;
 use crate::outbound_proxy::ProbeProxy;
+use crate::packet_capture::{read_packet_capture_settings, PacketCaptureSettings};
 use crate::receivers::flow_address_namer::{
     parse_dns_servers, FlowNameSettings, DEFAULT_LOOKUPS_PER_MINUTE, MAX_LOOKUPS_PER_MINUTE,
 };
@@ -185,12 +186,11 @@ pub struct ProbeConfig {
     /// Optional host cap override for post-sweep NetBIOS NBSTAT lookups
     /// (`PROBE_DISCOVERY_NETBIOS_MAX_HOSTS`, default `0` = default 2000, override `1..=4_000`).
     pub discovery_netbios_max_hosts: usize,
-    /// Whether on-demand packet captures are enabled (`PROBE_PACKET_CAPTURE_ENABLED`, default `false`).
-    pub packet_capture_enabled: bool,
-    /// Maximum duration of a single packet capture in seconds (`PROBE_PACKET_CAPTURE_MAX_DURATION_IN_SECONDS`, default `300`).
-    pub packet_capture_max_duration_seconds: u32,
-    /// Maximum capture file size in MiB (`PROBE_PACKET_CAPTURE_MAX_FILE_SIZE_IN_MB`, default `25`).
-    pub packet_capture_max_file_size_mb: u32,
+    /// Packet captures started from the dashboard: whether whoever runs the probe turned them
+    /// on (`PROBE_PACKET_CAPTURE_ENABLED`), and its lower maximums
+    /// (`PROBE_PACKET_CAPTURE_MAX_DURATION_IN_SECONDS`, `PROBE_PACKET_CAPTURE_MAX_FILE_SIZE_IN_MB`),
+    /// read as Node's `readPacketCaptureSettings` reads them.
+    pub packet_capture: PacketCaptureSettings,
     /// The longest a monitor's whole check may run before the probe abandons it
     /// (`PROBE_MONITOR_CHECK_TIMEOUT_IN_MS`, 1 s to [`MAX_TIMER_DELAY_MS`]). The default is 15
     /// minutes, or the synthetic script timeout plus [`SYNTHETIC_WORKER_STARTUP_ALLOWANCE_MS`]
@@ -587,26 +587,7 @@ impl ProbeConfig {
         ))
         .unwrap_or(0);
 
-        let packet_capture_enabled =
-            env.parse_bool("PROBE_PACKET_CAPTURE_ENABLED", false, false, &mut warnings);
-
-        let packet_capture_max_duration_seconds = u32::try_from(env.parse_int(
-            "PROBE_PACKET_CAPTURE_MAX_DURATION_IN_SECONDS",
-            300,
-            Some(10),
-            Some(3600),
-            &mut warnings,
-        ))
-        .unwrap_or(300);
-
-        let packet_capture_max_file_size_mb = u32::try_from(env.parse_int(
-            "PROBE_PACKET_CAPTURE_MAX_FILE_SIZE_IN_MB",
-            25,
-            Some(1),
-            Some(100),
-            &mut warnings,
-        ))
-        .unwrap_or(25);
+        let packet_capture = read_packet_capture_settings(env);
 
         let default_check_timeout_ms = (synthetic_script_timeout_ms
             + SYNTHETIC_WORKER_STARTUP_ALLOWANCE_MS)
@@ -862,9 +843,7 @@ impl ProbeConfig {
             discovery_scan_concurrency,
             discovery_reverse_dns_budget_ms,
             discovery_netbios_max_hosts,
-            packet_capture_enabled,
-            packet_capture_max_duration_seconds,
-            packet_capture_max_file_size_mb,
+            packet_capture,
             monitor_check_timeout_ms,
             monitor_retry_limit,
             allow_private_network_monitors,
@@ -996,7 +975,7 @@ impl ProbeConfig {
             "sendRecentLogs": self.send_recent_logs,
             "configEnvPrefix": self.config_env_prefix,
             "helmDeployment": self.helm_deployment,
-            "packetCaptureEnabled": self.packet_capture_enabled,
+            "packetCaptureEnabled": self.packet_capture.is_enabled,
             "proxyConfigured": self.proxy.is_configured(),
             "snmpGetChunkSize": self.snmp_get_chunk_size,
             "discoveryScanTimeoutMs": self.discovery_scan_timeout_ms,
@@ -1628,9 +1607,14 @@ mod tests {
                 max_replicas: Some(12),
             })
         );
-        assert!(cfg.packet_capture_enabled);
-        assert_eq!(cfg.packet_capture_max_duration_seconds, 600);
-        assert_eq!(cfg.packet_capture_max_file_size_mb, 50);
+        assert!(cfg.packet_capture.is_enabled);
+        assert_eq!(cfg.packet_capture.limits.max_duration_in_seconds, 600);
+        // Above the hard maximum every probe holds to: that maximum, and a line in the log.
+        assert_eq!(cfg.packet_capture.limits.max_file_size_in_mb, 25);
+        assert_eq!(
+            cfg.packet_capture.warnings,
+            vec!["PROBE_PACKET_CAPTURE_MAX_FILE_SIZE_IN_MB=50 is above the maximum every probe holds to, so 25 is used."]
+        );
         assert_eq!(cfg.network_device_ingest_batch_size, 40);
         assert_eq!(cfg.network_device_ingest_flush_interval_ms, 200);
         assert_eq!(cfg.network_device_ingest_max_queue_size, 2500);

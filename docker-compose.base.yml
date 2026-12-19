@@ -48,6 +48,10 @@ x-common-variables: &common-variables
   VAPID_SUBJECT: ${VAPID_SUBJECT}
 
   ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN: ${ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN:-10}
+  WATCHED_TABLES_INCLUDED_PER_PROJECT: ${WATCHED_TABLES_INCLUDED_PER_PROJECT:-100}
+  WATCHED_TABLE_PRICE_IN_USD: ${WATCHED_TABLE_PRICE_IN_USD:-1}
+  WATCHED_TABLE_VOLUME_THRESHOLD: ${WATCHED_TABLE_VOLUME_THRESHOLD:-1000}
+  WATCHED_TABLE_VOLUME_PRICE_IN_USD: ${WATCHED_TABLE_VOLUME_PRICE_IN_USD:-0.25}
   WATCHED_TABLE_STRIPE_PRICE_ID: ${WATCHED_TABLE_STRIPE_PRICE_ID:-}
 
   # Outbound webhook egress policy — see config.example.env for the full
@@ -1249,6 +1253,14 @@ services:
       TELEMETRY_WRITER_REQUEST_TIMEOUT_MS: ${TELEMETRY_WRITER_REQUEST_TIMEOUT_MS}
       TELEMETRY_WRITER_MAX_BODY_BYTES: ${TELEMETRY_WRITER_MAX_BODY_BYTES}
       TELEMETRY_WRITER_MAX_INFLIGHT_REQUESTS: ${TELEMETRY_WRITER_MAX_INFLIGHT_REQUESTS}
+      # The telemetry the app has accepted and not yet written to ClickHouse
+      # (its write-ahead log), on the telemetry-wal volume mounted below, so a
+      # container replaced while ClickHouse is away loses none of it (#14872).
+      # Each container keeps a directory of its own there, and one that starts
+      # writes what those no running container holds to ClickHouse. The
+      # worker, critical worker and telemetry writer of
+      # docker-compose.scale.yml, which extend this, share the volume.
+      TELEMETRY_WAL_DIR: ${TELEMETRY_WAL_DIR:-/var/lib/oneuptime/telemetry-wal}
       REGISTER_PROBE_KEY: ${REGISTER_PROBE_KEY}
       # MQTT ingest for IoT devices. MQTT-over-WebSocket rides the
       # ingress at /mqtt out of the box; the raw TCP listener stays
@@ -1260,12 +1272,17 @@ services:
     # NODE_EXTRA_CA_CERTS above points (#12974). With none named,
     # certs/README.md stands in, as Docker mounts only a file that is there,
     # and nothing reads it. npm start checks the file before Docker mounts it
-    # (Scripts/Install/TrustedCaCertificates.js).
+    # (Scripts/Install/TrustedCaCertificates.js). And the telemetry-wal
+    # volume, where TELEMETRY_WAL_DIR above points: the image gives that
+    # directory to the app's user, which a new volume takes (#14872).
     volumes:
       - type: bind
         source: ${TRUSTED_CA_CERTIFICATES_FILE:-./certs/README.md}
         target: /etc/oneuptime/trusted-ca-certificates.pem
         read_only: true
+      - type: volume
+        source: telemetry-wal
+        target: ${TELEMETRY_WAL_DIR:-/var/lib/oneuptime/telemetry-wal}
     # Distroless Rust app image has no shell or curl; oneuptime-healthcheck
     # checks http://127.0.0.1:$PORT/status/ready directly.
     healthcheck:
@@ -1867,6 +1884,9 @@ volumes:
   sip-voice-gateway-voices:
   valkey:
   browser-runner-key:
+  # The telemetry the app has accepted and not yet written to ClickHouse
+  # (TELEMETRY_WAL_DIR, #14872).
+  telemetry-wal:
 
 networks:
   oneuptime:

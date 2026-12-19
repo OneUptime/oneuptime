@@ -11,10 +11,14 @@
 //!   OpAMP host collector management (`Host`, `HostCollectorConfig`), and
 //!   Android agent log sessions (`Host`, `HostLogSession`).
 
+use crate::dataset_matching::{
+    dbt_dataset, read_table_health_target, DatasetCatalog, UsageAsset, UsageStore,
+};
 use crate::dbt::{
-    build_check_metric_row, dbt_invocation_outcome, dbt_test_check_fields, dbt_test_run_status,
-    dbt_test_value, read_dbt_manifest, read_dbt_run_results, CheckMetricValue, DbtManifestRead,
-    DbtRunResults, DbtTest, DBT_TEST_INTERVAL_IN_MINUTES, MAX_DBT_NODES,
+    build_check_metric_row, dbt_invocation_outcome, dbt_node_json, dbt_test_check_fields,
+    dbt_test_run_status, dbt_test_value, read_dbt_manifest, read_dbt_run_results, CheckMetricValue,
+    DbtManifestRead, DbtNodeOrder, DbtNodeResult, DbtRunResults, DbtTest,
+    DBT_TEST_INTERVAL_IN_MINUTES, MAX_DBT_NODES,
 };
 use crate::host_collector::opamp::{AgentToServer, ServerToAgent};
 use crate::host_collector::store::HostCollectorAgentStore;
@@ -235,12 +239,14 @@ pub trait SecondaryFeedStore: Send + Sync + fmt::Debug {
 
     /// Persists dbt `manifest.json` and/or `run_results.json` artifacts: the project's
     /// pipeline and run, its watched tables, and its tests as checks with their results.
-    /// Returns the response summary and the metric rows of the tests' values.
+    /// `node_order` is the order dbt wrote the manifest's nodes in. Returns the response
+    /// summary and the metric rows of the tests' values.
     async fn record_dbt_artifacts(
         &self,
         project_id: &str,
         project_name: Option<&str>,
         manifest: Option<&Map<String, Value>>,
+        node_order: &DbtNodeOrder,
         run_results: Option<&Map<String, Value>>,
     ) -> Result<DbtIngestOutcome, FeedStoreError>;
 
@@ -641,75 +647,105 @@ impl PgSecondaryFeedStore {
         Ok(())
     }
 
-    /// The project's watched tables, read once for an upload
-    /// (`OpenLineageIngest.readCatalog`): the tables not dropped of its Data
-    /// Observability stores that are not archived, indexed by each lower-case
-    /// name a dataset or dbt node may carry them by (`assetKey`, `schema.name`,
-    /// `name`) so OpenLineage datasets and dbt models/sources can link lineage
-    /// edges, and by id with their store.
+    /// The project's catalog as it is now (`OpenLineageIngest.readCatalog`), read once for an
+    /// upload: its Data Observability stores that are not archived and whose collection found
+    /// their database or host (`tableHealthTarget`), and the tables of the project that are not
+    /// dropped - what an OpenLineage dataset or a dbt table is matched against - with each
+    /// table's store, by its id.
     async fn load_project_catalog(&self, project_id: &str) -> Result<ProjectCatalog, sqlx::Error> {
-        let rows = sqlx::query(
-            r#"SELECT asset."_id" AS id, asset."name" AS name, asset."schemaName" AS schema_name,
-                      asset."assetKey" AS asset_key, asset."dataStoreId" AS data_store_id,
-                      store."name" AS store_name, store."kind" AS store_kind
-               FROM "DataAsset" asset
-               JOIN "DataStore" store
-                 ON store."_id" = asset."dataStoreId"
-                AND store."projectId" = asset."projectId"
-                AND store."deletedAt" IS NULL
-                AND (store."isArchived" IS NULL OR store."isArchived" = FALSE)
-                AND store."kind" = ANY($2)
-               WHERE asset."projectId" = $1::uuid AND asset."deletedAt" IS NULL
-                 AND (asset."isDropped" IS NULL OR asset."isDropped" = FALSE)
-               LIMIT 50000"#,
+        let store_rows = sqlx::query(
+            r#"SELECT "_id" AS id, "name" AS name, "kind" AS kind,
+                      "tableHealthTarget" AS target
+               FROM "DataStore"
+               WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL
+                 AND ("isArchived" IS NULL OR "isArchived" = FALSE)
+                 AND "kind" = ANY($2)
+               ORDER BY "createdAt" DESC
+               LIMIT 1000"#,
         )
         .bind(project_id)
         .bind(&DATA_OBSERVABILITY_KINDS[..])
         .fetch_all(&self.pool)
         .await?;
 
-        let mut catalog = ProjectCatalog::default();
-        for row in rows {
+        let mut stores: Vec<UsageStore> = Vec::new();
+        // Each store's name and kind, for its tables' check metric rows.
+        let mut store_names: HashMap<Uuid, (String, String)> = HashMap::new();
+        for row in store_rows {
+            let target: Option<Value> = row.try_get("target")?;
+            let Some((database_name, host)) = read_table_health_target(target.as_ref()) else {
+                continue;
+            };
             let id: Uuid = row.try_get("id")?;
-            let name: String = row.try_get("name")?;
-            let schema_name: Option<String> = row.try_get("schema_name")?;
-            let asset_key: Option<String> = row.try_get("asset_key")?;
-            let index = &mut catalog.by_name;
-            if let Some(key) = asset_key
-                .as_deref()
-                .map(str::trim)
-                .filter(|k| !k.is_empty())
-            {
-                index.insert(key.to_ascii_lowercase(), id);
-            }
-            let name_l = name.trim().to_ascii_lowercase();
-            if !name_l.is_empty() {
-                index.entry(name_l.clone()).or_insert(id);
-                if let Some(s) = schema_name
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    let s_l = s.to_ascii_lowercase();
-                    index.insert(format!("{s_l}.{name_l}"), id);
-                }
-            }
-            catalog.tables.insert(
+            let Some(kind) = row
+                .try_get::<Option<String>, _>("kind")?
+                .filter(|kind| !kind.is_empty())
+            else {
+                continue;
+            };
+            let name: Option<String> = row.try_get("name")?;
+            store_names.insert(id, (name.unwrap_or_default(), kind.clone()));
+            stores.push(UsageStore {
                 id,
-                CatalogTable {
-                    data_store_id: row.try_get("data_store_id")?,
-                    schema_name: schema_name.unwrap_or_default(),
-                    name,
-                    store_name: row
-                        .try_get::<Option<String>, _>("store_name")?
-                        .unwrap_or_default(),
-                    store_kind: row
-                        .try_get::<Option<String>, _>("store_kind")?
-                        .unwrap_or_default(),
-                },
-            );
+                kind,
+                database_name,
+                server_address: host,
+            });
         }
-        Ok(catalog)
+        if stores.is_empty() {
+            return Ok(ProjectCatalog::default());
+        }
+
+        let asset_rows = sqlx::query(
+            r#"SELECT "_id" AS id, "dataStoreId" AS data_store_id, "schemaName" AS schema_name,
+                      "name" AS name
+               FROM "DataAsset"
+               WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL
+                 AND ("isDropped" IS NULL OR "isDropped" = FALSE)
+               ORDER BY "createdAt" DESC
+               LIMIT 50000"#,
+        )
+        .bind(project_id)
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut assets: Vec<UsageAsset> = Vec::new();
+        let mut tables: HashMap<Uuid, CatalogTable> = HashMap::new();
+        for row in asset_rows {
+            let id: Uuid = row.try_get("id")?;
+            let data_store_id: Option<Uuid> = row.try_get("data_store_id")?;
+            let name: Option<String> = row.try_get("name")?;
+            let (Some(data_store_id), Some(name)) =
+                (data_store_id, name.filter(|name| !name.is_empty()))
+            else {
+                continue;
+            };
+            let schema_name = row
+                .try_get::<Option<String>, _>("schema_name")?
+                .unwrap_or_default();
+            if let Some((store_name, store_kind)) = store_names.get(&data_store_id) {
+                tables.insert(
+                    id,
+                    CatalogTable {
+                        data_store_id,
+                        schema_name: schema_name.clone(),
+                        name: name.clone(),
+                        store_name: store_name.clone(),
+                        store_kind: store_kind.clone(),
+                    },
+                );
+            }
+            assets.push(UsageAsset {
+                id,
+                data_store_id,
+                schema_name,
+                name,
+            });
+        }
+        Ok(ProjectCatalog {
+            datasets: DatasetCatalog::new(stores, assets),
+            tables,
+        })
     }
 
     async fn upsert_lineage_edge(
@@ -774,7 +810,7 @@ impl SecondaryFeedStore for PgSecondaryFeedStore {
         events: &[Value],
     ) -> Result<usize, FeedStoreError> {
         let now = Utc::now();
-        let assets = self.load_project_catalog(project_id).await?.by_name;
+        let catalog = self.load_project_catalog(project_id).await?;
         let mut accepted = 0usize;
 
         for ev in events {
@@ -827,14 +863,8 @@ impl SecondaryFeedStore for PgSecondaryFeedStore {
                 )
                 .await?;
 
-            let input_asset_ids: Vec<Uuid> = input_datasets
-                .iter()
-                .filter_map(|(_, name)| match_asset_name(name, &assets))
-                .collect();
-            let output_asset_ids: Vec<Uuid> = output_datasets
-                .iter()
-                .filter_map(|(_, name)| match_asset_name(name, &assets))
-                .collect();
+            let input_asset_ids = match_datasets(&input_datasets, &catalog.datasets);
+            let output_asset_ids = match_datasets(&output_datasets, &catalog.datasets);
 
             if let Some(run_id) = ev
                 .get("run")
@@ -897,10 +927,11 @@ impl SecondaryFeedStore for PgSecondaryFeedStore {
         project_id: &str,
         project_name: Option<&str>,
         manifest: Option<&Map<String, Value>>,
+        node_order: &DbtNodeOrder,
         run_results: Option<&Map<String, Value>>,
     ) -> Result<DbtIngestOutcome, FeedStoreError> {
         let now = Utc::now();
-        let manifest_read = manifest.map(read_dbt_manifest);
+        let manifest_read = manifest.map(|manifest| read_dbt_manifest(manifest, node_order));
         let run_results_read = run_results.and_then(|results| read_dbt_run_results(results, now));
         // `DbtIngest.ingest`: an upload names its project, by its manifest or by itself.
         let Some(pipeline_name) = manifest_read
@@ -961,97 +992,47 @@ impl SecondaryFeedStore for PgSecondaryFeedStore {
             }
         }
 
-        // Match manifest nodes/sources to watched DataAsset rows and write dbtNode + lineage.
-        let mut matched_by_uid: HashMap<String, Uuid> = HashMap::new();
-        if let (Some(manifest_obj), Some(dbt_tables)) =
-            (manifest, manifest_read.as_ref().map(|read| &read.tables))
-        {
-            let assets = &catalog.by_name;
-            if !assets.is_empty() {
-                let mut deps_by_uid: Vec<(String, Vec<String>)> = Vec::new();
+        // How each node last went, by its unique id: the last result of it.
+        let results: HashMap<&str, &DbtNodeResult> = run_results_read
+            .as_ref()
+            .map(|read| {
+                read.results
+                    .iter()
+                    .map(|result| (result.unique_id.as_str(), result))
+                    .collect()
+            })
+            .unwrap_or_default();
 
-                for section in ["nodes", "sources"] {
-                    let Some(entries) = manifest_obj.get(section).and_then(Value::as_object) else {
-                        continue;
-                    };
-                    for (uid, node) in entries {
-                        if !dbt_tables.contains(uid.as_str()) {
-                            continue;
-                        }
-                        let table_name = node
-                            .get("alias")
-                            .or_else(|| node.get("identifier"))
-                            .or_else(|| node.get("name"))
-                            .and_then(Value::as_str)
-                            .unwrap_or("");
-                        let schema = node.get("schema").and_then(Value::as_str).unwrap_or("");
-                        let database = node.get("database").and_then(Value::as_str).unwrap_or("");
-                        let qualified = match (database.is_empty(), schema.is_empty()) {
-                            (false, false) => format!("{database}.{schema}.{table_name}"),
-                            (true, false) => format!("{schema}.{table_name}"),
-                            _ => table_name.to_string(),
-                        };
-                        if let Some(asset_id) = match_asset_name(&qualified, assets) {
-                            matched_by_uid.insert(uid.clone(), asset_id);
-                            let dbt_node_json = json!({
-                                "uniqueId": uid,
-                                "resourceType": node.get("resource_type").and_then(Value::as_str).unwrap_or(section),
-                                "projectName": pipeline_name,
-                                "packageName": node.get("package_name").and_then(Value::as_str),
-                                "path": node.get("original_file_path").and_then(Value::as_str),
-                                "readAt": now.to_rfc3339_opts(SecondsFormat::Millis, true),
-                            });
-                            let _ = sqlx::query(
-                                r#"UPDATE "DataAsset"
-                                   SET "dbtNode" = $2, "updatedAt" = now(), "version" = "version" + 1
-                                   WHERE "_id" = $1 AND "projectId" = $3::uuid"#,
-                            )
-                            .bind(asset_id)
-                            .bind(dbt_node_json)
-                            .bind(project_id)
-                            .execute(&self.pool)
-                            .await;
-
-                            if section == "nodes" {
-                                let deps: Vec<String> = node
-                                    .get("depends_on")
-                                    .and_then(|d| d.get("nodes"))
-                                    .and_then(Value::as_array)
-                                    .map(|arr| {
-                                        arr.iter()
-                                            .filter_map(Value::as_str)
-                                            .map(ToString::to_string)
-                                            .collect()
-                                    })
-                                    .unwrap_or_default();
-                                deps_by_uid.push((uid.clone(), deps));
-                            }
-                        }
-                    }
-                }
-
-                for (uid, deps) in deps_by_uid {
-                    let Some(&downstream_id) = matched_by_uid.get(&uid) else {
-                        continue;
-                    };
-                    self.upsert_lineage_edge(project_id, pipeline_id, None, downstream_id, now)
-                        .await?;
-                    for dep_uid in deps {
-                        if let Some(&upstream_id) = matched_by_uid.get(&dep_uid) {
-                            if upstream_id != downstream_id {
-                                self.upsert_lineage_edge(
-                                    project_id,
-                                    pipeline_id,
-                                    Some(upstream_id),
-                                    downstream_id,
-                                    now,
-                                )
-                                .await?;
-                            }
-                        }
-                    }
+        // Each table dbt names that is a watched one (`DbtIngest.matchTable`), in the
+        // manifest's order: the store its adapter and database name, then its table.
+        let mut matched: Vec<(String, Uuid)> = Vec::new();
+        if let Some(read) = manifest_read.as_ref() {
+            for table in read.tables.iter() {
+                let asset = dbt_dataset(
+                    read.adapter_type.as_deref(),
+                    table.database.as_deref(),
+                    table.schema.as_deref(),
+                    &table.relation,
+                )
+                .and_then(|(namespace, name)| catalog.datasets.match_dataset(&namespace, &name));
+                if let Some(asset) = asset {
+                    matched.push((table.unique_id.clone(), asset.id));
                 }
             }
+        }
+        let matched_by_uid: HashMap<String, Uuid> = matched.iter().cloned().collect();
+        if let Some(read) = manifest_read.as_ref() {
+            self.record_dbt_tables(
+                project_uuid,
+                read,
+                pipeline_name,
+                &matched,
+                &matched_by_uid,
+                &results,
+                pipeline_id,
+                now,
+            )
+            .await?;
         }
 
         // Each test of a watched table is a check of type dbt Test, and each result its run.
@@ -1623,20 +1604,18 @@ fn extract_openlineage_datasets(value: Option<&Value>) -> Vec<(String, String)> 
     out
 }
 
-fn match_asset_name(dataset_name: &str, index: &HashMap<String, Uuid>) -> Option<Uuid> {
-    let lowered = dataset_name.trim().to_ascii_lowercase();
-    if let Some(&id) = index.get(&lowered) {
-        return Some(id);
-    }
-    // Try stripping leading database qualifier (`db.schema.table` -> `schema.table` -> `table`).
-    let parts: Vec<&str> = lowered.split('.').collect();
-    if parts.len() >= 2 {
-        let schema_table = format!("{}.{}", parts[parts.len() - 2], parts[parts.len() - 1]);
-        if let Some(&id) = index.get(&schema_table) {
-            return Some(id);
+/// `OpenLineageIngest.matchDatasets`: the watched tables the datasets are, each once, in the
+/// order they were first named.
+fn match_datasets(datasets: &[(String, String)], catalog: &DatasetCatalog) -> Vec<Uuid> {
+    let mut matched: Vec<Uuid> = Vec::new();
+    for (namespace, name) in datasets {
+        if let Some(asset) = catalog.match_dataset(namespace, name) {
+            if !matched.contains(&asset.id) {
+                matched.push(asset.id);
+            }
         }
     }
-    parts.last().and_then(|table| index.get(*table).copied())
+    matched
 }
 
 fn deterministic_run_id(raw: &str) -> String {
@@ -1775,12 +1754,12 @@ struct CatalogTable {
 }
 
 /// The project's watched tables as an upload is matched against them
-/// (`ProjectCatalog`): by each name a dataset may carry, and by id.
+/// (`ProjectCatalog`): its stores and their tables, and each table by id.
 #[derive(Debug, Default)]
 struct ProjectCatalog {
-    /// Each table by the lower-case names it may be carried by.
-    by_name: HashMap<String, Uuid>,
-    /// Each table by id.
+    /// What a dataset is matched against.
+    datasets: DatasetCatalog,
+    /// Each table by id, with its store.
     tables: HashMap<Uuid, CatalogTable>,
 }
 
@@ -1825,7 +1804,251 @@ fn kept_text(text: Option<&String>) -> Option<&str> {
     text.map(String::as_str).filter(|text| !text.is_empty())
 }
 
+/// The most dbt nodes written in one statement (`DBT_NODES_PER_WRITE`).
+const DBT_NODES_PER_WRITE: usize = 1000;
+/// The most lineage edges kept of one upload (`MAX_DBT_LINEAGE_EDGES`).
+const MAX_DBT_LINEAGE_EDGES: usize = 10_000;
+/// The lineage edges kept together (`DBT_LINEAGE_EDGES_PER_UPSERT`).
+const DBT_LINEAGE_EDGES_PER_UPSERT: usize = 1000;
+
+/// A watched table's dbt node, and dbt's description of it where none is written.
+#[derive(Debug)]
+struct DbtNodeWrite<'a> {
+    /// The node, by unique id.
+    unique_id: &'a str,
+    /// Its table.
+    asset_id: Uuid,
+    /// `DataAsset.dbtNode`.
+    node: Value,
+    /// `DataAsset.description`, when it is to be written.
+    description: Option<String>,
+}
+
 impl PgSecondaryFeedStore {
+    /// `DbtIngest.recordTables`: each matched table's dbt node, dbt's description of it where
+    /// none is written, and then the lineage dbt says each model, seed and snapshot is built
+    /// from. A table or an edge that cannot be written is said, and the upload goes on.
+    #[allow(clippy::too_many_arguments)]
+    async fn record_dbt_tables(
+        &self,
+        project_id: Uuid,
+        manifest: &DbtManifestRead,
+        project_name: &str,
+        matched: &[(String, Uuid)],
+        matched_by_uid: &HashMap<String, Uuid>,
+        results: &HashMap<&str, &DbtNodeResult>,
+        pipeline_id: Uuid,
+        now: DateTime<Utc>,
+    ) -> Result<(), sqlx::Error> {
+        let mut seen: HashSet<Uuid> = HashSet::new();
+        let ids: Vec<Uuid> = matched
+            .iter()
+            .map(|(_, asset_id)| *asset_id)
+            .filter(|asset_id| seen.insert(*asset_id))
+            .collect();
+        // A description a person wrote stands: dbt's fills only an empty one.
+        let mut described: HashSet<Uuid> = HashSet::new();
+        for chunk in ids.chunks(500) {
+            let rows: Vec<Uuid> = sqlx::query_scalar(
+                r#"SELECT "_id" FROM "DataAsset"
+                   WHERE "projectId" = $1 AND "_id" = ANY($2) AND "deletedAt" IS NULL
+                     AND "description" IS NOT NULL AND "description" <> ''"#,
+            )
+            .bind(project_id)
+            .bind(chunk)
+            .fetch_all(&self.pool)
+            .await?;
+            described.extend(rows);
+        }
+
+        let written = self
+            .write_dbt_nodes(
+                project_id,
+                manifest,
+                project_name,
+                matched,
+                results,
+                &mut described,
+                now,
+            )
+            .await;
+
+        // The upload's lineage, kept once its tables are written. A source is read by the
+        // project, never written by it.
+        let mut edges: Vec<(Option<Uuid>, Uuid, &str)> = Vec::new();
+        for (unique_id, asset_id) in matched {
+            let Some(table) = manifest.tables.get(unique_id) else {
+                continue;
+            };
+            if !written.contains(unique_id.as_str())
+                || !matches!(table.resource_type.as_str(), "model" | "seed" | "snapshot")
+            {
+                continue;
+            }
+            let mut upstreams: Vec<Option<Uuid>> = vec![None];
+            for dependency in &table.depends_on {
+                if let Some(&upstream) = matched_by_uid.get(dependency) {
+                    if upstream != *asset_id {
+                        upstreams.push(Some(upstream));
+                    }
+                }
+            }
+            for upstream in upstreams {
+                if edges.len() >= MAX_DBT_LINEAGE_EDGES {
+                    break;
+                }
+                edges.push((upstream, *asset_id, unique_id.as_str()));
+            }
+        }
+        let project = project_id.to_string();
+        for chunk in edges.chunks(DBT_LINEAGE_EDGES_PER_UPSERT) {
+            for (upstream, downstream, _) in chunk {
+                if let Err(error) = self
+                    .upsert_lineage_edge(&project, pipeline_id, *upstream, *downstream, now)
+                    .await
+                {
+                    let mut tables: Vec<&str> = Vec::new();
+                    for (_, _, table) in chunk {
+                        if !tables.contains(table) {
+                            tables.push(table);
+                        }
+                    }
+                    tracing::error!(
+                        "Data Observability: could not record the lineage of {} dbt node(s) of project {project_id}, among them {}: {error}",
+                        tables.len(),
+                        tables.iter().take(5).copied().collect::<Vec<_>>().join(", ")
+                    );
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// `DbtIngest.writeNodes`: each matched table's dbt node, and dbt's description where none
+    /// is written (`described`, which this adds each table it writes to), up to
+    /// [`DBT_NODES_PER_WRITE`] tables a statement, in the order they matched. A statement holds
+    /// a table once: two of dbt's nodes matched to one table - a model, and a source over what
+    /// it builds - are written one after the other, the later's node kept and only the first's
+    /// description. A statement that fails is written again a table at a time, so only a table
+    /// that cannot be written is not, and it is said. Answers the unique ids of the nodes
+    /// written.
+    #[allow(clippy::too_many_arguments)]
+    async fn write_dbt_nodes<'a>(
+        &self,
+        project_id: Uuid,
+        manifest: &DbtManifestRead,
+        project_name: &str,
+        matched: &'a [(String, Uuid)],
+        results: &HashMap<&str, &DbtNodeResult>,
+        described: &mut HashSet<Uuid>,
+        now: DateTime<Utc>,
+    ) -> HashSet<&'a str> {
+        let mut chunks: Vec<Vec<(&'a str, Uuid)>> = Vec::new();
+        let mut tables_of_chunk: HashSet<Uuid> = HashSet::new();
+        for (unique_id, asset_id) in matched {
+            match chunks.last_mut() {
+                Some(chunk)
+                    if chunk.len() < DBT_NODES_PER_WRITE && !tables_of_chunk.contains(asset_id) =>
+                {
+                    chunk.push((unique_id.as_str(), *asset_id));
+                    tables_of_chunk.insert(*asset_id);
+                }
+                _ => {
+                    chunks.push(vec![(unique_id.as_str(), *asset_id)]);
+                    tables_of_chunk = HashSet::from([*asset_id]);
+                }
+            }
+        }
+
+        let mut written: HashSet<&'a str> = HashSet::new();
+        for chunk in chunks {
+            // What each table is written, as the chunks before it left `described`.
+            let writes: Vec<DbtNodeWrite<'a>> = chunk
+                .into_iter()
+                .filter_map(|(unique_id, asset_id)| {
+                    let table = manifest.tables.get(unique_id)?;
+                    Some(DbtNodeWrite {
+                        unique_id,
+                        asset_id,
+                        node: dbt_node_json(
+                            table,
+                            project_name,
+                            results.get(unique_id).copied(),
+                            now,
+                        ),
+                        description: table
+                            .description
+                            .clone()
+                            .filter(|_| !described.contains(&asset_id)),
+                    })
+                })
+                .collect();
+            if writes.is_empty() {
+                continue;
+            }
+            match self.update_dbt_nodes(project_id, &writes).await {
+                Ok(()) => {
+                    for write in &writes {
+                        described.insert(write.asset_id);
+                        written.insert(write.unique_id);
+                    }
+                    continue;
+                }
+                Err(error) => tracing::debug!(
+                    "Data Observability: could not record {} dbt node(s) of project {project_id} in one write, so each is written alone: {error}",
+                    writes.len()
+                ),
+            }
+            for write in &writes {
+                match self
+                    .update_dbt_nodes(project_id, std::slice::from_ref(write))
+                    .await
+                {
+                    Ok(()) => {
+                        described.insert(write.asset_id);
+                        written.insert(write.unique_id);
+                    }
+                    Err(error) => tracing::error!(
+                        "Data Observability: could not record dbt node {} of project {project_id}: {error}",
+                        write.unique_id
+                    ),
+                }
+            }
+        }
+        written
+    }
+
+    /// Writes each table's dbt node, and its description where one is given, in one statement.
+    async fn update_dbt_nodes(
+        &self,
+        project_id: Uuid,
+        writes: &[DbtNodeWrite<'_>],
+    ) -> Result<(), sqlx::Error> {
+        let ids: Vec<Uuid> = writes.iter().map(|write| write.asset_id).collect();
+        let nodes: Vec<Value> = writes.iter().map(|write| write.node.clone()).collect();
+        let descriptions: Vec<Option<String>> = writes
+            .iter()
+            .map(|write| write.description.clone())
+            .collect();
+        sqlx::query(
+            r#"UPDATE "DataAsset" AS asset
+               SET "dbtNode" = written.node,
+                   "description" = COALESCE(written.description, asset."description"),
+                   "updatedAt" = now(),
+                   "version" = asset."version" + 1
+               FROM UNNEST($2::uuid[], $3::jsonb[], $4::text[]) AS written(id, node, description)
+               WHERE asset."_id" = written.id AND asset."projectId" = $1"#,
+        )
+        .bind(project_id)
+        .bind(ids)
+        .bind(nodes)
+        .bind(descriptions)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     /// `DbtIngest.recordTests`: each test of a watched table made or kept a
     /// check of type `dbt Test`, then each result recorded on its check.
     async fn record_dbt_tests(

@@ -404,11 +404,19 @@ impl Endpoints {
         }
     }
 
-    /// Cloud Logging's API (v2), where a project's log entries are listed.
+    /// Cloud Logging's API (v2, `LOGGING_BASE_URL`), where a project's log entries are listed.
     pub fn gcp_logging(&self) -> String {
         match &self.local_base {
             Some(base) => format!("{base}/gcp-logging"),
             None => "https://logging.googleapis.com/v2".to_string(),
+        }
+    }
+
+    /// Service Health's API (`SERVICE_HEALTH_BASE_URL`).
+    pub fn gcp_service_health(&self) -> String {
+        match &self.local_base {
+            Some(base) => format!("{base}/gcp-service-health"),
+            None => "https://servicehealth.googleapis.com/v1".to_string(),
         }
     }
 
@@ -417,6 +425,15 @@ impl Endpoints {
         match &self.local_base {
             Some(base) => format!("{base}/gcp-prometheus"),
             None => "https://monitoring.googleapis.com/v1".to_string(),
+        }
+    }
+
+    /// The Recommender's API (`RECOMMENDER_BASE_URL`), where a project's ways to spend less
+    /// are read.
+    pub fn gcp_recommender(&self) -> String {
+        match &self.local_base {
+            Some(base) => format!("{base}/gcp-recommender"),
+            None => "https://recommender.googleapis.com/v1".to_string(),
         }
     }
 

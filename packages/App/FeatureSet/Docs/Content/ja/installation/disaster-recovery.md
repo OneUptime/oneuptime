@@ -26,6 +26,7 @@ Docker Compose は、各データストアをプロジェクトにちなんだ�
 | `oneuptime_valkey` | 何も保持しません。ただし `VALKEY_APPEND_ONLY=yes` の場合は、OneUptime のキャッシュを保持します。 | 残しておく必要のあるものは失われません。実行を待つジョブは PostgreSQL にあります。 | 復元するものはありません。OneUptime がキャッシュを再び作ります。 | いいえ。Valkey が応答しない間は **Valkey** (`valkey`)。ボリュームに書き込めないときは **Valkey 永続化** (`valkey-persistence-failed`)。 |
 | `oneuptime_clamav` | `COMPOSE_PROFILES=clamav` で ClamAV を動かしているときの、ClamAV のマルウェアのシグネチャ。 | シグネチャの再ダウンロード。ClamAV が応答するまで、アップロードは拒否されます。 | 復元するものはありません。ClamAV は起動時にシグネチャをダウンロードします。 | いいえ。 |
 | `oneuptime_sip-voice-gateway-voices` | `COMPOSE_PROFILES=sip-voice-gateway` で SIP Voice Gateway を動かしているときに、そのために置いた Piper の音声。 | それらの音声。置き直すまで、ゲートウェイはイメージに含まれる eSpeak-NG で通話を読み上げます。 | Piper の `.onnx` ファイルと対応する `.onnx.json` ファイルを置き直します（[エアギャップ環境のSMSと通話](/docs/self-hosted/air-gapped-sms-and-calls) を参照）。 | いいえ。 |
+| `oneuptime_telemetry-wal` | The logs, metrics and traces the app accepted and has not yet written to ClickHouse, each app container's in a folder of its own. It is empty but for the time ClickHouse is away or busy. | That telemetry, though its senders were told it was received. While ClickHouse answers, nothing: the app writes what it accepts to ClickHouse within seconds. | Nothing to restore: Docker makes the volume again at the next `npm start`. A container that starts writes to ClickHouse what the containers that stopped left in it. | No. While ClickHouse does not answer: **ClickHouse** (`clickhouse`). |
 
 `oneuptime` フォルダーの中の二つのものも、同じくらい重要です:
 
@@ -46,6 +47,8 @@ Docker Compose は、各データストアをプロジェクトにちなんだ�
 | `data-<release>-clickhouse-keeper-0`、`-1`、`-2` | Altinity オペレーターの場合、レプリケートされたテーブルの記録を保持する ClickHouse Keeper。 | 一つなら、残りの二つがまだ合意しているので何も失いません。二つ以上なら、ClickHouse のテーブルが読み取り専用になることがあり、新しいテレメトリは保存されません。 | 一つなら、新しいものがほかの二つから追いつきます。二つ以上なら、Keeper が動き始めたら、読み取り専用になった各テーブルで [`SYSTEM RESTORE REPLICA`](https://clickhouse.com/docs/sql-reference/statements/system#restore-replica) を実行します。 | **OneUptime のヘルス > ClickHouse** に、読み取り専用のレプリカと Keeper への接続が表示されます (Enterprise Edition)。 |
 
 キーはボリュームにはありません。values で設定しない限り、チャートはキーを `<release>-secrets` Secret に保持します。`helm uninstall` はその Secret とボリュームを残しますが、namespace を削除すると両方とも削除されます。キーのコピーをクラスターの外に保管してください。 [キーを保管する](/docs/installation/kubernetes#キーを保管する) を参照してください。
+
+The telemetry the app's and the ingest's pods accepted and have not yet written to ClickHouse is on no volume either: a Deployment's pods keep no disk. As a pod stops while ClickHouse is away, it hands those rows to another pod of its Deployment, which keeps them in its own log and writes them to ClickHouse once it can. A pod that stops with no other running, or that is stopped before it is done, loses them.
 
 ## バックアップで失われうる量
 

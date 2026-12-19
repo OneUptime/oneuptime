@@ -26,6 +26,7 @@ Docker Compose keeps each datastore in a Docker volume named after the project: 
 | `oneuptime_valkey` | Nothing, unless `VALKEY_APPEND_ONLY=yes`: then OneUptime's cache. | Nothing that has to be kept: the jobs waiting to run are in PostgreSQL. | Nothing to restore. OneUptime fills its cache again. | No. While Valkey does not answer: **Valkey** (`valkey`). When it cannot write to the volume: **Valkey persistence** (`valkey-persistence-failed`). |
 | `oneuptime_clamav` | ClamAV's malware signatures, when `COMPOSE_PROFILES=clamav` runs it. | A new download of the signatures. Uploads are refused until ClamAV answers. | Nothing to restore: ClamAV downloads them when it starts. | No. |
 | `oneuptime_sip-voice-gateway-voices` | The Piper voices placed in it for the SIP Voice Gateway, when `COMPOSE_PROFILES=sip-voice-gateway` runs it. | Those voices. The gateway speaks its calls with eSpeak-NG, which its image holds, until they are placed in it again. | Place the Piper `.onnx` files and their `.onnx.json` files in it again (see [Air-Gapped SMS and Calls](/docs/self-hosted/air-gapped-sms-and-calls)). | No. |
+| `oneuptime_telemetry-wal` | The logs, metrics and traces the app accepted and has not yet written to ClickHouse, each app container's in a folder of its own. It is empty but for the time ClickHouse is away or busy. | That telemetry, though its senders were told it was received. While ClickHouse answers, nothing: the app writes what it accepts to ClickHouse within seconds. | Nothing to restore: Docker makes the volume again at the next `npm start`. A container that starts writes to ClickHouse what the containers that stopped left in it. | No. While ClickHouse does not answer: **ClickHouse** (`clickhouse`). |
 
 Two things in the `oneuptime` folder matter as much:
 
@@ -46,6 +47,8 @@ The chart keeps each datastore on a PersistentVolumeClaim, where `<release>` is 
 | `data-<release>-clickhouse-keeper-0`, `-1`, `-2` | With the Altinity operator: ClickHouse Keeper, which keeps the records of the replicated tables. | One: nothing, as the other two still agree. More than one: ClickHouse's tables can turn read-only, and new telemetry is not saved. | One: the new one catches up from the other two. More than one: once Keeper runs, run [`SYSTEM RESTORE REPLICA`](https://clickhouse.com/docs/sql-reference/statements/system#restore-replica) on each table that is read-only. | **OneUptime Health > ClickHouse** shows the read-only replicas and the Keeper connection (Enterprise Edition). |
 
 The keys are not on a volume: the chart keeps them in the `<release>-secrets` Secret, unless you set them in your values. `helm uninstall` leaves that Secret and the volumes in place, and deleting the namespace deletes both. Keep a copy of the keys outside the cluster: see [Keep your keys](/docs/installation/kubernetes#keep-your-keys).
+
+The telemetry the app's and the ingest's pods accepted and have not yet written to ClickHouse is on no volume either: a Deployment's pods keep no disk. As a pod stops while ClickHouse is away, it hands those rows to another pod of its Deployment, which keeps them in its own log and writes them to ClickHouse once it can. A pod that stops with no other running, or that is stopped before it is done, loses them.
 
 ## How much a backup can lose
 

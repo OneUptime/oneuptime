@@ -35,6 +35,7 @@ use crate::inventory::snapshot_throttle::with_jitter;
 use crate::inventory::xcp_ng;
 use crate::metric_catalog::{index_metric_name_service_name_map, MetricTypeEntry};
 use crate::otlp_codec::{AnyValue, KeyValue};
+use crate::retention_edition::RetentionOverrides;
 use crate::ttl_cache::TtlCache;
 use async_trait::async_trait;
 use axum::http::HeaderMap;
@@ -249,6 +250,10 @@ fn retention_pillar_default_days(config: Option<&Value>, pillar: TelemetryPillar
 /// 7. `HARDCODED_DEFAULT_TELEMETRY_RETENTION_IN_DAYS` (15)
 ///
 /// Finally clamped to `max_retention_days` when positive.
+///
+/// The resource's and the project's overrides (1 to 5) count only while the Enterprise feature
+/// `telemetry-retention` is active ([`crate::retention_edition`], Node's
+/// `applyRetentionOverrideEdition`): without it every row gets the project's default.
 pub fn resolve_telemetry_retention_days(
     pillar: TelemetryPillar,
     bucket_key: Option<&str>,
@@ -258,6 +263,16 @@ pub fn resolve_telemetry_retention_days(
     project_retention_days: Option<i64>,
     max_retention_days: Option<i64>,
 ) -> i64 {
+    let RetentionOverrides {
+        resource_config,
+        resource_days: resource_retention_days,
+        project_config,
+    } = RetentionOverrides {
+        resource_config,
+        resource_days: resource_retention_days,
+        project_config,
+    }
+    .counted();
     let candidates = [
         retention_bucket_days(resource_config, pillar, bucket_key),
         retention_pillar_default_days(resource_config, pillar),
@@ -297,12 +312,16 @@ pub fn log_severity_retention_bucket(severity_text: &str, severity_number: i32) 
     }
 }
 
-/// Maps an OTLP span status code (`0=Unset, 1=Ok, 2=Error`) to Node's `SpanStatus` bucket key.
+/// The `byStatus` key a span of OTLP status `status_code` is kept by: its code, as Node's
+/// `SpanStatus` enum is a number (`Unset` 0, `Ok` 1, `Error` 2) and the retention form saves it
+/// so (`{"traces": {"byStatus": {"2": 60}}}`), and Node's ingest looked it up by the span's
+/// `statusCode`. A code that is none of the three is kept by no bucket.
 pub fn span_status_retention_bucket(status_code: i32) -> &'static str {
     match status_code {
-        1 => "Ok",
-        2 => "Error",
-        _ => "Unset",
+        0 => "0",
+        1 => "1",
+        2 => "2",
+        _ => "",
     }
 }
 
@@ -2681,6 +2700,28 @@ impl TelemetryServiceResolver {
             .set(&memo_key, cached.clone(), CONTAINER_NAME_MEMO_TTL)
             .await;
         non_empty(normalize_container_name(&cached))
+    }
+
+    /// The project's service named `service_name` for a source that names nothing else (the
+    /// syslog a probe forwards), as Node's `telemetryServiceFromName` files one: found or
+    /// created ([`Self::resolve_service`], its name cut to what a service's name holds), and
+    /// seen - its `lastSeenAt` moved on - at most once a fence's window.
+    pub async fn resolve_named_service(
+        &self,
+        project_id: &str,
+        service_name: &str,
+    ) -> Result<ServiceResolution, ServiceResolutionError> {
+        let name = truncate_utf16(service_name, SERVICE_NAME_MAX_LENGTH);
+        let resolution = self.resolve_service(project_id, &name).await?;
+        if self
+            .claim_maintenance_fence("service", &resolution.service_id, None)
+            .await
+        {
+            self.store
+                .touch_service_maintenance(project_id, &resolution.service_id, &[])
+                .await;
+        }
+        Ok(resolution)
     }
 
     /// The project's service named `service_name`, as Node's `findOrCreateTelemetryService`

@@ -9,6 +9,8 @@
 //! - a budget raises an alert on the cloud's Alerts page that its on-call policies page, once a
 //!   month, says what it has spent, and resolves its alerts when the month is over; a budget with
 //!   nothing priced stays unchecked;
+//! - a project's budget alert gets the labels and owners of the rules on its project or domain,
+//!   and its feed says which rules added them;
 //! - a cloud that stopped reporting is not read;
 //! - the worker runs the job itself.
 //!
@@ -747,5 +749,204 @@ async fn the_worker_runs_the_job_itself() -> TestResult {
     let (read_at, snapshot) = cloud_state(&pool, cloud).await?;
     assert!(read_at.is_some());
     assert!(snapshot["readAt"].is_string());
+    Ok(())
+}
+
+/// One row of `table` of `cloud`'s project, by `sql` of `$1` the row, `$2` the project, `$3` its
+/// name; its id.
+async fn seed_named(pool: &PgPool, cloud: Cloud, sql: &str, name: &str) -> TestResult<Uuid> {
+    let id = Uuid::new_v4();
+    sqlx::query(sqlx::AssertSqlSafe(sql.to_string()))
+        .bind(id)
+        .bind(cloud.project_id)
+        .bind(name)
+        .execute(pool)
+        .await?;
+    Ok(id)
+}
+
+/// An enabled owner or label rule of `cloud`'s project on a Keystone project or domain, made
+/// `minutes_ago`, adding `added` to what reaches it.
+async fn seed_scoped_rule(
+    pool: &PgPool,
+    cloud: Cloud,
+    (kind, name, minutes_ago): (&str, &str, i32),
+    (project, domain): (Option<&str>, Option<&str>),
+    added: &[(&str, Uuid)],
+) -> TestResult {
+    let rule = Uuid::new_v4();
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO "OpenStackCloud{kind}Rule" ("_id", "version", "projectId", "name",
+               "isEnabled", "openStackProjectId", "openStackDomainId", "createdAt")
+           VALUES ($1, 1, $2, $3, TRUE, $4, $5, NOW() - make_interval(mins => $6))"#
+    )))
+    .bind(rule)
+    .bind(cloud.project_id)
+    .bind(name)
+    .bind(project)
+    .bind(domain)
+    .bind(minutes_ago)
+    .execute(pool)
+    .await?;
+    for (column, id) in added {
+        let (join, rule_column) = match (kind, *column) {
+            ("Label", _) => (
+                "OpenStackCloudLabelRuleLabelToAdd",
+                "openStackCloudLabelRuleId",
+            ),
+            (_, "userId") => (
+                "OpenStackCloudOwnerRuleOwnerUser",
+                "openStackCloudOwnerRuleId",
+            ),
+            _ => (
+                "OpenStackCloudOwnerRuleOwnerTeam",
+                "openStackCloudOwnerRuleId",
+            ),
+        };
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"INSERT INTO "{join}" ("{rule_column}", "{column}") VALUES ($1, $2)"#
+        )))
+        .bind(rule)
+        .bind(id)
+        .execute(pool)
+        .await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_projects_budget_alert_reaches_whoever_the_rules_on_its_project_or_domain_name(
+) -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let deps = deps_for(&pool).await?;
+    let start = Utc
+        .with_ymd_and_hms(2026, 11, 30, 23, 0, 0)
+        .single()
+        .ok_or("a time")?;
+    let cloud = seed_cloud(
+        &pool,
+        "east",
+        "connected",
+        json!({ "vcpuHour": 0.1, "memoryGbHour": 0.01, "volumeGbHour": 0.001, "floatingIpHour": 0.01 }),
+    )
+    .await?;
+    seed_inventory(&pool, cloud, start).await?;
+    let web = seed_budget(&pool, cloud, "Web", Some("p1"), 0.1).await?;
+    // Ana, a member of the project, and the Shop label; web (p1) is of domain d1.
+    let team = seed_named(
+        &pool,
+        cloud,
+        r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug")
+           VALUES ($1, 1, $2, $3, 'team-' || $1::text)"#,
+        "Engineering",
+    )
+    .await?;
+    let ana = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "version", "email", "name", "slug", "isEmailVerified")
+           VALUES ($1, 1, 'ana@acme.test', 'Ana', 'user-' || $1::text, TRUE)"#,
+    )
+    .bind(ana)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" ("_id", "version", "projectId", "teamId", "userId", "hasAcceptedInvitation")
+           VALUES ($1, 1, $2, $3, $4, TRUE)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(cloud.project_id)
+    .bind(team)
+    .bind(ana)
+    .execute(&pool)
+    .await?;
+    let shop = seed_named(
+        &pool,
+        cloud,
+        r#"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color")
+           VALUES ($1, 1, $2, $3, 'label-' || $1::text, '#6366f1')"#,
+        "Shop",
+    )
+    .await?;
+    seed_scoped_rule(
+        &pool,
+        cloud,
+        ("Label", "Web labels", 3),
+        (Some("p1"), None),
+        &[("labelId", shop)],
+    )
+    .await?;
+    seed_scoped_rule(
+        &pool,
+        cloud,
+        ("Owner", "Engineering owners", 2),
+        (None, Some("d1")),
+        &[("userId", ana)],
+    )
+    .await?;
+    // A rule on batch (p2) reaches nothing of web's budget.
+    seed_scoped_rule(
+        &pool,
+        cloud,
+        ("Owner", "Batch owners", 1),
+        (Some("p2"), None),
+        &[("teamId", team)],
+    )
+    .await?;
+
+    run_at(&deps, start).await?;
+    run_at(&deps, start + Duration::minutes(15)).await?;
+
+    let alerts: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "Alert" WHERE "projectId" = $1 AND "seriesFingerprint" LIKE $2
+           ORDER BY "seriesFingerprint""#,
+    )
+    .bind(cloud.project_id)
+    .bind(format!("openstack-budget:{web}:%"))
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(alerts.len(), 2);
+    for alert in alerts {
+        let labels: Vec<Uuid> =
+            sqlx::query_scalar(r#"SELECT "labelId" FROM "AlertLabel" WHERE "alertId" = $1"#)
+                .bind(alert)
+                .fetch_all(&pool)
+                .await?;
+        assert_eq!(labels, [shop]);
+        let owners: Vec<(Uuid, bool)> = sqlx::query_as(
+            r#"SELECT "userId", "isOwnerNotified" FROM "AlertOwnerUser"
+               WHERE "alertId" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(alert)
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(owners, [(ana, false)], "Ana owns it, and is told");
+        let teams: i64 =
+            sqlx::query_scalar(r#"SELECT COUNT(*) FROM "AlertOwnerTeam" WHERE "alertId" = $1"#)
+                .bind(alert)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(teams, 0, "nothing of batch's rule");
+        let said: Vec<(String, String)> = sqlx::query_as(
+            r#"SELECT "alertFeedEventType", "feedInfoInMarkdown" FROM "AlertFeed"
+               WHERE "alertId" = $1 AND "alertFeedEventType" IN ('LabelRuleExecuted', 'OwnerRuleExecuted')
+               ORDER BY "alertFeedEventType""#,
+        )
+        .bind(alert)
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(
+            said,
+            [
+                (
+                    "LabelRuleExecuted".to_string(),
+                    "🏷️ **OpenStack Label Rule executed:** **Web labels**\n\nAdded the following label to the alert:\n- Shop".to_string(),
+                ),
+                (
+                    "OwnerRuleExecuted".to_string(),
+                    "🛡️ **OpenStack Owner Rule executed:** **Engineering owners**\n\nAssigned the following owner to the alert:\n- 👤 Ana\n\nWhich of this is each rule's own:\n- Engineering owners: p1".to_string(),
+                ),
+            ]
+        );
+    }
     Ok(())
 }

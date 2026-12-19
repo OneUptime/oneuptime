@@ -1,6 +1,7 @@
 //! Real Slack & Microsoft Teams Bot Framework inbound handlers (`#14450` Findings 2 & 7):
-//! - `/api/slack/events`: URL verification, App Home publish, uninstall/token revocation,
-//!   pin/reaction note capture, and mention/DM replies.
+//! - `/api/slack/events`: URL verification, App Home publish, uninstall and token revocation
+//!   (the installation's connections marked Not working), pin/reaction note capture, and
+//!   mention/DM replies.
 //! - `/api/slack/actions` & `/api/slack/interactive`: record transitions (ack/resolve/ongoing/
 //!   complete), modal opens (`views.open`) and submissions (`view_submission`), playbook
 //!   approvals and project switching.
@@ -24,6 +25,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::Utc;
+use ou_db_pg::workspace_messaging::WorkspaceType;
 use ou_db_pg::PgService;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -44,8 +46,14 @@ use crate::slack::{build_slack_blocks, SlackBlockInput, SlackClient};
 use crate::teams::{build_adaptive_card_v15, MicrosoftTeamsClient};
 use crate::workspace_app_health::MicrosoftTeamsIncomingOutcome;
 use crate::workspace_app_outcomes;
+use crate::workspace_broken_state::{connections_of, mark_connections_broken, BrokenNotice};
 
 const SLACK_SUBCOMMANDS: &[&str] = &["incident", "maintenance", "oncall", "page", "ask", "help"];
+
+/// What a question asked in Slack or Microsoft Teams is answered with on a server that does
+/// not answer it with OneUptime AI yet (#15091): said outright, never a summary of the
+/// person's records in its place.
+pub const CHAT_AI_NOT_AVAILABLE: &str = "OneUptime AI does not answer questions in chat on this OneUptime server yet. Ask OneUptime AI in the OneUptime Dashboard instead.";
 
 /// What `/oneuptime page` is answered with after the policy it names: paging from Slack is not
 /// done here.
@@ -622,6 +630,82 @@ fn home_view(text: &str, project_id: Option<Uuid>) -> Value {
     json!({ "type": "home", "blocks": blocks })
 }
 
+/// The OneUptime app was uninstalled from a workspace, or its bot's token revoked
+/// (`app_uninstalled`, `tokens_revoked`): every project connected through that installation is
+/// marked as not working at once, and its owners and admins are told (`WorkspaceBrokenState`,
+/// #12939) - before an incident's post finds out. The connections, their rules and the people's
+/// own Slack accounts are kept, for connecting again. A person's own token revoked
+/// (`tokens.oauth` alone) is theirs, not the project's: nothing is marked. Slack has its 200
+/// first: the connections are marked once it is answered.
+fn mark_installation_broken(
+    state: &NotificationRouterState,
+    payload: &Value,
+    event: &Value,
+    event_type: &str,
+) {
+    let revokes_bot_token = event
+        .pointer("/tokens/bot")
+        .and_then(Value::as_array)
+        .is_some_and(|bot| !bot.is_empty());
+    if event_type == "tokens_revoked" && !revokes_bot_token {
+        return;
+    }
+    // The installation it is about: an organization's own, or the workspace's - a workspace's
+    // installation removed leaves its organization's working.
+    let workspace = payload
+        .as_object()
+        .map(workspace_app_outcomes::slack_request_workspace)
+        .unwrap_or_default();
+    let installation_id = match workspace.enterprise_id {
+        Some(enterprise_id) if workspace.is_enterprise_install => enterprise_id,
+        _ => payload
+            .get("team_id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+    };
+    if installation_id.is_empty() {
+        return;
+    }
+    let Some(store) = state.data_store.as_deref() else {
+        return;
+    };
+    let (Some(pool), Some(service)) = (store.pg_pool().cloned(), store.pg_service().cloned())
+    else {
+        return;
+    };
+    let notice = BrokenNotice {
+        mail: state
+            .broken_notice
+            .mail
+            .clone()
+            .or_else(|| state.mail_service.clone()),
+        dashboard_url: state.broken_notice.dashboard_url.clone(),
+    };
+    let reason = event_type.to_owned();
+    tokio::spawn(async move {
+        match connections_of(&pool, WorkspaceType::Slack, &installation_id).await {
+            Ok(connections) => {
+                mark_connections_broken(
+                    &pool,
+                    &service,
+                    &notice,
+                    WorkspaceType::Slack,
+                    &connections,
+                    &reason,
+                )
+                .await;
+            }
+            Err(error) => tracing::error!(
+                %installation_id,
+                event = %reason,
+                %error,
+                "Could not mark the Slack connections of an installation as not working."
+            ),
+        }
+    });
+}
+
 /// `POST /api/slack/events`
 pub(crate) async fn handle_slack_events(
     State(state): State<Arc<NotificationRouterState>>,
@@ -653,50 +737,7 @@ pub(crate) async fn handle_slack_events(
 
     match event_type {
         "app_uninstalled" | "tokens_revoked" => {
-            if let Some(tid) = team_id.filter(|s| !s.trim().is_empty()) {
-                let now = Utc::now();
-                let pids: Vec<Uuid> = sqlx::query_scalar(
-                    r#"
-                    SELECT "projectId"
-                    FROM "WorkspaceProjectAuthToken"
-                    WHERE "workspaceType" = 'Slack'
-                      AND "workspaceProjectId" = $1
-                      AND "deletedAt" IS NULL
-                    "#,
-                )
-                .bind(tid)
-                .fetch_all(pool)
-                .await
-                .unwrap_or_default();
-                let _ = sqlx::query(
-                    r#"
-                    UPDATE "WorkspaceProjectAuthToken"
-                    SET "deletedAt" = $2, "updatedAt" = $2
-                    WHERE "workspaceType" = 'Slack'
-                      AND "workspaceProjectId" = $1
-                      AND "deletedAt" IS NULL
-                    "#,
-                )
-                .bind(tid)
-                .bind(now)
-                .execute(pool)
-                .await;
-                if !pids.is_empty() {
-                    let _ = sqlx::query(
-                        r#"
-                        UPDATE "WorkspaceUserAuthToken"
-                        SET "deletedAt" = $2, "updatedAt" = $2
-                        WHERE "workspaceType" = 'Slack'
-                          AND "projectId" = ANY($1)
-                          AND "deletedAt" IS NULL
-                        "#,
-                    )
-                    .bind(&pids)
-                    .bind(now)
-                    .execute(pool)
-                    .await;
-                }
-            }
+            mark_installation_broken(&state, &parsed, event, event_type);
         }
         "app_home_opened" => {
             if let Some(slack_user) = event.get("user").and_then(Value::as_str) {
@@ -807,15 +848,12 @@ pub(crate) async fn handle_slack_events(
                     )
                     .await
                     {
-                        Ok(member) => {
-                            let summary = summarize_for_member(service, &member).await;
-                            (
-                                    bot_token_of(&state, member.project_id, "Slack").await,
-                                    format!(
-                                        "{summary}\nUse `/oneuptime help` for commands (`incident`, `maintenance`, `oncall`, `page`, `ask`)."
-                                    ),
-                                )
-                        }
+                        Ok(member) => (
+                            bot_token_of(&state, member.project_id, "Slack").await,
+                            format!(
+                                "{CHAT_AI_NOT_AVAILABLE}\nUse `/oneuptime help` for commands (`incident`, `maintenance`, `oncall`, `page`)."
+                            ),
+                        ),
                         Err(refusal) => (
                             slack_bot_token_for_team(pool, &state, workspace.id()).await,
                             refusal.text(workspace),
@@ -1366,7 +1404,7 @@ pub(crate) async fn handle_slack_command(
                 }
             }
         }
-        "ask" => summarize_for_member(service, &member).await,
+        "ask" => CHAT_AI_NOT_AVAILABLE.to_owned(),
         other => match suggest_subcommand(other) {
             Some(suggestion) => format!(
                 "Unknown command `{other}`. Did you mean `{command} {suggestion}`?\n\n{help_text}"
@@ -1972,7 +2010,7 @@ pub(crate) async fn handle_microsoft_bot_messages(
                     )
                     .await
                     {
-                        Ok(member) => summarize_for_member(service, &member).await,
+                        Ok(_) => CHAT_AI_NOT_AVAILABLE.to_owned(),
                         Err(refusal) => refusal.text(workspace),
                     };
                     let _ = teams

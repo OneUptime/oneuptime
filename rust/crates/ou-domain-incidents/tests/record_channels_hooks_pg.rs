@@ -9,6 +9,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use async_trait::async_trait;
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{Method, Uri};
@@ -21,9 +22,14 @@ use ou_db_pg::workspace_messaging::{WorkspaceMessaging, WorkspaceMessagingRelay}
 use ou_db_pg::SqlxPgExecutor;
 use ou_db_pg::{CreateBy, DeleteBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig};
 use ou_domain_core::monitor_status_hooks::register_monitor_status_hooks;
+use ou_domain_incidents::call_transcripts::providers::TranscriptProviders;
+use ou_domain_incidents::call_transcripts::{
+    CallTranscriptParts, CallTranscripts, CallTranscriptsRelay, ConnectionToken, ConnectionTokens,
+    TokenError,
+};
 use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
 use ou_domain_incidents::live_notifications::LiveNotificationDispatcher;
-use ou_domain_incidents::state::NotificationDispatcher;
+use ou_domain_incidents::state::{NotificationDispatcher, ReferenceAiDraftProvider};
 use ou_domain_incidents::twilio::InMemoryTwilioAccounts;
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_model_hooks::resource_rules::testing::{ruled, rules_for_every_new, took};
@@ -32,6 +38,11 @@ use ou_model_hooks::{
 };
 use ou_notifications::slack::SlackClient;
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
+use ou_notifications::video_calls::{
+    VideoCallCreateHooks, VideoCallProviderEndpoints, ALERT_VIDEO_CALL_TABLE,
+    INCIDENT_VIDEO_CALL_TABLE,
+};
+use ou_notifications::workspace_bot_posts::WorkspaceBotPosts;
 use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
 use ou_notifications::workspace_user_groups::TeamsAppCredentials;
 use ou_workers::consumers::record_created_follow_up::{
@@ -129,6 +140,11 @@ async fn answer(State(shared): State<Shared>, method: Method, uri: Uri, body: By
             ok(json!({ "ok": true, "channel": body["channel"], "ts": format!("{next}.1") }))
         }
         ("POST", slack) if slack.starts_with("/api/") => ok(json!({ "ok": true })),
+        ("POST", meeting)
+            if meeting.starts_with("/zoom/users/") && meeting.ends_with("/meetings") =>
+        {
+            ok(json!({ "id": 812, "join_url": "https://zoom.us/j/812" }))
+        }
         ("POST", token) if token.ends_with("/oauth2/v2.0/token") => {
             ok(json!({ "access_token": "fresh", "expires_in": 3599 }))
         }
@@ -149,6 +165,16 @@ async fn answer(State(shared): State<Shared>, method: Method, uri: Uri, body: By
 }
 
 // ------------------------------------------------------------- the project
+
+/// The video call sign-ins: none here, as no transcript is asked for.
+struct NoSignIns;
+
+#[async_trait]
+impl ConnectionTokens for NoSignIns {
+    async fn token(&self, _connection_id: Uuid) -> Result<ConnectionToken, TokenError> {
+        Err(TokenError::Refused("No sign-ins here.".to_string()))
+    }
+}
 
 struct World {
     _database: ou_testkit::TestPgDatabase,
@@ -199,11 +225,27 @@ impl World {
                 .with_workspace_messaging(relay.clone())
                 .with_dashboard_url(DashboardUrl::new(true, "ou.test")),
         )?;
+        // A deleted call takes back through these what was posted of its transcript.
+        let transcripts = CallTranscriptsRelay::default();
         let deps = IncidentsHookDeps::new(false)
             .with_postgres(pool.clone())
             .with_workspace_messaging(relay.clone())
-            .with_dashboard_url(DashboardUrl::new(true, "ou.test"));
+            .with_dashboard_url(DashboardUrl::new(true, "ou.test"))
+            .with_call_transcripts(transcripts.clone());
         register_model_hooks(&mut hooks, &deps)?;
+        // The calls' own hooks start their meetings at the fake Zoom, as the app registers them
+        // (`ou_notifications::model_hooks`), after these.
+        let endpoints = VideoCallProviderEndpoints {
+            zoom_api_base_url: format!("{base}/zoom"),
+            ..VideoCallProviderEndpoints::default()
+        };
+        for (table, is_incident) in [
+            (INCIDENT_VIDEO_CALL_TABLE, true),
+            (ALERT_VIDEO_CALL_TABLE, false),
+        ] {
+            let calls = VideoCallCreateHooks::with_endpoints(endpoints.clone(), is_incident);
+            hooks.register_additional(table, Arc::new(calls))?;
+        }
         if monitor_status_hooks {
             register_monitor_status_hooks(
                 &mut hooks,
@@ -243,6 +285,20 @@ impl World {
                 })
                 .with_topic_settle_time(Duration::ZERO);
         relay.fill(Arc::new(engine) as Arc<dyn WorkspaceMessaging>);
+        let posts = WorkspaceBotPosts::new(pool.clone(), Arc::clone(&service))
+            .with_slack_client(SlackClient::new(format!("{base}/api"), false));
+        let parts = CallTranscriptParts {
+            ai: Arc::new(ReferenceAiDraftProvider),
+            tokens: Arc::new(NoSignIns),
+            providers: TranscriptProviders::at(&base),
+            messaging: Arc::new(relay.clone()),
+            posts,
+        };
+        transcripts.fill(CallTranscripts::new(
+            pool.clone(),
+            Arc::clone(&service),
+            parts,
+        ));
 
         let project = Uuid::new_v4();
         let states = ["Identified", "Acknowledged", "Resolved"].map(|name| (name, Uuid::new_v4()));
@@ -1845,5 +1901,562 @@ async fn a_monitors_first_status_is_posted_right_after_it_is_announced_and_its_c
         .find(|said| said.contains("Offline"))
         .ok_or("the change was not posted")?;
     assert!(offline.contains("changed Monitor"), "{offline}");
+    Ok(())
+}
+
+// ------------------------------------------------------------ video calls (#14887)
+
+impl World {
+    /// An incident whose Slack and Microsoft Teams channels are open, its Created card posted in
+    /// them, with Bob, who connected his Slack account: the incident's id, and Bob's.
+    async fn incident_in_its_channels(&self) -> TestResult<(String, Uuid)> {
+        self.connect("Slack").await?;
+        self.connect("MicrosoftTeams").await?;
+        self.rule("Slack", json!({ "shouldCreateNewChannel": true }))
+            .await?;
+        self.rule(
+            "MicrosoftTeams",
+            json!({ "shouldCreateNewChannel": true, "existingTeam": TEAM, "teamToCreateChannelIn": TEAM }),
+        )
+        .await?;
+        let bob = self.person("bob", "U_BOB").await?;
+        let incident = self
+            .create(
+                "Incident",
+                json!({ "projectId": self.project, "title": "Checkout down", "incidentSeverityId": self.severity }),
+                json!({}),
+            )
+            .await?;
+        self.run_follow_up(&incident).await?;
+        self.sent_soon("chat.postMessage", 1).await;
+        self.sent_soon("/activities", 1).await;
+        Ok((incident, bob))
+    }
+
+    /// The call's provider, link, title and the meeting its provider knows it by.
+    async fn call_row(&self, table: &str, id: &str) -> TestResult<[Option<String>; 4]> {
+        let (provider, join_url, title, meeting): (
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        ) = sqlx::query_as(AssertSqlSafe(format!(
+            r#"SELECT "provider", "joinUrl", "title", "externalMeetingId" FROM "{table}"
+               WHERE "_id" = $1::uuid"#
+        )))
+        .bind(id)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok([provider, join_url, title, meeting])
+    }
+
+    /// Who the feed's entries of `event_type` name as their author, oldest first.
+    async fn authors(
+        &self,
+        (feed, column, type_column): (&str, &str, &str),
+        record: &str,
+        event_type: &str,
+    ) -> TestResult<Vec<Option<Uuid>>> {
+        Ok(sqlx::query_scalar(AssertSqlSafe(format!(
+            r#"SELECT "userId" FROM "{feed}"
+               WHERE "{column}" = $1::uuid AND "{type_column}" = $2 ORDER BY "createdAt", "_id""#
+        )))
+        .bind(record)
+        .bind(event_type)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// What the call's entries say beside, folded away.
+    async fn more_information(&self, record: &str) -> TestResult<Vec<Option<String>>> {
+        Ok(sqlx::query_scalar(
+            r#"SELECT "moreInformationInMarkdown" FROM "IncidentFeed"
+               WHERE "incidentId" = $1::uuid AND "incidentFeedEventType" = 'VideoCallStarted'
+               ORDER BY "createdAt", "_id""#,
+        )
+        .bind(record)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// The incident's page.
+    fn incident_link(&self, incident: &str) -> String {
+        format!(
+            "https://ou.test/dashboard/{}/incidents/{incident}",
+            self.project
+        )
+    }
+
+    /// The messages posted with a Join call button opening `link`, in Slack and in Microsoft
+    /// Teams, once there is one in each, which is done in the background.
+    async fn posted_with_join_button(&self, link: &str) -> (Vec<Value>, Vec<Value>) {
+        for _ in 0..200 {
+            let (slack, teams) = self.posts_with_join_button(link);
+            if !slack.is_empty() && !teams.is_empty() {
+                return (slack, teams);
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        self.posts_with_join_button(link)
+    }
+
+    /// The first Slack message `matches`, once there is one, which is posted in the background.
+    async fn slack_post_soon(&self, matches: impl Fn(&Value) -> bool) -> Option<Value> {
+        for _ in 0..200 {
+            let found = self.sent("chat.postMessage").into_iter().find(&matches);
+            if found.is_some() {
+                return found;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        None
+    }
+
+    fn posts_with_join_button(&self, link: &str) -> (Vec<Value>, Vec<Value>) {
+        let has_button = |body: &Value| body.to_string().contains(link);
+        let slack: Vec<Value> = self
+            .sent("chat.postMessage")
+            .into_iter()
+            .filter(|post| {
+                post["blocks"].as_array().is_some_and(|blocks| {
+                    blocks.iter().any(|block| {
+                        block["type"] == "actions"
+                            && block["elements"].as_array().is_some_and(|buttons| {
+                                buttons.iter().any(|button| {
+                                    button["url"] == link && button["action_id"] == "JoinVideoCall"
+                                })
+                            })
+                    })
+                })
+            })
+            .collect();
+        let teams: Vec<Value> = self
+            .sent("/activities")
+            .into_iter()
+            .filter(|activity| {
+                has_button(activity) && activity.to_string().contains("Action.OpenUrl")
+            })
+            .collect();
+        (slack, teams)
+    }
+}
+
+#[tokio::test]
+async fn a_link_a_person_adds_to_an_incident_is_told_in_its_channels_with_its_join_button(
+) -> TestResult {
+    let Some(world) = World::new().await? else {
+        return Ok(());
+    };
+    let (incident, bob) = world.incident_in_its_channels().await?;
+
+    // Bob pastes a link of his own: whatever its host, it is the link he gave.
+    let call = world
+        .create_as(
+            "IncidentVideoCall",
+            json!({
+                "projectId": world.project, "incidentId": incident,
+                "joinUrl": " https://us02web.zoom.us/j/555 ", "title": " War \n room ",
+            }),
+            bob,
+        )
+        .await?;
+    assert_eq!(
+        world.call_row("IncidentVideoCall", &call).await?,
+        [
+            Some("CustomLink".to_string()),
+            Some("https://us02web.zoom.us/j/555".to_string()),
+            Some("War room".to_string()),
+            None,
+        ]
+    );
+
+    // The incident's feed says it, by Bob, in green, with the link to join it.
+    let link = world.incident_link(&incident);
+    assert_eq!(
+        world
+            .entries(INCIDENT_FEED, &incident, "VideoCallStarted")
+            .await?,
+        vec![(
+            format!("📞 added a **War room** video call to [Incident #1]({link}).\n\n**[Join the call](https://us02web.zoom.us/j/555)**"),
+            "#22c55e".to_string(),
+        )]
+    );
+    assert_eq!(
+        world
+            .authors(INCIDENT_FEED, &incident, "VideoCallStarted")
+            .await?,
+        vec![Some(bob)]
+    );
+    assert_eq!(world.more_information(&incident).await?, vec![None]);
+
+    // And so does each of its channels, opening with Bob, with the Join call button under it.
+    let (slack, teams) = world
+        .posted_with_join_button("https://us02web.zoom.us/j/555")
+        .await;
+    assert_eq!(slack.len(), 1, "{:?}", world.sent("chat.postMessage"));
+    assert_eq!(slack[0]["channel"], "C1");
+    let said = words(&slack[0]);
+    assert!(said.contains("U_BOB") || said.contains("bob"), "{said}");
+    assert!(said.contains("added a *War room* video call"), "{said}");
+    let button = &slack[0]["blocks"]
+        .as_array()
+        .and_then(|blocks| blocks.iter().find(|block| block["type"] == "actions"))
+        .ok_or("no button")?["elements"][0];
+    assert_eq!(button["text"]["text"], "📞 Join call");
+    assert_eq!(teams.len(), 1, "{:?}", world.sent("/activities"));
+    assert!(
+        teams[0].to_string().contains("📞 Join call"),
+        "{}",
+        teams[0]
+    );
+
+    // A link that is not https is refused, and so is a provider's meeting named without the
+    // connection that starts it.
+    for (call, refusal) in [
+        (
+            json!({ "joinUrl": "http://meet.jit.si/war-room" }),
+            "Join link must be an https link.",
+        ),
+        (
+            json!({ "joinUrl": "https://zoom.us/j/1", "provider": "Zoom" }),
+            "pick one of the project's video call connections",
+        ),
+    ] {
+        let mut row = call;
+        row["projectId"] = json!(world.project);
+        row["incidentId"] = json!(incident);
+        let refused = world.create_as("IncidentVideoCall", row, bob).await;
+        let error = refused
+            .err()
+            .map(|error| error.to_string())
+            .unwrap_or_default();
+        assert!(error.contains(refusal), "{error}");
+    }
+    assert_eq!(
+        world
+            .entries(INCIDENT_FEED, &incident, "VideoCallStarted")
+            .await?
+            .len(),
+        1
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_rules_call_is_told_as_the_rules_and_a_huddle_is_its_slack_channels() -> TestResult {
+    let Some(world) = World::new().await? else {
+        return Ok(());
+    };
+    let (incident, bob) = world.incident_in_its_channels().await?;
+    world
+        .execute(format!(
+            r#"UPDATE "WorkspaceProjectAuthToken" SET "miscData" = "miscData" || '{{"teamId": "TACME"}}'
+               WHERE "projectId" = '{}' AND "workspaceType" = 'Slack'"#,
+            world.project
+        ))
+        .await?;
+    let rule: Uuid = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "WorkspaceNotificationRule"
+           WHERE "projectId" = $1 AND "workspaceType" = 'Slack'"#,
+    )
+    .bind(world.project)
+    .fetch_one(&world.pool)
+    .await?;
+    let bridge = world
+        .create(
+            "VideoCallConnection",
+            json!({
+                "projectId": world.project, "name": "Incident bridge", "provider": "CustomLink",
+                "authMethod": "AppCredentials", "config": { "joinUrl": "https://bridge.acme.test/war" },
+                "secrets": "{}",
+            }),
+            json!({}),
+        )
+        .await?;
+
+    // The rule's call, OneUptime's own write: the standing link of the project's bridge.
+    let call = world
+        .create(
+            "IncidentVideoCall",
+            json!({
+                "projectId": world.project, "incidentId": incident,
+                "videoCallConnectionId": bridge, "workspaceNotificationRuleId": rule,
+            }),
+            json!({}),
+        )
+        .await?;
+    assert_eq!(
+        world.call_row("IncidentVideoCall", &call).await?[..2],
+        [
+            Some("CustomLink".to_string()),
+            Some("https://bridge.acme.test/war".to_string()),
+        ]
+    );
+    let link = world.incident_link(&incident);
+    let said = world
+        .entries(INCIDENT_FEED, &incident, "VideoCallStarted")
+        .await?;
+    assert_eq!(
+        said[0].0,
+        format!("📞 A **Incident bridge** video call was added to [Incident #1]({link}).\n\n**[Join the call](https://bridge.acme.test/war)**")
+    );
+    assert_eq!(
+        world.more_information(&incident).await?,
+        vec![Some(
+            "Started by the **War room** workspace notification rule.".to_string()
+        )]
+    );
+    assert_eq!(
+        world
+            .authors(INCIDENT_FEED, &incident, "VideoCallStarted")
+            .await?,
+        vec![None]
+    );
+    let (slack, _) = world
+        .posted_with_join_button("https://bridge.acme.test/war")
+        .await;
+    assert_eq!(slack.len(), 1, "{:?}", world.sent("chat.postMessage"));
+    let said = words(&slack[0]);
+    assert!(
+        said.contains("A *Incident bridge* video call was added"),
+        "{said}"
+    );
+    assert!(!said.contains("U_BOB"), "{said}");
+
+    // Bob opens the huddle: the one of the incident's own Slack channel, whatever link he sends.
+    let huddle = world
+        .create_as(
+            "IncidentVideoCall",
+            json!({
+                "projectId": world.project, "incidentId": incident, "provider": "SlackHuddle",
+                "joinUrl": "https://evil.example/huddle",
+            }),
+            bob,
+        )
+        .await?;
+    let huddle_link = "https://app.slack.com/huddle/TACME/C1";
+    assert_eq!(
+        world.call_row("IncidentVideoCall", &huddle).await?,
+        [
+            Some("SlackHuddle".to_string()),
+            Some(huddle_link.to_string()),
+            Some("Slack huddle".to_string()),
+            Some("C1".to_string()),
+        ]
+    );
+    let said = world
+        .entries(INCIDENT_FEED, &incident, "VideoCallStarted")
+        .await?;
+    assert_eq!(said.len(), 2);
+    assert_eq!(
+        said[1].0,
+        format!("🎧 opened the **Slack huddle** of [Incident #1]({link})'s Slack channel. Opening the link starts the huddle, or joins it when it is running.\n\n**[Join the huddle]({huddle_link})**")
+    );
+    let (slack, teams) = world.posted_with_join_button(huddle_link).await;
+    assert_eq!(teams.len(), 1, "{:?}", world.sent("/activities"));
+    assert_eq!(slack.len(), 1);
+    assert!(
+        slack[0].to_string().contains("🎧 Join huddle"),
+        "{}",
+        slack[0]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_recorded_zoom_meeting_says_so_and_an_alerts_call_is_told_in_the_alerts_channel(
+) -> TestResult {
+    let Some(world) = World::new().await? else {
+        return Ok(());
+    };
+    let (incident, bob) = world.incident_in_its_channels().await?;
+    world
+        .execute(format!(
+            r#"UPDATE "Project" SET "recordAndTranscribeIncidentCalls" = TRUE WHERE "_id" = '{}'"#,
+            world.project
+        ))
+        .await?;
+    let secrets = json!({
+        "accessToken": "the-token", "refreshToken": "refresh",
+        "accessTokenExpiresAt": (chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339(),
+    });
+    let zoom = world
+        .create(
+            "VideoCallConnection",
+            json!({
+                "projectId": world.project, "name": "Zoom", "provider": "Zoom",
+                "authMethod": "OAuth", "connectedAccountId": "zoom-1", "config": {},
+                "secrets": secrets.to_string(),
+            }),
+            json!({}),
+        )
+        .await?;
+
+    let call = world
+        .create_as(
+            "IncidentVideoCall",
+            json!({ "projectId": world.project, "incidentId": incident, "videoCallConnectionId": zoom }),
+            bob,
+        )
+        .await?;
+    assert_eq!(
+        world.call_row("IncidentVideoCall", &call).await?[..2],
+        [
+            Some("Zoom".to_string()),
+            Some("https://zoom.us/j/812".to_string()),
+        ]
+    );
+    let link = world.incident_link(&incident);
+    let said = world
+        .entries(INCIDENT_FEED, &incident, "VideoCallStarted")
+        .await?;
+    assert_eq!(
+        said[0].0,
+        format!("📞 started a **Zoom meeting** for [Incident #1]({link}).\n\n⏺️ Zoom records and transcribes this call. OneUptime adds its transcript to the incident once the call is over.\n\n**[Join the call](https://zoom.us/j/812)**")
+    );
+    assert_eq!(
+        world.more_information(&incident).await?,
+        vec![Some(
+            "Created with the **Zoom** video call connection.".to_string()
+        )]
+    );
+
+    // An alert's call is told in the alert's feed and channel; an alert's call is never recorded.
+    let (alert_severity, _) = world.seed_other_kinds().await?;
+    world
+        .rule_for("Alert", "Slack", json!({ "shouldCreateNewChannel": true }))
+        .await?;
+    let alert = world
+        .create(
+            "Alert",
+            json!({ "projectId": world.project, "title": "Disk full", "alertSeverityId": alert_severity }),
+            json!({}),
+        )
+        .await?;
+    world.run_follow_up(&alert).await?;
+    world
+        .create_as(
+            "AlertVideoCall",
+            json!({ "projectId": world.project, "alertId": alert, "videoCallConnectionId": zoom }),
+            bob,
+        )
+        .await?;
+    let alert_link = format!("https://ou.test/dashboard/{}/alerts/{alert}", world.project);
+    assert_eq!(
+        world.entries(ALERT_FEED, &alert, "VideoCallStarted").await?,
+        vec![(
+            format!("📞 started a **Zoom meeting** for [Alert #1]({alert_link}).\n\n**[Join the call](https://zoom.us/j/812)**"),
+            "#22c55e".to_string(),
+        )]
+    );
+    assert_eq!(
+        world
+            .authors(ALERT_FEED, &alert, "VideoCallStarted")
+            .await?,
+        vec![Some(bob)]
+    );
+    let told = world
+        .slack_post_soon(|post| {
+            post.to_string().contains("JoinVideoCall") && words(post).contains("Alert #1")
+        })
+        .await
+        .ok_or("the alert's call was not posted")?;
+    let alert_channel = world
+        .sent("chat.postMessage")
+        .iter()
+        .find(|post| words(post).contains("Disk full"))
+        .map(|post| post["channel"].clone())
+        .ok_or("the alert's Created card")?;
+    assert_eq!(told["channel"], alert_channel);
+    assert_ne!(alert_channel, "C1", "the alert has a channel of its own");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_deleted_incident_call_takes_back_what_was_read_in_its_transcript() -> TestResult {
+    let Some(world) = World::new().await? else {
+        return Ok(());
+    };
+    let (incident, bob) = world.incident_in_its_channels().await?;
+    let project = world.project;
+    // A call whose transcript OneUptime AI read: the reading is in the feed and in Slack.
+    let (call, reading, quiet) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    world
+        .execute(format!(
+            r#"INSERT INTO "IncidentFeed" ("_id", "version", "projectId", "incidentId",
+                   "incidentFeedEventType", "feedInfoInMarkdown", "displayColor", "postedAt")
+               VALUES ('{reading}', 1, '{project}', '{incident}', 'VideoCallSummary',
+                       'What OneUptime AI read', '#6366f1', now())"#
+        ))
+        .await?;
+    let posts = json!({ "posts": [{
+        "feedId": reading.to_string(), "postedAt": "2026-12-19T08:00:00.000Z",
+        "messages": [{ "workspaceType": "Slack", "channelId": "C1", "messageId": "77.1" }],
+    }] });
+    for (id, transcript) in [(call, true), (quiet, false)] {
+        let transcript = if transcript {
+            format!(
+                r#"'00:00:05	Priya	The pool is full.', now(), '{{"version":1,"summary":"Pool"}}', 'Ready', '{posts}'"#
+            )
+        } else {
+            "NULL, NULL, NULL, NULL, NULL".to_string()
+        };
+        world
+            .execute(format!(
+                r#"INSERT INTO "IncidentVideoCall" ("_id", "version", "projectId", "incidentId",
+                       "provider", "joinUrl", "transcript", "transcriptAddedAt", "callSummary",
+                       "callSummaryStatus", "callSummaryPosts")
+                   VALUES ('{id}', 1, '{project}', '{incident}', 'Zoom', 'https://zoom.us/j/9',
+                           {transcript})"#
+            ))
+            .await?;
+    }
+
+    // Bob deletes it, as the Dashboard does.
+    world
+        .delete_as("IncidentVideoCall", &call.to_string(), bob)
+        .await?;
+
+    let left: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "IncidentFeed" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(reading)
+    .fetch_one(&world.pool)
+    .await?;
+    assert_eq!(left, 0, "the reading's entry is deleted");
+    let deleted = world.sent_soon("chat.delete", 1).await;
+    assert_eq!(deleted.len(), 1, "{deleted:?}");
+    assert_eq!(deleted[0]["channel"], "C1");
+    assert_eq!(deleted[0]["ts"], "77.1");
+    let removed = world
+        .entries(INCIDENT_FEED, &incident, "VideoCallTranscriptRemoved")
+        .await?;
+    assert_eq!(
+        removed,
+        vec![(
+            "🗑️ removed the **Zoom meeting**, with its transcript and what OneUptime AI read in it."
+                .to_string(),
+            "#6b7280".to_string(),
+        )]
+    );
+    assert_eq!(
+        world
+            .authors(INCIDENT_FEED, &incident, "VideoCallTranscriptRemoved")
+            .await?,
+        vec![Some(bob)]
+    );
+
+    // A call with nothing read in it takes nothing back, and says nothing.
+    world
+        .delete_as("IncidentVideoCall", &quiet.to_string(), bob)
+        .await?;
+    assert_eq!(
+        world
+            .entries(INCIDENT_FEED, &incident, "VideoCallTranscriptRemoved")
+            .await?
+            .len(),
+        1
+    );
+    assert_eq!(world.sent("chat.delete").len(), 1);
     Ok(())
 }

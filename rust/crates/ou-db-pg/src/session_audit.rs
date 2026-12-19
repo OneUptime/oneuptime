@@ -113,6 +113,91 @@ impl SessionAuditEvent {
     }
 }
 
+/// Why a sign-in to an existing account failed (`SignInFailureReason`, issue #6788).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SignInFailureReason {
+    /// The password was not the account's.
+    WrongPassword,
+    /// The authenticator app's code was wrong.
+    WrongAuthenticatorCode,
+    /// The backup code was wrong.
+    WrongBackupCode,
+    /// The security key was not accepted.
+    SecurityKeyNotAccepted,
+    /// The code was not checked: too many wrong ones came before it.
+    TooManyWrongCodes,
+    /// A master admin blocked the account.
+    AccountBlocked,
+    /// The account's address is not verified.
+    EmailNotVerified,
+    /// A password, while the server lets only single sign-on in.
+    SingleSignOnRequired,
+    /// A provider vouched for the person, and OneUptime refused the sign-in.
+    SingleSignOnRefused,
+}
+
+impl SignInFailureReason {
+    /// The reason as Node names it.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::WrongPassword => "WrongPassword",
+            Self::WrongAuthenticatorCode => "WrongAuthenticatorCode",
+            Self::WrongBackupCode => "WrongBackupCode",
+            Self::SecurityKeyNotAccepted => "SecurityKeyNotAccepted",
+            Self::TooManyWrongCodes => "TooManyWrongCodes",
+            Self::AccountBlocked => "AccountBlocked",
+            Self::EmailNotVerified => "EmailNotVerified",
+            Self::SingleSignOnRequired => "SingleSignOnRequired",
+            Self::SingleSignOnRefused => "SingleSignOnRefused",
+        }
+    }
+
+    /// What its entry says of it (`SIGN_IN_FAILURE_REASON_DESCRIPTIONS`).
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::WrongPassword => "Wrong password",
+            Self::WrongAuthenticatorCode => "Wrong authenticator code",
+            Self::WrongBackupCode => "Wrong backup code",
+            Self::SecurityKeyNotAccepted => "Security key not accepted",
+            Self::TooManyWrongCodes => "Too many wrong codes",
+            Self::AccountBlocked => "Account blocked by a server admin",
+            Self::EmailNotVerified => "Email not verified",
+            Self::SingleSignOnRequired => "Single sign-on required",
+            Self::SingleSignOnRefused => "Single sign-on refused",
+        }
+    }
+}
+
+/// A failed attempt to sign in to an existing account (`SignInFailureAuditEvent`): never
+/// anything the person typed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignInFailureAuditEvent {
+    /// The account the attempt was made on.
+    pub user_id: Uuid,
+    /// The attempt: each project's entry about it is about the same attempt.
+    pub attempt_id: Uuid,
+    /// Why it failed.
+    pub reason: SignInFailureReason,
+    /// How it tried to sign in.
+    pub sign_in_method: Option<String>,
+    /// The single sign-on provider's name.
+    pub sso_provider: Option<String>,
+    /// The project whose own provider it is, for one of a project's: it is named in that
+    /// project's audit log alone.
+    pub sso_project_id: Option<Uuid>,
+    /// The device it came from: "Chrome 130 on macOS".
+    pub device: Option<String>,
+    /// The address it came from.
+    pub ip_address: Option<String>,
+    /// Where it came from, when the operator names the headers that say it.
+    pub location: Option<String>,
+    /// How many attempts its entry stands for: it, and those counted since the account's last
+    /// entry.
+    pub failed_attempts: u64,
+    /// When the first of them was made, when it stands for more than one.
+    pub first_failed_at: Option<DateTime<Utc>>,
+}
+
 /// Why a person's session ended, read from the words it was revoked with
 /// (`UserSession.revokedReason`): the action and the reason its entry says
 /// (`SESSION_END_CAUSE_REVOKED_REASONS`, `SESSION_END_CAUSE_DESCRIPTIONS`,

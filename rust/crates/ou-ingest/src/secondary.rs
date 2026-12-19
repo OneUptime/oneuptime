@@ -11,25 +11,31 @@ use crate::auth::{
     TelemetryIngestSurface, TelemetryKeyStore, TelemetryState,
 };
 use crate::compatible::{compatible_key, decode_base64_like_node, KeyScheme};
-use crate::dbt::{read_dbt_manifest, DATA_CHECK_METRIC_DESCRIPTION, DATA_CHECK_METRIC_NAME};
+use crate::dbt::{
+    read_dbt_manifest, read_dbt_node_order, DbtNodeOrder, DATA_CHECK_METRIC_DESCRIPTION,
+    DATA_CHECK_METRIC_NAME,
+};
 use crate::dsym::{self, DsymStoreBackend, DsymUpload, UploadedDsymPart};
 use crate::host_collector;
 use crate::otlp_bridge::{
     budget_gate, count_batch, datetime_to_unix_nano, ingest_otlp_logs, ingest_otlp_logs_raw,
-    ingest_otlp_metrics_raw, ingest_otlp_profiles, kv_str, materialize_otlp_logs_to_json,
-    materialize_otlp_metrics_to_json, service_name_header, OverBudget,
+    ingest_otlp_metrics_raw, ingest_otlp_profiles, ingest_reserved_metrics_kept_from_their_time,
+    kv_str, materialize_otlp_logs_to_json, materialize_otlp_metrics_to_json, service_name_header,
+    OverBudget,
 };
 use crate::pushed_alerts::{
     requested_connection_id, PushedConnectionAlerts, PushedConnectionRefusal,
 };
 use crate::secondary_decoders::{
     build_kubernetes_cost_rows_and_metrics, cloudwatch_json_metric_to_otlp,
-    cloudwatch_log_event_to_otlp, decode_pyroscope_payload_to_otlp, mqtt_payload_to_otlp_metrics,
-    resolve_kubernetes_cluster_id, try_decode_firehose_otlp10_metrics, wrap_scope_logs,
-    DEFAULT_SECONDARY_RETENTION_DAYS,
+    cloudwatch_log_event_to_otlp, decode_pyroscope_payload_to_otlp, kubernetes_cost_retention,
+    mqtt_payload_to_otlp_metrics, resolve_kubernetes_cluster_id,
+    try_decode_firehose_otlp10_metrics, wrap_scope_logs,
 };
 use crate::secondary_stores::{DedupClaimOutcome, DedupNamespace};
-use crate::telemetry_writer::{telemetry_writer_insert, telemetry_writer_shed_rate};
+use crate::telemetry_writer::{
+    telemetry_wal_handoff, telemetry_writer_insert, telemetry_writer_shed_rate,
+};
 use crate::wire::{
     capture_request_id, decode_body_http, decode_http_body, extract_bearer_token, gunzip_bounded,
     header_str, is_gzip_magic, json_error, json_refusal, json_refusal_with_retry_after,
@@ -88,6 +94,7 @@ use ou_telemetry::otlp_codec::{
     ScopeLogs, ScopeMetrics,
 };
 use ou_telemetry::otlp_http::OtlpIngestService;
+use ou_telemetry::otlp_http::ProjectPipelineConfig;
 use ou_telemetry::service_resolution::{resolve_telemetry_retention_days, TelemetryPillar};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
@@ -373,6 +380,7 @@ pub fn router_with_mqtt(state: TelemetryState, mqtt_broker: Arc<MqttBroker>) -> 
 
     let writer_insert = Router::new()
         .route("/telemetry-writer/insert", post(telemetry_writer_insert))
+        .route("/telemetry-writer/handoff", post(telemetry_wal_handoff))
         .layer(axum::middleware::from_fn_with_state(
             key_store.clone(),
             authorize_cluster_key_middleware,
@@ -4866,6 +4874,12 @@ async fn dbt_artifacts_ingest(
         .get("project")
         .and_then(Value::as_str)
         .map(|s| s.trim().chars().take(200).collect::<String>());
+    // The order dbt wrote the manifest's nodes in, which the parsed body does not keep.
+    let node_order = if manifest.is_some() {
+        read_dbt_node_order(&decoded)
+    } else {
+        DbtNodeOrder::default()
+    };
 
     let summary = if let Some(ref feed_store) = state.feed_store {
         let outcome = feed_store
@@ -4873,6 +4887,7 @@ async fn dbt_artifacts_ingest(
                 &policy.project_id,
                 project_name.as_deref(),
                 manifest,
+                &node_order,
                 run_results,
             )
             .await
@@ -4911,7 +4926,9 @@ async fn dbt_artifacts_ingest(
                 "Name the dbt project: send its manifest, or the project's name.",
             ));
         };
-        let read = manifest.map(read_dbt_manifest).unwrap_or_default();
+        let read = manifest
+            .map(|manifest| read_dbt_manifest(manifest, &node_order))
+            .unwrap_or_default();
         let summary = json!({
             "projectName": project,
             "tables": read.tables.len(),
@@ -5022,6 +5039,23 @@ async fn kubernetes_cost_ingest(
     let cluster_id =
         resolve_kubernetes_cluster_id(state.pg_pool.as_ref(), &policy.project_id, cluster_name)
             .await;
+    // Kept as long as the cluster keeps telemetry, else its project, from the start of each
+    // window (`KubernetesCostIngestService`).
+    let project = match state.otlp_service.as_deref() {
+        Some(otlp) => {
+            otlp.pipeline_config
+                .get_project_config(&policy.project_id, BudgetSignal::Metrics)
+                .await
+        }
+        None => ProjectPipelineConfig::default(),
+    };
+    let retention = kubernetes_cost_retention(
+        state.pg_pool.as_ref(),
+        &policy.project_id,
+        &cluster_id,
+        &project,
+    )
+    .await;
     let (cost_rows, metrics_req) = build_kubernetes_cost_rows_and_metrics(
         &policy.project_id,
         &cluster_id,
@@ -5029,7 +5063,7 @@ async fn kubernetes_cost_ingest(
         obj,
         allocations,
         now,
-        DEFAULT_SECONDARY_RETENTION_DAYS,
+        retention.allocation_days,
     );
 
     write_rows_http(
@@ -5039,15 +5073,13 @@ async fn kubernetes_cost_ingest(
     )
     .await?;
     if !metrics_req.resource_metrics.is_empty() {
-        ingest_otlp_metrics_raw(
+        // Reserved `oneuptime.kubernetes.cost.*` series, generated here: kept as long as the
+        // cluster's other metrics.
+        ingest_reserved_metrics_kept_from_their_time(
             state.ingest_buffer.as_ref(),
-            None, // Reserved `oneuptime.kubernetes.cost.*` series are generated internally
             &policy.project_id,
-            &policy.id,
-            None,
             &metrics_req,
-            true,
-            0,
+            retention.metrics_days,
         )
         .await
         .map_err(map_wire_codec_error)?;

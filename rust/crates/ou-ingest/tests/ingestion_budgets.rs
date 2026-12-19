@@ -214,20 +214,44 @@ async fn security_events_count_against_their_own_budget_at_the_rows_they_store()
 
 #[tokio::test]
 async fn a_probes_syslog_is_dropped_for_the_projects_over_their_budget_alone() -> TestResult {
-    let line = |project: &str, device: &str, body: &str| {
-        json!({
-            "projectId": project,
-            "primaryEntityId": device,
-            "primaryEntityType": "NetworkDevice",
-            "attributes": { "networkDevice.name": device },
-            "body": body,
-        })
+    // Each log of the batch: its project, the service it is filed under, what it counts as it
+    // arrived (the line the device sent), and its row.
+    let line = |project: &str, service: &str, body: &str| {
+        (
+            project.to_string(),
+            service.to_string(),
+            body.len() as u64,
+            json!({
+                "projectId": project,
+                "primaryEntityId": service,
+                "primaryEntityType": "OpenTelemetry",
+                "attributes": { "oneuptime.service.name": service },
+                "body": body,
+            }),
+        )
     };
     let batch = vec![
         line("p1", "switch-1", "link down"),
         line("p2", "router-9", "bgp neighbor lost"),
         line("p1", "switch-2", "link up"),
     ];
+    let shares = || {
+        batch
+            .iter()
+            .map(|(project, _, bytes, _)| (project.clone(), *bytes))
+            .collect::<Vec<_>>()
+    };
+    // The logs a hold admits, and their rows recorded as stored.
+    let admit_all = |held: &mut HeldBatch<'_>| -> Vec<String> {
+        let mut admitted = Vec::new();
+        for (project, service, _, row) in &batch {
+            if let Some(metered) = held.admit(project, service, "OpenTelemetry", service) {
+                held.record_row(project, metered, row);
+                admitted.push(project.clone());
+            }
+        }
+        admitted
+    };
     let gate = InMemoryBudgetGate::new();
     // Over its day, and far over its rate: only the day drops it.
     gate.set_project_signal_limits(
@@ -238,40 +262,34 @@ async fn a_probes_syslog_is_dropped_for_the_projects_over_their_budget_alone() -
             rate_bytes_per_sec: None,
         },
     );
-    let held = HeldBatch::of(&gate, batch.clone()).await;
-    let projects: Vec<&Value> = held.rows.iter().map(|row| &row["projectId"]).collect();
-    assert_eq!(projects, ["p1", "p1"]);
+    let mut held = HeldBatch::of(&gate, shares()).await;
+    assert!(held.is_admitted("p1") && !held.is_admitted("p2"));
+    assert_eq!(admit_all(&mut held), ["p1", "p1"]);
 
     // Each project's share is counted as it arrived, then at what it stored.
     let noting = NotingGate::default();
-    let held = HeldBatch::of(&noting, batch.clone()).await;
-    assert_eq!(held.rows.len(), 3);
+    let mut held = HeldBatch::of(&noting, shares()).await;
+    assert_eq!(admit_all(&mut held), ["p1", "p2", "p1"]);
     held.settle(true).await;
     let stored = |rows: &[&Value]| -> u64 { rows.iter().map(|row| estimate_row_bytes(*row)).sum() };
-    let arrived = |rows: &[&Value]| -> u64 {
-        rows.iter()
-            .filter_map(|row| row["body"].as_str())
-            .map(|body| body.len() as u64)
-            .sum()
-    };
-    let (p1, p2) = ([&batch[0], &batch[2]], [&batch[1]]);
+    let arrived = |of: &[usize]| -> u64 { of.iter().map(|at| batch[*at].2).sum() };
+    let (p1, p2) = ([&batch[0].3, &batch[2].3], [&batch[1].3]);
     assert_eq!(
         noting.settled.lock().map(|settled| settled.clone()).ok(),
         Some(vec![
-            (arrived(&p1), stored(&p1)),
-            (arrived(&p2), stored(&p2)),
+            (arrived(&[0, 2]), stored(&p1)),
+            (arrived(&[1]), stored(&p2)),
         ])
     );
 
     // A batch that could not be stored counts nothing: the probe sends it again.
     let noting = NotingGate::default();
-    HeldBatch::of(&noting, batch.clone())
-        .await
-        .settle(false)
-        .await;
+    let mut held = HeldBatch::of(&noting, shares()).await;
+    admit_all(&mut held);
+    held.settle(false).await;
     assert_eq!(
         noting.settled.lock().map(|settled| settled.clone()).ok(),
-        Some(vec![(arrived(&p1), 0), (arrived(&p2), 0)])
+        Some(vec![(arrived(&[0, 2]), 0), (arrived(&[1]), 0)])
     );
     Ok(())
 }

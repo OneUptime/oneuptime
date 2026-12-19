@@ -644,6 +644,7 @@
     {"name":"TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS","group":"performance","type":"integer","default":"4","min":1,"restart":"process","readBy":["app"],"helm":["app.telemetryFanInMaxConcurrentInserts","worker.telemetryFanInMaxConcurrentInserts","telemetryWriter.telemetryFanInMaxConcurrentInserts"],"owner":"oneuptime","template":"advanced","templateValue":"4"},
     {"name":"TELEMETRY_FANIN_RETRY_BASE_DELAY_MS","group":"performance","type":"duration","default":"250","min":1,"restart":"process","readBy":["app"],"helm":["app.telemetryFanInRetryBaseDelayMs","worker.telemetryFanInRetryBaseDelayMs","telemetryWriter.telemetryFanInRetryBaseDelayMs"],"owner":"oneuptime","template":"advanced","templateValue":"250"},
     {"name":"TELEMETRY_FANIN_RETRY_MAX_DELAY_MS","group":"performance","type":"duration","default":"10000","min":1,"restart":"process","readBy":["app"],"helm":["app.telemetryFanInRetryMaxDelayMs","worker.telemetryFanInRetryMaxDelayMs","telemetryWriter.telemetryFanInRetryMaxDelayMs"],"owner":"oneuptime","template":"advanced","templateValue":"10000"},
+    {"name":"TELEMETRY_WAL_DIR","group":"performance","type":"string","restart":"process","readBy":["app"],"helm":null,"owner":"oneuptime","template":"advanced","templateValue":""},
     {"name":"TELEMETRY_WAIT_FOR_ASYNC_INSERT","group":"performance","type":"boolean","default":"true","aliases":{"0":"false"},"restart":"process","readBy":["app"],"helm":"telemetryWaitForAsyncInsert","owner":"oneuptime","template":"advanced","templateValue":"true"},
     {"name":"TELEMETRY_WRITER_URL","group":"performance","type":"url","restart":"process","readBy":["app"],"owner":"oneuptime","template":"advanced","templateValue":""},
     {"name":"TELEMETRY_WRITER_REQUEST_TIMEOUT_MS","group":"performance","type":"duration","default":"90000","min":1,"restart":"process","readBy":["app"],"helm":null,"owner":"oneuptime","template":"advanced","templateValue":"90000"},
@@ -765,6 +766,10 @@
     {"name":"WHATSAPP_TEXT_DEFAULT_COST_IN_CENTS","group":"cloud","type":"integer","default":"0","min":0,"isAnyNumberForm":true,"restart":"process","readBy":["app"],"helm":"billing.whatsAppTextDefaultValueInCents","owner":"oneuptime","template":"cloud","templateValue":""},
     {"name":"CALL_HIGH_RISK_COST_IN_CENTS_PER_MINUTE","group":"cloud","type":"integer","default":"0","min":0,"isAnyNumberForm":true,"restart":"process","readBy":["app"],"helm":"billing.callHighRiskValueInCentsPerMinute","owner":"oneuptime","template":"cloud","templateValue":""},
     {"name":"ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN","group":"cloud","type":"integer","default":"10","min":0,"restart":"process","readBy":["app"],"helm":"billing.allowedActiveMonitorCountInFreePlan","owner":"oneuptime","template":"cloud","templateValue":"10"},
+    {"name":"WATCHED_TABLES_INCLUDED_PER_PROJECT","group":"cloud","type":"number","min":0,"restart":"process","readBy":["app"],"helm":"billing.watchedTables.includedPerProject","owner":"oneuptime","template":"cloud","templateValue":"100"},
+    {"name":"WATCHED_TABLE_PRICE_IN_USD","group":"cloud","type":"number","min":0,"restart":"process","readBy":["app"],"helm":"billing.watchedTables.pricePerTableInUSD","owner":"oneuptime","template":"cloud","templateValue":"1"},
+    {"name":"WATCHED_TABLE_VOLUME_THRESHOLD","group":"cloud","type":"number","min":0,"restart":"process","readBy":["app"],"helm":"billing.watchedTables.volumeThreshold","owner":"oneuptime","template":"cloud","templateValue":"1000"},
+    {"name":"WATCHED_TABLE_VOLUME_PRICE_IN_USD","group":"cloud","type":"number","min":0,"restart":"process","readBy":["app"],"helm":"billing.watchedTables.volumePricePerTableInUSD","owner":"oneuptime","template":"cloud","templateValue":"0.25"},
     {"name":"WATCHED_TABLE_STRIPE_PRICE_ID","group":"cloud","type":"string","restart":"process","readBy":["app"],"helm":"billing.watchedTables.stripePriceId","owner":"oneuptime","template":"cloud","templateValue":""},
     {"name":"ANALYTICS_KEY","group":"cloud","type":"string","restart":"process","readBy":["app"],"helm":"analytics.key","owner":"oneuptime","template":"cloud","templateValue":""},
     {"name":"ANALYTICS_HOST","group":"cloud","type":"string","restart":"process","readBy":["app"],"helm":"analytics.host","owner":"oneuptime","template":"cloud","templateValue":""},
@@ -898,6 +903,7 @@
     {"name":"PORT","group":"internal","type":"string","restart":"process","readBy":["app"],"owner":"internal"},
     {"name":"PROBE_INGEST_URL","group":"internal","type":"string","restart":"process","readBy":["app"],"owner":"internal"},
     {"name":"RUN_DATABASE_MIGRATIONS_ON_BOOT","group":"internal","type":"boolean","default":"true","restart":"process","readBy":["app"],"owner":"internal"},
+    {"name":"TELEMETRY_WAL_HANDOFF_URL","group":"internal","type":"url","restart":"process","readBy":["app"],"owner":"internal"},
     {"name":"UPDATE_CHANNEL","group":"internal","type":"string","restart":"process","readBy":["app"],"helm":"updateCheck.channel","owner":"internal"}
   ],
   "notRead": [
@@ -1010,10 +1016,6 @@
     {"name":"VALKEY_QUEUE_SENTINEL_PASSWORD_FILE","why":"OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.","lastShippedIn":"18.7.0"},
     {"name":"VALKEY_QUEUE_SENTINEL_USERNAME","why":"OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.","lastShippedIn":"18.7.0"},
     {"name":"VALKEY_QUEUE_USERNAME","why":"OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.","lastShippedIn":"18.7.0","helm":["externalValkey.queue.username"]},
-    {"name":"WATCHED_TABLES_INCLUDED_PER_PROJECT","why":"OneUptime does not price or limit watched tables yet (#14516).","lastShippedIn":"18.7.0","helm":["billing.watchedTables.includedPerProject"],"shipped":["100"]},
-    {"name":"WATCHED_TABLE_PRICE_IN_USD","why":"OneUptime does not price or limit watched tables yet (#14516).","lastShippedIn":"18.7.0","helm":["billing.watchedTables.pricePerTableInUSD"],"shipped":["1"]},
-    {"name":"WATCHED_TABLE_VOLUME_PRICE_IN_USD","why":"OneUptime does not price or limit watched tables yet (#14516).","lastShippedIn":"18.7.0","helm":["billing.watchedTables.volumePricePerTableInUSD"],"shipped":["0.25"]},
-    {"name":"WATCHED_TABLE_VOLUME_THRESHOLD","why":"OneUptime does not price or limit watched tables yet (#14516).","lastShippedIn":"18.7.0","helm":["billing.watchedTables.volumeThreshold"],"shipped":["1000"]},
     {"name":"WORKER_NODE_MAX_HEAP_MB","why":"OneUptime's services run no Node.js any more, so there is no heap to size.","lastShippedIn":"18.7.0","helm":["worker.nodeMaxHeapMb"]},
     {"name":"WORKFLOW_QUOTA_CACHE_TTL_SECONDS","why":"OneUptime counts a project's workflow runs in PostgreSQL for each run, and keeps no cached count yet (#14693).","lastShippedIn":"18.7.0"}
   ]

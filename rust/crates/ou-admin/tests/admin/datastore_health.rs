@@ -830,11 +830,12 @@ async fn a_global_probe_s_copies_in_trouble_are_found_from_their_reports() -> Te
         .map(|finding| finding.id.as_str())
         .filter(|id| id.starts_with("probe-"))
         .collect();
+    // Worst first: the clock to fix before the stalls worth a look.
     assert_eq!(
         probe_findings,
         [
-            format!("probe-replica-degraded-stalls-{global}"),
             format!("probe-clock-skew-{global}"),
+            format!("probe-replica-degraded-stalls-{global}"),
         ]
     );
     let clock = report
@@ -1391,6 +1392,159 @@ async fn the_hosts_the_last_network_check_could_not_reach_are_findings() -> Test
     assert_eq!(
         dns.sentence,
         "The DNS servers this server uses (10.0.0.2) gave no address for slack.com, so OneUptime cannot connect there."
+    );
+    Ok(())
+}
+
+/// The server setup checklist's open steps are found from its answer
+/// (#14998, the Node release's `setupFindings`): a required step that is
+/// open is something to fix, a recommended one worth a look, in the
+/// checklist's words, and the master admins a password alone signs in are
+/// named. What a provider said reaches the finding scrubbed. A checklist
+/// whose facts could not all be read leaves the check said as not all made,
+/// with its findings; a reader that fails says so, and without a reader the
+/// check is not made. `npm run finish-setup` reads a checked `server-setup`
+/// as "the checklist was read".
+#[tokio::test]
+async fn the_server_setup_checklists_open_steps_are_found_from_its_answer() -> TestResult {
+    use ou_admin::server_setup::{ServerSetupSource, MASTER_ADMIN_WITHOUT_2FA, SERVER_SETUP_CHECK};
+
+    #[derive(Debug)]
+    struct Checklist(serde_json::Value);
+
+    #[async_trait::async_trait]
+    impl ServerSetupSource for Checklist {
+        async fn checklist(&self) -> Result<serde_json::Value, String> {
+            Ok(self.0.clone())
+        }
+    }
+
+    #[derive(Debug)]
+    struct Unreadable;
+
+    #[async_trait::async_trait]
+    impl ServerSetupSource for Unreadable {
+        async fn checklist(&self) -> Result<serde_json::Value, String> {
+            Err("relation \"GlobalConfig\" is gone".to_string())
+        }
+    }
+
+    let step = |id: &str, tier: &str, status: &str, more: serde_json::Value| {
+        let mut step = json!({
+            "id": id, "tier": tier, "status": status,
+            "isFinished": matches!(status, "done" | "skipped" | "confirmed"),
+            "time": null, "sentThrough": null, "reason": null, "channels": [],
+            "choice": null, "canChoose": null, "tests": [],
+        });
+        for (key, value) in more.as_object().into_iter().flatten() {
+            step[key] = value.clone();
+        }
+        step
+    };
+    let answer = json!({
+        "checks": [
+            step("email", "required", "failing", json!({
+                "time": "2026-12-17T09:30:00.000Z", "sentThrough": "smtp.example.com",
+                "reason": "535 auth failed for password=hunter2",
+            })),
+            step("https", "required", "done", json!({})),
+            step("master-admin-two-factor", "recommended", "not-set-up", json!({
+                "masterAdminsWithoutTwoFactor": ["ada@example.com"],
+            })),
+            step("ai-provider", "optional", "not-set-up", json!({})),
+        ],
+        "openRequired": ["email"],
+        "isHiddenForReader": false,
+    });
+
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let without = PgInstallationHealthFindings::new(pool.clone())
+        .evaluate_detailed()
+        .await;
+    assert!(!without
+        .checked
+        .iter()
+        .any(|checked| checked == SERVER_SETUP_CHECK));
+
+    let report = PgInstallationHealthFindings::new(pool.clone())
+        .with_server_setup_source(Some(Arc::new(Checklist(answer.clone()))))
+        .evaluate_detailed()
+        .await;
+    assert!(
+        report
+            .checked
+            .iter()
+            .any(|checked| checked == SERVER_SETUP_CHECK),
+        "{:?}",
+        report.unchecked
+    );
+    let email = report
+        .findings
+        .iter()
+        .find(|finding| finding.id == "setup-email")
+        .ok_or_else(|| format!("the findings: {:?}", ids(&report)))?;
+    assert_eq!(email.level, InstallationHealthLevel::Fix);
+    assert_eq!(email.title, "Email");
+    assert!(
+        email.sentence.starts_with(
+            "Failing: emails have not gone out since 2026-12-17 09:30 UTC. smtp.example.com said: 535 auth failed for"
+        ),
+        "{}",
+        email.sentence
+    );
+    assert!(!email.sentence.contains("hunter2"), "{}", email.sentence);
+    let named = report
+        .findings
+        .iter()
+        .find(|finding| finding.id == MASTER_ADMIN_WITHOUT_2FA)
+        .ok_or_else(|| format!("the findings: {:?}", ids(&report)))?;
+    assert_eq!(named.level, InstallationHealthLevel::Warn);
+    assert_eq!(
+        named.values.get("emails").map(String::as_str),
+        Some("ada@example.com")
+    );
+    assert!(!ids(&report).contains(&"setup-ai-provider"));
+    assert!(!ids(&report).contains(&"setup-https"));
+
+    // Not all of it could be read: said so, and what was read is said.
+    let mut partly = answer;
+    partly["unreadable"] = json!(["the global LLM providers"]);
+    let partly = PgInstallationHealthFindings::new(pool.clone())
+        .with_server_setup_source(Some(Arc::new(Checklist(partly))))
+        .evaluate_detailed()
+        .await;
+    assert!(!partly
+        .checked
+        .iter()
+        .any(|checked| checked == SERVER_SETUP_CHECK));
+    let unread = partly
+        .unchecked
+        .iter()
+        .find(|unchecked| unchecked.check == SERVER_SETUP_CHECK)
+        .ok_or("server-setup is not said as not all read")?;
+    assert!(
+        unread
+            .sentence
+            .contains("the global LLM providers could not be read"),
+        "{}",
+        unread.sentence
+    );
+    assert!(ids(&partly).contains(&"setup-email"));
+
+    let failed = PgInstallationHealthFindings::new(pool)
+        .with_server_setup_source(Some(Arc::new(Unreadable)))
+        .evaluate_detailed()
+        .await;
+    assert!(!failed
+        .checked
+        .iter()
+        .any(|checked| checked == SERVER_SETUP_CHECK));
+    assert!(
+        ids(&failed).contains(&"unchecked-server-setup"),
+        "{:?}",
+        ids(&failed)
     );
     Ok(())
 }
