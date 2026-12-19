@@ -3083,10 +3083,13 @@ mod tests {
         let prefix = format!("ou-domain-platform-test:{}:", uuid::Uuid::new_v4());
         let ledger = DeliveryLedger::new(Arc::clone(&valkey)).with_prefix(&prefix);
         ou_delivery_ledger::install(ledger.clone());
-        let notifier = LiveSubscriberNotifier {
-            mail_service: None,
-            sms_dispatcher: None,
-        };
+        let notifier = LiveSubscriberNotifier::from_env(
+            None,
+            &ou_config::EnvSource::new(),
+            false,
+            "oneuptime.test",
+            "https://oneuptime.test",
+        );
         notifier
             .send_subscriber_message(phone_message(
                 SubscriberNotificationKind::Confirmation,
