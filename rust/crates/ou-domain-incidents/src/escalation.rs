@@ -26,10 +26,20 @@ use crate::state::{
     OnCallRuleKind, OnCallRuleRecord, OnCallRuleWhenToPage, OnCallScheduleRecord, OnCallStore,
 };
 use chrono::{DateTime, Duration, Utc};
+use ou_notifications::rules::{
+    get_on_call_page_merged_line, OnCallPageCoverKind, OnCallPageCoverName,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::sync::Arc;
 use uuid::Uuid;
+
+pub mod direct_page;
+
+pub use direct_page::{
+    DirectPageAbout, DirectPageNotPaged, DirectPageNotPagedReason, DirectPageOutcome,
+    DirectPagePaged, DirectPageRequest, DirectPageRun, DirectPageTargets, DirectPageWorkflow,
+};
 
 /// Triggered record kind for an escalation execution run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -291,6 +301,14 @@ pub struct ExecutionLogRecord {
     /// Whether this run pages responders strictly as observers (`isObserverPage`, `#13876`).
     #[serde(default)]
     pub is_observer_page: bool,
+    /// The workflow whose step started the run (`triggeredByWorkflowId`): none for a run a
+    /// record, a person or OneUptime itself started.
+    #[serde(default)]
+    pub triggered_by_workflow_id: Option<String>,
+    /// That workflow's name as the run started (`triggeredByWorkflowName`): what the run's
+    /// feed entries, its chat message and a page merged into its own say paged.
+    #[serde(default)]
+    pub triggered_by_workflow_name: Option<String>,
 }
 
 /// One `OnCallDutyPolicyExecutionLogTimeline` row.
@@ -311,6 +329,18 @@ pub struct ExecutionLogTimelineRecord {
     pub escalation_rule_order: Option<i32>,
     /// Optional alerted user UUID.
     pub alerted_user_id: Option<String>,
+    /// The team the person was paged as a member of, or the team the line says has nobody
+    /// (`userBelongsToTeamId`).
+    #[serde(default)]
+    pub team_id: Option<String>,
+    /// The schedule the person is on call in when that is why they were paged, or the
+    /// schedule the line says has nobody on call (`onCallDutyScheduleId`).
+    #[serde(default)]
+    pub schedule_id: Option<String>,
+    /// Whom the person covers, when a user override sent the page to them
+    /// (`overridedByUserId`).
+    #[serde(default)]
+    pub overrided_by_user_id: Option<String>,
     /// Timeline event status, in Node's words (`OnCalDutyExecutionLogTimelineStatus.ts`):
     /// `"Skipped"`, `"Started"`, `"Executing"`, `"Successfully Acknowledged"`,
     /// `"Notification Sent"`, `"Error"`, `"Passed On"`, `"Already Paged"`.
@@ -700,6 +730,35 @@ pub struct SeenOutcome {
     pub acknowledged_record: bool,
 }
 
+/// One person a run pages, and what sent the page to them (`startUserNotificationRuleExecution`).
+#[derive(Debug)]
+pub(crate) struct PersonToPage<'a> {
+    /// Who is paged.
+    pub(crate) user_id: String,
+    /// The level paging them; none for a direct page.
+    pub(crate) rule: Option<&'a EscalationRuleRecord>,
+    /// The team they are paged as a member of.
+    pub(crate) team_id: Option<String>,
+    /// The schedule they are on call in, when that is why they are paged.
+    pub(crate) schedule_id: Option<String>,
+    /// Whom they cover, when a user override sent the page to them.
+    pub(crate) covering_for_user_id: Option<String>,
+}
+
+/// What paging one person came to ([`EscalationEngine::page_person`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PersonPaged {
+    /// Their page went out, or waits for their delayed rules.
+    Reached,
+    /// Merged into their open page from another run, which pages them already.
+    Merged {
+        /// That run.
+        cover_execution_log_id: String,
+    },
+    /// Nothing could go out: their line and page say so.
+    NotSent,
+}
+
 /// Core Wave 4 Escalation Chain Execution Engine.
 #[derive(Debug)]
 pub struct EscalationEngine {
@@ -1034,6 +1093,8 @@ impl EscalationEngine {
             started_by_user_id: None,
             walks_escalation: req.is_test_page && walks_escalation && hold_until.is_none(),
             is_observer_page,
+            triggered_by_workflow_id: None,
+            triggered_by_workflow_name: None,
         };
         self.oncall_store.upsert_execution_log(log.clone()).await?;
         Ok((log, hold_until))
@@ -1559,144 +1620,22 @@ impl EscalationEngine {
                 paged_user_ids.push(uid);
                 continue;
             }
-            let cover = existing_user_logs.iter().find(|ul| {
-                !log.is_test_page
-                    && !ul.execution_log_id.eq_ignore_ascii_case(&log.id)
-                    && ul.user_id.eq_ignore_ascii_case(&uid)
-                    && ul.record_kind == log.record_kind
-                    && ul.record_id.eq_ignore_ascii_case(&log.record_id)
-                    && matches!(
-                        ul.status,
-                        UserNotificationExecutionStatus::Scheduled
-                            | UserNotificationExecutionStatus::Started
-                            | UserNotificationExecutionStatus::Executing
-                    )
-            });
-            // What the line and the page say: a merged page says, on both, which policy is
-            // paging the person already (`recordMergedPage`); any other is sending, and
-            // scheduled (`startUserNotificationRulesExecution`).
-            let (status, page_message, line_status, line_message) = match cover {
-                Some(primary) => {
-                    let merged = self.merged_line_of(primary).await?;
-                    (
-                        UserNotificationExecutionStatus::AlreadyPaged,
-                        merged.clone(),
-                        "Already Paged",
-                        merged,
-                    )
-                }
-                None => (
-                    UserNotificationExecutionStatus::Scheduled,
-                    PAGE_SCHEDULED_MESSAGE.to_string(),
-                    "Executing",
-                    SENDING_NOTIFICATION_TO_USER_MESSAGE.to_string(),
-                ),
+            let cover = if log.is_test_page {
+                None
+            } else {
+                open_page_about_run_record(log, &uid, &existing_user_logs)
             };
-            // The run's line comes first: a page names the line that paged the person
-            // (`UserOnCallLog.onCallDutyPolicyExecutionLogTimelineId`).
-            let line_id = Uuid::new_v4().to_string();
-            self.oncall_store
-                .add_execution_log_timeline(ExecutionLogTimelineRecord {
-                    id: line_id.clone(),
-                    execution_log_id: log.id.clone(),
-                    project_id: log.project_id.clone(),
-                    on_call_duty_policy_id: log.on_call_duty_policy_id.clone(),
-                    escalation_rule_id: Some(rule.id.clone()),
-                    escalation_rule_order: Some(rule.order),
-                    alerted_user_id: Some(uid.clone()),
-                    status: line_status.to_string(),
-                    status_message: line_message,
-                    is_skipped: false,
-                    created_at: now,
-                })
-                .await?;
-            let user_log_id = Uuid::new_v4().to_string();
-            self.oncall_store
-                .upsert_user_on_call_log(UserOnCallLogRecord {
-                    id: user_log_id.clone(),
-                    project_id: log.project_id.clone(),
-                    user_id: uid.clone(),
-                    execution_log_id: log.id.clone(),
-                    escalation_rule_id: Some(rule.id.clone()),
-                    record_kind: log.record_kind,
-                    record_id: log.record_id.clone(),
-                    status,
-                    merged_into_user_on_call_log_id: cover.map(|primary| primary.id.clone()),
-                    status_message: Some(page_message),
-                    seen_at: None,
-                    acknowledged_at: None,
-                    created_at: now,
-                    updated_at: now,
-                })
-                .await?;
-            if cover.is_some() {
-                merged_user_ids.push(uid);
-                continue;
-            }
-            // Per-person failure isolation (`#14414` Finding 2) + delayed-rule reachability
-            // (`#14414` Finding 5): one unreachable/erroring responder NEVER aborts paging
-            // the remaining responders in the same escalation level, and a responder whose
-            // first rule is delayed (`WaitingForDelayedRules`) counts as reached!
-            match self
-                .dispatcher
-                .dispatch_page_outcome(&log.project_id, &log.id, &uid, &log.trigger_title)
-                .await
-            {
-                Ok(outcome) if outcome.is_reached() => {
-                    // Transition the run's timeline row from `"Executing"` -> `"Notification Sent"`
-                    // matching Node's `UserOnCallLogService.onCreateSuccess` unless the dispatcher
-                    // already wrote a more specific status/message.
-                    let already_updated = self
-                        .oncall_store
-                        .list_execution_log_timelines(&log.id)
-                        .await?
-                        .into_iter()
-                        .find(|row| row.id.eq_ignore_ascii_case(&line_id))
-                        .is_some_and(|row| row.status != "Executing");
-                    if !already_updated {
-                        self.oncall_store
-                            .set_execution_log_timeline_status(
-                                &line_id,
-                                "Notification Sent",
-                                ON_CALL_PAGE_SENT_STATUS_MESSAGE,
-                            )
-                            .await?;
-                    }
-                    log.user_notification_event_count += 1;
-                    paged_user_ids.push(uid);
-                }
-                Ok(_) => {
-                    let _ = self
-                        .end_page_not_sent(
-                            &user_log_id,
-                            &line_id,
-                            &format!(
-                                "The page to this person on level '{}' could not go out.",
-                                rule.name
-                            ),
-                            now,
-                        )
-                        .await;
-                }
-                Err(err) => {
-                    tracing::error!(
-                        execution_log_id = %log.id,
-                        user_id = %uid,
-                        error = %err,
-                        "Per-person page dispatch failed; recording error and continuing level"
-                    );
-                    let _ = self
-                        .end_page_not_sent(
-                            &user_log_id,
-                            &line_id,
-                            &format!(
-                                "The page to this person on level '{}' failed: {}",
-                                rule.name, err
-                            ),
-                            now,
-                        )
-                        .await;
-                }
+            let person = PersonToPage {
+                user_id: uid.clone(),
+                rule: Some(rule),
+                team_id: None,
+                schedule_id: None,
+                covering_for_user_id: None,
+            };
+            match self.page_person(log, person, cover, now).await? {
+                PersonPaged::Reached => paged_user_ids.push(uid),
+                PersonPaged::Merged { .. } => merged_user_ids.push(uid),
+                PersonPaged::NotSent => {}
             }
         }
         // Record `firstPagedAt` on the Incident/Alert/Episode once the first real page goes out
@@ -1713,15 +1652,172 @@ impl EscalationEngine {
         Ok((paged_user_ids, merged_user_ids))
     }
 
-    /// The line of a page merged into `primary`, naming the policy whose run is paging the
-    /// person already (`getOnCallPageMergedLine`).
+    /// Pages one person for `log` as Node's `startUserNotificationRuleExecution` does, for a
+    /// level (`person.rule`) or a direct page (none).
+    ///
+    /// The run's line that pages them is written first, then their page (`UserOnCallLog`,
+    /// naming that line), and only then is the page handed to the dispatcher, which finds it
+    /// and runs the person's notification rules that are due: each rule claims its run on the
+    /// page and writes its own notification. With `cover` - their open page about the same
+    /// record from another run - the page is merged into it: both say which run is paging
+    /// them already, and nothing is sent. A page the dispatcher could not send did not go out
+    /// (`isOnCallPageLineReached`): its line and page end in error, saying so.
+    pub(crate) async fn page_person(
+        &self,
+        log: &mut ExecutionLogRecord,
+        person: PersonToPage<'_>,
+        cover: Option<&UserOnCallLogRecord>,
+        now: DateTime<Utc>,
+    ) -> Result<PersonPaged, DomainError> {
+        let uid = person.user_id;
+        // What the line and the page say: a merged page says, on both, which policy is
+        // paging the person already (`recordMergedPage`); any other is sending, and
+        // scheduled (`startUserNotificationRulesExecution`).
+        let (status, page_message, line_status, line_message) = match cover {
+            Some(primary) => {
+                let merged = self.merged_line_of(primary).await?;
+                (
+                    UserNotificationExecutionStatus::AlreadyPaged,
+                    merged.clone(),
+                    "Already Paged",
+                    merged,
+                )
+            }
+            None => (
+                UserNotificationExecutionStatus::Scheduled,
+                PAGE_SCHEDULED_MESSAGE.to_string(),
+                "Executing",
+                SENDING_NOTIFICATION_TO_USER_MESSAGE.to_string(),
+            ),
+        };
+        // The run's line comes first: a page names the line that paged the person
+        // (`UserOnCallLog.onCallDutyPolicyExecutionLogTimelineId`).
+        let line_id = Uuid::new_v4().to_string();
+        self.oncall_store
+            .add_execution_log_timeline(ExecutionLogTimelineRecord {
+                id: line_id.clone(),
+                execution_log_id: log.id.clone(),
+                project_id: log.project_id.clone(),
+                on_call_duty_policy_id: log.on_call_duty_policy_id.clone(),
+                escalation_rule_id: person.rule.map(|rule| rule.id.clone()),
+                escalation_rule_order: person.rule.map(|rule| rule.order),
+                alerted_user_id: Some(uid.clone()),
+                team_id: person.team_id,
+                schedule_id: person.schedule_id,
+                overrided_by_user_id: person.covering_for_user_id,
+                status: line_status.to_string(),
+                status_message: line_message,
+                is_skipped: false,
+                created_at: now,
+            })
+            .await?;
+        let user_log_id = Uuid::new_v4().to_string();
+        self.oncall_store
+            .upsert_user_on_call_log(UserOnCallLogRecord {
+                id: user_log_id.clone(),
+                project_id: log.project_id.clone(),
+                user_id: uid.clone(),
+                execution_log_id: log.id.clone(),
+                escalation_rule_id: person.rule.map(|rule| rule.id.clone()),
+                record_kind: log.record_kind,
+                record_id: log.record_id.clone(),
+                status,
+                merged_into_user_on_call_log_id: cover.map(|primary| primary.id.clone()),
+                status_message: Some(page_message),
+                seen_at: None,
+                acknowledged_at: None,
+                created_at: now,
+                updated_at: now,
+            })
+            .await?;
+        if let Some(primary) = cover {
+            return Ok(PersonPaged::Merged {
+                cover_execution_log_id: primary.execution_log_id.clone(),
+            });
+        }
+        // Where the page went, in what its line says when it could not go out.
+        let on_level = person
+            .rule
+            .map(|rule| format!(" on level '{}'", rule.name))
+            .unwrap_or_default();
+        // Per-person failure isolation (`#14414` Finding 2) + delayed-rule reachability
+        // (`#14414` Finding 5): one unreachable/erroring responder NEVER aborts paging
+        // the remaining responders, and a responder whose first rule is delayed
+        // (`WaitingForDelayedRules`) counts as reached!
+        let not_sent = match self
+            .dispatcher
+            .dispatch_page_outcome(&log.project_id, &log.id, &uid, &log.trigger_title)
+            .await
+        {
+            Ok(outcome) if outcome.is_reached() => {
+                // Transition the run's timeline row from `"Executing"` -> `"Notification Sent"`
+                // matching Node's `UserOnCallLogService.onCreateSuccess` unless the dispatcher
+                // already wrote a more specific status/message.
+                let already_updated = self
+                    .oncall_store
+                    .list_execution_log_timelines(&log.id)
+                    .await?
+                    .into_iter()
+                    .find(|row| row.id.eq_ignore_ascii_case(&line_id))
+                    .is_some_and(|row| row.status != "Executing");
+                if !already_updated {
+                    self.oncall_store
+                        .set_execution_log_timeline_status(
+                            &line_id,
+                            "Notification Sent",
+                            ON_CALL_PAGE_SENT_STATUS_MESSAGE,
+                        )
+                        .await?;
+                }
+                log.user_notification_event_count += 1;
+                return Ok(PersonPaged::Reached);
+            }
+            Ok(_) => format!("The page to this person{on_level} could not go out."),
+            Err(err) => {
+                tracing::error!(
+                    execution_log_id = %log.id,
+                    user_id = %uid,
+                    error = %err,
+                    "Per-person page dispatch failed; recording error and paging the others"
+                );
+                format!("The page to this person{on_level} failed: {err}")
+            }
+        };
+        if let Err(err) = self
+            .end_page_not_sent(&user_log_id, &line_id, &not_sent, now)
+            .await
+        {
+            tracing::error!(
+                execution_log_id = %log.id,
+                user_id = %uid,
+                error = %err,
+                "Could not write that a page did not go out"
+            );
+        }
+        Ok(PersonPaged::NotSent)
+    }
+
+    /// The line of a page merged into `primary`, naming who is paging the person already
+    /// (`getOnCallPageMergedLine`): the policy whose run it is, or the workflow whose step paged
+    /// them directly.
     async fn merged_line_of(&self, primary: &UserOnCallLogRecord) -> Result<String, DomainError> {
-        let policy_id = self
+        let run = self
             .oncall_store
             .get_execution_log(&primary.execution_log_id)
-            .await?
-            .map(|run| run.on_call_duty_policy_id)
-            .unwrap_or_default();
+            .await?;
+        let workflow_name = run
+            .as_ref()
+            .filter(|run| run.on_call_duty_policy_id.trim().is_empty())
+            .and_then(|run| run.triggered_by_workflow_name.as_deref())
+            .map(str::trim)
+            .filter(|name| !name.is_empty());
+        if let Some(name) = workflow_name {
+            return Ok(get_on_call_page_merged_line(&OnCallPageCoverName {
+                kind: OnCallPageCoverKind::WorkflowPage,
+                name: Some(name.to_string()),
+            }));
+        }
+        let policy_id = run.map(|run| run.on_call_duty_policy_id).unwrap_or_default();
         let policy = self.oncall_store.get_policy(&policy_id).await?;
         Ok(merged_page_message(
             policy.as_ref().map(|policy| policy.name.as_str()),
@@ -1774,6 +1870,9 @@ impl EscalationEngine {
                 escalation_rule_id: Some(rule.id.clone()),
                 escalation_rule_order: Some(rule.order),
                 alerted_user_id: None,
+                team_id: None,
+                schedule_id: None,
+                overrided_by_user_id: None,
                 status: "Skipped".to_string(),
                 status_message: message.to_string(),
                 is_skipped: true,
@@ -1869,6 +1968,9 @@ impl EscalationEngine {
                     escalation_rule_id: log.last_executed_escalation_rule_id.clone(),
                     escalation_rule_order: Some(log.last_executed_escalation_rule_order),
                     alerted_user_id: Some(uid_lower),
+                    team_id: None,
+                    schedule_id: None,
+                    overrided_by_user_id: None,
                     status: "Successfully Acknowledged".to_string(),
                     status_message: "Page acknowledged.".to_string(),
                     is_skipped: false,
@@ -1992,6 +2094,9 @@ impl EscalationEngine {
                 escalation_rule_id: log.last_executed_escalation_rule_id.clone(),
                 escalation_rule_order: Some(log.last_executed_escalation_rule_order),
                 alerted_user_id: Some(uid.clone()),
+                team_id: None,
+                schedule_id: None,
+                overrided_by_user_id: None,
                 status: "Passed On".to_string(),
                 status_message: PASSED_ON_STATUS_MESSAGE.to_string(),
                 is_skipped: false,
@@ -2488,6 +2593,31 @@ impl EscalationEngine {
             acknowledged_record: false,
         })
     }
+}
+
+/// The person's open page about the run's record from another run, the first written
+/// (`OnCallPageMerge.findCovers`): the page a page of theirs in `run` is merged into. Never one
+/// of the run's own pages.
+pub(crate) fn open_page_about_run_record<'a>(
+    run: &ExecutionLogRecord,
+    user_id: &str,
+    pages: &'a [UserOnCallLogRecord],
+) -> Option<&'a UserOnCallLogRecord> {
+    pages
+        .iter()
+        .filter(|page| {
+            !page.execution_log_id.eq_ignore_ascii_case(&run.id)
+                && page.user_id.eq_ignore_ascii_case(user_id)
+                && page.record_kind == run.record_kind
+                && page.record_id.eq_ignore_ascii_case(&run.record_id)
+                && matches!(
+                    page.status,
+                    UserNotificationExecutionStatus::Scheduled
+                        | UserNotificationExecutionStatus::Started
+                        | UserNotificationExecutionStatus::Executing
+                )
+        })
+        .min_by_key(|page| page.created_at)
 }
 
 /// Resolves direct user / team member override at `now`.

@@ -508,6 +508,8 @@ async fn schedule_on_call_policies_for_record_with_clock(
                 started_by_user_id: None,
                 walks_escalation: false,
                 is_observer_page,
+                triggered_by_workflow_id: None,
+                triggered_by_workflow_name: None,
             };
             oncall_store.upsert_execution_log(archived_log).await?;
             execution_log_ids.push(log_id);

@@ -1,4 +1,5 @@
-//! The feed of an on-call run's pages over Node's tables (`ou_domain_incidents::paging_feed`):
+//! The feed of an on-call run's pages over Node's tables (`ou_domain_incidents::paging_feed`),
+//! and a direct page's run, pages and notifications (`EscalationEngine::start_direct_page`):
 //! what Node's `OnCallDutyPolicyExecutionLogTimelineService` and `UserOnCallLogTimelineService`
 //! hooks told beyond their own rows - the incident's feed entries and each step's channel list -
 //! with every input made the way production makes it: a run paged by the escalation engine
@@ -23,7 +24,9 @@ use ou_domain_incidents::custom_channel_actions::{
     CUSTOM_CHANNEL_NOT_A_CHANNEL_PAGE_MESSAGE,
 };
 use ou_domain_incidents::escalation::{
-    EscalationEngine, StartExecutionRequest, TriggeredRecordKind,
+    DirectPageAbout, DirectPageNotPaged, DirectPageNotPagedReason, DirectPageRequest,
+    DirectPageRun, DirectPageTargets, DirectPageWorkflow, EscalationEngine, StartExecutionRequest,
+    TriggeredRecordKind,
 };
 use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
 use ou_domain_incidents::live_notifications::LiveNotificationDispatcher;
@@ -35,7 +38,7 @@ use ou_domain_incidents::policy_runs::undelivered_level::{
 };
 use ou_domain_incidents::policy_runs::user_on_call_pending::run_stuck_notification_check;
 use ou_domain_incidents::state::{
-    EscalationRuleRecord, IncidentsDomainState, IncidentsSharedParts, ManualClock,
+    DomainError, EscalationRuleRecord, IncidentsDomainState, IncidentsSharedParts, ManualClock,
     NotificationDispatcher, OnCallPolicyRecord, OnCallStore, UnconfiguredAiDraftProvider,
     UnconfiguredTranscriptProvider,
 };
@@ -1302,6 +1305,402 @@ async fn a_two_pressed_on_another_providers_call_passes_the_page_on() -> TestRes
         !store
             .apply_on_call_keypad_digit(&call.to_string(), "2")
             .await?
+    );
+    Ok(())
+}
+
+// A direct page: a workflow's Page step pages people, teams and on-call schedules with no
+// policy behind the page (Node's `startDirectPage`).
+
+const WORKFLOW: &str = "cccccccc-cccc-4ccc-8ccc-ccccccccccc1";
+/// A person who is not a member of the project.
+const LINUS: &str = "44444444-4444-4444-8444-444444444444";
+
+/// What a direct page's run says of itself: its policy, status, status message, workflow and
+/// incident.
+type RunRow = (
+    Option<Uuid>,
+    String,
+    String,
+    Option<Uuid>,
+    Option<String>,
+    Option<Uuid>,
+);
+
+fn users(ids: &[&str]) -> DirectPageTargets {
+    DirectPageTargets {
+        user_ids: ids.iter().map(|id| (*id).to_string()).collect(),
+        ..DirectPageTargets::default()
+    }
+}
+
+impl World {
+    /// Pages `targets` about the incident directly, as the workflow "Escalate outages" does.
+    async fn page_directly(
+        &self,
+        targets: DirectPageTargets,
+    ) -> Result<DirectPageRun, DomainError> {
+        self.engine
+            .start_direct_page(DirectPageRequest {
+                project_id: PROJ.to_string(),
+                about: DirectPageAbout::Incident {
+                    id: INC_1.to_string(),
+                },
+                title: "API Outage".to_string(),
+                targets,
+                workflow: Some(DirectPageWorkflow {
+                    id: WORKFLOW.to_string(),
+                    name: "Escalate outages".to_string(),
+                }),
+                is_observer_page: false,
+            })
+            .await
+    }
+
+    async fn run_row(&self, run_id: &str) -> Result<RunRow, sqlx::Error> {
+        sqlx::query_as(
+            r#"SELECT "onCallDutyPolicyId", "status", "statusMessage", "triggeredByWorkflowId",
+                   "triggeredByWorkflowName", "triggeredByIncidentId"
+               FROM "OnCallDutyPolicyExecutionLog" WHERE "_id" = $1::uuid"#,
+        )
+        .bind(run_id)
+        .fetch_one(&self.pool)
+        .await
+    }
+
+    /// The run's pages: whom each pages, its status, the line it names and its team.
+    async fn pages_of(
+        &self,
+        run_id: &str,
+    ) -> Result<Vec<(Uuid, String, Uuid, Option<Uuid>)>, sqlx::Error> {
+        sqlx::query_as(
+            r#"SELECT "userId", "status", "onCallDutyPolicyExecutionLogTimelineId",
+                   "userBelongsToTeamId"
+               FROM "UserOnCallLog"
+               WHERE "onCallDutyPolicyExecutionLogId" = $1::uuid AND "deletedAt" IS NULL
+               ORDER BY "userId" ASC"#,
+        )
+        .bind(run_id)
+        .fetch_all(&self.pool)
+        .await
+    }
+
+    /// The team each line of the run names, by the person it is about.
+    async fn line_teams(&self, run_id: &str) -> Result<Vec<(Uuid, Option<Uuid>)>, sqlx::Error> {
+        sqlx::query_as(
+            r#"SELECT "alertSentToUserId", "userBelongsToTeamId"
+               FROM "OnCallDutyPolicyExecutionLogTimeline"
+               WHERE "onCallDutyPolicyExecutionLogId" = $1::uuid AND "alertSentToUserId" IS NOT NULL
+               ORDER BY "alertSentToUserId" ASC, "userBelongsToTeamId" ASC NULLS LAST"#,
+        )
+        .bind(run_id)
+        .fetch_all(&self.pool)
+        .await
+    }
+
+    async fn count(&self, table: &str) -> Result<i64, sqlx::Error> {
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"SELECT COUNT(*) FROM "{table}""#
+        )))
+        .fetch_one(&self.pool)
+        .await
+    }
+}
+
+#[tokio::test]
+async fn a_workflows_direct_page_reaches_the_person_through_their_rules() -> TestResult {
+    let w = ou_testkit::or_skip!(world().await?);
+    let run = w.page_directly(users(&[ADA])).await?;
+    let ada = Uuid::parse_str(ADA)?;
+    assert_eq!(
+        run.outcome
+            .paged
+            .iter()
+            .map(|paged| paged.user_id.as_str())
+            .collect::<Vec<_>>(),
+        vec![ADA],
+        "{:?}",
+        run.outcome
+    );
+    assert!(run.outcome.not_paged.is_empty(), "{:?}", run.outcome);
+
+    // Her email rule paged her.
+    let sent = w.transports.sent.lock().clone();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].to, format!("{ADA}@oncall.example.com"));
+
+    // The run names no policy, pages, and names the workflow that started it.
+    assert_eq!(
+        w.run_row(&run.execution_log_id).await?,
+        (
+            None,
+            "Executing".to_string(),
+            "1 person was paged.".to_string(),
+            Some(Uuid::parse_str(WORKFLOW)?),
+            Some("Escalate outages".to_string()),
+            Some(Uuid::parse_str(INC_1)?),
+        )
+    );
+
+    // Her line says the page went out; her page names that line, and so does the notification
+    // her rule sent.
+    let lines = w.lines(&run.execution_log_id).await?;
+    assert_eq!(
+        lines
+            .iter()
+            .map(|(user, status, _)| (*user, status.as_str()))
+            .collect::<Vec<_>>(),
+        vec![(Some(ada), "Notification Sent")]
+    );
+    let pages = w.pages_of(&run.execution_log_id).await?;
+    assert_eq!(pages.len(), 1, "{pages:?}");
+    let (user, status, line, team) = &pages[0];
+    assert_eq!((*user, status.as_str(), *team), (ada, "Completed", None));
+    let (_, notification_line) = w.notification_of(&run.execution_log_id, ADA).await?;
+    assert_eq!(notification_line, *line);
+
+    // The incident's feed says the workflow paged her, and how.
+    assert_eq!(
+        w.feed().await?,
+        vec![(
+            format!(
+                "Workflow **Escalate outages** is paging **{}** via email.",
+                person("Ada Lovelace", ADA)
+            ),
+            GREEN.to_string()
+        )]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_direct_page_of_a_team_reaches_each_member_once_as_a_member() -> TestResult {
+    let w = ou_testkit::or_skip!(world().await?);
+    // The team, and Ada named again: she is paged once.
+    let run = w
+        .page_directly(DirectPageTargets {
+            user_ids: vec![ADA.to_string()],
+            team_ids: vec![TEAM.to_string()],
+            schedule_ids: Vec::new(),
+        })
+        .await?;
+    let (ada, grace, team) = (
+        Uuid::parse_str(ADA)?,
+        Uuid::parse_str(GRACE)?,
+        Uuid::parse_str(TEAM)?,
+    );
+    let mut paged: Vec<(String, Option<String>)> = run
+        .outcome
+        .paged
+        .iter()
+        .map(|paged| (paged.user_id.clone(), paged.team_id.clone()))
+        .collect();
+    paged.sort();
+    assert_eq!(
+        paged,
+        vec![
+            (ADA.to_string(), Some(TEAM.to_string())),
+            (GRACE.to_string(), Some(TEAM.to_string())),
+        ]
+    );
+    assert_eq!(w.transports.sent.lock().len(), 2, "one email each");
+    assert_eq!(
+        w.run_row(&run.execution_log_id).await?.2,
+        "2 people were paged."
+    );
+
+    // Each page and the line it names say the team; Ada's second naming is a line of its own.
+    let pages = w.pages_of(&run.execution_log_id).await?;
+    assert_eq!(
+        pages
+            .iter()
+            .map(|(user, status, _, team)| (*user, status.as_str(), *team))
+            .collect::<Vec<_>>(),
+        vec![
+            (ada, "Completed", Some(team)),
+            (grace, "Completed", Some(team)),
+        ]
+    );
+    assert_eq!(
+        w.line_teams(&run.execution_log_id).await?,
+        vec![(ada, Some(team)), (ada, None), (grace, Some(team))]
+    );
+    let lines = w.lines(&run.execution_log_id).await?;
+    assert!(
+        lines.contains(&(
+            Some(ada),
+            "Skipped".to_string(),
+            "Skipped because notification sent to this user already.".to_string()
+        )),
+        "{lines:?}"
+    );
+    let feed = w.feed().await?;
+    assert!(
+        feed.contains(&(
+            format!(
+                "Workflow **Escalate outages** is paging **{}** via email, as a member of **SRE**.",
+                person("Grace Hopper", GRACE)
+            ),
+            GREEN.to_string()
+        )),
+        "{feed:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_direct_page_that_reaches_nobody_says_why_and_ends_at_once() -> TestResult {
+    let w = ou_testkit::or_skip!(world().await?);
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "name", "email", "slug", "version", "createdByActorType",
+               "createdAt", "updatedAt")
+           VALUES ($1::uuid, 'Linus', 'linus@example.com', 'linus-3', 1, 'System', now(), now())"#,
+    )
+    .bind(LINUS)
+    .execute(&w.pool)
+    .await?;
+    let run = w.page_directly(users(&[LINUS])).await?;
+    assert!(run.outcome.paged.is_empty(), "{:?}", run.outcome);
+    assert_eq!(
+        run.outcome.not_paged,
+        vec![DirectPageNotPaged {
+            reason: DirectPageNotPagedReason::NotAProjectMember,
+            user_id: Some(LINUS.to_string()),
+            team_id: None,
+            schedule_id: None,
+            away_until: None,
+        }]
+    );
+    let (_, status, message, ..) = w.run_row(&run.execution_log_id).await?;
+    assert_eq!(
+        (status.as_str(), message.as_str()),
+        ("Execution Completed - No One Notified", "Nobody was paged.")
+    );
+    assert_eq!(
+        w.lines(&run.execution_log_id).await?,
+        vec![(
+            Some(Uuid::parse_str(LINUS)?),
+            "Skipped".to_string(),
+            "Skipped because this user is not a member of the project.".to_string()
+        )]
+    );
+    assert!(w.pages_of(&run.execution_log_id).await?.is_empty());
+    assert!(w.transports.sent.lock().is_empty());
+
+    // A page that names nobody is refused before anything is written.
+    let runs_before = w.count("OnCallDutyPolicyExecutionLog").await?;
+    let refused = w.page_directly(DirectPageTargets::default()).await;
+    assert!(
+        matches!(&refused, Err(DomainError::BadData(message)) if message == "A page needs somebody to page: a person, a team or an on-call schedule."),
+        "{refused:?}"
+    );
+    assert_eq!(w.count("OnCallDutyPolicyExecutionLog").await?, runs_before);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_page_that_could_not_be_written_is_reported_and_its_run_says_why() -> TestResult {
+    let w = ou_testkit::or_skip!(world().await?);
+    // The database refuses every page now.
+    sqlx::raw_sql(
+        r#"CREATE FUNCTION refuse_pages() RETURNS trigger AS $$
+           BEGIN RAISE EXCEPTION 'pages are refused'; END $$ LANGUAGE plpgsql;
+           CREATE TRIGGER refuse_pages BEFORE INSERT ON "UserOnCallLog"
+           FOR EACH ROW EXECUTE FUNCTION refuse_pages();"#,
+    )
+    .execute(&w.pool)
+    .await?;
+    let refused = w.page_directly(users(&[ADA])).await;
+    assert!(
+        matches!(refused, Err(DomainError::ServiceUnavailable(_))),
+        "a page that was never written was answered {refused:?}"
+    );
+
+    // Its run is over, and says why, rather than paging until it is timed out.
+    let (status, message): (String, String) = sqlx::query_as(
+        r#"SELECT "status", "statusMessage" FROM "OnCallDutyPolicyExecutionLog"
+           WHERE "triggeredByWorkflowId" = $1::uuid"#,
+    )
+    .bind(WORKFLOW)
+    .fetch_one(&w.pool)
+    .await?;
+    assert_eq!(
+        (status.as_str(), message.as_str()),
+        (
+            "Error",
+            "Error occurred while paging the people this page names."
+        )
+    );
+    assert!(w.transports.sent.lock().is_empty());
+
+    // A page about a record that is not there is refused as the run is written: nothing is.
+    let missing = w
+        .engine
+        .start_direct_page(DirectPageRequest {
+            project_id: PROJ.to_string(),
+            about: DirectPageAbout::Alert {
+                id: Uuid::new_v4().to_string(),
+            },
+            title: "Gone".to_string(),
+            targets: users(&[GRACE]),
+            workflow: None,
+            is_observer_page: false,
+        })
+        .await;
+    assert!(missing.is_err(), "{missing:?}");
+    assert_eq!(w.count("OnCallDutyPolicyExecutionLog").await?, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_direct_page_of_somebody_paged_already_is_merged_into_that_page() -> TestResult {
+    let w = ou_testkit::or_skip!(world().await?);
+    // Ada's rules email her again after ten minutes, so her page stays open until she answers.
+    w.email_again_after(ADA, 10).await?;
+    let policy_run = w.start().await?;
+    assert_eq!(w.transports.sent.lock().len(), 1);
+
+    let run = w.page_directly(users(&[ADA])).await?;
+    // She is told once: her page here stands on the policy's, which is paging her already.
+    assert_eq!(w.transports.sent.lock().len(), 1);
+    assert_eq!(run.outcome.paged.len(), 1, "{:?}", run.outcome);
+    assert_eq!(
+        run.outcome.paged[0].already_paged_by_execution_log_id,
+        Some(policy_run)
+    );
+    assert_eq!(
+        w.run_row(&run.execution_log_id).await?.2,
+        "1 person was paged."
+    );
+    assert_eq!(
+        w.lines(&run.execution_log_id).await?,
+        vec![(
+            Some(Uuid::parse_str(ADA)?),
+            "Already Paged".to_string(),
+            "Already paged about this by Payments, so not paged again.".to_string()
+        )]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_policys_page_of_somebody_a_workflow_paged_names_the_workflow() -> TestResult {
+    let w = ou_testkit::or_skip!(world().await?);
+    w.email_again_after(ADA, 10).await?;
+    w.page_directly(users(&[ADA])).await?;
+    assert_eq!(w.transports.sent.lock().len(), 1);
+
+    let policy_run = w.start().await?;
+    assert_eq!(w.transports.sent.lock().len(), 1, "Ada is not emailed twice");
+    let lines = w.lines(&policy_run).await?;
+    assert!(
+        lines.contains(&(
+            Some(Uuid::parse_str(ADA)?),
+            "Already Paged".to_string(),
+            "Already paged about this through the workflow Escalate outages, so not paged again."
+                .to_string()
+        )),
+        "{lines:?}"
     );
     Ok(())
 }
