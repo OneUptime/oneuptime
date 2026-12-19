@@ -297,12 +297,16 @@ pub fn log_severity_retention_bucket(severity_text: &str, severity_number: i32) 
     }
 }
 
-/// Maps an OTLP span status code (`0=Unset, 1=Ok, 2=Error`) to Node's `SpanStatus` bucket key.
+/// The `byStatus` key a span of OTLP status `status_code` is kept by: its code, as Node's
+/// `SpanStatus` enum is a number (`Unset` 0, `Ok` 1, `Error` 2) and the retention form saves it
+/// so (`{"traces": {"byStatus": {"2": 60}}}`), and Node's ingest looked it up by the span's
+/// `statusCode`. A code that is none of the three is kept by no bucket.
 pub fn span_status_retention_bucket(status_code: i32) -> &'static str {
     match status_code {
-        1 => "Ok",
-        2 => "Error",
-        _ => "Unset",
+        0 => "0",
+        1 => "1",
+        2 => "2",
+        _ => "",
     }
 }
 
