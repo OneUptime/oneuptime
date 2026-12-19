@@ -4,6 +4,8 @@ import {
   TelemetryIngestRefusals,
   TelemetryIngestRefusedProject,
   TelemetryIngestRefusingAll,
+  TelemetryIngestRefusingAllForWal,
+  TelemetryIngestWalRefusedProject,
 } from "../Telemetry/TelemetryIngestRefusals";
 
 /*
@@ -27,6 +29,19 @@ import {
  *     a refused signal, however many processes refuse it, for the
  *     TELEMETRY_REFUSED_LISTED_PROJECTS projects with the most waiting; one
  *     more finding counts the rest.
+ *
+ * This release refuses for a reason of its own too (#15526), its telemetry
+ * buffer on disk, with findings of their own, as Node's words speak of
+ * Valkey and the queue:
+ *
+ *   - telemetry-refused-buffer, something to fix: every project's telemetry
+ *     is refused on the hosts whose processes' telemetry buffer on disk is
+ *     nearly full, naming them, how full the fullest is, and the shares it
+ *     refuses from and takes telemetry again under;
+ *   - telemetry-refused-buffer-project-<project>, worth a look: a project
+ *     holding most of a half-full buffer is refused, for the
+ *     TELEMETRY_REFUSED_LISTED_PROJECTS with the largest share; one more
+ *     finding counts the rest.
  *
  * Each clears within a minute of the refusal ending: a process takes back
  * what it said once it refuses nothing, and what it said lasts a minute.
@@ -139,6 +154,36 @@ export interface TelemetryRefusedAllVerdict {
   // The line it is past (TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT).
   limitPercent: number;
 }
+
+// The most hosts a finding names; the rest are counted, "+3", as the processes' findings count theirs.
+export const TELEMETRY_REFUSED_HOSTS_NAMED_AT_MOST: number = 5;
+
+// Every project's telemetry refused for a buffer on disk that is nearly full (#15526).
+export interface TelemetryRefusedBufferVerdict {
+  // The hosts whose processes refuse it: "app-0, app-1", at most five and how many more.
+  hosts: string;
+  // How full the fullest buffer is, in whole percent of what it may hold.
+  percent: number;
+  // The share a process refuses from, and the share under which it takes telemetry again.
+  limitPercent: number;
+  releasePercent: number;
+}
+
+// Hosts as a finding names them: in order, at most five, and how many more.
+export const describeRefusingHosts: (hosts: Array<string>) => string = (
+  hosts: Array<string>,
+): string => {
+  const named: Array<string> = hosts.slice(
+    0,
+    TELEMETRY_REFUSED_HOSTS_NAMED_AT_MOST,
+  );
+
+  if (hosts.length > TELEMETRY_REFUSED_HOSTS_NAMED_AT_MOST) {
+    named.push(`+${hosts.length - TELEMETRY_REFUSED_HOSTS_NAMED_AT_MOST}`);
+  }
+
+  return named.join(", ");
+};
 
 // The Valkey memory Health read itself: the shape of its Valkey snapshot.
 export interface TelemetryQueueValkeyMemory {
@@ -296,6 +341,65 @@ export default class TelemetryRefusalsUtil {
         },
       ),
       moreProjects: projectIds.length - listedIds.length,
+    };
+  }
+
+  /*
+   * Whether every project's bulk telemetry is refused for a buffer on disk
+   * that is nearly full, as the processes say (#15526). A process takes
+   * telemetry again only once its buffer is under the release share, so it
+   * can refuse while its buffer is under the line: both are said. A process
+   * that wrote no release share takes telemetry again under the line, and
+   * one that wrote no reading of its buffer is at least as full as the share
+   * it takes telemetry again under. What the buffer holds in memory too may
+   * take it past what it may hold on disk: never more than 100% is said.
+   */
+  public static getRefusingAllForBuffer(
+    refusals: TelemetryIngestRefusals,
+  ): TelemetryRefusedBufferVerdict | null {
+    const wal: TelemetryIngestRefusingAllForWal | null | undefined =
+      refusals.refusingAllForWal;
+
+    if (!refusals.isRead || !wal) {
+      return null;
+    }
+
+    const limitPercent: number = wal.highWaterPercent;
+    const releasePercent: number =
+      wal.releasePercent > 0 && wal.releasePercent <= limitPercent
+        ? wal.releasePercent
+        : limitPercent;
+    const percent: number | null = getMemoryPercent(
+      wal.usedBytes,
+      wal.maxBytes,
+    );
+
+    return {
+      hosts: describeRefusingHosts(wal.hosts),
+      percent:
+        percent === null ? releasePercent : Math.min(Math.floor(percent), 100),
+      limitPercent: limitPercent,
+      releasePercent: releasePercent,
+    };
+  }
+
+  /*
+   * The projects refused for holding most of a buffer to name one finding
+   * each, the largest share first, and how many more are refused.
+   */
+  public static getListedBufferProjects(refusals: TelemetryIngestRefusals): {
+    listed: Array<TelemetryIngestWalRefusedProject>;
+    moreProjects: number;
+  } {
+    const projects: Array<TelemetryIngestWalRefusedProject> =
+      refusals.walProjects || [];
+
+    return {
+      listed: projects.slice(0, TELEMETRY_REFUSED_LISTED_PROJECTS),
+      moreProjects: Math.max(
+        projects.length - TELEMETRY_REFUSED_LISTED_PROJECTS,
+        0,
+      ),
     };
   }
 }

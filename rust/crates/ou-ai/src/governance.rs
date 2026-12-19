@@ -85,6 +85,11 @@ pub const AI_DATA_SECURITY_DATA_TYPE_DRAFT_FEATURE: &str = "AI Data Security Dat
 /// Data security exposure assessment feature label.
 pub const AI_DATA_SECURITY_EXPOSURE_ASSESSMENT_FEATURE: &str =
     "AI Data Security Exposure Assessment";
+/// The same write-up when a person asks for it on a case's Was It a Breach? card: one request,
+/// answered while they wait. Not autonomous - the project's daily limits cover it like any other
+/// request.
+pub const AI_DATA_SECURITY_EXPOSURE_ASSESSMENT_REQUEST_FEATURE: &str =
+    "AI Data Security Exposure Assessment Request";
 /// Interactive (non-autonomous) incident call summary feature label.
 pub const AI_INCIDENT_CALL_SUMMARY_FEATURE: &str = "Incident Call Summary";
 /// Interactive (non-autonomous) detection rule draft feature label.

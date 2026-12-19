@@ -87,6 +87,7 @@ pub mod security_threat_intel_lookup;
 pub mod security_trusted_proxies;
 mod security_user_erasure_progress;
 pub mod security_value_match;
+pub mod security_watchlists;
 mod served_route;
 pub mod service_map_details;
 pub mod sigma_clickhouse;
@@ -107,6 +108,7 @@ pub mod status_page_subscribers;
 pub mod status_page_test_report;
 pub mod status_page_uptime;
 pub mod status_pages_forms;
+pub mod teams_connect;
 pub mod telemetry_field_readers;
 mod telemetry_reads;
 #[cfg(feature = "testing")]

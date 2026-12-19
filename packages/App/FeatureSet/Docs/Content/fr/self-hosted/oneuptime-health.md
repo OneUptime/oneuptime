@@ -752,6 +752,27 @@ kubectl logs deploy/my-oneuptime-app --tail=200
 Pour tous les projets : augmentez `valkey.master.resources.limits.memory`, puis trouvez pourquoi la file d'attente contient autant : des workers en retard, ou ClickHouse qui refuse ce qu'ils stockent. Pour un seul projet : définissez ses budgets sur sa page **Budgets d'ingestion**, ou augmentez `telemetry.projectQueueLimit`. Exécutez ensuite `helm upgrade`.
 :::
 
+### Tampon de télémétrie presque plein
+
+Chaque processus OneUptime qui reçoit de la télémétrie la garde dans un tampon sur son propre disque jusqu'à ce que ClickHouse la stocke. Quand ClickHouse stocke la télémétrie plus lentement qu'elle n'arrive, le tampon se remplit : à partir de 85 %, le processus refuse la télémétrie de tous les projets jusqu'à ce que le tampon repasse sous 68 %, et à partir de la moitié, il refuse la télémétrie d'un projet qui occupe la moitié du tampon ou plus. Les émetteurs sont invités à réessayer plus tard. Les moniteurs continuent leurs vérifications dans les deux cas.
+
+:::tabs
+@tab Docker Compose
+```bash
+npm run logs -- app | grep -i "wal drain"
+echo "SELECT name, value, last_error_time, last_error_message FROM system.errors WHERE last_error_time > now() - INTERVAL 1 HOUR ORDER BY value DESC LIMIT 10;" | sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
+```
+
+Corrigez d'abord ce qui ralentit ClickHouse : [Contre-pression d'insertion ClickHouse](#contre-pression-dinsertion-clickhouse) et [Disque ClickHouse](#disque-clickhouse) expliquent comment. Pour un projet qui occupe l'essentiel du tampon : définissez ses budgets sur sa page **Budgets d'ingestion**. Pour que le tampon contienne davantage pendant que ClickHouse rattrape son retard, augmentez `TELEMETRY_FANIN_MAX_PENDING_BYTES` dans `config.env` : le tampon peut atteindre quatre fois cette valeur sur le disque. Exécutez ensuite `npm start`.
+@tab Kubernetes
+```bash
+kubectl logs deploy/my-oneuptime-app --tail=500 | grep -i "wal drain"
+echo "SELECT name, value, last_error_time, last_error_message FROM system.errors WHERE last_error_time > now() - INTERVAL 1 HOUR ORDER BY value DESC LIMIT 10;" | kubectl exec -i my-oneuptime-clickhouse-shard0-0 -c clickhouse -- sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
+```
+
+Corrigez d'abord ce qui ralentit ClickHouse : [Contre-pression d'insertion ClickHouse](#contre-pression-dinsertion-clickhouse) et [Disque ClickHouse](#disque-clickhouse) expliquent comment. Pour un projet qui occupe l'essentiel du tampon : définissez ses budgets sur sa page **Budgets d'ingestion**. Chaque pod de l'app a son propre tampon : pour qu'il contienne davantage pendant que ClickHouse rattrape son retard, augmentez `app.telemetryFanInMaxPendingBytes` ; le tampon peut atteindre quatre fois cette valeur sur le disque du pod. Exécutez ensuite `helm upgrade`.
+:::
+
 ### Horloges en désaccord
 
 L'horloge de l'application de OneUptime et celle d'un magasin de données diffèrent. OneUptime compare les heures que les deux écrivent : les moniteurs et les sondes peuvent donc sembler en retard ou hors ligne, et des données peuvent manquer dans les graphiques. Activez la synchronisation de l'heure, avec chrony ou systemd-timesyncd, partout où une horloge est décalée.

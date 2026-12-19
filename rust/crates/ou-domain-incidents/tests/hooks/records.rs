@@ -296,6 +296,74 @@ fn at(text: &str) -> Result<DateTime<Utc>, chrono::ParseError> {
     Ok(DateTime::parse_from_rfc3339(text)?.with_timezone(&Utc))
 }
 
+/// `IncidentService`'s and `AlertService`'s `onCreateSuccess`: each record that notifies people
+/// is counted for whoever runs OneUptime (`notification.trigger.count`): one a person created as
+/// `manual`, and one OneUptime created as `automatic`, with the type of the monitor that raised
+/// it. The counts are this process's, and nextest runs each test in a process of its own.
+#[tokio::test]
+async fn each_incident_and_alert_created_is_counted_by_who_created_it() -> TestResult {
+    use ou_runtime::app_metrics::notification::TRIGGER_COUNT;
+    let (_db, pool) = ou_testkit::or_skip!(crate::common::database().await?);
+    seed(&pool).await?;
+    let service = records(&pool)?;
+    let (status, monitor) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query(
+        r#"INSERT INTO "MonitorStatus" ("_id", "projectId", "name", "slug", "color", "priority", "isOperationalState", "version")
+           VALUES ($1, $2::uuid, 'Operational', 'operational-trigger', '#16a34a', 1, true, 1)"#,
+    )
+    .bind(status)
+    .bind(PROJECT)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Monitor" ("_id", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId", "version")
+           VALUES ($1, $2::uuid, 'Checkout API', 'checkout-api-trigger', 'Incoming Request', $3, 1)"#,
+    )
+    .bind(monitor)
+    .bind(PROJECT)
+    .bind(status)
+    .execute(&pool)
+    .await?;
+
+    create(
+        &service,
+        "Incident",
+        json!({"title": "Checkout is down", "incidentSeverityId": SEVERITY}),
+        &member(USER_A),
+    )
+    .await?;
+    create(
+        &service,
+        "Alert",
+        json!({
+            "projectId": PROJECT,
+            "title": "Checkout is slow",
+            "alertSeverityId": ALERT_SEVERITY,
+            "monitorId": monitor.to_string(),
+            "isCreatedAutomatically": true,
+        }),
+        &InteractionProps::root(),
+    )
+    .await?;
+
+    assert_eq!(
+        TRIGGER_COUNT.sum_of(&[
+            ("notification.trigger.type", "incident"),
+            ("notification.trigger.source", "manual"),
+        ]),
+        1.0
+    );
+    assert_eq!(
+        TRIGGER_COUNT.sum_of(&[
+            ("notification.trigger.type", "alert"),
+            ("notification.trigger.source", "automatic"),
+            ("monitor.type", "Incoming Request"),
+        ]),
+        1.0
+    );
+    Ok(())
+}
+
 /// `IncidentService.onBeforeCreate` and `onCreateSuccess`: a new incident starts in its
 /// project's created state, numbered among the project's incidents from where they start - one
 /// number each, however many are created at once - with its first state timeline row, its
@@ -1069,7 +1137,8 @@ async fn owners_are_picked_by_the_labels_a_record_is_created_with() -> TestResul
                 add("User"),
                 add("Team"),
             ];
-            // Not the person picked: the owners below are there because they were.
+            // Not the person picked: the picked owners below are there because they were, and
+            // the creator as the one who made it (Node's `autoOwnerOnCreate`, #14705).
             holding(Some(USER_B), grants)
         };
         let before = records_and_numbers(&pool).await?;
@@ -1089,17 +1158,22 @@ async fn owners_are_picked_by_the_labels_a_record_is_created_with() -> TestResul
         let created =
             create_with_misc(&service, table_name, data, picked.clone(), declarer()).await?;
         let record = id(&created);
-        for (kind, owner_column, owner) in [("User", "userId", USER_A), ("Team", "teamId", TEAM)] {
+        let mut users = vec![USER_A.to_string(), USER_B.to_string()];
+        users.sort();
+        for (kind, owner_column, owners) in [
+            ("User", "userId", users),
+            ("Team", "teamId", vec![TEAM.to_string()]),
+        ] {
             let owner_table = format!("{table_name}Owner{kind}");
             let record_column = format!("{}Id", table_name.to_lowercase());
             let sql = format!(
-                r#"SELECT "{owner_column}"::text FROM "{owner_table}" WHERE "{record_column}" = $1::uuid"#
+                r#"SELECT "{owner_column}"::text FROM "{owner_table}" WHERE "{record_column}" = $1::uuid ORDER BY 1"#
             );
-            let owners: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+            let found: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(&record)
                 .fetch_all(&pool)
                 .await?;
-            assert_eq!(owners, [owner.to_string()], "{owner_table}");
+            assert_eq!(found, owners, "{owner_table}");
         }
     }
     Ok(())

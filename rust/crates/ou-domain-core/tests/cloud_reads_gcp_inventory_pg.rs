@@ -295,7 +295,7 @@ async fn world(pool: PgPool, now: DateTime<Utc>) -> Result<World, AnyError> {
     };
     let connection_id = Uuid::new_v4();
     // Its costs and savings were read an hour ago: this read is about its resources.
-    let state = json!({ "costsReadAt": iso(now - Duration::hours(1)), "costsVersion": 4,
+    let state = json!({ "costsReadAt": iso(now - Duration::hours(1)), "savingsReadAt": iso(now - Duration::hours(1)), "costsVersion": 4,
                         "savingsReadAt": iso(now - Duration::hours(1)) });
     sqlx::query(
         r#"INSERT INTO "CloudConnection" ("_id", "version", "projectId", "name", "provider",
