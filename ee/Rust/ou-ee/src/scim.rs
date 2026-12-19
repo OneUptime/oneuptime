@@ -91,6 +91,11 @@ pub const UNASSIGNED_TEAM_NAME: &str = "Unassigned";
 /// (`LicensedFeatureGate.SCIM_UNAVAILABLE_MESSAGE`).
 pub const SCIM_UNAVAILABLE_MESSAGE: &str = "SCIM provisioning is unavailable because this OneUptime installation's Enterprise license has lapsed or does not include it. Nothing was changed. Provisioning resumes as soon as a OneUptime administrator renews the license.";
 
+/// What a SCIM request that failed unexpectedly is answered with - alone or as an operation of a
+/// Bulk request, for a project's connection and a status page's - while what went wrong stays in
+/// the server's log (`SCIM_INTERNAL_ERROR_MESSAGE`).
+pub const SCIM_INTERNAL_ERROR_MESSAGE: &str = "OneUptime could not complete this SCIM request. Try again; if it keeps failing, the connection's SCIM logs in OneUptime show the request.";
+
 /// Node's `getScimStoppedMessage(planName)` (`PlanCutoffCredentials.ts`):
 /// what an identity provider is told (HTTP 402) when it asks a SCIM connection
 /// of a project below its required plan to give or change access.
@@ -1494,12 +1499,14 @@ impl ScimFailure {
         }
     }
 
-    /// Server error: `500`.
-    pub(crate) fn internal(detail: &str) -> Self {
+    /// Server error: `500`, in Node's words for any unexpected error
+    /// ([`SCIM_INTERNAL_ERROR_MESSAGE`]); `why` is logged, never answered.
+    pub(crate) fn internal(why: &str) -> Self {
+        tracing::error!(why, "A SCIM request failed.");
         Self {
             status: StatusCode::INTERNAL_SERVER_ERROR,
             scim_type: None,
-            detail: detail.to_string(),
+            detail: SCIM_INTERNAL_ERROR_MESSAGE.to_string(),
         }
     }
 

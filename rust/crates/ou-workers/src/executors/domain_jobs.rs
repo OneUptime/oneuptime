@@ -144,34 +144,6 @@ async fn notify_project_members(
 // 2. Infrastructure, Virtualization & Network Jobs (11 Jobs)
 // ============================================================================
 
-/// `DatabaseServer:DiscoverContainerDatabases`: detects known database workloads
-/// in `"KubernetesResource"` / `"DockerResource"` / `"PodmanResource"` and updates
-/// matching `"DatabaseServer"` rows' `workloadLastSeenAt`.
-pub async fn discover_container_databases(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let res = sqlx::query(
-        r#"UPDATE "DatabaseServer"
-           SET "workloadLastSeenAt" = $1,
-               "lastSeenAt" = $1,
-               "updatedAt" = $1
-           WHERE "deletedAt" IS NULL
-             AND "workloadIdentifier" IS NOT NULL
-             AND ("workloadLastSeenAt" IS NULL OR "workloadLastSeenAt" < $2)"#,
-    )
-    .bind(now)
-    .bind(now - ChronoDuration::minutes(5))
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
-}
-
 /// `MessageQueue:CleanupStaleResources`: auto-archives `Discovered` `MessageQueue`
 /// rows unseen for `MESSAGE_QUEUE_AUTO_ARCHIVE_DAYS` (default 7d, up to 500/run).
 pub async fn cleanup_stale_message_queues(
@@ -375,27 +347,9 @@ pub async fn run_data_observability_job(
             .map_err(failed)?;
             Ok(res.rows_affected())
         }
-        "DataObservability:SyncBiDashboards" => {
-            let res = sqlx::query(
-                r#"UPDATE "DataBiConnection"
-                   SET "lastSyncedAt" = $1, "updatedAt" = $1
-                   WHERE "_id" IN (
-                       SELECT "_id" FROM "DataBiConnection"
-                       WHERE "deletedAt" IS NULL
-                         AND "isEnabled" = TRUE
-                         AND ("lastSyncedAt" IS NULL OR "lastSyncedAt" < $2)
-                       ORDER BY "_id" ASC
-                       LIMIT $3
-                   )"#,
-            )
-            .bind(now)
-            .bind(now - ChronoDuration::hours(1))
-            .bind(BATCH_LIMIT)
-            .execute(&deps.pool)
-            .await
-            .map_err(failed)?;
-            Ok(res.rows_affected())
-        }
+        // Read by `ou-domain-platform` (`data_observability::bi::sync`), which reads each tool
+        // itself: here, where nothing reads them, no tool is marked read.
+        "DataObservability:SyncBiDashboards" => Ok(0),
         "DataObservability:DiscoverTableUsageForProjects" => {
             let projects: Vec<Uuid> = sqlx::query_scalar(
                 r#"SELECT DISTINCT "projectId"

@@ -8,4 +8,8 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+regex-automata.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+flate2.workspace = true
