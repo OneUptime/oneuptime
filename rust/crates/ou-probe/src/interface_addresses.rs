@@ -5,6 +5,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::time::Duration;
 
+#[cfg(target_os = "linux")]
+use rustix::io::Errno;
+#[cfg(target_os = "linux")]
+use rustix::net::netlink::SocketAddrNetlink;
+#[cfg(target_os = "linux")]
+use rustix::net::sockopt::{set_socket_timeout, Timeout};
+#[cfg(target_os = "linux")]
+use rustix::net::{
+    bind, recvfrom, sendto, socket_with, AddressFamily, RecvFlags, SendFlags, SocketFlags,
+    SocketType,
+};
+
 /// Field name sent in `POST /alive` check-ins.
 pub const PROBE_INTERFACE_ADDRESSES_FIELD: &str = "probeInterfaceAddresses";
 /// Maximum addresses kept per probe report.
@@ -117,34 +129,62 @@ pub fn is_valid_capture_interface_name(name: &str) -> bool {
         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'@' | b'+' | b'-'))
 }
 
-/// Discovers real OS network interfaces for packet capture (`NetworkInterfaces.ts` parity),
-/// reading `/sys/class/net`, `/proc/net/if_inet6`, and `ip -o addr show` when available —
-/// never fabricating fake interface names like `if0`.
+/// Discovers real OS network interfaces for packet capture (`NetworkInterfaces.ts` parity).
+///
+/// On Linux, reads `/sys/class/net` and queries the kernel directly over rtnetlink
+/// (`RTM_GETADDR`) so both IPv4 and IPv6 addresses with prefix lengths are reported even
+/// in minimal images without `iproute2`. Falls back to `ip -o addr show` and
+/// `/proc/net/if_inet6` only when rtnetlink is unavailable — never fabricating fake
+/// interface names like `if0`.
 pub async fn list_capture_interfaces() -> Vec<CaptureInterfaceInfo> {
+    let sys_entries = read_sys_class_net();
     let mut addresses_by_iface: BTreeMap<String, Vec<String>> = BTreeMap::new();
 
-    if let Ok(Ok(output)) = tokio::time::timeout(
-        Duration::from_secs(2),
-        tokio::process::Command::new("ip")
-            .args(["-o", "addr", "show"])
-            .output(),
-    )
-    .await
-    {
-        if output.status.success() {
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            merge_interface_addresses(&mut addresses_by_iface, parse_ip_addr_oneline(&stdout));
+    #[cfg(target_os = "linux")]
+    let netlink_ok = {
+        let ifindex_to_name: BTreeMap<u32, String> = sys_entries
+            .iter()
+            .filter_map(|e| e.ifindex.map(|idx| (idx, e.name.clone())))
+            .collect();
+        match tokio::task::spawn_blocking(move || {
+            read_netlink_interface_addresses(&ifindex_to_name)
+        })
+        .await
+        {
+            Ok(Ok(addrs)) => {
+                merge_interface_addresses(&mut addresses_by_iface, addrs);
+                true
+            }
+            _ => false,
+        }
+    };
+
+    #[cfg(not(target_os = "linux"))]
+    let netlink_ok = false;
+
+    if !netlink_ok {
+        if let Ok(Ok(output)) = tokio::time::timeout(
+            Duration::from_secs(2),
+            tokio::process::Command::new("ip")
+                .args(["-o", "addr", "show"])
+                .output(),
+        )
+        .await
+        {
+            if output.status.success() {
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                merge_interface_addresses(&mut addresses_by_iface, parse_ip_addr_oneline(&stdout));
+            }
+        }
+
+        if let Ok(if_inet6) = std::fs::read_to_string("/proc/net/if_inet6") {
+            merge_interface_addresses(
+                &mut addresses_by_iface,
+                parse_proc_if_inet6_by_interface(&if_inet6),
+            );
         }
     }
 
-    if let Ok(if_inet6) = std::fs::read_to_string("/proc/net/if_inet6") {
-        merge_interface_addresses(
-            &mut addresses_by_iface,
-            parse_proc_if_inet6_by_interface(&if_inet6),
-        );
-    }
-
-    let sys_entries = read_sys_class_net();
     build_capture_interfaces(cfg!(target_os = "linux"), &sys_entries, &addresses_by_iface)
 }
 
@@ -154,6 +194,7 @@ pub struct SysNetInterfaceEntry {
     pub name: String,
     pub operstate: Option<String>,
     pub flags: Option<u64>,
+    pub ifindex: Option<u32>,
 }
 
 fn read_sys_class_net() -> Vec<SysNetInterfaceEntry> {
@@ -181,13 +222,315 @@ fn read_sys_class_net() -> Vec<SysNetInterfaceEntry> {
                     .unwrap_or(trimmed);
                 u64::from_str_radix(hex_part, 16).ok()
             });
+        let ifindex = std::fs::read_to_string(base.join("ifindex"))
+            .ok()
+            .and_then(|raw| raw.trim().parse::<u32>().ok());
         out.push(SysNetInterfaceEntry {
             name,
             operstate,
             flags,
+            ifindex,
         });
     }
     out
+}
+
+// Linux UAPI netlink/rtnetlink wire constants (`<linux/netlink.h>`, `<linux/rtnetlink.h>`,
+// `<linux/if_addr.h>`). Identical across all Linux architectures.
+const NLMSG_HDRLEN: usize = 16;
+const IFADDRMSG_LEN: usize = 8;
+const RTA_HDRLEN: usize = 4;
+
+const NLMSG_NOOP: u16 = 1;
+const NLMSG_ERROR: u16 = 2;
+const NLMSG_DONE: u16 = 3;
+const RTM_NEWADDR: u16 = 20;
+#[cfg(target_os = "linux")]
+const RTM_GETADDR: u16 = 22;
+
+#[cfg(target_os = "linux")]
+const NLM_F_REQUEST: u16 = 0x0001;
+const NLM_F_MULTI: u16 = 0x0002;
+#[cfg(target_os = "linux")]
+const NLM_F_ROOT: u16 = 0x0100;
+#[cfg(target_os = "linux")]
+const NLM_F_MATCH: u16 = 0x0200;
+
+const AF_INET_U8: u8 = 2;
+const AF_INET6_U8: u8 = 10;
+
+const IFA_ADDRESS: u16 = 1;
+const IFA_LOCAL: u16 = 2;
+const IFA_LABEL: u16 = 3;
+const NLA_TYPE_MASK: u16 = 0x3fff;
+
+/// One interface address decoded from a Linux `RTM_NEWADDR` netlink message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NetlinkInterfaceAddress {
+    pub ifindex: u32,
+    pub label: Option<String>,
+    pub address: String,
+}
+
+/// Decoded contents of one netlink datagram from an `RTM_GETADDR` dump.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NetlinkDumpChunk {
+    pub addresses: Vec<NetlinkInterfaceAddress>,
+    pub done: bool,
+    pub is_multipart: bool,
+}
+
+const fn nlmsg_align(len: usize) -> usize {
+    (len + 3) & !3
+}
+
+/// Parses one raw rtnetlink datagram returned from `RTM_GETADDR` into interface addresses.
+pub fn parse_rtnetlink_addr_chunk(buf: &[u8]) -> Result<NetlinkDumpChunk, i32> {
+    let mut addresses = Vec::new();
+    let mut done = false;
+    let mut is_multipart = false;
+    let mut offset = 0usize;
+
+    while offset + NLMSG_HDRLEN <= buf.len() {
+        let hdr = &buf[offset..offset + NLMSG_HDRLEN];
+        let nlmsg_len = u32::from_ne_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]) as usize;
+        let nlmsg_type = u16::from_ne_bytes([hdr[4], hdr[5]]);
+        let nlmsg_flags = u16::from_ne_bytes([hdr[6], hdr[7]]);
+
+        if nlmsg_len < NLMSG_HDRLEN || offset.saturating_add(nlmsg_len) > buf.len() {
+            break;
+        }
+        if (nlmsg_flags & NLM_F_MULTI) != 0 {
+            is_multipart = true;
+        }
+
+        let payload = &buf[offset + NLMSG_HDRLEN..offset + nlmsg_len];
+        match nlmsg_type {
+            NLMSG_NOOP => {}
+            NLMSG_DONE => {
+                done = true;
+                break;
+            }
+            NLMSG_ERROR => {
+                if payload.len() >= 4 {
+                    let err = i32::from_ne_bytes([payload[0], payload[1], payload[2], payload[3]]);
+                    if err != 0 {
+                        return Err(err);
+                    }
+                }
+            }
+            RTM_NEWADDR => {
+                if let Some(entry) = parse_ifaddrmsg(payload) {
+                    addresses.push(entry);
+                }
+            }
+            _ => {}
+        }
+
+        let step = nlmsg_align(nlmsg_len);
+        if step == 0 {
+            break;
+        }
+        offset = offset.saturating_add(step);
+    }
+
+    Ok(NetlinkDumpChunk {
+        addresses,
+        done,
+        is_multipart,
+    })
+}
+
+fn parse_ifaddrmsg(payload: &[u8]) -> Option<NetlinkInterfaceAddress> {
+    if payload.len() < IFADDRMSG_LEN {
+        return None;
+    }
+    let ifa_family = payload[0];
+    let ifa_prefixlen = payload[1];
+    let ifa_index = u32::from_ne_bytes([payload[4], payload[5], payload[6], payload[7]]);
+
+    if ifa_family != AF_INET_U8 && ifa_family != AF_INET6_U8 {
+        return None;
+    }
+
+    let mut addr_attr: Option<IpAddr> = None;
+    let mut local_attr: Option<IpAddr> = None;
+    let mut label: Option<String> = None;
+
+    let attrs = &payload[IFADDRMSG_LEN..];
+    let mut pos = 0usize;
+    while pos + RTA_HDRLEN <= attrs.len() {
+        let rta_len = u16::from_ne_bytes([attrs[pos], attrs[pos + 1]]) as usize;
+        let rta_type = u16::from_ne_bytes([attrs[pos + 2], attrs[pos + 3]]) & NLA_TYPE_MASK;
+        if rta_len < RTA_HDRLEN || pos.saturating_add(rta_len) > attrs.len() {
+            break;
+        }
+        let val = &attrs[pos + RTA_HDRLEN..pos + rta_len];
+        match rta_type {
+            IFA_ADDRESS => {
+                addr_attr = parse_rtattr_ip(ifa_family, val);
+            }
+            IFA_LOCAL => {
+                local_attr = parse_rtattr_ip(ifa_family, val);
+            }
+            IFA_LABEL => {
+                let end = val.iter().position(|&b| b == 0).unwrap_or(val.len());
+                if let Ok(s) = std::str::from_utf8(&val[..end]) {
+                    let trimmed = s.trim();
+                    if !trimmed.is_empty() {
+                        label = Some(trimmed.to_string());
+                    }
+                }
+            }
+            _ => {}
+        }
+        let step = nlmsg_align(rta_len);
+        if step == 0 {
+            break;
+        }
+        pos = pos.saturating_add(step);
+    }
+
+    // Prefer IFA_LOCAL over IFA_ADDRESS: on point-to-point links IFA_LOCAL is the local
+    // interface address while IFA_ADDRESS is the remote peer, matching glibc getifaddrs and `ip`.
+    let ip = local_attr.or(addr_attr)?;
+    let max_prefix = match ip {
+        IpAddr::V4(_) => 32,
+        IpAddr::V6(_) => 128,
+    };
+    let address = if ifa_prefixlen <= max_prefix {
+        format!("{ip}/{ifa_prefixlen}")
+    } else {
+        ip.to_string()
+    };
+
+    Some(NetlinkInterfaceAddress {
+        ifindex: ifa_index,
+        label,
+        address,
+    })
+}
+
+fn parse_rtattr_ip(family: u8, bytes: &[u8]) -> Option<IpAddr> {
+    match family {
+        AF_INET_U8 => {
+            let octets: [u8; 4] = bytes.try_into().ok()?;
+            Some(IpAddr::V4(Ipv4Addr::from(octets)))
+        }
+        AF_INET6_U8 => {
+            let octets: [u8; 16] = bytes.try_into().ok()?;
+            Some(IpAddr::V6(Ipv6Addr::from(octets)))
+        }
+        _ => None,
+    }
+}
+
+/// Groups decoded netlink addresses by interface name, resolving `ifindex` from
+/// `/sys/class/net/<iface>/ifindex` first and falling back to `IFA_LABEL`.
+pub fn group_netlink_addresses_by_interface(
+    entries: &[NetlinkInterfaceAddress],
+    ifindex_to_name: &BTreeMap<u32, String>,
+) -> BTreeMap<String, Vec<String>> {
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for entry in entries {
+        let iface = ifindex_to_name
+            .get(&entry.ifindex)
+            .map(String::as_str)
+            .or_else(|| {
+                entry
+                    .label
+                    .as_deref()
+                    .map(|label| label.split('@').next().unwrap_or(label))
+            });
+        let Some(iface) = iface else {
+            continue;
+        };
+        if !is_valid_capture_interface_name(iface) || !is_valid_capture_address(&entry.address) {
+            continue;
+        }
+        let list = out.entry(iface.to_string()).or_default();
+        if list.len() < MAX_REPORTED_ADDRESSES_PER_INTERFACE && !list.contains(&entry.address) {
+            list.push(entry.address.clone());
+        }
+    }
+    out
+}
+
+/// Queries Linux rtnetlink (`RTM_GETADDR` with `AF_UNSPEC`) without spawning external
+/// commands or using `unsafe` code, returning every IPv4 and IPv6 interface address
+/// with its prefix length.
+#[cfg(target_os = "linux")]
+pub fn read_netlink_interface_addresses(
+    ifindex_to_name: &BTreeMap<u32, String>,
+) -> Result<BTreeMap<String, Vec<String>>, std::io::Error> {
+    const MAX_RECV_CHUNKS: usize = 256;
+    const RECV_BUF_LEN: usize = 32 * 1024;
+    const SOCKET_TIMEOUT: Duration = Duration::from_secs(2);
+
+    // Passing `None` for protocol selects NETLINK_ROUTE (protocol 0).
+    let fd = socket_with(
+        AddressFamily::NETLINK,
+        SocketType::RAW,
+        SocketFlags::CLOEXEC,
+        None,
+    )
+    .map_err(std::io::Error::from)?;
+
+    set_socket_timeout(&fd, Timeout::Recv, Some(SOCKET_TIMEOUT)).map_err(std::io::Error::from)?;
+    set_socket_timeout(&fd, Timeout::Send, Some(SOCKET_TIMEOUT)).map_err(std::io::Error::from)?;
+
+    // Bind with port id 0 so the kernel assigns a unique netlink port id.
+    bind(&fd, &SocketAddrNetlink::new(0, 0)).map_err(std::io::Error::from)?;
+
+    let mut request = [0u8; NLMSG_HDRLEN + IFADDRMSG_LEN];
+    let total_len = request.len() as u32;
+    let flags = NLM_F_REQUEST | NLM_F_ROOT | NLM_F_MATCH;
+    request[0..4].copy_from_slice(&total_len.to_ne_bytes());
+    request[4..6].copy_from_slice(&RTM_GETADDR.to_ne_bytes());
+    request[6..8].copy_from_slice(&flags.to_ne_bytes());
+    request[8..12].copy_from_slice(&1u32.to_ne_bytes());
+    // Bytes 12..16 = nlmsg_pid (0); bytes 16..24 = ifaddrmsg with ifa_family = AF_UNSPEC (0).
+
+    let kernel = SocketAddrNetlink::new(0, 0);
+    loop {
+        match sendto(&fd, &request, SendFlags::empty(), &kernel) {
+            Ok(_) => break,
+            Err(Errno::INTR) => continue,
+            Err(err) => return Err(std::io::Error::from(err)),
+        }
+    }
+
+    let mut all_entries = Vec::new();
+    let mut buf = vec![0u8; RECV_BUF_LEN];
+    for _ in 0..MAX_RECV_CHUNKS {
+        let (n, sender) = match recvfrom(&fd, &mut buf[..], RecvFlags::empty()) {
+            Ok((n, _raw_len, addr)) => (n, addr),
+            Err(Errno::INTR) => continue,
+            Err(err) => return Err(std::io::Error::from(err)),
+        };
+        if n == 0 {
+            break;
+        }
+        // Only accept responses originating from the kernel (port id 0).
+        if let Some(addr) = sender {
+            if let Ok(nl_addr) = SocketAddrNetlink::try_from(addr) {
+                if nl_addr.pid() != 0 {
+                    continue;
+                }
+            }
+        }
+        let chunk = parse_rtnetlink_addr_chunk(&buf[..n])
+            .map_err(|nl_err| std::io::Error::from_raw_os_error(nl_err.saturating_neg()))?;
+        all_entries.extend(chunk.addresses);
+        if chunk.done || !chunk.is_multipart {
+            break;
+        }
+    }
+
+    Ok(group_netlink_addresses_by_interface(
+        &all_entries,
+        ifindex_to_name,
+    ))
 }
 
 /// Builds and ranks packet capture interfaces matching `NetworkInterfaces.ts`:
@@ -576,16 +919,19 @@ fd000000000000000000000000000042 02 40 00 80     eth0
                 name: "lo".to_string(),
                 operstate: Some("unknown".to_string()),
                 flags: Some(IFF_UP | IFF_LOOPBACK),
+                ifindex: Some(1),
             },
             SysNetInterfaceEntry {
                 name: "eth0".to_string(),
                 operstate: Some("up".to_string()),
                 flags: Some(IFF_UP),
+                ifindex: Some(2),
             },
             SysNetInterfaceEntry {
                 name: "mirror0".to_string(),
                 operstate: Some("down".to_string()),
                 flags: Some(0),
+                ifindex: Some(3),
             },
         ];
 
@@ -610,6 +956,7 @@ fd000000000000000000000000000042 02 40 00 80     eth0
             name: name.to_string(),
             operstate: Some("up".to_string()),
             flags: Some(IFF_UP),
+            ifindex: None,
         }
     }
 
@@ -650,5 +997,206 @@ fd000000000000000000000000000042 02 40 00 80     eth0
         let interfaces = build_capture_interfaces(true, &sys_entries, &BTreeMap::new());
         assert_eq!(interfaces.len(), MAX_REPORTED_CAPTURE_INTERFACES);
         assert_eq!(interfaces.first().map(|i| i.name.as_str()), Some("any"));
+    }
+
+    fn build_rtattr(rta_type: u16, value: &[u8]) -> Vec<u8> {
+        let len = (RTA_HDRLEN + value.len()) as u16;
+        let mut buf = Vec::with_capacity(nlmsg_align(len as usize));
+        buf.extend_from_slice(&len.to_ne_bytes());
+        buf.extend_from_slice(&rta_type.to_ne_bytes());
+        buf.extend_from_slice(value);
+        while buf.len() % 4 != 0 {
+            buf.push(0);
+        }
+        buf
+    }
+
+    fn build_nlmsg(nlmsg_type: u16, nlmsg_flags: u16, payload: &[u8]) -> Vec<u8> {
+        let len = (NLMSG_HDRLEN + payload.len()) as u32;
+        let mut buf = Vec::with_capacity(nlmsg_align(len as usize));
+        buf.extend_from_slice(&len.to_ne_bytes());
+        buf.extend_from_slice(&nlmsg_type.to_ne_bytes());
+        buf.extend_from_slice(&nlmsg_flags.to_ne_bytes());
+        buf.extend_from_slice(&1u32.to_ne_bytes()); // seq
+        buf.extend_from_slice(&0u32.to_ne_bytes()); // pid
+        buf.extend_from_slice(payload);
+        while buf.len() % 4 != 0 {
+            buf.push(0);
+        }
+        buf
+    }
+
+    fn build_rtm_newaddr(
+        family: u8,
+        prefixlen: u8,
+        ifindex: u32,
+        attrs: &[(u16, &[u8])],
+    ) -> Vec<u8> {
+        let mut payload = vec![family, prefixlen, 0, 0]; // family, prefixlen, flags, scope
+        payload.extend_from_slice(&ifindex.to_ne_bytes());
+        for (rta_type, value) in attrs {
+            payload.extend_from_slice(&build_rtattr(*rta_type, value));
+        }
+        build_nlmsg(RTM_NEWADDR, NLM_F_MULTI, &payload)
+    }
+
+    #[test]
+    fn parses_rtnetlink_ipv4_ipv6_and_point_to_point_messages() {
+        let mut chunk = Vec::new();
+        // Loopback IPv4 with both IFA_ADDRESS and IFA_LOCAL.
+        chunk.extend_from_slice(&build_rtm_newaddr(
+            AF_INET_U8,
+            8,
+            1,
+            &[
+                (IFA_ADDRESS, &[127, 0, 0, 1]),
+                (IFA_LOCAL, &[127, 0, 0, 1]),
+                (IFA_LABEL, b"lo\0"),
+            ],
+        ));
+        // eth0 IPv4 + IPv6.
+        chunk.extend_from_slice(&build_rtm_newaddr(
+            AF_INET_U8,
+            24,
+            2,
+            &[
+                (IFA_ADDRESS, &[10, 0, 0, 2]),
+                (IFA_LOCAL, &[10, 0, 0, 2]),
+                (IFA_LABEL, b"eth0\0"),
+            ],
+        ));
+        chunk.extend_from_slice(&build_rtm_newaddr(
+            AF_INET6_U8,
+            64,
+            2,
+            &[(
+                IFA_ADDRESS,
+                &Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 0x42).octets(),
+            )],
+        ));
+        // Point-to-point link where IFA_LOCAL is the local address and IFA_ADDRESS is the remote peer.
+        chunk.extend_from_slice(&build_rtm_newaddr(
+            AF_INET_U8,
+            32,
+            9,
+            &[
+                (IFA_ADDRESS, &[100, 64, 0, 1]),
+                (IFA_LOCAL, &[100, 64, 0, 2]),
+                (IFA_LABEL, b"tun0\0"),
+            ],
+        ));
+        // NLMSG_DONE terminator.
+        chunk.extend_from_slice(&build_nlmsg(NLMSG_DONE, NLM_F_MULTI, &0i32.to_ne_bytes()));
+
+        let parsed = match parse_rtnetlink_addr_chunk(&chunk) {
+            Ok(parsed) => parsed,
+            Err(err) => unreachable!("valid netlink chunk failed with errno {err}"),
+        };
+        assert!(parsed.done);
+        assert!(parsed.is_multipart);
+        assert_eq!(parsed.addresses.len(), 4);
+
+        let mut ifindex_to_name = BTreeMap::new();
+        ifindex_to_name.insert(1, "lo".to_string());
+        ifindex_to_name.insert(2, "eth0".to_string());
+        // Intentionally omit ifindex 9 to exercise IFA_LABEL fallback.
+        let grouped = group_netlink_addresses_by_interface(&parsed.addresses, &ifindex_to_name);
+
+        assert_eq!(grouped.get("lo"), Some(&vec!["127.0.0.1/8".to_string()]));
+        assert_eq!(
+            grouped.get("eth0"),
+            Some(&vec!["10.0.0.2/24".to_string(), "fd00::42/64".to_string()])
+        );
+        // Must pick IFA_LOCAL (100.64.0.2/32), never peer IFA_ADDRESS (100.64.0.1/32).
+        assert_eq!(
+            grouped.get("tun0"),
+            Some(&vec!["100.64.0.2/32".to_string()])
+        );
+    }
+
+    #[test]
+    fn parses_rtnetlink_error_and_handles_truncated_buffers_safely() {
+        let err_msg = build_nlmsg(NLMSG_ERROR, 0, &(-13i32).to_ne_bytes());
+        assert_eq!(parse_rtnetlink_addr_chunk(&err_msg), Err(-13));
+
+        // Zero-errno NLMSG_ERROR is an ACK, not a failure.
+        let ack_msg = build_nlmsg(NLMSG_ERROR, 0, &0i32.to_ne_bytes());
+        let ack = match parse_rtnetlink_addr_chunk(&ack_msg) {
+            Ok(ack) => ack,
+            Err(err) => unreachable!("ack should not fail: {err}"),
+        };
+        assert!(ack.addresses.is_empty());
+
+        // Truncated header / zero nlmsg_len must not panic or loop forever.
+        let mut zero_len = [0u8; 32];
+        zero_len[4..6].copy_from_slice(&RTM_NEWADDR.to_ne_bytes());
+        let empty = match parse_rtnetlink_addr_chunk(&zero_len) {
+            Ok(empty) => empty,
+            Err(err) => unreachable!("truncated buffer should not return errno: {err}"),
+        };
+        assert!(empty.addresses.is_empty());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn linux_netlink_reports_real_ipv4_addresses_with_prefix_lengths_without_ip_binary() {
+        let sys_entries = read_sys_class_net();
+        let ifindex_to_name: BTreeMap<u32, String> = sys_entries
+            .iter()
+            .filter_map(|e| e.ifindex.map(|idx| (idx, e.name.clone())))
+            .collect();
+
+        let from_netlink = match read_netlink_interface_addresses(&ifindex_to_name) {
+            Ok(addrs) => addrs,
+            Err(err) => unreachable!("rtnetlink RTM_GETADDR failed on Linux host: {err}"),
+        };
+
+        // Loopback always has IPv4 127.0.0.1/8 on Linux.
+        let lo_addrs = from_netlink.get("lo").cloned().unwrap_or_default();
+        assert!(
+            lo_addrs.iter().any(|addr| addr == "127.0.0.1/8"),
+            "expected lo to include 127.0.0.1/8 from rtnetlink, got: {lo_addrs:?}"
+        );
+
+        // Compare every IPv4 CIDR address reported by rtnetlink against `ip -o addr show`
+        // when `ip` is installed on the test host.
+        if let Ok(output) = std::process::Command::new("ip")
+            .args(["-o", "-4", "addr", "show"])
+            .output()
+        {
+            if output.status.success() {
+                let expected_v4 = parse_ip_addr_oneline(&String::from_utf8_lossy(&output.stdout));
+                for (iface, expected_addrs) in &expected_v4 {
+                    let actual_addrs = from_netlink.get(iface).cloned().unwrap_or_default();
+                    for addr in expected_addrs {
+                        assert!(
+                            actual_addrs.contains(addr),
+                            "rtnetlink missing IPv4 address {addr} on interface {iface}; got {actual_addrs:?}"
+                        );
+                    }
+                }
+            }
+        }
+
+        // End-to-end `list_capture_interfaces()` check: Linux reports "any" first,
+        // and includes IPv4 addresses with prefix lengths on real interfaces.
+        let interfaces = list_capture_interfaces().await;
+        assert_eq!(
+            interfaces.first().map(|iface| iface.name.as_str()),
+            Some(ALL_CAPTURE_INTERFACES_NAME)
+        );
+        let has_ipv4_cidr = interfaces.iter().any(|iface| {
+            iface.addresses.iter().any(|addr| {
+                addr.split_once('/')
+                    .and_then(|(ip, prefix)| {
+                        ip.parse::<Ipv4Addr>().ok().zip(prefix.parse::<u8>().ok())
+                    })
+                    .is_some()
+            })
+        });
+        assert!(
+            has_ipv4_cidr,
+            "expected list_capture_interfaces() to report IPv4 addresses with prefix lengths, got: {interfaces:?}"
+        );
     }
 }
