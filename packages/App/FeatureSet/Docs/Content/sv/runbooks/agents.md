@@ -36,7 +36,7 @@ flowchart TB
 3. Runnern ber OneUptime om arbete var 5:e sekund och rapporterar var 60:e sekund att den lever.
 4. När du skriver ett JavaScript-, Bash-, SSH- eller kubectl-steg väljer du Runnern i en listruta under stegets **Fler fält**. Steget binds till den Runnern. Ett steg som inte väljer någon körs på projektets standard-Runner, om du har angett en, och annars körs ett JavaScript-steg på **Global Runner**.
 5. När steget körs köar Workern ett jobb med `targetAgentId` satt till den Runnern. Bara den Runnern kan ta det.
-6. Runnern kör jobbet lokalt — `bash -c <script>` för Bash och kubectl, en `isolated-vm`-sandlåda för JavaScript, en SSH-anslutning som kör skriptet med bash på maskinen — fångar resultatet, döljer stegets hemligheter i det och skickar tillbaka det. Worker återupptar runbooken med resultatet.
+6. Runnern kör jobbet lokalt — `bash -c <script>` för Bash och kubectl, Runnerns egen JavaScript-sandlåda för JavaScript, en SSH-anslutning som kör skriptet med bash på maskinen — fångar resultatet, döljer stegets hemligheter i det och skickar tillbaka det. Worker återupptar runbooken med resultatet.
 
 Runnern behöver bara **utgående HTTPS** till din OneUptime-instans. Den tar inte emot några inkommande anslutningar.
 
@@ -66,7 +66,7 @@ Globala Runners är de Runners som OneUptime kör för alla projekt. Ett JavaScr
 
 En global Runner kör stegen från många projekt, så varje steg hålls åtskilt från alla andra:
 
-- Varje steg körs i en egen `isolated-vm`-sandlåda, skapad för det steget och slängd efteråt: inga filer, inga processer, inga miljövariabler och ingenting som sparas från ett steg till nästa. Själva sandlådan körs i en process som startas bara för det steget, som en egen användare: processen har inget av Runnerns nyckel, inställningar eller filer och avslutas med steget. Stegets process har dessutom inget eget nätverk — den kan inte öppna någon socket — så kod som tog sig ut ur sandlådan når ingenting av sig själv, varken ditt kluster, ditt Docker Compose-nätverk, Kubernetes-API:et eller en moln-metadata-endpoint; Runnern gör stegets HTTP-förfrågningar åt den, genom samma kontroll. Detta gäller på Docker Compose och i Kubernetes, inklusive OpenShifts begränsade säkerhetskontext, utan någon extra capability.
+- Varje steg körs i en egen JavaScript-sandlåda, skapad för det steget och slängd efteråt: inga filer, inga processer, inga miljövariabler och ingenting som sparas från ett steg till nästa. Själva sandlådan körs i en process som startas bara för det steget, som en egen användare: processen har inget av Runnerns nyckel, inställningar eller filer och avslutas med steget. Stegets process har dessutom inget eget nätverk — den kan inte öppna någon socket — så kod som tog sig ut ur sandlådan når ingenting av sig själv, varken ditt kluster, ditt Docker Compose-nätverk, Kubernetes-API:et eller en moln-metadata-endpoint; Runnern gör stegets HTTP-förfrågningar åt den, genom samma kontroll. Detta gäller på Docker Compose och i Kubernetes, inklusive OpenShifts begränsade säkerhetskontext, utan någon extra capability.
 - Dess HTTP-förfrågningar når bara offentliga internetadresser, aldrig en privat adress, en loopback- eller link-local-adress eller en slutpunkt för molnmetadata, så en global Runner når aldrig ditt nätverk.
 - Den får en hemlig variabel bara när variabelns brytare **Globala Runners får använda den** är påslagen, och bara för ett steg i variabelns eget projekt.
 - Ett projekt kör högst tre steg åt gången på globala Runners, så inget projekt håller dem för sig själv.
@@ -181,7 +181,7 @@ Lägg till ett JavaScript-, Bash-, SSH- eller kubectl-steg i ditt runbooks **Ste
 Klicka på **Spara steg**. När en körning når steget köar Workern ett jobb till den Runnerns ID, och bara den Runnern kan ta det. Ett steg på **Global Runner** väntar på den globala Runner som är ledig.
 :::
 
-Bash körs med `bash -c`. JavaScript körs i en `isolated-vm`-sandlåda på Runnern utan åtkomst till filsystemet eller processer; det kan anropa publika HTTP-API:er med `axios`, men inte adresser på ett privat nätverk. Ett SSH- eller kubectl-steg loggar in med en hemlig [runbook-variabel](/docs/runbooks/variables), som måste lista stegets Runner under **Dina Runners som får använda den**.
+Bash körs med `bash -c`. JavaScript körs i Runnerns egen JavaScript-sandlåda utan åtkomst till filsystemet eller processer; det kan anropa publika HTTP-API:er med `axios`, men inte adresser på ett privat nätverk. Ett SSH- eller kubectl-steg loggar in med en hemlig [runbook-variabel](/docs/runbooks/variables), som måste lista stegets Runner under **Dina Runners som får använda den**.
 
 Behöver du mer än en Runner? Skapa dem och peka varje steg mot rätt Runner. För redundans kör du en extra Runner och delar upp stegen mellan dem, eller har ett reserv-runbook vars steg pekar mot den andra Runnern.
 

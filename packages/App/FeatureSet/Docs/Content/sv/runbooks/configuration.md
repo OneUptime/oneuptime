@@ -31,7 +31,7 @@ flowchart TB
 | Stegtyp | Körs på | Hur |
 | --- | --- | --- |
 | Manual | En person | Körningen väntar tills någon slutför eller hoppar över steget. |
-| JavaScript | En Runner | I en `isolated-vm`-sandlåda. |
+| JavaScript | En Runner | I Runnerns egen JavaScript-sandlåda. |
 | HTTP request | OneUptime Worker | Ett utgående HTTP-anrop. |
 | Bash | En Runner | `bash -c <script>`. |
 | SSH | En Runner | En SSH-anslutning som kör skriptet med bash på maskinen, inloggad med en hemlig [variabel](/docs/runbooks/variables). |
@@ -46,7 +46,7 @@ Utskicksmodellen:
 
 1. Den som skriver runbook-steget väljer en Runner i listrutan.
 2. När steget körs infogar Workern en rad i `RunnerJob` med `targetAgentId` satt till den Runnerns ID, eller till projektets standard-Runners för ett steg som inte valde någon, och statusen `Pending`. Ett JavaScript-steg som inte valde någon får i ett projekt utan standard-Runner som använder globala Runners i stället `runsOnGlobalRunner`.
-3. Just den Runnern (och bara den) tar jobbet atomiskt, kör det lokalt — Bash och kubectl via `bash -c <script>`, JavaScript i en `isolated-vm`-sandlåda, SSH genom en anslutning till maskinen, var och en med de variabler den nämner ifyllda — och skickar tillbaka resultatet. Vilken global Runner som helst får ta ett jobb med `runsOnGlobalRunner`.
+3. Just den Runnern (och bara den) tar jobbet atomiskt, kör det lokalt — Bash och kubectl via `bash -c <script>`, JavaScript i sin egen JavaScript-sandlåda, SSH genom en anslutning till maskinen, var och en med de variabler den nämner ifyllda — och skickar tillbaka resultatet. Vilken global Runner som helst får ta ett jobb med `runsOnGlobalRunner`.
 4. Workern fortsätter runbooket med resultatet.
 
 Det finns inte längre någon miljöflagga `RUNBOOK_BASH_ENABLED`. Om de här stegen fungerar i en installation beror helt på om projektet har en ansluten Runner med **Kör Runbooks** påslaget. Ett JavaScript-steg fungerar också på en global Runner.
@@ -95,7 +95,7 @@ En köad körnings jobb kan gå förlorat innan en Worker tar det: Valkey starta
 
 ## Härdningsanteckningar
 
-- **JavaScript, Bash, SSH och kubectl** körs på en Runner-värd som du styr, inte på OneUptime Worker. JavaScript körs i ett eget `isolated-vm`-isolat med 128 MB minne och utan åtkomst till Runnerns filsystem eller processer; det kan göra HTTP-begäranden med `axios`, men begäranden till privata nätverk, loopback- och link-local-adresser avvisas. Bash körs via `bash -c`, med en tidsgräns som upprätthålls på Runnern. Ett JavaScript-steg som inte väljer någon körs på projektets standard-Runner eller, om ingen är angiven, på en global Runner.
+- **JavaScript, Bash, SSH och kubectl** körs på en Runner-värd som du styr, inte på OneUptime Worker. JavaScript körs i Runnerns egen JavaScript-sandlåda, en separat tolk med 128 MB minne och utan åtkomst till Runnerns filsystem eller processer; det kan göra HTTP-begäranden med `axios`, men begäranden till privata nätverk, loopback- och link-local-adresser avvisas. Bash körs via `bash -c`, med en tidsgräns som upprätthålls på Runnern. Ett JavaScript-steg som inte väljer någon körs på projektets standard-Runner eller, om ingen är angiven, på en global Runner.
 - **SSH-steg** loggar bara in när maskinen visar en av de värdnycklar som steget anger. Ett steg som inte anger någon godtar vilken nyckel som helst, och dess utdata nämner den som maskinen visade, så att den kan anges i steget.
 - **HTTP-steg** använder en tillåtande statusvalidering, så att ett 4xx- eller 5xx-svar registreras som ett misslyckat steg i stället för att kastas som ett undantag, och den registrerade outputen visar vad motparten faktiskt returnerade. Omdirigeringar följs inte. Workern anropar aldrig loopback- eller link-local-adresser, till exempel en metadataslutpunkt i molnet; på OneUptime Cloud avvisar den även privata nätverksadresser, och en självhostad OneUptime avvisar dem med `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=true`.
 - **AI-steg** ser aldrig privata incidentanteckningar eller meddelanden från Slack och Microsoft Teams, och tidigare stegs output genomsöks efter hemligheter, som maskeras innan den når modellen. Inbäddade bilder och långa kodade data utelämnas från prompten. Se [AI](/docs/runbooks/authoring#ai).

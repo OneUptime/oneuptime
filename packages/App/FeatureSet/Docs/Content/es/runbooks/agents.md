@@ -36,7 +36,7 @@ flowchart TB
 3. El Runner pide trabajo a OneUptime cada 5 segundos e informa de que está vivo cada 60 segundos.
 4. Cuando escribes un paso JavaScript, Bash, SSH o kubectl, eliges el Runner en una lista desplegable, en **Más campos** del paso. El paso queda vinculado a ese Runner. Un paso que no elige ninguno se ejecuta en el Runner predeterminado del proyecto, si has definido uno, y si no, un paso JavaScript se ejecuta en **Runner global**.
 5. Cuando el paso se ejecuta, el Worker pone en cola un trabajo con `targetAgentId` apuntando a ese Runner. Solo ese Runner puede reclamarlo.
-6. El Runner ejecuta el trabajo localmente (`bash -c <script>` para Bash y kubectl, un sandbox `isolated-vm` para JavaScript, una conexión SSH que ejecuta el script con bash en la máquina), captura el resultado, oculta en él los secretos del paso y lo devuelve. El Worker reanuda el runbook con el resultado.
+6. El Runner ejecuta el trabajo localmente (`bash -c <script>` para Bash y kubectl, el sandbox de JavaScript propio del Runner para JavaScript, una conexión SSH que ejecuta el script con bash en la máquina), captura el resultado, oculta en él los secretos del paso y lo devuelve. El Worker reanuda el runbook con el resultado.
 
 El Runner solo necesita **HTTPS saliente** hacia tu instancia de OneUptime. No acepta conexiones entrantes.
 
@@ -66,7 +66,7 @@ Los Runners globales son los Runners que OneUptime ejecuta para todos los proyec
 
 Un Runner global ejecuta los pasos de muchos proyectos, así que cada paso se mantiene aparte de todos los demás:
 
-- Cada paso se ejecuta en un sandbox `isolated-vm` propio, creado para ese paso y descartado después: sin archivos, sin procesos, sin variables de entorno y sin nada que se conserve de un paso al siguiente. El propio sandbox se ejecuta en un proceso iniciado solo para ese paso, como un usuario propio: el proceso no tiene nada de la clave, la configuración ni los archivos del Runner, y termina con el paso. El proceso del paso tampoco tiene red propia —no puede abrir ningún socket—, así que el código que se escapó de la zona de pruebas no alcanza nada por sí mismo, ni tu clúster, ni tu red de Docker Compose, ni la API de Kubernetes ni un endpoint de metadatos de la nube; el Runner hace las solicitudes HTTP del paso por él, a través de la misma comprobación. Esto se cumple en Docker Compose y en Kubernetes, incluido el contexto de seguridad restringido de OpenShift, sin ninguna capacidad adicional.
+- Cada paso se ejecuta en un sandbox de JavaScript propio, creado para ese paso y descartado después: sin archivos, sin procesos, sin variables de entorno y sin nada que se conserve de un paso al siguiente. El propio sandbox se ejecuta en un proceso iniciado solo para ese paso, como un usuario propio: el proceso no tiene nada de la clave, la configuración ni los archivos del Runner, y termina con el paso. El proceso del paso tampoco tiene red propia —no puede abrir ningún socket—, así que el código que se escapó de la zona de pruebas no alcanza nada por sí mismo, ni tu clúster, ni tu red de Docker Compose, ni la API de Kubernetes ni un endpoint de metadatos de la nube; el Runner hace las solicitudes HTTP del paso por él, a través de la misma comprobación. Esto se cumple en Docker Compose y en Kubernetes, incluido el contexto de seguridad restringido de OpenShift, sin ninguna capacidad adicional.
 - Sus peticiones HTTP solo alcanzan direcciones públicas de internet, nunca una dirección privada, de loopback o de enlace local ni un endpoint de metadatos de la nube, así que un Runner global nunca alcanza tu red.
 - Recibe una variable secreta solo cuando su interruptor **Los Runners globales pueden usarlo** está activado, y solo para un paso del propio proyecto de la variable.
 - Un proyecto ejecuta como mucho tres pasos a la vez en los Runners globales, así que ningún proyecto los acapara.
@@ -181,7 +181,7 @@ Abre **Más campos** del paso: su lista desplegable **Runner** muestra cada Runn
 Haz clic en **Guardar pasos**. Cuando una ejecución llega al paso, el Worker pone en cola un trabajo para el ID de ese Runner, y solo ese Runner puede reclamarlo. Un paso en **Runner global** espera al Runner global que quede libre.
 :::
 
-Bash se ejecuta con `bash -c`. JavaScript se ejecuta en un sandbox `isolated-vm` en el Runner, sin acceso al sistema de archivos ni a los procesos; puede llamar a API HTTP públicas con `axios`, pero no a direcciones de una red privada. Un paso SSH o kubectl inicia sesión con una [variable de runbook](/docs/runbooks/variables) secreta, que debe incluir el Runner del paso en **Tus Runners que pueden usarlo**.
+Bash se ejecuta con `bash -c`. JavaScript se ejecuta en el sandbox de JavaScript propio del Runner, sin acceso al sistema de archivos ni a los procesos; puede llamar a API HTTP públicas con `axios`, pero no a direcciones de una red privada. Un paso SSH o kubectl inicia sesión con una [variable de runbook](/docs/runbooks/variables) secreta, que debe incluir el Runner del paso en **Tus Runners que pueden usarlo**.
 
 ¿Necesitas más de un Runner? Créalos y apunta cada paso al que corresponda. Para tener redundancia, ejecuta un segundo Runner y reparte los pasos entre ambos, o mantén un runbook de respaldo cuyos pasos apunten al otro Runner.
 

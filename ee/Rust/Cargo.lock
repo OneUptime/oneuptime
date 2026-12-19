@@ -2160,6 +2160,7 @@ dependencies = [
  "ou-model-hooks",
  "ou-resource-policy",
  "ou-runtime",
+ "ou-sandbox",
  "ou-schema-ir",
  "ou-security",
  "ou-security-connectors",
@@ -3349,6 +3350,7 @@ dependencies = [
  "quick-xml",
  "rand 0.8.8",
  "reqwest",
+ "rustix",
  "rustls",
  "rustls-pki-types",
  "serde",
@@ -3368,7 +3370,6 @@ dependencies = [
  "url",
  "uuid",
  "webpki-roots 0.26.11",
- "x509-parser",
 ]
 
 [[package]]
@@ -3488,6 +3489,7 @@ dependencies = [
  "percent-encoding",
  "rand 0.8.8",
  "regex-automata",
+ "regex-syntax",
  "serde",
  "serde_json",
  "sha1 0.10.7",

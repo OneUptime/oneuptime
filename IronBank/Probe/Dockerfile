@@ -38,9 +38,11 @@ COPY --from=release /usr/local/bin/oneuptime-healthcheck /usr/local/bin/oneuptim
 # iputils-ping carries cap_net_raw+p (permitted, not effective) so ping works
 # both with unprivileged ICMP sockets and raw sockets without failing under
 # Kubernetes Pod Security `restricted` where effective file capabilities are rejected.
+# tcpdump runs the packet captures started from the dashboard, with no
+# privilege of its own.
 RUN apt-get update \
     && apt-get upgrade -y \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates dnsutils fping iputils-ping krb5-user libcap2-bin libgssapi-krb5-2 traceroute \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates dnsutils fping iputils-ping krb5-user libcap2-bin libgssapi-krb5-2 tcpdump traceroute \
     && update-ca-certificates \
     && setcap cap_net_raw+p /usr/bin/ping \
     && groupadd --gid 65532 --system nonroot \

@@ -29,10 +29,12 @@ use ou_crypto::decrypt_with_rotation;
 use ou_db_pg::data_store_kinds::{collector_engine_of_kind, DATA_OBSERVABILITY_KINDS};
 use ou_db_pg::PgService;
 use ou_http_kit::egress::{check_address, ip_literal};
+use ou_http_kit::SsrfPolicy;
 use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_workers::queues::QueueName;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
+use std::collections::BTreeMap;
 use std::net::IpAddr;
 use uuid::Uuid;
 
@@ -216,11 +218,35 @@ pub async fn claim_and_queue_due_stores(
     Ok(queued)
 }
 
+/// `host` as a driver names it: without the brackets of an IPv6 address.
+fn bare_host(host: &str) -> &str {
+    let bare = host.strip_prefix('[').unwrap_or(host);
+    bare.strip_suffix(']').unwrap_or(bare)
+}
+
 /// Where OneUptime itself may open a database connection.
 #[async_trait]
 pub trait DatabaseHostGuard: Send + Sync + std::fmt::Debug {
     /// Why `host` may not be reached, in the egress guard's words; none when it may.
     async fn refusal(&self, host: &str) -> Option<String>;
+
+    /// The addresses `host` may be dialed at, or why it may not be reached. A session dials one
+    /// of these and never the name again, so a name that resolves elsewhere a moment later (DNS
+    /// rebinding) is never reached. By default, `host`'s addresses once [`Self::refusal`] lets it
+    /// through; the egress guard answers with the very addresses it checked.
+    async fn approved_addresses(&self, host: &str) -> Result<Vec<IpAddr>, String> {
+        if let Some(refusal) = self.refusal(host).await {
+            return Err(refusal);
+        }
+        let bare = bare_host(host);
+        if let Some(ip) = ip_literal(bare) {
+            return Ok(vec![ip]);
+        }
+        tokio::net::lookup_host((bare, 0))
+            .await
+            .map(|found| found.map(|address| address.ip()).collect())
+            .map_err(|error| format!("Could not resolve database host {bare}: {error}"))
+    }
 }
 
 /// The egress guard, as every HTTP data source is held to it (`DataSourceEgressGuard`).
@@ -235,29 +261,47 @@ const DATABASE_LABEL: &str = "Database";
 #[async_trait]
 impl DatabaseHostGuard for EgressDatabaseHostGuard {
     async fn refusal(&self, host: &str) -> Option<String> {
+        self.approved_addresses(host).await.err()
+    }
+
+    async fn approved_addresses(&self, host: &str) -> Result<Vec<IpAddr>, String> {
         if host.is_empty() {
-            return Some(format!("{DATABASE_LABEL} host is required."));
+            return Err(format!("{DATABASE_LABEL} host is required."));
         }
-        let bare = host.strip_prefix('[').unwrap_or(host);
-        let bare = bare.strip_suffix(']').unwrap_or(bare);
+        let bare = bare_host(host);
         let block = self.block_private_addresses;
         if let Some(ip) = ip_literal(bare) {
-            return check_address(ip, block).map(|blocked| {
-                format!(
+            return match check_address(ip, block) {
+                Some(blocked) => Err(format!(
                     "{DATABASE_LABEL} host {bare} is not allowed: {}.",
                     blocked.reason
-                )
-            });
+                )),
+                None => Ok(vec![ip]),
+            };
         }
         // What a host resolved to is said only where private networks are not kept off.
         let detail = !block;
         let unreachable = format!("{DATABASE_LABEL} host {bare} could not be reached.");
+        // A name of the cluster's own or a forbidden one (`localhost`, a metadata service) is
+        // refused before DNS, as every other outbound caller refuses it (`validate_hostname`).
+        let names = SsrfPolicy {
+            allow_private_networks: !block,
+            ..SsrfPolicy::default()
+        };
+        if let Err(error) = names.validate_hostname(bare) {
+            tracing::debug!("EgressGuard: {bare} refused before DNS - {error}");
+            return Err(if detail {
+                format!("{DATABASE_LABEL} host {bare} is not allowed: {error}.")
+            } else {
+                unreachable
+            });
+        }
         let lower = DATABASE_LABEL.to_lowercase();
         let addresses: Vec<IpAddr> = match tokio::net::lookup_host((bare, 0)).await {
             Ok(found) => found.map(|address| address.ip()).collect(),
             Err(error) => {
                 tracing::debug!("EgressGuard: could not resolve {bare} - {error}");
-                return Some(if detail {
+                return Err(if detail {
                     format!("Could not resolve {lower} host {bare}: {error}")
                 } else {
                     unreachable
@@ -265,13 +309,13 @@ impl DatabaseHostGuard for EgressDatabaseHostGuard {
             }
         };
         if addresses.is_empty() {
-            return Some(if detail {
+            return Err(if detail {
                 format!("Could not resolve {lower} host {bare}.")
             } else {
                 unreachable
             });
         }
-        addresses.iter().find_map(|ip| {
+        let refusal = addresses.iter().find_map(|ip| {
             check_address(*ip, block).map(|blocked| {
                 if detail {
                     format!(
@@ -286,7 +330,31 @@ impl DatabaseHostGuard for EgressDatabaseHostGuard {
                     unreachable.clone()
                 }
             })
-        })
+        });
+        match refusal {
+            Some(refusal) => Err(refusal),
+            None => Ok(addresses),
+        }
+    }
+}
+
+/// The addresses the egress guard approved for each host a connection string reaches: what a
+/// session dials, never the host names again.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ApprovedHosts(BTreeMap<String, Vec<IpAddr>>);
+
+impl ApprovedHosts {
+    /// `host`'s approved addresses, `host` as a driver names it.
+    pub fn addresses_of(&self, host: &str) -> Option<&[IpAddr]> {
+        self.0
+            .get(&bare_host(host).to_ascii_lowercase())
+            .map(Vec::as_slice)
+    }
+
+    /// Approves `addresses` for `host`.
+    pub fn approve(&mut self, host: &str, addresses: Vec<IpAddr>) {
+        self.0
+            .insert(bare_host(host).to_ascii_lowercase(), addresses);
     }
 }
 
@@ -396,22 +464,30 @@ pub fn database_connection_hosts(
     }
 }
 
+/// `assertDatabaseConnectionAllowed`, with what it approved: every host the connection string
+/// can reach held to the guard, and the addresses each may be dialed at; or why one may not.
+pub async fn database_connection_approval(
+    guard: &dyn DatabaseHostGuard,
+    engine: &str,
+    connection_string: &str,
+) -> Result<ApprovedHosts, String> {
+    let mut approved = ApprovedHosts::default();
+    for host in database_connection_hosts(engine, connection_string)? {
+        let addresses = guard.approved_addresses(&host).await?;
+        approved.approve(&host, addresses);
+    }
+    Ok(approved)
+}
+
 /// `assertDatabaseConnectionAllowed`.
 pub async fn database_connection_refusal(
     guard: &dyn DatabaseHostGuard,
     engine: &str,
     connection_string: &str,
 ) -> Option<String> {
-    let hosts = match database_connection_hosts(engine, connection_string) {
-        Ok(hosts) => hosts,
-        Err(error) => return Some(error),
-    };
-    for host in hosts {
-        if let Some(refusal) = guard.refusal(&host).await {
-            return Some(refusal);
-        }
-    }
-    None
+    database_connection_approval(guard, engine, connection_string)
+        .await
+        .err()
 }
 
 /// What a store's collection needs.
@@ -542,9 +618,11 @@ pub async fn collect_store(
         ),
         ..TableHealthCollectOptions::new()
     };
-    let collected = match database_connection_refusal(ctx.guard, engine, &connection_string).await {
-        Some(refusal) => Err(refusal),
-        None => collect_table_health(engine, &connection_string, &options).await,
+    // The session dials the addresses the guard approved, never the host names again.
+    let collected = match database_connection_approval(ctx.guard, engine, &connection_string).await
+    {
+        Err(refusal) => Err(refusal),
+        Ok(approved) => collect_table_health(engine, &connection_string, &approved, &options).await,
     };
     let mut snapshot = match collected {
         Ok(snapshot) => snapshot,
@@ -750,5 +828,74 @@ mod tests {
             database_connection_refusal(&saas, "postgresql", "postgres:///db").await,
             Some("Database host is required.".to_string())
         );
+    }
+
+    #[tokio::test]
+    async fn a_name_every_outbound_caller_refuses_is_refused_before_dns() {
+        // Refused for what it names, not for what DNS did not answer.
+        let guard = EgressDatabaseHostGuard {
+            block_private_addresses: false,
+        };
+        let refusal = guard
+            .approved_addresses("metadata.google.internal")
+            .await
+            .err()
+            .unwrap_or_default();
+        assert!(
+            refusal.starts_with("Database host metadata.google.internal is not allowed:"),
+            "{refusal}"
+        );
+        // A cluster's own names, where private networks are kept off.
+        let saas = EgressDatabaseHostGuard {
+            block_private_addresses: true,
+        };
+        for name in [
+            "kubernetes.default.svc",
+            "orders-db.prod.svc.cluster.local",
+            "redis",
+        ] {
+            assert_eq!(
+                saas.approved_addresses(name).await,
+                Err(format!("Database host {name} could not be reached.")),
+                "{name}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_addresses_approved_are_the_ones_checked() {
+        let guard = EgressDatabaseHostGuard {
+            block_private_addresses: false,
+        };
+        let approved =
+            database_connection_approval(&guard, "postgresql", "postgres://u:p@10.0.0.5:5432/db")
+                .await;
+        let ten: IpAddr = [10, 0, 0, 5].into();
+        assert_eq!(
+            approved
+                .as_ref()
+                .ok()
+                .and_then(|hosts| hosts.addresses_of("10.0.0.5")),
+            Some(&[ten][..])
+        );
+        // Every host a connection string reaches, as the driver names it.
+        let approved = database_connection_approval(
+            &guard,
+            "postgresql",
+            "postgres://u:p@10.0.0.5/db?host=10.0.0.6",
+        )
+        .await;
+        let six: IpAddr = [10, 0, 0, 6].into();
+        assert_eq!(
+            approved
+                .as_ref()
+                .ok()
+                .and_then(|hosts| hosts.addresses_of("10.0.0.6")),
+            Some(&[six][..])
+        );
+        let mut hosts = ApprovedHosts::default();
+        hosts.approve("[::1]", vec![IpAddr::from([0, 0, 0, 0, 0, 0, 0, 1])]);
+        assert!(hosts.addresses_of("::1").is_some());
+        assert!(hosts.addresses_of("DB.example.com").is_none());
     }
 }
