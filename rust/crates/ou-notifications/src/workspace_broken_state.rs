@@ -13,6 +13,9 @@
 //! - a channel's on the rules that post in it (`WorkspaceNotificationRule.brokenSince`,
 //!   `brokenReason`);
 //! - a post that goes out clears both, as connecting again clears the connection's;
+//! - Slack saying the app was uninstalled, or its bot's token revoked, marks every project
+//!   connected through that installation at once ([`mark_connections_broken`]), its owners and
+//!   admins told as for a refused post; the connections are kept, for connecting again;
 //! - the Bot Framework refusing the server's own Teams bot - a 401, `BotNotRegistered` - on
 //!   neither: every project posts as that bot, so it is told to OneUptime Health
 //!   ([`crate::workspace_app_outcomes`], #13054), and a Teams post that goes out tells it the bot
@@ -70,6 +73,9 @@ const TOLD_PERMISSIONS: [&str; 2] = ["ProjectOwner", "ProjectAdmin"];
 /// The installation's own name, as every email names it (`ProductBrandingText.getProductName`).
 const PRODUCT_NAME: &str = "OneUptime";
 
+/// The most connections read of one workspace (`LIMIT_MAX`).
+const CONNECTIONS_READ_LIMIT: i64 = 10_000;
+
 /// A notification rule whose channel a post is for, and whether that channel had refused its
 /// posts already (`WorkspacePayloadRule`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,6 +110,15 @@ pub struct PostOutcome {
     pub refusals: Vec<Refused>,
     /// Whether it went out in some channel.
     pub is_posted: bool,
+}
+
+/// A project's connection to a workspace, as [`mark_connections_broken`] marks it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProjectConnection {
+    /// The connection (`WorkspaceProjectAuthToken`).
+    pub id: Uuid,
+    /// Its project.
+    pub project_id: Uuid,
 }
 
 /// A channel as people name it (`getDestination`): Slack's with its `#`, the others' as they are.
@@ -482,6 +497,75 @@ pub async fn record_posts(
             %error,
             "Could not write down how the posts of a message went."
         );
+    }
+}
+
+/// Every project connected under `workspace_project_id` - a Slack workspace's team id, or an
+/// Enterprise organization's id - one connection each (a project connected twice is one project),
+/// the oldest connection first (`WorkspaceProjectResolver.findConnections`).
+pub async fn connections_of(
+    pool: &PgPool,
+    workspace_type: WorkspaceType,
+    workspace_project_id: &str,
+) -> Result<Vec<ProjectConnection>, sqlx::Error> {
+    let rows: Vec<(Uuid, Option<Uuid>)> = sqlx::query_as(
+        r#"SELECT "_id", "projectId" FROM "WorkspaceProjectAuthToken"
+           WHERE "workspaceType" = $1 AND "workspaceProjectId" = $2 AND "deletedAt" IS NULL
+           ORDER BY "createdAt" ASC, "_id" ASC
+           LIMIT $3"#,
+    )
+    .bind(workspace_type.as_str())
+    .bind(workspace_project_id)
+    .bind(CONNECTIONS_READ_LIMIT)
+    .fetch_all(pool)
+    .await?;
+    let mut connections: Vec<ProjectConnection> = Vec::new();
+    for (id, project_id) in rows {
+        let Some(project_id) = project_id else {
+            continue;
+        };
+        if !connections
+            .iter()
+            .any(|known| known.project_id == project_id)
+        {
+            connections.push(ProjectConnection { id, project_id });
+        }
+    }
+    Ok(connections)
+}
+
+/// Slack said the app was uninstalled from a workspace, or its token revoked (`app_uninstalled`,
+/// `tokens_revoked`): every project connected to it is marked at once, before a post finds out,
+/// and its owners and admins are told once (`markConnectionsBroken`). The connections are kept,
+/// for connecting again. Never fails: a connection that cannot be marked is logged, and the others
+/// are marked all the same.
+pub async fn mark_connections_broken(
+    pool: &PgPool,
+    service: &Arc<PgService>,
+    notice: &BrokenNotice,
+    workspace_type: WorkspaceType,
+    connections: &[ProjectConnection],
+    reason: &str,
+) {
+    for connection in connections {
+        let marked = mark_connection_broken(
+            pool,
+            service,
+            notice,
+            connection.project_id,
+            workspace_type,
+            connection.id,
+            reason,
+        )
+        .await;
+        if let Err(error) = marked {
+            tracing::warn!(
+                project_id = %connection.project_id,
+                workspace = workspace_type.as_str(),
+                %error,
+                "Could not mark a project's workspace connection as not working."
+            );
+        }
     }
 }
 
