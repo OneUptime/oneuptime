@@ -858,3 +858,39 @@ async fn a_failure_of_the_monitors_move_holds_the_dashboards_back_nowhere_and_th
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn the_latency_an_account_s_last_read_kept_counts_as_one_it_reported() -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let (_ch, clickhouse) = or_skip!(fresh_clickhouse_tables(&["MetricItemV3"]).await?);
+    let project = seed_project(&pool).await?;
+    let monitor = seed_monitor(&pool, project, "Metrics", &cosmos_steps()).await?;
+    let attributes = BTreeMap::from([(
+        "azuremonitor.resource_id".to_string(),
+        COSMOS_ID.to_string(),
+    )]);
+    let identifier = MonitoredResource::of(COSMOS_LATENCY, &attributes)
+        .ok_or("the account is a monitored resource")?
+        .identifier();
+    // No point in ClickHouse: only the reading its row kept at the connection's last read.
+    sqlx::query(
+        r#"INSERT INTO "CloudResource" (version, "projectId", name, slug, "resourceIdentifier", "cloudReadings", "cloudProperties")
+           VALUES (1, $1, 'orders-db', $2, $3, $4, $5)"#,
+    )
+    .bind(project.0)
+    .bind(format!("r-{}", Uuid::new_v4().simple()))
+    .bind(&identifier)
+    .bind(json!({ "serversidelatencydirect": { "value": 12, "time": "2026-11-19T11:50:00.000Z" } }))
+    .bind(json!({ "kind": "GlobalDocumentDB" }))
+    .execute(&pool)
+    .await?;
+    let deps = deps_of(&pool, Some(clickhouse));
+
+    let counts = move_monitors(&deps, Utc::now(), false).await?;
+    assert_eq!((counts.moved, counts.kept, counts.failed), (1, 0, 0));
+    assert_eq!(
+        metric_of(&steps_of(&pool, monitor).await?),
+        "azure_serversidelatencydirect_average"
+    );
+    Ok(())
+}

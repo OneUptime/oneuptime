@@ -10,6 +10,7 @@ use super::moves::{
     RetiredCloudMetricQuery,
 };
 use super::reads::read_text_attributes;
+use crate::cloud_reads::health::{read_readings, reading_key, Readings};
 use chrono::{DateTime, Duration, Utc};
 use ou_db_ch::{
     format_clickhouse_datetime64, ChParamType, ClickHouseClient, ClickHouseError, ParamOptions,
@@ -142,14 +143,9 @@ async fn find_account_row(
 }
 
 /// Whether the account's row kept a reading of the latency stored as `name` at its last read
-/// (`hasReading`: `getCloudReadingKey("azure", name)` in `readCloudResourceReadings`).
-///
-/// TODO(#14927, readings): the readings of a row are read by `cloud_reads::health`
-/// (`reading_key`, `read_readings`), which the readings pull request ports and which is not on
-/// `main` yet. Until it is, an account's last reading is not counted as one point of its
-/// latency: only what ClickHouse holds is.
-fn has_reading(_readings: Option<&Value>, _provider: &str, _name: &str) -> bool {
-    false
+/// (`hasReading`: its key, `getCloudReadingKey`, among `readCloudResourceReadings`).
+fn has_reading(readings: &Readings, provider: &str, name: &str) -> bool {
+    reading_key(provider, name).is_some_and(|key| readings.contains_key(&key))
 }
 
 /// `findCosmosLatencyEvidence`: what is known of the Cosmos DB account `query` reads, as of
@@ -180,9 +176,9 @@ pub async fn find_cosmos_latency_evidence(
     let (readings, properties) = find_account_row(pool, project_id, query, &attributes)
         .await?
         .unwrap_or((None, None));
+    let readings = read_readings(readings.as_ref());
     let points_of = |name: &str| {
-        points.get(name).copied().unwrap_or(0)
-            + i64::from(has_reading(readings.as_ref(), AZURE, name))
+        points.get(name).copied().unwrap_or(0) + i64::from(has_reading(&readings, AZURE, name))
     };
     let kind = properties
         .as_ref()
