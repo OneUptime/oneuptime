@@ -166,7 +166,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "DataSecurity:AssessExposure",
         14516,
-        "Starts a Critical exposure's assessment on its security case, which plain code works out each time it is read, but reads none of the store's own access logs for the window and has OneUptime AI write none of it up, both of which Node did.",
+        "Starts a Critical exposure's assessment on its security case, which plain code works out each time it is read, and has OneUptime AI write it up as the project's Data Security AI rules allow, but reads none of the store's own access logs for the window, which Node did before the write-up.",
     ),
     not_run(
         "DataSecurity:DecideDataTypes",
@@ -252,11 +252,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "DetectionRules:EvaluateRealTime",
         14511,
         "Has EvaluateDetectionRules's gaps: the records its alerts and incidents name, automatic response policies and AI triage.",
-    ),
-    partial(
-        "OpenStack:RefreshUsage",
-        15514,
-        "Works out each project's usage, the Spend page and what could be reclaimed, and raises budget alerts, as Node did; the labels and owners the rules on an OpenStack project or domain add to a project budget's alert are not added.",
     ),
     not_run(
         "SecurityAutomaticResponse:Decide",
@@ -367,11 +362,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "SecurityPlaybooks:RunPlaybook",
         14511,
         "Takes the steps that change the case (assign, priority, status, note, labels, tasks), check threat intel, look up entity activity, page on-call and declare an incident (the alert or incident not yet linked to the hosts, clusters and services the case names), post a status page announcement, email people, post to Slack or Microsoft Teams, send a webhook, run a workflow, and Stop, with approvals, conditions and continue-on-failure, but not OneUptime AI's hold of a page, and fails every other step saying it does not take it yet: containment and its undo in Okta, CrowdStrike, Defender, NeuVector, Entra ID, Google Workspace and cloud data stores, address blocks, data store owners, runbooks, evidence and Fix with AI.",
-    ),
-    partial(
-        "SecurityWatchlists:ReadListsFromUrls",
-        14511,
-        "Only adds fetched values, to every list, once a day; Node replaced the values of URL-sourced lists on their own schedule.",
     ),
     partial(
         "ThreatIntel:MatchThreatIntelIndicators",
