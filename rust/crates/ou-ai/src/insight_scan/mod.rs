@@ -21,9 +21,12 @@
 //! lane's high-cardinality metrics, histogram buckets that do not fit, and missing metrics and
 //! request metrics (one look at its metrics an hour, [`metrics`]). Every other detector of
 //! Node's ([`NOT_PORTED_INSIGHT_TYPES`]) does not run on this server, and the AI
-//! Insights and telemetry AI settings pages say so. Neither does what Node did with a new finding after
-//! filing it: its fix pull request, the priority ranking before the cap, the correlation of
-//! findings into one episode and the detector tuning learnt from verdicts.
+//! Insights and telemetry AI settings pages say so. A finding's fix pull request opens on its
+//! own as the product's AI rules or AI Insights' fix switch say
+//! ([`crate::code_fix::telemetry_ai_routing`], [`crate::code_fix::insight_fix_routing`]); what
+//! Node did besides with a new finding after filing it does not: a deploy regression's revert,
+//! the priority ranking before the cap, the correlation of findings into one episode and the
+//! detector tuning learnt from verdicts.
 
 pub mod data_drift;
 pub mod deploys;

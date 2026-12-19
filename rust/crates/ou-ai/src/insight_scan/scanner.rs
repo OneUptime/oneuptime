@@ -282,8 +282,8 @@ pub struct InsightScanner {
     telemetry: Option<Arc<dyn TelemetryReads>>,
     /// Where a lane's look is claimed for a project's period; without it the clock decides.
     look_claims: Option<Arc<dyn AtomicCacheBackend>>,
-    /// Code's state: with it, OneUptime AI opens the pull requests the products' AI rules let
-    /// it open on its own.
+    /// Code's state: with it, OneUptime AI opens the pull requests the products' AI rules and
+    /// AI Insights' fix switch let it open on its own.
     code: Option<Arc<CodeTaskApiState>>,
 }
 
@@ -343,8 +343,8 @@ impl InsightScanner {
         self
     }
 
-    /// Opens, through Code, the pull requests the products' AI rules let OneUptime AI open on
-    /// its own.
+    /// Opens, through Code, the pull requests the products' AI rules and AI Insights' fix
+    /// switch let OneUptime AI open on its own.
     #[must_use]
     pub fn with_code_fixes(mut self, code: Arc<CodeTaskApiState>) -> Self {
         self.code = Some(code);
