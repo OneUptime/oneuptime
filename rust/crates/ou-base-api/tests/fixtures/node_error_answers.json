@@ -797,6 +797,116 @@
           "message": "The server ran into a problem it could not explain, so this did not finish. Try again in a moment."
         }
       }
+    },
+    {
+      "name": "a name only an archived record holds, which the caller may read",
+      "kind": "NameTaken",
+      "message": "A monitor with this name already exists.",
+      "holder": {
+        "isArchived": true,
+        "id": "7f0b1d7e-0000-4000-8000-000000011397"
+      },
+      "requestId": null,
+      "route": {
+        "status": 400,
+        "headers": {},
+        "body": {
+          "refusalCode": "name_taken_by_archived",
+          "takenById": "7f0b1d7e-0000-4000-8000-000000011397",
+          "error": "A monitor with this name already exists."
+        }
+      },
+      "middleware": {
+        "status": 400,
+        "headers": {},
+        "body": {
+          "refusalCode": "name_taken_by_archived",
+          "takenById": "7f0b1d7e-0000-4000-8000-000000011397",
+          "message": "A monitor with this name already exists."
+        }
+      }
+    },
+    {
+      "name": "a name a record in service holds, which the caller may read",
+      "kind": "NameTaken",
+      "message": "A monitor with this name already exists.",
+      "holder": {
+        "isArchived": false,
+        "id": "7f0b1d7e-0000-4000-8000-000000011397"
+      },
+      "requestId": null,
+      "route": {
+        "status": 400,
+        "headers": {},
+        "body": {
+          "refusalCode": "name_taken",
+          "takenById": "7f0b1d7e-0000-4000-8000-000000011397",
+          "error": "A monitor with this name already exists."
+        }
+      },
+      "middleware": {
+        "status": 400,
+        "headers": {},
+        "body": {
+          "refusalCode": "name_taken",
+          "takenById": "7f0b1d7e-0000-4000-8000-000000011397",
+          "message": "A monitor with this name already exists."
+        }
+      }
+    },
+    {
+      "name": "a name only an archived record holds, which the caller may not read",
+      "kind": "NameTaken",
+      "message": "A monitor with this name already exists.",
+      "holder": {
+        "isArchived": true
+      },
+      "requestId": null,
+      "route": {
+        "status": 400,
+        "headers": {},
+        "body": {
+          "refusalCode": "name_taken_by_archived",
+          "error": "A monitor with this name already exists."
+        }
+      },
+      "middleware": {
+        "status": 400,
+        "headers": {},
+        "body": {
+          "refusalCode": "name_taken_by_archived",
+          "message": "A monitor with this name already exists."
+        }
+      }
+    },
+    {
+      "name": "a field's value only an archived record holds",
+      "kind": "ValueTaken",
+      "message": "This slug is already in use.",
+      "field": "slug",
+      "holder": {
+        "isArchived": true,
+        "id": "7f0b1d7e-0000-4000-8000-000000011397"
+      },
+      "requestId": null,
+      "route": {
+        "status": 400,
+        "headers": {},
+        "body": {
+          "refusalCode": "value_taken_by_archived",
+          "field": "slug",
+          "error": "This slug is already in use."
+        }
+      },
+      "middleware": {
+        "status": 400,
+        "headers": {},
+        "body": {
+          "refusalCode": "value_taken_by_archived",
+          "field": "slug",
+          "message": "This slug is already in use."
+        }
+      }
     }
   ]
 }

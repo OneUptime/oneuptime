@@ -290,7 +290,7 @@ async fn add_organization(
     now: DateTime<Utc>,
     state: Value,
 ) -> Result<Uuid, AnyError> {
-    let mut pull_state = json!({ "costsReadAt": iso(now - Duration::hours(1)), "costsVersion": 4,
+    let mut pull_state = json!({ "costsReadAt": iso(now - Duration::hours(1)), "savingsReadAt": iso(now - Duration::hours(1)), "costsVersion": 4,
                                  "inventoryListedAt": iso(now) });
     if let (Some(pull_state), Some(state)) = (pull_state.as_object_mut(), state.as_object()) {
         pull_state.extend(state.clone());

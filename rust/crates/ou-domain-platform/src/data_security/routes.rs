@@ -1,9 +1,10 @@
 //! Data Security's routes this server serves (of Node's `DataSecurityAPI.ts`, at `9d77202ce4e`):
 //! its Overview, scanning or checking a store now, the record of processing and a person's
-//! answer to one of its fields, what the record says of a store OneUptime declares, and Apply to
-//! similar on a finding.
+//! answer to one of its fields, what the record says of a store OneUptime declares, the groups of
+//! issues one mistake made, and Apply to similar on a finding.
 
 use super::declared_store_record::{describe, NOT_DECLARED, STORE_NOT_FOUND as UNREAD_STORE};
+use super::issue_groups::{CodeFixState, IssueGroups};
 use super::jobs::{queue_evaluation, queue_store_scan};
 use super::overview::overview;
 use super::record_of_processing::{RecordField, RecordFieldAction};
@@ -11,7 +12,7 @@ use super::record_reader::RecordReader;
 use super::record_writer::{apply_field_action, FieldPress};
 use super::scan_now::{scan_now_refusal, ScanFacts, ScanProbe};
 use super::similar_findings::{apply_to_similar, list_similar};
-use crate::security_data::{DS_OPERATE, DS_READ, DS_SIMILAR};
+use crate::security_data::{DS_OPERATE, DS_READ, DS_READ_ISSUES, DS_SIMILAR};
 use crate::served_route::{route, Call};
 use crate::state::PlatformDomainState;
 use axum::routing::post;
@@ -259,6 +260,32 @@ route!(
 );
 
 route!(
+    /// `POST /data-security/issue-groups` (#10370, #10739): the project's groups of issues one
+    /// mistake made, for the Issues list's Group by cause - each as the caller may read it, cut
+    /// down to the stores they may read for a reader held to labels; `{ groupIds }` asks for
+    /// those groups whatever they hold.
+    list_issue_groups,
+    DS_READ_ISSUES,
+    |call| {
+        IssueGroups {
+            service: &call.service,
+            pool: &call.pool,
+            fix_state: &CodeFixState {
+                service: &call.service,
+                pool: &call.pool,
+            },
+        }
+        .list(
+            call.project_id,
+            &call.props,
+            call.body.get("groupIds"),
+            call.now,
+        )
+        .await
+    }
+);
+
+route!(
     /// `POST /data-store-finding/:id/similar`: the undecided findings like the one a person
     /// decided, on the stores they may read, to apply the same decision to.
     list_similar_findings,
@@ -309,4 +336,5 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
             post(read_record_of_processing),
         )
         .route("/data-store/{id}/record-field", post(apply_record_field))
+        .route("/data-security/issue-groups", post(list_issue_groups))
 }
