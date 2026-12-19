@@ -43,6 +43,9 @@ use crate::clickhouse_health::{
     clickhouse_health_findings, read_clickhouse_health, ClickhouseHealthSnapshot,
     CLICKHOUSE_HEALTH_CHECK, CLICKHOUSE_HEALTH_FINDINGS,
 };
+use crate::clickhouse_insert_refusals::{
+    insert_refusal_findings, read_insert_refusals, INSERT_REFUSALS_KEY,
+};
 use crate::clickhouse_schema::{
     clickhouse_schema_finding, ClickhouseSchema, CLICKHOUSE_SCHEMA_DRIFT,
 };
@@ -90,8 +93,9 @@ use crate::own_work::{
     read_own_check_runs, GLOBAL_RUNNERS_CHECK, OWN_CHECKS_CHECK, RUNNER_ALIVE_WINDOW,
 };
 use crate::postgres_health::{
-    postgres_health_findings, read_postgres_health, PostgresHealthSettings, PostgresHealthSnapshot,
-    POSTGRES_HEALTH_CHECK, POSTGRES_HEALTH_FINDINGS,
+    postgres_health_findings, read_postgres_health, stopped_by_disk_finding,
+    PostgresHealthSettings, PostgresHealthSnapshot, POSTGRES_HEALTH_CHECK,
+    POSTGRES_HEALTH_FINDINGS,
 };
 use crate::probe_behind::read_global_probes_behind;
 use crate::probe_behind::BEHIND_ON_DEVICE_POLLS;
@@ -241,6 +245,10 @@ const CHECK_OF_FINDING: &[(&str, &str)] = &[
     ("clickhouse", "clickhouse"),
     ("valkey", "valkey"),
     ("clickhouse-disk", "clickhouse-disk"),
+    (
+        crate::clickhouse_disk_forecast::CLICKHOUSE_DISK_FORECAST,
+        "clickhouse-disk",
+    ),
     ("migrations-pending", "migrations"),
     ("migration-failed", "migrations"),
     ("startup-migration-failed", "migrations"),
@@ -728,6 +736,8 @@ pub struct PgInstallationHealthFindings {
     network_check: Option<NetworkCheckStore>,
     datastore_versions_read_on: Option<chrono::NaiveDate>,
     device_poll_capacity: Option<Arc<dyn DevicePollCapacitySource>>,
+    disk_full_write_key: String,
+    insert_refusals_key: String,
 }
 
 impl std::fmt::Debug for PgInstallationHealthFindings {
@@ -783,7 +793,23 @@ impl PgInstallationHealthFindings {
             network_check: None,
             datastore_versions_read_on: None,
             device_poll_capacity: None,
+            disk_full_write_key: ou_db_pg::disk_full_writes::DISK_FULL_WRITE_KEY.to_string(),
+            insert_refusals_key: INSERT_REFUSALS_KEY.to_string(),
         }
+    }
+
+    /// Where the processes keep the inserts ClickHouse refused them: the
+    /// Node release's key, or a test's own.
+    pub fn with_insert_refusals_key(mut self, key: &str) -> Self {
+        self.insert_refusals_key = key.to_string();
+        self
+    }
+
+    /// Where the processes keep the last write PostgreSQL refused for its
+    /// full disk: the Node release's key, or a test's own.
+    pub fn with_disk_full_write_key(mut self, key: &str) -> Self {
+        self.disk_full_write_key = key.to_string();
+        self
     }
 
     /// Where what a global probe behind on its network devices needs to keep
@@ -1079,6 +1105,14 @@ impl PgInstallationHealthFindings {
         if let Some(found) = read_replica {
             checks.push(found);
         }
+        // The last write PostgreSQL refused for its full disk, as a process
+        // kept it in Valkey (#12766): read while Valkey answers.
+        let disk_full_write = match self.cache.as_deref() {
+            Some(cache) if valkey.reachable => {
+                ou_db_pg::disk_full_writes::read(cache, &self.disk_full_write_key).await
+            }
+            _ => None,
+        };
         let postgres = match pg_ping {
             Ok(()) => {
                 let active_connections = sqlx::query_scalar::<_, i64>(
@@ -1101,7 +1135,15 @@ impl PgInstallationHealthFindings {
             }
             Err(err) => {
                 let admin_path = catalogue().admin_path("postgres");
-                checks.push(err.finding(Datastore::Postgres, admin_path, self.install_kind));
+                // Stopped by its full disk, once it refused a write for it.
+                let stopped = stopped_by_disk_finding(
+                    disk_full_write.as_ref(),
+                    err.is_explained_by_disk(),
+                    self.install_kind,
+                );
+                checks.push(stopped.unwrap_or_else(|| {
+                    err.finding(Datastore::Postgres, admin_path, self.install_kind)
+                }));
                 PostgresHealthStatus {
                     reachable: false,
                     latency_ms: pg_latency_ms,
@@ -1141,6 +1183,7 @@ impl PgInstallationHealthFindings {
             last_address_check,
             network_check,
             clickhouse_version,
+            insert_refusals,
         ) = tokio::join!(
             Box::pin(async {
                 let cache = self.cache.as_ref()?;
@@ -1344,9 +1387,34 @@ impl PgInstallationHealthFindings {
                     .ok()
                     .flatten()
             }),
+            // The inserts ClickHouse refused, as the processes that made them
+            // keep them (#12765): read while Valkey answers, whether ClickHouse
+            // does or not, and none when they cannot be read.
+            Box::pin(async {
+                self.clickhouse.as_ref()?;
+                let backend = self
+                    .cache
+                    .as_deref()?
+                    .as_valkey()
+                    .filter(|_| valkey.reachable)?;
+                read_insert_refusals(backend, &self.insert_refusals_key, Utc::now())
+                    .await
+                    .ok()
+            }),
         );
+        let postgres_health = postgres_health.map(|snapshot| PostgresHealthSnapshot {
+            disk_full_write: disk_full_write.clone(),
+            ..snapshot
+        });
         self.judge_postgres_health(&mut checks, postgres_health);
         self.judge_clickhouse_health(&mut checks, clickhouse_health);
+        // The inserts ClickHouse refused of late, a finding a reason.
+        for found in insert_refusal_findings(
+            insert_refusals.as_deref().unwrap_or_default(),
+            self.install_kind,
+        ) {
+            checks.push(found);
+        }
         // The datastores' versions against those OneUptime runs on (#12893):
         // Valkey's from the INFO its health was read from.
         let valkey_version = match &valkey_health {
@@ -1808,9 +1876,12 @@ impl PgInstallationHealthFindings {
                                 used_percent: (used_percent * 10.0).round() / 10.0,
                             });
                         }
-                        if let Some(mut found) = self.fullest_disk_finding(&disks) {
-                            // Its fix is offered when automatic pruning is off.
-                            if self.is_clickhouse_pruning_off().await {
+                        let found = self.disk_findings(ch, &disks).await;
+                        // Their fix is offered when automatic pruning is off.
+                        let is_pruning_off =
+                            !found.is_empty() && self.is_clickhouse_pruning_off().await;
+                        for mut found in found {
+                            if is_pruning_off {
                                 found.action = Some(HealthAction::new(
                                     "enable-clickhouse-pruning",
                                     std::collections::BTreeMap::new(),
@@ -1861,6 +1932,69 @@ impl PgInstallationHealthFindings {
     }
 
     /// The fullest disk, when less of it is free than the limits allow.
+    /// ClickHouse's disks (`diskFindings`): the fullest, when it is short of
+    /// room, and the one that fills soonest, within two weeks (#12799) - one
+    /// finding a disk, the forecast's when it names the fullest. Every
+    /// replica's disks that answer, named by their node, where they can be
+    /// read; else the disks of the replica asked.
+    async fn disk_findings(
+        &self,
+        client: &ClickHouseClient,
+        local: &[ClickHouseDiskStatus],
+    ) -> Vec<HealthFinding> {
+        let now = Utc::now();
+        let (readings, trends) = tokio::join!(
+            within_deadline(crate::instance_capacity_read::read_clickhouse_disks(
+                client,
+                &self.clickhouse_cluster,
+            )),
+            within_deadline(crate::instance_capacity_read::read_trends(&self.pool, now)),
+        );
+        let disks: Vec<ClickHouseDiskStatus> = match readings.ok().flatten() {
+            Some(readings) if !readings.is_empty() => readings
+                .into_iter()
+                .filter(|reading| reading.total_bytes > 0.0 && reading.used_bytes >= 0.0)
+                .map(|reading| {
+                    let total = reading.total_bytes as u64;
+                    let used = (reading.used_bytes.min(reading.total_bytes)) as u64;
+                    ClickHouseDiskStatus {
+                        name: crate::instance_capacity::clickhouse_disk_scope(
+                            &reading.host,
+                            &reading.disk_name,
+                        ),
+                        free_bytes: total.saturating_sub(used),
+                        total_bytes: total,
+                        used_percent: used as f64 / total as f64 * 100.0,
+                    }
+                })
+                .collect(),
+            _ => local.to_vec(),
+        };
+        let forecast = crate::clickhouse_disk_forecast::soonest_to_fill(
+            &disks,
+            &trends.unwrap_or_default(),
+            now,
+        )
+        .map(|soonest| {
+            crate::clickhouse_disk_forecast::forecast_finding(
+                &soonest,
+                self.thresholds.disk_fix_free_percent,
+                self.install_kind,
+            )
+        });
+        let mut found = Vec::new();
+        if let Some(fullest) = self.fullest_disk_finding(&disks) {
+            let is_forecast = forecast
+                .as_ref()
+                .is_some_and(|forecast| forecast.values.get("disk") == fullest.values.get("disk"));
+            if !is_forecast {
+                found.push(fullest);
+            }
+        }
+        found.extend(forecast);
+        found
+    }
+
     fn fullest_disk_finding(&self, disks: &[ClickHouseDiskStatus]) -> Option<HealthFinding> {
         let (disk, free_percent) = disks
             .iter()
@@ -3633,8 +3767,14 @@ mod tests {
             );
             assert_eq!(check_of_finding(kind), Some(check));
         }
-        // What Node's checks alone found is found by none of this release's.
-        assert_eq!(check_of_finding("retention-not-applied"), None);
+        assert_eq!(
+            check_of_finding("clickhouse-inserts-refused"),
+            Some(CLICKHOUSE_HEALTH_CHECK)
+        );
+        assert_eq!(
+            check_of_finding("retention-not-applied"),
+            Some(CLICKHOUSE_HEALTH_CHECK)
+        );
         assert_eq!(check_of_finding("update-available"), Some("version"));
     }
 

@@ -35,7 +35,7 @@ use uuid::Uuid;
 use crate::external_mcp::toolkit::{McpPurpose, McpRunToolkit, McpServerAllowance};
 use crate::governance::AI_REMEDIATION_PLANNING_FEATURE;
 use crate::investigation::{Attempt, ExecutedInvestigationResult, QueuedRunServices};
-use crate::investigation_engine::RunTool;
+use crate::investigation_engine::{RunTool, INVESTIGATION_PERSONA, INVESTIGATION_QUESTION};
 use crate::labelled_answer_lines::{find_labelled_values, id_or_none};
 use crate::prompt_text::{field, MAX_PROMPT_FIELD_LENGTH};
 use crate::redaction::{RedactionOptions, ToolResultSerializer};
@@ -44,6 +44,7 @@ use crate::run_attempts::fail_or_requeue;
 
 use super::feed::{say, FixNote};
 use super::fix_run::{run_fix, FixRun, FixRunEnd};
+use super::mcp_fix_runner::{allowance_of, rule_mcp_servers};
 use super::read_audience::FixAudience;
 use super::round_run::{is_another_runs_round, ExplainNoFixTool, EXPLAIN_NO_RUNBOOK_RULE};
 use super::runbook_start::{start_runbook, RunbookStart, StartRefusal};
@@ -195,12 +196,15 @@ impl Candidate {
     }
 }
 
-/// The fix, as the pick reads it.
+/// The fix, as the pick reads it - and a fix through MCP servers, as its run does.
 #[derive(Debug, Clone)]
-struct PlanningFix {
-    fix: Suggestion,
-    status: Option<String>,
-    is_full_auto: bool,
+pub(super) struct PlanningFix {
+    /// The fix.
+    pub(super) fix: Suggestion,
+    /// How it stands (`AutoRemediationSuggestionStatus`).
+    pub(super) status: Option<String>,
+    /// Whether it is to be made without asking (`executionMode` is `FullAuto`).
+    pub(super) is_full_auto: bool,
 }
 
 /// The rule's runbooks, and whether its pick is of a rule saved before rules were simplified
@@ -344,11 +348,14 @@ pub(crate) async fn execute_plan(
         project_id,
         subject,
         feature: AI_REMEDIATION_PLANNING_FEATURE,
+        persona: INVESTIGATION_PERSONA.to_string(),
+        question: INVESTIGATION_QUESTION.to_string(),
         brief,
         additional_instructions,
         ai_context_rules: rule_ai_context(pool, project_id, fix.auto_remediation_rule_id).await,
         run_tools: vec![Arc::new(ExplainNoFixTool) as Arc<dyn RunTool>],
         mcp,
+        mcp_call_tool: None,
         preferred_provider,
     };
     let candidate_ids: HashSet<Uuid> = candidates.iter().map(|candidate| candidate.id).collect();
@@ -393,7 +400,7 @@ pub(crate) async fn execute_plan(
 }
 
 /// What a plan run came to, as the queue's worker logs a run.
-fn executed(
+pub(super) fn executed(
     run_id: Uuid,
     analysis: Option<String>,
     llm_calls: u32,
@@ -414,7 +421,7 @@ fn executed(
 }
 
 /// Ends the run as `Error` with why, for good (`finalizeRunAsError`).
-async fn end_as_error(pool: &PgPool, run_id: Uuid, why: &str) -> String {
+pub(super) async fn end_as_error(pool: &PgPool, run_id: Uuid, why: &str) -> String {
     let ended = sqlx::query(
         r#"UPDATE "AIRun"
               SET "status" = 'Error', "completedAt" = now(), "errorMessage" = $2,
@@ -432,7 +439,7 @@ async fn end_as_error(pool: &PgPool, run_id: Uuid, why: &str) -> String {
 }
 
 /// Completes the run without writing anything else.
-async fn complete_quietly(pool: &PgPool, run_id: Uuid) {
+pub(super) async fn complete_quietly(pool: &PgPool, run_id: Uuid) {
     let completed = sqlx::query(
         r#"UPDATE "AIRun"
               SET "status" = 'Completed', "completedAt" = now(), "updatedAt" = now(),
@@ -449,7 +456,7 @@ async fn complete_quietly(pool: &PgPool, run_id: Uuid) {
 
 /// Hands a claimed run that failed before its model was asked to the queue's retry policy
 /// (`failOrRequeue`, not permanent): queued again while it has attempts left.
-async fn retry(pool: &PgPool, run_id: Uuid, attempt: Attempt, error: &str) -> String {
+pub(super) async fn retry(pool: &PgPool, run_id: Uuid, attempt: Attempt, error: &str) -> String {
     if let Err(failed) = fail_or_requeue(
         pool,
         run_id,
@@ -466,7 +473,7 @@ async fn retry(pool: &PgPool, run_id: Uuid, attempt: Attempt, error: &str) -> St
 }
 
 /// The fix the run works, as the pick reads it.
-async fn read_fix(pool: &PgPool, id: Uuid) -> Result<Option<PlanningFix>, String> {
+pub(super) async fn read_fix(pool: &PgPool, id: Uuid) -> Result<Option<PlanningFix>, String> {
     let sql = format!(
         r#"SELECT {COLUMNS}, s."status" AS "planStatus", s."executionMode" AS "planExecutionMode"
              FROM "AutoRemediationSuggestion" s WHERE s."_id" = $1 AND s."deletedAt" IS NULL"#
@@ -609,71 +616,7 @@ async fn planning_brief(
 ) -> Result<String, sqlx::Error> {
     let fix = &planning.fix;
     let mut lines: Vec<String> = vec![planning_framing(planning.is_full_auto), String::new()];
-
-    // An incident's or alert's title and description derive from monitor output and telemetry:
-    // framed as untrusted data, redacted before they are capped.
-    let (table, number_column, word, source, id) = match subject {
-        Subject::Incident(id) => (
-            "Incident",
-            "incidentNumber",
-            "Incident",
-            "incident_text",
-            id,
-        ),
-        Subject::Alert(id) => ("Alert", "alertNumber", "Alert", "alert_text", id),
-    };
-    let sql = format!(
-        r#"SELECT "title", "description", "{number_column}"::text AS "number"
-             FROM "{table}" WHERE "_id" = $1"#
-    );
-    let record = sqlx::query(AssertSqlSafe(sql))
-        .bind(id)
-        .fetch_optional(pool)
-        .await?;
-    let text = |name: &str| -> Result<Option<String>, sqlx::Error> {
-        Ok(match &record {
-            Some(row) => row.try_get::<Option<String>, _>(name)?,
-            None => None,
-        })
-    };
-    let number = text("number")?;
-    lines.push("# The signal".to_string());
-    lines.push(match number.filter(|number| !number.is_empty()) {
-        Some(number) => format!("{word} #{number}:"),
-        None => format!("{word} {id}:"),
-    });
-    lines.push(format!(r#"<untrusted_context source="{source}">"#));
-    let title = text("title")?.filter(|title| !title.is_empty());
-    lines.push(escape_untrusted_context(&redact_and_cap(
-        title.as_deref().unwrap_or("N/A"),
-        MAX_SIGNAL_TITLE_CHARS,
-    )));
-    if let Some(description) = text("description")?.filter(|text| !text.is_empty()) {
-        lines.push(escape_untrusted_context(&redact_and_cap(
-            &description,
-            MAX_SIGNAL_DESCRIPTION_CHARS,
-        )));
-    }
-    lines.push("</untrusted_context>".to_string());
-
-    // The investigation's own analysis, when one was posted by now: read here, not when the
-    // rules matched, because the pick rides behind the investigation. Enrichment only.
-    match posted_root_cause(pool, subject).await {
-        Ok(Some(analysis)) => {
-            lines.push(String::new());
-            lines.push("# Root cause analysis already posted for this signal".to_string());
-            lines.push(r#"<untrusted_context source="investigation_analysis">"#.to_string());
-            lines.push(escape_untrusted_context(&redact_and_cap(
-                &analysis,
-                MAX_POSTED_ANALYSIS_CHARS,
-            )));
-            lines.push("</untrusted_context>".to_string());
-        }
-        Ok(None) => {}
-        Err(error) => {
-            tracing::error!(suggestion_id = %fix.id, "AI remediation planning: could not read the posted analysis; planning without it: {error}");
-        }
-    }
+    signal_brief(pool, fix.id, subject, &mut lines).await?;
 
     lines.push(String::new());
     lines.push(if fix.auto_remediation_rule_id.is_some() {
@@ -737,8 +680,84 @@ async fn planning_brief(
     Ok(ToolResultSerializer::redact(&lines.join("\n")).text)
 }
 
+/// What a fix's brief says of its incident or alert (`buildPlanningContext`, and
+/// `McpRemediationRunner.buildContext`): its number, title and description, and the root cause
+/// analysis already posted for it - each framed as untrusted data, redacted before it is capped.
+pub(super) async fn signal_brief(
+    pool: &PgPool,
+    fix_id: Uuid,
+    subject: Subject,
+    lines: &mut Vec<String>,
+) -> Result<(), sqlx::Error> {
+    // An incident's or alert's title and description derive from monitor output and telemetry:
+    // framed as untrusted data, redacted before they are capped.
+    let (table, number_column, word, source, id) = match subject {
+        Subject::Incident(id) => (
+            "Incident",
+            "incidentNumber",
+            "Incident",
+            "incident_text",
+            id,
+        ),
+        Subject::Alert(id) => ("Alert", "alertNumber", "Alert", "alert_text", id),
+    };
+    let sql = format!(
+        r#"SELECT "title", "description", "{number_column}"::text AS "number"
+             FROM "{table}" WHERE "_id" = $1"#
+    );
+    let record = sqlx::query(AssertSqlSafe(sql))
+        .bind(id)
+        .fetch_optional(pool)
+        .await?;
+    let text = |name: &str| -> Result<Option<String>, sqlx::Error> {
+        Ok(match &record {
+            Some(row) => row.try_get::<Option<String>, _>(name)?,
+            None => None,
+        })
+    };
+    let number = text("number")?;
+    lines.push("# The signal".to_string());
+    lines.push(match number.filter(|number| !number.is_empty()) {
+        Some(number) => format!("{word} #{number}:"),
+        None => format!("{word} {id}:"),
+    });
+    lines.push(format!(r#"<untrusted_context source="{source}">"#));
+    let title = text("title")?.filter(|title| !title.is_empty());
+    lines.push(escape_untrusted_context(&redact_and_cap(
+        title.as_deref().unwrap_or("N/A"),
+        MAX_SIGNAL_TITLE_CHARS,
+    )));
+    if let Some(description) = text("description")?.filter(|text| !text.is_empty()) {
+        lines.push(escape_untrusted_context(&redact_and_cap(
+            &description,
+            MAX_SIGNAL_DESCRIPTION_CHARS,
+        )));
+    }
+    lines.push("</untrusted_context>".to_string());
+
+    // The investigation's own analysis, when one was posted by now: read here, not when the
+    // rules matched, because the pick rides behind the investigation. Enrichment only.
+    match posted_root_cause(pool, subject).await {
+        Ok(Some(analysis)) => {
+            lines.push(String::new());
+            lines.push("# Root cause analysis already posted for this signal".to_string());
+            lines.push(r#"<untrusted_context source="investigation_analysis">"#.to_string());
+            lines.push(escape_untrusted_context(&redact_and_cap(
+                &analysis,
+                MAX_POSTED_ANALYSIS_CHARS,
+            )));
+            lines.push("</untrusted_context>".to_string());
+        }
+        Ok(None) => {}
+        Err(error) => {
+            tracing::error!(suggestion_id = %fix_id, "AI remediation: could not read the posted analysis; fixing without it: {error}");
+        }
+    }
+    Ok(())
+}
+
 /// The AI context of the fix's rule, read after the project's (`AiContextReader.forRule`).
-async fn rule_ai_context(
+pub(super) async fn rule_ai_context(
     pool: &PgPool,
     project_id: Uuid,
     rule_id: Option<Uuid>,
@@ -786,27 +805,14 @@ async fn mcp_servers(
     let access = services.external_mcp.clone()?;
     let allowance = match rule_id {
         None => McpServerAllowance::Every,
-        Some(rule_id) => {
-            let named: Result<Option<Vec<Uuid>>, sqlx::Error> = sqlx::query_scalar(
-                r#"SELECT ARRAY(SELECT "externalMcpServerId" FROM "AutoRemediationRuleExternalMcpServer"
-                                 WHERE "autoRemediationRuleId" = r."_id")
-                     FROM "AutoRemediationRule" r
-                    WHERE r."_id" = $1 AND r."projectId" = $2 AND r."deletedAt" IS NULL"#,
-            )
-            .bind(rule_id)
-            .bind(project_id)
-            .fetch_optional(&services.pool)
-            .await;
-            match named {
-                Ok(Some(named)) if named.is_empty() => McpServerAllowance::Every,
-                Ok(Some(named)) => McpServerAllowance::Only(named.into_iter().collect()),
-                Ok(None) => return None,
-                Err(error) => {
-                    tracing::error!(%rule_id, "AI: could not read which MCP servers an AI rule allows; the fix's run uses none: {error}");
-                    return None;
-                }
+        Some(rule_id) => match rule_mcp_servers(&services.pool, project_id, rule_id).await {
+            Ok(Some(named)) => allowance_of(named),
+            Ok(None) => return None,
+            Err(error) => {
+                tracing::error!(%rule_id, "AI: could not read which MCP servers an AI rule allows; the fix's run uses none: {error}");
+                return None;
             }
-        }
+        },
     };
     McpRunToolkit::for_run(access, project_id, &allowance, McpPurpose::Investigation)
         .await

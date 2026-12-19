@@ -86,9 +86,12 @@ use ou_mcp::{
     McpRateLimiter, McpState, PgApiKeyVerifier, PgLiveAccessChecker, PgMcpAuditStore, PgMcpBackend,
     PgMcpOAuthStore, PgProjectDirectory, PgProjectEventAccessGuard, WritePolicy,
 };
+use ou_notifications::email_service::MailService;
+use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::messaging_push::{
     ExpoPushClient, TelegramClient, WhatsAppClient, WhatsAppSendsOnTheirWay,
 };
+use ou_notifications::project_messaging::{MessagingCostConfig, ProjectSendChecks};
 use ou_notifications::router::admin_email::PgUserEmails;
 use ou_notifications::router::alt_callbacks::{AltProviderCallbackSecrets, SinchVoiceAppSecret};
 use ou_notifications::router::{
@@ -601,6 +604,12 @@ impl Composition {
                     Arc::clone(&valkey),
                 ));
             }
+            // And the writes PostgreSQL refuses it for its full disk, for
+            // OneUptime Health to say on every process (#12766).
+            ou_db_pg::disk_full_writes::install(Arc::clone(&valkey) as Arc<dyn CacheBackend>);
+            // And the inserts ClickHouse refuses it for a reason no retry gets
+            // past, by table and reason (#12765).
+            ou_admin::clickhouse_insert_refusals::install(Arc::clone(&valkey));
             // And its own record, as Node's `ProcessRegistry.start` (#14998): its
             // view every ten seconds, which Health > Processes lists, and how
             // each of its boots ended.
@@ -1631,11 +1640,32 @@ fn identity(context: &Context<'_>, builder: &mut Builder) {
 }
 
 /// The notification router's name in the report.
-const NOTIFICATION_ROUTER: &str = "ou_notifications::router::notification_router (/api/notification, provider webhooks, workspace routes, push relay and master-admin broadcast email) on PgWhatsAppStatusStore, MailService, CacheRateLimitStore, AuthResolverSessions and TwilioStatusCallbackSignatures (Twilio's status callbacks checked against PgTwilioAccounts, refusals counted in the shared cache)";
+const NOTIFICATION_ROUTER: &str = "ou_notifications::router::notification_router (/api/notification, provider webhooks, workspace routes, push relay and master-admin broadcast email) on PgWhatsAppStatusStore, MailService, CacheRateLimitStore, AuthResolverSessions, TwilioStatusCallbackSignatures (Twilio's status callbacks checked against PgTwilioAccounts, refusals counted in the shared cache) and ProjectSendChecks (the internal send routes' messages held to their project's block, switches and balance, and paid for)";
 
 /// Expo Push API endpoints used when `EXPO_ACCESS_TOKEN` is configured.
 const EXPO_PUSH_SEND_URL: &str = "https://exp.host/--/api/v2/push/send";
 const EXPO_PUSH_RECEIPTS_URL: &str = "https://exp.host/--/api/v2/push/getReceipts";
+
+/// What a message the server sends for a project outside `ChannelDispatcher` - one posted to an
+/// internal send route, a workflow's text or call - is held to, and paid with (#15518): a
+/// master admin's block, the project's switch for a paid channel, its balance where the server
+/// bills, at the costs it is configured with; the owners told by `mail` once a channel off or a
+/// balance used up holds a message back.
+pub(crate) fn project_send_checks(
+    datastores: &Datastores,
+    database: &AppDatabase,
+    env: &EnvSource,
+    mail: Arc<MailService>,
+    public_base_url: String,
+) -> ProjectSendChecks {
+    ProjectSendChecks::new(
+        datastores.postgres.clone(),
+        Arc::new(PgEmailStore::new(database.service())),
+        crate::billing_enabled(env),
+        MessagingCostConfig::from_settings(|key| env.get_non_empty(key)),
+    )
+    .with_mail_service(mail, public_base_url)
+}
 
 fn notification(context: &Context<'_>, builder: &mut Builder) {
     let feature_set = Some(FeatureSet::Notification);
@@ -1699,6 +1729,15 @@ fn notification(context: &Context<'_>, builder: &mut Builder) {
         context.datastores.cache_backend(),
         context.datastores.atomic_cache(),
     );
+    // Every internal send route holds a message to its project, and pays for one on the
+    // server's account (#15518).
+    let project_sends = project_send_checks(
+        context.datastores,
+        context.database,
+        env,
+        Arc::clone(&mail),
+        context.config.base_url(),
+    );
     let state = NotificationRouterState {
         mail_service: Some(mail),
         user_emails: Some(Arc::new(PgUserEmails::new(context.database.service()))),
@@ -1758,6 +1797,7 @@ fn notification(context: &Context<'_>, builder: &mut Builder) {
         context.database.service(),
         Some(context.datastores.cache_backend()),
     )
+    .with_project_send_checks(project_sends)
     .with_shared_rate_limit_store(
         env.get_non_empty("ONEUPTIME_SECRET"),
         context.signing_key.active_key().to_string(),
@@ -2488,6 +2528,7 @@ fn approval_inbox_parts(context: &Context<'_>) -> crate::approval_inbox::Approva
         workflow_engine: crate::workflow::engine_with_env(
             context.datastores,
             context.database,
+            context.config,
             context.env,
         ),
         products,
@@ -2842,6 +2883,8 @@ fn mcp(context: &Context<'_>, builder: &mut Builder) {
             Arc::clone(&resolver),
         )));
     backend = backend.with_code_commits(Arc::new(code_commits));
+    // search_code and read_code_file read a repository's files as Code's pages do.
+    backend = backend.with_code_readers(Arc::new(repository_readers(context)));
     // search_docs and read_docs read the docs /docs serves; without them, they say so.
     match McpDocs::from_app_files(&context.files.app()) {
         Some(docs) => backend = backend.with_docs_reader(Arc::new(docs)),
