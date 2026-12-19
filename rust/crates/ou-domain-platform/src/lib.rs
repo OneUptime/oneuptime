@@ -84,7 +84,9 @@ pub mod security_signals;
 pub mod security_telemetry_scan;
 pub mod security_threat_intel_lookup;
 pub mod security_trusted_proxies;
+mod security_user_erasure_progress;
 pub mod security_value_match;
+pub mod security_watchlists;
 mod served_route;
 pub mod service_map_details;
 pub mod sigma_clickhouse;
@@ -109,6 +111,7 @@ pub mod telemetry_field_readers;
 mod telemetry_reads;
 #[cfg(feature = "testing")]
 pub mod testing;
+pub mod threat_intel;
 pub mod tool_import;
 pub mod topology;
 pub mod unserved;

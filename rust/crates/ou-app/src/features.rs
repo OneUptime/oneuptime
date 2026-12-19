@@ -1146,6 +1146,9 @@ pub struct Builder {
     /// AI Results' readers, once the incidents domain made them: the MCP server's
     /// `get_ai_outcomes` reads through them, as the AI Results page's routes do.
     ai_outcomes: Option<Arc<dyn ou_mcp::McpAiOutcomes>>,
+    /// The identity routes' state, once the Identity feature set made it: the Enterprise
+    /// module's sign-ins (Sign in from Vercel) sign people in with it.
+    identity: Option<Arc<ou_auth::router::IdentityAppState>>,
 }
 
 /// The biggest answer an in-process call to the app's own routes reads.
@@ -1233,6 +1236,11 @@ impl McpApiClient for AppRouterApiClient {
 }
 
 impl Builder {
+    /// The identity routes' state, once the Identity feature set made it.
+    pub fn identity_state(&self) -> Option<Arc<ou_auth::router::IdentityAppState>> {
+        self.identity.clone()
+    }
+
     /// Mounts `router` for `feature_set`.
     pub fn mount(&mut self, feature_set: Option<FeatureSet>, name: &'static str, router: Router) {
         self.routes = std::mem::take(&mut self.routes).merge(router);
@@ -1639,6 +1647,15 @@ fn admin(context: &Context<'_>, builder: &mut Builder) {
             |name| context.env.get(name).map(str::to_string),
         ),
     ));
+    // The server setup checklist, for each of its steps that is open.
+    let state = state.with_server_setup_source(crate::core_domain::server_setup_source(
+        context.config,
+        context.env,
+        context.datastores,
+        context.database,
+        context.edition,
+        context.datastores.cache_backend(),
+    ));
     builder.mount(None, ADMIN_ROUTER, build_admin_router(state));
     builder.wired(ADMIN_ROUTER, context.log_levels.wiring());
 }
@@ -1655,10 +1672,14 @@ fn identity(context: &Context<'_>, builder: &mut Builder) {
         context.database,
         Some(context.datastores.cache_backend()),
     );
+    let state = crate::identity::state(context, app_cache, mailer);
+    if let Ok(state) = &state {
+        builder.identity = Some(Arc::clone(state));
+    }
     builder.mount_built(
         feature_set,
         IDENTITY_ROUTER,
-        crate::identity::router(context, app_cache, mailer),
+        state.map(ou_auth::router::build_identity_router),
         "a HOST a passkey's relying party can be named for",
     );
 }
@@ -3793,6 +3814,7 @@ fn runbook(context: &Context<'_>, builder: &mut Builder) {
             context.database.service(),
             context.datastores.clickhouse.clone(),
             context.datastores.cache.clone(),
+            crate::data_observability_desk::watched_table_billing(context.env, context.database),
         ),
     ));
     let wiring = vec![

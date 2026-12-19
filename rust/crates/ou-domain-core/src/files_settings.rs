@@ -31,9 +31,9 @@ use ou_base_api::session_token::is_uuid_text;
 use ou_base_api::HEADER_PROJECT_ID;
 use ou_config::EnvSource;
 use ou_db_pg::server_products::{
-    parse_server_products_settings, parse_server_products_starting_value, preset_of,
-    server_products_off, switchable_products, ProductKey, ServerProductsPreset,
-    ServerProductsSettings, SERVER_PRODUCTS_ENV_VAR, TELEMETRY_INGESTION_PRODUCTS,
+    parse_server_products_starting_value, preset_of, server_products_off, switchable_products,
+    ProductKey, ServerProductsPreset, ServerProductsSettings, SERVER_PRODUCTS_ENV_VAR,
+    TELEMETRY_INGESTION_PRODUCTS,
 };
 use ou_db_pg::table_permission::{
     check_model_permissions, check_table_level_permissions, ModelPermissions,
@@ -1929,21 +1929,7 @@ fn build_server_products_answer(cfg: &crate::state::GlobalConfigState) -> Value 
         .get_non_empty("DISABLE_TELEMETRY_INGESTION")
         .is_some_and(|v| v.eq_ignore_ascii_case("true"));
 
-    let saved: Option<ServerProductsSettings> =
-        parse_server_products_settings(cfg.server_products_raw.as_ref()).or_else(|| {
-            let explicit_off: Vec<ProductKey> = switchable_products()
-                .filter(|p| cfg.server_products.get(p.as_str()) == Some(&false))
-                .collect();
-            if explicit_off.is_empty() {
-                None
-            } else {
-                Some(ServerProductsSettings {
-                    off: explicit_off,
-                    changed_at: None,
-                    changed_by_user_id: None,
-                })
-            }
-        });
+    let saved: Option<ServerProductsSettings> = cfg.saved_server_products();
 
     let switched_off: Vec<ProductKey> = saved
         .as_ref()
@@ -2057,18 +2043,9 @@ async fn global_config_set_server_products(
             &env.get_non_empty(SERVER_PRODUCTS_ENV_VAR)
                 .unwrap_or_default(),
         );
-        let mut current_off = parse_server_products_settings(cfg.server_products_raw.as_ref())
-            .map(|s| s.off)
-            .unwrap_or_else(|| {
-                let from_map: Vec<ProductKey> = switchable_products()
-                    .filter(|p| cfg.server_products.get(p.as_str()) == Some(&false))
-                    .collect();
-                if from_map.is_empty() {
-                    starting.off
-                } else {
-                    from_map
-                }
-            });
+        let mut current_off = cfg
+            .saved_server_products()
+            .map_or(starting.off, |saved| saved.off);
         if is_on {
             current_off.retain(|p| *p != product);
         } else if !current_off.contains(&product) {
