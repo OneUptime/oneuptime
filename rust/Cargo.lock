@@ -3570,6 +3570,7 @@ dependencies = [
  "tokio-rustls",
  "tower",
  "tracing",
+ "unicode-normalization",
  "url",
  "uuid",
  "webpki-roots 0.26.11",
