@@ -20,8 +20,8 @@
 //! What this server does not do yet, and says so rather than pretend: of the changes Node's Ask
 //! AI made, only the setup actions ported here and building a workflow are offered (no
 //! incident, alert, note, investigation or code change, and no change to a workflow that
-//! exists); it runs no command on the infrastructure, draws no chart or card, and does not
-//! compact a long conversation.
+//! exists); it runs no command on the infrastructure, draws no chart, and of Node's cards only
+//! those its actions leave once they ran, and it does not compact a long conversation.
 
 pub mod actions;
 pub mod history;

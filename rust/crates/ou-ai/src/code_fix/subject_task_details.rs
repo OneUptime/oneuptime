@@ -29,7 +29,7 @@ use super::span_tree::{render_findings_markdown, PerformanceFinding};
 use super::start_gate::keep_allowed;
 use super::subject_run::{investigation_snapshot, run_repository_allowance, subject_service_name};
 use crate::code_task::readiness::{
-    resolvable_repositories, resolve_by_name_with_evidence, NamedResolution,
+    resolvable_repositories, resolve_by_name_with_evidence, RepositoryResolution,
 };
 use crate::investigation_card::{latest_posted_report, SubjectKind};
 use crate::redaction::ToolResultSerializer;
@@ -205,10 +205,11 @@ pub async fn brief(
         resolvable_repositories(db, pool, task.project_id).await?,
     );
     let resolution = resolve_by_name_with_evidence(service_name.as_deref(), &resolvable).map(
-        |NamedResolution {
+        |RepositoryResolution {
              id,
              method,
              evidence,
+             ..
          }| (id, method, evidence),
     );
     Ok(SubjectBrief {

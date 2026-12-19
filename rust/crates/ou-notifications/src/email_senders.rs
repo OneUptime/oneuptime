@@ -3,9 +3,12 @@
 //! status page subscription confirmations, account security alerts, on-call roster emails,
 //! security case/playbook alerts, enterprise license reminders, or platform health emails.
 
+use ou_i18n::{ServerTranslator, DEFAULT_LANGUAGE};
 use serde_json::{Map, Value};
 
-use crate::email_service::{EmailSendError, EmailSendOptions, MailService};
+use crate::email_address::to_email;
+use crate::email_service::{EmailSendError, EmailSendOptions, MailService, OutgoingEmail};
+use crate::email_templates::EmailEnvelope;
 
 /// Parameters for sending a team invitation email (`InviteMember.hbs`).
 #[derive(Debug, Clone)]
@@ -38,6 +41,29 @@ pub struct StatusPageSubscriptionEmail<'a> {
     pub logo_url: Option<&'a str>,
     pub footer_text: Option<&'a str>,
     pub unsubscribe_url: Option<&'a str>,
+    /// The language the subscriber is written to in (`SubscriberLanguage.getLanguage`): the
+    /// subject and the template's own words; English when `None`.
+    pub language: Option<&'a str>,
+    /// Whether the page is public (`isPublicStatusPage`).
+    pub is_public_status_page: bool,
+}
+
+/// Node's `SubscriberEmailText.confirmSubscriptionSubject`.
+pub const CONFIRM_SUBSCRIPTION_SUBJECT: &str = "Confirm your subscription to {{statusPageName}}";
+/// Node's `SubscriberEmailText.subscribedSubject`.
+pub const SUBSCRIBED_SUBJECT: &str = "You have been subscribed to {{statusPageName}}";
+/// Node's `SubscriberEmailText.manageSubscriptionSubject`.
+pub const MANAGE_SUBSCRIPTION_SUBJECT: &str = "Manage your Subscription for {{statusPageName}}";
+
+/// A subscriber email's subject, `subject` (one of the three above) in `language`
+/// (`writeInLanguage`).
+pub fn subscription_email_subject(
+    subject: &str,
+    status_page_name: &str,
+    language: Option<&str>,
+) -> String {
+    ServerTranslator::for_reader(language)
+        .translate_template(subject, &[("statusPageName", status_page_name)])
 }
 
 /// Parameters for an account security notification email.
@@ -141,10 +167,10 @@ pub async fn send_confirm_status_page_subscription(
         "confirmationUrl".to_owned(),
         Value::String(params.action_url.to_owned()),
     );
-    let subject = format!("Confirm your subscription to {}", params.status_page_name);
-    mail.send_template_with_options(
-        params.to_email,
-        &subject,
+    send_subscription_email(
+        mail,
+        params,
+        CONFIRM_SUBSCRIPTION_SUBJECT,
         "ConfirmStatusPageSubscription.hbs",
         vars,
         options,
@@ -163,10 +189,10 @@ pub async fn send_subscribed_to_status_page(
         "manageSubscriptionUrl".to_owned(),
         Value::String(params.action_url.to_owned()),
     );
-    let subject = format!("You have subscribed to {}", params.status_page_name);
-    mail.send_template_with_options(
-        params.to_email,
-        &subject,
+    send_subscription_email(
+        mail,
+        params,
+        SUBSCRIBED_SUBJECT,
         "SubscribedToStatusPage.hbs",
         vars,
         options,
@@ -186,15 +212,45 @@ pub async fn send_manage_status_page_subscription(
         "manageSubscriptionUrl".to_owned(),
         Value::String(params.action_url.to_owned()),
     );
-    let subject = format!("Manage your subscription to {}", params.status_page_name);
-    mail.send_template_with_options(
-        params.to_email,
-        &subject,
+    send_subscription_email(
+        mail,
+        params,
+        MANAGE_SUBSCRIPTION_SUBJECT,
         "ManageExistingStatusPageSubscriberSubscription.hbs",
         vars,
         options,
     )
     .await
+}
+
+/// One of a subscriber's own emails as Node's `MailService.sendMail` was handed it: its subject
+/// in the subscriber's language, as written (`isSubjectLiteral`), and the template's own words in
+/// it too (the envelope's `language`, left out for English).
+async fn send_subscription_email(
+    mail: &MailService,
+    params: &StatusPageSubscriptionEmail<'_>,
+    subject: &str,
+    template: &str,
+    vars: Map<String, Value>,
+    options: &EmailSendOptions,
+) -> Result<(), EmailSendError> {
+    let email = OutgoingEmail {
+        to_email: to_email(params.to_email).map_err(EmailSendError::BadData)?,
+        envelope: EmailEnvelope {
+            subject: subscription_email_subject(subject, params.status_page_name, params.language),
+            is_subject_literal: true,
+            template_type: Some(template.to_owned()),
+            vars,
+            body: None,
+            language: params
+                .language
+                .and_then(ou_i18n::to_supported_language)
+                .filter(|language| *language != DEFAULT_LANGUAGE)
+                .map(str::to_owned),
+        },
+        ..OutgoingEmail::default()
+    };
+    mail.send(&email, options).await
 }
 
 fn status_page_vars(params: &StatusPageSubscriptionEmail<'_>) -> Map<String, Value> {
@@ -211,11 +267,19 @@ fn status_page_vars(params: &StatusPageSubscriptionEmail<'_>) -> Map<String, Val
         "homeUrl".to_owned(),
         Value::String(params.status_page_url.to_owned()),
     );
+    vars.insert(
+        "isPublicStatusPage".to_owned(),
+        Value::String(params.is_public_status_page.to_string()),
+    );
     if let Some(logo) = params.logo_url.filter(|s| !s.trim().is_empty()) {
         vars.insert("logoUrl".to_owned(), Value::String(logo.to_owned()));
     }
     if let Some(footer) = params.footer_text.filter(|s| !s.trim().is_empty()) {
         vars.insert("footerText".to_owned(), Value::String(footer.to_owned()));
+        vars.insert(
+            "subscriberEmailNotificationFooterText".to_owned(),
+            Value::String(footer.to_owned()),
+        );
     }
     if let Some(unsub) = params.unsubscribe_url.filter(|s| !s.trim().is_empty()) {
         vars.insert("unsubscribeUrl".to_owned(), Value::String(unsub.to_owned()));
