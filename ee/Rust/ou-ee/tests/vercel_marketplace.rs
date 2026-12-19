@@ -2822,6 +2822,28 @@ impl ou_auth::account_mail::AccountMailer for AccountMailbox {
     }
 }
 
+/// Whose permissions were built again.
+#[derive(Debug, Default)]
+struct Rebuilt(parking_lot::Mutex<Vec<String>>);
+
+#[async_trait::async_trait]
+impl ou_db_pg::PermissionRefresher for Rebuilt {
+    async fn refresh_all_permissions(&self, user_id: &str) -> Result<(), ou_db_pg::DbError> {
+        self.0.lock().push(user_id.to_string());
+        Ok(())
+    }
+
+    async fn refresh_permissions_in_project(
+        &self,
+        _user_id: &str,
+        _project_id: &str,
+    ) -> Result<(), ou_db_pg::DbError> {
+        Ok(())
+    }
+
+    async fn forget_permissions_in_projects(&self, _members: &[(&str, &str)]) {}
+}
+
 /// The identity routes' state over `pool`, emailing through `mailbox`, on OneUptime Cloud.
 fn identity_on(
     pool: &PgPool,
@@ -2929,21 +2951,23 @@ async fn opening_a_resource_from_vercel_signs_the_person_in_to_its_project() -> 
     let resource_id = resource["id"].as_str().ok_or("a resource ID")?.to_string();
     let project = cloud.purchase(&resource).await?["projectId"].clone();
     let mailbox = Arc::new(AccountMailbox::default());
-    let sign_in = build_vercel_sign_in_router(
-        Arc::clone(&cloud.provider),
-        Some(identity_on(&pool, &mailbox)?),
-    );
+    let identity = identity_on(&pool, &mailbox)?;
+    let rebuilt = Arc::new(Rebuilt::default());
+    assert!(identity
+        .permissions
+        .relay_to(Arc::clone(&rebuilt) as Arc<dyn ou_db_pg::PermissionRefresher>));
+    let sign_in = build_vercel_sign_in_router(Arc::clone(&cloud.provider), Some(identity));
     cloud.asked();
 
     // Grace, a viewer on the team, opens the resource: a new account, a member of its project.
     let grace = with(
         with(
-            with(adas_id_token(), "user_email", json!("grace@acme.test")),
+            with(adas_id_token(), "user_email", json!("Grace@Acme.test")),
             "user_role",
             json!("USER"),
         ),
-        "user_id",
-        json!("7a1b2c"),
+        "user_name",
+        json!("Grace Hopper"),
     );
     let opened = cloud
         .open(
@@ -2981,20 +3005,25 @@ async fn opening_a_resource_from_vercel_signs_the_person_in_to_its_project() -> 
         .await?;
     assert_eq!(
         (&account["isEmailVerified"], &account["name"]),
-        (&json!(true), &json!("Ada Lovelace"))
+        (&json!(true), &json!("Grace Hopper"))
     );
+    assert_eq!(account["isPasswordGenerated"], json!(true));
     let session = cloud
         .row("UserSession", &format!(r#""userId" = '{}'"#, account["_id"].as_str().unwrap_or_default()))
         .await?;
     assert_eq!(session["additionalInfo"]["signInMethod"], json!("Vercel"));
+    // Her permissions are built again, now she is in the project.
+    let graces_id = account["_id"].as_str().unwrap_or_default().to_string();
+    assert_eq!(rebuilt.0.lock().clone(), vec![graces_id.clone()]);
     assert!(cloud
         .members_of(&project)
         .await?
         .contains(&("grace@acme.test".to_string(), "Members".to_string(), true)));
 
-    // Ada, an admin, opens the team's resources for billing: the Admin team, the billing page.
+    // Lin, an admin, opens the team's resources for billing: the Admin team, the billing page.
+    let lin = with(adas_id_token(), "user_email", json!("lin@acme.test"));
     let opened = cloud
-        .open(&sign_in, "mode=sso&code=c-2&path=billing", Some(&adas_id_token()))
+        .open(&sign_in, "mode=sso&code=c-2&path=billing", Some(&lin))
         .await?;
     assert_eq!(
         opened.location.as_deref(),
@@ -3003,7 +3032,20 @@ async fn opening_a_resource_from_vercel_signs_the_person_in_to_its_project() -> 
     assert!(cloud
         .members_of(&project)
         .await?
-        .contains(&("ada@acme.test".to_string(), "Admin".to_string(), true)));
+        .contains(&("lin@acme.test".to_string(), "Admin".to_string(), true)));
+    // Ada, who added the resource, keeps the team she is in: its owners.
+    let opened = cloud.open(&sign_in, "mode=sso&code=c-ada", Some(&adas_id_token())).await?;
+    assert_eq!(opened.status, StatusCode::FOUND, "{}", opened.page);
+    let adas_teams: Vec<String> = cloud
+        .members_of(&project)
+        .await?
+        .into_iter()
+        .filter(|(member, _, _)| member == "ada@acme.test")
+        .map(|(_, team, _)| team)
+        .collect();
+    assert_eq!(adas_teams, vec!["Owners".to_string()]);
+    // Lin joined a team, Ada nothing: only Lin's permissions were built again.
+    assert_eq!(rebuilt.0.lock().len(), 2);
     // The support link lands on OneUptime's support, an invitation not accepted yet is.
     sqlx::query(r#"UPDATE "TeamMember" SET "hasAcceptedInvitation" = false WHERE "userId" = (SELECT _id FROM "User" WHERE email = 'grace@acme.test')"#)
         .execute(&pool)
@@ -3104,6 +3146,15 @@ async fn opening_from_vercel_signs_in_only_whom_every_sign_in_would() -> TestRes
         &cloud.open(&sign_in, "mode=sso&code=c", Some(&person("not an address"))).await?,
         "is not one OneUptime can use",
     );
+    // No new account at a domain the server refuses for one, as with every other sign-in.
+    cloud
+        .change(r#"UPDATE "GlobalConfig" SET "blockedEmailDomains" = 'junk-mail.test'"#)
+        .await?;
+    says(
+        &cloud.open(&sign_in, "mode=sso&code=c", Some(&person("someone@junk-mail.test"))).await?,
+        "Use a different email address.",
+    );
+    assert_eq!(cloud.row("User", "email = 'someone@junk-mail.test'").await?, Value::Null);
     cloud
         .change(r#"UPDATE "GlobalConfig" SET "disableSignup" = true"#)
         .await?;
@@ -3160,6 +3211,19 @@ async fn what_vercel_does_not_vouch_for_signs_nobody_in() -> TestResult {
     };
     cloud.asked();
     says(&cloud.open(&sign_in, "mode=sso&state=s", None).await?, "Open OneUptime from Vercel.");
+    // The server's sign-in rule cannot be read: nobody is signed in, and Vercel is not asked.
+    let unreadable = sqlx::postgres::PgPoolOptions::new()
+        .acquire_timeout(Duration::from_millis(200))
+        .connect_lazy("postgres://nobody:nothing@127.0.0.1:1/none")?;
+    let rule_unread = build_vercel_sign_in_router(
+        Arc::clone(&cloud.provider),
+        Some(identity_on(&unreadable, &mailbox)?),
+    );
+    says(
+        &cloud.open(&rule_unread, "mode=sso&code=c", None).await?,
+        "Please open OneUptime from your Vercel dashboard again in a minute.",
+    );
+    assert!(cloud.asked().is_empty(), "no code is spent");
     cloud
         .change(r#"UPDATE "GlobalConfig" SET "requireSsoForLogin" = true"#)
         .await?;

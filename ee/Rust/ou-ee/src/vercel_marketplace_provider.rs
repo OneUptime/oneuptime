@@ -539,9 +539,10 @@ impl VercelProvider {
         self
     }
 
-    /// Whether this server sells through Vercel (`MarketplaceConfig.isVercelConfigured`).
-    pub fn sells_through_vercel(&self) -> bool {
-        self.client.is_some()
+    /// The integration's client, where this server sells through Vercel
+    /// (`MarketplaceConfig.isVercelConfigured`).
+    pub(crate) fn client(&self) -> Option<&VercelClient> {
+        self.client.as_ref()
     }
 
     /// The server's own address (`MarketplaceConfig.getPublicOrigin`).
@@ -565,12 +566,10 @@ impl VercelProvider {
     /// sign-in could not be checked (`true`, `VercelAuthError`), or Vercel could not be asked.
     pub(crate) async fn sign_in_caller(
         &self,
+        client: &VercelClient,
         code: &str,
         state: Option<&str>,
     ) -> Result<VercelCaller, (bool, String)> {
-        let Some(client) = &self.client else {
-            return Err((true, "Vercel Marketplace is not set up on this server.".to_string()));
-        };
         let id_token = self
             .api
             .exchange_sso_code(&client.id, &client.secret, code, state)

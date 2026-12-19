@@ -5187,8 +5187,8 @@ async fn finish_social_provider_sign_in(
 // ============================================================================
 
 /// The account a sign-in a cloud marketplace vouches for signs in as (`VercelSignIn`'s
-/// `findOrCreateUser`), or why there is none.
-#[derive(Clone)]
+/// `findOrCreateUser`), or why there is none. Printing it prints no secret of the account's.
+#[derive(Clone, Debug)]
 pub enum MarketplaceAccount {
     /// The account at the address the marketplace verified, or a new one there.
     Found(UserRecord),
@@ -5199,16 +5199,6 @@ pub enum MarketplaceAccount {
         /// What it says.
         message: String,
     },
-}
-
-/// Never prints the account's password hash.
-impl std::fmt::Debug for MarketplaceAccount {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Found(user) => f.debug_tuple("Found").field(&user.id).finish(),
-            Self::Refused { title, .. } => f.debug_struct("Refused").field("title", title).finish_non_exhaustive(),
-        }
-    }
 }
 
 impl MarketplaceAccount {
@@ -5244,12 +5234,11 @@ impl IdentityAppState {
         name: Option<&str>,
         then: &str,
     ) -> Result<MarketplaceAccount, AuthError> {
-        let settings = self.store.get_global_settings().await?;
         if let Some(existing) = self.store.find_user_by_email(email).await? {
             if existing.is_blocked {
                 return Ok(MarketplaceAccount::refused(
                     "Account blocked.",
-                    "Your account has been blocked. Please contact your administrator.",
+                    USER_BLOCKED_MESSAGE,
                 ));
             }
             if !existing.is_email_verified {
@@ -5261,6 +5250,7 @@ impl IdentityAppState {
             }
             return Ok(MarketplaceAccount::Found(existing));
         }
+        let settings = self.store.get_global_settings().await?;
         if settings.disable_signup {
             return Ok(MarketplaceAccount::refused(
                 "Sign up is disabled.",

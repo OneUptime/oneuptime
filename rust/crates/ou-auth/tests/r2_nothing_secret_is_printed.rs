@@ -10,6 +10,7 @@ use ou_auth::oidc::{
 };
 use ou_auth::passkeys::MobilePasskeyExchangeRequest;
 use ou_auth::pg_store::PgIdentityStore;
+use ou_auth::router::MarketplaceAccount;
 use ou_auth::store::{
     GlobalAuthSettings, InMemoryIdentityStore, InvitationRecord, OidcProviderConfig,
     PrivateResourceKind, PrivateSessionRecord, PrivateUserRecord, ResellerRecord,
@@ -52,6 +53,28 @@ fn nothing_secret_is_printed() {
                 first_account_setup_token: Some(secret()),
                 ..GlobalAuthSettings::default()
             }
+        ),
+        format!(
+            "{:?}",
+            MarketplaceAccount::Found(UserRecord {
+                id: "user-1".to_string(),
+                email: "person@example.com".to_string(),
+                name: "Person".to_string(),
+                timezone: None,
+                clock_format: None,
+                profile_pic_id: None,
+                password_hash: secret(),
+                password_salt: Some(secret()),
+                is_password_generated: true,
+                is_email_verified: true,
+                is_blocked: false,
+                is_master_admin: false,
+                enable_two_factor_auth: false,
+                reset_password_token: Some(secret()),
+                reset_password_expires_at: None,
+                magic_link_token: Some(secret()),
+                magic_link_expires_at: None,
+            })
         ),
         format!(
             "{:?}",

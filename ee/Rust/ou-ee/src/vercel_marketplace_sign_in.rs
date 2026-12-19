@@ -104,12 +104,12 @@ async fn vercel_sso(
             .map(String::as_str)
             .filter(|value| !value.is_empty())
     };
-    if !sign_in.provider.sells_through_vercel() {
+    let Some(client) = sign_in.provider.client() else {
         return page(
             "Vercel Marketplace is not available.",
             "This OneUptime server does not sell through Vercel Marketplace. Please sign in with your email and password.",
         );
-    }
+    };
     let Some(code) = read("code") else {
         return page(
             "Open OneUptime from Vercel.",
@@ -133,7 +133,7 @@ async fn vercel_sso(
             return page(NOT_SIGNED_IN_FROM_VERCEL, in_a_minute);
         }
     }
-    let caller = match sign_in.provider.sign_in_caller(code, read("state")).await {
+    let caller = match sign_in.provider.sign_in_caller(client, code, read("state")).await {
         Ok(caller) => caller,
         Err((is_unchecked, err)) => {
             tracing::error!("Sign-in from Vercel: {err}");
