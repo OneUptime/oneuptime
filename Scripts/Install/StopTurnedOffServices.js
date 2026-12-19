@@ -35,18 +35,20 @@ const { ok, warn, listed } = require("./StartOutput");
  *
  * The bundled Valkey is one of them too: the Rust server keeps its cache in
  * its own process, so Compose starts the valkey service only with the ha
- * profile or a scale profile on, and npm run update empties VALKEY_HOST
- * (ChangedDefaults.js). The valkey container a release before left running
- * goes then, as nothing uses it any more (#14400). Not while a service
- * Compose starts still reaches it - its VALKEY_HOST, or REDIS_HOST when
- * that is empty, as OneUptime reads them, naming the valkey service or its
- * network alias (docker-compose.base.yml): the app would be left with no
- * Valkey at all. That is so after the update from a Node.js release, which
- * runs the release before's npm run update, whose ChangedDefaults.js does
- * not empty VALKEY_HOST yet; with VALKEY_HOST kept with
- * ONEUPTIME_KEEP_OLD_DEFAULTS; and with docker-compose.scale.yml and none of
- * its profiles, which points the app at Valkey. That container is left
- * running, and npm start says how to keep Valkey or let it go.
+ * profile on, or the scale overlay with a profile, and npm run update
+ * empties VALKEY_HOST (ChangedDefaults.js). The valkey container a release
+ * before left running goes then, as nothing uses it any more (#14400). Not
+ * while a service Compose starts still reaches it - its VALKEY_HOST, or
+ * REDIS_HOST when that is empty, as OneUptime reads them, naming the valkey
+ * service or its network alias (docker-compose.base.yml): the app would be
+ * left with no Valkey at all. That is so after the update from a Node.js
+ * release, which runs the release before's npm run update, whose
+ * ChangedDefaults.js does not empty VALKEY_HOST yet; with VALKEY_HOST kept
+ * with ONEUPTIME_KEEP_OLD_DEFAULTS; and with VALKEY_HOST kept for a scale
+ * tier on another server that shares this one's Valkey. That container is
+ * left running, and npm start says how to keep Valkey or let it go. (The
+ * scale overlay itself points the app at the bundled Valkey only with a
+ * profile, with which it starts it: #14660.)
  *
  * It never stops npm start: when Docker does not say what to remove,
  * nothing is removed, in silence, as Compose says what is wrong as it

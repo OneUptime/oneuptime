@@ -752,6 +752,27 @@ kubectl logs deploy/my-oneuptime-app --tail=200
 Para todos os projetos: aumente `valkey.master.resources.limits.memory`, depois descubra por que a fila guarda tanto: workers atrasados, ou o ClickHouse recusando o que eles armazenam. Para um projeto: defina os orçamentos dele na página **Orçamentos de ingestão** dele, ou aumente `telemetry.projectQueueLimit`. Depois execute `helm upgrade`.
 :::
 
+### Buffer de telemetria quase cheio
+
+Cada processo do OneUptime que recebe telemetria a guarda em um buffer no próprio disco até o ClickHouse armazená-la. Quando o ClickHouse armazena telemetria mais devagar do que ela chega, o buffer enche: a partir de 85%, o processo recusa a telemetria de todos os projetos até o buffer voltar a ficar abaixo de 68%, e a partir da metade, recusa a telemetria de um projeto que ocupe metade do buffer ou mais. Os remetentes são orientados a tentar de novo mais tarde. Os monitores continuam verificando de qualquer forma.
+
+:::tabs
+@tab Docker Compose
+```bash
+npm run logs -- app | grep -i "wal drain"
+echo "SELECT name, value, last_error_time, last_error_message FROM system.errors WHERE last_error_time > now() - INTERVAL 1 HOUR ORDER BY value DESC LIMIT 10;" | sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
+```
+
+Corrija primeiro o que deixa o ClickHouse lento: [Contrapressão de inserção no ClickHouse](#contrapressão-de-inserção-no-clickhouse) e [Disco do ClickHouse](#disco-do-clickhouse) explicam como. Para um projeto que ocupa a maior parte do buffer: defina os orçamentos dele na página **Orçamentos de ingestão** dele. Para que o buffer comporte mais enquanto o ClickHouse se recupera, aumente `TELEMETRY_FANIN_MAX_PENDING_BYTES` no `config.env`: o buffer pode chegar a quatro vezes esse valor no disco. Depois execute `npm start`.
+@tab Kubernetes
+```bash
+kubectl logs deploy/my-oneuptime-app --tail=500 | grep -i "wal drain"
+echo "SELECT name, value, last_error_time, last_error_message FROM system.errors WHERE last_error_time > now() - INTERVAL 1 HOUR ORDER BY value DESC LIMIT 10;" | kubectl exec -i my-oneuptime-clickhouse-shard0-0 -c clickhouse -- sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
+```
+
+Corrija primeiro o que deixa o ClickHouse lento: [Contrapressão de inserção no ClickHouse](#contrapressão-de-inserção-no-clickhouse) e [Disco do ClickHouse](#disco-do-clickhouse) explicam como. Para um projeto que ocupa a maior parte do buffer: defina os orçamentos dele na página **Orçamentos de ingestão** dele. Cada pod do app tem o próprio buffer: para que ele comporte mais enquanto o ClickHouse se recupera, aumente `app.telemetryFanInMaxPendingBytes`; o buffer pode chegar a quatro vezes esse valor no disco do pod. Depois execute `helm upgrade`.
+:::
+
 ### Relógios divergentes
 
 O relógio do app do OneUptime e o relógio de um armazenamento de dados diferem. O OneUptime compara os horários que os dois gravam, então monitores e sondas podem parecer atrasados ou offline, e os gráficos podem perder dados. Ative a sincronização de horário, com o chrony ou o systemd-timesyncd, onde quer que um relógio esteja errado.

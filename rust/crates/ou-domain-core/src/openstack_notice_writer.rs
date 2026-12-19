@@ -15,7 +15,7 @@
 //! - A maintenance event's are written once it is made ([`record_for_maintenance`], through
 //!   [`MaintenanceNoticeHooks`]).
 
-use crate::openstack_reach::{alert_context, maintenance_reach, FoundPart};
+use crate::openstack_reach::{alert_context, maintenance_reach, AlertContext, FoundPart};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_db_pg::metadata::find_table;
@@ -208,27 +208,57 @@ pub async fn prepare_for_incident(
     pool: &PgPool,
     incident: &IncidentOnAPart<'_>,
 ) -> Option<Value> {
-    let cloud_id = incident.cloud_id?;
-    let labels = incident.series_labels?;
     if incident.is_private || is_monitor_of_disabled_workers(incident.monitor_steps) {
         return None;
     }
-    let metric_names = metric_names_of_monitor(incident.monitor_steps);
-    let context = match alert_context(
+    let context = describe_series(
         pool,
         incident.project_id,
-        cloud_id,
-        Some(labels),
-        &metric_names,
+        incident.cloud_id,
+        incident.series_labels,
+        incident.monitor_steps,
     )
-    .await
-    {
-        Ok(context) => context,
+    .await;
+    prepare_for_incident_in(service, pool, incident, context.as_ref()).await
+}
+
+/// `OpenStackAlertContext.describeSeries`, up to what a part takes with it: what the series of a
+/// record linked to the cloud `cloud_id` is about, and whose that is - for its notices, and for
+/// the rules on the projects it reaches (`getOpenStackProjectsReached`). None for a record of no
+/// cloud or no series, and for one that cannot be read, which is logged: the record opens
+/// without it.
+pub async fn describe_series(
+    pool: &PgPool,
+    project_id: Uuid,
+    cloud_id: Option<Uuid>,
+    series_labels: Option<&Map<String, Value>>,
+    monitor_steps: Option<&Value>,
+) -> Option<AlertContext> {
+    let cloud_id = cloud_id?;
+    let labels = series_labels?;
+    let metric_names = metric_names_of_monitor(monitor_steps);
+    match alert_context(pool, project_id, cloud_id, Some(labels), &metric_names).await {
+        Ok(context) => Some(context),
         Err(error) => {
             tracing::error!("Could not say what an OpenStack alert affects: {error}");
-            return None;
+            None
         }
-    };
+    }
+}
+
+/// [`prepare_for_incident`], of what its series is about, read already ([`describe_series`]).
+pub async fn prepare_for_incident_in(
+    service: &PgService,
+    pool: &PgPool,
+    incident: &IncidentOnAPart<'_>,
+    context: Option<&AlertContext>,
+) -> Option<Value> {
+    let cloud_id = incident.cloud_id?;
+    incident.series_labels?;
+    if incident.is_private || is_monitor_of_disabled_workers(incident.monitor_steps) {
+        return None;
+    }
+    let context = context?;
     let part = context.part.as_ref()?;
     let decision = match decide(
         service,

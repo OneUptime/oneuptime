@@ -994,8 +994,9 @@ impl VercelBilling<'_> {
         Ok(row.as_ref().and_then(purchase_of))
     }
 
-    /// The installation's resources (`VercelMarketplaceResources.listPurchases`).
-    async fn list_purchases(
+    /// The installation's resources (`VercelMarketplaceResources.listPurchases`), the newest
+    /// first.
+    pub(crate) async fn list_purchases(
         &self,
         installation_id: &str,
     ) -> Result<Vec<MarketplacePurchase>, String> {

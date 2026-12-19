@@ -8,7 +8,7 @@
 //! read through is removed ([`removal`]).
 
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
 use chrono::{DateTime, SubsecRound, Utc};
@@ -88,6 +88,23 @@ impl fmt::Debug for CallTranscripts {
             .field("ai", &self.ai)
             .field("providers", &self.providers)
             .finish_non_exhaustive()
+    }
+}
+
+/// Where the app puts its [`CallTranscripts`] once it is built: the hooks of incidents' calls,
+/// which take back what was posted of a call that is deleted, are registered before there is one.
+#[derive(Debug, Clone, Default)]
+pub struct CallTranscriptsRelay(Arc<OnceLock<CallTranscripts>>);
+
+impl CallTranscriptsRelay {
+    /// Puts `transcripts` here; `false` when some were put here before, which stay.
+    pub fn fill(&self, transcripts: CallTranscripts) -> bool {
+        self.0.set(transcripts).is_ok()
+    }
+
+    /// What was put here, once it was.
+    pub fn get(&self) -> Option<&CallTranscripts> {
+        self.0.get()
     }
 }
 

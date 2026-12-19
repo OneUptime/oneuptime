@@ -453,6 +453,20 @@ pub async fn own_token(
     .await
 }
 
+/// The object id of each write identity, as Azure's last token of it said (`writePrincipal`): the
+/// token is never kept, the id is, for the agent's life.
+static WRITE_PRINCIPALS: std::sync::LazyLock<
+    parking_lot::Mutex<std::collections::HashMap<String, String>>,
+> = std::sync::LazyLock::new(Default::default);
+
+/// The write identity's object id from the last token of it the agent was given, if any.
+pub fn write_principal_seen(identity: &AzureWriteIdentity) -> Option<String> {
+    WRITE_PRINCIPALS
+        .lock()
+        .get(&identity.resource_id.to_lowercase())
+        .cloned()
+}
+
 /// A token of the write identity for one change, asked for by its resource ID and never kept
 /// (`requestAzureWriteToken`). Azure's token names the identity it was made for: a setting that
 /// says another object id is warned of, and Azure's word wins.
@@ -463,6 +477,11 @@ pub async fn write_token(
 ) -> Result<AzureManagedIdentityToken, CloudError> {
     let answer =
         request_managed_identity_token(run, env, AzureIdentityChoice::Write { identity }).await?;
+    if let Some(principal) = &answer.principal_id {
+        WRITE_PRINCIPALS
+            .lock()
+            .insert(identity.resource_id.to_lowercase(), principal.clone());
+    }
     if let (Some(principal), Some(configured)) = (
         answer.principal_id.as_deref(),
         run.settings.azure_write_principal_id.as_deref(),
@@ -479,15 +498,15 @@ pub async fn write_token(
 /// What the subscription is called and its state, read with the agent's own identity
 /// (`readSubscription`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Subscription {
-    name: Option<String>,
-    state: Option<String>,
+pub(crate) struct Subscription {
+    pub(crate) name: Option<String>,
+    pub(crate) state: Option<String>,
     /// The object id of the agent's own identity, from the token it read with
     /// (`AzureTokenProvider.principalId`).
-    own_principal_id: Option<String>,
+    pub(crate) own_principal_id: Option<String>,
 }
 
-async fn read_subscription(
+pub(crate) async fn read_subscription(
     run: &CloudCommandRun,
     env: &EnvSource,
     subscription_id: &str,

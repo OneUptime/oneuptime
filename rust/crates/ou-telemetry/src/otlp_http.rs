@@ -33,6 +33,7 @@ use crate::discovery::cloud_apps::CloudAppChange;
 use crate::discovery::cloud_monitored::MonitoredResources;
 use crate::discovery::probe_read::LeftOutData;
 use crate::discovery::Batch;
+use crate::drop_filter_drops::{self, DropFilterSignal};
 use crate::entity_registry::{extract_registry_entities, reconcile_entities_in_pg};
 use crate::exception::{
     extract_exceptions_with_fingerprints_from_span, finish_log_exception, log_crash_signature,
@@ -298,9 +299,13 @@ fn count_decoded(signal: BudgetSignal, bytes: usize) {
     telemetry_ingest::DECODED_SIZE.record(bytes as f64, &attributes);
 }
 
-/// Counts one record a project's drop filter discarded, by the filter and its action (Node's
-/// `DropFilterDropRecorder`).
-fn count_dropped(signal: BudgetSignal, project_id: &str, filter: &CompiledDropFilter) {
+/// Counts one record a project's drop filter discarded, by the filter and its action, and adds
+/// it to the filter's own row for its page (Node's `DropFilterDropRecorder`).
+pub(crate) fn count_dropped(
+    signal: DropFilterSignal,
+    project_id: &str,
+    filter: &CompiledDropFilter,
+) {
     telemetry_ingest::DROPPED_COUNT.add(
         1.0,
         &[
@@ -310,6 +315,7 @@ fn count_dropped(signal: BudgetSignal, project_id: &str, filter: &CompiledDropFi
             ("oneuptime.drop_filter.id", filter.rule.id.as_str()),
         ],
     );
+    drop_filter_drops::record(signal, &filter.rule.id);
 }
 
 /// Adds what a batch says of a metric to the catalogue: what was said of it first stays.
@@ -686,7 +692,7 @@ impl OtlpIngestService {
                         LogDropFilterService::dropping_filter(&row, &drop_filters, rand::random)
                     {
                         stats.dropped_rows += 1;
-                        count_dropped(BudgetSignal::Logs, project_id, filter);
+                        count_dropped(DropFilterSignal::Logs, project_id, filter);
                         continue;
                     }
                     // What an OpenStack notification the filters kept says happened, for its
@@ -924,7 +930,7 @@ impl OtlpIngestService {
                         TraceDropFilterService::dropping_filter(&row, &drop_filters, rand::random)
                     {
                         stats.dropped_rows += 1;
-                        count_dropped(BudgetSignal::Traces, project_id, filter);
+                        count_dropped(DropFilterSignal::Traces, project_id, filter);
                         continue;
                     }
                     let pre_scrub_events = row.events.clone();

@@ -336,6 +336,7 @@ async fn each_incident_and_alert_created_is_counted_by_who_created_it() -> TestR
         &service,
         "Alert",
         json!({
+            "projectId": PROJECT,
             "title": "Checkout is slow",
             "alertSeverityId": ALERT_SEVERITY,
             "monitorId": monitor.to_string(),
@@ -1136,7 +1137,8 @@ async fn owners_are_picked_by_the_labels_a_record_is_created_with() -> TestResul
                 add("User"),
                 add("Team"),
             ];
-            // Not the person picked: the owners below are there because they were.
+            // Not the person picked: the picked owners below are there because they were, and
+            // the creator as the one who made it (Node's `autoOwnerOnCreate`, #14705).
             holding(Some(USER_B), grants)
         };
         let before = records_and_numbers(&pool).await?;
@@ -1156,17 +1158,22 @@ async fn owners_are_picked_by_the_labels_a_record_is_created_with() -> TestResul
         let created =
             create_with_misc(&service, table_name, data, picked.clone(), declarer()).await?;
         let record = id(&created);
-        for (kind, owner_column, owner) in [("User", "userId", USER_A), ("Team", "teamId", TEAM)] {
+        let mut users = vec![USER_A.to_string(), USER_B.to_string()];
+        users.sort();
+        for (kind, owner_column, owners) in [
+            ("User", "userId", users),
+            ("Team", "teamId", vec![TEAM.to_string()]),
+        ] {
             let owner_table = format!("{table_name}Owner{kind}");
             let record_column = format!("{}Id", table_name.to_lowercase());
             let sql = format!(
-                r#"SELECT "{owner_column}"::text FROM "{owner_table}" WHERE "{record_column}" = $1::uuid"#
+                r#"SELECT "{owner_column}"::text FROM "{owner_table}" WHERE "{record_column}" = $1::uuid ORDER BY 1"#
             );
-            let owners: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+            let found: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(&record)
                 .fetch_all(&pool)
                 .await?;
-            assert_eq!(owners, [owner.to_string()], "{owner_table}");
+            assert_eq!(found, owners, "{owner_table}");
         }
     }
     Ok(())

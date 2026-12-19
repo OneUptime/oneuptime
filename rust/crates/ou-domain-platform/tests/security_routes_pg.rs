@@ -933,3 +933,161 @@ async fn events_are_kept_on_a_case_as_oneuptime_reads_them_for_the_person_keepin
     );
     Ok(())
 }
+
+/// An erasure request of `project`, filed `minutes_ago`, in `status`, with the worker's
+/// `progress`, failed runs and why the last one failed.
+async fn seed_erasure_request(
+    pool: &PgPool,
+    project: Uuid,
+    (status, minutes_ago): (&str, i64),
+    (progress, attempts, failure_reason): (Value, i32, Option<&str>),
+) -> TestResult<Uuid> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "SecurityUserErasureRequest" ("_id", "projectId", "tokens", "status",
+               "requestedAt", "progress", "attempts", "failureReason", "version",
+               "createdByActorType", "createdAt", "updatedAt")
+           VALUES ($1, $2, '[]'::jsonb, $3, NOW() - make_interval(mins => $4), $5, $6, $7, 1,
+                   'System', NOW(), NOW() - INTERVAL '5 minutes')"#,
+    )
+    .bind(id)
+    .bind(project)
+    .bind(status)
+    .bind(i32::try_from(minutes_ago)?)
+    .bind(progress)
+    .bind(attempts)
+    .bind(failure_reason)
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+#[tokio::test]
+async fn the_erasure_requests_page_is_told_how_far_each_open_request_has_got() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = seed_project(&pool, "", false).await?;
+    let project_id = Uuid::parse_str(&project)?;
+    let none = json!(null);
+    let queued =
+        seed_erasure_request(&pool, project_id, ("Pending", 1), (none.clone(), 0, None)).await?;
+    // Reading the findings: the time of the last one read, never its id.
+    let reading = seed_erasure_request(
+        &pool,
+        project_id,
+        ("InProgress", 2),
+        (
+            json!({
+                "toldAt": "2026-12-19T07:00:00.000Z",
+                "findings": {
+                    "number": 2,
+                    "startedAt": "2026-12-19T07:10:00.000Z",
+                    "after": { "time": "1766131200123456789", "id": "a-finding-id" },
+                    "changed": 4,
+                    "unnamed": 3,
+                    "isFinal": false,
+                    "endedAt": null,
+                },
+            }),
+            0,
+            None,
+        ),
+    )
+    .await?;
+    // A failed run, twice: it tries again twenty minutes after it was last written.
+    let failed = seed_erasure_request(
+        &pool,
+        project_id,
+        ("InProgress", 3),
+        (none.clone(), 2, Some(" ClickHouse refused the mutation. ")),
+    )
+    .await?;
+    let told = seed_erasure_request(
+        &pool,
+        project_id,
+        ("InProgress", 4),
+        (json!({ "toldAt": "2026-12-19T07:00:00.000Z" }), 0, None),
+    )
+    .await?;
+    // Over, deleted, or another project's: no line.
+    seed_erasure_request(&pool, project_id, ("Completed", 5), (none.clone(), 0, None)).await?;
+    let deleted =
+        seed_erasure_request(&pool, project_id, ("Pending", 6), (none.clone(), 0, None)).await?;
+    sqlx::query(r#"UPDATE "SecurityUserErasureRequest" SET "deletedAt" = NOW() WHERE "_id" = $1"#)
+        .bind(deleted)
+        .execute(&pool)
+        .await?;
+    let other = seed_project(&pool, "", false).await?;
+    seed_erasure_request(
+        &pool,
+        Uuid::parse_str(&other)?,
+        ("Pending", 1),
+        (none, 0, None),
+    )
+    .await?;
+
+    let state = pg_state(&pool);
+    let path = "/api/security-user-erasure-request/progress";
+    let answered = ask(&state, (&project, "SecurityViewer"), path, json!({})).await?;
+    assert_eq!(answered.status, StatusCode::OK, "{}", answered.text()?);
+    assert_eq!(
+        answered.header("cache-control"),
+        Some("no-store, no-cache, must-revalidate")
+    );
+    let body: Value = answered.json()?;
+    let requests = body["requests"].as_array().ok_or("requests")?;
+    // The newest first, as the page lists them.
+    let ids: Vec<&str> = requests
+        .iter()
+        .filter_map(|line| line["requestId"].as_str())
+        .collect();
+    let expected = [queued, reading, failed, told].map(|id| id.to_string());
+    assert_eq!(ids, expected.iter().map(String::as_str).collect::<Vec<_>>());
+    assert_eq!(
+        requests[0],
+        json!({ "requestId": queued.to_string(), "status": "Pending", "stage": null })
+    );
+    assert_eq!(
+        requests[1],
+        json!({
+            "requestId": reading.to_string(),
+            "status": "InProgress",
+            "stage": "reading-findings",
+            "pass": 2,
+            "readUpTo": "2025-12-19T08:00:00.123Z",
+        })
+    );
+    assert!(!body.to_string().contains("a-finding-id"), "{body}");
+    assert_eq!(requests[2]["stage"], "retrying");
+    assert_eq!(
+        requests[2]["failureReason"],
+        "ClickHouse refused the mutation."
+    );
+    let retry_at = requests[2]["retryAt"]
+        .as_str()
+        .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
+        .ok_or("retryAt")?;
+    // Written five minutes ago, two failed runs: in about fifteen minutes from now.
+    let wait = retry_at.with_timezone(&Utc) - Utc::now();
+    assert!(
+        wait > Duration::minutes(13) && wait <= Duration::minutes(15),
+        "{wait}"
+    );
+    assert_eq!(
+        requests[3],
+        json!({ "requestId": told.to_string(), "status": "InProgress", "stage": "applying" })
+    );
+
+    // One who may not read Erasure Requests is refused in Node's words.
+    let refused = ask(&state, (&project, "StatusPageAdmin"), path, json!({})).await?;
+    assert_eq!(
+        refused.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        refused.text()?
+    );
+    assert_eq!(
+        refused.json()?["error"],
+        "Reading how far an erasure has got takes a role that can read Erasure Requests."
+    );
+    Ok(())
+}

@@ -26,7 +26,6 @@ use ou_db_pg::{
     FindBy, HookContext, InteractionProps, ModelHooks, OnCreate, OnFind, OnUpdate, PgRow, UpdateBy,
 };
 use ou_http_kit::ssrf::{classify_ip, is_forbidden_hostname, AddressTier};
-use ou_tz::Tz;
 use rand::Rng;
 use serde_json::{Map, Value};
 use sqlx::PgPool;
@@ -266,33 +265,48 @@ const TWILIO_CONFIG_USES: &[&str] = &["Calls and SMS", "SMS only", "Calls only"]
 
 const CALL_AND_SMS_PROVIDERS: &[&str] = &["Twilio", "Gateway"];
 
-const SMS_CAPABLE_PROVIDERS: &[&str] = &[
-    "Twilio",
-    "Gateway",
-    "HTTP Template",
-    "SMPP",
-    "SNPP",
-    "AWS End User Messaging",
-    "Amazon SNS",
-    "Telnyx",
-    "Vonage",
-    "Plivo",
-    "Azure Communication Services",
-    "Sinch",
+/// Every provider a channel may send through, as Node's catalog lists them
+/// (`CALL_AND_SMS_PROVIDER_TYPES`): the type, whether it sends SMS, whether it makes calls.
+const PROVIDER_TYPES: &[(&str, bool, bool)] = &[
+    ("Twilio", true, true),
+    ("AWS End User Messaging", true, true),
+    ("Amazon SNS", true, false),
+    ("Telnyx", true, true),
+    ("Vonage", true, true),
+    ("Plivo", true, true),
+    ("Azure Communication Services", true, true),
+    ("Sinch", true, true),
+    ("Gateway", true, true),
+    ("HTTP Template", true, true),
+    ("SMPP", true, false),
+    ("SNPP", true, false),
+    ("SIP Voice Gateway", false, true),
 ];
 
-const CALL_CAPABLE_PROVIDERS: &[&str] = &[
-    "Twilio",
-    "Gateway",
-    "HTTP Template",
-    "AWS End User Messaging",
-    "Telnyx",
-    "Vonage",
-    "Plivo",
-    "Azure Communication Services",
-    "Sinch",
-    "SIP Voice Gateway",
-];
+/// A channel a provider of the server's sends on (`TwilioMessageKind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProviderChannel {
+    Sms,
+    Call,
+}
+
+/// The phone numbers an SMS list is split at (`PHONE_NUMBER_LIST_SEPARATOR`).
+fn separates_phone_numbers(c: char) -> bool {
+    matches!(c, ',' | ';' | '\n')
+}
+
+/// How a list of numbers is written, in its refusals (`PHONE_NUMBER_LIST_EXAMPLE`).
+const PHONE_NUMBER_LIST_EXAMPLE: &str = "+14155550123, +447700900123";
+
+/// The longest phone number grouped the way it is said (`ColumnLength.Phone`).
+const MAX_PHONE_LENGTH: usize = 30;
+
+/// Why projects may not choose their call voice here (`PROJECT_CALL_VOICES_NOT_ON_CLOUD_MESSAGE`).
+const PROJECT_CALL_VOICES_NOT_ON_CLOUD_MESSAGE: &str = "Projects cannot choose the voice of their calls through OneUptime Cloud's Twilio account: OneUptime pays for it. A project chooses its voice with a Twilio config of its own.";
+
+/// Why unverified admin-added phone numbers are not offered here
+/// (`ADMIN_UNVERIFIED_PHONE_NOT_ON_CLOUD_MESSAGE`).
+const ADMIN_UNVERIFIED_PHONE_NOT_ON_CLOUD_MESSAGE: &str = "Allowing SMS and call notifications to unverified admin-added phone numbers is only available on self-hosted installations.";
 
 const TWILIO_ACCOUNT_COLUMNS: &[&str] = &[
     "twilioAccountSID",
@@ -341,25 +355,37 @@ const EMAIL_SETTINGS_COLUMNS: &[&str] = &[
     "sendgridFromName",
 ];
 
-const SMS_AND_CALL_SETTINGS_COLUMNS: &[&str] = &[
+/// The columns that set up each channel the server sends on, whose test a save of any of them
+/// starts again (`SERVER_CHANNEL_SETTING_COLUMNS`, `SERVER_EXTENDED_CHANNEL_SETTING_COLUMNS`).
+const SMS_SETTINGS_COLUMNS: &[&str] = &[
     "twilioAccountSID",
     "twilioAuthToken",
     "twilioPrimaryPhoneNumber",
     "twilioSecondaryPhoneNumbers",
     "twilioSmsPhoneNumbers",
     "twilioUsedFor",
-    "twilioCallVoice",
     "callAndSmsProvider",
     "callAndSmsGatewayUrl",
     "callAndSmsGatewaySecret",
     "smsProvider",
-    "callProvider",
     "smsProviderConfig",
     "smsProviderSecrets",
+];
+const CALL_SETTINGS_COLUMNS: &[&str] = &[
+    "twilioAccountSID",
+    "twilioAuthToken",
+    "twilioPrimaryPhoneNumber",
+    "twilioSecondaryPhoneNumbers",
+    "twilioSmsPhoneNumbers",
+    "twilioUsedFor",
+    "callAndSmsProvider",
+    "callAndSmsGatewayUrl",
+    "callAndSmsGatewaySecret",
+    "callProvider",
     "callProviderConfig",
     "callProviderSecrets",
 ];
-
+const PUSH_SETTINGS_COLUMNS: &[&str] = &["disablePushNotifications"];
 const WHATSAPP_SETTINGS_COLUMNS: &[&str] = &[
     "metaWhatsAppAccessToken",
     "metaWhatsAppPhoneNumberId",
@@ -367,28 +393,7 @@ const WHATSAPP_SETTINGS_COLUMNS: &[&str] = &[
     "metaWhatsAppAppId",
     "metaWhatsAppAppSecret",
 ];
-
-const TELEGRAM_SETTINGS_COLUMNS: &[&str] = &[
-    "telegramBotToken",
-    "telegramBotUsername",
-    "telegramWebhookSecretToken",
-    "telegramPollForUpdates",
-];
-
-const GLOBAL_TELEMETRY_BUDGET_COLUMNS: &[&str] = &[
-    "logsDailyIngestionBudgetInGB",
-    "tracesDailyIngestionBudgetInGB",
-    "metricsDailyIngestionBudgetInGB",
-    "profilesDailyIngestionBudgetInGB",
-    "securityEventsDailyIngestionBudgetInGB",
-    "logsIngestionRateLimitInMBPerSecond",
-    "tracesIngestionRateLimitInMBPerSecond",
-    "metricsIngestionRateLimitInMBPerSecond",
-    "profilesIngestionRateLimitInMBPerSecond",
-    "securityEventsIngestionRateLimitInMBPerSecond",
-    "totalDailyIngestionBudgetInGB",
-    "totalIngestionRateLimitInMBPerSecond",
-];
+const TELEGRAM_SETTINGS_COLUMNS: &[&str] = &["telegramBotToken", "telegramBotUsername"];
 
 const MAX_TELEMETRY_BUDGET_VALUE: f64 = 1_000_000.0;
 
@@ -589,11 +594,17 @@ fn validate_choice_log_retentions(data: &mut PgRow) -> Result<(), DbError> {
     Ok(())
 }
 
-fn assert_not_set_by_environment(data: &PgRow, props: &InteractionProps) -> Result<(), DbError> {
+fn assert_not_set_by_environment(
+    data: &PgRow,
+    props: &InteractionProps,
+    is_billing_enabled: bool,
+) -> Result<(), DbError> {
     if props.is_root {
         return Ok(());
     }
-    let env = EnvSource::from_process_env().unwrap_or_default();
+    // The variables as the process holds them, as Node read `process.env`. None of the four is
+    // read from a `*_FILE` secret, so a secret file that cannot be read never hides them.
+    let env = EnvSource::from_os_pairs(std::env::vars_os());
 
     if touches_any(data, TWILIO_ACCOUNT_COLUMNS)
         && env.get_non_empty("GLOBAL_TWILIO_ACCOUNT_SID").is_some()
@@ -609,7 +620,10 @@ fn assert_not_set_by_environment(data: &PgRow, props: &InteractionProps) -> Resu
             "This server's call voice is set by the GLOBAL_TWILIO_CALL_VOICE environment variable, so it cannot be changed in the Admin Dashboard. Change it - twilio.callVoice in the Helm chart's values, or config.env with Docker Compose - and restart OneUptime.".to_string(),
         ));
     }
+    // On a server that bills its projects the variable is never the switch
+    // (`readLetProjectsChooseCallVoice`): a write of it is the write's own to answer.
     if data.contains_key("letProjectsChooseCallVoice")
+        && !is_billing_enabled
         && env
             .get_non_empty("GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE")
             .is_some()
@@ -622,97 +636,245 @@ fn assert_not_set_by_environment(data: &PgRow, props: &InteractionProps) -> Resu
         && env.get_non_empty("GLOBAL_EMAIL_SERVER_TYPE").is_some()
     {
         return Err(DbError::BadData(
-            "This server's email settings are set by environment variables (GLOBAL_EMAIL_SERVER_TYPE and the other GLOBAL_EMAIL_ variables), so they cannot be changed in the Admin Dashboard. Change those variables and restart OneUptime.".to_string(),
+            "This server's email settings are set by environment variables (GLOBAL_EMAIL_SERVER_TYPE and the other GLOBAL_EMAIL_ variables), so they cannot be changed in the Admin Dashboard. Change those variables - email in the Helm chart's values, or config.env with Docker Compose - and restart OneUptime.".to_string(),
         ));
     }
     Ok(())
 }
 
-fn is_valid_phone_entry(entry: &str) -> bool {
-    let trimmed = js::trim(entry);
-    if !trimmed.starts_with('+') {
-        return false;
-    }
-    let digits: String = trimmed[1..]
-        .chars()
-        .filter(|c| !matches!(c, ' ' | '-' | '(' | ')' | '.'))
-        .collect();
-    (7..=15).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit())
+/// `count` ASCII digits taken from the start of `chars`.
+fn take_digits(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, count: usize) -> bool {
+    (0..count).all(|_| chars.next_if(char::is_ascii_digit).is_some())
 }
 
-fn validate_twilio_phone_list(data: &PgRow, column: &str) -> Result<(), DbError> {
-    let Some(raw) = data.get(column).filter(|v| !v.is_null()) else {
+/// Whether `value` (trimmed) reads as `Phone` reads a number grouped three, three and four
+/// (ITU-T E.123: `^[+]?[(]?[0-9]{3}[)]?[-\s.]?[0-9]{3}[-\s.]?[0-9]{4,7}$`).
+fn is_grouped_phone(value: &str) -> bool {
+    let mut chars = value.chars().peekable();
+    let separator = |c: &char| *c == '-' || *c == '.' || js::is_space(*c);
+    chars.next_if_eq(&'+');
+    chars.next_if_eq(&'(');
+    if !take_digits(&mut chars, 3) {
+        return false;
+    }
+    chars.next_if_eq(&')');
+    chars.next_if(separator);
+    if !take_digits(&mut chars, 3) {
+        return false;
+    }
+    chars.next_if(separator);
+    let rest: Vec<char> = chars.collect();
+    (4..=7).contains(&rest.len()) && rest.iter().all(char::is_ascii_digit)
+}
+
+/// Whether `entry` is a phone number as `Phone` takes one: grouped as E.123 writes it, or, once
+/// the spaces, brackets, dots and dashes of a number of at most 30 characters are gone, eight to
+/// fifteen digits after an optional `+`.
+fn is_phone_number(entry: &str) -> bool {
+    let value = js::trim(entry);
+    if is_grouped_phone(value) {
+        return true;
+    }
+    if js::length(value) > MAX_PHONE_LENGTH {
+        return false;
+    }
+    let digits: String = value
+        .chars()
+        .filter(|c| !(js::is_space(*c) || matches!(c, '(' | ')' | '.' | '-')))
+        .collect();
+    let digits = digits.strip_prefix('+').unwrap_or(&digits);
+    (8..=15).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// The server's SMS numbers, refused when they are typed rather than when an alert goes out
+/// (`TwilioPhoneNumbers.assertListIsValid` with "Twilio SMS Phone Numbers"): each entry between
+/// commas, semicolons or lines is a phone number.
+fn validate_twilio_sms_numbers(data: &PgRow) -> Result<(), DbError> {
+    const TITLE: &str = "Twilio SMS Phone Numbers";
+    let Some(raw) = data.get("twilioSmsPhoneNumbers").filter(|v| !v.is_null()) else {
         return Ok(());
     };
     let Some(text) = raw.as_str() else {
         return Err(DbError::BadData(format!(
-            "\"{raw}\" is not a phone number. Write each number with its country code and separate them with commas, like +14155550123, +447700900123."
+            "{TITLE} must be phone numbers separated by commas."
         )));
     };
-    for part in text.split(',') {
-        let entry = js::trim(part);
-        if entry.is_empty() {
-            continue;
-        }
-        if !is_valid_phone_entry(entry) {
-            return Err(DbError::BadData(format!(
-                "\"{entry}\" is not a phone number. Write each number with its country code and separate them with commas, like +14155550123, +447700900123."
-            )));
-        }
+    match sms_number_entries(text).into_iter().find(|entry| !is_phone_number(entry)) {
+        Some(entry) => Err(DbError::BadData(format!(
+            "{TITLE}: \"{}\" is not a phone number. Write each number with its country code and separate them with commas, like {PHONE_NUMBER_LIST_EXAMPLE}.",
+            js::refused_value(entry)
+        ))),
+        None => Ok(()),
     }
-    Ok(())
+}
+
+/// The columns of the account's use and its numbers (`TWILIO_USE_AND_NUMBERS_KEYS`).
+const TWILIO_USE_AND_NUMBER_COLUMNS: [&str; 3] = [
+    "twilioUsedFor",
+    "twilioPrimaryPhoneNumber",
+    "twilioSmsPhoneNumbers",
+];
+
+/// `String(value)` of a column, or empty for none (`value ? String(value) : ""`).
+fn js_text_of(value: &Value) -> String {
+    if js::is_falsy(Some(value)) {
+        String::new()
+    } else {
+        js::to_string(value)
+    }
+}
+
+/// A column of the account's use and numbers as a change of it is compared
+/// (`TwilioConfigWrite.getComparableValue`): the use it stands for, the entries of a list of
+/// numbers, a number as written.
+fn twilio_comparable(column: &str, value: Option<&Value>) -> String {
+    let value = value.unwrap_or(&Value::Null);
+    match column {
+        "twilioUsedFor" => twilio_use_of(value).to_string(),
+        "twilioSmsPhoneNumbers" => value
+            .as_str()
+            .map(|text| sms_number_entries(text).join(","))
+            .unwrap_or_default(),
+        _ => js::trim(&js_text_of(value)).to_string(),
+    }
+}
+
+/// The use a column holds, or every use for none (`TwilioConfigUses.getUse`).
+fn twilio_use_of(value: &Value) -> &str {
+    value
+        .as_str()
+        .filter(|use_| TWILIO_CONFIG_USES.contains(use_))
+        .unwrap_or("Calls and SMS")
+}
+
+/// The entries of a list of numbers, without the empty ones (`getListEntries`).
+fn sms_number_entries(text: &str) -> Vec<&str> {
+    text.split(separates_phone_numbers)
+        .map(js::trim)
+        .filter(|entry| !entry.is_empty())
+        .collect()
+}
+
+/// What an update of the account's use or numbers leaves it without, when it changes any of
+/// them (`TwilioConfigWrite.getUpdateError`): a number to make calls from unless it is used for
+/// SMS only, SMS numbers when it is. An update that changes none of them is let through.
+fn twilio_update_error(stored: &PgRow, written: &PgRow) -> Option<String> {
+    let changes = TWILIO_USE_AND_NUMBER_COLUMNS.iter().any(|column| {
+        written.contains_key(*column)
+            && twilio_comparable(column, written.get(*column))
+                != twilio_comparable(column, stored.get(*column))
+    });
+    if !changes {
+        return None;
+    }
+    let as_written = |column: &str| written.get(column).or_else(|| stored.get(column));
+    let use_ = twilio_use_of(as_written("twilioUsedFor").unwrap_or(&Value::Null));
+    if use_ == "SMS only" {
+        let has_sms = as_written("twilioSmsPhoneNumbers")
+            .and_then(Value::as_str)
+            .is_some_and(|text| !sms_number_entries(text).is_empty());
+        return (!has_sms).then(|| {
+            "A Twilio config used for SMS only needs at least one number in Twilio SMS Phone Numbers: every SMS goes out from one of them.".to_string()
+        });
+    }
+    let has_primary = as_written("twilioPrimaryPhoneNumber")
+        .is_some_and(|number| !js::trim(&js_text_of(number)).is_empty());
+    let use_words = if use_ == "Calls only" {
+        "calls only"
+    } else {
+        "calls and SMS"
+    };
+    (!has_primary).then(|| {
+        format!(
+            "A Twilio config used for {use_words} needs a Twilio Primary Phone Number: calls go out from it."
+        )
+    })
+}
+
+/// Why `value` is refused as a choice of `title` among `choices`, as Node refuses one: a text
+/// is repeated, as far as a refusal repeats one; anything else is not text.
+fn choice_refusal(title_and_choices: &str, value: &Value) -> String {
+    match value.as_str() {
+        Some(text) => format!("{title_and_choices}, not \"{}\".", js::refused_value(text)),
+        None => format!("{title_and_choices}."),
+    }
+}
+
+/// Why a channel's provider is refused (`CallAndSmsProviderTypes.getProviderTypeError`): one of
+/// the providers that send on its channel, exactly as the list writes it.
+fn provider_type_error(value: &Value, title: &str, channel: ProviderChannel) -> Option<String> {
+    if value.is_null() {
+        return None;
+    }
+    let allowed: Vec<&str> = PROVIDER_TYPES
+        .iter()
+        .filter(|(_, sms, call)| match channel {
+            ProviderChannel::Sms => *sms,
+            ProviderChannel::Call => *call,
+        })
+        .map(|(name, _, _)| *name)
+        .collect();
+    let text = value.as_str();
+    if text.is_some_and(|text| allowed.contains(&text)) {
+        return None;
+    }
+    let choices: Vec<String> = allowed.iter().map(|name| format!("\"{name}\"")).collect();
+    let choices = choices.join(", ");
+    if let Some(known) = text.filter(|text| PROVIDER_TYPES.iter().any(|(name, ..)| name == text)) {
+        let word = match channel {
+            ProviderChannel::Sms => "SMS",
+            ProviderChannel::Call => "voice calls",
+        };
+        return Some(format!(
+            "{title}: \"{known}\" does not support {word}. Choose one of: {choices}."
+        ));
+    }
+    Some(choice_refusal(
+        &format!("{title} must be one of {choices}"),
+        value,
+    ))
 }
 
 fn validate_twilio_and_provider_settings(
     data: &mut PgRow,
     is_billing_enabled: bool,
 ) -> Result<(), DbError> {
-    validate_twilio_phone_list(data, "twilioSmsPhoneNumbers")?;
-    validate_twilio_phone_list(data, "twilioSecondaryPhoneNumbers")?;
+    validate_twilio_sms_numbers(data)?;
 
-    if let Some(raw) = data.get("twilioUsedFor").cloned() {
-        if !raw.is_null() {
-            let valid = raw
-                .as_str()
-                .map(js::trim)
-                .is_some_and(|s| s.is_empty() || TWILIO_CONFIG_USES.contains(&s));
-            if !valid {
-                return Err(DbError::BadData(format!(
-                    "Used For must be \"Calls and SMS\", \"SMS only\" or \"Calls only\", not \"{}\".",
-                    raw.as_str().unwrap_or_default()
-                )));
-            }
+    // What the account is used for: one of the uses, as written (`getUseError`).
+    if let Some(raw) = data.get("twilioUsedFor").filter(|v| !v.is_null()) {
+        if !raw
+            .as_str()
+            .is_some_and(|use_| TWILIO_CONFIG_USES.contains(&use_))
+        {
+            let choices = r#"Used For must be "Calls and SMS", "SMS only" or "Calls only""#;
+            return Err(DbError::BadData(choice_refusal(choices, raw)));
         }
     }
 
+    // The voice: one from the list, around which spaces are let go, or none for the account's
+    // default voice (`getCallVoiceError`, `toStoredCallVoice`).
     if let Some(raw) = data.get("twilioCallVoice").cloned() {
-        if !raw.is_null() {
-            let Some(text) = raw.as_str() else {
-                return Err(DbError::BadData(format!(
-                    "The call voice \"{raw}\" is not one OneUptime offers. Choose one of {}, or leave it empty for your Twilio account's default voice.",
-                    CALL_VOICE_VALUES.join(", ")
-                )));
-            };
-            let trimmed = js::trim(text);
-            if trimmed.is_empty() {
-                data.insert("twilioCallVoice".to_string(), Value::Null);
-            } else if !CALL_VOICE_VALUES.contains(&trimmed) {
-                return Err(DbError::BadData(format!(
-                    "The call voice \"{trimmed}\" is not one OneUptime offers. Choose one of {}, or leave it empty for your Twilio account's default voice.",
-                    CALL_VOICE_VALUES.join(", ")
-                )));
-            } else {
-                data.insert(
-                    "twilioCallVoice".to_string(),
-                    Value::String(trimmed.to_string()),
-                );
-            }
+        let named = raw.as_str().map(js::trim);
+        if named.is_some_and(|name| !name.is_empty() && !CALL_VOICE_VALUES.contains(&name))
+            || !(raw.is_null() || raw.is_string())
+        {
+            return Err(DbError::BadData(format!(
+                "The call voice \"{}\" is not one OneUptime offers. Choose one of {}, or leave it empty for your Twilio account's default voice.",
+                js::slice(&js::to_string(&raw), 100),
+                CALL_VOICE_VALUES.join(", ")
+            )));
         }
+        let stored = named.filter(|name| !name.is_empty()).map(str::to_string);
+        data.insert(
+            "twilioCallVoice".to_string(),
+            stored.map_or(Value::Null, Value::String),
+        );
     }
 
     if is_billing_enabled && data.get("letProjectsChooseCallVoice") == Some(&Value::Bool(true)) {
         return Err(DbError::BadData(
-            "On OneUptime Cloud, projects cannot choose the voice of calls through OneUptime's Twilio account.".to_string(),
+            PROJECT_CALL_VOICES_NOT_ON_CLOUD_MESSAGE.to_string(),
         ));
     }
 
@@ -720,218 +882,255 @@ fn validate_twilio_and_provider_settings(
         && data.get("allowUnverifiedAdminPhoneNotifications") == Some(&Value::Bool(true))
     {
         return Err(DbError::BadData(
-            "Sending notifications to unverified admin-added phone numbers is only available on self-hosted installations.".to_string(),
+            ADMIN_UNVERIFIED_PHONE_NOT_ON_CLOUD_MESSAGE.to_string(),
         ));
     }
 
-    if let Some(raw) = data.get("callAndSmsProvider").cloned() {
-        if raw.is_null() {
+    // What the server sends through: Twilio or its own gateway, as written
+    // (`CallAndSmsProviders.getProviderError`); none is Twilio.
+    match data.get("callAndSmsProvider") {
+        Some(Value::Null) => {
             data.insert(
                 "callAndSmsProvider".to_string(),
                 Value::String("Twilio".to_string()),
             );
-        } else {
-            let valid = raw
+        }
+        Some(raw)
+            if !raw
                 .as_str()
-                .map(js::trim)
-                .is_some_and(|s| CALL_AND_SMS_PROVIDERS.contains(&s));
-            if !valid {
-                return Err(DbError::BadData(format!(
-                    "Send SMS and Calls Through must be \"Twilio\" or \"Gateway\", not \"{}\".",
-                    raw.as_str().unwrap_or_default()
-                )));
-            }
+                .is_some_and(|p| CALL_AND_SMS_PROVIDERS.contains(&p)) =>
+        {
+            let choices = r#"Send SMS and Calls Through must be "Twilio" or "Gateway""#;
+            return Err(DbError::BadData(choice_refusal(choices, raw)));
+        }
+        _ => {}
+    }
+
+    // Each channel's own provider (`assertIndependentSmsAndCallProvidersValid`).
+    for (column, title, channel) in [
+        ("smsProvider", "SMS Provider", ProviderChannel::Sms),
+        ("callProvider", "Call Provider", ProviderChannel::Call),
+    ] {
+        if let Some(error) = data
+            .get(column)
+            .and_then(|raw| provider_type_error(raw, title, channel))
+        {
+            return Err(DbError::BadData(error));
         }
     }
 
-    if let Some(raw) = data.get("smsProvider").cloned() {
-        if !raw.is_null() {
-            let Some(text) = raw.as_str() else {
-                return Err(DbError::BadData(format!(
-                    "SMS Provider: \"{raw}\" does not support SMS. Choose one of: {}.",
-                    SMS_CAPABLE_PROVIDERS.join(", ")
-                )));
-            };
-            let trimmed = js::trim(text);
-            if trimmed.is_empty() {
-                data.insert("smsProvider".to_string(), Value::Null);
-            } else if !SMS_CAPABLE_PROVIDERS.contains(&trimmed) {
-                return Err(DbError::BadData(format!(
-                    "SMS Provider: \"{trimmed}\" does not support SMS. Choose one of: {}.",
-                    SMS_CAPABLE_PROVIDERS.join(", ")
-                )));
-            } else {
-                data.insert(
-                    "smsProvider".to_string(),
-                    Value::String(trimmed.to_string()),
-                );
-            }
+    // How Amazon SES is signed in to, as written; empty is none, and the server's IAM role
+    // keeps no access key (`applyAmazonSesAuthenticationRules`).
+    match data.get("amazonSesAuthenticationType") {
+        None | Some(Value::Null) => {}
+        Some(Value::String(text)) if text.is_empty() => {
+            data.insert("amazonSesAuthenticationType".to_string(), Value::Null);
         }
-    }
-
-    if let Some(raw) = data.get("callProvider").cloned() {
-        if !raw.is_null() {
-            let Some(text) = raw.as_str() else {
-                return Err(DbError::BadData(format!(
-                    "Call Provider: \"{raw}\" does not support calls. Choose one of: {}.",
-                    CALL_CAPABLE_PROVIDERS.join(", ")
-                )));
-            };
-            let trimmed = js::trim(text);
-            if trimmed.is_empty() {
-                data.insert("callProvider".to_string(), Value::Null);
-            } else if !CALL_CAPABLE_PROVIDERS.contains(&trimmed) {
-                return Err(DbError::BadData(format!(
-                    "Call Provider: \"{trimmed}\" does not support calls. Choose one of: {}.",
-                    CALL_CAPABLE_PROVIDERS.join(", ")
-                )));
-            } else {
-                data.insert(
-                    "callProvider".to_string(),
-                    Value::String(trimmed.to_string()),
-                );
-            }
+        Some(Value::String(text)) if text == "Server IAM Role" => {
+            data.insert("amazonSesAccessKeyId".to_string(), Value::Null);
+            data.insert("amazonSesSecretAccessKey".to_string(), Value::Null);
         }
-    }
-
-    if let Some(raw) = data.get("amazonSesAuthenticationType").cloned() {
-        if !raw.is_null() {
-            let Some(text) = raw.as_str() else {
-                return Err(DbError::BadData(
-                    "Amazon SES's Authentication Type must be \"Access Key\" or \"Server IAM Role\".".to_string(),
-                ));
-            };
-            let trimmed = js::trim(text);
-            if trimmed.is_empty() {
-                data.insert("amazonSesAuthenticationType".to_string(), Value::Null);
-            } else if trimmed != "Access Key" && trimmed != "Server IAM Role" {
-                return Err(DbError::BadData(
-                    "Amazon SES's Authentication Type must be \"Access Key\" or \"Server IAM Role\".".to_string(),
-                ));
-            } else {
-                data.insert(
-                    "amazonSesAuthenticationType".to_string(),
-                    Value::String(trimmed.to_string()),
-                );
-                if trimmed == "Server IAM Role" {
-                    data.insert("amazonSesAccessKeyId".to_string(), Value::Null);
-                    data.insert("amazonSesSecretAccessKey".to_string(), Value::Null);
-                }
-            }
+        Some(Value::String(text)) if text == "Access Key" => {}
+        Some(_) => {
+            return Err(DbError::BadData(
+                "Amazon SES's Authentication Type must be \"Access Key\" or \"Server IAM Role\"."
+                    .to_string(),
+            ));
         }
     }
 
     Ok(())
 }
 
+/// What a telemetry ingestion budget column holds (`TelemetryIngestionBudgetValueKind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BudgetValueKind {
+    DailyBudget,
+    RateLimit,
+}
+
+/// The budgets of each signal, as Node lists them (`TELEMETRY_INGESTION_BUDGET_SIGNALS`): its words,
+/// its daily budget's column and its rate limit's.
+const BUDGET_SIGNALS: [(&str, &str, &str); 5] = [
+    (
+        "logs",
+        "logsDailyIngestionBudgetInGB",
+        "logsIngestionRateLimitInMBPerSecond",
+    ),
+    (
+        "traces",
+        "tracesDailyIngestionBudgetInGB",
+        "tracesIngestionRateLimitInMBPerSecond",
+    ),
+    (
+        "metrics",
+        "metricsDailyIngestionBudgetInGB",
+        "metricsIngestionRateLimitInMBPerSecond",
+    ),
+    (
+        "profiles",
+        "profilesDailyIngestionBudgetInGB",
+        "profilesIngestionRateLimitInMBPerSecond",
+    ),
+    (
+        "security events",
+        "securityEventsDailyIngestionBudgetInGB",
+        "securityEventsIngestionRateLimitInMBPerSecond",
+    ),
+];
+
+/// Why a budget value is refused (`getTelemetryIngestionBudgetValueProblem`, never allowing 0 on
+/// the server's own): a number of GB a day or MB a second, more than 0, at most 1,000,000, and at
+/// least a byte. Empty is no limit.
+fn budget_value_problem(value: &Value, kind: BudgetValueKind) -> Option<String> {
+    let (what, unit) = match kind {
+        BudgetValueKind::DailyBudget => ("A daily budget", "GB per day"),
+        BudgetValueKind::RateLimit => ("A rate limit", "MB per second"),
+    };
+    let number = match value {
+        Value::Null => return None,
+        Value::String(text) if text.is_empty() => return None,
+        Value::Number(number) => number.as_f64().unwrap_or(f64::NAN),
+        Value::String(text) if !js::trim(text).is_empty() => js::string_to_number(text),
+        _ => f64::NAN,
+    };
+    if !number.is_finite() {
+        return Some(format!("{what} must be a number of {unit}."));
+    }
+    if number <= 0.0 {
+        return Some(format!(
+            "{what} must be more than 0\u{a0}{unit}. Leave it empty for no limit."
+        ));
+    }
+    if number > MAX_TELEMETRY_BUDGET_VALUE {
+        return Some(format!("{what} can be at most 1,000,000\u{a0}{unit}."));
+    }
+    let bytes_per_unit = match kind {
+        BudgetValueKind::DailyBudget => 1024.0 * 1024.0 * 1024.0,
+        BudgetValueKind::RateLimit => 1024.0 * 1024.0,
+    };
+    if (number * bytes_per_unit).floor() < 1.0 {
+        return Some(format!("{what} must be at least one byte."));
+    }
+    None
+}
+
+/// A budget value that passed, as it is stored (`normalizeTelemetryIngestionBudgetValue`).
+fn stored_budget_value(value: &Value) -> Value {
+    match value {
+        Value::String(text) if text.is_empty() => Value::Null,
+        Value::String(text) => js::number_value(js::string_to_number(text)),
+        other => other.clone(),
+    }
+}
+
+/// `"HH:MM"` of a reset time, on the 24-hour clock with or without its leading zero
+/// (`/^([01]?\d|2[0-3]):([0-5]\d)$/`), as it is shown: `9:30` is `09:30`.
+fn reset_time_of(value: &Value) -> Option<String> {
+    let (hour, minute) = js::trim(value.as_str()?).split_once(':')?;
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    if !digits(hour) || !digits(minute) || hour.len() > 2 || minute.len() != 2 {
+        return None;
+    }
+    let (hour, minute): (u8, u8) = (hour.parse().ok()?, minute.parse().ok()?);
+    (hour <= 23 && minute <= 59).then(|| format!("{hour:02}:{minute:02}"))
+}
+
+/// The IANA database's name of a time zone written in any case, as `moment.tz.zone` finds it.
+/// The name is stored as the database writes it: every reader of the setting finds the zone by
+/// that name exactly (Node stored what was typed, which its own readers found in any case).
+fn known_time_zone(name: &str) -> Option<&'static str> {
+    ou_tz::TZ_VARIANTS
+        .iter()
+        .map(|zone| zone.name())
+        .find(|zone| zone.eq_ignore_ascii_case(name))
+}
+
+/// The server's telemetry ingestion budgets (`applyTelemetryIngestionBudgetRules`): each total and
+/// each signal's budget and rate limit refused in Node's words when it is no limit OneUptime can
+/// hold, and stored as a number; then the warning threshold, the reset time and its zone
+/// (`applyInstanceSettingRules`).
 fn validate_global_telemetry_budgets(data: &mut PgRow) -> Result<(), DbError> {
-    for &col in GLOBAL_TELEMETRY_BUDGET_COLUMNS {
-        let Some(raw) = data.get(col).cloned() else {
+    let mut columns = vec![
+        (
+            "totalDailyIngestionBudgetInGB",
+            BudgetValueKind::DailyBudget,
+            "Total daily budget".to_string(),
+        ),
+        (
+            "totalIngestionRateLimitInMBPerSecond",
+            BudgetValueKind::RateLimit,
+            "Total rate limit".to_string(),
+        ),
+    ];
+    for (words, daily, rate) in BUDGET_SIGNALS {
+        let mut capitalized = words.to_string();
+        capitalized[..1].make_ascii_uppercase();
+        columns.push((
+            daily,
+            BudgetValueKind::DailyBudget,
+            format!("{capitalized} daily budget"),
+        ));
+        columns.push((
+            rate,
+            BudgetValueKind::RateLimit,
+            format!("{capitalized} rate limit"),
+        ));
+    }
+    for (column, kind, label) in columns {
+        let Some(value) = data.get(column).cloned() else {
             continue;
         };
-        if raw.is_null() {
-            continue;
+        if let Some(problem) = budget_value_problem(&value, kind) {
+            return Err(DbError::BadData(format!("{label} is invalid. {problem}")));
         }
-        if let Some(s) = raw.as_str() {
-            if js::trim(s).is_empty() {
-                data.insert(col.to_string(), Value::Null);
-                continue;
-            }
-        }
-        let parsed = match &raw {
-            Value::Number(n) => n.as_f64().filter(|f| f.is_finite()),
-            Value::String(s) => js::trim(s).parse::<f64>().ok().filter(|f| f.is_finite()),
-            _ => None,
+        data.insert(column.to_string(), stored_budget_value(&value));
+    }
+
+    let is_empty = |value: &Value| value.is_null() || value.as_str() == Some("");
+    if let Some(value) = data.get("telemetryIngestionBudgetWarningPercent").cloned() {
+        let percent = match &value {
+            Value::Number(number) => number.as_f64().unwrap_or(f64::NAN),
+            Value::String(text) if !js::trim(text).is_empty() => js::string_to_number(text),
+            _ => f64::NAN,
         };
-        let Some(val) = parsed.filter(|&v| v > 0.0 && v <= MAX_TELEMETRY_BUDGET_VALUE) else {
-            return Err(DbError::BadData(format!(
-                "{col} must be a positive number up to 1,000,000."
-            )));
+        if !is_empty(&value) && !(percent.fract() == 0.0 && (1.0..=99.0).contains(&percent)) {
+            return Err(DbError::BadData(
+                "The warning threshold must be a whole percent from 1 to 99.".to_string(),
+            ));
+        }
+        let stored = if is_empty(&value) {
+            Value::Null
+        } else {
+            js::number_value(percent)
         };
-        data.insert(col.to_string(), Value::from(val));
+        data.insert("telemetryIngestionBudgetWarningPercent".to_string(), stored);
     }
-
-    if let Some(raw) = data.get("telemetryIngestionBudgetWarningPercent").cloned() {
-        if !raw.is_null() {
-            if raw.as_str().is_some_and(|s| js::trim(s).is_empty()) {
-                data.insert(
-                    "telemetryIngestionBudgetWarningPercent".to_string(),
-                    Value::Null,
-                );
-            } else {
-                let pct = parse_integer_value("telemetryIngestionBudgetWarningPercent", &raw)?;
-                if !(1..=99).contains(&pct) {
-                    return Err(DbError::BadData(
-                        "telemetryIngestionBudgetWarningPercent must be a whole number between 1 and 99.".to_string(),
-                    ));
-                }
-                data.insert(
-                    "telemetryIngestionBudgetWarningPercent".to_string(),
-                    Value::from(pct),
-                );
-            }
-        }
-    }
-
-    if let Some(raw) = data.get("telemetryIngestionBudgetResetTime").cloned() {
-        if !raw.is_null() {
-            let Some(text) = raw.as_str() else {
+    if let Some(value) = data.get("telemetryIngestionBudgetResetTime").cloned() {
+        let stored = match reset_time_of(&value) {
+            _ if is_empty(&value) => Value::Null,
+            Some(time) => Value::String(time),
+            None => {
                 return Err(DbError::BadData(
-                    "telemetryIngestionBudgetResetTime must be in HH:MM format (00:00 to 23:59)."
-                        .to_string(),
+                    "The reset time must be a time of day on the 24-hour clock, written HH:MM, for example 00:00 or 18:30.".to_string(),
                 ));
-            };
-            let trimmed = js::trim(text);
-            if trimmed.is_empty() {
-                data.insert("telemetryIngestionBudgetResetTime".to_string(), Value::Null);
-            } else {
-                let valid = trimmed.split_once(':').is_some_and(|(hh, mm)| {
-                    hh.len() == 2
-                        && mm.len() == 2
-                        && hh.parse::<u8>().is_ok_and(|h| h <= 23)
-                        && mm.parse::<u8>().is_ok_and(|m| m <= 59)
-                });
-                if !valid {
-                    return Err(DbError::BadData(
-                        "telemetryIngestionBudgetResetTime must be in HH:MM format (00:00 to 23:59)."
-                            .to_string(),
-                    ));
-                }
-                data.insert(
-                    "telemetryIngestionBudgetResetTime".to_string(),
-                    Value::String(trimmed.to_string()),
-                );
             }
-        }
+        };
+        data.insert("telemetryIngestionBudgetResetTime".to_string(), stored);
     }
-
-    if let Some(raw) = data.get("telemetryIngestionBudgetResetTimezone").cloned() {
-        if !raw.is_null() {
-            let Some(text) = raw.as_str() else {
+    if let Some(value) = data.get("telemetryIngestionBudgetResetTimezone").cloned() {
+        let zone = value.as_str().map(js::trim).and_then(known_time_zone);
+        let stored = match zone {
+            _ if is_empty(&value) => Value::Null,
+            Some(zone) => Value::String(zone.to_string()),
+            _ => {
                 return Err(DbError::BadData(
-                    "telemetryIngestionBudgetResetTimezone must be a valid IANA time zone."
-                        .to_string(),
+                    "The reset time zone must be an IANA time zone, for example UTC, Europe/Berlin or America/New_York.".to_string(),
                 ));
-            };
-            let trimmed = js::trim(text);
-            if trimmed.is_empty() {
-                data.insert(
-                    "telemetryIngestionBudgetResetTimezone".to_string(),
-                    Value::Null,
-                );
-            } else if trimmed.parse::<Tz>().is_err() {
-                return Err(DbError::BadData(format!(
-                    "\"{trimmed}\" is not a valid IANA time zone."
-                )));
-            } else {
-                data.insert(
-                    "telemetryIngestionBudgetResetTimezone".to_string(),
-                    Value::String(trimmed.to_string()),
-                );
             }
-        }
+        };
+        data.insert("telemetryIngestionBudgetResetTimezone".to_string(), stored);
     }
-
     Ok(())
 }
 
@@ -1168,7 +1367,7 @@ async fn validate_config_write(
     props: &InteractionProps,
     existing_query: Option<&Map<String, Value>>,
 ) -> Result<(), DbError> {
-    assert_not_set_by_environment(data, props)?;
+    assert_not_set_by_environment(data, props, ctx.service.rbac().is_billing_enabled)?;
     validate_telegram_secret(data)?;
     validate_session_lengths(data)?;
     validate_gateway_url(data)?;
@@ -1224,10 +1423,8 @@ async fn validate_config_write(
     let touches_gateway = data.contains_key("callAndSmsProvider")
         || data.contains_key("callAndSmsGatewayUrl")
         || data.contains_key("callAndSmsGatewaySecret");
-    let touches_twilio_numbers = data.contains_key("twilioUsedFor")
-        || data.contains_key("twilioPrimaryPhoneNumber")
-        || data.contains_key("twilioSmsPhoneNumbers")
-        || data.contains_key("twilioAccountSID");
+    // A write of the account's use or its numbers (`TwilioConfigWrite.getWrittenKeys`).
+    let touches_twilio_numbers = touches_any(data, &TWILIO_USE_AND_NUMBER_COLUMNS);
 
     let needs_existing =
         touches_pruning || touches_retention_pairs || touches_gateway || touches_twilio_numbers;
@@ -1316,53 +1513,18 @@ async fn validate_config_write(
     }
 
     if touches_twilio_numbers && existing_query.is_some() {
-        let eff_sid = if data.contains_key("twilioAccountSID") {
-            non_empty_str_field(data, "twilioAccountSID")
-        } else {
-            existing
-                .as_ref()
-                .and_then(|r| non_empty_str_field(r, "twilioAccountSID"))
+        let stored = existing.clone().unwrap_or_default();
+        // No account: nothing goes through it, whatever its numbers.
+        let account_sid = match data.get("twilioAccountSID") {
+            Some(written) => written.clone(),
+            None => stored
+                .get("twilioAccountSID")
+                .cloned()
+                .unwrap_or(Value::Null),
         };
-        if eff_sid.is_some() {
-            let eff_use = if data.contains_key("twilioUsedFor") {
-                non_empty_str_field(data, "twilioUsedFor")
-            } else {
-                existing
-                    .as_ref()
-                    .and_then(|r| non_empty_str_field(r, "twilioUsedFor"))
-            }
-            .unwrap_or_else(|| "Calls and SMS".to_string());
-            let has_primary = if data.contains_key("twilioPrimaryPhoneNumber") {
-                non_empty_str_field(data, "twilioPrimaryPhoneNumber").is_some()
-            } else {
-                existing
-                    .as_ref()
-                    .and_then(|r| non_empty_str_field(r, "twilioPrimaryPhoneNumber"))
-                    .is_some()
-            };
-            let has_sms = if data.contains_key("twilioSmsPhoneNumbers") {
-                non_empty_str_field(data, "twilioSmsPhoneNumbers").is_some()
-            } else {
-                existing
-                    .as_ref()
-                    .and_then(|r| non_empty_str_field(r, "twilioSmsPhoneNumbers"))
-                    .is_some()
-            };
-            if eff_use == "SMS only" {
-                if !has_sms {
-                    return Err(DbError::BadData(
-                        "A Twilio config used for SMS only needs at least one number in Twilio SMS Phone Numbers: every SMS goes out from one of them.".to_string(),
-                    ));
-                }
-            } else if !has_primary {
-                let use_words = if eff_use == "Calls only" {
-                    "calls only"
-                } else {
-                    "calls and SMS"
-                };
-                return Err(DbError::BadData(format!(
-                    "A Twilio config used for {use_words} needs a Twilio Primary Phone Number: calls go out from it."
-                )));
+        if !js::trim(&js_text_of(&account_sid)).is_empty() {
+            if let Some(error) = twilio_update_error(&stored, data) {
+                return Err(DbError::BadData(error));
             }
         }
     }
@@ -1441,21 +1603,18 @@ fn turns_master_admin_two_factor_off(data: &PgRow) -> bool {
 }
 
 fn saved_sending_health_channels(data: &PgRow) -> Vec<&'static str> {
-    let mut channels = Vec::new();
-    if touches_any(data, EMAIL_SETTINGS_COLUMNS) {
-        channels.push("email");
-    }
-    if touches_any(data, SMS_AND_CALL_SETTINGS_COLUMNS) {
-        channels.push("sms");
-        channels.push("call");
-    }
-    if touches_any(data, WHATSAPP_SETTINGS_COLUMNS) {
-        channels.push("whatsapp");
-    }
-    if touches_any(data, TELEGRAM_SETTINGS_COLUMNS) {
-        channels.push("telegram");
-    }
-    channels
+    [
+        ("email", EMAIL_SETTINGS_COLUMNS),
+        ("sms", SMS_SETTINGS_COLUMNS),
+        ("call", CALL_SETTINGS_COLUMNS),
+        ("push", PUSH_SETTINGS_COLUMNS),
+        ("whatsapp", WHATSAPP_SETTINGS_COLUMNS),
+        ("telegram", TELEGRAM_SETTINGS_COLUMNS),
+    ]
+    .into_iter()
+    .filter(|(_, columns)| touches_any(data, columns))
+    .map(|(channel, _)| channel)
+    .collect()
 }
 
 fn touches_any(data: &PgRow, columns: &[&str]) -> bool {
@@ -1567,6 +1726,18 @@ impl ModelHooks for GlobalConfigHooks {
         if data.contains_key("requireTwoFactorAuthForMasterAdmins") {
             apply_master_admin_two_factor_requirement(ctx, &on_update.update_by.props).await;
         }
+        if let Some(allowed) = data.get("allowUnverifiedAdminPhoneNotifications") {
+            let by = on_update
+                .update_by
+                .props
+                .user_id
+                .as_deref()
+                .unwrap_or("system");
+            let is_allowed = !js::is_falsy(Some(allowed));
+            tracing::info!(
+                "GlobalConfig.allowUnverifiedAdminPhoneNotifications set to {is_allowed} by {by}."
+            );
+        }
 
         if let Some(cache) = self.cache.as_deref() {
             if data.contains_key("telegramWebhookSecretToken") {
@@ -1661,6 +1832,29 @@ mod tests {
         v.as_object().cloned().unwrap_or_default()
     }
 
+    /// A setting the environment sets stays refused in the Admin Dashboard when a secret file
+    /// the environment names cannot be read: the variables are read as Node read `process.env`.
+    #[test]
+    fn a_setting_the_environment_sets_is_refused_when_a_secret_file_cannot_be_read() {
+        std::env::set_var(
+            "GLOBAL_EMAIL_SMTP_PASSWORD_FILE",
+            "/nonexistent/oneuptime/smtp-password",
+        );
+        std::env::set_var("GLOBAL_EMAIL_SERVER_TYPE", "SMTP");
+        assert!(EnvSource::from_process_env().is_err());
+        let data = map_of(json!({ "smtpHost": "mail.example.com" }));
+        let refused =
+            match assert_not_set_by_environment(&data, &InteractionProps::default(), false) {
+                Err(DbError::BadData(why)) => why,
+                other => format!("not refused: {other:?}"),
+            };
+        assert!(
+            refused.starts_with("This server's email settings are set by environment variables"),
+            "{refused}"
+        );
+        assert!(assert_not_set_by_environment(&data, &InteractionProps::root(), false).is_ok());
+    }
+
     #[test]
     fn five_retention_columns_accept_zero_as_forever_null_and_reject_bad_choices() {
         let mut data = map_of(json!({
@@ -1745,6 +1939,385 @@ mod tests {
             Some(RESOLVED_RECORD_RETENTION_CHOICES),
         )
         .is_err());
+    }
+
+    /// What a write of the server's SMS and call settings is refused with, and what it stores,
+    /// as Node's `GlobalConfigService` takes them (`TwilioPhoneNumbers`, `TwilioConfigUses`,
+    /// `getCallVoiceError`, `CallAndSmsProviders`, `CallAndSmsProviderTypes`,
+    /// `applyAmazonSesAuthenticationRules`).
+    #[test]
+    fn the_servers_sms_and_call_settings_are_checked_as_node_checks_them() {
+        let refused = |data: Value, billing: bool| {
+            let mut data = map_of(data);
+            match validate_twilio_and_provider_settings(&mut data, billing) {
+                Err(DbError::BadData(why)) => why,
+                other => format!("not refused: {other:?} {data:?}"),
+            }
+        };
+        let stored = |data: Value| {
+            let mut data = map_of(data);
+            let saved = validate_twilio_and_provider_settings(&mut data, false);
+            assert!(saved.is_ok(), "{saved:?}");
+            Value::Object(data)
+        };
+
+        // SMS numbers: commas, semicolons or lines between them, each a phone number as
+        // `Phone` takes one; the other list is not this check's.
+        stored(json!({
+            "twilioSmsPhoneNumbers": "+1 415 555 1234; 07911 123456\n4155550123, (415) 555-0123,",
+            "twilioSecondaryPhoneNumbers": "not checked",
+        }));
+        let example = "Write each number with its country code and separate them with commas, like +14155550123, +447700900123.";
+        assert_eq!(
+            refused(
+                json!({ "twilioSmsPhoneNumbers": "+14155550123, call me" }),
+                false
+            ),
+            format!("Twilio SMS Phone Numbers: \"call me\" is not a phone number. {example}")
+        );
+        assert_eq!(
+            refused(json!({ "twilioSmsPhoneNumbers": "+1234567" }), false),
+            format!("Twilio SMS Phone Numbers: \"+1234567\" is not a phone number. {example}")
+        );
+        let long = "1".repeat(100);
+        assert_eq!(
+            refused(json!({ "twilioSmsPhoneNumbers": long }), false),
+            format!(
+                "Twilio SMS Phone Numbers: \"{}…\" is not a phone number. {example}",
+                "1".repeat(80)
+            )
+        );
+        assert_eq!(
+            refused(json!({ "twilioSmsPhoneNumbers": ["+14155550123"] }), false),
+            "Twilio SMS Phone Numbers must be phone numbers separated by commas."
+        );
+        assert!(is_phone_number("+1 (415) 555-12345678"));
+        assert!(!is_phone_number("+1 (415) 555-123456789"));
+        assert!(!is_phone_number("415a5550123"));
+        assert!(!is_phone_number(&format!("+1 {}", "2 ".repeat(15))));
+
+        // What the account is used for, as written.
+        stored(json!({ "twilioUsedFor": "SMS only" }));
+        stored(json!({ "twilioUsedFor": null }));
+        let uses = r#"Used For must be "Calls and SMS", "SMS only" or "Calls only""#;
+        assert_eq!(
+            refused(json!({ "twilioUsedFor": " SMS only" }), false),
+            format!("{uses}, not \" SMS only\".")
+        );
+        assert_eq!(
+            refused(json!({ "twilioUsedFor": "" }), false),
+            format!("{uses}, not \"\".")
+        );
+        assert_eq!(
+            refused(json!({ "twilioUsedFor": 5 }), false),
+            format!("{uses}.")
+        );
+
+        // The voice: one from the list around which spaces are let go; empty is none.
+        assert_eq!(
+            stored(json!({ "twilioCallVoice": "  Polly.Joanna-Neural " }))["twilioCallVoice"],
+            "Polly.Joanna-Neural"
+        );
+        assert_eq!(
+            stored(json!({ "twilioCallVoice": "  " }))["twilioCallVoice"],
+            Value::Null
+        );
+        assert_eq!(
+            stored(json!({ "twilioCallVoice": null }))["twilioCallVoice"],
+            Value::Null
+        );
+        let voices = CALL_VOICE_VALUES.join(", ");
+        assert_eq!(
+            refused(json!({ "twilioCallVoice": " Nope " }), false),
+            format!("The call voice \" Nope \" is not one OneUptime offers. Choose one of {voices}, or leave it empty for your Twilio account's default voice.")
+        );
+        assert!(refused(json!({ "twilioCallVoice": { "a": 1 } }), false)
+            .starts_with("The call voice \"[object Object]\" is not one"));
+
+        // What OneUptime Cloud does not offer.
+        assert_eq!(
+            refused(json!({ "letProjectsChooseCallVoice": true }), true),
+            PROJECT_CALL_VOICES_NOT_ON_CLOUD_MESSAGE
+        );
+        stored(json!({ "letProjectsChooseCallVoice": true }));
+        assert_eq!(
+            refused(
+                json!({ "allowUnverifiedAdminPhoneNotifications": true }),
+                true
+            ),
+            ADMIN_UNVERIFIED_PHONE_NOT_ON_CLOUD_MESSAGE
+        );
+
+        // What the server sends through, as written; none is Twilio.
+        assert_eq!(
+            stored(json!({ "callAndSmsProvider": null }))["callAndSmsProvider"],
+            "Twilio"
+        );
+        stored(json!({ "callAndSmsProvider": "Gateway" }));
+        let through = r#"Send SMS and Calls Through must be "Twilio" or "Gateway""#;
+        assert_eq!(
+            refused(json!({ "callAndSmsProvider": " Gateway " }), false),
+            format!("{through}, not \" Gateway \".")
+        );
+        assert_eq!(
+            refused(json!({ "callAndSmsProvider": 3 }), false),
+            format!("{through}.")
+        );
+
+        // Each channel's provider: one that sends on it, in the catalog's words and order.
+        stored(json!({ "smsProvider": "SMPP", "callProvider": "SIP Voice Gateway" }));
+        stored(json!({ "smsProvider": null, "callProvider": null }));
+        let sms = r#""Twilio", "AWS End User Messaging", "Amazon SNS", "Telnyx", "Vonage", "Plivo", "Azure Communication Services", "Sinch", "Gateway", "HTTP Template", "SMPP", "SNPP""#;
+        let calls = r#""Twilio", "AWS End User Messaging", "Telnyx", "Vonage", "Plivo", "Azure Communication Services", "Sinch", "Gateway", "HTTP Template", "SIP Voice Gateway""#;
+        assert_eq!(
+            refused(json!({ "smsProvider": "SIP Voice Gateway" }), false),
+            format!(
+                "SMS Provider: \"SIP Voice Gateway\" does not support SMS. Choose one of: {sms}."
+            )
+        );
+        assert_eq!(
+            refused(json!({ "callProvider": "Amazon SNS" }), false),
+            format!("Call Provider: \"Amazon SNS\" does not support voice calls. Choose one of: {calls}.")
+        );
+        assert_eq!(
+            refused(json!({ "smsProvider": "" }), false),
+            format!("SMS Provider must be one of {sms}, not \"\".")
+        );
+        assert_eq!(
+            refused(json!({ "callProvider": " Twilio" }), false),
+            format!("Call Provider must be one of {calls}, not \" Twilio\".")
+        );
+        assert_eq!(
+            refused(json!({ "callProvider": false }), false),
+            format!("Call Provider must be one of {calls}.")
+        );
+
+        // How Amazon SES is signed in to, as written.
+        assert_eq!(
+            stored(json!({ "amazonSesAuthenticationType": "" }))["amazonSesAuthenticationType"],
+            Value::Null
+        );
+        let access = stored(
+            json!({ "amazonSesAuthenticationType": "Access Key", "amazonSesAccessKeyId": "AKIA" }),
+        );
+        assert_eq!(access["amazonSesAccessKeyId"], "AKIA");
+        let ses = r#"Amazon SES's Authentication Type must be "Access Key" or "Server IAM Role"."#;
+        assert_eq!(
+            refused(
+                json!({ "amazonSesAuthenticationType": " Access Key" }),
+                false
+            ),
+            ses
+        );
+        assert_eq!(
+            refused(json!({ "amazonSesAuthenticationType": "  " }), false),
+            ses
+        );
+        assert_eq!(
+            refused(json!({ "amazonSesAuthenticationType": 1 }), false),
+            ses
+        );
+    }
+
+    /// An update of the account's use or numbers is refused only when it changes one of them and
+    /// leaves the account without the numbers its use takes (`TwilioConfigWrite.getUpdateError`).
+    #[test]
+    fn the_accounts_numbers_are_asked_for_only_when_a_write_changes_them() {
+        let sms_only = "A Twilio config used for SMS only needs at least one number in Twilio SMS Phone Numbers: every SMS goes out from one of them.";
+        let calls = |words: &str| {
+            format!("A Twilio config used for {words} needs a Twilio Primary Phone Number: calls go out from it.")
+        };
+        let error =
+            |stored: Value, written: Value| twilio_update_error(&map_of(stored), &map_of(written));
+
+        // Saved again as it is - an older row without its numbers included.
+        let bare = json!({ "twilioUsedFor": "SMS only", "twilioSmsPhoneNumbers": null });
+        assert_eq!(
+            error(bare.clone(), json!({ "twilioUsedFor": "SMS only" })),
+            None
+        );
+        let listed = json!({ "twilioSmsPhoneNumbers": "+14155550123, +447700900123" });
+        assert_eq!(
+            error(
+                listed.clone(),
+                json!({ "twilioSmsPhoneNumbers": "+14155550123,+447700900123;" })
+            ),
+            None
+        );
+        // A change that leaves no SMS numbers to an account used for SMS only.
+        assert_eq!(
+            error(
+                json!({ "twilioSmsPhoneNumbers": " ; " }),
+                json!({ "twilioUsedFor": "SMS only" })
+            ),
+            Some(sms_only.to_string())
+        );
+        assert_eq!(error(listed, json!({ "twilioUsedFor": "SMS only" })), None);
+        // A change that leaves no number to call from.
+        let primary =
+            json!({ "twilioUsedFor": "Calls only", "twilioPrimaryPhoneNumber": "+14155550123" });
+        assert_eq!(
+            error(primary.clone(), json!({ "twilioPrimaryPhoneNumber": "  " })),
+            Some(calls("calls only"))
+        );
+        assert_eq!(
+            error(
+                primary,
+                json!({ "twilioPrimaryPhoneNumber": "+14155550124" })
+            ),
+            None
+        );
+        // A use that is none of the uses is every use.
+        assert_eq!(error(json!({}), json!({ "twilioUsedFor": "Fax" })), None);
+        assert_eq!(
+            error(
+                json!({}),
+                json!({ "twilioUsedFor": "Calls and SMS", "twilioPrimaryPhoneNumber": null })
+            ),
+            None
+        );
+        assert_eq!(
+            error(
+                json!({ "twilioPrimaryPhoneNumber": "+14155550123" }),
+                json!({ "twilioPrimaryPhoneNumber": null })
+            ),
+            Some(calls("calls and SMS"))
+        );
+        assert_eq!(
+            twilio_comparable("twilioSmsPhoneNumbers", Some(&json!(5))),
+            ""
+        );
+        assert_eq!(js_text_of(&json!(0)), "");
+    }
+
+    /// The channels whose test a save starts again: those whose set-up it writes, as Node's
+    /// `ServerChannelSetup` lists them.
+    #[test]
+    fn a_save_starts_again_the_tests_of_the_channels_it_sets_up() {
+        let channels = |data: Value| saved_sending_health_channels(&map_of(data));
+        assert_eq!(
+            channels(json!({ "twilioCallVoice": "Polly.Amy-Neural" })),
+            Vec::<&str>::new()
+        );
+        assert_eq!(channels(json!({ "smsProvider": "SMPP" })), ["sms"]);
+        assert_eq!(channels(json!({ "callProviderSecrets": null })), ["call"]);
+        assert_eq!(channels(json!({ "twilioAuthToken": "t" })), ["sms", "call"]);
+        assert_eq!(
+            channels(json!({ "disablePushNotifications": true })),
+            ["push"]
+        );
+        assert_eq!(
+            channels(json!({ "telegramWebhookSecretToken": "s", "telegramPollForUpdates": true })),
+            Vec::<&str>::new()
+        );
+        assert_eq!(
+            channels(json!({ "telegramBotUsername": "bot" })),
+            ["telegram"]
+        );
+        assert_eq!(
+            channels(json!({ "metaWhatsAppAppId": "1", "smtpHost": "mail" })),
+            ["email", "whatsapp"]
+        );
+    }
+
+    /// The server's telemetry ingestion budgets as Node takes them (`TelemetryIngestionBudget`,
+    /// `applyTelemetryIngestionBudgetRules`): refused in its words, stored as numbers.
+    #[test]
+    fn the_servers_ingestion_budgets_are_held_to_nodes_rules() {
+        let refused = |data: Value| match validate_global_telemetry_budgets(&mut map_of(data)) {
+            Err(DbError::BadData(why)) => why,
+            other => format!("not refused: {other:?}"),
+        };
+        let stored = |data: Value| {
+            let mut data = map_of(data);
+            let saved = validate_global_telemetry_budgets(&mut data);
+            assert!(saved.is_ok(), "{saved:?}");
+            Value::Object(data)
+        };
+        assert_eq!(
+            refused(json!({ "logsDailyIngestionBudgetInGB": 0 })),
+            "Logs daily budget is invalid. A daily budget must be more than 0\u{a0}GB per day. Leave it empty for no limit."
+        );
+        assert_eq!(
+            refused(json!({ "securityEventsIngestionRateLimitInMBPerSecond": "abc" })),
+            "Security events rate limit is invalid. A rate limit must be a number of MB per second."
+        );
+        assert_eq!(
+            refused(json!({ "totalIngestionRateLimitInMBPerSecond": 2_000_000 })),
+            "Total rate limit is invalid. A rate limit can be at most 1,000,000\u{a0}MB per second."
+        );
+        assert_eq!(
+            refused(json!({ "totalDailyIngestionBudgetInGB": 1e-12 })),
+            "Total daily budget is invalid. A daily budget must be at least one byte."
+        );
+        assert_eq!(
+            refused(json!({ "tracesDailyIngestionBudgetInGB": "  " })),
+            "Traces daily budget is invalid. A daily budget must be a number of GB per day."
+        );
+        assert_eq!(
+            refused(json!({ "metricsIngestionRateLimitInMBPerSecond": true })),
+            "Metrics rate limit is invalid. A rate limit must be a number of MB per second."
+        );
+        let budgets = stored(json!({
+            "totalDailyIngestionBudgetInGB": "0x10",
+            "profilesDailyIngestionBudgetInGB": " 2.5 ",
+            "logsIngestionRateLimitInMBPerSecond": "",
+            "tracesIngestionRateLimitInMBPerSecond": null,
+        }));
+        assert_eq!(budgets["totalDailyIngestionBudgetInGB"], 16);
+        assert_eq!(budgets["profilesDailyIngestionBudgetInGB"], 2.5);
+        assert_eq!(budgets["logsIngestionRateLimitInMBPerSecond"], Value::Null);
+        assert_eq!(
+            budgets["tracesIngestionRateLimitInMBPerSecond"],
+            Value::Null
+        );
+
+        let percent = "The warning threshold must be a whole percent from 1 to 99.";
+        for taken in ["50.0", "5e1", "+50", " 50 "] {
+            let saved = stored(json!({ "telemetryIngestionBudgetWarningPercent": taken }));
+            assert_eq!(
+                saved["telemetryIngestionBudgetWarningPercent"], 50,
+                "{taken}"
+            );
+        }
+        for wrong in [json!(100), json!(0), json!(50.5), json!("abc"), json!(" ")] {
+            let data = json!({ "telemetryIngestionBudgetWarningPercent": wrong });
+            assert_eq!(refused(data), percent, "{wrong}");
+        }
+        let empty = stored(json!({ "telemetryIngestionBudgetWarningPercent": "" }));
+        assert_eq!(empty["telemetryIngestionBudgetWarningPercent"], Value::Null);
+
+        let time = "The reset time must be a time of day on the 24-hour clock, written HH:MM, for example 00:00 or 18:30.";
+        for (written, kept) in [("9:30", "09:30"), (" 18:30 ", "18:30"), ("00:00", "00:00")] {
+            let saved = stored(json!({ "telemetryIngestionBudgetResetTime": written }));
+            assert_eq!(
+                saved["telemetryIngestionBudgetResetTime"], kept,
+                "{written}"
+            );
+        }
+        for wrong in ["+9:30", "12:+5", "24:00", "9:5", "123:00", " "] {
+            let data = json!({ "telemetryIngestionBudgetResetTime": wrong });
+            assert_eq!(refused(data), time, "{wrong}");
+        }
+        let zone = "The reset time zone must be an IANA time zone, for example UTC, Europe/Berlin or America/New_York.";
+        let saved = stored(json!({ "telemetryIngestionBudgetResetTimezone": " europe/berlin " }));
+        assert_eq!(
+            saved["telemetryIngestionBudgetResetTimezone"],
+            "Europe/Berlin"
+        );
+        assert_eq!(
+            refused(json!({ "telemetryIngestionBudgetResetTimezone": "Mars/Olympus" })),
+            zone
+        );
+        assert_eq!(
+            refused(json!({ "telemetryIngestionBudgetResetTimezone": 5 })),
+            zone
+        );
+        let none = stored(
+            json!({ "telemetryIngestionBudgetResetTimezone": "", "telemetryIngestionBudgetResetTime": null }),
+        );
+        assert_eq!(none["telemetryIngestionBudgetResetTimezone"], Value::Null);
+        assert_eq!(none["telemetryIngestionBudgetResetTime"], Value::Null);
     }
 
     #[test]

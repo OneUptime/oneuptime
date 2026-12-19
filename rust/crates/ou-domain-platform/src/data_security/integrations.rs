@@ -20,6 +20,7 @@
 //! Each is best effort: an issue is already open and on its timeline, so an integration that
 //! fails is logged and skipped, never retried into a second case or a second page.
 
+use super::exposure::reads::is_exposure_check;
 use super::feed::{issue_link, store_link, write_issue_line, IssueLine, BLUE_500, RED_500};
 use super::issue_alerts::issue_fingerprint;
 use super::jobs::{
@@ -57,15 +58,6 @@ const LIMIT_PER_PROJECT: i64 = 10_000;
 pub const DATA_STORE_ENTITY_TYPE: &str = "Data Store";
 /// Where Data Security's detections come from (`SecurityDetectionSource.DataSecurity`).
 pub const DATA_SECURITY_DETECTION_SOURCE: &str = "Data Security";
-
-/// The checks that find a store open to people outside the company (`EXPOSURE_CHECK_IDS`).
-const EXPOSURE_CHECK_IDS: [&str; 5] = [
-    "public-read",
-    "public-write",
-    "snapshot-public",
-    "snapshot-shared-externally",
-    "shared-with-external-accounts",
-];
 
 /// An issue that opened, with the store it opened on (`OpenedIssueForIntegrations`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,7 +99,7 @@ impl OpenedOnStore {
     /// `isAssessedOnItsOwn`: a Critical exposure of sensitive data.
     fn is_assessed_on_its_own(&self) -> bool {
         self.severity == Severity::Critical
-            && EXPOSURE_CHECK_IDS.contains(&self.check_id.as_str())
+            && is_exposure_check(Some(&self.check_id))
             && self.sensitivity >= Sensitivity::Confidential
     }
 
