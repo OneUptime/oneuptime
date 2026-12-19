@@ -4,6 +4,7 @@
 mod custom_domain_allowed;
 mod datastore_health;
 mod datastore_versions;
+mod global_probe_release;
 mod ingress_certificates;
 mod migrations_health;
 mod realtime_connections;

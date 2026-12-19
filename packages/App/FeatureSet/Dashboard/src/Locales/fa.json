@@ -70250,9 +70250,9 @@
   "Sent Once Key": "کلید ارسال یک‌باره",
   "Sent To": "ارسال‌شده به",
   "The emails an enterprise license's customer was sent, and what they did on their license page.": "ایمیل‌هایی که برای مشتری یک پروانهٔ سازمانی فرستاده شده و کارهایی که در صفحهٔ پروانهٔ خود انجام داده است.",
-  "This server does not read company AI tools yet, so no conversation arrives from these tools.": "این سرور هنوز ابزارهای هوش مصنوعی شرکت را نمی‌خواند، پس هیچ گفتگویی از این ابزارها نمی‌رسد.",
+  "This server reads Claude Enterprise so far; no conversation arrives yet from Microsoft 365 Copilot.": "این سرور تاکنون Claude Enterprise را می‌خواند؛ از Microsoft 365 Copilot هنوز هیچ گفتگویی نمی‌رسد.",
   "This server reads OpenAI, Anthropic, Azure OpenAI, Google Vertex AI and Amazon Bedrock accounts so far; no usage or cost arrives yet from the others.": "این سرور تاکنون حساب‌های OpenAI، Anthropic، Azure OpenAI، Google Vertex AI و Amazon Bedrock را می‌خواند؛ از حساب‌های دیگر هنوز هیچ مصرف یا هزینه‌ای نمی‌رسد.",
-  "What your people ask the AI tools your company pays for, as conversations by person. Only Project Owners and Project Admins can read them, unless you choose otherwise. No AI tool is read on this server yet.": "آنچه افراد شما از ابزارهای هوش مصنوعی که شرکتتان هزینه‌اش را می‌پردازد می‌پرسند، به‌صورت گفتگو بر اساس شخص. فقط مالکان پروژه و مدیران پروژه می‌توانند آن‌ها را بخوانند، مگر اینکه گزینه دیگری انتخاب کنید. این سرور هنوز هیچ ابزار هوش مصنوعی را نمی‌خواند.",
+  "What your people ask the AI tools your company pays for, as conversations by person. Only Project Owners and Project Admins can read them, unless you choose otherwise.": "آنچه افراد شما از ابزارهای هوش مصنوعی که شرکتتان هزینه‌اش را می‌پردازد می‌پرسند، به‌صورت گفتگو بر اساس شخص. فقط مالکان پروژه و مدیران پروژه می‌توانند آن‌ها را بخوانند، مگر اینکه گزینه دیگری انتخاب کنید.",
   "So far this server looks only for new and rising exceptions and error log spikes, not yet for slowdowns, regressions, drift or other problems.": "فعلاً این سرور فقط به دنبال استثناهای تازه و رو به افزایش و جهش‌های لاگ خطا می‌گردد و هنوز به دنبال کندی‌ها، پسرفت‌ها، انحراف‌ها یا مشکلات دیگر نمی‌گردد.",
   "Blocked Email Domains": "دامنه‌های ایمیل مسدودشده",
   "What each account used and what it cost, by day, model, project, key and person.": "مصرف و هزینه هر حساب بر اساس روز، مدل، پروژه، کلید و شخص."
