@@ -32,6 +32,7 @@ use crate::status_pages_forms::{
     is_status_page_llms_txt_served, llms_txt_ok_response, status_page_llms_not_found_response,
     status_page_llms_txt_response,
 };
+use crate::teams_app;
 use crate::teams_connect;
 use crate::unserved::{Check, Envelope, Permissions, TableRead, Unserved};
 use crate::video_call_oauth;
@@ -5132,31 +5133,11 @@ async fn slack_test_channel(
 // ---------- Microsoft Teams Connect / Settings / Channels ----------
 
 async fn teams_app_manifest(State(state): State<Arc<PlatformDomainState>>) -> Response {
-    let app_id = state.teams_connect.client_id.clone().unwrap_or_default();
-    let origin = platform_origin(&state);
-    Json(json!({
-        "manifestVersion": "1.16",
-        "id": app_id,
-        "name": { "short": "OneUptime", "full": "OneUptime Incident Management" },
-        "bots": [{
-            "botId": app_id,
-            "scopes": ["personal", "team", "groupChat"]
-        }],
-        "validDomains": [state.config.host],
-        "messagingEndpoint": format!("{origin}/api/microsoft-bot/messages"),
-    }))
-    .into_response()
+    teams_app::app_package(&state).await
 }
 
-async fn teams_connector_config(State(state): State<Arc<PlatformDomainState>>) -> Response {
-    let cloud = state.teams_connect.cloud;
-    Json(json!({
-        "configured": state.teams_connect.client_id.is_some(),
-        "appId": state.teams_connect.client_id,
-        "cloud": format!("{cloud:?}"),
-        "botEndpoint": format!("{}/api/microsoft-bot/messages", platform_origin(&state)),
-    }))
-    .into_response()
+async fn teams_connector_config() -> Response {
+    teams_app::connector_config()
 }
 
 async fn teams_admin_consent_url(
