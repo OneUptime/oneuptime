@@ -486,6 +486,26 @@ pub trait NotificationDataStore: Send + Sync + fmt::Debug {
         Ok(())
     }
 
+    /// Records what an SMS that went out on the server's account cost its project
+    /// (`SmsLog.smsCostInUSDCents`).
+    async fn set_sms_log_cost(
+        &self,
+        _sms_log_id: &str,
+        _cost_in_usd_cents: i32,
+    ) -> Result<(), DbError> {
+        Ok(())
+    }
+
+    /// Records what a call placed on the server's account cost its project
+    /// (`CallLog.callCostInUSDCents`).
+    async fn set_call_log_cost(
+        &self,
+        _call_log_id: &str,
+        _cost_in_usd_cents: i32,
+    ) -> Result<(), DbError> {
+        Ok(())
+    }
+
     /// Loads unified server telephony configuration (env overrides then `GlobalConfig`).
     async fn load_server_telephony_config(&self) -> Result<ServerTelephonyConfig, DbError> {
         Ok(ServerTelephonyConfig::default())
@@ -1880,6 +1900,48 @@ impl NotificationDataStore for PgNotificationDataStore {
         )
         .bind(uuid)
         .bind(provider_call_id)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+        Ok(())
+    }
+
+    async fn set_sms_log_cost(
+        &self,
+        sms_log_id: &str,
+        cost_in_usd_cents: i32,
+    ) -> Result<(), DbError> {
+        let uuid = parse_uuid(sms_log_id)?;
+        sqlx::query(
+            r#"
+            UPDATE "SmsLog"
+            SET "smsCostInUSDCents" = $2, "updatedAt" = NOW()
+            WHERE "_id" = $1 AND "deletedAt" IS NULL
+            "#,
+        )
+        .bind(uuid)
+        .bind(cost_in_usd_cents)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+        Ok(())
+    }
+
+    async fn set_call_log_cost(
+        &self,
+        call_log_id: &str,
+        cost_in_usd_cents: i32,
+    ) -> Result<(), DbError> {
+        let uuid = parse_uuid(call_log_id)?;
+        sqlx::query(
+            r#"
+            UPDATE "CallLog"
+            SET "callCostInUSDCents" = $2, "updatedAt" = NOW()
+            WHERE "_id" = $1 AND "deletedAt" IS NULL
+            "#,
+        )
+        .bind(uuid)
+        .bind(cost_in_usd_cents)
         .execute(&self.pool)
         .await
         .map_err(|e| DbError::Database(e.to_string()))?;
