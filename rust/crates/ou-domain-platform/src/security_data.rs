@@ -822,7 +822,7 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         )
         .route(
             "/data-observability/checks/suggest",
-            refusing(MethodFilter::POST, &DO_OPERATE),
+            post(crate::data_observability::check_from_sentence::post_check_suggest),
         )
         .route(
             "/data-observability/checks/apply",
@@ -4138,7 +4138,7 @@ pub(crate) const DS_OPERATE: Unserved = data_security_route!(
 );
 
 /// `EXPLAIN_ISSUE_PERMISSIONS`: who reads the issues.
-const DS_READ_ISSUES: Unserved = data_security_route!(
+pub(crate) const DS_READ_ISSUES: Unserved = data_security_route!(
     "ProjectOwner",
     "ProjectAdmin",
     "SecurityAdmin",
@@ -4201,13 +4201,12 @@ pub(crate) const DS_AI_PROPOSAL: Unserved = data_security_route!(
 );
 
 /// `/data-security/:action`.
-static DATA_SECURITY_ACTIONS: [(&str, Unserved); 6] = [
+static DATA_SECURITY_ACTIONS: [(&str, Unserved); 5] = [
     ("compliance", DS_READ),
     ("resource-scope", DS_READ),
     ("resource-compliance", DS_READ),
     ("ai-input", DS_READ),
     ("audit-evidence", DS_READ_ISSUES),
-    ("issue-groups", DS_READ_ISSUES),
 ];
 
 /// `/data-security/audit-evidence/:action`.

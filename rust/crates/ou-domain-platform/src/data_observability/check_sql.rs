@@ -359,7 +359,7 @@ fn with_segments(
 }
 
 /// `STARTS_WITH_WITH`: a query that starts with a common table expression.
-fn starts_with_with(sql: &str) -> bool {
+pub(crate) fn starts_with_with(sql: &str) -> bool {
     let trimmed = sql.trim_start_matches(ou_database_agent::js::is_js_white_space);
     let word: String = trimmed
         .chars()
