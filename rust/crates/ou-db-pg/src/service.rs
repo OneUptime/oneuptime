@@ -13568,9 +13568,12 @@ mod tests {
     #[tokio::test]
     async fn a_write_asks_the_realtime_emitter_who_could_read_its_rows_before_it(
     ) -> Result<(), Box<dyn std::error::Error>> {
+        /// What an update asked: its rows by project, and the columns it writes.
+        type UpdateAsked = (Vec<(String, Vec<String>)>, Vec<String>);
+
         #[derive(Default)]
         struct Deciding {
-            updates_asked: Mutex<Vec<(Vec<(String, Vec<String>)>, Vec<String>)>>,
+            updates_asked: Mutex<Vec<UpdateAsked>>,
             deletes_asked: Mutex<Vec<Vec<PgRow>>>,
             told: Mutex<Vec<(String, String, Option<String>)>>,
         }

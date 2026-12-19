@@ -57,6 +57,33 @@ pub struct ReadersBeforeWrite {
     pub by_tenant: HashMap<String, String>,
 }
 
+/// The writes waiting for the servers' answers to their questions, by question: where each
+/// answer, whether anyone could read the records, goes.
+type Waiting = Arc<Mutex<HashMap<String, mpsc::UnboundedSender<bool>>>>;
+
+/// A write's question, waiting for its answers until it is dropped, however its asking ends.
+struct Asking {
+    waiting: Waiting,
+    request_id: String,
+}
+
+impl Asking {
+    /// Waits for the answers to `request_id`, each sent to `asker`.
+    fn start(waiting: &Waiting, request_id: &str, asker: mpsc::UnboundedSender<bool>) -> Self {
+        waiting.lock().insert(request_id.to_string(), asker);
+        Self {
+            waiting: Arc::clone(waiting),
+            request_id: request_id.to_string(),
+        }
+    }
+}
+
+impl Drop for Asking {
+    fn drop(&mut self) {
+        self.waiting.lock().remove(&self.request_id);
+    }
+}
+
 /// Which writes of a model are told to the pages listening (`enableRealtimeEventsOn`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RealtimeEventsOn {
@@ -153,7 +180,7 @@ pub struct RealtimeModelEventEmitter {
     batcher: Arc<ModelEventBatcher>,
     flushing: Arc<Mutex<HashSet<BatchKey>>>,
     /// The writes waiting for the servers' answers, by question.
-    waiting: Arc<Mutex<HashMap<String, mpsc::UnboundedSender<bool>>>>,
+    waiting: Waiting,
     /// The servers' answers, heard from the first question on.
     answers: OnceCell<()>,
 }
@@ -198,21 +225,28 @@ impl RealtimeModelEventEmitter {
 
     /// Asks every server who among its pages could read `model_ids` of `model_name` in
     /// `tenant_id` now, before a write of `event_type` (Node's `snapshotReadAccess`): the
-    /// question's id when someone could, with how the decision ended. Waits for every server
-    /// the question reached, or [`BEFORE_WRITE_DECISION_TIMEOUT`]: a server that does not answer
-    /// in time is gone without a word, and the answers that came count.
+    /// question's id when someone could, with how the decision ended. The whole of it - hearing
+    /// the answers, asking, and waiting for every server the question reached - takes at most
+    /// [`BEFORE_WRITE_DECISION_TIMEOUT`], as Node's did, so a bus that hangs never holds a write
+    /// up for longer: a server that does not answer in time is left out, and the answers that
+    /// came count.
     async fn ask_servers(
         &self,
         (tenant_id, model_name): (&str, &str),
         event_type: ModelEventType,
         model_ids: Vec<String>,
     ) -> (BeforeWriteOutcome, Option<String>) {
-        if !self.hear_answers().await {
-            return (BeforeWriteOutcome::Failed, None);
+        let deadline = tokio::time::Instant::now() + BEFORE_WRITE_DECISION_TIMEOUT;
+        match tokio::time::timeout_at(deadline, self.hear_answers()).await {
+            Ok(true) => {}
+            Ok(false) => return (BeforeWriteOutcome::Failed, None),
+            Err(_) => return (BeforeWriteOutcome::TimedOut, None),
         }
         let request_id = Uuid::new_v4().to_string();
         let (asker, mut answers) = mpsc::unbounded_channel();
-        self.waiting.lock().insert(request_id.clone(), asker);
+        // Answered no more once the asking ends, however it ends: a write given up meanwhile
+        // (its request gone) leaves nothing waiting.
+        let _asking = Asking::start(&self.waiting, &request_id, asker);
         let question = ClusterMessage::ReadersBefore {
             origin: self.bus.node_id().to_string(),
             request_id: request_id.clone(),
@@ -221,36 +255,36 @@ impl RealtimeModelEventEmitter {
             event_type,
             model_ids,
         };
-        let decided = match self.bus.publish_cluster_counted(&question).await {
-            Err(_) => (BeforeWriteOutcome::Failed, None),
-            Ok(servers) => {
-                let deadline = tokio::time::Instant::now() + BEFORE_WRITE_DECISION_TIMEOUT;
-                let mut answered: u64 = 0;
-                let mut anyone = false;
-                // A backend that cannot say how many servers it reached is waited on until
-                // the deadline.
-                while servers.is_none_or(|servers| answered < servers) {
-                    match tokio::time::timeout_at(deadline, answers.recv()).await {
-                        Ok(Some(could_read)) => {
-                            answered += 1;
-                            anyone |= could_read;
-                        }
-                        Ok(None) | Err(_) => break,
-                    }
+        let servers =
+            match tokio::time::timeout_at(deadline, self.bus.publish_cluster_counted(&question))
+                .await
+            {
+                Ok(Ok(servers)) => servers,
+                Ok(Err(_)) => return (BeforeWriteOutcome::Failed, None),
+                Err(_) => return (BeforeWriteOutcome::TimedOut, None),
+            };
+        let mut answered: u64 = 0;
+        let mut anyone = false;
+        // A backend that cannot say how many servers it reached is waited on until the
+        // deadline.
+        while servers.is_none_or(|servers| answered < servers) {
+            match tokio::time::timeout_at(deadline, answers.recv()).await {
+                Ok(Some(could_read)) => {
+                    answered += 1;
+                    anyone |= could_read;
                 }
-                let everyone_answered = servers.is_some_and(|servers| answered >= servers);
-                let outcome = if anyone {
-                    BeforeWriteOutcome::SomeoneCouldRead
-                } else if everyone_answered {
-                    BeforeWriteOutcome::NobodyCouldRead
-                } else {
-                    BeforeWriteOutcome::TimedOut
-                };
-                (outcome, anyone.then(|| request_id.clone()))
+                Ok(None) | Err(_) => break,
             }
+        }
+        let everyone_answered = servers.is_some_and(|servers| answered >= servers);
+        let outcome = if anyone {
+            BeforeWriteOutcome::SomeoneCouldRead
+        } else if everyone_answered {
+            BeforeWriteOutcome::NobodyCouldRead
+        } else {
+            BeforeWriteOutcome::TimedOut
         };
-        self.waiting.lock().remove(&request_id);
-        decided
+        (outcome, anyone.then_some(request_id))
     }
 
     /// Who could read the records of `ids_by_tenant` before a write of `event_type` to
