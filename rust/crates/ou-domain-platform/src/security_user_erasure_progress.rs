@@ -400,7 +400,7 @@ mod tests {
     }
 
     #[test]
-    fn a_finding_time_reads_as_its_millisecond_and_never_past_a_date() {
+    fn a_finding_time_reads_as_its_millisecond_as_node_reads_it() {
         assert_eq!(
             nanoseconds_to_iso("1766131200123456789").as_deref(),
             Some("2025-12-19T08:00:00.123Z")
@@ -409,7 +409,11 @@ mod tests {
             nanoseconds_to_iso("0").as_deref(),
             Some("1970-01-01T00:00:00.000Z")
         );
-        assert_eq!(nanoseconds_to_iso("99999999999999999999"), None);
+        // Twenty digits are as far as a time goes: a date far off, as JavaScript writes it.
+        assert_eq!(
+            nanoseconds_to_iso("99999999999999999999").as_deref(),
+            Some("5138-11-16T09:46:39.999Z")
+        );
         assert_eq!(nanoseconds_to_iso("123456789012345678901"), None);
         assert_eq!(nanoseconds_to_iso("12a"), None);
         assert_eq!(nanoseconds_to_iso(""), None);
