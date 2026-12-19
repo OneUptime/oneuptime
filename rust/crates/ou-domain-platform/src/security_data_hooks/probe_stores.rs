@@ -97,7 +97,7 @@ pub async fn tell_probes(deps: &SecurityDataHookDeps, probes: &[Uuid], columns: 
     for probe in probes {
         for column in columns {
             hints
-                .record_poll_outcome(&probe.to_string(), column.feature(), true, None)
+                .mark_pending(&probe.to_string(), column.feature())
                 .await;
         }
     }

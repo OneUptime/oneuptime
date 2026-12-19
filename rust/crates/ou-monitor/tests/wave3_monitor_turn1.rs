@@ -933,6 +933,7 @@ async fn issue_14055_probe_secrets_network_hydration_step_gate_and_extended_cron
                 pending_work_feature::MONITORS,
                 true,
                 Some(now),
+                None,
             )
             .await;
         let alive = ProbeAliveResponse::build(
