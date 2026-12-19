@@ -5154,6 +5154,30 @@ async fn the_support_bundle_holds_each_section_its_page_lists_once() -> TestResu
         assert_eq!(bundle["visitorAddresses"]["checked"], true);
         assert_eq!(bundle["receivingHistory"]["days"], 30);
 
+        // No proxy and no certificate authority of your own are set here.
+        assert_eq!(bundle["outboundProxy"]["isSet"], false);
+        assert_eq!(
+            bundle["trustedCaCertificates"],
+            json!({
+                "isSet": false,
+                "file": null,
+                "certificates": [],
+                "unreadableBlocks": 0,
+                "problem": null,
+                "reason": null,
+            })
+        );
+        // Without Valkey, Twilio's refusals and the probes' are not known;
+        // the SMS and calls waiting for theirs are read from PostgreSQL.
+        assert_eq!(bundle["twilioCallbacks"]["kinds"], Value::Null);
+        assert_eq!(
+            bundle["twilioCallbacks"]["unanswered"]["sms"], 0,
+            "{}",
+            bundle["twilioCallbacks"]
+        );
+        assert_eq!(bundle["twilioCallbacks"]["isOnCallCallsInUse"], false);
+        assert_eq!(bundle["probeWorkRefusals"], Value::Null);
+
         // The month of the instance health log, scrubbed, naming where the rest is.
         let history = &bundle["history"];
         assert_eq!(history["windowDays"], 30);
