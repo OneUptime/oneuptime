@@ -20,7 +20,10 @@ use ou_crypto::{decrypt_with_rotation, encrypt as encrypt_secret_value, read_sto
 use ou_db_pg::enterprise_features::{
     custom_channels_are_active, CommunityEditionFeatures, EnterpriseFeatures,
 };
-use ou_delivery_ledger::{reason, DeliveryChannel, DeliveryConfig, DeliveryDispatch};
+use ou_delivery_ledger::{
+    reason, CustomChannelIdentity, DeliveryChannel, DeliveryConfig, DeliveryDestination,
+    DeliveryDispatch, DeliveryOutcome, DeliveryProvider,
+};
 use ou_http_kit::ssrf::{PinnedDnsResolver, SsrfPolicy};
 use ou_notifications::custom_channel::{
     build_custom_channel_notification_payload, build_personal_webhook_payload,
@@ -49,7 +52,7 @@ pub use ou_notifications::project_messaging::{
 };
 use ou_notifications::push_support::{
     build_expo_push_client, deactivate_gone_push_device, enqueue_pending_expo_push_receipts,
-    load_or_create_vapid_keys_with_pool, push_failure_reason, send_push_to_device,
+    load_or_create_vapid_keys_with_pool, push_failure_reason, push_provider, send_push_to_device,
     DevicePushMessage, PendingExpoPushReceipt, DEFAULT_VAPID_SUBJECT,
 };
 use ou_notifications::router::alt_callbacks::{
@@ -439,6 +442,17 @@ fn workspace_delivery_channel(workspace_type: &str) -> Option<DeliveryChannel> {
     }
 }
 
+/// The workspace's own service a direct message goes out through, as `notification.send.count`
+/// names it (`getDeliveryProviderOfWorkspace`).
+fn workspace_delivery_provider(workspace_type: &str) -> DeliveryProvider {
+    match workspace_type {
+        "Slack" => DeliveryProvider::Slack,
+        "MicrosoftTeams" => DeliveryProvider::MicrosoftTeams,
+        "Mattermost" => DeliveryProvider::Mattermost,
+        _ => DeliveryProvider::None,
+    }
+}
+
 /// What the SMPP sessions a dispatcher binds do with their SMSCs' delivery receipts: write
 /// them to the SMS logs in `pool`, as every other provider report is written.
 fn smpp_receipts_of(pool: &PgPool) -> Arc<dyn ou_notifications::smpp_session::SmppReceipts> {
@@ -640,7 +654,8 @@ impl ChannelDispatcher {
                 CUSTOM_CHANNEL_NOT_ACTIVE_MESSAGE,
             )
             .await;
-            delivery.end_as_sent(false);
+            // With no time of its own: no provider was asked.
+            delivery.end_untimed(DeliveryOutcome::NotSent);
             return ChannelDeliveryOutcome {
                 sent: false,
                 log_status: "Error".to_string(),
@@ -958,14 +973,12 @@ impl ChannelDispatcher {
             let msg = "Mail service is not configured.".to_string();
             // Failed before any mail service was asked (`recordFailedBeforeSend`).
             ou_delivery_ledger::count_failed_before_send(
-                DeliveryChannel::Email,
-                if email_server.is_some() {
-                    DeliveryConfig::Project
-                } else {
-                    DeliveryConfig::Server
-                },
-                about.user_on_call_log_timeline_id.is_some(),
-                about.project_id.map(|id| id.to_string()),
+                self.start_delivery(DeliveryChannel::Email, about)
+                    .on_settings(if email_server.is_some() {
+                        DeliveryConfig::Project
+                    } else {
+                        DeliveryConfig::Server
+                    }),
                 None,
             );
             if let Some(tid) = about.user_on_call_log_timeline_id {
@@ -1447,6 +1460,7 @@ impl ChannelDispatcher {
             project_cfg
         {
             if let Some(mut alt_cfg) = project_call_sms_config_to_alternative_config(cfg, false) {
+                delivery.set_provider(alt_cfg.kind.delivery_provider());
                 if alt_cfg.status_callback_url.is_none() {
                     if let Some(lid) = log_id.filter(|id| !id.is_nil()) {
                         alt_cfg.status_callback_url = alt_provider_status_callback_url(
@@ -1479,6 +1493,7 @@ impl ChannelDispatcher {
                     from.clone(),
                     self.twilio_base_url.clone(),
                 );
+                delivery.set_provider(DeliveryProvider::Twilio);
                 client
                     .send_sms(to_number, sms_text, twilio_cb.as_deref())
                     .await
@@ -1488,6 +1503,7 @@ impl ChannelDispatcher {
             }
         } else if let Some(ref sc) = server_cfg {
             if let Some(mut alt_cfg) = sc.sms_alt_provider.clone() {
+                delivery.set_provider(alt_cfg.kind.delivery_provider());
                 if alt_cfg.status_callback_url.is_none() {
                     if let Some(lid) = log_id.filter(|id| !id.is_nil()) {
                         alt_cfg.status_callback_url = alt_provider_status_callback_url(
@@ -1508,6 +1524,7 @@ impl ChannelDispatcher {
                     })
                     .map_err(|e| failed_with(delivery, &e))
             } else if let Some((url, secret)) = sc.gateway_config() {
+                delivery.set_provider(DeliveryProvider::SmsAndCallGateway);
                 let gw = CallAndSmsGatewayClient::new(url, secret);
                 let gw_cb = self.gateway_status_callback_url("sms", log_id, &callback_token);
                 let payload = build_call_and_sms_gateway_payload(&GatewayPayloadInput {
@@ -1541,6 +1558,7 @@ impl ChannelDispatcher {
                 }
             } else if let Some((sid, tok, from)) = sc.twilio_credentials(false) {
                 let client = TwilioClient::new(sid, tok, from, self.twilio_base_url.clone());
+                delivery.set_provider(DeliveryProvider::Twilio);
                 client
                     .send_sms(to_number, sms_text, twilio_cb.as_deref())
                     .await
@@ -1552,6 +1570,7 @@ impl ChannelDispatcher {
                     sms_from.clone(),
                     self.twilio_base_url.clone(),
                 );
+                delivery.set_provider(DeliveryProvider::Twilio);
                 client
                     .send_sms(to_number, sms_text, twilio_cb.as_deref())
                     .await
@@ -1566,6 +1585,7 @@ impl ChannelDispatcher {
                 sms_from.clone(),
                 self.twilio_base_url.clone(),
             );
+            delivery.set_provider(DeliveryProvider::Twilio);
             client
                 .send_sms(to_number, sms_text, twilio_cb.as_deref())
                 .await
@@ -2013,6 +2033,7 @@ impl ChannelDispatcher {
 
         let dispatch_res: Result<String, String> = if let Some((ref cfg, _)) = project_cfg {
             if let Some(mut alt_cfg) = project_call_sms_config_to_alternative_config(cfg, true) {
+                delivery.set_provider(alt_cfg.kind.delivery_provider());
                 if let Some(lid) = call_log_id.filter(|id| !id.is_nil()) {
                     let lid_str = lid.to_string();
                     if alt_cfg.status_callback_url.is_none() {
@@ -2056,6 +2077,7 @@ impl ChannelDispatcher {
                     from.clone(),
                     self.twilio_base_url.clone(),
                 );
+                delivery.set_provider(DeliveryProvider::Twilio);
                 client
                     .make_call(
                         to_number,
@@ -2072,6 +2094,7 @@ impl ChannelDispatcher {
             }
         } else if let Some(ref sc) = server_cfg {
             if let Some(mut alt_cfg) = sc.call_alt_provider.clone() {
+                delivery.set_provider(alt_cfg.kind.delivery_provider());
                 if let Some(lid) = call_log_id.filter(|id| !id.is_nil()) {
                     let lid_str = lid.to_string();
                     if alt_cfg.status_callback_url.is_none() {
@@ -2103,6 +2126,7 @@ impl ChannelDispatcher {
                     })
                     .map_err(|e| failed_with(delivery, &e))
             } else if let Some((url, secret)) = sc.gateway_config() {
+                delivery.set_provider(DeliveryProvider::SmsAndCallGateway);
                 let gw = CallAndSmsGatewayClient::new(url, secret);
                 let gw_cb = self.gateway_status_callback_url("call", call_log_id, &callback_token);
                 let payload = build_call_and_sms_gateway_payload(&GatewayPayloadInput {
@@ -2138,6 +2162,7 @@ impl ChannelDispatcher {
                 let client = TwilioClient::new(sid, tok, from, self.twilio_base_url.clone());
                 let effective_voice =
                     voice.or_else(|| sc.twilio.as_ref().and_then(|t| t.call_voice.as_deref()));
+                delivery.set_provider(DeliveryProvider::Twilio);
                 client
                     .make_call(
                         to_number,
@@ -2156,6 +2181,7 @@ impl ChannelDispatcher {
                     primary.clone(),
                     self.twilio_base_url.clone(),
                 );
+                delivery.set_provider(DeliveryProvider::Twilio);
                 client
                     .make_call(
                         to_number,
@@ -2177,6 +2203,7 @@ impl ChannelDispatcher {
                 primary.clone(),
                 self.twilio_base_url.clone(),
             );
+            delivery.set_provider(DeliveryProvider::Twilio);
             client
                 .make_call(
                     to_number,
@@ -2476,6 +2503,7 @@ impl ChannelDispatcher {
         )
         .await;
 
+        delivery.set_provider(push_provider(&dispatch));
         delivery.set_failure_reason(push_failure_reason(&dispatch));
         if dispatch.device_gone {
             let _ = deactivate_gone_push_device(&self.pool, &device_token, None).await;
@@ -2825,6 +2853,7 @@ impl ChannelDispatcher {
             .await
             .ok();
 
+        delivery.set_provider(DeliveryProvider::MetaWhatsApp);
         match self
             .whatsapp_client
             .send_template_message(
@@ -3191,6 +3220,7 @@ impl ChannelDispatcher {
             }
         };
 
+        delivery.set_provider(DeliveryProvider::TelegramBotApi);
         match self
             .telegram_client
             .send_message(&bot_token, chat_id, message_text, parse_mode)
@@ -3368,12 +3398,15 @@ impl ChannelDispatcher {
         payload: &Value,
         about: &NotificationAbout,
     ) -> ChannelDeliveryOutcome {
-        let config = if channel == DeliveryChannel::Webhook {
-            DeliveryConfig::Project
+        let (config, provider) = if channel == DeliveryChannel::Webhook {
+            (DeliveryConfig::Project, DeliveryProvider::Webhook)
         } else {
-            DeliveryConfig::Server
+            (DeliveryConfig::Server, DeliveryProvider::CustomChannel)
         };
-        let mut delivery = self.start_delivery(channel, about).on_settings(config);
+        let mut delivery = self
+            .start_delivery(channel, about)
+            .via(provider)
+            .on_settings(config);
         let outcome = self
             .send_webhook_measured(webhook_url, secret, event_type, payload, about)
             .await;
@@ -3523,8 +3556,11 @@ impl ChannelDispatcher {
     ) -> ChannelDeliveryOutcome {
         // A workspace the counts have no channel for is not counted (`getDeliveryChannel`).
         let channel = workspace_delivery_channel(workspace_type);
+        // To one person, through the workspace's own service (`WorkspaceUserNotificationService`).
         let mut delivery = self
             .start_delivery(channel.unwrap_or(DeliveryChannel::Slack), about)
+            .via(workspace_delivery_provider(workspace_type))
+            .to_destination(DeliveryDestination::DirectMessage)
             .on_settings(DeliveryConfig::Project);
         let outcome = self
             .send_workspace_dm_measured(
@@ -4721,6 +4757,14 @@ impl UserNotificationService {
                             url: req.push_url.clone(),
                         },
                     );
+                    // A custom channel is the server's own (`CustomNotificationChannelDeliveryService`).
+                    let mut dispatch = DeliveryDispatch::start(DeliveryChannel::CustomChannel)
+                        .via(DeliveryProvider::CustomChannel)
+                        .to_custom_channel(CustomChannelIdentity::of(
+                            cid.to_string(),
+                            Some(cfg.name.as_str()),
+                        ))
+                        .for_project(Some(req.project_id));
                     let delivery = send_custom_channel(
                         &self.dispatcher.webhook_ssrf_policy,
                         &cfg,
@@ -4729,10 +4773,7 @@ impl UserNotificationService {
                         None,
                     )
                     .await;
-                    // A custom channel is the server's own (`CustomNotificationChannelDeliveryService`).
-                    DeliveryDispatch::start(DeliveryChannel::CustomChannel)
-                        .for_project(Some(req.project_id))
-                        .end_as_sent(delivery.delivered);
+                    dispatch.end_as_sent(delivery.delivered);
                     record_custom_channel_health(
                         pool,
                         cid,

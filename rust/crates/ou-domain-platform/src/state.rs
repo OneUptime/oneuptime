@@ -4388,6 +4388,9 @@ pub struct PlatformDomainState {
     /// OneUptime AI's conversion of an imported dashboard's query; `None` on
     /// a server without OneUptime AI, where the route refuses as not served.
     pub import_query_converter: Option<Arc<dyn ImportQueryConverter>>,
+    /// The project's OneUptime AI, for the routes that ask it as the person waits (a check from
+    /// a sentence); `None` on a server without OneUptime AI, where they refuse as not served.
+    pub project_llm: Option<Arc<dyn ou_ai::ProjectLlm>>,
     /// What keeps the on-call user groups (Slack user groups, Microsoft Teams
     /// tags) in step, for the schedule page's card: the server's, with its
     /// Microsoft Teams app and its locks in Valkey; where none is set, one
@@ -4406,6 +4409,9 @@ pub struct PlatformDomainState {
     /// connect with (`MICROSOFT_TEAMS_APP_*`): none set up where no server
     /// composed it.
     pub teams_connect: crate::teams_connect::TeamsConnectApp,
+    /// What the install charges for watched tables, and how a project's way to pay is read
+    /// (`WatchedTableLimit`): nothing is charged where no server composed it.
+    pub watched_table_billing: crate::data_observability::watched_tables::WatchedTableBilling,
 }
 
 impl fmt::Debug for PlatformDomainState {
@@ -4482,10 +4488,12 @@ impl PlatformDomainState {
             workspace_messaging: None,
             receiving_coverage,
             import_query_converter: None,
+            project_llm: None,
             workspace_user_groups: None,
             workspace_bot_posts: None,
             trial_gate: Arc::new(NothingHeldBack),
             teams_connect: crate::teams_connect::TeamsConnectApp::default(),
+            watched_table_billing: Default::default(),
         }
     }
 
@@ -4628,6 +4636,15 @@ impl PlatformDomainState {
         self
     }
 
+    /// Charges for watched tables as `billing` says (`WatchedTableLimit`).
+    pub fn with_watched_table_billing(
+        mut self,
+        billing: crate::data_observability::watched_tables::WatchedTableBilling,
+    ) -> Self {
+        self.watched_table_billing = billing;
+        self
+    }
+
     /// Runs rules over the records there are already through `runs`.
     pub fn with_rule_runs(mut self, runs: Arc<dyn RuleRuns>) -> Self {
         self.rule_runs = Some(runs);
@@ -4729,6 +4746,12 @@ impl PlatformDomainState {
     /// Attaches OneUptime AI's conversion of an imported dashboard's query.
     pub fn with_import_query_converter(mut self, converter: Arc<dyn ImportQueryConverter>) -> Self {
         self.import_query_converter = Some(converter);
+        self
+    }
+
+    /// Attaches the project's OneUptime AI, for the routes that ask it as the person waits.
+    pub fn with_project_llm(mut self, llm: Arc<dyn ou_ai::ProjectLlm>) -> Self {
+        self.project_llm = Some(llm);
         self
     }
 

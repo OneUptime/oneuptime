@@ -14,7 +14,7 @@ use axum::extract::{Path, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use ou_delivery_ledger::{DeliveryChannel, DeliveryDispatch};
+use ou_delivery_ledger::{DeliveryChannel, DeliveryDispatch, DeliveryProvider};
 use ou_security::{
     SubscriberNotificationPreviewRateLimit, SubscriberNotificationTestSendRateLimit,
 };
@@ -44,8 +44,8 @@ use crate::email_settings::{js_text, project_smtp_config_to_email_server, MailTr
 use crate::email_templates::EmailEnvelope;
 use crate::messaging_push::PushDeliveryLevel;
 use crate::push_support::{
-    build_expo_push_client, push_failure_reason, send_push_to_device, DevicePushMessage,
-    DEFAULT_VAPID_SUBJECT,
+    build_expo_push_client, push_failure_reason, push_provider, send_push_to_device,
+    DevicePushMessage, DEFAULT_VAPID_SUBJECT,
 };
 use crate::sending_health::{ServerSendingChannel, ServerSendingOutcome};
 use crate::voice_sms::{
@@ -538,8 +538,12 @@ pub(crate) async fn handle_server_test_sms(
 /// Delivery: Node sent each through the senders a real one goes through
 /// (`ServerTestSendService`), which counted it as one of the server's own settings, sent or
 /// failed with its provider's code. One that is not set up is answered before any is sent.
-fn count_server_test(channel: DeliveryChannel, went_out: bool, failure_reason: Option<String>) {
-    let mut dispatch = DeliveryDispatch::start(channel);
+/// `dispatch` was started as the test was handed to its provider.
+fn count_server_test(
+    mut dispatch: DeliveryDispatch,
+    went_out: bool,
+    failure_reason: Option<String>,
+) {
     dispatch.set_failure_reason(failure_reason);
     dispatch.end_as_sent(went_out);
 }
@@ -554,13 +558,15 @@ async fn send_server_test_sms(state: &NotificationRouterState, to: &str) -> Resp
     if let Some(cfg) = server_cfg.as_ref() {
         if let Some(alt_cfg) = cfg.sms_alt_provider.as_ref() {
             let provider_name = super::alt_callbacks::provider_kind_db_name(alt_cfg.kind);
+            let dispatch =
+                DeliveryDispatch::start(DeliveryChannel::Sms).via(alt_cfg.kind.delivery_provider());
             return match state
                 .alternative_dispatcher
                 .dispatch(alt_cfg, to, SERVER_TEST_SMS_TEXT, false)
                 .await
             {
                 Ok(_) => {
-                    count_server_test(DeliveryChannel::Sms, true, None);
+                    count_server_test(dispatch, true, None);
                     if let Some(store) = &state.data_store {
                         let _ = store
                             .record_server_sending_health(&ServerSendingOutcome::success(
@@ -571,7 +577,7 @@ async fn send_server_test_sms(state: &NotificationRouterState, to: &str) -> Resp
                     server_test_answer("SMS", "accepted", to, Some(provider_name), None)
                 }
                 Err(err) => {
-                    count_server_test(DeliveryChannel::Sms, false, telephony_failure_reason(&err));
+                    count_server_test(dispatch, false, telephony_failure_reason(&err));
                     if let Some(store) = &state.data_store {
                         let _ = store
                             .record_server_sending_health(&ServerSendingOutcome::failure(
@@ -605,9 +611,11 @@ async fn send_server_test_sms(state: &NotificationRouterState, to: &str) -> Resp
                 in_language: None,
                 status_callback_url: None,
             });
+            let dispatch = DeliveryDispatch::start(DeliveryChannel::Sms)
+                .via(DeliveryProvider::SmsAndCallGateway);
             let outcome = gw.send(CallAndSmsGatewayEvent::Sms, &payload).await;
             if outcome.delivered {
-                count_server_test(DeliveryChannel::Sms, true, None);
+                count_server_test(dispatch, true, None);
                 if let Some(store) = &state.data_store {
                     let _ = store
                         .record_server_sending_health(&ServerSendingOutcome::success(
@@ -624,7 +632,7 @@ async fn send_server_test_sms(state: &NotificationRouterState, to: &str) -> Resp
                 );
             }
             count_server_test(
-                DeliveryChannel::Sms,
+                dispatch,
                 false,
                 outcome
                     .status_code
@@ -670,9 +678,10 @@ async fn send_server_test_sms(state: &NotificationRouterState, to: &str) -> Resp
             Some("Twilio is not configured on this OneUptime server."),
         );
     };
+    let dispatch = DeliveryDispatch::start(DeliveryChannel::Sms).via(DeliveryProvider::Twilio);
     match twilio.send_sms(to, SERVER_TEST_SMS_TEXT, None).await {
         Ok(_) => {
-            count_server_test(DeliveryChannel::Sms, true, None);
+            count_server_test(dispatch, true, None);
             if let Some(store) = &state.data_store {
                 let _ = store
                     .record_server_sending_health(&ServerSendingOutcome::success(
@@ -683,7 +692,7 @@ async fn send_server_test_sms(state: &NotificationRouterState, to: &str) -> Resp
             server_test_answer("SMS", "accepted", to, Some("Twilio"), None)
         }
         Err(err) => {
-            count_server_test(DeliveryChannel::Sms, false, telephony_failure_reason(&err));
+            count_server_test(dispatch, false, telephony_failure_reason(&err));
             if let Some(store) = &state.data_store {
                 let _ = store
                     .record_server_sending_health(&ServerSendingOutcome::failure(
@@ -750,13 +759,15 @@ async fn send_server_test_call(
             }
             alt_cfg.call_id = Some(Uuid::new_v4().to_string());
             let provider_name = super::alt_callbacks::provider_kind_db_name(alt_cfg.kind);
+            let dispatch = DeliveryDispatch::start(DeliveryChannel::Call)
+                .via(alt_cfg.kind.delivery_provider());
             return match state
                 .alternative_dispatcher
                 .dispatch(&alt_cfg, to, SERVER_TEST_CALL_TEXT, true)
                 .await
             {
                 Ok(_) => {
-                    count_server_test(DeliveryChannel::Call, true, None);
+                    count_server_test(dispatch, true, None);
                     if let Some(store) = &state.data_store {
                         let _ = store
                             .record_server_sending_health(&ServerSendingOutcome::success(
@@ -767,7 +778,7 @@ async fn send_server_test_call(
                     server_test_answer("Call", "accepted", to, Some(provider_name), None)
                 }
                 Err(err) => {
-                    count_server_test(DeliveryChannel::Call, false, telephony_failure_reason(&err));
+                    count_server_test(dispatch, false, telephony_failure_reason(&err));
                     if let Some(store) = &state.data_store {
                         let _ = store
                             .record_server_sending_health(&ServerSendingOutcome::failure(
@@ -801,9 +812,11 @@ async fn send_server_test_call(
                 in_language: None,
                 status_callback_url: None,
             });
+            let dispatch = DeliveryDispatch::start(DeliveryChannel::Call)
+                .via(DeliveryProvider::SmsAndCallGateway);
             let outcome = gw.send(CallAndSmsGatewayEvent::Call, &payload).await;
             if outcome.delivered {
-                count_server_test(DeliveryChannel::Call, true, None);
+                count_server_test(dispatch, true, None);
                 if let Some(store) = &state.data_store {
                     let _ = store
                         .record_server_sending_health(&ServerSendingOutcome::success(
@@ -820,7 +833,7 @@ async fn send_server_test_call(
                 );
             }
             count_server_test(
-                DeliveryChannel::Call,
+                dispatch,
                 false,
                 outcome
                     .status_code
@@ -872,12 +885,13 @@ async fn send_server_test_call(
         },
         TwimlStep::Hangup,
     ];
+    let dispatch = DeliveryDispatch::start(DeliveryChannel::Call).via(DeliveryProvider::Twilio);
     match twilio
         .make_call(to, &steps, language, None, None, None)
         .await
     {
         Ok(_) => {
-            count_server_test(DeliveryChannel::Call, true, None);
+            count_server_test(dispatch, true, None);
             if let Some(store) = &state.data_store {
                 let _ = store
                     .record_server_sending_health(&ServerSendingOutcome::success(
@@ -888,7 +902,7 @@ async fn send_server_test_call(
             server_test_answer("Call", "accepted", to, Some("Twilio"), None)
         }
         Err(err) => {
-            count_server_test(DeliveryChannel::Call, false, telephony_failure_reason(&err));
+            count_server_test(dispatch, false, telephony_failure_reason(&err));
             if let Some(store) = &state.data_store {
                 let _ = store
                     .record_server_sending_health(&ServerSendingOutcome::failure(
@@ -995,6 +1009,7 @@ pub(crate) async fn handle_server_test_push(
             category_id: None,
             data: BTreeMap::new(),
         };
+        let mut dispatch = DeliveryDispatch::start(DeliveryChannel::Push);
         let outcome = send_push_to_device(
             &msg,
             expo_client,
@@ -1005,11 +1020,8 @@ pub(crate) async fn handle_server_test_push(
             &state.webhook_ssrf_policy,
         )
         .await;
-        count_server_test(
-            DeliveryChannel::Push,
-            outcome.accepted,
-            push_failure_reason(&outcome),
-        );
+        dispatch.set_provider(push_provider(&outcome));
+        count_server_test(dispatch, outcome.accepted, push_failure_reason(&outcome));
         if provider_used.is_none() {
             provider_used = Some(outcome.provider_label);
         }

@@ -731,11 +731,7 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
             post(playbook_run_block_campaign),
         )
         // -- SecurityWatchlistAPI --
-        .merge(refusing_each(
-            "/security-watchlist",
-            MethodFilter::POST,
-            &SECURITY_WATCHLIST_ACTIONS,
-        ))
+        .merge(crate::security_watchlists::routes::routes())
         // -- SecurityAttackCampaignAPI --
         .route(
             "/security-event/attack-campaigns",
@@ -826,7 +822,7 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         )
         .route(
             "/data-observability/checks/suggest",
-            refusing(MethodFilter::POST, &DO_OPERATE),
+            post(crate::data_observability::check_from_sentence::post_check_suggest),
         )
         .route(
             "/data-observability/checks/apply",
@@ -834,10 +830,6 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         )
         .merge(crate::data_observability::bi::routes::routes())
         .merge(crate::data_observability::lineage::routes::routes())
-        .route(
-            "/data-observability/{action}",
-            refusing_actions(MethodFilter::POST, &DO_ACTIONS),
-        )
         // -- DataSecurityAPI --
         .merge(crate::data_security::routes::routes())
         .route(
@@ -3745,51 +3737,6 @@ static SECURITY_CASE_CONTEXT_ACTIONS: [(&str, Unserved); 3] = [
     ),
 ];
 
-/// `SecurityWatchlistAPI`'s routes. Who reads a list's readers need not be
-/// signed in to a session: that route has no sign-in middleware.
-static SECURITY_WATCHLIST_ACTIONS: [(&str, Unserved); 3] = [
-    (
-        "import",
-        Unserved::thrown(
-            &[
-                Check::SignedIn,
-                Check::ProductOn(ProductKey::SecurityEvents),
-                Check::Member,
-                Check::CanCreate(
-                    "SecurityWatchlistItem",
-                    "Importing values takes a role that can add values to watchlists.",
-                ),
-            ],
-            "Importing values into a watchlist is not served by this OneUptime server yet.",
-        ),
-    ),
-    (
-        "readers",
-        Unserved::thrown(
-            &[Check::ProductOn(ProductKey::SecurityEvents), Check::Member],
-            "Reading which rules read a watchlist is not served by this OneUptime server yet.",
-        ),
-    ),
-    (
-        "read-now",
-        Unserved::thrown(
-            &[
-                Check::SignedIn,
-                Check::ProductOn(ProductKey::SecurityEvents),
-                Check::Member,
-                Check::Permitted(
-                    Permissions::Of(
-                        Model::Table("SecurityWatchlist"),
-                        DatabaseRequestType::Update,
-                    ),
-                    "Reading a list from its address takes a role that can edit watchlists.",
-                ),
-            ],
-            "Reading a list from its address is not served by this OneUptime server yet.",
-        ),
-    ),
-];
-
 /// What attack campaigns are refused with here.
 const ATTACK_CAMPAIGNS_NOT_SERVED: &str =
     "Attack campaigns are not served by this OneUptime server yet.";
@@ -4122,9 +4069,6 @@ pub(crate) const DO_CONNECT: Unserved = Unserved::thrown(
     DATA_OBSERVABILITY_NOT_SERVED,
 );
 
-/// `/data-observability/:action`.
-static DO_ACTIONS: [(&str, Unserved); 1] = [("watched-tables", DO_READ)];
-
 /// `/data-observability/alerts/:id/:action`.
 static DO_ALERT_ACTIONS: [(&str, Unserved); 1] = [("explanation", DO_READ)];
 
@@ -4194,7 +4138,7 @@ pub(crate) const DS_OPERATE: Unserved = data_security_route!(
 );
 
 /// `EXPLAIN_ISSUE_PERMISSIONS`: who reads the issues.
-const DS_READ_ISSUES: Unserved = data_security_route!(
+pub(crate) const DS_READ_ISSUES: Unserved = data_security_route!(
     "ProjectOwner",
     "ProjectAdmin",
     "SecurityAdmin",
@@ -4257,13 +4201,12 @@ pub(crate) const DS_AI_PROPOSAL: Unserved = data_security_route!(
 );
 
 /// `/data-security/:action`.
-static DATA_SECURITY_ACTIONS: [(&str, Unserved); 6] = [
+static DATA_SECURITY_ACTIONS: [(&str, Unserved); 5] = [
     ("compliance", DS_READ),
     ("resource-scope", DS_READ),
     ("resource-compliance", DS_READ),
     ("ai-input", DS_READ),
     ("audit-evidence", DS_READ_ISSUES),
-    ("issue-groups", DS_READ_ISSUES),
 ];
 
 /// `/data-security/audit-evidence/:action`.

@@ -31,12 +31,26 @@ function snapshot(
     maxMemoryInBytes: 2 * GB,
     isQueueValkeySeparate: false,
     projects: [],
+    // This release's own (#15526): a buffer on disk a tenth full.
+    walHighWaterPercent: 85,
+    walReleasePercent: 68,
+    walProjectSharePercent: 50,
+    isRefusingAllForWal: false,
+    walUsedBytes: 100,
+    walMaxBytes: 1_000,
+    walProjects: [],
     ...overrides,
   };
 }
 
 const LIMITS: { valkeyMemoryLimitPercent: number; projectQueueLimit: number } =
   { valkeyMemoryLimitPercent: 85, projectQueueLimit: 10_000 };
+
+// Nothing this release refuses for its buffer.
+const NONE_OF_ITS_OWN: Partial<TelemetryIngestRefusals> = {
+  refusingAllForWal: null,
+  walProjects: [],
+};
 
 describe("reading what a process wrote", () => {
   test("a snapshot round-trips through JSON", () => {
@@ -251,12 +265,19 @@ describe("adding up every process's", () => {
   test("no process refusing anything is nothing refused; what could not be read says so", () => {
     expect(
       TelemetryIngestRefusalsUtil.merge({ snapshots: [], ...LIMITS }),
-    ).toEqual({ ...LIMITS, isRead: true, refusingAll: null, projects: [] });
+    ).toEqual({
+      ...LIMITS,
+      isRead: true,
+      refusingAll: null,
+      projects: [],
+      ...NONE_OF_ITS_OWN,
+    });
     expect(TelemetryIngestRefusalsUtil.unread(LIMITS)).toEqual({
       ...LIMITS,
       isRead: false,
       refusingAll: null,
       projects: [],
+      ...NONE_OF_ITS_OWN,
     });
   });
 
@@ -269,5 +290,190 @@ describe("adding up every process's", () => {
         snapshot({ isRefusingAll: true }),
       ),
     ).toBe(true);
+  });
+});
+
+/*
+ * WHAT THIS RELEASE REFUSES FOR A REASON OF ITS OWN (#15526): a process's
+ * telemetry buffer on disk nearly full, and a project holding most of it -
+ * in the same snapshot, under fields of their own, which a Node release's
+ * process does not write.
+ */
+describe("the buffer on disk", () => {
+  test("a Node release's snapshot, without this release's fields, reads, and refuses none of them", () => {
+    const node: Record<string, unknown> = {
+      process: "node-app:9",
+      readAt: Date.parse("2026-12-04T10:00:00Z"),
+      projectQueueLimit: 10_000,
+      valkeyMemoryLimitPercent: 85,
+      isRefusingAll: true,
+      usedMemoryInBytes: 1.8 * GB,
+      maxMemoryInBytes: 2 * GB,
+      isQueueValkeySeparate: false,
+      projects: [],
+    };
+    const read: TelemetryIngestRefusalsSnapshot | null =
+      TelemetryIngestRefusalsUtil.parseSnapshot(JSON.stringify(node));
+
+    expect(read).toEqual({
+      ...node,
+      walHighWaterPercent: 0,
+      walReleasePercent: 0,
+      walProjectSharePercent: 0,
+      isRefusingAllForWal: false,
+      walUsedBytes: null,
+      walMaxBytes: null,
+      walProjects: [],
+    });
+
+    const merged: TelemetryIngestRefusals = TelemetryIngestRefusalsUtil.merge({
+      snapshots: [read!],
+      ...LIMITS,
+    });
+
+    expect(merged.refusingAll).not.toBeNull();
+    expect(merged.refusingAllForWal).toBeNull();
+    expect(merged.walProjects).toEqual([]);
+  });
+
+  test("its fields are read strictly, and a refusal for the buffer only with the line it is past", () => {
+    const read: (
+      fields: Record<string, unknown>,
+    ) => TelemetryIngestRefusalsSnapshot = (
+      fields: Record<string, unknown>,
+    ): TelemetryIngestRefusalsSnapshot => {
+      const parsed: TelemetryIngestRefusalsSnapshot | null =
+        TelemetryIngestRefusalsUtil.parseSnapshot({
+          ...snapshot(),
+          walHighWaterPercent: undefined,
+          walReleasePercent: undefined,
+          walProjectSharePercent: undefined,
+          isRefusingAllForWal: undefined,
+          walUsedBytes: undefined,
+          walMaxBytes: undefined,
+          walProjects: undefined,
+          ...fields,
+        });
+
+      expect(parsed).not.toBeNull();
+
+      return parsed!;
+    };
+
+    expect(read({ isRefusingAllForWal: true }).isRefusingAllForWal).toBe(false);
+    expect(
+      read({ isRefusingAllForWal: true, walHighWaterPercent: 85.5 })
+        .isRefusingAllForWal,
+    ).toBe(false);
+    expect(
+      read({ isRefusingAllForWal: "yes", walHighWaterPercent: 85 })
+        .isRefusingAllForWal,
+    ).toBe(false);
+
+    const full: TelemetryIngestRefusalsSnapshot = read({
+      isRefusingAllForWal: true,
+      walHighWaterPercent: 185,
+      walReleasePercent: 68,
+      walUsedBytes: -1,
+      walMaxBytes: 1_000,
+    });
+
+    expect(full.isRefusingAllForWal).toBe(true);
+    expect(full.walHighWaterPercent).toBe(100);
+    expect(full.walReleasePercent).toBe(68);
+    expect([full.walUsedBytes, full.walMaxBytes]).toEqual([null, 1_000]);
+
+    const projects: Record<string, unknown> = {
+      walProjectSharePercent: 50,
+      walProjects: [
+        { projectId: FLOODING.toUpperCase(), sharePercent: 61.6 },
+        { projectId: "nope", sharePercent: 70 },
+        { projectId: OTHER, sharePercent: "most" },
+        { projectId: OTHER, sharePercent: 250 },
+      ],
+    };
+
+    expect(read(projects).walProjects).toEqual([
+      { projectId: FLOODING, sharePercent: 62 },
+      { projectId: OTHER, sharePercent: 100 },
+    ]);
+    // Without the share they are refused from, none is read.
+    expect(
+      read({ ...projects, walProjectSharePercent: undefined }).walProjects,
+    ).toEqual([]);
+  });
+
+  test("a process that refuses only for its buffer refuses something", () => {
+    for (const refusing of [
+      snapshot({ isRefusingAllForWal: true, walUsedBytes: 900 }),
+      snapshot({ walProjects: [{ projectId: FLOODING, sharePercent: 70 }] }),
+    ]) {
+      expect(TelemetryIngestRefusalsUtil.isRefusingAnything(refusing)).toBe(
+        true,
+      );
+    }
+  });
+
+  test("the buffers add up to their hosts with the fullest, and each project once with its largest share", () => {
+    const full: (
+      process: string,
+      walUsedBytes: number,
+    ) => TelemetryIngestRefusalsSnapshot = (
+      process: string,
+      walUsedBytes: number,
+    ): TelemetryIngestRefusalsSnapshot => {
+      return snapshot({
+        process: process,
+        isRefusingAllForWal: true,
+        walUsedBytes: walUsedBytes,
+      });
+    };
+    const refusals: TelemetryIngestRefusals = TelemetryIngestRefusalsUtil.merge(
+      {
+        snapshots: [
+          full("app-1:7", 870),
+          full("app-0:7", 990),
+          // Two processes on one host name it once.
+          full("app-0:8", 900),
+          snapshot({
+            process: "app-2:7",
+            walProjects: [
+              { projectId: FLOODING, sharePercent: 55 },
+              { projectId: OTHER, sharePercent: 50 },
+            ],
+          }),
+          snapshot({
+            process: "app-3:7",
+            walProjects: [{ projectId: FLOODING, sharePercent: 72 }],
+          }),
+        ],
+        ...LIMITS,
+      },
+    );
+
+    expect(refusals.refusingAllForWal).toEqual({
+      hosts: ["app-0", "app-1"],
+      usedBytes: 990,
+      maxBytes: 1_000,
+      highWaterPercent: 85,
+      releasePercent: 68,
+    });
+    expect(refusals.walProjects).toEqual([
+      {
+        projectId: FLOODING,
+        projectName: null,
+        sharePercent: 72,
+        shareLimitPercent: 50,
+      },
+      {
+        projectId: OTHER,
+        projectName: null,
+        sharePercent: 50,
+        shareLimitPercent: 50,
+      },
+    ]);
+    // Node's refusals are none of these.
+    expect(refusals.refusingAll).toBeNull();
+    expect(refusals.projects).toEqual([]);
   });
 });
