@@ -134,7 +134,7 @@ fn split_gsm7(text: &str) -> Vec<Vec<u8>> {
 /// `text` in UCS-2 parts of 67 code units at most, a surrogate pair never cut
 /// (`splitUcs2IntoParts`).
 fn split_ucs2(text: &str) -> Vec<Vec<u8>> {
-    let mut parts: Vec<Vec<u8>> = Vec::new();
+    let mut parts: Vec<Vec<u16>> = Vec::new();
     let mut current: Vec<u16> = Vec::new();
     for ch in text.chars() {
         let mut units = [0u16; 2];

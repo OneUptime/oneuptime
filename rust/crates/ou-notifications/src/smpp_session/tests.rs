@@ -749,13 +749,9 @@ async fn an_account_s_own_enquire_link_interval_and_response_timeout_are_kept() 
         ..account(port, "esme-quick")
     };
     let session = acquire(&quick, &loopback(), None).await?;
-    until(|| {
-        commands_read(&smsc)
-            .iter()
-            .any(|command| *command == SmppCommandId::EnquireLink as u32)
-    })
-    .await
-    .map_err(|_| "no enquire_link within the account's interval")?;
+    until(|| commands_read(&smsc).contains(&(SmppCommandId::EnquireLink as u32)))
+        .await
+        .map_err(|_| "no enquire_link within the account's interval")?;
     session.close().await;
 
     // An SMSC that takes the connection and never answers the bind.
