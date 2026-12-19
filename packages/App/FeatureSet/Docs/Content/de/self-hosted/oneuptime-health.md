@@ -752,6 +752,27 @@ kubectl logs deploy/my-oneuptime-app --tail=200
 Für alle Projekte: Erhöhen Sie `valkey.master.resources.limits.memory`, und finden Sie dann heraus, warum die Warteschlange so viel enthält: Worker im Rückstand oder ein ClickHouse, das abweist, was sie speichern. Für ein Projekt: Setzen Sie seine Budgets auf seiner Seite **Ingestion-Budgets**, oder erhöhen Sie `telemetry.projectQueueLimit`. Führen Sie dann `helm upgrade` aus.
 :::
 
+### Telemetriepuffer fast voll
+
+Jeder OneUptime-Prozess, der Telemetrie annimmt, hält sie in einem Puffer auf seinem eigenen Datenträger, bis ClickHouse sie speichert. Speichert ClickHouse Telemetrie langsamer, als sie eintrifft, füllt sich der Puffer: Ab 85 % weist der Prozess die Telemetrie aller Projekte ab, bis der Puffer wieder unter 68 % liegt, und ab halb voll weist er die Telemetrie eines Projekts ab, das die Hälfte des Puffers oder mehr belegt. Die Absender werden aufgefordert, es später erneut zu versuchen. Monitore prüfen in beiden Fällen weiter.
+
+:::tabs
+@tab Docker Compose
+```bash
+npm run logs -- app | grep -i "wal drain"
+echo "SELECT name, value, last_error_time, last_error_message FROM system.errors WHERE last_error_time > now() - INTERVAL 1 HOUR ORDER BY value DESC LIMIT 10;" | sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
+```
+
+Beheben Sie zuerst, was ClickHouse ausbremst: [Gegendruck bei Einfügungen in ClickHouse](#gegendruck-bei-einfügungen-in-clickhouse) und [Datenträger von ClickHouse](#datenträger-von-clickhouse) beschreiben, wie. Für ein Projekt, das den Großteil des Puffers belegt: Setzen Sie seine Budgets auf seiner Seite **Ingestion-Budgets**. Damit der Puffer mehr aufnehmen kann, bis ClickHouse aufholt, erhöhen Sie `TELEMETRY_FANIN_MAX_PENDING_BYTES` in `config.env`: Der Puffer kann auf dem Datenträger bis zum Vierfachen davon wachsen. Führen Sie dann `npm start` aus.
+@tab Kubernetes
+```bash
+kubectl logs deploy/my-oneuptime-app --tail=500 | grep -i "wal drain"
+echo "SELECT name, value, last_error_time, last_error_message FROM system.errors WHERE last_error_time > now() - INTERVAL 1 HOUR ORDER BY value DESC LIMIT 10;" | kubectl exec -i my-oneuptime-clickhouse-shard0-0 -c clickhouse -- sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
+```
+
+Beheben Sie zuerst, was ClickHouse ausbremst: [Gegendruck bei Einfügungen in ClickHouse](#gegendruck-bei-einfügungen-in-clickhouse) und [Datenträger von ClickHouse](#datenträger-von-clickhouse) beschreiben, wie. Für ein Projekt, das den Großteil des Puffers belegt: Setzen Sie seine Budgets auf seiner Seite **Ingestion-Budgets**. Jeder App-Pod hat seinen eigenen Puffer: Damit er mehr aufnehmen kann, bis ClickHouse aufholt, erhöhen Sie `app.telemetryFanInMaxPendingBytes`; der Puffer kann auf dem Datenträger des Pods bis zum Vierfachen davon wachsen. Führen Sie dann `helm upgrade` aus.
+:::
+
 ### Uhren stimmen nicht überein
 
 Die Uhr der App von OneUptime und die Uhr eines Datenspeichers weichen voneinander ab. OneUptime vergleicht die Zeiten, die beide schreiben, daher können Monitore und Sonden verspätet oder offline erscheinen, und Diagrammen können Daten fehlen. Schalten Sie die Zeitsynchronisierung mit chrony oder systemd-timesyncd überall dort ein, wo eine Uhr falsch geht.

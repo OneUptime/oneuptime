@@ -2152,7 +2152,7 @@ fn not_served_yet(router: Router) -> Router {
 }
 
 /// The Code product's routes' name in the report.
-const CODE_TASK_ROUTER: &str = "ou_ai::code_task::build_code_task_router (the Code product: /api/code-task repositories, tasks, conversations and progress, and asking AI in a repository, replying to, retrying and stopping its tasks; /api/code-fix-run runs and logs; /api/ai-agent-task-pull-request/outcome-stats; /api/ai-readiness/code-fix) on PostgreSQL, telling callers apart with the shared PgAuthResolver";
+const CODE_TASK_ROUTER: &str = "ou_ai::code_task::build_code_task_router (the Code product: /api/code-task repositories, tasks, conversations and progress, and asking AI in a repository, replying to, retrying and stopping its tasks; /api/code-fix-run runs and logs; /api/ai-agent-task-pull-request/outcome-stats; /api/ai-readiness/code-fix; /api/auto-remediation/declared-code-owner, declared-code-change and declared-code-changes, a fix's step asked for in the code that declares it) on PostgreSQL, telling callers apart with the shared PgAuthResolver";
 
 /// Code's connection routes' name in the report.
 const CODE_CONNECTION_ROUTER: &str = "ou_ai::code_connect::build_code_connection_router (Code's GitLab, Forgejo, Gitea and Git connections: /api/code-repository-connection repositories, connect, connect-git, list and token) on PostgreSQL, reaching Git servers through the egress guard, telling callers apart with the shared PgAuthResolver";
@@ -2260,6 +2260,16 @@ fn ai(
     ));
     if let Some(github_app) = github_app(context.env) {
         code_state = code_state.with_github_app(Arc::new(github_app));
+    }
+    // A pull request asked for from a step of a fix is said on its incident's or alert's feed
+    // and channels, linking to its task, in the name the installation goes by.
+    code_state = code_state
+        .with_workspace_messaging(Arc::new(context.database.workspace_messaging()))
+        .with_dashboard_url(ai_core.dashboard_url.clone());
+    if let Some(module) = context.edition.module() {
+        code_state = code_state.with_product_name(Arc::new(crate::enterprise::EnterpriseBranding(
+            Arc::clone(module),
+        )));
     }
     // What a code-fix run does reaches its open pages as it happens.
     let live = ou_ai::code_fix::live::CodeTaskLive::new(

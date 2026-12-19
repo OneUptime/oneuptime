@@ -47,8 +47,8 @@ use ou_notifications::messaging_push::{
 use ou_notifications::push_support::{
     build_expo_push_client, classify_push_device_type, deactivate_gone_push_device,
     enqueue_pending_expo_push_receipts, load_or_create_vapid_keys_with_pool, push_failure_reason,
-    send_push_to_device, DevicePushMessage, PendingExpoPushReceipt, PushTransportKind,
-    DEFAULT_VAPID_SUBJECT,
+    push_provider, send_push_to_device, DevicePushMessage, PendingExpoPushReceipt,
+    PushTransportKind, DEFAULT_VAPID_SUBJECT,
 };
 use ou_notifications::rules::{
     choose_fallback_methods, is_method_eligible_for_delivery, is_opted_out, FallbackChannelPolicy,
@@ -2219,6 +2219,12 @@ impl LiveNotificationDispatcher {
                     category_id: Some(category_id),
                     data,
                 };
+                // The page's push, sent here rather than by the channel dispatcher, counted for
+                // OneUptime Health > Delivery as the Node release's push sender counted it, and
+                // timed from its hand-over to the push service.
+                let mut delivery = DeliveryDispatch::start(DeliveryChannel::Push)
+                    .on_call_page(true)
+                    .for_project(Some(page.project_id));
                 let dispatch = send_push_to_device(
                     &msg,
                     &expo_client,
@@ -2229,11 +2235,7 @@ impl LiveNotificationDispatcher {
                     &webhook_ssrf_policy,
                 )
                 .await;
-                // The page's push, sent here rather than by the channel dispatcher, counted for
-                // OneUptime Health > Delivery as the Node release's push sender counted it.
-                let mut delivery = DeliveryDispatch::start(DeliveryChannel::Push)
-                    .on_call_page(true)
-                    .for_project(Some(page.project_id));
+                delivery.set_provider(push_provider(&dispatch));
                 delivery.set_failure_reason(push_failure_reason(&dispatch));
                 delivery.end_as_sent(dispatch.accepted);
 

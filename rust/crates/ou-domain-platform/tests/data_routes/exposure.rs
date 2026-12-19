@@ -600,7 +600,7 @@ async fn a_critical_exposure_of_sensitive_data_is_assessed_on_its_own_once() -> 
 async fn a_person_has_oneuptime_ai_write_up_a_case_s_exposure_and_writes_a_part_themselves(
 ) -> TestResult {
     let model = Model::answering(&write_up());
-    let Some(platform) = Platform::start_with_ai(Arc::clone(&model) as Arc<dyn ProjectLlm>).await?
+    let Some(platform) = Platform::start_asking(Arc::clone(&model) as Arc<dyn ProjectLlm>).await?
     else {
         return Ok(());
     };
@@ -824,7 +824,7 @@ async fn a_person_has_oneuptime_ai_write_up_a_case_s_exposure_and_writes_a_part_
 #[tokio::test]
 async fn a_write_up_that_holds_to_none_of_its_facts_keeps_nothing() -> TestResult {
     let model = Model::answering("Sorry, I cannot help with that.");
-    let Some(platform) = Platform::start_with_ai(Arc::clone(&model) as Arc<dyn ProjectLlm>).await?
+    let Some(platform) = Platform::start_asking(Arc::clone(&model) as Arc<dyn ProjectLlm>).await?
     else {
         return Ok(());
     };

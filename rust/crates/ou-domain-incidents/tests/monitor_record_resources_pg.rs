@@ -1112,3 +1112,320 @@ async fn a_monitor_s_records_are_about_the_network_devices_it_reports_on_and_own
     );
     Ok(())
 }
+
+// ------------------------------------------- the rules on an OpenStack project or domain (#15514)
+
+impl Project {
+    /// A row of the OpenStack cloud's inventory, in `RegionOne`.
+    async fn open_stack_row(
+        &self,
+        cloud: Uuid,
+        (kind, external_id, name): (&str, &str, &str),
+        hypervisor: Option<&str>,
+        (open_stack_project, facts): (Option<&str>, Value),
+    ) -> TestResult {
+        sqlx::query(
+            r#"INSERT INTO "OpenStackResource"
+               ("_id", "version", "projectId", "openStackCloudId", "kind", "externalId", "name",
+                "regionName", "hypervisorName", "openStackProjectId", "facts", "lastSeenAt")
+               VALUES ($1, 1, $2, $3, $4, $5, $6, 'RegionOne', $7, $8, $9, NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(self.id)
+        .bind(cloud)
+        .bind(kind)
+        .bind(external_id)
+        .bind(name)
+        .bind(hypervisor)
+        .bind(open_stack_project)
+        .bind(facts)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// An enabled rule of the cloud of `kind` (`Label`, `Owner`) named `name`, on `scope` (a
+    /// Keystone project, a domain), made `minutes_ago`, which adds `added` - labels, or people
+    /// and teams - and tells them as `notify` says.
+    async fn open_stack_rule(
+        &self,
+        (kind, name, minutes_ago): (&str, &str, i32),
+        (project, domain, cloud_name_pattern): (Option<&str>, Option<&str>, Option<&str>),
+        added: &[(&str, Uuid)],
+        notify: bool,
+    ) -> TestResult {
+        let rule = Uuid::new_v4();
+        let notify_column = if kind == "Owner" {
+            r#", "notifyOwners""#
+        } else {
+            ""
+        };
+        let notify_value = if kind == "Owner" { ", $8" } else { "" };
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"INSERT INTO "OpenStackCloud{kind}Rule" ("_id", "version", "projectId", "name",
+                   "isEnabled", "openStackProjectId", "openStackDomainId",
+                   "openStackCloudNamePattern", "createdAt", "updatedAt"{notify_column})
+               VALUES ($1, 1, $2, $3, TRUE, $4, $5, $6, NOW() - make_interval(mins => $7),
+                       NOW(){notify_value})"#
+        )))
+        .bind(rule)
+        .bind(self.id)
+        .bind(name)
+        .bind(project)
+        .bind(domain)
+        .bind(cloud_name_pattern)
+        .bind(minutes_ago)
+        .bind(notify)
+        .execute(&self.pool)
+        .await?;
+        for (column, id) in added {
+            let (join, rule_column) = match (kind, *column) {
+                ("Label", _) => (
+                    "OpenStackCloudLabelRuleLabelToAdd",
+                    "openStackCloudLabelRuleId",
+                ),
+                (_, "userId") => (
+                    "OpenStackCloudOwnerRuleOwnerUser",
+                    "openStackCloudOwnerRuleId",
+                ),
+                _ => (
+                    "OpenStackCloudOwnerRuleOwnerTeam",
+                    "openStackCloudOwnerRuleId",
+                ),
+            };
+            exec(
+                &self.pool,
+                &format!(r#"INSERT INTO "{join}" ("{rule_column}", "{column}") VALUES ($1, $2)"#),
+                &[rule, *id],
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// What the record's feed says of the events of `event_type`.
+    async fn said(
+        &self,
+        kind: RecordKind,
+        record: Uuid,
+        event_type: &str,
+    ) -> TestResult<Vec<String>> {
+        let (feed, column, type_column) = match kind {
+            RecordKind::Incident => ("IncidentFeed", "incidentId", "incidentFeedEventType"),
+            RecordKind::Alert => ("AlertFeed", "alertId", "alertFeedEventType"),
+        };
+        Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"SELECT "feedInfoInMarkdown" FROM "{feed}"
+               WHERE "{column}" = $1 AND "{type_column}" = $2 AND "deletedAt" IS NULL
+               ORDER BY "createdAt""#
+        )))
+        .bind(record)
+        .bind(event_type)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+}
+
+#[tokio::test]
+async fn the_rules_on_an_openstack_project_or_domain_add_to_what_a_monitor_opens_on_its_parts(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = project(pool).await?;
+    let ana = project.member("Ana").await?;
+    // Zed was in a rule before he left the project.
+    let zed = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "version", "email", "name", "slug", "isEmailVerified", "createdAt", "updatedAt")
+           VALUES ($1, 1, 'zed@acme.test', 'Zed', $2, TRUE, NOW(), NOW())"#,
+    )
+    .bind(zed)
+    .bind(format!("user-{}", zed.simple()))
+    .execute(&project.pool)
+    .await?;
+    let ops = project.resource("Team", "Ops", None).await?;
+    let (shop, elsewhere) = (Uuid::new_v4(), Uuid::new_v4());
+    for (label, name) in [(shop, "Shop"), (elsewhere, "Elsewhere")] {
+        sqlx::query(
+            r#"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, $4, '#6366f1', NOW(), NOW())"#,
+        )
+        .bind(label)
+        .bind(project.id)
+        .bind(name)
+        .bind(format!("label-{}", label.simple()))
+        .execute(&project.pool)
+        .await?;
+    }
+    // The cloud east: a host where web (p1, of domain d1) runs an instance.
+    let cloud = Uuid::new_v4();
+    exec(
+        &project.pool,
+        r#"INSERT INTO "OpenStackCloud" ("_id", "projectId", "name", "slug", "otelCollectorStatus", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, 'east', 'east-' || $1::text, 'connected', 1, NOW(), NOW())"#,
+        &[cloud, project.id],
+    )
+    .await?;
+    let none = (None, json!({}));
+    project
+        .open_stack_row(
+            cloud,
+            ("Hypervisor", "RegionOne/compute-1", "compute-1"),
+            Some("compute-1"),
+            none.clone(),
+        )
+        .await?;
+    project
+        .open_stack_row(
+            cloud,
+            ("Instance", "vm-1", "vm-1"),
+            Some("compute-1"),
+            (Some("p1"), json!({})),
+        )
+        .await?;
+    project
+        .open_stack_row(
+            cloud,
+            ("Project", "p1", "web"),
+            None,
+            (None, json!({ "domainId": "d1" })),
+        )
+        .await?;
+    // The rules: on web, on its domain, on a project the host holds nothing of, on a cloud that
+    // is not this one, and one that owns whole clouds.
+    project
+        .open_stack_rule(
+            ("Label", "Shop labels", 5),
+            (Some("p1"), None, None),
+            &[("labelId", shop)],
+            true,
+        )
+        .await?;
+    project
+        .open_stack_rule(
+            ("Label", "Batch labels", 5),
+            (Some("p2"), None, None),
+            &[("labelId", elsewhere)],
+            true,
+        )
+        .await?;
+    project
+        .open_stack_rule(
+            ("Owner", "Engineering owners", 4),
+            (None, Some("d1"), None),
+            &[("userId", ana), ("teamId", ops)],
+            true,
+        )
+        .await?;
+    project
+        .open_stack_rule(
+            ("Owner", "Web quiet owners", 3),
+            (Some("p1"), Some("d1"), None),
+            &[("userId", zed)],
+            false,
+        )
+        .await?;
+    project
+        .open_stack_rule(
+            ("Owner", "West owners", 2),
+            (None, Some("d1"), Some("^west$")),
+            &[("userId", zed)],
+            true,
+        )
+        .await?;
+    project
+        .open_stack_rule(
+            ("Owner", "Cloud owners", 1),
+            (None, None, None),
+            &[("userId", zed)],
+            true,
+        )
+        .await?;
+
+    let steps = project.steps(json!({ "openStackMonitor": {} }), above_ninety());
+    let monitor = project.monitor("Hypervisors", "OpenStack", &steps).await?;
+    let identity = MonitorIdentity {
+        id: monitor.to_string(),
+        name: Some("Hypervisors".to_string()),
+        description: None,
+        slug: None,
+        monitor_type: "OpenStack".to_string(),
+    };
+    let criteria: Vec<&Map<String, Value>> = criteria_of_steps(&steps);
+    let check = json!({ "monitorId": monitor.to_string(), "monitorStepId": "s1" });
+    let resources = MonitorRecordResources::for_evaluation(Some(&steps));
+    let labels: Map<String, Value> = json!({
+        "resource.openstack.cloud.name": "east",
+        "openstack.region.name": "RegionOne",
+        "hostname": "compute-1",
+    })
+    .as_object()
+    .cloned()
+    .unwrap_or_default();
+
+    for (kind, noun) in [
+        (RecordKind::Incident, "incident"),
+        (RecordKind::Alert, "alert"),
+    ] {
+        let opening = Opening {
+            monitor: &identity,
+            monitor_id: monitor,
+            project_id: project.id,
+            criteria: criteria.first().ok_or("a criteria")?,
+            root_cause: "compute-1 stopped reporting",
+            check: &check,
+            resources: &resources,
+        };
+        let opened = project
+            .records
+            .open_for_criteria_with_series(
+                kind,
+                opening,
+                &[],
+                &DependencySuppression::default(),
+                Some("compute-1"),
+                Some(&labels),
+                None,
+            )
+            .await;
+        let record = *opened.first().ok_or("the monitor opens its record")?;
+
+        // Web's label, on it as it was created; nothing of the project the host does not hold.
+        assert_eq!(
+            project.about(kind, record, "Label").await?,
+            [shop],
+            "{kind:?}"
+        );
+        // The domain's owners, told; Zed, who left, not added; nobody of the rules that do not
+        // reach web, or own the cloud.
+        assert_eq!(
+            project.owners(kind, record).await?,
+            [(ana, true)],
+            "{kind:?}"
+        );
+        let (team_table, column) = match kind {
+            RecordKind::Incident => ("IncidentOwnerTeam", "incidentId"),
+            RecordKind::Alert => ("AlertOwnerTeam", "alertId"),
+        };
+        assert_eq!(
+            project.linked(team_table, column, "teamId", record).await?,
+            [ops],
+            "{kind:?}"
+        );
+        // And the feed says which rules did it, and which of it is each rule's own.
+        assert_eq!(
+            project.said(kind, record, "LabelRuleExecuted").await?,
+            [format!(
+                "🏷️ **OpenStack Label Rule executed:** **Shop labels**\n\nAdded the following label to the {noun}:\n- Shop"
+            )],
+            "{kind:?}"
+        );
+        assert_eq!(
+            project.said(kind, record, "OwnerRuleExecuted").await?,
+            [format!(
+                "🛡️ **OpenStack Owner Rules executed:** **Web quiet owners**, **Engineering owners**\n\nAssigned the following owners to the {noun}:\n- 👤 Ana\n- 👥 Ops\n\nDid not assign the following owner to the {noun}:\n- 👤 Zed, who is not a member of this project\n\nWhich of this is each rule's own:\n- Web quiet owners: web, 1 instance\n- Engineering owners: web, 1 instance"
+            )],
+            "{kind:?}"
+        );
+    }
+    Ok(())
+}

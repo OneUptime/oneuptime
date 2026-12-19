@@ -2,8 +2,8 @@
 //! `9d77202ce4e`): the stores a project has ([`discovery`], [`declared_stores`]), what its
 //! checks say of them ([`evaluator`], [`checks`]) and what becomes of that - issues
 //! ([`reconciler`]), alerts and cases ([`issue_alerts`], [`integrations`]), groups of one cause
-//! ([`grouper`]) - where the data goes ([`flows`]) and who reaches it ([`access`],
-//! [`identities`]).
+//! ([`grouper`], as each reader reads them: [`issue_groups`]) - where the data goes ([`flows`])
+//! and who reaches it ([`access`], [`identities`]).
 //!
 //! What a store holds is sampled by [`content_scan`]. OneUptime AI works on its issues ([`ai`]).
 //! Whether a security case's data exposure was a breach - its window, who read it, whose data
@@ -39,6 +39,7 @@ pub mod identities;
 pub mod impact_assessment;
 pub mod integrations;
 pub mod issue_alerts;
+pub mod issue_groups;
 pub mod jobs;
 pub mod kinds;
 pub mod overview;

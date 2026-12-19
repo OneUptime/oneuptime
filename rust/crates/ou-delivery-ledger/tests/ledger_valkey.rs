@@ -161,12 +161,7 @@ async fn what_the_senders_count_is_written_once_the_ledger_is_installed() -> Tes
     let mut push = DeliveryDispatch::start(DeliveryChannel::Push).on_call_page(true);
     push.mark_not_sent();
     push.end_as_sent(false);
-    count_not_sent(
-        DeliveryChannel::Webhook,
-        DeliveryConfig::Server,
-        false,
-        None,
-    );
+    count_not_sent(DeliveryDispatch::start(DeliveryChannel::Webhook));
     count_delivery(DeliveryReport {
         channel: DeliveryChannel::Call,
         config: DeliveryConfig::Server,

@@ -46,6 +46,14 @@ impl Platform {
         Self::start_composed(clickhouse, trial_gate, |state| state).await
     }
 
+    /// The platform of a server whose OneUptime AI is `llm`: a test's model.
+    pub async fn start_asking(llm: Arc<dyn ProjectLlm>) -> TestResult<Option<Self>> {
+        Self::start_composed(None, Arc::new(NothingHeldBack), |state| {
+            state.with_project_llm(llm)
+        })
+        .await
+    }
+
     /// The platform of a server that charges for watched tables as `billing` says.
     pub async fn start_with_watched_table_billing(
         billing: WatchedTableBilling,
@@ -62,14 +70,6 @@ impl Platform {
     ) -> TestResult<Option<Self>> {
         Self::start_composed(None, Arc::new(NothingHeldBack), |state| {
             state.with_bi_transport(transport)
-        })
-        .await
-    }
-
-    /// The platform of a server whose OneUptime AI is `llm`: a test's scripted model.
-    pub async fn start_with_ai(llm: Arc<dyn ProjectLlm>) -> TestResult<Option<Self>> {
-        Self::start_composed(None, Arc::new(NothingHeldBack), |state| {
-            state.with_project_llm(llm)
         })
         .await
     }

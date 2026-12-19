@@ -752,6 +752,27 @@ kubectl logs deploy/my-oneuptime-app --tail=200
 對所有專案：調高 `valkey.master.resources.limits.memory`，然後找出佇列為何保存這麼多資料：背景工作程式落後了，或 ClickHouse 拒絕它們儲存的內容。對單一專案：在它的 **擷取預算** 頁面上設定預算，或調高 `telemetry.projectQueueLimit`。然後執行 `helm upgrade`。
 :::
 
+### 遙測緩衝區快滿了
+
+每個接收遙測資料的 OneUptime 處理程序，都會把資料保存在自己磁碟上的緩衝區中，直到 ClickHouse 將其儲存。當 ClickHouse 儲存遙測資料的速度比資料抵達的速度慢時，緩衝區就會被填滿：從 85% 起，該處理程序會拒絕每個專案的遙測資料，直到緩衝區重新降到 68% 以下；從一半起，它會拒絕佔用緩衝區一半或更多的專案的遙測資料。傳送者會被告知稍後重試。無論哪種情況，監測器都會繼續檢查。
+
+:::tabs
+@tab Docker Compose
+```bash
+npm run logs -- app | grep -i "wal drain"
+echo "SELECT name, value, last_error_time, last_error_message FROM system.errors WHERE last_error_time > now() - INTERVAL 1 HOUR ORDER BY value DESC LIMIT 10;" | sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
+```
+
+先解決拖慢 ClickHouse 的問題：[ClickHouse 寫入背壓](#clickhouse-寫入背壓) 和 [ClickHouse 磁碟](#clickhouse-磁碟) 說明了做法。對佔用緩衝區大部分的專案：在它的 **擷取預算** 頁面上設定預算。若要讓緩衝區在 ClickHouse 追趕期間容納更多資料，請調高 `config.env` 中的 `TELEMETRY_FANIN_MAX_PENDING_BYTES`：緩衝區在磁碟上最多可增長到該值的四倍。然後執行 `npm start`。
+@tab Kubernetes
+```bash
+kubectl logs deploy/my-oneuptime-app --tail=500 | grep -i "wal drain"
+echo "SELECT name, value, last_error_time, last_error_message FROM system.errors WHERE last_error_time > now() - INTERVAL 1 HOUR ORDER BY value DESC LIMIT 10;" | kubectl exec -i my-oneuptime-clickhouse-shard0-0 -c clickhouse -- sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
+```
+
+先解決拖慢 ClickHouse 的問題：[ClickHouse 寫入背壓](#clickhouse-寫入背壓) 和 [ClickHouse 磁碟](#clickhouse-磁碟) 說明了做法。對佔用緩衝區大部分的專案：在它的 **擷取預算** 頁面上設定預算。每個 app pod 都有自己的緩衝區：若要讓它在 ClickHouse 追趕期間容納更多資料，請調高 `app.telemetryFanInMaxPendingBytes`；緩衝區在 pod 的磁碟上最多可增長到該值的四倍。然後執行 `helm upgrade`。
+:::
+
 ### 時鐘不一致
 
 OneUptime 應用程式的時鐘與某個資料存放區的時鐘不同。OneUptime 會比較兩者寫入的時間，因此監測器和探測器可能看起來延遲或離線，而圖表可能缺少資料。請在每個時鐘不準的地方，用 chrony 或 systemd-timesyncd 開啟時間同步。

@@ -1,19 +1,24 @@
 //! A pull request linked to a security case as its fix (`SecurityCasePullRequestService`), through
 //! `PgService` on the test PostgreSQL as the Dashboard writes one: kept with what its host said
 //! of it, refused saying why and what to do, and said on the case's timeline when it is linked
-//! and taken off, the case's steps checked each time. The host is a fake that answers as a
-//! repository's reader does (`LinkedPullRequestReader`); what is asked of it is checked too.
+//! and taken off, the case's steps checked each time; one merged already is followed to the
+//! deploy that shipped it at once (`FixProductionVerifier` on the test ClickHouse). The host is a
+//! fake that answers as a repository's reader does (`LinkedPullRequestReader`); what is asked of
+//! it is checked too.
 
 use async_trait::async_trait;
 use chrono::{DateTime, TimeZone, Utc};
+use ou_ai::code_fix::fix_production::verifier::FixProductionVerifier;
 use ou_code_host::linked_pull_requests::{
     LinkedPullRequestReadProblem, LinkedPullRequestState, LinkedPullRequestStates, LinkedRepository,
 };
 use ou_code_host::pull_request_state::PullRequestState;
+use ou_db_ch::ClickHouseClient;
 use ou_db_pg::{
     CreateResult, DbError, InteractionProps, PgHookRegistry, PgService, PgServiceConfig,
     SqlxPgExecutor, UserPermission, UserTenantAccessPermission, UserType,
 };
+use ou_domain_platform::security_case_pull_request_follower::ShippedLinkDeploys;
 use ou_domain_platform::security_data_hooks::security_case_pull_request as links;
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
 use ou_jobs::PgJobQueue;
@@ -109,6 +114,14 @@ fn refusal<T>(result: Result<T, DbError>) -> String {
 
 impl Project {
     async fn new(pool: PgPool) -> TestResult<Self> {
+        Self::finding_deploys(pool, None).await
+    }
+
+    /// The project, its links' deploys found with `deploys` when there is a finder.
+    async fn finding_deploys(
+        pool: PgPool,
+        deploys: Option<Arc<dyn ShippedLinkDeploys>>,
+    ) -> TestResult<Self> {
         let [id, case, ana, github, gitlab] = [(); 5].map(|()| Uuid::new_v4());
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             r#"INSERT INTO "Project" ("_id", "name", "slug", "version", "createdByActorType", "createdAt", "updatedAt", "gitHubAppInstallationId")
@@ -134,8 +147,11 @@ impl Project {
         PgJobQueue::new(pool.clone()).ensure_schema().await?;
         let hosts = Arc::new(FakeHosts::default());
         let mut hooks = PgHookRegistry::new();
-        let deps = SecurityDataHookDeps::new(Some(pool.clone()), None)
+        let mut deps = SecurityDataHookDeps::new(Some(pool.clone()), None)
             .with_linked_pull_requests(Arc::clone(&hosts) as Arc<dyn LinkedPullRequestStates>);
+        if let Some(deploys) = deploys {
+            deps = deps.with_linked_fix_deploys(deploys);
+        }
         register_model_hooks(&mut hooks, &deps)?;
         let service = PgService::new(
             Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
@@ -334,12 +350,12 @@ async fn a_link_is_kept_with_what_its_host_said_and_is_on_the_case_s_timeline() 
         project.lines().await?,
         vec![
             (
-                "🔗 Linked the pull request [Acme/Search#482](https://github.com/Acme/Search/pull/482) as this case's fix.".to_string(),
+                "🔗 Linked the pull request [Acme/Search#482](https://github.com/Acme/Search/pull/482) as this case's fix. OneUptime follows it to its deploy.".to_string(),
                 Some(project.ana),
                 indigo.clone(),
             ),
             (
-                "🔗 Linked the pull request [acme/platform/search#17](https://gitlab.com/acme/platform/search/-/merge_requests/17) as this case's fix.".to_string(),
+                "🔗 Linked the pull request [acme/platform/search#17](https://gitlab.com/acme/platform/search/-/merge_requests/17) as this case's fix. OneUptime follows it to its deploy.".to_string(),
                 Some(project.ana),
                 indigo,
             ),
@@ -531,5 +547,123 @@ async fn a_person_links_only_pull_requests_of_repositories_they_may_read() -> Te
     assert_eq!(row["codeRepositoryId"], json!(project.github.to_string()));
     assert_eq!(row["pullRequestState"], json!("open"));
     assert_eq!(row["isFollowed"], json!(true));
+    Ok(())
+}
+
+/// A deploy of `project` recorded at `at`, of `commit` in `version`, as a CI pipeline records it.
+async fn record_deploy(
+    clickhouse: &ClickHouseClient,
+    project: Uuid,
+    at: DateTime<Utc>,
+    (commit, version): (&str, &str),
+) -> TestResult {
+    let row = json!({
+        "_id": Uuid::new_v4().to_string(),
+        "projectId": project.to_string(),
+        "primaryEntityId": null,
+        "primaryEntityType": null,
+        "time": at.format("%Y-%m-%d %H:%M:%S%.9f").to_string(),
+        "eventType": "deployment",
+        "title": "Deploy",
+        "attributes": { "git.commit.sha": commit, "service.version": version },
+        "retentionDate": (at + chrono::Duration::days(365)).format("%Y-%m-%d %H:%M:%S").to_string(),
+        "createdAt": at.format("%Y-%m-%d %H:%M:%S").to_string(),
+    });
+    clickhouse
+        .insert_json_each_row_bytes("ChangeEventV1Local", format!("{row}\n").as_bytes())
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_link_merged_already_is_followed_to_the_deploy_that_shipped_it_at_once() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch, clickhouse) =
+        ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse_tables(&["ChangeEventV1"]).await?);
+    let reads = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let deploys = FixProductionVerifier::new(pool.clone(), reads, clickhouse.clone());
+    let project =
+        Project::finding_deploys(pool, Some(Arc::new(deploys) as Arc<dyn ShippedLinkDeploys>))
+            .await?;
+    // To the millisecond: a timeline line is posted at its deploy's time as a date keeps it.
+    let now = DateTime::from_timestamp_millis(Utc::now().timestamp_millis()).ok_or("now")?;
+    let merged_at = now - chrono::Duration::hours(2);
+    let shipped = "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b";
+    let unshipped = "ffeeddccbbaa99887766554433221100ffeeddcc";
+    for (number, commit) in [(482, shipped), (17, unshipped)] {
+        project.hosts.answer(
+            number,
+            Ok(LinkedPullRequestState {
+                state: PullRequestState::Merged,
+                merge_commit_sha: Some(commit.to_string()),
+                merged_at: Some(merged_at),
+            }),
+        );
+    }
+    let deployed_at = merged_at + chrono::Duration::hours(1);
+    record_deploy(&clickhouse, project.id, deployed_at, (shipped, "3.1.0")).await?;
+
+    // Linked merged already, its deploy recorded: the link says when it shipped and in what,
+    // and so does its case's timeline, at the deploy's time.
+    let github = id_of(
+        &project
+            .link("https://github.com/acme/search/pull/482")
+            .await?,
+    )?;
+    let deploy_of = |id: Uuid| {
+        sqlx::query_as::<_, (Option<DateTime<Utc>>, Option<String>, Option<String>)>(
+            r#"SELECT "deployedAt", "deployedVersion", "deployedCommitSha"
+               FROM "SecurityCasePullRequest" WHERE "_id" = $1"#,
+        )
+        .bind(id)
+        .fetch_one(&project.pool)
+    };
+    assert_eq!(
+        deploy_of(github).await?,
+        (
+            Some(deployed_at),
+            Some("3.1.0".to_string()),
+            Some(shipped.to_string())
+        )
+    );
+    let posted_at: Vec<DateTime<Utc>> = sqlx::query_scalar(
+        r#"SELECT "postedAt" FROM "SecurityCaseFeed" WHERE "securityCaseId" = $1
+           AND "feedInfoInMarkdown" LIKE '🚀%'"#,
+    )
+    .bind(project.case)
+    .fetch_all(&project.pool)
+    .await?;
+    assert_eq!(posted_at, vec![deployed_at]);
+
+    // One whose deploy is not recorded yet is left for the job to follow.
+    let gitlab = id_of(
+        &project
+            .link("https://gitlab.com/acme/platform/search/-/merge_requests/17")
+            .await?,
+    )?;
+    assert_eq!(deploy_of(gitlab).await?, (None, None, None));
+    assert_eq!(
+        project.lines().await?,
+        vec![
+            (
+                "🔗 Linked the pull request [acme/search#482](https://github.com/acme/search/pull/482) as this case's fix. OneUptime follows it to its deploy.".to_string(),
+                Some(project.ana),
+                Some("#6366f1".to_string()),
+            ),
+            (
+                "🚀 The pull request [acme/search#482](https://github.com/acme/search/pull/482) shipped in version 3.1.0.".to_string(),
+                None,
+                Some("#22c55e".to_string()),
+            ),
+            (
+                "🔗 Linked the pull request [acme/platform/search#17](https://gitlab.com/acme/platform/search/-/merge_requests/17) as this case's fix. OneUptime follows it to its deploy.".to_string(),
+                Some(project.ana),
+                Some("#6366f1".to_string()),
+            ),
+        ]
+    );
     Ok(())
 }

@@ -152,12 +152,12 @@ where
     .with_security_connections(SecurityConnections::new(stores))
     // A decided playbook step's approval messages are drawn again in Slack and Microsoft Teams.
     .with_workspace_messaging(Arc::new(context.database.workspace_messaging()));
-    // OneUptime AI converts an imported dashboard's query, and writes up a security case's
-    // exposure when a person asks, through the project's model.
+    // OneUptime AI converts an imported dashboard's query, writes a check from a sentence and
+    // writes up a security case's exposure when a person asks, through the project's model.
     let state = match project_llm {
         Some(llm) => state
-            .with_import_query_converter(Arc::new(LiveImportQueryConverter::new(Arc::clone(&llm))))
-            .with_project_llm(llm),
+            .with_project_llm(Arc::clone(&llm))
+            .with_import_query_converter(Arc::new(LiveImportQueryConverter::new(llm))),
         None => state,
     };
     let wiring = state.wiring();
