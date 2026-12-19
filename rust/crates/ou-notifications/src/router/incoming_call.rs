@@ -1297,7 +1297,9 @@ impl IncomingCallAnswerFormat {
     fn greeting_language(&self, policy_language: Option<&str>) -> String {
         match self {
             Self::Twiml => twilio_greeting_language(policy_language),
-            Self::SipGatewayActions { language } => sip_language(policy_language, language).to_owned(),
+            Self::SipGatewayActions { language } => {
+                sip_language(policy_language, language).to_owned()
+            }
             Self::VonageNcco | Self::PlivoXml { .. } => {
                 sip_language(policy_language, DEFAULT_PROVIDER_GREETING_LANGUAGE).to_owned()
             }
@@ -3132,7 +3134,8 @@ mod tests {
     /// greetings in (`getSpokenMessage`), the team's own words as written.
     #[test]
     fn oneuptimes_words_are_said_in_the_language_each_provider_greets_in() {
-        let greeting = "Bitte warten Sie, während wir Sie mit dem Bereitschaftsingenieur verbinden.";
+        let greeting =
+            "Bitte warten Sie, während wir Sie mit dem Bereitschaftsingenieur verbinden.";
         let stored = "Es tut uns leid, aber derzeit ist kein Bereitschaftsingenieur erreichbar. Bitte versuchen Sie es später erneut oder wenden Sie sich an den Support.";
         for answer in [
             IncomingCallAnswerFormat::Twiml,
@@ -3182,7 +3185,11 @@ mod tests {
         }
         // Twilio speaks only a language it has a voice of (`getIncomingCallGreetingSpeech`).
         assert_eq!(
-            IncomingCallAnswerFormat::Twiml.spoken(None, INCOMING_CALL_POLICY_OFF_MESSAGE, Some("de-DE")),
+            IncomingCallAnswerFormat::Twiml.spoken(
+                None,
+                INCOMING_CALL_POLICY_OFF_MESSAGE,
+                Some("de-DE")
+            ),
             INCOMING_CALL_POLICY_OFF_MESSAGE
         );
         // The SIP voice gateway speaks its own voice language when the policy names none.
