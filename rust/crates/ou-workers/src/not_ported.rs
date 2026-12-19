@@ -116,7 +116,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "AutoRemediation:VerifyRemediations",
         14507,
-        "Starts no follow-up round on a cluster or a resource after a fix of commands that did not help; opens no lasting pull request for a kubectl change a GitOps controller put back.",
+        "Starts no follow-up round on a cluster or a resource after a fix of commands that did not help.",
     ),
     partial(
         "CloudConnection:Read",
@@ -132,11 +132,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "DataObservability:CollectDueStores",
         14516,
         "Collects PostgreSQL, MySQL and MariaDB databases with their checks, but records the other engines Node read (SQL Server, Redshift, Snowflake, BigQuery, ClickHouse, Databricks, Athena, Oracle, MongoDB, Dataverse) and buckets' watched paths as not collected.",
-    ),
-    partial(
-        "DataObservability:CountWatchedTables",
-        14516,
-        "Counts each project's watched tables with billing on, and keeps the count where no price is named; where the watched tables' price is named, it tells the payment provider nothing of their cost, which Node reported, and keeps no count.",
     ),
     partial(
         "DataObservability:DiscoverTableUsage",

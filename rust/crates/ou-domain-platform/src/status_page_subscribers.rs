@@ -11,6 +11,7 @@
 //!   (`RealtimeEventEmitter`), and team unsubscribe notice (`notifyTeamOfUnsubscribe`)
 
 use crate::caller::RequestHeaders;
+use crate::data_observability::js::js_trim;
 use crate::state::{
     PlatformDomainState, StatusPageRecord, StatusPageSubscriberFull, StatusPageSubscriberPolicy,
     StatusPageSubscriberRecord, SubscriberMessageTemplate, SubscriberNotificationKind,
@@ -66,13 +67,14 @@ use ou_workers::executors::status_page_subscribers::{
     compile_email_body_template, compile_plain_template,
 };
 use ou_workers::user_notifications::{ChannelDispatcher, NotificationAbout};
+use regex_automata::meta::Regex;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use std::collections::{BTreeMap, HashSet};
 use std::net::IpAddr;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use url::Url;
 use uuid::Uuid;
 
@@ -1277,70 +1279,85 @@ fn is_same_phone(stored: Option<&str>, number: &str) -> bool {
     !line.is_empty() && stored.is_some_and(|stored| phone_line(stored) == line)
 }
 
+/// Which subscription an unsubscribe link cancels, as its page and the team's notice say it
+/// (Node's `StatusPageSubscriberUnsubscribe.describeContact`): its channel, as Node's
+/// `StatusPageSubscriberUnsubscribeChannel` names it and the status page's unsubscribe page reads
+/// it (`Email`, `SMS`, `Slack`, `MicrosoftTeams`, `Webhook`), and its contact on it - the email
+/// address; the phone number, masked when `mask_phone`; the Slack or Microsoft Teams
+/// workspace's name, empty without one; a webhook's host, never its URL, whose path can hold the
+/// webhook's secret.
 fn describe_subscriber_contact(
     sub: &StatusPageSubscriberFull,
     mask_phone: bool,
 ) -> Option<(&'static str, String)> {
-    if let Some(email) = sub
-        .record
-        .subscriber_email
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        return Some(("email", email.to_string()));
+    let text = |value: Option<&str>| js_trim(value.unwrap_or_default()).to_string();
+    let email = text(sub.record.subscriber_email.as_deref());
+    if !email.is_empty() {
+        return Some(("Email", email));
     }
-    if let Some(phone) = sub
-        .subscriber_phone
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        let hidden = phone.chars().count().saturating_sub(4);
-        let display = if mask_phone && hidden > 0 {
-            format!("****{}", phone.chars().skip(hidden).collect::<String>())
+    let phone = text(sub.subscriber_phone.as_deref());
+    if !phone.is_empty() {
+        let contact = if mask_phone {
+            masked_phone(&phone)
         } else {
-            phone.to_string()
+            phone
         };
-        return Some(("sms", display));
+        return Some(("SMS", contact));
     }
-    if sub
-        .slack_incoming_webhook_url
-        .as_deref()
-        .is_some_and(|s| !s.trim().is_empty())
-    {
-        let label = sub
-            .slack_workspace_name
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("Slack")
-            .to_string();
-        return Some(("slack", label));
+    let slack_workspace = text(sub.slack_workspace_name.as_deref());
+    if !text(sub.slack_incoming_webhook_url.as_deref()).is_empty() || !slack_workspace.is_empty() {
+        return Some(("Slack", slack_workspace));
     }
-    if sub
-        .microsoft_teams_incoming_webhook_url
-        .as_deref()
-        .is_some_and(|s| !s.trim().is_empty())
+    let teams_workspace = text(sub.microsoft_teams_workspace_name.as_deref());
+    if !text(sub.microsoft_teams_incoming_webhook_url.as_deref()).is_empty()
+        || !teams_workspace.is_empty()
     {
-        let label = sub
-            .microsoft_teams_workspace_name
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("Microsoft Teams")
-            .to_string();
-        return Some(("microsoft-teams", label));
+        return Some(("MicrosoftTeams", teams_workspace));
     }
-    if let Some(webhook) = sub
-        .subscriber_webhook
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        return Some(("webhook", webhook.to_string()));
+    let webhook = text(sub.subscriber_webhook.as_deref());
+    if !webhook.is_empty() {
+        return Some(("Webhook", url_host(&webhook)));
     }
     None
+}
+
+/// `phone` with every digit but the last four replaced by `•`, its `+` and spacing kept, so it
+/// is recognisable only to its owner (Node's `StatusPageSubscriberUnsubscribe.maskPhone`).
+fn masked_phone(phone: &str) -> String {
+    let digits = phone.chars().filter(char::is_ascii_digit).count();
+    let mut seen = 0;
+    phone
+        .chars()
+        .map(|c| {
+            if !c.is_ascii_digit() {
+                return c;
+            }
+            seen += 1;
+            if seen + 4 > digits {
+                c
+            } else {
+                '\u{2022}'
+            }
+        })
+        .collect()
+}
+
+/// A URL's host, lowercased, as Node's `StatusPageSubscriberUnsubscribe.hostOf` reads it: no
+/// scheme, credentials, port or path; empty for what is not a URL.
+static URL_HOST: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"^[a-zA-Z][a-zA-Z0-9+.-]*://(?:[^@/?#]*@)?([^/?#:]+)").ok());
+
+fn url_host(url: &str) -> String {
+    let Some(regex) = URL_HOST.as_ref() else {
+        return String::new();
+    };
+    let mut captures = regex.create_captures();
+    regex.captures(url, &mut captures);
+    captures
+        .get_group(1)
+        .and_then(|span| url.get(span.range()))
+        .map(str::to_lowercase)
+        .unwrap_or_default()
 }
 
 fn destination_of_subscriber(sub: &StatusPageSubscriberFull) -> Option<(&'static str, String)> {
@@ -2806,11 +2823,12 @@ pub(crate) async fn update_subscription(
 #[cfg(test)]
 mod tests {
     use super::{
-        language_to_store, page_template_email, reader_language_of, status_page_language,
-        subscriber_chat_message, subscriber_language, subscriber_sms_text,
+        describe_subscriber_contact, language_to_store, page_template_email, reader_language_of,
+        status_page_language, subscriber_chat_message, subscriber_language, subscriber_sms_text,
         subscriber_webhook_payload, LiveSubscriberNotifier,
     };
     use crate::state::SubscriberMessageTemplate;
+    use crate::state::{StatusPageSubscriberFull, StatusPageSubscriberRecord};
     use crate::state::{
         SubscriberNotificationKind, SubscriberNotificationMessage, SubscriberNotifier,
         TeamUnsubscribeNotice,
@@ -3648,5 +3666,104 @@ mod tests {
         let sent = release_and_wait_for(&gate, &sent, 1).await;
         assert_eq!(sent.len(), 1, "{sent:?}");
         assert_eq!(sent[0].to, "owner@acme.test");
+    }
+
+    fn subscriber(id: &str) -> StatusPageSubscriberFull {
+        StatusPageSubscriberFull::from_record(StatusPageSubscriberRecord {
+            id: id.to_string(),
+            status_page_id: "22222222-2222-4222-8222-222222222222".to_string(),
+            project_id: "11111111-1111-4111-8111-111111111111".to_string(),
+            subscriber_email: None,
+            unsubscribe_token: String::new(),
+            is_confirmed: true,
+            is_unsubscribed: false,
+            subscribed_resource_ids: Vec::new(),
+        })
+    }
+
+    /// #15847: an unsubscribe link's page, and the team's notice, say which subscription it
+    /// cancels as Node's `describeContact` did: the channel as the status page reads it, a
+    /// phone masked digit by digit, a workspace's name, and a webhook's host, never its URL.
+    #[test]
+    fn a_subscription_is_described_as_node_described_it() {
+        let described = describe_subscriber_contact;
+        let email = StatusPageSubscriberFull {
+            record: StatusPageSubscriberRecord {
+                subscriber_email: Some(" lena@example.com\u{FEFF}".to_string()),
+                ..subscriber("1").record
+            },
+            ..subscriber("1")
+        };
+        assert_eq!(
+            described(&email, true),
+            Some(("Email", "lena@example.com".to_string()))
+        );
+
+        let phone = StatusPageSubscriberFull {
+            subscriber_phone: Some("+1 415 555 0100".to_string()),
+            ..subscriber("2")
+        };
+        assert_eq!(
+            described(&phone, true),
+            Some((
+                "SMS",
+                "+\u{2022} \u{2022}\u{2022}\u{2022} \u{2022}\u{2022}\u{2022} 0100".to_string()
+            ))
+        );
+        assert_eq!(
+            described(&phone, false),
+            Some(("SMS", "+1 415 555 0100".to_string()))
+        );
+        let short = StatusPageSubscriberFull {
+            subscriber_phone: Some("123".to_string()),
+            ..subscriber("3")
+        };
+        assert_eq!(described(&short, true), Some(("SMS", "123".to_string())));
+
+        let slack = StatusPageSubscriberFull {
+            slack_incoming_webhook_url: Some("https://hooks.slack.com/services/T/B/x".to_string()),
+            ..subscriber("4")
+        };
+        assert_eq!(described(&slack, true), Some(("Slack", String::new())));
+        let slack_named = StatusPageSubscriberFull {
+            slack_workspace_name: Some("Acme".to_string()),
+            ..subscriber("5")
+        };
+        assert_eq!(
+            described(&slack_named, true),
+            Some(("Slack", "Acme".to_string()))
+        );
+        let teams = StatusPageSubscriberFull {
+            microsoft_teams_incoming_webhook_url: Some(
+                "https://acme.webhook.office.com/x".to_string(),
+            ),
+            microsoft_teams_workspace_name: Some("Acme Teams".to_string()),
+            ..subscriber("6")
+        };
+        assert_eq!(
+            described(&teams, true),
+            Some(("MicrosoftTeams", "Acme Teams".to_string()))
+        );
+
+        let webhook = StatusPageSubscriberFull {
+            subscriber_webhook: Some(
+                "https://user:pass@Hooks.Example.COM:8443/secret-token?x=1".to_string(),
+            ),
+            ..subscriber("7")
+        };
+        assert_eq!(
+            described(&webhook, true),
+            Some(("Webhook", "hooks.example.com".to_string()))
+        );
+        let not_a_url = StatusPageSubscriberFull {
+            subscriber_webhook: Some("hooks.example.com/x".to_string()),
+            ..subscriber("8")
+        };
+        assert_eq!(
+            described(&not_a_url, true),
+            Some(("Webhook", String::new()))
+        );
+
+        assert_eq!(described(&subscriber("9"), true), None);
     }
 }

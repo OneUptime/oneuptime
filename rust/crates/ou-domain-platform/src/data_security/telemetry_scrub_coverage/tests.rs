@@ -1,5 +1,5 @@
-//! Node's `TelemetryScrubCoverage.test.ts` (the coverage half) and the proof reader of
-//! `ScrubRuleProof.ts`, at `9d77202ce4e`.
+//! Node's `TelemetryScrubCoverage.test.ts` (the coverage half), `ScrubCoverageFoundByContext.test.ts`
+//! and the proof reader of `ScrubRuleProof.ts`, at `9d77202ce4e`.
 
 use serde_json::{json, Value};
 
@@ -35,6 +35,8 @@ fn finding<'a>(
         data_type_id,
         location,
         service_id: None,
+        is_found_by_context: None,
+        is_found_by_model: None,
     }
 }
 
@@ -54,6 +56,8 @@ fn metric_finding<'a>(location: &'a str, data_type_id: &'a str) -> TelemetryFind
         data_type_id,
         location,
         service_id: Some(CHECKOUT),
+        is_found_by_context: None,
+        is_found_by_model: None,
     }
 }
 
@@ -271,8 +275,23 @@ fn scrub_its_metric_filter_is_the_built_in_pattern_type_of_the_types_that_have_o
             pattern_type
         );
     }
-    // Another type's filter is its own pattern, which is not made here: none is counted.
-    assert!(metric_scrub_filters_of_type("github-token", "k").is_empty());
+    // Every other type the scanner finds by value keeps its own pattern.
+    assert_eq!(
+        metric_scrub_filters_of_type("iban", "payout.iban"),
+        vec![MetricFilter {
+            check_on: "Attribute".to_string(),
+            attribute_key: "payout.iban".to_string(),
+            condition_type: "Matches Regex".to_string(),
+            value: build_scrub_pattern_for_data_type("iban").unwrap_or_default(),
+        }]
+    );
+    // Found by the field's name, or one of the project's own: every value under the key.
+    assert!(metric_scrub_filters_of_type("person-name", "customer.name").is_empty());
+    assert!(metric_scrub_filters_of_type(
+        "custom:0192f1a0-0000-7000-8000-0000000d5300",
+        "account.code"
+    )
+    .is_empty());
 }
 
 #[test]
@@ -284,7 +303,7 @@ fn a_drop_rule_with_no_filter_stores_none_of_the_services_metrics() {
             &metric_finding(location, "email-address")
         ));
     }
-    // Another service's metrics, or a filter of the metric's name, which is not made here.
+    // Another service's metrics, or a filter of the metric's name a person wrote.
     let mut payments = metric_finding("name", "email-address");
     payments.service_id = Some(PAYMENTS);
     assert!(!covered_by_metric_rule(&drop, &payments));
@@ -1100,4 +1119,301 @@ fn a_rule_proven_on_the_findings_place_covers_it_and_no_other_place() {
         to_covering_rule(&changed, ScrubRuleSignal::Trace).map(|rule| rule.proven_places.len()),
         Some(0)
     );
+}
+
+/// A Custom Regex rule of the pattern "Scrub it" makes for `data_type_id`, on log bodies and
+/// attributes.
+fn custom_regex_rule(data_type_id: &str) -> CoveringScrubRule {
+    let mut custom = rule(ScrubRuleSignal::Log, "custom", "both");
+    custom.name = format!("Data Security: {data_type_id}");
+    custom.custom_regex = build_scrub_pattern_for_data_type(data_type_id);
+    custom
+}
+
+/// A finding of `data_type_id` in a log's body, found as `found_by` says.
+fn log_finding(
+    data_type_id: &str,
+    found_by: (Option<bool>, Option<bool>),
+) -> TelemetryFindingReference<'_> {
+    TelemetryFindingReference {
+        is_found_by_context: found_by.0,
+        is_found_by_model: found_by.1,
+        ..finding(kind::TELEMETRY_LOGS, "body", data_type_id)
+    }
+}
+
+fn covers(rule: &CoveringScrubRule, finding: &TelemetryFindingReference<'_>) -> bool {
+    is_finding_scrubbed(
+        &ScrubCoverage {
+            rules: vec![rule.clone()],
+        },
+        finding,
+    )
+}
+
+/// The types a Custom Regex rule of Scrub It's is made for that can be found by context
+/// (`CONTEXT_PATTERN_TYPES`): their rules count only for a finding their shapes found whole.
+const CONTEXT_PATTERN_TYPES: [&str; 8] = [
+    "postal-address",
+    "us-itin",
+    "in-aadhaar",
+    "card-verification-code",
+    "card-expiration-date",
+    "generic-secret",
+    // Their rules are built-in now; the Custom Regex ones made before still exist.
+    "postal-code",
+    "geolocation",
+];
+
+#[test]
+fn a_custom_rule_counts_when_its_pattern_is_the_one_scrub_it_makes_for_the_type() {
+    let mut made_by_scrub_it = custom_regex_rule("github-token");
+    made_by_scrub_it.fields_to_scrub = "attributes".to_string();
+    assert!(made_by_scrub_it.custom_regex.is_some());
+    assert!(covered(
+        &made_by_scrub_it,
+        kind::TELEMETRY_LOGS,
+        "attributes.config.github",
+        "github-token"
+    ));
+    // Not another type, and not a field it does not scrub.
+    assert!(!covered(
+        &made_by_scrub_it,
+        kind::TELEMETRY_LOGS,
+        "attributes.config.gitlab",
+        "gitlab-token"
+    ));
+    assert!(!covered(
+        &made_by_scrub_it,
+        kind::TELEMETRY_LOGS,
+        "body",
+        "github-token"
+    ));
+    // Its pattern edited, named as Scrub It names its rules: a person's.
+    let mut edited = custom_regex_rule("github-token");
+    edited.custom_regex = made_by_scrub_it
+        .custom_regex
+        .as_ref()
+        .map(|pattern| format!("{pattern}|x"));
+    assert!(!covered(
+        &edited,
+        kind::TELEMETRY_LOGS,
+        "body",
+        "github-token"
+    ));
+}
+
+#[test]
+fn a_custom_rule_of_a_types_pattern_covers_only_a_finding_its_shapes_found_whole() {
+    for data_type_id in CONTEXT_PATTERN_TYPES {
+        let custom = custom_regex_rule(data_type_id);
+        assert!(
+            covers(&custom, &log_finding(data_type_id, (Some(false), None))),
+            "{data_type_id}"
+        );
+        // By its words or key, not known (a finding written before it was kept), or the model.
+        for found_by in [(Some(true), None), (None, None), (Some(false), Some(true))] {
+            assert!(
+                !covers(&custom, &log_finding(data_type_id, found_by)),
+                "{data_type_id} {found_by:?}"
+            );
+        }
+    }
+    // A type never found by context: covered whatever the finding says of it, but not by the
+    // model.
+    for data_type_id in ["iban", "github-token", "authorization-header"] {
+        let custom = custom_regex_rule(data_type_id);
+        for is_found_by_context in [Some(true), Some(false), None] {
+            assert!(
+                covers(
+                    &custom,
+                    &log_finding(data_type_id, (is_found_by_context, None))
+                ),
+                "{data_type_id} {is_found_by_context:?}"
+            );
+        }
+        assert!(!covers(
+            &custom,
+            &log_finding(data_type_id, (None, Some(true)))
+        ));
+    }
+    // Another pattern, or the pattern of another type, never covers.
+    let mut iban_pattern = custom_regex_rule("us-itin");
+    iban_pattern.custom_regex = build_scrub_pattern_for_data_type("iban");
+    assert!(!covers(
+        &iban_pattern,
+        &log_finding("us-itin", (Some(false), None))
+    ));
+    let mut written = custom_regex_rule("us-itin");
+    written.custom_regex = Some("[0-9]{9}".to_string());
+    assert!(!covers(
+        &written,
+        &log_finding("us-itin", (Some(false), None))
+    ));
+}
+
+#[test]
+fn the_built_in_postal_code_and_coordinates_rules_cover_every_finding_of_their_types() {
+    for (pattern_type, data_type_id) in [
+        ("postalCode", "postal-code"),
+        ("coordinates", "geolocation"),
+    ] {
+        let built_in = rule(ScrubRuleSignal::Log, pattern_type, "both");
+        for is_found_by_context in [Some(true), Some(false), None] {
+            assert!(covers(
+                &built_in,
+                &log_finding(data_type_id, (is_found_by_context, None))
+            ));
+            assert!(covers(
+                &built_in,
+                &TelemetryFindingReference {
+                    location: "attributes.address.zip",
+                    ..log_finding(data_type_id, (is_found_by_context, None))
+                }
+            ));
+        }
+        assert!(!covers(
+            &built_in,
+            &log_finding("iban", (Some(false), None))
+        ));
+    }
+}
+
+#[test]
+fn hidden_by_a_types_pattern_only_where_it_is_whole_and_the_shapes_found_it_all() {
+    let found = |data_type_id: &'static str, is_found_by_context: Option<bool>| {
+        log_finding(data_type_id, (is_found_by_context, None))
+    };
+    assert!(is_finding_hidden_by_type_pattern(&found(
+        "us-itin",
+        Some(false)
+    )));
+    assert!(!is_finding_hidden_by_type_pattern(&found(
+        "us-itin",
+        Some(true)
+    )));
+    // A card's pattern leaves out its grouped detectors: never whole.
+    assert!(!is_finding_hidden_by_type_pattern(&found(
+        "credit-card-number",
+        Some(false)
+    )));
+    // But a card found by its shapes alone is so, for a metric's name.
+    assert!(is_found_by_shape_alone(&found(
+        "credit-card-number",
+        Some(false)
+    )));
+    // A type with no pattern at all.
+    assert!(!is_finding_hidden_by_type_pattern(&found(
+        "date-of-birth",
+        Some(false)
+    )));
+}
+
+#[test]
+fn a_metric_rule_of_a_types_pattern_covers_a_finding_of_its_shapes_and_one_of_no_filter_every_one()
+{
+    let pattern = build_scrub_pattern_for_data_type("us-itin").unwrap_or_default();
+    let filters = json!([{
+        "checkOn": "Attribute",
+        "attributeKey": "taxpayer.itin",
+        "conditionType": "Matches Regex",
+        "value": pattern,
+    }]);
+    let with_pattern = metric_rule("RedactAttribute", Some("taxpayer.itin"), None, filters);
+    let every_value = metric_rule("RedactAttribute", Some("taxpayer.itin"), None, json!([]));
+    let itin = |is_found_by_context: Option<bool>| TelemetryFindingReference {
+        is_found_by_context,
+        ..metric_finding("attributes.taxpayer.itin", "us-itin")
+    };
+    assert!(covered_by_metric_rule(&with_pattern, &itin(Some(false))));
+    assert!(!covered_by_metric_rule(&with_pattern, &itin(Some(true))));
+    assert!(!covered_by_metric_rule(&with_pattern, &itin(None)));
+    for is_found_by_context in [Some(true), Some(false), None] {
+        assert!(covered_by_metric_rule(
+            &every_value,
+            &itin(is_found_by_context)
+        ));
+    }
+    // A rule of the frozen postal-code pattern no longer counts: Scrub It's filter is the
+    // pattern type.
+    let frozen = metric_rule(
+        "RedactAttribute",
+        Some("address.zip"),
+        None,
+        json!([{
+            "checkOn": "Attribute",
+            "attributeKey": "address.zip",
+            "conditionType": "Matches Regex",
+            "value": build_scrub_pattern_for_data_type("postal-code").unwrap_or_default(),
+        }]),
+    );
+    let zip = TelemetryFindingReference {
+        is_found_by_context: Some(false),
+        ..metric_finding("attributes.address.zip", "postal-code")
+    };
+    assert!(!covered_by_metric_rule(&frozen, &zip));
+    let moved = metric_rule(
+        "RedactAttribute",
+        Some("address.zip"),
+        None,
+        json!([{
+            "checkOn": "Attribute",
+            "attributeKey": "address.zip",
+            "conditionType": "Matches Pattern Type",
+            "value": "postalCode",
+        }]),
+    );
+    assert!(covered_by_metric_rule(&moved, &zip));
+    assert!(covered_by_metric_rule(
+        &moved,
+        &TelemetryFindingReference {
+            is_found_by_context: Some(true),
+            ..zip
+        }
+    ));
+}
+
+#[test]
+fn a_drop_rule_of_the_names_pattern_covers_a_finding_its_shapes_found_and_one_of_no_filter_every_one(
+) {
+    let name_filter = json!([{
+        "checkOn": "Metric Name",
+        "conditionType": "Matches Regex",
+        "value": build_scrub_pattern_for_data_type("postal-code").unwrap_or_default(),
+    }]);
+    let drop_of_pattern = metric_rule("Drop", None, Some(CHECKOUT), name_filter);
+    let drop_all = metric_rule("Drop", None, Some(CHECKOUT), json!([]));
+    let in_name =
+        |data_type_id: &'static str, is_found_by_context: Option<bool>| TelemetryFindingReference {
+            is_found_by_context,
+            ..metric_finding("name", data_type_id)
+        };
+    assert!(covered_by_metric_rule(
+        &drop_of_pattern,
+        &in_name("postal-code", Some(false))
+    ));
+    for is_found_by_context in [Some(true), None] {
+        assert!(!covered_by_metric_rule(
+            &drop_of_pattern,
+            &in_name("postal-code", is_found_by_context)
+        ));
+    }
+    for is_found_by_context in [Some(true), Some(false), None] {
+        assert!(covered_by_metric_rule(
+            &drop_all,
+            &in_name("postal-code", is_found_by_context)
+        ));
+    }
+    // The name's filter of one type is not another's, and it covers a finding in the name alone.
+    assert!(!covered_by_metric_rule(
+        &drop_of_pattern,
+        &in_name("iban", Some(false))
+    ));
+    assert!(!covered_by_metric_rule(
+        &drop_of_pattern,
+        &TelemetryFindingReference {
+            is_found_by_context: Some(false),
+            ..metric_finding("attributes.address.zip", "postal-code")
+        }
+    ));
 }
