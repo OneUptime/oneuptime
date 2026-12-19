@@ -612,10 +612,10 @@ async fn admin_health_and_status_health_evaluate_live_datastores_and_queues() ->
     let unchecked = ah_body["unchecked"]
         .as_array()
         .ok_or("expected unchecked")?;
+    // A state wired with no reader of the server setup checklist says so.
     assert!(unchecked.iter().any(|u| u["check"] == "server-setup"
         && u["words"] == "Could not be checked: {{error}}"
-        && u["sentence"]
-            == "Could not be checked: this OneUptime release does not make this check yet"
+        && u["sentence"] == "Could not be checked: this process reads no server setup checklist"
         && u["title"].as_str().is_some_and(|t| !t.is_empty())));
     assert!(unchecked
         .iter()

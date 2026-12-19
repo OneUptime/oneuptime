@@ -40,7 +40,7 @@ use super::host::{RepositoryReaders, Tree};
 use super::runners::{Decision, KeptOffReason, RepositoryRunnerFacts, RunnerChoice, RunnerStatus};
 use super::source_links::{read_repository, ReadRepository};
 use super::stack_repository::{
-    candidate_paths, candidate_paths_of_frames, merge_candidate_paths, repository_of,
+    candidate_paths, candidate_paths_of_frames, match_of, merge_candidate_paths, IndexedFiles,
 };
 use super::{answer, body_of, resolve, AUTHENTICATION_REQUIRED_MESSAGE};
 use crate::billing::{AiBilling, AutoRechargeState};
@@ -735,7 +735,11 @@ impl CodeFixReadiness {
             .repository_of_trace(project_id, trace, &resolvable)
             .await?;
         let by_trace = found
-            .and_then(|id| resolvable.iter().find(|repository| repository.id == id))
+            .and_then(|found| {
+                resolvable
+                    .iter()
+                    .find(|repository| repository.id == found.id)
+            })
             .map(resolved);
         let Some(resolved) =
             by_trace.or_else(|| resolve_without_stack_trace(service_name, &resolvable))
@@ -767,16 +771,16 @@ impl CodeFixReadiness {
         Ok((check, facts.map(|facts| (resolved.id, facts))))
     }
 
-    /// The one of `resolvable` the files a stack trace names are in, on its main branch; and
-    /// whether some repository's files could not be looked through for them. A minified
-    /// trace's files are first those its release's source maps name (`enrichStackTrace`),
-    /// then those it reported.
+    /// The one of `resolvable` the files a stack trace names are in, on its main branch, with
+    /// the ends of their paths found there; and whether some repository's files could not be
+    /// looked through for them. A minified trace's files are first those its release's source
+    /// maps name (`enrichStackTrace`), then those it reported.
     async fn repository_of_trace(
         &self,
         project_id: Uuid,
         trace: &ExceptionTrace<'_>,
         resolvable: &[ResolvableRepository],
-    ) -> Result<(Option<Uuid>, bool), DbError> {
+    ) -> Result<(Option<TraceRepository>, bool), DbError> {
         if resolvable.is_empty() {
             return Ok((None, false));
         }
@@ -785,22 +789,14 @@ impl CodeFixReadiness {
             Some(frames) => merge_candidate_paths(&candidate_paths_of_frames(&frames), &reported),
             None => reported,
         };
-        if candidates.is_empty() {
-            return Ok((None, false));
-        }
-        let Some(readers) = self.readers.as_ref() else {
-            return Ok((None, true));
-        };
-        // Cut short, what was read may name the wrong one: nothing is told by it.
-        let Some(read) = read_main_branch_trees(&self.db, readers, project_id, resolvable).await?
-        else {
-            return Ok((None, true));
-        };
-        let paths: Vec<&[String]> = read.trees.iter().map(|(_, tree)| tree.as_slice()).collect();
-        let found = repository_of(&candidates, &paths)
-            .and_then(|index| read.trees.get(index))
-            .map(|(id, _)| *id);
-        Ok((found, read.trees.len() < read.asked))
+        repository_of_candidates(
+            &self.db,
+            self.readers.as_ref(),
+            project_id,
+            &candidates,
+            resolvable,
+        )
+        .await
     }
 
     /// `trace`'s frames resolved through the source maps uploaded for its release: none when it
@@ -873,7 +869,7 @@ impl CodeFixReadiness {
         trace: ExceptionTrace<'_>,
         service_name: Option<&str>,
         allowance: &ou_code_host::allowance::CodeRepositoryAllowance,
-    ) -> Result<Option<NamedResolution>, DbError> {
+    ) -> Result<Option<RepositoryResolution>, DbError> {
         let resolvable = crate::code_fix::start_gate::keep_allowed(
             allowance,
             self.resolvable_repositories(project_id).await?,
@@ -884,17 +880,8 @@ impl CodeFixReadiness {
         let (found, _) = self
             .repository_of_trace(project_id, &trace, &resolvable)
             .await?;
-        let by_trace =
-            found.and_then(|id| resolvable.iter().find(|repository| repository.id == id));
-        if let Some(repository) = by_trace {
-            return Ok(Some(NamedResolution {
-                id: repository.id,
-                method: "stack-trace",
-                evidence: format!(
-                    "Matched the trace's code locations in {}/{}",
-                    repository.organization_name, repository.repository_name
-                ),
-            }));
+        if let Some(resolution) = found.and_then(|found| found.resolution(&resolvable)) {
+            return Ok(Some(resolution));
         }
         Ok(resolve_by_name_with_evidence(service_name, &resolvable))
     }
@@ -1056,6 +1043,106 @@ pub(crate) async fn read_main_branch_trees(
         .map(|trees| MainBranchTrees { asked, trees }))
 }
 
+/// The repository a stack trace's files were found in, by its id, with the ends of their
+/// paths found there, in the trace's order (`matchedSuffixes`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TraceRepository {
+    id: Uuid,
+    matched: Vec<String>,
+}
+
+impl TraceRepository {
+    /// What it resolved, as Node says it (`resolveViaStackTrace`): `Matched <the ends of the
+    /// paths> in <owner>/<name>`. None when it is not one of `resolvable`.
+    fn resolution(&self, resolvable: &[ResolvableRepository]) -> Option<RepositoryResolution> {
+        let repository = resolvable
+            .iter()
+            .find(|repository| repository.id == self.id)?;
+        Some(RepositoryResolution {
+            id: repository.id,
+            organization_name: repository.organization_name.clone(),
+            repository_name: repository.repository_name.clone(),
+            method: "stack-trace",
+            evidence: format!(
+                "Matched {} in {}/{}",
+                self.matched.join(", "),
+                repository.organization_name,
+                repository.repository_name
+            ),
+        })
+    }
+}
+
+/// The one of `resolvable` whose files on its main branch `candidates` are in, read with
+/// `readers`, with the ends of their paths found there (`resolveViaStackTrace`); and whether
+/// some repository's files could not be looked through for them. No reader looks through none.
+async fn repository_of_candidates(
+    db: &PgService,
+    readers: Option<&RepositoryReaders>,
+    project_id: Uuid,
+    candidates: &[String],
+    resolvable: &[ResolvableRepository],
+) -> Result<(Option<TraceRepository>, bool), DbError> {
+    // No file named: no reason to read any repository's files.
+    if resolvable.is_empty() || candidates.is_empty() {
+        return Ok((None, false));
+    }
+    let Some(readers) = readers else {
+        return Ok((None, true));
+    };
+    // Cut short, what was read may name the wrong one: nothing is told by it.
+    let Some(read) = read_main_branch_trees(db, readers, project_id, resolvable).await? else {
+        return Ok((None, true));
+    };
+    let indexed: Vec<IndexedFiles> = read
+        .trees
+        .iter()
+        .map(|(_, tree)| IndexedFiles::of(tree))
+        .collect();
+    let files: Vec<&IndexedFiles> = indexed.iter().collect();
+    let found = match_of(candidates, &files).and_then(|found| {
+        read.trees.get(found.index).map(|(id, _)| TraceRepository {
+            id: *id,
+            matched: found.matched,
+        })
+    });
+    Ok((found, read.trees.len() < read.asked))
+}
+
+/// `CodeRepositoryService.resolveRepositoryForException` as `find_code_for_exception` asks it
+/// (`CodeTools.ts`): of the project's repositories AI can work in, read as OneUptime itself, the
+/// one whose files on its main branch `stack_trace` names - read with `readers`, the files of
+/// `frames` first when the release's source maps resolved some of them - else the project's
+/// only one. No service's name is matched, as the tool names none. None when nothing resolves.
+///
+/// What it names is read as OneUptime: whoever asked may not read that repository, so the
+/// answer is held to what they may read before they are told it.
+pub async fn resolve_repository_for_exception(
+    db: &PgService,
+    readers: &RepositoryReaders,
+    project_id: Uuid,
+    stack_trace: &str,
+    frames: &[ResolvedStackFrame],
+) -> Result<Option<RepositoryResolution>, DbError> {
+    let pool = db.primary_pool().ok_or_else(|| {
+        DbError::Database(
+            "Reading the repositories an exception may resolve to failed: no database pool"
+                .to_string(),
+        )
+    })?;
+    let resolvable = resolvable_repositories(db, pool, project_id).await?;
+    let reported = candidate_paths(stack_trace);
+    let candidates = match frames.iter().any(|frame| frame.resolved) {
+        true => merge_candidate_paths(&candidate_paths_of_frames(frames), &reported),
+        false => reported,
+    };
+    let (found, _) =
+        repository_of_candidates(db, Some(readers), project_id, &candidates, &resolvable).await?;
+    Ok(found
+        .and_then(|found| found.resolution(&resolvable))
+        .or_else(|| resolve_by_name_with_evidence(None, &resolvable)))
+}
+
 /// The repository named like the service among `repositories`, else the only one there is
 /// (`resolveWithoutStackTrace`).
 pub(crate) fn resolve_by_name(
@@ -1065,14 +1152,19 @@ pub(crate) fn resolve_by_name(
     resolve_without_stack_trace(service_name, repositories).map(|resolved| resolved.id)
 }
 
-/// A repository a fix with no stack trace resolved to, and how, as a Runner is told it
-/// (`RepoResolution` of `resolveWithoutStackTrace`).
+/// A repository a fix or an exception resolved to, and how (`RepoResolution`), as a Runner and
+/// the code tools are told it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct NamedResolution {
-    pub(crate) id: Uuid,
-    /// `name-match` or `only-repository`.
-    pub(crate) method: &'static str,
-    pub(crate) evidence: String,
+pub struct RepositoryResolution {
+    /// The repository.
+    pub id: Uuid,
+    /// Its owner's path, and its name on its host.
+    pub organization_name: String,
+    pub repository_name: String,
+    /// `stack-trace`, `name-match` or `only-repository`.
+    pub method: &'static str,
+    /// How, in words: `Matched src/billing/charge.ts in acme/checkout`.
+    pub evidence: String,
 }
 
 /// [`resolve_by_name`], with the method and the evidence: the name a unique repository matched
@@ -1080,7 +1172,7 @@ pub(crate) struct NamedResolution {
 pub(crate) fn resolve_by_name_with_evidence(
     service_name: Option<&str>,
     repositories: &[ResolvableRepository],
-) -> Option<NamedResolution> {
+) -> Option<RepositoryResolution> {
     let service = service_name.map(normalize_name).unwrap_or_default();
     if !service.is_empty() {
         let mut exact = repositories.iter().filter_map(|repository| {
@@ -1091,16 +1183,20 @@ pub(crate) fn resolve_by_name_with_evidence(
                 .map(|candidate| (repository, candidate))
         });
         if let (Some((repository, candidate)), None) = (exact.next(), exact.next()) {
-            return Some(NamedResolution {
+            return Some(RepositoryResolution {
                 id: repository.id,
+                organization_name: repository.organization_name.clone(),
+                repository_name: repository.repository_name.clone(),
                 method: "name-match",
                 evidence: format!("Service name matches the repository name \"{candidate}\""),
             });
         }
     }
     match repositories {
-        [only] => Some(NamedResolution {
+        [only] => Some(RepositoryResolution {
             id: only.id,
+            organization_name: only.organization_name.clone(),
+            repository_name: only.repository_name.clone(),
             method: "only-repository",
             evidence: "Only repository connected to this project".to_string(),
         }),

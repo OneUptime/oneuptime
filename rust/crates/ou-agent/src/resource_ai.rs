@@ -47,9 +47,10 @@ use tracing::{debug, info, warn};
 /// (`ou-resource-policy`), whose types and tokenizer every part of the agent shares.
 use ou_resource_policy::proxmox::{ProxmoxApiMethod, ProxmoxOutputFormat};
 pub use ou_resource_policy::{
-    get_privilege_escalation_refusal, glob_matches_target, render_resource_display_command,
-    tokenize_resource_command, AiResourceType, AiResourceTypeInfo, ResourceCommandPolicyResult,
-    ResourceCommandTier, MAX_COMMAND_LENGTH_CHARS, MAX_RESOURCE_COMMAND_TOKENS,
+    evaluate_for_auto_execution, get_privilege_escalation_refusal, glob_matches_target,
+    render_resource_display_command, tokenize_resource_command, AiResourceType, AiResourceTypeInfo,
+    ResourceCommandPolicyResult, ResourceCommandTier, MAX_COMMAND_LENGTH_CHARS,
+    MAX_RESOURCE_COMMAND_TOKENS,
 };
 
 /// RFC 3986 unreserved characters (matching JS `encodeURIComponent`) for URL path/query values.
