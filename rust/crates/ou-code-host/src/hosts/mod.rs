@@ -17,6 +17,8 @@
 //!   visibility, the pull requests changed since a poll, commit statuses, and suggested changes
 //!   on their lines.
 //! - [`types`]: what the clients hand on, the same whichever server answered.
+//! - [`writes`]: what OneUptime writes to a repository without a clone - a branch, one commit of
+//!   whole files held to them as they were read, and a pull (or merge) request.
 //! - [`connection_api`]: a repository's server, reached through its connection.
 
 pub mod address;
@@ -34,3 +36,4 @@ pub mod reviews;
 pub mod smart_http;
 pub mod types;
 pub mod unified_diff;
+pub mod writes;

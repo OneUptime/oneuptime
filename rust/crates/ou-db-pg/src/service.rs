@@ -19,7 +19,7 @@ use crate::metadata::{
     target_table_of, ListOrderSpec, OwnerTableRegistry,
 };
 use crate::project_references::{self, refusal_message};
-use crate::props::{DatabaseRequestType, DbError, InteractionProps};
+use crate::props::{DatabaseRequestType, DbError, InteractionProps, TakenBy};
 use crate::query::{
     compile_capped_count, compile_count_by_group, compile_delete, compile_insert,
     compile_m2m_batch_read, compile_paged_find_with_sort_keys, compile_update, decode_bytea_value,
@@ -425,6 +425,7 @@ impl PostgresErrorTranslator {
                 key_columns,
                 constraint,
                 field: None,
+                taken_by: None,
             });
         }
         let fields = key_columns
@@ -443,6 +444,7 @@ impl PostgresErrorTranslator {
                 message,
                 key_columns,
                 constraint,
+                taken_by: None,
             });
         }
         // Any other value, naming the field when the index holds one beside the project.
@@ -456,6 +458,7 @@ impl PostgresErrorTranslator {
             key_columns,
             constraint,
             field,
+            taken_by: None,
         })
     }
 
@@ -5288,6 +5291,34 @@ impl PgService {
     }
 
     /// Fetches a single record by primary key `_id` (falling back from replica to primary if absent).
+    /// `NameTakenBy.getHolder`: who holds a taken name or value - whether it is archived - with
+    /// its id where `props` may read it (`mayRead`: OneUptime itself may; anyone else when a read
+    /// of the record by its id, with their own props, finds it). A holder that cannot be read is
+    /// never named.
+    pub async fn taken_by(
+        &self,
+        table: &'static PgTableDescriptor,
+        id: Option<&str>,
+        is_archived: bool,
+        props: &InteractionProps,
+    ) -> TakenBy {
+        let readable = match id.and_then(|id| Uuid::parse_str(id).ok()) {
+            None => false,
+            Some(_) if props.is_root => true,
+            Some(uuid) => {
+                let select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
+                matches!(
+                    self.find_one_by_id(table, uuid, Some(&select), props).await,
+                    Ok(Some(_))
+                )
+            }
+        };
+        TakenBy {
+            is_archived,
+            id: id.filter(|_| readable).map(str::to_string),
+        }
+    }
+
     pub async fn find_one_by_id(
         &self,
         table: &'static PgTableDescriptor,
@@ -7155,7 +7186,7 @@ impl PgService {
                 scope_vals.push((scope_col, val));
             }
 
-            if let Some(archived_conflict) = self
+            if let Some((archived_conflict, holder_id)) = self
                 .find_unique_column_conflict(
                     table,
                     spec.column,
@@ -7180,6 +7211,10 @@ impl PgService {
                         message: msg,
                         key_columns: vec![spec.column.to_string()],
                         constraint: None,
+                        taken_by: Some(Box::new(
+                            self.taken_by(table, holder_id.as_deref(), archived_conflict, props)
+                                .await,
+                        )),
                     });
                 }
                 let msg = if archived_conflict {
@@ -7195,6 +7230,10 @@ impl PgService {
                     key_columns: vec![spec.column.to_string()],
                     constraint: None,
                     field: Some(spec.column.to_string()),
+                    taken_by: Some(Box::new(
+                        self.taken_by(table, holder_id.as_deref(), archived_conflict, props)
+                            .await,
+                    )),
                 });
             }
         }
@@ -7242,7 +7281,7 @@ impl PgService {
                     if !norm_key.is_empty()
                         && self.project_requires_unique_names(&project_id).await?
                     {
-                        if let Some(is_archived) = self
+                        if let Some((is_archived, holder_id)) = self
                             .find_required_unique_name_conflict(
                                 table,
                                 req_spec.column,
@@ -7264,6 +7303,10 @@ impl PgService {
                                 message: msg,
                                 key_columns: vec![req_spec.column.to_string()],
                                 constraint: None,
+                                taken_by: Some(Box::new(
+                                    self.taken_by(table, holder_id.as_deref(), is_archived, props)
+                                        .await,
+                                )),
                             });
                         }
                     }
@@ -7424,16 +7467,16 @@ impl PgService {
         scope_vals: &[(&str, Option<String>)],
         exclude_id: Option<Uuid>,
         has_archived: bool,
-    ) -> Result<Option<bool>, DbError> {
+    ) -> Result<Option<(bool, Option<String>)>, DbError> {
         if let Some(pool) = self.executor.primary_pool() {
             let tbl = quote_table_ident(table.table_name)?;
             let col_q = quote_ident(column)?;
             let mut sql = if has_archived {
                 format!(
-                    r#"SELECT COALESCE("isArchived", false) FROM {tbl} WHERE "deletedAt" IS NULL"#
+                    r#"SELECT COALESCE("isArchived", false), "_id"::text FROM {tbl} WHERE "deletedAt" IS NULL"#
                 )
             } else {
-                format!(r#"SELECT false FROM {tbl} WHERE "deletedAt" IS NULL"#)
+                format!(r#"SELECT false, "_id"::text FROM {tbl} WHERE "deletedAt" IS NULL"#)
             };
             let mut binds: Vec<String> = Vec::new();
             let idx = binds.len() + 1;
@@ -7463,7 +7506,7 @@ impl PgService {
                 binds.push(ex.to_string());
             }
             sql.push_str(" ORDER BY 1 ASC LIMIT 1");
-            let mut q = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(sql));
+            let mut q = sqlx::query_as::<_, (bool, String)>(sqlx::AssertSqlSafe(sql));
             for b in binds {
                 q = q.bind(b);
             }
@@ -7471,7 +7514,7 @@ impl PgService {
                 .fetch_optional(pool)
                 .await
                 .map_err(|e| DbError::Database(e.to_string()))?;
-            return Ok(row);
+            return Ok(row.map(|(archived, id)| (archived, Some(id))));
         }
 
         // In-memory fallback
@@ -7506,7 +7549,7 @@ impl PgService {
                 false,
             )
             .await?;
-        let mut saw_archived = false;
+        let mut archived_holder: Option<Option<String>> = None;
         for row in found.rows {
             if let Some(ex) = exclude_id {
                 if row
@@ -7530,13 +7573,14 @@ impl PgService {
                     .get("isArchived")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
+                let id = row.get("_id").and_then(relation_id::read);
                 if !is_arch {
-                    return Ok(Some(false));
+                    return Ok(Some((false, id)));
                 }
-                saw_archived = true;
+                archived_holder.get_or_insert(id);
             }
         }
-        Ok(saw_archived.then_some(true))
+        Ok(archived_holder.map(|id| (true, id)))
     }
 
     async fn has_unique_together_conflict(
@@ -7694,20 +7738,20 @@ impl PgService {
         norm_key: &str,
         exclude_id: Option<Uuid>,
         has_archived: bool,
-    ) -> Result<Option<bool>, DbError> {
+    ) -> Result<Option<(bool, Option<String>)>, DbError> {
         if let Some(pool) = self.executor.primary_pool() {
             let tbl = quote_table_ident(table.table_name)?;
             let col_q = quote_ident(column)?;
             let mut sql = if has_archived {
                 format!(
-                    r#"SELECT COALESCE("isArchived", false) FROM {tbl}
+                    r#"SELECT COALESCE("isArchived", false), "_id"::text FROM {tbl}
                        WHERE "deletedAt" IS NULL
                          AND "projectId"::text = $1
                          AND lower(btrim(regexp_replace({col_q}::text, '\s+', ' ', 'g'))) = $2"#
                 )
             } else {
                 format!(
-                    r#"SELECT false FROM {tbl}
+                    r#"SELECT false, "_id"::text FROM {tbl}
                        WHERE "deletedAt" IS NULL
                          AND "projectId"::text = $1
                          AND lower(btrim(regexp_replace({col_q}::text, '\s+', ' ', 'g'))) = $2"#
@@ -7715,13 +7759,13 @@ impl PgService {
             };
             let q = if let Some(ex) = exclude_id {
                 sql.push_str(r#" AND "_id"::text != $3 ORDER BY 1 ASC LIMIT 1"#);
-                sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(sql))
+                sqlx::query_as::<_, (bool, String)>(sqlx::AssertSqlSafe(sql))
                     .bind(project_id)
                     .bind(norm_key)
                     .bind(ex.to_string())
             } else {
                 sql.push_str(" ORDER BY 1 ASC LIMIT 1");
-                sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(sql))
+                sqlx::query_as::<_, (bool, String)>(sqlx::AssertSqlSafe(sql))
                     .bind(project_id)
                     .bind(norm_key)
             };
@@ -7729,7 +7773,7 @@ impl PgService {
                 .fetch_optional(pool)
                 .await
                 .map_err(|e| DbError::Database(e.to_string()))?;
-            return Ok(row);
+            return Ok(row.map(|(archived, id)| (archived, Some(id))));
         }
 
         let mut query = Map::new();
@@ -7748,7 +7792,7 @@ impl PgService {
         let found = self
             .find_by(table, query, Some(&sel), None, 0, 10_000, &root, false)
             .await?;
-        let mut saw_archived = false;
+        let mut archived_holder: Option<Option<String>> = None;
         for row in found.rows {
             if let Some(ex) = exclude_id {
                 if row
@@ -7767,13 +7811,14 @@ impl PgService {
                     .get("isArchived")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
+                let id = row.get("_id").and_then(relation_id::read);
                 if !is_arch {
-                    return Ok(Some(false));
+                    return Ok(Some((false, id)));
                 }
-                saw_archived = true;
+                archived_holder.get_or_insert(id);
             }
         }
-        Ok(saw_archived.then_some(true))
+        Ok(archived_holder.map(|id| (true, id)))
     }
 
     fn protect_write_columns(
@@ -10510,6 +10555,7 @@ mod tests {
                 message: "A Docker Swarm Cluster with the same Project Id, Name already exists. Please use different values and try again.".to_string(),
                 key_columns: vec!["projectId".to_string(), "name".to_string()],
                 constraint: Some("IDX_40b32e922dac4f79635e71494e".to_string()),
+                taken_by: None,
             }
         );
         // A value beside the project names its field.

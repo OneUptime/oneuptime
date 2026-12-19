@@ -479,7 +479,7 @@ pub(crate) async fn refuse_while_product_off(
 }
 
 /// A uuid as a row read through the model service holds it.
-fn row_uuid(value: Option<&Value>) -> Option<Uuid> {
+pub(crate) fn row_uuid(value: Option<&Value>) -> Option<Uuid> {
     let text = match value? {
         Value::String(text) => text.as_str(),
         Value::Object(object) => object.get("value").and_then(Value::as_str)?,
@@ -1395,23 +1395,23 @@ pub async fn investigation_verdict(
     ))
 }
 
-/// Whether the viewer may read all of what the tool can return. The project's tools read as the
-/// project, not as a person, on this server: rows a person's own permissions would hold back
-/// are sent only to whoever reads every one.
+/// Whether the viewer may read all of what the tool can return: OneUptime itself, a server
+/// admin, and whoever reads every record of everything the tool reads (Ask AI offers them the
+/// tool). The project's tools read as the project, so anyone else is shown what of it they may
+/// read ([`crate::evidence_for_viewer`]).
 fn may_read_all_of(state: &AiState, props: &InteractionProps, tool_name: &str) -> bool {
-    ou_db_pg::record_privacy::should_bypass_record_privacy(props)
+    props.is_root
+        || props.is_master_admin
         || offered_tool_names(props, state.reads_telemetry())
             .iter()
             .any(|offered| offered == tool_name)
 }
 
-/// What a viewer who may read only some of a citation's rows is told, where Node sent those
-/// (#14462).
-pub const PARTLY_READABLE_EVIDENCE_MESSAGE: &str = "Loading evidence again for someone who may read only part of it is not served by this OneUptime server yet.";
-
 /// `POST /ai-investigation/evidence`: the query behind one of the report's citations, run
-/// again with the project's read-only tools, pinned to when it was investigated
-/// (`rerunInvestigationEvidence`).
+/// again with the project's read-only tools, pinned to when it was investigated, and held to
+/// what the viewer may read (`rerunInvestigationEvidence`, which ran it under their props).
+/// Someone who reads all it reads is shown all of it; anyone else what of it they may read
+/// ([`crate::evidence_for_viewer`]).
 pub async fn investigation_evidence(
     State(state): State<Arc<AiState>>,
     headers: HeaderMap,
@@ -1488,10 +1488,6 @@ pub async fn investigation_evidence(
     if !is_rerunnable_evidence_tool(&tool_call.tool_name) {
         return Err(bad_data("This evidence can't be re-run."));
     }
-    if !may_read_all_of(&state, &viewer.props, &tool_call.tool_name) {
-        return Err(bad_data(PARTLY_READABLE_EVIDENCE_MESSAGE));
-    }
-
     // Pinned to when it was investigated (`pinEvidenceArgumentsToInvestigationTime`).
     let (args, is_pinned) = pin_evidence_arguments_to_investigation_time(
         &tool_call.tool_name,
@@ -1499,10 +1495,22 @@ pub async fn investigation_evidence(
         tool_call.started_at.or(tool_call.executed_at),
     );
 
-    let executor = ProjectScopedToolExecutor::new(pool.clone(), state.clickhouse_client.clone());
-    let outcome = executor
-        .execute_observability_tool(&viewer.tenant.to_string(), &tool_call.tool_name, &args)
-        .await;
+    let outcome = if may_read_all_of(&state, &viewer.props, &tool_call.tool_name) {
+        ProjectScopedToolExecutor::new(pool.clone(), state.clickhouse_client.clone())
+            .execute_observability_tool(&viewer.tenant.to_string(), &tool_call.tool_name, &args)
+            .await
+    } else {
+        crate::evidence_for_viewer::run_for_viewer(
+            &state,
+            &service,
+            &pool,
+            &viewer.props,
+            viewer.tenant,
+            &tool_call.tool_name,
+            &args,
+        )
+        .await
+    };
     let outcome = match outcome {
         Ok(outcome) if outcome.success => outcome,
         Ok(outcome) => {
