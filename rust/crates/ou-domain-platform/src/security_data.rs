@@ -805,7 +805,7 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         )
         .route(
             "/security-user-erasure-request/progress",
-            refusing(MethodFilter::POST, &ERASURE_PROGRESS),
+            post(crate::security_user_erasure_progress::post_progress),
         )
         // -- SecurityBlocklistFeedAPI (unauthenticated firewall routes + secret rotation) --
         .route("/blocklist-feed", any(blocklist_feed_fallback))
@@ -834,10 +834,6 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         )
         .merge(crate::data_observability::bi::routes::routes())
         .merge(crate::data_observability::lineage::routes::routes())
-        .route(
-            "/data-observability/{action}",
-            refusing_actions(MethodFilter::POST, &DO_ACTIONS),
-        )
         // -- DataSecurityAPI --
         .merge(crate::data_security::routes::routes())
         .route(
@@ -4003,20 +3999,6 @@ static AUTOMATIC_TRUSTED_PROXIES: Unserved = Unserved::thrown(
     "Finding your trusted proxies is not served by this OneUptime server yet.",
 );
 
-/// `SecurityUserErasureRequestAPI`'s `/progress`.
-static ERASURE_PROGRESS: Unserved = Unserved::thrown(
-    &[
-        Check::SignedIn,
-        Check::ProductOn(ProductKey::SecurityEvents),
-        Check::Principal,
-        Check::CanRead(
-            "SecurityUserErasureRequest",
-            "Reading how far an erasure has got takes a role that can read Erasure Requests.",
-        ),
-    ],
-    "Reading how far an erasure has got is not served by this OneUptime server yet.",
-);
-
 // ---- Data Observability ----------------------------------------------------
 
 /// What Data Observability's routes are refused with here.
@@ -4136,9 +4118,6 @@ pub(crate) const DO_CONNECT: Unserved = Unserved::thrown(
     DATA_OBSERVABILITY_NOT_SERVED,
 );
 
-/// `/data-observability/:action`.
-static DO_ACTIONS: [(&str, Unserved); 1] = [("watched-tables", DO_READ)];
-
 /// `/data-observability/alerts/:id/:action`.
 static DO_ALERT_ACTIONS: [(&str, Unserved); 1] = [("explanation", DO_READ)];
 
@@ -4208,7 +4187,7 @@ pub(crate) const DS_OPERATE: Unserved = data_security_route!(
 );
 
 /// `EXPLAIN_ISSUE_PERMISSIONS`: who reads the issues.
-const DS_READ_ISSUES: Unserved = data_security_route!(
+pub(crate) const DS_READ_ISSUES: Unserved = data_security_route!(
     "ProjectOwner",
     "ProjectAdmin",
     "SecurityAdmin",
@@ -4271,13 +4250,12 @@ pub(crate) const DS_AI_PROPOSAL: Unserved = data_security_route!(
 );
 
 /// `/data-security/:action`.
-static DATA_SECURITY_ACTIONS: [(&str, Unserved); 6] = [
+static DATA_SECURITY_ACTIONS: [(&str, Unserved); 5] = [
     ("compliance", DS_READ),
     ("resource-scope", DS_READ),
     ("resource-compliance", DS_READ),
     ("ai-input", DS_READ),
     ("audit-evidence", DS_READ_ISSUES),
-    ("issue-groups", DS_READ_ISSUES),
 ];
 
 /// `/data-security/audit-evidence/:action`.

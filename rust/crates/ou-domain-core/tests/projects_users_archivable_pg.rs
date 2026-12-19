@@ -237,6 +237,15 @@ async fn seed_and_build(
     pool: &PgPool,
     billing_provider: Option<Arc<dyn BillingProvider>>,
 ) -> Result<TestHarness, Box<dyn std::error::Error>> {
+    seed_and_build_with(pool, billing_provider, |_| {}).await
+}
+
+/// `seed_and_build`, with the server's state changed by `customize` before it serves.
+async fn seed_and_build_with(
+    pool: &PgPool,
+    billing_provider: Option<Arc<dyn BillingProvider>>,
+    customize: impl FnOnce(&mut CoreDomainState),
+) -> Result<TestHarness, Box<dyn std::error::Error>> {
     for (uid, email, name, is_master, password) in [
         (
             MASTER,
@@ -457,6 +466,7 @@ async fn seed_and_build(
     if let Some(provider) = billing_provider {
         state.billing_provider = Some(provider);
     }
+    customize(&mut state);
     let state = Arc::new(state);
     let app = build_router(Arc::clone(&state)).nest(
         "/api",
@@ -776,6 +786,99 @@ async fn users_teams_onboarding_narrow_updates_and_billing_errors_on_postgres() 
 /// `#14406` Finding 2: generic `GET|POST /<model>/:id/usage` and `POST /<model>/usage`
 /// routes across archivable value tables report Refused/Cleared/Deleted/RemovedFromList/Personal
 /// consequences accurately and enforce read permissions.
+/// The project's products answer, as its owner reads it.
+async fn project_products(
+    h: &TestHarness,
+) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
+    send_json(
+        &h.app,
+        Method::GET,
+        "/api/project-products",
+        Some(&h.owner_jwt),
+        Some(PROJECT_A),
+        None,
+    )
+    .await
+}
+
+/// A server started with `SERVER_PRODUCTS` whose admin has not saved the Products page yet -
+/// `GlobalConfig.serverProducts` is NULL - runs with the products it names on and the rest off,
+/// as Node's `ServerProducts` reads it (#14568): the project's products answer says so, and
+/// pinning a product the server has off is refused. Once an admin saves, what they saved holds.
+#[tokio::test]
+async fn the_starting_value_of_server_products_holds_until_an_admin_saves() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    sqlx::query(
+        r#"INSERT INTO "GlobalConfig" ("_id", "createdAt", "updatedAt", "version", "serverProducts")
+           VALUES ($1, NOW(), NOW(), 1, NULL)
+           ON CONFLICT ("_id") DO UPDATE SET "serverProducts" = NULL"#,
+    )
+    .bind(Uuid::nil())
+    .execute(&pool)
+    .await?;
+    let h = seed_and_build_with(&pool, None, |state| {
+        state.server_products_env = "monitors".to_string();
+    })
+    .await?;
+
+    let (st, answer) = project_products(&h).await?;
+    assert_eq!(st, StatusCode::OK, "{answer}");
+    let off = answer["offOnServer"]
+        .as_object()
+        .ok_or("offOnServer is an object")?;
+    for product in ["incidents", "status-pages", "on-call", "logs"] {
+        assert_eq!(
+            off.get(product),
+            Some(&json!("switched-off")),
+            "{product} is off until an admin saves: {answer}"
+        );
+    }
+    assert!(
+        !off.contains_key("monitors"),
+        "the product SERVER_PRODUCTS names is on: {answer}"
+    );
+
+    // A product the server has off cannot be pinned.
+    let (st, refused) = send_json(
+        &h.app,
+        Method::POST,
+        "/api/project-products/pins",
+        Some(&h.owner_jwt),
+        Some(PROJECT_A),
+        Some(json!({ "pinned": ["incidents"] })),
+    )
+    .await?;
+    assert_eq!(
+        (st, refused["message"].as_str()),
+        (
+            StatusCode::BAD_REQUEST,
+            Some("Incidents is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted.")
+        ),
+        "pinning a product that is off: {refused}"
+    );
+    let (st, pinned) = send_json(
+        &h.app,
+        Method::POST,
+        "/api/project-products/pins",
+        Some(&h.owner_jwt),
+        Some(PROJECT_A),
+        Some(json!({ "pinned": ["monitors"] })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{pinned}");
+
+    // What an admin saved holds over the starting value: nothing off.
+    sqlx::query(r#"UPDATE "GlobalConfig" SET "serverProducts" = $2 WHERE "_id" = $1"#)
+        .bind(Uuid::nil())
+        .bind(json!({ "off": [], "changedAt": "2026-12-19T08:00:00.000Z" }))
+        .execute(&pool)
+        .await?;
+    let (st, answer) = project_products(&h).await?;
+    assert_eq!(st, StatusCode::OK, "{answer}");
+    assert_eq!(answer["offOnServer"], json!({}), "{answer}");
+    Ok(())
+}
+
 #[tokio::test]
 async fn archivable_value_usage_routes_report_references_and_enforce_permissions() -> TestResult {
     let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);

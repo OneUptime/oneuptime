@@ -43,6 +43,8 @@ pub struct AccountRow {
     pub account_id: String,
     /// Its costs at a glance, as the last read wrote them.
     pub cost_summary: Option<Value>,
+    /// Its ways to spend less at a glance, as the last read wrote them.
+    pub savings_summary: Option<Value>,
 }
 
 /// `loadAccountRows`: the project's accounts of this cloud, by their id in it (lower case).
@@ -52,7 +54,7 @@ pub async fn load_account_rows(
     provider: &str,
 ) -> Result<HashMap<String, AccountRow>, sqlx::Error> {
     let rows = sqlx::query(
-        r#"SELECT "_id", "accountId", "costSummary" FROM "CloudAccount"
+        r#"SELECT "_id", "accountId", "costSummary", "savingsSummary" FROM "CloudAccount"
            WHERE "projectId" = $1 AND "provider" = $2 AND "deletedAt" IS NULL
            ORDER BY "createdAt" ASC, "_id" ASC
            LIMIT $3"#,
@@ -75,6 +77,7 @@ pub async fn load_account_rows(
                 id: row.try_get("_id")?,
                 account_id,
                 cost_summary: row.try_get("costSummary")?,
+                savings_summary: row.try_get("savingsSummary")?,
             },
         );
     }

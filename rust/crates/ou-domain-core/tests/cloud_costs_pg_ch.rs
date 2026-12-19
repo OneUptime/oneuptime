@@ -8,7 +8,12 @@
 //! - a Google Cloud project's costs come from its billing export to BigQuery, with its labels;
 //! - an Azure subscription's costs come from Cost Management - amortized at every read, actual
 //!   once a day - each cost given its resource's Region; a subscription Cost Management's limits
-//!   put off is queued, says when it is read, and is read then.
+//!   put off is queued, says when it is read, and is read then;
+//! - once a day, the ways to spend less each cloud recommends - AWS Cost Optimization Hub,
+//!   Azure Advisor, Google Cloud's Recommender - are kept in step as Node's
+//!   `CloudConnectionLanes.runSavings` kept them: a recommendation read again is brought up to
+//!   date and linked to its resource, one no longer made is removed (OneUptime's own are not),
+//!   and each account's summary counts what it holds; a recommender that refuses says so.
 
 use aws_lc_rs::encoding::{AsDer, Pkcs8V1Der};
 use aws_lc_rs::rsa::{KeySize, PrivateDecryptingKey};
@@ -98,6 +103,14 @@ struct FakeCloud {
     azure_costs: Mutex<Vec<AzureCost>>,
     /// Subscriptions whose own request limit is spent: answered 429 for 50 minutes.
     azure_limited: Mutex<Vec<String>>,
+    /// Cost Optimization Hub's recommendations, a page each.
+    aws_recommendations: Mutex<Vec<Vec<Value>>>,
+    /// Cost Optimization Hub refuses the role.
+    refuse_recommendations: Mutex<bool>,
+    /// Azure Advisor's recommendations, by subscription.
+    azure_recommendations: Mutex<Vec<(String, Value)>>,
+    /// The Recommender's recommendations, by recommender.
+    gcp_recommendations: Mutex<Vec<(String, Value)>>,
 }
 
 /// One day's cost of one resource and service of a subscription, in one dataset.
@@ -141,7 +154,47 @@ impl FakeCloud {
             .lock()
             .iter()
             .filter(|seen| seen.path == path)
-            .filter_map(|seen| serde_json::from_str(&seen.body).ok())
+            .filter_map(|seen| serde_json::from_str::<Value>(&seen.body).ok())
+            // A commitments' query is over the whole window.
+            .filter(|query| query["dataset"]["granularity"] != "None")
+            .collect()
+    }
+
+    /// The Cost Management queries of a subscription's commitments, as their JSON bodies.
+    fn commitment_queries(&self, subscription: &str) -> Vec<Value> {
+        let path =
+            format!("/azure/subscriptions/{subscription}/providers/Microsoft.CostManagement/query");
+        self.seen
+            .lock()
+            .iter()
+            .filter(|seen| seen.path == path)
+            .filter_map(|seen| serde_json::from_str::<Value>(&seen.body).ok())
+            .filter(|query| query["dataset"]["granularity"] == "None")
+            .collect()
+    }
+
+    /// The Cost Optimization Hub requests, in order: their operation and JSON body.
+    fn recommendation_requests(&self) -> Vec<(String, Value)> {
+        self.seen
+            .lock()
+            .iter()
+            .filter(|seen| seen.target.starts_with("CostOptimizationHubService."))
+            .map(|seen| {
+                (
+                    seen.target.clone(),
+                    serde_json::from_str(&seen.body).unwrap_or(Value::Null),
+                )
+            })
+            .collect()
+    }
+
+    /// The paths the Recommender was asked at.
+    fn recommender_paths(&self) -> Vec<String> {
+        self.seen
+            .lock()
+            .iter()
+            .filter(|seen| seen.path.starts_with("/gcp-recommender/"))
+            .map(|seen| seen.path.clone())
             .collect()
     }
 
@@ -151,7 +204,9 @@ impl FakeCloud {
             .lock()
             .iter()
             .filter(|seen| seen.path.starts_with("/gcp-bigquery/"))
-            .filter_map(|seen| serde_json::from_str(&seen.body).ok())
+            .filter_map(|seen| serde_json::from_str::<Value>(&seen.body).ok())
+            // Not the commitments' own query.
+            .filter(|query| !query["query"].to_string().contains("commitment_credits"))
             .collect()
     }
 }
@@ -297,6 +352,93 @@ async fn handle(
             })
             .collect();
         return json_response(StatusCode::OK, json!({ "ResultsByTime": results }));
+    }
+    // Cost Optimization Hub: its pages, and what a commitment would buy.
+    if target == "CostOptimizationHubService.ListRecommendations" {
+        if *fake.refuse_recommendations.lock() {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                json!({"__type": "AccessDeniedException", "message": "User is not authorized to perform: cost-optimization-hub:ListRecommendations"}),
+            );
+        }
+        let request: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+        let pages = fake.aws_recommendations.lock().clone();
+        let page: usize = request["nextToken"]
+            .as_str()
+            .and_then(|token| token.strip_prefix("page-"))
+            .and_then(|page| page.parse().ok())
+            .unwrap_or(0);
+        let items = pages.get(page).cloned().unwrap_or_default();
+        let next = if page + 1 < pages.len() {
+            json!(format!("page-{}", page + 1))
+        } else {
+            Value::Null
+        };
+        return json_response(StatusCode::OK, json!({"items": items, "nextToken": next}));
+    }
+    if target.starts_with("AWSInsightsIndexService.Get")
+        && (target.contains("SavingsPlans") || target.contains("Reservation"))
+    {
+        if *fake.refuse_recommendations.lock() {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                json!({"__type": "AccessDeniedException", "message": "User is not authorized to perform: ce:GetSavingsPlansCoverage"}),
+            );
+        }
+        let answer = match target.as_str() {
+            "AWSInsightsIndexService.GetSavingsPlansCoverage" => json!({"SavingsPlansCoverages": [
+                {"Coverage": {"SpendCoveredBySavingsPlans": "100", "OnDemandCost": "20"}}]}),
+            "AWSInsightsIndexService.GetSavingsPlansUtilization" => {
+                json!({"Total": {"Utilization": {
+                "TotalCommitment": "95", "UnusedCommitment": "5"}}})
+            }
+            "AWSInsightsIndexService.GetReservationCoverage" => {
+                json!({"Total": {"CoverageCost": {"OnDemandCost": "7"}}})
+            }
+            _ => {
+                json!({"Total": {"OnDemandCostOfRIHoursUsed": "50", "TotalAmortizedFee": "30", "RICostForUnusedHours": "1"}})
+            }
+        };
+        return json_response(StatusCode::OK, answer);
+    }
+    if target == "CostOptimizationHubService.GetRecommendation" {
+        return json_response(
+            StatusCode::OK,
+            json!({"recommendedResourceDetails": {"computeSavingsPlans": {
+                "configuration": {"term": "ThreeYears", "paymentOption": "NoUpfront", "hourlyCommitment": "0.125"},
+                "costCalculation": {"pricing": {"estimatedMonthlyCommitment": 91.25}},
+            }}}),
+        );
+    }
+    // Azure Advisor.
+    if path.starts_with("/azure/subscriptions/")
+        && path.ends_with("/providers/Microsoft.Advisor/recommendations")
+    {
+        let subscription = path
+            .trim_start_matches("/azure/subscriptions/")
+            .split('/')
+            .next()
+            .unwrap_or_default()
+            .to_string();
+        let value: Vec<Value> = fake
+            .azure_recommendations
+            .lock()
+            .iter()
+            .filter(|(of, _)| *of == subscription)
+            .map(|(_, recommendation)| recommendation.clone())
+            .collect();
+        return json_response(StatusCode::OK, json!({ "value": value }));
+    }
+    // Google Cloud's Recommender.
+    if path.starts_with("/gcp-recommender/") {
+        let recommendations: Vec<Value> = fake
+            .gcp_recommendations
+            .lock()
+            .iter()
+            .filter(|(recommender, _)| path.contains(&format!("/recommenders/{recommender}/")))
+            .map(|(_, recommendation)| recommendation.clone())
+            .collect();
+        return json_response(StatusCode::OK, json!({"recommendations": recommendations}));
     }
     // BigQuery's billing export.
     if path == format!("/gcp-bigquery/projects/{GCP_PROJECT}/queries") && method == Method::POST {
@@ -1291,5 +1433,520 @@ async fn azure_subscriptions_are_read_from_cost_management_at_the_pace_it_allows
         .find(|row| row["day"] == json!(day_of(today)))
         .ok_or("today's cost is kept")?;
     assert!(close(&latest["billed"], 30.0), "{latest}");
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------
+// The ways to spend less
+// ---------------------------------------------------------------------------------------
+
+const INSTANCE: &str = "arn:aws:ec2:us-east-1:123456789012:instance/i-0abc";
+
+/// A Cost Optimization Hub item.
+fn hub_item(id: &str, action: &str, savings: f64, resource_arn: &str) -> Value {
+    json!({
+        "recommendationId": id,
+        "accountId": AWS_ACCOUNT,
+        "region": "us-east-1",
+        "resourceArn": resource_arn,
+        "resourceId": resource_arn.rsplit('/').next().unwrap_or_default(),
+        "currentResourceType": "Ec2Instance",
+        "actionType": action,
+        "currentResourceSummary": "m5.xlarge",
+        "recommendedResourceSummary": "m5.large",
+        "estimatedMonthlySavings": savings,
+        "estimatedMonthlyCost": 90.0,
+        "currencyCode": "USD",
+        "implementationEffort": "VeryLow",
+    })
+}
+
+impl World {
+    /// An account's row, as the project knows it before any read.
+    async fn add_account(
+        &self,
+        provider: &str,
+        account_id: &str,
+        savings: Value,
+    ) -> Result<Uuid, AnyError> {
+        let id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "CloudAccount" ("_id", "version", "projectId", "name", "provider",
+                   "accountId", "savingsSummary")
+               VALUES ($1, 1, $2, $3, $4, $3, $5)"#,
+        )
+        .bind(id)
+        .bind(self.project_id)
+        .bind(account_id)
+        .bind(provider)
+        .bind(savings)
+        .execute(&self.pool)
+        .await?;
+        Ok(id)
+    }
+
+    /// A resource the project holds.
+    async fn add_resource(
+        &self,
+        provider: &str,
+        provider_resource_id: &str,
+        connection_id: Option<Uuid>,
+        account_id: &str,
+    ) -> Result<Uuid, AnyError> {
+        let id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "CloudResource" ("_id", "version", "projectId", "name", "slug",
+                   "resourceIdentifier", "cloudProvider", "providerResourceId",
+                   "cloudConnectionId", "cloudAccountId", "cloudResourceKind", "isArchived")
+               VALUES ($1, 1, $2, $3, $3, $3, $4, $5, $6, $7, 'resource', FALSE)"#,
+        )
+        .bind(id)
+        .bind(self.project_id)
+        .bind(format!("r-{}", id.simple()))
+        .bind(provider)
+        .bind(provider_resource_id)
+        .bind(connection_id)
+        .bind(account_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(id)
+    }
+
+    /// A recommendation the project already holds.
+    async fn add_recommendation(
+        &self,
+        cloud_account_id: Uuid,
+        recommendation_id: &str,
+        source: &str,
+        last_seen_at: DateTime<Utc>,
+    ) -> Result<Uuid, AnyError> {
+        let id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "CloudCostRecommendation" ("_id", "version", "projectId",
+                   "cloudAccountId", "provider", "recommendationId", "kind", "action",
+                   "monthlySavings", "currency", "source", "lastSeenAt", "monthlyCost")
+               VALUES ($1, 1, $2, $3, 'aws', $4, 'idle', 'Stop', 7, 'USD', $5, $6, 55)"#,
+        )
+        .bind(id)
+        .bind(self.project_id)
+        .bind(cloud_account_id)
+        .bind(recommendation_id)
+        .bind(source)
+        .bind(last_seen_at)
+        .execute(&self.pool)
+        .await?;
+        Ok(id)
+    }
+
+    /// The recommendations an account holds, by the recommender's id.
+    async fn recommendations(&self, cloud_account_id: Uuid) -> Result<Vec<Value>, AnyError> {
+        let rows = sqlx::query(
+            r#"SELECT "recommendationId", "kind", "action", "monthlySavings"::float8 AS "monthlySavings",
+                      "monthlyCost"::float8 AS "monthlyCost", "currency", "source",
+                      "cloudResourceId", "resourceId", "resourceType", "resourceName", "region",
+                      "currentConfiguration", "recommendedConfiguration", "effort",
+                      "commitmentDetails", "lastSeenAt"
+               FROM "CloudCostRecommendation"
+               WHERE "projectId" = $1 AND "cloudAccountId" = $2
+               ORDER BY "recommendationId""#,
+        )
+        .bind(self.project_id)
+        .bind(cloud_account_id)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut kept = Vec::new();
+        for row in rows {
+            kept.push(json!({
+                "recommendationId": row.try_get::<String, _>("recommendationId")?,
+                "kind": row.try_get::<String, _>("kind")?,
+                "action": row.try_get::<String, _>("action")?,
+                "monthlySavings": row.try_get::<f64, _>("monthlySavings")?,
+                "monthlyCost": row.try_get::<Option<f64>, _>("monthlyCost")?,
+                "currency": row.try_get::<String, _>("currency")?,
+                "source": row.try_get::<String, _>("source")?,
+                "cloudResourceId": row.try_get::<Option<Uuid>, _>("cloudResourceId")?.map(|id| id.to_string()),
+                "resourceId": row.try_get::<Option<String>, _>("resourceId")?,
+                "resourceType": row.try_get::<Option<String>, _>("resourceType")?,
+                "resourceName": row.try_get::<Option<String>, _>("resourceName")?,
+                "region": row.try_get::<Option<String>, _>("region")?,
+                "currentConfiguration": row.try_get::<Option<String>, _>("currentConfiguration")?,
+                "recommendedConfiguration": row.try_get::<Option<String>, _>("recommendedConfiguration")?,
+                "effort": row.try_get::<Option<String>, _>("effort")?,
+                "commitmentDetails": row.try_get::<Option<Value>, _>("commitmentDetails")?,
+                "lastSeenAt": row.try_get::<Option<DateTime<Utc>>, _>("lastSeenAt")?.map(iso),
+            }));
+        }
+        Ok(kept)
+    }
+
+    /// An account's savings summary.
+    async fn savings_summary(&self, cloud_account_id: Uuid) -> Result<Value, AnyError> {
+        Ok(sqlx::query_scalar::<_, Option<Value>>(
+            r#"SELECT "savingsSummary" FROM "CloudAccount" WHERE "_id" = $1"#,
+        )
+        .bind(cloud_account_id)
+        .fetch_one(&self.pool)
+        .await?
+        .unwrap_or(Value::Null))
+    }
+}
+
+fn find<'a>(rows: &'a [Value], recommendation_id: &str) -> Option<&'a Value> {
+    rows.iter()
+        .find(|row| row["recommendationId"] == recommendation_id)
+}
+
+/// Once a day, the account's Cost Optimization Hub recommendations are kept in step: one read
+/// again is brought up to date and linked to the resource it is about, a new one is made - a
+/// "commit to use" one with what it would buy - and one no longer made is removed, while
+/// OneUptime's own right-sizing stays. The account's summary counts what it holds and keeps the
+/// commitments read before. A day later a role that may not read the recommendations is told so
+/// on the account, and what was read stays.
+#[tokio::test]
+async fn an_aws_accounts_recommendations_are_kept_in_step_once_a_day() -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let (_ch, clickhouse) = or_skip!(fresh_clickhouse().await?);
+    let w = world(pool, clickhouse).await?;
+    let now = Utc::now();
+    let commitments = json!({"state": "reading", "currency": "USD", "days": 30, "kinds": [
+        {"kind": "savings-plans", "coveredSpend": 100, "onDemandSpend": 20, "commitmentSpend": 90, "unusedSpend": 5}
+    ], "readAt": "2026-12-01T00:00:00.000Z"});
+    let account = w
+        .add_account(
+            "aws",
+            AWS_ACCOUNT,
+            json!({"state": "reading", "count": 9, "monthlySavings": 1, "byKind": {}, "currency": "USD", "readAt": "x", "commitments": commitments}),
+        )
+        .await?;
+    let instance = w.add_resource("aws", INSTANCE, None, AWS_ACCOUNT).await?;
+    let yesterday = now - Duration::days(1);
+    w.add_recommendation(account, "r-1", "AWS Cost Optimization Hub", yesterday)
+        .await?;
+    w.add_recommendation(account, "r-gone", "AWS Cost Optimization Hub", yesterday)
+        .await?;
+    w.add_recommendation(account, "r-mine", "OneUptime", yesterday)
+        .await?;
+    // A recommendation the recommender still makes, whose row cannot be brought up to date.
+    w.add_recommendation(account, "r-stuck", "AWS Cost Optimization Hub", yesterday)
+        .await?;
+    sqlx::query(
+        r#"CREATE FUNCTION refuse_stuck() RETURNS trigger AS $$
+           BEGIN
+             IF OLD."recommendationId" = 'r-stuck' THEN RAISE EXCEPTION 'not now'; END IF;
+             RETURN NEW;
+           END $$ LANGUAGE plpgsql"#,
+    )
+    .execute(&w.pool)
+    .await?;
+    sqlx::query(
+        r#"CREATE TRIGGER refuse_stuck BEFORE UPDATE ON "CloudCostRecommendation"
+           FOR EACH ROW EXECUTE FUNCTION refuse_stuck()"#,
+    )
+    .execute(&w.pool)
+    .await?;
+    *w.fake.aws_recommendations.lock() = vec![
+        vec![
+            hub_item("r-1", "Rightsize", 42.5, INSTANCE),
+            hub_item("r-3", "PurchaseSavingsPlans", 120.0, ""),
+        ],
+        vec![
+            hub_item(
+                "r-2",
+                "Delete",
+                3.456,
+                "arn:aws:ec2:us-east-1:123456789012:volume/vol-1",
+            ),
+            hub_item("r-stuck", "Rightsize", 1.0, ""),
+        ],
+    ];
+    let connection = w
+        .connection(
+            "aws",
+            json!({"authMethod": "aws-access-key", "accessKeyId": "AKIAREADER"}),
+            json!({"secretAccessKey": "reader-secret"}),
+        )
+        .await?;
+
+    let first = w.read(connection, now).await?;
+    assert_eq!(first.last_error, None);
+    assert_eq!(first.summary["warnings"], json!([]), "{}", first.summary);
+    assert_eq!(first.state["savingsReadAt"], json!(iso(now)));
+    // Both pages, then what the one commitment would buy.
+    let asked = w.fake.recommendation_requests();
+    assert_eq!(
+        asked,
+        vec![
+            (
+                "CostOptimizationHubService.ListRecommendations".to_string(),
+                json!({"maxResults": 1000})
+            ),
+            (
+                "CostOptimizationHubService.ListRecommendations".to_string(),
+                json!({"maxResults": 1000, "nextToken": "page-1"})
+            ),
+            (
+                "CostOptimizationHubService.GetRecommendation".to_string(),
+                json!({"recommendationId": "r-3"})
+            ),
+        ]
+    );
+
+    let rows = w.recommendations(account).await?;
+    assert_eq!(rows.len(), 5, "{rows:?}");
+    assert!(find(&rows, "r-gone").is_none(), "{rows:?}");
+    // Still made, but its row could not be brought up to date: kept as it was, not removed as
+    // one the recommender no longer makes (which Node's writer did).
+    let stuck = find(&rows, "r-stuck").ok_or("r-stuck is kept")?;
+    assert_eq!(stuck["monthlySavings"], json!(7.0));
+    assert_eq!(stuck["lastSeenAt"], json!(iso(yesterday)));
+    // Read again: brought up to date and linked to the instance; its cost said again.
+    let updated = find(&rows, "r-1").ok_or("r-1 is kept")?;
+    assert_eq!(updated["kind"], "rightsize");
+    assert_eq!(updated["action"], "Rightsize");
+    assert_eq!(updated["monthlySavings"], json!(42.5));
+    assert_eq!(updated["monthlyCost"], json!(90.0));
+    assert_eq!(updated["cloudResourceId"], json!(instance.to_string()));
+    assert_eq!(updated["resourceType"], "EC2 instance");
+    assert_eq!(updated["resourceName"], "i-0abc");
+    assert_eq!(updated["currentConfiguration"], "m5.xlarge");
+    assert_eq!(updated["recommendedConfiguration"], "m5.large");
+    assert_eq!(updated["effort"], "VeryLow");
+    assert_eq!(updated["lastSeenAt"], json!(iso(now)));
+    // New: the saving to the cent; a commitment with what it would buy.
+    let deleted = find(&rows, "r-2").ok_or("r-2 is made")?;
+    assert_eq!(deleted["kind"], "idle");
+    assert_eq!(deleted["monthlySavings"], json!(3.46));
+    assert_eq!(deleted["cloudResourceId"], Value::Null);
+    let commitment = find(&rows, "r-3").ok_or("r-3 is made")?;
+    assert_eq!(commitment["kind"], "commitment");
+    assert_eq!(commitment["action"], "Purchase Savings Plans");
+    assert_eq!(commitment["resourceId"], "");
+    assert_eq!(
+        commitment["commitmentDetails"],
+        json!({"termMonths": 36, "paymentOption": "no-upfront", "hourlyCommitment": 0.125, "quantity": null,
+               "configuration": "Compute Savings Plans", "upfrontCost": null, "monthlyRecurringCost": null, "monthlyCost": 91.25})
+    );
+    // OneUptime's own right-sizing is not the recommender's to remove.
+    assert_eq!(
+        find(&rows, "r-mine").ok_or("r-mine stays")?["source"],
+        "OneUptime"
+    );
+
+    // The summary counts what the account holds, and keeps the commitments read before.
+    let summary = w.savings_summary(account).await?;
+    assert_eq!(summary["state"], "reading", "{summary}");
+    assert_eq!(summary["count"], json!(5), "{summary}");
+    assert!(
+        close(&summary["monthlySavings"], 42.5 + 3.46 + 120.0 + 7.0 + 7.0),
+        "{summary}"
+    );
+    assert_eq!(summary["byKind"]["idle"]["count"], json!(3), "{summary}");
+    assert_eq!(
+        summary["byKind"]["commitment"]["count"],
+        json!(1),
+        "{summary}"
+    );
+    assert_eq!(summary["currency"], "USD");
+    assert_eq!(summary["readAt"], json!(iso(now)));
+    // What the commitments cover, read now, replaces what was kept.
+    let read_commitments = json!([
+        {"kind": "savings-plans", "coveredSpend": 100, "onDemandSpend": 20, "commitmentSpend": 95, "unusedSpend": 5},
+        {"kind": "reservations", "coveredSpend": 50, "onDemandSpend": 7, "commitmentSpend": 30, "unusedSpend": 1}
+    ]);
+    assert_eq!(summary["commitments"]["state"], "reading", "{summary}");
+    assert_eq!(
+        summary["commitments"]["kinds"], read_commitments,
+        "{summary}"
+    );
+    assert_eq!(
+        summary["commitments"]["readAt"],
+        json!(iso(now)),
+        "{summary}"
+    );
+    assert_ne!(read_commitments, commitments["kinds"]);
+
+    // An hour later they are not due.
+    w.read(connection, now + Duration::hours(1)).await?;
+    assert_eq!(w.fake.recommendation_requests().len(), 3);
+
+    // A day later the role may not read them: the account is told so, and its rows stay.
+    *w.fake.refuse_recommendations.lock() = true;
+    let later = now + Duration::hours(25);
+    let refused = w.read(connection, later).await?;
+    assert_eq!(refused.last_error, None, "{}", refused.summary);
+    let message = "The role may not read Cost Optimization Hub (cost-optimization-hub:ListRecommendations). Run the setup command again to allow it.";
+    assert!(
+        refused.summary["warnings"].to_string().contains(message),
+        "{}",
+        refused.summary
+    );
+    assert_eq!(refused.state["savingsReadAt"], json!(iso(later)));
+    let summary = w.savings_summary(account).await?;
+    assert_eq!(summary["state"], "not-allowed", "{summary}");
+    assert_eq!(summary["message"], message, "{summary}");
+    assert_eq!(summary["count"], json!(5), "{summary}");
+    // The commitments could not be read either: what was read before stays, said to be so.
+    assert_eq!(summary["commitments"]["state"], "not-allowed", "{summary}");
+    let refused_commitments = "The role may not read Savings Plans and Reserved Instances from Cost Explorer (ce:GetSavingsPlansCoverage, ce:GetSavingsPlansUtilization, ce:GetReservationCoverage, ce:GetReservationUtilization). Run the setup command again to allow it.";
+    assert_eq!(
+        summary["commitments"]["message"], refused_commitments,
+        "{summary}"
+    );
+    assert_eq!(
+        summary["commitments"]["kinds"], read_commitments,
+        "{summary}"
+    );
+    assert!(
+        refused.summary["warnings"]
+            .to_string()
+            .contains(refused_commitments),
+        "{}",
+        refused.summary
+    );
+    assert_eq!(w.recommendations(account).await?.len(), 5);
+    Ok(())
+}
+
+/// An Azure subscription's Advisor cost recommendations are kept, each with what it saves a
+/// month - its annual saving over twelve when Advisor says only that - and the subscription's
+/// summary counts them.
+#[tokio::test]
+async fn an_azure_subscriptions_advisor_recommendations_are_kept() -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let (_ch, clickhouse) = or_skip!(fresh_clickhouse().await?);
+    let w = world(pool, clickhouse).await?;
+    forget_pacers();
+    let now = Utc::now();
+    *w.fake.azure_recommendations.lock() = vec![
+        (
+            SUBSCRIPTION.to_string(),
+            json!({"id": format!("/subscriptions/{SUBSCRIPTION}/providers/Microsoft.Advisor/recommendations/a1"), "properties": {
+            "category": "Cost", "impact": "High", "impactedField": "Microsoft.Compute/virtualMachines", "impactedValue": "web-01",
+            "shortDescription": {"solution": "Right-size or shutdown underutilized virtual machines"},
+            "extendedProperties": {"annualSavingsAmount": "1200", "savingsCurrency": "EUR", "recommendationType": "SkuChange",
+                                   "currentSku": "Standard_D4s_v3", "targetSku": "Standard_D2s_v3", "regionId": "westeurope"},
+            "resourceMetadata": {"resourceId": VM}}}),
+        ),
+        (
+            SUBSCRIPTION.to_string(),
+            json!({"id": "a-security", "properties": {"category": "Security", "extendedProperties": {"savingsAmount": "5"}}}),
+        ),
+    ];
+    let connection = w
+        .connection(
+            "azure",
+            json!({
+                "tenantId": "6f2b5c3a-1d4e-4f8a-9b7c-2e1d0a9b8c7d",
+                "clientId": "2c1b0a9f-8e7d-4c6b-a5f4-e3d2c1b0a9f8",
+            }),
+            json!({"clientSecret": "app-secret"}),
+        )
+        .await?;
+    let first = w.read(connection, now).await?;
+    assert_eq!(first.last_error, None, "{}", first.summary);
+    assert_eq!(
+        first.state["savingsReadAt"],
+        json!(iso(now)),
+        "{}",
+        first.state
+    );
+    let (account, _) = w.account("azure", SUBSCRIPTION).await?;
+    let rows = w.recommendations(account).await?;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["kind"], "rightsize");
+    assert_eq!(rows[0]["monthlySavings"], json!(100.0));
+    assert_eq!(rows[0]["currency"], "EUR");
+    assert_eq!(rows[0]["source"], "Azure Advisor");
+    assert_eq!(
+        rows[0]["action"],
+        "Right-size or shutdown underutilized virtual machines"
+    );
+    let summary = w.savings_summary(account).await?;
+    assert_eq!(summary["count"], json!(1), "{summary}");
+    assert_eq!(summary["currency"], "EUR", "{summary}");
+    assert!(close(&summary["monthlySavings"], 100.0), "{summary}");
+    // Its commitments: two amortized-cost queries over the last 30 full days.
+    let asked = w.fake.commitment_queries(SUBSCRIPTION);
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    assert_eq!(asked[0]["type"], "AmortizedCost");
+    assert_eq!(
+        asked[0]["dataset"]["grouping"],
+        json!([{"type": "Dimension", "name": "PricingModel"}, {"type": "Dimension", "name": "ServiceName"}])
+    );
+    assert_eq!(
+        asked[1]["dataset"]["filter"]["dimensions"]["values"],
+        json!(["SavingsPlan", "Reservation"])
+    );
+    assert_eq!(summary["commitments"]["state"], "reading", "{summary}");
+    assert!(
+        first.state["azureCommitmentsReadAt"]
+            .get(SUBSCRIPTION.to_lowercase())
+            .is_some(),
+        "{}",
+        first.state
+    );
+    Ok(())
+}
+
+/// A Google Cloud project's Recommender is asked in the zones its machines are in and their
+/// Regions, and for its images; what it recommends is kept with its monthly saving.
+#[tokio::test]
+async fn a_google_cloud_projects_recommendations_are_asked_where_its_machines_are() -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let (_ch, clickhouse) = or_skip!(fresh_clickhouse().await?);
+    let w = world(pool, clickhouse).await?;
+    let now = Utc::now();
+    *w.fake.gcp_recommendations.lock() = vec![(
+        "google.compute.instance.MachineTypeRecommender".to_string(),
+        json!({"name": format!("projects/{GCP_PROJECT}/locations/us-central1-a/recommenders/r/recommendations/1"),
+               "recommenderSubtype": "CHANGE_MACHINE_TYPE", "priority": "P2",
+               "primaryImpact": {"category": "COST", "costProjection": {"cost": {"units": "-30", "currencyCode": "USD"}, "duration": "2592000s"}},
+               "content": {"overview": {"resourceName": format!("//compute.googleapis.com/projects/{GCP_PROJECT}/zones/us-central1-a/instances/web-1"),
+                                        "currentMachineType": {"name": "n1-standard-4"}, "recommendedMachineType": {"name": "e2-standard-2"}}}}),
+    )];
+    let connection = w
+        .connection(
+            "gcp",
+            json!({"projectIds": GCP_PROJECT, "billingExportTable": BILLING_EXPORT}),
+            json!({"serviceAccountJson": service_account_json()?}),
+        )
+        .await?;
+    w.add_resource(
+        "gcp",
+        &format!(
+            "//compute.googleapis.com/projects/{GCP_PROJECT}/zones/us-central1-a/instances/web-1"
+        ),
+        Some(connection),
+        GCP_PROJECT,
+    )
+    .await?;
+    let first = w.read(connection, now).await?;
+    assert_eq!(first.last_error, None, "{}", first.summary);
+    assert_eq!(
+        first.state["savingsReadAt"],
+        json!(iso(now)),
+        "{}",
+        first.state
+    );
+    let base = format!("/gcp-recommender/projects/{GCP_PROJECT}/locations");
+    assert_eq!(
+        w.fake.recommender_paths(),
+        vec![
+            format!("{base}/us-central1-a/recommenders/google.compute.instance.MachineTypeRecommender/recommendations"),
+            format!("{base}/us-central1-a/recommenders/google.compute.instance.IdleResourceRecommender/recommendations"),
+            format!("{base}/us-central1-a/recommenders/google.compute.disk.IdleResourceRecommender/recommendations"),
+            format!("{base}/us-central1/recommenders/google.compute.address.IdleResourceRecommender/recommendations"),
+            format!("{base}/global/recommenders/google.compute.image.IdleResourceRecommender/recommendations"),
+        ]
+    );
+    let (account, _) = w.account("gcp", GCP_PROJECT).await?;
+    let rows = w.recommendations(account).await?;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["action"], "Change machine type");
+    assert_eq!(rows[0]["kind"], "rightsize");
+    assert_eq!(rows[0]["monthlySavings"], json!(30.0));
+    assert_eq!(rows[0]["region"], "us-central1");
+    assert_eq!(rows[0]["resourceName"], "web-1");
+    assert_eq!(rows[0]["currentConfiguration"], "n1-standard-4");
     Ok(())
 }

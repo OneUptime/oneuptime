@@ -138,7 +138,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         answer: "Data Observability is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/data-observability/alerts/:id/explanation",
-            "POST /api/data-observability/watched-tables",
         ],
         issue: 14516,
     },
@@ -160,7 +159,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/data-security/audit-evidence/draft",
             "POST /api/data-security/audit-evidence/edit",
             "POST /api/data-security/compliance",
-            "POST /api/data-security/issue-groups",
             "POST /api/data-security/resource-compliance",
             "POST /api/data-security/resource-scope",
             "POST /api/data-store-finding/:id/drop-metric",
@@ -216,13 +214,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Loading evidence again for someone who may read only part of it is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/ai-investigation/evidence",
-        ],
-        issue: 14462,
-    },
-    NotPortedRoute {
         answer: "Opening a revert pull request for a deploy regression is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/ai-insight/deploy-regression-revert",
@@ -255,13 +246,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         answer: "Reading automatic response policies is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-automatic-response-policy/overview",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
-        answer: "Reading how far an erasure has got is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-user-erasure-request/progress",
         ],
         issue: 14511,
     },
@@ -324,14 +308,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        // The Enterprise Edition's Open in OneUptime: nobody is signed in.
-        answer: "Signing in from Vercel is not served by this OneUptime server yet.",
-        routes: &[
-            "GET /identity/vercel/sso",
-        ],
-        issue: 15042,
-    },
-    NotPortedRoute {
         answer: "Triaging a security case with OneUptime AI is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-case/:caseId/ai-triage/start",
@@ -358,25 +334,11 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
 /// or read that this server does not do, wholly or in part, sorted by table.
 pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
     NotPortedHook {
-        table: "AlertVideoCall",
-        when: &[When::Create],
-        gap: Gap::Partial,
-        issue: 14887,
-        missing: "Said in the alert's feed and channels that a video call started, with its Join button and who or which rule started it.",
-    },
-    NotPortedHook {
         table: "DataSecurityIssuePullRequest",
         when: &[When::Create],
         gap: Gap::Partial,
         issue: 14524,
         missing: "Started following a linked fix at once: took a telemetry leak's baseline, set a pull request merged already waiting for the deploy that ships it and checked it, and said on the issue's timeline that OneUptime follows it to production.",
-    },
-    NotPortedHook {
-        table: "IncidentVideoCall",
-        when: &[When::Create, When::Delete],
-        gap: Gap::Partial,
-        issue: 14887,
-        missing: "Said in the incident's feed and channels that a video call started, with its Join button and who or which rule started it, and took back what was posted of a deleted call.",
     },
     NotPortedHook {
         table: "SecurityBlock",
@@ -397,7 +359,7 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         when: &[When::Create],
         gap: Gap::Partial,
         issue: 14524,
-        missing: "Matched a pull request that was merged already when it was linked to the deploy that shipped it, and said on the case's timeline that OneUptime follows it to its deploy and then checks the attack is turned away.",
+        missing: "Said on the case's timeline that OneUptime then checks the attack is turned away; a case's steps are not checked on this server yet.",
     },
 ];
 
