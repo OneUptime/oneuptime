@@ -40,8 +40,9 @@ const RESOURCE_GRAPH_MAX_PAGES: usize = 20;
 const SUBSCRIPTIONS_API_VERSION: &str = "2022-12-01";
 /// Pages of the subscriptions' listing at most.
 const SUBSCRIPTIONS_MAX_PAGES: usize = 50;
-/// The most pages of a subscription's Activity Log one read reads (`MAX_LIST_PAGES`).
-const ACTIVITY_LOG_MAX_PAGES: usize = 50;
+/// The most pages of a listing one read reads: a subscription's Activity Log, its Advisor
+/// recommendations (`MAX_LIST_PAGES`).
+const LIST_MAX_PAGES: usize = 50;
 /// The most subscriptions read (`AZURE_MAX_SUBSCRIPTIONS`).
 const MAX_SUBSCRIPTIONS: usize = 50;
 const PROVIDER_TITLE: &str = "Azure";
@@ -1179,7 +1180,7 @@ pub fn keep_resources_without_metrics(
 // ---------------------------------------------------------------------------------------------
 
 /// What an Azure listing is read with.
-pub(super) struct Arm<'a> {
+pub(crate) struct Arm<'a> {
     clouds: &'a Clouds,
     management: String,
     token: String,
@@ -1206,7 +1207,7 @@ pub fn is_budget_spent(error: &CloudError) -> bool {
 
 impl<'a> Arm<'a> {
     /// Signed in to Resource Manager with the connection's app.
-    pub(super) async fn signed_in(
+    pub(crate) async fn signed_in(
         clouds: &'a Clouds,
         settings: &ConnectionSettings,
         budget: &'a ReadBudget,
@@ -1224,7 +1225,7 @@ impl<'a> Arm<'a> {
 
     /// The subscriptions a read reads (`getSubscriptions`): the ones the connection names, or
     /// every one the app may read that is not disabled or deleted.
-    pub(super) async fn subscriptions(
+    pub(crate) async fn subscriptions(
         &self,
         settings: &ConnectionSettings,
     ) -> Result<Vec<String>, CloudError> {
@@ -1270,21 +1271,58 @@ impl<'a> Arm<'a> {
             encode(&filter),
             encode(super::azure_changes::ACTIVITY_LOG_FIELDS),
         );
-        let management_host = reqwest::Url::parse(&first)
-            .ok()
-            .and_then(|url| url.host_str().map(str::to_string));
+        self.list_all(&first, "activity log request").await
+    }
+
+    /// The management host's address (`getManagementBaseUrl`).
+    pub(crate) fn management(&self) -> &str {
+        &self.management
+    }
+
+    /// What Cost Management is asked with on this sign-in, paced by the tenant's quotas
+    /// (`AzureCostReader`).
+    pub(crate) fn cost_management(
+        &self,
+        settings: &ConnectionSettings,
+    ) -> crate::cloud_costs::azure_pacing::Management {
+        let us_government = settings.config_text("cloud") == "usgov";
+        crate::cloud_costs::azure_pacing::Management {
+            base: self.management.clone(),
+            token: self.token.clone(),
+            secret: self.secret.clone(),
+            tenant_key: format!(
+                "{}|{}",
+                if us_government { "usgov" } else { "public" },
+                settings.config_text("tenantId").trim().to_lowercase()
+            ),
+        }
+    }
+
+    /// Every page of a listing on the management host, to its last or fifty (`listAll`,
+    /// `listPagedWithEnd`): the items, and whether every page was read. A `nextLink` to another
+    /// host is not followed with the token.
+    pub(crate) async fn list_all(
+        &self,
+        first: &str,
+        step: &str,
+    ) -> Result<(Vec<Value>, bool), CloudError> {
+        let host_of = |url: &str| {
+            reqwest::Url::parse(url).ok().and_then(|url| {
+                url.host_str()
+                    .map(|host| (host.to_string(), url.port_or_known_default()))
+            })
+        };
+        let management_host = host_of(&self.management);
         let mut items = Vec::new();
-        let mut url = first;
-        for _ in 0..ACTIVITY_LOG_MAX_PAGES {
-            let answer = self.send(&url, None, "activity log request").await?;
+        let mut url = first.to_string();
+        for _ in 0..LIST_MAX_PAGES {
+            let answer = self.send(&url, None, step).await?;
             items.extend(as_list(answer.get("value")).iter().cloned());
             let next = as_trimmed(answer.get("nextLink"));
             if next.is_empty() || next == url {
                 return Ok((items, true));
             }
-            let next_host = reqwest::Url::parse(&next)
-                .ok()
-                .and_then(|next| next.host_str().map(str::to_string));
+            let next_host = host_of(&next);
             if next_host.is_none() || next_host != management_host {
                 return Ok((items, true));
             }
