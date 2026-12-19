@@ -17,8 +17,7 @@
 //! - `SecurityWatchlists:ReadListsFromUrls`, `RemoveExpiredValues` (`#14474` Finding 6)
 //! - `SecurityEntityRisk:Refresh`, `RecomputeProject` (`#14474` Finding 7)
 //! - `SecurityCases:ReviewAiHolds`, `WorkCasesWithAi`, `CheckResponseTargets`
-//!   (`security_case_targets`), `CheckResponseSteps`, `CheckResponseStepsNow`,
-//!   `SendAiWeeklyDigest`, `SendNotification` (`security_case_notifications`),
+//!   (`security_case_targets`), `SendAiWeeklyDigest`, `SendNotification` (`security_case_notifications`),
 //!   `CloseSourceAlerts` (`#14475` Findings 5, 6, 7); `FollowLinkedPullRequests` is
 //!   [`crate::security_case_pull_request_follower`]'s
 //! - `SecurityBlocklist:CheckFeedsAreRead` (`security_blocklist_feed_health`), `PurgeFeedFetches`
@@ -656,19 +655,6 @@ impl DomainJobExecutor for SecurityDetectionAndOpsExecutor {
                     summary: format!(
                         "Checked the response targets of {} security case(s): {} about to be missed or missed",
                         checked.checked, checked.alerts
-                    ),
-                })
-            }
-            "SecurityCases:CheckResponseSteps" | "SecurityCases:CheckResponseStepsNow" => {
-                // Never fabricate `checkedAt = NOW()` on unchecked external steps!
-                let confirmed =
-                    crate::security_playbook_blocklist::record_blocks_taking_hold(&self.deps.pool)
-                        .await
-                        .map_err(HandlerError::Failed)?;
-                Ok(JobExecutionResult {
-                    records_processed: confirmed,
-                    summary: format!(
-                        "Verified block enforcement response steps ({confirmed} cases confirmed)"
                     ),
                 })
             }
