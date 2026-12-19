@@ -647,11 +647,12 @@ async fn a_phone_subscriber_is_texted_in_its_page_s_language_or_the_page_s_own_t
         r#"INSERT INTO "StatusPageSubscriberNotificationTemplate"
                ("_id", "version", "projectId", "templateName", "eventType", "notificationMethod",
                 "templateBody", "createdAt", "updatedAt")
-           VALUES ($1, 1, $2, 'Manage link', 'Subscriber Manage Subscription', 'SMS',
-                   'Manage {{statusPageName}} \u{2192} {{manageSubscriptionUrl}}', NOW(), NOW())"#,
+           VALUES ($1, 1, $2, 'Manage link', 'Subscriber Manage Subscription', 'SMS', $3,
+                   NOW(), NOW())"#,
     )
     .bind(template_id)
     .bind(seeded.project_id)
+    .bind("Manage {{statusPageName}} \u{2192} {{manageSubscriptionUrl}}")
     .execute(&pool)
     .await?;
     sqlx::query(
