@@ -21,6 +21,7 @@ use super::data_drift::{DataDriftDetector, DATA_DRIFT_LOOK};
 use super::deploys::DeployRegressionDetector;
 use super::error_logs::ErrorLogSpikeDetector;
 use super::exceptions::{ExceptionSpikeDetector, NewExceptionDetector};
+use super::feature_flags::FeatureFlagRegressionDetector;
 use super::lane_look::{LookKindDetector, SharedLook};
 use super::latency::TraceLatencyRegressionDetector;
 use super::llm_bad_answers::LlmBadAnswerSpikeDetector;
@@ -156,6 +157,7 @@ impl ScannedProject {
             if is_due(DATA_DRIFT_LOOK) {
                 detectors.push(Box::new(DataDriftDetector));
             }
+            detectors.push(Box::new(FeatureFlagRegressionDetector));
         }
         if self.enable_profile_insights && is_due(PROFILE_LANE_LOOK) {
             detectors.push(Box::new(ProfileHotspotDetector));

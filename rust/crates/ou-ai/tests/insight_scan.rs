@@ -3111,3 +3111,176 @@ async fn ai_insights_files_ai_calls_that_got_dearer_naming_the_deploy() -> TestR
     }
     Ok(())
 }
+
+/// AI Insights' feature flag regressions read the spans of the last hour that carry an
+/// OpenTelemetry `feature_flag.*` evaluation in ClickHouse, compare each flag's variants of each
+/// service, and file the variant that fails, slows and throws against the flag's control - and
+/// nothing for a flag whose variants fare alike (#14466 finding 6).
+#[tokio::test]
+async fn ai_insights_files_the_feature_flag_variant_that_regressed_a_service() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, clickhouse) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    let project_id = seed_project(&pool, true, false).await?;
+    let checkout = seed_service(&pool, project_id, "checkout-api").await?;
+    let now = Utc::now();
+    let mut spans = Vec::new();
+    let flagged = |flag: &str, variant: &str| {
+        json!({
+            "feature_flag.key": flag,
+            "feature_flag.variant": variant,
+            "feature_flag.provider.name": "launchdarkly",
+        })
+    };
+    let mut first_failure: Option<String> = None;
+    for index in 0..200_i64 {
+        // checkout-v2's control: 2 of 200 requests fail, 150 ms.
+        let trace_id = format!("{:032x}", 10_000 + index);
+        spans.push(span_row(SpanSeed {
+            project_id,
+            service_id: checkout,
+            trace_id: &trace_id,
+            span_id: format!("off-{index}"),
+            parent_span_id: None,
+            name: "POST /checkout",
+            kind: "SPAN_KIND_SERVER",
+            start: now - Duration::minutes(50) + Duration::seconds(index * 12),
+            duration_ms: 150,
+            status_code: if index % 100 == 0 { 2 } else { 1 },
+            status_message: "",
+            events: json!([]),
+            attributes: flagged("checkout-v2", "false"),
+        }));
+        // Its new variant: 40 fail, 30 throw, 900 ms.
+        let failed = index < 40;
+        let trace_id = format!("{:032x}", 20_000 + index);
+        if failed && first_failure.is_none() {
+            first_failure = Some(trace_id.clone());
+        }
+        spans.push(span_row(SpanSeed {
+            project_id,
+            service_id: checkout,
+            trace_id: &trace_id,
+            span_id: format!("on-{index}"),
+            parent_span_id: None,
+            name: "POST /checkout",
+            kind: "SPAN_KIND_SERVER",
+            start: now - Duration::minutes(50) + Duration::seconds(index * 12),
+            duration_ms: 900,
+            status_code: if failed { 2 } else { 1 },
+            status_message: "",
+            events: if index < 30 {
+                json!([{
+                    "name": "exception",
+                    "time": ch_time(now),
+                    "timeUnixNano": 0,
+                    "attributes": { "exception.type": "TypeError", "exception.message": "cart is undefined" },
+                }])
+            } else {
+                json!([])
+            },
+            attributes: flagged("checkout-v2", "true"),
+        }));
+        // dark-mode: both variants fare alike.
+        for (offset, variant) in [(30_000, "on"), (40_000, "off")] {
+            let trace_id = format!("{:032x}", offset + index);
+            spans.push(span_row(SpanSeed {
+                project_id,
+                service_id: checkout,
+                trace_id: &trace_id,
+                span_id: format!("dark-{variant}-{index}"),
+                parent_span_id: None,
+                name: "GET /",
+                kind: "SPAN_KIND_SERVER",
+                start: now - Duration::minutes(45) + Duration::seconds(index * 10),
+                duration_ms: 80,
+                status_code: 1,
+                status_message: "",
+                events: json!([]),
+                attributes: flagged("dark-mode", variant),
+            }));
+        }
+    }
+    clickhouse
+        .insert_json_each_row_bytes("SpanItemV3", ndjson(&spans).as_bytes())
+        .await?;
+
+    let scanner = InsightScanner::new(
+        pool.clone(),
+        Some(clickhouse.clone()),
+        products(&pool, ""),
+        None,
+    );
+    let summary = scanner.scan_all_projects(&never_out_of_time).await;
+    let rows = insights(&pool, project_id).await?;
+    let filed: Vec<String> = rows
+        .iter()
+        .filter_map(|row| row.try_get::<String, _>("fingerprint").ok())
+        .collect();
+    assert_eq!(summary.created, 1, "{summary:?} {filed:?}");
+    let regression = rows.first().ok_or("no feature flag regression filed")?;
+    assert_eq!(
+        regression.try_get::<String, _>("insightType")?,
+        "FeatureFlagRegression"
+    );
+    assert_eq!(
+        regression.try_get::<String, _>("fingerprint")?,
+        format!("feature-flag-regression:{checkout}:checkout-v2:true")
+    );
+    assert_eq!(
+        regression.try_get::<String, _>("title")?,
+        "Feature flag \"checkout-v2\" (true) regressed checkout-api"
+    );
+    assert_eq!(regression.try_get::<String, _>("severity")?, "High");
+    assert_eq!(regression.try_get::<String, _>("status")?, "ActionRequired");
+    assert_eq!(
+        regression.try_get::<Option<Uuid>, _>("telemetryServiceId")?,
+        Some(checkout)
+    );
+    let evidence: Value = regression.try_get("evidence")?;
+    let flag = &evidence["featureFlagRegression"];
+    assert_eq!(flag["serviceId"], json!(checkout.to_string()));
+    assert_eq!(flag["flagKey"], "checkout-v2");
+    assert_eq!(flag["providerName"], "launchdarkly");
+    assert_eq!(flag["suspectVariant"], "true");
+    assert_eq!(flag["baselineVariant"], "false");
+    assert_eq!(
+        flag["signals"],
+        json!(["error_rate", "p99_latency", "exception_rate"])
+    );
+    assert_eq!(
+        flag["reasons"],
+        json!([
+            "span error rate 1% -> 20% (+19 pp, 20x, 40/200 spans)",
+            "p99 latency 150\u{a0}ms -> 900\u{a0}ms (+750\u{a0}ms, 6x)",
+            "exception rate 0% -> 15% (+15 pp, 30 exceptions)",
+        ])
+    );
+    assert_eq!(
+        flag["suspect"],
+        json!({
+            "variant": "true",
+            "spanCount": 200,
+            "errorSpanCount": 40,
+            "errorRatePercent": 20,
+            "p99LatencyMs": 900,
+            "exceptionCount": 30,
+            "exceptionRatePercent": 15,
+        })
+    );
+    assert_eq!(flag["baseline"]["errorRatePercent"], 1);
+    assert_eq!(flag["variantCount"], 2);
+    // The suspect's failed request read last stands for it: its earliest.
+    assert_eq!(flag["sampleTraceId"], json!(first_failure));
+    let detail: String = regression.try_get("detailMarkdown")?;
+    assert!(
+        detail.starts_with(
+            "**Feature flag `checkout-v2` degraded checkout-api for variant `true`**\n\n- Flag: `checkout-v2`\n- Suspect variant: `true` vs baseline `false`\n- Provider: `launchdarkly`\n- Window: "
+        ),
+        "{detail}"
+    );
+    assert!(
+        detail.contains("| Spans | 200 | 200 |\n| Span error rate | 1% | 20% |\n| p99 latency | 150\u{a0}ms | 900\u{a0}ms |\n| Exceptions | 0 (0%) | 30 (15%) |"),
+        "{detail}"
+    );
+    Ok(())
+}

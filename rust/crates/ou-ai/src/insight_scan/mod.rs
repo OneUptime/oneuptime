@@ -27,6 +27,7 @@ pub mod deploys;
 pub mod error_logs;
 pub mod exception_text;
 pub mod exceptions;
+pub mod feature_flags;
 pub mod lane_look;
 pub mod latency;
 pub mod llm_bad_answers;
@@ -91,6 +92,8 @@ pub const LLM_BAD_ANSWER_SPIKE: &str = "LlmBadAnswerSpike";
 pub const LLM_TOOL_LOOP: &str = "LlmToolLoop";
 /// `AIInsightType.LlmCostRegression`.
 pub const LLM_COST_REGRESSION: &str = "LlmCostRegression";
+/// `AIInsightType.FeatureFlagRegression`.
+pub const FEATURE_FLAG_REGRESSION: &str = "FeatureFlagRegression";
 /// `AIInsightType.MetricDrift`.
 pub const METRIC_DRIFT: &str = "MetricDrift";
 /// `AIInsightType.DataDrift`.
@@ -105,7 +108,7 @@ pub const METRIC_MISSING_METRICS: &str = "MetricMissingMetrics";
 pub const METRIC_MISSING_REQUEST_METRICS: &str = "MetricMissingRequestMetrics";
 
 /// The insight types whose detectors run on this server.
-pub const PORTED_INSIGHT_TYPES: [&str; 22] = [
+pub const PORTED_INSIGHT_TYPES: [&str; 23] = [
     NEW_EXCEPTION,
     EXCEPTION_SPIKE,
     TRACE_LATENCY_REGRESSION,
@@ -116,6 +119,7 @@ pub const PORTED_INSIGHT_TYPES: [&str; 22] = [
     LLM_COST_REGRESSION,
     METRIC_DRIFT,
     DATA_DRIFT,
+    FEATURE_FLAG_REGRESSION,
     EXCEPTION_MISSING_STACK_TRACE,
     PROFILE_HOTSPOT,
     TRACE_FAILING_OPERATION,
@@ -133,11 +137,10 @@ pub const PORTED_INSIGHT_TYPES: [&str; 22] = [
 /// Node's detectors that do not run on this server, by the insight type each files: AI
 /// Insights' own (`Detectors/Index.ts` `getAllDetectors`) and the telemetry lanes'
 /// (`getTelemetryAiDetectors`).
-pub const NOT_PORTED_INSIGHT_TYPES: [&str; 4] = [
+pub const NOT_PORTED_INSIGHT_TYPES: [&str; 3] = [
     "RumFrustrationSpike",
     "RumWebVitalsRegression",
     "ProductFunnelDrop",
-    "FeatureFlagRegression",
 ];
 
 /// `AIInsightSeverity.High`.
