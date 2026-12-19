@@ -309,16 +309,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Handed due cases to the AI agent; nothing here does.",
     ),
     partial(
-        "SecurityEntityRisk:RecomputeProject",
-        14511,
-        "Only does what SecurityEntityRisk:Refresh does, for the project whose list of what matters changed.",
-    ),
-    partial(
-        "SecurityEntityRisk:Refresh",
-        14511,
-        "Decays risk scores only; Node also kept the risk history, forgot entities quiet for 30 days and matched criticality by rule.",
-    ),
-    partial(
         "SecurityEvents:EraseUsers",
         14511,
         "Blanks a user in the security events only; Node also rewrote the vault token and the user's alerts, incidents, fingerprints and threat-intel stamps.",
@@ -352,11 +342,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "SecurityPlaybooks:RunPlaybook",
         14511,
         "Takes the steps that change the case (assign, priority, status, note, labels, tasks), check threat intel, look up entity activity, page on-call and declare an incident (the alert or incident not yet linked to the hosts, clusters and services the case names), post a status page announcement, email people, post to Slack or Microsoft Teams, send a webhook, run a workflow, and Stop, with approvals, conditions and continue-on-failure, but not OneUptime AI's hold of a page, and fails every other step saying it does not take it yet: containment and its undo in Okta, CrowdStrike, Defender, NeuVector, Entra ID, Google Workspace and cloud data stores, address blocks, data store owners, runbooks, evidence and Fix with AI.",
-    ),
-    partial(
-        "ThreatIntel:MatchThreatIntelIndicators",
-        14511,
-        "Creates cases and detections only, ignoring the feed's flags; Node also created alerts, incidents, findings and risk as each feed asked.",
     ),
     partial(
         "ThreatIntel:PollThreatIntelFeeds",

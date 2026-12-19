@@ -792,13 +792,25 @@ impl ProbeApiClient {
         Ok(resp.json)
     }
 
-    /// Reports a finished/failed packet capture (`POST /probe/packet-capture/response/ingest`).
+    /// Reports a finished or failed packet capture (`POST /probe/packet-capture/response/ingest`),
+    /// given `timeout` to answer: a capture file is far larger than any other probe request.
     pub async fn ingest_packet_capture_result(
         &self,
         report: Value,
+        timeout: Duration,
     ) -> Result<(), ProbeClientError> {
+        let payload = AuthenticatedPayload {
+            auth: self.auth_body()?,
+            payload: report,
+        };
+        let json_bytes = serde_json::to_vec(&payload).map_err(json_error)?;
         let _ = self
-            .post_authenticated_json("/probe/packet-capture/response/ingest", report, true)
+            .post_json(
+                "/probe/packet-capture/response/ingest",
+                json_bytes,
+                true,
+                Some(timeout),
+            )
             .await?;
         Ok(())
     }
@@ -1042,15 +1054,17 @@ impl ProbeApiClient {
         allow_gzip: bool,
     ) -> Result<ControlPlaneResponse, ProbeClientError> {
         let json_bytes = serde_json::to_vec(body).map_err(json_error)?;
-        self.post_json(route, json_bytes, allow_gzip).await
+        self.post_json(route, json_bytes, allow_gzip, None).await
     }
 
-    /// The non-generic body of [`Self::post_raw`], once the payload is JSON bytes.
+    /// The non-generic body of [`Self::post_raw`], once the payload is JSON bytes: answered
+    /// within `timeout` when one is given, else within `PROBE_API_REQUEST_TIMEOUT_IN_MS`.
     async fn post_json(
         &self,
         route: &str,
         json_bytes: Vec<u8>,
         allow_gzip: bool,
+        timeout: Option<Duration>,
     ) -> Result<ControlPlaneResponse, ProbeClientError> {
         let url = format!("{}{}", self.ingest_base_url, route);
 
@@ -1062,7 +1076,7 @@ impl ProbeApiClient {
         .flatten();
 
         if let Some(compressed) = compressed {
-            match self.send_bytes(&url, compressed, true).await {
+            match self.send_bytes(&url, compressed, true, timeout).await {
                 Ok(resp) => return Ok(resp),
                 Err(ProbeClientError::HttpStatus { status, .. })
                     if status == StatusCode::BAD_REQUEST
@@ -1073,13 +1087,13 @@ impl ProbeApiClient {
                         guard.gzip_refused_until = Some(Instant::now() + self.gzip_refused_for);
                     }
                     tracing::warn!(%status, route, "{GZIP_REFUSED_WARNING}");
-                    return self.send_bytes(&url, json_bytes, false).await;
+                    return self.send_bytes(&url, json_bytes, false, timeout).await;
                 }
                 Err(err) => return Err(err),
             }
         }
 
-        self.send_bytes(&url, json_bytes, false).await
+        self.send_bytes(&url, json_bytes, false, timeout).await
     }
 
     async fn send_bytes(
@@ -1087,6 +1101,7 @@ impl ProbeApiClient {
         url: &str,
         payload: Vec<u8>,
         is_gzip: bool,
+        timeout: Option<Duration>,
     ) -> Result<ControlPlaneResponse, ProbeClientError> {
         let mut headers = HeaderMap::new();
         headers.insert(
@@ -1112,14 +1127,11 @@ impl ProbeApiClient {
 
         let started_wall = Utc::now();
         let started = Instant::now();
-        let resp = match self
-            .http
-            .post(url)
-            .headers(headers)
-            .body(payload)
-            .send()
-            .await
-        {
+        let mut request = self.http.post(url).headers(headers).body(payload);
+        if let Some(timeout) = timeout {
+            request = request.timeout(timeout);
+        }
+        let resp = match request.send().await {
             Ok(resp) => resp,
             Err(e) => {
                 let scrubbed = scrub_secret(&error_chain(&e), &self.probe_key);

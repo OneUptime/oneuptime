@@ -4,8 +4,11 @@
 use std::sync::Arc;
 
 use chrono::{DateTime, Duration, Utc};
+use ou_ai::adaptive_autonomy::detectors::{DetectorTuning, Tuned, TuningAction};
+use ou_ai::adaptive_autonomy::kept::Kept;
 use ou_ai::code_task::telemetry::{LogLine, LogSearch, TelemetryReads, TraceSpan};
 use ou_ai::insight_scan::InsightScanner;
+use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{DbError, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
 use serde_json::{json, Value};
@@ -3818,5 +3821,98 @@ async fn ai_insights_files_the_feature_flag_variant_that_regressed_a_service() -
         detail.contains("| Spans | 200 | 200 |\n| Span error rate | 1% | 20% |\n| p99 latency | 150\u{a0}ms | 900\u{a0}ms |\n| Exceptions | 0 (0%) | 30 (15%) |"),
         "{detail}"
     );
+    Ok(())
+}
+
+/// People's verdicts on what a detector filed tune it (`AI:EvaluateAdaptiveAutonomy` keeps each
+/// detector's tuning in the shared cache): the scan runs no detector they silenced and files no
+/// finding they silenced, as Node's scan read `getAllDetectorTunings` (#14466 finding 6).
+#[tokio::test]
+async fn the_scan_runs_each_detector_as_peoples_verdicts_tuned_it() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = seed_project(&pool, true, false).await?;
+    let service_id = seed_service(&pool, project_id, "checkout").await?;
+    let now = Utc::now();
+    seed_exception(
+        &pool,
+        ExceptionSeed {
+            project_id,
+            entity_id: service_id,
+            message: "order 9876543 not found",
+            fingerprint: "fp-tuned",
+            count: 5,
+            first_seen_at: now - Duration::hours(2),
+            error_class: "code-fault",
+            merged_into: None,
+        },
+    )
+    .await?;
+    let cache = Arc::new(LocalCacheBackend::new(1_000));
+    let kept = Kept(cache.as_ref());
+    let tuned = |is_silenced: bool, silenced_findings: Vec<String>| Tuned {
+        tuning: DetectorTuning {
+            bar: 1.5,
+            is_silenced,
+            silenced_findings,
+            dismissed_share: Some(0.9),
+            verdicts: 30,
+            evaluated_at: Some(now),
+            last_verdict_at: Some(now),
+            raised_at: Some(now),
+        },
+        action: TuningAction::Silenced,
+        has_changed: true,
+    };
+    let scanner = InsightScanner::new(
+        pool.clone(),
+        None,
+        products(&pool, ""),
+        Some(Arc::clone(&cache) as Arc<dyn CacheBackend>),
+    );
+
+    // People dismissed nearly all it filed: the detector does not run.
+    kept.keep_detector_tuning(project_id, "NewException", &tuned(true, Vec::new()))
+        .await;
+    let silenced = scanner.scan_all_projects(&never_out_of_time).await;
+    assert_eq!(silenced.created, 0, "{silenced:?}");
+    assert!(insights(&pool, project_id).await?.is_empty());
+
+    // Nobody judged it: it files the new exception.
+    kept.keep_detector_tuning(
+        project_id,
+        "NewException",
+        &Tuned {
+            tuning: DetectorTuning {
+                bar: 1.0,
+                ..DetectorTuning::default()
+            },
+            action: TuningAction::Baseline,
+            has_changed: true,
+        },
+    )
+    .await;
+    let filed = scanner.scan_all_projects(&never_out_of_time).await;
+    assert_eq!(filed.created, 1, "{filed:?}");
+    let rows = insights(&pool, project_id).await?;
+    let fingerprint: String = rows
+        .first()
+        .ok_or("nothing filed")?
+        .try_get("fingerprint")?;
+
+    // People dismissed that finding again and again: it is not filed again, though the
+    // detector runs.
+    sqlx::query(r#"DELETE FROM "AIInsight" WHERE "projectId" = $1"#)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+    kept.keep_detector_tuning(
+        project_id,
+        "NewException",
+        &tuned(false, vec![fingerprint.clone()]),
+    )
+    .await;
+    let quiet = scanner.scan_all_projects(&never_out_of_time).await;
+    assert_eq!(quiet.created, 0, "{quiet:?}");
+    assert!(insights(&pool, project_id).await?.is_empty());
     Ok(())
 }

@@ -369,15 +369,15 @@ curl https://oneuptime.com/mcp/health
 curl https://oneuptime.com/mcp/tools
 ```
 
-## Tools not available yet
+## まだ提供されていないツール
 
-This server does not offer the following tools of OneUptime's MCP server yet. They are not listed, and a client that calls one by name is told that nothing was done and which issue tracks what the tool waits on.
+このサーバーは、OneUptime の MCP サーバーの次のツールをまだ提供していません。これらは一覧に表示されず、名前で呼び出したクライアントには、何も行われなかったことと、そのツールが待っているものをどの issue で追跡しているかが伝えられます。
 
-- **Setting things up**: `apply_setup_health_fix`, `set_up_paging`, `add_to_on_call_policy`, `invite_people`, `set_how_to_reach_me`, `add_monitors_to_status_page`, `who_is_told`, whose Ask AI setup actions are not ported yet ([issue 15674](https://github.com/OneUptime/oneuptime/issues/15674))
-- **Data Security**: `query_data_security_proposals`, `draft_data_security_rule`, `scrub_data_security_finding`, `judge_data_security_finding`, `change_data_security_issue`, `set_data_store_owners`, `save_data_security_rule`, `respond_on_data_store`, `fix_data_security_issue_with_ai`, `decide_data_security_proposal`, whose Ask AI Data Security actions are not ported yet ([issue 14516](https://github.com/OneUptime/oneuptime/issues/14516))
-- **AI and automation**: `watch_pull_request_in_production`, `get_pull_request_production_verdict`, which wait for an outside pull request's production watch ([issue 14464](https://github.com/OneUptime/oneuptime/issues/14464))
+- **設定**: `apply_setup_health_fix`、`set_up_paging`、`add_to_on_call_policy`、`invite_people`、`set_how_to_reach_me`、`add_monitors_to_status_page`、`who_is_told`。AI に質問の設定アクションがまだ移植されていません ([issue 15674](https://github.com/OneUptime/oneuptime/issues/15674))
+- **データセキュリティ**: `query_data_security_proposals`、`draft_data_security_rule`、`scrub_data_security_finding`、`judge_data_security_finding`、`change_data_security_issue`、`set_data_store_owners`、`save_data_security_rule`、`respond_on_data_store`、`fix_data_security_issue_with_ai`、`decide_data_security_proposal`。AI に質問のデータセキュリティ操作がまだ移植されていません ([issue 14516](https://github.com/OneUptime/oneuptime/issues/14516))
+- **AI と自動化**: `watch_pull_request_in_production`、`get_pull_request_production_verdict`。外部のプルリクエストを本番で見守る機能を待っています ([issue 14464](https://github.com/OneUptime/oneuptime/issues/14464))
 
-Every other tool this page names works.
+このページで触れているほかのツールはすべて動作します。
 
 ## インシデント対応のためのツール
 
@@ -402,9 +402,9 @@ Every other tool this page names works.
 
 **`oneuptime_move_in_list`** ツールは、ダッシュボードでドラッグするのと同じように、インシデントの重大度、インシデントの状態、モニターのステータスなど、順序のあるリストの行を別の行の位置へ移動します。間にある行は 1 つずつずれ、番号が変わった行をそれぞれ返します。`resource`（`Incident Severity` など）、行の `id`、そして位置を取る相手の行の ID である `placeOfId` を渡します。行の番号をその `update_` ツールで書き込むと、その行だけが置かれ、すでにその番号を持つ行の隣に並びます。
 
-## Tools for investigating
+## 調査のためのツール
 
-These tools find out what happened in your project, from its telemetry, its infrastructure, its incidents and alerts, its monitors and SLOs, and the people who were paged. They change nothing, so a read-only connection can use them too:
+これらのツールは、プロジェクトのテレメトリ、インフラ、インシデントとアラート、モニターと SLO、呼び出された人から、プロジェクトで何が起きたかを調べます。何も変更しないため、読み取り専用の接続でも使えます:
 
 - **`lookup_context`**: the project's services, its metric names and the attributes its telemetry carries, so the other tools are called with exact names
 - **`search_logs`** / **`log_histogram`**: the log lines that match, and how many there are of each severity over time

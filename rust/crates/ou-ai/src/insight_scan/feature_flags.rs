@@ -393,7 +393,7 @@ impl InsightDetector for FeatureFlagRegressionDetector {
             "FeatureFlagCohortAnalyzer",
         )
         .await;
-        let compared = read.compare(&names);
+        let compared = read.compare(&names, ctx.sensitivity_multiplier);
         Ok(feature_flag_candidates(
             &compared.comparisons,
             window_start,
@@ -418,6 +418,7 @@ mod tests {
         baseline_p99: f64,
         suspect_p99: f64,
         suspect_exceptions: u64,
+        sensitivity_multiplier: f64,
     }
 
     impl Default for Cohorts {
@@ -432,6 +433,7 @@ mod tests {
                 // 6x.
                 suspect_p99: 900.0,
                 suspect_exceptions: 30,
+                sensitivity_multiplier: 1.0,
             }
         }
     }
@@ -442,6 +444,7 @@ mod tests {
             provider_name: Some("launchdarkly".to_string()),
             service_id: Some(SERVICE_ID.to_string()),
             service_name: Some("checkout-api".to_string()),
+            sensitivity_multiplier: cohorts.sensitivity_multiplier,
             variants: vec![
                 VariantMetrics {
                     variant: "false".to_string(),
@@ -567,6 +570,26 @@ mod tests {
     }
 
     #[test]
+    fn a_detector_held_to_a_higher_bar_files_only_a_bigger_regression() {
+        // 1% -> 4% of spans failing is 4x: a regression at the baseline bar of 2x, not at two and
+        // a half times that bar.
+        let moderate = |sensitivity_multiplier: f64| {
+            regressed(Cohorts {
+                baseline_errors: 5,
+                suspect_errors: 20,
+                suspect_p99: 160.0,
+                suspect_exceptions: 0,
+                sensitivity_multiplier,
+                ..Cohorts::default()
+            })
+        };
+        assert_eq!(moderate(1.0).verdict, Verdict::Regression);
+        assert_eq!(moderate(2.5).verdict, Verdict::Healthy);
+        // A bar that is no number is the baseline's.
+        assert_eq!(moderate(f64::NAN).verdict, Verdict::Regression);
+    }
+
+    #[test]
     fn each_service_flag_and_variant_is_one_insight_the_most_severe_first() {
         let alpha = regressed(Cohorts {
             flag_key: "flag-alpha".to_string(),
@@ -659,6 +682,7 @@ mod tests {
             provider_name: None,
             service_id: None,
             service_name: None,
+            sensitivity_multiplier: 1.0,
             variants: vec![
                 VariantMetrics {
                     variant: "control".to_string(),

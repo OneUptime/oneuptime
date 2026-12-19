@@ -2539,6 +2539,43 @@ async fn packet_capture_capability(
     .await)
 }
 
+/// The running captures a probe named (`readRunningIds`): text that is not blank, at most
+/// [`MAX_RUNNING_PACKET_CAPTURE_IDS`] of them.
+fn read_running_packet_capture_ids(value: Option<&Value>) -> Vec<String> {
+    value
+        .and_then(Value::as_array)
+        .map(|ids| {
+            ids.iter()
+                .filter_map(Value::as_str)
+                .filter(|id| !id.trim().is_empty())
+                .take(MAX_RUNNING_PACKET_CAPTURE_IDS)
+                .map(ToString::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// How many captures one list request may hand out (`resolveClaimLimit`): the slots the probe
+/// says it has free, never more than a probe runs at once. A missing or nonsensical value
+/// means none - a probe that cannot say it has room is not handed work.
+fn resolve_packet_capture_claim_limit(requested: Option<&Value>) -> i64 {
+    match requested.and_then(Value::as_f64) {
+        Some(limit) if limit.is_finite() => {
+            (limit.floor() as i64).clamp(0, PACKET_CAPTURE_PROBE_CONCURRENCY)
+        }
+        _ => 0,
+    }
+}
+
+/// `POST /probe/packet-capture/list` (Node's `ProbeIngest/PacketCapture.ts`): hears from the
+/// captures the probe is running and says which to stop, then hands out new ones.
+///
+/// The running captures are heard from before the probe scheduling limit, never held to it
+/// (issue #8051): it is a report of work in hand, at most two captures a probe, and a busy
+/// answer must neither lose it nor keep a Stop from the probe. A probe with no capture slot
+/// free asks for nothing more, and is answered without waiting for a scheduling slot. The claim
+/// runs under the limit, and every probe is answered busy with the stops alone, never a 429,
+/// which would lose them.
 async fn packet_capture_list(
     State(state): State<ProbeIngestState>,
     ClientPeer(peer): ClientPeer,
@@ -2546,47 +2583,58 @@ async fn packet_capture_list(
     body: Bytes,
 ) -> Result<Response, Response> {
     let (probe, data) = state.authorize_json_request(&headers, peer, &body).await?;
-    let empty_answer = json!({
+    let Some(work) = &state.work_store else {
+        return Ok((
+            StatusCode::OK,
+            Json(json!({ "packetCaptures": [], "stopPacketCaptureIds": [] })),
+        )
+            .into_response());
+    };
+
+    // Stops first, then claims: a slot freed by a stop is the probe's to report on its next
+    // request, not this one.
+    let running_ids = read_running_packet_capture_ids(data.get("runningPacketCaptureIds"));
+    let stop_ids = if running_ids.is_empty() {
+        Vec::new()
+    } else {
+        work.find_packet_captures_to_stop(&probe.id, &running_ids)
+            .await
+            .map_err(|err| work_store_failure(&err))?
+    };
+    let stops_only = json!({
         "packetCaptures": [],
-        "stopPacketCaptureIds": [],
+        "stopPacketCaptureIds": stop_ids,
     });
+
+    let limit = resolve_packet_capture_claim_limit(data.get("limit"));
+    if limit == 0 {
+        return Ok((StatusCode::OK, Json(stops_only)).into_response());
+    }
+
+    // `Value::Null` declares no capability, so a busy answer is the stops alone for every
+    // probe (`retriesWhenBusy: null`).
     let _slot = scheduling_slot(
         &state,
         ProbeSchedulingLane::Work,
         &probe.id,
-        &data,
+        &Value::Null,
         "RetryAllWorkWhenBusy",
-        empty_answer.clone(),
+        stops_only,
     )
     .await?;
-    let Some(work) = &state.work_store else {
-        return Ok((StatusCode::OK, Json(empty_answer)).into_response());
-    };
-    let running_ids = parse_uuid_list(
-        data.get("runningPacketCaptureIds"),
-        MAX_RUNNING_PACKET_CAPTURE_IDS,
-    );
-    let limit = match data.get("limit") {
-        None | Some(Value::Null) => PACKET_CAPTURE_PROBE_CONCURRENCY,
-        Some(v) => v
-            .as_i64()
-            .unwrap_or(0)
-            .clamp(0, PACKET_CAPTURE_PROBE_CONCURRENCY),
-    };
-    let (jobs, stop_ids) = work
-        .claim_packet_captures(&probe.id, probe.is_global_probe, limit, &running_ids)
+
+    let jobs = work
+        .claim_packet_captures(&probe.id, probe.is_global_probe, limit)
         .await
         .map_err(|err| work_store_failure(&err))?;
-    if limit > 0 {
-        record_pending_work_hint(
-            &state,
-            &probe.id,
-            pending_work_feature::PACKET_CAPTURES,
-            !jobs.is_empty() || !stop_ids.is_empty(),
-            None,
-        )
-        .await;
-    }
+    record_pending_work_hint(
+        &state,
+        &probe.id,
+        pending_work_feature::PACKET_CAPTURES,
+        !jobs.is_empty() || !stop_ids.is_empty(),
+        None,
+    )
+    .await;
     Ok((
         StatusCode::OK,
         Json(json!({

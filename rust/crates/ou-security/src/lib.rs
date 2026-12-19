@@ -7,7 +7,6 @@ pub mod connector_normalizers;
 pub mod disposable_email;
 pub mod edge_action;
 pub mod email_domain_blocklist;
-pub mod entity_risk;
 pub mod event_normalizer;
 pub mod http_guards;
 pub mod log_parsers;
