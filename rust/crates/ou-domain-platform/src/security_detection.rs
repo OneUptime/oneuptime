@@ -334,133 +334,6 @@ fn find_matching_threat_indicator(
 // 5. Security Watchlists URL Import & Expiry (#14474 Finding 6)
 // ============================================================================
 
-/// When a URL-sourced watchlist imported at `now` on `schedule` is read again.
-fn next_import_at(schedule: &str, now: DateTime<Utc>) -> DateTime<Utc> {
-    match schedule.trim().to_ascii_lowercase().as_str() {
-        "hourly" | "every hour" => now + Duration::hours(1),
-        "weekly" | "every week" => now + Duration::days(7),
-        _ => now + Duration::days(1),
-    }
-}
-
-/// Fetches remote URLs for due `"SecurityWatchlist"` rows, upserts parsed items,
-/// updates `valueCount`, and writes `lastImportError` on failure.
-pub async fn read_watchlists_from_urls(
-    deps: &ExecutorDeps,
-    ssrf_policy: &SsrfPolicy,
-    now: DateTime<Utc>,
-) -> Result<u64, String> {
-    let rows = sqlx::query(
-        r#"SELECT "_id", "projectId", "importUrl", "importSchedule"
-           FROM "SecurityWatchlist"
-           WHERE "deletedAt" IS NULL
-             AND "importUrl" IS NOT NULL
-             AND trim("importUrl") != ''
-             AND ("nextImportAt" IS NULL OR "nextImportAt" <= $1)
-           ORDER BY "nextImportAt" ASC NULLS FIRST
-           LIMIT 50"#,
-    )
-    .bind(now)
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(|err| format!("Failed to fetch URL watchlists: {err}"))?;
-
-    let mut imported_lists = 0u64;
-    for r in rows {
-        let wl_id: Uuid = r.try_get("_id").map_err(|e| e.to_string())?;
-        let project_id: Uuid = r.try_get("projectId").map_err(|e| e.to_string())?;
-        let import_url: String = r.try_get("importUrl").unwrap_or_default();
-        let schedule: String = r
-            .try_get::<Option<String>, _>("importSchedule")
-            .unwrap_or(None)
-            .unwrap_or_else(|| "Daily".to_string());
-        let next_import = next_import_at(&schedule, now);
-
-        match http_get_text(ssrf_policy, &import_url, None).await {
-            Ok(body) => {
-                let parsed = parse_watchlist_url_body(&body);
-                for (value, note) in &parsed {
-                    let exists: Option<Uuid> = sqlx::query_scalar(
-                        r#"SELECT "_id" FROM "SecurityWatchlistItem"
-                           WHERE "securityWatchlistId" = $1 AND lower("value") = lower($2) AND "deletedAt" IS NULL
-                           LIMIT 1"#,
-                    )
-                    .bind(wl_id)
-                    .bind(value)
-                    .fetch_optional(&deps.pool)
-                    .await
-                    .unwrap_or(None);
-                    if exists.is_none() {
-                        let _ = sqlx::query(
-                            r#"INSERT INTO "SecurityWatchlistItem" (
-                                   "_id", "projectId", "securityWatchlistId", "value", "note",
-                                   "version", "createdByActorType", "createdAt", "updatedAt"
-                               )
-                               VALUES ($1, $2, $3, $4, $5, 1, 'System', $6, $6)"#,
-                        )
-                        .bind(Uuid::new_v4())
-                        .bind(project_id)
-                        .bind(wl_id)
-                        .bind(value)
-                        .bind(note.as_deref())
-                        .bind(now)
-                        .execute(&deps.pool)
-                        .await;
-                    }
-                }
-                let value_count: i64 = sqlx::query_scalar(
-                    r#"SELECT COUNT(*)::bigint FROM "SecurityWatchlistItem"
-                       WHERE "securityWatchlistId" = $1 AND "deletedAt" IS NULL
-                         AND ("expiresAt" IS NULL OR "expiresAt" > $2)"#,
-                )
-                .bind(wl_id)
-                .bind(now)
-                .fetch_one(&deps.pool)
-                .await
-                .unwrap_or(0);
-
-                let _ = sqlx::query(
-                    r#"UPDATE "SecurityWatchlist"
-                       SET "valueCount" = $2,
-                           "lastImportAt" = $3,
-                           "lastImportSucceededAt" = $3,
-                           "nextImportAt" = $4,
-                           "lastImportError" = NULL,
-                           "lastImportErrorDetail" = NULL,
-                           "updatedAt" = NOW()
-                       WHERE "_id" = $1"#,
-                )
-                .bind(wl_id)
-                .bind(value_count as i32)
-                .bind(now)
-                .bind(next_import)
-                .execute(&deps.pool)
-                .await;
-                imported_lists += 1;
-            }
-            Err(err) => {
-                let short_err: String = err.chars().take(500).collect();
-                let _ = sqlx::query(
-                    r#"UPDATE "SecurityWatchlist"
-                       SET "lastImportAt" = $2,
-                           "nextImportAt" = $3,
-                           "lastImportError" = 'FetchFailed',
-                           "lastImportErrorDetail" = $4,
-                           "updatedAt" = NOW()
-                       WHERE "_id" = $1"#,
-                )
-                .bind(wl_id)
-                .bind(now)
-                .bind(next_import)
-                .bind(&short_err)
-                .execute(&deps.pool)
-                .await;
-            }
-        }
-    }
-    Ok(imported_lists)
-}
-
 /// Deletes expired `"SecurityWatchlistItem"` rows and refreshes `valueCount` on
 /// every affected `"SecurityWatchlist"`.
 pub async fn remove_expired_watchlist_values(
@@ -1452,12 +1325,24 @@ impl DomainJobExecutor for SecurityDetectionAndOpsExecutor {
                 })
             }
             "SecurityWatchlists:ReadListsFromUrls" => {
-                let n = read_watchlists_from_urls(&self.deps, &policy, now)
-                    .await
-                    .map_err(HandlerError::Failed)?;
+                // Lists are read while a minute of the job's time is left; a list left over is
+                // still due next minute.
+                let budget = ctx
+                    .deadline
+                    .remaining_ms(now)
+                    .map_or(StdDuration::from_secs(4 * 60), StdDuration::from_millis)
+                    .saturating_sub(StdDuration::from_secs(60));
+                let pass =
+                    crate::security_watchlists::url_read::WatchlistUrlReads::new(self.deps.clone())
+                        .read_due_lists(now, budget)
+                        .await
+                        .map_err(HandlerError::Failed)?;
                 Ok(JobExecutionResult {
-                    records_processed: n,
-                    summary: format!("Imported {n} URL-backed security watchlist(s)"),
+                    records_processed: pass.read,
+                    summary: format!(
+                        "Read {} watchlists from their addresses in {} projects: {} kept their values after a read that failed, {} were being read elsewhere, {} were left for the next minute",
+                        pass.read, pass.projects, pass.failed, pass.busy, pass.left
+                    ),
                 })
             }
             "SecurityWatchlists:RemoveExpiredValues" => {

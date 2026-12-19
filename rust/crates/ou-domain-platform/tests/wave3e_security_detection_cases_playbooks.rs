@@ -35,7 +35,7 @@ use ou_domain_platform::security_data::{
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
 use ou_domain_platform::security_detection::{
     evaluate_due_detection_rules, match_threat_intel_indicators, purge_expired_feed_fetches,
-    read_watchlists_from_urls, refresh_entity_risk_scores, remove_expired_watchlist_values,
+    refresh_entity_risk_scores, remove_expired_watchlist_values,
     review_expired_ai_holds, who_can_read_security_cases,
 };
 use ou_domain_platform::security_playbook_blocklist::{
@@ -578,17 +578,6 @@ async fn wave3e_siem_forward_threat_intel_and_watchlists() -> TestResult {
         Arc::new(LocalCacheBackend::new(1024)),
     )
     .with_clickhouse(ch.clone());
-    let policy = loopback_ssrf_policy();
-
-    let mock_app = Router::new().route(
-        "/watchlist.txt",
-        get(|| async { "198.51.100.1\n198.51.100.2\n" }),
-    );
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let port = listener.local_addr()?.port();
-    let server = tokio::spawn(axum::serve(listener, mock_app).into_future());
-    let base = format!("http://127.0.0.1:{port}");
-
     // 1. A security event of the project's: what connections store is `security_connections`' test
     let event = normalize_security_event(
         &project_id.to_string(),
@@ -652,34 +641,25 @@ async fn wave3e_siem_forward_threat_intel_and_watchlists() -> TestResult {
         match_threat_intel_indicators(&deps, Utc::now() + Duration::seconds(5)).await?;
     assert_eq!(ti_matches, 1);
 
-    // 4. Watchlist URL import + expiry recalculating valueCount
+    // 4. Watchlist expiry recalculating valueCount (the reads of a list's address are
+    // `security_watchlist_url_reads`')
     let wl_id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "SecurityWatchlist" (
-               "_id", "version", "projectId", "name", "entityType", "source", "importUrl",
-               "importSchedule", "createdByActorType", "createdAt", "updatedAt"
-           ) VALUES ($1, 1, $2, 'Blocked Egress', 'IP Address', 'URL', $3, 'Daily', 'System', NOW(), NOW())"#,
+               "_id", "version", "projectId", "name", "entityType", "source",
+               "valueCount", "createdByActorType", "createdAt", "updatedAt"
+           ) VALUES ($1, 1, $2, 'Blocked_Egress', 'IP Address', 'Values', 2, 'System', NOW(), NOW())"#,
     )
     .bind(wl_id)
     .bind(project_id)
-    .bind(format!("{base}/watchlist.txt"))
     .execute(&pool)
     .await?;
-    assert_eq!(
-        read_watchlists_from_urls(&deps, &policy, Utc::now()).await?,
-        1
-    );
-    let count_after_import: i32 =
-        sqlx::query_scalar(r#"SELECT "valueCount" FROM "SecurityWatchlist" WHERE "_id" = $1"#)
-            .bind(wl_id)
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(count_after_import, 2);
-
     sqlx::query(
-        r#"UPDATE "SecurityWatchlistItem" SET "expiresAt" = NOW() - INTERVAL '1 minute'
-           WHERE "securityWatchlistId" = $1 AND "value" = '198.51.100.1'"#,
+        r#"INSERT INTO "SecurityWatchlistItem" ("_id", "version", "projectId", "securityWatchlistId", "value", "expiresAt", "createdAt", "updatedAt")
+           VALUES (gen_random_uuid(), 1, $1, $2, '198.51.100.1', NOW() - INTERVAL '1 minute', NOW(), NOW()),
+                  (gen_random_uuid(), 1, $1, $2, '198.51.100.2', NULL, NOW(), NOW())"#,
     )
+    .bind(project_id)
     .bind(wl_id)
     .execute(&pool)
     .await?;
@@ -691,7 +671,6 @@ async fn wave3e_siem_forward_threat_intel_and_watchlists() -> TestResult {
             .await?;
     assert_eq!(count_after_expiry, 1);
 
-    server.abort();
     Ok(())
 }
 
