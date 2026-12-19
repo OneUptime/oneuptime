@@ -71,7 +71,7 @@ pub mod stores;
 pub mod twilio_callbacks;
 pub mod user_routes;
 mod whatsapp_admin;
-mod workspace_handlers;
+pub mod workspace_handlers;
 
 pub use admin_email::{
     AuthResolverSessions, PgUserEmails, RequestSession, RequestSessions, UserEmails,
