@@ -336,7 +336,7 @@ OneUptime 记录的关于自身的每个指标，按测量对象分类。名称�
 
 指标在 OneUptime 首次记录它之后才会出现：探测器的指标只出现在探测器中，任务的指标在有任务运行之后才出现。
 
-This release records the tables of HTTP requests, background jobs and queues, scheduled jobs, health checks, logs and faults, telemetry ingestion, workflows, runbooks, the runner and AI, sign-ins, limits, billing and integrations, and probes, but for what the note above each leaves out. It does not record the other tables yet, so their metrics, and the panels and alerts that read them, stay empty: databases; Valkey, caches and locks; notifications and on-call; and live updates. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
+This release records the tables of HTTP requests; background jobs and queues; scheduled jobs; health checks, logs and faults; telemetry ingestion; workflows, runbooks, the runner and AI; sign-ins, limits, billing and integrations; Valkey, caches and locks; and probes, but for what the note above each leaves out. It does not record the other tables yet, so their metrics, and the panels and alerts that read them, stay empty: databases; notifications and on-call; and live updates. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
 
 ### HTTP 请求
 
@@ -396,6 +396,8 @@ OneUptime 自己的 PostgreSQL、ClickHouse 和 Valkey。`db.system.name` 指明
 | `oneuptime.db.queue_job_connections.waiting` | 仪表 | `1` | — | 当前正在等待其份额内 PostgreSQL 连接的后台任务 |
 
 ### Valkey、缓存和锁
+
+This release records the reconnections to Valkey and whether it is connected, the lookups of the cache every server shares, and the locks and permits, and not yet the in-memory caches' lookups and `oneuptime.cache.eviction.count`. `oneuptime.cache.rule_set.generation.count` stays empty: a Rust server keeps no project's rules between the incidents and alerts it creates, reading them each time, so no generation of them starts.
 
 | 指标 | 类型 | 单位 | 属性 | 测量内容 |
 | --- | --- | --- | --- | --- |

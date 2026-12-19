@@ -65,6 +65,10 @@ use crate::extended_channels::{
     extended_sending_channel_findings, ExtendedChannelFacts, ExtendedChannelSource,
     EXTENDED_SENDING_CHANNELS_CHECK, EXTENDED_SENDING_CHANNEL_FAILING,
 };
+use crate::global_probe_release::{
+    global_probe_release_findings, read_global_probe_releases, release_since, ReplicaRelease,
+    GLOBAL_PROBE_RELEASE,
+};
 use crate::global_probes_disconnected::{is_left_behind, monitors_of_probes};
 use crate::health_catalogue::{
     catalogue, finding, format_bytes, format_time, unchecked, unchecked_finding, HealthAction,
@@ -263,6 +267,7 @@ const CHECK_OF_FINDING: &[(&str, &str)] = &[
     ("clock-skew-unchecked", CLOCKS_CHECK),
     ("global-probe-disconnected", "global-probes"),
     (PROBE_WORK_REFUSED, "global-probes"),
+    (GLOBAL_PROBE_RELEASE, "global-probes"),
     ("shipped-encryption-secret", "runtime-config"),
     // This release's server turns nothing off for NODE_TLS_REJECT_UNAUTHORIZED.
     ("insecure-tls-bypass", "runtime-config"),
@@ -1359,6 +1364,22 @@ impl PgInstallationHealthFindings {
             Ok(Err(err)) => checks.failed(GLOBAL_RUNNERS_CHECK, err),
             Err(reason) => checks.not_run(GLOBAL_RUNNERS_CHECK, reason),
         }
+        // What the global probes' releases are judged by (#12772): each copy's
+        // release, and since when this server's release runs here.
+        let replica_releases: BTreeMap<String, Vec<ReplicaRelease>> = match &probe_fleet {
+            Some(Ok(Ok(fleet))) => fleet
+                .iter()
+                .map(|probe| {
+                    let replicas = probe.replicas.iter().map(ReplicaRelease::of).collect();
+                    (probe.probe_id.clone(), replicas)
+                })
+                .collect(),
+            _ => BTreeMap::new(),
+        };
+        let server_release_since = match &processes {
+            Some(Ok(Ok(fleet))) => release_since(&fleet.running, &self.app_version),
+            _ => None,
+        };
         self.judge_processes(&mut checks, processes);
         self.judge_delivery(&mut checks, delivery);
         self.judge_probe_fleet(&mut checks, probe_fleet);
@@ -1395,6 +1416,8 @@ impl PgInstallationHealthFindings {
             self.judge_scheduled_jobs(&mut checks, scheduled_jobs, &queues);
             let workers = self.check_workers().await;
             let probes = self.check_probes(&mut checks).await;
+            self.check_probe_releases(&mut checks, &replica_releases, server_release_since)
+                .await;
             self.check_version(&mut checks, upgrade.as_ref()).await;
             self.check_enterprise_license(&mut checks).await;
             (migrations, queues, workers, probes)
@@ -2846,6 +2869,34 @@ impl PgInstallationHealthFindings {
     /// still reports, the one stopped longest first, with what it leaves of
     /// its monitors (`globalProbeDisconnectedFindings`). While none reports,
     /// the server setup checklist says so, as it always did.
+    /// The connected global probes on another release than the server's, or
+    /// whose replicas run different ones (`globalProbeReleaseFindings`),
+    /// read within the deadline under the `global-probes` check.
+    async fn check_probe_releases(
+        &self,
+        checks: &mut Checks,
+        replicas: &BTreeMap<String, Vec<ReplicaRelease>>,
+        since: Option<DateTime<Utc>>,
+    ) {
+        match within_deadline(read_global_probe_releases(&self.pool)).await {
+            Ok(Ok(probes)) => {
+                let found = global_probe_release_findings(
+                    &self.app_version,
+                    since,
+                    Utc::now(),
+                    &probes,
+                    |probe_id| replicas.get(probe_id).cloned().unwrap_or_default(),
+                    self.install_kind,
+                );
+                for found in found {
+                    checks.push(found);
+                }
+            }
+            Ok(Err(err)) => checks.failed("global-probes", err),
+            Err(reason) => checks.not_run("global-probes", reason),
+        }
+    }
+
     async fn check_probes(&self, checks: &mut Checks) -> ProbeFleetHealthStatus {
         // The App replicas that still answer most probe requests for work
         // busy, from the views they write to Valkey (`probeWorkFindings`).
