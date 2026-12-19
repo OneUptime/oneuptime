@@ -684,8 +684,14 @@ mod tests {
 
     #[test]
     fn a_descriptor_is_inherited_when_its_flags_hold_no_close_on_exec() {
-        assert_eq!(is_close_on_exec("pos:\t0\nflags:\t02000002\nmnt_id:\t21\n"), Some(true));
-        assert_eq!(is_close_on_exec("pos:\t0\nflags:\t0100002\nmnt_id:\t21\n"), Some(false));
+        assert_eq!(
+            is_close_on_exec("pos:\t0\nflags:\t02000002\nmnt_id:\t21\n"),
+            Some(true)
+        );
+        assert_eq!(
+            is_close_on_exec("pos:\t0\nflags:\t0100002\nmnt_id:\t21\n"),
+            Some(false)
+        );
         assert_eq!(is_close_on_exec("pos:\t0\n"), None);
     }
 
