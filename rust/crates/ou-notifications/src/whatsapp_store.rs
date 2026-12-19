@@ -40,6 +40,8 @@ pub struct WhatsAppStatusMoved {
     pub project_id: Option<Uuid>,
     /// Whether it was a notification of an on-call page.
     pub is_on_call_page: bool,
+    /// When its log was written, as Meta took it: how long its final status took.
+    pub created_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 /// Outcome of attempting to transition a WhatsApp message's delivery status.
@@ -442,9 +444,15 @@ impl WhatsAppStatusStore for PgWhatsAppStatusStore {
         let truncated_message = status_message.map(truncate_status_message);
 
         for _ in 0..MAX_WHATSAPP_STATUS_WRITE_ATTEMPTS {
-            let row: Option<(Uuid, String, Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
+            let row: Option<(
+                Uuid,
+                String,
+                Option<Uuid>,
+                Option<Uuid>,
+                Option<chrono::DateTime<chrono::Utc>>,
+            )> = sqlx::query_as(
                 r#"
-                SELECT _id, status, "projectId", "userOnCallLogTimelineId"
+                SELECT _id, status, "projectId", "userOnCallLogTimelineId", "createdAt"
                 FROM "WhatsAppLog"
                 WHERE "whatsAppMessageId" = $1
                   AND "deletedAt" IS NULL
@@ -456,7 +464,7 @@ impl WhatsAppStatusStore for PgWhatsAppStatusStore {
             .fetch_optional(&self.pool)
             .await?;
 
-            let Some((log_id, current_raw, project_id, timeline_id)) = row else {
+            let Some((log_id, current_raw, project_id, timeline_id, created_at)) = row else {
                 return Ok(WhatsAppStatusTransition::NotFound);
             };
 
@@ -488,6 +496,7 @@ impl WhatsAppStatusStore for PgWhatsAppStatusStore {
                     from: current_parsed,
                     project_id,
                     is_on_call_page: timeline_id.is_some(),
+                    created_at,
                 }));
             }
         }

@@ -44,10 +44,18 @@ impl RequestLane for LogRequests {
         LOG_FIX_INSIGHT_NOT_FOUND_MESSAGE
     }
 
-    fn request_of(&self, finding: &LaneFinding) -> Option<FindingRequest> {
+    fn request_of(
+        &self,
+        finding: &LaneFinding,
+        is_started_by_oneuptime: bool,
+    ) -> Option<FindingRequest> {
         let evidence = log_evidence(finding)?;
         Some(FindingRequest {
-            message: build_log_fix_request_message(&evidence, finding.service_name(), false),
+            message: build_log_fix_request_message(
+                &evidence,
+                finding.service_name(),
+                is_started_by_oneuptime,
+            ),
             note: build_log_fix_evidence_note(&evidence),
             stack_trace: log_insight_stack_trace(&evidence),
             // `getSampleTraceId`: its failed request, or one that logged it.

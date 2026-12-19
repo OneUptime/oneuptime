@@ -752,6 +752,27 @@ kubectl logs deploy/my-oneuptime-app --tail=200
 针对所有项目：调高 `valkey.master.resources.limits.memory`，然后找出队列积压这么多的原因：worker 落后，或者 ClickHouse 拒绝它们存储的数据。针对单个项目：在它的 **摄取预算** 页面上设置预算，或者调高 `telemetry.projectQueueLimit`。然后运行 `helm upgrade`。
 :::
 
+### 遥测缓冲区快满了
+
+每个接收遥测数据的 OneUptime 进程都会把数据保存在自己磁盘上的缓冲区中，直到 ClickHouse 将其存储。当 ClickHouse 存储遥测数据的速度慢于数据到达的速度时，缓冲区就会被填满：从 85% 开始，该进程会拒绝所有项目的遥测数据，直到缓冲区重新降到 68% 以下；从一半开始，它会拒绝占用缓冲区一半或更多的项目的遥测数据。发送方会被告知稍后重试。无论哪种情况，监视器都会继续检查。
+
+:::tabs
+@tab Docker Compose
+```bash
+npm run logs -- app | grep -i "wal drain"
+echo "SELECT name, value, last_error_time, last_error_message FROM system.errors WHERE last_error_time > now() - INTERVAL 1 HOUR ORDER BY value DESC LIMIT 10;" | sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
+```
+
+先解决拖慢 ClickHouse 的问题：[ClickHouse 写入背压](#clickhouse-写入背压) 和 [ClickHouse 磁盘](#clickhouse-磁盘) 说明了怎么做。针对占用缓冲区大部分的项目：在它的 **摄取预算** 页面上设置预算。要让缓冲区在 ClickHouse 追赶期间容纳更多数据，请调高 `config.env` 中的 `TELEMETRY_FANIN_MAX_PENDING_BYTES`：缓冲区在磁盘上最多可增长到该值的四倍。然后运行 `npm start`。
+@tab Kubernetes
+```bash
+kubectl logs deploy/my-oneuptime-app --tail=500 | grep -i "wal drain"
+echo "SELECT name, value, last_error_time, last_error_message FROM system.errors WHERE last_error_time > now() - INTERVAL 1 HOUR ORDER BY value DESC LIMIT 10;" | kubectl exec -i my-oneuptime-clickhouse-shard0-0 -c clickhouse -- sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
+```
+
+先解决拖慢 ClickHouse 的问题：[ClickHouse 写入背压](#clickhouse-写入背压) 和 [ClickHouse 磁盘](#clickhouse-磁盘) 说明了怎么做。针对占用缓冲区大部分的项目：在它的 **摄取预算** 页面上设置预算。每个 app pod 都有自己的缓冲区：要让它在 ClickHouse 追赶期间容纳更多数据，请调高 `app.telemetryFanInMaxPendingBytes`；缓冲区在 pod 的磁盘上最多可增长到该值的四倍。然后运行 `helm upgrade`。
+:::
+
 ### 时钟不一致
 
 OneUptime 的 app 的时钟与某个数据存储的时钟不一致。OneUptime 会比较两者写入的时间，因此监视器和探测器可能看起来延迟或离线，图表也可能缺少数据。在时钟不准的地方开启时间同步（使用 chrony 或 systemd-timesyncd）。

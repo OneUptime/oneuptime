@@ -575,6 +575,46 @@ pub const REALTIME_BEFORE_WRITE_DECISION_BUCKETS_IN_MS: &[f64] = &[
     1.0, 2.0, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 2000.0, 5000.0,
 ];
 
+/// Bucket bounds of a provider call that sends a notification, in ms, up to two minutes
+/// (`NOTIFICATION_SEND_DURATION_BUCKETS_IN_MS`).
+pub const NOTIFICATION_SEND_DURATION_BUCKETS_IN_MS: &[f64] = &[
+    5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 2500.0, 5000.0, 10000.0, 30000.0, 60000.0,
+    120000.0,
+];
+
+/// Bucket bounds of an on-call page's time to send, in ms, from a quarter of a second to an
+/// hour (`NOTIFICATION_TIME_TO_SEND_BUCKETS_IN_MS`).
+pub const NOTIFICATION_TIME_TO_SEND_BUCKETS_IN_MS: &[f64] = &[
+    250.0, 500.0, 1000.0, 2000.0, 5000.0, 10000.0, 15000.0, 30000.0, 60000.0, 120000.0, 300000.0,
+    600000.0, 1800000.0, 3600000.0,
+];
+
+/// Bucket bounds of how late a notification sent later went out, in ms, from a second to an
+/// hour (`NOTIFICATION_SEND_LAG_BUCKETS_IN_MS`).
+pub const NOTIFICATION_SEND_LAG_BUCKETS_IN_MS: &[f64] = &[
+    1000.0, 5000.0, 10000.0, 15000.0, 30000.0, 45000.0, 60000.0, 75000.0, 90000.0, 120000.0,
+    180000.0, 300000.0, 600000.0, 1800000.0, 3600000.0,
+];
+
+/// Bucket bounds of a notification's time to its final status, in ms, from half a second to a
+/// day (`NOTIFICATION_DELIVERY_DURATION_BUCKETS_IN_MS`).
+pub const NOTIFICATION_DELIVERY_DURATION_BUCKETS_IN_MS: &[f64] = &[
+    500.0, 1000.0, 2000.0, 5000.0, 10000.0, 15000.0, 30000.0, 60000.0, 120000.0, 300000.0,
+    600000.0, 1800000.0, 3600000.0, 14400000.0, 86400000.0,
+];
+
+/// Bucket bounds of an on-call calendar feed's render, in ms
+/// (`ON_CALL_CALENDAR_RENDER_DURATION_BUCKETS_IN_MS`).
+pub const ON_CALL_CALENDAR_RENDER_DURATION_BUCKETS_IN_MS: &[f64] = &[
+    5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 2500.0, 5000.0, 10000.0, 30000.0, 60000.0,
+];
+
+/// Bucket bounds of the events in an on-call calendar feed
+/// (`ON_CALL_CALENDAR_RENDER_EVENTS_BUCKETS`).
+pub const ON_CALL_CALENDAR_RENDER_EVENTS_BUCKETS: &[f64] = &[
+    1.0, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 2500.0, 5000.0, 10000.0,
+];
+
 /// Bucket bounds of a call to an AI model, in ms (`GEN_AI_DURATION_BUCKETS_IN_MS`).
 pub const GEN_AI_DURATION_BUCKETS_IN_MS: &[f64] = &[
     50.0, 100.0, 250.0, 500.0, 1000.0, 2500.0, 5000.0, 10000.0, 20000.0, 30000.0, 60000.0,
@@ -2475,6 +2515,229 @@ pub mod realtime {
     }
 }
 
+/// The notifications OneUptime sends and the on-call work around them, as AppMetrics.ts and
+/// `OnCallShiftReminderRunner` define them: the page's notifications and on-call table. What
+/// each `notification.*` metric counts is `NotificationDeliveryMetrics`'s, recorded by
+/// `ou-delivery-ledger`, which every sender tells what it sends.
+pub mod notification {
+    use super::{
+        counter, histogram, Metric, NOTIFICATION_DELIVERY_DURATION_BUCKETS_IN_MS,
+        NOTIFICATION_SEND_DURATION_BUCKETS_IN_MS, NOTIFICATION_SEND_LAG_BUCKETS_IN_MS,
+        NOTIFICATION_TIME_TO_SEND_BUCKETS_IN_MS, ON_CALL_CALENDAR_RENDER_DURATION_BUCKETS_IN_MS,
+        ON_CALL_CALENDAR_RENDER_EVENTS_BUCKETS,
+    };
+
+    /// The way a message went: `sms`, `call`, `push`, `custom_channel` and the rest.
+    pub const CHANNEL: &str = "notification.channel";
+    /// What it was handed to: `twilio`, `expo`, `smtp`, or `none` when it was not.
+    pub const PROVIDER: &str = "notification.provider";
+    /// Whose account it went out on: `global`, the server's own, or `project`.
+    pub const PROVIDER_CONFIG: &str = "notification.provider.config";
+    /// Whether it was a notification of an on-call page: `true` or `false`.
+    pub const ON_CALL_PAGE: &str = "notification.on_call_page";
+    /// How it went: `success`, `failure` or `not_sent`; for a final status, the status.
+    pub const OUTCOME: &str = "outcome";
+    /// Where a chat message went, or that a webhook went to a status page subscriber.
+    pub const DESTINATION: &str = "notification.destination";
+    /// The custom channel's id.
+    pub const CUSTOM_CHANNEL_ID: &str = "notification.custom_channel.id";
+    /// The custom channel's name.
+    pub const CUSTOM_CHANNEL_NAME: &str = "notification.custom_channel.name";
+    /// The kind of record that triggered notifications.
+    pub const TRIGGER_TYPE: &str = "notification.trigger.type";
+    /// Whether a monitor or a person created it.
+    pub const TRIGGER_SOURCE: &str = "notification.trigger.source";
+    /// The type of the monitor that created it.
+    pub const MONITOR_TYPE: &str = "monitor.type";
+    /// What an on-call page's time to send is measured from.
+    pub const PAGE_START: &str = "notification.page.start";
+    /// Which wait a notification sent later was due after.
+    pub const SCHEDULE: &str = "notification.schedule";
+
+    pub static TRIGGER_COUNT: Metric = counter(
+        "notification.trigger.count",
+        "1",
+        &[TRIGGER_TYPE, TRIGGER_SOURCE, MONITOR_TYPE],
+        "Number of records created that notify people - incidents, alerts and their episodes - partitioned by type, by whether a monitor or a person created them, and by the type of the monitor that triggered them.",
+    );
+    pub static SEND_COUNT: Metric = counter(
+        "notification.send.count",
+        "1",
+        &[
+            CHANNEL,
+            PROVIDER,
+            PROVIDER_CONFIG,
+            ON_CALL_PAGE,
+            OUTCOME,
+            DESTINATION,
+            CUSTOM_CHANNEL_ID,
+            CUSTOM_CHANNEL_NAME,
+        ],
+        "Number of notifications handed to a provider (Twilio, an SMS and call gateway, a mail service, Expo, a custom channel and the like), partitioned by channel, provider and outcome: success, failure, or not_sent when the project deliberately did not send it.",
+    );
+    pub static SEND_DURATION: Metric = histogram(
+        "notification.send.duration",
+        "ms",
+        &[
+            CHANNEL,
+            PROVIDER,
+            PROVIDER_CONFIG,
+            ON_CALL_PAGE,
+            OUTCOME,
+            DESTINATION,
+            CUSTOM_CHANNEL_ID,
+            CUSTOM_CHANNEL_NAME,
+        ],
+        NOTIFICATION_SEND_DURATION_BUCKETS_IN_MS,
+        "Duration of notification dispatch calls to their provider, partitioned by channel, provider and outcome.",
+    );
+    pub static TIME_TO_SEND: Metric = histogram(
+        "notification.time_to_send",
+        "ms",
+        &[
+            CHANNEL,
+            PAGE_START,
+            TRIGGER_TYPE,
+            CUSTOM_CHANNEL_ID,
+            CUSTOM_CHANNEL_NAME,
+        ],
+        NOTIFICATION_TIME_TO_SEND_BUCKETS_IN_MS,
+        "Time from an on-call page's trigger - the incident, alert or episode being created, or the page being started later - to its provider accepting the notification, for the notifications due as the page starts. Partitioned by channel and trigger type.",
+    );
+    pub static SEND_LAG: Metric = histogram(
+        "notification.send.lag",
+        "ms",
+        &[
+            CHANNEL,
+            SCHEDULE,
+            TRIGGER_TYPE,
+            CUSTOM_CHANNEL_ID,
+            CUSTOM_CHANNEL_NAME,
+        ],
+        NOTIFICATION_SEND_LAG_BUCKETS_IN_MS,
+        "Time from when an on-call notification sent later was due - a person's on-call rule that waits, a push repeated until acknowledged, a later escalation level, the policy repeating - to its provider accepting it: how far behind the workers that send them are. Partitioned by channel, schedule and trigger type.",
+    );
+    pub static DELIVERY_COUNT: Metric = counter(
+        "notification.delivery.count",
+        "1",
+        &[CHANNEL, PROVIDER, PROVIDER_CONFIG, ON_CALL_PAGE, OUTCOME],
+        "Number of final delivery statuses providers reported for notifications they accepted - an SMS delivered, undelivered or failed, a call answered, not answered or failed, a push delivered, undelivered or failed, a WhatsApp message delivered or failed - partitioned by channel, provider and outcome. Each message is counted once.",
+    );
+    pub static DELIVERY_DURATION: Metric = histogram(
+        "notification.delivery.duration",
+        "ms",
+        &[CHANNEL, PROVIDER, PROVIDER_CONFIG, ON_CALL_PAGE, OUTCOME],
+        NOTIFICATION_DELIVERY_DURATION_BUCKETS_IN_MS,
+        "Time from a provider accepting a notification to its final status - an SMS or WhatsApp message delivered or not, a call picked up (to the moment it was answered) or ended unanswered - partitioned by channel, provider and outcome. Push receipts do not say when they were delivered and are not timed.",
+    );
+    pub static ON_CALL_POLICY_START_FAILURE_COUNT: Metric = counter(
+        "oneuptime.on_call.policy_start.failure.count",
+        "1",
+        &["on_call.page.role"],
+        "Number of on-call policies a new incident, alert or episode was to page whose run could not be started, so the policy paged nobody about it. Partitioned by the kind of record and by whether the policy pages as responders or observers.",
+    );
+    pub static CREATE_CHAIN_UNFINISHED_AT_SHUTDOWN_COUNT: Metric = counter(
+        "oneuptime.create_chain.unfinished_at_shutdown.count",
+        "1",
+        &[TRIGGER_TYPE],
+        "Number of incident, alert and episode create chains (rules, on-call pages, workspace channels) still running when a shutting-down server stopped waiting for them, partitioned by the kind of record.",
+    );
+    pub static SCHEDULED_MAINTENANCE_STATE_CHANGE_FAILURE_COUNT: Metric = counter(
+        "oneuptime.scheduled_maintenance.state_change.failure.count",
+        "1",
+        &["scheduled_maintenance.state_change"],
+        "Number of scheduled maintenance events the worker could not move into their ongoing or ended state when their time came, partitioned by the state it was moving them to. Each is tried again on the next run.",
+    );
+    pub static ON_CALL_SHIFT_REMINDERS: Metric = counter(
+        "oncall_shift_reminders",
+        "1",
+        &["oneuptime.oncall_shift_reminder.outcome"],
+        "On-call shift reminders and change notices by outcome (sent, skipped late, claim retry, ...).",
+    );
+    pub static ON_CALL_CALENDAR_RENDER_DURATION: Metric = histogram(
+        "oncall_calendar_render_duration_ms",
+        "ms",
+        &["oneuptime.oncall_calendar.feed_kind"],
+        ON_CALL_CALENDAR_RENDER_DURATION_BUCKETS_IN_MS,
+        "Time taken to render an on-call calendar feed body on a cache miss, partitioned by feed kind.",
+    );
+    pub static ON_CALL_CALENDAR_RENDER_EVENTS: Metric = histogram(
+        "oncall_calendar_render_events",
+        "1",
+        &["oneuptime.oncall_calendar.feed_kind"],
+        ON_CALL_CALENDAR_RENDER_EVENTS_BUCKETS,
+        "Number of calendar events in a rendered on-call calendar feed, partitioned by feed kind.",
+    );
+
+    /// Every metric of the page's notifications and on-call table, in its order.
+    pub static ALL: [&Metric; 13] = [
+        &TRIGGER_COUNT,
+        &SEND_COUNT,
+        &SEND_DURATION,
+        &TIME_TO_SEND,
+        &SEND_LAG,
+        &DELIVERY_COUNT,
+        &DELIVERY_DURATION,
+        &ON_CALL_POLICY_START_FAILURE_COUNT,
+        &CREATE_CHAIN_UNFINISHED_AT_SHUTDOWN_COUNT,
+        &SCHEDULED_MAINTENANCE_STATE_CHANGE_FAILURE_COUNT,
+        &ON_CALL_SHIFT_REMINDERS,
+        &ON_CALL_CALENDAR_RENDER_DURATION,
+        &ON_CALL_CALENDAR_RENDER_EVENTS,
+    ];
+
+    /// Those this release does not record yet: how long after their trigger or due time the
+    /// pages went out, and the on-call work around them.
+    pub static NOT_RECORDED: [&Metric; 8] = [
+        &TIME_TO_SEND,
+        &SEND_LAG,
+        &ON_CALL_POLICY_START_FAILURE_COUNT,
+        &CREATE_CHAIN_UNFINISHED_AT_SHUTDOWN_COUNT,
+        &SCHEDULED_MAINTENANCE_STATE_CHANGE_FAILURE_COUNT,
+        &ON_CALL_SHIFT_REMINDERS,
+        &ON_CALL_CALENDAR_RENDER_DURATION,
+        &ON_CALL_CALENDAR_RENDER_EVENTS,
+    ];
+
+    /// The kind of record that calls for notifications (`NotificationTriggerType`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum TriggerType {
+        Incident,
+        Alert,
+        IncidentEpisode,
+        AlertEpisode,
+    }
+
+    impl TriggerType {
+        /// As `notification.trigger.type` says it.
+        pub const fn as_str(self) -> &'static str {
+            match self {
+                Self::Incident => "incident",
+                Self::Alert => "alert",
+                Self::IncidentEpisode => "incident_episode",
+                Self::AlertEpisode => "alert_episode",
+            }
+        }
+    }
+
+    /// Counts one record created that notifies people (`recordTrigger`): by its kind, whether
+    /// a monitor or a grouping rule created it (`automatic`) or a person (`manual`), and the
+    /// type of the monitor that did, when one did. A monitor's type is one of a fixed set.
+    pub fn count_trigger(kind: TriggerType, is_automatic: bool, monitor_type: Option<&str>) {
+        let mut attributes = vec![
+            (TRIGGER_TYPE, kind.as_str()),
+            (
+                TRIGGER_SOURCE,
+                if is_automatic { "automatic" } else { "manual" },
+            ),
+        ];
+        if let Some(monitor_type) = monitor_type.map(str::trim).filter(|t| !t.is_empty()) {
+            attributes.push((MONITOR_TYPE, monitor_type));
+        }
+        TRIGGER_COUNT.add(1.0, &attributes);
+    }
+}
+
 /// The probes' metrics, and those the `app` servers record of the work they hand the
 /// probes, as AppMetrics.ts defines them.
 pub mod probe {
@@ -2990,18 +3253,19 @@ mod tests {
         }
     }
 
-    /// The lines of each language's page just before the table that starts with `first_row`.
+    /// The lines of each language's Monitor OneUptime page just before the table that starts
+    /// with `first_row`.
     fn notes_before_each_table(first_row: &str) -> Vec<(String, String)> {
+        notes_before_each_table_on("self-hosted/monitor-oneuptime.md", first_row)
+    }
+
+    /// The lines of each language's `page` just before the table that starts with `first_row`.
+    fn notes_before_each_table_on(page: &str, first_row: &str) -> Vec<(String, String)> {
         let mut languages: Vec<String> = std::fs::read_dir(content_dir())
             .map(|entries| {
                 entries
                     .flatten()
-                    .filter(|entry| {
-                        entry
-                            .path()
-                            .join("self-hosted/monitor-oneuptime.md")
-                            .is_file()
-                    })
+                    .filter(|entry| entry.path().join(page).is_file())
                     .map(|entry| entry.file_name().to_string_lossy().into_owned())
                     .collect()
             })
@@ -3011,7 +3275,8 @@ mod tests {
         languages
             .into_iter()
             .map(|language| {
-                let text = page_text(&language);
+                let text = std::fs::read_to_string(content_dir().join(&language).join(page))
+                    .unwrap_or_default();
                 let at = text.find(first_row).unwrap_or_default();
                 let before_table: Vec<&str> = text[..at]
                     .lines()
@@ -3083,6 +3348,7 @@ mod tests {
             .chain(access::ALL.iter())
             .chain(cache::ALL.iter())
             .chain(realtime::ALL.iter())
+            .chain(notification::ALL.iter())
             .chain(probe::ALL.iter())
             .map(|metric| metric.name)
             .collect();
@@ -3363,6 +3629,80 @@ mod tests {
                 "{}",
                 metric.name
             );
+        }
+    }
+
+    #[test]
+    fn each_notification_metric_is_the_one_the_monitor_oneuptime_page_lists() {
+        assert_eq!(
+            rows_under("### Notifications and on-call"),
+            defined_rows(&notification::ALL)
+        );
+        for metric in notification::ALL {
+            assert_eq!(
+                metric.kind == MetricKind::Histogram,
+                !metric.bounds.is_empty(),
+                "{}",
+                metric.name
+            );
+        }
+    }
+
+    #[test]
+    fn a_record_that_notifies_people_is_counted_by_its_kind_source_and_monitor_type() {
+        notification::count_trigger(
+            notification::TriggerType::Alert,
+            true,
+            Some(" Incoming Request "),
+        );
+        notification::count_trigger(notification::TriggerType::IncidentEpisode, false, None);
+        notification::count_trigger(notification::TriggerType::IncidentEpisode, false, Some(""));
+        assert_eq!(
+            notification::TRIGGER_COUNT.sum_of(&[
+                ("notification.trigger.type", "alert"),
+                ("notification.trigger.source", "automatic"),
+                ("monitor.type", "Incoming Request"),
+            ]),
+            1.0
+        );
+        assert_eq!(
+            notification::TRIGGER_COUNT.sum_of(&[
+                ("notification.trigger.type", "incident_episode"),
+                ("notification.trigger.source", "manual"),
+            ]),
+            2.0
+        );
+    }
+
+    #[test]
+    fn each_notification_delivery_metrics_page_says_what_this_release_leaves_out() {
+        for (language, note) in notes_before_each_table_on(
+            "self-hosted/notification-delivery-metrics.md",
+            "| `notification.trigger.count`",
+        ) {
+            for metric in notification::ALL
+                .iter()
+                .filter(|metric| metric.name.starts_with("notification."))
+            {
+                let named = note.contains(&format!("`{}`", metric.name));
+                let left_out = notification::NOT_RECORDED
+                    .iter()
+                    .any(|not_recorded| not_recorded.name == metric.name);
+                assert_eq!(named, left_out, "{language}: {}\n{note}", metric.name);
+            }
+        }
+    }
+
+    #[test]
+    fn each_monitor_oneuptime_page_says_what_this_release_leaves_out_of_notifications() {
+        for (language, note) in notes_before_each_table("| `notification.trigger.count`") {
+            for metric in notification::ALL {
+                let named = note.contains(&format!("`{}`", metric.name));
+                let left_out = notification::NOT_RECORDED
+                    .iter()
+                    .any(|not_recorded| not_recorded.name == metric.name);
+                assert_eq!(named, left_out, "{language}: {}\n{note}", metric.name);
+            }
         }
     }
 

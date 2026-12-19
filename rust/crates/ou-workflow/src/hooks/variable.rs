@@ -334,15 +334,23 @@ impl ModelHooks for WorkflowVariableHooks {
             ))?;
             let workflow_id = id_in(item, "workflowId");
             let scope = (Some(project_id.as_str()), workflow_id.as_deref());
-            if self
-                .count_same_name(&new_name, scope, id_in(item, "_id").as_deref())
+            if let Some(holder) = self
+                .find_same_name(&new_name, scope, id_in(item, "_id").as_deref())
                 .await?
-                > 0
             {
-                return Err(name_taken(match workflow_id {
+                // The variable that has the name, where the caller may read it (`NameTakenBy`).
+                let taken_by = ctx
+                    .service
+                    .taken_by(ctx.table, Some(&holder), false, &update_by.props)
+                    .await;
+                let mut refusal = name_taken(match workflow_id {
                     Some(_) => format!("A workflow variable named \"{new_name}\" already exists on this workflow. Variable names must be unique within a workflow."),
                     None => format!("A global variable named \"{new_name}\" already exists in this project. Global variable names must be unique."),
-                }));
+                });
+                if let DbError::NameTaken { taken_by: held, .. } = &mut refusal {
+                    *held = Some(Box::new(taken_by));
+                }
+                return Err(refusal);
             }
         }
         Ok(OnUpdate::with_carry_forward(update_by, carry_forward))
@@ -461,6 +469,30 @@ impl WorkflowVariableHooks {
     /// How many variables of the project and workflow of `scope` (a global one: none), but the
     /// variable `id`, hold `name`, compared as Node compares names
     /// (`QueryHelper.findWithSameText`): lower-cased, and the name trimmed.
+    /// The variable of the scope that has `name`, whatever the case, other than `id`: its id
+    /// (`NameTakenBy.find`'s query).
+    async fn find_same_name(
+        &self,
+        name: &str,
+        (project_id, workflow_id): (Option<&str>, Option<&str>),
+        id: Option<&str>,
+    ) -> Result<Option<String>, DbError> {
+        sqlx::query_scalar(
+            "SELECT \"_id\"::text FROM \"WorkflowVariable\" WHERE LOWER(\"name\") = $1 \
+             AND \"projectId\" IS NOT DISTINCT FROM $2::uuid \
+             AND \"workflowId\" IS NOT DISTINCT FROM $3::uuid \
+             AND ($4::uuid IS NULL OR \"_id\" <> $4::uuid) AND \"deletedAt\" IS NULL \
+             ORDER BY \"_id\" LIMIT 1",
+        )
+        .bind(js::js_trim(&name.to_lowercase()))
+        .bind(project_id)
+        .bind(workflow_id)
+        .bind(id)
+        .fetch_optional(&self.deps.pool)
+        .await
+        .map_err(|error| PostgresErrorTranslator::translate_sqlx(&error, Some("WorkflowVariable")))
+    }
+
     async fn count_same_name(
         &self,
         name: &str,
@@ -854,6 +886,7 @@ fn name_taken(message: String) -> DbError {
         message,
         key_columns: Vec::new(),
         constraint: None,
+        taken_by: None,
     }
 }
 

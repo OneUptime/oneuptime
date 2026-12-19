@@ -124,7 +124,7 @@ use parking_lot::RwLock;
 use serde_json::Value;
 use sqlx::PgPool;
 
-use crate::admin_configuration::{AdminConfigSnapshot, ConfigurationAnswer};
+use crate::admin_configuration::AdminConfigSnapshot;
 use crate::admin_log_level::DynamicLogLevelController;
 use crate::certificates::{CertificateRows, EncryptionSecrets, PgCertificateRows};
 use crate::clock::{system_clock, Clock};
@@ -1009,11 +1009,6 @@ impl AdminState {
             eval = eval.with_cache(Arc::clone(cache));
         }
         Some(eval)
-    }
-
-    /// Returns the redacted [`ConfigurationAnswer`].
-    pub fn config_answer(&self) -> ConfigurationAnswer {
-        self.config_snapshot.to_answer(&self.ingress.host)
     }
 
     /// Returns the Valkey key for probe scheduling fleet metrics.
