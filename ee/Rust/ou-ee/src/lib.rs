@@ -72,6 +72,7 @@ pub mod vercel_marketplace_billing;
 pub mod vercel_marketplace_monitors;
 pub mod vercel_marketplace_provider;
 pub mod vercel_marketplace_sign_in;
+pub mod watched_table_billing;
 pub mod workers;
 
 use async_trait::async_trait;

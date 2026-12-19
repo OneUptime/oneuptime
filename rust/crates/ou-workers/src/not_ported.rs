@@ -116,7 +116,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "AutoRemediation:VerifyRemediations",
         14507,
-        "Starts no follow-up round on a cluster or a resource after a fix of commands that did not help; opens no lasting pull request for a kubectl change a GitOps controller put back.",
+        "Starts no follow-up round on a cluster or a resource after a fix of commands that did not help.",
     ),
     partial(
         "CloudConnection:Read",
@@ -132,11 +132,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "DataObservability:CollectDueStores",
         14516,
         "Collects PostgreSQL, MySQL and MariaDB databases with their checks, but records the other engines Node read (SQL Server, Redshift, Snowflake, BigQuery, ClickHouse, Databricks, Athena, Oracle, MongoDB, Dataverse) and buckets' watched paths as not collected.",
-    ),
-    partial(
-        "DataObservability:CountWatchedTables",
-        14516,
-        "Counts each project's watched tables with billing on, and keeps the count where no price is named; where the watched tables' price is named, it tells the payment provider nothing of their cost, which Node reported, and keeps no count.",
     ),
     partial(
         "DataObservability:DiscoverTableUsage",
@@ -321,22 +316,17 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "SecurityEvents:PollSecurityEventConnections",
         14511,
-        "Of the alerts CrowdSec and NeuVector send through their connection (never polled, as in Node), a ban CrowdSec took on one of the project's own addresses is not told, and none is stamped with threat intel.",
-    ),
-    partial(
-        "SecurityEvents:RunSecurityEventConnection",
-        14511,
-        "What an import or a poll stores is not stamped with threat intel.",
+        "Of the alerts CrowdSec and NeuVector send through their connection (never polled, as in Node), a ban CrowdSec took on one of the project's own addresses is not told.",
     ),
     partial(
         "SecurityEvents:ScanLogsForSecurityEvents",
         14511,
-        "Reads SSH, sudo, Kubernetes audit, CloudTrail, CEF, LEEF, Palo Alto, FortiGate, Cisco ASA and web attack lines with Node's cursor, but not Windows, Google Cloud, Azure or OpenStack lines, and does not follow a line into its traced request, name what a scrub rule hid, trust the project's own load balancers, stamp threat intel, or store once what another way reads.",
+        "Reads SSH, sudo, Kubernetes audit, CloudTrail, CEF, LEEF, Palo Alto, FortiGate, Cisco ASA and web attack lines with Node's cursor, but not Windows, Google Cloud, Azure or OpenStack lines, and does not follow a line into its traced request, name what a scrub rule hid, trust the project's own load balancers, or store once what another way reads.",
     ),
     partial(
         "SecurityEvents:ScanTelemetryForSecurityEvents",
         14511,
-        "Reads traces, network flows, the audit log and session replay with Node's cursors, but not traffic with addresses a threat intel feed knows, and does not stamp threat intel, follow a request into its trace, name what a scrub rule hid or trust the project's own load balancers; cloud audit logs are not read for security events.",
+        "Reads traces, network flows, the audit log and session replay with Node's cursors, but not traffic with addresses a threat intel feed knows, and does not follow a request into its trace, name what a scrub rule hid or trust the project's own load balancers; cloud audit logs are not read for security events.",
     ),
     partial(
         "SecurityPlaybooks:RunPlaybook",

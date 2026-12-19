@@ -29,10 +29,12 @@ pub mod ai_index;
 pub mod ai_markdown;
 pub mod ai_reader;
 pub mod extensions;
+pub mod feedback_store;
 pub mod search_words;
 pub mod translations;
 pub mod views;
 
+use feedback_store::PgDocsFeedbackStore;
 use views::{
     AlternateLink, DocsPageView, DocsStaticUrls, DocsTailwindStylesheet, DocsViews, PageCategory,
     PageFeedback, PageLink, PagerCategory, PagerLink,
@@ -2136,7 +2138,9 @@ pub struct DocsEngine {
     pub locales: Arc<HashMap<String, DocsLocaleStrings>>,
     /// Optional glossary entries per language (`lang -> Vec<DocsGlossaryEntry>`).
     pub glossaries: HashMap<String, Vec<DocsGlossaryEntry>>,
-    /// Feedback mode (`"send"`, `"keep"`, `"local"`).
+    /// Feedback mode (`"send"`, `"keep"`, `"local"`): `"send"` where product analytics is set
+    /// up, else `"local"`, which a page shows as `"keep"` while the server keeps the answers
+    /// ([`Self::with_feedback_store`]).
     pub feedback_mode: String,
     /// Whether search-found-nothing reporting is active.
     pub is_search_reported: bool,
@@ -2147,8 +2151,10 @@ pub struct DocsEngine {
     /// Whether the pages load Google Tag Manager (`GoogleTagManagerEnabled`: billing on, and
     /// `GOOGLE_TAG_MANAGER_ENABLED` not off).
     pub google_tag_manager: bool,
-    /// Recorded valid feedback items (only populated when `analytics_configured == true`).
-    pub recorded_feedback: RwLock<Vec<DocsFeedbackAnswer>>,
+    /// Where "Was this page helpful?" answers are kept for this server's admins, while a master
+    /// admin keeps them (`DocsFeedbackStore`): the app's, none on a server that serves the docs
+    /// alone.
+    feedback_store: Option<Arc<PgDocsFeedbackStore>>,
     /// Recorded valid scrubbed found-nothing reports (only populated when `analytics_configured == true`).
     pub recorded_found_nothing: RwLock<Vec<DocsSearchFoundNothing>>,
     /// Cached `llms.txt` and `llms-full.txt` (10m TTL).
@@ -2224,7 +2230,7 @@ impl DocsEngine {
             help_links_key: "default".to_string(),
             analytics_configured: has_analytics,
             google_tag_manager: false,
-            recorded_feedback: RwLock::new(Vec::new()),
+            feedback_store: None,
             recorded_found_nothing: RwLock::new(Vec::new()),
             llms_cache: FutureCache::builder()
                 .max_capacity(4)
@@ -2246,6 +2252,27 @@ impl DocsEngine {
     pub fn with_tailwind_directory(mut self, directory: &Path) -> Self {
         self.tailwind = DocsTailwindStylesheet::find(directory);
         self
+    }
+
+    /// Keeps "Was this page helpful?" answers in `store` while a master admin keeps them
+    /// (`DocsFeedbackStore.useKeeper`): the pages then say so, and post them.
+    pub fn with_feedback_store(mut self, store: PgDocsFeedbackStore) -> Self {
+        self.feedback_store = Some(Arc::new(store));
+        self
+    }
+
+    /// What a page's "Was this page helpful?" does with an answer (`DocsFeedback.getMode`):
+    /// send it where product analytics is set up, keep it while the server keeps answers, or
+    /// nothing.
+    async fn page_feedback_mode(&self) -> String {
+        if self.feedback_mode == "local" {
+            if let Some(store) = &self.feedback_store {
+                if store.is_kept().await {
+                    return "keep".to_string();
+                }
+            }
+        }
+        self.feedback_mode.clone()
     }
 
     /// The first page of `category` in the nav, as `"category/page"`, as Redirects.ts's
@@ -2516,12 +2543,10 @@ impl DocsEngine {
     /// helpful?", and its canonical and translated addresses. An untranslated page shows
     /// the English copy, marked as English.
     pub async fn render_html_page(&self, lang: &str, page_key: &str) -> Option<String> {
+        let feedback_mode = self.page_feedback_mode().await;
         let cache_key = format!(
             "{lang}|{page_key}|{}|{}|{}|{}",
-            self.help_links_key,
-            self.feedback_mode,
-            self.is_search_reported,
-            self.google_tag_manager
+            self.help_links_key, feedback_mode, self.is_search_reported, self.google_tag_manager
         );
         if let Some(cached) = self.page_cache.get(&cache_key).await {
             return Some(cached);
@@ -2601,7 +2626,7 @@ impl DocsEngine {
         page.is_docs_hub = is_docs_hub;
         page.feedback = Some(PageFeedback {
             page: page_key.to_string(),
-            mode: self.feedback_mode.clone(),
+            mode: feedback_mode,
             github_issue_url: Some(issue),
         });
         page.prev_link = pager(at.and_then(|index| index.checked_sub(1)));
@@ -2979,22 +3004,17 @@ async fn docs_post_feedback(
         .unwrap_or(DEFAULT_DOCS_LANGUAGE)
         .to_string();
 
-    if engine.analytics_configured || engine.feedback_mode == "keep" {
-        tracing::info!(
-            target: "ou_frontend_host::docs::feedback",
-            page = %page,
-            is_helpful = is_helpful,
-            reason = ?reason,
-            language = %language,
-            mode = %engine.feedback_mode,
-            "Recorded documentation page feedback"
-        );
-        engine.recorded_feedback.write().push(DocsFeedbackAnswer {
-            page: page.to_string(),
-            is_helpful,
-            reason,
-            language,
-        });
+    // Kept for this server's admins while a master admin keeps them (`DocsFeedback.take`,
+    // `DocsFeedbackStore.keep`), whatever the page showed.
+    if let Some(store) = &engine.feedback_store {
+        store
+            .keep(&DocsFeedbackAnswer {
+                page: page.to_string(),
+                is_helpful,
+                reason,
+                language,
+            })
+            .await;
     }
     StatusCode::NO_CONTENT.into_response()
 }

@@ -1442,7 +1442,12 @@ impl InsightDetector for LlmCostRegressionDetector {
             }
         }
 
-        let findings = evaluate_cost_rows(&slices, &restricted, 1.0, &HashMap::new());
+        let findings = evaluate_cost_rows(
+            &slices,
+            &restricted,
+            ctx.sensitivity_multiplier,
+            &HashMap::new(),
+        );
         if findings.is_empty() {
             return Ok(Vec::new());
         }

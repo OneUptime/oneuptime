@@ -681,6 +681,21 @@ impl Fixture {
             .map(|row| Ok((row.try_get("sequence")?, row.try_get("eventType")?)))
             .collect()
     }
+
+    /// The run's events once one of them is `kind`. A turn writes the run's status before the
+    /// event that says so (`RunCompleted`, `RunFailed`, `ApprovalRequested`), as Node's did, so
+    /// a read just after the status can come before the event.
+    async fn events_once(&self, run: Uuid, kind: &str) -> Result<Vec<(i32, String)>, Failure> {
+        for _ in 0..400 {
+            let events = self.event_types(run).await?;
+            if events.iter().any(|(_, each)| each == kind) {
+                return Ok(events);
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let events = self.event_types(run).await?;
+        Err(format!("the run {run} has no {kind} event: {events:?}").into())
+    }
 }
 
 /// What `send-message` answers.
@@ -836,7 +851,7 @@ async fn a_question_is_answered_from_the_projects_data_on_the_provider_asked_for
     );
 
     assert_eq!(
-        f.event_types(asked.run).await?,
+        f.events_once(asked.run, "RunCompleted").await?,
         [
             "RunStarted",
             "LlmCallStarted",
@@ -1589,11 +1604,7 @@ async fn a_website_monitor_is_set_up_once_its_card_is_approved() -> TestResult {
     assert!(paused
         .is_some_and(|state| state["pendingToolCalls"][0]["name"] == "set_up_website_monitoring"));
     assert!(f.monitors().await?.is_empty());
-    let events = f.event_types(asked.run).await?;
-    assert!(
-        events.iter().any(|(_, kind)| kind == "ApprovalRequested"),
-        "{events:?}"
-    );
+    f.events_once(asked.run, "ApprovalRequested").await?;
     // A second question waits until the person decided.
     let (status, reply) = f
         .post(
@@ -2799,7 +2810,7 @@ async fn a_failed_model_call_ends_the_answer_saying_why() -> TestResult {
             .as_deref(),
         Some("The provider refused the request.")
     );
-    let events = f.event_types(asked.run).await?;
+    let events = f.events_once(asked.run, "RunFailed").await?;
     assert!(
         events.contains(&(2, "LlmCallFailed".to_string())),
         "{events:?}"
