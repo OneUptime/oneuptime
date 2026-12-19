@@ -10,8 +10,8 @@ use chrono::{DateTime, Utc};
 use ou_cache::{CacheBackend, ValkeyCacheBackend};
 use ou_delivery_ledger::{
     count_delivery, count_not_sent, count_policy_run_not_started, install, DeliveryChannel,
-    DeliveryConfig, DeliveryDispatch, DeliveryLedger, DeliveryOutcome, DeliveryReport,
-    DeliveryStatus, LedgerKey, LedgerRead, LedgerRecord, HOUR_MS,
+    DeliveryConfig, DeliveryDispatch, DeliveryLedger, DeliveryOutcome, DeliveryProvider,
+    DeliveryReport, DeliveryStatus, LedgerKey, LedgerRead, LedgerRecord, HOUR_MS,
 };
 use uuid::Uuid;
 
@@ -165,8 +165,10 @@ async fn what_the_senders_count_is_written_once_the_ledger_is_installed() -> Tes
     count_delivery(DeliveryReport {
         channel: DeliveryChannel::Call,
         config: DeliveryConfig::Server,
+        provider: DeliveryProvider::Twilio,
         is_on_call_page: true,
         status: DeliveryStatus::NotAnswered,
+        time_to_status: None,
         failure_reason: None,
         project_id: None,
     });

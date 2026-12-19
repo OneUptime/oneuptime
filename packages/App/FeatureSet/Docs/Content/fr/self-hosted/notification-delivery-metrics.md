@@ -72,7 +72,7 @@ Cela s'applique à chaque métrique que OneUptime envoie sur lui-même. Un backe
 
 ## Les métriques
 
-This release records the messages handed to providers and how long each provider took, and not yet `notification.trigger.count`, `notification.time_to_send`, `notification.send.lag`, `notification.delivery.count` and `notification.delivery.duration`: the panels and objectives that read those stay empty.
+This release records the messages handed to providers, how long each provider took and how the providers said they ended, and not yet `notification.trigger.count`, `notification.time_to_send` and `notification.send.lag`: the panels and objectives that read those stay empty.
 
 | Métrique | Type | Unité | Ce qu'elle indique |
 | --- | --- | --- | --- |

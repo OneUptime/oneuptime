@@ -27,7 +27,7 @@ use axum::Json;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use chrono::Utc;
-use ou_delivery_ledger::DeliveryConfig;
+use ou_delivery_ledger::{DeliveryConfig, DeliveryProvider};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -1093,6 +1093,7 @@ async fn apply_sms_callback_update(
     status_message: Option<&str>,
     error_code: Option<&str>,
     config: DeliveryConfig,
+    provider: DeliveryProvider,
 ) {
     if is_stale_sms_status(log.status.as_deref(), next_status) {
         return;
@@ -1113,9 +1114,13 @@ async fn apply_sms_callback_update(
         crate::delivery_reports::count_sms_report(
             log.status.as_deref(),
             next_status,
-            config,
-            log.user_on_call_log_timeline_id.is_some(),
-            log.project_id.as_deref(),
+            crate::delivery_reports::ReportedMessage {
+                provider,
+                config,
+                is_on_call_page: log.user_on_call_log_timeline_id.is_some(),
+                project_id: log.project_id.as_deref(),
+                written_at: log.created_at,
+            },
             None,
         );
     }
@@ -1181,6 +1186,7 @@ pub async fn apply_smpp_delivery_receipt(
         Some(&status_message),
         error_code,
         config,
+        DeliveryProvider::Smpp,
     )
     .await;
     // Delivered: the page's notification says the SMSC delivered it (`recordProviderReport`).
@@ -1234,6 +1240,7 @@ async fn apply_call_callback_update(
     status_message: Option<&str>,
     error_code: Option<&str>,
     config: DeliveryConfig,
+    provider: DeliveryProvider,
 ) {
     if !is_call_status_before_outcome(log.status.as_deref()) {
         return;
@@ -1242,9 +1249,13 @@ async fn apply_call_callback_update(
     // (`recordCallEnd`).
     crate::delivery_reports::count_call_report(
         next_status,
-        config,
-        log.user_on_call_log_timeline_id.is_some(),
-        log.project_id.as_deref(),
+        crate::delivery_reports::ReportedMessage {
+            provider,
+            config,
+            is_on_call_page: log.user_on_call_log_timeline_id.is_some(),
+            project_id: log.project_id.as_deref(),
+            written_at: log.created_at,
+        },
     );
     let _ = store
         .update_call_log_status(&log.id, next_status, status_message, error_code)
@@ -1396,6 +1407,7 @@ pub async fn handle_aws_sms_status_callback(
                 None,
                 None,
                 config_of_accounts(&accounts, log.project_id.as_deref()),
+                DeliveryProvider::AwsEndUserMessaging,
             )
             .await;
         }
@@ -1456,6 +1468,7 @@ pub async fn handle_telnyx_sms_status_callback(
             None,
             None,
             crate::delivery_reports::provider_config_of_query(query.as_deref()),
+            DeliveryProvider::Telnyx,
         )
         .await;
     }
@@ -1517,6 +1530,7 @@ pub async fn handle_vonage_sms_status_callback(
             None,
             None,
             crate::delivery_reports::provider_config_of_query(query.as_deref()),
+            DeliveryProvider::Vonage,
         )
         .await;
     }
@@ -1575,6 +1589,7 @@ pub async fn handle_plivo_sms_status_callback(
             None,
             None,
             crate::delivery_reports::provider_config_of_query(uri.query()),
+            DeliveryProvider::Plivo,
         )
         .await;
     }
@@ -1641,6 +1656,7 @@ pub async fn handle_azure_acs_sms_events(
                                 None,
                                 None,
                                 config_of_accounts(&accounts, log.project_id.as_deref()),
+                                DeliveryProvider::AzureCommunicationServices,
                             )
                             .await;
                         }
@@ -1689,6 +1705,7 @@ pub async fn handle_sinch_sms_status_callback(
             None,
             None,
             crate::delivery_reports::provider_config_of_query(query.as_deref()),
+            DeliveryProvider::Sinch,
         )
         .await;
     }
@@ -1763,6 +1780,7 @@ pub async fn handle_telnyx_call_status_callback(
             None,
             None,
             crate::delivery_reports::provider_config_of_query(query.as_deref()),
+            DeliveryProvider::Telnyx,
         )
         .await;
     }
@@ -1825,6 +1843,7 @@ pub async fn handle_vonage_call_status_callback(
             None,
             None,
             crate::delivery_reports::provider_config_of_query(query.as_deref()),
+            DeliveryProvider::Vonage,
         )
         .await;
     }
@@ -1940,6 +1959,7 @@ pub async fn handle_plivo_call_status_callback(
             None,
             None,
             crate::delivery_reports::provider_config_of_query(uri.query()),
+            DeliveryProvider::Plivo,
         )
         .await;
     }
@@ -2021,6 +2041,7 @@ pub async fn handle_azure_acs_call_events(
                 reason,
                 code_str.as_deref(),
                 crate::delivery_reports::provider_config_of_query(query.as_deref()),
+                DeliveryProvider::AzureCommunicationServices,
             )
             .await;
             continue;
@@ -2033,6 +2054,7 @@ pub async fn handle_azure_acs_call_events(
                 None,
                 None,
                 crate::delivery_reports::provider_config_of_query(query.as_deref()),
+                DeliveryProvider::AzureCommunicationServices,
             )
             .await;
         }
@@ -2184,6 +2206,7 @@ pub async fn handle_sinch_voice_callback(
                     None,
                     None,
                     config_of_accounts(&signed_by, log.project_id.as_deref()),
+                    DeliveryProvider::Sinch,
                 )
                 .await;
             }
@@ -2320,6 +2343,7 @@ pub async fn handle_sip_voice_gateway_status_callback(
             composed_message.as_deref(),
             sip_code.as_deref(),
             crate::delivery_reports::provider_config_of_query(query.as_deref()),
+            DeliveryProvider::SipVoiceGateway,
         )
         .await;
     }

@@ -2689,13 +2689,11 @@ pub mod notification {
     ];
 
     /// Those this release does not record yet: every one but the notifications handed to
-    /// providers.
-    pub static NOT_RECORDED: [&Metric; 11] = [
+    /// providers and how the providers said they ended.
+    pub static NOT_RECORDED: [&Metric; 9] = [
         &TRIGGER_COUNT,
         &TIME_TO_SEND,
         &SEND_LAG,
-        &DELIVERY_COUNT,
-        &DELIVERY_DURATION,
         &ON_CALL_POLICY_START_FAILURE_COUNT,
         &CREATE_CHAIN_UNFINISHED_AT_SHUTDOWN_COUNT,
         &SCHEDULED_MAINTENANCE_STATE_CHANGE_FAILURE_COUNT,
