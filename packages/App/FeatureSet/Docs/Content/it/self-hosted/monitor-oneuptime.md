@@ -336,7 +336,7 @@ Ogni attributo assume uno di pochi valori, come il nome di una coda o lo schema 
 
 Una metrica compare quando OneUptime la registra per la prima volta: quella di una sonda solo nelle sonde, e quella di un job quando un job viene eseguito.
 
-This release records the tables of HTTP requests, background jobs and queues, scheduled jobs, health checks, logs and faults, telemetry ingestion, workflows, runbooks, the runner and AI, and probes, but for what the note above each leaves out. It does not record the other tables yet, so their metrics, and the panels and alerts that read them, stay empty: databases; Valkey, caches and locks; notifications and on-call; live updates; and sign-ins, limits, billing and integrations. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
+This release records the tables of HTTP requests; background jobs and queues; scheduled jobs; Valkey, caches and locks; health checks, logs and faults; telemetry ingestion; probes; live updates; workflows, runbooks, the runner and AI; and sign-ins, limits, billing and integrations, but for what the note above each leaves out. It does not record the other tables yet, so their metrics, and the panels and alerts that read them, stay empty: databases, and notifications and on-call. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
 
 ### Richieste HTTP
 
@@ -396,6 +396,8 @@ PostgreSQL, ClickHouse e Valkey di OneUptime stesso. `db.system.name` indica il 
 | `oneuptime.db.queue_job_connections.waiting` | Gauge | `1` | — | Job in background in attesa ora di una connessione PostgreSQL della loro quota |
 
 ### Valkey, cache e lock
+
+This release records the reconnections to Valkey and whether it is connected, the lookups of the cache every server shares, and the locks and permits, and not yet the in-memory caches' lookups and `oneuptime.cache.eviction.count`. `oneuptime.cache.rule_set.generation.count` stays empty: a Rust server keeps no project's rules between the incidents and alerts it creates, reading them each time, so no generation of them starts.
 
 | Metrica | Tipo | Unità | Attributi | Che cosa misura |
 | --- | --- | --- | --- | --- |
@@ -557,6 +559,8 @@ Le registrano le sonde, tranne le metriche `probe.scheduling.*`, `probe.dispatch
 
 Le pagine che le persone tengono aperte seguono i record che mostrano tramite aggiornamenti in tempo reale.
 
+This release records the pages connected and what they follow, the requests to follow records, the connections by transport, and the changes queued, told and dropped, and not yet who could read a record before a write: `oneuptime.realtime.before_write.decision.duration` and `oneuptime.realtime.before_write.decision.skipped.count`. `oneuptime.realtime.cluster.rpc.duration` and `oneuptime.realtime.cluster.rpc.timeout.count` stay empty: a Rust server asks the other servers nothing about who follows a change, it sends each change to them all, and each tells its own pages.
+
 | Metrica | Tipo | Unità | Attributi | Che cosa misura |
 | --- | --- | --- | --- | --- |
 | `oneuptime.realtime.connections.active` | Gauge | `1` | — | Browser connessi ora |
@@ -596,6 +600,8 @@ This release records the workflow runs and components, the runbook runs and step
 | `oneuptime.mcp.tool.call.duration` | Istogramma | `ms` | `mcp.tool.name`, `outcome` | Quanto è durato ciascuno |
 
 ### Accessi, limiti, fatturazione e integrazioni
+
+This release records the sign-in attempts and the requests the rate limits refused, and not yet `oneuptime.connection_read.due_unclaimed`, `oneuptime.license.sync.count`, `oneuptime.billing.webhook.count`, `oneuptime.billing.metered_report.count`, `oneuptime.billing.metered_report.pass.count`, `oneuptime.billing.metered_report.pass.duration`, `oneuptime.billing.metered_report.pass.projects_left` and `oneuptime.marketplace.usage_report.count`.
 
 | Metrica | Tipo | Unità | Attributi | Che cosa misura |
 | --- | --- | --- | --- | --- |

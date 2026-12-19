@@ -53,6 +53,7 @@ use ou_db_ch::{
     validate_and_canonicalize_timezone, ChParamType, ParamOptions, QuerySettings, Statement,
 };
 use ou_schema_ir::{find_ch_table, ChTableDescriptor};
+use ou_telemetry::mobile_app_telemetry::STORED_APP_INSTALL_SQL;
 use ou_wire::copy_safe_json_value;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
@@ -3118,6 +3119,15 @@ async fn traces_analytics(
     }
 }
 
+/// The sessions a scope's spans belong to in a window, the spans read and, asked with
+/// `countInstalls` (a mobile app's Overview), the installs: one row, from the filters every
+/// other trace read takes (Node's `TraceAggregationService.getSessionCount`).
+///
+/// `uniqIf`, not `uniqExactIf`, as Node counts them: exact while a window holds fewer than
+/// 65,536 values and within about a percent beyond, in a fixed amount of memory, where an exact
+/// count of a busy app's month would hold every session id at once. An install is read as a
+/// crash's occurrence names it (`STORED_APP_INSTALL_SQL`), so the crash-free installs share
+/// divides two counts made the same way.
 async fn traces_session_count(
     State(st): State<Arc<AnalyticsApiState>>,
     h: RequestCaller,
@@ -3127,12 +3137,12 @@ async fn traces_session_count(
     let count_installs = req.body.get("countInstalls").and_then(Value::as_bool) == Some(true);
 
     let mut stmt = Statement::from_sql(
-        "SELECT uniqExactIf(sessionId, sessionId != '') AS sessions, count() AS spans",
+        "SELECT uniqIf(sessionId, sessionId != '') AS sessions, count() AS spans",
     );
     if count_installs {
-        stmt.push_sql(
-            ", uniqExactIf(attributes['device.id'], attributes['device.id'] != '') AS installs",
-        );
+        stmt.push_sql(&format!(
+            ", uniqIf({STORED_APP_INSTALL_SQL}, {STORED_APP_INSTALL_SQL} != '') AS installs"
+        ));
     }
     stmt.push_sql(" FROM ");
     stmt.push_identifier(st.client.database());
@@ -3142,7 +3152,10 @@ async fn traces_session_count(
 
     let rows = st
         .client
-        .query_statement_json_values(&stmt, &QuerySettings::interactive())
+        .query_statement_json_values(
+            &stmt,
+            &QuerySettings::interactive().with_bound_scan_memory(true),
+        )
         .await?;
     let mut resp = Map::new();
     resp.insert(
@@ -3806,6 +3819,12 @@ async fn exceptions_facets(
     .await
 }
 
+/// The sessions the matching exceptions happened in, the occurrences matched and, asked with
+/// `countInstalls`, the installs and the occurrences that name one: one row, through the
+/// histogram's filters (Node's `ExceptionAggregationService.getSessionCount`). Counted with
+/// `uniqIf`, as `traces_session_count` counts a scope's sessions and installs, so the two counts
+/// a crash-free share divides are made the same way. An occurrence's install is the one ingest
+/// copies onto it from its span's or log's resource (`STORED_APP_INSTALL_SQL`).
 async fn exceptions_session_count(
     State(st): State<Arc<AnalyticsApiState>>,
     h: RequestCaller,
@@ -3815,13 +3834,13 @@ async fn exceptions_session_count(
     let count_installs = req.body.get("countInstalls").and_then(Value::as_bool) == Some(true);
 
     let mut stmt = Statement::from_sql(
-        "SELECT uniqExactIf(sessionId, sessionId != '') AS sessions, count() AS occurrences",
+        "SELECT uniqIf(sessionId, sessionId != '') AS sessions, count() AS occurrences",
     );
     if count_installs {
-        stmt.push_sql(
-            ", uniqExactIf(attributes['device.id'], attributes['device.id'] != '') AS installs, \
-             countIf(attributes['device.id'] != '') AS occurrencesWithInstall",
-        );
+        stmt.push_sql(&format!(
+            ", uniqIf({STORED_APP_INSTALL_SQL}, {STORED_APP_INSTALL_SQL} != '') AS installs, \
+             countIf({STORED_APP_INSTALL_SQL} != '') AS occurrencesWithInstall"
+        ));
     }
     stmt.push_sql(" FROM ");
     stmt.push_identifier(st.client.database());

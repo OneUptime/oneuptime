@@ -2111,6 +2111,11 @@ pub fn build_pipelines_router(state: Arc<AiState>) -> Router {
             "/ai-chat/rename-conversation",
             post(ask_ai::routes::rename_conversation),
         )
+        // Ask AI's setup actions, one call each, outside the chat (the MCP server's setup tools)
+        .route(
+            crate::setup_actions::runner::SETUP_ACTION_RUN_ROUTE,
+            post(ask_ai::routes::run_setup_action),
+        )
         // SRE Investigations
         // The investigation card of an incident or alert and its buttons (#14462).
         .route(
@@ -2408,6 +2413,11 @@ pub fn build_app_pipelines_router(state: Arc<AiState>) -> Router {
         .route(
             "/ai-chat/rename-conversation",
             post(ask_ai::routes::rename_conversation),
+        )
+        // Ask AI's setup actions, one call each, outside the chat (the MCP server's setup tools)
+        .route(
+            crate::setup_actions::runner::SETUP_ACTION_RUN_ROUTE,
+            post(ask_ai::routes::run_setup_action),
         )
         // SRE Investigations
         // The investigation card of an incident or alert and its buttons (#14462).
@@ -3362,6 +3372,10 @@ async fn count_round_request(
     let ttl = std::time::Duration::from_secs(ROUND_RATE_LIMIT_WINDOW_SECONDS * 2);
     match counters.increment_with_expiry(&key, ttl).await {
         Ok(count) if count > bucket.per_user_limit() => {
+            ou_security::count_rate_limit_refusal(
+                bucket.name(),
+                ou_security::RateLimitGranularity::Fixed,
+            );
             if count == bucket.per_user_limit() + 1 {
                 tracing::warn!(
                     "AutoRemediationRoundRateLimit: refused {} requests from user {user} for the rest of this window",
@@ -3375,6 +3389,7 @@ async fn count_round_request(
         }
         Ok(_) => Ok(()),
         Err(error) => {
+            ou_security::count_rate_limit_unavailable();
             tracing::warn!(
                 %error,
                 "AutoRemediationRoundRateLimit: rate limit counter unavailable, allowing {} requests unthrottled",

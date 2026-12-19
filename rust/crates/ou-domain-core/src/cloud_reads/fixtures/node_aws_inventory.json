@@ -1,0 +1,2462 @@
+{
+ "accountId": "123456789012",
+ "region": "eu-west-1",
+ "cases": [
+  {
+   "type": "AWS::EC2::Instance",
+   "listed": {
+    "identifier": "i-0abc",
+    "properties": {
+     "InstanceType": "t3.micro",
+     "State": {
+      "Name": "running"
+     },
+     "SubnetId": "subnet-1",
+     "VpcId": "vpc-1",
+     "SecurityGroupIds": [
+      "sg-1",
+      "sg-2"
+     ],
+     "PublicIp": "54.1.2.3",
+     "PrivateIpAddress": "10.0.1.5",
+     "PrivateDnsName": "ip-10-0-1-5.eu-west-1.compute.internal",
+     "PublicDnsName": "",
+     "Tags": [
+      {
+       "Key": "Name",
+       "Value": "web-1"
+      },
+      {
+       "Key": "eks:cluster-name",
+       "Value": "prod"
+      }
+     ],
+     "UserData": "c2VjcmV0"
+    }
+   },
+   "item": {
+    "resource": {
+     "provider": "aws",
+     "resourceType": "AWS::EC2::Instance",
+     "name": "i-0abc",
+     "providerResourceId": "arn:aws:ec2:eu-west-1:123456789012:instance/i-0abc",
+     "accountId": "123456789012",
+     "region": "eu-west-1",
+     "resourceGroup": "",
+     "identifier": "aws:213be20e872e793f47039e3b3932596e33e243a7"
+    },
+    "displayName": "web-1",
+    "tags": {
+     "Name": "web-1",
+     "eks:cluster-name": "prod"
+    },
+    "properties": {
+     "InstanceType": "t3.micro",
+     "State.Name": "running",
+     "VpcId": "vpc-1",
+     "SubnetId": "subnet-1",
+     "PrivateIpAddress": "10.0.1.5",
+     "PublicIp": "54.1.2.3",
+     "PrivateDnsName": "ip-10-0-1-5.eu-west-1.compute.internal",
+     "SecurityGroupIds": [
+      "sg-1",
+      "sg-2"
+     ]
+    },
+    "relationships": [
+     {
+      "kind": "runs-in",
+      "target": "subnet-1",
+      "targetType": "AWS::EC2::Subnet"
+     },
+     {
+      "kind": "runs-in",
+      "target": "vpc-1",
+      "targetType": "AWS::EC2::VPC"
+     },
+     {
+      "kind": "protected-by",
+      "target": "sg-1",
+      "targetType": "AWS::EC2::SecurityGroup"
+     },
+     {
+      "kind": "protected-by",
+      "target": "sg-2",
+      "targetType": "AWS::EC2::SecurityGroup"
+     },
+     {
+      "kind": "part-of",
+      "target": "arn:aws:eks:eu-west-1:123456789012:cluster/prod",
+      "targetType": "AWS::EKS::Cluster"
+     }
+    ],
+    "endpoints": [
+     "54.1.2.3",
+     "ip-10-0-1-5.eu-west-1.compute.internal",
+     "10.0.1.5"
+    ],
+    "fingerprint": "ff229a984f21f99ee19c9f38585ce62789a49b9c8896d552577688fada0fd633"
+   }
+  },
+  {
+   "type": "AWS::EC2::Instance",
+   "listed": {
+    "identifier": "i-0def",
+    "properties": {
+     "Tags": [
+      {
+       "Key": "kubernetes.io/cluster/a",
+       "Value": "owned"
+      },
+      {
+       "Key": "kubernetes.io/cluster/b",
+       "Value": "shared"
+      }
+     ]
+    }
+   },
+   "item": {
+    "resource": {
+     "provider": "aws",
+     "resourceType": "AWS::EC2::Instance",
+     "name": "i-0def",
+     "providerResourceId": "arn:aws:ec2:eu-west-1:123456789012:instance/i-0def",
+     "accountId": "123456789012",
+     "region": "eu-west-1",
+     "resourceGroup": "",
+     "identifier": "aws:3269de69af653b20ab51595d186fbc448bc91812"
+    },
+    "displayName": null,
+    "tags": {
+     "kubernetes.io/cluster/a": "owned",
+     "kubernetes.io/cluster/b": "shared"
+    },
+    "properties": {},
+    "relationships": [],
+    "endpoints": [],
+    "fingerprint": "b8ffba3836a8770801ccd383faf85525422f54b06bf6c5400b1f1789774a0fee"
+   }
+  },
+  {
+   "type": "AWS::EC2::Volume",
+   "listed": {
+    "identifier": "vol-1",
+    "properties": {
+     "Size": 100,
+     "VolumeType": "gp3",
+     "Iops": 3000,
+     "Encrypted": true
+    }
+   },
+   "item": {
+    "resource": {
+     "provider": "aws",
+     "resourceType": "AWS::EC2::Volume",
+     "name": "vol-1",
+     "providerResourceId": "arn:aws:ec2:eu-west-1:123456789012:volume/vol-1",
+     "accountId": "123456789012",
+     "region": "eu-west-1",
+     "resourceGroup": "",
+     "identifier": "aws:4d1893d3344a2a56c9bbddeb288ea1213d6f9aa2"
+    },
+    "displayName": null,
+    "tags": {},
+    "properties": {
+     "Size": 100,
+     "VolumeType": "gp3",
+     "Iops": 3000,
+     "Encrypted": true
+    },
+    "relationships": [],
+    "endpoints": [],
+    "fingerprint": "05dc5a5e1c4f62749fc94354445729749b79ecc21e9da85c6d7ff9a73140cfb2"
+   }
+  },
+  {
+   "type": "AWS::EC2::VPC",
+   "listed": {
+    "identifier": "vpc-1",
+    "properties": {
+     "CidrBlock": "10.0.0.0/16",
+     "Tags": [
+      {
+       "Key": "Name",
+       "Value": "main"
+      }
+     ]
+    }
+   },
+   "item": {
+    "resource": {
+     "provider": "aws",
+     "resourceType": "AWS::EC2::VPC",
+     "name": "vpc-1",
+     "providerResourceId": "arn:aws:ec2:eu-west-1:123456789012:vpc/vpc-1",
+     "accountId": "123456789012",
+     "region": "eu-west-1",
+     "resourceGroup": "",
+     "identifier": "aws:db6044ef6008178448a25141a0932d91ebf77dd6"
+    },
+    "displayName": "main",
+    "tags": {
+     "Name": "main"
+    },
+    "properties": {
+     "CidrBlock": "10.0.0.0/16"
+    },
+    "relationships": [],
+    "endpoints": [],
+    "fingerprint": "7a05abd80341f2c734830e37394e52a9cd87c2b1a24be3f43f58bd35c0a176f7"
+   }
+  },
+  {
+   "type": "AWS::EC2::Subnet",
+   "listed": {
+    "identifier": "subnet-1",
+    "properties": {
+     "CidrBlock": "10.0.1.0/24",
+     "Ipv6CidrBlocks": [
+      "2600:1f18::/64"
+     ],
+     "VpcId": "vpc-1",
+     "MapPublicIpOnLaunch": false
+    }
+   },
+   "item": {
+    "resource": {
+     "provider": "aws",
+     "resourceType": "AWS::EC2::Subnet",
+     "name": "subnet-1",
+     "providerResourceId": "arn:aws:ec2:eu-west-1:123456789012:subnet/subnet-1",
+     "accountId": "123456789012",
+     "region": "eu-west-1",
+     "resourceGroup": "",
+     "identifier": "aws:866cc3d14e058fe17e68b7270c0f5a6258c39f3e"
+    },
+    "displayName": null,
+    "tags": {},
+    "properties": {
+     "CidrBlock": "10.0.1.0/24",
+     "Ipv6CidrBlocks": [
+      "2600:1f18::/64"
+     ],
+     "MapPublicIpOnLaunch": false,
+     "VpcId": "vpc-1"
+    },
+    "relationships": [
+     {
+      "kind": "runs-in",
+      "target": "vpc-1",
+      "targetType": "AWS::EC2::VPC"
+     }
+    ],
+    "endpoints": [],
+    "fingerprint": "3f662396dba2ef071bff17c991cf98552dd26141deab120064989733c920be39"
+   }
+  },
+  {
+   "type": "AWS::EC2::SecurityGroup",
+   "listed": {
+    "identifier": "sg-1",
+    "properties": {
+     "GroupName": "web",
+     "GroupDescription": "Web",
+     "VpcId": "vpc-1",
+     "SecurityGroupIngress": [
+      {
+       "IpProtocol": "tcp",
+       "FromPort": 443,
+       "ToPort": 443,
+       "CidrIp": "0.0.0.0/0"
+      },
+      {
+       "IpProtocol": "-1",
+       "SourceSecurityGroupId": "sg-2"
+      },
+      {
+       "IpProtocol": "tcp",
+       "FromPort": 8000,
+       "ToPort": 8100,
+       "CidrIpv6": "::/0",
+       "CidrIp": "10.0.0.0/8"
+      },
+      {
+       "IpProtocol": "icmp",
+       "FromPort": -1,
+       "ToPort": -1
+      }
+     ],
+     "SecurityGroupEgress": [
+      {
+       "IpProtocol": "udp",
+       "FromPort": 53,
+       "ToPort": 53,
+       "CidrIp": "10.0.0.0/8",
+       "DestinationPrefixListId": "pl-1"
+      }
+     ]
+    }
+   },
+   "item": {
+    "resource": {
+     "provider": "aws",
+     "resourceType": "AWS::EC2::SecurityGroup",
+     "name": "sg-1",
+     "providerResourceId": "arn:aws:ec2:eu-west-1:123456789012:security-group/sg-1",
+     "accountId": "123456789012",
+     "region": "eu-west-1",
+     "resourceGroup": "",
+     "identifier": "aws:4c5b98f0b18c9377ad2cd76501c0e1d4d9938a9f"
+    },
+    "displayName": "web",
+    "tags": {},
+    "properties": {
+     "GroupName": "web",
+     "GroupDescription": "Web",
+     "VpcId": "vpc-1",
+     "inbound": [
+      "tcp:443 from 0.0.0.0/0",
+      "all from sg-2",
+      "tcp:8000-8100 from 10.0.0.0/8, ::/0",
+      "icmp"
+     ],
+     "outbound": [
+      "udp:53 to 10.0.0.0/8, pl-1"
+     ]
+    },
+    "relationships": [
+     {
+      "kind": "runs-in",
+      "target": "vpc-1",
+      "targetType": "AWS::EC2::VPC"
+     }
+    ],
+    "endpoints": [],
+    "fingerprint": "9ae6ce399be1b53ccbc469618e5efa37c33cfc537651ff39ab7be0ff321a3716"
+   }
+  },
+  {
+   "type": "AWS::EC2::EIP",
+   "listed": {
+    "identifier": "203.0.113.25|eipalloc-0abc",
+    "properties": {
+     "Domain": "vpc",
+     "InstanceId": "i-0abc"
+    }
+   },
+   "item": {
+    "resource": {
+     "provider": "aws",
+     "resourceType": "AWS::EC2::EIP",
+     "name": "eipalloc-0abc",
+     "providerResourceId": "arn:aws:ec2:eu-west-1:123456789012:elastic-ip/eipalloc-0abc",
+     "accountId": "123456789012",
+     "region": "eu-west-1",
+     "resourceGroup": "",
+     "identifier": "aws:a30d386d6127e432bb1fd054cd412c280de7fefd"
+    },
+    "displayName": "203.0.113.25",
+    "tags": {},
+    "properties": {
+     "Domain": "vpc",
+     "InstanceId": "i-0abc"
+    },
+    "relationships": [],
+    "endpoints": [
+     "203.0.113.25"
+    ],
+    "fingerprint": "d8240ea5b285cadc418457c8befc801f53e5f4e9cefed0aae3093929ff62b25e"
+   }
+  },
+  {
+   "type": "AWS::EC2::EIP",
+   "listed": {
+    "identifier": "198.51.100.7",
+    "properties": {
+     "PublicIp": "198.51.100.7"
+    }
+   },
+   "item": {
+    "resource": {
+     "provider": "aws",
+     "resourceType": "AWS::EC2::EIP",
+     "name": "198.51.100.7",
+     "providerResourceId": "arn:aws:ec2:eu-west-1:123456789012:elastic-ip/198.51.100.7",
+     "accountId": "123456789012",
+     "region": "eu-west-1",
+     "resourceGroup": "",
+     "identifier": "aws:2d20ceaa6e5e3aa315a9b11cad3848edf0a77fc7"
+    },
+    "displayName": "198.51.100.7",
+    "tags": {},
+    "properties": {
+     "PublicIp": "198.51.100.7"
+    },
+    "relationships": [],
+    "endpoints": [
+     "198.51.100.7"
+    ],
+    "fingerprint": "fe11fba6ea95ed9c52060a97a957a73f9af48f8960afb011b766dffe15576489"
+   }
+  },
+  {
+   "type": "AWS::EC2::NatGateway",
+   "listed": {
+    "identifier": "nat-1",
+    "properties": {
+     "SubnetId": "subnet-1",
+     "VpcId": "vpc-1",
+     "AllocationId": "eipalloc-0abc",
+     "ConnectivityType": "public"
+    }
+   },
+   "item": {
+    "resource": {
+     "provider": "aws",
+     "resourceType": "AWS::EC2::NatGateway",
+     "name": "nat-1",
+     "providerResourceId": "arn:aws:ec2:eu-west-1:123456789012:natgateway/nat-1",
+     "accountId": "123456789012",
+     "region": "eu-west-1",
+     "resourceGroup": "",
+     "identifier": "aws:afb05b46fd8ec0f260bf458d2333d2a107c91774"
+    },
+    "displayName": null,
+    "tags": {},
+    "properties": {
+     "ConnectivityType": "public",
+     "SubnetId": "subnet-1",
+     "VpcId": "vpc-1",
+     "AllocationId": "eipalloc-0abc"
+    },
+    "relationships": [
+     {
+      "kind": "runs-in",
+      "target": "subnet-1",
+      "targetType": "AWS::EC2::Subnet"
+     }
+    ],
+    "endpoints": [],
+    "fingerprint": "29b02c096ef9e5ed6d4e238196f15ba7a59d6e301fe472a3b5429338ea1dcf98"
+   }
+  },
+  {
+   "type": "AWS::AutoScaling::AutoScalingGroup",
+   "listed": {
+    "identifier": "asg-web",
+    "properties": {
+     "MinSize": 1,
+     "MaxSize": 4,
+     "DesiredCapacity": 2,
+     "VPCZoneIdentifier": [
+      "subnet-1,subnet-2"
+     ],
+     "TargetGroupARNs": [
+      "arn:aws:elasticloadbalancing:eu-west-1:123456789012:targetgroup/web/abc"
+     ],
+     "Tags": [
+      {
+       "Key": "aws:eks:cluster-name",
+       "Value": "prod"
+      }
+     ],
+     "LaunchTemplate": {
+      "LaunchTemplateName": "lt",
+      "Version": "3"
+     }
+    }
+   },
+   "item": {
+    "resource": {
+     "provider": "aws",
+     "resourceType": "AWS::AutoScaling::AutoScalingGroup",
+     "name": "asg-web",
+     "providerResourceId": "AWS/AutoScaling AutoScalingGroupName=asg-web",
+     "accountId": "123456789012",
+     "region": "eu-west-1",
+     "resourceGroup": "",
+     "identifier": "aws:11bdbda6fe0cc7505d58e33f9686f0e9f340eae6"
+    },
+    "displayName": null,
+    "tags": {
+     "aws:eks:cluster-name": "prod"
+    },
+    "properties": {
+     "MinSize": 1,
+     "MaxSize": 4,
+     "DesiredCapacity": 2,
+     "LaunchTemplate.LaunchTemplateName": "lt",
+     "LaunchTemplate.Version": "3",
+     "TargetGroupARNs": [
+      "arn:aws:elasticloadbalancing:eu-west-1:123456789012:targetgroup/web/abc"
+     ]
+    },
+    "relationships": [
+     {
+      "kind": "runs-in",
+      "target": "subnet-1",
+      "targetType": "AWS::EC2::Subnet"
+     },
+     {
+      "kind": "runs-in",
+      "target": "subnet-2",
+      "targetType": "AWS::EC2::Subnet"
+     },
+     {
+      "kind": "part-of",
+      "target": "arn:aws:eks:eu-west-1:123456789012:cluster/prod",
+      "targetType": "AWS::EKS::Cluster"
+     }
+    ],
+    "endpoints": [],
+    "fingerprint": "99be5a393dbd42bb208b3be188b28c08b50b2c35254701b92688e53935d5ea7d"
+   }
+  },
+  {
+   "type": "AWS::ElasticLoadBalancingV2::LoadBalancer",
+   "listed": {
+    "identifier": "arn:aws:elasticloadbalancing:eu-west-1:123456789012:loadbalancer/app/web/50dc6c495c0c9188",
+    "properties": {
+     "Type": "application",
+     "Scheme": "internet-facing",
+     "DNSName": "web-1.eu-west-1.elb.amazonaws.com",
+     "LoadBalancerName": "web",
+     "Subnets": [
+      "subnet-1",
+      "subnet-2"
+     ],
+     "SecurityGroups": [
+      "sg-1"
+     ]
+    }
+   },
+   "item": {
+    "resource": {
+     "provider": "aws",
+     "resourceType": "AWS::ElasticLoadBalancingV2::LoadBalancer",
+     "name": "web",
+     "providerResourceId": "arn:aws:elasticloadbalancing:eu-west-1:123456789012:loadbalancer/app/web/50dc6c495c0c9188",
+     "accountId": "123456789012",
+     "region": "eu-west-1",
+     "resourceGroup": "",
+     "identifier": "aws:d38225b6ef901b45ed3b480666be0ccdc6013ccc"
+    },
+    "displayName": "web",
+    "tags": {},
+    "properties": {
+     "Type": "application",
+     "Scheme": "internet-facing",
+     "DNSName": "web-1.eu-west-1.elb.amazonaws.com",
+     "LoadBalancerName": "web",
+     "SecurityGroups": [
+      "sg-1"
+     ],
+     "Subnets": [
+      "subnet-1",
+      "subnet-2"
+     ]
+    },
+    "relationships": [
+     {
+      "kind": "runs-in",
+      "target": "subnet-1",
+      "targetType": "AWS::EC2::Subnet"
+     },
+     {
+      "kind": "runs-in",
+      "target": "subnet-2",
+      "targetType": "AWS::EC2::Subnet"
+     },
+     {
+      "kind": "protected-by",
+      "target": "sg-1",
+      "targetType": "AWS::EC2::SecurityGroup"
+     }
+    ],
+    "endpoints": [
+     "web-1.eu-west-1.elb.amazonaws.com"
+    ],
+    "fingerprint": "36d5ae64a31a3c78bc11049623137e6d4ad1633c288cc4d62c1e96c8174a88be"
+   }
+  },
+  {
+   "type": "AWS::ElasticLoadBalancingV2::LoadBalancer",
+   "listed": {
+    "identifier": "arn:aws:elasticloadbalancing:eu-west-1:123456789012:loadbalancer/net/edge/60dc",
+    "properties": {
+     "Type": "network",
+     "DNSName": "edge.elb.amazonaws.com",
+     "LoadBalancerName": "edge"
+    }
+   },
+   "item": {
+    "resource": {
+     "provider": "aws",
+     "resourceType": "AWS::ElasticLoadBalancingV2::LoadBalancer",
+     "name": "edge",
+     "providerResourceId": "arn:aws:elasticloadbalancing:eu-west-1:123456789012:loadbalancer/net/edge/60dc",
+     "accountId": "123456789012",
+     "region": "eu-west-1",
+     "resourceGroup": "",
+     "identifier": "aws:11f5da0cadbcaa032aa5911da62617ca9f5145e9"
+    },
+    "displayName": "edge",
+    "tags": {},
+    "properties": {
+     "Type": "network",
+     "DNSName": "edge.elb.amazonaws.com",
+     "LoadBalancerName": "edge"
+    },
+    "relationships": [],
+    "endpoints": [
+     "edge.elb.amazonaws.com"
+    ],
+    "fingerprint": "f7a7150fa921d74771828b0e4472e7be5be4135c3f2d4b0b690d9e790336a24b"
+   }
+  },
+  {
+   "type": "AWS::ElasticLoadBalancingV2::TargetGroup",
+   "listed": {
+    "identifier": "arn:aws:elasticloadbalancing:eu-west-1:123456789012:targetgroup/web/abc",
+    "properties": {
+     "TargetType": "instance"
+    }
+   },
+   "item": null
+  },
+  {
+   "type": "AWS::ElasticLoadBalancing::LoadBalancer",
+   "listed": {
+    "identifier": "classic-web",
+    "properties": {
+     "LoadBalancerName": "classic-web",
+     "DNSName": "classic.elb.amazonaws.com",
+     "VpcId": "vpc-1",
+     "Subnets": [
+      "subnet-1"
+     ],
+     "SecurityGroups": [
+      "sg-1"
+     ],
+     "Instances": [
+      "i-0abc"
+     ],
+     "HealthCheck": {
+      "Target": "HTTP:80/"
+     }
+    }
+   },
+   "item": {
+    "resource": {
+     "provider": "aws",
+     "resourceType": "AWS::ElasticLoadBalancing::LoadBalancer",
+     "name": "classic-web",
+     "providerResourceId": "arn:aws:elasticloadbalancing:eu-west-1:123456789012:loadbalancer/classic-web",
+     "accountId": "123456789012",
+     "region": "eu-west-1",
+     "resourceGroup": "",
+     "identifier": "aws:002319965a932e6fc07a1f6218730bf4ce9fcd07"
+    },
+    "displayName": "classic-web",
+    "tags": {},
+    "properties": {
+     "DNSName": "classic.elb.amazonaws.com",
+     "VpcId": "vpc-1",
+     "Subnets": [
+      "subnet-1"
+     ],
+     "SecurityGroups": [
+      "sg-1"
+     ],
+     "HealthCheck.Target": "HTTP:80/"
+    },
+    "relationships": [
+     {
+      "kind": "runs-in",
+      "target": "subnet-1",
+      "targetType": "AWS::EC2::Subnet"
+     },
+     {
+      "kind": "runs-in",
+      "target": "vpc-1",
+      "targetType": "AWS::EC2::VPC"
+     },
+     {
+      "kind": "protected-by",
+      "target": "sg-1",
+      "targetType": "AWS::EC2::SecurityGroup"
+     },
+     {
+      "kind": "routes-to",
+      "target": "arn:aws:ec2:eu-west-1:123456789012:instance/i-0abc",
+      "targetType": "AWS::EC2::Instance"
+     }
+    ],
+    "endpoints": [
+     "classic.elb.amazonaws.com"
+    ],
+    "fingerprint": "9298ef90a4fafb19d918f455ced80ea8fd601574a0e05de785c99b04adb19745"
+   }
+  },
+  {
+   "type": "AWS::ECS::Cluster",
+   "listed": {
+    "identifier": "orders",
+    "properties": {
+     "ClusterName": "orders",
+     "Arn": "arn:aws:ecs:eu-west-1:123456789012:cluster/orders"
+    }
+   },
+   "item": {
+    "resource": {
+     "provider": "aws",
+     "resourceType": "AWS::ECS::Cluster",
+     "name": "orders",
+     "providerResourceId": "arn:aws:ecs:eu-west-1:123456789012:cluster/orders",
+     "accountId": "123456789012",
+     "region": "eu-west-1",
+     "resourceGroup": "",
+     "identifier": "aws:673a55d8a2598148d82ccf5f10d83627108067de"
+    },
+    "displayName": null,
+    "tags": {},
+    "properties": {
+     "ClusterName": "orders",
+     "Arn": "arn:aws:ecs:eu-west-1:123456789012:cluster/orders"
+    },
+    "relationships": [],
+    "endpoints": [],
+    "fingerprint": "82a864a8b90025de9ee475c7aeee985578f678039adad54f6e50e330c0195787"
+   }
+  },
+  {
+   "type": "AWS::ECS::Cluster",
+   "listed": {
+    "identifier": "arn:aws:ecs:eu-west-1:123456789012:cluster/billing",
+    "properties": {}
+   },
+   "item": {
+    "resource": {
+     "provider": "aws",
+     "resourceType": "AWS::ECS::Cluster",
+     "name": "billing",
+     "providerResourceId": "arn:aws:ecs:eu-west-1:123456789012:cluster/billing",
+     "accountId": "123456789012",
+     "region": "eu-west-1",
+     "resourceGroup": "",
+     "identifier": "aws:bb434bb103fdce47efeb82cc0fdb3933f9fbea42"
+    },
+    "displayName": null,
+    "tags": {},
+    "properties": {},
+    "relationships": [],
+    "endpoints": [],
+    "fingerprint": "ed648419315a615e3518836b6de97eaed9309f5f857d7361e9ed5ef504065e0d"
+   }
+  },
+  {
+   "type": "AWS::ECS::Service",
+   "listed": {
+    "identifier": "arn:aws:ecs:eu-west-1:123456789012:service/orders/api",
+    "properties": {
+     "ServiceName": "api",
+     "Cluster": "arn:aws:ecs:eu-west-1:123456789012:cluster/orders",
+     "DesiredCount": 2,
+     "LaunchType": "FARGATE",
+     "NetworkConfiguration": {
+      "AwsvpcConfiguration": {
+       "Subnets": [
+        "subnet-1"
+       ],
+       "SecurityGroups": [
+        "sg-1"
+       ]
+      }
+     },
+     "DeploymentConfiguration": {
+      "MinimumHealthyPercent": 100,
+      "MaximumPercent": 200
+     },
+     "LoadBalancers": [
+      {
+       "TargetGroupArn": "arn:aws:elasticloadbalancing:eu-west-1:123456789012:targetgroup/web/abc"
+      }
+     ]
+    }
+   },
+   "item": {
+    "resource": {
+     "provider": "aws",
+     "resourceType": "AWS::ECS::Service",
+     "name": "api (orders)",
+     "providerResourceId": "arn:aws:ecs:eu-west-1:123456789012:service/orders/api",
+     "accountId": "123456789012",
+     "region": "eu-west-1",
+     "resourceGroup": "",
+     "identifier": "aws:130e327cd6b40d3561ec3c178c2cc5fc12a600db"
+    },
+    "displayName": "api",
+    "tags": {},
+    "properties": {
+     "ServiceName": "api",
+     "Cluster": "arn:aws:ecs:eu-west-1:123456789012:cluster/orders",
+     "DesiredCount": 2,
+     "LaunchType": "FARGATE",
+     "DeploymentConfiguration.MinimumHealthyPercent": 100,
+     "DeploymentConfiguration.MaximumPercent": 200
+    },
+    "relationships": [
+     {
+      "kind": "part-of",
+      "target": "arn:aws:ecs:eu-west-1:123456789012:cluster/orders",
+      "targetType": "AWS::ECS::Cluster"
+     },
+     {
+      "kind": "runs-in",
+      "target": "subnet-1",
+      "targetType": "AWS::EC2::Subnet"
+     },
+     {
+      "kind": "protected-by",
+      "target": "sg-1",
+      "targetType": "AWS::EC2::SecurityGroup"
+     }
+    ],
+    "endpoints": [],
+    "fingerprint": "960da767b3c2239fbc78a7e48e4eecb581497787dfe9377d8638bc3662c56769"
+   }
+  },
+  {
+   "type": "AWS::ECS::Service",
+   "listed": {
+    "identifier": "x",
+    "properties": {
+     "ServiceName": "lonely"
+    }
+   },
+   "item": null
+  },
+  {
+   "type": "AWS::EKS::Cluster",
+   "listed": {
+    "identifier": "prod",
+    "properties": {
+     "Version": "1.30",
+     "Status": "ACTIVE",
+     "Endpoint": "https://ABC.gr7.eu-west-1.eks.amazonaws.com",
+     "ResourcesVpcConfig": {
+      "VpcId": "vpc-1",
+      "SubnetIds": [
+       "subnet-1"
+      ],
+      "SecurityGroupIds": [
+       "sg-1"
+      ],
+      "ClusterSecurityGroupId": "sg-9"
+     }
+    }
+   },
+   "item": {
+    "resource": {
+     "provider": "aws",
+     "resourceType": "AWS::EKS::Cluster",
+     "name": "prod",
+     "providerResourceId": "arn:aws:eks:eu-west-1:123456789012:cluster/prod",
+     "accountId": "123456789012",
+     "region": "eu-west-1",
+     "resourceGroup": "",
+     "identifier": "aws:730d09cd56bdbc6c5f88c3343ada1280c9d196a3"
+    },
+    "displayName": null,
+    "tags": {},
+    "properties": {
+     "Version": "1.30",
+     "Status": "ACTIVE",
+     "Endpoint": "https://ABC.gr7.eu-west-1.eks.amazonaws.com",
+     "ResourcesVpcConfig.VpcId": "vpc-1",
+     "ResourcesVpcConfig.SubnetIds": [
+      "subnet-1"
+     ],
+     "ResourcesVpcConfig.SecurityGroupIds": [
+      "sg-1"
+     ],
+     "ResourcesVpcConfig.ClusterSecurityGroupId": "sg-9"
+    },
+    "relationships": [
+     {
+      "kind": "runs-in",
+      "target": "subnet-1",
+      "targetType": "AWS::EC2::Subnet"
+     },
+     {
+      "kind": "runs-in",
+      "target": "vpc-1",
+      "targetType": "AWS::EC2::VPC"
+     },
+     {
+      "kind": "protected-by",
+      "target": "sg-1",
+      "targetType": "AWS::EC2::SecurityGroup"
+     },
+     {
+      "kind": "protected-by",
+      "target": "sg-9",
+      "targetType": "AWS::EC2::SecurityGroup"
+     }
+    ],
+    "endpoints": [
+     "abc.gr7.eu-west-1.eks.amazonaws.com"
+    ],
+    "fingerprint": "f5b13db33387ac16d993985d6f6cbeae64562ba706d135ba37f7f94f633942d7"
+   }
+  },
+  {
+   "type": "AWS::Lambda::Function",
+   "listed": {
+    "identifier": "resize",
+    "properties": {
+     "Arn": "arn:aws:lambda:eu-west-1:123456789012:function:resize",
+     "Runtime": "nodejs20.x",
+     "MemorySize": 256,
+     "Timeout": 30,
+     "Environment": {
+      "Variables": {
+       "SECRET": "x"
+      }
+     },
+     "VpcConfig": {
+      "SubnetIds": [
+       "subnet-1"
+      ],
+      "SecurityGroupIds": [
+       "sg-1"
+      ]
+     },
+     "Architectures": [
+      "arm64"
+     ]
+    }
+   },
+   "item": {
+    "resource": {
+     "provider": "aws",
+     "resourceType": "AWS::Lambda::Function",
+     "name": "resize",
+     "providerResourceId": "arn:aws:lambda:eu-west-1:123456789012:function:resize",
+     "accountId": "123456789012",
+     "region": "eu-west-1",
+     "resourceGroup": "",
+     "identifier": "aws:df65835a6495ff10d333552d0b4885c66c2a198f"
+    },
+    "displayName": null,
+    "tags": {},
+    "properties": {
+     "Arn": "arn:aws:lambda:eu-west-1:123456789012:function:resize",
+     "Runtime": "nodejs20.x",
+     "MemorySize": 256,
+     "Timeout": 30,
+     "Architectures": [
+      "arm64"
+     ],
+     "VpcConfig.SubnetIds": [
+      "subnet-1"
+     ],
+     "VpcConfig.SecurityGroupIds": [
+      "sg-1"
+     ]
+    },
+    "relationships": [
+     {
+      "kind": "runs-in",
+      "target": "subnet-1",
+      "targetType": "AWS::EC2::Subnet"
+     },
+     {
+      "kind": "protected-by",
+      "target": "sg-1",
+      "targetType": "AWS::EC2::SecurityGroup"
+     }
+    ],
+    "endpoints": [],
+    "fingerprint": "6fbfaf13244bd73d6b5a79677ba7f6f5f4097cfe5a731c89b888299ac926a6fc"
+   }
+  },
+  {
+   "type": "AWS::RDS::DBInstance",
+   "listed": {
+    "identifier": "orders-db",
+    "properties": {
+     "DBInstanceClass": "db.r6g.large",
+     "Engine": "postgres",
+     "EngineVersion": "16.3",
+     "DBParameterGroupName": "default.postgres16",
+     "Endpoint": {
+      "Address": "orders-db.abc.eu-west-1.rds.amazonaws.com",
+      "Port": 5432
+     },
+     "DBClusterIdentifier": "orders",
+     "VPCSecurityGroups": [
+      "sg-1"
+     ],
+     "MasterUserPassword": "secret",
+     "MultiAZ": true
+    }
+   },
+   "item": {
+    "resource": {
+     "provider": "aws",
+     "resourceType": "AWS::RDS::DBInstance",
+     "name": "orders-db",
+     "providerResourceId": "arn:aws:rds:eu-west-1:123456789012:db:orders-db",
+     "accountId": "123456789012",
+     "region": "eu-west-1",
+     "resourceGroup": "",
+     "identifier": "aws:ff38a64dd25df8a858f2113d95e5a6e8d5e4eae6"
+    },
+    "displayName": null,
+    "tags": {},
+    "properties": {
+     "DBInstanceClass": "db.r6g.large",
+     "Engine": "postgres",
+     "EngineVersion": "16.3",
+     "DBParameterGroupName": "default.postgres16",
+     "MultiAZ": true,
+     "Endpoint.Address": "orders-db.abc.eu-west-1.rds.amazonaws.com",
+     "Endpoint.Port": 5432,
+     "DBClusterIdentifier": "orders"
+    },
+    "relationships": [
+     {
+      "kind": "part-of",
+      "target": "arn:aws:rds:eu-west-1:123456789012:cluster:orders",
+      "targetType": "AWS::RDS::DBCluster"
+     },
+     {
+      "kind": "protected-by",
+      "target": "sg-1",
+      "targetType": "AWS::EC2::SecurityGroup"
+     }
+    ],
+    "endpoints": [
+     "orders-db.abc.eu-west-1.rds.amazonaws.com"
+    ],
+    "fingerprint": "9b96473178de692f0eaf6d748625c8a4bf191c2e0bd53dde083bee55ca63a238"
+   }
+  },
+  {
+   "type": "AWS::RDS::DBCluster",
+   "listed": {
+    "identifier": "orders",
+    "properties": {
+     "Engine": "aurora-postgresql",
+     "Endpoint": {
+      "Address": "orders.cluster-abc.rds.amazonaws.com"
+     },
+     "ReadEndpoint": {
+      "Address": "orders.cluster-ro-abc.rds.amazonaws.com"
+     },
+     "VpcSecurityGroupIds": [
+      "sg-1"
+     ]
+    }
+   },
+   "item": {
+    "resource": {
+     "provider": "aws",
+     "resourceType": "AWS::RDS::DBCluster",
+     "name": "orders",
+     "providerResourceId": "arn:aws:rds:eu-west-1:123456789012:cluster:orders",
+     "accountId": "123456789012",
+     "region": "eu-west-1",
+     "resourceGroup": "",
+     "identifier": "aws:ecabe43b7667fb382847dd854292a423a6813bf2"
+    },
+    "displayName": null,
+    "tags": {},
+    "properties": {
+     "Engine": "aurora-postgresql",
+     "Endpoint.Address": "orders.cluster-abc.rds.amazonaws.com",
+     "ReadEndpoint.Address": "orders.cluster-ro-abc.rds.amazonaws.com"
+    },
+    "relationships": [
+     {
+      "kind": "protected-by",
+      "target": "sg-1",
+      "targetType": "AWS::EC2::SecurityGroup"
+     }
+    ],
+    "endpoints": [
+     "orders.cluster-abc.rds.amazonaws.com",
+     "orders.cluster-ro-abc.rds.amazonaws.com"
+    ],
+    "fingerprint": "7539551e8fb8bb1c2f0171869b62a6776e0d2911853d44fc5e38382430171b5d"
+   }
+  },
+  {
+   "type": "AWS::ElastiCache::ReplicationGroup",
+   "listed": {
+    "identifier": "cache",
+    "properties": {
+     "CacheNodeType": "cache.t4g.small",
+     "Engine": "redis",
+     "PrimaryEndPoint": {
+      "Address": "cache.abc.ng.0001.euw1.cache.amazonaws.com"
+     },
+     "SecurityGroupIds": [
+      "sg-1"
+     ],
+     "AuthToken": "secret"
+    }
+   },
+   "item": {
+    "resource": {
+     "provider": "aws",
+     "resourceType": "AWS::ElastiCache::ReplicationGroup",
+     "name": "cache",
+     "providerResourceId": "arn:aws:elasticache:eu-west-1:123456789012:replicationgroup:cache",
+     "accountId": "123456789012",
+     "region": "eu-west-1",
+     "resourceGroup": "",
+     "identifier": "aws:7bb651a63a3aa04f439e4a1a428718b13cf4da7f"
+    },
+    "displayName": null,
+    "tags": {},
+    "properties": {
+     "CacheNodeType": "cache.t4g.small",
+     "Engine": "redis",
+     "PrimaryEndPoint.Address": "cache.abc.ng.0001.euw1.cache.amazonaws.com"
+    },
+    "relationships": [
+     {
+      "kind": "protected-by",
+      "target": "sg-1",
+      "targetType": "AWS::EC2::SecurityGroup"
+     }
+    ],
+    "endpoints": [
+     "cache.abc.ng.0001.euw1.cache.amazonaws.com"
+    ],
+    "fingerprint": "a8ef0dd5f2d599ef4d5b55ed12b0fb6bd594ca1f7a57a25426d8dca4c3ae3728"
+   }
+  },
+  {
+   "type": "AWS::SQS::Queue",
+   "listed": {
+    "identifier": "https://sqs.eu-west-1.amazonaws.com/123456789012/orders/",
+    "properties": {
+     "Arn": "arn:aws:sqs:eu-west-1:123456789012:orders",
+     "RedrivePolicy": "{\"deadLetterTargetArn\":\"arn:aws:sqs:eu-west-1:123456789012:orders-dlq\",\"maxReceiveCount\":5}"
+    }
+   },
+   "item": {
+    "resource": {
+     "provider": "aws",
+     "resourceType": "AWS::SQS::Queue",
+     "name": "orders",
+     "providerResourceId": "arn:aws:sqs:eu-west-1:123456789012:orders",
+     "accountId": "123456789012",
+     "region": "eu-west-1",
+     "resourceGroup": "",
+     "identifier": "aws:304c986dfaaf5402e1eab873439b7f0dd5296c08"
+    },
+    "displayName": "orders",
+    "tags": {},
+    "properties": {
+     "Arn": "arn:aws:sqs:eu-west-1:123456789012:orders"
+    },
+    "relationships": [
+     {
+      "kind": "dead-letters-to",
+      "target": "arn:aws:sqs:eu-west-1:123456789012:orders-dlq",
+      "targetType": "AWS::SQS::Queue"
+     }
+    ],
+    "endpoints": [],
+    "fingerprint": "c1668ad944c52f20a4dc2324b7a14abcf205cd1d1cf06a9de36e788d4f41faa9"
+   }
+  },
+  {
+   "type": "AWS::SQS::Queue",
+   "listed": {
+    "identifier": "https://sqs.eu-west-1.amazonaws.com/123456789012/orders-dlq",
+    "properties": {
+     "QueueName": "orders-dlq",
+     "RedrivePolicy": {
+      "deadLetterTargetArn": "arn:aws:sqs:eu-west-1:123456789012:final"
+     }
+    }
+   },
+   "item": {
+    "resource": {
+     "provider": "aws",
+     "resourceType": "AWS::SQS::Queue",
+     "name": "orders-dlq",
+     "providerResourceId": "arn:aws:sqs:eu-west-1:123456789012:orders-dlq",
+     "accountId": "123456789012",
+     "region": "eu-west-1",
+     "resourceGroup": "",
+     "identifier": "aws:1e4b8fc3715e6b8a8f9171d9cace07edf442acf8"
+    },
+    "displayName": "orders-dlq",
+    "tags": {},
+    "properties": {},
+    "relationships": [
+     {
+      "kind": "dead-letters-to",
+      "target": "arn:aws:sqs:eu-west-1:123456789012:final",
+      "targetType": "AWS::SQS::Queue"
+     }
+    ],
+    "endpoints": [],
+    "fingerprint": "f1c274934809afe2a4e1e009e4f45feb2cc51f5f876aa6dfc64230a783f1ed27"
+   }
+  },
+  {
+   "type": "AWS::SNS::Topic",
+   "listed": {
+    "identifier": "arn:aws:sns:eu-west-1:123456789012:orders",
+    "properties": {
+     "TopicName": "orders",
+     "Subscription": [
+      {
+       "Endpoint": "arn:aws:sqs:eu-west-1:123456789012:orders",
+       "Protocol": "sqs"
+      },
+      {
+       "Endpoint": "ops@example.com",
+       "Protocol": "email"
+      }
+     ]
+    }
+   },
+   "item": {
+    "resource": {
+     "provider": "aws",
+     "resourceType": "AWS::SNS::Topic",
+     "name": "orders",
+     "providerResourceId": "arn:aws:sns:eu-west-1:123456789012:orders",
+     "accountId": "123456789012",
+     "region": "eu-west-1",
+     "resourceGroup": "",
+     "identifier": "aws:0693871817f1f4b5a7a8f91a15d3134a025a6d44"
+    },
+    "displayName": null,
+    "tags": {},
+    "properties": {
+     "TopicName": "orders"
+    },
+    "relationships": [
+     {
+      "kind": "routes-to",
+      "target": "arn:aws:sqs:eu-west-1:123456789012:orders"
+     }
+    ],
+    "endpoints": [],
+    "fingerprint": "67aa67376034314cc6e6d527e702c774a8f0004ae4e32a15cd3509d7ba3a729f"
+   }
+  },
+  {
+   "type": "AWS::DynamoDB::Table",
+   "listed": {
+    "identifier": "carts",
+    "properties": {
+     "Arn": "arn:aws:dynamodb:eu-west-1:123456789012:table/carts",
+     "BillingMode": "PAY_PER_REQUEST"
+    }
+   },
+   "item": {
+    "resource": {
+     "provider": "aws",
+     "resourceType": "AWS::DynamoDB::Table",
+     "name": "carts",
+     "providerResourceId": "arn:aws:dynamodb:eu-west-1:123456789012:table/carts",
+     "accountId": "123456789012",
+     "region": "eu-west-1",
+     "resourceGroup": "",
+     "identifier": "aws:2581d8d3cb961ad7e8b920238f0fb91f398d2831"
+    },
+    "displayName": null,
+    "tags": {},
+    "properties": {
+     "Arn": "arn:aws:dynamodb:eu-west-1:123456789012:table/carts",
+     "BillingMode": "PAY_PER_REQUEST"
+    },
+    "relationships": [],
+    "endpoints": [],
+    "fingerprint": "98ffa10196ab13535dcd4aa04cbead72aa12a954bb0ba09adc1b3b2b77e9cf2a"
+   }
+  },
+  {
+   "type": "AWS::Kinesis::Stream",
+   "listed": {
+    "identifier": "events",
+    "properties": {
+     "Arn": "arn:aws:kinesis:eu-west-1:123456789012:stream/events",
+     "ShardCount": 2
+    }
+   },
+   "item": {
+    "resource": {
+     "provider": "aws",
+     "resourceType": "AWS::Kinesis::Stream",
+     "name": "events",
+     "providerResourceId": "arn:aws:kinesis:eu-west-1:123456789012:stream/events",
+     "accountId": "123456789012",
+     "region": "eu-west-1",
+     "resourceGroup": "",
+     "identifier": "aws:db895139778e9fee8be8290849179491e2f7cc5c"
+    },
+    "displayName": null,
+    "tags": {},
+    "properties": {
+     "Arn": "arn:aws:kinesis:eu-west-1:123456789012:stream/events",
+     "ShardCount": 2
+    },
+    "relationships": [],
+    "endpoints": [],
+    "fingerprint": "c9b5b4fda5ce2eff5b26bb33f251655ee2f0ac686345f6100c00ba13eb5f4e13"
+   }
+  },
+  {
+   "type": "AWS::StepFunctions::StateMachine",
+   "listed": {
+    "identifier": "arn:aws:states:eu-west-1:123456789012:stateMachine:checkout",
+    "properties": {
+     "StateMachineType": "STANDARD"
+    }
+   },
+   "item": {
+    "resource": {
+     "provider": "aws",
+     "resourceType": "AWS::StepFunctions::StateMachine",
+     "name": "checkout",
+     "providerResourceId": "arn:aws:states:eu-west-1:123456789012:stateMachine:checkout",
+     "accountId": "123456789012",
+     "region": "eu-west-1",
+     "resourceGroup": "",
+     "identifier": "aws:a5ffde029ea2f0da4727292dda28b297c5a9fb8d"
+    },
+    "displayName": "checkout",
+    "tags": {},
+    "properties": {
+     "StateMachineType": "STANDARD"
+    },
+    "relationships": [],
+    "endpoints": [],
+    "fingerprint": "6ebe7e6c01573ad1eb654199b70ee51f98cef9738807a728d8ff62c8c2b938fa"
+   }
+  },
+  {
+   "type": "AWS::ApiGateway::RestApi",
+   "listed": {
+    "identifier": "a1b2c3",
+    "properties": {
+     "Name": "shop-api",
+     "RestApiId": "a1b2c3",
+     "EndpointConfiguration": {
+      "Types": [
+       "REGIONAL"
+      ]
+     }
+    }
+   },
+   "item": {
+    "resource": {
+     "provider": "aws",
+     "resourceType": "AWS::ApiGateway::RestApi",
+     "name": "shop-api",
+     "providerResourceId": "AWS/ApiGateway ApiName=shop-api",
+     "accountId": "123456789012",
+     "region": "eu-west-1",
+     "resourceGroup": "",
+     "identifier": "aws:24c4186f64834267e225273c8b8a5aa71aa1b9bf"
+    },
+    "displayName": null,
+    "tags": {},
+    "properties": {
+     "Name": "shop-api",
+     "RestApiId": "a1b2c3",
+     "EndpointConfiguration.Types": [
+      "REGIONAL"
+     ]
+    },
+    "relationships": [],
+    "endpoints": [
+     "a1b2c3.execute-api.eu-west-1.amazonaws.com"
+    ],
+    "fingerprint": "fd2bf2a42a49911b680d5899618b03124036f9a87042753d34ec440861b963c6"
+   }
+  },
+  {
+   "type": "AWS::ApiGateway::RestApi",
+   "listed": {
+    "identifier": "noname",
+    "properties": {}
+   },
+   "item": null
+  },
+  {
+   "type": "AWS::ApiGatewayV2::Api",
+   "listed": {
+    "identifier": "h1t2",
+    "properties": {
+     "Name": "http-api",
+     "ProtocolType": "HTTP",
+     "ApiEndpoint": "https://h1t2.execute-api.eu-west-1.amazonaws.com"
+    }
+   },
+   "item": {
+    "resource": {
+     "provider": "aws",
+     "resourceType": "AWS::ApiGatewayV2::Api",
+     "name": "h1t2",
+     "providerResourceId": "arn:aws:apigateway:eu-west-1::/apis/h1t2",
+     "accountId": "123456789012",
+     "region": "eu-west-1",
+     "resourceGroup": "",
+     "identifier": "aws:a5736cbbaed7812217937ff288b6755ef0f5ca98"
+    },
+    "displayName": "http-api",
+    "tags": {},
+    "properties": {
+     "Name": "http-api",
+     "ProtocolType": "HTTP",
+     "ApiEndpoint": "https://h1t2.execute-api.eu-west-1.amazonaws.com"
+    },
+    "relationships": [],
+    "endpoints": [
+     "h1t2.execute-api.eu-west-1.amazonaws.com"
+    ],
+    "fingerprint": "260b5f7c5b7e85d1e856ad0ce547c95cc01dc000f184e43bedd3eac95447bdf2"
+   }
+  },
+  {
+   "type": "AWS::CloudFront::Distribution",
+   "listed": {
+    "identifier": "E123",
+    "properties": {
+     "DomainName": "d111.cloudfront.net",
+     "DistributionConfig": {
+      "Aliases": [
+       "www.example.com"
+      ],
+      "Enabled": true,
+      "Origins": [
+       {
+        "DomainName": "shop.s3.amazonaws.com"
+       },
+       {
+        "Id": "x"
+       }
+      ],
+      "WebACLId": "arn:aws:wafv2:us-east-1:123456789012:global/webacl/edge/1"
+     }
+    }
+   },
+   "item": {
+    "resource": {
+     "provider": "aws",
+     "resourceType": "AWS::CloudFront::Distribution",
+     "name": "E123",
+     "providerResourceId": "arn:aws:cloudfront::123456789012:distribution/E123",
+     "accountId": "123456789012",
+     "region": "eu-west-1",
+     "resourceGroup": "",
+     "identifier": "aws:0194e80169288ce4b49c181000ccd624e3e304c6"
+    },
+    "displayName": null,
+    "tags": {},
+    "properties": {
+     "DomainName": "d111.cloudfront.net",
+     "DistributionConfig.Aliases": [
+      "www.example.com"
+     ],
+     "DistributionConfig.Enabled": true
+    },
+    "relationships": [
+     {
+      "kind": "routes-to",
+      "target": "shop.s3.amazonaws.com"
+     },
+     {
+      "kind": "protected-by",
+      "target": "arn:aws:wafv2:us-east-1:123456789012:global/webacl/edge/1",
+      "targetType": "AWS::WAFv2::WebACL"
+     }
+    ],
+    "endpoints": [
+     "d111.cloudfront.net",
+     "www.example.com"
+    ],
+    "fingerprint": "de54f426e34f5882b5acb7bb3c454c14c0cb66199fbf63be3b5b880fb92fed5f"
+   }
+  },
+  {
+   "type": "AWS::EFS::FileSystem",
+   "listed": {
+    "identifier": "fs-1",
+    "properties": {
+     "PerformanceMode": "generalPurpose",
+     "Encrypted": true,
+     "Arn": "arn:aws:elasticfilesystem:eu-west-1:123456789012:file-system/fs-1"
+    }
+   },
+   "item": {
+    "resource": {
+     "provider": "aws",
+     "resourceType": "AWS::EFS::FileSystem",
+     "name": "fs-1",
+     "providerResourceId": "arn:aws:elasticfilesystem:eu-west-1:123456789012:file-system/fs-1",
+     "accountId": "123456789012",
+     "region": "eu-west-1",
+     "resourceGroup": "",
+     "identifier": "aws:ad25e2d9f32c215c92081485a3517e6a81482350"
+    },
+    "displayName": null,
+    "tags": {},
+    "properties": {
+     "PerformanceMode": "generalPurpose",
+     "Encrypted": true,
+     "Arn": "arn:aws:elasticfilesystem:eu-west-1:123456789012:file-system/fs-1"
+    },
+    "relationships": [],
+    "endpoints": [],
+    "fingerprint": "92dbddf4d18db5dc32d3821a563b1406e8c57d435bff2b7983589df6f0b6789c"
+   }
+  },
+  {
+   "type": "AWS::OpenSearchService::Domain",
+   "listed": {
+    "identifier": "logs",
+    "properties": {
+     "EngineVersion": "OpenSearch_2.11",
+     "DomainEndpoint": "search-logs-abc.eu-west-1.es.amazonaws.com",
+     "ClusterConfig": {
+      "InstanceType": "r6g.large.search",
+      "InstanceCount": 3
+     }
+    }
+   },
+   "item": {
+    "resource": {
+     "provider": "aws",
+     "resourceType": "AWS::OpenSearchService::Domain",
+     "name": "logs",
+     "providerResourceId": "arn:aws:es:eu-west-1:123456789012:domain/logs",
+     "accountId": "123456789012",
+     "region": "eu-west-1",
+     "resourceGroup": "",
+     "identifier": "aws:d9ba986ce906513f291f8afa468e62fe3f9a0331"
+    },
+    "displayName": null,
+    "tags": {},
+    "properties": {
+     "EngineVersion": "OpenSearch_2.11",
+     "ClusterConfig.InstanceType": "r6g.large.search",
+     "ClusterConfig.InstanceCount": 3,
+     "DomainEndpoint": "search-logs-abc.eu-west-1.es.amazonaws.com"
+    },
+    "relationships": [],
+    "endpoints": [
+     "search-logs-abc.eu-west-1.es.amazonaws.com"
+    ],
+    "fingerprint": "e39fb63ebac1f75a3ca0dedd82940e3a89c1f9fa84b759ecac404bcf34f1e0fd"
+   }
+  },
+  {
+   "type": "AWS::AppRunner::Service",
+   "listed": {
+    "identifier": "arn:aws:apprunner:eu-west-1:123456789012:service/web/0123456789abcdef0123456789abcdef",
+    "properties": {
+     "ServiceName": "web",
+     "ServiceUrl": "abc.eu-west-1.awsapprunner.com",
+     "Status": "RUNNING"
+    }
+   },
+   "item": {
+    "resource": {
+     "provider": "aws",
+     "resourceType": "AWS::AppRunner::Service",
+     "name": "web",
+     "providerResourceId": "arn:aws:apprunner:eu-west-1:123456789012:service/web/0123456789abcdef0123456789abcdef",
+     "accountId": "123456789012",
+     "region": "eu-west-1",
+     "resourceGroup": "",
+     "identifier": "aws:8c519f8912fb1c6c6f878ead71a3aab10136224d"
+    },
+    "displayName": "web",
+    "tags": {},
+    "properties": {
+     "ServiceName": "web",
+     "ServiceUrl": "abc.eu-west-1.awsapprunner.com",
+     "Status": "RUNNING"
+    },
+    "relationships": [],
+    "endpoints": [
+     "abc.eu-west-1.awsapprunner.com"
+    ],
+    "fingerprint": "30758b851e7cc0af8a03d10329d58d2eeb0b4e1669da808a9434ada0a8db11f3"
+   }
+  },
+  {
+   "type": "AWS::AppRunner::Service",
+   "listed": {
+    "identifier": "arn:aws:apprunner:eu-west-1:123456789012:service/api/zz",
+    "properties": {
+     "ServiceName": "api"
+    }
+   },
+   "item": {
+    "resource": {
+     "provider": "aws",
+     "resourceType": "AWS::AppRunner::Service",
+     "name": "api",
+     "providerResourceId": "AWS/AppRunner ServiceName=api",
+     "accountId": "123456789012",
+     "region": "eu-west-1",
+     "resourceGroup": "",
+     "identifier": "aws:3efb70a635d3015ec8e745dfb38a9c49230d42fd"
+    },
+    "displayName": "api",
+    "tags": {},
+    "properties": {
+     "ServiceName": "api"
+    },
+    "relationships": [],
+    "endpoints": [],
+    "fingerprint": "082b715cff724d4d784db3d327274066fa3ec811fb8a55c6150cfa8271a6de85"
+   }
+  },
+  {
+   "type": "AWS::WAFv2::WebACL",
+   "listed": {
+    "identifier": "arn:aws:wafv2:eu-west-1:123456789012:regional/webacl/web/1",
+    "properties": {
+     "Name": "web",
+     "MetricName": "webMetric",
+     "Scope": "REGIONAL",
+     "Id": "1",
+     "Capacity": 50
+    }
+   },
+   "item": {
+    "resource": {
+     "provider": "aws",
+     "resourceType": "AWS::WAFv2::WebACL",
+     "name": "webMetric",
+     "providerResourceId": "AWS/WAFV2 WebACL=webMetric",
+     "accountId": "123456789012",
+     "region": "eu-west-1",
+     "resourceGroup": "",
+     "identifier": "aws:edf1ff15bddcff8d63153ee584103aca25bcd58e"
+    },
+    "displayName": "web",
+    "tags": {},
+    "properties": {
+     "Name": "web",
+     "Id": "1",
+     "Scope": "REGIONAL",
+     "MetricName": "webMetric",
+     "Capacity": 50
+    },
+    "relationships": [],
+    "endpoints": [],
+    "fingerprint": "423a915ae2a5a4e7771592a5cd789908faf265c7154be561776b8d907efcad33"
+   }
+  },
+  {
+   "type": "AWS::NetworkFirewall::Firewall",
+   "listed": {
+    "identifier": "arn:aws:network-firewall:eu-west-1:123456789012:firewall/edge",
+    "properties": {
+     "FirewallName": "edge"
+    }
+   },
+   "item": {
+    "resource": {
+     "provider": "aws",
+     "resourceType": "AWS::NetworkFirewall::Firewall",
+     "name": "edge",
+     "providerResourceId": "arn:aws:network-firewall:eu-west-1:123456789012:firewall/edge",
+     "accountId": "123456789012",
+     "region": "eu-west-1",
+     "resourceGroup": "",
+     "identifier": "aws:2c69d54a99785e5849b711a40475a3ee663d55ac"
+    },
+    "displayName": "edge",
+    "tags": {},
+    "properties": {
+     "FirewallName": "edge"
+    },
+    "relationships": [],
+    "endpoints": [],
+    "fingerprint": "249a3f1c1ef31791295a006787a15cfca02979d102b1439585d8165c0043c545"
+   }
+  },
+  {
+   "type": "AWS::GlobalAccelerator::Accelerator",
+   "listed": {
+    "identifier": "arn:aws:globalaccelerator::123456789012:accelerator/1234abcd-abcd-1234-abcd-1234abcdefgh",
+    "properties": {
+     "Name": "ga",
+     "DnsName": "a1.awsglobalaccelerator.com",
+     "Enabled": true
+    }
+   },
+   "item": {
+    "resource": {
+     "provider": "aws",
+     "resourceType": "AWS::GlobalAccelerator::Accelerator",
+     "name": "1234abcd-abcd-1234-abcd-1234abcdefgh",
+     "providerResourceId": "arn:aws:globalaccelerator::123456789012:accelerator/1234abcd-abcd-1234-abcd-1234abcdefgh",
+     "accountId": "123456789012",
+     "region": "us-west-2",
+     "resourceGroup": "",
+     "identifier": "aws:f8c3b89b8da706d76b2010e137099eab745996e6"
+    },
+    "displayName": "ga",
+    "tags": {},
+    "properties": {
+     "Name": "ga",
+     "Enabled": true,
+     "DnsName": "a1.awsglobalaccelerator.com"
+    },
+    "relationships": [],
+    "endpoints": [
+     "a1.awsglobalaccelerator.com"
+    ],
+    "fingerprint": "1e36d20ed7c24f2a6dede6cddb797332015db3b802d26c039827691ea2f194ad"
+   }
+  },
+  {
+   "type": "AWS::Cognito::UserPool",
+   "listed": {
+    "identifier": "eu-west-1_abc",
+    "properties": {
+     "Name": "users",
+     "Status": "Enabled"
+    }
+   },
+   "item": {
+    "resource": {
+     "provider": "aws",
+     "resourceType": "AWS::Cognito::UserPool",
+     "name": "eu-west-1_abc",
+     "providerResourceId": "arn:aws:cognito-idp:eu-west-1:123456789012:userpool/eu-west-1_abc",
+     "accountId": "123456789012",
+     "region": "eu-west-1",
+     "resourceGroup": "",
+     "identifier": "aws:007091f07d636851add0b39e041d5a69621368bd"
+    },
+    "displayName": "users",
+    "tags": {},
+    "properties": {
+     "Name": "users",
+     "Status": "Enabled"
+    },
+    "relationships": [],
+    "endpoints": [],
+    "fingerprint": "eab20524d42bbc289095c8e906c2e188784b2621a0f4b1e904cceba3518aced3"
+   }
+  },
+  {
+   "type": "AWS::AppSync::GraphQLApi",
+   "listed": {
+    "identifier": "arn:aws:appsync:eu-west-1:123456789012:apis/xyz",
+    "properties": {
+     "apiId": "xyz",
+     "name": "graph",
+     "GraphQLUrl": "https://xyz.appsync-api.eu-west-1.amazonaws.com/graphql"
+    }
+   },
+   "item": {
+    "resource": {
+     "provider": "aws",
+     "resourceType": "AWS::AppSync::GraphQLApi",
+     "name": "xyz",
+     "providerResourceId": "arn:aws:appsync:eu-west-1:123456789012:apis/xyz",
+     "accountId": "123456789012",
+     "region": "eu-west-1",
+     "resourceGroup": "",
+     "identifier": "aws:930b1b4d150fa83225ba43d853c21b9c7eab2f19"
+    },
+    "displayName": "graph",
+    "tags": {},
+    "properties": {
+     "name": "graph",
+     "GraphQLUrl": "https://xyz.appsync-api.eu-west-1.amazonaws.com/graphql"
+    },
+    "relationships": [],
+    "endpoints": [
+     "xyz.appsync-api.eu-west-1.amazonaws.com"
+    ],
+    "fingerprint": "37b940d8dafe1a161cc85e9198752c3d20d748f3d012635c14773dbd326db43c"
+   }
+  },
+  {
+   "type": "AWS::SageMaker::Endpoint",
+   "listed": {
+    "identifier": "arn:aws:sagemaker:eu-west-1:123456789012:endpoint/scorer",
+    "properties": {
+     "EndpointName": "Scorer",
+     "EndpointStatus": "InService"
+    }
+   },
+   "item": {
+    "resource": {
+     "provider": "aws",
+     "resourceType": "AWS::SageMaker::Endpoint",
+     "name": "Scorer",
+     "providerResourceId": "arn:aws:sagemaker:eu-west-1:123456789012:endpoint/scorer",
+     "accountId": "123456789012",
+     "region": "eu-west-1",
+     "resourceGroup": "",
+     "identifier": "aws:2b8d23429fb9c59550f05ec011371a9667d060df"
+    },
+    "displayName": "Scorer",
+    "tags": {},
+    "properties": {
+     "EndpointName": "Scorer",
+     "EndpointStatus": "InService"
+    },
+    "relationships": [],
+    "endpoints": [],
+    "fingerprint": "01d7f66a812b982f24ff05c9c918e1ad46e5b8e439871023656b9f744b4d90fd"
+   }
+  },
+  {
+   "type": "AWS::ElasticBeanstalk::Environment",
+   "listed": {
+    "identifier": "arn:aws:elasticbeanstalk:eu-west-1:123456789012:environment/shop/shop-prod",
+    "properties": {
+     "EnvironmentName": "shop-prod",
+     "ApplicationName": "shop",
+     "CNAME": "shop-prod.eu-west-1.elasticbeanstalk.com",
+     "Status": "Ready"
+    }
+   },
+   "item": {
+    "resource": {
+     "provider": "aws",
+     "resourceType": "AWS::ElasticBeanstalk::Environment",
+     "name": "shop-prod",
+     "providerResourceId": "arn:aws:elasticbeanstalk:eu-west-1:123456789012:environment/shop/shop-prod",
+     "accountId": "123456789012",
+     "region": "eu-west-1",
+     "resourceGroup": "",
+     "identifier": "aws:fc7f096bf5a0410d9fc91771122b60d026fe8693"
+    },
+    "displayName": "shop-prod",
+    "tags": {},
+    "properties": {
+     "ApplicationName": "shop",
+     "Status": "Ready"
+    },
+    "relationships": [],
+    "endpoints": [
+     "shop-prod.eu-west-1.elasticbeanstalk.com"
+    ],
+    "fingerprint": "274caa42e2350aa72b4e2ed9c791975ee47427c829a8b6286fdc3e719639c988"
+   }
+  }
+ ],
+ "edged": [
+  {
+   "providerResourceId": "arn:aws:ec2:eu-west-1:123456789012:instance/i-0abc",
+   "relationships": [
+    {
+     "kind": "runs-in",
+     "target": "subnet-1",
+     "targetType": "AWS::EC2::Subnet"
+    },
+    {
+     "kind": "runs-in",
+     "target": "vpc-1",
+     "targetType": "AWS::EC2::VPC"
+    },
+    {
+     "kind": "protected-by",
+     "target": "sg-1",
+     "targetType": "AWS::EC2::SecurityGroup"
+    },
+    {
+     "kind": "protected-by",
+     "target": "sg-2",
+     "targetType": "AWS::EC2::SecurityGroup"
+    },
+    {
+     "kind": "part-of",
+     "target": "arn:aws:eks:eu-west-1:123456789012:cluster/prod",
+     "targetType": "AWS::EKS::Cluster"
+    }
+   ],
+   "endpoints": [
+    "54.1.2.3",
+    "ip-10-0-1-5.eu-west-1.compute.internal",
+    "10.0.1.5"
+   ],
+   "properties": {
+    "InstanceType": "t3.micro",
+    "State.Name": "running",
+    "VpcId": "vpc-1",
+    "SubnetId": "subnet-1",
+    "PrivateIpAddress": "10.0.1.5",
+    "PublicIp": "54.1.2.3",
+    "PrivateDnsName": "ip-10-0-1-5.eu-west-1.compute.internal",
+    "SecurityGroupIds": [
+     "sg-1",
+     "sg-2"
+    ]
+   }
+  },
+  {
+   "providerResourceId": "arn:aws:ec2:eu-west-1:123456789012:instance/i-0def",
+   "relationships": [],
+   "endpoints": [],
+   "properties": {}
+  },
+  {
+   "providerResourceId": "arn:aws:ec2:eu-west-1:123456789012:volume/vol-1",
+   "relationships": [],
+   "endpoints": [],
+   "properties": {
+    "Size": 100,
+    "VolumeType": "gp3",
+    "Iops": 3000,
+    "Encrypted": true
+   }
+  },
+  {
+   "providerResourceId": "arn:aws:ec2:eu-west-1:123456789012:vpc/vpc-1",
+   "relationships": [],
+   "endpoints": [],
+   "properties": {
+    "CidrBlock": "10.0.0.0/16"
+   }
+  },
+  {
+   "providerResourceId": "arn:aws:ec2:eu-west-1:123456789012:subnet/subnet-1",
+   "relationships": [
+    {
+     "kind": "runs-in",
+     "target": "vpc-1",
+     "targetType": "AWS::EC2::VPC"
+    }
+   ],
+   "endpoints": [],
+   "properties": {
+    "CidrBlock": "10.0.1.0/24",
+    "Ipv6CidrBlocks": [
+     "2600:1f18::/64"
+    ],
+    "MapPublicIpOnLaunch": false,
+    "VpcId": "vpc-1"
+   }
+  },
+  {
+   "providerResourceId": "arn:aws:ec2:eu-west-1:123456789012:security-group/sg-1",
+   "relationships": [
+    {
+     "kind": "runs-in",
+     "target": "vpc-1",
+     "targetType": "AWS::EC2::VPC"
+    }
+   ],
+   "endpoints": [],
+   "properties": {
+    "GroupName": "web",
+    "GroupDescription": "Web",
+    "VpcId": "vpc-1",
+    "inbound": [
+     "tcp:443 from 0.0.0.0/0",
+     "all from sg-2",
+     "tcp:8000-8100 from 10.0.0.0/8, ::/0",
+     "icmp"
+    ],
+    "outbound": [
+     "udp:53 to 10.0.0.0/8, pl-1"
+    ]
+   }
+  },
+  {
+   "providerResourceId": "arn:aws:ec2:eu-west-1:123456789012:elastic-ip/eipalloc-0abc",
+   "relationships": [],
+   "endpoints": [
+    "203.0.113.25"
+   ],
+   "properties": {
+    "Domain": "vpc",
+    "InstanceId": "i-0abc"
+   }
+  },
+  {
+   "providerResourceId": "arn:aws:ec2:eu-west-1:123456789012:elastic-ip/198.51.100.7",
+   "relationships": [],
+   "endpoints": [
+    "198.51.100.7"
+   ],
+   "properties": {
+    "PublicIp": "198.51.100.7"
+   }
+  },
+  {
+   "providerResourceId": "arn:aws:ec2:eu-west-1:123456789012:natgateway/nat-1",
+   "relationships": [
+    {
+     "kind": "runs-in",
+     "target": "subnet-1",
+     "targetType": "AWS::EC2::Subnet"
+    }
+   ],
+   "endpoints": [
+    "203.0.113.25"
+   ],
+   "properties": {
+    "ConnectivityType": "public",
+    "SubnetId": "subnet-1",
+    "VpcId": "vpc-1",
+    "AllocationId": "eipalloc-0abc",
+    "PublicIps": [
+     "203.0.113.25"
+    ]
+   }
+  },
+  {
+   "providerResourceId": "AWS/AutoScaling AutoScalingGroupName=asg-web",
+   "relationships": [
+    {
+     "kind": "runs-in",
+     "target": "subnet-1",
+     "targetType": "AWS::EC2::Subnet"
+    },
+    {
+     "kind": "runs-in",
+     "target": "subnet-2",
+     "targetType": "AWS::EC2::Subnet"
+    },
+    {
+     "kind": "part-of",
+     "target": "arn:aws:eks:eu-west-1:123456789012:cluster/prod",
+     "targetType": "AWS::EKS::Cluster"
+    }
+   ],
+   "endpoints": [],
+   "properties": {
+    "MinSize": 1,
+    "MaxSize": 4,
+    "DesiredCapacity": 2,
+    "LaunchTemplate.LaunchTemplateName": "lt",
+    "LaunchTemplate.Version": "3",
+    "TargetGroupARNs": [
+     "arn:aws:elasticloadbalancing:eu-west-1:123456789012:targetgroup/web/abc"
+    ]
+   }
+  },
+  {
+   "providerResourceId": "arn:aws:elasticloadbalancing:eu-west-1:123456789012:loadbalancer/app/web/50dc6c495c0c9188",
+   "relationships": [
+    {
+     "kind": "runs-in",
+     "target": "subnet-1",
+     "targetType": "AWS::EC2::Subnet"
+    },
+    {
+     "kind": "runs-in",
+     "target": "subnet-2",
+     "targetType": "AWS::EC2::Subnet"
+    },
+    {
+     "kind": "protected-by",
+     "target": "sg-1",
+     "targetType": "AWS::EC2::SecurityGroup"
+    },
+    {
+     "kind": "routes-to",
+     "target": "arn:aws:ec2:eu-west-1:123456789012:instance/i-0abc"
+    },
+    {
+     "kind": "routes-to",
+     "target": "arn:aws:lambda:eu-west-1:123456789012:function:resize"
+    },
+    {
+     "kind": "routes-to",
+     "target": "AWS/AutoScaling AutoScalingGroupName=asg-web"
+    },
+    {
+     "kind": "routes-to",
+     "target": "arn:aws:ecs:eu-west-1:123456789012:service/orders/api"
+    }
+   ],
+   "endpoints": [
+    "web-1.eu-west-1.elb.amazonaws.com"
+   ],
+   "properties": {
+    "Type": "application",
+    "Scheme": "internet-facing",
+    "DNSName": "web-1.eu-west-1.elb.amazonaws.com",
+    "LoadBalancerName": "web",
+    "SecurityGroups": [
+     "sg-1"
+    ],
+    "Subnets": [
+     "subnet-1",
+     "subnet-2"
+    ]
+   }
+  },
+  {
+   "providerResourceId": "arn:aws:elasticloadbalancing:eu-west-1:123456789012:loadbalancer/net/edge/60dc",
+   "relationships": [],
+   "endpoints": [
+    "edge.elb.amazonaws.com"
+   ],
+   "properties": {
+    "Type": "network",
+    "DNSName": "edge.elb.amazonaws.com",
+    "LoadBalancerName": "edge"
+   }
+  },
+  {
+   "providerResourceId": "arn:aws:ecs:eu-west-1:123456789012:cluster/orders",
+   "relationships": [],
+   "endpoints": [],
+   "properties": {
+    "ClusterName": "orders",
+    "Arn": "arn:aws:ecs:eu-west-1:123456789012:cluster/orders"
+   }
+  },
+  {
+   "providerResourceId": "arn:aws:ecs:eu-west-1:123456789012:cluster/billing",
+   "relationships": [],
+   "endpoints": [],
+   "properties": {}
+  },
+  {
+   "providerResourceId": "arn:aws:ecs:eu-west-1:123456789012:service/orders/api",
+   "relationships": [
+    {
+     "kind": "part-of",
+     "target": "arn:aws:ecs:eu-west-1:123456789012:cluster/orders",
+     "targetType": "AWS::ECS::Cluster"
+    },
+    {
+     "kind": "runs-in",
+     "target": "subnet-1",
+     "targetType": "AWS::EC2::Subnet"
+    },
+    {
+     "kind": "protected-by",
+     "target": "sg-1",
+     "targetType": "AWS::EC2::SecurityGroup"
+    }
+   ],
+   "endpoints": [],
+   "properties": {
+    "ServiceName": "api",
+    "Cluster": "arn:aws:ecs:eu-west-1:123456789012:cluster/orders",
+    "DesiredCount": 2,
+    "LaunchType": "FARGATE",
+    "DeploymentConfiguration.MinimumHealthyPercent": 100,
+    "DeploymentConfiguration.MaximumPercent": 200
+   }
+  },
+  {
+   "providerResourceId": "arn:aws:lambda:eu-west-1:123456789012:function:resize",
+   "relationships": [
+    {
+     "kind": "runs-in",
+     "target": "subnet-1",
+     "targetType": "AWS::EC2::Subnet"
+    },
+    {
+     "kind": "protected-by",
+     "target": "sg-1",
+     "targetType": "AWS::EC2::SecurityGroup"
+    }
+   ],
+   "endpoints": [],
+   "properties": {
+    "Arn": "arn:aws:lambda:eu-west-1:123456789012:function:resize",
+    "Runtime": "nodejs20.x",
+    "MemorySize": 256,
+    "Timeout": 30,
+    "Architectures": [
+     "arm64"
+    ],
+    "VpcConfig.SubnetIds": [
+     "subnet-1"
+    ],
+    "VpcConfig.SecurityGroupIds": [
+     "sg-1"
+    ]
+   }
+  },
+  {
+   "providerResourceId": "arn:aws:rds:eu-west-1:123456789012:db:orders-db",
+   "relationships": [
+    {
+     "kind": "part-of",
+     "target": "arn:aws:rds:eu-west-1:123456789012:cluster:orders",
+     "targetType": "AWS::RDS::DBCluster"
+    },
+    {
+     "kind": "protected-by",
+     "target": "sg-1",
+     "targetType": "AWS::EC2::SecurityGroup"
+    }
+   ],
+   "endpoints": [
+    "orders-db.abc.eu-west-1.rds.amazonaws.com"
+   ],
+   "properties": {
+    "DBInstanceClass": "db.r6g.large",
+    "Engine": "postgres",
+    "EngineVersion": "16.3",
+    "DBParameterGroupName": "default.postgres16",
+    "MultiAZ": true,
+    "Endpoint.Address": "orders-db.abc.eu-west-1.rds.amazonaws.com",
+    "Endpoint.Port": 5432,
+    "DBClusterIdentifier": "orders"
+   }
+  },
+  {
+   "providerResourceId": "arn:aws:rds:eu-west-1:123456789012:cluster:orders",
+   "relationships": [
+    {
+     "kind": "protected-by",
+     "target": "sg-1",
+     "targetType": "AWS::EC2::SecurityGroup"
+    }
+   ],
+   "endpoints": [
+    "orders.cluster-abc.rds.amazonaws.com",
+    "orders.cluster-ro-abc.rds.amazonaws.com"
+   ],
+   "properties": {
+    "Engine": "aurora-postgresql",
+    "Endpoint.Address": "orders.cluster-abc.rds.amazonaws.com",
+    "ReadEndpoint.Address": "orders.cluster-ro-abc.rds.amazonaws.com"
+   }
+  },
+  {
+   "providerResourceId": "arn:aws:elasticache:eu-west-1:123456789012:replicationgroup:cache",
+   "relationships": [
+    {
+     "kind": "protected-by",
+     "target": "sg-1",
+     "targetType": "AWS::EC2::SecurityGroup"
+    }
+   ],
+   "endpoints": [
+    "cache.abc.ng.0001.euw1.cache.amazonaws.com"
+   ],
+   "properties": {
+    "CacheNodeType": "cache.t4g.small",
+    "Engine": "redis",
+    "PrimaryEndPoint.Address": "cache.abc.ng.0001.euw1.cache.amazonaws.com"
+   }
+  },
+  {
+   "providerResourceId": "arn:aws:sqs:eu-west-1:123456789012:orders",
+   "relationships": [
+    {
+     "kind": "dead-letters-to",
+     "target": "arn:aws:sqs:eu-west-1:123456789012:orders-dlq",
+     "targetType": "AWS::SQS::Queue"
+    }
+   ],
+   "endpoints": [],
+   "properties": {
+    "Arn": "arn:aws:sqs:eu-west-1:123456789012:orders"
+   }
+  },
+  {
+   "providerResourceId": "arn:aws:sqs:eu-west-1:123456789012:orders-dlq",
+   "relationships": [
+    {
+     "kind": "dead-letters-to",
+     "target": "arn:aws:sqs:eu-west-1:123456789012:final",
+     "targetType": "AWS::SQS::Queue"
+    }
+   ],
+   "endpoints": [],
+   "properties": {}
+  },
+  {
+   "providerResourceId": "arn:aws:sns:eu-west-1:123456789012:orders",
+   "relationships": [
+    {
+     "kind": "routes-to",
+     "target": "arn:aws:sqs:eu-west-1:123456789012:orders"
+    }
+   ],
+   "endpoints": [],
+   "properties": {
+    "TopicName": "orders"
+   }
+  },
+  {
+   "providerResourceId": "arn:aws:dynamodb:eu-west-1:123456789012:table/carts",
+   "relationships": [],
+   "endpoints": [],
+   "properties": {
+    "Arn": "arn:aws:dynamodb:eu-west-1:123456789012:table/carts",
+    "BillingMode": "PAY_PER_REQUEST"
+   }
+  },
+  {
+   "providerResourceId": "arn:aws:kinesis:eu-west-1:123456789012:stream/events",
+   "relationships": [],
+   "endpoints": [],
+   "properties": {
+    "Arn": "arn:aws:kinesis:eu-west-1:123456789012:stream/events",
+    "ShardCount": 2
+   }
+  },
+  {
+   "providerResourceId": "arn:aws:states:eu-west-1:123456789012:stateMachine:checkout",
+   "relationships": [],
+   "endpoints": [],
+   "properties": {
+    "StateMachineType": "STANDARD"
+   }
+  },
+  {
+   "providerResourceId": "AWS/ApiGateway ApiName=shop-api",
+   "relationships": [],
+   "endpoints": [
+    "a1b2c3.execute-api.eu-west-1.amazonaws.com"
+   ],
+   "properties": {
+    "Name": "shop-api",
+    "RestApiId": "a1b2c3",
+    "EndpointConfiguration.Types": [
+     "REGIONAL"
+    ]
+   }
+  },
+  {
+   "providerResourceId": "arn:aws:apigateway:eu-west-1::/apis/h1t2",
+   "relationships": [],
+   "endpoints": [
+    "h1t2.execute-api.eu-west-1.amazonaws.com"
+   ],
+   "properties": {
+    "Name": "http-api",
+    "ProtocolType": "HTTP",
+    "ApiEndpoint": "https://h1t2.execute-api.eu-west-1.amazonaws.com"
+   }
+  },
+  {
+   "providerResourceId": "arn:aws:cloudfront::123456789012:distribution/E123",
+   "relationships": [
+    {
+     "kind": "routes-to",
+     "target": "shop.s3.amazonaws.com"
+    },
+    {
+     "kind": "protected-by",
+     "target": "arn:aws:wafv2:us-east-1:123456789012:global/webacl/edge/1",
+     "targetType": "AWS::WAFv2::WebACL"
+    }
+   ],
+   "endpoints": [
+    "d111.cloudfront.net",
+    "www.example.com"
+   ],
+   "properties": {
+    "DomainName": "d111.cloudfront.net",
+    "DistributionConfig.Aliases": [
+     "www.example.com"
+    ],
+    "DistributionConfig.Enabled": true
+   }
+  },
+  {
+   "providerResourceId": "arn:aws:elasticfilesystem:eu-west-1:123456789012:file-system/fs-1",
+   "relationships": [],
+   "endpoints": [],
+   "properties": {
+    "PerformanceMode": "generalPurpose",
+    "Encrypted": true,
+    "Arn": "arn:aws:elasticfilesystem:eu-west-1:123456789012:file-system/fs-1"
+   }
+  },
+  {
+   "providerResourceId": "arn:aws:es:eu-west-1:123456789012:domain/logs",
+   "relationships": [],
+   "endpoints": [
+    "search-logs-abc.eu-west-1.es.amazonaws.com"
+   ],
+   "properties": {
+    "EngineVersion": "OpenSearch_2.11",
+    "ClusterConfig.InstanceType": "r6g.large.search",
+    "ClusterConfig.InstanceCount": 3,
+    "DomainEndpoint": "search-logs-abc.eu-west-1.es.amazonaws.com"
+   }
+  },
+  {
+   "providerResourceId": "arn:aws:apprunner:eu-west-1:123456789012:service/web/0123456789abcdef0123456789abcdef",
+   "relationships": [],
+   "endpoints": [
+    "abc.eu-west-1.awsapprunner.com"
+   ],
+   "properties": {
+    "ServiceName": "web",
+    "ServiceUrl": "abc.eu-west-1.awsapprunner.com",
+    "Status": "RUNNING"
+   }
+  },
+  {
+   "providerResourceId": "AWS/AppRunner ServiceName=api",
+   "relationships": [],
+   "endpoints": [],
+   "properties": {
+    "ServiceName": "api"
+   }
+  }
+ ],
+ "securityGroupRules": [
+  "tcp:443 from 0.0.0.0/0",
+  "all from sg-2",
+  "tcp:8000-8100 from 10.0.0.0/8, ::/0",
+  "icmp"
+ ],
+ "rowTypes": [
+  "AWS::EC2::Instance",
+  "AWS::EC2::Volume",
+  "AWS::EC2::VPC",
+  "AWS::EC2::Subnet",
+  "AWS::EC2::SecurityGroup",
+  "AWS::EC2::EIP",
+  "AWS::EC2::NatGateway",
+  "AWS::AutoScaling::AutoScalingGroup",
+  "AWS::ElasticLoadBalancingV2::LoadBalancer",
+  "AWS::ElasticLoadBalancing::LoadBalancer",
+  "AWS::ECS::Cluster",
+  "AWS::ECS::Service",
+  "AWS::EKS::Cluster",
+  "AWS::Lambda::Function",
+  "AWS::RDS::DBInstance",
+  "AWS::RDS::DBCluster",
+  "AWS::ElastiCache::ReplicationGroup",
+  "AWS::SQS::Queue",
+  "AWS::SNS::Topic",
+  "AWS::DynamoDB::Table",
+  "AWS::Kinesis::Stream",
+  "AWS::StepFunctions::StateMachine",
+  "AWS::ApiGateway::RestApi",
+  "AWS::ApiGatewayV2::Api",
+  "AWS::CloudFront::Distribution",
+  "AWS::EFS::FileSystem",
+  "AWS::OpenSearchService::Domain",
+  "AWS::AppRunner::Service",
+  "AWS::WAFv2::WebACL",
+  "AWS::NetworkFirewall::Firewall",
+  "AWS::GlobalAccelerator::Accelerator",
+  "AWS::Cognito::UserPool",
+  "AWS::AppSync::GraphQLApi",
+  "AWS::SageMaker::Endpoint",
+  "AWS::ElasticBeanstalk::Environment"
+ ]
+}
