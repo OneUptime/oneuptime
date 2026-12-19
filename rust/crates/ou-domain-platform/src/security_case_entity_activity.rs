@@ -37,7 +37,7 @@ pub const ENTITY_ACTIVITY_DEFAULT_HOURS: i64 = 24 * 7;
 pub const OBSERVABLE_ACTIVITY_MAX_VALUES: usize = 50;
 
 /// How long the read may take, a person waiting (`maxExecutionTimeInSeconds`).
-const ACTIVITY_READ_SECONDS: u64 = 30;
+const ACTIVITY_READ_SECONDS: u32 = 30;
 
 /// `POST /security-case/entity-activity` with `{ values, hours? }`, answered `{ hours, activity:
 /// [{ value, eventCount, findingCount, maxSeverityId, firstSeen, lastSeen }] }`.
