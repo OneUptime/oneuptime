@@ -7,12 +7,16 @@
 //! a repository the rules allow, with the rules' LLM provider, linked to the finding. Checked by
 //! the runs written and the findings that link them; and by what opens nothing: a product whose
 //! switch is off, a rule that asks first, a fix that waits for its verdict, and the day's five.
+//! And AI Insights' own (`InsightFixRouting`): a code fault's exception fix and a latency
+//! regression's performance fix, while "Open a fix pull request when an insight points at your
+//! code" is on and the product the finding belongs to does not fix its own.
 
 use std::sync::Arc;
 
 use chrono::{Duration, Utc};
 use ou_ai::billing::{AiBilling, RechargeGuard};
 use ou_ai::code_fix::exception_fix::ExceptionFixes;
+use ou_ai::code_fix::insight_fix_routing::{route_new_latency_fix, start_waiting_code_fault_fixes};
 use ou_ai::code_fix::telemetry_ai_routing::{start_waiting_fixes, FixSweep};
 use ou_ai::code_task::readiness::CodeFixReadiness;
 use ou_ai::code_task::telemetry::{LogLine, LogSearch, TelemetryReads, TraceSpan};
@@ -622,5 +626,133 @@ async fn nothing_opens_on_its_own_with_ai_off_or_a_fix_on_its_way() -> TestResul
     .fetch_one(&h.pool)
     .await?;
     assert_eq!(started, 1);
+    Ok(())
+}
+
+/// A latency regression AI Insights filed, with the findings of its slowest request's spans.
+async fn seed_latency_regression(pool: &PgPool) -> Result<Uuid, Failure> {
+    Ok(sqlx::query_scalar(
+        r#"INSERT INTO "AIInsight" ("version", "projectId", "insightType", "status", "severity",
+               "fingerprint", "title", "detailMarkdown", "serviceName", "telemetryServiceId",
+               "traceId", "evidence", "firstSeenAt", "lastSeenAt")
+           VALUES (1, $1::uuid, 'TraceLatencyRegression', 'ActionRequired', 'High',
+               gen_random_uuid()::text, 'GET /orders got slower', 'Its detail', 'checkout',
+               $2::uuid, $3, $4, now(), now())
+           RETURNING "_id""#,
+    )
+    .bind(PROJ)
+    .bind(SERVICE)
+    .bind(TRACE_ID)
+    .bind(json!({ "latency": {
+        "sampleTraceId": TRACE_ID,
+        "performanceFindings": [{
+            "findingType": "NPlusOneQuery",
+            "headline": "N+1 query: SELECT orders ran 40 times under GET /orders",
+            "evidence": "40 near-identical SELECT orders spans under GET /orders took 1600 ms together.",
+            "spanCount": 40, "combinedDurationMs": 1600, "traceDurationMs": 2000,
+            "percentOfTrace": 80, "normalizedSpanName": "SELECT orders",
+            "parentSpanName": "GET /orders", "implicatedSpans": [],
+        }],
+        "codeLocations": [{ "filePath": "src/orders.ts", "functionName": "findOrders", "lineNumber": 42 }],
+    } }))
+    .fetch_one(pool)
+    .await?)
+}
+
+#[tokio::test]
+async fn ai_insights_opens_the_fix_of_a_code_fault_and_of_a_latency_regression() -> TestResult {
+    let h = ou_testkit::or_skip!(harness().await?);
+    let project = Uuid::parse_str(PROJ)?;
+    // AI Insights opens its own fixes; Exceptions and Traces open none on their own.
+    sqlx::query(
+        r#"UPDATE "Project" SET "enableInsightFixTasks" = TRUE,
+               "enableAutomaticExceptionRemediation" = FALSE, "enableAutomaticTraceRemediation" = FALSE
+            WHERE "_id" = $1::uuid"#,
+    )
+    .bind(PROJ)
+    .execute(&h.pool)
+    .await?;
+
+    // The new exception its investigation found at fault gets the exception's own fix; the
+    // rising one, found to be bad input, gets none from AI Insights.
+    assert_eq!(start_waiting_code_fault_fixes(&h.code, project).await?, 1);
+    let fixed = h
+        .fix_of(NEW_EXCEPTION)
+        .await?
+        .ok_or("no fix of the code fault")?;
+    assert_eq!(
+        (
+            fixed.task_type.as_str(),
+            fixed.is_oneuptimes,
+            fixed.status.as_str(),
+            fixed.linked
+        ),
+        ("FixException", true, "FixOpened", true)
+    );
+    assert_eq!(h.fix_of(RISING).await?, None);
+    // Once: the next scan opens nothing more.
+    assert_eq!(start_waiting_code_fault_fixes(&h.code, project).await?, 0);
+
+    // A latency regression, as it is filed: the performance fix of its slowest request.
+    let latency = seed_latency_regression(&h.pool).await?;
+    let run = route_new_latency_fix(&h.code, project, latency)
+        .await?
+        .ok_or("no fix of the latency regression")?;
+    let row = sqlx::query(
+        r#"SELECT r."codeFixTaskType", r."userId" IS NULL AS "isOneUptimes",
+                  r."taskContext"->>'traceId' AS "traceId",
+                  jsonb_array_length(r."taskContext"->'performanceFindings') AS "findings",
+                  i.status::text AS status, i."fixAiRunId" = r."_id" AS linked
+             FROM "AIRun" r JOIN "AIInsight" i ON i."_id" = r."triggeredByAiInsightId"
+            WHERE r."_id" = $1"#,
+    )
+    .bind(run)
+    .fetch_one(&h.pool)
+    .await?;
+    assert_eq!(
+        row.try_get::<String, _>("codeFixTaskType")?,
+        "FixPerformance"
+    );
+    assert!(row.try_get::<bool, _>("isOneUptimes")?);
+    assert_eq!(row.try_get::<String, _>("traceId")?, TRACE_ID);
+    assert_eq!(row.try_get::<i32, _>("findings")?, 1);
+    assert_eq!(row.try_get::<String, _>("status")?, "FixOpened");
+    assert!(row.try_get::<bool, _>("linked")?);
+    // A second regression on the same request waits for the fix on its way.
+    let again = seed_latency_regression(&h.pool).await?;
+    assert_eq!(route_new_latency_fix(&h.code, project, again).await?, None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn ai_insights_opens_none_with_its_fixes_off_or_a_product_fixing_its_own() -> TestResult {
+    let h = ou_testkit::or_skip!(harness().await?);
+    let project = Uuid::parse_str(PROJ)?;
+    let latency = seed_latency_regression(&h.pool).await?;
+    // AI Insights' fixes off: nothing, whatever the products say.
+    sqlx::query(r#"UPDATE "Project" SET "enableInsightFixTasks" = FALSE WHERE "_id" = $1::uuid"#)
+        .bind(PROJ)
+        .execute(&h.pool)
+        .await?;
+    assert_eq!(start_waiting_code_fault_fixes(&h.code, project).await?, 0);
+    assert_eq!(
+        route_new_latency_fix(&h.code, project, latency).await?,
+        None
+    );
+    // On, with Exceptions and Traces opening their own: the products' alone.
+    sqlx::query(r#"UPDATE "Project" SET "enableInsightFixTasks" = TRUE WHERE "_id" = $1::uuid"#)
+        .bind(PROJ)
+        .execute(&h.pool)
+        .await?;
+    assert_eq!(start_waiting_code_fault_fixes(&h.code, project).await?, 0);
+    assert_eq!(
+        route_new_latency_fix(&h.code, project, latency).await?,
+        None
+    );
+    let runs: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "AIRun" WHERE "runType" = 'CodeFix'"#)
+            .fetch_one(&h.pool)
+            .await?;
+    assert_eq!(runs, 0);
     Ok(())
 }

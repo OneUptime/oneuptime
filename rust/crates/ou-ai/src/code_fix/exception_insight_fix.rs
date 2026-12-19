@@ -121,7 +121,7 @@ pub(crate) fn stack_trace_evidence(finding: &LaneFinding) -> Option<StackTraceEv
 /// `readException`: the exception a new or rising exception finding is about, when the person
 /// may read it - with what decides whether it can be fixed, and where its code is. A table the
 /// person may not read at all names nothing.
-async fn read_exception(
+pub(crate) async fn read_exception(
     code: &CodeTaskApiState,
     person: &InteractionProps,
     project_id: Uuid,

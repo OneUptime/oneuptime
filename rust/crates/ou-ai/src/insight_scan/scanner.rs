@@ -37,6 +37,7 @@ use super::{
     METRIC_MISSING_REQUEST_METRICS, TRACE_FAILING_OPERATION, TRACE_MISSING_TRACING,
     TRACE_SLOW_OPERATION,
 };
+use crate::code_fix::insight_fix_routing::{route_new_latency_fix, start_waiting_code_fault_fixes};
 use crate::code_fix::telemetry_ai_routing::start_waiting_fixes;
 use crate::code_task::telemetry::TelemetryReads;
 use crate::code_task::CodeTaskApiState;
@@ -515,11 +516,19 @@ impl InsightScanner {
         }
         if let Some(code) = &self.code {
             match start_waiting_fixes(code, project.id).await {
-                Ok(sweep) => summary.fixes = sweep.fixes_started,
+                Ok(sweep) => summary.fixes += sweep.fixes_started,
                 Err(error) => tracing::error!(
                     project_id = %project.id,
                     error = %error,
                     "AI: could not open the pull requests that wait; the next scan opens them"
+                ),
+            }
+            match start_waiting_code_fault_fixes(code, project.id).await {
+                Ok(opened) => summary.fixes += opened,
+                Err(error) => tracing::error!(
+                    project_id = %project.id,
+                    error = %error,
+                    "AI Insights: could not open the fixes code faults wait for; the next scan opens them"
                 ),
             }
         }
@@ -591,12 +600,29 @@ impl InsightScanner {
         for insight_id in result.created {
             match route_new_insight(&self.pool, insight_id).await {
                 Ok(true) => summary.routed += 1,
-                Ok(false) => {}
+                Ok(false) => continue,
+                Err(error) => {
+                    tracing::error!(
+                        project_id = %project.id,
+                        insight_id = %insight_id,
+                        error = %error,
+                        "AI Insights: could not route a new insight; the next scan routes it"
+                    );
+                    continue;
+                }
+            }
+            // A latency regression's fix is decided as it is filed, by its own evidence.
+            let Some(code) = &self.code else {
+                continue;
+            };
+            match route_new_latency_fix(code, project.id, insight_id).await {
+                Ok(Some(_)) => summary.fixes += 1,
+                Ok(None) => {}
                 Err(error) => tracing::error!(
                     project_id = %project.id,
                     insight_id = %insight_id,
                     error = %error,
-                    "AI Insights: could not route a new insight; the next scan routes it"
+                    "AI Insights: could not open a latency regression's fix"
                 ),
             }
         }

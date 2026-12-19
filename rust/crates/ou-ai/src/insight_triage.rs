@@ -13,9 +13,9 @@
 //!   product's own AI looks for, as that product's AI rules say ([`start_waiting_triages`]) -
 //!   and whenever the pull request the product's rules open on their own waits for its verdict.
 //!
-//! A product's pull requests that wait for the verdict open on their own once it is in
-//! ([`crate::code_fix::telemetry_ai_routing`]); what Node did with AI Insights' own code faults -
-//! a fix's pull request by itself - is not done here (#14466).
+//! The pull requests that wait for the verdict open on their own once it is in: a product's
+//! ([`crate::code_fix::telemetry_ai_routing`]) and AI Insights' own code faults'
+//! ([`crate::code_fix::insight_fix_routing`]), on the scan after it.
 
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
