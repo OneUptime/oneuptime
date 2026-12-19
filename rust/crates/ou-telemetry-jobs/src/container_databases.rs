@@ -953,6 +953,23 @@ pub fn key_for_kubernetes_deployment(
     compute_entity_key(project_id, "k8s.deployment", &attributes)
 }
 
+/// A StatefulSet's name, namespace and spec.
+type StatefulSetRow = (Option<String>, Option<String>, Option<Value>);
+
+/// A pod's container: the pod's namespace and name, the container's name and its image.
+type ContainerImageRow = (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
+
+/// A connected parent: its id, project, identifier and when it was seen last.
+type ParentRow = (Uuid, Uuid, Option<String>, Option<DateTime<Utc>>);
+
+/// A workload's row: its id, workload identifier and instance count.
+type WorkloadCountRow = (Uuid, Option<String>, Option<i32>);
+
 /// What one run did (`DiscoveryStats`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DiscoveryStats {
@@ -1109,13 +1126,12 @@ impl Run<'_> {
                LIMIT $3"#,
             column = parent.platform.database_parent_column()
         );
-        let rows: Vec<(Uuid, Option<String>, Option<i32>)> =
-            sqlx::query_as(sqlx::AssertSqlSafe(sql))
-                .bind(parent.project_id)
-                .bind(parent.id)
-                .bind(MAX_WORKLOAD_ROWS_PER_PARENT)
-                .fetch_all(&self.deps.pool)
-                .await?;
+        let rows: Vec<WorkloadCountRow> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+            .bind(parent.project_id)
+            .bind(parent.id)
+            .bind(MAX_WORKLOAD_ROWS_PER_PARENT)
+            .fetch_all(&self.deps.pool)
+            .await?;
         for (id, identifier, count) in rows {
             let identifier = js_trim(identifier.as_deref().unwrap_or("")).to_string();
             let Some(count) = count else {
@@ -1311,21 +1327,20 @@ impl Run<'_> {
         }
         let mut headless: HashMap<String, Map<String, Value>> = HashMap::new();
         if !stateful_set_names.is_empty() {
-            let stateful_sets: Vec<(Option<String>, Option<String>, Option<Value>)> =
-                sqlx::query_as(
-                    r#"SELECT name, "namespaceKey", spec FROM "KubernetesResource"
+            let stateful_sets: Vec<StatefulSetRow> = sqlx::query_as(
+                r#"SELECT name, "namespaceKey", spec FROM "KubernetesResource"
                        WHERE "projectId" = $1 AND "kubernetesClusterId" = $2
                          AND kind = 'StatefulSet' AND name = ANY($3::text[])
                          AND "deletedAt" IS NULL
                        ORDER BY "createdAt" DESC, _id ASC
                        LIMIT $4"#,
-                )
-                .bind(project_id)
-                .bind(cluster_id)
-                .bind(&stateful_set_names)
-                .bind(MAX_STATEFULSETS_PER_CLUSTER)
-                .fetch_all(pool)
-                .await?;
+            )
+            .bind(project_id)
+            .bind(cluster_id)
+            .bind(&stateful_set_names)
+            .bind(MAX_STATEFULSETS_PER_CLUSTER)
+            .fetch_all(pool)
+            .await?;
             if i64::try_from(stateful_sets.len()).unwrap_or(i64::MAX)
                 >= MAX_STATEFULSETS_PER_CLUSTER
             {
@@ -1361,12 +1376,7 @@ impl Run<'_> {
         }
         let mut container_images: HashMap<String, Vec<(String, String)>> = HashMap::new();
         if !pods_missing_images.is_empty() {
-            let rows: Vec<(
-                Option<String>,
-                Option<String>,
-                Option<String>,
-                Option<String>,
-            )> = sqlx::query_as(
+            let rows: Vec<ContainerImageRow> = sqlx::query_as(
                 r#"SELECT "podNamespaceKey", "podName", name, image FROM "KubernetesContainer"
                        WHERE "projectId" = $1 AND "kubernetesClusterId" = $2
                          AND "podName" = ANY($3::text[]) AND "deletedAt" IS NULL
@@ -1715,12 +1725,11 @@ async fn list_connected_parents(
     let mut parents = Vec::new();
     let mut skip: i64 = 0;
     loop {
-        let page: Vec<(Uuid, Uuid, Option<String>, Option<DateTime<Utc>>)> =
-            sqlx::query_as(sqlx::AssertSqlSafe(sql.clone()))
-                .bind(skip)
-                .bind(PARENT_PAGE_SIZE)
-                .fetch_all(&deps.pool)
-                .await?;
+        let page: Vec<ParentRow> = sqlx::query_as(sqlx::AssertSqlSafe(sql.clone()))
+            .bind(skip)
+            .bind(PARENT_PAGE_SIZE)
+            .fetch_all(&deps.pool)
+            .await?;
         let count = i64::try_from(page.len()).unwrap_or(i64::MAX);
         for (id, project_id, identifier, last_seen_at) in page {
             let identifier = js_trim(identifier.as_deref().unwrap_or("")).to_string();

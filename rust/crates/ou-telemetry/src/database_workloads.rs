@@ -512,6 +512,10 @@ impl WorkloadColumns {
     }
 }
 
+/// What the takeover reads of a row that holds one of the aliases: its id, its workload, when
+/// that workload was seen last, and what made the row.
+type OwnerFacts = (Uuid, Option<String>, Option<DateTime<Utc>>, Option<String>);
+
 /// Of `aliases`, those another row holds, with what holds them (`HeldAlias`).
 struct HeldAlias<'a> {
     alias: &'a WorkloadAlias,
@@ -1387,16 +1391,15 @@ impl DatabaseServerWrites<'_> {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        let owners: Vec<(Uuid, Option<String>, Option<DateTime<Utc>>, Option<String>)> =
-            sqlx::query_as(
-                r#"SELECT _id, "workloadIdentifier", "workloadLastSeenAt", "discoverySource"
+        let owners: Vec<OwnerFacts> = sqlx::query_as(
+            r#"SELECT _id, "workloadIdentifier", "workloadLastSeenAt", "discoverySource"
                    FROM "DatabaseServer"
                    WHERE "projectId" = $1 AND _id = ANY($2::uuid[]) AND "deletedAt" IS NULL"#,
-            )
-            .bind(project_id)
-            .bind(&owner_ids)
-            .fetch_all(self.pool)
-            .await?;
+        )
+        .bind(project_id)
+        .bind(&owner_ids)
+        .fetch_all(self.pool)
+        .await?;
         let owners_by_id: BTreeMap<Uuid, (Option<String>, Option<DateTime<Utc>>)> = owners
             .iter()
             .map(|(id, workload, seen, _)| (*id, (workload.clone(), *seen)))
