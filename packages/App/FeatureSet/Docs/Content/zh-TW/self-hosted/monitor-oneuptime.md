@@ -539,7 +539,7 @@ OneUptime 為其專案擷取的日誌、指標、追蹤等。`telemetry.signal` 
 
 每個 `notification.*` 指標計算的內容，以及其屬性的值，請參閱 [通知傳遞指標](/docs/self-hosted/notification-delivery-metrics)。
 
-This release records the notifications handed to providers and how the providers said they ended, and not yet the records that trigger them, how long after their trigger or the time they were due they went out, or the on-call work around them: `notification.trigger.count`, `notification.time_to_send`, `notification.send.lag`, `oneuptime.on_call.policy_start.failure.count`, `oneuptime.create_chain.unfinished_at_shutdown.count`, `oneuptime.scheduled_maintenance.state_change.failure.count`, `oncall_shift_reminders`, `oncall_calendar_render_duration_ms` and `oncall_calendar_render_events`. A post into a Slack, Microsoft Teams, Mattermost or Matrix channel is counted but not timed, and an on-call page sent to a custom channel does not say which channel it went to.
+This release records the incidents, alerts and episodes that call for notifications, the notifications handed to providers and how the providers said they ended, and not yet how long after their trigger or the time they were due they went out, or the on-call work around them: `notification.time_to_send`, `notification.send.lag`, `oneuptime.on_call.policy_start.failure.count`, `oneuptime.create_chain.unfinished_at_shutdown.count`, `oneuptime.scheduled_maintenance.state_change.failure.count`, `oncall_shift_reminders`, `oncall_calendar_render_duration_ms` and `oncall_calendar_render_events`. A post into a Slack, Microsoft Teams, Mattermost or Matrix channel is counted but not timed, and an on-call page sent to a custom channel does not say which channel it went to.
 
 | 指標 | 類型 | 單位 | 屬性 | 衡量的內容 |
 | --- | --- | --- | --- | --- |
