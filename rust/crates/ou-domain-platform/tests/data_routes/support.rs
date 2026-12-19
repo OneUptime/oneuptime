@@ -15,6 +15,7 @@ use ou_domain_platform::state::{
 };
 use ou_jobs::PgJobQueue;
 use ou_model_hooks::resource_defaults;
+use ou_security_connectors::ConnectorTransport;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -48,6 +49,16 @@ impl Platform {
     pub async fn start_asking(llm: Arc<dyn ProjectLlm>) -> TestResult<Option<Self>> {
         Self::start_composed(None, Arc::new(NothingHeldBack), |state| {
             state.with_project_llm(llm)
+        })
+        .await
+    }
+
+    /// The platform of a server whose way out to the BI tools is `transport`: a test's fake tool.
+    pub async fn start_reading_bi_tools(
+        transport: Arc<dyn ConnectorTransport>,
+    ) -> TestResult<Option<Self>> {
+        Self::start_composed(None, Arc::new(NothingHeldBack), |state| {
+            state.with_bi_transport(transport)
         })
         .await
     }

@@ -60,6 +60,7 @@ fn said(array: &ArraySnapshot) -> BTreeMap<&'static str, Value> {
                 MetadataValue::Number(value) => number(value),
                 MetadataValue::Flag(flag) => Value::from(flag),
                 MetadataValue::Json(value) => value,
+                MetadataValue::Timestamp(at) => Value::from(at.to_rfc3339()),
             };
             Some((column, value))
         })
