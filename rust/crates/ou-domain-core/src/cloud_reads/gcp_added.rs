@@ -546,24 +546,30 @@ mod tests {
             &[
                 addition(
                     "type",
-                    "compute.googleapis.com/instance/disk/read_ops_count",
+                    "compute.googleapis.com/instance/disk/max_read_ops_count",
                     None,
                 ),
                 addition(
                     "type",
-                    "compute.googleapis.com/instance/disk/read_ops_count",
+                    "compute.googleapis.com/instance/disk/max_read_ops_count",
                     None,
                 ),
                 // Read by the type's addition already.
                 addition(
                     "resource",
-                    "compute.googleapis.com/instance/disk/read_ops_count",
+                    "compute.googleapis.com/instance/disk/max_read_ops_count",
                     Some(vm.clone()),
                 ),
                 addition(
                     "resource",
-                    "compute.googleapis.com/instance/disk/write_ops_count",
+                    "compute.googleapis.com/instance/disk/max_write_ops_count",
                     Some(vm.clone()),
+                ),
+                // A key metric of the type: read as one already.
+                addition(
+                    "type",
+                    "compute.googleapis.com/instance/disk/read_ops_count",
+                    None,
                 ),
                 // Of another project.
                 {
@@ -606,7 +612,7 @@ mod tests {
             summary,
             vec![
                 (
-                    "compute.googleapis.com/instance/disk/read_ops_count".to_string(),
+                    "compute.googleapis.com/instance/disk/max_read_ops_count".to_string(),
                     false,
                     None
                 ),
@@ -617,7 +623,7 @@ mod tests {
                 ),
                 ("z.googleapis.com/unkeyed".to_string(), false, None),
                 (
-                    "compute.googleapis.com/instance/disk/write_ops_count".to_string(),
+                    "compute.googleapis.com/instance/disk/max_write_ops_count".to_string(),
                     true,
                     None
                 ),
@@ -626,7 +632,7 @@ mod tests {
         assert!(added_metrics_to_ask(
             &[addition(
                 "type",
-                "compute.googleapis.com/instance/disk/read_ops_count",
+                "compute.googleapis.com/instance/disk/max_read_ops_count",
                 None
             )],
             "web-project",

@@ -408,6 +408,10 @@ pub fn is_learn_due(learned: Option<&Learned>, now: DateTime<Utc>) -> bool {
     age >= GCP_SPLIT_LEARN_EVERY_MS
 }
 
+/// One resource's values as a learning ranks them: its key, its labels, each value with its
+/// score, the busiest first, and their total.
+type RankedResource = (String, Labels, Vec<(String, f64)>, f64);
+
 /// A learning's answer as the read keeps it (`toGcpSplitLearned`): each resource that had the
 /// cap's values or more, with its busiest (the ones a filter can quote), and the others; each in
 /// label order, the busiest resources first past [`GCP_SPLIT_MAX_LEARNED_RESOURCES`].
@@ -422,7 +426,7 @@ pub fn to_learned(values: &[SplitValue], label: &str, at: DateTime<Utc>, via: &s
             None => found.1.push((entry.value.clone(), entry.score.abs())),
         }
     }
-    let mut resources: Vec<(String, Labels, Vec<(String, f64)>, f64)> = by_resource
+    let mut resources: Vec<RankedResource> = by_resource
         .into_iter()
         .map(|(key, (resource, mut values))| {
             values.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));

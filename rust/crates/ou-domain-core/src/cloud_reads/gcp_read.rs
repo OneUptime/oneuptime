@@ -678,6 +678,15 @@ impl Ask {
 /// One call, and what Cloud Monitoring answered for it.
 type Asked = (Ask, Result<Vec<TimeSeries>, ReadError>);
 
+/// A split's learning: its project, its ask, its learning's key, and - for the resources of a
+/// type's addition it does not know yet - their own labels, the learning narrowed to them.
+type Learning = (
+    String,
+    AddedAsk,
+    String,
+    Option<Vec<BTreeMap<String, String>>>,
+);
+
 /// How a project is asked for the Ops Agent's metrics now; a "first" ask is kept.
 fn ops_agent_ask_for(
     project_id: &str,
@@ -881,12 +890,7 @@ pub async fn read_projects(ask: GcpReadAsk<'_>) -> Result<CloudReadResult, Cloud
         }
         // What is learned: each split due whole, and - while the whole is not due - a type's
         // resources it does not know, alone, narrowed to them.
-        let mut learnings: Vec<(
-            String,
-            AddedAsk,
-            String,
-            Option<Vec<BTreeMap<String, String>>>,
-        )> = Vec::new();
+        let mut learnings: Vec<Learning> = Vec::new();
         for (project_id, ask, key) in &split_asks {
             if is_learn_due(split_values.get(key), now) {
                 learnings.push((project_id.clone(), ask.clone(), key.clone(), None));
