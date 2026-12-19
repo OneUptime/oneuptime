@@ -74,7 +74,7 @@
 
 ### JavaScript
 
-JavaScript का एक स्निपेट, जो OneUptime Worker पर नहीं, बल्कि एक [Runbook एजेंट](/docs/runbooks/agents) पर `isolated-vm` सैंडबॉक्स में चलता है: आपके किसी Runner पर, या चरण कोई न चुने तो एक [ग्लोबल Runner](/docs/runbooks/agents#ग्लोबल-runner) पर।
+JavaScript का एक स्निपेट, जो OneUptime Worker पर नहीं, बल्कि एक [Runbook एजेंट](/docs/runbooks/agents) के JavaScript सैंडबॉक्स में चलता है: आपके किसी Runner पर, या चरण कोई न चुने तो एक [ग्लोबल Runner](/docs/runbooks/agents#ग्लोबल-runner) पर।
 
 | फ़ील्ड | यह क्या करता है | डिफ़ॉल्ट |
 | --- | --- | --- |

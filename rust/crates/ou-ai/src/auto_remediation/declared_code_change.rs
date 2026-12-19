@@ -1,6 +1,7 @@
-//! The lasting change a kubectl fix stands for where a GitOps controller declares what it changed,
-//! and what a Code task is asked to make it last with (the GitOps parts of Node's
-//! `Utils/AiRemediation/DeclaredCodeChange.ts`, #14900).
+//! The lasting change a fix's step stands for where its code declares what it changed, and what a
+//! Code task is asked to make it last with (Node's `Utils/AiRemediation/DeclaredCodeChange.ts`,
+//! #14900): a kubectl change where a GitOps controller declares the workload, or a change of a
+//! value of a cloud resource declared as code (Terraform, CloudFormation, Bicep, Pulumi).
 //!
 //! A kubectl change to what Argo CD, Flux or a Helm release declares does not last: the
 //! controller puts it back to what git declares. The same change made in git does. What a task
@@ -8,16 +9,20 @@
 //! incident's or alert's own words - and a task asked for a private record is told to keep its
 //! pull request to the configuration change.
 //!
-//! The change a cloud resource declared as code takes (`getLastingCloudChange`,
-//! `getDeclaredCodeChangeRequest`) is not here: this server does not read which values of a cloud
-//! resource its code declares yet.
+//! A cloud resource declared as code takes its values from that code: a change made to it live is
+//! put back by the next apply. Only a change that sets a value the code declares - a scale, a
+//! concurrency, a roll back to a version - has a lasting change (`getLastingCloudChange`), and
+//! its request names where each kind of code keeps that value (`getDeclaredCodeChangeRequest`).
 
+use ou_code_host::declared_code::{DeclaredCode, DeclaredCodeKind};
 use ou_kubectl_policy::{evaluate_command, named_object};
 use ou_model_hooks::js;
+use ou_resource_policy::cloud_catalog::CloudProvider;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
+use super::cloud_change_words::{describe_cloud_change, parse_cloud_change};
 use super::git_ops::{CommandGitOps, GitOpsController, LastingFixReason, RevertWatch};
 
 /// The most watched fields a request names (`MAX_GITOPS_REQUEST_FIELDS`).
@@ -405,6 +410,333 @@ pub fn read_declared_code_change_task_context(
     })
 }
 
+// ---- A cloud resource declared as code ---------------------------------------------------
+
+/// A change of a cloud resource that sets a value its code declares (`LastingCloudChange`): what
+/// the request is written from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LastingCloudChange {
+    /// The cloud.
+    pub provider: CloudProvider,
+    /// The catalog's operation: "scale-out".
+    pub operation: String,
+    /// The catalog's kind: "ecs-service".
+    pub kind: String,
+    /// The resource's id, as the command names it.
+    pub resource_id: String,
+    /// Its short name.
+    pub resource_name: String,
+    /// What the change sets: "4", "v41".
+    pub value: String,
+    /// The change in plain words: "Scale the ECS service web out to 4 tasks".
+    pub sentence: String,
+    /// The kind of resource, in words: "ECS service".
+    pub kind_name: String,
+}
+
+/// `getLastingCloudChange`: the change `command` makes on a cloud resource of type
+/// `resource_type`, when it sets a value the code declares - its undo writes a value back - and
+/// names that value; none for any other command (a read, a restart, a reboot, a start or a stop,
+/// a fail over, a dry run).
+pub fn lasting_cloud_change(resource_type: &str, command: &str) -> Option<LastingCloudChange> {
+    let parsed = parse_cloud_change(resource_type, command)?;
+    if parsed.dry_run_of.is_some() {
+        return None;
+    }
+    let resource = parsed.resource.as_ref()?;
+    let value_flag = parsed.operation.undo.and_then(|undo| undo.value_flag)?;
+    let value = parsed
+        .flags
+        .get(value_flag)
+        .map(ToString::to_string)
+        .filter(|value| !value.is_empty())?;
+    let words = describe_cloud_change(resource_type, command);
+    Some(LastingCloudChange {
+        provider: parsed.provider,
+        operation: parsed.operation.name.to_string(),
+        kind: parsed.kind_spec.kind.to_string(),
+        resource_id: resource.id.clone(),
+        resource_name: words
+            .as_ref()
+            .map_or_else(|| resource.id.clone(), |words| words.resource_name.clone()),
+        value,
+        sentence: words
+            .as_ref()
+            .map_or_else(|| command.to_string(), |words| words.sentence.clone()),
+        kind_name: words.map_or_else(
+            || parsed.kind_spec.kind.to_string(),
+            |words| words.kind_name,
+        ),
+    })
+}
+
+/// Where each kind of code keeps the value of a scale, a concurrency or a roll back
+/// (`SCALE_TARGETS`, `CONCURRENCY_TARGETS`, `VERSION_TARGETS`): the declaring type, and its
+/// attribute.
+fn code_target_of(
+    operation: &str,
+    provider: CloudProvider,
+    kind: &str,
+    code_kind: DeclaredCodeKind,
+) -> Option<(&'static str, &'static str)> {
+    use CloudProvider::{Aws, Azure, Gcp};
+    use DeclaredCodeKind::{Bicep, CloudFormation, Pulumi, Terraform};
+    let target = match (operation, provider, kind, code_kind) {
+        // The count a service, group, plan or set is declared with.
+        ("scale-out" | "scale-in", Aws, "ecs-service", Terraform) => {
+            ("aws_ecs_service", "desired_count")
+        }
+        ("scale-out" | "scale-in", Aws, "ecs-service", CloudFormation) => {
+            ("AWS::ECS::Service", "DesiredCount")
+        }
+        ("scale-out" | "scale-in", Aws, "ecs-service", Pulumi) => {
+            ("aws.ecs.Service", "desiredCount")
+        }
+        ("scale-out" | "scale-in", Aws, "autoscaling-group", Terraform) => {
+            ("aws_autoscaling_group", "desired_capacity")
+        }
+        ("scale-out" | "scale-in", Aws, "autoscaling-group", CloudFormation) => {
+            ("AWS::AutoScaling::AutoScalingGroup", "DesiredCapacity")
+        }
+        ("scale-out" | "scale-in", Aws, "autoscaling-group", Pulumi) => {
+            ("aws.autoscaling.Group", "desiredCapacity")
+        }
+        ("scale-out" | "scale-in", Azure, "app-service-plan", Terraform) => {
+            ("azurerm_service_plan", "worker_count")
+        }
+        ("scale-out" | "scale-in", Azure, "app-service-plan", Bicep) => {
+            ("Microsoft.Web/serverfarms", "sku.capacity")
+        }
+        ("scale-out" | "scale-in", Azure, "app-service-plan", Pulumi) => {
+            ("azure-native.web.AppServicePlan", "sku.capacity")
+        }
+        ("scale-out" | "scale-in", Azure, "vm-scale-set", Terraform) => (
+            "azurerm_linux_virtual_machine_scale_set (or azurerm_windows_virtual_machine_scale_set)",
+            "instances",
+        ),
+        ("scale-out" | "scale-in", Azure, "vm-scale-set", Bicep) => {
+            ("Microsoft.Compute/virtualMachineScaleSets", "sku.capacity")
+        }
+        ("scale-out" | "scale-in", Azure, "vm-scale-set", Pulumi) => {
+            ("azure-native.compute.VirtualMachineScaleSet", "sku.capacity")
+        }
+        ("scale-out" | "scale-in", Gcp, "cloud-run-service", Terraform) => (
+            "google_cloud_run_v2_service",
+            "template.scaling.min_instance_count",
+        ),
+        ("scale-out" | "scale-in", Gcp, "cloud-run-service", Pulumi) => {
+            ("gcp.cloudrunv2.Service", "template.scaling.minInstanceCount")
+        }
+        ("scale-out" | "scale-in", Gcp, "managed-instance-group", Terraform) => (
+            "google_compute_instance_group_manager (or google_compute_region_instance_group_manager)",
+            "target_size",
+        ),
+        ("scale-out" | "scale-in", Gcp, "managed-instance-group", Pulumi) => {
+            ("gcp.compute.InstanceGroupManager", "targetSize")
+        }
+        ("scale-out" | "scale-in", Gcp, "app-engine-service", Terraform) => (
+            "google_app_engine_standard_app_version",
+            "manual_scaling.instances",
+        ),
+        ("scale-out" | "scale-in", Gcp, "app-engine-service", Pulumi) => {
+            ("gcp.appengine.StandardAppVersion", "manualScaling.instances")
+        }
+        // What a function or service is declared to take at once.
+        ("set-concurrency", Aws, "lambda-function", Terraform) => {
+            ("aws_lambda_function", "reserved_concurrent_executions")
+        }
+        ("set-concurrency", Aws, "lambda-function", CloudFormation) => {
+            ("AWS::Lambda::Function", "ReservedConcurrentExecutions")
+        }
+        ("set-concurrency", Aws, "lambda-function", Pulumi) => {
+            ("aws.lambda.Function", "reservedConcurrentExecutions")
+        }
+        ("set-concurrency", Gcp, "cloud-run-service", Terraform) => (
+            "google_cloud_run_v2_service",
+            "template.max_instance_request_concurrency",
+        ),
+        ("set-concurrency", Gcp, "cloud-run-service", Pulumi) => {
+            ("gcp.cloudrunv2.Service", "template.maxInstanceRequestConcurrency")
+        }
+        // The version, image or revision a service is declared to run.
+        ("roll-back-service", Aws, "ecs-service", Terraform) => (
+            "aws_ecs_service (and its aws_ecs_task_definition)",
+            "task_definition",
+        ),
+        ("roll-back-service", Aws, "ecs-service", CloudFormation) => {
+            ("AWS::ECS::Service", "TaskDefinition")
+        }
+        ("roll-back-service", Aws, "ecs-service", Pulumi) => {
+            ("aws.ecs.Service", "taskDefinition")
+        }
+        ("roll-back-service", Aws, "lambda-alias", Terraform) => {
+            ("aws_lambda_alias", "function_version")
+        }
+        ("roll-back-service", Aws, "lambda-alias", CloudFormation) => {
+            ("AWS::Lambda::Alias", "FunctionVersion")
+        }
+        ("roll-back-service", Aws, "lambda-alias", Pulumi) => {
+            ("aws.lambda.Alias", "functionVersion")
+        }
+        ("roll-back-service", Azure, "app-service", Terraform) => (
+            "azurerm_linux_web_app (or azurerm_windows_web_app)",
+            "site_config.application_stack",
+        ),
+        ("roll-back-service", Azure, "app-service", Bicep) => {
+            ("Microsoft.Web/sites", "siteConfig.linuxFxVersion")
+        }
+        ("roll-back-service", Azure, "container-app", Terraform) => {
+            ("azurerm_container_app", "template.container.image")
+        }
+        ("roll-back-service", Azure, "container-app", Bicep) => {
+            ("Microsoft.App/containerApps", "template.containers.image")
+        }
+        ("roll-back-service", Gcp, "cloud-run-service", Terraform) => {
+            ("google_cloud_run_v2_service", "template.containers.image")
+        }
+        ("roll-back-service", Gcp, "cloud-run-service", Pulumi) => {
+            ("gcp.cloudrunv2.Service", "template.containers.image")
+        }
+        ("roll-back-service", Gcp, "app-engine-service", Terraform) => (
+            "google_app_engine_standard_app_version (and google_app_engine_service_split_traffic)",
+            "version_id",
+        ),
+        _ => return None,
+    };
+    Some(target)
+}
+
+/// `getDeclaredCodeTarget`: where code of `code_kind` keeps the value `change` sets, or none
+/// when this guide does not know it (the code task then looks for the value itself).
+pub fn declared_code_target(
+    change: &LastingCloudChange,
+    code_kind: DeclaredCodeKind,
+) -> Option<DeclaredCodeTarget> {
+    code_target_of(&change.operation, change.provider, &change.kind, code_kind).map(
+        |(resource_type, attribute)| DeclaredCodeTarget {
+            resource_type: resource_type.to_string(),
+            attribute: attribute.to_string(),
+        },
+    )
+}
+
+/// The name of a kind of code (`DECLARED_CODE_KIND_NAMES`).
+pub fn declared_code_kind_name(kind: DeclaredCodeKind) -> &'static str {
+    match kind {
+        DeclaredCodeKind::Terraform => "Terraform",
+        DeclaredCodeKind::CloudFormation => "CloudFormation",
+        DeclaredCodeKind::Bicep => "Bicep",
+        DeclaredCodeKind::Pulumi => "Pulumi",
+        DeclaredCodeKind::Crossplane => "Crossplane",
+        DeclaredCodeKind::GitOps => "GitOps",
+    }
+}
+
+/// What a change's request says of the resource (`DeclaredResourceFacts`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeclaredResourceFacts {
+    /// Its id at the cloud.
+    pub provider_resource_id: String,
+    /// Its name.
+    pub name: String,
+    /// Its tags (labels on Google Cloud), as the inventory read them, in their order.
+    pub tags: Vec<(String, String)>,
+}
+
+/// The most tags a request names (`MAX_REQUEST_TAGS`).
+const MAX_REQUEST_TAGS: usize = 30;
+/// The most of a tag's key, or value, a request names (`MAX_TAG_TEXT_LENGTH`).
+const MAX_TAG_TEXT_LENGTH: usize = 200;
+
+/// `getDeclaredCodeChangeRequest`: what a Code task is asked to make a cloud change last with -
+/// the resource, the change and the value it sets, where this kind of code keeps that value, and
+/// what to do when the value is not the code's. `replaced_value` is the value the live change
+/// replaced, when it ran and said.
+pub fn declared_code_change_request(
+    change: &LastingCloudChange,
+    declared: &DeclaredCode,
+    resource: &DeclaredResourceFacts,
+    command: &str,
+    replaced_value: Option<&str>,
+    has_live_change_run: bool,
+) -> String {
+    let target = declared_code_target(change, declared.kind);
+    let tags: Vec<String> = resource
+        .tags
+        .iter()
+        .take(MAX_REQUEST_TAGS)
+        .map(|(key, value)| {
+            format!(
+                "{}={}",
+                capped(key, MAX_TAG_TEXT_LENGTH),
+                capped(value, MAX_TAG_TEXT_LENGTH)
+            )
+        })
+        .collect();
+    // What "in the ... code" names: the stack, or the tool ("the AWS CDK" without its "the").
+    let owner = match &declared.stack_name {
+        Some(stack) => format!("CloudFormation stack \"{stack}\""),
+        None => declared
+            .name
+            .strip_prefix("the ")
+            .unwrap_or(&declared.name)
+            .to_string(),
+    };
+    let replacing = replaced_value
+        .filter(|value| !value.is_empty())
+        .map(|value| format!(", replacing {}", capped(value, MAX_TAG_TEXT_LENGTH)))
+        .unwrap_or_default();
+    let mut lines = vec![
+        format!(
+            "{}, in the {owner} code that declares it, and open a pull request with that change.",
+            change.sentence
+        ),
+        String::new(),
+        format!(
+            "OneUptime AI {} this change on the live resource as `{command}`{replacing}. The resource is declared as code, so the next apply puts back whatever the code says: the code must say the same.",
+            if has_live_change_run { "made" } else { "proposed" }
+        ),
+        String::new(),
+        "The resource:".to_string(),
+        format!("- id: {}", resource.provider_resource_id),
+        format!(
+            "- name: {}",
+            if resource.name.is_empty() {
+                &change.resource_name
+            } else {
+                &resource.name
+            }
+        ),
+    ];
+    if let Some(stack) = &declared.stack_name {
+        lines.push(format!("- CloudFormation stack: {stack}"));
+    }
+    if !tags.is_empty() {
+        lines.push(format!("- tags: {}", tags.join(", ")));
+    }
+    lines.push(String::new());
+    match target {
+        Some(target) => lines.push(format!(
+            "In {}, the value is most likely the `{}` of the `{}` that declares this resource: set it to {}.",
+            if declared.kind == DeclaredCodeKind::Terraform {
+                "Terraform or OpenTofu"
+            } else {
+                declared_code_kind_name(declared.kind)
+            },
+            target.attribute,
+            target.resource_type,
+            change.value
+        )),
+        None => lines.push(format!(
+            "Find the value this change sets in the {} code, and set it to {}.",
+            declared_code_kind_name(declared.kind),
+            change.value
+        )),
+    }
+    lines.push("Find the resource by its name, id or tags. Change that one value and nothing else. If the code takes the value from a variable, change the value for this resource's environment only. If the value is not the code's to set - it comes from autoscaling, the code ignores changes to it, or another resource sets it - change nothing, and say where it comes from instead.".to_string());
+    lines.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::git_ops::WatchedField;
@@ -787,5 +1119,136 @@ mod tests {
         }
         assert_eq!(read_declared_code_change_task_context(None), None);
         Ok(())
+    }
+
+    #[test]
+    fn a_cloud_change_that_sets_a_declared_value_lasts_and_others_do_not() {
+        let arn = "arn:aws:ecs:us-east-1:123456789012:service/prod/checkout";
+        let change =
+            lasting_cloud_change("AwsAccount", &format!("cloud scale-out {arn} --count 4"));
+        assert_eq!(
+            change.as_ref().map(|change| (
+                change.operation.as_str(),
+                change.kind.as_str(),
+                change.resource_id.as_str(),
+                change.resource_name.as_str(),
+                change.value.as_str(),
+                change.sentence.as_str(),
+                change.kind_name.as_str(),
+            )),
+            Some((
+                "scale-out",
+                "ecs-service",
+                arn,
+                "checkout",
+                "4",
+                "Scale the ECS service checkout out to 4 tasks",
+                "ECS service",
+            ))
+        );
+        // A restart leaves nothing for the next apply to undo; a read, and another resource's
+        // command, change nothing.
+        assert_eq!(
+            lasting_cloud_change("AwsAccount", &format!("cloud restart-service {arn}")),
+            None
+        );
+        assert_eq!(
+            lasting_cloud_change("AwsAccount", "aws ecs update-service"),
+            None
+        );
+        assert_eq!(
+            lasting_cloud_change("Host", &format!("cloud scale-out {arn} --count 4")),
+            None
+        );
+    }
+
+    fn checkout_scale() -> LastingCloudChange {
+        LastingCloudChange {
+            provider: CloudProvider::Aws,
+            operation: "scale-out".to_string(),
+            kind: "ecs-service".to_string(),
+            resource_id: "arn:aws:ecs:us-east-1:123456789012:service/prod/checkout".to_string(),
+            resource_name: "checkout".to_string(),
+            value: "4".to_string(),
+            sentence: "Scale the ECS service checkout out to 4 tasks".to_string(),
+            kind_name: "ECS service".to_string(),
+        }
+    }
+
+    #[test]
+    fn each_kind_of_code_keeps_a_scale_where_the_guide_says() {
+        let change = checkout_scale();
+        let target = |kind| declared_code_target(&change, kind).map(|target| target.attribute);
+        assert_eq!(
+            target(DeclaredCodeKind::Terraform).as_deref(),
+            Some("desired_count")
+        );
+        assert_eq!(
+            target(DeclaredCodeKind::CloudFormation).as_deref(),
+            Some("DesiredCount")
+        );
+        assert_eq!(
+            target(DeclaredCodeKind::Pulumi).as_deref(),
+            Some("desiredCount")
+        );
+        // The guide does not know where Bicep or Crossplane keep an ECS service's count.
+        assert_eq!(target(DeclaredCodeKind::Bicep), None);
+        assert_eq!(target(DeclaredCodeKind::Crossplane), None);
+    }
+
+    #[test]
+    fn the_request_says_the_resource_the_change_and_where_the_code_keeps_it() {
+        let change = checkout_scale();
+        let resource = DeclaredResourceFacts {
+            provider_resource_id: change.resource_id.clone(),
+            name: String::new(),
+            tags: vec![("team".to_string(), "shop".to_string())],
+        };
+        let stack = DeclaredCode {
+            kind: DeclaredCodeKind::CloudFormation,
+            name: "CloudFormation".to_string(),
+            stack_name: Some("shop-prod".to_string()),
+        };
+        let request = declared_code_change_request(
+            &change,
+            &stack,
+            &resource,
+            "cloud scale-out arn --count 4",
+            None,
+            false,
+        );
+        assert_eq!(
+            request.lines().collect::<Vec<_>>(),
+            [
+                "Scale the ECS service checkout out to 4 tasks, in the CloudFormation stack \"shop-prod\" code that declares it, and open a pull request with that change.",
+                "",
+                "OneUptime AI proposed this change on the live resource as `cloud scale-out arn --count 4`. The resource is declared as code, so the next apply puts back whatever the code says: the code must say the same.",
+                "",
+                "The resource:",
+                "- id: arn:aws:ecs:us-east-1:123456789012:service/prod/checkout",
+                "- name: checkout",
+                "- CloudFormation stack: shop-prod",
+                "- tags: team=shop",
+                "",
+                "In CloudFormation, the value is most likely the `DesiredCount` of the `AWS::ECS::Service` that declares this resource: set it to 4.",
+                "Find the resource by its name, id or tags. Change that one value and nothing else. If the code takes the value from a variable, change the value for this resource's environment only. If the value is not the code's to set - it comes from autoscaling, the code ignores changes to it, or another resource sets it - change nothing, and say where it comes from instead.",
+            ]
+        );
+        // The AWS CDK is named without its "the"; a kind the guide has no target for is told to
+        // find the value itself.
+        let cdk = DeclaredCode {
+            kind: DeclaredCodeKind::Bicep,
+            name: "the AWS CDK".to_string(),
+            stack_name: None,
+        };
+        let request = declared_code_change_request(&change, &cdk, &resource, "c", Some("2"), true);
+        assert!(request.starts_with(
+            "Scale the ECS service checkout out to 4 tasks, in the AWS CDK code that declares it"
+        ));
+        assert!(request
+            .contains("OneUptime AI made this change on the live resource as `c`, replacing 2."));
+        assert!(
+            request.contains("Find the value this change sets in the Bicep code, and set it to 4.")
+        );
     }
 }

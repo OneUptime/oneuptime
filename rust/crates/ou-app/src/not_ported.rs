@@ -147,13 +147,9 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/data-security-issue/:id/explain",
             "POST /api/data-security-issue/:id/fix-plan",
             "POST /api/data-security-issue/:id/fix-with-ai",
-            "POST /api/data-security/ai-input",
             "POST /api/data-security/audit-evidence",
             "POST /api/data-security/audit-evidence/draft",
             "POST /api/data-security/audit-evidence/edit",
-            "POST /api/data-security/compliance",
-            "POST /api/data-security/resource-compliance",
-            "POST /api/data-security/resource-scope",
             "POST /api/data-store-finding/:id/drop-metric",
             "POST /api/data-store-finding/:id/drop-metric-impact",
             "POST /api/data-store-finding/:id/occurrences",
@@ -205,21 +201,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14466,
     },
     NotPortedRoute {
-        answer: "Production reviews of pull requests are not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/code-task/review-again/:taskId",
-            "POST /api/code-task/review-pull-request/:repositoryId",
-        ],
-        issue: 14464,
-    },
-    NotPortedRoute {
-        answer: "Reading an incident's security cases is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-case/incident-security",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
         answer: "Reading automatic response policies is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-automatic-response-policy/overview",
@@ -241,7 +222,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/security-case-context/story",
             "POST /api/security-case/connections",
             "POST /api/security-case/connections/telemetry",
-            "POST /api/security-case/entity-activity",
             "POST /api/security-case/resource-security",
             "POST /api/security-case/resource-security-scope",
         ],
@@ -250,8 +230,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
     NotPortedRoute {
         answer: "Reading where the blocklist is enforced is not served by this OneUptime server yet.",
         routes: &[
-            "POST /api/security-block/destinations",
-            "POST /api/security-block/for-values",
             "POST /api/security-block/repeat-offenders",
         ],
         issue: 14511,
@@ -297,6 +275,20 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/security-case/setup/turn-on-recommended",
         ],
         issue: 14511,
+    },
+    NotPortedRoute {
+        answer: "What reads an added metric is not served by this OneUptime server yet.",
+        routes: &[
+            "POST /api/cloud-connection/resource-metrics/:cloudResourceId/readers",
+        ],
+        issue: 15682,
+    },
+    NotPortedRoute {
+        answer: "Why a key metric did not report is not served by this OneUptime server yet.",
+        routes: &[
+            "POST /api/cloud-connection/resource-metrics/:cloudResourceId/unreported",
+        ],
+        issue: 15682,
     },
 ];
 

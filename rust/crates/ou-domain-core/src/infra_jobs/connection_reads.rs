@@ -19,12 +19,17 @@ use crate::cloud_reads::aws_read::{
 };
 use crate::cloud_reads::azure_read::{is_read_type, load_known, read_subscriptions, AzureReadAsk};
 use crate::cloud_reads::changes::ChangeSink;
+use crate::cloud_reads::collector_queues::{
+    find_collector_queues, split_messaging_metric_names, without_collector_queues, CollectorQueues,
+    COLLECTOR_QUEUES_UNKNOWN_WARNING, COLLECTOR_QUEUE_LOOKBACK_MS,
+};
 use crate::cloud_reads::gcp_read::{read_projects, GcpReadAsk};
 use crate::cloud_reads::lanes::{
     lane_duration, run_changes, run_inventory, InventoryLaneOutcome, LaneAsk, CLOUD_READ_DEADLINE,
 };
 use crate::cloud_reads::readings;
 use crate::cloud_reads::resource_sync::{self, load_held, resource_budget_warning, SyncResult};
+use crate::cloud_reads::streamed::{streamed_metric_keys, without_streamed_metrics};
 use crate::cloud_savings::cloud::{CloudError, ConnectionSettings, FailureKind};
 use crate::cloud_savings::clouds::Clouds;
 use crate::cloud_streams::event_hubs::TlsKafkaConnector;
@@ -48,16 +53,19 @@ use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, SubsecRound, U
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
 use ou_jobs::{EnqueueJob, PgJobQueue};
+use ou_runtime::app_metrics::access::CONNECTION_READ_DUE_UNCLAIMED;
 use ou_telemetry::cloud_connection_service::ensure_cloud_connection_service;
 use ou_telemetry::discovery::cloud_app_resource::link_platform_resources_safely;
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
+use ou_workers::execution::JobDeadline;
 use ou_workers::executors::finding_alerts::server_url;
 use ou_workers::executors::support::failed;
-use ou_workers::ExecutorDeps;
+use ou_workers::queues::QueueName;
+use ou_workers::{ExecutorDeps, PgQueueBackend, WorkerQueueBackend};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 use uuid::Uuid;
@@ -125,103 +133,485 @@ fn iso(dt: DateTime<Utc>) -> String {
     dt.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
-/// Claims the enabled connections of `table` whose read is due and queues a `job_name` job for
-/// each (`DueConnectionReads.claimAndQueue`): `nextPullAt` moves one of the connection's own
-/// intervals on, and nothing says the connection was read. One another server is claiming is
-/// left to it, and one whose job could not be queued is due again at once.
+/// The most due connections read, and claimed in one statement, at a time
+/// (`DUE_CONNECTION_READS_BATCH_SIZE`).
+pub const DUE_CONNECTION_READS_BATCH_SIZE: i64 = 500;
+
+/// Claims stop while the Worker queue has this many jobs waiting, as its backlog counts them
+/// (`DUE_CONNECTION_READS_MAX_WORKER_BACKLOG`): the workers are behind already, and a read
+/// queued now would only wait behind the others - and in front of every other job of the
+/// queue. Far above what a healthy queue holds, so it does not hold back the reads of a queue
+/// that keeps up.
+pub const DUE_CONNECTION_READS_MAX_WORKER_BACKLOG: i64 = 1000;
+
+/// The minutes between two reads of a connection whose interval reads as none, and the least a
+/// claim moves a read on (`DUE_CONNECTION_READS_FALLBACK_INTERVAL_IN_MINUTES`): a claim that
+/// left a connection due would be claimed again by the same tick.
+pub const DUE_CONNECTION_READS_FALLBACK_INTERVAL_IN_MINUTES: i64 = 15;
+
+/// The schedulers' kinds of connection, as the metric of what each tick left due names them
+/// (`DueConnectionReadKind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DueConnectionReadKind {
+    /// Cloud accounts (`CloudConnectionScheduler`).
+    Cloud,
+    /// Network controllers (`NetworkControllerScheduler`).
+    NetworkController,
+    /// Device managers (`DeviceManagementScheduler`).
+    DeviceManagement,
+}
+
+impl DueConnectionReadKind {
+    /// The kind as the metric names it (`connection.kind`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Cloud => "cloud",
+            Self::NetworkController => "network_controller",
+            Self::DeviceManagement => "device_management",
+        }
+    }
+}
+
+/// Why a tick stopped claiming (`DueConnectionReadsStop`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DueConnectionReadsStop {
+    /// No due connection is left.
+    #[default]
+    Done,
+    /// The Worker queue is behind ([`DUE_CONNECTION_READS_MAX_WORKER_BACKLOG`]), or its backlog
+    /// could not be read and one batch was claimed.
+    Backlog,
+    /// The tick's deadline passed.
+    Deadline,
+    /// Another claim took every connection of a batch.
+    Contended,
+    /// The database or the queue failed; said in the log.
+    Error,
+}
+
+impl DueConnectionReadsStop {
+    /// The reason as the metric names it (`reason`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Done => "done",
+            Self::Backlog => "backlog",
+            Self::Deadline => "deadline",
+            Self::Contended => "contended",
+            Self::Error => "error",
+        }
+    }
+}
+
+/// The connections of a kind that a scheduler reads, and the job that reads one
+/// (`DueConnectionReadsOptions`).
+#[derive(Debug, Clone, Copy)]
+pub struct DueConnectionReads<'a> {
+    /// Their kind.
+    pub kind: DueConnectionReadKind,
+    /// What they are called in a log line: "Cloud connections".
+    pub label: &'a str,
+    /// Their table.
+    pub table: &'a str,
+    /// The queue job that reads one.
+    pub job_name: &'a str,
+    /// The field of the job's data that names the connection.
+    pub id_field: &'a str,
+    /// The minutes between two reads of a connection that names no interval of its own.
+    pub default_interval_min: i64,
+}
+
+/// The cloud accounts read on a schedule (`CloudConnectionScheduler`).
+pub const CLOUD_DUE_READS: DueConnectionReads<'static> = DueConnectionReads {
+    kind: DueConnectionReadKind::Cloud,
+    label: "Cloud connections",
+    table: "CloudConnection",
+    job_name: CLOUD_READ_ONE_JOB,
+    id_field: "cloudConnectionId",
+    default_interval_min: 10,
+};
+
+/// The network controllers read on a schedule (`NetworkControllerScheduler`).
+pub const CONTROLLER_DUE_READS: DueConnectionReads<'static> = DueConnectionReads {
+    kind: DueConnectionReadKind::NetworkController,
+    label: "Network controller connections",
+    table: "NetworkControllerConnection",
+    job_name: CONTROLLER_READ_ONE_JOB,
+    id_field: "networkControllerConnectionId",
+    default_interval_min: DEFAULT_READ_INTERVAL,
+};
+
+/// The device managers read on a schedule (`DeviceManagementScheduler`).
+pub const FLEET_DUE_READS: DueConnectionReads<'static> = DueConnectionReads {
+    kind: DueConnectionReadKind::DeviceManagement,
+    label: "Device management connections",
+    table: "DeviceManagementConnection",
+    job_name: MDM_READ_ONE_JOB,
+    id_field: "deviceManagementConnectionId",
+    default_interval_min: settings::DEFAULT_READ_INTERVAL,
+};
+
+/// What a tick did (`DueConnectionReadsTick`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DueConnectionReadsTick {
+    /// How many it claimed: their next read moved on.
+    pub claimed: u64,
+    /// How many of those it queued.
+    pub queued: u64,
+    /// Why it stopped claiming.
+    pub stopped_because: DueConnectionReadsStop,
+}
+
+/// One due connection, and the next read its claim gives it.
+#[derive(Debug, Clone)]
+struct PlannedClaim {
+    id: Uuid,
+    project_id: Uuid,
+    /// Its next read as it was before the claim; `None` for one never set.
+    previous: Option<DateTime<Utc>>,
+    claimed_until: DateTime<Utc>,
+}
+
+/// The next read a claim gives a connection (`DueConnectionReads.claimedUntil`): one interval on
+/// from now, none under a minute, to the millisecond as Node kept it.
+fn claimed_until(now: DateTime<Utc>, interval_min: i64) -> DateTime<Utc> {
+    (now + ChronoDuration::minutes(interval_min.max(1))).trunc_subsecs(3)
+}
+
+/// Whether `table` may be named in a claim statement: an unquoted identifier's letters.
+fn is_table_name(table: &str) -> bool {
+    let mut characters = table.chars();
+    characters
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+        && characters.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Claims the connections of `reads` whose read is due and queues the job that reads each, as
+/// Node's `DueConnectionReads.claimAndQueue` did. Due is enabled, not deleted, and next read in
+/// the past or never set. A tick takes them in batches of up to
+/// [`DUE_CONNECTION_READS_BATCH_SIZE`], most overdue first and those never set before any other:
+///
+/// 1. it reads a batch of due connections, with what their interval is worked out from;
+/// 2. it claims them in one statement: each one's next read moves on by its own interval,
+///    locked `FOR NO KEY UPDATE SKIP LOCKED` and checked again for being due, so a claim never
+///    waits for a row another writer holds and two ticks never claim one connection;
+/// 3. it queues the read of each one it claimed, in one statement; a connection whose read
+///    could not be queued is handed back, due again.
+///
+/// It goes on until no due connection is left, `deadline` passes, another claim took a whole
+/// batch, or the Worker queue of `queue` holds [`DUE_CONNECTION_READS_MAX_WORKER_BACKLOG`] jobs
+/// waiting - a batch is cut to the room left, and a backlog that cannot be read lets one batch
+/// through. What is still due waits in the database, in its order, for the next minute, and is
+/// recorded on `oneuptime.connection_read.due_unclaimed`. A failure to read the due connections
+/// is the caller's.
 pub async fn enqueue_due_connection_reads(
     pool: &PgPool,
-    table: &str,
-    job_name: &str,
-    id_field: &str,
-    default_interval_min: i64,
+    queue: &dyn WorkerQueueBackend,
+    reads: &DueConnectionReads<'_>,
+    deadline: &JobDeadline,
     now: DateTime<Utc>,
-) -> Result<u64, sqlx::Error> {
-    let queue = PgJobQueue::new(pool.clone());
-    if let Err(err) = queue.ensure_schema().await {
-        tracing::warn!("Could not ensure ou_jobs schema for {job_name}: {err}");
+) -> Result<DueConnectionReadsTick, sqlx::Error> {
+    if !is_table_name(reads.table) {
+        return Err(sqlx::Error::Protocol(format!(
+            "Not a table name: {}",
+            reads.table
+        )));
     }
-
-    let select_sql = format!(
-        r#"SELECT "_id", "projectId", "provider", "config", "nextPullAt"
-           FROM "{table}"
-           WHERE "deletedAt" IS NULL
-             AND "isEnabled" = TRUE
-             AND ("nextPullAt" IS NULL OR "nextPullAt" <= $1)
-             AND "_id" > $2
-           ORDER BY "_id" ASC
-           LIMIT $3"#
-    );
-    let claim_sql = format!(
-        r#"UPDATE "{table}" SET "nextPullAt" = $2
-           WHERE "_id" IN (
-             SELECT "_id" FROM "{table}"
-             WHERE "_id" = $1 AND "deletedAt" IS NULL AND "isEnabled" = TRUE
-               AND ("nextPullAt" IS NULL OR "nextPullAt" <= $3)
-             FOR NO KEY UPDATE SKIP LOCKED
-           )"#
-    );
-    let release_sql =
-        format!(r#"UPDATE "{table}" SET "nextPullAt" = $3 WHERE "_id" = $1 AND "nextPullAt" = $2"#);
-
-    let mut cursor = Uuid::nil();
-    let mut queued = 0u64;
-
+    if let Err(err) = PgJobQueue::new(pool.clone()).ensure_schema().await {
+        tracing::warn!(
+            "Could not ensure ou_jobs schema for {}: {err}",
+            reads.job_name
+        );
+    }
+    let mut tick = DueConnectionReadsTick::default();
+    // The Worker queue's backlog could not be read: one batch, then stop.
+    let mut is_backlog_unknown = false;
     loop {
-        let rows = sqlx::query(sqlx::AssertSqlSafe(select_sql.as_str()))
-            .bind(now)
-            .bind(cursor)
-            .bind(PAGE_SIZE)
-            .fetch_all(pool)
-            .await?;
-
-        if rows.is_empty() {
+        // Ended, or past the time it ends at: the worker's timer may not have ended it yet.
+        if deadline.has_passed() || deadline.remaining_ms(Utc::now()) == Some(0) {
+            tick.stopped_because = DueConnectionReadsStop::Deadline;
             break;
         }
-        let page_len = rows.len() as i64;
-        for row in rows {
-            let id: Uuid = row.try_get("_id")?;
-            cursor = id;
-            let project_id: Uuid = row.try_get("projectId")?;
-            let provider: String = row.try_get("provider").unwrap_or_default();
-            let config: Option<Value> = row.try_get("config").unwrap_or(None);
-            let previous: Option<DateTime<Utc>> = row.try_get("nextPullAt")?;
-
-            let interval_min =
-                configured_read_interval_minutes(&provider, config.as_ref(), default_interval_min);
-            // As the database keeps it, so the release finds it.
-            let claimed_until = (now + ChronoDuration::minutes(interval_min)).trunc_subsecs(3);
-            let claimed = sqlx::query(sqlx::AssertSqlSafe(claim_sql.as_str()))
-                .bind(id)
-                .bind(claimed_until)
-                .bind(now)
-                .execute(pool)
-                .await?
-                .rows_affected();
-            if claimed == 0 {
-                continue;
-            }
-
-            let job =
-                connection_read_job(job_name, id_field, &id.to_string(), &project_id.to_string());
-            if let Err(err) = queue.enqueue(&job).await {
-                tracing::warn!("Could not enqueue {job_name} for {id}: {err}");
-                sqlx::query(sqlx::AssertSqlSafe(release_sql.as_str()))
-                    .bind(id)
-                    .bind(claimed_until)
-                    .bind(previous)
-                    .execute(pool)
-                    .await?;
-                continue;
-            }
-            queued += 1;
+        if is_backlog_unknown {
+            tick.stopped_because = DueConnectionReadsStop::Backlog;
+            break;
         }
-        if page_len < PAGE_SIZE {
+        let room = room_in_worker_queue(queue).await;
+        match room {
+            None => is_backlog_unknown = true,
+            Some(room) if room <= 0 => {
+                tick.stopped_because = DueConnectionReadsStop::Backlog;
+                break;
+            }
+            Some(_) => {}
+        }
+        let limit = room.map_or(DUE_CONNECTION_READS_BATCH_SIZE, |room| {
+            room.min(DUE_CONNECTION_READS_BATCH_SIZE)
+        });
+
+        let due = match read_due(pool, reads, limit, now).await {
+            Ok(due) => due,
+            Err(error) => {
+                tracing::error!(
+                    "{}: the ones due for a read could not be read: {error}",
+                    reads.label
+                );
+                return Err(error);
+            }
+        };
+
+        let mut claimed_ids = std::collections::HashSet::new();
+        if !due.is_empty() {
+            match claim(pool, reads.table, &due, now).await {
+                Ok(ids) => claimed_ids = ids,
+                Err(error) => {
+                    // Still due: the next tick claims them.
+                    tracing::error!(
+                        "{}: {} due for a read could not be claimed; they are claimed next minute: {error}",
+                        reads.label,
+                        due.len()
+                    );
+                    tick.stopped_because = DueConnectionReadsStop::Error;
+                    break;
+                }
+            }
+        }
+        let claimed: Vec<&PlannedClaim> = due
+            .iter()
+            .filter(|planned| claimed_ids.contains(&planned.id))
+            .collect();
+        tick.claimed += u64::try_from(claimed.len()).unwrap_or(u64::MAX);
+
+        if !claimed.is_empty() {
+            let jobs: Vec<EnqueueJob> = claimed
+                .iter()
+                .map(|planned| {
+                    connection_read_job(
+                        reads.job_name,
+                        reads.id_field,
+                        &planned.id.to_string(),
+                        &planned.project_id.to_string(),
+                    )
+                })
+                .collect();
+            if let Err(error) = queue.enqueue_all(&jobs).await {
+                tracing::error!(
+                    "{}: {} claimed for a read could not be queued; they are claimed again next minute: {error}",
+                    reads.label,
+                    claimed.len()
+                );
+                if let Err(release_error) = release(pool, reads.table, &claimed).await {
+                    // They wait for the next read their claim gave them.
+                    tracing::error!(
+                        "{}: {} claimed for a read that could not be queued could not be handed back; they are read when their claim runs out: {release_error}",
+                        reads.label,
+                        claimed.len()
+                    );
+                }
+                tick.stopped_because = DueConnectionReadsStop::Error;
+                break;
+            }
+            tick.queued += u64::try_from(claimed.len()).unwrap_or(u64::MAX);
+        }
+
+        if i64::try_from(due.len()).unwrap_or(i64::MAX) < limit {
+            tick.stopped_because = DueConnectionReadsStop::Done;
+            break;
+        }
+        if claimed.is_empty() {
+            tick.stopped_because = DueConnectionReadsStop::Contended;
             break;
         }
     }
+    record_left_due(pool, reads, &tick, now).await;
+    Ok(tick)
+}
 
-    Ok(queued)
+/// How many more jobs the Worker queue takes before claims stop, or `None` when its backlog
+/// could not be read.
+async fn room_in_worker_queue(queue: &dyn WorkerQueueBackend) -> Option<i64> {
+    match queue.backlog_size(QueueName::Worker).await {
+        Ok(backlog) => Some(
+            DUE_CONNECTION_READS_MAX_WORKER_BACKLOG
+                .saturating_sub(i64::try_from(backlog).unwrap_or(i64::MAX)),
+        ),
+        Err(error) => {
+            tracing::warn!(
+                "The Worker queue's backlog could not be read; one batch of due connection reads is claimed this minute: {error}"
+            );
+            None
+        }
+    }
+}
+
+/// What makes a connection of `table` due for a read at `$1`.
+fn due_condition() -> &'static str {
+    r#""deletedAt" IS NULL AND "isEnabled" = TRUE AND ("nextPullAt" IS NULL OR "nextPullAt" <= $1)"#
+}
+
+/// Up to `limit` due connections, most overdue first and those never set before any other, then
+/// by id, so two reads of one state come in one order; each with the next read its claim gives
+/// it.
+async fn read_due(
+    pool: &PgPool,
+    reads: &DueConnectionReads<'_>,
+    limit: i64,
+    now: DateTime<Utc>,
+) -> Result<Vec<PlannedClaim>, sqlx::Error> {
+    let sql = format!(
+        r#"SELECT "_id", "projectId", "provider", "config", "nextPullAt"
+           FROM "{}"
+           WHERE {}
+           ORDER BY "nextPullAt" ASC NULLS FIRST, "_id" ASC
+           LIMIT $2"#,
+        reads.table,
+        due_condition()
+    );
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(now)
+        .bind(limit)
+        .fetch_all(pool)
+        .await?;
+    let mut due = Vec::with_capacity(rows.len());
+    for row in rows {
+        let provider: String = row.try_get("provider").unwrap_or_default();
+        let config: Option<Value> = row.try_get("config").unwrap_or(None);
+        let interval_min = configured_read_interval_minutes(
+            &provider,
+            config.as_ref(),
+            reads.default_interval_min,
+        );
+        due.push(PlannedClaim {
+            id: row.try_get("_id")?,
+            project_id: row.try_get("projectId")?,
+            previous: row.try_get("nextPullAt")?,
+            claimed_until: claimed_until(now, interval_min),
+        });
+    }
+    Ok(due)
+}
+
+/// Claims what a batch planned, in one statement (`DueConnectionReads.getClaimStatement`): the
+/// ids of the connections it claimed. A row is claimed only while it is still due, and one
+/// another writer holds is skipped, not waited for; `FOR NO KEY UPDATE`, so the foreign key
+/// checks of the rows a running read writes, which name the connection, do not wait for it.
+async fn claim(
+    pool: &PgPool,
+    table: &str,
+    planned: &[PlannedClaim],
+    now: DateTime<Utc>,
+) -> Result<std::collections::HashSet<Uuid>, sqlx::Error> {
+    let sql = format!(
+        r#"WITH "planned" AS (
+             SELECT "planned"."id", "planned"."claimedUntil"
+             FROM unnest($1::uuid[], $2::timestamptz[]) AS "planned"("id", "claimedUntil")
+           ),
+           "due" AS (
+             SELECT c."_id" AS "_id", "planned"."claimedUntil" AS "claimedUntil"
+             FROM "{table}" AS c
+             INNER JOIN "planned" ON "planned"."id" = c."_id"
+             WHERE c."deletedAt" IS NULL
+               AND c."isEnabled" = true
+               AND (c."nextPullAt" IS NULL OR c."nextPullAt" <= $3::timestamptz)
+             FOR NO KEY UPDATE OF c SKIP LOCKED
+           ),
+           "claimed" AS (
+             UPDATE "{table}" AS c
+             SET "nextPullAt" = "due"."claimedUntil"
+             FROM "due"
+             WHERE c."_id" = "due"."_id"
+             RETURNING c."_id" AS "_id"
+           )
+           SELECT "_id" FROM "claimed""#
+    );
+    let ids: Vec<Uuid> = planned.iter().map(|claim| claim.id).collect();
+    let until: Vec<DateTime<Utc>> = planned.iter().map(|claim| claim.claimed_until).collect();
+    let claimed: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .bind(&ids)
+        .bind(&until)
+        .bind(now)
+        .fetch_all(pool)
+        .await?;
+    Ok(claimed.into_iter().collect())
+}
+
+/// Hands back claims whose reads could not be queued (`DueConnectionReads.getReleaseStatement`):
+/// each connection's next read goes back to what it was, so the next tick claims it again -
+/// unless something moved it on since.
+async fn release(pool: &PgPool, table: &str, claims: &[&PlannedClaim]) -> Result<(), sqlx::Error> {
+    let sql = format!(
+        r#"UPDATE "{table}" AS c
+           SET "nextPullAt" = "claim"."previous"
+           FROM unnest($1::uuid[], $2::timestamptz[], $3::timestamptz[])
+             AS "claim"("id", "claimedUntil", "previous")
+           WHERE c."_id" = "claim"."id"
+             AND c."nextPullAt" = "claim"."claimedUntil""#
+    );
+    let ids: Vec<Uuid> = claims.iter().map(|claim| claim.id).collect();
+    let until: Vec<DateTime<Utc>> = claims.iter().map(|claim| claim.claimed_until).collect();
+    let previous: Vec<Option<DateTime<Utc>>> = claims.iter().map(|claim| claim.previous).collect();
+    sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(&ids)
+        .bind(&until)
+        .bind(&previous)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// What a tick that stopped left due (`DueConnectionReads.recordLeftDue`): logged when it stopped
+/// early, with how many, and recorded on `oneuptime.connection_read.due_unclaimed` - 0 for a tick
+/// that left none due. A tick that stopped on a failure said so already, and records nothing.
+async fn record_left_due(
+    pool: &PgPool,
+    reads: &DueConnectionReads<'_>,
+    tick: &DueConnectionReadsTick,
+    now: DateTime<Utc>,
+) {
+    let stopped = tick.stopped_because;
+    if stopped == DueConnectionReadsStop::Error {
+        return;
+    }
+    let mut left_due = Some(0_i64);
+    if matches!(
+        stopped,
+        DueConnectionReadsStop::Backlog | DueConnectionReadsStop::Deadline
+    ) {
+        let sql = format!(
+            r#"SELECT COUNT(*) FROM "{}" WHERE {}"#,
+            reads.table,
+            due_condition()
+        );
+        left_due = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql))
+            .bind(now)
+            .fetch_one(pool)
+            .await
+            .ok();
+        let why = if stopped == DueConnectionReadsStop::Backlog {
+            format!(
+                "the Worker queue has {DUE_CONNECTION_READS_MAX_WORKER_BACKLOG} or more jobs waiting, or its backlog could not be read"
+            )
+        } else {
+            "this minute's claims ran out of time".to_string()
+        };
+        tracing::warn!(
+            "{}: {} due for a read wait for the next minute: {why}. {} were queued this minute.",
+            reads.label,
+            left_due.map_or_else(|| "those".to_string(), |count| count.to_string()),
+            tick.queued
+        );
+    }
+    let Some(left_due) = left_due else {
+        return;
+    };
+    #[allow(clippy::cast_precision_loss)]
+    CONNECTION_READ_DUE_UNCLAIMED.record(
+        left_due as f64,
+        &[
+            ("connection.kind", reads.kind.as_str()),
+            ("reason", stopped.as_str()),
+        ],
+    );
 }
 
 /// What a cloud connection's read reads with (Node's `CloudConnectionPullRunner` and its
@@ -393,7 +783,7 @@ pub async fn read_single_cloud_connection(
     let row = sqlx::query(
         r#"SELECT "_id", "projectId", "name", "provider", "config", "isEnabled",
                   "secrets"::text AS "secretsText", "pullState", "lastPullResult",
-                  "addedMetrics"
+                  "addedMetrics", "streamKeyCreatedAt", "streamSummary"
            FROM "CloudConnection"
            WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
     )
@@ -732,6 +1122,41 @@ async fn find_retired_reads(
     }
 }
 
+/// The queues and topics a collector delivered lately, of the Service Bus and Event Hubs
+/// metrics a read split per queue (`CloudConnectionPullRunner.findCollectorQueues`): none when it
+/// split none, and nothing is looked up. A lookup that fails leaves nothing out, and says so - a
+/// queue counted twice for one read, never one missing.
+async fn find_read_collector_queues(
+    clickhouse: Option<&ClickHouseClient>,
+    project_id: Uuid,
+    payloads: &[Value],
+    now: DateTime<Utc>,
+) -> (CollectorQueues, Option<String>) {
+    let names = split_messaging_metric_names(payloads);
+    if names.is_empty() {
+        return (CollectorQueues::default(), None);
+    }
+    let since = now - ChronoDuration::milliseconds(COLLECTOR_QUEUE_LOOKBACK_MS);
+    let found = match clickhouse {
+        Some(clickhouse) => find_collector_queues(clickhouse, project_id, &names, since, now)
+            .await
+            .map_err(|error| error.to_string()),
+        None => Err("this server has no telemetry store".to_string()),
+    };
+    match found {
+        Ok(queues) => (queues, None),
+        Err(error) => {
+            tracing::error!(
+                "Cloud connection read: the queues a collector reads could not be looked up: {error}"
+            );
+            (
+                CollectorQueues::default(),
+                Some(COLLECTOR_QUEUES_UNKNOWN_WARNING.to_string()),
+            )
+        }
+    }
+}
+
 /// The read itself: the connection's service, its resources, the account's metrics, the
 /// resources kept, and the metrics handed to the ingest. A refused credential, or metrics the
 /// ingest would not take, fail it - the read state is then kept as it was, so the next read
@@ -739,6 +1164,7 @@ async fn find_retired_reads(
 async fn run_aws_read(
     pool: &PgPool,
     clouds: &Clouds,
+    clickhouse: Option<&ClickHouseClient>,
     importer: &dyn ou_workers::TelemetryImporter,
     connection: CloudReadConnection<'_>,
     settings: &ConnectionSettings,
@@ -772,7 +1198,7 @@ async fn run_aws_read(
             .as_ref(),
     );
     added_metrics.extend(find_retired_reads(pool, connection.project_id, provider, now).await);
-    let read = if provider == Some("gcp") {
+    let mut read = if provider == Some("gcp") {
         read_projects(GcpReadAsk {
             clouds,
             settings,
@@ -830,9 +1256,51 @@ async fn run_aws_read(
     )
     .await
     .map_err(|error| store_failure("The connection's resources could not be kept", error))?;
+    // What a stream delivered lately is the stream's to write (`CloudStreamedMetrics`): the
+    // read leaves out the datapoints an Azure connection's event hubs write in its place, and
+    // keeps them for the resources' readings below. Only while the connection streams.
+    let streams = connection
+        .row
+        .try_get::<Option<DateTime<Utc>>, _>("streamKeyCreatedAt")
+        .ok()
+        .flatten()
+        .is_some();
+    let streamed_keys = if streams {
+        streamed_metric_keys(
+            connection
+                .row
+                .try_get::<Option<Value>, _>("streamSummary")
+                .ok()
+                .flatten()
+                .as_ref(),
+            now,
+        )
+    } else {
+        HashSet::new()
+    };
+    let mut points_left_to_streams: usize = 0;
+    // A queue or topic a collector delivered lately is the collector's (`CloudCollectorQueues`):
+    // the read leaves its series out of what it writes, per queue and per metric, and keeps them
+    // for the resources' readings below.
+    let collector =
+        find_read_collector_queues(clickhouse, connection.project_id, &read.payloads, now).await;
+    if let Some(warning) = &collector.1 {
+        read.warnings.push(warning.clone());
+    }
+    let mut points_left_to_collectors: usize = 0;
     for payload in &read.payloads {
+        let (to_write, left_out) = without_streamed_metrics(payload, &streamed_keys);
+        points_left_to_streams += left_out;
+        let Some(to_write) = to_write else {
+            continue;
+        };
+        let own = without_collector_queues(&to_write, &collector.0);
+        points_left_to_collectors += own.left_out;
+        let Some(to_write) = own.payload else {
+            continue;
+        };
         importer
-            .import_metrics(connection.project_id, &connection_key, payload)
+            .import_metrics(connection.project_id, &connection_key, &to_write)
             .await
             .map_err(|error| store_failure("The metrics could not be written", error))?;
     }
@@ -846,6 +1314,9 @@ async fn run_aws_read(
         now,
     )
     .await;
+    read.points_written = read
+        .points_written
+        .saturating_sub(points_left_to_streams + points_left_to_collectors);
     Ok(AwsRead { read, synced })
 }
 
@@ -889,7 +1360,18 @@ async fn read_resources_connection(
         previous_secret.as_deref(),
     );
     let outcome = match &settings {
-        Ok(settings) => run_aws_read(pool, clouds, importer, connection, settings, now).await,
+        Ok(settings) => {
+            run_aws_read(
+                pool,
+                clouds,
+                reading.deps.clickhouse.as_ref(),
+                importer,
+                connection,
+                settings,
+                now,
+            )
+            .await
+        }
         Err(error) => Err(error.clone()),
     };
     let (AwsRead { read, synced }, settings) = match (outcome, settings) {
@@ -1192,8 +1674,10 @@ async fn record_failed_read(
 /// rises. One that was never scheduled has nothing due of it yet.
 pub async fn enqueue_due_fleet_reads(
     pool: &PgPool,
+    queue: &dyn WorkerQueueBackend,
     clickhouse: Option<&ClickHouseClient>,
     env: &EnvSource,
+    deadline: &JobDeadline,
     now: DateTime<Utc>,
 ) -> Result<u64, sqlx::Error> {
     let due = sqlx::query(
@@ -1206,15 +1690,9 @@ pub async fn enqueue_due_fleet_reads(
     .bind(now)
     .fetch_all(pool)
     .await?;
-    let queued = enqueue_due_connection_reads(
-        pool,
-        "DeviceManagementConnection",
-        MDM_READ_ONE_JOB,
-        "deviceManagementConnectionId",
-        settings::DEFAULT_READ_INTERVAL,
-        now,
-    )
-    .await?;
+    let queued = enqueue_due_connection_reads(pool, queue, &FLEET_DUE_READS, deadline, now)
+        .await?
+        .queued;
     let mut allowed: HashMap<Uuid, bool> = HashMap::new();
     let mut reads = Vec::new();
     for row in &due {
@@ -1367,19 +1845,18 @@ impl DomainJobExecutor for ConnectionReadsExecutor {
 
         match spec.name {
             CLOUD_READ_DUE_JOB => {
-                let n = enqueue_due_connection_reads(
+                let tick = enqueue_due_connection_reads(
                     &self.deps.pool,
-                    "CloudConnection",
-                    CLOUD_READ_ONE_JOB,
-                    "cloudConnectionId",
-                    10,
+                    &PgQueueBackend::new(self.deps.pool.clone()),
+                    &CLOUD_DUE_READS,
+                    &ctx.deadline,
                     now,
                 )
                 .await
                 .map_err(failed)?;
                 Ok(JobExecutionResult {
-                    records_processed: n,
-                    summary: format!("Queued {n} due cloud connection read(s)."),
+                    records_processed: tick.queued,
+                    summary: format!("Queued {} due cloud connection read(s).", tick.queued),
                 })
             }
             CLOUD_READ_ONE_JOB => {
@@ -1406,19 +1883,21 @@ impl DomainJobExecutor for ConnectionReadsExecutor {
                 })
             }
             CONTROLLER_READ_DUE_JOB => {
-                let n = enqueue_due_connection_reads(
+                let tick = enqueue_due_connection_reads(
                     &self.deps.pool,
-                    "NetworkControllerConnection",
-                    CONTROLLER_READ_ONE_JOB,
-                    "networkControllerConnectionId",
-                    DEFAULT_READ_INTERVAL,
+                    &PgQueueBackend::new(self.deps.pool.clone()),
+                    &CONTROLLER_DUE_READS,
+                    &ctx.deadline,
                     now,
                 )
                 .await
                 .map_err(failed)?;
                 Ok(JobExecutionResult {
-                    records_processed: n,
-                    summary: format!("Queued {n} due network controller connection read(s)."),
+                    records_processed: tick.queued,
+                    summary: format!(
+                        "Queued {} due network controller connection read(s).",
+                        tick.queued
+                    ),
                 })
             }
             CONTROLLER_READ_ONE_JOB => {
@@ -1455,8 +1934,10 @@ impl DomainJobExecutor for ConnectionReadsExecutor {
             MDM_READ_DUE_JOB => {
                 let n = enqueue_due_fleet_reads(
                     &self.deps.pool,
+                    &PgQueueBackend::new(self.deps.pool.clone()),
                     self.deps.clickhouse.as_ref(),
                     &self.deps.env,
+                    &ctx.deadline,
                     now,
                 )
                 .await

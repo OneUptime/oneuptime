@@ -17,6 +17,7 @@
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
+use crate::auto_remediation::pull_request_notes::PullRequestOpened;
 use crate::code_fix::pull_request_opener::read_verification_status;
 use crate::store::{AiPipelineStore, AiRunRecord, AppendRunEventInput, PullRequestRecord};
 use crate::AiError;
@@ -124,12 +125,13 @@ fn kept(text: Option<&str>, max: usize) -> Option<String> {
 /// it is new - or `None` when the repository is not one of the run's project, and nothing
 /// is recorded. `ai_agent_id` names an `"AIAgent"` row only (the column's foreign key): a
 /// Runner leaves it empty. A new row goes on the run's trail, as the pull request is the
-/// run's headline action.
+/// run's headline action, and is told to `opened` (`DeclaredCodeChanges.onPullRequestOpened`).
 pub async fn record(
     store: &dyn AiPipelineStore,
     run: &AiRunRecord,
     ai_agent_id: Option<String>,
     fields: &ReportedPullRequest,
+    opened: Option<&dyn PullRequestOpened>,
 ) -> Result<Option<(PullRequestRecord, bool)>, AiError> {
     if Uuid::parse_str(&fields.code_repository_id).is_err() {
         return Ok(None);
@@ -199,6 +201,16 @@ pub async fn record(
                 user_id: None,
             })
             .await?;
+        if let Some(opened) = opened {
+            opened
+                .opened(
+                    &run.project_id,
+                    &run.id,
+                    &fields.pull_request_url,
+                    &fields.title,
+                )
+                .await;
+        }
     }
     Ok(Some((recorded, created)))
 }
@@ -215,6 +227,7 @@ pub async fn record_reported(
     run: &AiRunRecord,
     ai_agent_id: Option<&str>,
     reported: &Value,
+    opened: Option<&dyn PullRequestOpened>,
 ) {
     let Some(reported) = reported.as_array() else {
         return;
@@ -230,7 +243,15 @@ pub async fn record_reported(
                     "pullRequestNumber is required".to_string(),
                 ));
             }
-            match record(store, run, ai_agent_id.map(ToString::to_string), &fields).await? {
+            match record(
+                store,
+                run,
+                ai_agent_id.map(ToString::to_string),
+                &fields,
+                opened,
+            )
+            .await?
+            {
                 None => Err(AiError::BadData(REPOSITORY_NOT_FOUND_MESSAGE.to_string())),
                 Some((_, created)) => {
                     if created {

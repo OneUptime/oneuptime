@@ -74,7 +74,7 @@
 
 ### JavaScript
 
-قطعه‌ای JavaScript که در یک سندباکس `isolated-vm` روی یک [عامل رانبوک](/docs/runbooks/agents) اجرا می‌شود، نه روی OneUptime Worker: روی یکی از Runnerهای شما، یا وقتی گام هیچ‌کدام را انتخاب نکند، روی یک [Runner سراسری](/docs/runbooks/agents#runnerهای-سراسری).
+قطعه‌ای JavaScript که در سندباکس JavaScript یک [عامل رانبوک](/docs/runbooks/agents) اجرا می‌شود، نه روی OneUptime Worker: روی یکی از Runnerهای شما، یا وقتی گام هیچ‌کدام را انتخاب نکند، روی یک [Runner سراسری](/docs/runbooks/agents#runnerهای-سراسری).
 
 | فیلد | چه می‌کند | پیش‌فرض |
 | --- | --- | --- |

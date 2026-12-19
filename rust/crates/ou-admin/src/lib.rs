@@ -92,6 +92,7 @@ pub mod server_setup_backups;
 pub mod shared_visitor_addresses;
 pub mod status_health;
 pub mod stored_answer;
+pub mod support_bundle;
 pub mod telemetry_refusals;
 pub mod text;
 pub mod tls_certificates;
@@ -853,10 +854,6 @@ impl AdminState {
 
     pub(crate) fn forget_host_check(&self, source: &str) -> bool {
         self.host_checks.write().remove(source).is_some()
-    }
-
-    pub(crate) fn host_checks_snapshot(&self) -> HashMap<String, Value> {
-        self.host_checks.read().clone()
     }
 
     pub(crate) fn set_last_backup_run(&self, run: Value) {

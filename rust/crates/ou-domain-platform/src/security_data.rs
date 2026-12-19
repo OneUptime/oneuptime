@@ -603,7 +603,7 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         .route("/security-case/overview", post(security_case_overview))
         .route(
             "/security-case/entity-activity",
-            refusing(MethodFilter::POST, &READING_SECURITY_EVENTS),
+            post(crate::security_case_entity_activity::post_entity_activity),
         )
         .route(
             "/security-case/connections",
@@ -623,7 +623,7 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         )
         .route(
             "/security-case/incident-security",
-            refusing(MethodFilter::POST, &INCIDENT_SECURITY),
+            post(crate::security_incident_security::post_incident_security),
         )
         .route(
             "/security-case/setup/{action}",
@@ -758,6 +758,14 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         .route(
             "/security-block/check",
             post(crate::security_block_check::post_check),
+        )
+        .route(
+            "/security-block/destinations",
+            post(crate::security_block_reads::post_destinations),
+        )
+        .route(
+            "/security-block/for-values",
+            post(crate::security_block_reads::post_for_values),
         )
         .merge(refusing_each(
             "/security-block",
@@ -3649,11 +3657,13 @@ static DETECTION_RULE_ACTIONS: [(&str, Unserved); 2] = [
 /// `SecurityCaseAPI`'s reads of the events around a case or a resource:
 /// `/entity-activity`, `/connections`, `/connections/telemetry`,
 /// `/resource-security` and `/resource-security-scope`.
-static READING_SECURITY_EVENTS: Unserved =
+pub(crate) static READING_SECURITY_EVENTS: Unserved =
     Unserved::thrown(SECURITY_EVENT_READER, READING_EVENTS_NOT_SERVED);
 
-/// `SecurityCaseAPI`'s `/incident-security`.
-static INCIDENT_SECURITY: Unserved = Unserved::thrown(
+/// `SecurityCaseAPI`'s `/incident-security`, in Node's order and words
+/// ([`crate::security_incident_security`]); only a server without the database to read it from
+/// answers that it does not serve it.
+pub(crate) static INCIDENT_SECURITY: Unserved = Unserved::thrown(
     &[
         Check::SignedIn,
         Check::Member,
@@ -3813,11 +3823,7 @@ const BLOCKLIST_READ: Unserved = Unserved::thrown(
 
 /// `SecurityBlockAPI`'s routes this server does not serve yet (`/security-block/check` is
 /// [`crate::security_block_check`]).
-static SECURITY_BLOCK_ACTIONS: [(&str, Unserved); 3] = [
-    ("destinations", BLOCKLIST_READ),
-    ("for-values", BLOCKLIST_READ),
-    ("repeat-offenders", BLOCKLIST_READ),
-];
+static SECURITY_BLOCK_ACTIONS: [(&str, Unserved); 1] = [("repeat-offenders", BLOCKLIST_READ)];
 
 /// `SecurityBlockCloudWafAPI`'s routes, each of which may change where the
 /// blocklist is enforced.
@@ -4200,13 +4206,7 @@ pub(crate) const DS_AI_PROPOSAL: Unserved = data_security_route!(
 );
 
 /// `/data-security/:action`.
-static DATA_SECURITY_ACTIONS: [(&str, Unserved); 5] = [
-    ("compliance", DS_READ),
-    ("resource-scope", DS_READ),
-    ("resource-compliance", DS_READ),
-    ("ai-input", DS_READ),
-    ("audit-evidence", DS_READ_ISSUES),
-];
+static DATA_SECURITY_ACTIONS: [(&str, Unserved); 1] = [("audit-evidence", DS_READ_ISSUES)];
 
 /// `/data-security/audit-evidence/:action`.
 static AUDIT_EVIDENCE_ACTIONS: [(&str, Unserved); 2] =

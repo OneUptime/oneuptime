@@ -10,11 +10,11 @@ use crate::node_rows::{ContentRead, NodeRow};
 use crate::pg_store::{id_of, PgPlatformStore, SYSTEM_ACTOR};
 use crate::state::{
     ActiveFormPrivateUserSession, AttachmentHolder, AttachmentOwner, CalendarFeedKind,
-    CalendarFeedRecord, CalendarShiftEvent, DashboardRecord, DataSourceRecord, FormFollowUpDetail,
-    FormFollowUpRecord, FormFollowerRecord, FormRecord, FormSecuritySettings, HashedSecret,
-    InMemoryPlatformStore, PlatformConfig, PlatformStore, PlaybookRunStatus,
-    ScheduledMaintenanceRecord, SecurityBlocklistFeedRecord, SecurityCaseRecord,
-    SecurityPlaybookRunRecord, ShortLinkRecord, SloBurnRateRuleRecord,
+    CalendarFeedRecord, CalendarFeedSchedule, CalendarShiftEvent, DashboardRecord,
+    DataSourceRecord, FormFollowUpDetail, FormFollowUpRecord, FormFollowerRecord, FormRecord,
+    FormSecuritySettings, HashedSecret, InMemoryPlatformStore, NoticeRecipient, PlatformConfig,
+    PlatformStore, PlaybookRunStatus, ScheduledMaintenanceRecord, SecurityBlocklistFeedRecord,
+    SecurityCaseRecord, SecurityPlaybookRunRecord, ShortLinkRecord, SloBurnRateRuleRecord,
     SloErrorBudgetPolicyTierRecord, SloRecord, StatusPageBadgeRecord, StatusPageContent,
     StatusPageDomainRecord, StatusPageMasterPageRecord, StatusPageRecord, StatusPageSubscriberFull,
     StatusPageSubscriberPolicy, StatusPageSubscriberRecord, StoreResult, StoredFile,
@@ -1808,22 +1808,36 @@ impl PlatformStore for TwinStore {
         }
     }
 
-    async fn find_status_page_owner_emails(
+    async fn find_status_page_notice_recipients(
         &self,
         status_page_id: &str,
         creator_user_id: Option<&str>,
-    ) -> StoreResult<Vec<String>> {
+    ) -> StoreResult<Vec<NoticeRecipient>> {
         match &self.postgres {
             Some(store) => {
                 store
-                    .find_status_page_owner_emails(status_page_id, creator_user_id)
+                    .find_status_page_notice_recipients(status_page_id, creator_user_id)
                     .await
             }
             None => {
                 self.memory
-                    .find_status_page_owner_emails(status_page_id, creator_user_id)
+                    .find_status_page_notice_recipients(status_page_id, creator_user_id)
                     .await
             }
+        }
+    }
+
+    async fn find_user_name_or_email(&self, user_id: &str) -> StoreResult<Option<String>> {
+        match &self.postgres {
+            Some(store) => store.find_user_name_or_email(user_id).await,
+            None => self.memory.find_user_name_or_email(user_id).await,
+        }
+    }
+
+    async fn find_status_page_name(&self, status_page_id: &str) -> StoreResult<Option<String>> {
+        match &self.postgres {
+            Some(store) => store.find_status_page_name(status_page_id).await,
+            None => self.memory.find_status_page_name(status_page_id).await,
         }
     }
 
@@ -2241,6 +2255,13 @@ impl PlatformStore for TwinStore {
         }
     }
 
+    async fn record_calendar_feed_fetch(&self, fetched: &CalendarFeedRecord) -> StoreResult<()> {
+        match &self.postgres {
+            Some(store) => store.record_calendar_feed_fetch(fetched).await,
+            None => self.memory.record_calendar_feed_fetch(fetched).await,
+        }
+    }
+
     async fn list_calendar_shifts(
         &self,
         project_id: &str,
@@ -2256,6 +2277,27 @@ impl PlatformStore for TwinStore {
             None => {
                 self.memory
                     .list_calendar_shifts(project_id, user_id, schedule_id)
+                    .await
+            }
+        }
+    }
+
+    async fn list_calendar_feed_schedules(
+        &self,
+        feed: &CalendarFeedRecord,
+        schedule_filter: Option<&str>,
+        window_start: DateTime<Utc>,
+        window_end: DateTime<Utc>,
+    ) -> StoreResult<Vec<CalendarFeedSchedule>> {
+        match &self.postgres {
+            Some(store) => {
+                store
+                    .list_calendar_feed_schedules(feed, schedule_filter, window_start, window_end)
+                    .await
+            }
+            None => {
+                self.memory
+                    .list_calendar_feed_schedules(feed, schedule_filter, window_start, window_end)
                     .await
             }
         }

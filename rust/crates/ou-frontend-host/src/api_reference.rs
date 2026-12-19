@@ -12,6 +12,10 @@ use crate::docs::{
 use crate::ingress::{
     accepted_encodings, content_type_for_path, gzip_bytes_level5, PrecompressedEncoding,
 };
+use crate::site_links::{
+    read_links, ChatKind, ChatLink, DocsSiteLinks, DocsSiteLinksReader, DOCS_DEFAULT_SUPPORT_URL,
+    ONEUPTIME_CHAT_URL,
+};
 use axum::body::Body;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode, Uri};
@@ -1258,11 +1262,13 @@ pub struct ApiReferenceEngine {
     /// Optional static asset root, served at `/reference/static/*`, `/reference/fonts/*`,
     /// `/reference/assets/*`, and `/reference/favicon.ico`.
     pub static_root: Option<PathBuf>,
-    /// Help-links cache discriminant (`ReferencePageCache` key component).
-    pub help_links_key: String,
+    /// Where a page's top bar links come from: the server's Help and Support settings
+    /// (`helpLinks`, `DocsSiteLinksStore`), none on a server that serves the reference alone,
+    /// whose pages link to what they always did ([`Self::with_site_links`]).
+    site_links: Option<Arc<dyn DocsSiteLinksReader>>,
     /// Loaded APIReference locale UI strings keyed by language code (`APIReference/Locales/<lang>.json`).
     locales: HashMap<String, serde_json::Value>,
-    /// Cached rendered HTML pages keyed by `(lang, page, help_links_key)`.
+    /// Cached rendered HTML pages keyed by `(lang, page, links)` (`ReferencePageCache`).
     page_cache: FutureCache<String, String>,
     /// Cached raw + gzipped search index payloads per language.
     search_index_cache: RwLock<HashMap<String, Arc<CachedSearchIndexPayload>>>,
@@ -1363,6 +1369,12 @@ code,pre{font-family:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospac
     <input class="ref-search" type="search" placeholder="{{ ui_search_placeholder }}" aria-label="{{ ui_search_placeholder }}" oninput="filterRefNav(this.value)">
     <a href="/docs/{{ lang }}/introduction/getting-started">Docs</a>
     <a href="/api/openapi/spec" target="_blank" rel="noopener noreferrer">OpenAPI</a>
+    <nav data-reference-site-links aria-label="{{ ui_site_links }}">
+      <a href="/">{{ ui_home }}</a>
+      {% if chat %}<a target="_blank" rel="noreferrer" data-reference-chat="{{ "oneuptime" if chat.isOneUptime else "own" }}" href="{{ chat.url }}">{{ chat_title }}</a>{% endif %}
+      {% if support_url %}<a{% if is_support_own %} target="_blank" rel="noreferrer"{% endif %} data-reference-support href="{{ support_url }}">{{ ui_support }}</a>{% endif %}
+      {% if is_github_shown %}<a target="_blank" rel="noreferrer" data-reference-github href="https://github.com/oneuptime/oneuptime">{{ ui_github }}</a>{% endif %}
+    </nav>
     <select class="ref-select" aria-label="{{ ui_switch_language }}" onchange="if(this.value)window.location.href='/reference/'+this.value+'/{{ page }}'">
       {% for l in supported_languages %}<option value="{{ l.code }}"{% if l.code == lang %} selected{% endif %}>{{ l.nativeName }}</option>{% endfor %}
     </select>
@@ -1949,7 +1961,7 @@ impl ApiReferenceEngine {
             public_origin: public_origin.into().trim_end_matches('/').to_string(),
             catalog: ReferenceCatalog::from_schema_ir(is_billing_enabled),
             static_root,
-            help_links_key: "default".to_string(),
+            site_links: None,
             locales,
             page_cache: FutureCache::builder()
                 .max_capacity(2000)
@@ -1958,6 +1970,18 @@ impl ApiReferenceEngine {
             search_index_cache: RwLock::new(HashMap::new()),
             jinja,
         }
+    }
+
+    /// The same engine, drawing each page's links as `reader` reads them for its request.
+    pub fn with_site_links(mut self, reader: Arc<dyn DocsSiteLinksReader>) -> Self {
+        self.site_links = Some(reader);
+        self
+    }
+
+    /// What a page asked for with `headers` links to (`DocsSiteLinksStore.getLinks`): none
+    /// without the server's settings, and the page links to what it always did.
+    pub async fn site_links(&self, headers: &HeaderMap) -> Option<DocsSiteLinks> {
+        read_links(self.site_links.as_ref(), headers).await
     }
 
     fn locale_str<'a>(&'a self, lang: &str, key: &str, fallback: &'a str) -> &'a str {
@@ -2097,11 +2121,21 @@ impl ApiReferenceEngine {
 
     /// Renders a styled `/reference/:lang/:page` HTML document via `minijinja` with full sidebar
     /// navigation, model fields, permissions, endpoints, guides, and data type documentation.
-    pub async fn render_page_html(&self, lang: &str, page: &str) -> Option<String> {
+    ///
+    /// Its top bar's chat, Support and GitHub (`links`) follow the server's Help and Support
+    /// settings (`views/partials/nav.ejs`): OneUptime's community Slack, the server's own chat
+    /// for a signed-in reader, or none; the server's help page, or none; GitHub none once it is
+    /// hidden. Without the settings the bar links to what it always did.
+    pub async fn render_page_html(
+        &self,
+        lang: &str,
+        page: &str,
+        links: Option<&DocsSiteLinks>,
+    ) -> Option<String> {
         if !self.catalog.is_valid_page(page) {
             return None;
         }
-        let cache_key = format!("{lang}|{page}|{}", self.help_links_key);
+        let cache_key = format!("{lang}|{page}|{}", DocsSiteLinks::cache_key(links));
         if let Some(cached) = self.page_cache.get(&cache_key).await {
             return Some(cached);
         }
@@ -2219,6 +2253,28 @@ impl ApiReferenceEngine {
             .collect();
 
         let meta_description = escape_html_attribute(&description);
+        // `nav.ejs`'s `referenceChat`, `referenceSupportUrl` and `isReferenceGitHubShown`.
+        let chat = match links {
+            Some(links) => links.chat.clone(),
+            None => Some(ChatLink {
+                url: ONEUPTIME_CHAT_URL.to_string(),
+                kind: ChatKind::Slack,
+                is_one_uptime: true,
+            }),
+        };
+        let chat_title = chat.as_ref().map(|chat| match chat.kind {
+            ChatKind::Slack => self.locale_str(lang, "slack", "Slack"),
+            ChatKind::MicrosoftTeams => self.locale_str(lang, "microsoftTeams", "Microsoft Teams"),
+            ChatKind::Other => self.locale_str(lang, "chat", "Chat"),
+        });
+        let support_url = match links {
+            Some(links) => links.support_url.clone(),
+            None => Some(DOCS_DEFAULT_SUPPORT_URL.to_string()),
+        };
+        let is_support_own = support_url
+            .as_deref()
+            .is_some_and(|url| url != DOCS_DEFAULT_SUPPORT_URL);
+        let is_github_shown = links.is_none_or(|links| links.is_github_shown);
         let page_context = context! {
             lang => lang,
             dir => dir,
@@ -2245,6 +2301,15 @@ impl ApiReferenceEngine {
             ui_data_types => self.locale_str(lang, "dataTypes", "Data Types"),
             ui_search_placeholder => self.locale_str(lang, "searchPlaceholder", "Search the API reference..."),
             ui_switch_language => self.locale_str(lang, "switchLanguage", "Switch language"),
+            ui_site_links => self.locale_str(lang, "siteLinksAria", "Site links"),
+            ui_home => self.locale_str(lang, "home", "Home"),
+            ui_support => self.locale_str(lang, "support", "Support"),
+            ui_github => self.locale_str(lang, "github", "GitHub"),
+            chat => chat,
+            chat_title => chat_title,
+            support_url => support_url,
+            is_support_own => is_support_own,
+            is_github_shown => is_github_shown,
         };
         let template = self.jinja.get_template("reference_page").ok()?;
         let rendered = template.render(page_context).ok()?;
@@ -2500,6 +2565,7 @@ async fn reference_single_segment(
 
 async fn reference_lang_page(
     State(engine): State<Arc<ApiReferenceEngine>>,
+    headers: HeaderMap,
     AxumPath((lang, page)): AxumPath<(String, String)>,
 ) -> Response {
     if !is_supported_docs_language(&lang) {
@@ -2508,7 +2574,8 @@ async fn reference_lang_page(
     if page == "page-not-found" {
         return reference_not_found_html(&lang);
     }
-    match engine.render_page_html(&lang, &page).await {
+    let links = engine.site_links(&headers).await;
+    match engine.render_page_html(&lang, &page, links.as_ref()).await {
         Some(html) => (
             StatusCode::OK,
             [(header::CONTENT_TYPE, "text/html; charset=utf-8")],

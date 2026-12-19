@@ -618,6 +618,138 @@ fn is_base64_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '+' || c == '/'
 }
 
+/// Whether the run of base64 characters from byte `start` to `end` of `text` is a path of
+/// readable segments rather than base64, as the middle of an Azure resource id is
+/// (`0b1c2d3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e/resourceGroups/shop/providers/Microsoft.Web`): it has
+/// a slash, and each segment between its slashes is a word ([`is_path_word`]), except that the
+/// first may be the last group of a GUID begun before the run, and the last the first group of
+/// one that goes on after it. Random base64 almost never splits so; a secret that holds a `+`
+/// never does.
+fn is_readable_path(text: &str, start: usize, end: usize) -> bool {
+    let run = text.get(start..end).unwrap_or_default();
+    if !run.contains('/') {
+        return false;
+    }
+    let last = run.split('/').count() - 1;
+    run.split('/').enumerate().all(|(at, segment)| {
+        is_path_word(segment)
+            || (at == 0
+                && is_hex_group(segment, 12)
+                && ends_with_guid_head(text.get(..start).unwrap_or_default()))
+            || (at == last
+                && is_hex_group(segment, 8)
+                && starts_with_guid_tail(text.get(end..).unwrap_or_default()))
+    })
+}
+
+/// A path segment that reads as a word or a number: empty, digits, or letters - lowercase
+/// (`providers`), a capital and lowercase (`Microsoft`), or an acronym of at most five capitals
+/// (`AKS`) - then any capitalized words of three letters or more (`resourceGroups`,
+/// `AKSCluster`), then any digits (`rg01`).
+fn is_path_word(segment: &str) -> bool {
+    let letters = segment
+        .trim_end_matches(|c: char| c.is_ascii_digit())
+        .as_bytes();
+    if letters.is_empty() {
+        return true;
+    }
+    if !letters.iter().all(u8::is_ascii_alphabetic) {
+        return false;
+    }
+    let capitals = letters
+        .iter()
+        .take_while(|b| b.is_ascii_uppercase())
+        .count();
+    let mut at = if capitals == letters.len() {
+        return capitals <= 5;
+    } else if capitals > 6 {
+        return false;
+    } else if capitals > 1 {
+        // An acronym, the last capital beginning the next word.
+        capitals - 1
+    } else {
+        capitals + count_lowercase(&letters[capitals..])
+    };
+    while let Some(rest) = letters.get(at + 1..) {
+        let lowercase = count_lowercase(rest);
+        if lowercase < 2 {
+            return false;
+        }
+        at += 1 + lowercase;
+    }
+    true
+}
+
+fn count_lowercase(bytes: &[u8]) -> usize {
+    bytes.iter().take_while(|b| b.is_ascii_lowercase()).count()
+}
+
+/// Whether `segment` is `digits` hex digits: a group of a GUID.
+fn is_hex_group(segment: &str, digits: usize) -> bool {
+    segment.len() == digits && segment.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// The groups of a GUID: `0b1c2d3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e`.
+const GUID_GROUPS: [usize; 5] = [8, 4, 4, 4, 12];
+
+/// Whether `before` ends with a GUID's first four groups and their dashes, after no letter or
+/// digit (`/subscriptions/0b1c2d3e-4f5a-4b6c-8d7e-`).
+fn ends_with_guid_head(before: &str) -> bool {
+    let groups = &GUID_GROUPS[..4];
+    let length: usize = groups.iter().map(|digits| digits + 1).sum();
+    let Some(from) = before.len().checked_sub(length) else {
+        return false;
+    };
+    let Some(head) = before.get(from..) else {
+        return false;
+    };
+    is_dashed_hex_groups(head, groups, true)
+        && !char_before(before, from).is_some_and(|c| c.is_ascii_alphanumeric())
+}
+
+/// Whether `after` begins with a GUID's last four groups, each after a dash, and no letter or
+/// digit after them (`-4f5a-4b6c-8d7e-9f0a1b2c3d4e/...`).
+fn starts_with_guid_tail(after: &str) -> bool {
+    let groups = &GUID_GROUPS[1..];
+    let length: usize = groups.iter().map(|digits| digits + 1).sum();
+    let Some(tail) = after.get(..length) else {
+        return false;
+    };
+    is_dashed_hex_groups(tail, groups, false)
+        && !char_at(after, length).is_some_and(|c| c.is_ascii_alphanumeric())
+}
+
+/// Whether `text` is hex groups of `groups` digits, each followed (`dash_after`) or preceded by
+/// a dash.
+fn is_dashed_hex_groups(text: &str, groups: &[usize], dash_after: bool) -> bool {
+    let mut rest = text;
+    for digits in groups {
+        let (group, next) = if dash_after {
+            let Some(group) = rest.get(..*digits) else {
+                return false;
+            };
+            let Some(next) = rest.get(*digits..).and_then(|next| next.strip_prefix('-')) else {
+                return false;
+            };
+            (group, next)
+        } else {
+            let Some(after_dash) = rest.strip_prefix('-') else {
+                return false;
+            };
+            let (Some(group), Some(next)) = (after_dash.get(..*digits), after_dash.get(*digits..))
+            else {
+                return false;
+            };
+            (group, next)
+        };
+        if !is_hex_group(group, *digits) {
+            return false;
+        }
+        rest = next;
+    }
+    rest.is_empty()
+}
+
 /// `\b(Bearer)[ \t]+([A-Za-z0-9._~+/-]{8,}=*)` and `\b(Basic)[ \t]+([A-Za-z0-9+/]{8,}={0,2})
 /// (?![A-Za-z0-9+/=])`: the token after the scheme, unless it is prose (lowercase letters only).
 fn mask_authorization_tokens(text: &str, scheme: &str) -> (String, usize) {
@@ -1142,7 +1274,8 @@ fn mask_inline_pairs(text: &str) -> (String, usize) {
 }
 
 /// `(?<![A-Za-z0-9+/])([A-Za-z0-9+/]{min,})` followed by padding (`={1,2}` when `padded`, none
-/// otherwise) and `(?![A-Za-z0-9+/=])`: base64 runs, masked unless they read as words.
+/// otherwise) and `(?![A-Za-z0-9+/=])`: base64 runs, masked unless they read as words, or as a
+/// path of words ([`is_readable_path`]), which Node masked too (#15701).
 fn mask_base64(text: &str, padded: bool) -> (String, usize) {
     let mut out = String::with_capacity(text.len());
     let mut count = 0;
@@ -1175,7 +1308,7 @@ fn mask_base64(text: &str, padded: bool) -> (String, usize) {
         let readable = if padded {
             !has_upper_and_lower(run) && !has_digit(run)
         } else {
-            !has_upper_and_lower(run) || !has_digit(run)
+            !has_upper_and_lower(run) || !has_digit(run) || is_readable_path(text, index, run_stop)
         };
         if matches && !readable {
             out.push_str(text.get(last..index).unwrap_or_default());
@@ -1771,6 +1904,76 @@ mod tests {
         }
         for regexes in SHORT_PASSWORD_FLAGS.values() {
             assert!(regexes.attached.is_some() && regexes.separated.is_some());
+        }
+    }
+
+    /// An Azure resource id is read whole: a path of words is not base64 (#15701).
+    #[test]
+    fn a_path_of_words_is_not_read_as_base64() {
+        for id in [
+            "/subscriptions/0b1c2d3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e/resourceGroups/shop/providers/Microsoft.Web/sites/shop-api",
+            "/subscriptions/0B1C2D3E-4F5A-4B6C-8D7E-9F0A1B2C3D4E/resourceGroups/MyResourceGroup01/providers/Microsoft.Compute/virtualMachines/vm-1",
+            "/subscriptions/0b1c2d3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e/resourceGroups/rg/providers/Microsoft.ContainerService/managedClusters/AKSCluster1/agentPools/nodepool1",
+            "/subscriptions/0b1c2d3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e/providers/Microsoft.Authorization/roleAssignments/0b1c2d3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e",
+        ] {
+            assert_eq!(mask_base64(id, false), (id.to_string(), 0), "{id}");
+            assert_eq!(apply_inline_rules(id).ok(), Some((id.to_string(), 0)), "{id}");
+        }
+    }
+
+    /// Base64 is masked as before, with or without slashes, and next to a GUID too.
+    #[test]
+    fn base64_with_slashes_is_still_masked() {
+        for secret in [
+            // AWS's documented example secret access key.
+            "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+            // A key's base64, with a `+`.
+            "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj/MrWy+Z2",
+            // Random bytes' base64, whose first segment reads as a word.
+            "q8/3vK0pZt9Lm/2XwRj4sT7nYb1cE6dF",
+            // A GUID's last group, then base64.
+            "0b1c2d3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e/kXr9Zq2Lm8Tv4Bn6Wc1Yd3Hf",
+            // Words, then base64.
+            "resourceGroups/shop/providers/Microsoft/x9KqL2mZ",
+            // Twelve hex digits that end no GUID.
+            "9f0a1b2c3d4e/resourceGroups/shop/providers/Microsoft",
+            "0b1c2d3e-4f5a-4b6c-8d7e9f0a1b2c3d4e/resourceGroups/shop/providers/Microsoft",
+        ] {
+            let (masked, count) = mask_base64(secret, false);
+            assert_eq!(count, 1, "{secret}: {masked}");
+            assert!(masked.contains("[redacted-base64]"), "{masked}");
+        }
+    }
+
+    #[test]
+    fn a_word_is_letters_in_camel_case_then_digits() {
+        for word in [
+            "",
+            "12",
+            "providers",
+            "Microsoft",
+            "resourceGroups",
+            "AKS",
+            "MC",
+            "AKSCluster",
+            "rg01",
+            "Sql",
+            "X",
+        ] {
+            assert!(is_path_word(word), "{word}");
+        }
+        for not_word in [
+            "VMs",
+            "myVM",
+            "wJalrXUtnFEMI",
+            "K7MDENG",
+            "q8x",
+            "ABCDEFG",
+            "abc+d",
+            "cImFkiekVs8",
+            "publicIPAddresses",
+        ] {
+            assert!(!is_path_word(not_word), "{not_word}");
         }
     }
 

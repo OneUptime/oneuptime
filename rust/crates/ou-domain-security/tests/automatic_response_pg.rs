@@ -799,8 +799,7 @@ async fn the_guardrails_spare_an_address_and_say_why() -> TestResult {
 }
 
 /// The repeat-offender ladder lengthens the block of an address blocked before - an expired block
-/// counts, a lifted one does not - and the project's hourly limit stops the policies, paging Ana
-/// once: an alert, and her page through her own rules.
+/// counts, a lifted one does not - and the project's hourly limit stops the policies.
 #[tokio::test]
 async fn the_ladder_lengthens_a_block_and_the_hourly_limit_stops_and_pages() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
@@ -858,11 +857,13 @@ async fn the_ladder_lengthens_a_block_and_the_hourly_limit_stops_and_pages() -> 
         .iter()
         .map(|action| (action.outcome.as_str(), action.paged))
         .collect();
+    // This server does not page people directly yet: nobody is paged, nothing is written for a
+    // page, and each stop says the owners could not be paged.
     assert_eq!(
         outcomes,
         [
             ("Blocked", false),
-            ("StoppedAtLimit", true),
+            ("StoppedAtLimit", false),
             ("StoppedAtLimit", false)
         ]
     );
@@ -870,27 +871,23 @@ async fn the_ladder_lengthens_a_block_and_the_hourly_limit_stops_and_pages() -> 
         actions[1].detail.as_deref(),
         Some("The project's policies reached its limit of 1 automatic block an hour.")
     );
-    // Ana was paged once: an alert of the project, and her page.
-    let alerts: Vec<String> =
-        sqlx::query_scalar(r#"SELECT "title" FROM "Alert" WHERE "projectId" = $1"#)
+    let alerts: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "Alert" WHERE "projectId" = $1"#)
+        .bind(w.project)
+        .fetch_one(&w.pool)
+        .await?;
+    assert_eq!(alerts, 0);
+    let pages: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "UserOnCallLog" WHERE "projectId" = $1"#)
             .bind(w.project)
-            .fetch_all(&w.pool)
+            .fetch_one(&w.pool)
             .await?;
-    assert_eq!(
-        alerts,
-        ["Automatic response stopped at its limit of 1 automatic block an hour"]
-    );
-    let pages: Vec<(Uuid, String)> =
-        sqlx::query_as(r#"SELECT "userId", "status" FROM "UserOnCallLog" WHERE "projectId" = $1"#)
-            .bind(w.project)
-            .fetch_all(&w.pool)
-            .await?;
-    assert_eq!(pages, [(w.ana, "Executing".to_string())]);
+    assert_eq!(pages, 0);
     let lines = w.lines().await?;
     let limited: Vec<&String> = lines.iter().filter(|line| line.starts_with("⚠️")).collect();
     assert_eq!(limited.len(), 2);
-    assert!(limited.iter().all(|line| line
-        .ends_with("Your security owners were paged: an attack this large needs a person.")));
+    assert!(limited.iter().all(|line| line.ends_with(
+        "OneUptime could not page your security owners: make sure the project has a Security Admin or a Project Owner who can be paged."
+    )));
     Ok(())
 }
 

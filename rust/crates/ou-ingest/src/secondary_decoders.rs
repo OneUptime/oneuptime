@@ -25,6 +25,9 @@ use ou_telemetry::otlp_codec::{
     ProfilesDictionary, ResourceLogs, ResourceMetrics, ResourceProfiles, ScopeLogs, ScopeMetrics,
     ScopeProfiles,
 };
+use ou_telemetry::otlp_http::ProjectPipelineConfig;
+use ou_telemetry::retention_edition::RetentionOverrides;
+use ou_telemetry::service_resolution::{resolve_telemetry_retention_days, TelemetryPillar};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
@@ -1198,6 +1201,84 @@ fn k8s_workload_attr(controller_kind: &str) -> Option<&'static str> {
         "job" => Some("resource.k8s.job.name"),
         "cronjob" => Some("resource.k8s.cronjob.name"),
         _ => None,
+    }
+}
+
+/// How long a cluster's cost allocations and cost metrics are kept (`KubernetesCostIngestService`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KubernetesCostRetention {
+    /// An allocation's days from the start of its window: the cluster's
+    /// `retainTelemetryDataForDays`, else its project's (`dataRententionInDays`).
+    pub allocation_days: i64,
+    /// A cost metric's days from the start of its window: as long as the cluster's other metrics.
+    pub metrics_days: i64,
+}
+
+/// [`KubernetesCostRetention`] of the cluster `cluster_id` of a project whose retention is
+/// `project` (its pipeline configuration): the cluster's own settings count while the Enterprise
+/// feature `telemetry-retention` is active, and both are held to the project's maximum. A cluster
+/// that cannot be read keeps its project's retention.
+pub async fn kubernetes_cost_retention(
+    pool: Option<&PgPool>,
+    project_id: &str,
+    cluster_id: &str,
+    project: &ProjectPipelineConfig,
+) -> KubernetesCostRetention {
+    let mut cluster: (Option<i64>, Option<Value>) = (None, None);
+    if let (Some(pool), Ok(project_uuid), Ok(cluster_uuid)) = (
+        pool,
+        Uuid::parse_str(project_id),
+        Uuid::parse_str(cluster_id),
+    ) {
+        // The cluster's own retention: its days and its telemetry retention config.
+        type ClusterRetentionRow = (Option<i32>, Option<Value>);
+        let read: Result<Option<ClusterRetentionRow>, sqlx::Error> = sqlx::query_as(
+            r#"SELECT "retainTelemetryDataForDays", "telemetryRetentionConfig"
+               FROM "KubernetesCluster"
+               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(cluster_uuid)
+        .bind(project_uuid)
+        .fetch_optional(pool)
+        .await;
+        match read {
+            Ok(Some((days, config))) => {
+                cluster = (
+                    days.map(i64::from),
+                    config.filter(|config| !config.is_null()),
+                );
+            }
+            Ok(None) => {}
+            Err(error) => tracing::warn!(%error, "a cluster's retention could not be read"),
+        }
+    }
+    let project_days = (project.retention_days > 0).then_some(project.retention_days);
+    let max = project.max_retention_days.filter(|max| *max > 0);
+    let held = |days: i64| max.map_or(days, |max| days.min(max));
+    let counted = RetentionOverrides {
+        resource_config: cluster.1.as_ref(),
+        resource_days: cluster.0,
+        project_config: project.project_retention_config.as_ref(),
+    }
+    .counted();
+    // `retainTelemetryDataForDays || projectRetentionInDays`.
+    let allocation_days = counted
+        .resource_days
+        .filter(|days| *days != 0)
+        .or(project_days)
+        .unwrap_or(DEFAULT_SECONDARY_RETENTION_DAYS);
+    let metrics_days = resolve_telemetry_retention_days(
+        TelemetryPillar::Metrics,
+        None,
+        cluster.1.as_ref(),
+        cluster.0,
+        project.project_retention_config.as_ref(),
+        project_days,
+        max,
+    );
+    KubernetesCostRetention {
+        allocation_days: held(allocation_days),
+        metrics_days,
     }
 }
 

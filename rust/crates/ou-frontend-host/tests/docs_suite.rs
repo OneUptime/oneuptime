@@ -215,7 +215,7 @@ async fn a_page_the_nav_does_not_list_is_the_docs_404() -> TestResult {
         ],
     );
     assert!(engine
-        .render_html_page("en", "drafts/unlisted")
+        .render_html_page("en", "drafts/unlisted", None)
         .await
         .is_none());
     let app = router(engine);
@@ -1043,9 +1043,128 @@ async fn each_docs_address_is_answered_as_index_ts_routes_it() -> TestResult {
     Ok(())
 }
 
+/// The docs answers a server kept, oldest first: page, topic, yes or no, reason and version.
+async fn kept_answers(
+    pool: &sqlx::PgPool,
+) -> Result<Vec<(String, String, bool, Option<String>, String)>, sqlx::Error> {
+    sqlx::query_as(
+        r#"SELECT "page", "topic", "isPositive", "reason", "productVersion" FROM "ProductFeedback"
+           WHERE "kind" = 'docs_page' ORDER BY "createdAt", "isPositive""#,
+    )
+    .fetch_all(pool)
+    .await
+}
+
+async fn keep_docs_feedback(pool: &sqlx::PgPool, kept: bool) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"UPDATE "GlobalConfig" SET "keepDocsFeedback" = $1
+           WHERE _id = '00000000-0000-0000-0000-000000000000'"#,
+    )
+    .bind(kept)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// "Was this page helpful?" is kept for this server's admins, as Node's docs server kept it
+/// (`DocsFeedbackStore`, #7209): a `docs_page` row of `ProductFeedback` for Admin Dashboard >
+/// Feedback, only while a master admin keeps them, and the page says so before anyone answers.
+#[tokio::test]
+async fn docs_answers_are_kept_for_the_servers_admins_while_a_master_admin_keeps_them() -> TestResult
+{
+    use ou_frontend_host::docs::feedback_store::PgDocsFeedbackStore;
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let answers = [
+        r#"{"page":"monitor/api-monitor","isHelpful":false,"reason":"missing","language":"de"}"#,
+        r#"{"page":"monitor/api-monitor","isHelpful":true,"reason":null,"language":"xx"}"#,
+    ];
+
+    // Off, as it is by default: the page asks without saying where answers go, and an answer
+    // posted anyway is kept nowhere.
+    keep_docs_feedback(&pool, false).await?;
+    let app = router(
+        engine_with(nav(), &monitor_pages())
+            .with_feedback_store(PgDocsFeedbackStore::new(pool.clone(), "14.0.108")),
+    );
+    let page = get(&app, "/docs/en/monitor/api-monitor").await?;
+    assert!(page.body.contains(r#"data-feedback-mode="local""#));
+    let posted = post_json(&app, "/docs/feedback", answers[0]).await?;
+    assert_eq!(posted.status, StatusCode::NO_CONTENT);
+    assert!(kept_answers(&pool).await?.is_empty());
+
+    // On: the page says the answers go to this server's admins, and each is kept with its page,
+    // its language (English for one the docs do not have), yes or no, a no's reason and the
+    // release.
+    keep_docs_feedback(&pool, true).await?;
+    let store = PgDocsFeedbackStore::new(pool.clone(), "14.0.108");
+    let app = router(engine_with(nav(), &monitor_pages()).with_feedback_store(store));
+    let page = get(&app, "/docs/en/monitor/api-monitor").await?;
+    assert!(page.body.contains(r#"data-feedback-mode="keep""#));
+    assert!(page.body.contains("data-feedback-where"));
+    for answer in answers {
+        let posted = post_json(&app, "/docs/feedback", answer).await?;
+        assert_eq!(posted.status, StatusCode::NO_CONTENT);
+    }
+    let wrong = post_json(
+        &app,
+        "/docs/feedback",
+        r#"{"page":"monitor/api-monitor","isHelpful":true,"reason":"missing"}"#,
+    )
+    .await?;
+    assert_eq!(wrong.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        kept_answers(&pool).await?,
+        [
+            (
+                "/docs/de/monitor/api-monitor".to_string(),
+                "monitor/api-monitor".to_string(),
+                false,
+                Some("missing".to_string()),
+                "14.0.108".to_string()
+            ),
+            (
+                "/docs/en/monitor/api-monitor".to_string(),
+                "monitor/api-monitor".to_string(),
+                true,
+                None,
+                "14.0.108".to_string()
+            ),
+        ]
+    );
+
+    // Where product analytics is set up the page sends, with consent, and the server still keeps
+    // what it was sent; a release that is not one is kept as none.
+    let mut engine = engine_with(nav(), &monitor_pages())
+        .with_feedback_store(PgDocsFeedbackStore::new(pool.clone(), "unknown"));
+    engine.analytics_configured = true;
+    engine.feedback_mode = "send".to_string();
+    let app = router(engine);
+    let page = get(&app, "/docs/en/monitor/api-monitor").await?;
+    assert!(page.body.contains(r#"data-feedback-mode="send""#));
+    post_json(
+        &app,
+        "/docs/feedback",
+        r#"{"page":"monitor/website-monitor","isHelpful":false,"language":"en"}"#,
+    )
+    .await?;
+    let kept = kept_answers(&pool).await?;
+    assert_eq!(kept.len(), 3);
+    assert_eq!(
+        kept[2],
+        (
+            "/docs/en/monitor/website-monitor".to_string(),
+            "monitor/website-monitor".to_string(),
+            false,
+            None,
+            String::new()
+        )
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn reports_are_taken_as_docs_feedback_and_docs_search_report_take_them() -> TestResult {
-    use ou_frontend_host::docs::{DocsFeedbackAnswer, DocsSearchFoundNothing};
+    use ou_frontend_host::docs::DocsSearchFoundNothing;
     let mut engine = engine_with(nav(), &monitor_pages());
     engine.analytics_configured = true;
     let engine = Arc::new(engine);
@@ -1075,23 +1194,6 @@ async fn reports_are_taken_as_docs_feedback_and_docs_search_report_take_them() -
     )
     .await?;
     assert_eq!(wrong_reason.status, StatusCode::BAD_REQUEST);
-    assert_eq!(
-        engine.recorded_feedback.read().clone(),
-        vec![
-            DocsFeedbackAnswer {
-                page: "monitor/api-monitor".to_string(),
-                is_helpful: false,
-                reason: Some("missing".to_string()),
-                language: "de".to_string(),
-            },
-            DocsFeedbackAnswer {
-                page: "monitor/api-monitor".to_string(),
-                is_helpful: true,
-                reason: None,
-                language: "en".to_string(),
-            },
-        ]
-    );
 
     // A search that found nothing, trimmed, in French; and one in no language.
     let report = post_json(
@@ -1182,7 +1284,7 @@ async fn a_page_is_drawn_in_its_language_with_the_english_copy_where_none() -> T
     // A page with no German copy: the English one, marked as English, its
     // canonical address the English page's; the nav in German.
     let fallback = engine
-        .render_html_page("de", "monitor/api-monitor")
+        .render_html_page("de", "monitor/api-monitor", None)
         .await
         .ok_or("api monitor")?;
     assert!(fallback.contains(r#"<html lang="de" dir="ltr" class="h-full antialiased">"#));
@@ -1212,7 +1314,7 @@ async fn a_page_is_drawn_in_its_language_with_the_english_copy_where_none() -> T
     // The German copy is its own canonical page, and its heading answers the
     // English anchor too.
     let translated = engine
-        .render_html_page("de", "introduction/getting-started")
+        .render_html_page("de", "introduction/getting-started", None)
         .await
         .ok_or("getting started")?;
     assert!(translated.contains(r#"id="docs-content">"#));
@@ -1228,14 +1330,14 @@ async fn a_page_is_drawn_in_its_language_with_the_english_copy_where_none() -> T
     assert!(translated.contains(r#"id="installieren" data-english-anchor="install""#));
     // Persian reads right to left around the English copy.
     let persian = engine
-        .render_html_page("fa", "monitor/api-monitor")
+        .render_html_page("fa", "monitor/api-monitor", None)
         .await
         .ok_or("persian")?;
     assert!(persian.contains(r#"<html lang="fa" dir="rtl" class="h-full antialiased">"#));
     assert!(persian.contains(r#"id="docs-content" lang="en" dir="ltr">"#));
     // A nav page with no copy at all is none.
     assert!(engine
-        .render_html_page("de", "monitor/ping-monitor")
+        .render_html_page("de", "monitor/ping-monitor", None)
         .await
         .is_none());
 
@@ -2255,7 +2357,7 @@ async fn a_page_s_translations_are_only_the_languages_it_is_written_in() -> Test
         ],
     );
     let french = engine
-        .render_html_page("fr", "monitor/api-monitor")
+        .render_html_page("fr", "monitor/api-monitor", None)
         .await
         .ok_or("french")?;
     assert!(french.contains(r#"hreflang="en""#));
@@ -2265,7 +2367,7 @@ async fn a_page_s_translations_are_only_the_languages_it_is_written_in() -> Test
     assert!(!french.contains(r#"hreflang="es""#));
     // The German copy is English's: its canonical page is English, and it names none.
     let german = engine
-        .render_html_page("de", "monitor/api-monitor")
+        .render_html_page("de", "monitor/api-monitor", None)
         .await
         .ok_or("german")?;
     assert!(german.contains(
@@ -2273,7 +2375,7 @@ async fn a_page_s_translations_are_only_the_languages_it_is_written_in() -> Test
     ));
     assert!(!german.contains("hreflang"));
     let ping = engine
-        .render_html_page("fr", "monitor/ping-monitor")
+        .render_html_page("fr", "monitor/ping-monitor", None)
         .await
         .ok_or("ping")?;
     assert!(ping.contains(
@@ -2493,5 +2595,93 @@ async fn every_real_english_docs_page_renders_extensions_screens_placeholders_an
             .any(|e| e.id == "monitor" && !e.definition.is_empty()),
         "expected Monitor glossary term"
     );
+    Ok(())
+}
+
+/// What the server's Help and Support settings give every reader: here, GitHub hidden, no chat,
+/// and the server's own help page.
+#[derive(Debug)]
+struct GitHubHidden;
+
+#[async_trait::async_trait]
+impl ou_frontend_host::site_links::DocsSiteLinksReader for GitHubHidden {
+    async fn links(
+        &self,
+        _headers: &HeaderMap,
+    ) -> Option<ou_frontend_host::site_links::DocsSiteLinks> {
+        Some(ou_frontend_host::site_links::DocsSiteLinks {
+            is_github_shown: false,
+            chat: None,
+            support_url: Some("https://help.acme.test/".to_string()),
+        })
+    }
+}
+
+/// The docs and the API reference follow the server's Help and Support settings (#10940): with
+/// GitHub hidden, neither the header, the footer, "Edit on GitHub" nor a no's "Tell us on
+/// GitHub" links to it, and a page whose answer would go nowhere does not ask "Was this page
+/// helpful?".
+#[tokio::test]
+async fn pages_follow_the_servers_help_and_support_settings() -> TestResult {
+    const GITHUB: &str = "github.com/oneuptime/oneuptime";
+    let page = "/docs/en/monitor/api-monitor";
+    // The docs' own nav, which links to no GitHub of its own.
+    let nav = || {
+        let mut nav = nav();
+        nav.truncate(2);
+        nav
+    };
+
+    // Without the settings, the links the pages always had.
+    let mut engine = engine_with(nav(), &monitor_pages());
+    engine.feedback_mode = "send".to_string();
+    let always = get(&router(engine), page).await?;
+    assert!(always.body.to_lowercase().contains(GITHUB));
+    assert!(always.body.contains("data-feedback-github"));
+
+    let mut engine = engine_with(nav(), &monitor_pages()).with_site_links(Arc::new(GitHubHidden));
+    engine.feedback_mode = "send".to_string();
+    let app = router(engine);
+    let hidden = get(&app, page).await?;
+    assert_eq!(hidden.status, StatusCode::OK);
+    assert!(!hidden.body.to_lowercase().contains(GITHUB));
+    assert!(!hidden.body.contains("data-feedback-github"));
+    // Answers are still sent: the page still asks.
+    assert!(hidden.body.contains(r#"data-feedback-mode="send""#));
+    let not_found = get(&app, "/docs/en/monitor/no-such-page").await?;
+    assert_eq!(not_found.status, StatusCode::NOT_FOUND);
+    assert!(!not_found.body.to_lowercase().contains(GITHUB));
+
+    // Nothing sent or kept, and no GitHub to tell: no question at all.
+    let local =
+        router(engine_with(nav(), &monitor_pages()).with_site_links(Arc::new(GitHubHidden)));
+    let quiet = get(&local, page).await?;
+    assert!(!quiet.body.contains("data-feedback-mode"));
+
+    // The API reference's top bar: the server's help page, and neither GitHub nor a chat.
+    let reference = Arc::new(
+        ou_frontend_host::api_reference::ApiReferenceEngine::new(
+            "https://oneuptime.test/",
+            false,
+            None,
+        )
+        .with_site_links(Arc::new(GitHubHidden)),
+    );
+    let links = reference.site_links(&HeaderMap::new()).await;
+    let reference_page = reference
+        .render_page_html("en", "introduction", links.as_ref())
+        .await
+        .ok_or("no reference page")?;
+    assert!(!reference_page.to_lowercase().contains(GITHUB));
+    assert!(!reference_page.contains("data-reference-chat"));
+    assert!(reference_page.contains(r#"data-reference-support href="https://help.acme.test/""#));
+    let always = reference
+        .render_page_html("en", "introduction", None)
+        .await
+        .ok_or("no reference page")?;
+    assert!(
+        always.contains(r#"data-reference-github href="https://github.com/oneuptime/oneuptime""#)
+    );
+    assert!(always.contains(r#"data-reference-chat="oneuptime""#));
     Ok(())
 }

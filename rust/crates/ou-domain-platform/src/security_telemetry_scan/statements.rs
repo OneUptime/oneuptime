@@ -331,6 +331,44 @@ pub fn flow_pairs(
     stmt
 }
 
+/// The addresses of a window, the busiest first: what threat intel is asked about
+/// (`buildFlowAddressesStatement`).
+pub fn flow_addresses(database: &str, window: &TelemetryScanWindow, limit: usize) -> Statement {
+    let mut stmt = Statement::from_sql(
+        "SELECT address, count() AS flows FROM (SELECT arrayJoin([srcIp, dstIp]) AS address FROM ",
+    );
+    push_table(&mut stmt, database, FLOWS);
+    push_flow_where(&mut stmt, window);
+    stmt.push_sql(") GROUP BY address ORDER BY flows DESC, address ASC LIMIT ");
+    push_limit(&mut stmt, limit);
+    stmt
+}
+
+/// The window's traffic with `addresses`, one row per pair and port
+/// (`buildFlowsOfAddressesStatement`). The addresses - a network's hosts and people - are kept
+/// out of ClickHouse's records, as sets the bloom filters over `srcIp` and `dstIp` still prune by.
+pub fn flows_of_addresses(
+    database: &str,
+    window: &TelemetryScanWindow,
+    addresses: &[String],
+    limit: usize,
+) -> Statement {
+    let mut stmt = Statement::from_sql(
+        "SELECT srcIp, dstIp, dstPort AS topPort, protocol AS topProtocol, sum(octets) AS bytes, sum(packets) AS packets, count() AS flows, min(flowStartAt) AS firstSeen, max(flowEndAt) AS lastSeen, any(toString(networkDeviceId)) AS deviceId FROM ",
+    );
+    push_table(&mut stmt, database, FLOWS);
+    push_flow_where(&mut stmt, window);
+    stmt.push_sql(" AND (srcIp IN ");
+    stmt.push_text_in_list(addresses, true);
+    stmt.push_sql(" OR dstIp IN ");
+    stmt.push_text_in_list(addresses, true);
+    stmt.push_sql(
+        ") GROUP BY srcIp, dstIp, dstPort, protocol ORDER BY bytes DESC, srcIp ASC, dstIp ASC LIMIT ",
+    );
+    push_limit(&mut stmt, limit);
+    stmt
+}
+
 /// The addresses of a window that reached one service port on many hosts
 /// (`buildNetworkSweepsStatement`), at most `limit` of the probes' and of everyone else's.
 pub fn network_sweeps(

@@ -4,18 +4,19 @@
 //! once), and the finalized RUM sessions, each read held to a row cap and 20 seconds; then the
 //! variants of each flag of each service compared ([`compare_variants`]).
 //!
-//! These are raw reads of the project: the tool that asks holds them to the services its caller
-//! may read ([`Request::spans`], [`Request::rum`]).
+//! These are raw reads of the project: who asks holds them to the services its reader may read
+//! ([`Request::spans`], [`Request::rum`]) - the MCP tool to its caller's, AI Insights to none
+//! but the project, as Node's detector asked.
 
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
-use ou_analytics_api::scope::TelemetryServiceFilter;
 use ou_db_ch::{
     format_clickhouse_datetime64, granules_with_any_attribute_key, ChParamType, ClickHouseClient,
     ClickHouseError, ParamOptions, QuerySettings, Statement,
 };
+use ou_model_hooks::js::trim as js_trim;
 use ou_sandbox::js::value::{number_to_js_string, string_to_number};
 use serde_json::{Map, Value};
 
@@ -25,7 +26,6 @@ use super::attributes::{
     FEATURE_FLAGS_MAP_ATTRIBUTE, FEATURE_FLAG_CLICKHOUSE_ATTRIBUTE_KEYS,
     FEATURE_FLAG_KEY_ATTRIBUTE,
 };
-use crate::caller::js_trim;
 
 const MAX_SPAN_ROWS: u64 = 20_000;
 const MAX_EXCEPTION_ROWS: u64 = 20_000;
@@ -36,23 +36,61 @@ const QUERY_TIMEOUT_SECONDS: u32 = 20;
 /// A span's status when it failed (`SpanStatus.Error`).
 const SPAN_STATUS_ERROR: f64 = 2.0;
 
-/// What is analyzed (`FeatureFlagCohortAnalysisRequest`, as the tool asks it).
+/// The services a read is narrowed to (`TelemetryServiceFilter`): those it keeps, when it names
+/// any, and those it leaves out.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ServiceFilter {
+    /// The resources kept; none for every one of the project.
+    pub service_ids: Option<Vec<String>>,
+    /// The resources left out.
+    pub excluded_service_ids: Option<Vec<String>>,
+}
+
+impl ServiceFilter {
+    /// Every service of the project.
+    pub fn every_service() -> Self {
+        Self::default()
+    }
+
+    /// ` AND column IN (...)` and ` AND column NOT IN (...)` of the lists that hold any
+    /// (`TelemetryReadScopeUtil.appendServiceFilter`).
+    fn append_to_statement(&self, statement: &mut Statement, column: &str) {
+        if let Some(ids) = self.service_ids.as_ref().filter(|ids| !ids.is_empty()) {
+            statement.push_sql(" AND ");
+            statement.push_identifier(column);
+            statement.push_sql(" IN ");
+            statement.push_text_array_param(ids, ParamOptions::plain());
+        }
+        if let Some(excluded) = self
+            .excluded_service_ids
+            .as_ref()
+            .filter(|ids| !ids.is_empty())
+        {
+            statement.push_sql(" AND ");
+            statement.push_identifier(column);
+            statement.push_sql(" NOT IN ");
+            statement.push_text_array_param(excluded, ParamOptions::plain());
+        }
+    }
+}
+
+/// What is analyzed (`FeatureFlagCohortAnalysisRequest`).
 #[derive(Debug, Clone)]
-pub(super) struct Request<'a> {
-    pub(super) project_id: &'a str,
-    pub(super) start: DateTime<Utc>,
-    pub(super) end: DateTime<Utc>,
+pub struct Request<'a> {
+    pub project_id: &'a str,
+    pub start: DateTime<Utc>,
+    pub end: DateTime<Utc>,
     /// The services whose spans and exceptions are read.
-    pub(super) spans: TelemetryServiceFilter,
+    pub spans: ServiceFilter,
     /// The RUM applications whose sessions are read; none when the caller may read none.
-    pub(super) rum: Option<TelemetryServiceFilter>,
+    pub rum: Option<ServiceFilter>,
     /// The one flag asked about, exactly as it is written.
-    pub(super) flag_key: Option<&'a str>,
+    pub flag_key: Option<&'a str>,
 }
 
 impl Request<'_> {
     /// What a read of `filter`'s services is narrowed to, at most `limit` rows of them.
-    fn params<'b>(&'b self, filter: &'b TelemetryServiceFilter, limit: u64) -> ReadParams<'b> {
+    fn params<'b>(&'b self, filter: &'b ServiceFilter, limit: u64) -> ReadParams<'b> {
         ReadParams {
             project_id: self.project_id,
             start: self.start,
@@ -70,7 +108,7 @@ struct ReadParams<'a> {
     project_id: &'a str,
     start: DateTime<Utc>,
     end: DateTime<Utc>,
-    filter: &'a TelemetryServiceFilter,
+    filter: &'a ServiceFilter,
     flag_key: Option<&'a str>,
     limit: u64,
 }
@@ -452,7 +490,7 @@ struct Group {
 
 /// Every flag of every service read, at most [`MAX_COHORT_GROUPS`] of them.
 #[derive(Debug, Clone, Default)]
-pub(super) struct Cohorts {
+pub struct Cohorts {
     groups: Vec<Group>,
     index: HashMap<(String, String), usize>,
     flag_key: Option<String>,
@@ -594,7 +632,7 @@ impl Cohorts {
     }
 
     /// The services the flags were read of, each once: those to name.
-    pub(super) fn service_ids(&self) -> Vec<String> {
+    pub fn service_ids(&self) -> Vec<String> {
         let mut seen = HashSet::new();
         self.groups
             .iter()
@@ -603,9 +641,10 @@ impl Cohorts {
             .collect()
     }
 
-    /// Each flag of each service compared, `names` naming the services: the regressions
-    /// first, the most severe first, then the busiest flag, then by flag and service.
-    pub(super) fn compare(self, names: &HashMap<String, String>) -> Compared {
+    /// Each flag of each service compared, `names` naming the services, its ratios times
+    /// `sensitivity_multiplier` (a detector's tuning; 1 for the MCP tool): the regressions first,
+    /// the most severe first, then the busiest flag, then by flag and service.
+    pub fn compare(self, names: &HashMap<String, String>, sensitivity_multiplier: f64) -> Compared {
         let mut comparisons: Vec<Comparison> = self
             .groups
             .into_iter()
@@ -617,6 +656,7 @@ impl Cohorts {
                     provider_name: group.provider_name,
                     service_name: names.get(&group.service_id).cloned(),
                     service_id: Some(group.service_id),
+                    sensitivity_multiplier,
                 })
             })
             .collect();
@@ -664,16 +704,16 @@ fn metrics(accumulator: Accumulator) -> VariantMetrics {
 
 /// Every flag compared (`FeatureFlagCohortAnalysisResult`).
 #[derive(Debug, Clone)]
-pub(super) struct Compared {
-    pub(super) comparisons: Vec<Comparison>,
+pub struct Compared {
+    pub comparisons: Vec<Comparison>,
     /// Whether flags were left out, as more than [`MAX_COHORT_GROUPS`] were met.
-    pub(super) truncated_flags: bool,
+    pub truncated_flags: bool,
 }
 
 /// `analyze`: the spans, exceptions and RUM sessions of the window that carry a flag, read at
 /// once, as cohorts. A failed read of exceptions or of RUM sessions leaves them out; one of the
 /// spans fails it.
-pub(super) async fn read(
+pub async fn read(
     client: &ClickHouseClient,
     request: &Request<'_>,
 ) -> Result<Cohorts, ClickHouseError> {
@@ -790,7 +830,10 @@ mod tests {
         cohorts.add_span(&span("a", "on", true, 120, true));
         cohorts.add_span(&span("b", "on", false, 80, true));
         cohorts.add_span(&span("c", "off", false, 40, false));
-        let compared = cohorts.compare(&HashMap::from([("svc".to_owned(), "checkout".to_owned())]));
+        let compared = cohorts.compare(
+            &HashMap::from([("svc".to_owned(), "checkout".to_owned())]),
+            1.0,
+        );
         let comparison = &compared.comparisons[0];
         assert_eq!(comparison.service_name.as_deref(), Some("checkout"));
         let on = comparison
@@ -832,7 +875,7 @@ mod tests {
 
     #[test]
     fn a_read_names_the_window_the_services_and_the_flag() {
-        let filter = TelemetryServiceFilter {
+        let filter = ServiceFilter {
             service_ids: Some(vec!["d5555555-5555-4555-8555-555555555555".to_owned()]),
             excluded_service_ids: None,
         };

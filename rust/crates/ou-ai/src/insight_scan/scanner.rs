@@ -21,6 +21,7 @@ use super::data_drift::{DataDriftDetector, DATA_DRIFT_LOOK};
 use super::deploys::DeployRegressionDetector;
 use super::error_logs::ErrorLogSpikeDetector;
 use super::exceptions::{ExceptionSpikeDetector, NewExceptionDetector};
+use super::feature_flags::FeatureFlagRegressionDetector;
 use super::lane_look::{LookKindDetector, SharedLook};
 use super::latency::TraceLatencyRegressionDetector;
 use super::llm_bad_answers::LlmBadAnswerSpikeDetector;
@@ -43,6 +44,8 @@ use super::{
     METRIC_MISSING_REQUEST_METRICS, TRACE_FAILING_OPERATION, TRACE_MISSING_TRACING,
     TRACE_SLOW_OPERATION,
 };
+use crate::adaptive_autonomy::detectors::LOWEST_BAR;
+use crate::adaptive_autonomy::kept::Kept;
 use crate::code_fix::insight_fix_routing::{route_new_latency_fix, start_waiting_code_fault_fixes};
 use crate::code_fix::telemetry_ai_routing::start_waiting_fixes;
 use crate::code_task::telemetry::TelemetryReads;
@@ -142,17 +145,16 @@ impl ScannedProject {
         looks
     }
 
-    /// The detectors that run for the project, each kind once (Node's
-    /// `getDetectorsForProject`): AI Insights' while it is on, in Node's order - the likeliest
-    /// code problems first, so the per-scan cap drops the softest findings - its metric and
-    /// data drift only when their daily look is due; then each lane's while that is
-    /// on and its look is due (`is_due`) - the Profiles lane's slow code; the Traces lane's
-    /// failing, slow and untraced operations, the three sharing one look at the project's
-    /// traces; the Exceptions lane's AI Insights' own two and the services whose exceptions
-    /// carry no stack trace; the Logs lane's error, missing and noisy logs, the three sharing
-    /// one look at the project's logs; and the Metrics lane's high-cardinality metrics,
-    /// histogram buckets that do not fit, and missing metrics and request metrics, the four
-    /// sharing one look at the project's metrics.
+    /// The detectors that run for the project, each kind once (Node's `getDetectorsForProject`): AI
+    /// Insights' while it is on, in Node's order - the likeliest code problems first, so the
+    /// per-scan cap drops the softest findings - its metric and data drift only when their daily
+    /// look is due, its feature flag regressions last; then each lane's while that is on and its
+    /// look is due (`is_due`) - the Profiles lane's slow code; the Traces lane's failing, slow and
+    /// untraced operations, the three sharing one look at the project's traces; the Exceptions
+    /// lane's AI Insights' own two and the services whose exceptions carry no stack trace; the Logs
+    /// lane's error, missing and noisy logs, the three sharing one look at the project's logs; and
+    /// the Metrics lane's high-cardinality metrics, histogram buckets that do not fit, and missing
+    /// metrics and request metrics, the four sharing one look at the project's metrics.
     pub fn detectors(
         &self,
         is_due: &dyn Fn(LookSchedule) -> bool,
@@ -177,6 +179,7 @@ impl ScannedProject {
             if is_due(DATA_DRIFT_LOOK) {
                 detectors.push(Box::new(DataDriftDetector));
             }
+            detectors.push(Box::new(FeatureFlagRegressionDetector));
         }
         if self.enable_profile_insights && is_due(PROFILE_LANE_LOOK) {
             detectors.push(Box::new(ProfileHotspotDetector));
@@ -606,11 +609,42 @@ impl InsightScanner {
             now,
             telemetry: self.telemetry.as_deref(),
             cache: self.look_claims.as_deref(),
+            sensitivity_multiplier: LOWEST_BAR,
+            suppressed_fingerprints: &[],
         };
+        let kept = self.cache.as_deref().map(Kept);
         let mut candidates: Vec<InsightCandidate> = Vec::new();
         for detector in project.detectors(&is_due) {
-            match detector.detect(&ctx).await {
-                Ok(found) => candidates.extend(found),
+            let insight_type = detector.insight_type();
+            // How people's verdicts on what the detector filed tuned it (Node's
+            // `getAllDetectorTunings`): as nobody judged it when nothing is kept, or no cache answers.
+            let tuning = match kept {
+                Some(kept) => kept.detector_tuning(project.id, insight_type).await,
+                None => None,
+            };
+            if tuning.as_ref().is_some_and(|tuning| tuning.is_silenced) {
+                tracing::debug!(
+                    project_id = %project.id,
+                    insight_type,
+                    "AI Insights: the detector is silenced by people's verdicts on what it filed"
+                );
+                continue;
+            }
+            let silenced: &[String] = tuning
+                .as_ref()
+                .map_or(&[], |tuning| tuning.silenced_findings.as_slice());
+            let tuned = DetectorContext {
+                sensitivity_multiplier: tuning.as_ref().map_or(LOWEST_BAR, |tuning| tuning.bar),
+                suppressed_fingerprints: silenced,
+                ..ctx
+            };
+            match detector.detect(&tuned).await {
+                // A finding people silenced is not filed again.
+                Ok(found) => candidates.extend(
+                    found
+                        .into_iter()
+                        .filter(|candidate| !silenced.contains(&candidate.fingerprint)),
+                ),
                 Err(error) => tracing::error!(
                     project_id = %project.id,
                     insight_type = detector.insight_type(),
@@ -872,6 +906,7 @@ mod tests {
                 "ProductFunnelDrop",
                 "MetricDrift",
                 "DataDrift",
+                "FeatureFlagRegression",
                 "ExceptionMissingStackTrace"
             ]
         );
@@ -890,7 +925,8 @@ mod tests {
                 "RumWebVitalsRegression",
                 "ProductFunnelDrop",
                 "MetricDrift",
-                "DataDrift"
+                "DataDrift",
+                "FeatureFlagRegression"
             ]
         );
     }
@@ -917,7 +953,8 @@ mod tests {
                 "LlmCostRegression",
                 "RumFrustrationSpike",
                 "RumWebVitalsRegression",
-                "ProductFunnelDrop"
+                "ProductFunnelDrop",
+                "FeatureFlagRegression"
             ]
         );
         // Metric drift at 05:00 UTC, data drift an hour later: two looks, each claimed once.

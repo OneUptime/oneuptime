@@ -90,6 +90,10 @@ const ANSWERED_BY_NO_ROUTE: &[(&str, &str)] = &[
         "only a store without a PostgreSQL pool answers it",
     ),
     (
+        "Production reviews of pull requests are not served by this OneUptime server yet.",
+        "production composes Code's routes with ou_app::production_reviews",
+    ),
+    (
         "Querying a data source is not served by this OneUptime server yet.",
         "production queries with LiveDataSourceExecutor",
     ),
@@ -111,6 +115,10 @@ const ANSWERED_BY_NO_ROUTE: &[(&str, &str)] = &[
     ),
     (
         "Reading how far an erasure has got is not served by this OneUptime server yet.",
+        "only a store without a PostgreSQL pool answers it",
+    ),
+    (
+        "Reading an incident's security cases is not served by this OneUptime server yet.",
         "only a store without a PostgreSQL pool answers it",
     ),
     (
