@@ -35,6 +35,7 @@ use ou_ai::code_fix::github_deliveries::GitHubDeliveries;
 use ou_ai::code_fix::github_run_outcome_sweep::{self, GitHubRunOutcomeSweep};
 use ou_ai::code_fix::pull_request_opener::CodeHosts;
 use ou_ai::code_fix::pull_request_sync::{PullRequestSync, SYNC_PULL_REQUEST_STATES_JOB_NAME};
+use ou_ai::llm_connections::chat_import::{ChatSpanImporter, OtlpChatImporter};
 use ou_ai::llm_connections::read::{LLM_CONNECTION_PULL_DUE_JOB, LLM_CONNECTION_PULL_JOB};
 use ou_ai::{execute_queued_ai_run, ProjectLlm, QueuedRunServices};
 use ou_base_api::{AuthResolver, PgAuthResolver};
@@ -470,7 +471,7 @@ pub async fn start_with_auth(
             .with_project_llm(Arc::clone(&ai_service) as Arc<dyn ProjectLlm>)
             // The Profiles lane reads slow code with the Profiler's own reads, as OneUptime,
             // once an hour for each project, claimed in the cache.
-            .with_telemetry_reads(insight_scan_reads)
+            .with_telemetry_reads(Arc::clone(&insight_scan_reads))
             .with_look_claims(composition.datastores.atomic_cache()),
         }),
     );
@@ -488,13 +489,33 @@ pub async fn start_with_auth(
     for warning in &egress_warnings {
         tracing::warn!(key = %warning.key, "{}", warning.message);
     }
-    // The projects' AI provider accounts are read through the same guard (#14466).
+    // The projects' AI provider accounts are read through the same guard (#14466), and the
+    // company AI tools' conversations kept through the trace ingest: this process's own where
+    // it runs Telemetry, else one of the reads' own, so the project's scrub rules always apply.
+    let chat_importer: Option<Arc<dyn ChatSpanImporter>> = match composition.otlp_service() {
+        Some(otlp) => Some(Arc::new(OtlpChatImporter::shared(otlp))),
+        None => {
+            match crate::ingest::build_chat_import_otlp_service(composition, &runbook_signing_key) {
+                Ok(otlp) => Some(Arc::new(OtlpChatImporter::draining(
+                    otlp,
+                    composition.datastores.clickhouse.clone(),
+                ))),
+                Err(error) => {
+                    tracing::warn!(
+                    "AI connections: company AI tools' conversations cannot be imported here: {error}"
+                );
+                    None
+                }
+            }
+        }
+    };
     let llm_reads: Arc<dyn DomainJobExecutor> = Arc::new(LlmConnectionReadsExecutor {
         pool: pool.clone(),
         service: composition.database.service(),
         clickhouse: composition.datastores.clickhouse.clone(),
         valkey: composition.datastores.cache.clone(),
         transport: ou_ai::llm_connections::guarded_transport(block_private, &env.app_version()),
+        chat_importer,
         telemetry_ingestion_disabled: crate::ingest::telemetry_ingestion_disabled(env),
     });
     executors.register_job(LLM_CONNECTION_PULL_DUE_JOB, Arc::clone(&llm_reads));
@@ -505,7 +526,11 @@ pub async fn start_with_auth(
     executors.register_job(
         VERIFY_FIXES_IN_PRODUCTION_JOB_NAME,
         Arc::new(VerifyFixesInProductionExecutor {
-            verifier: fix_production_verifier(composition, code_hosts.clone()),
+            verifier: fix_production_verifier(
+                composition,
+                code_hosts.clone(),
+                Arc::clone(&insight_scan_reads),
+            ),
         }),
     );
     // A run started from GitHub is answered in its thread, as the OneUptime GitHub App; one
@@ -599,14 +624,25 @@ pub async fn start_with_auth(
     workflow_executor.register_on(&runtime);
     runbook_executor.register_on(&runtime);
     register_queue_consumers(&runtime, &deps);
+    let ai_clickhouse = crate::features::ai_clickhouse_query_client(
+        env,
+        composition.datastores.clickhouse.database(),
+    );
+    // What a run that works out a fix settles it through: the fix, the feed and channels of its
+    // incident or alert, the runbook it starts.
+    let remediation = ou_ai::auto_remediation::RemediationServices::new(
+        pool.clone(),
+        Arc::clone(&deps.service),
+        Arc::clone(&deps.workspace_messaging),
+    )
+    .with_product_name(deps.branding.product_name().await)
+    .with_clickhouse(ai_clickhouse.clone())
+    .with_server_products(server_products.clone());
     register_live_ai_investigation_consumer(
         &runtime,
         QueuedRunServices {
             pool: pool.clone(),
-            clickhouse: crate::features::ai_clickhouse_query_client(
-                env,
-                composition.datastores.clickhouse.database(),
-            ),
+            clickhouse: ai_clickhouse,
             project_llm: ai_service as Arc<dyn ProjectLlm>,
             run_limits: Arc::new(
                 ou_ai::PgAiRunLimitsReader::new(pool.clone()).with_dashboard_url(Some(format!(
@@ -622,6 +658,7 @@ pub async fn start_with_auth(
             // An investigation that blames the code queues its fix pull request through the
             // model service, where the project lets OneUptime AI open it on its own.
             model_service: Some(composition.database.service()),
+            remediation: Some(remediation),
         },
         Some(server_products),
     );
@@ -1287,6 +1324,8 @@ pub struct LlmConnectionReadsExecutor {
     pub valkey: Option<Arc<ou_cache::ValkeyCacheBackend>>,
     /// What providers are asked through: the egress guard.
     pub transport: Arc<dyn ou_ai::llm_connections::ConnectorTransport>,
+    /// Where company AI tools' conversations are kept: the trace ingest.
+    pub chat_importer: Option<Arc<dyn ChatSpanImporter>>,
     /// Whether the installation turned telemetry ingestion off.
     pub telemetry_ingestion_disabled: bool,
 }
@@ -1298,6 +1337,7 @@ impl std::fmt::Debug for LlmConnectionReadsExecutor {
                 "telemetry_ingestion_disabled",
                 &self.telemetry_ingestion_disabled,
             )
+            .field("imports_chats", &self.chat_importer.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -1338,6 +1378,7 @@ impl DomainJobExecutor for LlmConnectionReadsExecutor {
             clickhouse: Some(&self.clickhouse),
             valkey: self.valkey.as_deref(),
             transport: self.transport.as_ref(),
+            chat_importer: self.chat_importer.as_deref(),
             telemetry_ingestion_disabled: self.telemetry_ingestion_disabled,
         };
         let outcome =
@@ -1404,7 +1445,11 @@ fn pull_request_sync(
             composition.datastores.postgres.clone(),
             composition.database.service(),
         )
-        .with_github_app(github_app.clone()),
+        .with_github_app(github_app.clone())
+        .with_code_hosts(Some(CodeHosts::guarded(
+            composition.database.service(),
+            block_private,
+        ))),
     );
     if let Some(github_app) = github_app {
         sync = sync.with_github_app(github_app);
@@ -1413,11 +1458,13 @@ fn pull_request_sync(
 }
 
 /// The production checks of merged AI fixes, comparing commits on GitHub as the OneUptime
-/// GitHub App and on the other hosts through `code_hosts`, keeping a regressed fix's lesson in
-/// the shared cache, and announcing a decided fix where MCP is served.
+/// GitHub App and on the other hosts through `code_hosts`, measuring a profile fix's function
+/// with `profiles` (the Profiler's reads, as OneUptime), keeping a regressed fix's lesson in the
+/// shared cache, and announcing a decided fix where MCP is served.
 fn fix_production_verifier(
     composition: &Composition,
     code_hosts: CodeHosts,
+    profiles: Arc<dyn ou_ai::code_task::telemetry::TelemetryReads>,
 ) -> FixProductionVerifier {
     let mut verifier = FixProductionVerifier::new(
         composition.datastores.postgres.clone(),
@@ -1425,6 +1472,7 @@ fn fix_production_verifier(
         composition.datastores.clickhouse.clone(),
     )
     .with_code_hosts(code_hosts)
+    .with_profiles(profiles)
     .with_lessons(ou_ai::code_fix::lessons::capture::LessonCapture::new(
         ou_ai::code_fix::lessons::store::LessonStore::new(composition.datastores.cache_backend()),
         composition.datastores.postgres.clone(),

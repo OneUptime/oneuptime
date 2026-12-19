@@ -27,6 +27,8 @@
 //!
 //! [`build_admin_router`] gives them to the app's router.
 
+pub mod address_check;
+pub mod address_check_findings;
 pub mod admin_configuration;
 pub mod admin_health;
 pub mod admin_health_routes;
@@ -175,6 +177,12 @@ pub struct AdminState {
     network_check_options: Arc<network_check::NetworkCheckOptions>,
     /// The server's settings the Network check builds its targets from.
     network_settings: Option<Arc<dyn network_targets::NetworkSettingsSource>>,
+    /// What the last address check found, kept for a day: in Valkey once one is
+    /// attached, and in this process.
+    address_check: address_check::AddressCheckStore,
+    /// How the address check opens `HTTP_PROTOCOL://HOST`: `None` until the
+    /// server says, with the proofs only it answers.
+    address_check_options: Option<Arc<address_check::AddressCheckOptions>>,
     app_version: Arc<str>,
     health_settings: HealthSettings,
     encryption: EncryptionSecrets,
@@ -483,6 +491,8 @@ impl AdminState {
             network_check: network_check::NetworkCheckStore::new(None),
             network_check_options: Arc::new(network_check::NetworkCheckOptions::default()),
             network_settings: None,
+            address_check: address_check::AddressCheckStore::new(None),
+            address_check_options: None,
             app_version: Arc::from(ou_config::BUILD_VERSION),
             health_settings: HealthSettings::default(),
             encryption: EncryptionSecrets::new(String::new(), None),
@@ -693,6 +703,7 @@ impl AdminState {
     /// fleet probe-scheduling metrics.
     pub fn with_cache(mut self, cache: Arc<dyn CacheBackend>) -> Self {
         self.network_check = self.network_check.with_cache(Arc::clone(&cache));
+        self.address_check = self.address_check.with_cache(Arc::clone(&cache));
         self.cache = Some(cache);
         self
     }
@@ -880,6 +891,32 @@ impl AdminState {
         self
     }
 
+    /// What the last address check found, kept for a day.
+    pub fn address_check_store(&self) -> &address_check::AddressCheckStore {
+        &self.address_check
+    }
+
+    /// How the address check opens `HTTP_PROTOCOL://HOST`, once the server said.
+    pub fn address_check_options(&self) -> Option<&Arc<address_check::AddressCheckOptions>> {
+        self.address_check_options.as_ref()
+    }
+
+    /// Opens `HTTP_PROTOCOL://HOST` as `options` say: the server's protocol and
+    /// host, with the proofs only this installation answers.
+    pub fn with_address_check_options(
+        mut self,
+        options: address_check::AddressCheckOptions,
+    ) -> Self {
+        self.address_check_options = Some(Arc::new(options));
+        self
+    }
+
+    /// Keeps the last address check under `key`: a test's own.
+    pub fn with_address_check_key(mut self, key: &str) -> Self {
+        self.address_check = self.address_check.with_key(key);
+        self
+    }
+
     /// Returns the attached Valkey/cache backend, if any.
     pub fn cache_backend(&self) -> Option<&Arc<dyn CacheBackend>> {
         self.cache.as_ref()
@@ -945,7 +982,8 @@ impl AdminState {
             .with_device_poll_capacity(self.device_poll_capacity.clone())
             .with_probe_scheduling_key(self.probe_scheduling_cache_key())
             .with_process_registry_keys(self.process_registry_keys.clone())
-            .with_read_replica(self.read_replica.clone());
+            .with_read_replica(self.read_replica.clone())
+            .with_address_check_store(self.address_check.clone());
         if let Some(ref ch) = self.clickhouse {
             eval = eval.with_clickhouse(Arc::clone(ch));
         }

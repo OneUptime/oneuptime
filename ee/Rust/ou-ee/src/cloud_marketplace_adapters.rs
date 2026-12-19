@@ -263,10 +263,18 @@ pub trait MarketplaceAdapter: Send + Sync + fmt::Debug {
 /// would take a buyer's purchase and then be unable to activate or bill it.
 #[derive(Clone, Default)]
 pub struct CloudMarketplaceSettings {
-    aws: Option<(String, String)>,
+    aws: Option<AwsMarketplaceSettings>,
     azure: Option<(String, String, String)>,
     google_cloud: Option<GoogleCloudMarketplaceSettings>,
     vercel: bool,
+}
+
+/// The AWS Marketplace product's settings: the seller account's keys and the product's code.
+#[derive(Clone)]
+struct AwsMarketplaceSettings {
+    access_key_id: String,
+    secret_access_key: String,
+    product_code: String,
 }
 
 /// The Google Cloud Marketplace product's settings.
@@ -304,7 +312,13 @@ impl CloudMarketplaceSettings {
             read("AWS_MARKETPLACE_PRODUCT_CODE"),
             read("AWS_MARKETPLACE_EVENTS_SECRET"),
         ) {
-            (Some(key), Some(secret), Some(_), Some(_)) => Some((key, secret)),
+            (Some(access_key_id), Some(secret_access_key), Some(product_code), Some(_)) => {
+                Some(AwsMarketplaceSettings {
+                    access_key_id,
+                    secret_access_key,
+                    product_code,
+                })
+            }
             _ => None,
         };
         let azure = match (
@@ -366,12 +380,34 @@ pub fn aws_agreement_status(status: &str) -> Option<PurchaseStatus> {
 #[derive(Debug)]
 pub struct AwsMarketplaceAdapter {
     api: AwsSellerApi,
+    product_code: Option<String>,
 }
 
 impl AwsMarketplaceAdapter {
     /// The adapter, with the seller account's client.
     pub fn new(api: AwsSellerApi) -> Self {
-        Self { api }
+        Self {
+            api,
+            product_code: None,
+        }
+    }
+
+    /// The same adapter, for the SaaS product whose code is `product_code`
+    /// (`AWS_MARKETPLACE_PRODUCT_CODE`): an event about another product is left alone.
+    #[must_use]
+    pub fn with_product_code(mut self, product_code: impl Into<String>) -> Self {
+        self.product_code = Some(product_code.into());
+        self
+    }
+
+    /// The seller account's client (`getApi`).
+    pub fn api(&self) -> &AwsSellerApi {
+        &self.api
+    }
+
+    /// The product's code, when this server was given one.
+    pub fn product_code(&self) -> Option<&str> {
+        self.product_code.as_deref()
     }
 }
 
@@ -550,6 +586,11 @@ impl AzureMarketplaceAdapter {
     /// The adapter, with the fulfillment app's client.
     pub fn new(api: AzureSaasApi) -> Self {
         Self { api }
+    }
+
+    /// The fulfillment app's client (`getApi`).
+    pub fn api(&self) -> &AzureSaasApi {
+        &self.api
     }
 }
 
@@ -819,6 +860,16 @@ impl GoogleCloudMarketplaceAdapter {
         }
     }
 
+    /// The linked service account's client (`getApi`).
+    pub fn api(&self) -> &GoogleCloudMarketplaceApi {
+        &self.api
+    }
+
+    /// The product's Service Control service, which names its orders.
+    pub fn service_name(&self) -> &str {
+        &self.service_name
+    }
+
     /// The account's orders of this product, leaving out its other products'
     /// (`listProductEntitlements`).
     async fn product_entitlements(
@@ -833,7 +884,10 @@ impl GoogleCloudMarketplaceAdapter {
 
     /// Approves an entitlement waiting for it (`approveEntitlement`). Google refuses one
     /// that is not waiting any more with a 400: approved meanwhile, it needs nothing.
-    async fn approve_entitlement(&self, entitlement_id: &str) -> Result<(), MarketplaceApiError> {
+    pub(crate) async fn approve_entitlement(
+        &self,
+        entitlement_id: &str,
+    ) -> Result<(), MarketplaceApiError> {
         let Err(err) = self
             .api
             .approve_entitlement(entitlement_id, Utc::now())
@@ -1036,8 +1090,13 @@ impl CloudMarketplaceAdapters {
     pub fn from_settings(settings: &CloudMarketplaceSettings) -> Self {
         let http = marketplace_http_client(MARKETPLACE_HTTP_TIMEOUT);
         Self {
-            aws: settings.aws.as_ref().map(|(key, secret)| {
-                AwsMarketplaceAdapter::new(AwsSellerApi::new(http.clone(), key, secret))
+            aws: settings.aws.as_ref().map(|aws| {
+                AwsMarketplaceAdapter::new(AwsSellerApi::new(
+                    http.clone(),
+                    &aws.access_key_id,
+                    &aws.secret_access_key,
+                ))
+                .with_product_code(&aws.product_code)
             }),
             azure: settings.azure.as_ref().map(|(tenant, client, secret)| {
                 AzureMarketplaceAdapter::new(AzureSaasApi::new(

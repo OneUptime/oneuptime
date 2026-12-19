@@ -14,6 +14,8 @@ axum.workspace = true
 base64.workspace = true
 bytes.workspace = true
 chrono.workspace = true
+# The copy of the Workflow Builder's components the workflow builder reads (`builder::catalog`).
+flate2.workspace = true
 fred.workspace = true
 hex.workspace = true
 hmac.workspace = true
@@ -23,6 +25,8 @@ ou-cache.workspace = true
 ou-config.workspace = true
 ou-crypto.workspace = true
 ou-db-pg.workspace = true
+# The workflow components' texts and calls, counted for OneUptime Health > Delivery.
+ou-delivery-ledger.workspace = true
 ou-http-kit.workspace = true
 ou-jobs.workspace = true
 ou-markdown.workspace = true
@@ -55,7 +59,6 @@ unicode-normalization.workspace = true
 testing = []
 
 [dev-dependencies]
-flate2.workspace = true
 http-body-util.workspace = true
 ou-db-pg = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true

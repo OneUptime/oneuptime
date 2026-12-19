@@ -19,6 +19,11 @@ hex.workspace = true
 # AWS Signature Version 4 of the Cloud AI agent's calls (cloud_ai::aws): no AWS SDK.
 hmac.workspace = true
 http.workspace = true
+# The XCP-ng AI agent's own HTTPS connection to Xen Orchestra (xcp_ng_ai::transport): the
+# certificates of its CA file alone, the name the collector checks, never a proxy.
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
 # What a command OneUptime AI ran printed, its credentials masked before it leaves the agent:
 # Node's output redactors, pure, so the host agent builds for Windows and macOS too.
 ou-command-redaction.workspace = true
@@ -38,14 +43,25 @@ percent-encoding.workspace = true
 rand.workspace = true
 regex-automata.workspace = true
 reqwest.workspace = true
+rustls.workspace = true
+rustls-pki-types.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+# The Database AI agent's PostgreSQL and MySQL/MariaDB connections (database_ai::drivers), as the
+# Data Observability reader beside it makes them.
+sqlx = { workspace = true, features = ["mysql"] }
 thiserror.workspace = true
 tokio.workspace = true
+tokio-rustls.workspace = true
 tracing.workspace = true
 url.workspace = true
 uuid.workspace = true
+# The certificates a Database AI agent's Redis or MongoDB connection trusts when no CA file is
+# given (database_ai::net): Mozilla's, as Node's bundle.
+webpki-roots.workspace = true
+# What a Xen Orchestra certificate names and when it is valid (xcp_ng_ai::transport).
+x509-parser.workspace = true
 
 # Kills a command's whole process group at its timeout, and reads the agent's own uid to check
 # the private job directories' parent (spawn_sandbox).
@@ -53,10 +69,10 @@ uuid.workspace = true
 rustix = { workspace = true, features = ["process"] }
 
 [dev-dependencies]
-http-body-util.workspace = true
-rustls.workspace = true
-rustls-pki-types.workspace = true
+# The test PostgreSQL and Valkey the Database AI agent's diagnostics run against.
+ou-testkit.workspace = true
+# Xen Orchestra's certificates in the XCP-ng transport's tests.
+rcgen.workspace = true
 tempfile.workspace = true
-tokio-rustls.workspace = true
 tower.workspace = true
 tracing-subscriber.workspace = true

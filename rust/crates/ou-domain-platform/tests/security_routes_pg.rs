@@ -1,6 +1,7 @@
 //! The Security product's own routes on the test PostgreSQL and ClickHouse, answered as Node's
-//! answer them: what pasted log lines become, and what the detection rules page says of events no
-//! rule judged or could count.
+//! answer them: what pasted log lines become, what the detection rules page says of events no
+//! rule judged or could count, and what the Protected Entities page lists of what OneUptime
+//! protects by itself.
 
 mod common;
 
@@ -345,5 +346,240 @@ async fn the_rules_page_is_told_of_events_no_rule_judged_or_could_count() -> Tes
         let said = refused.text()?;
         assert!(said.contains("takes a role that can read"), "{said}");
     }
+    Ok(())
+}
+
+/// The network device core-switch of `project`, polled at 192.0.2.250, which its endpoints are
+/// seen on.
+async fn seed_switch(pool: &PgPool, project: Uuid) -> TestResult<Uuid> {
+    let device = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "NetworkDevice" ("_id", "version", "projectId", "name", "slug", "hostname",
+               "isReachable")
+           VALUES ($1, 1, $2, 'core-switch', $3, '192.0.2.250', true)"#,
+    )
+    .bind(device)
+    .bind(project)
+    .bind(format!("core-switch-{}", device.simple()))
+    .execute(pool)
+    .await?;
+    Ok(device)
+}
+
+/// An endpoint `hostname` at `address`, by its MAC address `mac`, seen on `device`.
+async fn seed_endpoint(
+    pool: &PgPool,
+    project: Uuid,
+    device: Uuid,
+    (mac, address, hostname): (&str, &str, &str),
+) -> TestResult {
+    sqlx::query(
+        r#"INSERT INTO "NetworkEndpoint" ("_id", "version", "projectId", "attachedNetworkDeviceId",
+               "macAddress", "ipAddress", "hostname")
+           VALUES ($1, 1, $2, $3, $4, $5, $6)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project)
+    .bind(device)
+    .bind(mac)
+    .bind(address)
+    .bind(hostname)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// A project that trusts 198.51.100.200 as its proxy, with a host web-3 at 203.0.113.7 and
+/// 10.0.0.5, a probe checking from 198.51.100.77, an Address Name "Office" for 192.0.2.0/25, a
+/// network device core-switch at 192.0.2.250 and a network endpoint printer-1 at 192.0.2.44.
+async fn seed_protected_project(pool: &PgPool) -> TestResult<String> {
+    let project = seed_project(pool, "198.51.100.200", false).await?;
+    let project_id = Uuid::parse_str(&project)?;
+    sqlx::query(
+        r#"INSERT INTO "Host" ("_id", "version", "projectId", "name", "slug", "hostIdentifier",
+               "hostIpAddresses")
+           VALUES ($1, 1, $2, 'web-3', 'web-3', 'host-web-3', '203.0.113.7, 10.0.0.5')"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Probe" ("_id", "version", "projectId", "key", "name", "slug",
+               "probeVersion", "egressIpAddress")
+           VALUES ($1, 1, $2, 'probe-key', 'Edge probe', 'edge-probe', '1.0.0', '198.51.100.77')"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "NetworkAddressName" ("_id", "version", "projectId", "name", "address")
+           VALUES ($1, 1, $2, 'Office', '192.0.2.0/25')"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .execute(pool)
+    .await?;
+    let switch = seed_switch(pool, project_id).await?;
+    seed_endpoint(
+        pool,
+        project_id,
+        switch,
+        ("02:00:00:00:00:2c", "192.0.2.44", "printer-1"),
+    )
+    .await?;
+    Ok(project)
+}
+
+/// The group of `source` in what the route answered.
+fn group_of<'a>(body: &'a Value, source: &str) -> TestResult<&'a Value> {
+    body["groups"]
+        .as_array()
+        .and_then(|groups| groups.iter().find(|group| group["source"] == source))
+        .ok_or_else(|| format!("no {source} group in {body}").into())
+}
+
+#[tokio::test]
+async fn the_protected_entities_page_lists_what_oneuptime_protects_as_the_reader_may_read_it(
+) -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = seed_protected_project(&pool).await?;
+    let state = pg_state(&pool);
+    let path = "/api/security-protected-entity/automatic";
+
+    // A Project Admin is told every source, in Node's order, with the record that holds each
+    // address.
+    let admin = ask(&state, (&project, "ProjectAdmin"), path, json!({})).await?;
+    assert_eq!(admin.status, StatusCode::OK, "{}", admin.text()?);
+    let body: Value = admin.json()?;
+    let sources: Vec<&str> = body["groups"]
+        .as_array()
+        .ok_or("groups")?
+        .iter()
+        .filter_map(|group| group["source"].as_str())
+        .collect();
+    assert_eq!(
+        sources,
+        [
+            "LocalRange",
+            "OneUptimeCloud",
+            "Probe",
+            "GlobalProbe",
+            "AddressName",
+            "Host",
+            "KubernetesNode",
+            "CloudResource",
+            "NetworkDevice",
+            "NetworkEndpoint",
+            "Edge",
+            "GoogleFrontEnd",
+            "TrustedProxy",
+        ]
+    );
+    let host = group_of(&body, "Host")?;
+    assert_eq!(host["isRead"], true);
+    assert_eq!(host["hasMore"], false);
+    assert_eq!(
+        host["protections"],
+        json!([
+            { "protectedValue": "203.0.113.7", "name": "web-3" },
+            { "protectedValue": "10.0.0.5", "name": "web-3" },
+        ])
+    );
+    assert_eq!(
+        group_of(&body, "Probe")?["protections"],
+        json!([{ "protectedValue": "198.51.100.77", "name": "Edge probe" }])
+    );
+    assert_eq!(
+        group_of(&body, "AddressName")?["protections"],
+        json!([{ "protectedValue": "192.0.2.0/25", "name": "Office" }])
+    );
+    assert_eq!(
+        group_of(&body, "NetworkDevice")?["protections"],
+        json!([{ "protectedValue": "192.0.2.250", "name": "core-switch" }])
+    );
+    assert_eq!(
+        group_of(&body, "NetworkEndpoint")?["protections"],
+        json!([{ "protectedValue": "192.0.2.44", "name": "printer-1" }])
+    );
+    assert_eq!(
+        group_of(&body, "TrustedProxy")?["protections"],
+        json!([{ "protectedValue": "198.51.100.200" }])
+    );
+    let local = group_of(&body, "LocalRange")?;
+    assert_eq!(local["protections"].as_array().map(Vec::len), Some(16));
+    assert_eq!(
+        local["protections"][0],
+        json!({ "protectedValue": "0.0.0.0/8" })
+    );
+    // No Google Cloud load balancer of the project: Google's front ends are named by no record.
+    let google = group_of(&body, "GoogleFrontEnd")?;
+    assert_eq!(google["protections"].as_array().map(Vec::len), Some(11));
+    assert_eq!(google["protections"][0].get("name"), None);
+    // Nothing connected in front of the app, no cloud resources: read, and empty.
+    for empty in ["Edge", "CloudResource", "KubernetesNode", "OneUptimeCloud"] {
+        let group = group_of(&body, empty)?;
+        assert_eq!(group["isRead"], true, "{empty}");
+        assert_eq!(group["protections"], json!([]), "{empty}");
+    }
+
+    // A Security Member reads Protected Entities, but not the project's hosts: the hosts are
+    // listed as not read, never by their records; what no record holds is listed all the same.
+    let member = ask(&state, (&project, "SecurityMember"), path, json!({})).await?;
+    assert_eq!(member.status, StatusCode::OK, "{}", member.text()?);
+    let body: Value = member.json()?;
+    let host = group_of(&body, "Host")?;
+    assert_eq!(host["isRead"], false);
+    assert_eq!(host["protections"], json!([]));
+    assert_eq!(host["hasMore"], false);
+    assert_eq!(group_of(&body, "LocalRange")?["isRead"], true);
+    assert_eq!(
+        group_of(&body, "TrustedProxy")?["protections"],
+        json!([{ "protectedValue": "198.51.100.200" }])
+    );
+    assert!(!body.to_string().contains("web-3"), "{body}");
+
+    // One who may not read Protected Entities is refused in Node's words.
+    let refused = ask(&state, (&project, "StatusPageAdmin"), path, json!({})).await?;
+    assert_eq!(
+        refused.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        refused.text()?
+    );
+    assert_eq!(
+        refused.json()?["error"],
+        "Reading what OneUptime protects takes a role that can read Protected Entities."
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_protected_entities_page_lists_fifty_addresses_of_a_source_and_says_there_are_more(
+) -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = seed_project(&pool, "", false).await?;
+    let project_id = Uuid::parse_str(&project)?;
+    let switch = seed_switch(&pool, project_id).await?;
+    for last in 1..=51 {
+        let mac = format!("02:00:00:00:01:{last:02x}");
+        let (address, hostname) = (format!("192.0.2.{last}"), format!("camera-{last}"));
+        seed_endpoint(&pool, project_id, switch, (&mac, &address, &hostname)).await?;
+    }
+    let state = pg_state(&pool);
+    let answered = ask(
+        &state,
+        (&project, "ProjectAdmin"),
+        "/api/security-protected-entity/automatic",
+        json!({}),
+    )
+    .await?;
+    assert_eq!(answered.status, StatusCode::OK, "{}", answered.text()?);
+    let body: Value = answered.json()?;
+    let endpoints = group_of(&body, "NetworkEndpoint")?;
+    assert_eq!(endpoints["protections"].as_array().map(Vec::len), Some(50));
+    assert_eq!(endpoints["hasMore"], true);
+    assert_eq!(group_of(&body, "Host")?["hasMore"], false);
     Ok(())
 }

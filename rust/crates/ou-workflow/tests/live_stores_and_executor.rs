@@ -925,3 +925,104 @@ async fn huntress_webhook_records_state_in_pg_handles_blocked_project_403_and_re
 
     Ok(())
 }
+
+/// A workflow's texts and calls are counted for OneUptime Health > Delivery as every SMS and
+/// call the server sends (#15398): on the server's account, for the workflow's project - sent,
+/// failed with Twilio's code, or failed with nothing to send through. Keys of this test's own
+/// in the Valkey every test shares, taken out after; nextest runs it in a process of its own.
+#[tokio::test]
+async fn a_workflow_s_texts_and_calls_are_counted_for_delivery() -> TestResult {
+    use ou_cache::{CacheBackend as _, ValkeyCacheBackend};
+    use ou_delivery_ledger::{
+        DeliveryChannel, DeliveryConfig, DeliveryLedger, LedgerRead, HOUR_MS,
+    };
+
+    let Some(url) = ou_testkit::service_url("OU_TEST_VALKEY_URL")? else {
+        return Ok(());
+    };
+    let valkey = Arc::new(ValkeyCacheBackend::connect(&url).await?);
+    let prefix = format!("ou-workflow-test:{}:", Uuid::new_v4());
+    let ledger = DeliveryLedger::new(Arc::clone(&valkey)).with_prefix(&prefix);
+    ou_delivery_ledger::install(ledger.clone());
+
+    let (twilio_base, _) = start_capture_server(r#"{"sid":"SM12345"}"#).await?;
+    // A Twilio that refuses every message to the number.
+    let refusing = Router::new().fallback(|| async {
+        (
+            StatusCode::BAD_REQUEST,
+            [(header::CONTENT_TYPE, "application/json")],
+            r#"{"code":21610,"message":"Attempt to send to unsubscribed recipient"}"#,
+        )
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let refusing_base = format!("http://{}", listener.local_addr()?);
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, refusing).await;
+    });
+    let twilio_of = |base: String| {
+        LiveIntegrationBackend::new().with_twilio_client(Arc::new(TwilioClient::new(
+            "AC123",
+            "tok",
+            "+15550001111",
+            Some(base),
+        )))
+    };
+    let project_id = Uuid::new_v4().to_string();
+    let sms = json_map(json!({ "to": "+15559990000", "message": "DB CPU high" }));
+    let call = json_map(json!({ "to": "+15559990000", "message": "Checkout incident" }));
+
+    let sent = twilio_of(twilio_base.clone())
+        .execute_integration("send-sms", &project_id, &sms)
+        .await?;
+    assert_eq!(sent["sid"], "SM12345");
+    twilio_of(twilio_base)
+        .execute_integration("make-call", &project_id, &call)
+        .await?;
+    assert!(twilio_of(refusing_base)
+        .execute_integration("send-sms", &project_id, &sms)
+        .await
+        .is_err());
+    assert!(LiveIntegrationBackend::new()
+        .execute_integration("make-call", &project_id, &call)
+        .await
+        .is_err());
+
+    // Once the four are in, a moment in which another would have come: none is waited for.
+    for _ in 0..50 {
+        let read = ledger.read(Utc::now()).await?;
+        if read.hours.iter().map(|count| count.count).sum::<u64>() >= 4 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let read: LedgerRead = ledger.read(Utc::now()).await?;
+    let hour = Utc::now().timestamp_millis().div_euclid(HOUR_MS) * HOUR_MS;
+    for hour in [hour - HOUR_MS, hour] {
+        valkey.delete(&ledger.minutes_key(hour)).await?;
+        valkey.delete(&ledger.hours_key(hour)).await?;
+    }
+    for channel in [DeliveryChannel::Sms, DeliveryChannel::Call] {
+        for config in DeliveryConfig::ALL {
+            valkey
+                .delete(&ledger.failed_projects_key(channel, config))
+                .await?;
+        }
+    }
+    let mut counted: Vec<(String, u64)> = read
+        .hours
+        .iter()
+        .map(|count| (count.key.to_field(), count.count))
+        .collect();
+    counted.sort();
+    assert_eq!(
+        counted,
+        vec![
+            ("call|server|0|failed|".to_string(), 1),
+            ("call|server|0|sent|".to_string(), 1),
+            ("sms|server|0|failed|twilio:21610".to_string(), 1),
+            ("sms|server|0|sent|".to_string(), 1),
+        ]
+    );
+    Ok(())
+}

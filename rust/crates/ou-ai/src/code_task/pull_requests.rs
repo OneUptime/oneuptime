@@ -4,8 +4,8 @@
 //!
 //! And `POST /ai-agent-task-pull-request/revert-pull-request`, which reverts a merged fix
 //! production showed made things worse ([`super::revert`]), and `/retry-regressed-fix`, which
-//! fixes it again: this server does not start that second-round fix yet, so past Node's checks
-//! it says so (#14464).
+//! fixes it again in a second round told what the first changed and what production showed
+//! ([`super::round_two`]).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -25,14 +25,10 @@ use super::filter::{carried_records_sql, readable_runs_sql};
 use super::present::PRODUCTION_CHECKS;
 use super::reads::fetch;
 use super::revert::create_revert_pull_request;
+use super::round_two::trigger_manual_round_two_fix;
 use super::{
     answer, body_of, caller, is_uuid, next_err, CodeTaskApiState, AUTHENTICATION_REQUIRED_MESSAGE,
 };
-
-/// What fixing again a merged fix production showed did not work is answered with while this
-/// server does not start that second-round fix (#14464).
-pub const FIX_FOLLOW_UPS_NOT_SERVED_MESSAGE: &str =
-    "Retrying a fix that did not work in production is not served by this OneUptime server yet.";
 
 /// `CommonAPI.assertAuthenticatedUser`'s refusal of a caller who is not a person.
 const NOT_A_USER_MESSAGE: &str = "A logged-in user session is required.";
@@ -118,8 +114,8 @@ pub(crate) async fn revert_pull_request(
 }
 
 /// `POST /ai-agent-task-pull-request/retry-regressed-fix` (`FixRegressionFollowUp
-/// .triggerManualRound2Fix`): past Node's checks - a person, while Code is on, in a project,
-/// naming a pull request - refused, since this server does not start a second-round fix yet.
+/// .triggerManualRound2Fix`): the second round of a merged fix that regressed, started or found
+/// started - `{ runId, alreadyExisted }`.
 pub(crate) async fn retry_regressed_fix(
     State(state): State<Arc<CodeTaskApiState>>,
     headers: HeaderMap,
@@ -137,11 +133,20 @@ pub(crate) async fn retry_regressed_fix(
     {
         return next_err(&error, &props);
     }
-    let refusal = match follow_up_of(&props, &body) {
-        Ok(_) => DbError::BadData(FIX_FOLLOW_UPS_NOT_SERVED_MESSAGE.to_string()),
-        Err(refusal) => refusal,
-    };
-    answer(Err::<Value, DbError>(refusal), &props)
+    let result = async {
+        let asked = follow_up_of(&props, &body)?;
+        let started = trigger_manual_round_two_fix(
+            &state,
+            &props,
+            asked.project_id,
+            asked.user_id,
+            asked.pull_request_id,
+        )
+        .await?;
+        Ok(started.to_json())
+    }
+    .await;
+    answer(result, &props)
 }
 
 /// The production statuses a check decides (`DECIDED_STATUSES`), in the order counted.
