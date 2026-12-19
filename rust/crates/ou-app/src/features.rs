@@ -76,6 +76,7 @@ use ou_domain_core::cloud_tags::routes::{routes as cloud_tag_routes, CoverageRou
 use ou_domain_incidents::twilio::TwilioStatusCallbackSignatures;
 use ou_domain_platform::security_playbook_decision::PlatformPlaybookApprovalPresses;
 use ou_frontend_host::api_reference::ApiReferenceEngine;
+use ou_frontend_host::docs::feedback_store::PgDocsFeedbackStore;
 use ou_frontend_host::docs::{load_docs_locales, DocsContentStore, DocsEngine, DocsNavGroup};
 use ou_frontend_host::pg_resolver::{PgFrontendResolver, PgFrontendSettings};
 use ou_frontend_host::spa::InstallScriptHost;
@@ -3185,7 +3186,13 @@ fn docs(context: &Context<'_>, builder: &mut Builder) {
         Default::default(),
         load_docs_locales(&docs.join("Locales")),
     )
-    .with_tailwind_directory(&docs.join("build").join("tailwind"));
+    .with_tailwind_directory(&docs.join("build").join("tailwind"))
+    // "Was this page helpful?" kept for this server's admins while a master admin keeps them
+    // (`DocsFeedbackStore.useKeeper(ProductFeedbackService)`).
+    .with_feedback_store(PgDocsFeedbackStore::new(
+        context.datastores.postgres.clone(),
+        app_version(context.env),
+    ));
     engine.google_tag_manager = google_tag_manager(context.env);
     builder.mount(
         Some(FeatureSet::Docs),
