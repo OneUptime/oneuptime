@@ -2607,6 +2607,7 @@ fn approval_inbox_parts(context: &Context<'_>) -> crate::approval_inbox::Approva
             context.database,
             context.config,
             context.env,
+            context.edition,
         ),
         products,
     }
