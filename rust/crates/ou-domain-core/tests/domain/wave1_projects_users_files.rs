@@ -594,7 +594,7 @@ async fn wave1_users_channels_2fa_files_global_config_and_domains() -> TestResul
         (
             Method::POST,
             "/api/custom-notification-channel/test".to_string(),
-            Some(json!({ "channelId": CH_CUSTOM })),
+            Some(json!({ "customNotificationChannelId": CH_CUSTOM, "projectId": PROJ_ID })),
         ),
         (
             Method::POST,

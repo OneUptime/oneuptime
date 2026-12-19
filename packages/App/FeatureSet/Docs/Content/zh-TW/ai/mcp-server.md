@@ -373,8 +373,8 @@ curl https://oneuptime.com/mcp/tools
 
 This server does not offer the following tools of OneUptime's MCP server yet. They are not listed, and a client that calls one by name is told that nothing was done. They are tracked in [issue 14784](https://github.com/OneUptime/oneuptime/issues/14784).
 
-- **Data Observability**: `get_data_table_freshness`, `get_data_table_lineage`
-- **Setting things up**: `set_up_website_monitoring`, `set_up_monitor`, `set_up_service_monitor`, `set_up_slo`, `apply_setup_health_fix`, `set_up_paging`, `add_to_on_call_policy`, `invite_people`, `publish_status_page`, `set_how_to_reach_me`, `add_monitors_to_status_page`, `who_is_told`
+- **Data Observability**: `get_data_table_lineage`
+- **Setting things up**: `apply_setup_health_fix`, `set_up_paging`, `add_to_on_call_policy`, `invite_people`, `set_how_to_reach_me`, `add_monitors_to_status_page`, `who_is_told`
 - **Data Security**: `query_data_security_proposals`, `draft_data_security_rule`, `scrub_data_security_finding`, `judge_data_security_finding`, `change_data_security_issue`, `set_data_store_owners`, `save_data_security_rule`, `respond_on_data_store`, `fix_data_security_issue_with_ai`, `decide_data_security_proposal`
 - **AI and automation**: `watch_pull_request_in_production`, `get_pull_request_production_verdict`
 - **Investigating**: `find_code_for_exception`, `search_code`, `read_code_file`

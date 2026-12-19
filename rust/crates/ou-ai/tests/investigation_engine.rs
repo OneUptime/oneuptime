@@ -272,6 +272,7 @@ impl Fixture {
             run_limits: Arc::new(PgAiRunLimitsReader::new(self.pool.clone())),
             external_mcp: None,
             model_service: None,
+            remediation: None,
         };
         execute_queued_ai_run(&services, Some(self.run), None, Some(self.project))
             .await
@@ -564,6 +565,7 @@ impl Fixture {
             run_limits: Arc::new(PgAiRunLimitsReader::new(self.pool.clone())),
             external_mcp: None,
             model_service: Some(model_service),
+            remediation: None,
         };
         execute_queued_ai_run(&services, Some(self.run), None, Some(self.project))
             .await

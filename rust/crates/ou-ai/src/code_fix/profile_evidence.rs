@@ -74,6 +74,13 @@ impl ProfileCategory {
         }
     }
 
+    /// The kind its wire value names, or none (`isProfileCategory`).
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|category| category.as_str() == value)
+    }
+
     /// What it measures, in words (`getProfileCategoryNoun`).
     pub const fn noun(self) -> &'static str {
         match self {
@@ -548,6 +555,23 @@ impl Focus {
             is_cut: row.get("truncated").and_then(Value::as_bool) == Some(true),
         }
     }
+}
+
+/// A function's own-code share of a window, as a production check measures it
+/// (`ProfileFixWatch.measureFunction`): 0 when it took no time there, with the window's samples
+/// and the function's own.
+pub(crate) fn focus_share(answer: &Value) -> (f64, f64, f64) {
+    let focus = Focus::of(answer);
+    let own = if focus.total_value > 0.0 {
+        focus.own_value
+    } else {
+        0.0
+    };
+    (
+        share_of(own, focus.window_total),
+        focus.window_samples,
+        focus.sample_count,
+    )
 }
 
 /// The same function's figures in the window it is compared with.

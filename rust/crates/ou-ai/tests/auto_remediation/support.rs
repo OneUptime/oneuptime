@@ -225,8 +225,7 @@ impl World {
 
     /// A fix OneUptime AI was to pick under `rule_id` for the open incident or alert of
     /// `entity`: the Planning fix and the RemediationPlan run that picks it, as Node's
-    /// `startAiPlanning` made them. This server makes none yet (#14876); the ones Node made are
-    /// still swept after an upgrade.
+    /// `startAiPlanning` made them before the run named its fix.
     pub async fn planning_fix(&self, entity: &str, rule_id: Uuid) -> TestResult<Uuid> {
         let (incident_id, alert_id) = if entity == "Incident" {
             (Some(self.incident_id), None)
