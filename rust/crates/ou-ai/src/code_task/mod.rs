@@ -46,6 +46,7 @@ pub mod readiness;
 pub(crate) mod reads;
 pub(crate) mod revert;
 mod round_two;
+pub use pull_requests::EXTERNAL_PULL_REQUEST_WATCH_NOT_SERVED_MESSAGE;
 pub use round_two::AutomaticRoundTwo;
 mod routes;
 pub(crate) mod runner;
@@ -496,6 +497,14 @@ pub fn build_code_task_router(state: Arc<CodeTaskApiState>) -> Router {
         .route(
             "/ai-agent-task-pull-request/retry-regressed-fix",
             post(pull_requests::retry_regressed_fix),
+        )
+        .route(
+            "/ai-agent-task-pull-request/watch-pull-request",
+            post(pull_requests::external_pull_request_watch),
+        )
+        .route(
+            "/ai-agent-task-pull-request/get-production-verdict",
+            post(pull_requests::external_pull_request_watch),
         )
         .route("/telemetry-ai/readiness", post(telemetry_ai::readiness))
         .route("/telemetry-ai/logs", post(telemetry_ai::logs))

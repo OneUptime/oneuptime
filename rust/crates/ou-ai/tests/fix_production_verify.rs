@@ -3218,6 +3218,16 @@ impl Harness {
 
     /// A saved funnel of RUM app `app_id` from the cart to the checkout, within an hour.
     async fn saved_funnel(&self, app_id: Uuid) -> Result<Uuid, Box<dyn std::error::Error>> {
+        sqlx::query(
+            r#"INSERT INTO "RumApplication" ("_id", "version", "projectId", "name", "slug",
+                   "appIdentifier", "isArchived")
+               VALUES ($1, 1, $2, 'storefront-web', $3, 'storefront-web', false)"#,
+        )
+        .bind(app_id)
+        .bind(self.project_id)
+        .bind(format!("storefront-web-{app_id}"))
+        .execute(&self.pool)
+        .await?;
         let id = Uuid::new_v4();
         sqlx::query(
             r#"INSERT INTO "RumProductAnalyticsSavedView" ("_id", "version", "projectId",

@@ -78,6 +78,56 @@ fn follow_up_of(props: &InteractionProps, body: &Map<String, Value>) -> Result<F
     })
 }
 
+/// What the two routes of an outside pull request's production watch answer past Node's checks
+/// (`ExternalPullRequestWatch`, #14464): this server does not follow one yet.
+pub const EXTERNAL_PULL_REQUEST_WATCH_NOT_SERVED_MESSAGE: &str = "Following an outside pull request through its deploy to a production verdict is not served by this OneUptime server yet.";
+
+/// What a body that is not a JSON object is refused with (`readBodyObject`).
+const BODY_NOT_AN_OBJECT_MESSAGE: &str = "Request body must be a JSON object.";
+
+/// `POST /ai-agent-task-pull-request/watch-pull-request` and `/get-production-verdict`
+/// (`ExternalPullRequestWatch.watchPullRequest` and `.getPullRequestVerdict`): a pull request
+/// that OneUptime AI did not open - a person's, or an outside agent's - registered to be followed
+/// through its merge and deploy to a production verdict, and that verdict read. This server does
+/// not follow one yet: past Node's checks - a caller of a project, Code on, a JSON object asked -
+/// it says so.
+pub(crate) async fn external_pull_request_watch(
+    State(state): State<Arc<CodeTaskApiState>>,
+    headers: HeaderMap,
+    raw: Bytes,
+) -> Response {
+    let body = body_of(&raw);
+    let props = match caller(&state, headers, HashMap::new(), &body).await {
+        Ok(props) => props,
+        Err(refusal) => return refusal,
+    };
+    if let Err(error) = state
+        .server_products
+        .assert_product_is_on(ProductKey::Code)
+        .await
+    {
+        return next_err(&error, &props);
+    }
+    let result: Result<Value, DbError> = async {
+        props
+            .normalized_tenant_id()
+            .filter(|tenant| !tenant.is_empty())
+            .ok_or_else(|| DbError::BadData(TENANT_REQUIRED_MESSAGE.to_string()))?;
+        // An empty body or `null` is no question; anything but an object is refused.
+        let asked: Option<Value> = serde_json::from_slice(&raw).ok();
+        if !raw.iter().all(u8::is_ascii_whitespace)
+            && !matches!(asked, Some(Value::Object(_) | Value::Null))
+        {
+            return Err(DbError::BadData(BODY_NOT_AN_OBJECT_MESSAGE.to_string()));
+        }
+        Err(DbError::BadData(
+            EXTERNAL_PULL_REQUEST_WATCH_NOT_SERVED_MESSAGE.to_string(),
+        ))
+    }
+    .await;
+    answer(result, &props)
+}
+
 /// `POST /ai-agent-task-pull-request/revert-pull-request` (`GitRevertPullRequest
 /// .createRevertPullRequest`): the revert of a merged fix that regressed, made or found made.
 pub(crate) async fn revert_pull_request(

@@ -36,7 +36,7 @@ use ou_ai::code_task::{
     CODE_TASK_TRY_AGAIN_EXCEPTION_RESOLVED_MESSAGE, CODE_TASK_TRY_AGAIN_FIX_ON_ITS_WAY_MESSAGE,
     CODE_TASK_TRY_AGAIN_INVESTIGATION_MOVED_MESSAGE, CODE_TASK_TRY_AGAIN_MAY_HAVE_WRITTEN_MESSAGE,
     CODE_TASK_TRY_AGAIN_NOT_IN_CODE_MESSAGE, CODE_TASK_TRY_AGAIN_ONLY_FAILED_MESSAGE,
-    CODE_TASK_TRY_AGAIN_TOO_MANY_MESSAGE,
+    CODE_TASK_TRY_AGAIN_TOO_MANY_MESSAGE, EXTERNAL_PULL_REQUEST_WATCH_NOT_SERVED_MESSAGE,
 };
 use ou_ai::daily_usage::AiDailyUsageCounter;
 use ou_ai::production_review::ask::PRODUCTION_REVIEWS_NOT_SERVED_MESSAGE;
@@ -3313,5 +3313,39 @@ async fn a_regressed_fix_gets_one_second_round_on_its_own_where_its_project_opte
         .await;
     assert!(!again.enqueued, "{again:?}");
     assert_eq!(again.outcome.as_str(), "round2-max-attempts-reached");
+    Ok(())
+}
+
+/// Following an outside pull request through its deploy to a production verdict is not served
+/// here yet: past Node's checks - a caller of a project, a JSON object asked - both routes say so,
+/// and a body that is no object is refused as Node refused it (#14464).
+#[tokio::test]
+async fn an_outside_pull_request_is_not_followed_here_yet_and_both_routes_say_so() -> TestResult {
+    let h = ou_testkit::or_skip!(harness().await?);
+    for path in [
+        "/ai-agent-task-pull-request/watch-pull-request",
+        "/ai-agent-task-pull-request/get-production-verdict",
+    ] {
+        let (status, body) = h
+            .post(
+                path,
+                &h.owner,
+                json!({ "pullRequestUrl": "https://github.com/acme/web/pull/7" }),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {body}");
+        assert_eq!(
+            body["message"],
+            json!(EXTERNAL_PULL_REQUEST_WATCH_NOT_SERVED_MESSAGE),
+            "{path}"
+        );
+        let (status, body) = h.post(path, &h.owner, json!([1, 2])).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {body}");
+        assert_eq!(
+            body["message"],
+            json!("Request body must be a JSON object."),
+            "{path}"
+        );
+    }
     Ok(())
 }
