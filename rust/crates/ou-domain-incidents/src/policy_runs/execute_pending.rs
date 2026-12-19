@@ -22,6 +22,10 @@ use crate::escalation::direct_page::{
 use crate::escalation::{
     EscalationEngine, OnCallDutyPolicyStatus, RUN_WENT_THROUGH_EVERY_RULE_MESSAGE,
 };
+use crate::paging_feed::run_text::{
+    run_ended_while_waiting_message, run_record_handled_message, run_record_resolved_message,
+};
+use crate::paging_feed::RunFeedNews;
 use crate::policy_runs::ai_holds::{classify_ended_ai_hold, AI_HOLD_HOLDING, AI_HOLD_TIME_RAN_OUT};
 use crate::policy_runs::in_flight::{
     forget_level_in_flight, forget_started_feed, keep_level_in_flight, level_in_flight,
@@ -485,6 +489,9 @@ async fn process_pending_run(
                     }
                 }
                 forget_level_in_flight(deps.cache, &run_id_str).await;
+                deps.oncall_store
+                    .tell_run_feed(&run_id_str, RunFeedNews::StatusWritten)
+                    .await;
                 let _ = refresh_on_call_policy_run_message_now(
                     deps.pool,
                     run.id,
@@ -531,14 +538,14 @@ async fn process_pending_run(
                     }
                 }
                 Ok(RecordLifecycleState::Resolved) => {
-                    // Canonical `OnCallPolicyRunLine` sentences (`#14414` Finding 4j).
-                    let msg = if ended_only_by_answer {
-                        format!("Execution completed because {} is resolved.", kind.noun())
+                    // Canonical `OnCallPolicyRunLine` sentences (`#14414` Finding 4j); a run
+                    // that waited never paged (`getOnCallPolicyRunEndedWhileWaitingMessage`).
+                    let msg = if run.status == "Waiting" {
+                        run_ended_while_waiting_message(kind.noun())
+                    } else if ended_only_by_answer {
+                        run_record_resolved_message(kind.noun())
                     } else {
-                        format!(
-                            "Execution completed because {} is acknowledged or resolved.",
-                            kind.noun()
-                        )
+                        run_record_handled_message(kind.noun())
                     };
                     let ai_update = if run.status == "Waiting" && is_ai_held {
                         AiHoldOutcomeUpdate::Set(
@@ -553,10 +560,11 @@ async fn process_pending_run(
                     }
                 }
                 Ok(RecordLifecycleState::Acknowledged) if !ended_only_by_answer => {
-                    let msg = format!(
-                        "Execution completed because {} is acknowledged or resolved.",
-                        kind.noun()
-                    );
+                    let msg = if run.status == "Waiting" {
+                        run_ended_while_waiting_message(kind.noun())
+                    } else {
+                        run_record_handled_message(kind.noun())
+                    };
                     let ai_update = if run.status == "Waiting" && is_ai_held {
                         AiHoldOutcomeUpdate::Set(
                             classify_ended_ai_hold(deps.pool, run.project_id, kind, record_id)
@@ -671,7 +679,12 @@ async fn process_pending_run(
         } else {
             // Atomically claim Scheduled -> Executing, then advance first level immediately.
             match promote_scheduled_to_executing(deps.pool, run.id).await {
-                Ok(true) => engine.advance_execution(&run_id_str, None, true).await,
+                Ok(true) => {
+                    deps.oncall_store
+                        .tell_run_feed(&run_id_str, RunFeedNews::ScheduledRunStarted)
+                        .await;
+                    engine.advance_execution(&run_id_str, None, true).await
+                }
                 Ok(false) => {
                     forget_level_in_flight(deps.cache, &run_id_str).await;
                     summary.skipped += 1;
@@ -756,6 +769,9 @@ async fn finish_handled_run(
         Ok(true) => {
             forget_level_in_flight(deps.cache, &run_id_str).await;
             forget_started_feed(deps.cache, &run_id_str).await;
+            deps.oncall_store
+                .tell_run_feed(&run_id_str, RunFeedNews::StatusWritten)
+                .await;
             let _ =
                 refresh_on_call_policy_run_message_now(deps.pool, run.id, deps.run_message_config)
                     .await;
@@ -895,7 +911,7 @@ async fn record_advance_outcome(
                         .chars()
                         .take(500)
                         .collect();
-                if let Err(err) = sqlx::query(
+                match sqlx::query(
                     r#"UPDATE "OnCallDutyPolicyExecutionLog"
                        SET "status" = 'Error',
                            "statusMessage" = $2,
@@ -911,11 +927,19 @@ async fn record_advance_outcome(
                 .execute(deps.pool)
                 .await
                 {
-                    tracing::error!(
-                        run_id = %run_id,
-                        error = %err,
-                        "Failed marking exhausted OnCallDutyPolicyExecutionLog as Error"
-                    );
+                    Ok(done) if done.rows_affected() > 0 => {
+                        deps.oncall_store
+                            .tell_run_feed(&run_id_str, RunFeedNews::StatusWritten)
+                            .await;
+                    }
+                    Ok(_) => {}
+                    Err(err) => {
+                        tracing::error!(
+                            run_id = %run_id,
+                            error = %err,
+                            "Failed marking exhausted OnCallDutyPolicyExecutionLog as Error"
+                        );
+                    }
                 }
                 forget_level_in_flight(deps.cache, &run_id_str).await;
                 let _ = deps.cache.delete(&fk).await;

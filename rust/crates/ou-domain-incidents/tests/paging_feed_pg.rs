@@ -541,7 +541,8 @@ async fn a_page_tells_the_incident_whom_it_is_paging_by_what_and_who_answered() 
     );
     assert_eq!(w.channels_of_line(&run, ADA).await?, Some(json!(["Email"])));
 
-    // Ada acknowledges the page through the page route: one more entry, in her name.
+    // Ada acknowledges the page through the page route: the run stops, and says so once
+    // (#15908, `addRunStatusToFeed`), and one more entry is in her name.
     let (status, body) = w
         .post_as_ada(
             &format!("/on-call-page/acknowledge/incident/{INC_1}"),
@@ -551,9 +552,19 @@ async fn a_page_tells_the_incident_whom_it_is_paging_by_what_and_who_answered() 
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body, json!({ "acknowledged": 1 }));
     let feed = w.feed().await?;
-    assert_eq!(feed.len(), 2, "{feed:?}");
+    assert_eq!(feed.len(), 3, "{feed:?}");
     assert_eq!(
         feed[1],
+        (
+            format!(
+                "On-call policy **{}** stopped paging.\n\nAcknowledged by Ada Lovelace.",
+                policy_link()
+            ),
+            GREEN.to_string()
+        )
+    );
+    assert_eq!(
+        feed[2],
         (
             format!(
                 "**{}** acknowledged the page from on-call policy **{}** at **Level 1 of 2**.",
@@ -1830,11 +1841,27 @@ async fn a_direct_page_nobody_answers_ends_half_an_hour_in_once_its_pages_are_ov
     let tick = w.tick_runs(started_at + Duration::minutes(30)).await?;
     assert_eq!((tick.ended, tick.failed), (1, 0), "{tick:?}");
     assert_eq!(w.run_status(&id).await?, ended_with_nobody_acknowledging());
+    // The incident's feed says so, naming the workflow that started the page (#15908,
+    // `getDirectPageStatusMarkdown`): once, after the entry of Ada's page.
+    let stopped = (
+        "Workflow **Escalate outages** stopped paging: nobody acknowledged.".to_string(),
+        GREEN.to_string(),
+    );
+    let feed = w.feed().await?;
+    assert_eq!(feed.last(), Some(&stopped), "{feed:?}");
 
     // It is over: the next minute does not read it again, and nobody was paged twice.
     let tick = w.tick_runs(started_at + Duration::minutes(31)).await?;
     assert_eq!(tick, PendingRunsExecuted::default());
     assert_eq!(w.transports.sent.lock().len(), 1);
+    assert_eq!(
+        w.feed()
+            .await?
+            .iter()
+            .filter(|entry| **entry == stopped)
+            .count(),
+        1
+    );
     Ok(())
 }
 

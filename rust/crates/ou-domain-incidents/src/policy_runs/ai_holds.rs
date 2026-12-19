@@ -16,24 +16,21 @@
 //! 4. On `HandOff(reason)`: atomically claims each held run for that record
 //!    (`Waiting -> Started`, moving `pagingStartsAt = now`, recording
 //!    `pagingStartedEarlyReason` and `aiHoldOutcome = 'Handed off'`), refreshes
-//!    its live Slack/Teams run message, writes an `IncidentFeed`/`AlertFeed`
-//!    entry (remembering pending feed in Valkey on failure), and starts the
+//!    its live Slack/Teams run message, tells its record's feed it started
+//!    paging early and why (`startWaitingRun`), and starts the
 //!    policy's first escalation rule via [`EscalationEngine`] (handing back via
 //!    [`hand_started_run_to_escalation`] if advancing fails).
 
 use crate::escalation::EscalationEngine;
+use crate::paging_feed::RunFeedNews;
 use crate::policy_runs::execute_pending::{
     read_record_lifecycle_state, PendingRecordKind, RecordLifecycleState,
-};
-use crate::policy_runs::in_flight::{
-    forget_started_feed, remember_started_feed, StartedFeedKind, StartedFeedPending,
 };
 use crate::policy_runs::run_message::{refresh_on_call_policy_run_message_now, RunMessageConfig};
 use crate::policy_runs::runs::hand_started_run_to_escalation;
 use crate::policy_runs::stuck::StuckIn;
 use crate::state::{DomainError, ManualClock, NotificationDispatcher, OnCallStore};
 use chrono::{DateTime, Duration, Utc};
-use ou_cache::CacheBackend;
 use ou_db_pg::{DbError, InteractionProps, PgService};
 use serde_json::{json, Map};
 use sqlx::{PgPool, Row};
@@ -345,9 +342,8 @@ pub struct ReviewAiHoldsDeps<'a> {
     pub pool: &'a PgPool,
     /// `PgService` used to create `IncidentStateTimeline` / `AlertStateTimeline` through hooks.
     pub service: &'a PgService,
-    /// Cache backend for Valkey `OnCallRunStartedFeedPending`.
-    pub cache: &'a dyn CacheBackend,
-    /// On-call store for advancing escalation rules on hand-off.
+    /// On-call store for advancing escalation rules on hand-off, and telling the record's feed
+    /// a held run started paging.
     pub oncall_store: Arc<dyn OnCallStore>,
     /// Notification dispatcher for person paging on hand-off.
     pub dispatcher: Arc<dyn NotificationDispatcher>,
@@ -744,12 +740,8 @@ async fn hand_off_record_runs(
         AiHeldRecordKind::Alert => "triggeredByAlertId",
     };
     let select_sql = format!(
-        r#"SELECT e."_id", e."onCallDutyPolicyId", e."pagingStartsAt",
-                  COALESCE(e."isObserverPage", FALSE) AS is_observer,
-                  p."name" AS policy_name
+        r#"SELECT e."_id", e."onCallDutyPolicyId", e."pagingStartsAt"
            FROM "OnCallDutyPolicyExecutionLog" e
-           LEFT JOIN "OnCallDutyPolicy" p
-             ON p."_id" = e."onCallDutyPolicyId" AND p."deletedAt" IS NULL
            WHERE e."deletedAt" IS NULL
              AND e."projectId" = $1
              AND e."{fk_col}" = $2
@@ -775,8 +767,6 @@ async fn hand_off_record_runs(
         let policy_id: Option<Uuid> = row.try_get("onCallDutyPolicyId").ok().flatten();
         let original_paging_starts_at: Option<DateTime<Utc>> =
             row.try_get("pagingStartsAt").ok().flatten();
-        let is_observer: bool = row.try_get("is_observer").unwrap_or(false);
-        let policy_name: Option<String> = row.try_get("policy_name").ok().flatten();
 
         // Step 1: Atomic CAS claim Waiting -> Started.
         let claimed = sqlx::query(
@@ -811,23 +801,15 @@ async fn hand_off_record_runs(
         let _ = refresh_on_call_policy_run_message_now(deps.pool, run_id, deps.run_message_config)
             .await;
 
-        // Step 3: Write record feed entry (best effort; remember pending in Valkey on error).
-        write_handoff_feed(
-            deps,
-            project_id,
-            kind,
-            record_id,
-            &run_id_str,
-            policy_name.as_deref(),
-            is_observer,
-            &clipped_reason,
-            now,
-        )
-        .await;
+        // Step 3: Its record's feed said it was waiting; it says it started paging now, early,
+        // and why (`startWaitingRun`).
+        deps.oncall_store
+            .tell_run_feed(&run_id_str, RunFeedNews::StartedFromWaiting)
+            .await;
 
         // Step 4: Start first escalation rule (or fail cleanly if policy has none).
         let Some(pid) = policy_id else {
-            if let Err(err) = sqlx::query(
+            match sqlx::query(
                 r#"UPDATE "OnCallDutyPolicyExecutionLog"
                    SET "status" = 'Error',
                        "statusMessage" = $2,
@@ -840,11 +822,19 @@ async fn hand_off_record_runs(
             .execute(deps.pool)
             .await
             {
-                tracing::error!(
-                    run_id = %run_id,
-                    error = %err,
-                    "Failed marking missing-policy execution log as Error"
-                );
+                Ok(done) if done.rows_affected() > 0 => {
+                    deps.oncall_store
+                        .tell_run_feed(&run_id_str, RunFeedNews::StatusWritten)
+                        .await;
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    tracing::error!(
+                        run_id = %run_id,
+                        error = %err,
+                        "Failed marking missing-policy execution log as Error"
+                    );
+                }
             }
             continue;
         };
@@ -861,7 +851,7 @@ async fn hand_off_record_runs(
         .unwrap_or(false);
 
         if !has_rule {
-            if let Err(err) = sqlx::query(
+            match sqlx::query(
                 r#"UPDATE "OnCallDutyPolicyExecutionLog"
                    SET "status" = 'Error',
                        "statusMessage" = $2,
@@ -874,11 +864,19 @@ async fn hand_off_record_runs(
             .execute(deps.pool)
             .await
             {
-                tracing::error!(
-                    run_id = %run_id,
-                    error = %err,
-                    "Failed marking no-escalation-rule execution log as Error"
-                );
+                Ok(done) if done.rows_affected() > 0 => {
+                    deps.oncall_store
+                        .tell_run_feed(&run_id_str, RunFeedNews::StatusWritten)
+                        .await;
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    tracing::error!(
+                        run_id = %run_id,
+                        error = %err,
+                        "Failed marking no-escalation-rule execution log as Error"
+                    );
+                }
             }
             let _ =
                 refresh_on_call_policy_run_message_now(deps.pool, run_id, deps.run_message_config)
@@ -944,80 +942,6 @@ async fn hand_off_record_runs(
     }
 
     Ok(handed)
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn write_handoff_feed(
-    deps: &ReviewAiHoldsDeps<'_>,
-    project_id: Uuid,
-    kind: AiHeldRecordKind,
-    record_id: Uuid,
-    run_id_str: &str,
-    policy_name: Option<&str>,
-    is_observer: bool,
-    reason: &str,
-    now: DateTime<Utc>,
-) {
-    let policy_label = policy_name
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("On-Call Policy");
-    let observer_part = if is_observer { " as observers" } else { "" };
-    let clean_reason = reason.trim();
-    let punctuated = if clean_reason.ends_with('.')
-        || clean_reason.ends_with('!')
-        || clean_reason.ends_with('?')
-    {
-        clean_reason.to_string()
-    } else {
-        format!("{clean_reason}.")
-    };
-    let markdown = format!(
-        "On-call policy **{policy_label}** started paging{observer_part} early. {punctuated}"
-    );
-
-    let (table, fk_col, event_col) = match kind {
-        AiHeldRecordKind::Incident => ("IncidentFeed", "incidentId", "incidentFeedEventType"),
-        AiHeldRecordKind::Alert => ("AlertFeed", "alertId", "alertFeedEventType"),
-    };
-    let sql = format!(
-        r#"INSERT INTO "{table}"
-           ("_id", "createdAt", "updatedAt", "version", "projectId", "{fk_col}",
-            "{event_col}", "feedInfoInMarkdown", "displayColor", "postedAt")
-           VALUES ($1, NOW(), NOW(), 1, $2, $3, 'OnCallPolicy', $4, '#6b7280', $5)"#
-    );
-
-    match sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(Uuid::new_v4())
-        .bind(project_id)
-        .bind(record_id)
-        .bind(&markdown)
-        .bind(now)
-        .execute(deps.pool)
-        .await
-    {
-        Ok(_) => {
-            forget_started_feed(deps.cache, run_id_str).await;
-        }
-        Err(err) => {
-            tracing::warn!(
-                run_id = run_id_str,
-                error = %err,
-                "Could not write AI hold hand-off feed entry; remembering in cache for retry"
-            );
-            remember_started_feed(
-                deps.cache,
-                run_id_str,
-                &StartedFeedPending {
-                    kind: StartedFeedKind::Started,
-                    failed_tries: 1,
-                    since: Some(now),
-                    started_early_reason: Some(reason.to_string()),
-                },
-            )
-            .await;
-        }
-    }
 }
 
 fn pg_failed(err: sqlx::Error) -> DomainError {
@@ -1289,13 +1213,21 @@ mod tests {
             return Ok(());
         };
         let now = Utc::now();
-        let pg_service = PgService::new(
+        let pg_service = Arc::new(PgService::new(
             Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
             ou_db_pg::PgServiceConfig::default(),
-        );
+        ));
         let cache = ou_cache::LocalCacheBackend::new(128);
-        let oncall_store: Arc<dyn OnCallStore> =
-            Arc::new(PgOnCallStore::new(pool.clone(), String::new(), None));
+        // The store tells the record's feed of the runs it writes, as the worker's does.
+        let oncall_store: Arc<dyn OnCallStore> = Arc::new(
+            PgOnCallStore::new(pool.clone(), String::new(), None).with_paging_feed(
+                crate::paging_feed::PagingFeed::new(
+                    pool.clone(),
+                    Arc::clone(&pg_service),
+                    ou_model_hooks::DashboardUrl::default(),
+                ),
+            ),
+        );
         let dispatcher: Arc<dyn NotificationDispatcher> =
             Arc::new(RecordingNotificationDispatcher::default());
         let run_message_config = RunMessageConfig::default();
@@ -1489,7 +1421,6 @@ mod tests {
             ReviewAiHoldsDeps {
                 pool: &pool,
                 service: &pg_service,
-                cache: &cache,
                 oncall_store: Arc::clone(&oncall_store),
                 dispatcher: Arc::clone(&dispatcher),
                 run_message_config: &run_message_config,
@@ -1561,14 +1492,23 @@ mod tests {
             Some("OneUptime AI's fix did not bring the monitors back.")
         );
 
-        let feed_count: i64 = sqlx::query_scalar(
-            r#"SELECT COUNT(*) FROM "IncidentFeed"
-               WHERE "incidentId" = $1 AND "incidentFeedEventType" = 'OnCallPolicy'"#,
+        // Its record's feed says it started paging early, and why, in Node's words: once.
+        let feed: Vec<(String, String)> = sqlx::query_as(
+            r#"SELECT "feedInfoInMarkdown", "displayColor" FROM "IncidentFeed"
+               WHERE "incidentId" = $1 AND "incidentFeedEventType" = 'OnCallPolicy'
+                 AND "feedInfoInMarkdown" LIKE '%started paging%'"#,
         )
         .bind(inc_failed)
-        .fetch_one(&pool)
+        .fetch_all(&pool)
         .await?;
-        assert_eq!(feed_count, 1);
+        assert_eq!(feed.len(), 1, "{feed:?}");
+        assert!(
+            feed[0].0.ends_with(
+                "** started paging early. OneUptime AI's fix did not bring the monitors back."
+            ),
+            "{feed:?}"
+        );
+        assert_eq!(feed[0].1, "#ffbf53");
 
         Ok(())
     }
