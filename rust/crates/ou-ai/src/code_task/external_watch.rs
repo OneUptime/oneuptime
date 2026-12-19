@@ -1,11 +1,10 @@
-//! A pull request OneUptime follows to a production verdict, asked after by its address, its
-//! repository and number, or its row (Node's `ExternalPullRequestWatch.getPullRequestVerdict`,
-//! #13203): `POST /ai-agent-task-pull-request/get-production-verdict` answers where the pull
-//! request is - waiting for its deploy, watched, or decided - for one OneUptime AI opened as for
-//! one a person or an outside coding agent registered, as the caller may read it.
-//!
-//! Registering an outside pull request (`watch-pull-request`, `watchPullRequest`) is not served
-//! here yet (#14464).
+//! A pull request OneUptime follows to a production verdict (Node's `ExternalPullRequestWatch`,
+//! #13203). `POST /ai-agent-task-pull-request/watch-pull-request` registers one OneUptime AI did
+//! not open - a person's, or an outside coding agent's - to be followed through its merge and
+//! deploy ([`register`]); `POST /ai-agent-task-pull-request/get-production-verdict` answers where
+//! a pull request is - waiting for its deploy, watched, or decided - for one OneUptime AI opened
+//! as for one registered, asked after by its address, its repository and number, or its row, as
+//! the caller may read it.
 
 use ou_code_host::pull_request_link::{
     is_repository_of_link, parse_pull_request_link, repository_page_address, PullRequestLink,
@@ -21,6 +20,11 @@ use super::present::{js_trim, utf16_len};
 use super::{is_uuid, CodeTaskApiState};
 use crate::code_fix::fix_production::check::{FixProductionCheck, FixProductionStatus};
 use crate::daily_limits::to_iso_string;
+
+mod register;
+
+pub(crate) use register::watch_pull_request;
+pub use register::EXTERNAL_REPO_WRITE_REFUSED_MESSAGE;
 
 /// What a pull request OneUptime does not follow, or one the caller may not read, is answered
 /// with (`EXTERNAL_PR_NOT_FOUND_MESSAGE`).

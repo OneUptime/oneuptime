@@ -1372,6 +1372,14 @@ pub fn log_level_controller(config: &AppConfig, env: &EnvSource) -> DynamicLogLe
 /// Mounts what Node mounts for every role, then each feature set the role
 /// enables, in Node's order, then the Enterprise module's routers.
 pub fn mount(context: &Context<'_>) -> (Router, FeatureMounts) {
+    // Whether a resource's or a project's telemetry retention overrides count, asked each time a
+    // row's retention is worked out (`applyRetentionOverrideEdition`): the server's features, by
+    // its license, for the whole process.
+    ou_telemetry::retention_edition::install(Some(crate::licensing::server_features(
+        context.edition.is_enterprise(),
+        crate::billing_enabled(context.env),
+        context.database.licensing(),
+    )));
     let mut builder = Builder::default();
     every_role(context, &mut builder);
     for (feature_set, mount) in FEATURE_SETS {
@@ -2301,7 +2309,13 @@ fn ai(
             context.env,
             context.datastores,
             context.database,
-        ));
+        ))
+        // An outside pull request registered to be followed is read on its host first, as
+        // Node's `LinkedPullRequestReader` reads it (#14464).
+        .with_linked_pull_requests(Arc::new(crate::database::linked_pull_request_reader(
+            context.env,
+            &context.database.service(),
+        )));
     let code_state = Arc::new(code_state);
     // A saving's pull request starts its task through Code's own state (#14929).
     let for_savings = Arc::clone(&code_state);
