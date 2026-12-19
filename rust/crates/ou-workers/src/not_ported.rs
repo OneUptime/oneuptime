@@ -274,11 +274,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Works out each project's usage, the Spend page and what could be reclaimed, and raises budget alerts, as Node did; the labels and owners the rules on an OpenStack project or domain add to a project budget's alert are not added.",
     ),
     not_run(
-        "OpenStack:SendProjectNotices",
-        14440,
-        "Sent per-project notices when an incident opened and closed; the job here matched none and marked status pages sent without posting.",
-    ),
-    not_run(
         "SecurityAutomaticResponse:Decide",
         14511,
         "Decided whether to block an attacker automatically; nothing here decides it.",
