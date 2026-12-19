@@ -43,6 +43,7 @@ ou-openstack.workspace = true
 # The cloud catalog a live read of a cloud account is read with (cloud_live_reads).
 ou-resource-policy.workspace = true
 ou-markdown.workspace = true
+ou-runtime.workspace = true
 ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
 ou-notifications = { version = "18.8.0", path = "../ou-notifications" }
 ou-schema-ir.workspace = true

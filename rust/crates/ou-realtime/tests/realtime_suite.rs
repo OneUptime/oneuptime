@@ -843,6 +843,7 @@ async fn access_credentials_readers_lru_audience_sessions_and_batcher(
         tenant_id: TENANT_1.to_string(),
         model_name: "Incident".to_string(),
         event_type: ModelEventType::Create,
+        readers_before: None,
     };
     let mut accepted = 0;
     for i in 0..300 {
@@ -4642,6 +4643,7 @@ fn a_batcher_counts_what_it_queues_drops_and_holds() {
         tenant_id: TENANT_1.to_string(),
         model_name: "Monitor".to_string(),
         event_type: ModelEventType::Delete,
+        readers_before: None,
     };
     let batcher = ModelEventBatcher::with_limits(10, 2);
     assert!(batcher.enqueue(key.clone(), INCIDENT_1.to_string()));
@@ -4697,4 +4699,103 @@ fn the_scopes_followed_are_a_projects_tables() {
     );
     rooms.leave_all("s1");
     assert_eq!(rooms.scope_count(), 1);
+}
+
+/// An update that may take a record away from someone tells the pages of those who could read it
+/// before the write as well as those who may read it after, so they drop it (Node's
+/// `Realtime.snapshotReadAccess`, #15590): before the write the emitter asks every server, each
+/// works out who among its own pages could read the record then and keeps it, and the write's
+/// event carries the question. Nobody who could not read the record before hears of it; an update
+/// that writes no column any read of the table is narrowed by asks nobody, and is counted.
+#[tokio::test]
+async fn an_update_that_takes_a_record_away_tells_the_page_that_could_read_it(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use ou_db_pg::{RealtimeEvent, RealtimeEventEmitter};
+    use ou_runtime::app_metrics::realtime as live_updates;
+
+    let provider = MockAuthProvider::new(Arc::new(SystemRealtimeClock));
+    let srv = RealtimeServer::new(provider.clone());
+    let (cluster, access) = srv.start_cluster_listeners().await?;
+    let (port, handle) = spawn_server(srv.clone()).await?;
+    let emitter = RealtimeModelEventEmitter::new(srv.bus());
+    let incidents = ou_db_pg::find_table("Incident").ok_or("no Incident table")?;
+    let update_of = |record: &str| RealtimeEvent {
+        table_name: "Incident".to_string(),
+        event_type: "update".to_string(),
+        record_id: record.to_string(),
+        tenant_id: Some(TENANT_1.to_string()),
+    };
+    let rows = |record: &str| vec![(TENANT_1.to_string(), vec![record.to_string()])];
+    let writing = |column: &str| vec![column.to_string()];
+
+    // A person who reads the first incident alone, on a page following the project's incidents.
+    let (mut page, sid) = connected(port, "user-token=tok-user-2").await?;
+    send_event(
+        &mut page,
+        client_events::LISTEN_TO_MODEL_EVENT,
+        Some(1),
+        json!({
+            "modelName": "Incident",
+            "modelType": "Postgres",
+            "eventType": "Update",
+            "tenantId": TENANT_1,
+        }),
+    )
+    .await?;
+    assert!(recv_text(&mut page).await?.contains("Joined"));
+    let model_room = model_room_id(TENANT_1, "Incident", ModelEventType::Update);
+    until(|| srv.rooms().is_in_room(&sid, &model_room)).await?;
+
+    // Made private: who could read it is asked before the write, and the write takes it away
+    // from them.
+    let decision = emitter
+        .decide_before_update(incidents, &rows(INCIDENT_1), &writing("isPrivate"))
+        .await;
+    assert!(decision.is_some(), "someone could read it before the write");
+    provider
+        .allowed_records
+        .lock()
+        .insert(USER_2.to_string(), Some(HashSet::new()));
+    emitter
+        .emit_realtime_update(update_of(INCIDENT_1), decision)
+        .await;
+    let payload = format!("{{\"modelId\":\"{INCIDENT_1}\"}}");
+    assert_eq!(
+        heard_until_quiet(&mut page, 300).await,
+        vec![format!("42[\"{model_room}\",{payload}]")]
+    );
+    // Told without the question, it reaches only those who may read it now: nobody here.
+    emitter.emit_realtime(update_of(INCIDENT_1)).await;
+    assert!(heard_until_quiet(&mut page, 300).await.is_empty());
+
+    // Nobody could read the record before: nothing is decided.
+    assert!(emitter
+        .decide_before_update(incidents, &rows(INCIDENT_2), &writing("isPrivate"))
+        .await
+        .is_none());
+    // A title takes a record away from nobody: nobody is asked.
+    assert!(emitter
+        .decide_before_update(incidents, &rows(INCIDENT_1), &writing("title"))
+        .await
+        .is_none());
+
+    let incident_updates = [
+        ("oneuptime.realtime.table", "Incident"),
+        ("oneuptime.realtime.event_type", "Update"),
+    ];
+    let ended = |outcome: &'static str| {
+        let mut attributes = incident_updates.to_vec();
+        attributes.push(("oneuptime.realtime.outcome", outcome));
+        live_updates::BEFORE_WRITE_DECISION_DURATION.count_of(&attributes)
+    };
+    assert_eq!(ended("someone_could_read"), 1);
+    assert_eq!(ended("nobody_could_read"), 1);
+    assert_eq!(
+        live_updates::BEFORE_WRITE_DECISION_SKIPPED_COUNT.sum_of(&incident_updates),
+        1.0
+    );
+    cluster.abort();
+    access.abort();
+    handle.abort();
+    Ok(())
 }

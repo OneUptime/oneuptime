@@ -45,6 +45,7 @@ use crate::crypto_tokens::{
     TwoFactorRequirementAccount, UserSessionClaims, UserSessionCookieInput,
     DEFAULT_ACCESS_TOKEN_LIFETIME_SECONDS, SIGN_IN_AUTHENTICATOR_APP_NAME,
 };
+use crate::failed_sign_ins::{AttemptedSignIn, FailedSignIns};
 use crate::first_admin::{self, FIRST_ACCOUNT_MADE_MESSAGE};
 use crate::identity_provider_sign_out::{
     post_logout_redirect_uri, OidcSessionSignIn, GLOBAL_OIDC, PROJECT_OIDC,
@@ -92,9 +93,9 @@ use crate::request_transport::request_cookie_protocol;
 use crate::saml::{
     create_saml_request_url, encode_uri_component, filter_project_teams,
     is_usable_single_logout_url, verify_saml_response, GlobalSsoAttachment, GlobalSsoProvisioning,
-    ProjectSsoGateOutcome, ProjectSsoGateUser, ProjectSsoIdentityBinding, ProjectSsoSignInGate,
-    SamlAssertionOneTimeUse, SamlLogoutMessageKind, SamlNameId, SamlProviderKind,
-    SamlServiceProvider, SamlSingleLogout, SsoTeamMembershipOutcome,
+    ProjectSsoGateOutcome, ProjectSsoGateReason, ProjectSsoGateUser, ProjectSsoIdentityBinding,
+    ProjectSsoSignInGate, SamlAssertionOneTimeUse, SamlLogoutMessageKind, SamlNameId,
+    SamlProviderKind, SamlServiceProvider, SamlSingleLogout, SsoTeamMembershipOutcome,
     PROJECT_SSO_CONFIRMATION_REQUIRED_ERROR, PROJECT_SSO_CONFIRMATION_REQUIRED_MESSAGE,
     PROJECT_SSO_CONFIRMATION_REQUIRED_TITLE, PROJECT_SSO_IDENTITY_MISMATCH_ERROR,
     PROJECT_SSO_SIGN_IN_REFUSED_ERROR, PROJECT_SSO_SIGN_IN_REFUSED_TITLE,
@@ -136,6 +137,7 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use ou_config::{js, EnvSource};
+use ou_db_pg::session_audit::SignInFailureReason;
 use ou_db_pg::{PermissionRefreshRelay, PermissionRefresher};
 use ou_runtime::app_metrics::access::{count_auth_attempt, AuthMethod};
 use ou_security::disposable_email::DISPOSABLE_EMAIL_SIGN_IN_TITLE;
@@ -213,6 +215,10 @@ pub struct IdentityAppState {
     /// The installation's SAML signing key once read from the store: it never changes while a
     /// process runs (Node's `InstanceSamlSigningKeyService`).
     pub instance_saml_signing_key: Arc<tokio::sync::OnceCell<Option<crate::saml::SamlSigningKey>>>,
+    /// Where failed sign-ins to existing accounts are counted and recorded for the audit log
+    /// (issue #6788): nowhere until [`IdentityAppState::with_failed_sign_ins`] says, as on a
+    /// server without the Enterprise Edition's audit log.
+    pub failed_sign_ins: Option<FailedSignIns>,
 }
 
 impl IdentityAppState {
@@ -242,7 +248,28 @@ impl IdentityAppState {
             wrong_codes: Arc::new(TwoFactorWrongCodes::default()),
             captcha: CaptchaVerifier::new(false, None),
             instance_saml_signing_key: Arc::default(),
+            failed_sign_ins: None,
         })
+    }
+
+    /// The same state, recording failed sign-ins to existing accounts with `failed_sign_ins`.
+    pub fn with_failed_sign_ins(mut self, failed_sign_ins: FailedSignIns) -> Self {
+        self.failed_sign_ins = Some(failed_sign_ins);
+        self
+    }
+
+    /// Records a failed attempt on the account `user_id` for the audit log once the answer has
+    /// gone ([`FailedSignIns::record`]): nothing where no audit log records it.
+    pub fn record_failed_sign_in(
+        &self,
+        user_id: &str,
+        reason: SignInFailureReason,
+        sign_in: AttemptedSignIn,
+        origin: &RequestOrigin,
+    ) {
+        if let Some(failed) = &self.failed_sign_ins {
+            failed.record(&self.after_answer, user_id, reason, sign_in, origin);
+        }
     }
 
     /// The SAML signing key this server signs with: the configured one, else the installation's
@@ -1142,10 +1169,11 @@ async fn verify_primary_credentials(
     state: &IdentityAppState,
     data: &Value,
     client: &str,
+    origin: &RequestOrigin,
 ) -> Result<UserRecord, AuthError> {
     match read_magic_link_token(data) {
-        Some(token) => link_account_that_may_sign_in(state, &token).await,
-        None => verify_password_credentials(state, data, client).await,
+        Some(token) => link_account_that_may_sign_in(state, &token, origin).await,
+        None => verify_password_credentials(state, data, client, origin).await,
     }
 }
 
@@ -1156,6 +1184,7 @@ async fn verify_primary_credentials(
 async fn link_account_that_may_sign_in(
     state: &IdentityAppState,
     token: &str,
+    origin: &RequestOrigin,
 ) -> Result<UserRecord, AuthError> {
     let settings = state.store.get_global_settings().await?;
     // While a master admin has sign-in links turned off, none signs anybody
@@ -1177,10 +1206,15 @@ async fn link_account_that_may_sign_in(
             "Email or password does not match.".to_string(),
         ));
     }
+    let link = AttemptedSignIn::by(SignInMethod::SignInLink);
     if user.is_blocked {
+        let reason = SignInFailureReason::AccountBlocked;
+        state.record_failed_sign_in(&user.id, reason, link, origin);
         return Err(AuthError::BadData(USER_BLOCKED_MESSAGE.to_string()));
     }
     if settings.is_sso_required && !user.is_master_admin {
+        let reason = SignInFailureReason::SingleSignOnRequired;
+        state.record_failed_sign_in(&user.id, reason, link, origin);
         return Err(AuthError::BadData(SSO_REQUIRED_SIGN_IN_MESSAGE.to_string()));
     }
     Ok(user)
@@ -1267,6 +1301,7 @@ async fn verify_password_credentials(
     state: &IdentityAppState,
     data: &Value,
     client: &str,
+    origin: &RequestOrigin,
 ) -> Result<UserRecord, AuthError> {
     let settings = state.store.get_global_settings().await?;
     let email = request_fields::email(data, "email")?;
@@ -1302,7 +1337,14 @@ async fn verify_password_credentials(
         &state.config.encryption_secret,
         state.config.previous_encryption_secret.as_deref(),
     )?;
+    // A failed attempt on this account, for the audit log of every project its person is a
+    // member of (issue #6788), recorded once the answer has gone ([`FailedSignIns`]).
+    let failed = |reason: SignInFailureReason| {
+        let password = AttemptedSignIn::by(SignInMethod::Password);
+        state.record_failed_sign_in(&user.id, reason, password, origin);
+    };
     if !outcome.matched {
+        failed(SignInFailureReason::WrongPassword);
         return Err(AuthError::BadData(
             "Invalid login: Email or password does not match.".to_string(),
         ));
@@ -1323,12 +1365,15 @@ async fn verify_password_credentials(
     // `ExceptionMessages.UserBlocked`, then `SsoRequiredSignIn`: each a
     // `BadDataException`, told only to whoever proved the account.
     if user.is_blocked {
+        failed(SignInFailureReason::AccountBlocked);
         return Err(AuthError::BadData(USER_BLOCKED_MESSAGE.to_string()));
     }
     if settings.is_sso_required && !user.is_master_admin {
+        failed(SignInFailureReason::SingleSignOnRequired);
         return Err(AuthError::BadData(SSO_REQUIRED_SIGN_IN_MESSAGE.to_string()));
     }
     if !user.is_email_verified {
+        failed(SignInFailureReason::EmailNotVerified);
         // The link is the "please verify" email a sign-up sends, so it is
         // counted with them: an address is sent so many in an hour, from
         // sign-ups and sign-ins together, however many clients ask.
@@ -1411,9 +1456,45 @@ async fn requires_two_factor(
 async fn assert_may_enrol_second_step(
     state: &IdentityAppState,
     user: &UserRecord,
+    data: &Value,
+    origin: &RequestOrigin,
 ) -> Result<(), AuthError> {
     let is_required = requires_two_factor(state, user).await?;
-    second_step::assert_may_enrol(state.store.as_ref(), user, is_required).await
+    let allowed = second_step::assert_may_enrol(state.store.as_ref(), user, is_required).await;
+    record_if_sso_manages(state, user, &allowed, primary_method_of(data), origin);
+    allowed
+}
+
+/// A refusal because single sign-on manages `user`'s sign-in is a failed sign-in, filed as
+/// single sign-on required; any other refusal, or a rule that could not be read, is not: nothing
+/// was decided about the account (`assertMayEnrolASecondStep`).
+fn record_if_sso_manages(
+    state: &IdentityAppState,
+    user: &UserRecord,
+    allowed: &Result<(), AuthError>,
+    method: SignInMethod,
+    origin: &RequestOrigin,
+) {
+    if matches!(allowed, Err(AuthError::BadData(message)) if message == second_step::SSO_MANAGED_SIGN_IN_MESSAGE)
+    {
+        let reason = SignInFailureReason::SingleSignOnRequired;
+        state.record_failed_sign_in(&user.id, reason, AttemptedSignIn::by(method), origin);
+    }
+}
+
+/// A security key's answer refused - not a store that failed - is a failed sign-in.
+fn record_if_key_refused(
+    state: &IdentityAppState,
+    user: &UserRecord,
+    error: &AuthError,
+    data: &Value,
+    origin: &RequestOrigin,
+) {
+    if matches!(error, AuthError::BadData(_)) {
+        let reason = SignInFailureReason::SecurityKeyNotAccepted;
+        let sign_in = AttemptedSignIn::by(primary_method_of(data));
+        state.record_failed_sign_in(&user.id, reason, sign_in, origin);
+    }
 }
 
 /// The account's unverified authenticator app, or a new one it is asked to
@@ -1495,17 +1576,25 @@ async fn count_code(
     state: &IdentityAppState,
     user: &UserRecord,
     kind: TwoFactorCodeKind,
+    data: &Value,
+    origin: &RequestOrigin,
 ) -> Result<u64, Box<Response>> {
     let now = Utc::now().timestamp_millis();
     match state.wrong_codes.start_check(kind, &user.id, now).await {
         CodeCheck::Allowed {
             wrong_codes_in_a_row,
         } => Ok(wrong_codes_in_a_row),
-        CodeCheck::Waiting { wait_seconds } => Err(Box::new(build_rate_limit_response(
-            StatusCode::TOO_MANY_REQUESTS,
-            &kind.waiting_message(wait_seconds),
-            Some(wait_seconds),
-        ))),
+        CodeCheck::Waiting { wait_seconds } => {
+            // No code is checked while it waits: a failed sign-in all the same.
+            let reason = SignInFailureReason::TooManyWrongCodes;
+            let sign_in = AttemptedSignIn::by(primary_method_of(data));
+            state.record_failed_sign_in(&user.id, reason, sign_in, origin);
+            Err(Box::new(build_rate_limit_response(
+                StatusCode::TOO_MANY_REQUESTS,
+                &kind.waiting_message(wait_seconds),
+                Some(wait_seconds),
+            )))
+        }
         CodeCheck::Unavailable => {
             let (_, unavailable) = IdentityRateLimitBucket::TwoFactor.refusal_messages();
             Err(Box::new(build_rate_limit_response(
@@ -1588,7 +1677,7 @@ async fn finish_login_response(
     sign_in: SessionSignIn,
 ) -> Result<Response, AuthError> {
     if requires_two_factor(state, user).await? {
-        return second_step_answer(state, user).await;
+        return second_step_answer(state, user, sign_in.method, &meta.origin).await;
     }
     sign_in_answer(state, user, headers, meta, device, sign_in, None).await
 }
@@ -1627,13 +1716,18 @@ fn user_answer(user: &UserRecord, misc: Option<Value>) -> Value {
 async fn second_step_answer(
     state: &IdentityAppState,
     user: &UserRecord,
+    method: SignInMethod,
+    origin: &RequestOrigin,
 ) -> Result<Response, AuthError> {
     let keys = state.store.list_webauthn_credentials(&user.id).await?;
     let authenticators = state.store.list_totp_authenticators(&user.id).await?;
     if keys.is_empty() && !authenticators.iter().any(|a| a.is_verified) {
         // Not while single sign-on manages the person's sign-in: they are told
         // to sign in with it, before anything is made for them.
-        second_step::assert_may_change_local_sign_in(state.store.as_ref(), user).await?;
+        let allowed =
+            second_step::assert_may_change_local_sign_in(state.store.as_ref(), user).await;
+        record_if_sso_manages(state, user, &allowed, method, origin);
+        allowed?;
         let pending = pending_totp_enrolment(state, user, authenticators).await?;
         let mut misc = json!({
             "twoFactorEnrolmentRequired": true,
@@ -1767,7 +1861,8 @@ async fn handle_login(
     if let Err(refusal) = verify_captcha(&state, &body, meta.client_ip.as_deref()).await {
         return Ok(refusal);
     }
-    let user = verify_password_credentials(&state, payload_data(&body), &client).await?;
+    let data = payload_data(&body);
+    let user = verify_password_credentials(&state, data, &client, &meta.origin).await?;
     let device = extract_device_info(&headers, Some(&body));
     finish_login_response(
         &state,
@@ -1787,7 +1882,7 @@ async fn handle_login_with_magic_link(
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let token = read_magic_link_token(payload_data(&body)).unwrap_or_default();
-    let mut user = link_account_that_may_sign_in(&state, &token).await?;
+    let mut user = link_account_that_may_sign_in(&state, &token, &meta.origin).await?;
     // A second step to come carries the link again, and spends it.
     if !requires_two_factor(&state, &user).await? {
         spend_sign_in_link(&state, &mut user, &token).await?;
@@ -3520,13 +3615,17 @@ async fn handle_verify_totp_auth(
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
-    let mut user = verify_primary_credentials(&state, data, &client).await?;
+    let mut user = verify_primary_credentials(&state, data, &client, &meta.origin).await?;
     let kind = TwoFactorCodeKind::AuthenticatorCode;
-    let in_a_row = match count_code(&state, &user, kind).await {
+    let in_a_row = match count_code(&state, &user, kind, data, &meta.origin).await {
         Ok(in_a_row) => in_a_row,
         Err(refusal) => return Ok(*refusal),
     };
     if let Err(refusal) = check_authenticator_code(&state, &user, data).await {
+        // Counted as a wrong code, whichever way it went wrong.
+        let reason = SignInFailureReason::WrongAuthenticatorCode;
+        let sign_in = AttemptedSignIn::by(primary_method_of(data));
+        state.record_failed_sign_in(&user.id, reason, sign_in, &meta.origin);
         tell_owner_of_wrong_codes(&state, &user, in_a_row, data, &meta.origin).await;
         return Err(refusal);
     }
@@ -3571,8 +3670,8 @@ async fn handle_verify_totp_enrolment(
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
-    let mut user = verify_primary_credentials(&state, data, &client).await?;
-    assert_may_enrol_second_step(&state, &user).await?;
+    let mut user = verify_primary_credentials(&state, data, &client, &meta.origin).await?;
+    assert_may_enrol_second_step(&state, &user, data, &meta.origin).await?;
     let named = CredentialGuard::assert_present(
         field_str(data, "twoFactorAuthId"),
         "Two factor auth id",
@@ -3587,6 +3686,9 @@ async fn handle_verify_totp_enrolment(
         .find(|a| !a.is_verified && a.id.eq_ignore_ascii_case(named))
         .ok_or_else(|| AuthError::BadData(TWO_FACTOR_AUTHENTICATOR_GONE_MESSAGE.to_string()))?;
     if !verify_totp_code(&pending.secret, code, Utc::now().timestamp() as u64) {
+        let reason = SignInFailureReason::WrongAuthenticatorCode;
+        let sign_in = AttemptedSignIn::by(primary_method_of(data));
+        state.record_failed_sign_in(&user.id, reason, sign_in, &meta.origin);
         return Err(AuthError::BadData(
             TWO_FACTOR_WRONG_CODE_MESSAGE.to_string(),
         ));
@@ -3628,7 +3730,7 @@ async fn handle_verify_backup_code(
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
-    let mut user = verify_primary_credentials(&state, data, &client).await?;
+    let mut user = verify_primary_credentials(&state, data, &client, &meta.origin).await?;
     if !requires_two_factor(&state, &user).await? {
         return Err(AuthError::BadData(
             TWO_FACTOR_NOT_ENABLED_MESSAGE.to_string(),
@@ -3642,7 +3744,8 @@ async fn handle_verify_backup_code(
         ));
     }
     let code = CredentialGuard::assert_present(field_str(data, "backupCode"), "Backup code", None)?;
-    let in_a_row = match count_code(&state, &user, TwoFactorCodeKind::BackupCode).await {
+    let kind = TwoFactorCodeKind::BackupCode;
+    let in_a_row = match count_code(&state, &user, kind, data, &meta.origin).await {
         Ok(in_a_row) => in_a_row,
         Err(refusal) => return Ok(*refusal),
     };
@@ -3656,6 +3759,9 @@ async fn handle_verify_backup_code(
     if !matches!(spent, Ok(true)) {
         tell_owner_of_wrong_codes(&state, &user, in_a_row, data, &meta.origin).await;
         spent?;
+        let reason = SignInFailureReason::WrongBackupCode;
+        let sign_in = AttemptedSignIn::by(primary_method_of(data));
+        state.record_failed_sign_in(&user.id, reason, sign_in, &meta.origin);
         return Err(AuthError::BadData(
             TWO_FACTOR_WRONG_BACKUP_CODE_MESSAGE.to_string(),
         ));
@@ -3694,10 +3800,12 @@ fn tell_owner_of_backup_code_used(
 
 async fn handle_security_key_sign_in_options(
     State(state): State<Arc<IdentityAppState>>,
+    meta: RequestMeta,
     MessageClient(client): MessageClient,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
-    let user = verify_primary_credentials(&state, payload_data(&body), &client).await?;
+    let data = payload_data(&body);
+    let user = verify_primary_credentials(&state, data, &client, &meta.origin).await?;
     if !requires_two_factor(&state, &user).await? {
         return Err(AuthError::BadData(
             TWO_FACTOR_NOT_ENABLED_MESSAGE.to_string(),
@@ -3722,28 +3830,41 @@ async fn handle_verify_webauthn_auth(
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
-    let mut user = verify_primary_credentials(&state, data, &client).await?;
-    let assertion = AuthenticationAssertionPayload::from_browser_json(&data["credential"])
-        .ok_or_else(|| AuthError::BadData("Invalid WebAuthn assertion payload.".to_string()))?;
-    let expected_challenge = state
-        .challenges
-        .take(&challenge_keys::security_key_login(&user.id))
-        .await?
-        .ok_or_else(|| AuthError::BadData("Security key challenge expired.".to_string()))?;
-    let mut cred = state
-        .store
-        .find_webauthn_credential_by_cred_id(&assertion.id)
-        .await?
-        .filter(|c| c.user_id == user.id)
-        .ok_or_else(|| AuthError::BadData("Security key not registered for user.".to_string()))?;
-    let new_cnt = verify_authentication_assertion(
-        &state.rp,
-        &expected_challenge,
-        UserVerificationPolicy::Preferred,
-        &cred,
-        &assertion,
-        false,
-    )?;
+    let mut user = verify_primary_credentials(&state, data, &client, &meta.origin).await?;
+    let verified = async {
+        let assertion = AuthenticationAssertionPayload::from_browser_json(&data["credential"])
+            .ok_or_else(|| AuthError::BadData("Invalid WebAuthn assertion payload.".to_string()))?;
+        let expected_challenge = state
+            .challenges
+            .take(&challenge_keys::security_key_login(&user.id))
+            .await?
+            .ok_or_else(|| AuthError::BadData("Security key challenge expired.".to_string()))?;
+        let cred = state
+            .store
+            .find_webauthn_credential_by_cred_id(&assertion.id)
+            .await?
+            .filter(|c| c.user_id == user.id)
+            .ok_or_else(|| {
+                AuthError::BadData("Security key not registered for user.".to_string())
+            })?;
+        let new_cnt = verify_authentication_assertion(
+            &state.rp,
+            &expected_challenge,
+            UserVerificationPolicy::Preferred,
+            &cred,
+            &assertion,
+            false,
+        )?;
+        Ok::<_, AuthError>((cred, new_cnt))
+    }
+    .await;
+    let (mut cred, new_cnt) = match verified {
+        Ok(verified) => verified,
+        Err(error) => {
+            record_if_key_refused(&state, &user, &error, data, &meta.origin);
+            return Err(error);
+        }
+    };
     // Spend any carried sign-in link BEFORE persisting the updated authenticator counter (#14490).
     spend_link_carried(&state, &mut user, data).await?;
     cred.counter = new_cnt;
@@ -3758,12 +3879,13 @@ async fn handle_verify_webauthn_auth(
 
 async fn handle_security_key_enrolment_options(
     State(state): State<Arc<IdentityAppState>>,
+    meta: RequestMeta,
     MessageClient(client): MessageClient,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
-    let user = verify_primary_credentials(&state, data, &client).await?;
-    assert_may_enrol_second_step(&state, &user).await?;
+    let user = verify_primary_credentials(&state, data, &client, &meta.origin).await?;
+    assert_may_enrol_second_step(&state, &user, data, &meta.origin).await?;
     let is_passkey = data.get("mobileHandOff").and_then(Value::as_bool) == Some(true);
     if is_passkey && !state.config.protocol.is_https() {
         return Err(AuthError::BadData(
@@ -3838,13 +3960,24 @@ async fn handle_verify_security_key_enrolment(
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
-    let mut user = verify_primary_credentials(&state, data, &client).await?;
-    assert_may_enrol_second_step(&state, &user).await?;
-    let payload = RegistrationResponsePayload::from_browser_json(&data["credential"])
-        .ok_or_else(|| AuthError::BadData("Invalid registration credential.".to_string()))?;
-    let (cred_id, cose_bytes, counter, is_passkey) =
-        verify_registration_response(state.challenges.as_ref(), &state.rp, &user.id, &payload)
-            .await?;
+    let mut user = verify_primary_credentials(&state, data, &client, &meta.origin).await?;
+    assert_may_enrol_second_step(&state, &user, data, &meta.origin).await?;
+    let registered = async {
+        let payload = RegistrationResponsePayload::from_browser_json(&data["credential"])
+            .ok_or_else(|| AuthError::BadData("Invalid registration credential.".to_string()))?;
+        let verified =
+            verify_registration_response(state.challenges.as_ref(), &state.rp, &user.id, &payload)
+                .await?;
+        Ok::<_, AuthError>((payload, verified))
+    }
+    .await;
+    let (payload, (cred_id, cose_bytes, counter, is_passkey)) = match registered {
+        Ok(registered) => registered,
+        Err(error) => {
+            record_if_key_refused(&state, &user, &error, data, &meta.origin);
+            return Err(error);
+        }
+    };
 
     // Spend any carried sign-in link BEFORE persisting the credential or minting backup codes (#14490).
     spend_link_carried(&state, &mut user, data).await?;
@@ -6884,12 +7017,27 @@ async fn exchange_oidc_code(
 /// An address the provider has not said it verified signs nobody in
 /// (`OidcEmailVerificationGate.refuseUnverifiedAddress`): the mobile app is
 /// sent back the reason, a browser shown the page that says it. A project's
-/// and a server-wide provider's sign-ins ask it.
-fn refuse_unverified_address(
+/// and a server-wide provider's sign-ins ask it. The account at the address,
+/// when there is one, has the attempt (`sign_in`) in its audit logs, after
+/// the answer.
+async fn refuse_unverified_address(
+    state: &IdentityAppState,
     outcome: &crate::oidc::OidcCallbackOutcome,
     is_mobile: bool,
+    sign_in: AttemptedSignIn,
+    origin: &RequestOrigin,
 ) -> Option<Result<Response, AuthError>> {
     let refusal = OidcEmailVerificationGate::check(outcome.email_verification)?;
+    // Read for every address, whether an account has it or not: the answer, and how long it
+    // takes, say nothing of the account.
+    match state.store.find_user_by_email(&outcome.email).await {
+        Ok(Some(account)) => {
+            let reason = SignInFailureReason::EmailNotVerified;
+            state.record_failed_sign_in(&account.id, reason, sign_in, origin);
+        }
+        Ok(None) => {}
+        Err(error) => return Some(Err(error)),
+    }
     if is_mobile {
         let back = MobileSsoHandOff::build_error_url(refusal.error, Some(refusal.message));
         return Some(found(&back));
@@ -7007,7 +7155,15 @@ async fn sign_in_with_project_oidc(
         state.config.identity_address()
     );
     let outcome = exchange_oidc_code(state, scope, &provider, &cb, query, stored).await?;
-    if let Some(refused) = refuse_unverified_address(&outcome, stored.is_mobile) {
+    let project = Uuid::parse_str(project_id).ok();
+    let sign_in = AttemptedSignIn::through(
+        SignInMethod::OpenIdConnect,
+        Some(provider.name.as_str()),
+        project,
+    );
+    let refused =
+        refuse_unverified_address(state, &outcome, stored.is_mobile, sign_in, &meta.origin);
+    if let Some(refused) = refused.await {
         return refused;
     }
     let sign_in_again = stored
@@ -7198,7 +7354,13 @@ async fn sign_in_with_global_oidc(
             return send_back_to_app_or(is_mobile, for_the_app, refusal);
         }
     };
-    if let Some(refused) = refuse_unverified_address(&outcome, is_mobile) {
+    let sign_in = AttemptedSignIn::through(
+        SignInMethod::OpenIdConnect,
+        Some(provider.name.as_str()),
+        None,
+    );
+    let refused = refuse_unverified_address(state, &outcome, is_mobile, sign_in, &meta.origin);
+    if let Some(refused) = refused.await {
         return refused;
     }
     let sign_in_again = stored
@@ -7596,6 +7758,19 @@ async fn complete_project_sso_login(
     sign_in_again: Option<SessionSignInAgain>,
 ) -> Result<Response, AuthError> {
     let is_mobile = is_mobile_sso_callback(provider_id, headers, relay_state, oidc_mobile_flow);
+    // A sign-in the provider vouched for that OneUptime refuses, for the audit log of every
+    // project the account's person is a member of (issue #6788), after the answer. The provider
+    // is this project's: only this project's entry names it.
+    let refused = |user_id: &str, reason: SignInFailureReason| {
+        let method = if kind == "saml" {
+            SignInMethod::Saml
+        } else {
+            SignInMethod::OpenIdConnect
+        };
+        let project = Uuid::parse_str(project_id).ok();
+        let sign_in = AttemptedSignIn::through(method, Some(provider_name), project);
+        state.record_failed_sign_in(user_id, reason, sign_in, &meta.origin);
+    };
     let existing = state.store.find_user_by_email(email).await?;
     if let Some(ref u) = existing {
         let bound = state
@@ -7603,6 +7778,7 @@ async fn complete_project_sso_login(
             .get_project_sso_binding(provider_id, &u.id)
             .await?;
         if ProjectSsoIdentityBinding::is_bound_to_another_person(bound.as_deref(), object_id) {
+            refused(&u.id, SignInFailureReason::SingleSignOnRefused);
             return Ok(sso_message_response(
                 PROJECT_SSO_IDENTITY_MISMATCH_TITLE,
                 PROJECT_SSO_IDENTITY_MISMATCH_MESSAGE,
@@ -7633,6 +7809,20 @@ async fn complete_project_sso_login(
         }),
         !joinable_teams.is_empty(),
     );
+
+    // What a refused account's own audit logs record (`ProjectSsoSignInGate.getFailureReason`).
+    if decision.outcome != ProjectSsoGateOutcome::SignIn {
+        let reason = match decision.reason {
+            Some(ProjectSsoGateReason::Blocked) => Some(SignInFailureReason::AccountBlocked),
+            Some(ProjectSsoGateReason::Administrator) => {
+                Some(SignInFailureReason::SingleSignOnRefused)
+            }
+            _ => None,
+        };
+        if let (Some(reason), Some(user)) = (reason, existing.as_ref()) {
+            refused(&user.id, reason);
+        }
+    }
 
     match decision.outcome {
         ProjectSsoGateOutcome::CheckEmail => {
@@ -7710,6 +7900,7 @@ async fn complete_project_sso_login(
         let binding = store.bind_project_sso_identity(provider_id, &user.id, oid);
         let bound = binding.await?;
         if !bound {
+            refused(&user.id, SignInFailureReason::SingleSignOnRefused);
             return Ok(sso_message_response(
                 PROJECT_SSO_IDENTITY_MISMATCH_TITLE,
                 PROJECT_SSO_IDENTITY_MISMATCH_MESSAGE,
@@ -7851,9 +8042,22 @@ async fn complete_global_sso_login(
     sign_in_again: Option<SessionSignInAgain>,
 ) -> Result<Response, AuthError> {
     let is_mobile = is_mobile_sso_callback(provider_id, headers, relay_state, oidc_mobile_flow);
+    // A sign-in the provider vouched for that OneUptime refuses, for the audit log of every
+    // project the account's person is a member of (issue #6788), after the answer. The server's
+    // own provider: every project's entry names it.
+    let refused = |user_id: &str, reason: SignInFailureReason| {
+        let method = if provider_type == "GlobalSSO" {
+            SignInMethod::Saml
+        } else {
+            SignInMethod::OpenIdConnect
+        };
+        let sign_in = AttemptedSignIn::through(method, Some(provider_name), None);
+        state.record_failed_sign_in(user_id, reason, sign_in, &meta.origin);
+    };
     let user = match state.store.find_user_by_email(email).await? {
         Some(u) => {
             if u.is_blocked {
+                refused(&u.id, SignInFailureReason::AccountBlocked);
                 return Ok(sso_message_response(
                     "Account blocked.",
                     ACCOUNT_BLOCKED_MESSAGE,
@@ -7864,6 +8068,7 @@ async fn complete_global_sso_login(
             // An account whose address was never proved signs in once it is (Node's
             // `GlobalSSO`/`GlobalOIDC`): it is sent its link again, and nothing is signed in.
             if !u.is_email_verified {
+                refused(&u.id, SignInFailureReason::EmailNotVerified);
                 send_verification_email(state, &u).await?;
                 let message = if is_mobile {
                     GLOBAL_SSO_EMAIL_NOT_VERIFIED_MOBILE_MESSAGE

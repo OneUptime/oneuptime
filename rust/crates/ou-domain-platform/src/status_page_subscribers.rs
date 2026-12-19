@@ -11,6 +11,7 @@
 //!   (`RealtimeEventEmitter`), and team unsubscribe notice (`notifyTeamOfUnsubscribe`)
 
 use crate::caller::RequestHeaders;
+use crate::data_observability::js::js_trim;
 use crate::state::{
     PlatformDomainState, StatusPageRecord, StatusPageSubscriberFull, StatusPageSubscriberPolicy,
     StatusPageSubscriberRecord, SubscriberMessageTemplate, SubscriberNotificationKind,
@@ -40,7 +41,7 @@ use ou_http_kit::ssrf::{
 };
 use ou_i18n::dates::write_digits;
 use ou_i18n::{is_rtl_language, ServerTranslator, DEFAULT_LANGUAGE};
-use ou_markdown::{FeedMarkdown, MarkdownArg};
+use ou_markdown::{safe_html_escape, FeedMarkdown, MarkdownArg};
 use ou_notifications::custom_channel::webhook_ssrf_policy_from_process_env;
 use ou_notifications::email_log::EmailAbout;
 use ou_notifications::email_senders::{
@@ -66,13 +67,14 @@ use ou_workers::executors::status_page_subscribers::{
     compile_email_body_template, compile_plain_template,
 };
 use ou_workers::user_notifications::{ChannelDispatcher, NotificationAbout};
+use regex_automata::meta::Regex;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use std::collections::{BTreeMap, HashSet};
 use std::net::IpAddr;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use url::Url;
 use uuid::Uuid;
 
@@ -964,27 +966,25 @@ impl LiveSubscriberNotifier {
     }
 
     /// Tells the page's owners and the subscriber's creator that a subscriber the team added
-    /// unsubscribed itself.
+    /// unsubscribed itself: Node's `SimpleMessage` email, built by
+    /// `StatusPageSubscriberUnsubscribeNotice.build`, to each with their user id.
     async fn send_team_notice(&self, notice: TeamUnsubscribeNotice) {
         let Some(ref mail) = self.mail_service else {
             return;
         };
-        for recipient in &notice.recipient_emails {
+        let (subject, message) = team_unsubscribe_notice_email(&notice);
+        for recipient in &notice.recipients {
+            let mut vars = Map::new();
+            vars.insert("subject".to_string(), json!(subject));
+            vars.insert("message".to_string(), json!(message));
             let email = OutgoingEmail {
-                to_email: recipient.clone(),
+                to_email: recipient.email.clone(),
                 envelope: EmailEnvelope {
-                    subject: format!("A subscriber unsubscribed from {}", notice.page_title),
+                    subject: subject.clone(),
                     is_subject_literal: true,
-                    template_type: None,
-                    vars: Map::new(),
-                    body: Some(format!(
-                        "{} ({}) unsubscribed from {} via {} at {}.",
-                        notice.contact,
-                        notice.channel,
-                        notice.page_title,
-                        notice.source,
-                        notice.unsubscribed_at.to_rfc3339()
-                    )),
+                    template_type: Some("SimpleMessage.hbs".to_string()),
+                    vars,
+                    body: None,
                     language: None,
                 },
                 project_log_subject: None,
@@ -994,13 +994,18 @@ impl LiveSubscriberNotifier {
             };
             let options = EmailSendOptions {
                 project_id: Some(notice.project_id.clone()),
+                about: EmailAbout {
+                    user_id: Some(recipient.user_id.clone()),
+                    ..EmailAbout::default()
+                },
                 ..EmailSendOptions::default()
             };
             if let Err(err) = mail.send(&email, &options).await {
-                tracing::warn!(
+                tracing::error!(
                     error = %err,
-                    recipient = %recipient,
-                    "Team unsubscribe notice email could not be delivered"
+                    project_id = %notice.project_id,
+                    status_page_id = %notice.status_page_id,
+                    "The team's email about a subscriber unsubscribing could not be sent"
                 );
             }
         }
@@ -1277,70 +1282,85 @@ fn is_same_phone(stored: Option<&str>, number: &str) -> bool {
     !line.is_empty() && stored.is_some_and(|stored| phone_line(stored) == line)
 }
 
+/// Which subscription an unsubscribe link cancels, as its page and the team's notice say it
+/// (Node's `StatusPageSubscriberUnsubscribe.describeContact`): its channel, as Node's
+/// `StatusPageSubscriberUnsubscribeChannel` names it and the status page's unsubscribe page reads
+/// it (`Email`, `SMS`, `Slack`, `MicrosoftTeams`, `Webhook`), and its contact on it - the email
+/// address; the phone number, masked when `mask_phone`; the Slack or Microsoft Teams
+/// workspace's name, empty without one; a webhook's host, never its URL, whose path can hold the
+/// webhook's secret.
 fn describe_subscriber_contact(
     sub: &StatusPageSubscriberFull,
     mask_phone: bool,
 ) -> Option<(&'static str, String)> {
-    if let Some(email) = sub
-        .record
-        .subscriber_email
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        return Some(("email", email.to_string()));
+    let text = |value: Option<&str>| js_trim(value.unwrap_or_default()).to_string();
+    let email = text(sub.record.subscriber_email.as_deref());
+    if !email.is_empty() {
+        return Some(("Email", email));
     }
-    if let Some(phone) = sub
-        .subscriber_phone
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        let hidden = phone.chars().count().saturating_sub(4);
-        let display = if mask_phone && hidden > 0 {
-            format!("****{}", phone.chars().skip(hidden).collect::<String>())
+    let phone = text(sub.subscriber_phone.as_deref());
+    if !phone.is_empty() {
+        let contact = if mask_phone {
+            masked_phone(&phone)
         } else {
-            phone.to_string()
+            phone
         };
-        return Some(("sms", display));
+        return Some(("SMS", contact));
     }
-    if sub
-        .slack_incoming_webhook_url
-        .as_deref()
-        .is_some_and(|s| !s.trim().is_empty())
-    {
-        let label = sub
-            .slack_workspace_name
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("Slack")
-            .to_string();
-        return Some(("slack", label));
+    let slack_workspace = text(sub.slack_workspace_name.as_deref());
+    if !text(sub.slack_incoming_webhook_url.as_deref()).is_empty() || !slack_workspace.is_empty() {
+        return Some(("Slack", slack_workspace));
     }
-    if sub
-        .microsoft_teams_incoming_webhook_url
-        .as_deref()
-        .is_some_and(|s| !s.trim().is_empty())
+    let teams_workspace = text(sub.microsoft_teams_workspace_name.as_deref());
+    if !text(sub.microsoft_teams_incoming_webhook_url.as_deref()).is_empty()
+        || !teams_workspace.is_empty()
     {
-        let label = sub
-            .microsoft_teams_workspace_name
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("Microsoft Teams")
-            .to_string();
-        return Some(("microsoft-teams", label));
+        return Some(("MicrosoftTeams", teams_workspace));
     }
-    if let Some(webhook) = sub
-        .subscriber_webhook
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        return Some(("webhook", webhook.to_string()));
+    let webhook = text(sub.subscriber_webhook.as_deref());
+    if !webhook.is_empty() {
+        return Some(("Webhook", url_host(&webhook)));
     }
     None
+}
+
+/// `phone` with every digit but the last four replaced by `•`, its `+` and spacing kept, so it
+/// is recognisable only to its owner (Node's `StatusPageSubscriberUnsubscribe.maskPhone`).
+fn masked_phone(phone: &str) -> String {
+    let digits = phone.chars().filter(char::is_ascii_digit).count();
+    let mut seen = 0;
+    phone
+        .chars()
+        .map(|c| {
+            if !c.is_ascii_digit() {
+                return c;
+            }
+            seen += 1;
+            if seen + 4 > digits {
+                c
+            } else {
+                '\u{2022}'
+            }
+        })
+        .collect()
+}
+
+/// A URL's host, lowercased, as Node's `StatusPageSubscriberUnsubscribe.hostOf` reads it: no
+/// scheme, credentials, port or path; empty for what is not a URL.
+static URL_HOST: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"^[a-zA-Z][a-zA-Z0-9+.-]*://(?:[^@/?#]*@)?([^/?#:]+)").ok());
+
+fn url_host(url: &str) -> String {
+    let Some(regex) = URL_HOST.as_ref() else {
+        return String::new();
+    };
+    let mut captures = regex.create_captures();
+    regex.captures(url, &mut captures);
+    captures
+        .get_group(1)
+        .and_then(|span| url.get(span.range()))
+        .map(str::to_lowercase)
+        .unwrap_or_default()
 }
 
 fn destination_of_subscriber(sub: &StatusPageSubscriberFull) -> Option<(&'static str, String)> {
@@ -2567,45 +2587,215 @@ async fn perform_atomic_unsubscribe(
     )
     .await;
 
-    // Notify team ONLY when the team added this subscriber (`notifyTeamOfUnsubscribe`).
+    // Tell the team, when it added this subscriber (`notifyTeamOfUnsubscribe`).
     if sub.is_added_by_team || sub.created_by_user_id.is_some() {
-        if let Some((channel, contact)) = describe_subscriber_contact(sub, false) {
-            let recipients = state
-                .store
-                .find_status_page_owner_emails(
-                    &outcome.status_page_id,
-                    sub.created_by_user_id.as_deref(),
-                )
-                .await
-                .unwrap_or_default();
-            if !recipients.is_empty() {
-                let page_title = state
-                    .store
-                    .get_status_page_subscriber_policy(&outcome.status_page_id)
-                    .await
-                    .ok()
-                    .flatten()
-                    .map(|p| p.page_title)
-                    .unwrap_or_else(|| "Status Page".to_string());
-                state
-                    .subscriber_notifier
-                    .send_team_unsubscribe_notice(TeamUnsubscribeNotice {
-                        project_id: outcome.project_id,
-                        status_page_id: outcome.status_page_id,
-                        subscriber_id: outcome.subscriber_id,
-                        page_title,
-                        channel: channel.to_string(),
-                        contact,
-                        source: source.to_string(),
-                        recipient_emails: recipients,
-                        unsubscribed_at: now,
-                    })
-                    .await;
-            }
-        }
+        notify_team_of_unsubscribe(state, sub, source, now).await;
     }
 
     Ok(true)
+}
+
+/// How long the team is told only once about one subscriber unsubscribing
+/// (`StatusPageSubscriberUnsubscribeNotice.noticeWindowInHours`).
+const UNSUBSCRIBE_NOTICE_WINDOW: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+/// Where the time of each subscriber's last notice is kept, under Node's `GlobalCache` key
+/// `{namespace}-{subscriber id}` (`StatusPageSubscriberUnsubscribeNotice.noticeCacheNamespace`).
+const UNSUBSCRIBE_NOTICE_CACHE_NAMESPACE: &str = "status-page-subscriber-unsubscribe-notice";
+
+/// Tells the page's owners and the subscriber's creator, who are members of the project, that a
+/// subscriber the team added unsubscribed itself, as Node's `notifyTeamOfUnsubscribe` did: once
+/// in 24 hours for one subscriber, saying who it was, how and when it unsubscribed, who added it
+/// and when, with a link to the page's subscribers on its channel.
+async fn notify_team_of_unsubscribe(
+    state: &PlatformDomainState,
+    sub: &StatusPageSubscriberFull,
+    source: &str,
+    unsubscribed_at: DateTime<Utc>,
+) {
+    let Some((channel, contact)) = describe_subscriber_contact(sub, false) else {
+        return;
+    };
+    let page_id = &sub.record.status_page_id;
+    let Ok(Some(status_page_name)) = state.store.find_status_page_name(page_id).await else {
+        return;
+    };
+    // Only a teammate's create has a creator; an API key's or a workflow's does not.
+    let added_by_name = match sub.created_by_user_id.as_deref() {
+        Some(user_id) => state
+            .store
+            .find_user_name_or_email(user_id)
+            .await
+            .ok()
+            .flatten(),
+        None => None,
+    };
+    let recipients = match state
+        .store
+        .find_status_page_notice_recipients(page_id, sub.created_by_user_id.as_deref())
+        .await
+    {
+        Ok(recipients) => recipients,
+        Err(err) => {
+            tracing::error!(
+                error = %err,
+                status_page_id = %page_id,
+                "The team could not be told about a subscriber unsubscribing"
+            );
+            return;
+        }
+    };
+    if recipients.is_empty() {
+        return;
+    }
+    if !is_first_unsubscribe_notice_in_window(state, &sub.record.id).await {
+        tracing::debug!(
+            project_id = %sub.record.project_id,
+            status_page_id = %page_id,
+            "The team was told about subscriber {} unsubscribing within the last 24 hours; not telling it again.",
+            sub.record.id
+        );
+        return;
+    }
+    let subscriber_list_url = subscriber_list_url(state, &sub.record.project_id, page_id, channel);
+    state
+        .subscriber_notifier
+        .send_team_unsubscribe_notice(TeamUnsubscribeNotice {
+            project_id: sub.record.project_id.clone(),
+            status_page_id: page_id.clone(),
+            subscriber_id: sub.record.id.clone(),
+            status_page_name,
+            channel: channel.to_string(),
+            contact,
+            source: source.to_string(),
+            recipients,
+            unsubscribed_at,
+            added_by_name,
+            added_at: sub.created_at,
+            subscriber_list_url,
+        })
+        .await;
+}
+
+/// Whether this is the first notice about `subscriber_id` unsubscribing in 24 hours: marks it
+/// told in the cache every replica shares (`GlobalCache.setStringIfNotExists`). A cache that
+/// cannot be read tells the team, as Node did.
+async fn is_first_unsubscribe_notice_in_window(
+    state: &PlatformDomainState,
+    subscriber_id: &str,
+) -> bool {
+    let key = format!(
+        "{UNSUBSCRIBE_NOTICE_CACHE_NAMESPACE}-{}",
+        subscriber_id.to_lowercase()
+    );
+    let told_at = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    match state
+        .workspace_lock_cache
+        .set_if_absent(&key, told_at, UNSUBSCRIBE_NOTICE_WINDOW)
+        .await
+    {
+        Ok(is_first) => is_first,
+        Err(err) => {
+            tracing::warn!(
+                "Could not check when the team was last told about subscriber {subscriber_id} unsubscribing; telling it: {err}"
+            );
+            true
+        }
+    }
+}
+
+/// The status page's subscribers on `channel`, in the Dashboard
+/// (`getStatusPageLinkInDashboard`, `getSubscriberListRoute`, `getSubscriberListQuery`): the
+/// email tab, the one a bare address opens, has no `channel`.
+fn subscriber_list_url(
+    state: &PlatformDomainState,
+    project_id: &str,
+    status_page_id: &str,
+    channel: &str,
+) -> String {
+    let dashboard = ou_model_hooks::DashboardUrl::new(
+        state.config.http_protocol.eq_ignore_ascii_case("https"),
+        &state.config.host,
+    );
+    let list = dashboard.add_route(&format!(
+        "/{project_id}/status-pages/{status_page_id}/subscribers"
+    ));
+    match subscriber_list_tab(channel) {
+        Some(tab) => format!("{list}?channel={tab}"),
+        None => list,
+    }
+}
+
+/// What a channel's subscriber is called in the team's notice (`CHANNEL_NAMES`), by the channel
+/// [`describe_subscriber_contact`] names.
+fn notice_channel_name(channel: &str) -> &'static str {
+    match channel {
+        "SMS" => "SMS subscriber",
+        "Slack" => "Slack subscriber",
+        "MicrosoftTeams" => "Microsoft Teams subscriber",
+        "Webhook" => "webhook subscriber",
+        _ => "email subscriber",
+    }
+}
+
+/// The Dashboard's subscriber list tab a channel's subscribers are on, as its `channel` query
+/// names it (`getStatusPageSubscriberChannelQuery`): none for email, the tab a bare address opens.
+fn subscriber_list_tab(channel: &str) -> Option<&'static str> {
+    match channel {
+        "SMS" => Some("sms"),
+        "Slack" => Some("slack"),
+        "MicrosoftTeams" => Some("microsoft-teams"),
+        "Webhook" => Some("webhook"),
+        _ => None,
+    }
+}
+
+/// A time in the team's notice: in UTC, on a 24-hour clock (`formatDate`).
+fn notice_date(at: DateTime<Utc>) -> String {
+    ou_workers::node_dates::server_date(at)
+}
+
+/// The team's email about a subscriber it added unsubscribing, as Node's
+/// `StatusPageSubscriberUnsubscribeNotice.build` wrote it: its subject, and the HTML message of
+/// the `SimpleMessage` email, every value in it escaped.
+fn team_unsubscribe_notice_email(notice: &TeamUnsubscribeNotice) -> (String, String) {
+    let escape = safe_html_escape;
+    let channel_name = notice_channel_name(&notice.channel);
+    let contact = js_trim(&notice.contact);
+    let who = if contact.is_empty() {
+        format!("A {channel_name}")
+    } else {
+        format!("The {channel_name} <strong>{}</strong>", escape(contact))
+    };
+    let how = if notice.source == "unsubscribe-link" {
+        "using the unsubscribe link in a notification"
+    } else {
+        "on the status page's Update Subscription page"
+    };
+    let added_by = notice
+        .added_by_name
+        .as_deref()
+        .map(js_trim)
+        .filter(|name| !name.is_empty())
+        .map(escape)
+        .unwrap_or_else(|| "Someone on your team".to_string());
+    let added_on = notice
+        .added_at
+        .map(|at| format!(" on {}", escape(&notice_date(at))))
+        .unwrap_or_default();
+    let page = escape(&notice.status_page_name);
+    let list = escape(&notice.subscriber_list_url);
+    let at = escape(&notice_date(notice.unsubscribed_at));
+    let message = format!(
+        "<p>{who} unsubscribed from the status page <strong>{page}</strong> {how}, at {at}. It will not receive this page's notifications any more.</p>\
+         <p>{added_by} added this subscriber{added_on}. Anyone who reads a shared address, such as a mailing list, can unsubscribe it for everyone who reads it. If that is what happened, add it back or add the people who still need these notifications.</p>\
+         <p>You are receiving this because you own this status page or added this subscriber. <a href=\"{list}\">View the status page's subscribers</a>.</p>"
+    );
+    let subject = format!(
+        "A subscriber your team added unsubscribed from {}",
+        notice.status_page_name
+    );
+    (subject, message)
 }
 
 /// `POST /status-page/unsubscribe/{statusPageId}/{subscriberId}/{token}`:
@@ -2806,15 +2996,16 @@ pub(crate) async fn update_subscription(
 #[cfg(test)]
 mod tests {
     use super::{
-        language_to_store, page_template_email, reader_language_of, status_page_language,
-        subscriber_chat_message, subscriber_language, subscriber_sms_text,
-        subscriber_webhook_payload, LiveSubscriberNotifier,
+        describe_subscriber_contact, language_to_store, page_template_email, reader_language_of,
+        status_page_language, subscriber_chat_message, subscriber_language, subscriber_sms_text,
+        subscriber_webhook_payload, team_unsubscribe_notice_email, LiveSubscriberNotifier,
     };
     use crate::state::SubscriberMessageTemplate;
     use crate::state::{
-        SubscriberNotificationKind, SubscriberNotificationMessage, SubscriberNotifier,
-        TeamUnsubscribeNotice,
+        NoticeRecipient, SubscriberNotificationKind, SubscriberNotificationMessage,
+        SubscriberNotifier, TeamUnsubscribeNotice,
     };
+    use crate::state::{StatusPageSubscriberFull, StatusPageSubscriberRecord};
     use async_trait::async_trait;
     use axum::http::{header, HeaderMap, HeaderValue};
     use ou_cache::{CacheBackend, ValkeyCacheBackend};
@@ -3530,6 +3721,20 @@ mod tests {
         Arc<tokio::sync::Notify>,
         Arc<Mutex<Vec<CapturedEmail>>>,
     ) {
+        let held = held_mail();
+        (held.notifier, held.gate, held.sent)
+    }
+
+    /// A live notifier whose mail server holds every email until `gate` lets it go, the emails
+    /// it took, and the store their logs are written to.
+    struct HeldMail {
+        notifier: LiveSubscriberNotifier,
+        gate: Arc<tokio::sync::Notify>,
+        sent: Arc<Mutex<Vec<CapturedEmail>>>,
+        store: Arc<CapturingStore>,
+    }
+
+    fn held_mail() -> HeldMail {
         let mut smtp_row = Map::new();
         smtp_row.insert("_id".to_string(), json!("smtp-held"));
         smtp_row.insert("hostname".to_string(), json!("smtp.acme.test"));
@@ -3562,14 +3767,20 @@ mod tests {
         .into_iter()
         .map(|(name, value)| (name.to_string(), value.to_string()))
         .collect();
+        let mail_store: Arc<dyn EmailStore> = Arc::<CapturingStore>::clone(&store);
         let mail = Arc::new(MailService::new(
-            store,
+            mail_store,
             transports,
             ou_notifications::email_settings::read_server_email_environment(&server_email),
             EmailRenderSettings::default(),
             "https://oneuptime.test/admin".to_string(),
         ));
-        (LiveSubscriberNotifier::with_mail_service(mail), gate, sent)
+        HeldMail {
+            notifier: LiveSubscriberNotifier::with_mail_service(mail),
+            gate,
+            sent,
+            store,
+        }
     }
 
     /// Lets the held mail server take its emails, and waits until it took `count`.
@@ -3622,17 +3833,7 @@ mod tests {
     #[tokio::test]
     async fn the_team_s_unsubscribe_notice_is_sent_without_holding_up_the_unsubscribe() {
         let (notifier, gate, sent) = held_notifier();
-        let notice = TeamUnsubscribeNotice {
-            project_id: "11111111-1111-4111-8111-111111111111".to_string(),
-            status_page_id: "22222222-2222-4222-8222-222222222222".to_string(),
-            subscriber_id: "33333333-3333-4333-8333-333333333333".to_string(),
-            page_title: "Acme".to_string(),
-            channel: "email".to_string(),
-            contact: "lena@example.com".to_string(),
-            source: "Unsubscribe Link".to_string(),
-            recipient_emails: vec!["owner@acme.test".to_string()],
-            unsubscribed_at: chrono::Utc::now(),
-        };
+        let notice = team_notice("Email", "lena@example.com", "unsubscribe-link");
 
         let answered = tokio::time::timeout(
             Duration::from_secs(2),
@@ -3648,5 +3849,223 @@ mod tests {
         let sent = release_and_wait_for(&gate, &sent, 1).await;
         assert_eq!(sent.len(), 1, "{sent:?}");
         assert_eq!(sent[0].to, "owner@acme.test");
+    }
+
+    fn subscriber(id: &str) -> StatusPageSubscriberFull {
+        StatusPageSubscriberFull::from_record(StatusPageSubscriberRecord {
+            id: id.to_string(),
+            status_page_id: "22222222-2222-4222-8222-222222222222".to_string(),
+            project_id: "11111111-1111-4111-8111-111111111111".to_string(),
+            subscriber_email: None,
+            unsubscribe_token: String::new(),
+            is_confirmed: true,
+            is_unsubscribed: false,
+            subscribed_resource_ids: Vec::new(),
+        })
+    }
+
+    /// #15847: an unsubscribe link's page, and the team's notice, say which subscription it
+    /// cancels as Node's `describeContact` did: the channel as the status page reads it, a
+    /// phone masked digit by digit, a workspace's name, and a webhook's host, never its URL.
+    #[test]
+    fn a_subscription_is_described_as_node_described_it() {
+        let described = describe_subscriber_contact;
+        let email = StatusPageSubscriberFull {
+            record: StatusPageSubscriberRecord {
+                subscriber_email: Some(" lena@example.com\u{FEFF}".to_string()),
+                ..subscriber("1").record
+            },
+            ..subscriber("1")
+        };
+        assert_eq!(
+            described(&email, true),
+            Some(("Email", "lena@example.com".to_string()))
+        );
+
+        let phone = StatusPageSubscriberFull {
+            subscriber_phone: Some("+1 415 555 0100".to_string()),
+            ..subscriber("2")
+        };
+        assert_eq!(
+            described(&phone, true),
+            Some((
+                "SMS",
+                "+\u{2022} \u{2022}\u{2022}\u{2022} \u{2022}\u{2022}\u{2022} 0100".to_string()
+            ))
+        );
+        assert_eq!(
+            described(&phone, false),
+            Some(("SMS", "+1 415 555 0100".to_string()))
+        );
+        let short = StatusPageSubscriberFull {
+            subscriber_phone: Some("123".to_string()),
+            ..subscriber("3")
+        };
+        assert_eq!(described(&short, true), Some(("SMS", "123".to_string())));
+
+        let slack = StatusPageSubscriberFull {
+            slack_incoming_webhook_url: Some("https://hooks.slack.com/services/T/B/x".to_string()),
+            ..subscriber("4")
+        };
+        assert_eq!(described(&slack, true), Some(("Slack", String::new())));
+        let slack_named = StatusPageSubscriberFull {
+            slack_workspace_name: Some("Acme".to_string()),
+            ..subscriber("5")
+        };
+        assert_eq!(
+            described(&slack_named, true),
+            Some(("Slack", "Acme".to_string()))
+        );
+        let teams = StatusPageSubscriberFull {
+            microsoft_teams_incoming_webhook_url: Some(
+                "https://acme.webhook.office.com/x".to_string(),
+            ),
+            microsoft_teams_workspace_name: Some("Acme Teams".to_string()),
+            ..subscriber("6")
+        };
+        assert_eq!(
+            described(&teams, true),
+            Some(("MicrosoftTeams", "Acme Teams".to_string()))
+        );
+
+        let webhook = StatusPageSubscriberFull {
+            subscriber_webhook: Some(
+                "https://user:pass@Hooks.Example.COM:8443/secret-token?x=1".to_string(),
+            ),
+            ..subscriber("7")
+        };
+        assert_eq!(
+            described(&webhook, true),
+            Some(("Webhook", "hooks.example.com".to_string()))
+        );
+        let not_a_url = StatusPageSubscriberFull {
+            subscriber_webhook: Some("hooks.example.com/x".to_string()),
+            ..subscriber("8")
+        };
+        assert_eq!(
+            described(&not_a_url, true),
+            Some(("Webhook", String::new()))
+        );
+
+        assert_eq!(described(&subscriber("9"), true), None);
+    }
+
+    fn utc(text: &str) -> chrono::DateTime<chrono::Utc> {
+        chrono::DateTime::parse_from_rfc3339(text)
+            .map(|at| at.with_timezone(&chrono::Utc))
+            .unwrap_or_default()
+    }
+
+    fn team_notice(channel: &str, contact: &str, source: &str) -> TeamUnsubscribeNotice {
+        TeamUnsubscribeNotice {
+            project_id: "11111111-1111-4111-8111-111111111111".to_string(),
+            status_page_id: "22222222-2222-4222-8222-222222222222".to_string(),
+            subscriber_id: "33333333-3333-4333-8333-333333333333".to_string(),
+            status_page_name: "Acme <Status>".to_string(),
+            channel: channel.to_string(),
+            contact: contact.to_string(),
+            source: source.to_string(),
+            recipients: vec![NoticeRecipient {
+                user_id: "44444444-4444-4444-8444-444444444444".to_string(),
+                email: "owner@acme.test".to_string(),
+            }],
+            unsubscribed_at: utc("2026-12-19T13:05:00Z"),
+            added_by_name: Some("Ann & Bo".to_string()),
+            added_at: Some(utc("2026-11-02T08:30:00Z")),
+            subscriber_list_url:
+                "https://oneuptime.test/dashboard/p/status-pages/s/subscribers?channel=sms"
+                    .to_string(),
+        }
+    }
+
+    /// #15845: the team's email about a subscriber it added unsubscribing says what Node's
+    /// `StatusPageSubscriberUnsubscribeNotice.build` said, every value in it escaped.
+    #[test]
+    fn the_team_is_told_in_node_s_words() {
+        let (subject, message) = team_unsubscribe_notice_email(&team_notice(
+            "SMS",
+            "+1 415 555 0100",
+            "unsubscribe-link",
+        ));
+        assert_eq!(
+            subject,
+            "A subscriber your team added unsubscribed from Acme <Status>"
+        );
+        assert_eq!(
+            message,
+            concat!(
+                "<p>The SMS subscriber <strong>+1 415 555 0100</strong> unsubscribed from the status page <strong>Acme &lt;Status&gt;</strong> using the unsubscribe link in a notification, at Dec 19, 2026, 13:05 UTC. It will not receive this page's notifications any more.</p>",
+                "<p>Ann &amp; Bo added this subscriber on Nov 2, 2026, 08:30 UTC. Anyone who reads a shared address, such as a mailing list, can unsubscribe it for everyone who reads it. If that is what happened, add it back or add the people who still need these notifications.</p>",
+                "<p>You are receiving this because you own this status page or added this subscriber. <a href=\"https://oneuptime.test/dashboard/p/status-pages/s/subscribers?channel=sms\">View the status page's subscribers</a>.</p>",
+            )
+        );
+
+        // A subscriber with no contact on its channel, cancelled on the page, by someone unknown.
+        let (_, message) = team_unsubscribe_notice_email(&TeamUnsubscribeNotice {
+            added_by_name: Some("  ".to_string()),
+            added_at: None,
+            ..team_notice("Slack", "", "manage-subscription")
+        });
+        assert!(
+            message.starts_with(
+                "<p>A Slack subscriber unsubscribed from the status page <strong>Acme &lt;Status&gt;</strong> on the status page's Update Subscription page, at Dec 19, 2026, 13:05 UTC."
+            ),
+            "{message}"
+        );
+        assert!(
+            message.contains("<p>Someone on your team added this subscriber. Anyone"),
+            "{message}"
+        );
+    }
+
+    /// #15845: the notice is the `SimpleMessage` email, to each teammate with their user id.
+    #[tokio::test]
+    async fn the_team_s_notice_is_a_simple_message_to_each_teammate() {
+        let HeldMail {
+            notifier,
+            gate,
+            sent,
+            store,
+        } = held_mail();
+        let notice = TeamUnsubscribeNotice {
+            recipients: vec![
+                NoticeRecipient {
+                    user_id: "44444444-4444-4444-8444-444444444444".to_string(),
+                    email: "owner@acme.test".to_string(),
+                },
+                NoticeRecipient {
+                    user_id: "55555555-5555-4555-8555-555555555555".to_string(),
+                    email: "adder@acme.test".to_string(),
+                },
+            ],
+            ..team_notice("Email", "lena@example.com", "unsubscribe-link")
+        };
+        notifier.send_team_unsubscribe_notice(notice).await;
+        let sent = release_and_wait_for(&gate, &sent, 2).await;
+        let to: Vec<&str> = sent.iter().map(|email| email.to.as_str()).collect();
+        assert_eq!(to, vec!["owner@acme.test", "adder@acme.test"]);
+        assert!(sent
+            .iter()
+            .all(|email| email.subject
+                == "A subscriber your team added unsubscribed from Acme <Status>"));
+        assert!(
+            sent[0]
+                .body
+                .contains("The email subscriber <strong>lena@example.com</strong>"),
+            "{}",
+            sent[0].body
+        );
+        // Each email's log is written once its mail server took it.
+        for _ in 0..100 {
+            if store.email_logs.lock().len() >= 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let logs = store.email_logs.lock().clone();
+        assert_eq!(logs.len(), 2, "{logs:?}");
+        assert!(logs
+            .iter()
+            .all(|row| row.template_type.as_deref() == Some("SimpleMessage.hbs")));
     }
 }

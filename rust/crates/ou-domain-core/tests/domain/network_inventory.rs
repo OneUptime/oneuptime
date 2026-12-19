@@ -398,6 +398,13 @@ fn is_for_admins(uri: &str) -> bool {
             && !uri.ends_with("/collection")
 }
 
+/// Whether a route refuses, once Node's checks let its caller through, as what it answers is
+/// not served yet (#15682).
+fn is_not_served(uri: &str) -> bool {
+    uri.starts_with("/api/cloud-connection/resource-metrics/")
+        && (uri.ends_with("/readers") || uri.ends_with("/unreported"))
+}
+
 /// Every route of the module, each with a body that it answers for
 /// `seed_everything`'s records.
 fn every_route() -> Vec<Route> {
@@ -862,10 +869,9 @@ async fn a_route_that_changes_anything_refuses_a_read_only_credential() -> TestR
 async fn a_route_that_only_reads_answers_any_principal_of_the_project() -> TestResult {
     let fx = Fixture::new()?;
     seed_everything(&fx).await?;
-    for route in every_route()
-        .into_iter()
-        .filter(|route| !route.writes && !reads_postgres_inventory(&route.uri))
-    {
+    for route in every_route().into_iter().filter(|route| {
+        !route.writes && !reads_postgres_inventory(&route.uri) && !is_not_served(&route.uri)
+    }) {
         let mut calls = vec![route.call(&fx).through_read_only_mcp()];
         calls.push(if is_for_admins(&route.uri) {
             route.call(&fx).by_owner()
@@ -4280,5 +4286,66 @@ async fn the_cloud_and_controller_routes_take_a_project_owner_or_admin() -> Test
             READ_CLOUD_RESOURCES_REFUSED,
         );
     }
+    Ok(())
+}
+
+/// What reads an added metric, and why a key metric did not report, are not served yet
+/// (#15682): each route reads its request as Node's did, and then says so - never an answer
+/// the Dashboard would read as one.
+#[tokio::test]
+async fn what_reads_an_added_metric_and_why_a_key_metric_did_not_report_are_refused_as_not_served(
+) -> TestResult {
+    let fx = Fixture::new()?;
+    seed_everything(&fx).await?;
+    let uri = |action: &str| format!("/api/cloud-connection/resource-metrics/{VM}/{action}");
+    let reply = fx
+        .post(&uri("readers"))
+        .by_owner()
+        .json(json!({}))
+        .send()
+        .await?;
+    assert_refused(
+        &reply,
+        "readers without a key",
+        StatusCode::BAD_REQUEST,
+        "Say which added metric to look up what reads.",
+    );
+    // This store keeps no connection of the resource: Node's next refusal.
+    let reply = fx
+        .post(&uri("readers"))
+        .by_owner()
+        .json(json!({ "key": "resource|aws::ec2::instance|x|aws/ec2|cpuutilization" }))
+        .send()
+        .await?;
+    assert_refused(
+        &reply,
+        "readers of a resource no connection reads",
+        StatusCode::BAD_REQUEST,
+        "No cloud connection reads this resource, so it has no added metrics.",
+    );
+    let reply = fx
+        .post(&uri("unreported"))
+        .by_member()
+        .json(json!({}))
+        .send()
+        .await?;
+    assert_refused(
+        &reply,
+        "unreported without keys",
+        StatusCode::BAD_REQUEST,
+        "Name the key metrics to explain, by their keys.",
+    );
+    let reply = fx
+        .post(&uri("unreported"))
+        .by_member()
+        .json(json!({ "keys": ["cpuutilization"] }))
+        .send()
+        .await?;
+    assert_refused(
+        &reply,
+        "unreported",
+        StatusCode::BAD_REQUEST,
+        "Why a key metric did not report is not served by this OneUptime server yet.",
+    );
     Ok(())
 }
