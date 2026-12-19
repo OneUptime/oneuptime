@@ -258,7 +258,8 @@ const BUDGETS = [
  * setting is empty), its `profile` whether any do; none is kept more than
  * 8096 MB (`maximumMb`). ClickHouse takes what is left of SCALE_SHARE of the
  * memory (`remainder`) once every service here, at its default replicas, the
- * overlay's 4 GB Valkey and its 1 GB of shared buffers have theirs:
+ * overlay's 4 GB Valkey (only while COMPOSE_PROFILES names a profile, which
+ * starts it) and its 1 GB of shared buffers have theirs:
  * ClickHouse refuses a query past its limit, where a service out of memory
  * stops. Valkey reads SCALE_VALKEY_MAX_MEMORY under the overlay, so
  * VALKEY_MAX_MEMORY is not sized. probe-1's container limit grows with the
@@ -464,6 +465,15 @@ const runsProfile = (profiles, profile) => {
     });
 };
 
+// Whether the scale overlay starts its Valkey: only while COMPOSE_PROFILES names a profile, any profile (#15765).
+const overlayRunsValkey = (profiles) => {
+  return String(profiles || "")
+    .split(",")
+    .some((each) => {
+      return each.trim() !== "";
+    });
+};
+
 // How many of `budget`'s service run, as config.env's `settings` say.
 const replicasOf = (budget, settings) => {
   if (!budget.replicas) {
@@ -512,9 +522,10 @@ const writtenValueOf = (budget, megabytes) => {
  * [{ setting, megabytes, value }], and every share it keeps for a service of
  * OneUptime's, as [{ service, wroteTo, megabytes }], or none for a server of
  * 16 GB or more, or one whose memory Docker did not say. `mode`: the stack,
- * STOCK when none is given.
+ * STOCK when none is given. `valkeyRuns` (default true): the scale overlay
+ * starts its Valkey, which ClickHouse's remainder leaves room for.
  */
-const sharesOf = (memoryBytes, mode) => {
+const sharesOf = (memoryBytes, mode, valkeyRuns) => {
   if (!isSizedIn(memoryBytes, mode)) {
     return [];
   }
@@ -524,7 +535,9 @@ const sharesOf = (memoryBytes, mode) => {
     return budget.remainder ? null : sizedMbOf(budget, memoryBytes);
   });
   // For a `remainder` (the scale overlay's ClickHouse): what the others take, each at its default replicas, with the overlay's Valkey and shared buffers.
-  let othersMb = SCALE_UNSET_VALKEY_MB + SCALE_UNSET_POSTGRES_SHARED_BUFFERS_MB;
+  let othersMb =
+    (valkeyRuns === false ? 0 : SCALE_UNSET_VALKEY_MB) +
+    SCALE_UNSET_POSTGRES_SHARED_BUFFERS_MB;
 
   budgets.forEach((budget, index) => {
     if (!budget.remainder && budget.counted !== false) {
@@ -559,8 +572,8 @@ const sharesOf = (memoryBytes, mode) => {
 };
 
 // Pure: the limits of them, which npm start writes into config.env.
-const budgetFor = (memoryBytes, mode) => {
-  return sharesOf(memoryBytes, mode).filter((share) => {
+const budgetFor = (memoryBytes, mode, valkeyRuns) => {
+  return sharesOf(memoryBytes, mode, valkeyRuns).filter((share) => {
     return share.setting;
   });
 };
@@ -579,15 +592,20 @@ const writtenValuesOf = (sizedFor, memoryBytes, mode) => {
       const setting = limit.setting || limit.wroteTo;
       const value = limit.setting ? limit.value : String(limit.megabytes);
 
-      values[setting] = (values[setting] || []).concat([value]);
+      if (!(values[setting] || []).includes(value)) {
+        values[setting] = (values[setting] || []).concat([value]);
+      }
     }
   };
 
-  if (sizedFor === null) {
-    add(sharesOf(memoryBytes, mode));
-  } else {
-    for (const each of MODES) {
-      add(sharesOf(sizedFor, each));
+  // The overlay's ClickHouse was sized with and without its Valkey (#15765).
+  for (const valkeyRuns of [true, false]) {
+    if (sizedFor === null) {
+      add(sharesOf(memoryBytes, mode, valkeyRuns));
+    } else {
+      for (const each of MODES) {
+        add(sharesOf(sizedFor, each, valkeyRuns));
+      }
     }
   }
 
@@ -714,7 +732,9 @@ const limitsTotalMb = (settings, memoryBytes, mode, profiles) => {
       settings.get(SCALE_VALKEY_SETTING),
     );
 
-    total += valkey === null ? SCALE_UNSET_VALKEY_MB : valkey;
+    if (overlayRunsValkey(running)) {
+      total += valkey === null ? SCALE_UNSET_VALKEY_MB : valkey;
+    }
   }
 
   for (const budget of budgetsOf(mode)) {
@@ -840,7 +860,12 @@ const sizeMemoryBudget = (contents, memoryBytes, options) => {
   }
 
   const target = targetOf(sizedFor, memoryBytes, mode);
-  const budget = target === null ? [] : budgetFor(target, mode);
+  const valkeyRuns = overlayRunsValkey(
+    options && options.composeProfiles !== undefined
+      ? options.composeProfiles
+      : settings.get(PROFILES_SETTING),
+  );
+  const budget = target === null ? [] : budgetFor(target, mode, valkeyRuns);
   const written = writtenValuesOf(sizedFor, memoryBytes, mode);
   const isWritten = (setting, value) => {
     return (written[setting] || []).indexOf(String(value).trim()) !== -1;
@@ -1190,7 +1215,10 @@ const applyMemoryBudget = (options) => {
   try {
     const contents = fileSystem.readFileSync(options.path, "utf8");
 
-    result = sizeMemoryBudget(contents, options.memoryBytes, { mode: mode });
+    result = sizeMemoryBudget(contents, options.memoryBytes, {
+      mode: mode,
+      composeProfiles: options.composeProfiles,
+    });
 
     if (result.contents !== contents) {
       writeFileAtomically(options.path, result.contents, {
@@ -1255,6 +1283,7 @@ module.exports = {
   usesLowRamOverride,
   modeOf,
   runsProfile,
+  overlayRunsValkey,
   sizedMbOf,
   budgetOf,
   sharesOf,
