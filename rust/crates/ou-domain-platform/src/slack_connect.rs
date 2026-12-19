@@ -1,0 +1,1052 @@
+//! Connecting a project to Slack, and a person to their Slack account, as
+//! Node's `SlackAPI` connected them, with the server's Slack app
+//! (`SLACK_APP_CLIENT_ID`, `SLACK_APP_CLIENT_SECRET`):
+//!
+//! - `GET /slack/app-manifest`: the app's manifest
+//!   (`Docs/releasing/slack-app-manifest.json`, which this crate keeps as
+//!   `slack_app_manifest.json`), with this server's address;
+//! - `GET /slack/install-url` and `/slack/auth/{projectId}/{userId}`:
+//!   installing the app into a workspace, with the manifest's scopes, connects
+//!   the project to the workspace Slack names, and links the Slack account of
+//!   who installed it;
+//! - `GET /slack/sign-in-url` and `/slack/auth/{projectId}/{userId}/user`:
+//!   "sign in with Slack" is OpenID Connect, and links the account the ID
+//!   token names when it is of the project's Slack.
+//!
+//! The ids in a callback's path are there only because Slack matches redirect
+//! addresses by prefix: the callback trusts the single-use state it spends,
+//! and refuses a path that does not agree with it.
+
+use std::collections::HashMap;
+
+use axum::http::{Method, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
+use ou_config::EnvSource;
+use ou_crypto::encrypt as encrypt_secret;
+use ou_http_kit::ssrf::SsrfPolicy;
+use ou_notifications::workspace_app_health::{is_slack_client_error, SlackExchangeOutcome};
+use ou_notifications::workspace_app_outcomes;
+use ou_notifications::workspace_user_groups::organization;
+use serde_json::{json, Map, Value};
+use sqlx::{PgPool, Row};
+use uuid::Uuid;
+
+use crate::connect_callback::{
+    answer_refusal, authorization_answer, caller_ids, could_not_finish, refused, save_person_link,
+    started_by_is_member, started_by_may_manage, Refusal,
+};
+use crate::dashboards_integrations::{json_error_response, pinned_json_call, platform_origin};
+use crate::oauth_state::{
+    self, ConnectCallbackError, ConnectProvider, ConnectStartPage, WorkspaceOAuthFlow,
+    WorkspaceOAuthStateRecord,
+};
+use crate::state::PlatformDomainState;
+use crate::tool_import::support::encode_component;
+use crate::RequestHeaders;
+
+/// The app's manifest, as `Docs/releasing/slack-app-manifest.json` writes it
+/// (the `slack_connect` tests keep the two the same).
+pub const APP_MANIFEST: &str = include_str!("slack_app_manifest.json");
+
+/// Where the manifest puts the server's address.
+const SERVER_URL_PLACEHOLDER: &str = "{{SERVER_URL}}";
+
+/// Where the browser installs the app.
+const INSTALL_AUTHORIZE_URL: &str = "https://slack.com/oauth/v2/authorize";
+
+/// Where the browser signs in with Slack.
+const SIGN_IN_AUTHORIZE_URL: &str = "https://slack.com/openid/connect/authorize";
+
+/// What "sign in with Slack" asks for.
+const SIGN_IN_SCOPES: &str = "openid profile email";
+
+/// Slack's Web API.
+const SLACK_API_ORIGIN: &str = "https://slack.com/api";
+
+/// `SlackAPI.CONNECT_PERMISSION_MESSAGE`.
+pub const SLACK_CONNECT_PERMISSION_MESSAGE: &str =
+    "You do not have permission to connect this project to Slack.";
+
+/// `SlackAPI.CONNECT_REQUEST_GONE_MESSAGE`.
+pub const CONNECT_REQUEST_GONE_MESSAGE: &str =
+    "This Connect button has expired or was already used. Press the button in Slack again.";
+
+/// What a route that needs the app's client ID answers without it.
+const CLIENT_ID_NOT_SET: &str = "Slack App Client ID is not set";
+
+/// `CONNECT_REQUEST_QUERY_PARAM`: the press of a Connect button in Slack
+/// that a sign-in is to finish.
+const CONNECT_REQUEST_QUERY_PARAM: &str = "connect";
+
+/// The workspace type a Slack connection is stored as.
+const SLACK: &str = "Slack";
+
+/// The server's Slack app, and where Slack's Web API is.
+#[derive(Debug, Clone)]
+pub struct SlackConnectApp {
+    /// `SLACK_APP_CLIENT_ID`.
+    pub client_id: Option<String>,
+    /// `SLACK_APP_CLIENT_SECRET`.
+    pub client_secret: Option<String>,
+    /// Where the tokens are asked for: Slack's Web API, or a test's.
+    pub api_origin: String,
+    /// What the requests to Slack may reach.
+    pub ssrf_policy: SsrfPolicy,
+}
+
+impl Default for SlackConnectApp {
+    fn default() -> Self {
+        Self {
+            client_id: None,
+            client_secret: None,
+            api_origin: SLACK_API_ORIGIN.to_owned(),
+            ssrf_policy: SsrfPolicy::default(),
+        }
+    }
+}
+
+impl SlackConnectApp {
+    /// The app `env` sets up, by the names the settings give it
+    /// (`Scripts/Settings/Config/Settings/Integrations.ts`).
+    pub fn from_env(env: &EnvSource) -> Self {
+        let read = |name: &str| {
+            env.get(name)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+        };
+        Self {
+            client_id: read("SLACK_APP_CLIENT_ID"),
+            client_secret: read("SLACK_APP_CLIENT_SECRET"),
+            ..Self::default()
+        }
+    }
+
+    /// The client ID and secret, which a connection cannot be finished
+    /// without (`getAppCredentials`).
+    fn credentials(&self) -> Result<(&str, &str), Refusal> {
+        match (self.client_id.as_deref(), self.client_secret.as_deref()) {
+            (Some(id), Some(secret)) => Ok((id, secret)),
+            _ => Err(refused(
+                ConnectCallbackError::NotConfigured,
+                "SLACK_APP_CLIENT_ID or SLACK_APP_CLIENT_SECRET is not set.",
+            )),
+        }
+    }
+
+    fn api_url(&self, method: &str) -> String {
+        format!("{}/{method}", self.api_origin.trim_end_matches('/'))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The manifest
+// ---------------------------------------------------------------------------
+
+/// The manifest, with `server_url` where the server's address goes.
+pub fn app_manifest_for(server_url: &str) -> Value {
+    serde_json::from_str(&APP_MANIFEST.replace(SERVER_URL_PLACEHOLDER, server_url))
+        .unwrap_or(Value::Null)
+}
+
+/// The scopes the manifest asks Slack for: `"bot"` or `"user"`
+/// (`oauth_config.scopes`).
+pub fn manifest_scopes(kind: &str) -> Vec<String> {
+    app_manifest_for("")
+        .pointer(&format!("/oauth_config/scopes/{kind}"))
+        .and_then(Value::as_array)
+        .map(|scopes| {
+            scopes
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// `GET /slack/app-manifest`: the manifest of this server's Slack app.
+pub(crate) fn app_manifest(state: &PlatformDomainState) -> Response {
+    Json(app_manifest_for(&platform_origin(state))).into_response()
+}
+
+// ---------------------------------------------------------------------------
+// What an install's token answer says (`SlackOrganization.readInstallation`)
+// ---------------------------------------------------------------------------
+
+/// What a finished install was for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlackInstallation {
+    /// What the connection is stored under: the workspace's `T...`, or the
+    /// organization's `E...`.
+    pub workspace_project_id: String,
+    /// Installed for a whole Slack Enterprise organization.
+    pub is_enterprise_install: bool,
+    /// The workspace's id and name, or the organization's for its
+    /// installation.
+    pub team_id: String,
+    pub team_name: String,
+    /// The Enterprise organization it is for, or the workspace is part of.
+    pub enterprise: Option<(String, String)>,
+}
+
+/// A trimmed string, or empty for anything else (`textOf`).
+fn text_of(value: Option<&Value>) -> String {
+    value
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// What `oauth.v2.access` says an install was for: a workspace's names its
+/// team, and its organization when it is part of one; a whole
+/// organization's names the organization, with no team. None when it names
+/// neither.
+pub fn read_installation(answer: &Value) -> Option<SlackInstallation> {
+    let team = answer.get("team").filter(|team| team.is_object());
+    let enterprise = answer.get("enterprise").filter(|it| it.is_object());
+    let team_id = text_of(team.and_then(|team| team.get("id")));
+    let team_name = text_of(team.and_then(|team| team.get("name")));
+    let enterprise_id = text_of(enterprise.and_then(|it| it.get("id")));
+    let enterprise_name = text_of(enterprise.and_then(|it| it.get("name")));
+    let is_enterprise_install =
+        matches!(answer.get("is_enterprise_install"), Some(Value::Bool(true)))
+            || answer.get("is_enterprise_install").and_then(Value::as_str) == Some("true");
+    let enterprise = (!enterprise_id.is_empty()).then(|| (enterprise_id.clone(), enterprise_name));
+    if is_enterprise_install && !enterprise_id.is_empty() {
+        let (id, name) = enterprise.clone().unwrap_or_default();
+        return Some(SlackInstallation {
+            workspace_project_id: id.clone(),
+            is_enterprise_install: true,
+            team_id: id,
+            team_name: name,
+            enterprise,
+        });
+    }
+    (!team_id.is_empty()).then(|| SlackInstallation {
+        workspace_project_id: team_id.clone(),
+        is_enterprise_install: false,
+        team_id,
+        team_name,
+        enterprise,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// The project's connection (`WorkspaceProjectAuthTokenService`)
+// ---------------------------------------------------------------------------
+
+/// The project's Slack connection: its row, what it is stored under, and
+/// its misc data.
+#[derive(Debug, Clone)]
+struct ProjectConnection {
+    id: Uuid,
+    workspace_project_id: String,
+    misc_data: Value,
+}
+
+async fn project_connection(
+    pool: &PgPool,
+    project: Uuid,
+) -> Result<Option<ProjectConnection>, sqlx::Error> {
+    let row = sqlx::query(
+        r#"SELECT "_id", "workspaceProjectId", "miscData" FROM "WorkspaceProjectAuthToken"
+           WHERE "projectId" = $1 AND "workspaceType" = 'Slack' AND "deletedAt" IS NULL
+           ORDER BY "createdAt" ASC LIMIT 1"#,
+    )
+    .bind(project)
+    .fetch_optional(pool)
+    .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    Ok(Some(ProjectConnection {
+        id: row.try_get("_id")?,
+        workspace_project_id: row
+            .try_get::<Option<String>, _>("workspaceProjectId")?
+            .unwrap_or_default(),
+        misc_data: row
+            .try_get::<Option<Value>, _>("miscData")?
+            .unwrap_or_else(|| json!({})),
+    }))
+}
+
+/// Whether a project connected to `existing` may move to `installation`
+/// without being disconnected first (`SlackOrganization.isSameOrganization`,
+/// for the installation into one workspace): the project is connected to the
+/// whole Enterprise organization that workspace is part of.
+fn is_same_organization(existing: &ProjectConnection, installation: &SlackInstallation) -> bool {
+    let existing_id = existing.workspace_project_id.trim();
+    let Some((enterprise_id, _)) = &installation.enterprise else {
+        return false;
+    };
+    if existing_id.is_empty() {
+        return false;
+    }
+    if existing_id == installation.workspace_project_id {
+        return true;
+    }
+    if organization::is_organization(&existing.misc_data) || existing_id.starts_with('E') {
+        return existing_id == enterprise_id;
+    }
+    false
+}
+
+/// What an installation into one workspace is stored as, and the workspace
+/// it replaces (`getInstalledConnection`): the workspace's id and name, the
+/// bot, and its Enterprise organization when it is part of one. A project
+/// connected to that whole organization moves to the workspace: its rules'
+/// channels and its linked accounts are the organization's.
+fn installed_connection(
+    installation: &SlackInstallation,
+    bot_user_id: &str,
+    existing: Option<&ProjectConnection>,
+) -> (Value, Option<String>) {
+    let mut misc_data = Map::new();
+    misc_data.insert("teamId".into(), json!(installation.team_id));
+    misc_data.insert("teamName".into(), json!(installation.team_name));
+    misc_data.insert("botUserId".into(), json!(bot_user_id));
+    if let Some((id, name)) = &installation.enterprise {
+        misc_data.insert("enterpriseId".into(), json!(id));
+        misc_data.insert("enterpriseName".into(), json!(name));
+    }
+    let replaces = existing
+        .filter(|existing| {
+            !existing.workspace_project_id.is_empty()
+                && existing.workspace_project_id != installation.workspace_project_id
+                && is_same_organization(existing, installation)
+        })
+        .map(|existing| existing.workspace_project_id.clone());
+    (Value::Object(misc_data), replaces)
+}
+
+/// `refreshAuthToken` of a project connected again (`isConnecting`): the
+/// project's one connection, created or updated, with what Slack refused
+/// before forgotten. A project connected to another workspace - other than
+/// the one this connection replaces - is never moved.
+async fn save_project_connection(
+    pool: &PgPool,
+    project: Uuid,
+    existing: Option<&ProjectConnection>,
+    workspace_project_id: &str,
+    encrypted_token: &str,
+    misc_data: &Value,
+    replaces: Option<&str>,
+) -> Result<(), Refusal> {
+    match existing {
+        Some(connection) => {
+            let connected_to = connection.workspace_project_id.as_str();
+            if !connected_to.is_empty()
+                && connected_to != workspace_project_id
+                && Some(connected_to) != replaces
+            {
+                tracing::error!(
+                    project_id = %project,
+                    "Refusing to repoint Slack for project {project} from workspace {connected_to} to {workspace_project_id}."
+                );
+                return Err(could_not_finish(
+                    "This OneUptime project is already connected to a different Slack workspace. Disconnect the existing Slack connection in Project Settings before connecting a new one.",
+                ));
+            }
+            if let Some(replaced) = replaces {
+                tracing::info!(
+                    project_id = %project,
+                    "Slack connection of project {project} moves from {replaced} to {workspace_project_id}, of the same Enterprise organization."
+                );
+            }
+            sqlx::query(
+                r#"UPDATE "WorkspaceProjectAuthToken"
+                   SET "authToken" = $2, "authTokenExpiresAt" = NULL, "workspaceProjectId" = $3,
+                       "miscData" = $4, "brokenSince" = NULL, "brokenReason" = NULL,
+                       "updatedAt" = NOW(), "version" = "version" + 1
+                   WHERE "_id" = $1"#,
+            )
+            .bind(connection.id)
+            .bind(encrypted_token)
+            .bind(workspace_project_id)
+            .bind(misc_data)
+            .execute(pool)
+            .await
+            .map_err(|err| could_not_finish(err.to_string()))?;
+        }
+        None => {
+            sqlx::query(
+                r#"INSERT INTO "WorkspaceProjectAuthToken" (
+                       "_id", "createdAt", "updatedAt", "version", "projectId", "workspaceType",
+                       "workspaceProjectId", "authToken", "miscData", "createdByActorType"
+                   ) VALUES ($1, NOW(), NOW(), 1, $2, 'Slack', $3, $4, $5, 'System')"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(project)
+            .bind(workspace_project_id)
+            .bind(encrypted_token)
+            .bind(misc_data)
+            .execute(pool)
+            .await
+            .map_err(|err| could_not_finish(err.to_string()))?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether the Slack account a sign-in names is one of the project's Slack
+/// (`isAccountOfConnection`): of its workspace, or - for a project connected
+/// to a whole Slack Enterprise organization - of the organization, which the
+/// ID token can say, or of one of the workspaces OneUptime was added to, as
+/// the connection lists them. Node asked Slack for those again once when the
+/// account's was not among them; this server reads them as stored (#14738).
+fn is_account_of_connection(
+    connection: &ProjectConnection,
+    team_id: &str,
+    enterprise_id: &str,
+) -> bool {
+    let team_id = team_id.trim();
+    if team_id.is_empty() {
+        return false;
+    }
+    if connection.workspace_project_id == team_id {
+        return true;
+    }
+    let Some(organization) =
+        organization::read_connection(&connection.misc_data, &connection.workspace_project_id)
+    else {
+        return false;
+    };
+    if !enterprise_id.is_empty() && enterprise_id == organization.enterprise_id {
+        return true;
+    }
+    organization
+        .workspaces
+        .iter()
+        .any(|workspace| workspace.id == team_id)
+}
+
+// ---------------------------------------------------------------------------
+// Requests to Slack
+// ---------------------------------------------------------------------------
+
+/// A form posted to one of Slack's token endpoints; its answer, once Slack
+/// answered with a token (`getTokenResponseBody`). What Slack said goes to
+/// the log, never to the browser. A client ID or secret Slack does not take
+/// is the app's, not this person's: OneUptime Health says so (#12944).
+async fn token_request(
+    app: &SlackConnectApp,
+    method: &str,
+    form: &[(&str, &str)],
+) -> Result<Value, Refusal> {
+    // Made and dropped before the request: the serializer is not `Send`.
+    let body = {
+        let mut serializer = url::form_urlencoded::Serializer::new(String::new());
+        for (name, value) in form {
+            serializer.append_pair(name, value);
+        }
+        serializer.finish()
+    };
+    let (status, answer) = pinned_json_call(
+        &app.ssrf_policy,
+        Method::POST,
+        &app.api_url(method),
+        None,
+        Some("application/x-www-form-urlencoded"),
+        Some(body.into()),
+    )
+    .await
+    .map_err(|err| could_not_finish(format!("Slack did not answer {method}: {err}")))?;
+    if !status.is_success() {
+        return Err(could_not_finish(format!(
+            "Slack answered the token request with HTTP {}.",
+            status.as_u16()
+        )));
+    }
+    if answer.get("ok") != Some(&Value::Bool(true)) {
+        let error = answer
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        if is_slack_client_error(&error) {
+            let _ = workspace_app_outcomes::slack_exchange(SlackExchangeOutcome::Refused(
+                error.clone(),
+            ));
+        }
+        return Err(could_not_finish(format!(
+            "Slack refused the token request: {}.",
+            if error.is_empty() {
+                "no reason given"
+            } else {
+                &error
+            }
+        )));
+    }
+    let _ = workspace_app_outcomes::slack_exchange(SlackExchangeOutcome::Exchanged);
+    Ok(answer)
+}
+
+/// The claims of the ID token Slack's token endpoint answered with
+/// (`getIdTokenClaims`). Its signature is not checked, and need not be: it
+/// came straight from Slack over TLS, in exchange for a code and this app's
+/// client secret (OpenID Connect Core 3.1.3.7).
+pub fn id_token_claims(id_token: Option<&Value>) -> Result<Map<String, Value>, Refusal> {
+    id_token
+        .and_then(Value::as_str)
+        .and_then(|token| token.split('.').nth(1))
+        .and_then(|payload| {
+            // Either base64 alphabet, padded or not, as Node's `Buffer` reads it.
+            let payload: String = payload
+                .trim_end_matches('=')
+                .chars()
+                .map(|c| match c {
+                    '+' => '-',
+                    '/' => '_',
+                    other => other,
+                })
+                .collect();
+            URL_SAFE_NO_PAD.decode(payload).ok()
+        })
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|claims| claims.as_object().cloned())
+        .ok_or_else(|| could_not_finish("Slack returned no ID token that can be read."))
+}
+
+// ---------------------------------------------------------------------------
+// Routes
+// ---------------------------------------------------------------------------
+
+/// Where Slack sends the browser back after an install: the project and
+/// person stand in the path only because Slack matches redirect addresses by
+/// prefix (`getInstallRedirectUri`).
+fn install_redirect_uri(state: &PlatformDomainState, project_id: &str, user_id: &str) -> String {
+    format!(
+        "{}/api/slack/auth/{project_id}/{user_id}",
+        platform_origin(state)
+    )
+}
+
+/// Where "sign in with Slack" comes back (`getUserSignInRedirectUri`).
+fn sign_in_redirect_uri(state: &PlatformDomainState, project_id: &str, user_id: &str) -> String {
+    format!("{}/user", install_redirect_uri(state, project_id, user_id))
+}
+
+/// `GET /slack/install-url`: Slack's address to install the app into a
+/// workspace for the project, with the manifest's scopes, for a member who
+/// may manage the project's connections (the route's checks ran first).
+pub(crate) async fn install_url(
+    state: &PlatformDomainState,
+    headers: &RequestHeaders,
+    query: &HashMap<String, String>,
+) -> Response {
+    let (project, user) = match caller_ids(headers) {
+        Ok(ids) => ids,
+        Err(answer) => return answer,
+    };
+    let Some(client_id) = state.slack_connect.client_id.as_deref() else {
+        return json_error_response(StatusCode::BAD_REQUEST, CLIENT_ID_NOT_SET);
+    };
+    let created = match oauth_state::create_oauth_state(
+        state.oauth_state_cache.as_ref(),
+        &state.config,
+        headers,
+        WorkspaceOAuthFlow::SlackInstall,
+        &project.to_string(),
+        &user.to_string(),
+        ConnectStartPage::from_query(query.get("from").map(String::as_str)),
+        false,
+        None,
+    )
+    .await
+    {
+        Ok(created) => created,
+        Err(err) => return json_error_response(StatusCode::INTERNAL_SERVER_ERROR, err),
+    };
+    // The app asks for no user scopes: OneUptime acts with the bot's token,
+    // and Slack names who installed it all the same (`authed_user.id`).
+    let user_scopes = manifest_scopes("user");
+    let mut url = format!(
+        "{INSTALL_AUTHORIZE_URL}?scope={}",
+        encode_component(&manifest_scopes("bot").join(","))
+    );
+    if !user_scopes.is_empty() {
+        url.push_str(&format!(
+            "&user_scope={}",
+            encode_component(&user_scopes.join(","))
+        ));
+    }
+    url.push_str(&format!(
+        "&client_id={}&redirect_uri={}&state={}",
+        encode_component(client_id),
+        encode_component(&install_redirect_uri(
+            state,
+            &project.to_string(),
+            &user.to_string()
+        )),
+        encode_component(&created.state)
+    ));
+    authorization_answer(&url, &created.set_cookie)
+}
+
+/// `GET /slack/sign-in-url`: Slack's OpenID Connect sign-in, for a person of
+/// the project (the route's checks ran first).
+pub(crate) async fn sign_in_url(
+    state: &PlatformDomainState,
+    headers: &RequestHeaders,
+    query: &HashMap<String, String>,
+) -> Response {
+    let (project, user) = match caller_ids(headers) {
+        Ok(ids) => ids,
+        Err(answer) => return answer,
+    };
+    let Some(client_id) = state.slack_connect.client_id.as_deref() else {
+        return json_error_response(StatusCode::BAD_REQUEST, CLIENT_ID_NOT_SET);
+    };
+    // A sign-in started from a Connect button in Slack (`?connect=`) finishes
+    // the press behind it. This server keeps no such press, so the button is
+    // answered as one that expired, and the page offers its own Connect.
+    if query.contains_key(CONNECT_REQUEST_QUERY_PARAM) {
+        return json_error_response(StatusCode::BAD_REQUEST, CONNECT_REQUEST_GONE_MESSAGE);
+    }
+    let created = match oauth_state::create_oauth_state(
+        state.oauth_state_cache.as_ref(),
+        &state.config,
+        headers,
+        WorkspaceOAuthFlow::SlackUserSignIn,
+        &project.to_string(),
+        &user.to_string(),
+        ConnectStartPage::from_query(query.get("from").map(String::as_str)),
+        false,
+        None,
+    )
+    .await
+    {
+        Ok(created) => created,
+        Err(err) => return json_error_response(StatusCode::INTERNAL_SERVER_ERROR, err),
+    };
+    let url = format!(
+        "{SIGN_IN_AUTHORIZE_URL}?response_type=code&scope={}&client_id={}&redirect_uri={}&state={}",
+        encode_component(SIGN_IN_SCOPES),
+        encode_component(client_id),
+        encode_component(&sign_in_redirect_uri(
+            state,
+            &project.to_string(),
+            &user.to_string()
+        )),
+        encode_component(&created.state)
+    );
+    authorization_answer(&url, &created.set_cookie)
+}
+
+/// Spends the state Slack hands back, for `flow` only, and returns it when
+/// the callback's path names the project and person it was issued for
+/// (`consumeStateForCallback`).
+async fn spend_state(
+    state: &PlatformDomainState,
+    headers: &RequestHeaders,
+    query: &HashMap<String, String>,
+    (project_id, user_id): (&str, &str),
+    flow: WorkspaceOAuthFlow,
+) -> Option<WorkspaceOAuthStateRecord> {
+    let record = oauth_state::consume_oauth_state(
+        state.oauth_state_cache.as_ref(),
+        headers,
+        query.get("state").map(String::as_str),
+        &[flow],
+        state.config.now(),
+    )
+    .await?;
+    if record.project_id.eq_ignore_ascii_case(project_id)
+        && record.user_id.eq_ignore_ascii_case(user_id)
+    {
+        return Some(record);
+    }
+    tracing::warn!(
+        "Slack OAuth callback refused: the redirect path does not match the project and user the state was issued for."
+    );
+    None
+}
+
+/// The project and person a spent state names.
+fn record_ids(record: &WorkspaceOAuthStateRecord) -> Result<(Uuid, Uuid), Refusal> {
+    Ok((
+        Uuid::parse_str(&record.project_id).map_err(|err| could_not_finish(err.to_string()))?,
+        Uuid::parse_str(&record.user_id).map_err(|err| could_not_finish(err.to_string()))?,
+    ))
+}
+
+/// The code Slack sent back, once neither the person nor Slack said no.
+fn code_of(query: &HashMap<String, String>) -> Result<&str, Refusal> {
+    if let Some(error) = oauth_state::provider_error_from_query(query) {
+        return Err(refused(error, "Slack answered with an error."));
+    }
+    query
+        .get("code")
+        .map(String::as_str)
+        .filter(|code| !code.is_empty())
+        .ok_or_else(|| could_not_finish("Slack sent no authorization code back."))
+}
+
+/// A token kept encrypted, or nothing when there is none.
+fn kept_token(state: &PlatformDomainState, token: &str) -> String {
+    if token.is_empty() {
+        String::new()
+    } else {
+        encrypt_secret(token, &state.config.encryption_secret)
+    }
+}
+
+/// `GET /slack/auth/{projectId}/{userId}`: where Slack sends the browser back
+/// once the app is installed, answered on the page the install started from.
+pub(crate) async fn install_callback(
+    state: &PlatformDomainState,
+    headers: &RequestHeaders,
+    path: (&str, &str),
+    query: &HashMap<String, String>,
+) -> Response {
+    let provider = ConnectProvider::Slack;
+    let Some(record) = spend_state(
+        state,
+        headers,
+        query,
+        path,
+        WorkspaceOAuthFlow::SlackInstall,
+    )
+    .await
+    else {
+        return oauth_state::redirect_with_error(
+            &state.config,
+            provider,
+            None,
+            ConnectCallbackError::LinkInvalid,
+        );
+    };
+    // Whoever started the install may still connect the project.
+    let finished =
+        match started_by_may_manage(state, &record, SLACK_CONNECT_PERMISSION_MESSAGE).await {
+            Ok(()) => finish_install(state, query, &record).await,
+            Err(refusal) => Err(refusal),
+        };
+    finished.unwrap_or_else(|refusal| answer_refusal(state, provider, &record, &refusal))
+}
+
+async fn finish_install(
+    state: &PlatformDomainState,
+    query: &HashMap<String, String>,
+    record: &WorkspaceOAuthStateRecord,
+) -> Result<Response, Refusal> {
+    let app = &state.slack_connect;
+    let (client_id, client_secret) = app.credentials()?;
+    let code = code_of(query)?;
+    let (project, user) = record_ids(record)?;
+    let redirect_uri = install_redirect_uri(state, &record.project_id, &record.user_id);
+    let answer = token_request(
+        app,
+        "oauth.v2.access",
+        &[
+            ("code", code),
+            ("client_id", client_id),
+            ("client_secret", client_secret),
+            ("redirect_uri", &redirect_uri),
+        ],
+    )
+    .await?;
+    let installation = read_installation(&answer).ok_or_else(|| {
+        could_not_finish("Slack named no workspace or organization for the installation.")
+    })?;
+    if installation.is_enterprise_install {
+        return Err(could_not_finish(
+            "OneUptime was installed for a whole Slack Enterprise organization, which this server does not connect yet (#14738).",
+        ));
+    }
+    let bot_token = text_of(answer.get("access_token"));
+    if bot_token.is_empty() {
+        return Err(could_not_finish("Slack returned no bot token."));
+    }
+    let bot_user_id = text_of(answer.get("bot_user_id"));
+    let authed_user = answer.get("authed_user");
+    let slack_user_id = text_of(authed_user.and_then(|person| person.get("id")));
+    // A token of their own only for an app whose manifest asks for user
+    // scopes: kept as before, and used for nothing.
+    let slack_user_token = text_of(authed_user.and_then(|person| person.get("access_token")));
+    let pool = state
+        .store
+        .pg_pool()
+        .ok_or_else(|| could_not_finish("No database to keep the connection in."))?;
+    let existing = project_connection(pool, project)
+        .await
+        .map_err(|err| could_not_finish(err.to_string()))?;
+    let (misc_data, replaces) =
+        installed_connection(&installation, &bot_user_id, existing.as_ref());
+    save_project_connection(
+        pool,
+        project,
+        existing.as_ref(),
+        &installation.workspace_project_id,
+        &kept_token(state, &bot_token),
+        &misc_data,
+        replaces.as_deref(),
+    )
+    .await?;
+    // Who installed it: their Slack account is theirs in the project.
+    if !slack_user_id.is_empty() {
+        save_person_link(
+            pool,
+            project,
+            user,
+            SLACK,
+            &slack_user_id,
+            &kept_token(state, &slack_user_token),
+            &json!({ "userId": slack_user_id }),
+        )
+        .await
+        .map_err(|err| could_not_finish(err.to_string()))?;
+    }
+    Ok(back_to_page(state, record))
+}
+
+/// `GET /slack/auth/{projectId}/{userId}/user`: where Slack sends the browser
+/// back once someone signed in with Slack, answered like the install.
+pub(crate) async fn sign_in_callback(
+    state: &PlatformDomainState,
+    headers: &RequestHeaders,
+    path: (&str, &str),
+    query: &HashMap<String, String>,
+) -> Response {
+    let provider = ConnectProvider::Slack;
+    let Some(record) = spend_state(
+        state,
+        headers,
+        query,
+        path,
+        WorkspaceOAuthFlow::SlackUserSignIn,
+    )
+    .await
+    else {
+        return oauth_state::redirect_with_error(
+            &state.config,
+            provider,
+            None,
+            ConnectCallbackError::LinkInvalid,
+        );
+    };
+    // Whoever started the sign-in is still a member of the project.
+    let finished = match started_by_is_member(state, &record).await {
+        Ok(()) => finish_sign_in(state, query, &record).await,
+        Err(refusal) => Err(refusal),
+    };
+    finished.unwrap_or_else(|refusal| answer_refusal(state, provider, &record, &refusal))
+}
+
+async fn finish_sign_in(
+    state: &PlatformDomainState,
+    query: &HashMap<String, String>,
+    record: &WorkspaceOAuthStateRecord,
+) -> Result<Response, Refusal> {
+    let app = &state.slack_connect;
+    let (client_id, client_secret) = app.credentials()?;
+    let code = code_of(query)?;
+    let (project, user) = record_ids(record)?;
+    let redirect_uri = sign_in_redirect_uri(state, &record.project_id, &record.user_id);
+    let answer = token_request(
+        app,
+        "openid.connect.token",
+        &[
+            ("code", code),
+            ("client_id", client_id),
+            ("client_secret", client_secret),
+            ("redirect_uri", &redirect_uri),
+        ],
+    )
+    .await?;
+    let claims = id_token_claims(answer.get("id_token"))?;
+    let pool = state
+        .store
+        .pg_pool()
+        .ok_or_else(|| could_not_finish("No database to keep the account in."))?;
+    // The project's Slack, which the account must be of.
+    let connection = project_connection(pool, project)
+        .await
+        .map_err(|err| could_not_finish(err.to_string()))?
+        .ok_or_else(|| {
+            refused(
+                ConnectCallbackError::SlackNotInstalled,
+                "The project is not connected to a Slack workspace.",
+            )
+        })?;
+    if !is_account_of_connection(
+        &connection,
+        &text_of(claims.get("https://slack.com/team_id")),
+        &text_of(claims.get("https://slack.com/enterprise_id")),
+    ) {
+        return Err(refused(
+            ConnectCallbackError::SlackOtherWorkspace,
+            "The Slack account belongs to a different workspace from the project's.",
+        ));
+    }
+    let slack_user_id = text_of(claims.get("https://slack.com/user_id"));
+    if slack_user_id.is_empty() {
+        return Err(could_not_finish("Slack's ID token named no Slack user."));
+    }
+    save_person_link(
+        pool,
+        project,
+        user,
+        SLACK,
+        &slack_user_id,
+        &kept_token(state, &text_of(answer.get("access_token"))),
+        &json!({ "userId": slack_user_id }),
+    )
+    .await
+    .map_err(|err| could_not_finish(err.to_string()))?;
+    Ok(back_to_page(state, record))
+}
+
+/// The page the connection started from, the connection made.
+fn back_to_page(state: &PlatformDomainState, record: &WorkspaceOAuthStateRecord) -> Response {
+    oauth_state::redirect_response(&oauth_state::page_url(
+        &state.config,
+        ConnectProvider::Slack,
+        &record.project_id,
+        record.start_page,
+        &[],
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn connection(workspace_project_id: &str, misc_data: Value) -> ProjectConnection {
+        ProjectConnection {
+            id: Uuid::nil(),
+            workspace_project_id: workspace_project_id.to_owned(),
+            misc_data,
+        }
+    }
+
+    #[test]
+    fn an_install_names_its_workspace_and_organization() {
+        let workspace = read_installation(&json!({
+            "team": { "id": " T1 ", "name": "Acme" },
+            "enterprise": { "id": "E9", "name": "Acme Group" },
+        }));
+        assert_eq!(
+            workspace,
+            Some(SlackInstallation {
+                workspace_project_id: "T1".into(),
+                is_enterprise_install: false,
+                team_id: "T1".into(),
+                team_name: "Acme".into(),
+                enterprise: Some(("E9".into(), "Acme Group".into())),
+            })
+        );
+        let organization = read_installation(&json!({
+            "team": null,
+            "enterprise": { "id": "E9", "name": "Acme Group" },
+            "is_enterprise_install": "true",
+        }));
+        assert_eq!(
+            organization.map(|it| (it.workspace_project_id, it.is_enterprise_install)),
+            Some(("E9".to_owned(), true))
+        );
+        // An organization's install that names no organization is a workspace's, or nothing.
+        assert_eq!(
+            read_installation(&json!({ "is_enterprise_install": true })),
+            None
+        );
+        assert_eq!(read_installation(&json!({ "team": { "name": "x" } })), None);
+    }
+
+    #[test]
+    fn a_workspace_replaces_only_its_own_organizations_connection() -> Result<(), &'static str> {
+        let installation = read_installation(&json!({
+            "team": { "id": "T1", "name": "Acme" },
+            "enterprise": { "id": "E9", "name": "Acme Group" },
+        }))
+        .ok_or("no installation")?;
+        let of_organization = connection("E9", json!({ "isEnterpriseInstall": true }));
+        let (misc, replaces) = installed_connection(&installation, "UBOT", Some(&of_organization));
+        assert_eq!(replaces.as_deref(), Some("E9"));
+        assert_eq!(
+            misc,
+            json!({
+                "teamId": "T1", "teamName": "Acme", "botUserId": "UBOT",
+                "enterpriseId": "E9", "enterpriseName": "Acme Group",
+            })
+        );
+        let other_organization = connection("E7", json!({ "isEnterpriseInstall": true }));
+        assert_eq!(
+            installed_connection(&installation, "UBOT", Some(&other_organization)).1,
+            None
+        );
+        let other_workspace = connection("T2", json!({ "teamId": "T2" }));
+        assert_eq!(
+            installed_connection(&installation, "UBOT", Some(&other_workspace)).1,
+            None
+        );
+        let same_workspace = connection("T1", json!({ "teamId": "T1" }));
+        assert_eq!(
+            installed_connection(&installation, "UBOT", Some(&same_workspace)).1,
+            None
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_account_is_of_the_projects_workspace_or_organization() {
+        let workspace = connection("T1", json!({ "teamId": "T1" }));
+        assert!(is_account_of_connection(&workspace, " T1 ", ""));
+        assert!(!is_account_of_connection(&workspace, "T2", "E9"));
+        assert!(!is_account_of_connection(&workspace, "", ""));
+        let organization = connection(
+            "E9",
+            json!({
+                "isEnterpriseInstall": true,
+                "enterpriseId": "E9",
+                "workspaces": [{ "id": "T5", "name": "Ops" }],
+            }),
+        );
+        assert!(is_account_of_connection(&organization, "T7", "E9"));
+        assert!(is_account_of_connection(&organization, "T5", ""));
+        assert!(!is_account_of_connection(&organization, "T7", "E1"));
+    }
+
+    #[test]
+    fn the_id_token_is_read_in_either_alphabet() -> Result<(), Refusal> {
+        let claims = json!({ "https://slack.com/user_id": "U1", "name": "Añа ~?>" });
+        let payload = URL_SAFE_NO_PAD.encode(claims.to_string());
+        let read = id_token_claims(Some(&json!(format!("h.{payload}.s"))))?;
+        assert_eq!(Value::Object(read), claims);
+        let standard = base64::engine::general_purpose::STANDARD.encode(claims.to_string());
+        let read = id_token_claims(Some(&json!(format!("h.{standard}.s"))))?;
+        assert_eq!(Value::Object(read), claims);
+        for unreadable in [
+            json!("no-dots"),
+            json!("h.!!!.s"),
+            json!(7),
+            json!("h.W10.s"),
+        ] {
+            assert_eq!(
+                id_token_claims(Some(&unreadable)).map_err(|refusal| refusal.code),
+                Err(ConnectCallbackError::CouldNotFinish),
+                "{unreadable}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_manifest_names_the_server_and_its_scopes() {
+        let manifest = app_manifest_for("https://status.acme.test");
+        assert_eq!(
+            manifest.pointer("/oauth_config/redirect_urls/0"),
+            Some(&json!("https://status.acme.test/api/slack/auth"))
+        );
+        assert!(!manifest.to_string().contains(SERVER_URL_PLACEHOLDER));
+        let bot = manifest_scopes("bot");
+        assert!(bot.contains(&"channels:history".to_owned()), "{bot:?}");
+        assert!(!bot.contains(&"chat:write.public".to_owned()), "{bot:?}");
+        assert!(manifest_scopes("user").is_empty());
+    }
+}

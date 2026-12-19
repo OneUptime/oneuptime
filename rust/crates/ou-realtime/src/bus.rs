@@ -18,6 +18,11 @@ use uuid::Uuid;
 /// Cluster broadcast channel matching `SOCKET_IO_CLUSTER_CHANNEL`.
 pub const REALTIME_CLUSTER_CHANNEL: &str = "oneuptime:realtime:cluster";
 
+/// Where each server answers a writer's [`ClusterMessage::ReadersBefore`]: a channel of its
+/// own, so that the cluster channel's subscribers are the servers alone, each of which answers,
+/// and a writer knows how many answers to wait for.
+pub const REALTIME_BEFORE_WRITE_ANSWERS_CHANNEL: &str = "oneuptime:realtime:before-write-answers";
+
 /// Maximum model events coalesced into a single delivery batch (`MAX_EVENTS_PER_DELIVERY`).
 pub const MAX_EVENTS_PER_DELIVERY: usize = 100;
 
@@ -40,6 +45,31 @@ pub enum ClusterMessage {
         /// CRUD event kind (`Create` | `Update` | `Delete`).
         event_type: ModelEventType,
         /// Batch of record IDs (`<= MAX_EVENTS_PER_DELIVERY`).
+        model_ids: Vec<String>,
+        /// The [`ReadersBefore`](Self::ReadersBefore) asked before the write: those of each
+        /// server's pages who could read the records then hear of it too (Node's
+        /// `readableByEither`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        readers_before: Option<String>,
+    },
+    /// Who among each server's pages could read these records, asked by a write before it is
+    /// made, which may take them away from some (Node's `Realtime.snapshotReadAccess`). Each
+    /// server works it out for its own pages, keeps it for the write's events
+    /// ([`ModelEvents`](Self::ModelEvents) `readers_before`), and answers the writer on
+    /// [`REALTIME_BEFORE_WRITE_ANSWERS_CHANNEL`].
+    #[serde(rename_all = "camelCase")]
+    ReadersBefore {
+        /// The writer.
+        origin: String,
+        /// Names the answers, and the write's events.
+        request_id: String,
+        /// Tenant/project UUID.
+        tenant_id: String,
+        /// Model name.
+        model_name: String,
+        /// The write's kind (`Update` | `Delete`).
+        event_type: ModelEventType,
+        /// The records the write changes.
         model_ids: Vec<String>,
     },
     /// Project product usage update notification (`{}` to `{tenantId}-ProjectUsage`).
@@ -100,12 +130,27 @@ impl ClusterMessage {
     pub fn origin(&self) -> &str {
         match self {
             Self::ModelEvents { origin, .. }
+            | Self::ReadersBefore { origin, .. }
             | Self::ProjectUsage { origin, .. }
             | Self::PostmortemEvent { origin, .. }
             | Self::EngineRequest { origin, .. }
             | Self::EngineReply { origin, .. } => origin,
         }
     }
+}
+
+/// A server's answer to a writer's [`ClusterMessage::ReadersBefore`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadersBeforeAnswer {
+    /// The server answering.
+    pub origin: String,
+    /// The writer ([`RealtimeBus::node_tag`]).
+    pub to: String,
+    /// The question answered.
+    pub request_id: String,
+    /// Whether any of its pages could read one of the records.
+    pub anyone: bool,
 }
 
 /// An answer to an Engine.IO HTTP request: its status, content type and body.
@@ -286,6 +331,10 @@ pub struct BatchKey {
     pub model_name: String,
     /// Event type (`Create` | `Update` | `Delete`).
     pub event_type: ModelEventType,
+    /// Who could read the records before their write, as the servers were asked
+    /// ([`ClusterMessage::ReadersBefore`]): the events of one write are told with it, so they
+    /// merge only with those asked about alike, as Node's merge per access.
+    pub readers_before: Option<String>,
 }
 
 /// The changes waiting in every batcher of this process to be told (`pendingEvents`).
@@ -392,6 +441,8 @@ pub enum RealtimeBusBackend {
         cluster_tx: broadcast::Sender<String>,
         /// Broadcast sender for access changes.
         access_tx: broadcast::Sender<String>,
+        /// Broadcast sender for the servers' answers to a writer.
+        answers_tx: broadcast::Sender<String>,
     },
     /// Multi-replica HA adapter over `ou-cache` `PubSubBackend` (e.g. `ValkeyCacheBackend`
     /// or shared `LocalCacheBackend`).
@@ -419,11 +470,13 @@ impl RealtimeBus {
     pub fn in_memory() -> Self {
         let (cluster_tx, _) = broadcast::channel(512);
         let (access_tx, _) = broadcast::channel(512);
+        let (answers_tx, _) = broadcast::channel(512);
         Self {
             node_id: Uuid::new_v4().to_string(),
             backend: RealtimeBusBackend::InMemory {
                 cluster_tx,
                 access_tx,
+                answers_tx,
             },
         }
     }
@@ -452,11 +505,13 @@ impl RealtimeBus {
             RealtimeBusBackend::InMemory {
                 cluster_tx,
                 access_tx,
+                answers_tx,
             } => Some(Self {
                 node_id: Uuid::new_v4().to_string(),
                 backend: RealtimeBusBackend::InMemory {
                     cluster_tx: cluster_tx.clone(),
                     access_tx: access_tx.clone(),
+                    answers_tx: answers_tx.clone(),
                 },
             }),
             RealtimeBusBackend::PubSub(_) => None,
@@ -492,16 +547,74 @@ impl RealtimeBus {
         }
     }
 
+    /// Publishes a `ClusterMessage` to `oneuptime:realtime:cluster`, and says how many servers
+    /// it reached, where the backend can tell: each server subscribes to the channel once.
+    pub async fn publish_cluster_counted(
+        &self,
+        msg: &ClusterMessage,
+    ) -> Result<Option<u64>, CacheError> {
+        let json = json!(msg).to_string();
+        match &self.backend {
+            RealtimeBusBackend::InMemory { cluster_tx, .. } => {
+                let reached = cluster_tx.send(json).unwrap_or(0);
+                Ok(Some(u64::try_from(reached).unwrap_or(u64::MAX)))
+            }
+            RealtimeBusBackend::PubSub(pubsub) => {
+                pubsub.publish_counted(REALTIME_CLUSTER_CHANNEL, json).await
+            }
+        }
+    }
+
+    /// Publishes a server's answer to a writer's [`ClusterMessage::ReadersBefore`].
+    pub async fn publish_readers_before_answer(
+        &self,
+        answer: &ReadersBeforeAnswer,
+    ) -> Result<(), CacheError> {
+        let json = json!(answer).to_string();
+        match &self.backend {
+            RealtimeBusBackend::InMemory { answers_tx, .. } => {
+                let _ = answers_tx.send(json);
+                Ok(())
+            }
+            RealtimeBusBackend::PubSub(pubsub) => {
+                pubsub
+                    .publish(REALTIME_BEFORE_WRITE_ANSWERS_CHANNEL, json)
+                    .await
+            }
+        }
+    }
+
+    /// The answers to this member's [`ClusterMessage::ReadersBefore`], from now on.
+    pub async fn subscribe_readers_before_answers(
+        &self,
+    ) -> Result<mpsc::Receiver<ReadersBeforeAnswer>, CacheError> {
+        let (tx, rx) = mpsc::channel(512);
+        let own_tag = self.node_tag();
+        let mut feed = self.raw_feed(REALTIME_BEFORE_WRITE_ANSWERS_CHANNEL).await?;
+        tokio::spawn(async move {
+            while let Some(raw) = feed.next().await {
+                let Ok(answer) = serde_json::from_str::<ReadersBeforeAnswer>(&raw) else {
+                    continue;
+                };
+                if answer.to == own_tag && tx.send(answer).await.is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(rx)
+    }
+
     /// The raw messages of `channel` from now on.
     async fn raw_feed(&self, channel: &str) -> Result<RawFeed, CacheError> {
         Ok(match &self.backend {
             RealtimeBusBackend::InMemory {
                 cluster_tx,
                 access_tx,
-            } => RawFeed::Broadcast(if channel == REALTIME_CLUSTER_CHANNEL {
-                cluster_tx.subscribe()
-            } else {
-                access_tx.subscribe()
+                answers_tx,
+            } => RawFeed::Broadcast(match channel {
+                REALTIME_CLUSTER_CHANNEL => cluster_tx.subscribe(),
+                REALTIME_BEFORE_WRITE_ANSWERS_CHANNEL => answers_tx.subscribe(),
+                _ => access_tx.subscribe(),
             }),
             RealtimeBusBackend::PubSub(pubsub) => RawFeed::PubSub(pubsub.subscribe(channel).await?),
         })

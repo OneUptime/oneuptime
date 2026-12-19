@@ -12,6 +12,7 @@ use ou_model_hooks::resource_feeds::write_discovered_line_in;
 use ou_model_hooks::resource_rules::apply_rules_to_discovered_resource;
 use ou_security::log_parsers::helpers::{fold_resource_id_observables, get_resource_id_match_key};
 use ou_security::log_parsers::log_line::SECURITY_LOG_CLOUD_RESOURCE_ATTRIBUTE;
+use ou_telemetry::retention_edition::RetentionOverrides;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -58,7 +59,9 @@ fn pillar_default(config: Option<&Value>) -> Option<i64> {
 
 /// The days security events are kept, narrowest first: the service's security events default,
 /// its days, the project's security events default, its days, then 15; held to the project's
-/// most (`resolveTelemetryRetentionInDays` for `securityEvents`).
+/// most (`resolveTelemetryRetentionInDays` for `securityEvents`). The overrides count only while
+/// the Enterprise feature `telemetry-retention` is active (`applyRetentionOverrideEdition`):
+/// without it the events get the project's default.
 pub fn security_events_retention_days(
     service_config: Option<&Value>,
     service_days: Option<i64>,
@@ -66,6 +69,16 @@ pub fn security_events_retention_days(
     project_days: Option<i64>,
     project_max_days: Option<i64>,
 ) -> i64 {
+    let RetentionOverrides {
+        resource_config: service_config,
+        resource_days: service_days,
+        project_config,
+    } = RetentionOverrides {
+        resource_config: service_config,
+        resource_days: service_days,
+        project_config,
+    }
+    .counted();
     let resolved = [
         pillar_default(service_config),
         service_days.filter(|d| *d > 0),
@@ -379,6 +392,41 @@ pub fn build_security_event_row(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[derive(Debug)]
+    struct Lapsed;
+
+    impl ou_db_pg::enterprise_features::EnterpriseFeatures for Lapsed {
+        fn is_feature_active(&self, _feature: &str) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn without_telemetry_retention_security_events_get_the_projects_default() {
+        let service = json!({ "securityEvents": { "default": 3 } });
+        let project = json!({ "securityEvents": { "default": 4 } });
+        ou_telemetry::retention_edition::install(Some(std::sync::Arc::new(Lapsed)));
+        assert_eq!(
+            security_events_retention_days(Some(&service), Some(5), Some(&project), Some(7), None),
+            7
+        );
+        assert_eq!(
+            security_events_retention_days(
+                Some(&service),
+                Some(5),
+                Some(&project),
+                Some(7),
+                Some(6)
+            ),
+            6
+        );
+        ou_telemetry::retention_edition::install(None);
+        assert_eq!(
+            security_events_retention_days(Some(&service), Some(5), Some(&project), Some(7), None),
+            3
+        );
+    }
 
     #[test]
     fn retention_is_the_narrowest_said_and_held_to_the_projects_most() {

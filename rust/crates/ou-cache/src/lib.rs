@@ -544,6 +544,17 @@ pub trait AtomicCacheBackend: Send + Sync {
 pub trait PubSubBackend: Send + Sync {
     /// Publishes `payload` to `channel`.
     async fn publish(&self, channel: &str, payload: String) -> Result<(), CacheError>;
+    /// Publishes `payload` to `channel`, and says how many subscribers it reached where the
+    /// backend can tell (Valkey's `PUBLISH` answers it, as a process's own channels do): `None`
+    /// where it cannot. One that waits for an answer from each subscriber knows how many to
+    /// wait for.
+    async fn publish_counted(
+        &self,
+        channel: &str,
+        payload: String,
+    ) -> Result<Option<u64>, CacheError> {
+        self.publish(channel, payload).await.map(|()| None)
+    }
     /// Subscribes to `channel`, returning a Tokio mpsc receiver of messages.
     async fn subscribe(
         &self,
@@ -901,6 +912,14 @@ impl DistributedLock for LocalCacheBackend {
 #[async_trait]
 impl PubSubBackend for LocalCacheBackend {
     async fn publish(&self, channel: &str, payload: String) -> Result<(), CacheError> {
+        self.publish_counted(channel, payload).await.map(|_| ())
+    }
+
+    async fn publish_counted(
+        &self,
+        channel: &str,
+        payload: String,
+    ) -> Result<Option<u64>, CacheError> {
         let sender = {
             let mut guard = self.channels.lock();
             guard
@@ -908,8 +927,9 @@ impl PubSubBackend for LocalCacheBackend {
                 .or_insert_with(|| broadcast::channel(256).0)
                 .clone()
         };
-        let _ = sender.send(payload);
-        Ok(())
+        // Sent to nobody when nobody subscribes.
+        let reached = sender.send(payload).unwrap_or(0);
+        Ok(Some(u64::try_from(reached).unwrap_or(u64::MAX)))
     }
 
     async fn subscribe(
@@ -1724,6 +1744,16 @@ impl PubSubBackend for ValkeyCacheBackend {
     async fn publish(&self, channel: &str, payload: String) -> Result<(), CacheError> {
         let _: i64 = self.client.publish(channel, payload).await?;
         Ok(())
+    }
+
+    async fn publish_counted(
+        &self,
+        channel: &str,
+        payload: String,
+    ) -> Result<Option<u64>, CacheError> {
+        // The clients subscribed to the channel that it reached.
+        let reached: i64 = self.client.publish(channel, payload).await?;
+        Ok(Some(u64::try_from(reached).unwrap_or(0)))
     }
 
     async fn subscribe(

@@ -15,6 +15,7 @@ use axum::http::{Method, Request, StatusCode};
 use axum::Router;
 use chrono::{Duration, Utc};
 use http_body_util::BodyExt;
+use ou_ai::auto_remediation::pull_request_notes::{FixPullRequestNotes, PullRequestOpened};
 use ou_ai::billing::{AiBilling, RechargeGuard};
 use ou_ai::code_task::{
     build_code_task_router, CodeTaskApiState, CODE_TASK_ASK_REFUSED_MESSAGE,
@@ -1059,6 +1060,50 @@ async fn a_step_is_asked_for_once_as_a_code_task_its_record_hears_of() -> TestRe
             .1
             .contains("the Argo CD code in acme/manifests: Scale"),
         "{private_feed:?}"
+    );
+
+    // The first task opened its pull request: the incident's feed, and its channels, link it
+    // (`onPullRequestOpened`). A run asked from no fix opens one nobody is told of here.
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(h.pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let messaging: Arc<dyn WorkspaceMessaging> = h.channels.clone();
+    let notes = FixPullRequestNotes::new(h.pool.clone(), service, messaging, None);
+    let url = "https://github.com/acme/shop-deploy/pull/7";
+    notes
+        .opened(PROJ, &task_id, url, "Keep checkout at 4 replicas")
+        .await;
+    notes
+        .opened(
+            PROJ,
+            &Uuid::new_v4().to_string(),
+            url,
+            "Another pull request",
+        )
+        .await;
+    let opened = format!(
+        "OneUptime AI opened a pull request to the Argo CD Application \"shop\" (namespace argocd) manifests that declare deployment/checkout, so the next sync keeps the fix: [Keep checkout at 4 replicas]({url})"
+    );
+    let feed = h.feed(INCIDENT).await?;
+    assert_eq!(
+        feed.last()
+            .map(|(_, markdown, _, user)| (markdown.clone(), user.clone())),
+        Some((opened.clone(), None))
+    );
+    assert_eq!(
+        feed.iter()
+            .filter(|(_, markdown, _, _)| markdown.contains("opened a pull request"))
+            .count(),
+        1
+    );
+    assert_eq!(
+        h.channels
+            .posted
+            .lock()
+            .last()
+            .map(|message| message.markdown.clone()),
+        Some(opened)
     );
     Ok(())
 }

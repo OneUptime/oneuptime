@@ -33,6 +33,37 @@ pub type TestResult<T = ()> = Result<T, Box<dyn Error + Send + Sync>>;
 /// How long a test waits for anything the app does in the background.
 pub const LIMIT: Duration = Duration::from_secs(30);
 
+/// The stack of the thread a test that composes the whole server runs on: 16 MiB.
+///
+/// The composition's futures - every feature set, polled on the test's own thread under
+/// `#[tokio::test]` - came close to, and in some builds past, the 2 MiB a test thread has in an
+/// unoptimized build (#15124). A test on a thread of its own size depends neither on how much of
+/// it the composition takes that day nor on `RUST_MIN_STACK`.
+pub const COMPOSITION_STACK_BYTES: usize = 16 * 1024 * 1024;
+
+/// Runs `test` on a runtime of its own, as `#[tokio::test]` would (one thread, every driver on),
+/// on a thread with [`COMPOSITION_STACK_BYTES`] of stack. A panic in it fails the test with the
+/// panic's own message.
+pub fn on_a_stack_of_its_own<F, Fut>(test: F) -> TestResult
+where
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = TestResult>,
+{
+    let thread = std::thread::Builder::new()
+        .name("composition".to_string())
+        .stack_size(COMPOSITION_STACK_BYTES)
+        .spawn(move || -> TestResult {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?
+                .block_on(test())
+        })?;
+    match thread.join() {
+        Ok(result) => result,
+        Err(panic) => std::panic::resume_unwind(panic),
+    }
+}
+
 /// The test datastores, as Node's environment names them.
 #[derive(Debug)]
 pub struct Services {
