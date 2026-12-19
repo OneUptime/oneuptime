@@ -121,7 +121,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "AIInsight:ScanForInsights",
         14466,
-        "Files new and rising exceptions, exceptions without a stack trace, trace latency regressions, error log spikes, regressions right after a deploy, spikes of user frustration, Core Web Vitals regressions and product funnel drops in RUM apps, metric and data drift, slow code in profiles, slow, failing and untraced operations in traces, error, missing and noisy logs, and high-cardinality metrics, histograms whose buckets do not fit and services missing metrics or request metrics; Node also ran 4 other detectors over feature flags and LLM data, opened pull requests on its own for what the lanes and AI Insights filed, and ranked and correlated what it filed.",
+        "Files new and rising exceptions, exceptions without a stack trace, trace latency regressions, error log spikes, regressions right after a deploy, AI calls' bad answers, tool loops and cost regressions, spikes of user frustration, Core Web Vitals regressions and product funnel drops in RUM apps, metric and data drift, slow code in profiles, slow, failing and untraced operations in traces, error, missing and noisy logs, and high-cardinality metrics, histograms whose buckets do not fit and services missing metrics or request metrics; Node also ran 1 other detector over feature flags, opened pull requests on its own for what the lanes and AI Insights filed, and ranked and correlated what it filed.",
     ),
     partial(
         "AutoRemediation:VerifyRemediations",
@@ -153,20 +153,20 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14516,
         "Reads which services read and write each table from their database spans; Node also read the jobs that ran - Kubernetes Jobs and functions on a timer - from their traces, with the tables each touched.",
     ),
-    not_run(
+    partial(
         "DataObservability:SyncBiDashboards",
         14516,
-        "Pulled Power BI datasets and their refresh history; nothing here calls Power BI.",
+        "Reads Metabase, Superset, Tableau, Looker, Hightouch and Census dashboards and the watched tables behind them every hour, but not Power BI's - its datasets, views and refresh history - which Node read: a Power BI tool's read fails saying so, and keeps what the last read left.",
     ),
     partial(
         "DataSecurity:AiEvaluateIssue",
         14516,
         "Analyzes each new or reopened issue, proposes owners for a store with none and records what each kind of work did, but proposes no scrub rules for a telemetry issue, weighs no code owners of the file that declares a store when it proposes its owners, and the analysis names no code that declares the store, all of which Node did.",
     ),
-    not_run(
+    partial(
         "DataSecurity:AssessExposure",
         14516,
-        "Assessed a store's exposure; nothing here does.",
+        "Starts a Critical exposure's assessment on its security case, which plain code works out each time it is read, but reads none of the store's own access logs for the window and has OneUptime AI write none of it up, both of which Node did.",
     ),
     not_run(
         "DataSecurity:DecideDataTypes",
@@ -243,11 +243,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14516,
         "Had OneUptime AI propose scan tuning for a project; nothing here does.",
     ),
-    not_run(
-        "DatabaseServer:DiscoverContainerDatabases",
-        15366,
-        "Recorded the databases running in Kubernetes, Docker and Podman with Node's sources and names; the job here wrote its own, duplicating Node's rows.",
-    ),
     partial(
         "DetectionRules:EvaluateDetectionRules",
         14511,
@@ -257,11 +252,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "DetectionRules:EvaluateRealTime",
         14511,
         "Has EvaluateDetectionRules's gaps: the records its alerts and incidents name, automatic response policies and AI triage.",
-    ),
-    partial(
-        "InstanceHealth:RecordFindings",
-        14998,
-        "Records what this release's checks of OneUptime Health find, keeps their answer for the Admin Dashboard to serve, and writes the upgrade reports; Node also checked the server setup checklist.",
     ),
     partial(
         "OpenStack:RefreshUsage",

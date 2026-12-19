@@ -6,6 +6,10 @@ use crate::client::{ClickHouseClient, ClickHouseError};
 use crate::statement::{format_clickhouse_datetime, format_clickhouse_datetime64};
 use crate::wal::{IngestBuffer, WalRecord};
 use chrono::{DateTime, Duration, Utc};
+use ou_config::js::trim as js_trim;
+use ou_sandbox::js::date as js_date;
+use ou_sandbox::js::utf16::utf16_slice;
+use ou_sandbox::js::value::number_to_js_string;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -60,7 +64,10 @@ pub mod change_event_attr {
     pub const ORIGINAL_TIME: &str = "oneuptime.original_time";
 }
 
-/// Top-level fields promoted into standard OpenTelemetry/OneUptime attributes.
+/// Top-level fields a pipeline may send instead of attributes, and the attribute each one is
+/// stored under (`CHANGE_EVENT_TOP_LEVEL_FIELDS`): an attribute posted under the stored name wins.
+/// A release's address is no field of these: it is OneUptime's own attribute, which only the
+/// GitHub release webhook writes.
 const CHANGE_EVENT_TOP_LEVEL_FIELDS: &[(&[&str], &str)] = &[
     (&["version"], change_event_attr::SERVICE_VERSION),
     (&["previousVersion"], change_event_attr::PREVIOUS_VERSION),
@@ -75,7 +82,6 @@ const CHANGE_EVENT_TOP_LEVEL_FIELDS: &[(&[&str], &str)] = &[
     (&["branch"], change_event_attr::BRANCH),
     (&["pullRequest"], change_event_attr::PULL_REQUEST),
     (&["environment"], change_event_attr::ENVIRONMENT),
-    (&["url", "releaseUrl"], change_event_attr::RELEASE_URL),
 ];
 
 /// Parsed change-event entry ready to be formatted into a `ChangeEventV1` row.
@@ -238,55 +244,60 @@ fn read_positive_u64(value: Option<&Value>) -> Option<u64> {
     None
 }
 
-fn parse_entry_time(value: Option<&Value>) -> Option<DateTime<Utc>> {
-    let v = value?;
-    if let Some(n) = v.as_f64() {
-        if !n.is_finite() {
-            return None;
-        }
-        // Below 1e12 treated as epoch seconds; >= 1e12 as epoch milliseconds (Node parity).
-        let ms = if n < 1e12 { n * 1000.0 } else { n };
-        return DateTime::<Utc>::from_timestamp_millis(ms as i64);
-    }
-    if let Some(s) = v.as_str() {
-        let trimmed = s.trim();
-        if trimmed.is_empty() {
-            return None;
-        }
-        if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
-            return Some(dt.with_timezone(&Utc));
-        }
-        if let Ok(n) = trimmed.parse::<f64>() {
-            if n.is_finite() {
-                let ms = if n < 1e12 { n * 1000.0 } else { n };
-                return DateTime::<Utc>::from_timestamp_millis(ms as i64);
-            }
-        }
-    }
-    None
+/// `text.slice(0, max)`: the first `max` UTF-16 code units, as JavaScript cuts a string (a
+/// character the cut splits in two leaves U+FFFD).
+fn js_cut(text: &str, max: usize) -> String {
+    utf16_slice(text, 0, max)
 }
 
+/// A JSON number as JavaScript reads it: a double.
+fn js_number(number: &serde_json::Number) -> f64 {
+    number.as_f64().unwrap_or(f64::NAN)
+}
+
+/// When an event happened (`parseEntryTime`): a finite number of seconds (below 10^12) or of
+/// milliseconds since 1970, or a string as `new Date(text)` reads it - an ISO date, a date with
+/// no time, an HTTP date and the other forms V8 reads; a number written as a string is no date.
+/// None for anything else, or a date that is none. Its milliseconds.
+fn parse_entry_time(value: Option<&Value>) -> Option<f64> {
+    let time = match value? {
+        Value::Number(number) => {
+            let number = js_number(number);
+            if !number.is_finite() {
+                return None;
+            }
+            js_date::time_clip(if number < 1e12 {
+                number * 1000.0
+            } else {
+                number
+            })
+        }
+        Value::String(text) if !js_trim(text).is_empty() => js_date::parse(text),
+        _ => return None,
+    };
+    (!time.is_nan()).then_some(time)
+}
+
+/// [`parse_entry_time`] as a date: none past the last one a `DateTime` holds.
+fn parse_entry_date(value: Option<&Value>) -> Option<DateTime<Utc>> {
+    parse_entry_time(value).and_then(|ms| DateTime::<Utc>::from_timestamp_millis(ms as i64))
+}
+
+/// The first of `fields` with a value (`readTopLevelField`): a string that is not blank, trimmed
+/// and cut at 1,000 characters, or a finite number as JavaScript writes it.
 fn read_top_level_field(entry: &Map<String, Value>, fields: &[&str]) -> Option<String> {
     for &field in fields {
-        let Some(value) = entry.get(field) else {
-            continue;
-        };
-        if let Some(s) = value.as_str() {
-            let trimmed = s.trim();
-            if !trimmed.is_empty() {
-                return Some(truncate_chars(
-                    trimmed,
+        match entry.get(field) {
+            Some(Value::String(raw)) if !js_trim(raw).is_empty() => {
+                return Some(js_cut(
+                    js_trim(raw),
                     MAX_CHANGE_EVENT_TOP_LEVEL_FIELD_LENGTH,
                 ));
             }
-        } else if let Some(n) = value.as_i64() {
-            return Some(n.to_string());
-        } else if let Some(n) = value.as_u64() {
-            return Some(n.to_string());
-        } else if let Some(n) = value.as_f64() {
-            if n.is_finite() {
-                return Some(n.to_string());
+            Some(Value::Number(number)) if js_number(number).is_finite() => {
+                return Some(number_to_js_string(js_number(number)));
             }
+            _ => {}
         }
     }
     None
@@ -343,29 +354,39 @@ fn non_nullish<'a>(entry: &'a Map<String, Value>, key: &str) -> Option<&'a Value
     entry.get(key).filter(|value| !value.is_null())
 }
 
-/// Validates and normalizes one raw change-event JSON object (matching `parseChangeEventEntry`).
+/// Reads one raw change-event JSON object as Node's `parseChangeEventIngestEntry` did: none when
+/// it has no usable title; every other malformation repaired (defaults, trims, caps). Lengths are
+/// in UTF-16 code units and white space is JavaScript's. Attribute keys under
+/// [`RESERVED_CHANGE_ATTRIBUTE_PREFIX`] are dropped.
+///
+/// Kept apart from Node, deliberately: past [`MAX_CHANGE_EVENT_ATTRIBUTES`] attributes, the ones
+/// kept are the first by key, where Node kept the first sent (a JSON object here keeps no order);
+/// and a date past the last one a `DateTime` holds (some 262,000 years either side of 1970) is
+/// read as no date, where Node recorded it at arrival with the time it was sent with.
 pub fn parse_change_event_entry(entry: &Map<String, Value>) -> Option<ParsedChangeEventEntry> {
-    // `entry["eventType"] ?? entry["type"]`, trimmed and lower-cased.
+    // `entry["eventType"] ?? entry["type"]`, trimmed, lower-cased and cut.
     let raw_type = non_nullish(entry, "eventType")
         .or_else(|| non_nullish(entry, "type"))
         .and_then(Value::as_str)
-        .map(str::trim)
+        .map(js_trim)
         .filter(|s| !s.is_empty());
     let event_type = raw_type
-        .map(|s| truncate_chars(&s.to_lowercase(), MAX_CHANGE_EVENT_TYPE_LENGTH))
+        .map(|s| js_cut(&s.to_lowercase(), MAX_CHANGE_EVENT_TYPE_LENGTH))
         .unwrap_or_else(|| DEFAULT_CHANGE_EVENT_TYPE.to_string());
 
-    // `entry["title"] ?? entry["name"]`.
-    let raw_title = non_nullish(entry, "title").or_else(|| non_nullish(entry, "name"));
+    // `entry["title"] ?? entry["name"]`: absent (`undefined`) only when `name` is not there
+    // either; a `name` of null is null.
+    let raw_title = non_nullish(entry, "title").or_else(|| entry.get("name"));
     let mut title = raw_title
         .and_then(Value::as_str)
-        .map(|s| truncate_chars(s.trim(), MAX_CHANGE_EVENT_TITLE_LENGTH))
+        .map(|s| js_cut(js_trim(s), MAX_CHANGE_EVENT_TITLE_LENGTH))
         .unwrap_or_default();
 
+    // A deploy that names its version needs no title of its own: "Deploy 2.3.1".
     if title.is_empty() && raw_title.is_none() {
         if let Some(version) = read_top_level_field(entry, &["version"]) {
             if event_type == DEFAULT_CHANGE_EVENT_TYPE {
-                title = truncate_chars(&format!("Deploy {version}"), MAX_CHANGE_EVENT_TITLE_LENGTH);
+                title = js_cut(&format!("Deploy {version}"), MAX_CHANGE_EVENT_TITLE_LENGTH);
             }
         }
     }
@@ -377,34 +398,31 @@ pub fn parse_change_event_entry(entry: &Map<String, Value>) -> Option<ParsedChan
     let description = entry
         .get("description")
         .and_then(Value::as_str)
-        .map(|s| truncate_chars(s.trim(), MAX_CHANGE_EVENT_DESCRIPTION_LENGTH))
+        .map(|s| js_cut(js_trim(s), MAX_CHANGE_EVENT_DESCRIPTION_LENGTH))
         .unwrap_or_default();
 
     let mut attributes = BTreeMap::new();
     if let Some(raw_attrs) = entry.get("attributes").and_then(Value::as_object) {
         for (k, v) in raw_attrs {
-            let key = k.trim();
+            let key = js_trim(k);
             if key.is_empty() || key.starts_with(RESERVED_CHANGE_ATTRIBUTE_PREFIX) {
                 continue;
             }
             if attributes.len() >= MAX_CHANGE_EVENT_ATTRIBUTES {
                 break;
             }
-            match v {
-                Value::String(s) => {
-                    attributes.insert(k.clone(), s.clone());
-                }
-                Value::Number(n) => {
-                    attributes.insert(k.clone(), n.to_string());
-                }
-                Value::Bool(b) => {
-                    attributes.insert(k.clone(), b.to_string());
-                }
-                _ => {}
-            }
+            // `String(value)`, under the sender's own key.
+            let text = match v {
+                Value::String(s) => s.clone(),
+                Value::Number(n) => number_to_js_string(js_number(n)),
+                Value::Bool(b) => b.to_string(),
+                _ => continue,
+            };
+            attributes.insert(k.clone(), text);
         }
     }
 
+    // The top-level fields fill the attributes they name, after the cap.
     for &(fields, attr_name) in CHANGE_EVENT_TOP_LEVEL_FIELDS {
         if attributes.contains_key(attr_name) {
             continue;
@@ -414,7 +432,8 @@ pub fn parse_change_event_entry(entry: &Map<String, Value>) -> Option<ParsedChan
         }
     }
 
-    let time = parse_entry_time(entry.get("time").or_else(|| entry.get("timestamp")));
+    // `entry["time"] ?? entry["timestamp"]`.
+    let time = parse_entry_date(non_nullish(entry, "time").or_else(|| entry.get("timestamp")));
 
     Some(ParsedChangeEventEntry {
         time,
@@ -442,16 +461,19 @@ pub fn build_change_event_db_row(
         }
     }
 
+    // Outside a year back or an hour ahead, the event is recorded as it arrived, with the time it
+    // was sent with as `String(date)` writes it beside it (`buildChangeEventDbRow`): whole days
+    // back (`getWholeDaysOfTimeBetween`), minutes ahead with their fraction.
     let mut event_time = parsed.time.unwrap_or(now);
     let age_days = (now - event_time).num_days();
-    let future_minutes = (event_time - now).num_minutes();
+    let future_minutes = (event_time - now).num_milliseconds() as f64 / 60_000.0;
     if age_days > MAX_CHANGE_EVENT_AGE_IN_DAYS
-        || future_minutes > MAX_CHANGE_EVENT_FUTURE_SKEW_IN_MINUTES
+        || future_minutes > MAX_CHANGE_EVENT_FUTURE_SKEW_IN_MINUTES as f64
     {
         if let Some(orig) = parsed.time {
             attributes.insert(
                 change_event_attr::ORIGINAL_TIME.to_string(),
-                orig.to_rfc3339(),
+                js_date::display_string(orig.timestamp_millis() as f64),
             );
         }
         event_time = now;
@@ -459,7 +481,9 @@ pub fn build_change_event_db_row(
 
     let safe_retention_days = retention_days.max(1);
     let retention_date = now + Duration::days(safe_retention_days);
-    let attribute_keys: Vec<String> = attributes.keys().cloned().collect();
+    // `Object.keys(attributes).sort()`: by UTF-16 code units, as JavaScript sorts strings.
+    let mut attribute_keys: Vec<String> = attributes.keys().cloned().collect();
+    attribute_keys.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
 
     let mut row = Map::new();
     row.insert(
@@ -615,7 +639,7 @@ pub fn parse_github_deployment_status(payload: &Value) -> Option<GitHubDeploymen
     );
     let pull_request_numbers =
         extract_linked_pr_numbers(&[description.as_deref(), git_ref.as_deref()]);
-    let created_at = parse_entry_time(ds.get("created_at").or_else(|| ds.get("updated_at")));
+    let created_at = parse_entry_date(ds.get("created_at").or_else(|| ds.get("updated_at")));
 
     Some(GitHubDeploymentStatusEvent {
         state,
@@ -669,7 +693,7 @@ pub fn parse_github_release(payload: &Value) -> Option<GitHubReleaseEvent> {
         MAX_RELEASE_BODY_LENGTH,
     );
     let pull_request_numbers = extract_linked_pr_numbers(&[body.as_deref(), Some(name.as_str())]);
-    let published_at = parse_entry_time(
+    let published_at = parse_entry_date(
         release
             .get("published_at")
             .or_else(|| release.get("created_at")),
@@ -1086,6 +1110,139 @@ mod tests {
             "deployment_status": { "state": "in_progress" }
         }))
         .is_none());
+    }
+
+    fn entry(value: Value) -> Option<ParsedChangeEventEntry> {
+        value.as_object().and_then(parse_change_event_entry)
+    }
+
+    fn time_of(time: Value) -> Option<String> {
+        entry(json!({ "title": "Deploy", "time": time }))
+            .and_then(|parsed| parsed.time)
+            .map(|time| time.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+    }
+
+    #[test]
+    fn a_time_is_read_as_new_date_reads_it() {
+        let at = |text: &str| Some(text.to_string());
+        assert_eq!(time_of(json!("2024-01-15")), at("2024-01-15T00:00:00.000Z"));
+        // Without an offset a date-time is the server's local time, UTC.
+        assert_eq!(
+            time_of(json!("2024-01-15 10:20:30")),
+            at("2024-01-15T10:20:30.000Z")
+        );
+        assert_eq!(
+            time_of(json!("Mon, 15 Jan 2024 10:20:30 GMT")),
+            at("2024-01-15T10:20:30.000Z")
+        );
+        assert_eq!(
+            time_of(json!("2024-01-15T10:20:30.123+02:00")),
+            at("2024-01-15T08:20:30.123Z")
+        );
+        // A number written as a string is no date, nor is a blank or a word.
+        for not_a_date in ["1705314030", "", "  ", "soon"] {
+            assert_eq!(time_of(json!(not_a_date)), None, "{not_a_date:?}");
+        }
+        // A number is seconds below 10^12, else milliseconds.
+        assert_eq!(
+            time_of(json!(1_705_314_030)),
+            at("2024-01-15T10:20:30.000Z")
+        );
+        assert_eq!(
+            time_of(json!(1_705_314_030_123_u64)),
+            at("2024-01-15T10:20:30.123Z")
+        );
+        assert_eq!(time_of(json!(true)), None);
+        // `time ?? timestamp`.
+        let parsed = entry(json!({ "title": "t", "time": null, "timestamp": "2024-01-15" }));
+        assert!(parsed.and_then(|parsed| parsed.time).is_some());
+    }
+
+    #[test]
+    fn a_release_address_is_no_field_a_pipeline_sets() {
+        let parsed = entry(json!({
+            "title": "Release",
+            "url": "https://example.com/r/1",
+            "releaseUrl": "https://example.com/r/2"
+        }));
+        assert_eq!(
+            parsed.map(|parsed| parsed.attributes),
+            Some(BTreeMap::new())
+        );
+    }
+
+    #[test]
+    fn numbers_are_written_and_values_cut_as_javascript_does(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let parsed = entry(json!({
+            "title": format!("{}\u{1F600}", "a".repeat(499)),
+            "version": 1e21,
+            "pullRequest": 12.5,
+            "attributes": { "big": 1e21, "small": 0.000001, "whole": 42, "flag": false }
+        }));
+        let parsed = parsed.ok_or("an entry with a title")?;
+        // 500 UTF-16 code units: the cut splits the emoji, which leaves U+FFFD.
+        assert_eq!(parsed.title, format!("{}\u{FFFD}", "a".repeat(499)));
+        let attribute = |key: &str| parsed.attributes.get(key).map(String::as_str);
+        assert_eq!(attribute(change_event_attr::SERVICE_VERSION), Some("1e+21"));
+        assert_eq!(attribute(change_event_attr::PULL_REQUEST), Some("12.5"));
+        assert_eq!(attribute("big"), Some("1e+21"));
+        assert_eq!(attribute("small"), Some("0.000001"));
+        assert_eq!(attribute("whole"), Some("42"));
+        assert_eq!(attribute("flag"), Some("false"));
+        // A title of null with a name of null is no title, and no version makes one.
+        assert!(entry(json!({ "title": null, "name": null, "version": "1.0" })).is_none());
+        assert_eq!(
+            entry(json!({ "title": null, "version": "1.0" })).map(|parsed| parsed.title),
+            Some("Deploy 1.0".to_string())
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_event_out_of_its_window_keeps_the_time_it_was_sent_with_as_string_date_writes_it(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let now = DateTime::parse_from_rfc3339("2026-12-19T10:00:00Z")?.with_timezone(&Utc);
+        let row_of = |time: Value| {
+            let parsed = entry(json!({ "title": "Deploy", "time": time }))?;
+            Some(build_change_event_db_row(
+                &parsed, "proj-1", None, 30, None, now,
+            ))
+        };
+        let old = row_of(json!("2020-01-01T00:00:00Z")).ok_or("an old event")?;
+        assert_eq!(
+            old["attributes"][change_event_attr::ORIGINAL_TIME],
+            "Wed Jan 01 2020 00:00:00 GMT+0000 (Coordinated Universal Time)"
+        );
+        assert_eq!(old["time"], format_clickhouse_datetime64(now));
+        // 60.5 minutes ahead is past the hour: recorded as it arrived.
+        let ahead = row_of(json!("2026-12-19T11:00:30Z")).ok_or("an event ahead")?;
+        assert_eq!(ahead["time"], format_clickhouse_datetime64(now));
+        assert_eq!(
+            ahead["attributes"][change_event_attr::ORIGINAL_TIME],
+            "Sat Dec 19 2026 11:00:30 GMT+0000 (Coordinated Universal Time)"
+        );
+        // An hour ahead exactly keeps its time.
+        let hour = row_of(json!("2026-12-19T11:00:00Z")).ok_or("an event an hour ahead")?;
+        assert!(hour["attributes"]
+            .get(change_event_attr::ORIGINAL_TIME)
+            .is_none());
+        assert_ne!(hour["time"], format_clickhouse_datetime64(now));
+        Ok(())
+    }
+
+    #[test]
+    fn attribute_keys_are_sorted_as_javascript_sorts_strings(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let parsed = entry(json!({
+            "title": "Deploy",
+            "attributes": { "\u{FF5E}": "a", "\u{1F600}": "b", "z": "c" }
+        }));
+        let parsed = parsed.ok_or("an entry with a title")?;
+        let row = build_change_event_db_row(&parsed, "proj-1", None, 30, None, Utc::now());
+        // By UTF-16 code units the emoji's surrogate (0xD83D) comes before U+FF5E.
+        assert_eq!(row["attributeKeys"], json!(["z", "\u{1F600}", "\u{FF5E}"]));
+        Ok(())
     }
 
     #[test]

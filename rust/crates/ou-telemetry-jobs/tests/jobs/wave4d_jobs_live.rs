@@ -17,10 +17,9 @@ use ou_telemetry_jobs::entity_jobs::{
     PRUNE_STALE_ENTITIES_JOB, SYNC_INVENTORY_ENTITIES_JOB,
 };
 use ou_telemetry_jobs::liveness_sweeps::{
-    classify_database_image, compute_receiving_silence_cutoff, link_apps_to_their_cloud_resources,
-    prune_unseen_apps, CLOUD_CLEANUP_JOB, DATABASE_SERVER_CLEANUP_JOB,
-    DISCOVER_CONTAINER_DATABASES_JOB, MESSAGE_QUEUE_CLEANUP_JOB, RUM_CLEANUP_JOB, STATUS_CONNECTED,
-    STATUS_DISCONNECTED,
+    compute_receiving_silence_cutoff, link_apps_to_their_cloud_resources, prune_unseen_apps,
+    CLOUD_CLEANUP_JOB, DATABASE_SERVER_CLEANUP_JOB, DISCOVER_CONTAINER_DATABASES_JOB,
+    MESSAGE_QUEUE_CLEANUP_JOB, RUM_CLEANUP_JOB, STATUS_CONNECTED, STATUS_DISCONNECTED,
 };
 use ou_telemetry_jobs::register_executors;
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
@@ -41,7 +40,7 @@ async fn seed_project(pool: &PgPool) -> Result<Uuid, Box<dyn std::error::Error>>
 }
 
 #[test]
-fn entity_key_sha256_and_database_image_classifier_match_node() -> TestResult {
+fn entity_key_sha256_matches_node() -> TestResult {
     let pid = "11111111-1111-4000-8000-000000000001";
     let k1 = compute_entity_key(
         pid,
@@ -55,24 +54,6 @@ fn entity_key_sha256_and_database_image_classifier_match_node() -> TestResult {
     );
     assert_eq!(k1, k2);
     assert_eq!(k1.len(), 16);
-
-    assert_eq!(
-        classify_database_image("postgres:16-alpine"),
-        Some("postgresql")
-    );
-    assert_eq!(
-        classify_database_image("docker.io/bitnami/redis:7.2@sha256:abcdef"),
-        Some("redis")
-    );
-    assert_eq!(
-        classify_database_image("clickhouse/clickhouse-server:24.8"),
-        Some("clickhouse")
-    );
-    assert_eq!(
-        classify_database_image("prom/postgres-exporter:v0.15"),
-        None
-    );
-    assert_eq!(classify_database_image("nginx:1.25"), None);
     Ok(())
 }
 
@@ -489,13 +470,16 @@ async fn a_database_container_discovery_adds_takes_its_projects_rules() -> TestR
     .bind(STATUS_CONNECTED)
     .execute(&pool)
     .await?;
+    // Running for an hour: discovery makes a row only of a container that has lived ten minutes.
     sqlx::query(
         r#"INSERT INTO "DockerResource" (
                "_id", "createdAt", "updatedAt", "version", "projectId", "dockerHostId",
-               "kind", "name", "containerId", "imageName", "state", "lastSeenAt"
+               "kind", "name", "containerId", "imageName", "state", "lastSeenAt",
+               "resourceCreationTimestamp"
            ) VALUES (
                $1, NOW(), NOW(), 1, $2, $3,
-               'Container', '/cache-redis', 'cid-redis-1', 'redis:7-alpine', 'running', NOW()
+               'Container', '/cache-redis', 'cid-redis-1', 'redis:7-alpine', 'running', NOW(),
+               NOW() - INTERVAL '1 hour'
            )"#,
     )
     .bind(Uuid::new_v4())
@@ -704,13 +688,16 @@ async fn live_liveness_sweeps_container_db_discovery_and_receiving_coverage() ->
     .bind(STATUS_CONNECTED)
     .execute(&pool)
     .await?;
+    // Running for an hour: discovery makes a row only of a container that has lived ten minutes.
     sqlx::query(
         r#"INSERT INTO "DockerResource" (
                "_id", "createdAt", "updatedAt", "version", "projectId", "dockerHostId",
-               "kind", "name", "containerId", "imageName", "state", "lastSeenAt"
+               "kind", "name", "containerId", "imageName", "state", "lastSeenAt",
+               "resourceCreationTimestamp"
            ) VALUES (
                $1, NOW(), NOW(), 1, $2, $3,
-               'Container', '/cache-redis', 'cid-redis-1', 'redis:7-alpine', 'running', NOW()
+               'Container', '/cache-redis', 'cid-redis-1', 'redis:7-alpine', 'running', NOW(),
+               NOW() - INTERVAL '1 hour'
            )"#,
     )
     .bind(Uuid::new_v4())
@@ -721,14 +708,27 @@ async fn live_liveness_sweeps_container_db_discovery_and_receiving_coverage() ->
     sqlx::query(
         r#"INSERT INTO "KubernetesResource" (
                "_id", "createdAt", "updatedAt", "version", "projectId", "kubernetesClusterId",
-               "kind", "namespaceKey", "name", "phase", "isReady", "ownerReferences", "spec", "lastSeenAt"
+               "kind", "namespaceKey", "name", "phase", "isReady", "ownerReferences", "spec", "lastSeenAt",
+               "resourceCreationTimestamp"
            ) VALUES (
                $1, NOW(), NOW(), 1, $2, $3,
                'Pod', 'data', 'pg-primary-0', 'Running', TRUE,
                '[{"kind":"StatefulSet","name":"pg-primary"}]'::jsonb,
                '{"containers":[{"name":"postgres","image":"postgres:16-alpine"}]}'::jsonb,
-               NOW()
+               NOW(), NOW() - INTERVAL '1 hour'
            )"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(pid)
+    .bind(k8s_id)
+    .execute(&pool)
+    .await?;
+    // The pod's container, as the agent reports it: what tells discovery the pod may be a database.
+    sqlx::query(
+        r#"INSERT INTO "KubernetesContainer" (
+               "_id", "createdAt", "updatedAt", "version", "projectId", "kubernetesClusterId",
+               "podNamespaceKey", "podName", "name", "image", "lastSeenAt"
+           ) VALUES ($1, NOW(), NOW(), 1, $2, $3, 'data', 'pg-primary-0', 'postgres', 'postgres:16-alpine', NOW())"#,
     )
     .bind(Uuid::new_v4())
     .bind(pid)

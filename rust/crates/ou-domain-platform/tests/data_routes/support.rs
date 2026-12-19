@@ -14,6 +14,7 @@ use ou_domain_platform::state::{
 };
 use ou_jobs::PgJobQueue;
 use ou_model_hooks::resource_defaults;
+use ou_security_connectors::ConnectorTransport;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -39,6 +40,25 @@ impl Platform {
     pub async fn start_with_gate(
         clickhouse: Option<ClickHouseClient>,
         trial_gate: Arc<dyn TrialFeatureGate>,
+    ) -> TestResult<Option<Self>> {
+        Self::start_composed(clickhouse, trial_gate, |state| state).await
+    }
+
+    /// The platform of a server whose way out to the BI tools is `transport`: a test's fake tool.
+    pub async fn start_reading_bi_tools(
+        transport: Arc<dyn ConnectorTransport>,
+    ) -> TestResult<Option<Self>> {
+        Self::start_composed(None, Arc::new(NothingHeldBack), |state| {
+            state.with_bi_transport(transport)
+        })
+        .await
+    }
+
+    /// The platform, its state composed further by `compose`.
+    async fn start_composed(
+        clickhouse: Option<ClickHouseClient>,
+        trial_gate: Arc<dyn TrialFeatureGate>,
+        compose: impl FnOnce(PlatformDomainState) -> PlatformDomainState,
     ) -> TestResult<Option<Self>> {
         let Some((database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(None);
@@ -81,6 +101,7 @@ impl Platform {
         )
         .with_hooked_service(service)
         .with_trial_gate(trial_gate);
+        let state = compose(state);
         let project: &'static str = Box::leak(Uuid::new_v4().to_string().into_boxed_str());
         let platform = Self {
             _database: database,
