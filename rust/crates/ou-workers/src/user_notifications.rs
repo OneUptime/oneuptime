@@ -2678,7 +2678,7 @@ impl ChannelDispatcher {
         delivery: &mut DeliveryDispatch,
     ) -> ChannelDeliveryOutcome {
         let cost_cents = self.costs.whatsapp_default_cents;
-        let should_charge = self.billing_enabled && cost_cents > 0;
+        let should_charge = self.billing_enabled;
 
         if let Some(pid) = about.project_id {
             match check_project_channel_gate_with_notice(
@@ -3062,6 +3062,8 @@ impl ChannelDispatcher {
         delivery: &mut DeliveryDispatch,
     ) -> ChannelDeliveryOutcome {
         let cost_cents = self.costs.telegram_default_cents;
+        // Matches Node `TelegramService.ts:373` (`if (shouldChargeForMessage && messageCostInUSDCents > 0)`):
+        // Telegram is free by default unless a per-message cost is configured.
         let should_charge = self.billing_enabled && cost_cents > 0;
 
         if let Some(pid) = about.project_id {

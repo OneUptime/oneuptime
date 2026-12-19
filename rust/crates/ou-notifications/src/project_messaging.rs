@@ -164,7 +164,7 @@ pub enum ChannelGateOutcome {
     ProjectBlocked,
     /// Channel switch is disabled on the project.
     ChannelDisabled(String),
-    /// Project messaging balance is lower than `cost_cents`.
+    /// Project messaging balance is `0` or below, or lower than `cost_cents`.
     LowBalance {
         /// Current balance in US cents.
         current_cents: i32,
@@ -206,7 +206,7 @@ fn registered_auto_recharge_handler() -> Option<Arc<dyn AutoRechargeHandler>> {
 
 /// Whether a message on `channel` costing `cost_cents` may go out for `project_id`: not for a
 /// project a master admin blocked, nor on a channel the project turned off, nor - when
-/// `should_charge` - for more than its balance holds. Where the project turned Auto Recharge on,
+/// `should_charge` - on a balance of `0` or below, or below `cost_cents`. Where the project turned Auto Recharge on,
 /// a balance below the balance it recharges at is recharged first, as Node's senders asked
 /// `NotificationService.rechargeIfBalanceIsLow` (a recharge that fails is logged, and the message
 /// goes on with the balance there is). The owners are told once a channel off or a balance used
@@ -326,7 +326,7 @@ pub async fn check_project_channel_gate_with_notice(
             }
         }
 
-        if cost_cents > 0 && balance < cost_cents {
+        if balance <= 0 || balance < cost_cents {
             let claimed: Option<Uuid> = sqlx::query_scalar(
                 r#"UPDATE "Project"
                    SET "lowCallAndSMSBalanceNotificationSentToOwners" = TRUE,

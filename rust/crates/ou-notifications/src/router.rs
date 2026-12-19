@@ -3644,6 +3644,8 @@ async fn handle_telegram_send(
     // Past the block, the Notification service's `TelegramService` sends it with the bot.
     delivery.set_provider(DeliveryProvider::TelegramBotApi);
     let cost_cents = send_checks::costs(&state).telegram_default_cents;
+    // Matches Node `TelegramService.ts:373` (`if (shouldChargeForMessage && messageCostInUSDCents > 0)`):
+    // Telegram is free by default unless a per-message cost is configured.
     let should_charge = send_checks::is_billed(&state, false) && cost_cents > 0;
     if let Some(held) = send_checks::held_for_project(
         &state,
@@ -4294,7 +4296,7 @@ async fn handle_whatsapp_send(
     // Held to the project's switch and balance, as the Notification service's `WhatsAppService`
     // held it once it had the account to send with.
     let cost_cents = send_checks::costs(&state).whatsapp_default_cents;
-    let should_charge = send_checks::is_billed(&state, false) && cost_cents > 0;
+    let should_charge = send_checks::is_billed(&state, false);
     if let Some(held) = send_checks::held_for_project(
         &state,
         &body,
