@@ -452,7 +452,7 @@ async fn world(pool: PgPool, now: DateTime<Utc>) -> Result<World, AnyError> {
     };
     let connection_id = Uuid::new_v4();
     // Its costs were read an hour ago: this read is about its resources.
-    let state = json!({ "costsReadAt": iso(now - Duration::hours(1)), "costsVersion": 4 });
+    let state = json!({ "costsReadAt": iso(now - Duration::hours(1)), "savingsReadAt": iso(now - Duration::hours(1)), "costsVersion": 4 });
     sqlx::query(
         r#"INSERT INTO "CloudConnection" ("_id", "version", "projectId", "name", "provider",
                "config", "secrets", "isEnabled", "pullState")
@@ -1035,7 +1035,7 @@ async fn a_resource_the_inventory_found_without_metrics_is_not_asked_about() -> 
     set_state(
         &w,
         json!({
-            "costsReadAt": iso(now - Duration::hours(1)), "costsVersion": 4,
+            "costsReadAt": iso(now - Duration::hours(1)), "savingsReadAt": iso(now - Duration::hours(1)), "costsVersion": 4,
             "azureResourcesWithoutMetrics": [VM.to_uppercase()],
             "azureMetricStatus": { VM.to_lowercase(): { "failed": {
                 "error": "Azure did not answer.", "since": "2026-12-18T09:00:00.000Z", "at": "2026-12-18T09:00:00.000Z"
