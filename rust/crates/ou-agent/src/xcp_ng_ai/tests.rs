@@ -1091,3 +1091,177 @@ fn a_pool_is_served_by_its_uuid_or_asked_of_xen_orchestra() {
     own_id.adopt_resource_identifier(POOL);
     assert_eq!(own_id.agent_id, "agent-7");
 }
+
+const WRITER: &str = "9a7d3e2f-writer";
+
+/// The write token's user, whose roles allow `privileges`.
+fn writer_user(
+    request: &XoHttpRequest,
+    privileges: serde_json::Value,
+) -> Option<Result<XoHttpResponse, XoTransportError>> {
+    let cookie = request.header("Cookie").unwrap_or_default();
+    if cookie != format!("authenticationToken={WRITE_TOKEN}") {
+        return None;
+    }
+    if request.path == "/rest/v0/users/me" {
+        return Some(ok(
+            json!({"id": WRITER, "name": "oneuptime-writer", "permission": "none"}),
+        ));
+    }
+    if request
+        .path
+        .starts_with(&format!("/rest/v0/users/{WRITER}/acl-privileges"))
+    {
+        return Some(ok(privileges));
+    }
+    Some(status(404, json!({})))
+}
+
+/// A pool that answers the posture's look: its pools, its master, both tokens' users.
+fn posture_xo(pools: serde_json::Value, privileges: serde_json::Value) -> FakeXo {
+    fake_xo(move |request| {
+        if let Some(answer) = writer_user(request, privileges.clone()) {
+            return answer;
+        }
+        if let Some(answer) = read_only_user(request) {
+            return answer;
+        }
+        if request.path.starts_with("/rest/v0/pools") {
+            return ok(pools.clone());
+        }
+        if request.path == format!("/rest/v0/hosts/{HOST}") {
+            return ok(json!({"productBrand": "XCP-ng", "version": "8.3.0", "name_label": "xcp-01"}));
+        }
+        ok(json!([]))
+    })
+}
+
+fn details_of(probe: &crate::posture::RawProbe) -> serde_json::Map<String, serde_json::Value> {
+    probe.details.iter().cloned().collect()
+}
+
+#[tokio::test]
+async fn the_posture_says_what_xen_orchestra_shows_each_token_and_which_xcp_ng_the_pool_runs(
+) -> TestResult {
+    let ca = ca_file()?;
+    let env = env_for("posture", &ca, &[]);
+    let pools = json!([
+        {"uuid": POOL, "name_label": "Production", "master": HOST, "HA_enabled": true},
+        {"uuid": OTHER_POOL, "name_label": "Lab"}
+    ]);
+    let starts = json!([{"action": "start", "resource": "vm", "effect": "allow"}]);
+    let xo = posture_xo(pools, starts.clone());
+    let probe = probe_posture_with(&config_of(&env), &env, &xo.runtime).await;
+    assert!(probe.reachable, "{probe:?}");
+    assert_eq!(probe.reach_error, None);
+    assert_eq!(probe.tool_version.as_deref(), Some("XCP-ng 8.3.0"));
+    let allowed = read_allowed_changes(parse_xo_json(&starts.to_string()).as_ref());
+    assert_eq!(
+        details_of(&probe),
+        json!({
+            "xenOrchestra": "https://xo-posture.example.com:8443",
+            "tlsTrust": ca.path().to_string_lossy(),
+            "tlsVerified": true,
+            "writeTokenConfigured": true,
+            "poolsVisible": 2,
+            "readTokenUser": "oneuptime-reader",
+            "readTokenReadOnly": true,
+            "poolId": POOL,
+            "poolName": "Production",
+            "haEnabled": true,
+            "poolMaster": "xcp-01",
+            "writeTokenUser": "oneuptime-writer",
+            "writeTokenRole": format!("may {}", describe_changes(&allowed)),
+            "writeCredentialWorks": true
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default()
+    );
+    let seen = xo.seen();
+    assert!(seen.iter().any(|seen| seen.path
+        == "/rest/v0/pools?fields=uuid%2Cname_label%2Cmaster%2CHA_enabled"
+        && seen.token == READ_TOKEN));
+    assert!(seen
+        .iter()
+        .any(|seen| seen.path == format!("/rest/v0/hosts/{HOST}") && seen.token == READ_TOKEN));
+    // The write token only says who it is: nothing is ever read or changed with it here.
+    assert!(seen
+        .iter()
+        .filter(|seen| seen.token == WRITE_TOKEN)
+        .all(|seen| seen.path.contains("/users/") && seen.method == XenOrchestraApiMethod::Get));
+    // The look checked the read token, so a command right after it does not ask again.
+    let before = xo.seen().len();
+    let outcome = execute_with(
+        &config_of(&env),
+        &env,
+        &guarded("xo-cli rest get vms fields=name_label limit=5")?,
+        &xo.runtime,
+    )
+    .await;
+    assert!(outcome.success, "{outcome:?}");
+    let after: Vec<Seen> = xo.seen().into_iter().skip(before).collect();
+    assert_eq!(after.len(), 1, "{after:?}");
+    assert!(after.iter().all(|seen| !seen.path.contains("/users/")));
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_posture_says_why_the_agent_cannot_use_xen_orchestra_or_its_write_token() -> TestResult
+{
+    let ca = ca_file()?;
+    // Not set up: why, and nothing else.
+    let unset = EnvSource::from_pairs([(XO_READ_TOKEN_ENV, READ_TOKEN)]);
+    let probe = probe_posture_with(&config_of(&unset), &unset, &fake_xo(|_| ok(json!([]))).runtime).await;
+    assert!(!probe.reachable);
+    assert_eq!(
+        probe.reach_error,
+        resolve_xen_orchestra_connection(&unset).err()
+    );
+    assert!(probe.details.is_empty());
+    // A pool the read token does not show.
+    let env = env_for("posture-other-pool", &ca, &[]);
+    let xo = posture_xo(json!([{"uuid": OTHER_POOL}]), json!([]));
+    let probe = probe_posture_with(&config_of(&env), &env, &xo.runtime).await;
+    assert!(!probe.reachable);
+    assert_eq!(probe.reach_error, Some(format!("Xen Orchestra at https://xo-posture-other-pool.example.com:8443 shows ONEUPTIME_AI_XO_READ_TOKEN no pool {POOL}: check XCP_NG_POOL_ID (the pool's UUID, on its Settings in OneUptime) and that the token's user may read that pool.")));
+    assert_eq!(details_of(&probe).get("poolsVisible"), Some(&json!(1)));
+    // A read token of an administrator: the agent runs nothing, and says so.
+    let env = env_for("posture-admin", &ca, &[]);
+    let admin = fake_xo(|request| {
+        if request.path == "/rest/v0/users/me" {
+            return ok(json!({"id": "admin-1", "name": "admin", "permission": "admin"}));
+        }
+        ok(json!([{"uuid": POOL}]))
+    });
+    let probe = probe_posture_with(&config_of(&env), &env, &admin.runtime).await;
+    assert!(!probe.reachable);
+    assert!(probe.reach_error.as_deref().is_some_and(|said| said
+        .starts_with("ONEUPTIME_AI_XO_READ_TOKEN belongs to a Xen Orchestra administrator (admin)")));
+    let details = details_of(&probe);
+    assert_eq!(details.get("readTokenReadOnly"), Some(&json!(false)));
+    assert_eq!(details.get("readTokenUser"), Some(&json!("admin")));
+    // A write token whose roles allow no change: Xen Orchestra answered, so it does not work.
+    let env = env_for("posture-read-only-writer", &ca, &[]);
+    let xo = posture_xo(json!([{"uuid": POOL}]), json!([]));
+    let probe = probe_posture_with(&config_of(&env), &env, &xo.runtime).await;
+    assert!(probe.reachable, "{probe:?}");
+    assert_eq!(probe.tool_version, None);
+    let details = details_of(&probe);
+    assert_eq!(
+        details.get("writeTokenRole"),
+        Some(&json!("read only, so Xen Orchestra refuses every change made with it"))
+    );
+    assert_eq!(details.get("writeCredentialWorks"), Some(&json!(false)));
+    assert_eq!(details.get("writeCredentialProblem"), Some(&json!("ONEUPTIME_AI_XO_WRITE_TOKEN belongs to a user (oneuptime-writer) whose roles allow no change, so Xen Orchestra refuses every fix made with it. Give that user a role with the privileges fixes use (the XCP-ng Agent's README lists them), or set ONEUPTIME_AI_XO_WRITE_TOKEN to a token of a user who has one.")));
+    // The read token in the write token's place.
+    let env = env_for("posture-one-token", &ca, &[(XO_WRITE_TOKEN_ENV, READ_TOKEN)]);
+    let xo = posture_xo(json!([{"uuid": POOL}]), json!([]));
+    let probe = probe_posture_with(&config_of(&env), &env, &xo.runtime).await;
+    assert_eq!(
+        details_of(&probe).get("writeTokenRole"),
+        Some(&json!("the read token, so Xen Orchestra refuses every change made with it"))
+    );
+    assert!(!details_of(&probe).contains_key("writeCredentialWorks"));
+    Ok(())
+}

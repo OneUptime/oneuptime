@@ -54,7 +54,9 @@ use ou_resource_policy::xcp_ng::{
     XenOrchestraPoolScope, XenOrchestraStateCheck, XenOrchestraStateValue, XO_CLI_PROGRAM,
     XO_REST_API_BASE_PATH,
 };
+use crate::posture::RawProbe;
 use parking_lot::Mutex;
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fmt;
@@ -501,6 +503,8 @@ struct ReadTokenCheck {
     checked_at_ms: i64,
     /// `None` when the token may only read; else why every command is refused.
     problem: Option<String>,
+    /// Who the token belongs to and what its user may do, when Xen Orchestra said.
+    role: Option<XoTokenRole>,
 }
 
 /// The last check of each read token (by Xen Orchestra and the token's digest): Node's
@@ -837,6 +841,231 @@ pub async fn resolve_pool_id_with(env: &EnvSource, runtime: &XoRuntime) -> Resul
 /// from the first wait to the last, for as long as it runs (`IDENTITY_RETRY_*_MS`).
 pub const IDENTITY_RETRY_INITIAL: Duration = Duration::from_secs(5);
 pub const IDENTITY_RETRY_MAX: Duration = Duration::from_secs(300);
+
+// ---- Posture -------------------------------------------------------------------------------
+
+/// What the agent's posture says of Xen Orchestra (`probePosture`): where it is and how the
+/// agent trusts it, the pools the read token sees and whether that token may only read, the
+/// pool's name, HA and master (whose XCP-ng version is the tool version), and what the write
+/// token may do - checked at every look, while a person can still replace it, not on the night a
+/// fix needs it.
+pub async fn probe_posture(config: &ResourceAiConfig, env: &EnvSource) -> RawProbe {
+    probe_posture_with(config, env, &real_runtime(config)).await
+}
+
+/// [`probe_posture`] with the given seams.
+pub async fn probe_posture_with(
+    config: &ResourceAiConfig,
+    env: &EnvSource,
+    runtime: &XoRuntime,
+) -> RawProbe {
+    let connection = match resolve_xen_orchestra_connection(env) {
+        Ok(connection) => connection,
+        Err(problem) => {
+            return RawProbe {
+                reachable: false,
+                reach_error: Some(problem),
+                ..RawProbe::default()
+            }
+        }
+    };
+    let mut details: Vec<(String, Value)> = vec![
+        detail("xenOrchestra", connection.endpoint.as_str()),
+        detail("tlsTrust", connection.ca_file.as_str()),
+        detail("tlsVerified", true),
+        detail("writeTokenConfigured", connection.write_token.is_some()),
+    ];
+    if connection.tls_server_name_configured {
+        details.push(detail("tlsServerName", connection.tls_server_name.as_str()));
+    }
+    let unreachable = |reason: &str, details: Vec<(String, Value)>| RawProbe {
+        tool_version: None,
+        reachable: false,
+        reach_error: Some(redact_text(reason)),
+        details,
+        protected_targets: Vec::new(),
+    };
+    let ca = match read_ca(&connection) {
+        Ok(ca) => ca,
+        Err(problem) => return unreachable(&describe_ca_problem(&connection, &problem), details),
+    };
+    let executor = Executor { runtime };
+    let read = |path: String| {
+        executor.send(XoSend {
+            connection: &connection,
+            ca: &ca,
+            token: &connection.read_token,
+            method: XenOrchestraApiMethod::Get,
+            path,
+            body: None,
+            timeout_in_ms: XO_SIDE_REQUEST_TIMEOUT_MS,
+        })
+    };
+    let pools = match read(build_xo_request_path(
+        "/pools",
+        &[(
+            "fields".to_string(),
+            "uuid,name_label,master,HA_enabled".to_string(),
+        )],
+    ))
+    .await
+    {
+        Ok(pools) => pools,
+        Err(err) => {
+            return unreachable(
+                &describe_side_transport_failure(&connection, &err),
+                details,
+            )
+        }
+    };
+    let entries: Vec<XoJson> = match (&pools.json, pools.response.status_code) {
+        (Some(XoJson::Array(entries)), 200) => entries
+            .iter()
+            .filter(|entry| entry.is_object())
+            .cloned()
+            .collect(),
+        _ => {
+            return unreachable(
+                &describe_side_failure(&connection, &pools, "list its pools", false),
+                details,
+            )
+        }
+    };
+    details.push(detail("poolsVisible", entries.len()));
+    // Remembered as the check before a command is: a command right after the look need not ask.
+    let check = executor.check_read_token(&connection, &ca).await;
+    READ_TOKEN_CHECKS
+        .lock()
+        .insert(read_token_key(&connection), check.clone());
+    if let Some(user) = check.role.as_ref().and_then(|role| role.user_name.as_deref()) {
+        details.push(detail("readTokenUser", user));
+    }
+    details.push(detail("readTokenReadOnly", check.problem.is_none()));
+    if let Some(problem) = &check.problem {
+        return unreachable(problem, details);
+    }
+    let pool_id = config.resource_identifier.trim().to_lowercase();
+    let pool = entries.iter().find(|entry| {
+        entry
+            .str_of("uuid")
+            .is_some_and(|uuid| uuid.to_lowercase() == pool_id)
+    });
+    if !pool_id.is_empty() && pool.is_none() {
+        return unreachable(
+            &format!(
+                "Xen Orchestra at {} shows {XO_READ_TOKEN_ENV} no pool {pool_id}: check {XCP_NG_POOL_ID_ENV} (the pool's UUID, on its Settings in OneUptime) and that the token's user may read that pool.",
+                connection.endpoint
+            ),
+            details,
+        );
+    }
+    let mut tool_version: Option<String> = None;
+    if let Some(pool) = pool {
+        details.push(detail("poolId", pool_id.as_str()));
+        if let Some(name) = pool.str_of("name_label") {
+            details.push(detail("poolName", name));
+        }
+        if let Some(XoJson::Bool(enabled)) = pool.get("HA_enabled") {
+            details.push(detail("haEnabled", *enabled));
+        }
+        if let Some(master) = pool.str_of("master").filter(|master| is_uuid(master)) {
+            // The version is a courtesy: the pool answered.
+            if let Ok(host) = read(build_xo_request_path(&format!("/hosts/{master}"), &[])).await {
+                if let Some(json) = host
+                    .json
+                    .as_ref()
+                    .filter(|json| host.response.status_code == 200 && json.is_object())
+                {
+                    if let Some(version) = json.str_of("version").filter(|version| !version.is_empty())
+                    {
+                        let brand = json
+                            .str_of("productBrand")
+                            .filter(|brand| !brand.is_empty())
+                            .unwrap_or("XCP-ng");
+                        tool_version = Some(format!("{brand} {version}"));
+                    }
+                    if let Some(name) = json.str_of("name_label") {
+                        details.push(detail("poolMaster", name));
+                    }
+                }
+            }
+        }
+    }
+    // The token for changes: writeCredentialWorks is false only when Xen Orchestra answered and
+    // the token cannot make a change, and writeCredentialProblem says why (the AI agent page
+    // shows it). A read token in its place is the agent's own refusal to write already.
+    if let Some(write_token) = &connection.write_token {
+        if *write_token == connection.read_token {
+            details.push(detail(
+                "writeTokenRole",
+                "the read token, so Xen Orchestra refuses every change made with it",
+            ));
+        } else {
+            match executor
+                .read_token_role(&connection, &ca, write_token, XO_WRITE_TOKEN_ENV)
+                .await
+            {
+                Err(problem) => {
+                    let said = redact_text(&problem.problem);
+                    let said = ou_resource_policy::core::utf16_prefix(&said, 500);
+                    details.push(detail(
+                        "writeTokenRole",
+                        ou_resource_policy::core::utf16_prefix(said, 200),
+                    ));
+                    if problem.answered {
+                        details.push(detail("writeCredentialWorks", false));
+                        details.push(detail("writeCredentialProblem", said));
+                    }
+                }
+                Ok(role) => {
+                    if let Some(user) = &role.user_name {
+                        details.push(detail("writeTokenUser", user.as_str()));
+                    }
+                    let shown = if role.is_administrator {
+                        "administrator, so Xen Orchestra would not refuse a change outside what fixes need".to_string()
+                    } else if !role.changes.is_empty() {
+                        format!("may {}", describe_changes(&role.changes))
+                    } else {
+                        "read only, so Xen Orchestra refuses every change made with it".to_string()
+                    };
+                    details.push(detail("writeTokenRole", shown));
+                    details.push(detail(
+                        "writeCredentialWorks",
+                        role.is_administrator || !role.changes.is_empty(),
+                    ));
+                    if !role.is_administrator && role.changes.is_empty() {
+                        details.push(detail(
+                            "writeCredentialProblem",
+                            format!(
+                                "{XO_WRITE_TOKEN_ENV} belongs to a user{} whose roles allow no change, so Xen Orchestra refuses every fix made with it. Give that user a role with the privileges fixes use (the XCP-ng Agent's README lists them), or set {XO_WRITE_TOKEN_ENV} to a token of a user who has one.",
+                                role.user_name
+                                    .as_deref()
+                                    .map_or_else(String::new, |name| format!(" ({name})"))
+                            ),
+                        ));
+                    }
+                    if role.is_administrator {
+                        tracing::warn!(
+                            "{XO_WRITE_TOKEN_ENV} belongs to a Xen Orchestra administrator, so Xen Orchestra would not refuse a change outside what fixes need. Give it a user holding a role with only the privileges fixes use (the XCP-ng Agent's README lists them)."
+                        );
+                    }
+                }
+            }
+        }
+    }
+    RawProbe {
+        tool_version,
+        reachable: true,
+        reach_error: None,
+        details,
+        protected_targets: Vec::new(),
+    }
+}
+
+/// One of the posture's facts.
+fn detail(key: &str, value: impl Into<Value>) -> (String, Value) {
+    (key.to_string(), value.into())
+}
 
 /// The pool this agent serves, asked of Xen Orchestra until it answers (Node's agent asked again,
 /// less and less often): `None` when the agent shuts down first.
@@ -1782,6 +2011,7 @@ impl Executor<'_> {
                 return ReadTokenCheck {
                     checked_at_ms,
                     problem: Some(problem.problem),
+                    role: None,
                 }
             }
         };
@@ -1803,6 +2033,7 @@ impl Executor<'_> {
         ReadTokenCheck {
             checked_at_ms,
             problem,
+            role: Some(role),
         }
     }
 

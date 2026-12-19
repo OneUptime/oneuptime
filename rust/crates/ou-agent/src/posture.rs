@@ -8,10 +8,13 @@
 //! its answer is reused for [`DEFAULT_PROBE_REFRESH`]: the agent looks once before it registers,
 //! then again every minute on a task of its own, so no heartbeat and no command waits for it.
 //!
-//! An executor that has no look of its own ported reports none: its posture says what its
+//! The Database, Cloud and XCP-ng executors look (Node's other executors' looks are not ported
+//! yet). An executor that has no look of its own ported reports none: its posture says what its
 //! configuration says, and OneUptime does not show it as unable to reach its resource.
 
-use crate::resource_ai::{merge_targets, MAX_POSTURE_LIST_ENTRIES, MAX_POSTURE_STRING_LENGTH};
+use crate::resource_ai::{
+    merge_targets, ResourceAiConfig, MAX_POSTURE_LIST_ENTRIES, MAX_POSTURE_STRING_LENGTH,
+};
 use ou_config::EnvSource;
 use ou_resource_policy::types::AiResourceType;
 use serde_json::{Map, Number, Value};
@@ -135,17 +138,25 @@ pub async fn probe_within(
     }
 }
 
-/// The look of the executor of `resource_type`, when it has one ported.
+/// The look of the executor of `resource_type`, when it has one ported: the Database, Cloud and
+/// XCP-ng executors'.
 pub fn has_probe(resource_type: Option<AiResourceType>) -> bool {
-    matches!(resource_type, Some(AiResourceType::DatabaseServer))
+    match resource_type {
+        Some(AiResourceType::DatabaseServer | AiResourceType::XcpNgPool) => true,
+        Some(resource_type) => ou_resource_policy::cloud_catalog::CloudProvider::of(resource_type)
+            .is_some(),
+        None => false,
+    }
 }
 
 /// The executor's look at its resource, or `None` for an executor without one.
-pub async fn probe_executor(
-    resource_type: Option<AiResourceType>,
-    env: &EnvSource,
-) -> Option<RawProbe> {
-    match resource_type? {
+pub async fn probe_executor(config: &ResourceAiConfig, env: &EnvSource) -> Option<RawProbe> {
+    let resource_type = config.resource_type?;
+    if ou_resource_policy::cloud_catalog::CloudProvider::of(resource_type).is_some() {
+        return Some(crate::cloud_ai::posture::probe_posture(config, env).await);
+    }
+    match resource_type {
+        AiResourceType::XcpNgPool => Some(crate::xcp_ng_ai::probe_posture(config, env).await),
         AiResourceType::DatabaseServer => {
             let probe = crate::database_ai::DatabaseExecutor::new()
                 .probe_posture(env)
@@ -181,17 +192,18 @@ fn json_of(value: crate::database_ai::value::Val) -> Value {
 /// Looks the agent's executor takes at its resource, and the last answer.
 #[derive(Debug, Clone)]
 pub struct PostureProber {
-    resource_type: Option<AiResourceType>,
+    config: Arc<ResourceAiConfig>,
     env: EnvSource,
     timeout: Duration,
     latest: Arc<parking_lot::Mutex<Option<NormalizedProbe>>>,
 }
 
 impl PostureProber {
-    /// The prober of an agent serving `resource_type`, with the agent's environment.
-    pub fn new(resource_type: Option<AiResourceType>, env: &EnvSource) -> Self {
+    /// The prober of an agent with this configuration (the resource it serves, by its type and
+    /// identifier) and environment.
+    pub fn new(config: &ResourceAiConfig, env: &EnvSource) -> Self {
         Self {
-            resource_type,
+            config: Arc::new(config.clone()),
             env: env.clone(),
             timeout: DEFAULT_PROBE_TIMEOUT,
             latest: Arc::new(parking_lot::Mutex::new(None)),
@@ -211,15 +223,13 @@ impl PostureProber {
 
     /// One look now, its answer kept.
     pub async fn refresh(&self) -> Option<NormalizedProbe> {
-        if !has_probe(self.resource_type) {
+        if !has_probe(self.config.resource_type) {
             return None;
         }
-        let resource_type = self.resource_type;
+        let config = Arc::clone(&self.config);
         let env = self.env.clone();
         let answer = probe_within(self.timeout, async move {
-            probe_executor(resource_type, &env)
-                .await
-                .unwrap_or_default()
+            probe_executor(&config, &env).await.unwrap_or_default()
         })
         .await;
         *self.latest.lock() = Some(answer.clone());
@@ -232,7 +242,7 @@ impl PostureProber {
         every: Duration,
         mut shutdown: tokio::sync::watch::Receiver<bool>,
     ) {
-        if !has_probe(self.resource_type) {
+        if !has_probe(self.config.resource_type) {
             return;
         }
         loop {
@@ -298,7 +308,11 @@ mod tests {
             )
         );
         // An executor without a look of its own reports none.
-        let prober = PostureProber::new(Some(AiResourceType::Host), &EnvSource::new());
+        let env = EnvSource::new();
+        let prober = PostureProber::new(
+            &ResourceAiConfig::from_env(&env, Some(AiResourceType::Host)),
+            &env,
+        );
         assert_eq!(prober.refresh().await, None);
         assert_eq!(prober.latest(), None);
     }
