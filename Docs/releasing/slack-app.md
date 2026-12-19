@@ -12,7 +12,7 @@ its own Slack app from the manifest its server generates
 The state below was verified on **16 October 2026**, when the production app's
 scopes were trimmed to the manifest 14.0.61 serves and the Slack Marketplace
 resubmission was sent. The production and staging apps had been brought up to
-date with `app-manifest.json` the day before. Recheck the live state before
+date with the repository's manifest the day before. Recheck the live state before
 acting: the dates and versions here are history, not instructions to repeat.
 
 ## How a change reaches customers
@@ -20,15 +20,15 @@ acting: the dates and versions here are history, not instructions to repeat.
 Three different things change at three different times. Know which one your
 change needs.
 
-| What                                                                                                        | Where it comes from                                                                                                            | When customers get it                                                                                                              |
-| ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
-| The scopes OneUptime asks for                                                                               | `oauth_config.scopes` in [app-manifest.json](app-manifest.json), read by `SlackAPI` `/slack/install-url` when someone connects | New connections get them as soon as the code is deployed. A workspace that connected earlier keeps its scopes until it reconnects. |
-| Slash commands, shortcuts, event subscriptions, the Home tab, interactivity and redirect URLs, display info | The Slack app's own configuration at api.slack.com                                                                             | Only after someone updates the app's configuration (below). Code alone changes nothing here.                                       |
-| What the app does with them                                                                                 | The server code                                                                                                                | When the release containing it is deployed.                                                                                        |
+| What                                                                                                        | Where it comes from                                                                                                                               | When customers get it                                                                                                              |
+| ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| The scopes OneUptime asks for                                                                               | `oauth_config.scopes` in [slack-app-manifest.json](slack-app-manifest.json), which the server reads at `/slack/install-url` when someone connects | New connections get them as soon as the code is deployed. A workspace that connected earlier keeps its scopes until it reconnects. |
+| Slash commands, shortcuts, event subscriptions, the Home tab, interactivity and redirect URLs, display info | The Slack app's own configuration at api.slack.com                                                                                                | Only after someone updates the app's configuration (below). Code alone changes nothing here.                                       |
+| What the app does with them                                                                                 | The server code                                                                                                                                   | When the release containing it is deployed.                                                                                        |
 
 So the order for a change that touches the manifest is:
 
-1. Merge the code (with `app-manifest.json` and its tests) and let it be released.
+1. Merge the code (with `slack-app-manifest.json`, the copy the server builds in, `rust/crates/ou-domain-platform/src/slack_app_manifest.json`, which a test holds equal to it, and their tests) and let it be released.
 2. Confirm production runs that release.
 3. Update the production app's configuration to the manifest production serves.
 4. Do the same for the staging app if it is in use.
@@ -78,7 +78,7 @@ Entry points (they need the HackerBay `hackerbayhq` sign-in):
    `https://oneuptime.com/dashboard/env.js` is the running release. Check that
    it contains your change, for example
    `git merge-base --is-ancestor <your commit> <release tag>`, and that
-   `git diff <release tag> master -- packages/Common/Server/Utils/Workspace/Slack/app-manifest.json`
+   `git diff <release tag> master -- Docs/releasing/slack-app-manifest.json`
    is empty.
 2. **Fetch the target**: `curl -s https://oneuptime.com/api/slack/app-manifest`.
 3. **Read the live configuration** on the App Manifest page (JSON tab) and
@@ -89,7 +89,7 @@ Entry points (they need the HackerBay `hackerbayhq` sign-in):
    (Slack sets it to `true` once the Home tab is on). Keep the live
    `display_information.long_description` too: it is the Marketplace listing's
    long description, rewritten on the listing page in October 2026, and
-   `app-manifest.json` still has the older text.
+   `slack-app-manifest.json` still has the older text.
 4. **Get a maintainer's approval for the exact diff.** This is a production
    change for every connected workspace.
 5. **Edit and save.** The editor is CodeMirror 5 with no auto-closing brackets:
@@ -149,7 +149,7 @@ Add a row whenever you change a live app's configuration.
 Once the app is listed, every change to its scopes, events, redirect URLs or
 other reviewed settings has to be resubmitted, and is staged until Slack
 approves it. Batch manifest changes and allow for review time. Read this before
-merging anything that touches `app-manifest.json`.
+merging anything that touches `slack-app-manifest.json`.
 
 ### State in October 2026
 
