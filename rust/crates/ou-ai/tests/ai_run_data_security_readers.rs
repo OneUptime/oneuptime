@@ -173,7 +173,9 @@ async fn a_reader_held_to_labels_reads_the_fix_tasks_of_the_issues_they_may_read
     );
 
     // Every issue but those of a blocked label's store: none of the tasks of the labelled store's
-    // issue, nor the one that names it beside another.
+    // issue, nor the one that names it beside another; and a fix recipe only as the fix an issue
+    // they read names (Node's fourth clause): the other store's issue names the telemetry leak
+    // fix as its fix, not the infrastructure fix it triggered.
     let mut blocked_on_the_label = UserPermission::allow("SecurityViewer");
     blocked_on_the_label.is_block_permission = true;
     blocked_on_the_label.label_ids = vec![LABEL.to_string()];
@@ -184,7 +186,7 @@ async fn a_reader_held_to_labels_reads_the_fix_tasks_of_the_issues_they_may_read
     ]);
     assert_eq!(
         read_tasks(&service, &blocked).await?,
-        tasks(&[TASK_OF_UNREADABLE, TASK_NAMED_BY_UNREADABLE, PLAIN_FIX])
+        tasks(&[TASK_NAMED_BY_UNREADABLE, PLAIN_FIX])
     );
 
     // No Data Security issue: no Data Security fix task.
