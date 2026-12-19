@@ -1420,6 +1420,18 @@ async fn pg_status_page_content_computes_status_uptime_and_lists() -> TestResult
         Some(ann_id.to_string().as_str())
     );
 
+    sqlx::query(
+        r#"INSERT INTO "IncidentFeed" (
+               "version", "projectId", "incidentId", "incidentFeedEventType",
+               "feedInfoInMarkdown", "displayColor", "postedAt",
+               "incidentSeverityChangedFromName", "incidentSeverityChangedToName"
+           ) VALUES (1, $1, $2, 'IncidentUpdated', 'Private responder notes', '#EF4444', now(), 'Sev2', 'Sev1')"#,
+    )
+    .bind(project)
+    .bind(public_inc)
+    .execute(&pool)
+    .await?;
+
     // Verify HTTP item handlers match the emitted "id" field on PostgreSQL.
     let state = Arc::new(PlatformDomainState::with_components(
         PlatformConfig::default(),
@@ -1436,6 +1448,20 @@ async fn pg_status_page_content_computes_status_uptime_and_lists() -> TestResult
     ] {
         let resp = common::send(&router, Method::GET, &uri, &[], None).await?;
         assert_eq!(resp.status, StatusCode::OK, "{uri}");
+        if uri.contains("/incidents/") {
+            let detail = resp.json()?;
+            let history = detail["incidentSeverityChanges"]
+                .as_array()
+                .ok_or("incident severity history")?;
+            assert_eq!(history.len(), 1);
+            assert_eq!(
+                history[0]["incidentId"],
+                common::contents::oid(&public_inc.to_string())
+            );
+            assert_eq!(history[0]["incidentSeverityChangedFromName"], "Sev2");
+            assert_eq!(history[0]["incidentSeverityChangedToName"], "Sev1");
+            assert!(history[0].get("feedInfoInMarkdown").is_none());
+        }
     }
 
     // Turning off show* flags suppresses those sections.

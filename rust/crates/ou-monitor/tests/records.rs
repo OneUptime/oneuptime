@@ -11,7 +11,7 @@
 //! hooks that do that much, and keep what each create was handed.
 
 use async_trait::async_trait;
-use chrono::{DateTime, TimeZone, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Utc};
 use ou_cache::{
     CacheBackend, CacheError, DistributedLock, LocalCacheBackend, LockLease, ValkeyCacheBackend,
 };
@@ -29,8 +29,8 @@ use ou_monitor::evaluator::{
 use ou_monitor::record_text::MonitorIdentity;
 use ou_monitor::records::{
     criteria_of_steps, should_close, AutoResolveTemplates, DependencySuppression,
-    MonitorRecordResources, MonitorRecords, OpenRecord, Opening, ProjectStates, RecordKind,
-    RecordsError, Resolving, StateRow,
+    MonitorRecordResources, MonitorRecords, OpenRecord, Opening, ProjectStates, RecordEvidence,
+    RecordKind, RecordsError, Resolving, StateRow,
 };
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -2187,5 +2187,266 @@ async fn an_incident_on_an_openstack_hypervisor_hands_over_who_its_notices_tell(
     let alert = stand_ins.handed("Alert");
     let handed = alert.last().ok_or("the alert's create")?;
     assert_eq!(handed.misc.get("monitorCreateAdditions"), None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn linked_incident_lifecycle_upgrades_downgrades_and_recovers_without_merging_other_actions(
+) -> TestResult {
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let node = Node::load()?;
+    let resources = MonitorRecordResources::for_evaluation(None);
+    seed_project(&pool, &node, node.scenario("offline-opens")?).await?;
+    let mut slow = node.criteria_named("cDeg")?.clone();
+    let mut offline = node.criteria_named("cOff")?.clone();
+    let healthy = node.criteria_named("cOn")?.clone();
+    let anchor = slow["incidents"][0]["id"].clone();
+    slow["incidents"][0]["incidentSeverityId"] = json!(node.id("sevLow")?);
+    slow["incidents"][0]["autoResolveIncident"] = json!(true);
+    offline["incidents"][0]["incidentSeverityId"] = json!(node.id("sevHigh")?);
+    offline["incidents"][0]["linkedIncidentActionId"] = anchor;
+    // The second, unrelated action still opens its own incident.
+    offline["incidents"][1]["autoResolveIncident"] = json!(true);
+    let steps = node.steps_with(&[&offline, &slow, &healthy], None);
+    let templates = AutoResolveTemplates::of_steps(&steps);
+    seed_monitor(
+        &pool,
+        &node,
+        node.monitor_id()?,
+        "Shop",
+        &steps,
+        node.id("online")?,
+    )
+    .await?;
+    let stand_ins = StandIns::new(&pool);
+    let records = records_on(&pool, &stand_ins, &EnvSource::new())?;
+    let identity = node.identity()?;
+    let check = json!({});
+    let evidence = RecordEvidence {
+        incident_lifecycles: Some(&templates.lifecycles),
+        ..RecordEvidence::default()
+    };
+    let mut shared = None;
+    for (criteria, severity) in [
+        (&slow, "sevLow"),
+        (&offline, "sevHigh"),
+        (&offline, "sevHigh"),
+        (&slow, "sevLow"),
+    ] {
+        let criterion_id = criteria.get("id").and_then(Value::as_str);
+        let resolution = records
+            .resolve_open(
+                RecordKind::Incident,
+                Resolving {
+                    monitor_id: node.monitor_id()?,
+                    project_id: node.project_id()?,
+                    templates: &templates,
+                    criteria_id: criterion_id,
+                    root_cause: "sample",
+                    series_resolved_explicitly: false,
+                },
+            )
+            .await?;
+        let opened = records
+            .open_for_criteria_with_evidence(
+                RecordKind::Incident,
+                Opening {
+                    monitor: &identity,
+                    monitor_id: node.monitor_id()?,
+                    project_id: node.project_id()?,
+                    criteria,
+                    root_cause: "sample",
+                    check: &check,
+                    resources: &resources,
+                },
+                &resolution.open,
+                &DependencySuppression::default(),
+                None,
+                None,
+                None,
+                Some(&evidence),
+            )
+            .await;
+        if shared.is_none() {
+            shared = opened.first().copied();
+        }
+        let id = shared.ok_or("shared incident")?;
+        let actual: Uuid =
+            sqlx::query_scalar(r#"SELECT "incidentSeverityId" FROM "Incident" WHERE "_id" = $1"#)
+                .bind(id)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(actual, node.id(severity)?);
+        if criterion_id == offline.get("id").and_then(Value::as_str) {
+            let count: i64 = sqlx::query_scalar(
+                r#"SELECT count(*) FROM "Incident" WHERE "currentIncidentStateId" = $1"#,
+            )
+            .bind(uuid(&node.scenario("offline-opens")?["states"][0]["_id"])?)
+            .fetch_one(&pool)
+            .await?;
+            assert_eq!(count, 2);
+        }
+    }
+    let recovered = records
+        .resolve_open(
+            RecordKind::Incident,
+            Resolving {
+                monitor_id: node.monitor_id()?,
+                project_id: node.project_id()?,
+                templates: &templates,
+                criteria_id: healthy.get("id").and_then(Value::as_str),
+                root_cause: "healthy",
+                series_resolved_explicitly: false,
+            },
+        )
+        .await?;
+    assert!(recovered
+        .resolved
+        .contains(&shared.ok_or("shared incident")?));
+    assert!(recovered.open.is_empty());
+    // A direct outage starts at Major; it does not first open a Minor incident.
+    let direct = records
+        .open_for_criteria_with_evidence(
+            RecordKind::Incident,
+            Opening {
+                monitor: &identity,
+                monitor_id: node.monitor_id()?,
+                project_id: node.project_id()?,
+                criteria: &offline,
+                root_cause: "offline",
+                check: &check,
+                resources: &resources,
+            },
+            &[],
+            &DependencySuppression::default(),
+            None,
+            None,
+            None,
+            Some(&evidence),
+        )
+        .await;
+    assert_eq!(direct.len(), 2);
+    let actual: Uuid =
+        sqlx::query_scalar(r#"SELECT "incidentSeverityId" FROM "Incident" WHERE "_id" = $1"#)
+            .bind(direct[0])
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(actual, node.id("sevHigh")?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn timed_escalation_waits_for_both_incident_age_and_continuous_offline_time() -> TestResult {
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let node = Node::load()?;
+    let resources = MonitorRecordResources::for_evaluation(None);
+    seed_project(&pool, &node, node.scenario("offline-opens")?).await?;
+    seed_monitor(
+        &pool,
+        &node,
+        node.monitor_id()?,
+        "Shop",
+        node.steps(),
+        node.id("offline")?,
+    )
+    .await?;
+    let mut criteria = node.criteria_named("cOff")?.clone();
+    let mut action = criteria["incidents"][0].clone();
+    action["escalationAfterMinutes"] = json!(5);
+    action["escalationSeverityId"] = json!(node.id("sevHigh")?);
+    criteria.insert("incidents".into(), json!([action]));
+    let identity = node.identity()?;
+    let check = json!({});
+    let opening = Opening {
+        monitor: &identity,
+        monitor_id: node.monitor_id()?,
+        project_id: node.project_id()?,
+        criteria: &criteria,
+        root_cause: "offline",
+        check: &check,
+        resources: &resources,
+    };
+    let stand_ins = StandIns::new(&pool);
+    let records = records_on(&pool, &stand_ins, &EnvSource::new())?;
+    let opened = records
+        .open_for_criteria(
+            RecordKind::Incident,
+            opening,
+            &[],
+            &DependencySuppression::default(),
+        )
+        .await;
+    let incident_id = *opened.first().ok_or("opened incident")?;
+    let timeline_id = Uuid::new_v4();
+    sqlx::query(r#"INSERT INTO "MonitorStatusTimeline" ("_id", "version", "projectId", "monitorId", "monitorStatusId", "startsAt") VALUES ($1, 1, $2, $3, $4, $5)"#)
+        .bind(timeline_id).bind(node.project_id()?).bind(node.monitor_id()?).bind(node.id("offline")?).bind(Utc::now() - ChronoDuration::minutes(10)).execute(&pool).await?;
+    let states = records
+        .project_states(RecordKind::Incident, node.project_id()?)
+        .await?;
+    let open = records
+        .open_records(RecordKind::Incident, node.monitor_id()?, &states.unresolved)
+        .await?;
+    for (incident_minutes, offline_minutes, expected) in [
+        (0, 10, "sevLow"),
+        (10, 0, "sevLow"),
+        (10, 10, "sevHigh"),
+        (10, 10, "sevHigh"),
+    ] {
+        sqlx::query(r#"UPDATE "Incident" SET "createdAt" = $2 WHERE "_id" = $1"#)
+            .bind(incident_id)
+            .bind(Utc::now() - ChronoDuration::minutes(incident_minutes))
+            .execute(&pool)
+            .await?;
+        sqlx::query(r#"UPDATE "MonitorStatusTimeline" SET "startsAt" = $2 WHERE "_id" = $1"#)
+            .bind(timeline_id)
+            .bind(Utc::now() - ChronoDuration::minutes(offline_minutes))
+            .execute(&pool)
+            .await?;
+        assert!(records
+            .open_for_criteria(
+                RecordKind::Incident,
+                opening,
+                &open,
+                &DependencySuppression::default()
+            )
+            .await
+            .is_empty());
+        let actual: Uuid =
+            sqlx::query_scalar(r#"SELECT "incidentSeverityId" FROM "Incident" WHERE "_id" = $1"#)
+                .bind(incident_id)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(actual, node.id(expected)?);
+    }
+    sqlx::query(r#"UPDATE "Incident" SET "incidentSeverityId" = $2 WHERE "_id" = $1"#)
+        .bind(incident_id)
+        .bind(node.id("sevLow")?)
+        .execute(&pool)
+        .await?;
+    for target in ["sevLow", "sevArchived", "sevForeign"] {
+        let mut invalid = criteria.clone();
+        invalid["incidents"][0]["escalationSeverityId"] = json!(node.id(target)?);
+        records
+            .open_for_criteria(
+                RecordKind::Incident,
+                Opening {
+                    criteria: &invalid,
+                    ..opening
+                },
+                &open,
+                &DependencySuppression::default(),
+            )
+            .await;
+        let actual: Uuid =
+            sqlx::query_scalar(r#"SELECT "incidentSeverityId" FROM "Incident" WHERE "_id" = $1"#)
+                .bind(incident_id)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(actual, node.id("sevLow")?);
+    }
     Ok(())
 }

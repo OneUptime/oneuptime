@@ -167,6 +167,16 @@ flowchart TB
 
 Para ver como uma verificação foi julgada, abra a **Visão geral** do monitor: o cartão **Resumo do monitor** mostra qual critério correspondeu e o que cada um fez, incluindo um incidente ignorado porque já havia um aberto.
 
+### Keep one incident as severity changes
+
+Link incident actions when a service can go from degraded to offline and back during one problem. In the Offline incident action, open **More fields → Link to incident action** and choose the Degraded action in the same check step. The first matching criterion sets the shared incident severity: Minor while degraded, Major while offline, then Minor again if it returns to degraded. A direct outage opens at Major.
+
+The incident keeps the title, ownership and **Auto Resolve Incident** setting of the action that opened it. With auto-resolve on, it resolves when none of the linked criteria match. Other incident actions remain independent. Links use action IDs, so renaming or reordering criteria preserves them. Links apply to whole-monitor checks; per-series, grouped incoming requests and Incoming Email checks keep separate incidents.
+
+For an unlinked action, **Severity escalation** can raise severity after the monitor stays offline for the configured number of minutes. Both the incident and the current offline period must be at least that old, and the criterion must still match. A recovery restarts the offline clock. The change happens on a matching check, not on a separate timer.
+
+Actual severity changes appear on the public incident timeline when the incident is visible on that status page. Existing on-call rules can react to the change. To notify status-page subscribers about it, publish a public note.
+
 ## Quem é avisado quando ele cai
 
 **Quando cair** diz em poucas frases o que acontece quando o monitor falha e quem é avisado: o status que ele define, o incidente ou alerta que ele abre, quem recebe e-mail e quem ele aciona, pelo nome. Cada coisa que impediria alguém de ser avisado aparece em uma linha própria, com um link para a página que a corrige. Ele aparece na **Visão geral** de um monitor, abaixo dos critérios na página **Critérios**, na etapa de critérios de **Criar monitor** para o monitor que você está configurando, e na configuração guiada de sites.

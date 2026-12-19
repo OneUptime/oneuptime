@@ -40,6 +40,13 @@ pub fn rust_schema_migrations() -> Vec<SqlMigration> {
             .to_string(),
             non_transactional: false,
         },
+        SqlMigration {
+            timestamp: 1_809_354_500_301,
+            name: "AddIncidentSeverityHistory".to_string(),
+            sql: include_str!("../migrations/1809354500301-AddIncidentSeverityHistory.sql")
+                .to_string(),
+            non_transactional: false,
+        },
     ]
 }
 

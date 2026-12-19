@@ -150,6 +150,7 @@ pub struct RecordEntry {
     saved_from_chat_message: Option<Value>,
     ai_run_id: Option<String>,
     post: Option<Post>,
+    pub(crate) incident_severity_change: Option<(Option<String>, String)>,
 }
 
 impl RecordEntry {
@@ -166,6 +167,7 @@ impl RecordEntry {
             saved_from_chat_message: None,
             ai_run_id: None,
             post: None,
+            incident_severity_change: None,
         }
     }
 
@@ -403,9 +405,16 @@ impl RecordFeeds {
             saved_from_chat_message,
             ai_run_id,
             post,
+            incident_severity_change,
         } = entry;
         let is_saved = saved_from_chat_message.is_some();
         let mut extra = Map::new();
+        if let Some((from, to)) = incident_severity_change {
+            if let Some(from) = from {
+                extra.insert("incidentSeverityChangedFromName".to_string(), json!(from));
+            }
+            extra.insert("incidentSeverityChangedToName".to_string(), json!(to));
+        }
         if let Some(message) = saved_from_chat_message {
             extra.insert("savedFromChatMessage".to_string(), message);
         }

@@ -64,6 +64,17 @@ const DECLARED_DESC: &[(&str, Order)] = &[
     ("createdAt", Order::Descending),
 ];
 
+static INCIDENT_SEVERITY_CHANGE: Selection = Selection {
+    table: "IncidentFeed",
+    columns: &[
+        "incidentId",
+        "postedAt",
+        "incidentSeverityChangedFromName",
+        "incidentSeverityChangedToName",
+    ],
+    related: &[],
+};
+
 // ============================================================================
 // Selections mirroring Node's StatusPageAPI findBy selects
 // ============================================================================
@@ -1706,9 +1717,27 @@ pub(crate) async fn shown_incidents(
             .await?
     };
 
+    let severity_changes = if target_incident_uuid.is_some() && !shown_incident_ids.is_empty() {
+        state
+            .store
+            .read_content(&ContentRead::of(
+                &INCIDENT_SEVERITY_CHANGE,
+                vec![
+                    Filter::IsAnyOf("incidentId", shown_incident_ids.clone()),
+                    Filter::Is("projectId", project_id),
+                    Filter::HasText("incidentSeverityChangedToName"),
+                ],
+                POSTED_AT_DESC,
+            ))
+            .await?
+    } else {
+        Vec::new()
+    };
+
     let mut response = json!({
         "historyInDays": hist_days,
         "incidentListMode": mode,
+        "incidentSeverityChanges": rows_json(&INCIDENT_SEVERITY_CHANGE, &severity_changes),
         "incidentPublicNotes": rows_json(&INCIDENT_PUBLIC_NOTE, &public_notes),
         "incidentStates": rows_json(&INCIDENT_STATE_FULL, &incident_states),
         "incidents": serialize_incidents(incident_selection, &incidents, &page_monitors),

@@ -48,6 +48,26 @@ import {
 
 const COMMON_DIRECTORY: string = path.resolve(__dirname, "..", "..", "..");
 
+test("incident actions retain stable links and timed escalation through parsing", () => {
+  const action: JSONObject = {
+    id: ObjectID.generate().toString(),
+    title: "Service affected",
+    description: "",
+    linkedIncidentActionId: ObjectID.generate().toString(),
+    escalationAfterMinutes: 5,
+    escalationSeverityId: ObjectID.generate().toString(),
+  };
+  expect(CriteriaIncidentSchema.parse(action)).toEqual(action);
+  for (const delay of [0, -1, 0.5]) {
+    expect(
+      CriteriaIncidentSchema.safeParse({
+        ...action,
+        escalationAfterMinutes: delay,
+      }).success,
+    ).toBe(false);
+  }
+});
+
 interface InterfaceSchemaPair {
   // The interface, in the file under Common that declares it.
   file: string;

@@ -2399,6 +2399,17 @@ mod tests {
         .await?;
         assert!(has_activity_table);
 
+        let severity_columns: Vec<String> = sqlx::query_scalar(
+            "SELECT column_name::text FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'IncidentFeed' AND column_name IN ('incidentSeverityChangedFromName', 'incidentSeverityChangedToName') ORDER BY column_name",
+        ).fetch_all(&pool).await?;
+        assert_eq!(
+            severity_columns,
+            [
+                "incidentSeverityChangedFromName",
+                "incidentSeverityChangedToName"
+            ]
+        );
+
         // Non-migrating pod now sees the schema as current immediately.
         let wait_after = wait_for_schema_readiness_with(
             &pool,

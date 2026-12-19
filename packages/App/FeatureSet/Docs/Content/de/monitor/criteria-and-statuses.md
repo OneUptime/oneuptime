@@ -167,6 +167,16 @@ flowchart TB
 
 Um zu sehen, wie eine Prüfung bewertet wurde, öffnen Sie die **Übersicht** des Monitors: Die Karte **Monitor-Zusammenfassung** zeigt, welches Kriterium zutraf und was jedes getan hat, einschließlich eines Vorfalls, der übersprungen wurde, weil schon einer offen war.
 
+### Keep one incident as severity changes
+
+Link incident actions when a service can go from degraded to offline and back during one problem. In the Offline incident action, open **More fields → Link to incident action** and choose the Degraded action in the same check step. The first matching criterion sets the shared incident severity: Minor while degraded, Major while offline, then Minor again if it returns to degraded. A direct outage opens at Major.
+
+The incident keeps the title, ownership and **Auto Resolve Incident** setting of the action that opened it. With auto-resolve on, it resolves when none of the linked criteria match. Other incident actions remain independent. Links use action IDs, so renaming or reordering criteria preserves them. Links apply to whole-monitor checks; per-series, grouped incoming requests and Incoming Email checks keep separate incidents.
+
+For an unlinked action, **Severity escalation** can raise severity after the monitor stays offline for the configured number of minutes. Both the incident and the current offline period must be at least that old, and the criterion must still match. A recovery restarts the offline clock. The change happens on a matching check, not on a separate timer.
+
+Actual severity changes appear on the public incident timeline when the incident is visible on that status page. Existing on-call rules can react to the change. To notify status-page subscribers about it, publish a public note.
+
 ## Wer benachrichtigt wird, wenn der Monitor ausfällt
 
 **Wenn das ausfällt** sagt in wenigen Sätzen, was passiert, wenn der Monitor ausfällt, und wer benachrichtigt wird: den Status, den er setzt, den Vorfall oder die Warnung, die er eröffnet, wer darüber eine E-Mail erhält und wen er alarmiert, mit Namen. Alles, was verhindern würde, dass jemand benachrichtigt wird, steht in einer eigenen Zeile, mit einem Link zu der Seite, auf der es sich beheben lässt. Sie finden es in der **Übersicht** eines Monitors, unter seinen Kriterien auf seiner Seite **Kriterien**, im Kriterienschritt von **Monitor erstellen** für den Monitor, den Sie gerade einrichten, und in der geführten Einrichtung für Websites.

@@ -979,6 +979,22 @@ async fn overview_incidents_episodes_maintenances_and_incident_attachments_match
         assert!(hidden_pm_item.get("postmortemNote").is_none());
         assert!(hidden_pm_item.get("postmortemAttachments").is_none());
 
+        // Only severity snapshots for incidents this page actually shows leave the API.
+        for (incident, owner, from, to, ago) in [(&shown_inc, &project, "Minor", "Major", 2), (&shown_inc, &project, "Major", "Minor", 1), (&private_inc, &project, "Minor", "Private severity", 0), (&other_scoped_inc, &project, "Minor", "Other audience", 0), (&shown_inc, &foreign_project, "Minor", "Foreign severity", 0)] {
+            store.seed_row("IncidentFeed", json!({
+                "_id": new_id(), "projectId": owner, "incidentId": incident,
+                "incidentFeedEventType": "IncidentUpdated", "feedInfoInMarkdown": "Private responder notes",
+                "displayColor": "#ff0000", "postedAt": iso(now - Duration::minutes(ago)),
+                "incidentSeverityChangedFromName": from, "incidentSeverityChangedToName": to,
+            })).await?;
+        }
+
+        // Private activity must not consume the severity history read's row limit.
+        sqlx::query(r#"INSERT INTO "IncidentFeed" ("version", "projectId", "incidentId", "incidentFeedEventType", "feedInfoInMarkdown", "displayColor", "postedAt")
+            SELECT 1, $1::uuid, $2::uuid, 'PrivateNote', 'Private responder notes', '#ff0000', $3
+            FROM generate_series(1, 10001)"#)
+            .bind(&project).bind(&shown_inc).bind(now).execute(&pool).await?;
+
         let inc_detail = send(
             &router,
             Method::GET,
@@ -993,6 +1009,16 @@ async fn overview_incidents_episodes_maintenances_and_incident_attachments_match
             detail_json["partOfEpisodes"],
             json!([{ "_id": ep_id, "title": "Regional Outage Episode" }])
         );
+
+        let changes = detail_json["incidentSeverityChanges"].as_array().ok_or("severity history")?;
+        assert_eq!(changes.len(), 2);
+        assert_eq!(changes[0]["incidentSeverityChangedToName"], "Minor");
+        assert_eq!(changes[1]["incidentSeverityChangedToName"], "Major");
+        for change in changes {
+            assert!(change.get("feedInfoInMarkdown").is_none());
+            assert!(change.get("userId").is_none());
+            assert!(change.get("apiKeyName").is_none());
+        }
 
         // 3. EPISODES list & item routes.
         let ep_list = send(

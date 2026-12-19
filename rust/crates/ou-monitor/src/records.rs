@@ -16,6 +16,7 @@
 use crate::criteria::stored_id;
 use crate::evidence_redaction::to_stored_check;
 use crate::grouping::{IncomingRequestRecoveries, WHOLE_MONITOR_FINGERPRINT};
+use crate::incident_lifecycle::{escalation_delay, IncidentLifecycles};
 use crate::incoming_request::to_storable_json;
 use crate::json::{is_uuid, items, truthy};
 use crate::record_text::{
@@ -52,6 +53,7 @@ pub const MAX_OPENED_FROM_EMAILS_PER_HOUR: i64 = 60;
 /// `rolledUpSeriesFingerprints`).
 #[derive(Debug, Clone)]
 pub struct RecordEvidence<'a> {
+    pub incident_lifecycles: Option<&'a IncidentLifecycles>,
     pub keep_response_content: bool,
     pub configured_destination: Option<&'a str>,
     pub monitor_summary: Option<Value>,
@@ -64,6 +66,7 @@ pub struct RecordEvidence<'a> {
 impl Default for RecordEvidence<'_> {
     fn default() -> Self {
         Self {
+            incident_lifecycles: None,
             keep_response_content: true,
             configured_destination: None,
             monitor_summary: None,
@@ -300,11 +303,15 @@ pub fn criteria_of_steps(steps: &Value) -> Vec<&Map<String, Value>> {
 pub struct AutoResolveTemplates {
     pub incidents: HashMap<String, Vec<Option<String>>>,
     pub alerts: HashMap<String, Vec<Option<String>>>,
+    pub lifecycles: IncidentLifecycles,
 }
 
 impl AutoResolveTemplates {
     pub fn of_steps(steps: &Value) -> Self {
-        let mut templates = Self::default();
+        let mut templates = Self {
+            lifecycles: IncidentLifecycles::of_steps(steps),
+            ..Self::default()
+        };
         for criteria in criteria_of_steps(steps) {
             let Some(criteria_id) = stored_id(criteria.get("id")) else {
                 continue;
@@ -369,6 +376,11 @@ pub fn should_close(
     series_resolved_explicitly: bool,
 ) -> bool {
     if series_resolved_explicitly && record.series_fingerprint.is_some() {
+        return false;
+    }
+    if kind == RecordKind::Incident
+        && criteria_id.is_some_and(|id| templates.lifecycles.keeps_open(record, id))
+    {
         return false;
     }
     let Some(created) = record.created_criteria_id.as_deref() else {
@@ -1138,18 +1150,58 @@ impl MonitorRecords {
             })
             .collect();
         let mut opened = Vec::new();
+        let lifecycles = evidence
+            .and_then(|e| e.incident_lifecycles)
+            .filter(|_| kind == RecordKind::Incident && normalized_fp.is_none());
+        let mut handled_lifecycles = HashSet::new();
         for template in items(opening.criteria.get(kind.templates_key())) {
             let template_id = template
                 .get("id")
                 .and_then(id_text)
                 .filter(|id| !id.is_empty());
-            let is_open = match kind {
-                RecordKind::Incident => of_criteria.iter().any(|record| {
+            let lifecycle_key = lifecycles
+                .and_then(|links| links.key(criteria_id.as_deref()?, template_id.as_deref()?));
+            if let Some(key) = lifecycle_key {
+                if !handled_lifecycles.insert(key) {
+                    continue;
+                }
+            }
+            let linked = lifecycle_key.and_then(|key| {
+                open.iter().find(|record| {
+                    lifecycles.and_then(|links| links.record_key(record)) == Some(key)
+                })
+            });
+            let existing = linked.or_else(|| {
+                of_criteria.iter().copied().find(|record| {
                     record.created_template_id.is_none()
                         || record.created_template_id == template_id
-                }),
+                })
+            });
+            let is_open = match kind {
+                RecordKind::Incident => existing.is_some(),
                 RecordKind::Alert => !of_criteria.is_empty(),
             };
+            if let Some(record) =
+                existing.filter(|_| kind == RecordKind::Incident && normalized_fp.is_none())
+            {
+                if let Some(action) = template.as_object().filter(|_| {
+                    linked.is_some()
+                        || (record.created_template_id == template_id
+                            && template_id.is_some()
+                            && evidence.is_none_or(|e| e.incident_lifecycles.is_some())
+                            && opening.monitor.monitor_type != "Incoming Email")
+                }) {
+                    if let Err(error) = self
+                        .update_incident_severity(&opening, record.id, action, linked.is_some())
+                        .await
+                    {
+                        tracing::error!(
+                            "{monitor_id} - Failed to update incident severity: {error}"
+                        );
+                    }
+                }
+                continue;
+            }
             if is_open {
                 continue;
             }
@@ -1180,6 +1232,80 @@ impl MonitorRecords {
             }
         }
         opened
+    }
+
+    /// Use the shared update so feeds, on-call rules and owner notifications still run.
+    async fn update_incident_severity(
+        &self,
+        opening: &Opening<'_>,
+        incident_id: Uuid,
+        action: &Map<String, Value>,
+        linked: bool,
+    ) -> Result<(), RecordsError> {
+        let initial =
+            stored_id(action.get("incidentSeverityId")).and_then(|id| Uuid::parse_str(&id).ok());
+        let target = if linked {
+            self.severity(RecordKind::Incident, opening, action).await?
+        } else {
+            stored_id(action.get("escalationSeverityId")).and_then(|id| Uuid::parse_str(&id).ok())
+        };
+        let Some(target) = target else { return Ok(()) };
+        let row = sqlx::query(r#"SELECT i."incidentSeverityId", i."currentIncidentStateId", i."createdAt"
+            FROM "Incident" i JOIN "IncidentState" s ON s."_id" = i."currentIncidentStateId"
+            WHERE i."_id" = $1 AND i."projectId" = $2 AND i."deletedAt" IS NULL AND s."deletedAt" IS NULL"#)
+            .bind(incident_id).bind(opening.project_id).fetch_optional(&self.pool).await?;
+        let Some(row) = row else { return Ok(()) };
+        let current: Option<Uuid> = row.try_get("incidentSeverityId")?;
+        let state: Option<Uuid> = row.try_get("currentIncidentStateId")?;
+        let states = self
+            .project_states(RecordKind::Incident, opening.project_id)
+            .await?;
+        if current == Some(target)
+            || !state.is_some_and(|id| states.unresolved.contains(&id.to_string()))
+        {
+            return Ok(());
+        }
+        if !linked {
+            let Some(delay) = escalation_delay(action) else {
+                return Ok(());
+            };
+            let Some(due_before) =
+                Utc::now().checked_sub_signed(ChronoDuration::milliseconds(delay))
+            else {
+                return Ok(());
+            };
+            let created: DateTime<Utc> = row.try_get("createdAt")?;
+            if current != initial || created > due_before {
+                return Ok(());
+            }
+            let status = sqlx::query(r#"SELECT t."startsAt", COALESCE(s."isOfflineState", false) AS "offline"
+                FROM "MonitorStatusTimeline" t JOIN "MonitorStatus" s ON s."_id" = t."monitorStatusId"
+                WHERE t."monitorId" = $1 AND t."projectId" = $2 AND t."deletedAt" IS NULL AND s."deletedAt" IS NULL
+                ORDER BY t."startsAt" DESC LIMIT 1"#)
+                .bind(opening.monitor_id).bind(opening.project_id).fetch_optional(&self.pool).await?;
+            let Some(status) = status else { return Ok(()) };
+            let is_offline: bool = status.try_get("offline")?;
+            let offline_since: Option<DateTime<Utc>> = status.try_get("startsAt")?;
+            if !is_offline || !offline_since.is_some_and(|at| at <= due_before) {
+                return Ok(());
+            }
+            let upgrade: bool = sqlx::query_scalar(r#"SELECT EXISTS(SELECT 1 FROM "IncidentSeverity" a, "IncidentSeverity" b
+                WHERE a."_id" = $1 AND b."_id" = $2 AND a."projectId" = $3 AND b."projectId" = $3
+                AND a."deletedAt" IS NULL AND b."deletedAt" IS NULL AND NOT a."isArchived" AND NOT b."isArchived" AND b."order" < a."order")"#)
+                .bind(initial).bind(target).bind(opening.project_id).fetch_one(&self.pool).await?;
+            if !upgrade {
+                return Ok(());
+            }
+        }
+        let table =
+            find_table("Incident").ok_or_else(|| DbError::NotFound("Incident".to_string()))?;
+        let query = serde_json::from_value(json!({"_id": incident_id, "projectId": opening.project_id, "incidentSeverityId": current, "currentIncidentStateId": state})).unwrap_or_default();
+        let data =
+            serde_json::from_value(json!({"incidentSeverityId": target})).unwrap_or_default();
+        self.service
+            .update_one_by(table, query, data, &InteractionProps::root())
+            .await?;
+        Ok(())
     }
 
     /// One template's record; `None` when Node skips it.
