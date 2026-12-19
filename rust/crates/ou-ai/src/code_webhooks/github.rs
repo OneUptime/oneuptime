@@ -527,7 +527,7 @@ impl CodeWebhooks {
             return Ok(WebhookOutcome::handled("unsupported-on-surface"));
         }
         if command.command_type == GitHubCommandType::ProductionReview {
-            return self.request_production_review(&context).await;
+            return self.request_github_production_review(&context).await;
         }
         if command.command_type.is_conversational() {
             return self
@@ -825,7 +825,7 @@ impl CodeWebhooks {
     /// can write asked one for, now - any pull request, a fork's, a bot's or anyone's, which is
     /// never reviewed on its own. Its author's next pushes are reviewed on their own only when
     /// the author is trusted as the trigger trusts one.
-    async fn request_production_review(
+    async fn request_github_production_review(
         &self,
         context: &Command<'_>,
     ) -> Result<WebhookOutcome, AiError> {

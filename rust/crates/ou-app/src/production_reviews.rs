@@ -127,6 +127,16 @@ pub struct ReviewJobs<'a> {
     pub product_name: String,
 }
 
+/// The stores and the model are not printed.
+impl std::fmt::Debug for ReviewJobs<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReviewJobs")
+            .field("dashboard_url", &self.dashboard_url)
+            .field("product_name", &self.product_name)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Registers the two jobs' executors over `ou-workers`' stand-ins: the poll of GitLab's,
 /// Forgejo's and Gitea's pull requests (GitHub's arrive by webhook), and the reviews, each read
 /// against what production does with the pull request's code - its telemetry, the watched

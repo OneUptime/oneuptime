@@ -503,7 +503,7 @@ impl CodeWebhooks {
             return Ok(WebhookOutcome::handled("unsupported-on-surface"));
         }
         match command.command_type {
-            GitHubCommandType::ProductionReview => self.request_production_review(context).await,
+            GitHubCommandType::ProductionReview => self.request_code_host_production_review(context).await,
             GitHubCommandType::Help => {
                 context
                     .reply(&reply_composer::help(handle, term, false))
@@ -789,7 +789,7 @@ impl CodeWebhooks {
     /// `requestProductionReview`: a review against production of the pull request someone who
     /// can write asked one for, now - any pull request, which is never reviewed on its own
     /// unless its author is trusted.
-    async fn request_production_review(
+    async fn request_code_host_production_review(
         &self,
         mut context: HostCommand<'_>,
     ) -> Result<WebhookOutcome, AiError> {
