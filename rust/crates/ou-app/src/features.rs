@@ -604,6 +604,9 @@ impl Composition {
                     Arc::clone(&valkey),
                 ));
             }
+            // And the writes PostgreSQL refuses it for its full disk, for
+            // OneUptime Health to say on every process (#12766).
+            ou_db_pg::disk_full_writes::install(Arc::clone(&valkey) as Arc<dyn CacheBackend>);
             // And its own record, as Node's `ProcessRegistry.start` (#14998): its
             // view every ten seconds, which Health > Processes lists, and how
             // each of its boots ended.
