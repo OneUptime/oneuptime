@@ -1,20 +1,22 @@
 //! Who reads OneUptime AI's Data Security fix tasks (Node's `AIRunOutputReadFilter`,
 //! `getDataSecurityKeyConditions`, #10456, #14836), over a real PostgreSQL and through
-//! `PgService`'s read of `AIRun`, as the API reads it: a reader who may read every Data Security
-//! issue reads every fix task; one who may read none reads none; and one whose Data Security
-//! permission is held to labels reads a task whose every issue they may read - the issue it is
-//! for, the issues in its context, and those that name it as their fix - and no other.
+//! `PgService`'s read of `AIRun` with the AI models' hooks, as the API reads it: a reader who may
+//! read every Data Security issue reads every fix task; one who may read none reads none; and
+//! one whose Data Security permission is held to labels reads a task whose every issue they may
+//! read - the issue it is for, the issues in its context, and those that name it as their fix -
+//! and no other.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use ou_ai::hooks::register_model_hooks;
+use ou_db_pg::server_products::ServerProductsSource;
 use ou_db_pg::{
-    find_table, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission,
-    UserTenantAccessPermission,
+    find_table, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
+    UserPermission, UserTenantAccessPermission,
 };
 use serde_json::{Map, Value};
 use sqlx::PgPool;
-use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -135,9 +137,14 @@ fn tasks(ids: &[&str]) -> BTreeSet<String> {
 async fn a_reader_held_to_labels_reads_the_fix_tasks_of_the_issues_they_may_read() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     seed(&pool).await?;
+    let mut hooks = PgHookRegistry::new();
+    register_model_hooks(&mut hooks, &ServerProductsSource::default())?;
     let service = PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-        PgServiceConfig::default(),
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
     );
     let member = UserPermission::allow("ProjectMember");
 
