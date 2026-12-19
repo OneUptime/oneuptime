@@ -14,7 +14,9 @@ use ou_config::EnvSource;
 use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_ch::{format_clickhouse_datetime, format_clickhouse_datetime64, ClickHouseClient};
 use ou_db_pg::workspace_messaging::NotPortedWorkspaceMessaging;
-use ou_db_pg::{find_table, InteractionProps, PgHookRegistry, PgRow, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{
+    find_table, InteractionProps, PgHookRegistry, PgRow, PgService, PgServiceConfig, SqlxPgExecutor,
+};
 use ou_domain_incidents::hooks::IncidentsHookDeps;
 use ou_domain_platform::security_automatic_response::decide::{DecideJob, DECIDE_JOB};
 use ou_domain_platform::security_case_ingest::{record_detections, SecurityDetectionSignal};
@@ -28,11 +30,11 @@ use ou_notifications::email_settings::{
 };
 use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
-use parking_lot::Mutex;
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry, JobExecutionResult};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::execution::JobDeadline;
 use ou_workers::ExecutorDeps;
+use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -126,7 +128,10 @@ async fn world(pool: &PgPool, ch: &ClickHouseClient) -> TestResult<World> {
     .bind(format!("acme-{}", project.simple()))
     .execute(pool)
     .await?;
-    for (name, flag, order) in [("High", "isHighPriority", 1i16), ("Low", "isLowPriority", 2)] {
+    for (name, flag, order) in [
+        ("High", "isHighPriority", 1i16),
+        ("Low", "isLowPriority", 2),
+    ] {
         let sql = format!(
             r#"INSERT INTO "SecurityCasePriority" ("_id", "version", "projectId", "name", "slug", "color", "{flag}", "order", "createdAt", "updatedAt")
                VALUES ($1, 1, $2, $3, $4, '#ef4444', TRUE, $5, NOW(), NOW())"#
@@ -264,7 +269,10 @@ async fn world(pool: &PgPool, ch: &ClickHouseClient) -> TestResult<World> {
     // The case, opened by OneUptime through its hooks.
     let mut record: PgRow = Map::new();
     record.insert("projectId".to_string(), json!(project));
-    record.insert("title".to_string(), json!("Password guessing from 35.205.11.131"));
+    record.insert(
+        "title".to_string(),
+        json!("Password guessing from 35.205.11.131"),
+    );
     record.insert("source".to_string(), json!("Manual"));
     let created = service
         .create(
@@ -298,9 +306,24 @@ impl World {
     async fn policy(&self, kind: &str, mode: &str) -> TestResult<Uuid> {
         let id = Uuid::new_v4();
         let (name, action, duration, conditions) = match kind {
-            "Scanners" => ("Scanners", "Challenge", "OneHour", json!({ "mitreTechniques": ["T1595", "T1190"], "requiresEveryRequestTurnedAway": true })),
-            "KnownBadAddresses" => ("Known-Bad Addresses", "Block", "OneDay", json!({ "requiresThreatIntel": true })),
-            _ => ("Password Guessing", "Block", "OneHour", json!({ "mitreTechniques": ["T1110"] })),
+            "Scanners" => (
+                "Scanners",
+                "Challenge",
+                "OneHour",
+                json!({ "mitreTechniques": ["T1595", "T1190"], "requiresEveryRequestTurnedAway": true }),
+            ),
+            "KnownBadAddresses" => (
+                "Known-Bad Addresses",
+                "Block",
+                "OneDay",
+                json!({ "requiresThreatIntel": true }),
+            ),
+            _ => (
+                "Password Guessing",
+                "Block",
+                "OneHour",
+                json!({ "mitreTechniques": ["T1110"] }),
+            ),
         };
         let on = mode == "On";
         sqlx::query(
@@ -325,7 +348,12 @@ impl World {
     }
 
     /// A detection of the case about `address`, with ATT&CK `techniques`, that kept `events`.
-    async fn detection(&self, address: &str, techniques: &[&str], events: Value) -> TestResult<Uuid> {
+    async fn detection(
+        &self,
+        address: &str,
+        techniques: &[&str],
+        events: Value,
+    ) -> TestResult<Uuid> {
         let id = Uuid::new_v4();
         sqlx::query(
             r#"INSERT INTO "SecurityDetection" ("_id", "version", "projectId", "securityCaseId",
@@ -376,7 +404,12 @@ impl World {
     }
 
     /// The policy decides about `address` of `detection`, as the job the screen queued asks.
-    async fn decide(&self, policy: Uuid, detection: Uuid, address: &str) -> TestResult<JobExecutionResult> {
+    async fn decide(
+        &self,
+        policy: Uuid,
+        detection: Uuid,
+        address: &str,
+    ) -> TestResult<JobExecutionResult> {
         let job = DecideJob {
             project_id: self.project,
             policy_id: policy,
@@ -385,34 +418,56 @@ impl World {
             address: address.to_string(),
         };
         Ok(self
-            .run(DECIDE_JOB, json!({ "jobName": DECIDE_JOB, "data": job.to_json() }))
+            .run(
+                DECIDE_JOB,
+                json!({ "jobName": DECIDE_JOB, "data": job.to_json() }),
+            )
             .await?)
     }
 
     /// What `policy` recorded, the oldest first.
     async fn actions(&self, policy: Uuid) -> TestResult<Vec<Action>> {
-        let rows: Vec<(String, String, bool, Option<String>, Option<i32>, Option<String>, Option<chrono::DateTime<Utc>>, Option<Uuid>)> =
-            sqlx::query_as(
-                r#"SELECT "value", "outcome", "isTrialRun", "duration", "priorBlockCount", "detail",
+        let rows: Vec<(
+            String,
+            String,
+            bool,
+            Option<String>,
+            Option<i32>,
+            Option<String>,
+            Option<chrono::DateTime<Utc>>,
+            Option<Uuid>,
+        )> = sqlx::query_as(
+            r#"SELECT "value", "outcome", "isTrialRun", "duration", "priorBlockCount", "detail",
                           "pagedAt", "securityPlaybookRunId"
                    FROM "SecurityAutomaticResponseAction"
                    WHERE "securityAutomaticResponsePolicyId" = $1 ORDER BY "createdAt", "_id""#,
-            )
-            .bind(policy)
-            .fetch_all(&self.pool)
-            .await?;
+        )
+        .bind(policy)
+        .fetch_all(&self.pool)
+        .await?;
         Ok(rows
             .into_iter()
-            .map(|(value, outcome, is_trial_run, duration, prior_block_count, detail, paged_at, run)| Action {
-                value,
-                outcome,
-                is_trial_run,
-                duration,
-                prior_block_count,
-                detail,
-                paged: paged_at.is_some(),
-                run,
-            })
+            .map(
+                |(
+                    value,
+                    outcome,
+                    is_trial_run,
+                    duration,
+                    prior_block_count,
+                    detail,
+                    paged_at,
+                    run,
+                )| Action {
+                    value,
+                    outcome,
+                    is_trial_run,
+                    duration,
+                    prior_block_count,
+                    detail,
+                    paged: paged_at.is_some(),
+                    run,
+                },
+            )
             .collect())
     }
 
@@ -537,7 +592,12 @@ fn kept_from(address: &str) -> Value {
     }])
 }
 
-const TABLES: [&str; 4] = ["SecurityEventItemV1", "SpanItemV3", "LogItemV3", "ThreatIntelIndicatorItemV1"];
+const TABLES: [&str; 4] = [
+    "SecurityEventItemV1",
+    "SpanItemV3",
+    "LogItemV3",
+    "ThreatIntelIndicatorItemV1",
+];
 
 /// A policy in its trial run records what it would have done - a block for the ladder's first
 /// length - says so on the case, and does nothing else: no run, no block. The same address is not
@@ -548,7 +608,9 @@ async fn a_trial_run_records_what_it_would_have_done_and_blocks_nothing() -> Tes
     let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse_tables(&TABLES).await?);
     let w = world(&pool, &ch).await?;
     let policy = w.policy("PasswordGuessing", "TrialRun").await?;
-    let detection = w.detection(ATTACKER, &["T1110.003"], kept_from(ATTACKER)).await?;
+    let detection = w
+        .detection(ATTACKER, &["T1110.003"], kept_from(ATTACKER))
+        .await?;
     w.decide(policy, detection, ATTACKER).await?;
     let actions = w.actions(policy).await?;
     assert_eq!(
@@ -569,14 +631,17 @@ async fn a_trial_run_records_what_it_would_have_done_and_blocks_nothing() -> Tes
         ["🧪 Trial run: the Password Guessing policy would have blocked `35.205.11.131` for 1 hour. It only records what it would do until it is turned on, so nothing was blocked."]
     );
     assert!(w.runs().await?.is_empty());
-    let blocks: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "SecurityBlock" WHERE "projectId" = $1"#)
-        .bind(w.project)
-        .fetch_one(&w.pool)
-        .await?;
+    let blocks: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "SecurityBlock" WHERE "projectId" = $1"#)
+            .bind(w.project)
+            .fetch_one(&w.pool)
+            .await?;
     assert_eq!(blocks, 0);
 
     // Decided lately: the next detection of the address in the hour adds nothing.
-    let again = w.detection(ATTACKER, &["T1110"], kept_from(ATTACKER)).await?;
+    let again = w
+        .detection(ATTACKER, &["T1110"], kept_from(ATTACKER))
+        .await?;
     w.decide(policy, again, ATTACKER).await?;
     assert_eq!(w.actions(policy).await?.len(), 1);
     Ok(())
@@ -591,7 +656,9 @@ async fn a_policy_that_is_on_starts_its_block_as_a_one_step_run() -> TestResult 
     let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse_tables(&TABLES).await?);
     let w = world(&pool, &ch).await?;
     let policy = w.policy("PasswordGuessing", "On").await?;
-    let detection = w.detection(ATTACKER, &["T1110"], kept_from(ATTACKER)).await?;
+    let detection = w
+        .detection(ATTACKER, &["T1110"], kept_from(ATTACKER))
+        .await?;
     w.decide(policy, detection, ATTACKER).await?;
     let actions = w.actions(policy).await?;
     assert_eq!(actions.len(), 1);
@@ -633,12 +700,16 @@ async fn the_guardrails_spare_an_address_and_say_why() -> TestResult {
     .bind(w.project)
     .execute(&w.pool)
     .await?;
-    let own = w.detection("203.0.113.7", &["T1110"], kept_from("203.0.113.7")).await?;
+    let own = w
+        .detection("203.0.113.7", &["T1110"], kept_from("203.0.113.7"))
+        .await?;
     w.decide(policy, own, "203.0.113.7").await?;
 
     // A signed-in user's: Jane signed in from it yesterday.
     w.request("198.51.100.23", "jane@example.com", 24).await?;
-    let jane = w.detection("198.51.100.23", &["T1110"], kept_from("198.51.100.23")).await?;
+    let jane = w
+        .detection("198.51.100.23", &["T1110"], kept_from("198.51.100.23"))
+        .await?;
     w.decide(policy, jane, "198.51.100.23").await?;
 
     // Forwarded by a private proxy the project never listed.
@@ -668,7 +739,9 @@ async fn the_guardrails_spare_an_address_and_say_why() -> TestResult {
     .bind(w.project)
     .execute(&w.pool)
     .await?;
-    let hidden = w.detection("198.51.100.50", &["T1110"], kept_from("198.51.100.50")).await?;
+    let hidden = w
+        .detection("198.51.100.50", &["T1110"], kept_from("198.51.100.50"))
+        .await?;
     w.decide(policy, hidden, "198.51.100.50").await?;
 
     let actions = w.actions(policy).await?;
@@ -687,10 +760,23 @@ async fn the_guardrails_spare_an_address_and_say_why() -> TestResult {
         ]
     );
     let detail = |index: usize| actions[index].detail.clone().unwrap_or_default();
-    assert_eq!(detail(0), "203.0.113.7 is one of your project's own addresses.");
+    assert_eq!(
+        detail(0),
+        "203.0.113.7 is one of your project's own addresses."
+    );
     assert!(detail(1).starts_with("A signed-in user used 198.51.100.23 in the last 30 days: jane@example.com on your app's requests."), "{}", detail(1));
-    assert!(detail(2).starts_with("198.51.100.40 came through 10.0.0.9, a private address you haven't listed as a proxy."), "{}", detail(2));
-    assert!(detail(3).starts_with("198.51.100.41 came through proxies OneUptime can't name"), "{}", detail(3));
+    assert!(
+        detail(2).starts_with(
+            "198.51.100.40 came through 10.0.0.9, a private address you haven't listed as a proxy."
+        ),
+        "{}",
+        detail(2)
+    );
+    assert!(
+        detail(3).starts_with("198.51.100.41 came through proxies OneUptime can't name"),
+        "{}",
+        detail(3)
+    );
     assert_eq!(
         detail(4),
         "Your scrub rule Hide addresses hides client addresses in your logs, so OneUptime cannot tell whether a signed-in user used 198.51.100.50. It is left for a person: hash addresses instead to let OneUptime check."
@@ -699,7 +785,11 @@ async fn the_guardrails_spare_an_address_and_say_why() -> TestResult {
     assert!(w.runs().await?.is_empty());
     let lines = w.lines().await?;
     assert_eq!(lines.len(), 5);
-    assert!(lines[0].starts_with("🛡️ The Password Guessing policy left `203.0.113.7` alone."), "{}", lines[0]);
+    assert!(
+        lines[0].starts_with("🛡️ The Password Guessing policy left `203.0.113.7` alone."),
+        "{}",
+        lines[0]
+    );
     assert!(!lines.concat().contains("web-3"));
     Ok(())
 }
@@ -728,24 +818,35 @@ async fn the_ladder_lengthens_a_block_and_the_hourly_limit_stops_and_pages() -> 
         .execute(&w.pool)
         .await?;
     }
-    let detection = w.detection(ATTACKER, &["T1110"], kept_from(ATTACKER)).await?;
+    let detection = w
+        .detection(ATTACKER, &["T1110"], kept_from(ATTACKER))
+        .await?;
     w.decide(policy, detection, ATTACKER).await?;
     let first = w.actions(policy).await?;
     assert_eq!(first[0].duration.as_deref(), Some("OneDay"));
     assert_eq!(first[0].prior_block_count, Some(1));
-    assert!(w.lines().await?[0].contains("For that long because it was blocked once before in the last 30 days."));
+    assert!(w.lines().await?[0]
+        .contains("For that long because it was blocked once before in the last 30 days."));
 
     // The project allows one automatic block an hour, and an On policy made it already.
-    sqlx::query(r#"UPDATE "Project" SET "securityAutomaticResponseMaxBlocksPerHour" = 1 WHERE "_id" = $1"#)
-        .bind(w.project)
-        .execute(&w.pool)
-        .await?;
+    sqlx::query(
+        r#"UPDATE "Project" SET "securityAutomaticResponseMaxBlocksPerHour" = 1 WHERE "_id" = $1"#,
+    )
+    .bind(w.project)
+    .execute(&w.pool)
+    .await?;
     let on = w.policy("PasswordGuessing", "On").await?;
-    let made = w.detection("198.51.100.60", &["T1110"], kept_from("198.51.100.60")).await?;
+    let made = w
+        .detection("198.51.100.60", &["T1110"], kept_from("198.51.100.60"))
+        .await?;
     w.decide(on, made, "198.51.100.60").await?;
-    let stopped = w.detection("198.51.100.61", &["T1110"], kept_from("198.51.100.61")).await?;
+    let stopped = w
+        .detection("198.51.100.61", &["T1110"], kept_from("198.51.100.61"))
+        .await?;
     w.decide(on, stopped, "198.51.100.61").await?;
-    let again = w.detection("198.51.100.62", &["T1110"], kept_from("198.51.100.62")).await?;
+    let again = w
+        .detection("198.51.100.62", &["T1110"], kept_from("198.51.100.62"))
+        .await?;
     w.decide(on, again, "198.51.100.62").await?;
     let actions = w.actions(on).await?;
     let outcomes: Vec<(&str, bool)> = actions
@@ -754,29 +855,37 @@ async fn the_ladder_lengthens_a_block_and_the_hourly_limit_stops_and_pages() -> 
         .collect();
     assert_eq!(
         outcomes,
-        [("Blocked", false), ("StoppedAtLimit", true), ("StoppedAtLimit", false)]
+        [
+            ("Blocked", false),
+            ("StoppedAtLimit", true),
+            ("StoppedAtLimit", false)
+        ]
     );
     assert_eq!(
         actions[1].detail.as_deref(),
         Some("The project's policies reached its limit of 1 automatic block an hour.")
     );
     // Ana was paged once: an alert of the project, and her page.
-    let alerts: Vec<String> = sqlx::query_scalar(r#"SELECT "title" FROM "Alert" WHERE "projectId" = $1"#)
-        .bind(w.project)
-        .fetch_all(&w.pool)
-        .await?;
-    assert_eq!(alerts, ["Automatic response stopped at its limit of 1 automatic block an hour"]);
-    let pages: Vec<(Uuid, String)> = sqlx::query_as(
-        r#"SELECT "userId", "status" FROM "UserOnCallLog" WHERE "projectId" = $1"#,
-    )
-    .bind(w.project)
-    .fetch_all(&w.pool)
-    .await?;
+    let alerts: Vec<String> =
+        sqlx::query_scalar(r#"SELECT "title" FROM "Alert" WHERE "projectId" = $1"#)
+            .bind(w.project)
+            .fetch_all(&w.pool)
+            .await?;
+    assert_eq!(
+        alerts,
+        ["Automatic response stopped at its limit of 1 automatic block an hour"]
+    );
+    let pages: Vec<(Uuid, String)> =
+        sqlx::query_as(r#"SELECT "userId", "status" FROM "UserOnCallLog" WHERE "projectId" = $1"#)
+            .bind(w.project)
+            .fetch_all(&w.pool)
+            .await?;
     assert_eq!(pages, [(w.ana, "Executing".to_string())]);
     let lines = w.lines().await?;
     let limited: Vec<&String> = lines.iter().filter(|line| line.starts_with("⚠️")).collect();
     assert_eq!(limited.len(), 2);
-    assert!(limited.iter().all(|line| line.ends_with("Your security owners were paged: an attack this large needs a person.")));
+    assert!(limited.iter().all(|line| line
+        .ends_with("Your security owners were paged: an attack this large needs a person.")));
     Ok(())
 }
 
@@ -809,12 +918,11 @@ async fn a_recorded_detection_is_screened_and_its_decision_queued() -> TestResul
     let job = DecideJob::read(&decisions[0]["data"]).ok_or("a decision")?;
     assert_eq!(job.policy_id, trial);
     assert_eq!(job.address, ATTACKER);
-    let detection: Uuid = sqlx::query_scalar(
-        r#"SELECT "securityCaseId" FROM "SecurityDetection" WHERE "_id" = $1"#,
-    )
-    .bind(job.security_detection_id)
-    .fetch_one(&w.pool)
-    .await?;
+    let detection: Uuid =
+        sqlx::query_scalar(r#"SELECT "securityCaseId" FROM "SecurityDetection" WHERE "_id" = $1"#)
+            .bind(job.security_detection_id)
+            .fetch_one(&w.pool)
+            .await?;
     assert_eq!(detection, job.security_case_id);
     Ok(())
 }
@@ -829,7 +937,9 @@ async fn a_block_that_took_hold_is_said_on_the_case_and_one_never_made_fails() -
     let w = world(&pool, &ch).await?;
     let policy = w.policy("PasswordGuessing", "On").await?;
     let block = w.block(ATTACKER, 1).await?;
-    let held = w.action(policy, ATTACKER, ("Blocked", false, 1), (Some(block), None)).await?;
+    let held = w
+        .action(policy, ATTACKER, ("Blocked", false, 1), (Some(block), None))
+        .await?;
     sqlx::query(
         r#"INSERT INTO "SecurityBlockEnforcement" ("_id", "version", "projectId", "securityBlockId",
                "destinationKey", "provider", "destinationName", "state", "appliedAt",
@@ -857,10 +967,23 @@ async fn a_block_that_took_hold_is_said_on_the_case_and_one_never_made_fails() -
     .bind(w.case)
     .execute(&w.pool)
     .await?;
-    let lost = w.action(policy, "198.51.100.70", ("Blocked", false, 40), (None, Some(run))).await?;
-    let young = w.action(policy, "198.51.100.71", ("Blocked", false, 5), (None, None)).await?;
+    let lost = w
+        .action(
+            policy,
+            "198.51.100.70",
+            ("Blocked", false, 40),
+            (None, Some(run)),
+        )
+        .await?;
+    let young = w
+        .action(policy, "198.51.100.71", ("Blocked", false, 5), (None, None))
+        .await?;
 
-    w.run("SecurityAutomaticResponse:RecordBlocksTakingHold", json!({})).await?;
+    w.run(
+        "SecurityAutomaticResponse:RecordBlocksTakingHold",
+        json!({}),
+    )
+    .await?;
 
     let (applied, seconds, enforced): (Option<chrono::DateTime<Utc>>, Option<i32>, Option<Value>) =
         sqlx::query_as(
@@ -872,7 +995,10 @@ async fn a_block_that_took_hold_is_said_on_the_case_and_one_never_made_fails() -
         .await?;
     assert!(applied.is_some());
     // First request 41 seconds before the record, held right away.
-    assert!(seconds.is_some_and(|seconds| (41..=50).contains(&seconds)), "{seconds:?}");
+    assert!(
+        seconds.is_some_and(|seconds| (41..=50).contains(&seconds)),
+        "{seconds:?}"
+    );
     assert_eq!(
         enforced,
         Some(json!({ "destinations": [{ "name": "Cloudflare", "heldAsBlock": false }] }))
@@ -911,7 +1037,11 @@ async fn a_block_that_took_hold_is_said_on_the_case_and_one_never_made_fails() -
     assert_eq!(outcome(young).await?, ("Blocked".to_string(), None));
 
     // Said once: the next sweep finds nothing more to say.
-    w.run("SecurityAutomaticResponse:RecordBlocksTakingHold", json!({})).await?;
+    w.run(
+        "SecurityAutomaticResponse:RecordBlocksTakingHold",
+        json!({}),
+    )
+    .await?;
     assert_eq!(w.lines().await?.len(), 1);
     Ok(())
 }
@@ -927,15 +1057,22 @@ async fn a_block_is_lifted_once_a_signed_in_user_is_seen_from_its_address() -> T
     let on = w.policy("PasswordGuessing", "On").await?;
     let trial = w.policy("PasswordGuessing", "TrialRun").await?;
     let block = w.block(ATTACKER, 120).await?;
-    let live = w.action(on, ATTACKER, ("Blocked", false, 120), (Some(block), None)).await?;
-    let would = w.action(trial, "198.51.100.80", ("Blocked", true, 120), (None, None)).await?;
+    let live = w
+        .action(on, ATTACKER, ("Blocked", false, 120), (Some(block), None))
+        .await?;
+    let would = w
+        .action(trial, "198.51.100.80", ("Blocked", true, 120), (None, None))
+        .await?;
     // Not seen since: Bob's request came before the block.
-    let quiet = w.action(trial, "198.51.100.81", ("Blocked", true, 30), (None, None)).await?;
+    let quiet = w
+        .action(trial, "198.51.100.81", ("Blocked", true, 30), (None, None))
+        .await?;
     w.request(ATTACKER, "jane@example.com", 1).await?;
     w.request("198.51.100.80", "jane@example.com", 1).await?;
     w.request("198.51.100.81", "bob@example.com", 2).await?;
 
-    w.run("SecurityAutomaticResponse:LiftOnDoubt", json!({})).await?;
+    w.run("SecurityAutomaticResponse:LiftOnDoubt", json!({}))
+        .await?;
 
     let doubt = |id: Uuid| {
         let pool = w.pool.clone();
@@ -954,12 +1091,11 @@ async fn a_block_is_lifted_once_a_signed_in_user_is_seen_from_its_address() -> T
     );
     assert!(doubt(would).await?.is_some());
     assert_eq!(doubt(quiet).await?, None);
-    let (state, reason): (String, Option<String>) = sqlx::query_as(
-        r#"SELECT "state", "liftReason" FROM "SecurityBlock" WHERE "_id" = $1"#,
-    )
-    .bind(block)
-    .fetch_one(&w.pool)
-    .await?;
+    let (state, reason): (String, Option<String>) =
+        sqlx::query_as(r#"SELECT "state", "liftReason" FROM "SecurityBlock" WHERE "_id" = $1"#)
+            .bind(block)
+            .fetch_one(&w.pool)
+            .await?;
     assert_eq!(state, "Lifted");
     assert_eq!(
         reason.as_deref(),
@@ -973,7 +1109,10 @@ async fn a_block_is_lifted_once_a_signed_in_user_is_seen_from_its_address() -> T
     let mail = w.mail();
     assert_eq!(mail.len(), 1, "{mail:?}");
     assert!(mail[0].0.starts_with("ana-"));
-    assert_eq!(mail[0].1, "Password Guessing policy lifted its block of 35.205.11.131");
+    assert_eq!(
+        mail[0].1,
+        "Password Guessing policy lifted its block of 35.205.11.131"
+    );
     Ok(())
 }
 
@@ -993,12 +1132,22 @@ async fn a_finished_trial_run_is_written_down_and_its_owners_told() -> TestResul
     .bind(policy)
     .execute(&w.pool)
     .await?;
-    w.action(policy, ATTACKER, ("Blocked", true, 60), (None, None)).await?;
-    w.action(policy, "198.51.100.90", ("Blocked", true, 50), (None, None)).await?;
-    w.action(policy, "203.0.113.7", ("SparedProtected", true, 40), (None, None)).await?;
+    w.action(policy, ATTACKER, ("Blocked", true, 60), (None, None))
+        .await?;
+    w.action(policy, "198.51.100.90", ("Blocked", true, 50), (None, None))
+        .await?;
+    w.action(
+        policy,
+        "203.0.113.7",
+        ("SparedProtected", true, 40),
+        (None, None),
+    )
+    .await?;
 
-    w.run("SecurityAutomaticResponse:FinishTrials", json!({})).await?;
-    w.run("SecurityAutomaticResponse:FinishTrials", json!({})).await?;
+    w.run("SecurityAutomaticResponse:FinishTrials", json!({}))
+        .await?;
+    w.run("SecurityAutomaticResponse:FinishTrials", json!({}))
+        .await?;
 
     let finished: Option<chrono::DateTime<Utc>> = sqlx::query_scalar(
         r#"SELECT "trialFinishedAt" FROM "SecurityAutomaticResponsePolicy" WHERE "_id" = $1"#,
@@ -1009,8 +1158,21 @@ async fn a_finished_trial_run_is_written_down_and_its_owners_told() -> TestResul
     assert!(finished.is_some());
     let mail = w.mail();
     assert_eq!(mail.len(), 1, "{mail:?}");
-    assert_eq!(mail[0].1, "Your Password Guessing policy finished its trial run");
-    assert!(mail[0].2.contains("In 7 days it would have blocked 2 addresses."), "{}", mail[0].2);
-    assert!(mail[0].2.contains("security-events/automatic-response"), "{}", mail[0].2);
+    assert_eq!(
+        mail[0].1,
+        "Your Password Guessing policy finished its trial run"
+    );
+    assert!(
+        mail[0]
+            .2
+            .contains("In 7 days it would have blocked 2 addresses."),
+        "{}",
+        mail[0].2
+    );
+    assert!(
+        mail[0].2.contains("security-events/automatic-response"),
+        "{}",
+        mail[0].2
+    );
     Ok(())
 }

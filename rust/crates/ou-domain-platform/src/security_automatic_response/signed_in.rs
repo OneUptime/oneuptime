@@ -59,8 +59,12 @@ pub const SIGNED_IN_USER_ATTRIBUTES: [&str; 2] = ["enduser.id", "user.id"];
 pub const SPAN_CLIENT_ADDRESS_ATTRIBUTES: [&str; 2] = ["client.address", "http.client_ip"];
 
 /// The log attributes a visitor's address is read from (`LOG_CLIENT_ADDRESS_ATTRIBUTES`).
-pub const LOG_CLIENT_ADDRESS_ATTRIBUTES: [&str; 4] =
-    ["client.address", "http.client_ip", "remote_addr", "client_ip"];
+pub const LOG_CLIENT_ADDRESS_ATTRIBUTES: [&str; 4] = [
+    "client.address",
+    "http.client_ip",
+    "remote_addr",
+    "client_ip",
+];
 
 /// The most rows of a project one read of its scrub rules takes (`LIMIT_PER_PROJECT`).
 const LIMIT_PER_PROJECT: i64 = 10_000;
@@ -329,7 +333,11 @@ pub fn requests_statement(
     }
     stmt.push_sql(" FROM ");
     stmt.push_identifier(database);
-    stmt.push_sql(if is_trace { ".SpanItemV3" } else { ".LogItemV3" });
+    stmt.push_sql(if is_trace {
+        ".SpanItemV3"
+    } else {
+        ".LogItemV3"
+    });
     stmt.push_sql(" WHERE projectId = ");
     stmt.push_param(ChParamType::String, project_id.to_string());
     push_window(&mut stmt, time_column, since, until);
@@ -454,7 +462,10 @@ pub fn read_users_by_address(
 ) -> BTreeMap<String, Vec<SignedInUser>> {
     let mut by_address: BTreeMap<String, Vec<SignedInUser>> = BTreeMap::new();
     for row in rows {
-        let Some(user) = read_users(std::slice::from_ref(row), source).into_iter().next() else {
+        let Some(user) = read_users(std::slice::from_ref(row), source)
+            .into_iter()
+            .next()
+        else {
             continue;
         };
         let Some(record) = row.as_object() else {
@@ -677,7 +688,9 @@ impl SignedInReader<'_> {
         rows.iter()
             .map(|row| {
                 Ok(AddressScrubRule {
-                    name: row.try_get::<Option<String>, _>("name")?.unwrap_or_default(),
+                    name: row
+                        .try_get::<Option<String>, _>("name")?
+                        .unwrap_or_default(),
                     pattern_type: row
                         .try_get::<Option<String>, _>("patternType")?
                         .unwrap_or_default(),
@@ -713,7 +726,9 @@ impl SignedInReader<'_> {
             let action: Option<String> = row.try_get("scrubAction").unwrap_or(None);
             let created: Option<DateTime<Utc>> = row.try_get("createdAt").unwrap_or(None);
             is_hashing_action(action.as_deref().unwrap_or_default())
-                && created.zip(keyed_since).is_some_and(|(at, since)| at < since)
+                && created
+                    .zip(keyed_since)
+                    .is_some_and(|(at, since)| at < since)
         }))
     }
 
@@ -741,7 +756,9 @@ impl SignedInReader<'_> {
             .map(|row| {
                 Ok((
                     AddressScrubRule {
-                        name: row.try_get::<Option<String>, _>("name")?.unwrap_or_default(),
+                        name: row
+                            .try_get::<Option<String>, _>("name")?
+                            .unwrap_or_default(),
                         pattern_type: row
                             .try_get::<Option<String>, _>("patternType")?
                             .unwrap_or_default(),
@@ -760,7 +777,11 @@ impl SignedInReader<'_> {
     }
 
     /// What the project's IP Address scrub rules of a kind do (`readScrubRules`).
-    async fn scrub_rules(&self, project_id: Uuid, signal: Signal) -> Result<ScrubRulesRead, String> {
+    async fn scrub_rules(
+        &self,
+        project_id: Uuid,
+        signal: Signal,
+    ) -> Result<ScrubRulesRead, String> {
         let rules = self.address_rules(project_id, signal).await?;
         let hashing = rules
             .iter()
@@ -781,7 +802,11 @@ impl SignedInReader<'_> {
     }
 
     /// What the project's scrub rules let a check read since `since` (`readScrubState`).
-    async fn scrub_state(&self, project_id: Uuid, since: DateTime<Utc>) -> Result<ScrubState, String> {
+    async fn scrub_state(
+        &self,
+        project_id: Uuid,
+        since: DateTime<Utc>,
+    ) -> Result<ScrubState, String> {
         let logs = self.scrub_rules(project_id, Signal::Log).await?;
         let traces = self.scrub_rules(project_id, Signal::Trace).await?;
         for (signal, rules) in [(Signal::Log, &logs), (Signal::Trace, &traces)] {
@@ -834,13 +859,29 @@ impl SignedInReader<'_> {
         let database = self.clickhouse.database();
         let window = (since, now);
         let spans = self
-            .rows(&requests_statement(database, project_id, &matching, window, Signal::Trace, false))
+            .rows(&requests_statement(
+                database,
+                project_id,
+                &matching,
+                window,
+                Signal::Trace,
+                false,
+            ))
             .await?;
         let logs = self
-            .rows(&requests_statement(database, project_id, &matching, window, Signal::Log, false))
+            .rows(&requests_statement(
+                database,
+                project_id,
+                &matching,
+                window,
+                Signal::Log,
+                false,
+            ))
             .await?;
         let sign_ins = self
-            .rows(&sign_ins_statement(database, project_id, &matching, window, false))
+            .rows(&sign_ins_statement(
+                database, project_id, &matching, window, false,
+            ))
             .await?;
         let hidden = if scrub.hides_in_logs {
             self.rows(&hidden_sign_ins_statement(database, project_id, window))
@@ -902,18 +943,38 @@ impl SignedInReader<'_> {
             return Ok(SignedInManyCheck::CannotTell(reason.message(named)));
         }
         let addresses: Vec<String> = since_of.keys().cloned().collect();
-        let matching =
-            match_of_addresses(self.encryption_secret, project_id, &addresses, scrub.is_hashing);
+        let matching = match_of_addresses(
+            self.encryption_secret,
+            project_id,
+            &addresses,
+            scrub.is_hashing,
+        );
         let database = self.clickhouse.database();
         let window = (since, now);
         let spans = self
-            .rows(&requests_statement(database, project_id, &matching, window, Signal::Trace, true))
+            .rows(&requests_statement(
+                database,
+                project_id,
+                &matching,
+                window,
+                Signal::Trace,
+                true,
+            ))
             .await?;
         let logs = self
-            .rows(&requests_statement(database, project_id, &matching, window, Signal::Log, true))
+            .rows(&requests_statement(
+                database,
+                project_id,
+                &matching,
+                window,
+                Signal::Log,
+                true,
+            ))
             .await?;
         let sign_ins = self
-            .rows(&sign_ins_statement(database, project_id, &matching, window, true))
+            .rows(&sign_ins_statement(
+                database, project_id, &matching, window, true,
+            ))
             .await?;
         let mut users_by_address: BTreeMap<String, Vec<SignedInUser>> = BTreeMap::new();
         for (rows, source) in [
@@ -968,7 +1029,10 @@ impl SignedInReader<'_> {
             return SignedInManyCheck::SignedIn(BTreeMap::new());
         };
         let named = since_of.keys().cloned().collect::<Vec<_>>().join(", ");
-        match self.read_many(project_id, &since_of, (since, now), &named).await {
+        match self
+            .read_many(project_id, &since_of, (since, now), &named)
+            .await
+        {
             Ok(check) => check,
             Err(error) => {
                 tracing::warn!(%project_id, %error, "SecuritySignedInAddresses: could not tell who used the addresses");
@@ -1004,11 +1068,21 @@ mod tests {
         assert_eq!(plain.address_of.len(), 2);
         let hashed = match_of("secret", project, "35.205.11.131", true);
         let token = scrub_hash_token_of_ip("secret", &project.to_string(), "35.205.11.131");
-        assert_eq!(hashed.address_of.get(&token).map(String::as_str), Some("35.205.11.131"));
-        // A /30 is listed address by address; a /16 is matched as a range.
-        assert_eq!(match_of("secret", project, "203.0.113.8/30", false).address_of.len(), 8);
         assert_eq!(
-            match_of("secret", project, "203.0.0.0/16", false).range.as_deref(),
+            hashed.address_of.get(&token).map(String::as_str),
+            Some("35.205.11.131")
+        );
+        // A /30 is listed address by address; a /16 is matched as a range.
+        assert_eq!(
+            match_of("secret", project, "203.0.113.8/30", false)
+                .address_of
+                .len(),
+            8
+        );
+        assert_eq!(
+            match_of("secret", project, "203.0.0.0/16", false)
+                .range
+                .as_deref(),
             Some("203.0.0.0/16")
         );
     }
@@ -1029,10 +1103,8 @@ mod tests {
             pattern_type: "namedKeys".to_string(),
             ..rule("mask", "")
         };
-        let found = find_named_address_rules(
-            &[(named.clone(), Some(json!(["client"])))],
-            Signal::Trace,
-        );
+        let found =
+            find_named_address_rules(&[(named.clone(), Some(json!(["client"])))], Signal::Trace);
         assert_eq!(found.hiding, Some(named.clone()));
         let found = find_named_address_rules(&[(named, Some(json!(["user.email"])))], Signal::Log);
         assert_eq!(found, NamedAddressRules::default());
@@ -1048,15 +1120,14 @@ mod tests {
         ];
         let users = dedupe_users(read_users(&rows, SignedInSource::Requests));
         assert_eq!(
-            users.iter().map(|user| user.name.as_str()).collect::<Vec<_>>(),
+            users
+                .iter()
+                .map(|user| user.name.as_str())
+                .collect::<Vec<_>>(),
             ["JANE@example.com", "bob"]
         );
-        let matching = match_of_addresses(
-            "secret",
-            Uuid::nil(),
-            &["35.205.11.131".to_string()],
-            false,
-        );
+        let matching =
+            match_of_addresses("secret", Uuid::nil(), &["35.205.11.131".to_string()], false);
         let by_address = read_users_by_address(&rows, SignedInSource::Requests, &matching);
         assert_eq!(by_address.len(), 1);
         assert_eq!(by_address.get("35.205.11.131").map(Vec::len), Some(2));

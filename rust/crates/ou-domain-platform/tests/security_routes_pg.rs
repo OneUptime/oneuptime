@@ -934,7 +934,6 @@ async fn events_are_kept_on_a_case_as_oneuptime_reads_them_for_the_person_keepin
     Ok(())
 }
 
-
 /// A host web-3 of `project` at 203.0.113.7, and an active block of 198.51.100.0/24 that ends in
 /// an hour.
 async fn seed_block_check_project(pool: &PgPool, project: &str) -> TestResult<String> {
@@ -1025,7 +1024,9 @@ async fn a_block_is_checked_before_it_is_made_as_the_block_would_be_told() -> Te
     assert_eq!(body["coveredBy"]["_id"], covering.as_str());
     assert_eq!(body["coveredBy"]["value"], "198.51.100.0/24");
     assert_eq!(body["coveredBy"]["action"], "Block");
-    assert!(body["coveredBy"]["expiresAt"].as_str().is_some_and(|at| at.ends_with('Z')));
+    assert!(body["coveredBy"]["expiresAt"]
+        .as_str()
+        .is_some_and(|at| at.ends_with('Z')));
     assert_eq!(body["protection"], Value::Null);
     // Everywhere it is not covered: that block holds at the edge only.
     let body: Value = check_block(
@@ -1046,10 +1047,15 @@ async fn a_block_is_checked_before_it_is_made_as_the_block_would_be_told() -> Te
         "Enter the domain without *, such as evil.example. Microsoft Defender blocks the names under a domain along with it."
     );
     assert_eq!(body["protection"], Value::Null);
-    let body: Value = check_block(&state, admin, json!({ "value": "" })).await?.json()?;
+    let body: Value = check_block(&state, admin, json!({ "value": "" }))
+        .await?
+        .json()?;
     assert_eq!(body["value"], Value::Null);
     assert_eq!(body["indicatorType"], Value::Null);
-    assert_eq!(body["problem"], "Enter the address, domain, URL or file hash to block.");
+    assert_eq!(
+        body["problem"],
+        "Enter the address, domain, URL or file hash to block."
+    );
 
     // A domain nothing protects.
     let body: Value = check_block(&state, admin, json!({ "value": "evil.example" }))
@@ -1132,16 +1138,53 @@ async fn a_case_is_told_which_of_its_addresses_were_blocked_before_it_opened() -
     let project_id = Uuid::parse_str(&project)?;
     let case = seed_case(&pool, project_id).await?;
     // The case opened a day ago.
-    sqlx::query(r#"UPDATE "SecurityCase" SET "createdAt" = NOW() - INTERVAL '1 day' WHERE "_id" = $1"#)
-        .bind(case)
-        .execute(&pool)
-        .await?;
-    let earlier = seed_block(&pool, project_id, ("IpAddress", "198.51.100.7", "Expired"), 3, None).await?;
-    seed_block(&pool, project_id, ("IpAddress", "198.51.100.7", "Lifted"), 2, None).await?;
-    seed_block(&pool, project_id, ("IpRange", "198.51.100.0/24", "Expired"), 5, None).await?;
-    seed_block(&pool, project_id, ("IpAddress", "198.51.100.7", "Expired"), 40, None).await?;
+    sqlx::query(
+        r#"UPDATE "SecurityCase" SET "createdAt" = NOW() - INTERVAL '1 day' WHERE "_id" = $1"#,
+    )
+    .bind(case)
+    .execute(&pool)
+    .await?;
+    let earlier = seed_block(
+        &pool,
+        project_id,
+        ("IpAddress", "198.51.100.7", "Expired"),
+        3,
+        None,
+    )
+    .await?;
+    seed_block(
+        &pool,
+        project_id,
+        ("IpAddress", "198.51.100.7", "Lifted"),
+        2,
+        None,
+    )
+    .await?;
+    seed_block(
+        &pool,
+        project_id,
+        ("IpRange", "198.51.100.0/24", "Expired"),
+        5,
+        None,
+    )
+    .await?;
+    seed_block(
+        &pool,
+        project_id,
+        ("IpAddress", "198.51.100.7", "Expired"),
+        40,
+        None,
+    )
+    .await?;
     // The case's own block is no sign the address came back.
-    seed_block(&pool, project_id, ("IpAddress", "198.51.100.7", "Active"), 0, Some(case)).await?;
+    seed_block(
+        &pool,
+        project_id,
+        ("IpAddress", "198.51.100.7", "Active"),
+        0,
+        Some(case),
+    )
+    .await?;
     let state = pg_state(&pool);
     let path = "/api/security-block/repeat-offenders";
     let answered = ask(
@@ -1164,9 +1207,14 @@ async fn a_case_is_told_which_of_its_addresses_were_blocked_before_it_opened() -
     let _ = earlier;
 
     // Without a case: before now, its own block counted too.
-    let body: Value = ask(&state, (&project, "SecurityViewer"), path, json!({ "values": ["198.51.100.7"] }))
-        .await?
-        .json()?;
+    let body: Value = ask(
+        &state,
+        (&project, "SecurityViewer"),
+        path,
+        json!({ "values": ["198.51.100.7"] }),
+    )
+    .await?
+    .json()?;
     assert_eq!(body["offenders"][0]["offenceCount"], 3);
 
     // A case that is not the project's is not found; an id that is none is refused.

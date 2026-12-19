@@ -72,7 +72,8 @@ pub fn spellings_to_read(addresses: &[String]) -> BTreeMap<String, Vec<String>> 
         let Some(read) = read_value(address) else {
             continue;
         };
-        if !read.block.as_ref().is_some_and(is_single_address) || spellings_of.contains_key(&read.value)
+        if !read.block.as_ref().is_some_and(is_single_address)
+            || spellings_of.contains_key(&read.value)
         {
             continue;
         }
@@ -143,12 +144,20 @@ pub fn read_asn_rows(
         .collect();
     let mut asns_of: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for row in rows {
-        let spelling = row.get("address").and_then(Value::as_str).unwrap_or_default();
+        let spelling = row
+            .get("address")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         let Some(address) = address_of.get(spelling) else {
             continue;
         };
         let asns = asns_of.entry((*address).to_string()).or_default();
-        for value in row.get("asns").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default() {
+        for value in row
+            .get("asns")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+        {
             if let Some(asn) = campaign_asn(value) {
                 if !asns.contains(&asn) && asns.len() < MAX_ASNS_PER_ADDRESS {
                     asns.push(asn);
@@ -268,7 +277,8 @@ pub(crate) async fn post_repeat_offenders(
         // A case the caller may not read is not found.
         let service = dashboard_pg_service(pool, &state);
         let Some(table) = find_table("SecurityCase") else {
-            return PlatformError::Internal("Unknown table: SecurityCase".to_string()).into_response();
+            return PlatformError::Internal("Unknown table: SecurityCase".to_string())
+                .into_response();
         };
         let query: Map<String, Value> = [
             ("_id".to_string(), json!(case.to_string())),
@@ -363,7 +373,9 @@ mod tests {
     #[test]
     fn the_values_asked_about_are_addresses_and_ranges_once_each() {
         assert_eq!(
-            asked_values(&json!({ "values": ["198.51.100.7", " 198.51.100.7", "198.51.100.0/24", "evil.example", 1] })),
+            asked_values(
+                &json!({ "values": ["198.51.100.7", " 198.51.100.7", "198.51.100.0/24", "evil.example", 1] })
+            ),
             ["198.51.100.7", "198.51.100.0/24"]
         );
     }
