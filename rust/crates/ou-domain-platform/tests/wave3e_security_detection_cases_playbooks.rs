@@ -35,9 +35,9 @@ use ou_domain_platform::security_data::{
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
 use ou_domain_platform::security_detection::{
     evaluate_due_detection_rules, match_threat_intel_indicators, purge_expired_feed_fetches,
-    refresh_entity_risk_scores, remove_expired_watchlist_values, review_expired_ai_holds,
-    who_can_read_security_cases,
+    remove_expired_watchlist_values, review_expired_ai_holds, who_can_read_security_cases,
 };
+use ou_domain_platform::security_entity_risk::recorder::EntityRisk;
 use ou_domain_platform::security_playbook_blocklist::{
     expire_security_blocks, reconcile_project_blocklist, record_blocks_taking_hold,
 };
@@ -542,7 +542,9 @@ detection:
     .execute(&pool)
     .await?;
 
-    let refreshed = refresh_entity_risk_scores(&pool, Some(project_id), now).await?;
+    let refreshed = EntityRisk::new(deps.clone())
+        .refresh_project(project_id, true)
+        .await;
     assert!(refreshed >= 1);
     let after_decay = sqlx::query(
         r#"SELECT "riskScore", "contributorCount", "riskExpiresAt" FROM "SecurityEntityRisk" WHERE "_id" = $1"#,
