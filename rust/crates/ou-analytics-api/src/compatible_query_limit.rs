@@ -24,7 +24,7 @@
 use ou_config::{parse_int_env_var, ConfigWarning, EnvSource};
 use ou_security::{
     count_client_request, seconds_until_window_end, window_index_for, FixedCounterSpec,
-    RateLimitStore, RATE_LIMIT_TTL_MULTIPLIER,
+    RateLimitScopeName, RateLimitStore, RATE_LIMIT_TTL_MULTIPLIER,
 };
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -71,11 +71,22 @@ impl CompatibleQueryApi {
     }
 }
 
-/// What a request was counted as when its project went over a limit.
+/// What a request was counted as when its project went over a limit, and for which API.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Counted {
-    Request,
-    Query,
+    Request(CompatibleQueryApi),
+    Query(CompatibleQueryApi),
+}
+
+/// The scope a refusal is counted under, as Node named it: the API's queries, `<api>_requests`.
+impl RateLimitScopeName for Counted {
+    fn scope_name(&self) -> &'static str {
+        match self {
+            Self::Query(api) => api.as_str(),
+            Self::Request(CompatibleQueryApi::Prometheus) => "prometheus_requests",
+            Self::Request(CompatibleQueryApi::Loki) => "loki_requests",
+        }
+    }
 }
 
 /// A project over its rate: when it may ask again.
@@ -160,12 +171,12 @@ impl CompatibleQueryRateLimit {
         let name = api.as_str();
         let counters = [
             FixedCounterSpec {
-                scope: Counted::Request,
+                scope: Counted::Request(api),
                 key: format!("{KEY_PREFIX}{name}:requests:p:{project}:{window_index}"),
                 limit: self.request_limit_per_minute(),
             },
             FixedCounterSpec {
-                scope: Counted::Query,
+                scope: Counted::Query(api),
                 key: format!("{KEY_PREFIX}{name}:p:{project}:{window_index}"),
                 limit: self.limit_per_minute,
             },
@@ -177,8 +188,12 @@ impl CompatibleQueryRateLimit {
                 // The first refusal of a project's window, once.
                 if refusal.is_first_refusal_in_window {
                     let over = match refusal.scope {
-                        Counted::Request => format!("{} requests", self.request_limit_per_minute()),
-                        Counted::Query => format!("{} queries worked out", self.limit_per_minute),
+                        Counted::Request(_) => {
+                            format!("{} requests", self.request_limit_per_minute())
+                        }
+                        Counted::Query(_) => {
+                            format!("{} queries worked out", self.limit_per_minute)
+                        }
                     };
                     tracing::warn!(
                         "CompatibleQueryRateLimit: refused {name} queries from project {project} for the rest of this minute: more than {over}"

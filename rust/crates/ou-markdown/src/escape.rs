@@ -2167,6 +2167,30 @@ fn find_mermaid_words(source: &str, start: usize, end: usize) -> Vec<usize> {
     words
 }
 
+/// The joiners Node's `neutralizeUntrustedPlainText` puts in text that is not Markdown yet, a
+/// value a monitored system or a cloud reported: one before each `mermaid` word of a diagram
+/// fence's info string, wherever the fence run is on its line (`findDiagramInfoStrings`), so no
+/// renderer finds a diagram in it wherever the text is put.
+pub fn break_diagram_words(text: &str) -> String {
+    let lines = split_line_bounds(text);
+    let words: Vec<usize> = find_diagram_info_strings(text, &lines)
+        .into_iter()
+        .flat_map(|info| info.mermaid_words)
+        .collect();
+    if words.is_empty() {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len() + words.len() * WORD_JOINER.len_utf8());
+    let mut written = 0;
+    for word in words {
+        out.push_str(&text[written..word]);
+        out.push(WORD_JOINER);
+        written = word;
+    }
+    out.push_str(&text[written..]);
+    out
+}
+
 fn find_diagram_info_strings(source: &str, lines: &[(usize, usize)]) -> Vec<DiagramInfoString> {
     let mut infos = Vec::new();
     for &(ls, le) in lines {

@@ -29,7 +29,7 @@ use crate::security_data_hooks::network_address_block::{
 };
 use crate::security_trusted_proxies::{cloudflare_ranges, is_behind_cloudflare};
 use crate::unserved::{holds_any_of, Model};
-use ou_db_pg::{DatabaseRequestType, InteractionProps};
+use ou_db_pg::{DatabaseRequestType, InteractionProps, PgService};
 use ou_http_kit::ssrf::SsrfPolicy;
 use ou_security::log_parsers::client_address_trust::to_trusted_proxies;
 use parking_lot::Mutex;
@@ -1013,7 +1013,24 @@ impl ProtectedAddresses {
         project_id: Uuid,
         scan: &SourceScan,
     ) -> Result<SourceReading, sqlx::Error> {
-        let pattern = scan.pattern();
+        let own = self.read_project_probes(project_id, scan).await?;
+        let global = self.read_global_probes(scan).await?;
+        Ok(SourceReading {
+            protections: own
+                .protections
+                .into_iter()
+                .chain(global.protections)
+                .collect(),
+            is_complete: own.is_complete && global.is_complete,
+        })
+    }
+
+    /// The project's own probes, as OneUptime reads them (`readProjectProbes`).
+    async fn read_project_probes(
+        &self,
+        project_id: Uuid,
+        scan: &SourceScan,
+    ) -> Result<SourceReading, sqlx::Error> {
         let own = sqlx::query(
             r#"SELECT "_id", "name", "egressIpAddress", "interfaceIpAddresses" FROM "Probe"
                WHERE "projectId" = $1 AND "deletedAt" IS NULL
@@ -1023,10 +1040,23 @@ impl ProtectedAddresses {
                LIMIT $3"#,
         )
         .bind(project_id)
-        .bind(pattern.as_deref())
+        .bind(scan.pattern().as_deref())
         .bind(scan.read_limit())
         .fetch_all(&self.pool)
         .await?;
+        let (own, is_complete) = scan.keep(own);
+        Ok(SourceReading {
+            protections: own
+                .iter()
+                .flat_map(|row| probe_protections(row, ProtectedAddressSource::Probe))
+                .collect(),
+            is_complete,
+        })
+    }
+
+    /// OneUptime's own probes, which belong to no project: read as OneUptime, whoever asks
+    /// (`readGlobalProbes`).
+    async fn read_global_probes(&self, scan: &SourceScan) -> Result<SourceReading, sqlx::Error> {
         let global = sqlx::query(
             r#"SELECT "_id", "name", "egressIpAddress", NULL::text AS "interfaceIpAddresses"
                FROM "Probe"
@@ -1035,42 +1065,17 @@ impl ProtectedAddresses {
                ORDER BY "createdAt", "_id"
                LIMIT $2"#,
         )
-        .bind(pattern.as_deref())
+        .bind(scan.pattern().as_deref())
         .bind(scan.read_limit())
         .fetch_all(&self.pool)
         .await?;
-        let (own, own_complete) = scan.keep(own);
-        let (global, global_complete) = scan.keep(global);
-        let mut protections = Vec::new();
-        for (rows, source) in [
-            (own, ProtectedAddressSource::Probe),
-            (global, ProtectedAddressSource::GlobalProbe),
-        ] {
-            for row in &rows {
-                let mut addresses: Vec<String> = Vec::new();
-                for address in canonical_address(&text(row, "egressIpAddress"))
-                    .into_iter()
-                    .chain(crate::security_telemetry_scan::probes::interface_addresses(
-                        &text(row, "interfaceIpAddresses"),
-                    ))
-                {
-                    if !addresses.contains(&address) {
-                        addresses.push(address);
-                    }
-                }
-                protections.extend(protections_of(
-                    addresses,
-                    source,
-                    &text(row, "name"),
-                    id(row).as_deref(),
-                    None,
-                    None,
-                ));
-            }
-        }
+        let (global, is_complete) = scan.keep(global);
         Ok(SourceReading {
-            protections,
-            is_complete: own_complete && global_complete,
+            protections: global
+                .iter()
+                .flat_map(|row| probe_protections(row, ProtectedAddressSource::GlobalProbe))
+                .collect(),
+            is_complete,
         })
     }
 
@@ -1111,29 +1116,12 @@ impl ProtectedAddresses {
         };
         let (addresses, addresses_complete) = scan.keep(addresses);
         let ranges_complete = ranges.len() <= LIMIT_PER_PROJECT;
-        let mut protections = Vec::new();
-        for row in addresses
-            .iter()
-            .chain(ranges.iter().take(LIMIT_PER_PROJECT))
-        {
-            let address = text(row, "address");
-            let named = text(row, "name");
-            let name = if named.trim().is_empty() {
-                address.clone()
-            } else {
-                named.trim().to_string()
-            };
-            protections.extend(protections_of(
-                [address.as_str()],
-                ProtectedAddressSource::AddressName,
-                &name,
-                id(row).as_deref(),
-                None,
-                None,
-            ));
-        }
         Ok(SourceReading {
-            protections,
+            protections: addresses
+                .iter()
+                .chain(ranges.iter().take(LIMIT_PER_PROJECT))
+                .flat_map(address_name_protections)
+                .collect(),
             is_complete: addresses_complete && ranges_complete,
         })
     }
@@ -1159,23 +1147,8 @@ impl ProtectedAddresses {
         .fetch_all(&self.pool)
         .await?;
         let (rows, is_complete) = scan.keep(rows);
-        let mut protections = Vec::new();
-        for row in &rows {
-            let name = Some(text(row, "name"))
-                .filter(|name| !name.is_empty())
-                .unwrap_or_else(|| text(row, "hostIdentifier"));
-            let addresses = text(row, "hostIpAddresses");
-            protections.extend(protections_of(
-                list_entries(&addresses),
-                ProtectedAddressSource::Host,
-                &name,
-                id(row).as_deref(),
-                None,
-                None,
-            ));
-        }
         Ok(SourceReading {
-            protections,
+            protections: rows.iter().flat_map(host_protections).collect(),
             is_complete,
         })
     }
@@ -1199,24 +1172,8 @@ impl ProtectedAddresses {
         .fetch_all(&self.pool)
         .await?;
         let (rows, is_complete) = scan.keep(rows);
-        let mut protections = Vec::new();
-        for row in &rows {
-            let status: Value = row
-                .try_get::<Option<Value>, _>("status")
-                .ok()
-                .flatten()
-                .unwrap_or(Value::Null);
-            protections.extend(protections_of(
-                kubernetes_node_addresses(&status),
-                ProtectedAddressSource::KubernetesNode,
-                &text(row, "name"),
-                id(row).as_deref(),
-                None,
-                None,
-            ));
-        }
         Ok(SourceReading {
-            protections,
+            protections: rows.iter().flat_map(kubernetes_node_protections).collect(),
             is_complete,
         })
     }
@@ -1270,33 +1227,10 @@ impl ProtectedAddresses {
         let mut seen: HashSet<String> = HashSet::new();
         let mut protections = Vec::new();
         for row in by_endpoint.iter().chain(by_property.iter()) {
-            let record_id = id(row).unwrap_or_default();
-            if !seen.insert(record_id.clone()) {
+            if !seen.insert(id(row).unwrap_or_default()) {
                 continue;
             }
-            let endpoints: Value = row
-                .try_get::<Option<Value>, _>("cloudEndpoints")
-                .ok()
-                .flatten()
-                .unwrap_or(Value::Null);
-            let properties: Value = row
-                .try_get::<Option<Value>, _>("cloudProperties")
-                .ok()
-                .flatten()
-                .unwrap_or(Value::Null);
-            let mut values = read_cloud_endpoints(&endpoints);
-            values.extend(flatten_cloud_properties(&properties));
-            protections.extend(protections_of(
-                values,
-                ProtectedAddressSource::CloudResource,
-                &text(row, "name"),
-                Some(record_id.as_str()),
-                Some(&resource_type_label(
-                    &text(row, "cloudProvider"),
-                    &text(row, "cloudResourceType"),
-                )),
-                Some(&text(row, "connectionName")),
-            ));
+            protections.extend(cloud_resource_protections(row));
         }
         Ok(SourceReading {
             protections,
@@ -1425,23 +1359,10 @@ impl ProtectedAddresses {
         let mut seen: HashSet<String> = HashSet::new();
         let mut protections = Vec::new();
         for row in polled.iter().chain(other.iter()) {
-            let record_id = id(row).unwrap_or_default();
-            if !seen.insert(record_id.clone()) {
+            if !seen.insert(id(row).unwrap_or_default()) {
                 continue;
             }
-            let hostname = text(row, "hostname");
-            let others = text(row, "otherAddresses");
-            let name = Some(text(row, "name"))
-                .filter(|name| !name.is_empty())
-                .unwrap_or_else(|| hostname.clone());
-            protections.extend(protections_of(
-                std::iter::once(hostname.as_str()).chain(list_entries(&others)),
-                ProtectedAddressSource::NetworkDevice,
-                &name,
-                Some(record_id.as_str()),
-                None,
-                None,
-            ));
+            protections.extend(network_device_protections(row));
         }
         Ok(SourceReading {
             protections,
@@ -1468,23 +1389,8 @@ impl ProtectedAddresses {
         .fetch_all(&self.pool)
         .await?;
         let (rows, is_complete) = scan.keep(rows);
-        let mut protections = Vec::new();
-        for row in &rows {
-            let address = text(row, "ipAddress");
-            let name = Some(text(row, "hostname"))
-                .filter(|name| !name.is_empty())
-                .unwrap_or_else(|| address.clone());
-            protections.extend(protections_of(
-                [address.as_str()],
-                ProtectedAddressSource::NetworkEndpoint,
-                &name,
-                id(row).as_deref(),
-                None,
-                None,
-            ));
-        }
         Ok(SourceReading {
-            protections,
+            protections: rows.iter().flat_map(network_endpoint_protections).collect(),
             is_complete,
         })
     }
@@ -1553,6 +1459,192 @@ fn text(row: &PgRow, column: &str) -> String {
 /// A row's id as text.
 fn id(row: &PgRow) -> Option<String> {
     row.try_get::<Uuid, _>("_id").ok().map(|id| id.to_string())
+}
+
+/// What a source reads of a record's row, whether OneUptime read it in SQL or a reader through
+/// the record's permissions (`findBy` with the reader's props).
+trait Fields {
+    /// A text column, empty for none.
+    fn text(&self, column: &str) -> String;
+    /// A JSON column, `Null` for none.
+    fn json(&self, column: &str) -> Value;
+    /// The row's id.
+    fn record_id(&self) -> Option<String>;
+    /// The name of the cloud account a cloud resource is in.
+    fn connection_name(&self) -> String;
+}
+
+impl Fields for PgRow {
+    fn text(&self, column: &str) -> String {
+        text(self, column)
+    }
+
+    fn json(&self, column: &str) -> Value {
+        self.try_get::<Option<Value>, _>(column)
+            .ok()
+            .flatten()
+            .unwrap_or(Value::Null)
+    }
+
+    fn record_id(&self) -> Option<String> {
+        id(self)
+    }
+
+    fn connection_name(&self) -> String {
+        text(self, "connectionName")
+    }
+}
+
+impl Fields for ou_db_pg::PgRow {
+    fn text(&self, column: &str) -> String {
+        match self.get(column) {
+            Some(Value::String(text)) => text.clone(),
+            _ => String::new(),
+        }
+    }
+
+    fn json(&self, column: &str) -> Value {
+        match self.get(column) {
+            Some(Value::String(text)) => serde_json::from_str(text).unwrap_or(Value::Null),
+            Some(value) => value.clone(),
+            None => Value::Null,
+        }
+    }
+
+    fn record_id(&self) -> Option<String> {
+        self.get("_id").and_then(ou_db_pg::relation_id::read)
+    }
+
+    fn connection_name(&self) -> String {
+        self.get("cloudConnection")
+            .and_then(|connection| connection.get("name"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    }
+}
+
+/// A probe's addresses: the one it checks in from and those on its own network interfaces, once
+/// each (`toOneUptimeProbe`).
+fn probe_protections<R: Fields>(row: &R, source: ProtectedAddressSource) -> Vec<AddressProtection> {
+    let mut addresses: Vec<String> = Vec::new();
+    for address in canonical_address(&row.text("egressIpAddress"))
+        .into_iter()
+        .chain(crate::security_telemetry_scan::probes::interface_addresses(
+            &row.text("interfaceIpAddresses"),
+        ))
+    {
+        if !addresses.contains(&address) {
+            addresses.push(address);
+        }
+    }
+    protections_of(
+        addresses,
+        source,
+        &row.text("name"),
+        row.record_id().as_deref(),
+        None,
+        None,
+    )
+}
+
+/// An Address Name's address or range, by its name or else the address (`readAddressNames`).
+fn address_name_protections<R: Fields>(row: &R) -> Vec<AddressProtection> {
+    let address = row.text("address");
+    let named = row.text("name");
+    let name = if named.trim().is_empty() {
+        address.clone()
+    } else {
+        named.trim().to_string()
+    };
+    protections_of(
+        [address.as_str()],
+        ProtectedAddressSource::AddressName,
+        &name,
+        row.record_id().as_deref(),
+        None,
+        None,
+    )
+}
+
+/// A host's addresses, by its name or else its identifier (`readHosts`).
+fn host_protections<R: Fields>(row: &R) -> Vec<AddressProtection> {
+    let name = Some(row.text("name"))
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| row.text("hostIdentifier"));
+    let addresses = row.text("hostIpAddresses");
+    protections_of(
+        list_entries(&addresses),
+        ProtectedAddressSource::Host,
+        &name,
+        row.record_id().as_deref(),
+        None,
+        None,
+    )
+}
+
+/// A Kubernetes node's InternalIP and ExternalIP (`readKubernetesNodes`).
+fn kubernetes_node_protections<R: Fields>(row: &R) -> Vec<AddressProtection> {
+    protections_of(
+        kubernetes_node_addresses(&row.json("status")),
+        ProtectedAddressSource::KubernetesNode,
+        &row.text("name"),
+        row.record_id().as_deref(),
+        None,
+        None,
+    )
+}
+
+/// A cloud resource's addresses among its endpoints and its properties, with its kind and the
+/// account it is in (`readCloudResources`).
+fn cloud_resource_protections<R: Fields>(row: &R) -> Vec<AddressProtection> {
+    let mut values = read_cloud_endpoints(&row.json("cloudEndpoints"));
+    values.extend(flatten_cloud_properties(&row.json("cloudProperties")));
+    protections_of(
+        values,
+        ProtectedAddressSource::CloudResource,
+        &row.text("name"),
+        row.record_id().as_deref(),
+        Some(&resource_type_label(
+            &row.text("cloudProvider"),
+            &row.text("cloudResourceType"),
+        )),
+        Some(&row.connection_name()),
+    )
+}
+
+/// A network device's address it is polled at and its Other Addresses, by its name or else that
+/// address (`readNetworkDevices`).
+fn network_device_protections<R: Fields>(row: &R) -> Vec<AddressProtection> {
+    let hostname = row.text("hostname");
+    let others = row.text("otherAddresses");
+    let name = Some(row.text("name"))
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| hostname.clone());
+    protections_of(
+        std::iter::once(hostname.as_str()).chain(list_entries(&others)),
+        ProtectedAddressSource::NetworkDevice,
+        &name,
+        row.record_id().as_deref(),
+        None,
+        None,
+    )
+}
+
+/// A network endpoint's address, by its host name or else the address (`readNetworkEndpoints`).
+fn network_endpoint_protections<R: Fields>(row: &R) -> Vec<AddressProtection> {
+    let address = row.text("ipAddress");
+    let name = Some(row.text("hostname"))
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| address.clone());
+    protections_of(
+        [address.as_str()],
+        ProtectedAddressSource::NetworkEndpoint,
+        &name,
+        row.record_id().as_deref(),
+        None,
+        None,
+    )
 }
 
 /// A Kubernetes node's InternalIP and ExternalIP addresses (`kubernetesAddresses`).
@@ -1661,6 +1753,453 @@ fn flatten_cloud_properties(properties: &Value) -> Vec<String> {
 /// its cloud spells it.
 fn resource_type_label(provider: &str, resource_type: &str) -> String {
     ou_domain_core::cloud_tags::catalog::type_label(provider, resource_type)
+}
+
+// ---------------------------------------------------------------------------------------------
+// What the Protected Entities page lists (`listAutomaticProtections`)
+// ---------------------------------------------------------------------------------------------
+
+/// The most of a source's addresses the Protected Entities page lists
+/// (`PROTECTED_ADDRESSES_LISTED_PER_SOURCE`).
+pub const PROTECTED_ADDRESSES_LISTED_PER_SOURCE: usize = 50;
+
+/// The most Google Cloud forwarding rules read to name one that Google's front ends reach
+/// (`GOOGLE_LOAD_BALANCERS_NAMED`).
+const GOOGLE_LOAD_BALANCERS_NAMED: u32 = 20;
+
+/// The cloud resource type of a Google Cloud forwarding rule, which every Google Cloud load
+/// balancer has (`GCP_FORWARDING_RULE_TYPE`).
+const GCP_FORWARDING_RULE_TYPE: &str = "compute.googleapis.com/ForwardingRule";
+
+/// The addresses one source protects, as the Protected Entities page lists them
+/// (`SecurityProtectedAddressGroup`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProtectedAddressGroup {
+    /// Where they come from.
+    pub source: ProtectedAddressSource,
+    /// At most [`PROTECTED_ADDRESSES_LISTED_PER_SOURCE`] of them.
+    pub protections: Vec<AddressProtection>,
+    /// More than the page lists.
+    pub has_more: bool,
+    /// `false` when the source could not be read, or not by this reader: its addresses are
+    /// protected all the same, but not listed.
+    pub is_read: bool,
+}
+
+impl ProtectedAddressGroup {
+    /// A source's group from what it read, or one listed as not read.
+    fn of(source: ProtectedAddressSource, reading: Result<SourceReading, String>) -> Self {
+        match reading {
+            Ok(reading) => {
+                let has_more = !reading.is_complete
+                    || reading.protections.len() > PROTECTED_ADDRESSES_LISTED_PER_SOURCE;
+                let mut protections = reading.protections;
+                protections.truncate(PROTECTED_ADDRESSES_LISTED_PER_SOURCE);
+                Self {
+                    source,
+                    protections,
+                    has_more,
+                    is_read: true,
+                }
+            }
+            Err(error) => {
+                tracing::warn!(
+                    source = source.as_str(),
+                    error = %error,
+                    "SecurityProtectedAddresses: could not list the project's addresses of a source"
+                );
+                Self {
+                    source,
+                    protections: Vec::new(),
+                    has_more: false,
+                    is_read: false,
+                }
+            }
+        }
+    }
+
+    /// The group as the route answers it: `{ source, hasMore, isRead, protections }`, each
+    /// protection `{ protectedValue, name?, kind?, where? }`.
+    pub fn to_json(&self) -> Value {
+        let protections: Vec<Value> = self
+            .protections
+            .iter()
+            .map(|protection| {
+                let mut listed = serde_json::Map::new();
+                listed.insert(
+                    "protectedValue".to_string(),
+                    Value::String(protection.protected_value.clone()),
+                );
+                if !protection.name.is_empty() {
+                    listed.insert("name".to_string(), Value::String(protection.name.clone()));
+                }
+                if let Some(kind) = &protection.kind {
+                    listed.insert("kind".to_string(), Value::String(kind.clone()));
+                }
+                if let Some(location) = &protection.location {
+                    listed.insert("where".to_string(), Value::String(location.clone()));
+                }
+                Value::Object(listed)
+            })
+            .collect();
+        serde_json::json!({
+            "source": self.source.as_str(),
+            "hasMore": self.has_more,
+            "isRead": self.is_read,
+            "protections": protections,
+        })
+    }
+}
+
+/// A complete reading of `protections`.
+fn whole(protections: Vec<AddressProtection>) -> SourceReading {
+    SourceReading {
+        protections,
+        is_complete: true,
+    }
+}
+
+/// `{ "_type": "NotNull" }`: a column that holds anything (`QueryHelper.notNull`).
+fn not_null() -> Value {
+    serde_json::json!({ "_type": "NotNull" })
+}
+
+/// One more row of `table` than `limit`, as `props` reads them (`findBy` with the reader's
+/// props): the reader's own permissions decide, so a kind of record they may not read is not
+/// read, and they are shown no record they may not see.
+async fn find_as_reader(
+    service: &PgService,
+    table: &str,
+    query: Value,
+    select: &Value,
+    limit: u32,
+    props: &InteractionProps,
+) -> Result<Vec<ou_db_pg::PgRow>, String> {
+    let descriptor = ou_db_pg::metadata::find_table(table)
+        .ok_or_else(|| format!("{table} is not a table this server knows"))?;
+    let (Value::Object(query), Some(select)) = (query, select.as_object()) else {
+        return Err(format!("a read of {table} was not asked as Node asks it"));
+    };
+    service
+        .find_by(
+            descriptor,
+            query,
+            Some(select),
+            None,
+            0,
+            limit,
+            props,
+            false,
+        )
+        .await
+        .map(|found| found.rows)
+        .map_err(|error| error.to_string())
+}
+
+/// What a source of record lists for the page: the rows `find_as_reader` read, at most
+/// [`PROTECTED_ADDRESSES_LISTED_PER_SOURCE`] of them, and whether it read them all.
+fn keep_listed(mut rows: Vec<ou_db_pg::PgRow>) -> (Vec<ou_db_pg::PgRow>, bool) {
+    let is_complete = rows.len() <= PROTECTED_ADDRESSES_LISTED_PER_SOURCE;
+    rows.truncate(PROTECTED_ADDRESSES_LISTED_PER_SOURCE);
+    (rows, is_complete)
+}
+
+/// One past what the page lists of a source, as a read asks it.
+fn listed_read_limit() -> u32 {
+    u32::try_from(PROTECTED_ADDRESSES_LISTED_PER_SOURCE + 1).unwrap_or(u32::MAX)
+}
+
+impl ProtectedAddresses {
+    /// What OneUptime protects of `project_id` by itself, source by source, at most
+    /// [`PROTECTED_ADDRESSES_LISTED_PER_SOURCE`] of each, read as `props` reads through
+    /// `service` (`listAutomaticProtections`): a kind of record the reader may not read is listed
+    /// as not read, never by its records (its addresses are protected all the same). OneUptime's
+    /// own probes, the edge in front of the app and the Trusted Proxies are read as OneUptime,
+    /// as Node's page reads them. Never fails.
+    pub async fn list_automatic_protections(
+        &self,
+        project_id: Uuid,
+        service: &PgService,
+        props: &InteractionProps,
+    ) -> Vec<ProtectedAddressGroup> {
+        let scan = SourceScan {
+            contains: None,
+            limit: PROTECTED_ADDRESSES_LISTED_PER_SOURCE,
+        };
+        let project = Value::String(project_id.to_string());
+        let mut groups = vec![
+            ProtectedAddressGroup::of(
+                ProtectedAddressSource::LocalRange,
+                Ok(whole(local_range_protections())),
+            ),
+            ProtectedAddressGroup::of(
+                ProtectedAddressSource::OneUptimeCloud,
+                Ok(whole(oneuptime_cloud_protections(&self.ip_whitelist))),
+            ),
+        ];
+        groups.push(ProtectedAddressGroup::of(
+            ProtectedAddressSource::Probe,
+            list_project_probes(service, &project, props).await,
+        ));
+        groups.push(ProtectedAddressGroup::of(
+            ProtectedAddressSource::GlobalProbe,
+            self.read_global_probes(&scan)
+                .await
+                .map_err(|error| error.to_string()),
+        ));
+        groups.push(ProtectedAddressGroup::of(
+            ProtectedAddressSource::AddressName,
+            list_records(
+                service,
+                "NetworkAddressName",
+                serde_json::json!({ "projectId": project, "address": not_null() }),
+                &serde_json::json!({ "_id": true, "name": true, "address": true }),
+                props,
+                address_name_protections,
+            )
+            .await,
+        ));
+        groups.push(ProtectedAddressGroup::of(
+            ProtectedAddressSource::Host,
+            list_records(
+                service,
+                "Host",
+                serde_json::json!({
+                    "projectId": project,
+                    "isArchived": false,
+                    "hostIpAddresses": not_null(),
+                }),
+                &serde_json::json!({
+                    "_id": true,
+                    "name": true,
+                    "hostIdentifier": true,
+                    "hostIpAddresses": true,
+                }),
+                props,
+                host_protections,
+            )
+            .await,
+        ));
+        groups.push(ProtectedAddressGroup::of(
+            ProtectedAddressSource::KubernetesNode,
+            list_records(
+                service,
+                "KubernetesResource",
+                serde_json::json!({ "projectId": project, "kind": "Node", "status": not_null() }),
+                &serde_json::json!({ "_id": true, "name": true, "kind": true, "status": true }),
+                props,
+                kubernetes_node_protections,
+            )
+            .await,
+        ));
+        groups.push(ProtectedAddressGroup::of(
+            ProtectedAddressSource::CloudResource,
+            list_records(
+                service,
+                "CloudResource",
+                serde_json::json!({
+                    "projectId": project,
+                    "isArchived": false,
+                    "cloudEndpoints": not_null(),
+                }),
+                &serde_json::json!({
+                    "_id": true,
+                    "name": true,
+                    "cloudProvider": true,
+                    "cloudResourceType": true,
+                    "cloudEndpoints": true,
+                    "cloudProperties": true,
+                    "cloudConnection": { "name": true },
+                }),
+                props,
+                cloud_resource_protections,
+            )
+            .await,
+        ));
+        groups.push(ProtectedAddressGroup::of(
+            ProtectedAddressSource::NetworkDevice,
+            list_records(
+                service,
+                "NetworkDevice",
+                serde_json::json!({
+                    "projectId": project,
+                    "isArchived": false,
+                    "hostname": not_null(),
+                }),
+                &serde_json::json!({
+                    "_id": true,
+                    "name": true,
+                    "hostname": true,
+                    "otherAddresses": true,
+                }),
+                props,
+                network_device_protections,
+            )
+            .await,
+        ));
+        groups.push(ProtectedAddressGroup::of(
+            ProtectedAddressSource::NetworkEndpoint,
+            list_records(
+                service,
+                "NetworkEndpoint",
+                serde_json::json!({ "projectId": project, "ipAddress": not_null() }),
+                &serde_json::json!({ "_id": true, "ipAddress": true, "hostname": true }),
+                props,
+                network_endpoint_protections,
+            )
+            .await,
+        ));
+        groups.push(ProtectedAddressGroup::of(
+            ProtectedAddressSource::Edge,
+            self.read_edges(project_id)
+                .await
+                .map_err(|error| error.to_string()),
+        ));
+        let (name, location) = google_load_balancer_name(service, &project, props).await;
+        groups.push(ProtectedAddressGroup::of(
+            ProtectedAddressSource::GoogleFrontEnd,
+            Ok(whole(protections_of(
+                GOOGLE_LOAD_BALANCER_SOURCE_RANGES,
+                ProtectedAddressSource::GoogleFrontEnd,
+                &name,
+                None,
+                None,
+                Some(&location),
+            ))),
+        ));
+        groups.push(ProtectedAddressGroup::of(
+            ProtectedAddressSource::TrustedProxy,
+            self.read_trusted_proxies(project_id)
+                .await
+                .map_err(|error| error.to_string()),
+        ));
+        groups
+    }
+}
+
+/// A source of record's rows as the reader reads them, each turned into its protections by
+/// `protections`.
+async fn list_records(
+    service: &PgService,
+    table: &str,
+    query: Value,
+    select: &Value,
+    props: &InteractionProps,
+    protections: fn(&ou_db_pg::PgRow) -> Vec<AddressProtection>,
+) -> Result<SourceReading, String> {
+    let rows = find_as_reader(service, table, query, select, listed_read_limit(), props).await?;
+    let (rows, is_complete) = keep_listed(rows);
+    Ok(SourceReading {
+        protections: rows.iter().flat_map(protections).collect(),
+        is_complete,
+    })
+}
+
+/// The project's own probes as the reader reads them, by the address each checks in from and
+/// the addresses on its own network interfaces, each probe once (`readProjectProbes`).
+async fn list_project_probes(
+    service: &PgService,
+    project: &Value,
+    props: &InteractionProps,
+) -> Result<SourceReading, String> {
+    let select = serde_json::json!({
+        "_id": true,
+        "name": true,
+        "egressIpAddress": true,
+        "interfaceIpAddresses": true,
+    });
+    let by_check_in = find_as_reader(
+        service,
+        "Probe",
+        serde_json::json!({ "projectId": project, "egressIpAddress": not_null() }),
+        &select,
+        listed_read_limit(),
+        props,
+    )
+    .await?;
+    let by_interface = find_as_reader(
+        service,
+        "Probe",
+        serde_json::json!({ "projectId": project, "interfaceIpAddresses": not_null() }),
+        &select,
+        listed_read_limit(),
+        props,
+    )
+    .await?;
+    let limit = PROTECTED_ADDRESSES_LISTED_PER_SOURCE;
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut probes: Vec<Vec<AddressProtection>> = Vec::new();
+    for row in by_check_in.iter().chain(by_interface.iter()) {
+        let Some(record_id) = row.record_id() else {
+            continue;
+        };
+        if !seen.insert(record_id) {
+            continue;
+        }
+        let protections = probe_protections(row, ProtectedAddressSource::Probe);
+        if !protections.is_empty() {
+            probes.push(protections);
+        }
+    }
+    let is_complete =
+        by_check_in.len() <= limit && by_interface.len() <= limit && probes.len() <= limit;
+    Ok(SourceReading {
+        protections: probes.into_iter().take(limit).flatten().collect(),
+        is_complete,
+    })
+}
+
+/// One of the project's Google Cloud load balancers that Google's front ends or health checks
+/// reach, as the reader reads them: its forwarding rule's name and the cloud account it is in,
+/// empty for a project with none the reader can read (`readGoogleLoadBalancerName`). A rule
+/// with no load balancing scheme is a Private Service Connect endpoint, which no health check
+/// reaches.
+async fn google_load_balancer_name(
+    service: &PgService,
+    project: &Value,
+    props: &InteractionProps,
+) -> (String, String) {
+    let rules = find_as_reader(
+        service,
+        "CloudResource",
+        serde_json::json!({
+            "projectId": project,
+            "isArchived": false,
+            "cloudResourceType": GCP_FORWARDING_RULE_TYPE,
+        }),
+        &serde_json::json!({
+            "_id": true,
+            "name": true,
+            "cloudProperties": true,
+            "cloudConnection": { "name": true },
+        }),
+        GOOGLE_LOAD_BALANCERS_NAMED,
+        props,
+    )
+    .await;
+    let rules = match rules {
+        Ok(rules) => rules,
+        Err(error) => {
+            tracing::debug!(error = %error, "SecurityProtectedAddresses: could not name a Google Cloud load balancer of the project for this reader");
+            return (String::new(), String::new());
+        }
+    };
+    for rule in &rules {
+        let scheme = rule
+            .json("cloudProperties")
+            .get("loadBalancingScheme")
+            .map(|scheme| match scheme {
+                Value::String(text) => text.trim().to_string(),
+                Value::Null => String::new(),
+                other => other.to_string(),
+            })
+            .unwrap_or_default();
+        let name = rule.text("name").trim().to_string();
+        if !name.is_empty() && !scheme.is_empty() {
+            return (name, rule.connection_name());
+        }
+    }
+    (String::new(), String::new())
 }
 
 #[cfg(test)]

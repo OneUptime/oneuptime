@@ -2088,6 +2088,11 @@ pub fn build_pipelines_router(state: Arc<AiState>) -> Router {
             "/ai-chat/rename-conversation",
             post(ask_ai::routes::rename_conversation),
         )
+        // Ask AI's setup actions, one call each, outside the chat (the MCP server's setup tools)
+        .route(
+            crate::setup_actions::runner::SETUP_ACTION_RUN_ROUTE,
+            post(ask_ai::routes::run_setup_action),
+        )
         // SRE Investigations
         // The investigation card of an incident or alert and its buttons (#14462).
         .route(
@@ -2385,6 +2390,11 @@ pub fn build_app_pipelines_router(state: Arc<AiState>) -> Router {
         .route(
             "/ai-chat/rename-conversation",
             post(ask_ai::routes::rename_conversation),
+        )
+        // Ask AI's setup actions, one call each, outside the chat (the MCP server's setup tools)
+        .route(
+            crate::setup_actions::runner::SETUP_ACTION_RUN_ROUTE,
+            post(ask_ai::routes::run_setup_action),
         )
         // SRE Investigations
         // The investigation card of an incident or alert and its buttons (#14462).
@@ -3339,6 +3349,10 @@ async fn count_round_request(
     let ttl = std::time::Duration::from_secs(ROUND_RATE_LIMIT_WINDOW_SECONDS * 2);
     match counters.increment_with_expiry(&key, ttl).await {
         Ok(count) if count > bucket.per_user_limit() => {
+            ou_security::count_rate_limit_refusal(
+                bucket.name(),
+                ou_security::RateLimitGranularity::Fixed,
+            );
             if count == bucket.per_user_limit() + 1 {
                 tracing::warn!(
                     "AutoRemediationRoundRateLimit: refused {} requests from user {user} for the rest of this window",
@@ -3352,6 +3366,7 @@ async fn count_round_request(
         }
         Ok(_) => Ok(()),
         Err(error) => {
+            ou_security::count_rate_limit_unavailable();
             tracing::warn!(
                 %error,
                 "AutoRemediationRoundRateLimit: rate limit counter unavailable, allowing {} requests unthrottled",
@@ -3798,22 +3813,105 @@ async fn auto_remediation_round_try_again(
             .alert_id
             .as_deref()
             .and_then(|s| Uuid::parse_str(s).ok());
-        sqlx::query(
+        // The run of the same kind as the last one (`tryAgain`): a round that picks a runbook
+        // picks again, one that composes commands or changes composes again. The new run names
+        // the fix, so it works that fix, with the provider the last one used.
+        let last_run: Option<(Option<String>, Option<Uuid>)> = match existing
+            .ai_run_id
+            .as_deref()
+            .and_then(|id| Uuid::parse_str(id).ok())
+        {
+            Some(last) => sqlx::query_as(
+                r#"SELECT "runType", "llmProviderId" FROM "AIRun" WHERE "_id" = $1 AND "projectId" = $2"#,
+            )
+            .bind(last)
+            .bind(pid)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| AiError::Internal(format!("failed to read the fix's last run: {e}")))?,
+            None => None,
+        };
+        let run_type = match &last_run {
+            Some((run_type, _)) if run_type.as_deref() == Some("RemediationPlan") => {
+                "RemediationPlan"
+            }
+            None if !matches!(
+                existing.suggestion_type.as_str(),
+                "CommandPlan" | "McpToolCalls"
+            ) =>
+            {
+                "RemediationPlan"
+            }
+            _ => "RemediationExecution",
+        };
+        // The fix names its new run before the run exists, as it was read - one conditional
+        // write, so of two presses at once one starts it, and a fix that moved on meanwhile is
+        // left alone. What the last run left on it goes: nothing it recorded ran.
+        let last_run_id = existing
+            .ai_run_id
+            .as_deref()
+            .and_then(|id| Uuid::parse_str(id).ok());
+        let admitted = sqlx::query(
+            r#"UPDATE "AutoRemediationSuggestion"
+               SET "status" = 'Planning', "aiRunId" = $1, "commandPlan" = NULL,
+                   "mcpToolCallPlan" = NULL, "rationaleMarkdown" = NULL,
+                   "updatedAt" = $2, "version" = "version" + 1
+               WHERE "_id" = $3 AND "deletedAt" IS NULL AND "status" = $4
+                 AND "aiRunId" IS NOT DISTINCT FROM $5"#,
+        )
+        .bind(new_run_id)
+        .bind(now)
+        .bind(sid)
+        .bind(&existing.status)
+        .bind(last_run_id)
+        .execute(pool)
+        .await
+        .map_err(|e| AiError::Internal(format!("failed to start the fix again: {e}")))?;
+        if admitted.rows_affected() == 0 {
+            return Err(AiError::BadData(
+                "This fix was already tried again, or it moved on.".to_string(),
+            ));
+        }
+        let created = sqlx::query(
             r#"INSERT INTO "AIRun" (
                    "_id", "createdAt", "updatedAt", "version", "projectId",
                    "runType", "status", "attemptCount", "handedBackCount",
-                   "triggeredByIncidentId", "triggeredByAlertId"
+                   "codeFixRecommendation", "triggeredByIncidentId", "triggeredByAlertId",
+                   "triggeredByAutoRemediationSuggestionId", "llmProviderId"
                )
-               VALUES ($1, $2, $2, 1, $3, 'RemediationPlan', 'Queued', 0, 0, $4, $5)"#,
+               VALUES ($1, $2, $2, 1, $3, $6, 'Queued', 0, 0, 'NotRecommended', $4, $5, $7, $8)"#,
         )
         .bind(new_run_id)
         .bind(now)
         .bind(pid)
         .bind(inc_uuid)
         .bind(al_uuid)
+        .bind(run_type)
+        .bind(sid)
+        .bind(last_run.and_then(|(_, provider)| provider))
         .execute(pool)
-        .await
-        .map_err(|e| AiError::Internal(format!("failed to create retry AIRun: {e}")))?;
+        .await;
+        if let Err(e) = created {
+            // Named but never created: the fix is put back as it was.
+            let _ = sqlx::query(
+                r#"UPDATE "AutoRemediationSuggestion"
+                   SET "status" = $2, "aiRunId" = $3, "commandPlan" = $4, "mcpToolCallPlan" = $5,
+                       "rationaleMarkdown" = $6, "updatedAt" = now(), "version" = "version" + 1
+                   WHERE "_id" = $1 AND "status" = 'Planning' AND "aiRunId" = $7"#,
+            )
+            .bind(sid)
+            .bind(&existing.status)
+            .bind(last_run_id)
+            .bind(existing.command_plan.as_ref())
+            .bind(existing.mcp_tool_call_plan.as_ref())
+            .bind(existing.rationale_markdown.as_deref())
+            .bind(new_run_id)
+            .execute(pool)
+            .await;
+            return Err(AiError::Internal(format!(
+                "failed to create retry AIRun: {e}"
+            )));
+        }
 
         let _ = crate::remediation::enqueue_ou_job(
             pool,
@@ -3824,20 +3922,9 @@ async fn auto_remediation_round_try_again(
                 "runId": new_run_id.to_string(),
                 "aiRunId": new_run_id.to_string(),
                 "projectId": pid.to_string(),
-                "runType": "RemediationPlan",
+                "runType": run_type,
             }),
         )
-        .await;
-
-        let _ = sqlx::query(
-            r#"UPDATE "AutoRemediationSuggestion"
-               SET "status" = 'Planning', "aiRunId" = $1, "updatedAt" = $2, "version" = "version" + 1
-               WHERE "_id" = $3 AND "deletedAt" IS NULL"#,
-        )
-        .bind(new_run_id)
-        .bind(now)
-        .bind(sid)
-        .execute(pool)
         .await;
     }
 
