@@ -12,9 +12,9 @@ use chrono::{Duration, Utc};
 use ou_ai::code_fix::telemetry_scope::{RepositoryServices, ScopedService};
 use ou_ai::code_task::readiness::ResolvableRepository;
 use ou_ai::production_review::report::ProductionReviewDataChange;
-use ou_ai::production_review::sensitive_report::ProductionReviewSensitiveDataJson;
 use ou_ai::production_review::runner::{RepositoryPrivacy, SensitiveDataInput};
 use ou_ai::production_review::scope::{ProductionReviewScope, RumApplicationFacts, ScopeReads};
+use ou_ai::production_review::sensitive_report::ProductionReviewSensitiveDataJson;
 use ou_code_host::hosts::types::CodeHostChangedFile;
 use ou_db_pg::DbError;
 use ou_domain_platform::data_observability::collection::DatabaseHostGuard;
@@ -383,7 +383,11 @@ async fn a_dropped_column_names_who_reads_the_table_what_is_built_from_it_and_it
     assert_eq!(impacts.len(), 1, "{impacts:?}");
     let impact = &impacts[0];
     assert_eq!(
-        (impact.table.as_str(), impact.change, impact.column.as_deref()),
+        (
+            impact.table.as_str(),
+            impact.change,
+            impact.column.as_deref()
+        ),
         (
             "public.orders",
             ProductionReviewDataChange::DropColumn,
