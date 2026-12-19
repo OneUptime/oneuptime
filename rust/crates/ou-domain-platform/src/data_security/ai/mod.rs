@@ -9,22 +9,28 @@
 //! of it ([`owner_notice`], [`reader`]).
 //!
 //! OneUptime AI proposes owners for a store that has none, and the owner rules several stores'
-//! owners share ([`owners`]), each change recorded as a proposal a person approves
-//! ([`proposals`]).
+//! owners share ([`owners`]), each change recorded as a proposal ([`proposals`]) a person
+//! approves, dismisses or undoes ([`proposal_actions`], [`proposal_routes`], [`approval_steps`]).
 //!
 //! OneUptime AI names each group of issues one mistake made, from its facts only
 //! ([`group_naming`], [`group_names`]).
 //!
+//! A compliance draft - an exposure's write-up among them - is written from facts made once and
+//! kept with it ([`compliance_fact_list`], [`exposure_facts`]).
+//!
 //! [`executor`] runs the jobs; [`jobs`] queues the owners' work.
 
 pub mod analysis;
+pub mod approval_steps;
 pub mod call;
 pub mod check_texts;
+pub mod compliance_fact_list;
 pub mod data;
 pub mod decision;
 pub mod dossier;
 pub mod engine;
 pub mod executor;
+pub mod exposure_facts;
 pub mod facts;
 pub mod group_names;
 pub mod group_naming;
@@ -35,6 +41,8 @@ pub mod owner_notice;
 pub mod owners;
 pub mod plan;
 pub mod prompt;
+pub mod proposal_actions;
+pub mod proposal_routes;
 pub mod proposals;
 pub mod reader;
 pub mod rule_match;

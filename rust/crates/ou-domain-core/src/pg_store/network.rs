@@ -45,6 +45,7 @@ use crate::cloud_parity::{
     CloudResourceMetricsContext, CloudResourceSibling, StreamKeyRotationOutcome,
     AZURE_ONLY_STREAMING_MESSAGE,
 };
+use crate::cloud_reads::collection::{CollectionConnection, CollectionTarget};
 use crate::shown_image_access::{enrich_props_for_project, extract_row_uuid, is_access_refusal};
 use crate::state::{
     CloudConnectionRecord, HostLogSessionRecord, HostRecord, NetworkDeviceRecord,
@@ -1809,6 +1810,57 @@ impl NetworkInventoryStore for PgCoreStore {
             .await
             .map_err(failed)?;
         tx.commit().await.map_err(failed)
+    }
+
+    async fn get_cloud_resource_collection_target(
+        &self,
+        project_id: &str,
+        resource_id: &str,
+    ) -> Result<Option<CollectionTarget>, DomainError> {
+        let (Some(pid), Some(rid)) = (id_of(project_id), id_of(resource_id)) else {
+            return Ok(None);
+        };
+        // The connection of the resource's own project, not deleted (`loadTarget`).
+        let row = sqlx::query(
+            r#"SELECT r."createdAt", r."providerResourceId", r."telemetryAttributes",
+                      COALESCE(r."cloudProvider", '')::text AS "cloudProvider",
+                      c."_id" AS "connectionId",
+                      COALESCE(c."provider", '')::text AS "connectionProvider",
+                      COALESCE(c."isEnabled", FALSE) AS "isEnabled",
+                      c."lastPullResult", c."lastSuccessfulPullAt", c."lastError", c."pullState"
+               FROM "CloudResource" r
+               LEFT JOIN "CloudConnection" c
+                 ON c."_id" = r."cloudConnectionId" AND c."projectId" = r."projectId"
+                AND c."deletedAt" IS NULL
+               WHERE r."_id" = $1 AND r."projectId" = $2 AND r."deletedAt" IS NULL"#,
+        )
+        .bind(rid)
+        .bind(pid)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(failed)?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let connection_id: Option<Uuid> = row.try_get("connectionId").map_err(failed)?;
+        let connection = match connection_id {
+            Some(_) => Some(CollectionConnection {
+                provider: row.try_get("connectionProvider").map_err(failed)?,
+                is_enabled: row.try_get("isEnabled").map_err(failed)?,
+                last_pull_result: row.try_get("lastPullResult").map_err(failed)?,
+                last_successful_pull_at: row.try_get("lastSuccessfulPullAt").map_err(failed)?,
+                last_error: row.try_get("lastError").map_err(failed)?,
+                pull_state: row.try_get("pullState").map_err(failed)?,
+            }),
+            None => None,
+        };
+        Ok(Some(CollectionTarget {
+            provider: row.try_get("cloudProvider").map_err(failed)?,
+            created_at: row.try_get("createdAt").map_err(failed)?,
+            provider_resource_id: row.try_get("providerResourceId").map_err(failed)?,
+            telemetry_attributes: row.try_get("telemetryAttributes").map_err(failed)?,
+            connection,
+        }))
     }
 
     async fn get_cloud_resource_metrics_context_as_caller(
