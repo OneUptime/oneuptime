@@ -16,7 +16,7 @@
 use std::collections::{HashMap, HashSet};
 
 use ou_code_host::task_type::CodeFixTaskType;
-use ou_db_pg::{DbError, InteractionProps};
+use ou_db_pg::{DbError, InteractionProps, PgService};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -630,6 +630,78 @@ pub async fn create_from_trace(
         },
     )
     .await
+}
+
+/// `createPerformanceFixTaskFromFindings`: queues the performance fix of a trace from findings
+/// read before (a latency regression's, kept with the AI insight that is `insight_id`), as
+/// OneUptime's own: no person asked, so it is queued without a repository decided for anyone,
+/// and starts in the one its trace's code resolves to. Stamped with the insight it came from.
+/// Refused, naming the gate: AI off, no finding worth fixing, no connected repository, a fix of
+/// the trace on its way, or one that did its work.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn create_from_findings(
+    db: &PgService,
+    pool: &PgPool,
+    project_id: Uuid,
+    trace_id: &str,
+    service_name: Option<&str>,
+    findings: &[PerformanceFinding],
+    code_locations: Vec<Value>,
+    insight_id: Uuid,
+) -> Result<Uuid, DbError> {
+    if trace_id.is_empty() {
+        return Err(bad(
+            "A traceId is required to create a performance fix task.",
+        ));
+    }
+    if !is_ai_enabled(pool, project_id).await? {
+        return Err(bad(AI_DISABLED_MESSAGE));
+    }
+    let findings = findings_worth_fixing(findings);
+    if findings.is_empty() {
+        return Err(bad(TRACE_NOT_WORTH_FIXING_MESSAGE));
+    }
+    if !has_connected_repository(db, pool, project_id, None).await? {
+        return Err(bad(NO_CONNECTED_REPOSITORY_FOR_PERFORMANCE_FIX_MESSAGE));
+    }
+    let mut connection = pool.acquire().await.map_err(failed)?;
+    if find_turn_on_its_way(&mut connection, project_id, &Problem::of_trace(trace_id))
+        .await
+        .map_err(failed)?
+        .is_some()
+    {
+        return Err(bad(ALREADY_ON_ITS_WAY_MESSAGE));
+    }
+    drop(connection);
+    if finished_run(pool, project_id, trace_id)
+        .await
+        .map_err(failed)?
+        .is_some()
+    {
+        return Err(bad(PERFORMANCE_FIX_ALREADY_DONE_MESSAGE));
+    }
+    let run_id = enqueue(
+        db,
+        pool,
+        SubjectRun {
+            project_id,
+            task_type: Some(CodeFixTaskType::FixPerformance),
+            task_context: task_context(trace_id, service_name, &findings, code_locations),
+            ..SubjectRun::default()
+        },
+    )
+    .await?;
+    // Provenance: the run names the insight that opened it.
+    sqlx::query(
+        r#"UPDATE "AIRun" SET "triggeredByAiInsightId" = $2 WHERE "_id" = $1 AND "projectId" = $3"#,
+    )
+    .bind(run_id)
+    .bind(insight_id)
+    .bind(project_id)
+    .execute(pool)
+    .await
+    .map_err(failed)?;
+    Ok(run_id)
 }
 
 /// The implicated spans of the findings, each once (`spanSummaries`).

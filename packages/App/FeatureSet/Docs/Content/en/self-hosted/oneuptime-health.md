@@ -752,6 +752,27 @@ kubectl logs deploy/my-oneuptime-app --tail=200
 For every project: raise `valkey.master.resources.limits.memory`, then find why the queue holds so much: workers that are behind, or ClickHouse refusing what they store. For one project: set its budgets on its **Ingestion Budgets** page, or raise `telemetry.projectQueueLimit`. Then run `helm upgrade`.
 :::
 
+### Telemetry buffer nearly full
+
+Each OneUptime process that takes telemetry keeps it in a buffer on its own disk until ClickHouse stores it. When ClickHouse stores telemetry more slowly than it arrives, the buffer fills: from 85% full the process refuses every project's telemetry until the buffer is under 68% again, and from half full it refuses the telemetry of a project that holds half the buffer or more. Senders are told to retry later. Monitors keep checking either way.
+
+:::tabs
+@tab Docker Compose
+```bash
+npm run logs -- app | grep -i "wal drain"
+echo "SELECT name, value, last_error_time, last_error_message FROM system.errors WHERE last_error_time > now() - INTERVAL 1 HOUR ORDER BY value DESC LIMIT 10;" | sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
+```
+
+Fix what slows ClickHouse down first: [ClickHouse insert backpressure](#clickhouse-insert-backpressure) and [ClickHouse disk](#clickhouse-disk) say how. For a project that holds most of the buffer, set its budgets on its **Ingestion Budgets** page. To let the buffer hold more while ClickHouse catches up, raise `TELEMETRY_FANIN_MAX_PENDING_BYTES` in `config.env`: the buffer may grow to four times it on disk. Then run `npm start`.
+@tab Kubernetes
+```bash
+kubectl logs deploy/my-oneuptime-app --tail=500 | grep -i "wal drain"
+echo "SELECT name, value, last_error_time, last_error_message FROM system.errors WHERE last_error_time > now() - INTERVAL 1 HOUR ORDER BY value DESC LIMIT 10;" | kubectl exec -i my-oneuptime-clickhouse-shard0-0 -c clickhouse -- sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
+```
+
+Fix what slows ClickHouse down first: [ClickHouse insert backpressure](#clickhouse-insert-backpressure) and [ClickHouse disk](#clickhouse-disk) say how. For a project that holds most of the buffer, set its budgets on its **Ingestion Budgets** page. Each app pod has a buffer of its own: to let it hold more while ClickHouse catches up, raise `app.telemetryFanInMaxPendingBytes`, and the buffer may grow to four times it on the pod's disk. Then run `helm upgrade`.
+:::
+
 ### Clocks disagree
 
 The clock of OneUptime's app and the clock of a datastore differ. OneUptime compares the times both write, so monitors and probes can look late or offline, and charts can miss data. Turn on time sync, with chrony or systemd-timesyncd, wherever a clock is off.

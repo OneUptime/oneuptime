@@ -287,7 +287,7 @@ OneUptime 的映像不是經過 FIPS 140 驗證的建置。它的服務在 Node.
 當 OneUptime 的 nginx 入口終止 TLS 時（用於自訂網域狀態頁，或透過 `PROVISION_SSL=true` / `SSL_CERTIFICATE_FILE` 為你的安裝位址提供 HTTPS），預設會使用 `TLSv1.2 TLSv1.3`，並將後量子混合 ML-KEM 金鑰交換群組置於傳統 ECDHE 回退之前：
 
 - **預設混合群組：** `X25519MLKEM768`、`SecP256r1MLKEM768` 與 `SecP384r1MLKEM1024`（NIST FIPS 203 ML-KEM 結合傳統 X25519 / NIST P-256 / P-384），對未宣告混合群組的用戶端自動回退至 `X25519`、`prime256v1`、`secp384r1` 與 `secp521r1`。
-- **嚴格 TLS 1.3 或自訂群組：** 設定 `NGINX_SSL_PROTOCOLS="TLSv1.3"`（Helm 中為 `nginx.sslProtocols: "TLSv1.3"`）即可停用 TLS 1.2，或覆寫 `NGINX_SSL_ECDH_CURVE`（Helm 中為 `nginx.sslEcdhCurve`）以自訂 OpenSSL 群組清單。絕不接受已棄用的通訊協定（`TLSv1`、`TLSv1.1`、`SSLv3`）。
+- **嚴格 TLS 1.3 或自訂群組：** 設定 `NGINX_SSL_PROTOCOLS="TLSv1.3"`（Helm 中為 `nginx.sslProtocols: "TLSv1.3"`）即可停用 TLS 1.2，或覆寫 `NGINX_SSL_ECDH_CURVE`（Helm 中為 `nginx.sslEcdhCurve`）以自訂 OpenSSL 群組清單。絕不接受已棄用的通訊協定（`TLSv1`、`TLSv1.1`、`SSLv3`）。 The ingress offers only the groups the OpenSSL its nginx links knows, in your order, and its log names any it left out, such as the ML-KEM groups before OpenSSL 3.5, or a typo: with none it knows, it offers `auto`, OpenSSL's own choice.
 - **可觀測性與驗證：** 入口存取記錄中的每筆 HTTPS 記錄都會寫入 `tls_proto`、`tls_cipher` 與 `tls_group`（`$ssl_curve`），方便稽核採用混合 ML-KEM 與傳統 ECDHE 的流量比例。你也可以使用 OpenSSL 3.5+ 測試即時端點：
 
 ```bash

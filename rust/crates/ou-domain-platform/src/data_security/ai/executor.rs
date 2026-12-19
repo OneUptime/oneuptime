@@ -7,6 +7,9 @@
 //!   named by OneUptime AI (`DataSecurity:GroupIssues`). It is registered here over
 //!   [`crate::data_security::executor`]'s, which groups but names nothing: a server's registry
 //!   holds this one, with the project's AI.
+//! - The exposure a Critical issue opened a security case for, assessed on its own and written up
+//!   by OneUptime AI as the project's Data Security AI rules allow (`DataSecurity:AssessExposure`,
+//!   [`crate::data_security::exposure::run`]). The store's own access logs are not read yet.
 //! - Every day, OneUptime AI's owners for the stores that have none, in each project with
 //!   automatic Data Security AI on (`DataSecurity:ProposeStoreOwners` queues
 //!   `DataSecurity:ProposeProjectStoreOwners` per project); a few minutes after a store's owners
@@ -22,12 +25,15 @@ use super::jobs::{
 };
 use super::owners::rules::propose_owner_rules;
 use super::owners::run::run as propose_store_owners;
+use crate::data_security::exposure::assessment::{Desk, DraftOutcome};
+use crate::data_security::exposure::run::{run as assess_exposure, RunOutcome};
 use crate::data_security::grouper::Grouper;
-use crate::data_security::jobs::{AI_EVALUATE_ISSUE_JOB, GROUP_ISSUES_JOB};
+use crate::data_security::jobs::{AI_EVALUATE_ISSUE_JOB, ASSESS_EXPOSURE_JOB, GROUP_ISSUES_JOB};
 use async_trait::async_trait;
 use chrono::Utc;
 use ou_ai::ProjectLlm;
 use ou_db_pg::server_products::{ProductKey, ServerProductsSource};
+use ou_model_hooks::DashboardUrl;
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::executors::support::ExecutorDeps;
@@ -36,8 +42,9 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 /// The jobs [`DataSecurityAiExecutor`] runs.
-pub const JOBS: [&str; 5] = [
+pub const JOBS: [&str; 6] = [
     AI_EVALUATE_ISSUE_JOB,
+    ASSESS_EXPOSURE_JOB,
     GROUP_ISSUES_JOB,
     PROPOSE_OWNER_RULES_JOB,
     PROPOSE_STORE_OWNERS_JOB,
@@ -96,6 +103,29 @@ fn count(records: usize) -> u64 {
     u64::try_from(records).unwrap_or(u64::MAX)
 }
 
+/// What a run of `DataSecurity:AssessExposure` did, in the job's words.
+fn assessed_summary(security_case_id: Uuid, outcome: &RunOutcome) -> String {
+    match (outcome.started, outcome.skipped) {
+        (true, _) => {
+            let write_up = match (&outcome.ai_skipped, &outcome.drafted) {
+                (Some(why), _) => format!("OneUptime AI did not write it up ({})", why.as_str()),
+                (None, Some(DraftOutcome::Drafted(parts))) => {
+                    format!("OneUptime AI wrote up {} parts", parts.len())
+                }
+                (None, Some(DraftOutcome::Skipped(why))) => {
+                    format!("OneUptime AI wrote none of it ({})", why.as_str())
+                }
+                (None, None) => "OneUptime AI did not write it up".to_string(),
+            };
+            format!("Security case {security_case_id}: its exposure assessment started; {write_up}")
+        }
+        (false, Some(why)) => format!("Security case {security_case_id}: {}", why.as_str()),
+        (false, None) => {
+            format!("Security case {security_case_id}: its exposure could not be assessed")
+        }
+    }
+}
+
 fn done(records: u64, summary: String) -> JobExecutionResult {
     JobExecutionResult {
         records_processed: records,
@@ -150,6 +180,30 @@ impl DomainJobExecutor for DataSecurityAiExecutor {
                         done(u64::from(evaluation.did_act), summary)
                     }
                 })
+            }
+            ASSESS_EXPOSURE_JOB => {
+                let (Some(project_id), Some(security_case_id), Some(issue_id)) = (
+                    id_in(&ctx.payload, "projectId"),
+                    id_in(&ctx.payload, "securityCaseId"),
+                    id_in(&ctx.payload, "dataSecurityIssueId"),
+                ) else {
+                    return Ok(done(0, "The job names no security case".into()));
+                };
+                let dashboard = DashboardUrl::from_env(&self.deps.env);
+                let desk = Desk {
+                    service: self.deps.service.as_ref(),
+                    pool: &self.deps.pool,
+                    clickhouse: self.deps.clickhouse.as_ref(),
+                    dashboard: &dashboard,
+                    project_id,
+                    now: Utc::now(),
+                };
+                let outcome =
+                    assess_exposure(&desk, self.llm.as_ref(), security_case_id, issue_id).await;
+                Ok(done(
+                    u64::from(outcome.started),
+                    assessed_summary(security_case_id, &outcome),
+                ))
             }
             GROUP_ISSUES_JOB => {
                 let Some(project_id) = id_in(&ctx.payload, "projectId") else {
@@ -245,5 +299,62 @@ impl DomainJobExecutor for DataSecurityAiExecutor {
                 "{other} is no job of Data Security's OneUptime AI"
             ))),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data_security::exposure::assessment::DraftSkip;
+    use crate::data_security::exposure::run::{RunAiSkip, RunSkip};
+    use crate::data_security::exposure::stored::DraftPart;
+
+    #[test]
+    fn the_job_says_what_its_run_did() {
+        let case = Uuid::nil();
+        let started = |ai_skipped, drafted| RunOutcome {
+            started: true,
+            skipped: None,
+            ai_skipped,
+            drafted,
+        };
+        assert_eq!(
+            assessed_summary(case, &started(Some(RunAiSkip::AiOff), None)),
+            format!("Security case {case}: its exposure assessment started; OneUptime AI did not write it up (ai-off)")
+        );
+        assert_eq!(
+            assessed_summary(
+                case,
+                &started(
+                    None,
+                    Some(DraftOutcome::Drafted(vec![
+                        DraftPart::Explanation,
+                        DraftPart::RegulatorNotice
+                    ]))
+                )
+            ),
+            format!("Security case {case}: its exposure assessment started; OneUptime AI wrote up 2 parts")
+        );
+        assert_eq!(
+            assessed_summary(
+                case,
+                &started(None, Some(DraftOutcome::Skipped(DraftSkip::NoLlmProvider)))
+            ),
+            format!("Security case {case}: its exposure assessment started; OneUptime AI wrote none of it (no-llm-provider)")
+        );
+        assert_eq!(
+            assessed_summary(
+                case,
+                &RunOutcome {
+                    skipped: Some(RunSkip::AlreadyAssessed),
+                    ..RunOutcome::default()
+                }
+            ),
+            format!("Security case {case}: already-assessed")
+        );
+        assert_eq!(
+            assessed_summary(case, &RunOutcome::default()),
+            format!("Security case {case}: its exposure could not be assessed")
+        );
     }
 }

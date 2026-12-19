@@ -9,7 +9,10 @@
 //!   first;
 //! - an organization with more accounts than a connection reads is told so;
 //! - its inventory lists each account through its own role too, least recently listed first,
-//!   and says nothing of an account whose role is not there yet.
+//!   and says nothing of an account whose role is not there yet;
+//! - so does the read of what changed in the accounts (`readChanges`): each account through
+//!   its own role, the least recently read first, and one whose role is not there yet has its
+//!   turn taken.
 
 use async_trait::async_trait;
 use axum::body::Bytes;
@@ -287,7 +290,7 @@ async fn add_organization(
     now: DateTime<Utc>,
     state: Value,
 ) -> Result<Uuid, AnyError> {
-    let mut pull_state = json!({ "costsReadAt": iso(now - Duration::hours(1)), "costsVersion": 4,
+    let mut pull_state = json!({ "costsReadAt": iso(now - Duration::hours(1)), "savingsReadAt": iso(now - Duration::hours(1)), "costsVersion": 4,
                                  "inventoryListedAt": iso(now) });
     if let (Some(pull_state), Some(state)) = (pull_state.as_object_mut(), state.as_object()) {
         pull_state.extend(state.clone());
@@ -355,11 +358,18 @@ async fn an_organizations_accounts_are_each_read_through_their_own_role() -> Tes
 
     // Listed once from the management account - whose own read takes the session the
     // listing signed in with - then each active account through its own role, as listed
-    // (none was read before); the suspended one is not listed.
+    // (none was read before); the suspended one is not listed. The read of what changed
+    // takes the sessions kept and asks the role that is not there yet again, as Node's
+    // `getCredentials` did: only a session is kept, never a refusal.
     assert_eq!(*harness.fake.listings.lock(), 1);
     assert_eq!(
         *harness.fake.attempted.lock(),
-        vec![role_of(MANAGEMENT), role_of(MEMBER), role_of(NOT_YET)]
+        vec![
+            role_of(MANAGEMENT),
+            role_of(MEMBER),
+            role_of(NOT_YET),
+            role_of(NOT_YET)
+        ]
     );
     assert!(!harness
         .fake
@@ -480,11 +490,17 @@ async fn a_known_organization_is_read_least_recently_read_first_and_told_its_lim
     assert_eq!(last_error, None, "{summary}");
 
     // Not listed again within the day, and no sign-in to list them: the account never read
-    // first, then the one read longest ago.
+    // first, then the one read longest ago; then the read of what changed asks the role that
+    // is not there yet again.
     assert_eq!(*harness.fake.listings.lock(), 0);
     assert_eq!(
         *harness.fake.attempted.lock(),
-        vec![role_of(NOT_YET), role_of(MEMBER), role_of(MANAGEMENT)]
+        vec![
+            role_of(NOT_YET),
+            role_of(MEMBER),
+            role_of(MANAGEMENT),
+            role_of(NOT_YET)
+        ]
     );
     assert_eq!(
         state["organizationListedAt"],
@@ -504,6 +520,12 @@ async fn a_known_organization_is_read_least_recently_read_first_and_told_its_lim
     for account in [MANAGEMENT, MEMBER, NOT_YET] {
         assert_eq!(
             state["accountStates"][account]["metricsReadAt"],
+            json!(iso(now)),
+            "{state}"
+        );
+        // Each account's changes were read (or tried) too: the others go first next time.
+        assert_eq!(
+            state["accountStates"][account]["changesReadAt"],
             json!(iso(now)),
             "{state}"
         );
@@ -575,7 +597,7 @@ async fn an_organizations_accounts_are_each_inventoried_through_their_own_role()
         );
     }
     // The inventory asked the role that is not there yet again, as Node's did, and says
-    // nothing of it: the read already did.
+    // nothing of it: the read already did. So did the read of what changed.
     assert_eq!(
         harness
             .fake
@@ -584,7 +606,7 @@ async fn an_organizations_accounts_are_each_inventoried_through_their_own_role()
             .iter()
             .filter(|role| **role == role_of(NOT_YET))
             .count(),
-        2
+        3
     );
     let warnings = summary["warnings"].to_string();
     assert!(

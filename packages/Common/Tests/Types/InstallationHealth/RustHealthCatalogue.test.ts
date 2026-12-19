@@ -7,6 +7,8 @@ import InstallationHealthUtil, {
   INSTALLATION_HEALTH_BUNDLED_GLOBAL_RUNNER_FIX_ON,
   INSTALLATION_HEALTH_CHECK_ADMIN_PATHS,
   INSTALLATION_HEALTH_CHECK_TITLES,
+  INSTALLATION_HEALTH_CLICKHOUSE_AUTHENTICATION_FIX,
+  INSTALLATION_HEALTH_CLICKHOUSE_AUTHENTICATION_FIX_ON,
   INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX,
   INSTALLATION_HEALTH_CLICKHOUSE_QUEUED_FILES,
   INSTALLATION_HEALTH_CLICKHOUSE_READ_ONLY_SESSION_EXPIRED_WORDS,
@@ -54,6 +56,7 @@ import InstallationHealthUtil, {
   INSTALLATION_HEALTH_LIVE_UPDATES_CONNECTIONS,
   INSTALLATION_HEALTH_REALTIME_CONNECTION_ERRORS_WORDS,
   INSTALLATION_HEALTH_ADDRESS_MISMATCH_FIX,
+  INSTALLATION_HEALTH_SETUP_FIX,
   INSTALLATION_HEALTH_COMPOSE_PROBE_FIX,
   INSTALLATION_HEALTH_COMPOSE_PROBE_FIX_ON,
   INSTALLATION_HEALTH_PROBE_BEHIND_BY_WORDS,
@@ -225,6 +228,27 @@ import {
 } from "../../../Types/InstallationHealth/MigrationStepsHealth";
 import { PRESET_TITLES } from "../../../Types/Product/ServerProducts";
 import { ServerInstallKind } from "../../../Types/ServerSetup/ServerInstallKind";
+import {
+  SERVER_SETUP_ADMIN_PATHS,
+  SERVER_SETUP_BACKUP_SCRIPT_WORDS,
+  SERVER_SETUP_CHECKS,
+  SERVER_SETUP_STATUS_WORDS,
+  ServerSetupCheckDefinition,
+} from "../../../Types/ServerSetup/ServerSetupChecklist";
+import {
+  getBackupScheduleStopWords,
+  ServerSetupBackupScheduleStop,
+} from "../../../Types/ServerSetup/ServerSetupBackupSchedule";
+import { SERVER_SETUP_KUBERNETES_BACKUP_WORDS } from "../../../Types/ServerSetup/ServerSetupKubernetesBackups";
+import { SERVER_SETUP_RESTORE_CHECK_WORDS } from "../../../Types/ServerSetup/ServerSetupRestoreChecks";
+import { SERVER_SETUP_BROWSER_PUSH_WORDS } from "../../../Types/ServerSetup/ServerSetupBrowserPushWords";
+import { SERVER_SETUP_CREDENTIALS_WORDS } from "../../../Types/ServerSetup/ServerSetupCredentialsWords";
+import { SERVER_SETUP_UNDELIVERED_WORDS } from "../../../Types/ServerSetup/ServerSetupUndeliveredWords";
+import {
+  INSTALLATION_HEALTH_MASTER_ADMINS,
+  MASTER_ADMIN_TWO_FACTOR_REQUIRED_WORDS,
+} from "../../../Types/ServerSetup/MasterAdminTwoFactor";
+import { INSTALLATION_HEALTH_SETUP_REASON_WORDS } from "../../../Types/InstallationHealth/InstallationHealthSetupReason";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -514,7 +538,23 @@ const catalogue: () => Record<string, unknown> = (): Record<
     actionAuditWords: sortedObject(
       Object.entries(INSTALLATION_HEALTH_ACTION_AUDIT_WORDS),
     ),
-    adminPaths: sortedObject(Object.entries(INSTALLATION_HEALTH_ADMIN_PATHS)),
+    adminPaths: sortedObject([
+      ...Object.entries(INSTALLATION_HEALTH_ADMIN_PATHS),
+      // The page each step of the server setup checklist is finished on (server_setup.rs).
+      ...SERVER_SETUP_CHECKS.flatMap(
+        (check: ServerSetupCheckDefinition): Array<[string, string]> => {
+          return check.adminPath
+            ? [[`setup.${check.id}`, check.adminPath]]
+            : [];
+        },
+      ),
+      // The pages the steps said in words of their own open (server_setup.rs).
+      ...Object.entries(SERVER_SETUP_ADMIN_PATHS).map(
+        ([name, path]: [string, string]): [string, string] => {
+          return [`serverSetup.${name}`, path];
+        },
+      ),
+    ]),
     // The page the finding of a check that could not run links to, by check.
     checkAdminPaths: sortedObject(
       Object.entries(INSTALLATION_HEALTH_CHECK_ADMIN_PATHS),
@@ -527,6 +567,14 @@ const catalogue: () => Record<string, unknown> = (): Record<
       ...Object.values(WorkspaceApp).map(
         (app: WorkspaceApp): [string, string] => {
           return [`workspaceApp.${app}`, WORKSPACE_APP_GUIDES[app].fix];
+        },
+      ),
+      // The guide of each step of the server setup checklist that has one (server_setup.rs).
+      ...SERVER_SETUP_CHECKS.flatMap(
+        (check: ServerSetupCheckDefinition): Array<[string, string]> => {
+          return check.guidePath
+            ? [[`setup.${check.id}`, check.guidePath]]
+            : [];
         },
       ),
     ]),
@@ -711,11 +759,52 @@ const catalogue: () => Record<string, unknown> = (): Record<
           usageWithSlot: INSTALLATION_HEALTH_POSTGRES_DISK_WORDS.usageWithSlot,
           // A write PostgreSQL refused for its full disk, and PostgreSQL stopped after one (postgres_health.rs).
           refused: INSTALLATION_HEALTH_POSTGRES_DISK_WORDS.refused,
-          refusedWithSlot: INSTALLATION_HEALTH_POSTGRES_DISK_WORDS.refusedWithSlot,
+          refusedWithSlot:
+            INSTALLATION_HEALTH_POSTGRES_DISK_WORDS.refusedWithSlot,
           stopped: INSTALLATION_HEALTH_POSTGRES_DISK_WORDS.stopped,
           chartFix: INSTALLATION_HEALTH_POSTGRES_DISK_FIXES.chart,
           cnpgFix: INSTALLATION_HEALTH_POSTGRES_DISK_FIXES.cnpg,
         },
+        // The server setup checklist's steps (server_setup.rs): each one's title, and its words for each status.
+        setupTitle: Object.fromEntries(
+          SERVER_SETUP_CHECKS.map(
+            (check: ServerSetupCheckDefinition): [string, string] => {
+              return [check.id, check.title];
+            },
+          ),
+        ),
+        setupStatus: Object.fromEntries(
+          Object.entries(SERVER_SETUP_STATUS_WORDS).flatMap(
+            ([id, byStatus]: [string, Partial<Record<string, string>>]): Array<
+              [string, string]
+            > => {
+              return Object.entries(byStatus).flatMap(
+                ([status, words]: [string, string | undefined]): Array<
+                  [string, string]
+                > => {
+                  return words ? [[`${id}.${status}`, words]] : [];
+                },
+              );
+            },
+          ),
+        ),
+        // The status lines that say more than a status (getStatusWords).
+        setupBackupScript: SERVER_SETUP_BACKUP_SCRIPT_WORDS,
+        setupBackupScheduleStop: Object.fromEntries(
+          Object.values(ServerSetupBackupScheduleStop).map(
+            (stop: ServerSetupBackupScheduleStop): [string, string] => {
+              return [stop, getBackupScheduleStopWords(stop)];
+            },
+          ),
+        ),
+        setupKubernetesBackups: SERVER_SETUP_KUBERNETES_BACKUP_WORDS,
+        setupRestoreChecks: SERVER_SETUP_RESTORE_CHECK_WORDS,
+        setupBrowserPush: SERVER_SETUP_BROWSER_PUSH_WORDS,
+        setupCredentials: SERVER_SETUP_CREDENTIALS_WORDS,
+        setupUndelivered: SERVER_SETUP_UNDELIVERED_WORDS,
+        masterAdminTwoFactorRequired: MASTER_ADMIN_TWO_FACTOR_REQUIRED_WORDS,
+        // A failing step's words with why (InstallationHealthSetupReason).
+        setupReason: INSTALLATION_HEALTH_SETUP_REASON_WORDS,
       }).flatMap(
         ([group, cases]: [string, Record<string, string>]): Array<
           [string, string]
@@ -731,6 +820,8 @@ const catalogue: () => Record<string, unknown> = (): Record<
     sentences: sortedObject(
       Object.entries({
         selfHeartbeatRefused: INSTALLATION_HEALTH_SELF_HEARTBEAT_REFUSED_WORDS,
+        // What finishes a step of the server setup checklist (server_setup.rs).
+        setupFix: INSTALLATION_HEALTH_SETUP_FIX,
         // A datastore that took longer than its ping may.
         slowPing: INSTALLATION_HEALTH_SLOW_PING_WORDS.words,
         slowPingFix: INSTALLATION_HEALTH_SLOW_PING_WORDS.fix,
@@ -798,6 +889,14 @@ const catalogue: () => Record<string, unknown> = (): Record<
           byInstallKind: INSTALLATION_HEALTH_BUNDLED_GLOBAL_RUNNER_FIX_ON,
         }),
       ],
+      // What to set when ClickHouse refuses OneUptime's password (clickhouse_insert_refusals.rs).
+      [
+        "clickhouseAuthenticationFix",
+        installWords({
+          both: INSTALLATION_HEALTH_CLICKHOUSE_AUTHENTICATION_FIX,
+          byInstallKind: INSTALLATION_HEALTH_CLICKHOUSE_AUTHENTICATION_FIX_ON,
+        }),
+      ],
       [
         "postgresConnectionsBehindPgBouncer",
         installWords(INSTALLATION_HEALTH_POSTGRES_CONNECTIONS_PGBOUNCER_FIX),
@@ -807,7 +906,10 @@ const catalogue: () => Record<string, unknown> = (): Record<
         installWords(INSTALLATION_HEALTH_POSTGRES_DISK_FIXES.external),
       ],
       // PostgreSQL's full disk where the size of its volume is not known (postgres_health.rs).
-      ["postgresDiskFull", installWords(INSTALLATION_HEALTH_POSTGRES_DISK_FULL_FIX)],
+      [
+        "postgresDiskFull",
+        installWords(INSTALLATION_HEALTH_POSTGRES_DISK_FULL_FIX),
+      ],
       [
         "valkeyNoMemoryLimit",
         installWords({
@@ -1012,6 +1114,8 @@ const catalogue: () => Record<string, unknown> = (): Record<
         // The audit log entries ClickHouse did not store, a failed job each at least (health_findings.rs).
         auditLogEntries: INSTALLATION_HEALTH_AUDIT_LOG_ENTRIES,
         telemetryRefusedLimit: TELEMETRY_REFUSED_LIMIT,
+        // The master admins a password alone signs in, or who have yet to set it up (server_setup.rs).
+        masterAdmins: INSTALLATION_HEALTH_MASTER_ADMINS,
         telemetryRefusedMoreProjects: TELEMETRY_REFUSED_MORE_PROJECTS,
       }).map(
         ([name, words]: [string, { one: string; other: string }]): [

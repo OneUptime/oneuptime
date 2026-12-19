@@ -29,6 +29,9 @@ use ou_db_ch::ClickHouseClient;
 /// `EnterpriseEdition.isFeatureActive`), and the Community Edition's answer,
 /// no: kept in `ou-db-pg`, where the workers and OneUptime Health ask it too.
 pub use ou_db_pg::enterprise_features::{CommunityEditionFeatures, EnterpriseFeatures};
+use ou_db_pg::server_products::{
+    parse_server_products_settings, switchable_products, ProductKey, ServerProductsSettings,
+};
 use ou_db_pg::{InteractionProps, PermissionRefreshRelay, PlanType, SignInSettingsClearedAudit};
 use ou_security::{
     CacheRateLimitStore, ClientIpResolver, Clock, IdentityRateLimit, IdentityRateLimitConfig,
@@ -1384,6 +1387,26 @@ pub struct GlobalConfigState {
     /// What takes the server's calls, as for its SMS.
     #[serde(default)]
     pub call_sent_through: Option<String>,
+}
+
+impl GlobalConfigState {
+    /// What an admin saved on the Products page, read as Node's `ServerProducts.getSavedSettings`
+    /// reads it: the `serverProducts` column as stored. A store that keeps only the switches (the
+    /// in-memory one) counts as saved once it switched a product off. None while nobody saved -
+    /// a `serverProducts` that is NULL, whose switches read all on - so `SERVER_PRODUCTS`' starting
+    /// value holds until then.
+    pub fn saved_server_products(&self) -> Option<ServerProductsSettings> {
+        parse_server_products_settings(self.server_products_raw.as_ref()).or_else(|| {
+            let off: Vec<ProductKey> = switchable_products()
+                .filter(|product| self.server_products.get(product.as_str()) == Some(&false))
+                .collect();
+            (!off.is_empty()).then_some(ServerProductsSettings {
+                off,
+                changed_at: None,
+                changed_by_user_id: None,
+            })
+        })
+    }
 }
 
 impl Default for GlobalConfigState {
@@ -3848,6 +3871,16 @@ pub trait NetworkInventoryStore: Send + Sync {
                 telemetry_attributes: None,
             }],
         }))
+    }
+    /// What a resource's `collection` route reads of it and of the connection it is linked to
+    /// (`CloudResourceMetrics.loadTarget`, #10291): none where this store keeps no connection's
+    /// reads, so its resources' metrics have no collection to say.
+    async fn get_cloud_resource_collection_target(
+        &self,
+        _project_id: &str,
+        _resource_id: &str,
+    ) -> Result<Option<crate::cloud_reads::collection::CollectionTarget>, DomainError> {
+        Ok(None)
     }
     /// Saves the full `CloudAddedMetric` list for a cloud connection (`#14159`).
     async fn save_cloud_connection_added_metrics(

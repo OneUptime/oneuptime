@@ -27,7 +27,7 @@ use axum::Json;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use chrono::Utc;
-use ou_delivery_ledger::DeliveryConfig;
+use ou_delivery_ledger::{DeliveryConfig, DeliveryProvider};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -173,6 +173,36 @@ fn read_json_str(obj: &serde_json::Map<String, Value>, keys: &[&str]) -> Option<
     None
 }
 
+/// A number of a provider's settings, as Node's `readNumber` read it: a JSON number, or text
+/// that is one.
+fn read_json_number(obj: &serde_json::Map<String, Value>, key: &str) -> Option<f64> {
+    match obj.get(key)? {
+        Value::Number(number) => number.as_f64(),
+        Value::String(text) if !text.trim().is_empty() => text.trim().parse::<f64>().ok(),
+        _ => None,
+    }
+    .filter(|number| number.is_finite())
+}
+
+/// A switch of a provider's settings, as Node's `readBoolean` read it: a JSON boolean, or
+/// `true` / `false` written as text.
+fn read_json_switch(obj: &serde_json::Map<String, Value>, key: &str) -> Option<bool> {
+    match obj.get(key)? {
+        Value::Bool(switch) => Some(*switch),
+        Value::String(text) => match text.trim().to_ascii_lowercase().as_str() {
+            "true" => Some(true),
+            "false" => Some(false),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The byte a PDU field holds of `number`, as Node's encoder wrote it (`& 0xff`).
+fn low_byte(number: f64) -> u8 {
+    (number.trunc() as i64 & 0xff) as u8
+}
+
 fn parse_secrets_object(raw: Option<&str>) -> serde_json::Map<String, Value> {
     raw.and_then(|s| serde_json::from_str::<Value>(s).ok())
         .and_then(|v| v.as_object().cloned())
@@ -311,13 +341,17 @@ fn build_alt_config_from_maps(
             } else {
                 "snpp"
             };
-            let port = cfg.get("port").and_then(Value::as_u64).unwrap_or(
-                if kind == TelephonyProviderKind::Smpp {
-                    2775
-                } else {
-                    444
-                },
-            );
+            // Node's `readNumber(config, "port") ?? DEFAULT_*_PORT`, held to `isValidPort` as
+            // the message is sent: a port that is no integer from 1 to 65535 is written as 0,
+            // which the send refuses in Node's words.
+            let port = match read_json_number(cfg, "port") {
+                None if kind == TelephonyProviderKind::Smpp => 2775,
+                None => 444,
+                Some(port) if port.fract() == 0.0 && (1.0..=65_535.0).contains(&port) => {
+                    port as u64
+                }
+                Some(_) => 0,
+            };
             format!("{scheme}://{raw}:{port}")
         } else {
             raw
@@ -370,14 +404,24 @@ fn build_alt_config_from_maps(
                 .unwrap_or_default(),
             None,
         ),
+        // The password as it was written, spaces and all (`readRawString`).
         TelephonyProviderKind::Smpp => (
             read_json_str(cfg, &["systemId", "system_id", "username", "api_key"])
                 .unwrap_or_default(),
-            read_json_str(sec, &["password", "api_secret"]),
+            sec.get("password")
+                .and_then(Value::as_str)
+                .filter(|password| !password.is_empty())
+                .map(str::to_owned)
+                .or_else(|| read_json_str(sec, &["password", "api_secret"])),
         ),
+        // The password as it was written, spaces and all (`readRawString`).
         TelephonyProviderKind::Snpp => (
             read_json_str(cfg, &["loginId", "login_id", "username", "api_key"]).unwrap_or_default(),
-            read_json_str(sec, &["password", "api_secret"]),
+            sec.get("password")
+                .and_then(Value::as_str)
+                .filter(|password| !password.is_empty())
+                .map(str::to_owned)
+                .or_else(|| read_json_str(sec, &["password", "api_secret"])),
         ),
         _ => (
             read_json_str(sec, &["apiKey", "api_key", "authToken", "secret"])
@@ -418,11 +462,49 @@ fn build_alt_config_from_maps(
         .get("timeoutMs")
         .or_else(|| cfg.get("timeout_ms"))
         .and_then(Value::as_u64);
-    let custom_ca_pem = read_json_str(cfg, &["customCaPem", "custom_ca_pem"]);
-    let reject_unauthorized = cfg
+    let mut custom_ca_pem = read_json_str(cfg, &["customCaPem", "custom_ca_pem"]);
+    let mut reject_unauthorized = cfg
         .get("rejectUnauthorized")
         .or_else(|| cfg.get("reject_unauthorized"))
         .and_then(Value::as_bool);
+    let mut use_tls = use_tls;
+    let mut from = from;
+    let mut smpp = crate::smpp_snpp::SmppSettings::default();
+    let mut snpp = crate::smpp_snpp::SnppSettings::default();
+    if kind == TelephonyProviderKind::Snpp {
+        // `SnppSmsProvider.sendSms`: the CA among the secrets first, switches and numbers
+        // written as text too; below zero is no wait at all, as Node's timers took it.
+        custom_ca_pem = read_json_str(sec, &["customCaPem", "custom_ca_pem"]).or(custom_ca_pem);
+        reject_unauthorized = read_json_switch(cfg, "rejectUnauthorized").or(reject_unauthorized);
+        use_tls = read_json_switch(cfg, "useTls").unwrap_or(use_tls);
+        snpp = crate::smpp_snpp::SnppSettings {
+            use_multi_line_data: read_json_switch(cfg, "useMultiLineData").unwrap_or(false),
+            timeout_ms: read_json_number(cfg, "timeoutMs").map(|ms| ms.max(0.0) as u64),
+        };
+    }
+    if kind == TelephonyProviderKind::Smpp {
+        // `SmppSmsProvider.sendSms`: the sender as `sourceAddr` (the API's) or `fromNumber` (the
+        // dashboard's), the CA among the secrets first, switches written as text too.
+        if let Some(source) = read_json_str(cfg, &["sourceAddr", "source_addr"]) {
+            from = source;
+        }
+        custom_ca_pem = read_json_str(sec, &["customCaPem", "custom_ca_pem"]).or(custom_ca_pem);
+        reject_unauthorized = read_json_switch(cfg, "rejectUnauthorized").or(reject_unauthorized);
+        use_tls = read_json_switch(cfg, "useTls").unwrap_or(use_tls);
+        smpp = crate::smpp_snpp::SmppSettings {
+            system_type: read_json_str(cfg, &["systemType", "system_type"]).unwrap_or_default(),
+            bind_mode: read_json_str(cfg, &["bindMode", "bind_mode"]),
+            // Below zero is no wait at all, as Node's timers took it.
+            enquire_link_interval_ms: read_json_number(cfg, "enquireLinkIntervalMs")
+                .map(|ms| ms.max(0.0) as u64),
+            response_timeout_ms: read_json_number(cfg, "responseTimeoutMs")
+                .map(|ms| ms.max(0.0) as u64),
+            source_addr_ton: read_json_number(cfg, "sourceAddrTon").map(low_byte),
+            source_addr_npi: read_json_number(cfg, "sourceAddrNpi").map(low_byte),
+            dest_addr_ton: read_json_number(cfg, "destAddrTon").map(low_byte),
+            dest_addr_npi: read_json_number(cfg, "destAddrNpi").map(low_byte),
+        };
+    }
     let sip_override = if kind == TelephonyProviderKind::SipVoiceGateway {
         let mut sip = serde_json::Map::new();
         if let Some(host) = read_json_str(cfg, &["sipPbxHost", "sip_pbx_host"]) {
@@ -481,6 +563,8 @@ fn build_alt_config_from_maps(
         timeout_ms,
         custom_ca_pem,
         reject_unauthorized,
+        smpp,
+        snpp,
     })
 }
 
@@ -1093,6 +1177,7 @@ async fn apply_sms_callback_update(
     status_message: Option<&str>,
     error_code: Option<&str>,
     config: DeliveryConfig,
+    provider: DeliveryProvider,
 ) {
     if is_stale_sms_status(log.status.as_deref(), next_status) {
         return;
@@ -1113,9 +1198,13 @@ async fn apply_sms_callback_update(
         crate::delivery_reports::count_sms_report(
             log.status.as_deref(),
             next_status,
-            config,
-            log.user_on_call_log_timeline_id.is_some(),
-            log.project_id.as_deref(),
+            crate::delivery_reports::ReportedMessage {
+                provider,
+                config,
+                is_on_call_page: log.user_on_call_log_timeline_id.is_some(),
+                project_id: log.project_id.as_deref(),
+                written_at: log.created_at,
+            },
             None,
         );
     }
@@ -1181,6 +1270,7 @@ pub async fn apply_smpp_delivery_receipt(
         Some(&status_message),
         error_code,
         config,
+        DeliveryProvider::Smpp,
     )
     .await;
     // Delivered: the page's notification says the SMSC delivered it (`recordProviderReport`).
@@ -1234,6 +1324,7 @@ async fn apply_call_callback_update(
     status_message: Option<&str>,
     error_code: Option<&str>,
     config: DeliveryConfig,
+    provider: DeliveryProvider,
 ) {
     if !is_call_status_before_outcome(log.status.as_deref()) {
         return;
@@ -1242,9 +1333,13 @@ async fn apply_call_callback_update(
     // (`recordCallEnd`).
     crate::delivery_reports::count_call_report(
         next_status,
-        config,
-        log.user_on_call_log_timeline_id.is_some(),
-        log.project_id.as_deref(),
+        crate::delivery_reports::ReportedMessage {
+            provider,
+            config,
+            is_on_call_page: log.user_on_call_log_timeline_id.is_some(),
+            project_id: log.project_id.as_deref(),
+            written_at: log.created_at,
+        },
     );
     let _ = store
         .update_call_log_status(&log.id, next_status, status_message, error_code)
@@ -1396,6 +1491,7 @@ pub async fn handle_aws_sms_status_callback(
                 None,
                 None,
                 config_of_accounts(&accounts, log.project_id.as_deref()),
+                DeliveryProvider::AwsEndUserMessaging,
             )
             .await;
         }
@@ -1456,6 +1552,7 @@ pub async fn handle_telnyx_sms_status_callback(
             None,
             None,
             crate::delivery_reports::provider_config_of_query(query.as_deref()),
+            DeliveryProvider::Telnyx,
         )
         .await;
     }
@@ -1517,6 +1614,7 @@ pub async fn handle_vonage_sms_status_callback(
             None,
             None,
             crate::delivery_reports::provider_config_of_query(query.as_deref()),
+            DeliveryProvider::Vonage,
         )
         .await;
     }
@@ -1575,6 +1673,7 @@ pub async fn handle_plivo_sms_status_callback(
             None,
             None,
             crate::delivery_reports::provider_config_of_query(uri.query()),
+            DeliveryProvider::Plivo,
         )
         .await;
     }
@@ -1641,6 +1740,7 @@ pub async fn handle_azure_acs_sms_events(
                                 None,
                                 None,
                                 config_of_accounts(&accounts, log.project_id.as_deref()),
+                                DeliveryProvider::AzureCommunicationServices,
                             )
                             .await;
                         }
@@ -1689,6 +1789,7 @@ pub async fn handle_sinch_sms_status_callback(
             None,
             None,
             crate::delivery_reports::provider_config_of_query(query.as_deref()),
+            DeliveryProvider::Sinch,
         )
         .await;
     }
@@ -1763,6 +1864,7 @@ pub async fn handle_telnyx_call_status_callback(
             None,
             None,
             crate::delivery_reports::provider_config_of_query(query.as_deref()),
+            DeliveryProvider::Telnyx,
         )
         .await;
     }
@@ -1825,6 +1927,7 @@ pub async fn handle_vonage_call_status_callback(
             None,
             None,
             crate::delivery_reports::provider_config_of_query(query.as_deref()),
+            DeliveryProvider::Vonage,
         )
         .await;
     }
@@ -1940,6 +2043,7 @@ pub async fn handle_plivo_call_status_callback(
             None,
             None,
             crate::delivery_reports::provider_config_of_query(uri.query()),
+            DeliveryProvider::Plivo,
         )
         .await;
     }
@@ -2021,6 +2125,7 @@ pub async fn handle_azure_acs_call_events(
                 reason,
                 code_str.as_deref(),
                 crate::delivery_reports::provider_config_of_query(query.as_deref()),
+                DeliveryProvider::AzureCommunicationServices,
             )
             .await;
             continue;
@@ -2033,6 +2138,7 @@ pub async fn handle_azure_acs_call_events(
                 None,
                 None,
                 crate::delivery_reports::provider_config_of_query(query.as_deref()),
+                DeliveryProvider::AzureCommunicationServices,
             )
             .await;
         }
@@ -2184,6 +2290,7 @@ pub async fn handle_sinch_voice_callback(
                     None,
                     None,
                     config_of_accounts(&signed_by, log.project_id.as_deref()),
+                    DeliveryProvider::Sinch,
                 )
                 .await;
             }
@@ -2265,6 +2372,7 @@ pub async fn handle_sip_voice_gateway_status_callback(
         .as_ref()
         .and_then(|v| {
             v.get("status")
+                .or_else(|| v.get("outcome"))
                 .or_else(|| v.get("callStatus"))
                 .and_then(Value::as_str)
         })
@@ -2283,28 +2391,12 @@ pub async fn handle_sip_voice_gateway_status_callback(
         .and_then(|v| v.get("dtmfDigit").and_then(Value::as_str))
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    let detail_msg = parsed
-        .as_ref()
-        .and_then(|v| {
-            v.get("error")
-                .or_else(|| v.get("message"))
-                .or_else(|| v.get("reason"))
-                .and_then(Value::as_str)
-        })
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-
-    let mut msg_parts: Vec<String> = Vec::new();
-    if let Some(d) = detail_msg {
-        msg_parts.push(d.to_owned());
-    }
-    if let Some(code) = sip_code.as_deref() {
-        msg_parts.push(format!("SIP {code}"));
-    }
-    if let Some(digit) = dtmf_digit {
-        msg_parts.push(format!("DTMF {digit}"));
-    }
-    let composed_message = (!msg_parts.is_empty()).then(|| msg_parts.join(" | "));
+    let composed_message = Some(sip_voice_gateway_status_message(
+        parsed.as_ref(),
+        raw_status,
+        sip_code.as_deref(),
+        dtmf_digit,
+    ));
 
     if let (Some(digit), Some(tid)) = (dtmf_digit, log.user_on_call_log_timeline_id.as_deref()) {
         if matches!(digit, "1" | "2" | "3") {
@@ -2320,10 +2412,41 @@ pub async fn handle_sip_voice_gateway_status_callback(
             composed_message.as_deref(),
             sip_code.as_deref(),
             crate::delivery_reports::provider_config_of_query(query.as_deref()),
+            DeliveryProvider::SipVoiceGateway,
         )
         .await;
     }
     (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
+}
+
+/// What a SIP Voice Gateway status callback writes as the call's status message, as Node's
+/// `processSipVoiceGatewayStatusCallback` wrote it: the gateway's `statusMessage` (else that
+/// the gateway reported the status), then its SIP code and the key pressed, in brackets.
+pub fn sip_voice_gateway_status_message(
+    body: Option<&Value>,
+    raw_status: &str,
+    sip_code: Option<&str>,
+    dtmf_digit: Option<&str>,
+) -> String {
+    let base = body
+        .and_then(|v| v.get("statusMessage"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map_or_else(
+            || format!("SIP Voice Gateway reported call status: {raw_status}."),
+            str::to_owned,
+        );
+    let details: Vec<String> = sip_code
+        .map(|code| format!("SIP {code}"))
+        .into_iter()
+        .chain(dtmf_digit.map(|digit| format!("DTMF {digit}")))
+        .collect();
+    if details.is_empty() {
+        base
+    } else {
+        format!("{base} ({})", details.join(", "))
+    }
 }
 
 fn extract_spoken_message(call_data: &Value) -> Option<String> {
