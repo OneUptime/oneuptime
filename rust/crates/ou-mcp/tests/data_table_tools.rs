@@ -1,8 +1,7 @@
-//! `get_data_table_freshness` (Node's `WorkflowTools.ts`): it asks Data Observability's own route
-//! whether a watched table is fresh, as its caller - an API key's key, a signed-in client's
-//! delegation - and answers with each table the route answered, its sentence a line of the
-//! message. What the route answers is tested with the route
-//! (`ou-domain-platform/tests/data_routes/table_page.rs`).
+//! `get_data_table_freshness` and `get_data_table_lineage` (Node's `WorkflowTools.ts`): each asks
+//! Data Observability's own route about a watched table, as its caller - an API key's key, a
+//! signed-in client's delegation - and answers with each table the route answered, its words
+//! the message. What the routes answer is tested with the routes (`ou-domain-platform`).
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -60,11 +59,21 @@ impl McpApiClient for Api {
     }
 }
 
-/// Runs the tool with `arguments` as `ctx`, on a backend whose API is `api` (and whose database
-/// is never reached: the tool reads none).
+/// Runs `get_data_table_freshness` with `arguments` as `ctx`.
 async fn freshness(
     api: &Arc<Api>,
     ctx: &ToolExecutionContext,
+    arguments: Value,
+) -> TestResult<Result<Value, McpToolFailure>> {
+    run(api, ctx, GET_DATA_TABLE_FRESHNESS_TOOL_NAME, arguments).await
+}
+
+/// Runs the tool `name` with `arguments` as `ctx`, on a backend whose API is `api` (and whose
+/// database is never reached: the tool reads none).
+async fn run(
+    api: &Arc<Api>,
+    ctx: &ToolExecutionContext,
+    name: &str,
     arguments: Value,
 ) -> TestResult<Result<Value, McpToolFailure>> {
     let pool = PgPoolOptions::new()
@@ -78,8 +87,8 @@ async fn freshness(
         PgMcpBackend::new(service).with_api_client(Arc::clone(api) as Arc<dyn McpApiClient>);
     let catalog = McpCatalog::build_from_schema_ir();
     let tool = catalog
-        .find_tool(GET_DATA_TABLE_FRESHNESS_TOOL_NAME)
-        .ok_or("the catalog has no get_data_table_freshness")?;
+        .find_tool(name)
+        .ok_or_else(|| format!("the catalog has no {name}"))?;
     let arguments: Map<String, Value> = arguments.as_object().cloned().unwrap_or_default();
     Ok(backend
         .execute_tool_reporting_status(&catalog, tool, &arguments, ctx)
@@ -200,5 +209,92 @@ async fn nothing_is_asked_without_a_table_or_a_credential_and_a_refusal_is_the_r
         refused.message,
         "API request failed: 403 - You do not have permission to read Data Observability."
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_tables_lineage_is_asked_of_its_route_as_the_caller_steps_held_to_five() -> TestResult {
+    let route_answer = json!({
+        "depth": 5,
+        "tables": [
+            {
+                "dataAssetId": "a1111111-1111-4111-8111-111111111111",
+                "name": "public.orders",
+                "database": "Orders DB",
+                "upstream": [{ "name": "raw.orders", "distance": 1 }],
+                "answer": "public.orders on Orders DB is built from raw.orders, which is late by 2 hours.",
+            },
+        ],
+    });
+    let api = Api::answering(200, route_answer);
+    let answer = run(
+        &api,
+        &api_key(),
+        GET_DATA_TABLE_LINEAGE_TOOL_NAME,
+        json!({ "table": "public.orders", "depth": 9 }),
+    )
+    .await?
+    .map_err(|failure| failure.message)?;
+    assert_eq!(
+        api.sent(),
+        vec![(
+            "/api/data-observability/tables/lineage/answer".to_owned(),
+            json!({ "table": "public.orders", "depth": 5 }),
+            vec![("apikey".to_owned(), API_KEY.to_owned())],
+        )]
+    );
+    assert_eq!(
+        answer,
+        json!({
+            "success": true,
+            "operation": "get_data_table_lineage",
+            "table": "public.orders",
+            "depth": 5,
+            "matches": 1,
+            "tables": [{
+                "dataAssetId": "a1111111-1111-4111-8111-111111111111",
+                "name": "public.orders",
+                "database": "Orders DB",
+            }],
+            "message": "public.orders on Orders DB is built from raw.orders, which is late by 2 hours.",
+        })
+    );
+
+    // Three steps each way when none is asked for; a refusal is the route's.
+    let api = Api::answering(
+        403,
+        json!({ "error": "You do not have permission to read Data Observability." }),
+    );
+    let refused = run(
+        &api,
+        &api_key(),
+        GET_DATA_TABLE_LINEAGE_TOOL_NAME,
+        json!({ "table": "orders" }),
+    )
+    .await?
+    .err()
+    .ok_or("a refused read was answered")?;
+    assert_eq!(api.sent()[0].1, json!({ "table": "orders", "depth": 3 }));
+    assert_eq!(refused.status_code, Some(403));
+    assert!(
+        refused
+            .message
+            .contains("You do not have permission to read Data Observability."),
+        "{}",
+        refused.message
+    );
+    // No table: nothing is asked.
+    let api = Api::answering(200, json!({ "tables": [] }));
+    let refused = run(
+        &api,
+        &api_key(),
+        GET_DATA_TABLE_LINEAGE_TOOL_NAME,
+        json!({ "depth": 2 }),
+    )
+    .await?
+    .err()
+    .ok_or("a call without a table was answered")?;
+    assert_eq!(refused.message, "'table' is required.");
+    assert!(api.sent().is_empty());
     Ok(())
 }

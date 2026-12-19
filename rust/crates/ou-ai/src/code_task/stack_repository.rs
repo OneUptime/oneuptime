@@ -312,6 +312,7 @@ pub(crate) struct TraceMatch {
 
 /// The repository `candidates` are in (`resolveViaStackTrace`), by its place among
 /// `repositories` - each one's files; none when they are in none of them, or in two alike.
+#[cfg(test)]
 pub(crate) fn repository_of(candidates: &[String], repositories: &[&[String]]) -> Option<usize> {
     let indexed: Vec<IndexedFiles> = repositories
         .iter()
