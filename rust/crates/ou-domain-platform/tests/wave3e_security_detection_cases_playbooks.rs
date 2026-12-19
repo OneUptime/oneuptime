@@ -15,7 +15,7 @@
 mod common;
 
 use axum::http::{Method, StatusCode};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, post};
 use axum::{Json, Router};
 use chrono::{Duration, Utc};
 use ou_cache::LocalCacheBackend;
