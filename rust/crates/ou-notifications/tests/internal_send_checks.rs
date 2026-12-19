@@ -1,0 +1,609 @@
+//! The Notification service's internal send routes hold a message for a project to what Node's
+//! senders held it to (#15518), against a real PostgreSQL with each provider faked on 127.0.0.1:
+//! nothing for a project a master admin blocked, nothing on a channel the project turned off,
+//! nothing the project's balance cannot pay for where the server bills - each counted for
+//! OneUptime Health > Delivery as not sent, and the SMS and calls logged with why - and a message
+//! that went out on the server's account paid from the project's balance.
+
+mod router_support;
+
+use axum::http::StatusCode;
+use axum::Router;
+use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_http_kit::{AllowlistEntry, SsrfPolicy};
+use ou_notifications::email_store::PgEmailStore;
+use ou_notifications::messaging_push::{TelegramClient, WhatsAppClient};
+use ou_notifications::project_messaging::{MessagingCostConfig, ProjectSendChecks};
+use ou_notifications::router::NotificationRouterState;
+use ou_notifications::slack::SlackClient;
+use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
+use ou_notifications::voice_sms::TwilioClient;
+use ou_testkit::TestPgDatabase;
+use router_support::{counted_fields, post_json, router, BoxError, FakeProvider, OwnLedger};
+use serde_json::{json, Value};
+use sqlx::PgPool;
+use std::sync::Arc;
+use std::time::Duration;
+use uuid::Uuid;
+
+type TestResult = Result<(), BoxError>;
+
+// concat! keeps GitHub's secret scanning from reading this test value as a real account SID.
+const ACCOUNT_SID: &str = concat!("AC", "0123456789abcdef0123456789abcdef");
+const TO: &str = "+15557654321";
+const BLOCKED: &str = "This project has been blocked. Please contact your administrator.";
+
+/// What each message costs on these tests' billed server.
+fn costs() -> MessagingCostConfig {
+    MessagingCostConfig {
+        sms_default_cents: 5,
+        sms_high_risk_cents: 12,
+        call_default_cents_per_min: 7,
+        call_high_risk_cents_per_min: 9,
+        whatsapp_default_cents: 3,
+        telegram_default_cents: 2,
+    }
+}
+
+/// A project's switches and balance.
+struct ProjectSettings {
+    is_blocked: bool,
+    channels_on: bool,
+    balance_cents: i32,
+}
+
+/// Every provider an internal send route sends through, faked.
+struct Providers {
+    twilio: FakeProvider,
+    project_twilio: FakeProvider,
+    meta: FakeProvider,
+    telegram: FakeProvider,
+    receiver: FakeProvider,
+    slack: FakeProvider,
+    teams: FakeProvider,
+}
+
+impl Providers {
+    async fn start() -> Result<Self, BoxError> {
+        Ok(Self {
+            twilio: FakeProvider::start(StatusCode::CREATED, r#"{"sid":"SM42"}"#).await?,
+            project_twilio: FakeProvider::start(StatusCode::CREATED, r#"{"sid":"SM43"}"#).await?,
+            meta: FakeProvider::start(StatusCode::OK, r#"{"messages":[{"id":"wamid.1"}]}"#).await?,
+            telegram: FakeProvider::start(
+                StatusCode::OK,
+                r#"{"ok":true,"result":{"message_id":77}}"#,
+            )
+            .await?,
+            receiver: FakeProvider::start(StatusCode::OK, "{}").await?,
+            slack: FakeProvider::start(
+                StatusCode::OK,
+                r#"{"ok":true,"ts":"1700000001.000200","channel":"C0123"}"#,
+            )
+            .await?,
+            teams: FakeProvider::start(StatusCode::CREATED, r#"{"id":"activity-1"}"#).await?,
+        })
+    }
+
+    /// How many requests reached every provider.
+    fn reached(&self) -> usize {
+        [
+            &self.twilio,
+            &self.project_twilio,
+            &self.meta,
+            &self.telegram,
+            &self.receiver,
+            &self.slack,
+            &self.teams,
+        ]
+        .iter()
+        .map(|provider| provider.requests().len())
+        .sum()
+    }
+}
+
+/// The router of a server that bills its projects when `billing_enabled`, with one project.
+struct Server {
+    _database: TestPgDatabase,
+    pool: PgPool,
+    app: Router,
+    project_id: String,
+    providers: Providers,
+}
+
+impl Server {
+    async fn start(
+        billing_enabled: bool,
+        settings: ProjectSettings,
+    ) -> Result<Option<Self>, BoxError> {
+        let Some((database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(None);
+        };
+        let service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+        let providers = Providers::start().await?;
+        let mut policy = SsrfPolicy::default();
+        policy
+            .allowlist
+            .push(AllowlistEntry::parse("127.0.0.1").ok_or("allowlist entry")?);
+        let checks = ProjectSendChecks::new(
+            pool.clone(),
+            Arc::new(PgEmailStore::new(Arc::clone(&service))),
+            billing_enabled,
+            costs(),
+        );
+        let state = NotificationRouterState {
+            twilio_public_base_url: "https://oneuptime.example.com".to_owned(),
+            twilio_client: Some(Arc::new(TwilioClient::new(
+                ACCOUNT_SID,
+                "twilio-auth-token",
+                "+15550001111",
+                Some(providers.twilio.base_url.clone()),
+            ))),
+            twilio_api_base_url_override: Some(providers.project_twilio.base_url.clone()),
+            whatsapp_client: Some(Arc::new(WhatsAppClient::new(&providers.meta.base_url))),
+            whatsapp_access_token: Some("EAAG-access-token".to_owned()),
+            whatsapp_phone_number_id: Some("1098765432".to_owned()),
+            telegram_client: Some(Arc::new(TelegramClient::new(&providers.telegram.base_url))),
+            telegram_bot_token: Some("123456:ABC-token".to_owned()),
+            webhook_ssrf_policy: policy,
+            webhook_retry_delays: [Duration::from_millis(1), Duration::from_millis(1)],
+            slack_client: Some(Arc::new(SlackClient::new(
+                providers.slack.base_url.clone(),
+                false,
+            ))),
+            slack_bot_token: Some("xoxb-bot-token".to_owned()),
+            teams_client: Some(Arc::new(MicrosoftTeamsClient::new(
+                MicrosoftTeamsCloud::Commercial,
+                false,
+            ))),
+            teams_bot_token: Some("bot-access-token".to_owned()),
+            ..NotificationRouterState::default()
+        }
+        .with_pg_stores(pool.clone(), Arc::clone(&service), None)
+        .with_project_send_checks(checks);
+        let project_id = Uuid::new_v4().to_string();
+        sqlx::query(
+            r#"INSERT INTO "Project" (
+                   "_id", "name", "slug", "isBlocked", "enableSmsNotifications",
+                   "enableCallNotifications", "enableWhatsAppNotifications",
+                   "enableTelegramNotifications", "smsOrCallCurrentBalanceInUSDCents", "version"
+               ) VALUES ($1::uuid, 'Acme', $1, $2, $3, $3, $3, $3, $4, 1)"#,
+        )
+        .bind(&project_id)
+        .bind(settings.is_blocked)
+        .bind(settings.channels_on)
+        .bind(settings.balance_cents)
+        .execute(&pool)
+        .await?;
+        Ok(Some(Self {
+            _database: database,
+            pool,
+            app: router(state),
+            project_id,
+            providers,
+        }))
+    }
+
+    async fn post(&self, path: &str, body: Value) -> Result<(StatusCode, Value), BoxError> {
+        let mut body = body;
+        body["projectId"] = json!(self.project_id);
+        let reply = post_json(&self.app, path, &body).await?;
+        let answer = if reply.body.is_empty() {
+            Value::Null
+        } else {
+            reply.json()?
+        };
+        Ok((reply.status, answer))
+    }
+
+    async fn sms(&self, body: Value) -> Result<(StatusCode, Value), BoxError> {
+        self.post("/sms/send", body).await
+    }
+
+    async fn call(&self) -> Result<(StatusCode, Value), BoxError> {
+        self.post(
+            "/call/make-call",
+            json!({ "to": TO, "steps": [{ "type": "say", "message": "Checkout API is down" }] }),
+        )
+        .await
+    }
+
+    async fn whatsapp(&self) -> Result<(StatusCode, Value), BoxError> {
+        self.post(
+            "/whatsapp/send",
+            json!({ "to": TO, "template_name": "oneuptime_alert", "template_text": "Alert" }),
+        )
+        .await
+    }
+
+    async fn telegram(&self) -> Result<(StatusCode, Value), BoxError> {
+        self.post(
+            "/telegram/send",
+            json!({ "chat_id": "-1001", "text": "Checkout API is down" }),
+        )
+        .await
+    }
+
+    /// The project's SMS logs, oldest first: status, why, and what each cost.
+    async fn sms_logs(&self) -> Result<Vec<(String, Option<String>, Option<i32>)>, BoxError> {
+        Ok(sqlx::query_as(
+            r#"SELECT "status", "statusMessage", "smsCostInUSDCents" FROM "SmsLog"
+               WHERE "projectId" = $1::uuid ORDER BY "createdAt", "_id""#,
+        )
+        .bind(&self.project_id)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// The project's call logs, oldest first: status, why, and what each cost.
+    async fn call_logs(&self) -> Result<Vec<(String, Option<String>, Option<i32>)>, BoxError> {
+        Ok(sqlx::query_as(
+            r#"SELECT "status", "statusMessage", "callCostInUSDCents" FROM "CallLog"
+               WHERE "projectId" = $1::uuid ORDER BY "createdAt", "_id""#,
+        )
+        .bind(&self.project_id)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    async fn balance(&self) -> Result<i32, BoxError> {
+        Ok(sqlx::query_scalar(
+            r#"SELECT "smsOrCallCurrentBalanceInUSDCents" FROM "Project" WHERE "_id" = $1::uuid"#,
+        )
+        .bind(&self.project_id)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+}
+
+/// What a refusal says.
+fn error_of(answer: &Value) -> &str {
+    answer["error"].as_str().unwrap_or_default()
+}
+
+/// A project a master admin blocked sends nothing through any internal send route: each answers
+/// `403` with why, in the words of Node's `BlockedProjectNotifications`, writes no log, reaches
+/// no provider, and counts the message as not sent - on the server's settings for a text, call,
+/// WhatsApp or Telegram message or a webhook, on the project's workspace connection for Slack
+/// and Microsoft Teams, as Node counted each.
+#[tokio::test]
+async fn a_blocked_project_sends_nothing_through_any_route() -> TestResult {
+    let Some(ledger) = OwnLedger::install().await? else {
+        return Ok(());
+    };
+    let Some(server) = Server::start(
+        true,
+        ProjectSettings {
+            is_blocked: true,
+            channels_on: true,
+            balance_cents: 500,
+        },
+    )
+    .await?
+    else {
+        return Ok(());
+    };
+    let receiver = format!("{}/hook", server.providers.receiver.base_url);
+    let teams = server.providers.teams.base_url.clone();
+    let refusals = [
+        (
+            "/sms/send",
+            json!({ "to": TO, "message": "Checkout API is down" }),
+            "SMS",
+        ),
+        (
+            "/call/make-call",
+            json!({ "to": TO, "steps": [{ "type": "say", "message": "Down" }] }),
+            "Call",
+        ),
+        (
+            "/whatsapp/send",
+            json!({ "to": TO, "template_name": "oneuptime_alert", "template_text": "Alert" }),
+            "WhatsApp message",
+        ),
+        (
+            "/telegram/send",
+            json!({ "chat_id": "-1001", "text": "Down" }),
+            "Telegram message",
+        ),
+        (
+            "/webhook/send",
+            json!({ "url": receiver, "payload": { "incident": "INC-7" } }),
+            "Webhook",
+        ),
+        (
+            "/api/slack/send",
+            json!({ "channel": "C0123", "title": "Incident #7", "markdown": "Down" }),
+            "Workspace message",
+        ),
+        (
+            "/api/microsoft-teams/send",
+            json!({
+                "service_url": teams,
+                "conversation_id": "19:incident-room@thread.tacv2",
+                "title": "Incident #7",
+                "markdown": "Down"
+            }),
+            "Workspace message",
+        ),
+    ];
+    for (path, body, channel) in refusals {
+        let (status, answer) = server.post(path, body).await?;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path}: {answer}");
+        assert_eq!(
+            error_of(&answer),
+            format!("{channel} not sent: {BLOCKED}"),
+            "{path}"
+        );
+    }
+
+    assert_eq!(server.providers.reached(), 0, "nothing reached a provider");
+    assert!(server.sms_logs().await?.is_empty());
+    assert!(server.call_logs().await?.is_empty());
+    assert_eq!(server.balance().await?, 500, "nothing was paid for");
+    let read = ledger.counted(7).await?;
+    assert_eq!(
+        counted_fields(&read),
+        vec![
+            ("call|server|0|not_sent|".to_string(), 1),
+            ("microsoft_teams|project|0|not_sent|".to_string(), 1),
+            ("slack|project|0|not_sent|".to_string(), 1),
+            ("sms|server|0|not_sent|".to_string(), 1),
+            ("telegram|server|0|not_sent|".to_string(), 1),
+            ("webhook|server|0|not_sent|".to_string(), 1),
+            ("whatsapp|server|0|not_sent|".to_string(), 1),
+        ]
+    );
+    Ok(())
+}
+
+/// A project with its SMS, calls, WhatsApp and Telegram turned off sends none through the
+/// routes: an SMS and a call are logged with why, nothing reaches a provider, each is counted
+/// as not sent, and each is answered as Node answered it - `{}`, or for an SMS posted with
+/// `failIfNotSent: true` a `400` that says why.
+#[tokio::test]
+async fn a_channel_the_project_turned_off_sends_nothing() -> TestResult {
+    let Some(ledger) = OwnLedger::install().await? else {
+        return Ok(());
+    };
+    let Some(server) = Server::start(
+        false,
+        ProjectSettings {
+            is_blocked: false,
+            channels_on: false,
+            balance_cents: 500,
+        },
+    )
+    .await?
+    else {
+        return Ok(());
+    };
+
+    let quiet = server
+        .sms(json!({ "to": TO, "message": "Checkout API is down" }))
+        .await?;
+    assert_eq!(quiet, (StatusCode::OK, json!({})));
+    let told = server
+        .sms(json!({ "to": TO, "message": "Checkout API is down", "failIfNotSent": true }))
+        .await?;
+    assert_eq!(told.0, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        error_of(&told.1),
+        "SMS not sent: SMS notifications are not enabled for this project."
+    );
+    assert_eq!(server.call().await?, (StatusCode::OK, json!({})));
+    assert_eq!(server.whatsapp().await?, (StatusCode::OK, json!({})));
+    assert_eq!(server.telegram().await?, (StatusCode::OK, json!({})));
+
+    assert_eq!(server.providers.reached(), 0, "nothing reached a provider");
+    let off = Some("SMS notifications are not enabled for this project.".to_string());
+    assert_eq!(
+        server.sms_logs().await?,
+        vec![
+            ("Error".to_string(), off.clone(), Some(0)),
+            ("Error".to_string(), off, Some(0)),
+        ]
+    );
+    assert_eq!(
+        server.call_logs().await?,
+        vec![(
+            "Error".to_string(),
+            Some("Call notifications are not enabled for this project.".to_string()),
+            Some(0)
+        )]
+    );
+    let read = ledger.counted(5).await?;
+    assert_eq!(
+        counted_fields(&read),
+        vec![
+            ("call|server|0|not_sent|".to_string(), 1),
+            ("sms|server|0|not_sent|".to_string(), 2),
+            ("telegram|server|0|not_sent|".to_string(), 1),
+            ("whatsapp|server|0|not_sent|".to_string(), 1),
+        ]
+    );
+    Ok(())
+}
+
+/// Where the server bills, a project whose balance is used up sends nothing on the server's
+/// account - no SMS, call, WhatsApp or Telegram message, each counted as not sent and the SMS
+/// and call logged as Low Balance - while an SMS on the project's own Twilio account, which its
+/// balance does not pay for, goes out.
+#[tokio::test]
+async fn an_empty_balance_sends_nothing_on_the_server_s_account() -> TestResult {
+    let Some(ledger) = OwnLedger::install().await? else {
+        return Ok(());
+    };
+    let Some(server) = Server::start(
+        true,
+        ProjectSettings {
+            is_blocked: false,
+            channels_on: true,
+            balance_cents: 0,
+        },
+    )
+    .await?
+    else {
+        return Ok(());
+    };
+
+    assert_eq!(
+        server
+            .sms(json!({ "to": TO, "message": "Checkout API is down" }))
+            .await?,
+        (StatusCode::OK, json!({}))
+    );
+    assert_eq!(server.call().await?, (StatusCode::OK, json!({})));
+    assert_eq!(server.whatsapp().await?, (StatusCode::OK, json!({})));
+    assert_eq!(server.telegram().await?, (StatusCode::OK, json!({})));
+    assert_eq!(server.providers.reached(), 0, "nothing went out");
+
+    // On the project's own Twilio account: never held for the balance, never paid from it.
+    let own = server
+        .sms(json!({
+            "to": TO,
+            "message": "Checkout API is down",
+            "customTwilioConfig": {
+                "accountSid": "ACproject",
+                "authToken": "project-token",
+                "primaryPhoneNumber": "+15550002222"
+            }
+        }))
+        .await?;
+    assert_eq!(own, (StatusCode::OK, json!({})));
+    assert_eq!(server.providers.project_twilio.requests().len(), 1);
+    assert_eq!(server.providers.twilio.requests().len(), 0);
+
+    let low = Some("Cannot send SMS because of low balance.".to_string());
+    assert_eq!(
+        server.sms_logs().await?,
+        vec![
+            ("Low Balance".to_string(), low, Some(0)),
+            ("Sent".to_string(), None, Some(0)),
+        ]
+    );
+    assert_eq!(
+        server.call_logs().await?,
+        vec![(
+            "Low Balance".to_string(),
+            Some("Cannot make a call because of low balance.".to_string()),
+            Some(0)
+        )]
+    );
+    assert_eq!(server.balance().await?, 0);
+    let read = ledger.counted(5).await?;
+    assert_eq!(
+        counted_fields(&read),
+        vec![
+            ("call|server|0|not_sent|".to_string(), 1),
+            ("sms|project|0|sent|".to_string(), 1),
+            ("sms|server|0|not_sent|".to_string(), 1),
+            ("telegram|server|0|not_sent|".to_string(), 1),
+            ("whatsapp|server|0|not_sent|".to_string(), 1),
+        ]
+    );
+    Ok(())
+}
+
+/// Where the server bills, each message that went out on the server's account is paid from the
+/// project's balance - every segment of an SMS, a minute of a call, a WhatsApp and a Telegram
+/// message at their prices - and an SMS's and a call's log keep what it cost; one on the
+/// project's own account is not paid for.
+#[tokio::test]
+async fn a_message_on_the_server_s_account_is_paid_from_the_balance() -> TestResult {
+    let Some(server) = Server::start(
+        true,
+        ProjectSettings {
+            is_blocked: false,
+            channels_on: true,
+            balance_cents: 100,
+        },
+    )
+    .await?
+    else {
+        return Ok(());
+    };
+
+    // 161 characters: two segments, at 5 cents each.
+    let (status, _) = server
+        .sms(json!({ "to": TO, "message": "a".repeat(161) }))
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(server.balance().await?, 90);
+    assert_eq!(server.call().await?.0, StatusCode::OK);
+    assert_eq!(server.balance().await?, 83);
+    assert_eq!(server.whatsapp().await?.0, StatusCode::OK);
+    assert_eq!(server.balance().await?, 80);
+    assert_eq!(server.telegram().await?.0, StatusCode::OK);
+    assert_eq!(server.balance().await?, 78);
+    let (status, _) = server
+        .sms(json!({
+            "to": TO,
+            "message": "Checkout API is down",
+            "customTwilioConfig": {
+                "accountSid": "ACproject",
+                "authToken": "project-token",
+                "primaryPhoneNumber": "+15550002222"
+            }
+        }))
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        server.balance().await?,
+        78,
+        "the project's own account is not paid for"
+    );
+
+    assert_eq!(server.providers.twilio.requests().len(), 2);
+    assert_eq!(server.providers.meta.requests().len(), 1);
+    assert_eq!(server.providers.telegram.requests().len(), 1);
+    assert_eq!(
+        server.sms_logs().await?,
+        vec![
+            ("Sent".to_string(), None, Some(10)),
+            ("Sent".to_string(), None, Some(0)),
+        ]
+    );
+    assert_eq!(
+        server.call_logs().await?,
+        vec![("Success".to_string(), None, Some(7))]
+    );
+    Ok(())
+}
+
+/// A server that does not bill pays nothing from a project's balance, and holds nothing back
+/// for it: an empty balance sends as before.
+#[tokio::test]
+async fn a_server_that_does_not_bill_neither_holds_nor_charges() -> TestResult {
+    let Some(server) = Server::start(
+        false,
+        ProjectSettings {
+            is_blocked: false,
+            channels_on: true,
+            balance_cents: 0,
+        },
+    )
+    .await?
+    else {
+        return Ok(());
+    };
+
+    let (status, _) = server
+        .sms(json!({ "to": TO, "message": "Checkout API is down" }))
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(server.call().await?.0, StatusCode::OK);
+    assert_eq!(server.whatsapp().await?.0, StatusCode::OK);
+    assert_eq!(server.telegram().await?.0, StatusCode::OK);
+    assert_eq!(server.providers.twilio.requests().len(), 2);
+    assert_eq!(server.providers.meta.requests().len(), 1);
+    assert_eq!(server.providers.telegram.requests().len(), 1);
+    assert_eq!(server.balance().await?, 0);
+    assert_eq!(
+        server.sms_logs().await?,
+        vec![("Sent".to_string(), None, Some(0))]
+    );
+    Ok(())
+}

@@ -352,8 +352,12 @@ pub async fn start_with_auth(
     )
     .with_known_keys(known_keys, key_secrets.clone());
 
-    let workflow_engine =
-        crate::workflow::engine_with_env(&composition.datastores, &composition.database, env);
+    let workflow_engine = crate::workflow::engine_with_env(
+        &composition.datastores,
+        &composition.database,
+        &composition.config,
+        env,
+    );
     let workflow_executor = Arc::new(WorkflowJobExecutor::new(workflow_engine));
 
     let runbook_limits: Arc<dyn RateLimitStore> = Arc::new(CacheRateLimitStore::new(app_cache));
@@ -799,6 +803,12 @@ fn executor_deps_watching(
             ou_workers::executors::workspace_app_health::HealthWorkspaceApps::new(
                 composition.datastores.postgres.clone(),
                 |name| composition.env.get(name).map(str::to_string),
+            ),
+        )))
+        .with_device_poll_capacity(Some(Arc::new(
+            ou_domain_core::probe_capacity_health::HealthDevicePollCapacity::new(
+                composition.datastores.postgres.clone(),
+                Some(Arc::clone(&cache)),
             ),
         ))),
     );
