@@ -44,7 +44,7 @@ pub const MAX_ISSUE_FINDINGS_FOR_AI: usize = 20;
 /// The most one location takes (`MAX_FINDING_LOCATION_LENGTH`).
 pub const MAX_FINDING_LOCATION_LENGTH: usize = 300;
 /// The most a short word of the data takes: a location's kind, a TLS version.
-const MAX_WORD_LENGTH: usize = 100;
+pub(crate) const MAX_WORD_LENGTH: usize = 100;
 /// The most a cloud tag's key or value takes.
 const MAX_TAG_LENGTH: usize = 200;
 /// The most tags that go in.
@@ -209,7 +209,7 @@ pub fn customer_text<S: AsRef<str>>(
 }
 
 /// `dataTypeNames`: the names of data types, each on one line and held to a length.
-fn data_type_names(names: &[String], path: &str, marks: &mut Marks) -> Vec<String> {
+pub(crate) fn data_type_names(names: &[String], path: &str, marks: &mut Marks) -> Vec<String> {
     names
         .iter()
         .enumerate()
@@ -441,7 +441,7 @@ pub struct AnalysisFacts {
 }
 
 /// `effectiveSensitivity`.
-fn effective_sensitivity(store: &StoreRecord) -> String {
+pub(crate) fn effective_sensitivity(store: &StoreRecord) -> String {
     let level = store
         .sensitivity_override
         .as_deref()

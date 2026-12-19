@@ -837,7 +837,7 @@ fn read_body(body: &Bytes) -> Value {
 }
 
 /// Node's answer to a path no route of it serves (`addDefaultRoutes`).
-fn page_not_found(uri: &OriginalUri) -> Response {
+pub(crate) fn page_not_found(uri: &OriginalUri) -> Response {
     PlatformError::Refused {
         code: ExceptionCode::NotFoundException,
         message: format!("Page not found - {}", uri.0),
