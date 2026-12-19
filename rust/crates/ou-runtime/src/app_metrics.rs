@@ -2689,12 +2689,13 @@ pub mod notification {
     ];
 
     /// Those this release does not record yet: how long after their trigger or due time the
-    /// pages went out, and some of the on-call work around them.
+    /// pages went out.
     pub static NOT_RECORDED: [&Metric; 2] = [&TIME_TO_SEND, &SEND_LAG];
 
-    /// Those a Rust server has nothing to record of: it runs what a create sets off - its rules,
-    /// pages and channels - before it answers the create, so no chain is left running on its own
-    /// when a server stops.
+    /// Those a Rust server has nothing to record of: before it answers a create, it has run the
+    /// record's rules, written its on-call policies' runs and queued the job that opens its
+    /// channels, which runs even if that server stops, so nothing a create sets off is lost when a
+    /// server stops.
     pub static NO_COUNTERPART: [&Metric; 1] = [&CREATE_CHAIN_UNFINISHED_AT_SHUTDOWN_COUNT];
 
     /// The kind of record that calls for notifications (`NotificationTriggerType`).
