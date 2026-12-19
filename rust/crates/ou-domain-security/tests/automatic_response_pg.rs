@@ -94,6 +94,9 @@ type ActionRow = (
     Option<Uuid>,
 );
 
+/// An alert as the test reads it back: its id, title, description, root cause and state.
+type AlertRow = (Uuid, String, Option<String>, Option<String>, Option<Uuid>);
+
 #[derive(Debug, Clone, PartialEq)]
 struct Action {
     value: String,
@@ -910,7 +913,7 @@ async fn the_ladder_lengthens_a_block_and_the_hourly_limit_stops_and_pages() -> 
 
     // The page is an alert of the project, in its created state, saying what stopped and where it
     // came from...
-    let alerts: Vec<(Uuid, String, Option<String>, Option<String>, Option<Uuid>)> = sqlx::query_as(
+    let alerts: Vec<AlertRow> = sqlx::query_as(
         r#"SELECT "_id", "title", "description", "rootCause", "currentAlertStateId"
                FROM "Alert" WHERE "projectId" = $1"#,
     )
