@@ -8,7 +8,9 @@ use super::findings::{record_content_scan, record_failed_scan, ScanOf, FAILED, S
 use super::sampler::{sample_database, ContentScanResult};
 use super::setup::{scan_setup, ScanSetup};
 use super::sql_server::read_sql_server_target;
-use crate::data_observability::collection::{database_connection_refusal, DatabaseHostGuard};
+use crate::data_observability::collection::{
+    database_connection_approval, ApprovedHosts, DatabaseHostGuard,
+};
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::trial_features::{TrialFeatureGate, TrialHeldBackFeature};
 use ou_db_pg::PgService;
@@ -126,19 +128,21 @@ fn not_sampled_here(kind_name: &str) -> String {
     )
 }
 
-/// Why this server may not connect where a connection string points
-/// (`assertDatabaseConnectionAllowed`).
-async fn refusal_of(
+/// Where this server may connect for a connection string (`assertDatabaseConnectionAllowed`): the
+/// addresses the egress guard approved for each host it names, which the session dials; or why
+/// it may not connect. A SQL Server's host is held to the guard and dialed by name.
+async fn approval_of(
     guard: &dyn DatabaseHostGuard,
     engine: &str,
     connection_string: &str,
-) -> Option<String> {
+) -> Result<ApprovedHosts, String> {
     if engine != "sqlserver" {
-        return database_connection_refusal(guard, engine, connection_string).await;
+        return database_connection_approval(guard, engine, connection_string).await;
     }
-    match read_sql_server_target(connection_string) {
-        Ok(target) => guard.refusal(&target.host).await,
-        Err(error) => Some(error),
+    let target = read_sql_server_target(connection_string)?;
+    match guard.refusal(&target.host).await {
+        Some(refusal) => Err(refusal),
+        None => Ok(ApprovedHosts::default()),
     }
 }
 
@@ -185,11 +189,21 @@ async fn sample_store(ctx: &ScanContext<'_>, store: &Store, setup: &ScanSetup) -
             )
         }
     };
-    // Every host the connection string can reach is held to the egress guard.
-    if let Some(refusal) = refusal_of(ctx.guard, engine, &connection_string).await {
-        return not(FAILED, refusal, false);
-    }
-    match sample_database(engine, &connection_string, &store.exclusions, setup).await {
+    // Every host the connection string can reach is held to the egress guard, and the session
+    // dials the addresses it approved.
+    let approved = match approval_of(ctx.guard, engine, &connection_string).await {
+        Ok(approved) => approved,
+        Err(refusal) => return not(FAILED, refusal, false),
+    };
+    match sample_database(
+        engine,
+        &connection_string,
+        &approved,
+        &store.exclusions,
+        setup,
+    )
+    .await
+    {
         Ok(result) => Sampled::Read(Box::new(result)),
         Err(error) => not(FAILED, error, false),
     }

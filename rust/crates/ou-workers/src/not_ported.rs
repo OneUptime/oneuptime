@@ -98,16 +98,6 @@ pub const fn partial(job: &'static str, issue: u32, missing: &'static str) -> No
 
 /// The jobs this server does less of than Node did, sorted by name.
 pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
-    not_run(
-        "AIAgent:FindPullRequestsToReviewInProduction",
-        14464,
-        "Polled GitLab, Forgejo and Gitea for pull requests and queued production reviews; nothing here asks a code host.",
-    ),
-    not_run(
-        "AIAgent:ReviewPullRequestsInProduction",
-        14464,
-        "Ran the due AI reviews of pull requests against production and posted them; nothing here runs them.",
-    ),
     partial(
         "AIAgent:SyncPullRequestStates",
         14464,
@@ -121,7 +111,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "AIInsight:ScanForInsights",
         14466,
-        "Files new and rising exceptions, exceptions without a stack trace, trace latency regressions, error log spikes, regressions right after a deploy, AI calls' bad answers, tool loops and cost regressions, spikes of user frustration, Core Web Vitals regressions and product funnel drops in RUM apps, metric and data drift, slow code in profiles, slow, failing and untraced operations in traces, error, missing and noisy logs, and high-cardinality metrics, histograms whose buckets do not fit and services missing metrics or request metrics, and opens on its own the pull requests the telemetry products' AI rules and AI Insights' fix switch let it open; Node also ran 1 other detector over feature flags, answered a regression right after a deploy with a revert pull request, a rollback proposal or a comment on the offending pull request, and ranked and correlated what it filed.",
+        "Files new and rising exceptions, exceptions without a stack trace, trace latency regressions, error log spikes, regressions right after a deploy or behind a feature flag, AI calls' bad answers, tool loops and cost regressions, spikes of user frustration, Core Web Vitals regressions and product funnel drops in RUM apps, metric and data drift, slow code in profiles, slow, failing and untraced operations in traces, error, missing and noisy logs, and high-cardinality metrics, histograms whose buckets do not fit and services missing metrics or request metrics - every detector Node ran - and opens on its own the pull requests the telemetry products' AI rules and AI Insights' fix switch let it open; Node also answered a regression right after a deploy with a revert pull request, a rollback proposal or a comment on the offending pull request, and ranked and correlated what it filed.",
     ),
     partial(
         "AutoRemediation:VerifyRemediations",
@@ -317,16 +307,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "SecurityCases:WorkCasesWithAi",
         14511,
         "Handed due cases to the AI agent; nothing here does.",
-    ),
-    partial(
-        "SecurityEntityRisk:RecomputeProject",
-        14511,
-        "Only does what SecurityEntityRisk:Refresh does, for the project whose list of what matters changed.",
-    ),
-    partial(
-        "SecurityEntityRisk:Refresh",
-        14511,
-        "Decays risk scores only; Node also kept the risk history, forgot entities quiet for 30 days and matched criticality by rule.",
     ),
     partial(
         "SecurityEvents:EraseUsers",

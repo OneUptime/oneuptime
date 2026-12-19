@@ -158,9 +158,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/data-security/audit-evidence",
             "POST /api/data-security/audit-evidence/draft",
             "POST /api/data-security/audit-evidence/edit",
-            "POST /api/data-security/compliance",
-            "POST /api/data-security/resource-compliance",
-            "POST /api/data-security/resource-scope",
             "POST /api/data-store-finding/:id/drop-metric",
             "POST /api/data-store-finding/:id/drop-metric-impact",
             "POST /api/data-store-finding/:id/occurrences",
@@ -210,14 +207,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/ai-insight/deploy-regression-revert",
         ],
         issue: 14466,
-    },
-    NotPortedRoute {
-        answer: "Production reviews of pull requests are not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/code-task/review-again/:taskId",
-            "POST /api/code-task/review-pull-request/:repositoryId",
-        ],
-        issue: 14464,
     },
     NotPortedRoute {
         answer: "Reading an incident's security cases is not served by this OneUptime server yet.",

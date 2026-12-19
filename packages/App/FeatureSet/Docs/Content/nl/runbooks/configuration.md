@@ -31,7 +31,7 @@ flowchart TB
 | Staptype | Loopt op | Hoe |
 | --- | --- | --- |
 | Manual | Een persoon | De uitvoering wacht tot iemand de stap voltooit of overslaat. |
-| JavaScript | Een Runner | In een `isolated-vm`-sandbox. |
+| JavaScript | Een Runner | In de eigen JavaScript-sandbox van de Runner. |
 | HTTP request | De OneUptime Worker | Een uitgaande HTTP-aanroep. |
 | Bash | Een Runner | `bash -c <script>`. |
 | SSH | Een Runner | Een SSH-verbinding die het script met bash op de machine uitvoert, aangemeld met een geheime [variabele](/docs/runbooks/variables). |
@@ -46,7 +46,7 @@ Het verzendmodel:
 
 1. Wie de runbook-stap schrijft, kiest bij het schrijven een Runner uit de vervolgkeuzelijst.
 2. Wanneer de stap loopt, voegt de Worker een rij toe aan `RunnerJob` met `targetAgentId` gelijk aan het ID van die Runner, of aan dat van de standaard-Runner van het project voor een stap die er geen koos, en status `Pending`. Een JavaScript-stap die er geen koos, krijgt in een project zonder standaard-Runner dat globale Runners gebruikt in plaats daarvan `runsOnGlobalRunner`.
-3. Precies die Runner (en alleen die) pakt de taak atomair op, voert hem lokaal uit — Bash en kubectl via `bash -c <script>`, JavaScript in een `isolated-vm`-sandbox, SSH via een verbinding met de machine, elk met de variabelen die het noemt ingevuld — en meldt het resultaat terug. Elke globale Runner mag een taak met `runsOnGlobalRunner` oppakken.
+3. Precies die Runner (en alleen die) pakt de taak atomair op, voert hem lokaal uit — Bash en kubectl via `bash -c <script>`, JavaScript in zijn eigen JavaScript-sandbox, SSH via een verbinding met de machine, elk met de variabelen die het noemt ingevuld — en meldt het resultaat terug. Elke globale Runner mag een taak met `runsOnGlobalRunner` oppakken.
 4. De Worker zet het runbook voort met het resultaat.
 
 De omgevingsvlag `RUNBOOK_BASH_ENABLED` bestaat niet meer. Of deze stappen in een installatie werken, hangt er alleen van af of het project een verbonden Runner heeft met **Voert Runbooks uit** aan. Een JavaScript-stap werkt ook op een globale Runner.
@@ -95,7 +95,7 @@ De taak van een uitvoering in de wachtrij kan verloren gaan voordat een Worker h
 
 ## Beveiligingsnotities
 
-- **JavaScript, Bash, SSH en kubectl** lopen op een Runner-host die u beheert, niet op de OneUptime Worker. JavaScript loopt in een eigen `isolated-vm`-isolaat met 128 MB geheugen en zonder toegang tot het bestandssysteem of de processen van de Runner; het kan HTTP-verzoeken doen met `axios`, maar verzoeken naar privénetwerken en loopback- en link-local-adressen worden geweigerd. Bash loopt via `bash -c`, met een time-out die op de Runner wordt afgedwongen. Een JavaScript-stap die er geen kiest, loopt op de standaard-Runner van het project of, als er geen is ingesteld, op een globale Runner.
+- **JavaScript, Bash, SSH en kubectl** lopen op een Runner-host die u beheert, niet op de OneUptime Worker. JavaScript loopt in de eigen JavaScript-sandbox van de Runner, een aparte interpreter met 128 MB geheugen en zonder toegang tot het bestandssysteem of de processen van de Runner; het kan HTTP-verzoeken doen met `axios`, maar verzoeken naar privénetwerken en loopback- en link-local-adressen worden geweigerd. Bash loopt via `bash -c`, met een time-out die op de Runner wordt afgedwongen. Een JavaScript-stap die er geen kiest, loopt op de standaard-Runner van het project of, als er geen is ingesteld, op een globale Runner.
 - **SSH-stappen** melden zich alleen aan wanneer de machine een van de hostsleutels laat zien die de stap opgeeft. Een stap die er geen opgeeft, accepteert elke sleutel, en de uitvoer noemt de sleutel die de machine liet zien, om in de stap op te geven.
 - **HTTP-stappen** gebruiken een ruime statusvalidatie, zodat een 4xx- of 5xx-antwoord als mislukte stap wordt vastgelegd in plaats van een uitzondering te gooien, en de vastgelegde uitvoer weerspiegelt wat de andere kant echt teruggaf. Doorverwijzingen worden niet gevolgd. De Worker roept nooit loopback- of link-local-adressen aan, zoals een metadata-endpoint van een cloud; in OneUptime Cloud weigert hij ook privénetwerkadressen, en een zelf gehoste OneUptime weigert ze met `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=true`.
 - **AI-stappen** zien nooit privénotities van incidenten of berichten uit Slack en Microsoft Teams, en de uitvoer van eerdere stappen wordt doorzocht op geheimen, die worden afgeschermd voordat ze het model bereiken. Ingesloten afbeeldingen en lange gecodeerde gegevens blijven buiten de prompt. Zie [AI](/docs/runbooks/authoring#ai).
