@@ -836,8 +836,6 @@ impl AiState {
         self.wrong_keys_shared
     }
 
-    /// Holds a trial without a card back from testing a provider the project added, as
-    /// `gate` says (`ou_db_pg::trial_features`).
     /// Tells a coding agent what OneUptime remembers of the repository it works in, from the
     /// lessons kept in `store` (`memoryBrief`).
     #[must_use]
@@ -849,6 +847,8 @@ impl AiState {
         self
     }
 
+    /// Holds a trial without a card back from testing a provider the project added, as
+    /// `gate` says (`ou_db_pg::trial_features`).
     pub fn with_trial_gate(mut self, gate: Arc<dyn TrialFeatureGate>) -> Self {
         self.trial_gate = gate;
         self
@@ -4961,11 +4961,83 @@ async fn code_fix_get_code_repositories(
             .list_project_code_repositories(&project_id)
             .await?
     };
-    let serialized: Vec<Value> = repos
+    let mut serialized: Vec<Value> = repos
         .iter()
         .map(|r| serialize_repository_for_agent(r, agent.as_ref()))
         .collect();
+    // The fix of an exception is told what OneUptime remembers of its repository, for the files
+    // its stack trace names and its service (Node's `exceptionMemoryBrief`).
+    if let (Some(run), [repository], Some(Value::Object(fields))) =
+        (run.as_ref(), repos.as_slice(), serialized.first_mut())
+    {
+        let memory = exception_memory_brief(&state, run, repository).await;
+        if !memory.is_empty() {
+            fields.insert("memoryBrief".to_string(), json!(memory));
+        }
+    }
     Ok(Json(json!({ "repositories": serialized })))
+}
+
+/// What OneUptime remembers of `repository`, as the fix of run `run`'s exception is told it
+/// (Node's `exceptionMemoryBrief`): for the files the exception's stack trace names, and its
+/// service. Empty for a run of no exception, or one of another project.
+async fn exception_memory_brief(
+    state: &AiState,
+    run: &AiRunRecord,
+    repository: &CodeFixRepositoryRecord,
+) -> String {
+    let exception_id = run.triggered_by_telemetry_exception_id.clone().or_else(|| {
+        run.task_context
+            .as_ref()
+            .and_then(|context| {
+                context
+                    .get("exceptionId")
+                    .or_else(|| context.get("sourceId"))
+            })
+            .and_then(Value::as_str)
+            .map(ToString::to_string)
+    });
+    let Some(exception_id) = exception_id else {
+        return String::new();
+    };
+    let exception = match state
+        .pipeline_store
+        .get_telemetry_exception_details(&exception_id)
+        .await
+    {
+        Ok(Some(exception)) if exception.project_id.eq_ignore_ascii_case(&run.project_id) => {
+            exception
+        }
+        Ok(_) => return String::new(),
+        Err(error) => {
+            tracing::debug!(run_id = %run.id, "The exception of a fix could not be read for its memory: {error}");
+            return String::new();
+        }
+    };
+    let candidates = crate::code_task::stack_repository::candidate_paths(&exception.stack_trace);
+    let service_ids: Vec<String> = exception.primary_entity_id.iter().cloned().collect();
+    let repository_name = [
+        repository.repository_name.as_str(),
+        repository.name.as_str(),
+    ]
+    .into_iter()
+    .find(|name| !name.is_empty());
+    memory_brief_of(
+        state,
+        MemoryAsk {
+            project_id: &run.project_id,
+            run_id: &run.id,
+            repository_id: &repository.id,
+            repository_name,
+            candidates: &candidates,
+            service_ids: &service_ids,
+            service_name: exception
+                .service_name
+                .as_deref()
+                .filter(|name| !name.is_empty()),
+        },
+    )
+    .await
 }
 
 async fn code_fix_get_instrumentation_task_details(
@@ -5221,15 +5293,21 @@ async fn service_task_details(
                 .map(str::to_string)
                 .into_iter()
                 .collect();
-            let memory_brief = service_memory_brief(
+            let (repository_id, repository_name) = (
+                text_of("id").unwrap_or_default(),
+                text_of("repositoryName").or_else(|| text_of("name")),
+            );
+            let memory_brief = memory_brief_of(
                 state,
-                run,
-                text_of("id").as_deref(),
-                text_of("repositoryName")
-                    .or_else(|| text_of("name"))
-                    .as_deref(),
-                &telemetry_service,
-                service_name,
+                MemoryAsk {
+                    project_id: &run.project_id,
+                    run_id: &run.id,
+                    repository_id: &repository_id,
+                    repository_name: repository_name.as_deref(),
+                    candidates: &[],
+                    service_ids: &telemetry_service,
+                    service_name,
+                },
             )
             .await;
             if !memory_brief.is_empty() {
@@ -5244,50 +5322,6 @@ async fn service_task_details(
         }
     }
     Ok(answer)
-}
-
-/// What OneUptime remembers of a repository and of the service a logging or tracing improvement
-/// is for (Node's `improvementMemoryBrief`): read for every reader of the project.
-async fn service_memory_brief(
-    state: &AiState,
-    run: &AiRunRecord,
-    repository_id: Option<&str>,
-    repository_name: Option<&str>,
-    service_ids: &[String],
-    service_name: Option<&str>,
-) -> String {
-    use crate::code_fix::lessons::brief::{
-        build_for_code_fix_task, MemoryBriefInput, MemoryDatabase, MemoryStores,
-    };
-    let (Some(lessons), Ok(project_id), Some(Ok(repository_id))) = (
-        state.lesson_store.as_ref(),
-        Uuid::parse_str(&run.project_id),
-        repository_id.map(Uuid::parse_str),
-    ) else {
-        return String::new();
-    };
-    let pool = state.pipeline_store.pg_pool();
-    let db = pool.map(|pool| {
-        ou_db_pg::PgService::new(
-            Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
-            ou_db_pg::PgServiceConfig::default(),
-        )
-    });
-    let mut input = MemoryBriefInput::new(project_id, repository_id, &[]);
-    input.repository_name = repository_name;
-    input.service_ids = service_ids;
-    input.service_name = service_name;
-    input.exclude_run_id = Uuid::parse_str(&run.id).ok();
-    build_for_code_fix_task(
-        MemoryStores {
-            lessons,
-            database: pool
-                .zip(db.as_ref())
-                .map(|(pool, db)| MemoryDatabase { db, pool }),
-        },
-        &input,
-    )
-    .await
 }
 
 /// What a GitHub run is told of the conversation it was started from (Node's
@@ -5422,11 +5456,15 @@ async fn code_fix_get_github_task_details(
     .find(|name| !name.is_empty());
     let memory_brief = memory_brief_of(
         &state,
-        &run.project_id,
-        &run.id,
-        &repository.id,
-        repository_name,
-        &candidates,
+        MemoryAsk {
+            project_id: &run.project_id,
+            run_id: &run.id,
+            repository_id: &repository.id,
+            repository_name,
+            candidates: &candidates,
+            service_ids: &[],
+            service_name: None,
+        },
     )
     .await;
     let mut answer = json!({
@@ -5489,25 +5527,30 @@ async fn code_fix_get_github_task_details(
     Ok(Json(answer))
 }
 
-/// What OneUptime remembers of repository `repository_id`, as a coding agent working run
-/// `run_id` on `candidates` is told it (`CodeAgentMemoryContextBuilder.buildForCodeFixTask`):
-/// the repository's lessons, and - read for every reader of the project - its past fixes'
-/// outcomes. Empty when nothing is remembered, or the lessons are kept nowhere.
-async fn memory_brief_of(
-    state: &AiState,
-    project_id: &str,
-    run_id: &str,
-    repository_id: &str,
-    repository_name: Option<&str>,
-    candidates: &[String],
-) -> String {
+/// What a coding agent's memory brief is asked for: the run, its repository, the files and the
+/// services of its task.
+struct MemoryAsk<'a> {
+    project_id: &'a str,
+    run_id: &'a str,
+    repository_id: &'a str,
+    repository_name: Option<&'a str>,
+    candidates: &'a [String],
+    service_ids: &'a [String],
+    service_name: Option<&'a str>,
+}
+
+/// What OneUptime remembers of a repository, as a coding agent working a run is told it
+/// (`CodeAgentMemoryContextBuilder.buildForCodeFixTask`): the repository's lessons, and - read
+/// for every reader of the project - its past fixes' outcomes and its services' team notes and
+/// recurring failures. Empty when nothing is remembered, or the lessons are kept nowhere.
+async fn memory_brief_of(state: &AiState, ask: MemoryAsk<'_>) -> String {
     use crate::code_fix::lessons::brief::{
         build_for_code_fix_task, MemoryBriefInput, MemoryDatabase, MemoryStores,
     };
     let (Some(lessons), Ok(project_id), Ok(repository_id)) = (
         state.lesson_store.as_ref(),
-        Uuid::parse_str(project_id),
-        Uuid::parse_str(repository_id),
+        Uuid::parse_str(ask.project_id),
+        Uuid::parse_str(ask.repository_id),
     ) else {
         return String::new();
     };
@@ -5518,9 +5561,11 @@ async fn memory_brief_of(
             ou_db_pg::PgServiceConfig::default(),
         )
     });
-    let mut input = MemoryBriefInput::new(project_id, repository_id, candidates);
-    input.repository_name = repository_name;
-    input.exclude_run_id = Uuid::parse_str(run_id).ok();
+    let mut input = MemoryBriefInput::new(project_id, repository_id, ask.candidates);
+    input.repository_name = ask.repository_name;
+    input.service_ids = ask.service_ids;
+    input.service_name = ask.service_name;
+    input.exclude_run_id = Uuid::parse_str(ask.run_id).ok();
     build_for_code_fix_task(
         MemoryStores {
             lessons,
@@ -5585,11 +5630,15 @@ async fn code_host_repair_details(
     .find(|name| !name.is_empty());
     let memory_brief = memory_brief_of(
         state,
-        &run.project_id,
-        &run.id,
-        &repository.id,
-        repository_name,
-        &candidates,
+        MemoryAsk {
+            project_id: &run.project_id,
+            run_id: &run.id,
+            repository_id: &repository.id,
+            repository_name,
+            candidates: &candidates,
+            service_ids: &[],
+            service_name: None,
+        },
     )
     .await;
     let mut answer = json!({
