@@ -142,7 +142,10 @@ async fn a_reader_held_to_labels_reads_the_fix_tasks_of_the_issues_they_may_read
     let member = UserPermission::allow("ProjectMember");
 
     // Every Data Security issue: every fix task.
-    let every = reader(vec![member.clone(), UserPermission::allow("SecurityViewer")]);
+    let every = reader(vec![
+        member.clone(),
+        UserPermission::allow("SecurityViewer"),
+    ]);
     assert_eq!(
         read_tasks(&service, &every).await?,
         tasks(&[
