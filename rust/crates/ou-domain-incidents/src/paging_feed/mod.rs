@@ -8,9 +8,14 @@
 //! - [`text`]: the sentences of the feed.
 //! - [`effects`]: what writing a step or a notification does, for the tables' hooks and for the
 //!   paging engine's own statements alike.
+//! - [`run_text`]: the sentences of a run's own start and ending.
+//! - [`runs`]: what writing a run does - its start, or its wait, and how it ended.
 
 pub mod channels;
 pub mod effects;
+pub mod run_text;
+pub mod runs;
 pub mod text;
 
 pub use effects::{PagingFeed, PagingFeedDeps};
+pub use runs::RunFeedNews;
