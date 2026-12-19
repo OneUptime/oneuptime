@@ -25,6 +25,8 @@
 //!   (`OpenStackStatusPageService.ts`).
 //! - [`maintenance_part`]: the hosts and zones a maintenance event is on (`OpenStackMaintenancePart.ts`).
 //! - [`alert_context`]: which part a monitor's series is about (`OpenStackAlertContext.ts`).
+//! - [`notice_text`]: what a project's notice says, from the facts its delivery keeps
+//!   (`OpenStackProjectNoticeText.ts`).
 //!
 //! Pure: no store is read or written here, so each answer is held to what Node's own code
 //! answered for the same input (`tests/node_parity.rs`).
@@ -39,6 +41,7 @@ pub mod forecast;
 pub mod health_rules;
 pub mod js;
 pub mod maintenance_part;
+pub mod notice_text;
 pub mod price_list;
 pub mod project_notice;
 pub mod spend;
