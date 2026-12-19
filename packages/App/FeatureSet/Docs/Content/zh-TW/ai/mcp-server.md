@@ -369,15 +369,15 @@ curl https://oneuptime.com/mcp/health
 curl https://oneuptime.com/mcp/tools
 ```
 
-## Tools not available yet
+## 尚未提供的工具
 
-This server does not offer the following tools of OneUptime's MCP server yet. They are not listed, and a client that calls one by name is told that nothing was done and which issue tracks what the tool waits on.
+此伺服器尚未提供 OneUptime 的 MCP 伺服器的以下工具。它們不會被列出；依名稱呼叫其中某個工具的用戶端會被告知沒有執行任何操作，以及該工具在等待什麼、由哪個 issue 追蹤。
 
-- **Setting things up**: `apply_setup_health_fix`, `set_up_paging`, `add_to_on_call_policy`, `invite_people`, `set_how_to_reach_me`, `add_monitors_to_status_page`, `who_is_told`, whose Ask AI setup actions are not ported yet ([issue 15674](https://github.com/OneUptime/oneuptime/issues/15674))
-- **Data Security**: `query_data_security_proposals`, `draft_data_security_rule`, `scrub_data_security_finding`, `judge_data_security_finding`, `change_data_security_issue`, `set_data_store_owners`, `save_data_security_rule`, `respond_on_data_store`, `fix_data_security_issue_with_ai`, `decide_data_security_proposal`, whose Ask AI Data Security actions are not ported yet ([issue 14516](https://github.com/OneUptime/oneuptime/issues/14516))
-- **AI and automation**: `watch_pull_request_in_production`, `get_pull_request_production_verdict`, which wait for an outside pull request's production watch ([issue 14464](https://github.com/OneUptime/oneuptime/issues/14464))
+- **設定**：`apply_setup_health_fix`、`set_up_paging`、`add_to_on_call_policy`、`invite_people`、`set_how_to_reach_me`、`add_monitors_to_status_page`、`who_is_told`，它們對應的詢問 AI 設定動作尚未移植（[issue 15674](https://github.com/OneUptime/oneuptime/issues/15674)）
+- **資料安全**：`query_data_security_proposals`、`draft_data_security_rule`、`scrub_data_security_finding`、`judge_data_security_finding`、`change_data_security_issue`、`set_data_store_owners`、`save_data_security_rule`、`respond_on_data_store`、`fix_data_security_issue_with_ai`、`decide_data_security_proposal`，它們對應的詢問 AI 資料安全操作尚未移植（[issue 14516](https://github.com/OneUptime/oneuptime/issues/14516)）
+- **AI 與自動化**：`watch_pull_request_in_production`、`get_pull_request_production_verdict`，它們要等到能在正式環境中監看外部 Pull Request 之後才提供（[issue 14464](https://github.com/OneUptime/oneuptime/issues/14464)）
 
-Every other tool this page names works.
+本頁提到的其他所有工具皆可使用。
 
 ## 用於事件應變的工具
 
@@ -402,9 +402,9 @@ Every other tool this page names works.
 
 **`oneuptime_move_in_list`** 工具把有序清單中的一列（例如事件嚴重性、事件狀態或監測器狀態）移到另一列的位置，與在儀表板中拖曳它的效果相同：兩者之間的列各移動一位，它傳回編號有變動的每一列。傳入 `resource`（例如 `Incident Severity`）、該列的 `id`，以及 `placeOfId`，即它要占據其位置的那一列的 ID。用其 `update_` 工具寫入某列的編號只會放置該列，排在已有該編號的任何列旁邊。
 
-## Tools for investigating
+## 用於調查的工具
 
-These tools find out what happened in your project, from its telemetry, its infrastructure, its incidents and alerts, its monitors and SLOs, and the people who were paged. They change nothing, so a read-only connection can use them too:
+這些工具根據專案的遙測、基礎架構、事件和警示、監測器和 SLO，以及被呼叫的人，查明專案中發生了什麼。它們不做任何變更，因此唯讀連線也可以使用：
 
 - **`lookup_context`**: the project's services, its metric names and the attributes its telemetry carries, so the other tools are called with exact names
 - **`search_logs`** / **`log_histogram`**: the log lines that match, and how many there are of each severity over time

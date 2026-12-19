@@ -577,6 +577,28 @@ pub async fn start_with_auth(
             ),
         }),
     );
+    // Pull requests are reviewed against production here, on the server: GitLab's, Forgejo's
+    // and Gitea's found by a poll (GitHub's are asked by its webhooks), and each review that is
+    // due read against what production does with the code and the data it changes.
+    crate::production_reviews::register_executors(
+        &mut executors,
+        &deps,
+        crate::production_reviews::ReviewJobs {
+            env,
+            datastores: &composition.datastores,
+            database: &composition.database,
+            llm: Arc::clone(&ai_service) as Arc<dyn ProjectLlm>,
+            profiles: Arc::clone(&insight_scan_reads),
+            server_products: server_products.clone(),
+            dashboard_url: format!("{}/dashboard", composition.config.base_url()),
+            product_name: deps
+                .branding
+                .product_name()
+                .await
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or_else(|| "OneUptime".to_string()),
+        },
+    );
     // A run started from GitHub is answered in its thread, as the OneUptime GitHub App; one
     // started on another host, in its conversation, as the connection's account.
     let dashboard_url = format!("{}/dashboard", composition.config.base_url());
