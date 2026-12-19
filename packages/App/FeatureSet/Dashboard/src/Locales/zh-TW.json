@@ -42230,7 +42230,7 @@
   "Runs in a lightweight Node sandbox without a browser.": "在無瀏覽器的輕量 Node 沙箱中執行。",
   "Runs in a real browser (Chromium or Firefox) via Playwright.": "透過 Playwright 在真實瀏覽器（Chromium 或 Firefox）中執行。",
   "Runs in a sandbox that reaches the internet only, for up to {{minutes}} minutes. To reach your network, pick one of your Runners.": "在只能連到網際網路的沙箱中執行，最多 {{minutes}} 分鐘。要連到您的網路，請選擇您的某個 Runner。",
-  "Runs in an {{sandbox}} sandbox, with no file or process access. It can call public APIs with {{axios}}. Use {{returnValue}} to hand a result to the next steps.": "在 {{sandbox}} 沙箱中執行，無法存取檔案或處理程序。可以使用 {{axios}} 呼叫公開 API。使用 {{returnValue}} 將結果傳給後續步驟。",
+  "Runs in the Runner's own JavaScript sandbox, with no file or process access. It can call public APIs with {{axios}}. Use {{returnValue}} to hand a result to the next steps.": "在 Runner 自己的 JavaScript 沙箱中執行，無法存取檔案或處理程序。可以使用 {{axios}} 呼叫公開 API。使用 {{returnValue}} 將結果傳給後續步驟。",
   "Runs inside the production EU cluster. Can reach internal services.": "在正式環境 EU 叢集內執行。可存取內部服務。",
   "Runs kubectl commands on a runner: {{script}}": "在 Runner 上執行 kubectl 指令：{{script}}",
   "Runs next when Zabbix could not be reached, or refused the update.": "當無法連線 Zabbix 或其拒絕更新時，接著執行。",
@@ -70253,7 +70253,6 @@
   "Read every 15 minutes. Each answer arrives as an AI call of the person who asked, in Conversations.": "每 15 分鐘讀取一次。每個回答都會以提問者的 AI 呼叫出現在「對話」中。",
   "Read every 15 minutes, Cursor every hour. Usage and cost arrive in Usage, under Provider accounts, and a budget can count them.": "每 15 分鐘讀取一次，Cursor 每小時讀取一次。使用量與成本會出現在「使用量」的「提供者帳戶」下，預算可以統計它們。",
   "What your people ask the AI tools your company pays for, as conversations by person. Only Project Owners and Project Admins can read them, unless you choose otherwise.": "你的員工向公司付費的 AI 工具提出的問題，以依人員的對話形式呈現。除非你另行選擇，否則只有專案擁有者與專案管理員可以閱讀。",
-  "This server does not look yet for feature flag regressions.": "此伺服器尚不尋找功能旗標造成的回歸。",
   "Blocked Email Domains": "已封鎖的電子郵件網域",
   "What each account used and what it cost, by day, model, project, key and person. A key and a click, no code. Usage arrives in Usage, under Provider accounts.": "每個帳戶的使用量與成本，依日、模型、專案、金鑰和人員統計。只需要一把金鑰，按一下即可，無需程式碼。使用量會出現在「使用量」的「提供者帳戶」下。"
 }

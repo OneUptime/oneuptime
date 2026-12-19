@@ -12,6 +12,7 @@ mod host_heartbeat;
 mod iot;
 mod openstack;
 mod openstack_events;
+mod openstack_log_defaults;
 mod proxmox;
 mod received;
 mod storage_arrays;

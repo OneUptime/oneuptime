@@ -11,6 +11,7 @@ pub mod lexer;
 pub mod parser;
 pub mod regexp;
 pub mod regexp_backtrack;
+pub mod regexp_case;
 pub mod utf16;
 pub mod value;
 
