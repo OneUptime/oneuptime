@@ -172,6 +172,8 @@ async fn nothing_is_told_of_a_project_that_may_not_be_charged_or_has_nothing_to_
     // No metered subscription, or no plan: nothing to meter.
     let unmetered = project(&billing.pool, "price_growth_m", true, None).await?;
     billing.costs.report(unmetered, 500, 0).await?;
+    let blank = project(&billing.pool, "price_growth_m", true, Some("")).await?;
+    billing.costs.report(blank, 500, 0).await?;
     billing.costs.report(Uuid::new_v4(), 500, 0).await?;
     // A cost that fell to nothing on a subscription without the price: nothing to tell it.
     let paid = project(&billing.pool, "price_growth_m", true, Some("sub_other")).await?;
