@@ -1212,6 +1212,16 @@ async fn assert_project_ai_enabled_and_quota(
     project_id: Uuid,
     ai_run_id: Option<Uuid>,
 ) -> Result<(), String> {
+    assert_project_ai_enabled_and_quota_counting(pool, project_id, ai_run_id, 0).await
+}
+
+/// The same, with `also` commands of the run that left no job (its live cloud reads).
+async fn assert_project_ai_enabled_and_quota_counting(
+    pool: &PgPool,
+    project_id: Uuid,
+    ai_run_id: Option<Uuid>,
+    also: i64,
+) -> Result<(), String> {
     let enabled: Option<bool> = sqlx::query_scalar(
         r#"SELECT COALESCE("enableAi", TRUE) FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
     )
@@ -1230,7 +1240,7 @@ async fn assert_project_ai_enabled_and_quota(
         .fetch_one(pool)
         .await
         .map_err(|e| format!("failed to check AI command quota: {e}"))?;
-        if count >= 25 {
+        if count + also >= 25 {
             return Err("AI run command quota exceeded (max 25 commands per run).".to_string());
         }
     }
@@ -1670,6 +1680,10 @@ pub struct PgClickHouseToolExecutor {
     /// The resources whose telemetry the person the tools run for may read, by telemetry
     /// table; none for a run that reads the whole project's.
     telemetry_scopes: Option<BTreeMap<String, TelemetryScope>>,
+    /// What reads a cloud account live, when not the one the server installed.
+    cloud_live_reader: Option<Arc<dyn crate::cloud_live_read::CloudLiveReader>>,
+    /// The live reads this run made: commands of its own, counted against its quota.
+    live_reads: Arc<std::sync::atomic::AtomicI64>,
 }
 
 /// Why a telemetry query held to someone's resources is not run: it reads a table whose scope
@@ -1691,6 +1705,8 @@ impl PgClickHouseToolExecutor {
             timeout: TOOL_EXECUTION_TIMEOUT,
             writer: None,
             telemetry_scopes: None,
+            cloud_live_reader: None,
+            live_reads: Arc::default(),
         }
     }
 
@@ -1731,6 +1747,16 @@ impl PgClickHouseToolExecutor {
         let mut held = vec![project.clone()];
         held.extend(scope.conditions());
         Ok(sql.replacen(project.as_str(), &held.join(" AND "), 1))
+    }
+
+    /// Reads cloud accounts live through `reader` rather than the server's.
+    #[must_use]
+    pub fn with_cloud_live_reader(
+        mut self,
+        reader: Arc<dyn crate::cloud_live_read::CloudLiveReader>,
+    ) -> Self {
+        self.cloud_live_reader = Some(reader);
+        self
     }
 
     /// Creates the records the setup tools make through the app's `service`, as `props`, so
@@ -3513,6 +3539,14 @@ impl PgClickHouseToolExecutor {
             return Err("command is required.".to_string());
         };
         let resource_type = arg_str(args, "resourceType").unwrap_or("").to_string();
+        // A cloud account's reads run here, on the server, through its read-only connection.
+        if let Some(cloud) =
+            ou_resource_policy::AiResourceType::parse(&resource_type).filter(|kind| kind.is_cloud())
+        {
+            if crate::cloud_live_read::is_cloud_server_read(cloud, command) {
+                return self.tool_cloud_live_read(cloud, resource_id, command).await;
+            }
+        }
         let enqueued = enqueue_resource_command_job(
             &self.pool,
             EnqueueResourceCommandJobRequest {
@@ -3530,6 +3564,91 @@ impl PgClickHouseToolExecutor {
         )
         .await?;
         agent_command::finished(&self.pool, &enqueued, AgentKind::Resource, command).await
+    }
+
+    /// One live read of a cloud account, run on the server through its read-only connection
+    /// (Node's `runCloudLiveRead`): counted against the run's quota like any command, its answer
+    /// framed as the cloud's data.
+    async fn tool_cloud_live_read(
+        &self,
+        resource_type: ou_resource_policy::AiResourceType,
+        cloud_account_id: Uuid,
+        command: &str,
+    ) -> Result<ToolExecutionOutcome, String> {
+        let project_id = self.caller.project_id;
+        let live_reads = self.live_reads.load(std::sync::atomic::Ordering::SeqCst);
+        assert_project_ai_enabled_and_quota_counting(
+            &self.pool,
+            project_id,
+            self.caller.ai_run_id,
+            live_reads,
+        )
+        .await?;
+        let switch = command_switches::needed(
+            &self.pool,
+            project_id,
+            "AiInvestigation",
+            self.caller.ai_run_id,
+        )
+        .await?;
+        command_switches::check_resource(
+            &self.pool,
+            project_id,
+            resource_type.info().wire_name,
+            cloud_account_id,
+            switch,
+        )
+        .await?;
+        let name: Option<String> = sqlx::query_scalar(
+            r#"SELECT "name" FROM "CloudAccount" WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(cloud_account_id)
+        .bind(project_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| format!("failed to read the cloud account: {e}"))?
+        .flatten();
+        let label = format!(
+            "{} \"{}\"",
+            resource_type.info().sentence_name,
+            name.unwrap_or_else(|| cloud_account_id.to_string())
+        );
+        let Some(reader) = self
+            .cloud_live_reader
+            .clone()
+            .or_else(crate::cloud_live_read::installed_cloud_live_reader)
+        else {
+            return Err(crate::cloud_live_read::live_read_failure(
+                &label,
+                Some("this server does not read cloud accounts live"),
+            ));
+        };
+        self.live_reads
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let outcome = reader
+            .read(crate::cloud_live_read::CloudLiveReadRequest {
+                project_id,
+                resource_type,
+                cloud_account_id,
+                command: command.to_string(),
+            })
+            .await;
+        if !outcome.ok {
+            return Err(crate::cloud_live_read::live_read_failure(
+                &label,
+                outcome.error_message.as_deref(),
+            ));
+        }
+        Ok(ToolExecutionOutcome {
+            success: true,
+            text: crate::cloud_live_read::live_read_text(
+                &label,
+                &outcome.display_command,
+                &outcome.output,
+            ),
+            row_count: Some(1),
+            error_message: None,
+        })
     }
 
     async fn tool_roll_back_change(&self, args: &Value) -> Result<ToolExecutionOutcome, String> {
@@ -3924,6 +4043,8 @@ impl PgClickHouseToolExecutor {
             products: None,
             public_origin: None,
             plan_limits: crate::setup_actions::plan_limits::PlanLimits::default(),
+            // An MCP client's agent draws no card: what a card offers is said in words.
+            is_outside_chat: true,
         })
     }
 
