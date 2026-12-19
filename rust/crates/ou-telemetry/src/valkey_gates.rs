@@ -26,7 +26,7 @@ use fred::interfaces::{ClientLike, KeysInterface, LuaInterface};
 use fred::types::{ClusterHash, CustomCommand};
 use ou_admin::telemetry_refusals::{
     TelemetryIngestRefusalsFleet, TelemetryIngestRefusalsWrite,
-    TelemetryIngestRefusedProjectSnapshot,
+    TelemetryIngestRefusedProjectSnapshot, TelemetryIngestWalRefusedProjectSnapshot,
 };
 use ou_cache::CacheBackend;
 use ou_config::EnvSource;
@@ -346,8 +346,37 @@ pub const DEFAULT_SHED_STALE_AFTER: Duration = Duration::from_secs(60);
 /// Default local WAL utilization percentage threshold at which bulk signals shed early (`85%`).
 pub const DEFAULT_WAL_HIGH_WATER_PERCENT: u64 = 85;
 /// Default per-project share of pending WAL bytes above which a single noisy sender is
-/// shed first once the WAL reaches 50% utilization (`50%`).
+/// shed first once the WAL reaches [`WAL_PROJECT_SHARE_FROM_PERCENT`] utilization (`50%`).
 pub const DEFAULT_PROJECT_WAL_SHARE_PERCENT: u64 = 50;
+/// The local WAL utilization percentage from which a project holding
+/// [`QueueShedderSettings::project_wal_share_percent`] of it is shed first:
+/// once it is half full.
+pub const WAL_PROJECT_SHARE_FROM_PERCENT: u64 = 50;
+
+/// Whether `part` is `percent` of `whole` or more, in whole numbers that do not overflow.
+fn is_at_share(part: u64, whole: u64, percent: u64) -> bool {
+    u128::from(part) * 100 >= u128::from(whole) * u128::from(percent)
+}
+
+/// `part` of `whole` in whole percent, rounded down; 0 of nothing.
+fn share_percent(part: u64, whole: u64) -> u64 {
+    if whole == 0 {
+        return 0;
+    }
+    u64::try_from(u128::from(part) * 100 / u128::from(whole)).unwrap_or(u64::MAX)
+}
+
+/// What the local WAL refuses, as a refresh writes it for OneUptime Health.
+#[derive(Debug, Default)]
+struct WalRefusals {
+    /// Every project's bulk telemetry, as the next request would be judged.
+    is_refusing_all: bool,
+    /// What the WAL holds on disk and in memory, and may hold on disk.
+    used_bytes: Option<u64>,
+    max_bytes: Option<u64>,
+    /// The projects that hold most of it, each with its share.
+    projects: Vec<TelemetryIngestWalRefusedProjectSnapshot>,
+}
 
 /// Tuning settings for [`ValkeyQueueShedder`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -576,8 +605,10 @@ impl ValkeyQueueShedder {
 
     /// Writes what this process refuses after each refresh, where OneUptime
     /// Health reads it (`TelemetryIngestRefusalsFleet`, #12764): while it
-    /// refuses a project's signal for its backlog, or every project's for
-    /// Valkey's memory, and taken back once it refuses neither.
+    /// refuses a project's signal for its backlog, every project's for
+    /// Valkey's memory, for its WAL or for ClickHouse's backpressure, or a
+    /// project that holds most of its WAL, and taken back once it refuses
+    /// none of them.
     pub fn with_refusals_fleet(self, fleet: Arc<TelemetryIngestRefusalsFleet>) -> Self {
         *self.refusals_fleet.write() = Some(fleet);
         self
@@ -595,6 +626,95 @@ impl ValkeyQueueShedder {
         *self.wal_writer.write() = Some(wal_writer);
     }
 
+    /// The WAL utilization percentage under which bulk signals are taken again
+    /// once shed: [`SHEDDING_RELEASE_SHARE`] of the high-water mark.
+    fn wal_release_percent(&self) -> u64 {
+        let high_pct = self.settings.wal_high_water_percent.min(100);
+        ((high_pct as f64) * SHEDDING_RELEASE_SHARE).ceil() as u64
+    }
+
+    /// The WAL utilization percentage at which bulk signals are shed now: the
+    /// high-water mark, or the release share while shedding (80% hysteresis);
+    /// none while the high-water mark is off.
+    fn wal_line_percent(&self, was_shedding: bool) -> Option<u64> {
+        (self.settings.wal_high_water_percent > 0).then(|| {
+            if was_shedding {
+                self.wal_release_percent()
+            } else {
+                self.settings.wal_high_water_percent.min(100)
+            }
+        })
+    }
+
+    /// Whether the WAL, holding `used_bytes` of `max_bytes`, is full enough
+    /// that a project holding most of it is shed first.
+    fn is_wal_shedding_projects(&self, used_bytes: u64, max_bytes: u64) -> bool {
+        self.settings.project_wal_share_percent > 0
+            && is_at_share(used_bytes, max_bytes, WAL_PROJECT_SHARE_FROM_PERCENT)
+    }
+
+    /// Whether a project holding `project_bytes` of the `tracked_total` bytes
+    /// the WAL attributes to projects holds enough of it to be shed.
+    fn is_wal_project_share(&self, project_bytes: u64, tracked_total: u64) -> bool {
+        tracked_total > 0
+            && project_bytes > 0
+            && is_at_share(
+                project_bytes,
+                tracked_total,
+                self.settings.project_wal_share_percent.min(100),
+            )
+    }
+
+    /// What the WAL refuses now, as a refresh writes it for OneUptime Health:
+    /// every project's bulk telemetry, judged as the next request would be
+    /// from the side of the hysteresis it is on (without moving it), and the
+    /// projects holding most of a half-full WAL - shed by their share even
+    /// while every project's is.
+    fn wal_refusals(&self) -> WalRefusals {
+        let Some(wal) = self.wal_writer.read().clone() else {
+            return WalRefusals::default();
+        };
+        let snap = wal.pressure_snapshot();
+        if snap.wal_max_bytes == 0 {
+            return WalRefusals::default();
+        }
+        let used_bytes = snap
+            .wal_disk_bytes
+            .saturating_add(snap.in_memory_bytes as u64);
+        let was_shedding = self.wal_shedding_active.load(Ordering::Relaxed);
+        let is_refusing_all = self
+            .wal_line_percent(was_shedding)
+            .is_some_and(|line| is_at_share(used_bytes, snap.wal_max_bytes, line));
+        let mut projects = Vec::new();
+        if self.is_wal_shedding_projects(used_bytes, snap.wal_max_bytes) {
+            let tracked_total: u64 = snap
+                .project_pending_bytes
+                .values()
+                .copied()
+                .fold(0u64, |acc, v| acc.saturating_add(v));
+            for (project_id, bytes) in &snap.project_pending_bytes {
+                if self.is_wal_project_share(*bytes, tracked_total) {
+                    projects.push(TelemetryIngestWalRefusedProjectSnapshot {
+                        project_id: project_id.clone(),
+                        share_percent: share_percent(*bytes, tracked_total),
+                    });
+                }
+            }
+            projects.sort_by(|left, right| {
+                right
+                    .share_percent
+                    .cmp(&left.share_percent)
+                    .then_with(|| left.project_id.cmp(&right.project_id))
+            });
+        }
+        WalRefusals {
+            is_refusing_all,
+            used_bytes: Some(used_bytes),
+            max_bytes: Some(snap.wal_max_bytes),
+            projects,
+        }
+    }
+
     fn check_wal_pressure(&self, project_id: &str, signal: BudgetSignal) -> Option<BudgetRefusal> {
         let wal = self.wal_writer.read().clone()?;
         let snap = wal.pressure_snapshot();
@@ -609,13 +729,9 @@ impl ValkeyQueueShedder {
         let resets_at = Utc::now() + ChronoDuration::seconds(i64::try_from(retry).unwrap_or(30));
 
         // 1. Global WAL high-water mark with 80% hysteresis release.
-        if self.settings.wal_high_water_percent > 0 {
-            let high_pct = self.settings.wal_high_water_percent.min(100);
-            let release_pct = ((high_pct as f64) * SHEDDING_RELEASE_SHARE).ceil() as u64;
-            let was_shedding = self.wal_shedding_active.load(Ordering::Relaxed);
-            let threshold_pct = if was_shedding { release_pct } else { high_pct };
-            let over_high_water = u128::from(used_bytes) * 100
-                >= u128::from(snap.wal_max_bytes) * u128::from(threshold_pct);
+        let was_shedding = self.wal_shedding_active.load(Ordering::Relaxed);
+        if let Some(line) = self.wal_line_percent(was_shedding) {
+            let over_high_water = is_at_share(used_bytes, snap.wal_max_bytes, line);
             self.wal_shedding_active
                 .store(over_high_water, Ordering::Relaxed);
             if over_high_water {
@@ -634,9 +750,7 @@ impl ValkeyQueueShedder {
 
         // 2. Fair per-project noisy-neighbor shedding once the WAL reaches 50% full:
         // shed the dominant project first so quieter projects keep landing telemetry.
-        if self.settings.project_wal_share_percent > 0
-            && u128::from(used_bytes) * 100 >= u128::from(snap.wal_max_bytes) * 50
-        {
+        if self.is_wal_shedding_projects(used_bytes, snap.wal_max_bytes) {
             let normalized = project_id.trim().to_ascii_lowercase();
             let proj_bytes = snap
                 .project_pending_bytes
@@ -648,12 +762,7 @@ impl ValkeyQueueShedder {
                 .values()
                 .copied()
                 .fold(0u64, |acc, v| acc.saturating_add(v));
-            if tracked_total > 0
-                && proj_bytes > 0
-                && u128::from(proj_bytes) * 100
-                    >= u128::from(tracked_total)
-                        * u128::from(self.settings.project_wal_share_percent.min(100))
-            {
+            if self.is_wal_project_share(proj_bytes, tracked_total) {
                 return Some(BudgetRefusal {
                     kind: BudgetRefusalKind::RateLimited,
                     scope: BudgetScope::QueueBacklogged,
@@ -782,6 +891,8 @@ impl ValkeyQueueShedder {
             return;
         }
 
+        // Read before the snapshot is locked, so no request waits on the WAL's locks.
+        let wal = self.wal_refusals();
         let write = {
             let mut snap = self.snapshot.write();
             let limit = self.settings.project_queue_limit;
@@ -803,7 +914,7 @@ impl ValkeyQueueShedder {
             snap.is_valkey_over_memory_limit = is_over_memory;
             snap.is_clickhouse_backpressure_active = is_ch_backpressure;
             snap.read_at = Some(Instant::now());
-            self.refusals_write(&snap, memory)
+            self.refusals_write(&snap, memory, wal)
         };
 
         // What OneUptime Health reads of it. Never fails.
@@ -816,11 +927,15 @@ impl ValkeyQueueShedder {
     /// What a refresh decided, as the process writes it for OneUptime Health
     /// (`getTelemetryIngestRefusalsWrite`): the projects and signals it
     /// refuses for their backlog, whether it refuses everyone's for Valkey's
-    /// memory, and that memory as read.
+    /// memory, and that memory as read. Then, in fields of this release's
+    /// own (#15526): whether it refuses everyone's for its WAL, the projects
+    /// that hold most of it, how full it is and the lines it refuses from,
+    /// and whether it refuses everyone's while ClickHouse pushes back.
     fn refusals_write(
         &self,
         snap: &SheddingSnapshot,
         (used_memory, max_memory): (Option<u64>, Option<u64>),
+        wal: WalRefusals,
     ) -> TelemetryIngestRefusalsWrite {
         let mut projects: Vec<TelemetryIngestRefusedProjectSnapshot> = snap
             .refused_projects
@@ -847,6 +962,19 @@ impl ValkeyQueueShedder {
             // This release keeps its queues in PostgreSQL: no queue Valkey.
             is_queue_valkey_separate: false,
             projects,
+            wal_high_water_percent: self.settings.wal_high_water_percent.min(100),
+            wal_release_percent: if self.settings.wal_high_water_percent > 0 {
+                self.wal_release_percent()
+            } else {
+                0
+            },
+            wal_project_share_percent: self.settings.project_wal_share_percent.min(100),
+            is_refusing_all_for_wal: wal.is_refusing_all,
+            wal_used_bytes: wal.used_bytes,
+            wal_max_bytes: wal.max_bytes,
+            wal_projects: wal.projects,
+            is_refusing_all_for_clickhouse: self.settings.shed_on_clickhouse_backpressure
+                && snap.is_clickhouse_backpressure_active,
         }
     }
 
@@ -922,5 +1050,146 @@ impl QueueShedder for ValkeyQueueShedder {
             resets_at,
             retry_after_seconds: Some(retry),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wal_writer::WalBatcherConfig;
+    use ou_db_ch::WalConfig;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    const NOISY: &str = "0f6f5a0e-6f1d-4c8e-9a3c-1b2d3e4f5a6b";
+    const QUIET: &str = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
+
+    fn shedder(settings: QueueShedderSettings) -> ValkeyQueueShedder {
+        ValkeyQueueShedder::new(None, None, settings)
+    }
+
+    /// A project's telemetry, committed to the WAL: `bytes` of NDJSON.
+    async fn commit(writer: &WalBatchWriter, project_id: &str, bytes: usize) -> TestResult {
+        let line = format!("{{\"msg\":\"{}\"}}\n", "a".repeat(bytes - 11)).into_bytes();
+        writer
+            .commit_request_batches_for_project(
+                project_id,
+                vec![("LogItemV3".to_string(), line, 1)],
+            )
+            .await?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_refresh_writes_the_lines_it_refuses_from_and_clickhouses_backpressure_only_where_it_sheds_for_it(
+    ) {
+        let pushing_back = SheddingSnapshot {
+            is_clickhouse_backpressure_active: true,
+            read_at: Some(Instant::now()),
+            ..SheddingSnapshot::default()
+        };
+        let by_default = shedder(QueueShedderSettings::default());
+        let written = by_default.refusals_write(&pushing_back, (None, None), WalRefusals::default());
+        assert!(!written.is_refusing_all_for_clickhouse);
+        assert!(!written.is_refusing_anything());
+        assert_eq!(
+            (
+                written.wal_high_water_percent,
+                written.wal_release_percent,
+                written.wal_project_share_percent
+            ),
+            (85, 68, 50)
+        );
+        assert_eq!((written.wal_used_bytes, written.wal_max_bytes), (None, None));
+
+        let sheds = shedder(QueueShedderSettings {
+            shed_on_clickhouse_backpressure: true,
+            ..QueueShedderSettings::default()
+        });
+        *sheds.snapshot.write() = pushing_back.clone();
+        // It sheds, and writes that it does.
+        assert!(sheds.check_shed(NOISY, BudgetSignal::Logs).is_some());
+        let written = sheds.refusals_write(&pushing_back, (None, None), WalRefusals::default());
+        assert!(written.is_refusing_all_for_clickhouse);
+        assert!(written.is_refusing_anything());
+        assert!(
+            !sheds
+                .refusals_write(&SheddingSnapshot::default(), (None, None), WalRefusals::default())
+                .is_refusing_all_for_clickhouse
+        );
+
+        // The WAL's lines off: none written.
+        let off = shedder(QueueShedderSettings {
+            wal_high_water_percent: 0,
+            project_wal_share_percent: 0,
+            ..QueueShedderSettings::default()
+        })
+        .refusals_write(&pushing_back, (None, None), WalRefusals::default());
+        assert_eq!(
+            (
+                off.wal_high_water_percent,
+                off.wal_release_percent,
+                off.wal_project_share_percent
+            ),
+            (0, 0, 0)
+        );
+    }
+
+    #[tokio::test]
+    async fn the_wal_is_read_as_the_next_request_would_be_judged_without_moving_its_hysteresis(
+    ) -> TestResult {
+        // Without a WAL there is nothing to read.
+        let without = shedder(QueueShedderSettings::default()).wal_refusals();
+        assert!(!without.is_refusing_all);
+        assert_eq!((without.used_bytes, without.max_bytes), (None, None));
+        assert!(without.projects.is_empty());
+
+        let dir = tempfile::tempdir()?;
+        let mut wal = WalConfig::new(dir.path().join("wal"));
+        wal.max_total_bytes = 1_000;
+        let writer = Arc::new(WalBatchWriter::open(WalBatcherConfig::new(wal))?);
+        let shedder =
+            shedder(QueueShedderSettings::default()).with_wal_writer(Arc::clone(&writer));
+        // About 73% full, the noisy project holding 91% of it.
+        commit(&writer, NOISY, 631).await?;
+        commit(&writer, QUIET, 61).await?;
+        let read = shedder.wal_refusals();
+        assert!(!read.is_refusing_all);
+        assert_eq!(read.max_bytes, Some(1_000));
+        assert!(
+            read.used_bytes.is_some_and(|used| (700..850).contains(&used)),
+            "{:?}",
+            read.used_bytes
+        );
+        assert_eq!(
+            read.projects,
+            vec![TelemetryIngestWalRefusedProjectSnapshot {
+                project_id: NOISY.to_string(),
+                share_percent: 91,
+            }]
+        );
+
+        // Once past the high-water mark, it refuses until under the release
+        // share: under the mark now, the next request is still refused.
+        shedder.wal_shedding_active.store(true, Ordering::Relaxed);
+        assert!(shedder.wal_refusals().is_refusing_all);
+        assert!(shedder.check_shed(QUIET, BudgetSignal::Logs).is_some());
+        assert!(shedder.wal_refusals().is_refusing_all);
+        // A refresh's read moves nothing.
+        shedder.wal_shedding_active.store(false, Ordering::Relaxed);
+        assert!(!shedder.wal_refusals().is_refusing_all);
+        assert!(!shedder.wal_shedding_active.load(Ordering::Relaxed));
+        assert!(shedder.check_shed(QUIET, BudgetSignal::Logs).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn shares_are_whole_percent_rounded_down_without_overflowing() {
+        assert_eq!(share_percent(531, 582), 91);
+        assert_eq!(share_percent(1, 0), 0);
+        assert_eq!(share_percent(u64::MAX, u64::MAX), 100);
+        assert!(is_at_share(85, 100, 85));
+        assert!(!is_at_share(84, 100, 85));
+        assert!(is_at_share(u64::MAX, u64::MAX, 100));
     }
 }
