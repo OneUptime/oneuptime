@@ -683,3 +683,28 @@ async fn two_replicas_sharing_one_valkey_answer_each_other_s_polls() -> TestResu
     assert!(heard?.1.contains(&project_usage_room_id(&project)));
     Ok(())
 }
+
+/// A WebSocket request that reached OneUptime without its Upgrade header - a proxy in front
+/// dropped it - is answered as engine.io answers it, 400 with code 3, which the address check
+/// reads as the proxy's doing (#15383).
+#[tokio::test]
+async fn a_websocket_request_without_its_upgrade_header_is_answered_as_engine_io_does() -> TestResult
+{
+    let here = replica(RealtimeBus::in_memory(), quick()).await?;
+    let answer = reqwest::Client::new()
+        .get(format!("{}?EIO=4&transport=websocket", here.base))
+        .header("cookie", "user-token=someone")
+        .send()
+        .await?;
+    assert_eq!(answer.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        answer
+            .headers()
+            .get(http::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok()),
+        Some("application/json")
+    );
+    let body: Value = answer.json().await?;
+    assert_eq!(body, json!({ "code": 3, "message": "Bad request" }));
+    Ok(())
+}
