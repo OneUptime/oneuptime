@@ -449,10 +449,11 @@ fn read_oslo_json(parsed: &Map<String, Value>) -> Option<(OpenStackLogLine, Stri
         return None;
     };
     let mut line = OpenStackLogLine::empty(OpenStackLogFormat::OsloJson);
-    let object = |value: Option<&Value>| value.and_then(Value::as_object);
-    let context = object(parsed.get("context"));
-    let extra = object(parsed.get("extra"));
-    let instance = object(extra.and_then(|extra| extra.get("instance")));
+    let context = parsed.get("context").and_then(Value::as_object);
+    let extra = parsed.get("extra").and_then(Value::as_object);
+    let instance = extra
+        .and_then(|extra| extra.get("instance"))
+        .and_then(Value::as_object);
     let summary = read_string(Some(parsed), &["error_summary"]);
     line.level = cut(level, 16);
     line.logger = cut(logger, MAX_LOGGER_LENGTH);
