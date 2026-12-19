@@ -2110,6 +2110,10 @@ pub struct CalendarFeedRecord {
     pub include_coverage_gaps: bool,
     /// The shortest such gap it shows, in minutes (`minimumGapMinutes`, 60 by default).
     pub minimum_gap_minutes: i64,
+    /// Whether a schedule or project feed's link is regenerated when a member leaves the
+    /// project (`rotateWhenMemberLeaves`); `false` for every other feed.
+    #[serde(default)]
+    pub rotate_when_member_leaves: bool,
     /// Encrypted plaintext token (read ONLY by `/current`, never by public `.ics` routes).
     pub encrypted_token: String,
     /// Unkeyed SHA-256 hex digest of the active 43-char base64url token.

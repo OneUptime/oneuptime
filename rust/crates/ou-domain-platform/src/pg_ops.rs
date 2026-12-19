@@ -339,7 +339,8 @@ fn calendar_feed_select(kind: CalendarFeedKind) -> &'static str {
                             AND tm."deletedAt" IS NULL
                       ) AS "ownerIsProjectMember",
                       f."includeCoveringShifts",
-                      false AS "includeCoverageGaps", 60 AS "minimumGapMinutes"
+                      false AS "includeCoverageGaps", 60 AS "minimumGapMinutes",
+                      false AS "rotateWhenMemberLeaves"
                FROM "UserOnCallCalendarFeed" f
                LEFT JOIN "Project" p ON p."_id" = f."projectId" AND p."deletedAt" IS NULL"#
         }
@@ -355,7 +356,7 @@ fn calendar_feed_select(kind: CalendarFeedKind) -> &'static str {
                       p."paymentProviderPlanId", p."paymentProviderSubscriptionStatus",
                       p."paymentProviderMeteredSubscriptionStatus",
                       true AS "ownerIsProjectMember", true AS "includeCoveringShifts",
-                      f."includeCoverageGaps", f."minimumGapMinutes"
+                      f."includeCoverageGaps", f."minimumGapMinutes", f."rotateWhenMemberLeaves"
                FROM "OnCallDutyPolicyScheduleCalendarFeed" f
                LEFT JOIN "OnCallDutyPolicySchedule" s
                  ON s."_id" = f."onCallDutyPolicyScheduleId" AND s."deletedAt" IS NULL
@@ -372,7 +373,7 @@ fn calendar_feed_select(kind: CalendarFeedKind) -> &'static str {
                       p."paymentProviderPlanId", p."paymentProviderSubscriptionStatus",
                       p."paymentProviderMeteredSubscriptionStatus",
                       true AS "ownerIsProjectMember", true AS "includeCoveringShifts",
-                      f."includeCoverageGaps", f."minimumGapMinutes"
+                      f."includeCoverageGaps", f."minimumGapMinutes", f."rotateWhenMemberLeaves"
                FROM "ProjectOnCallCalendarFeed" f
                LEFT JOIN "Project" p ON p."_id" = f."projectId" AND p."deletedAt" IS NULL"#
         }
@@ -388,7 +389,8 @@ fn calendar_feed_select(kind: CalendarFeedKind) -> &'static str {
                       p."paymentProviderPlanId", p."paymentProviderSubscriptionStatus",
                       p."paymentProviderMeteredSubscriptionStatus",
                       true AS "ownerIsProjectMember", true AS "includeCoveringShifts",
-                      false AS "includeCoverageGaps", 60 AS "minimumGapMinutes"
+                      false AS "includeCoverageGaps", 60 AS "minimumGapMinutes",
+                      false AS "rotateWhenMemberLeaves"
                FROM "ScheduledMaintenanceCalendarFeed" f
                LEFT JOIN "Project" p ON p."_id" = f."projectId" AND p."deletedAt" IS NULL"#
         }
@@ -435,6 +437,7 @@ fn calendar_feed_of(
         include_covering_shifts: row.try_get("includeCoveringShifts")?,
         include_coverage_gaps: row.try_get("includeCoverageGaps")?,
         minimum_gap_minutes: i64::from(row.try_get::<i32, _>("minimumGapMinutes")?),
+        rotate_when_member_leaves: row.try_get("rotateWhenMemberLeaves")?,
         // Stored already encrypted by ical_shortlink_import_ops — read verbatim!
         encrypted_token: row
             .try_get::<Option<String>, _>("token")?

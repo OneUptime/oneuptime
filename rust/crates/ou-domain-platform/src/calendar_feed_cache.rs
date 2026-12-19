@@ -688,6 +688,7 @@ mod tests {
             include_covering_shifts: true,
             include_coverage_gaps: false,
             minimum_gap_minutes: 60,
+            rotate_when_member_leaves: false,
             encrypted_token: String::new(),
             token_hash: "hash".to_string(),
             token_hint: String::new(),
