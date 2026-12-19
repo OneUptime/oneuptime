@@ -25,6 +25,7 @@ const {
   OVERLAYS,
   composeFilesOf,
   composeEnvOf,
+  isEnvLinkTo,
   isFileIn,
   overrideFindings,
   overlayFindings,
@@ -473,6 +474,49 @@ describe("what ComposeFiles.js gives the scripts that run Compose themselves", (
       expect(isFileIn(directory)("docker-compose.override.yml")).toBe(true);
       expect(isFileIn(directory)("compose.override.yml")).toBe(false);
       expect(isFileIn(path.join(directory, "missing"))("x")).toBe(false);
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  /*
+   * While .env is the link to config.env `oneuptime init` makes, Compose
+   * is told not to read it, as WithConfig.sh tells it (#14015): every
+   * setting is in the environment already, and Compose stopped on lines
+   * of config.env it reads otherwise.
+   */
+  test("composeEnvOf: no .env for Compose while .env is the link to config.env", () => {
+    const directory = fs.mkdtempSync(
+      path.join(os.tmpdir(), "oneuptime-files-"),
+    );
+
+    try {
+      fs.writeFileSync(path.join(directory, "config.env"), "X=1\n");
+      expect(
+        composeEnvOf({ PATH: "/usr/bin" }, directory).COMPOSE_DISABLE_ENV_FILE,
+      ).toBeUndefined();
+
+      fs.symlinkSync("config.env", path.join(directory, ".env"));
+      expect(isEnvLinkTo(directory, "./config.env")).toBe(true);
+      expect(composeEnvOf({ PATH: "/usr/bin" }, directory)).toEqual({
+        PATH: "/usr/bin",
+        COMPOSE_DISABLE_ENV_FILE: "true",
+      });
+      // ONEUPTIME_CONFIG_FILE names the file the link must lead to.
+      fs.writeFileSync(path.join(directory, "other.env"), "X=2\n");
+      expect(
+        composeEnvOf(
+          { PATH: "/usr/bin", ONEUPTIME_CONFIG_FILE: "./other.env" },
+          directory,
+        ).COMPOSE_DISABLE_ENV_FILE,
+      ).toBeUndefined();
+
+      fs.rmSync(path.join(directory, ".env"));
+      fs.writeFileSync(path.join(directory, ".env"), "OWN=1\n");
+      expect(isEnvLinkTo(directory, "./config.env")).toBe(false);
+      expect(
+        composeEnvOf({ PATH: "/usr/bin" }, directory).COMPOSE_DISABLE_ENV_FILE,
+      ).toBeUndefined();
     } finally {
       fs.rmSync(directory, { recursive: true, force: true });
     }

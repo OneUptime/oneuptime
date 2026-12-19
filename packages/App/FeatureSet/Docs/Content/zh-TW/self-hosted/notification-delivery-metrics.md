@@ -72,6 +72,8 @@ OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY=delta
 
 ## 指標
 
+This release records the messages handed to providers and how long each provider took, and not yet `notification.trigger.count`, `notification.time_to_send`, `notification.send.lag`, `notification.delivery.count` and `notification.delivery.duration`: the panels and objectives that read those stay empty.
+
 | 指標 | 類型 | 單位 | 它回答的問題 |
 | --- | --- | --- | --- |
 | `notification.trigger.count` | 計數器 | `1` | 有多少筆記錄需要通知 |

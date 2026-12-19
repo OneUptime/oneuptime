@@ -342,6 +342,11 @@ pub(crate) struct TurnLinks {
     pub(crate) alert_id: Option<Uuid>,
     /// The Data Security issue it is about.
     pub(crate) data_security_issue_id: Option<Uuid>,
+    /// The fix of OneUptime AI's it was asked from, when a person asked for a step of the fix
+    /// to be made in the code that declares what it changes
+    /// (`triggeredByAutoRemediationSuggestionId`): the fix's card reads it, and the run is read
+    /// where the fix's record is.
+    pub(crate) auto_remediation_suggestion_id: Option<Uuid>,
     /// The incidents it carries, as the lists keep them: UUIDs in lower case.
     pub(crate) carried_incident_ids: Vec<String>,
     /// The alerts it carries, as the lists keep them.
@@ -494,8 +499,9 @@ impl TaskRuns<'_> {
              \"taskContext\", \"title\", \"taskNumber\", \"carriedIncidentIds\", \
              \"carriedAlertIds\", \"triggeredByAiInsightId\", \"triggeredByTelemetryExceptionId\", \
              \"triggeredByIncidentId\", \"triggeredByAlertId\", \"triggeredByDataSecurityIssueId\", \
-             \"createdAt\", \"updatedAt\") VALUES ($1, 1, $2, '{CODE_FIX}', 'CodeRequest', 'Queued', \
-             $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, now(), now())"
+             \"triggeredByAutoRemediationSuggestionId\", \"createdAt\", \"updatedAt\") VALUES ($1, 1, \
+             $2, '{CODE_FIX}', 'CodeRequest', 'Queued', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, \
+             $14, $15, $16, now(), now())"
         )))
         .bind(id)
         .bind(self.project_id)
@@ -512,6 +518,7 @@ impl TaskRuns<'_> {
         .bind(turn.links.incident_id)
         .bind(turn.links.alert_id)
         .bind(turn.links.data_security_issue_id)
+        .bind(turn.links.auto_remediation_suggestion_id)
         .execute(&self.state.pool)
         .await
         .map_err(failed)?;

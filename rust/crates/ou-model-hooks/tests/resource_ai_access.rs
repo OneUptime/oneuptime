@@ -438,6 +438,88 @@ async fn what_is_no_setting_is_refused_and_a_write_of_other_columns_is_not_asked
 }
 
 #[tokio::test]
+async fn an_allowlist_entry_its_agent_never_runs_as_a_change_is_refused_and_nothing_is_stored(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(database().await?);
+    let service = service(&pool)?;
+    for (kind, never, said, change) in [
+        (
+            AiResourceType::DockerHost,
+            "docker ps -a",
+            "\"docker ps -a\" is a read-only command (lists containers; it changes nothing). Reads never need approval, so an allowlist entry for one pre-approves nothing.",
+            "docker restart *",
+        ),
+        (
+            AiResourceType::Host,
+            "systemctl status nginx",
+            "\"systemctl status nginx\" is a read-only command",
+            "systemctl restart nginx",
+        ),
+        (
+            AiResourceType::OpenStackCloud,
+            "openstack server evacuate *",
+            "which always asks a person, in every mode. An allowlist entry pre-approves nothing here.",
+            "openstack server start *",
+        ),
+        (
+            AiResourceType::OpenStackCloud,
+            "openstack server delete *",
+            "can never match a command that runs: \"openstack server delete placeholder-1\": it deletes, and nothing OneUptime AI runs on a cloud ever deletes.",
+            "openstack network agent set --enable *",
+        ),
+        (
+            AiResourceType::DatabaseServer,
+            "db drop-table users",
+            "can never match a command that runs: \"drop-table\" is not a db operation;",
+            "db cancel-query *",
+        ),
+    ] {
+        let name = kind.name();
+        let id = insert_resource(&pool, kind, &format!("never-{}", Uuid::new_v4().simple())).await?;
+        let refused = write(
+            &service,
+            kind,
+            id,
+            json!({ "aiCommandAllowlist": [never] }),
+            &owner(),
+        )
+        .await;
+        assert!(
+            matches!(&refused, Err(DbError::BadData(message)) if message.starts_with("Pattern 1 of the AI command allowlist cannot be used: ") && message.contains(said)),
+            "{name} {never}: {refused:?}"
+        );
+        let sql = format!(
+            "SELECT \"aiCommandAllowlist\"::text FROM \"{}\" WHERE _id = $1",
+            kind.table()
+        );
+        let kept: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.clone()))
+            .bind(id)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(kept, None, "{name} {never}");
+        // A change the agent runs is kept.
+        assert_eq!(
+            write(
+                &service,
+                kind,
+                id,
+                json!({ "aiCommandAllowlist": [change] }),
+                &owner()
+            )
+            .await?,
+            1,
+            "{name} {change}"
+        );
+        let kept: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            .bind(id)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(kept, Some(json!([change]).to_string()), "{name} {change}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn what_an_agent_sets_is_changed_where_it_runs() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(database().await?);
     let service = service(&pool)?;

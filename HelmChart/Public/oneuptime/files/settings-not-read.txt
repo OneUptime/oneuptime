@@ -111,10 +111,6 @@ VALKEY_QUEUE_SENTINEL_PASSWORD	OneUptime keeps its queues in PostgreSQL, so it c
 VALKEY_QUEUE_SENTINEL_PASSWORD_FILE	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
 VALKEY_QUEUE_SENTINEL_USERNAME	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
 VALKEY_QUEUE_USERNAME	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
-WATCHED_TABLES_INCLUDED_PER_PROJECT	OneUptime does not price or limit watched tables yet (#14516).
-WATCHED_TABLE_PRICE_IN_USD	OneUptime does not price or limit watched tables yet (#14516).
-WATCHED_TABLE_VOLUME_PRICE_IN_USD	OneUptime does not price or limit watched tables yet (#14516).
-WATCHED_TABLE_VOLUME_THRESHOLD	OneUptime does not price or limit watched tables yet (#14516).
 WORKER_NODE_MAX_HEAP_MB	OneUptime's services run no Node.js any more, so there is no heap to size.
 WORKFLOW_QUOTA_CACHE_TTL_SECONDS	OneUptime counts a project's workflow runs in PostgreSQL for each run, and keeps no cached count yet (#14693).
 analytics.googleAnalytics.existingSecret.name	OneUptime does not send billing conversions to Google Analytics yet (#14695).
@@ -129,10 +125,6 @@ billing.telemetry.averageMetricRowSizeInBytes	OneUptime meters metric usage from
 billing.telemetry.averageProfileRowSizeInBytes	OneUptime meters profile usage from ClickHouse's own size of each profile and of its samples, so there is no average to set.	1024
 billing.telemetry.averageProfileSampleRowSizeInBytes	OneUptime meters profile usage from ClickHouse's own size of each profile and of its samples, so there is no average to set.	512
 billing.telemetry.averageSpanRowSizeInBytes	OneUptime meters span usage from ClickHouse's own size of each span, so there is no average to set.	1024
-billing.watchedTables.includedPerProject	OneUptime does not price or limit watched tables yet (#14516).	100
-billing.watchedTables.pricePerTableInUSD	OneUptime does not price or limit watched tables yet (#14516).	1
-billing.watchedTables.volumePricePerTableInUSD	OneUptime does not price or limit watched tables yet (#14516).	0.25
-billing.watchedTables.volumeThreshold	OneUptime does not price or limit watched tables yet (#14516).	1000
 criticalWorker.nodeMaxHeapMb	OneUptime's services run no Node.js any more, so there is no heap to size.
 externalValkey.ipFamily	OneUptime connects to each address Valkey's host name resolves to, IPv4 and IPv6, in turn, so there is no address family to choose.
 externalValkey.queue.database	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
