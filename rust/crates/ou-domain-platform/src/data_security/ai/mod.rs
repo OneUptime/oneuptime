@@ -15,17 +15,22 @@
 //! OneUptime AI names each group of issues one mistake made, from its facts only
 //! ([`group_naming`], [`group_names`]).
 //!
+//! A compliance draft - an exposure's write-up among them - is written from facts made once and
+//! kept with it ([`compliance_fact_list`], [`exposure_facts`]).
+//!
 //! [`executor`] runs the jobs; [`jobs`] queues the owners' work.
 
 pub mod analysis;
 pub mod approval_steps;
 pub mod call;
 pub mod check_texts;
+pub mod compliance_fact_list;
 pub mod data;
 pub mod decision;
 pub mod dossier;
 pub mod engine;
 pub mod executor;
+pub mod exposure_facts;
 pub mod facts;
 pub mod group_names;
 pub mod group_naming;
