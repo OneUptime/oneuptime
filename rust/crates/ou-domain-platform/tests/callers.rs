@@ -18,7 +18,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 /// A route only a signed-in member of the project may use.
-const MEMBERS_ONLY: &str = "/api/on-call-calendar/my-shifts";
+const MEMBERS_ONLY: &str = "/api/on-call-calendar/feed/current";
 
 #[tokio::test]
 async fn identity_headers_a_client_writes_prove_nothing() -> TestResult {

@@ -2068,32 +2068,16 @@ pub enum CalendarFeedKind {
     ScheduledMaintenanceProject,
 }
 
-/// One materialized on-call shift used to render `.ics` feeds and `/my-shifts`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CalendarShiftEvent {
-    /// Unique stable event UID.
-    pub uid: String,
-    /// Schedule UUID.
-    pub schedule_id: String,
-    /// Schedule display name.
-    pub schedule_name: String,
-    /// Assigned user UUID.
-    pub user_id: String,
-    /// Assigned user display name.
-    pub user_name: String,
-    /// Inclusive shift start (UTC).
-    pub start: DateTime<Utc>,
-    /// Exclusive shift end (UTC).
-    pub end: DateTime<Utc>,
-    /// Summary text.
-    pub summary: String,
-    /// Optional description text.
-    pub description: Option<String>,
-    /// Optional link URL.
-    pub url: Option<String>,
-    /// Last-modified instant (determines deterministic DTSTAMP / ETag).
-    pub last_modified: DateTime<Utc>,
+/// A schedule someone can hold a shift on, as `/my-shifts` reads it: the schedule and its
+/// project.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserShiftSchedule {
+    /// The project.
+    pub project_id: String,
+    /// Its name, when it has one and still exists (`loadProjectNames`).
+    pub project_name: Option<String>,
+    /// The schedule.
+    pub schedule: CalendarFeedSchedule,
 }
 
 /// Stored capability-token calendar feed row.
@@ -2733,13 +2717,21 @@ pub trait PlatformStore: Send + Sync + fmt::Debug {
     /// else, so a fetch that began before its link was rotated or turned off writes none of
     /// that back.
     async fn record_calendar_feed_fetch(&self, fetched: &CalendarFeedRecord) -> StoreResult<()>;
-    /// Returns materialized on-call shift events for a feed scope.
-    async fn list_calendar_shifts(
+    /// Every project `user_id` is a member of now, each once
+    /// (`ProjectMembership.getMemberProjectIds`): never one they left or were only invited to.
+    async fn list_member_project_ids(&self, user_id: &str) -> StoreResult<Vec<String>>;
+    /// The schedules of `project_ids` that `user_id` can hold a shift on between
+    /// `window_start` and `window_end` (`getCandidateScheduleIdsForUser` with
+    /// `includeCoveringShifts`, then `loadSchedules`): those whose layers have them, and those
+    /// whose layers have someone they cover for through an override overlapping the window.
+    /// Each once, and not one deleted.
+    async fn list_user_shift_schedules(
         &self,
-        project_id: &str,
-        user_id: Option<&str>,
-        schedule_id: Option<&str>,
-    ) -> StoreResult<Vec<CalendarShiftEvent>>;
+        user_id: &str,
+        project_ids: &[String],
+        window_start: DateTime<Utc>,
+        window_end: DateTime<Utc>,
+    ) -> StoreResult<Vec<UserShiftSchedule>>;
     /// What an on-call feed's render is decided from ([`CalendarFeedFacts`]), its schedules
     /// over `window_start` to `window_end`, narrowed to a personal feed's `schedule_filter`.
     async fn read_calendar_feed_facts(
@@ -2963,7 +2955,6 @@ pub struct InMemoryPlatformStore {
     data_sources: RwLock<HashMap<(String, String), DataSourceRecord>>,
     dashboards: RwLock<HashMap<String, DashboardRecord>>,
     calendar_feeds: RwLock<HashMap<String, CalendarFeedRecord>>,
-    calendar_shifts: RwLock<HashMap<String, Vec<CalendarShiftEvent>>>,
     calendar_schedules: RwLock<HashMap<String, Vec<ScheduleSegments>>>,
     calendar_materializations: AtomicUsize,
     short_links: RwLock<HashMap<String, ShortLinkRecord>>,
@@ -3165,13 +3156,6 @@ impl InMemoryPlatformStore {
     /// Keeps a dashboard.
     pub fn seed_dashboard(&self, record: DashboardRecord) {
         self.dashboards.write().insert(record.id.clone(), record);
-    }
-
-    /// Keeps a project's on-call shifts.
-    pub fn seed_calendar_shifts(&self, project_id: &str, shifts: Vec<CalendarShiftEvent>) {
-        self.calendar_shifts
-            .write()
-            .insert(project_id.to_string(), shifts);
     }
 
     /// Keeps an on-call schedule of `project_id`, its shifts as worked out over any window:
@@ -4074,22 +4058,45 @@ impl PlatformStore for InMemoryPlatformStore {
         Ok(())
     }
 
-    async fn list_calendar_shifts(
+    /// In memory nobody is a member of a project: membership is kept in the database.
+    async fn list_member_project_ids(&self, _user_id: &str) -> StoreResult<Vec<String>> {
+        Ok(Vec::new())
+    }
+
+    /// In memory a person can hold a shift on the seeded schedules
+    /// ([`InMemoryPlatformStore::seed_calendar_schedule`]) of `project_ids` they have a shift
+    /// on, and every project is nameless.
+    async fn list_user_shift_schedules(
         &self,
-        project_id: &str,
-        user_id: Option<&str>,
-        schedule_id: Option<&str>,
-    ) -> StoreResult<Vec<CalendarShiftEvent>> {
-        Ok(self
-            .calendar_shifts
-            .read()
-            .get(project_id)
-            .cloned()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|s| {
-                user_id.is_none_or(|u| s.user_id == u)
-                    && schedule_id.is_none_or(|sc| s.schedule_id == sc)
+        user_id: &str,
+        project_ids: &[String],
+        _window_start: DateTime<Utc>,
+        _window_end: DateTime<Utc>,
+    ) -> StoreResult<Vec<UserShiftSchedule>> {
+        let seeded = self.calendar_schedules.read();
+        Ok(project_ids
+            .iter()
+            .flat_map(|project_id| {
+                seeded
+                    .get(project_id)
+                    .into_iter()
+                    .flatten()
+                    .filter(|segments| {
+                        segments
+                            .shifts
+                            .iter()
+                            .any(|shift| shift.user_id.eq_ignore_ascii_case(user_id))
+                    })
+                    .map(|segments| UserShiftSchedule {
+                        project_id: project_id.clone(),
+                        project_name: None,
+                        schedule: CalendarFeedSchedule {
+                            id: segments.schedule_id.clone(),
+                            shift_config_version: segments.shift_config_version,
+                            name: segments.schedule_name.clone(),
+                            timezone: segments.schedule_timezone.clone(),
+                        },
+                    })
             })
             .collect())
     }

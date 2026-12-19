@@ -84,6 +84,11 @@ pub struct ShiftPolicyVariant {
     pub policy_id: Uuid,
     /// Its name.
     pub policy_name: String,
+    /// Who the roster pages instead at the shift's start (`globalUserId`): the person it has
+    /// on call then, else the one the override puts aside, else the shift's own; lower-cased.
+    /// Empty on the policy itself, before a shift of it is worked out.
+    #[serde(default)]
+    pub global_user_id: String,
 }
 
 /// One person on call in one schedule for one stretch of time (`MaterializedShift`).
@@ -419,23 +424,39 @@ fn overlapping(
 }
 
 /// The variant shifts during which the policy pages somebody else than the roster
-/// (`diffPolicyVariant`), each with nothing more: a variant shift the same person holds
-/// throughout in the roster is dropped.
+/// (`diffPolicyVariant`), each with who the roster pages instead (`globalUserId`): the first
+/// roster shift overlapping it of somebody else, else the person its override puts aside,
+/// else its own. A variant shift the same person holds throughout in the roster is dropped.
 fn differing_variant_shifts(
     base: &[TimelineShift],
     variant: Vec<TimelineShift>,
-) -> Vec<TimelineShift> {
+) -> Vec<(TimelineShift, String)> {
     variant
         .into_iter()
-        .filter(|shift| {
+        .filter_map(|shift| {
             let mut overlapping = base
                 .iter()
                 .filter(|other| other.start < shift.end && other.end > shift.start)
                 .peekable();
-            if overlapping.peek().is_none() {
-                return true;
+            let overlaps = overlapping.peek().is_some();
+            let differing = overlapping
+                .find(|other| !other.user_id.eq_ignore_ascii_case(&shift.user_id))
+                .map(|other| other.user_id.clone());
+            if overlaps && differing.is_none() {
+                return None;
             }
-            overlapping.any(|other| !other.user_id.eq_ignore_ascii_case(&shift.user_id))
+            let global_user_id = differing
+                .filter(|user| !user.is_empty())
+                .or_else(|| {
+                    shift
+                        .override_meta
+                        .as_ref()
+                        .map(|meta| meta.original_user_id.clone())
+                        .filter(|user| !user.is_empty())
+                })
+                .unwrap_or_else(|| shift.user_id.clone())
+                .to_ascii_lowercase();
+            Some((shift, global_user_id))
         })
         .collect()
 }
@@ -645,6 +666,7 @@ fn resolve_schedule(
                 ShiftPolicyVariant {
                     policy_id: *policy_id,
                     policy_name,
+                    global_user_id: String::new(),
                 },
                 group_events_into_timeline_shifts(&segments),
             ));
@@ -838,10 +860,15 @@ pub async fn materialize_for_schedules(
                     .push(to_shift(shift, &item, &people, None));
             }
             for (variant, shifts) in &item.variants {
-                for shift in differing_variant_shifts(&item.base, shifts.clone()) {
+                for (shift, global_user_id) in differing_variant_shifts(&item.base, shifts.clone())
+                {
+                    let variant = ShiftPolicyVariant {
+                        global_user_id,
+                        ..variant.clone()
+                    };
                     materialized
                         .shifts
-                        .push(to_shift(&shift, &item, &people, Some(variant)));
+                        .push(to_shift(&shift, &item, &people, Some(&variant)));
                 }
             }
             materialized.schedules.push(item.schedule);
