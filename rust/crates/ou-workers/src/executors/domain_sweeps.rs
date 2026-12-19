@@ -179,9 +179,6 @@ impl DomainJobExecutor for DomainSweepsExecutor {
                 )
                 .await?
             }
-            "DatabaseServer:DiscoverContainerDatabases" => {
-                domain_jobs::discover_container_databases(&self.deps, &ctx.deadline).await?
-            }
             "Docker:CleanupStaleResources" => {
                 cleanup_connected_parent_children(
                     &self.deps,
@@ -361,10 +358,9 @@ impl DomainJobExecutor for DomainSweepsExecutor {
                 domain_jobs::run_data_observability_job(&self.deps, spec.name, ctx).await?
             }
 
-            // DataSecurity (13): the other twelve run in `ou-domain-platform`
+            // DataSecurity (12): the other thirteen run in `ou-domain-platform`
             // (`RUN_BY_A_DOMAIN_CRATE`), and are refused here as unexpected.
-            "DataSecurity:AssessExposure"
-            | "DataSecurity:DecideDataTypes"
+            "DataSecurity:DecideDataTypes"
             | "DataSecurity:DiscoverDataTypes"
             | "DataSecurity:DraftRecords"
             | "DataSecurity:DraftRecordsOfProcessing"

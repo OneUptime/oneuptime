@@ -196,6 +196,7 @@ async fn assert_name_is_free(
     ctx: &HookContext<'_>,
     new_name: &str,
     rows: &[PgRow],
+    props: &InteractionProps,
 ) -> Result<(), DbError> {
     if rows.len() > 1 {
         return refuse(format!(
@@ -233,11 +234,26 @@ async fn assert_name_is_free(
     ]);
     let taken = ctx
         .service
-        .count_by(ctx.table, query, Some(1), &InteractionProps::root(), false)
+        .find_by(
+            ctx.table,
+            query,
+            Some(&columns(&["_id"])),
+            None,
+            0,
+            1,
+            &InteractionProps::root(),
+            false,
+        )
         .await?;
-    if taken.count == 0 {
+    let Some(holder) = taken.rows.first() else {
         return Ok(());
-    }
+    };
+    // The variable that has the name, where the caller may read it (`NameTakenBy.find`).
+    let holder_id = holder.get("_id").and_then(relation_id::read);
+    let taken_by = ctx
+        .service
+        .taken_by(ctx.table, holder_id.as_deref(), false, props)
+        .await;
     Err(DbError::NameTaken {
         message: match runbook_id {
             Some(_) => format!("This runbook already has a variable named \"{new_name}\". Variable names must be unique within a runbook."),
@@ -245,6 +261,7 @@ async fn assert_name_is_free(
         },
         key_columns: vec!["name".to_string()],
         constraint: None,
+        taken_by: Some(Box::new(taken_by)),
     })
 }
 
@@ -326,7 +343,7 @@ impl ModelHooks for RunbookVariableHooks {
             apply_kind_rules(&mut update_by.data, &rows)?;
         }
         if let Some(name) = renamed_to {
-            assert_name_is_free(&ctx, &name, &rows).await?;
+            assert_name_is_free(&ctx, &name, &rows, &update_by.props).await?;
         }
         Ok(OnUpdate::new(update_by))
     }

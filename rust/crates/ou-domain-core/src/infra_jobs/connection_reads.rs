@@ -12,7 +12,7 @@ use crate::cloud_costs::accounts::{
 };
 use crate::cloud_costs::lane::{run_costs, CostLane};
 use crate::cloud_costs::records::ReadBudget;
-use crate::cloud_parity::{normalize_cloud_provider, read_cloud_added_metrics};
+use crate::cloud_parity::{normalize_cloud_provider, read_cloud_added_metrics, CloudAddedMetric};
 use crate::cloud_reads::aws_read::{
     read_aws, AwsReadAsk, CloudReadResult, CLOUD_READ_MAX_DURATION, CLOUD_READ_MAX_REQUESTS,
 };
@@ -698,6 +698,29 @@ struct AwsRead {
     synced: SyncResult,
 }
 
+/// What a read keeps reading of a deprecated metric for what still reads it
+/// (`CloudConnectionPullRunner.findRetiredReads`): none for a provider that reads neither; a
+/// lookup that fails reads none this time, and is logged - the read itself goes on.
+async fn find_retired_reads(
+    pool: &PgPool,
+    project_id: Uuid,
+    provider: Option<&str>,
+    now: DateTime<Utc>,
+) -> Vec<CloudAddedMetric> {
+    match crate::retired_cloud_metrics::project_reads::shared()
+        .find(pool, project_id, provider, now)
+        .await
+    {
+        Ok(reads) => reads,
+        Err(error) => {
+            tracing::error!(
+                "CloudConnectionPullRunner: could not tell which deprecated metrics project {project_id} still reads: {error}"
+            );
+            Vec::new()
+        }
+    }
+}
+
 /// The read itself: the connection's service, its resources, the account's metrics, the
 /// resources kept, and the metrics handed to the ingest. A refused credential, or metrics the
 /// ingest would not take, fail it - the read state is then kept as it was, so the next read
@@ -725,8 +748,11 @@ async fn run_aws_read(
         .map_err(|error| store_failure("The connection's resources could not be read", error))?;
     let budget = ReadBudget::new(CLOUD_READ_MAX_REQUESTS, CLOUD_READ_MAX_DURATION);
     let state = pull_state_of(connection.row);
-    // What people added to the reads, beyond the key metrics.
-    let added_metrics = read_cloud_added_metrics(
+    let provider = normalize_cloud_provider(connection.provider);
+    // What people added to the reads, beyond the key metrics - and a deprecated metric a monitor
+    // or a chart of the project still reads, of the resources it reads, as an addition of its
+    // own until it is moved (`CloudRetiredMetricReads`, #9739's gap).
+    let mut added_metrics = read_cloud_added_metrics(
         connection
             .row
             .try_get::<Option<Value>, _>("addedMetrics")
@@ -734,7 +760,7 @@ async fn run_aws_read(
             .flatten()
             .as_ref(),
     );
-    let provider = normalize_cloud_provider(connection.provider);
+    added_metrics.extend(find_retired_reads(pool, connection.project_id, provider, now).await);
     let read = if provider == Some("gcp") {
         read_projects(GcpReadAsk {
             clouds,

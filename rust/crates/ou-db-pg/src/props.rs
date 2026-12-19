@@ -554,6 +554,17 @@ impl InteractionProps {
     }
 }
 
+/// Who holds a taken name or value (Node's `NameHolder`, `NameTakenBy.getHolder`): whether the
+/// record that holds it is archived - so asking again cannot help - and its id, where the caller
+/// may read it (#10761, #11019, #11397).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TakenBy {
+    /// Only an archived record holds it (`name_taken_by_archived`, `value_taken_by_archived`).
+    pub is_archived: bool,
+    /// The holder's id, where the caller may read it (`takenById`).
+    pub id: Option<String>,
+}
+
 /// Unified database, query compilation, RBAC, and service error with exact `ExceptionCode` mapping.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum DbError {
@@ -570,7 +581,8 @@ pub enum DbError {
         purpose: String,
     },
     /// A unique index holding a record's `name` refused a write (`400`, answered as
-    /// `NameTakenException`: `refusalCode: "name_taken"`).
+    /// `NameTakenException`: `refusalCode: "name_taken"`, or `"name_taken_by_archived"` when only
+    /// an archived record holds it, with `takenById` where the caller may read the holder).
     #[error("{message}")]
     NameTaken {
         /// Human-readable message (never echoing conflicting values).
@@ -579,9 +591,12 @@ pub enum DbError {
         key_columns: Vec<String>,
         /// The index or constraint, for the server's own use: never sent (Node's `postgresConstraintName`).
         constraint: Option<String>,
+        /// Who holds the name, when the refusal knows (Node's `NameHolder`).
+        taken_by: Option<Box<TakenBy>>,
     },
     /// A unique index refused any other value (`400`, answered as `ValueTakenException`:
-    /// `refusalCode: "value_taken"`, and `field` when the value is one field's).
+    /// `refusalCode: "value_taken"`, or `"value_taken_by_archived"` when only an archived record
+    /// holds it, and `field` when the value is one field's; Node named no holder here).
     #[error("{message}")]
     ValueTaken {
         /// Human-readable message (never echoing conflicting values).
@@ -593,6 +608,8 @@ pub enum DbError {
         /// The field whose value is taken, as the API names it (`field` in the answer), when the
         /// index holds one beside the project.
         field: Option<String>,
+        /// Who holds the value, when the refusal knows (Node's `TakenValue`).
+        taken_by: Option<Box<TakenBy>>,
     },
     /// Missing, expired, or invalid credentials (`401`).
     #[error("{0}")]
@@ -673,11 +690,33 @@ impl DbError {
                 );
                 details.insert("reauthenticationPurpose".to_string(), json!(purpose));
             }
-            Self::NameTaken { .. } => {
-                details.insert("refusalCode".to_string(), json!("name_taken"));
+            Self::NameTaken { taken_by, .. } => {
+                let by_archived = taken_by.as_ref().is_some_and(|holder| holder.is_archived);
+                details.insert(
+                    "refusalCode".to_string(),
+                    json!(if by_archived {
+                        "name_taken_by_archived"
+                    } else {
+                        "name_taken"
+                    }),
+                );
+                if let Some(id) = taken_by.as_ref().and_then(|holder| holder.id.as_deref()) {
+                    details.insert("takenById".to_string(), json!(id));
+                }
             }
-            Self::ValueTaken { field, .. } => {
-                details.insert("refusalCode".to_string(), json!("value_taken"));
+            Self::ValueTaken {
+                field, taken_by, ..
+            } => {
+                let by_archived = taken_by.as_ref().is_some_and(|holder| holder.is_archived);
+                details.insert(
+                    "refusalCode".to_string(),
+                    json!(if by_archived {
+                        "value_taken_by_archived"
+                    } else {
+                        "value_taken"
+                    }),
+                );
+                // Node's ValueTakenException names the field, never the holder.
                 if let Some(field) = field {
                     details.insert("field".to_string(), json!(field));
                 }
@@ -846,6 +885,7 @@ mod tests {
                     message: "Name taken".into(),
                     key_columns: vec!["name".into()],
                     constraint: Some("uq_name".into()),
+                    taken_by: None,
                 },
                 400,
             ),
@@ -855,6 +895,7 @@ mod tests {
                     key_columns: vec!["email".into()],
                     constraint: Some("uq_email".into()),
                     field: Some("email".into()),
+                    taken_by: None,
                 },
                 400,
             ),
@@ -882,6 +923,7 @@ mod tests {
             message: "Name taken".into(),
             key_columns: vec!["projectId".into(), "name".into()],
             constraint: Some("uq_name".into()),
+            taken_by: None,
         }
         .to_wire_error(ErrorField::Message, None);
         assert_eq!(
@@ -893,6 +935,7 @@ mod tests {
             key_columns: vec!["projectId".into(), "email".into()],
             constraint: Some("uq_email".into()),
             field: Some("email".into()),
+            taken_by: None,
         }
         .to_wire_error(ErrorField::Error, None);
         assert_eq!(
@@ -904,11 +947,58 @@ mod tests {
             key_columns: vec!["a".into(), "b".into()],
             constraint: None,
             field: None,
+            taken_by: None,
         }
         .to_wire_error(ErrorField::Message, None);
         assert_eq!(
             Value::Object(several_wire.body),
             json!({"refusalCode": "value_taken", "message": "Values taken"})
+        );
+        // Who holds it (NameTakenBy.getHolder): only an archived record says so in the code, and
+        // a holder the caller may read is named by its id.
+        let archived_wire = DbError::NameTaken {
+            message: "Name taken".into(),
+            key_columns: vec!["name".into()],
+            constraint: None,
+            taken_by: Some(Box::new(TakenBy {
+                is_archived: true,
+                id: Some("7f0b1d7e-0000-4000-8000-000000011397".into()),
+            })),
+        }
+        .to_wire_error(ErrorField::Error, None);
+        assert_eq!(
+            Value::Object(archived_wire.body),
+            json!({"refusalCode": "name_taken_by_archived", "takenById": "7f0b1d7e-0000-4000-8000-000000011397", "error": "Name taken"})
+        );
+        let unreadable_wire = DbError::ValueTaken {
+            message: "Value taken".into(),
+            key_columns: vec!["projectId".into(), "hostIdentifier".into()],
+            constraint: None,
+            field: Some("hostIdentifier".into()),
+            taken_by: Some(Box::new(TakenBy {
+                is_archived: true,
+                id: None,
+            })),
+        }
+        .to_wire_error(ErrorField::Message, None);
+        assert_eq!(
+            Value::Object(unreadable_wire.body),
+            json!({"refusalCode": "value_taken_by_archived", "field": "hostIdentifier", "message": "Value taken"})
+        );
+        let in_service_wire = DbError::ValueTaken {
+            message: "Value taken".into(),
+            key_columns: vec!["email".into()],
+            constraint: None,
+            field: Some("email".into()),
+            taken_by: Some(Box::new(TakenBy {
+                is_archived: false,
+                id: Some("a-1".into()),
+            })),
+        }
+        .to_wire_error(ErrorField::Message, None);
+        assert_eq!(
+            Value::Object(in_service_wire.body),
+            json!({"refusalCode": "value_taken", "field": "email", "message": "Value taken"})
         );
     }
 }
