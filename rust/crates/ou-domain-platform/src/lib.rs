@@ -67,6 +67,7 @@ pub mod security_connections;
 pub mod security_data;
 pub mod security_data_hooks;
 pub mod security_detection;
+pub mod security_entity_risk;
 pub mod security_event_alerting;
 pub mod security_event_dedupe;
 pub mod security_event_forward;
@@ -113,6 +114,7 @@ pub mod telemetry_field_readers;
 mod telemetry_reads;
 #[cfg(feature = "testing")]
 pub mod testing;
+pub mod threat_intel;
 pub mod tool_import;
 pub mod topology;
 pub mod unserved;

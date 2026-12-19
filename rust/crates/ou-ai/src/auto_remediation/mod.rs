@@ -17,6 +17,10 @@
 //!   (`AutoRemediation:SettleStrandedSuggestions`,
 //!   `RemediationPlanRunner.settleStrandedPlanningSuggestions`).
 //! - [`approval`]: who may approve or dismiss one (`RemediationApproval`).
+//! - [`cloud_dry_run`]: the cloud changes of one that waits for approval, checked by the
+//!   account's Cloud AI agent without being made (`CloudChangeDryRun`).
+//! - [`verified_fix_runbook`]: one that worked, written down as a runbook
+//!   (`VerifiedFixRunbook`).
 //! - [`runbook_start`]: starts the runbook one is (`RunbookStarter`).
 //! - [`verifier`]: each fix that ran is watched until its incident or alert is well again, or is
 //!   not (`AutoRemediation:VerifyRemediations`, `RemediationVerifier`), read from [`subject`]'s
@@ -42,6 +46,9 @@
 //!   in the code that declares its workload, and what a Code task is asked to make it with
 //!   (`DeclaredCodeChange`); the routes that ask for it are Code's
 //!   ([`crate::code_task`], `DeclaredCodeChanges`).
+//! - [`cloud_change_words`]: a cloud change in plain words (`CloudChangeWords`); a step that sets
+//!   a value of a cloud resource its code declares is asked for in that code too
+//!   ([`declared_code_change`]).
 //! - [`resource_type`]: the resources an AI agent gives OneUptime AI access to
 //!   (`AiResourceType`).
 //! - [`round_name`]: the name a round on a cluster or a resource carries
@@ -101,6 +108,8 @@ macro_rules! stored_names {
 pub mod agent_job;
 pub mod approval;
 pub mod approved_plan;
+pub mod cloud_change_words;
+pub mod cloud_dry_run;
 pub mod command_access;
 pub mod command_plan;
 pub mod command_rollback;
@@ -131,6 +140,7 @@ pub mod telemetry_baseline;
 pub mod telemetry_recovery;
 pub mod telemetry_signals;
 pub mod track_record;
+pub mod verified_fix_runbook;
 pub mod verifier;
 
 /// What OneUptime goes by when the installation set no name of its own.
