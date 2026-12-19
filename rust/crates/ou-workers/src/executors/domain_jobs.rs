@@ -130,83 +130,15 @@ async fn notify_project_members(
 }
 
 // ============================================================================
-// 1. Cloud & CloudStream (4 Jobs)
+// 1. Cloud & CloudStream
 //
 // `Cloud:EvaluateCloudBudgets` and `Cloud:EvaluateCloudCommitments` run in
 // `ou-domain-core` (`cloud_budgets`), the `CloudSavings` jobs in
 // `ou-domain-core` (`cloud_savings`), `Cloud:WatchCloudTags` in
-// `ou-domain-core` (`cloud_tags`) and `Cloud:MakeCloudCostGroups` in
-// `ou-domain-core` (`cloud_cost_groups`).
+// `ou-domain-core` (`cloud_tags`), `Cloud:MakeCloudCostGroups` in
+// `ou-domain-core` (`cloud_cost_groups`) and `Cloud:MoveOffRetiredCloudMetrics`
+// in `ou-domain-core` (`retired_cloud_metrics`).
 // ============================================================================
-
-/// `Cloud:MoveOffRetiredCloudMetrics`: paginates `Metrics` monitors in bounded
-/// batches (never full-table scanning all monitor types) and upgrades deprecated
-/// Azure Cosmos DB `ServerSideLatency` references (`#14409` Finding 4).
-pub async fn move_off_retired_cloud_metrics(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let mut updated_total = 0u64;
-    let mut after_id: Option<Uuid> = None;
-    loop {
-        if deadline.has_passed() {
-            break;
-        }
-        let candidates: Vec<(Uuid, Option<Value>)> = sqlx::query_as(
-            r#"SELECT "_id", "monitorSteps"
-               FROM "Monitor"
-               WHERE "deletedAt" IS NULL
-                 AND "monitorType" = 'Metrics'
-                 AND ($1::uuid IS NULL OR "_id" > $1)
-               ORDER BY "_id" ASC
-               LIMIT $2"#,
-        )
-        .bind(after_id)
-        .bind(BATCH_LIMIT)
-        .fetch_all(&deps.pool)
-        .await
-        .map_err(failed)?;
-        if candidates.is_empty() {
-            break;
-        }
-        let page_len = candidates.len();
-        after_id = candidates.last().map(|(id, _)| *id);
-
-        let matching_ids: Vec<Uuid> = candidates
-            .into_iter()
-            .filter_map(|(id, steps)| {
-                let text = steps?.to_string();
-                (text.contains("ServerSideLatency") && !text.contains("ServerSideLatencyGateway"))
-                    .then_some(id)
-            })
-            .collect();
-
-        if !matching_ids.is_empty() {
-            let res = sqlx::query(
-                r#"UPDATE "Monitor"
-                   SET "monitorSteps" = replace("monitorSteps"::text, 'ServerSideLatency', 'ServerSideLatencyGateway')::jsonb,
-                       "updatedAt" = NOW()
-                   WHERE "_id" = ANY($1::uuid[])
-                     AND "deletedAt" IS NULL
-                     AND "monitorSteps"::text LIKE '%ServerSideLatency%'
-                     AND "monitorSteps"::text NOT LIKE '%ServerSideLatencyGateway%'"#,
-            )
-            .bind(&matching_ids)
-            .execute(&deps.pool)
-            .await
-            .map_err(failed)?;
-            updated_total = updated_total.saturating_add(res.rows_affected());
-        }
-
-        if i64::try_from(page_len).unwrap_or(0) < BATCH_LIMIT {
-            break;
-        }
-    }
-    Ok(updated_total)
-}
 
 // ============================================================================
 // 2. Infrastructure, Virtualization & Network Jobs (11 Jobs)
@@ -283,50 +215,31 @@ pub async fn cleanup_stale_message_queues(
     Ok(res.rows_affected())
 }
 
-/// `OpenStack:SendProjectNotices`; `OpenStack:RefreshCapacity` and `OpenStack:RefreshUsage` are
+/// `OpenStack:RefreshCapacity`, `OpenStack:RefreshUsage` and `OpenStack:SendProjectNotices`,
 /// refused here, being a domain crate's.
 pub async fn run_openstack_job(
-    deps: &ExecutorDeps,
     job_name: &str,
     deadline: &JobDeadline,
 ) -> Result<u64, HandlerError> {
     if deadline.has_passed() {
         return Ok(0);
     }
-    let now = Utc::now();
     match job_name {
-        // Worked out by `ou_domain_core::infra_jobs::openstack_capacity` and `openstack_usage`,
-        // which the server registers over this one (`RUN_BY_A_DOMAIN_CRATE`).
+        // Run by `ou_domain_core::infra_jobs::openstack_capacity`, `openstack_usage` and
+        // `openstack_notices_send`, which the server registers over this one
+        // (`RUN_BY_A_DOMAIN_CRATE`).
         "OpenStack:RefreshCapacity" => Err(HandlerError::Failed(
             "OpenStack:RefreshCapacity is run by ou_domain_core's capacity refresh, which this process did not register.".to_string(),
         )),
         "OpenStack:RefreshUsage" => Err(HandlerError::Failed(
             "OpenStack:RefreshUsage is run by ou_domain_core's usage refresh, which this process did not register.".to_string(),
         )),
-        _ => {
-            // OpenStack:SendProjectNotices
-            let notices: Vec<(Uuid, Uuid, Option<String>)> = sqlx::query_as(
-                r#"SELECT "_id", "projectId", "email"
-                   FROM "OpenStackProjectNotice"
-                   WHERE "deletedAt" IS NULL
-                     AND "isEnabled" = TRUE
-                     AND "email" IS NOT NULL
-                   ORDER BY "_id" ASC
-                   LIMIT 50"#,
-            )
-            .fetch_all(&deps.pool)
-            .await
-            .map_err(failed)?;
-            let mut processed = 0u64;
-            for (nid, _pid, _email) in notices {
-                let key = format!("openstack-notice:{nid}:{}", now.format("%Y%m%d"));
-                if deps.cache.get(&key).await.ok().flatten().is_none() {
-                    let _ = deps.cache.set(&key, "1".to_string(), DAY_TTL).await;
-                    processed += 1;
-                }
-            }
-            Ok(processed)
-        }
+        "OpenStack:SendProjectNotices" => Err(HandlerError::Failed(
+            "OpenStack:SendProjectNotices is run by ou_domain_core's project notice sender, which this process did not register.".to_string(),
+        )),
+        other => Err(HandlerError::Failed(format!(
+            "{other} is not an OpenStack job."
+        ))),
     }
 }
 

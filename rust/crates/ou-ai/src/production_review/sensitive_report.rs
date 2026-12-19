@@ -8,6 +8,130 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// What a point is about (`SensitiveDataLeakKind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SensitiveDataLeakKind {
+    /// Code that writes data to telemetry.
+    Telemetry,
+    /// Infrastructure code that creates or changes a store.
+    Infrastructure,
+    /// A migration or a model that adds a column.
+    Migration,
+}
+
+impl SensitiveDataLeakKind {
+    /// The value a point keeps.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Telemetry => "Telemetry",
+            Self::Infrastructure => "Infrastructure",
+            Self::Migration => "Migration",
+        }
+    }
+}
+
+/// Where telemetry code writes a value (`SensitiveDataSink`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SensitiveDataSink {
+    Log,
+    /// A span's or an event's attribute, or a tag on a span.
+    Span,
+    /// A metric's label or attribute.
+    Metric,
+    /// A prompt sent to an AI provider.
+    AiPrompt,
+    /// The message an error is made with, and what an error tracker is handed with it.
+    Exception,
+    /// A recorded session's identity, and the tags OneUptime's RUM SDK is handed.
+    Session,
+}
+
+impl SensitiveDataSink {
+    /// The value a point keeps.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Log => "Log",
+            Self::Span => "Span",
+            Self::Metric => "Metric",
+            Self::AiPrompt => "AiPrompt",
+            Self::Exception => "Exception",
+            Self::Session => "Session",
+        }
+    }
+}
+
+/// What a new column of a migration or a model is (`SensitiveDataColumn`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SensitiveDataColumn {
+    /// Its name says it holds personal data, or a type of the project's own.
+    PersonalData,
+    /// A password, with nothing in its name or the change that says it is hashed.
+    PlaintextPassword,
+    CardNumber,
+    /// A card's security code (CVV, CVC), which may never be stored.
+    CardSecurityCode,
+}
+
+impl SensitiveDataColumn {
+    /// The value a point keeps.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::PersonalData => "PersonalData",
+            Self::PlaintextPassword => "PlaintextPassword",
+            Self::CardNumber => "CardNumber",
+            Self::CardSecurityCode => "CardSecurityCode",
+        }
+    }
+}
+
+/// The Data Security checks a point is the early form of: ids of the check catalog, stored on
+/// points and caught leaks, so never renamed.
+pub const SENSITIVE_DATA_IN_TELEMETRY_CHECK_ID: &str = "sensitive-data-in-telemetry";
+pub const SECRETS_IN_TELEMETRY_CHECK_ID: &str = "secrets-in-telemetry";
+pub const SENSITIVE_DATA_TO_AI_CHECK_ID: &str = "sensitive-data-to-ai";
+pub const NEW_PERSONAL_DATA_COLUMN_CHECK_ID: &str = "new-personal-data-column";
+pub const PLAINTEXT_PASSWORDS_CHECK_ID: &str = "plaintext-passwords";
+pub const CARD_NUMBERS_READABLE_CHECK_ID: &str = "card-numbers-readable";
+pub const CARD_SECURITY_CODES_STORED_CHECK_ID: &str = "card-security-codes-stored";
+
+/// The infrastructure checks a file can show, each a rule of its own
+/// (`INFRASTRUCTURE_LEAK_CHECK_IDS`).
+pub const INFRASTRUCTURE_LEAK_CHECK_IDS: &[&str] = &[
+    "public-read",
+    "public-write",
+    "public-access-not-blocked",
+    "internet-reachable",
+    "open-to-all-addresses",
+    "snapshot-public",
+    "snapshot-shared-externally",
+    "not-encrypted-at-rest",
+    "encryption-in-transit-not-enforced",
+    "weak-tls",
+    "no-backups",
+    "no-point-in-time-recovery",
+    "deletion-protection-off",
+    "deleted-data-not-recoverable",
+    "access-not-logged",
+    "shared-key-access",
+    "object-acls-enabled",
+];
+
+/// The checks that make a store readable by anyone (`PUBLIC_STORE_CHECK_IDS`).
+pub const PUBLIC_STORE_CHECK_IDS: &[&str] = &["public-read", "public-write", "snapshot-public"];
+
+/// The checks a store marked Public By Design passes (`PUBLIC_BY_DESIGN_CHECK_IDS`): never for
+/// being written by anyone.
+pub const PUBLIC_BY_DESIGN_CHECK_IDS: &[&str] = &["public-read", "public-access-not-blocked"];
+
+/// Written on a line, or in a comment of its own on the line above it, it says the line is no
+/// leak (`NOT_SENSITIVE_MARKER`). Matched in lower case.
+pub const NOT_SENSITIVE_MARKER: &str = "oneuptime:not-sensitive";
+
+/// The exposures a store's point names: those that let someone outside the project's own
+/// accounts reach it (`EXPOSURES_A_COLUMN_INHERITS`, `DataStoreExposure`'s values).
+pub const EXPOSURES_A_COLUMN_INHERITS: &[&str] =
+    &["Public", "Other accounts", "Internet reachable"];
+
 /// The limits of the Sensitive data section (`SENSITIVE_DATA_LIMITS`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SensitiveDataLimits {
@@ -311,6 +435,116 @@ pub fn merge_caught_leaks(
         .len()
         .saturating_sub(SENSITIVE_DATA_LIMITS.max_caught_leaks_per_pull_request);
     Value::Array(merged.into_iter().skip(skip).collect())
+}
+
+/// The severity each infrastructure check gives a store of each sensitivity
+/// (`getDataSecurityCheck(checkId).severityBySensitivity`), for the checks a pull request's
+/// infrastructure points are of: on a Restricted, a Confidential, an Internal and a Public store.
+/// Data Security's catalog is the source; a test of `ou-domain-platform` holds this to it.
+pub const INFRASTRUCTURE_CHECK_SEVERITIES: [(&str, [Option<&str>; 4]); 17] = [
+    (
+        "public-read",
+        [
+            Some("Critical"),
+            Some("Critical"),
+            Some("High"),
+            Some("Low"),
+        ],
+    ),
+    (
+        "public-write",
+        [
+            Some("Critical"),
+            Some("Critical"),
+            Some("Critical"),
+            Some("High"),
+        ],
+    ),
+    (
+        "public-access-not-blocked",
+        [Some("High"), Some("Medium"), Some("Low"), None],
+    ),
+    (
+        "internet-reachable",
+        [Some("High"), Some("High"), Some("Medium"), Some("Low")],
+    ),
+    (
+        "open-to-all-addresses",
+        [
+            Some("Critical"),
+            Some("Critical"),
+            Some("High"),
+            Some("Medium"),
+        ],
+    ),
+    (
+        "snapshot-public",
+        [
+            Some("Critical"),
+            Some("Critical"),
+            Some("Critical"),
+            Some("High"),
+        ],
+    ),
+    (
+        "snapshot-shared-externally",
+        [Some("High"), Some("High"), Some("Medium"), Some("Low")],
+    ),
+    (
+        "not-encrypted-at-rest",
+        [Some("High"), Some("Medium"), Some("Low"), None],
+    ),
+    (
+        "encryption-in-transit-not-enforced",
+        [Some("High"), Some("Medium"), Some("Low"), None],
+    ),
+    (
+        "weak-tls",
+        [Some("Medium"), Some("Medium"), Some("Low"), None],
+    ),
+    (
+        "no-backups",
+        [Some("High"), Some("Medium"), Some("Low"), None],
+    ),
+    (
+        "no-point-in-time-recovery",
+        [Some("Medium"), Some("Low"), None, None],
+    ),
+    (
+        "deletion-protection-off",
+        [Some("Medium"), Some("Low"), None, None],
+    ),
+    (
+        "deleted-data-not-recoverable",
+        [Some("Medium"), Some("Low"), None, None],
+    ),
+    (
+        "access-not-logged",
+        [Some("High"), Some("Medium"), Some("Low"), None],
+    ),
+    (
+        "shared-key-access",
+        [Some("Medium"), Some("Low"), None, None],
+    ),
+    (
+        "object-acls-enabled",
+        [Some("Low"), Some("Low"), None, None],
+    ),
+];
+
+/// The severity an infrastructure check gives a store of `sensitivity`, when it raises one.
+pub fn infrastructure_severity(check_id: &str, sensitivity: &str) -> Option<&'static str> {
+    let index = match sensitivity {
+        "Restricted" => 0,
+        "Confidential" => 1,
+        "Internal" => 2,
+        "Public" => 3,
+        _ => return None,
+    };
+    INFRASTRUCTURE_CHECK_SEVERITIES
+        .iter()
+        .find(|(id, _)| *id == check_id)
+        .and_then(|(_, severities)| severities[index])
 }
 
 #[cfg(test)]

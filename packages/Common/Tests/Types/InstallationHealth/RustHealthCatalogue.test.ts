@@ -7,6 +7,8 @@ import InstallationHealthUtil, {
   INSTALLATION_HEALTH_BUNDLED_GLOBAL_RUNNER_FIX_ON,
   INSTALLATION_HEALTH_CHECK_ADMIN_PATHS,
   INSTALLATION_HEALTH_CHECK_TITLES,
+  INSTALLATION_HEALTH_CLICKHOUSE_AUTHENTICATION_FIX,
+  INSTALLATION_HEALTH_CLICKHOUSE_AUTHENTICATION_FIX_ON,
   INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX,
   INSTALLATION_HEALTH_CLICKHOUSE_QUEUED_FILES,
   INSTALLATION_HEALTH_CLICKHOUSE_READ_ONLY_SESSION_EXPIRED_WORDS,
@@ -54,6 +56,13 @@ import InstallationHealthUtil, {
   INSTALLATION_HEALTH_LIVE_UPDATES_CONNECTIONS,
   INSTALLATION_HEALTH_REALTIME_CONNECTION_ERRORS_WORDS,
   INSTALLATION_HEALTH_ADDRESS_MISMATCH_FIX,
+  INSTALLATION_HEALTH_COMPOSE_PROBE_FIX,
+  INSTALLATION_HEALTH_COMPOSE_PROBE_FIX_ON,
+  INSTALLATION_HEALTH_PROBE_BEHIND_BY_WORDS,
+  INSTALLATION_HEALTH_PROBE_WORK_REFUSED_FIX,
+  INSTALLATION_HEALTH_ABOUT_DEVICES,
+  INSTALLATION_HEALTH_PROBE_DEVICE_POLL_FIX,
+  INSTALLATION_HEALTH_PROBE_DEVICE_POLL_FIX_ON,
 } from "../../../Types/InstallationHealth/InstallationHealth";
 import DatastoreErrorsUtil, {
   INSTALLATION_HEALTH_DATASTORE_ERROR_FIXES,
@@ -145,6 +154,7 @@ import {
 } from "../../../Types/InstallationHealth/PostgresFindings";
 import {
   INSTALLATION_HEALTH_POSTGRES_DISK_FIXES,
+  INSTALLATION_HEALTH_POSTGRES_DISK_FULL_FIX,
   INSTALLATION_HEALTH_POSTGRES_DISK_WORDS,
   INSTALLATION_HEALTH_POSTGRES_IDLE_SLOT_FIX,
 } from "../../../Types/InstallationHealth/PostgresDisk";
@@ -197,6 +207,8 @@ import {
   DATASTORE_VERSIONS_GUIDE,
 } from "../../../Types/InstallationHealth/DatastoreVersionHealth";
 import { INSTALLATION_HEALTH_AUDIT_LOG_ENTRIES } from "../../../Types/InstallationHealth/QueueFailedJobsHealth";
+import AnalyticsTableName from "../../../Types/AnalyticsDatabase/AnalyticsTableName";
+import { getClickhouseTableTitle } from "../../../Types/AnalyticsDatabase/ClickhouseReplicationHealth";
 import {
   GLOBAL_PROBE_RELEASE_FIXES,
   GLOBAL_PROBE_RELEASE_WORDS,
@@ -671,6 +683,12 @@ const catalogue: () => Record<string, unknown> = (): Record<
             INSTALLATION_HEALTH_REALTIME_CONNECTION_ERRORS_WORDS.unknownSession
               .fix,
         },
+        // A global probe behind, once how far is known (global_probes_behind.rs).
+        probeBehindBy: INSTALLATION_HEALTH_PROBE_BEHIND_BY_WORDS,
+        // One behind on its network devices that is catching up (global_probes_behind.rs).
+        probeDevicePollFix: {
+          catchingUp: INSTALLATION_HEALTH_PROBE_DEVICE_POLL_FIX.catchingUp,
+        },
         // A global probe on another release than the server's, or whose replicas differ, and how to update it (global_probe_release.rs).
         globalProbeRelease: GLOBAL_PROBE_RELEASE_WORDS,
         globalProbeReleaseFix: GLOBAL_PROBE_RELEASE_FIXES,
@@ -693,6 +711,10 @@ const catalogue: () => Record<string, unknown> = (): Record<
         },
         postgresDisk: {
           usageWithSlot: INSTALLATION_HEALTH_POSTGRES_DISK_WORDS.usageWithSlot,
+          // A write PostgreSQL refused for its full disk, and PostgreSQL stopped after one (postgres_health.rs).
+          refused: INSTALLATION_HEALTH_POSTGRES_DISK_WORDS.refused,
+          refusedWithSlot: INSTALLATION_HEALTH_POSTGRES_DISK_WORDS.refusedWithSlot,
+          stopped: INSTALLATION_HEALTH_POSTGRES_DISK_WORDS.stopped,
           chartFix: INSTALLATION_HEALTH_POSTGRES_DISK_FIXES.chart,
           cnpgFix: INSTALLATION_HEALTH_POSTGRES_DISK_FIXES.cnpg,
         },
@@ -758,6 +780,8 @@ const catalogue: () => Record<string, unknown> = (): Record<
         clickhouseReadOnlySessionExpired:
           INSTALLATION_HEALTH_CLICKHOUSE_READ_ONLY_SESSION_EXPIRED_WORDS,
         ownChecksCapacity: INSTALLATION_HEALTH_OWN_CHECKS_CAPACITY_WORDS,
+        // A behind global probe's fix while App replicas refuse the probes their work (global_probes_behind.rs).
+        probeWorkRefusedFix: INSTALLATION_HEALTH_PROBE_WORK_REFUSED_FIX,
         globalRunnerSilentWithOthers:
           INSTALLATION_HEALTH_GLOBAL_RUNNER_SILENT_WITH_OTHERS_WORDS,
         telemetryLostQueues: TELEMETRY_LOST_QUEUES_WORDS,
@@ -776,6 +800,14 @@ const catalogue: () => Record<string, unknown> = (): Record<
           byInstallKind: INSTALLATION_HEALTH_BUNDLED_GLOBAL_RUNNER_FIX_ON,
         }),
       ],
+      // What to set when ClickHouse refuses OneUptime's password (clickhouse_insert_refusals.rs).
+      [
+        "clickhouseAuthenticationFix",
+        installWords({
+          both: INSTALLATION_HEALTH_CLICKHOUSE_AUTHENTICATION_FIX,
+          byInstallKind: INSTALLATION_HEALTH_CLICKHOUSE_AUTHENTICATION_FIX_ON,
+        }),
+      ],
       [
         "postgresConnectionsBehindPgBouncer",
         installWords(INSTALLATION_HEALTH_POSTGRES_CONNECTIONS_PGBOUNCER_FIX),
@@ -784,11 +816,51 @@ const catalogue: () => Record<string, unknown> = (): Record<
         "postgresDiskExternal",
         installWords(INSTALLATION_HEALTH_POSTGRES_DISK_FIXES.external),
       ],
+      // PostgreSQL's full disk where the size of its volume is not known (postgres_health.rs).
+      ["postgresDiskFull", installWords(INSTALLATION_HEALTH_POSTGRES_DISK_FULL_FIX)],
       [
         "valkeyNoMemoryLimit",
         installWords({
           both: INSTALLATION_HEALTH_VALKEY_NO_MEMORY_LIMIT.fix,
           byInstallKind: INSTALLATION_HEALTH_VALKEY_NO_MEMORY_LIMIT.fixOn,
+        }),
+      ],
+      // A behind global probe that Docker Compose runs, by its own setting (global_probes_behind.rs).
+      [
+        "composeProbeFix.monitorChecks",
+        installWords({
+          both: INSTALLATION_HEALTH_COMPOSE_PROBE_FIX.monitorChecks,
+          byInstallKind: INSTALLATION_HEALTH_COMPOSE_PROBE_FIX_ON.monitorChecks,
+        }),
+      ],
+      [
+        "composeProbeFix.devicePolls",
+        installWords({
+          both: INSTALLATION_HEALTH_COMPOSE_PROBE_FIX.devicePolls,
+          byInstallKind: INSTALLATION_HEALTH_COMPOSE_PROBE_FIX_ON.devicePolls,
+        }),
+      ],
+      [
+        "composeProbeFix.devicePollsOneCopy",
+        installWords({
+          both: INSTALLATION_HEALTH_COMPOSE_PROBE_FIX.devicePollsOneCopy,
+          byInstallKind:
+            INSTALLATION_HEALTH_COMPOSE_PROBE_FIX_ON.devicePollsOneCopy,
+        }),
+      ],
+      // What a global probe behind on its network devices needs to keep up, on its one copy or more (global_probes_behind.rs).
+      [
+        "probeDevicePollFix.oneCopy",
+        installWords({
+          both: INSTALLATION_HEALTH_PROBE_DEVICE_POLL_FIX.oneCopy,
+          byInstallKind: INSTALLATION_HEALTH_PROBE_DEVICE_POLL_FIX_ON.oneCopy,
+        }),
+      ],
+      [
+        "probeDevicePollFix.copies",
+        installWords({
+          both: INSTALLATION_HEALTH_PROBE_DEVICE_POLL_FIX.copies,
+          byInstallKind: INSTALLATION_HEALTH_PROBE_DEVICE_POLL_FIX_ON.copies,
         }),
       ],
       // A ClickHouse schema sync an error stopped: what runs it again (upgrade_health.rs).
@@ -945,6 +1017,8 @@ const catalogue: () => Record<string, unknown> = (): Record<
         ),
         // The live updates connections refused, or opened on long-polling (realtime_connections.rs).
         liveUpdatesConnections: INSTALLATION_HEALTH_LIVE_UPDATES_CONNECTIONS,
+        // How many devices a global probe polls a minute, or needs to (global_probes_behind.rs).
+        aboutDevices: INSTALLATION_HEALTH_ABOUT_DEVICES,
         // The audit log entries ClickHouse did not store, a failed job each at least (health_findings.rs).
         auditLogEntries: INSTALLATION_HEALTH_AUDIT_LOG_ENTRIES,
         telemetryRefusedLimit: TELEMETRY_REFUSED_LIMIT,
@@ -959,6 +1033,14 @@ const catalogue: () => Record<string, unknown> = (): Record<
       ),
     ),
     presetTitles: sortedObject(Object.entries(PRESET_TITLES)),
+    // OneUptime's ClickHouse tables by what they hold, as a finding names them (clickhouse_retention.rs).
+    clickhouseTableTitles: sortedObject(
+      Object.values(AnalyticsTableName).map(
+        (table: string): [string, string] => {
+          return [table, getClickhouseTableTitle(table)];
+        },
+      ),
+    ),
     // The datastore versions OneUptime runs on (datastore_versions.rs, Datastore/SupportedVersions).
     datastoreVersions: SUPPORTED_DATASTORE_VERSIONS.map(
       (support: DatastoreSupport): Record<string, unknown> => {

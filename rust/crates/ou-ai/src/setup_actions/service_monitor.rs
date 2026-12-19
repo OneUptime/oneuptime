@@ -14,6 +14,8 @@ use ou_db_pg::DbError;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
+use super::cards::{ActionCard, LinePart, MONITOR_KIND, MONITOR_SET_UP, OPENS_ALERTS_FOR_TEAM};
+use super::plan_limits::{monitor_plan_refused, read_monitor_plan_refusal};
 use super::reads::{
     create_with_free_name, describe_monitor_price, read_as_person, row_flag, row_id,
     LIMIT_PER_PROJECT,
@@ -26,7 +28,7 @@ use super::service_recommendations::{
 use super::words::{json_text, text, CardWords, Sentence};
 use super::{
     arg_string, create_permissions, ActionFailure, ActionResult, Prepared, SetupAction,
-    SetupActionContext, SetupRefusal,
+    SetupActionContext, SetupRefusal, ToolRefusal,
 };
 
 /// The tool's name (`SET_UP_SERVICE_MONITOR_TOOL_NAME`).
@@ -480,8 +482,15 @@ impl SetupAction for SetUpServiceMonitor {
         ctx: &SetupActionContext,
     ) -> Option<SetupRefusal> {
         // Unreadable now: running it says why.
-        match read_service_monitor(args, ctx).await {
-            Ok(Err(refusal)) => Some(refusal),
+        if let Ok(Err(refusal)) = read_service_monitor(args, ctx).await {
+            return Some(refusal);
+        }
+        // The plan's room, for the whole plan.
+        match read_monitor_plan_refusal(ctx).await {
+            Ok(Some(refusal)) => Some(SetupRefusal {
+                told_model: monitor_plan_refused(&refusal),
+                refusal: Some(ToolRefusal::Plan),
+            }),
             _ => None,
         }
     }
@@ -532,6 +541,19 @@ impl SetupAction for SetUpServiceMonitor {
                 "type": "MonitorView",
                 "params": { "monitorId": monitor_id.to_string() }
             })),
+            // Its card: it opens alerts for the team (`WidgetBuilder.actionCard`).
+            card: Some(ActionCard {
+                title: MONITOR_SET_UP,
+                heading: monitor_name.clone(),
+                kind: MONITOR_KIND,
+                line: vec![LinePart::Sentence(Sentence::plain(OPENS_ALERTS_FOR_TEAM))],
+                facts: None,
+                link: Some(json!({
+                    "type": "MonitorView",
+                    "params": { "monitorId": monitor_id.to_string() }
+                })),
+                test_page: None,
+            }),
         })
     }
 }

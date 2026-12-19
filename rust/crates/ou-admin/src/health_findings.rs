@@ -43,6 +43,9 @@ use crate::clickhouse_health::{
     clickhouse_health_findings, read_clickhouse_health, ClickhouseHealthSnapshot,
     CLICKHOUSE_HEALTH_CHECK, CLICKHOUSE_HEALTH_FINDINGS,
 };
+use crate::clickhouse_insert_refusals::{
+    insert_refusal_findings, read_insert_refusals, INSERT_REFUSALS_KEY,
+};
 use crate::clickhouse_schema::{
     clickhouse_schema_finding, ClickhouseSchema, CLICKHOUSE_SCHEMA_DRIFT,
 };
@@ -52,7 +55,7 @@ use crate::custom_channels::{
     CUSTOM_CHANNELS_CHECK, CUSTOM_CHANNEL_FAILING,
 };
 use crate::datastore_failure::{Datastore, DatastoreFailure};
-use crate::datastore_ping::{ping, ping_postgres};
+use crate::datastore_ping::{ping, ping_postgres, PingFailure};
 use crate::datastore_versions::{datastore_version_findings, read_clickhouse_version, versions_of};
 use crate::delivery_ledger::{
     facts as delivery_facts, notification_delivery_findings, DeliveryFacts, DeliveryLedger,
@@ -70,6 +73,10 @@ use crate::global_probe_release::{
     global_probe_release_findings, read_global_probe_releases, release_since, ReplicaRelease,
     GLOBAL_PROBE_RELEASE,
 };
+use crate::global_probes_behind::{
+    probe_behind_findings, run_by, BehindProbe, DevicePollCapacitySource, GLOBAL_PROBE_BEHIND,
+    GLOBAL_PROBE_DEVICES_BEHIND,
+};
 use crate::global_probes_disconnected::{is_left_behind, monitors_of_probes};
 use crate::health_catalogue::{
     catalogue, finding, format_bytes, format_time, unchecked, unchecked_finding, HealthAction,
@@ -86,11 +93,15 @@ use crate::own_work::{
     read_own_check_runs, GLOBAL_RUNNERS_CHECK, OWN_CHECKS_CHECK, RUNNER_ALIVE_WINDOW,
 };
 use crate::postgres_health::{
-    postgres_health_findings, read_postgres_health, PostgresHealthSettings, PostgresHealthSnapshot,
-    POSTGRES_HEALTH_CHECK, POSTGRES_HEALTH_FINDINGS,
+    postgres_health_findings, read_postgres_health, read_postgres_health_outside_pool,
+    stopped_by_disk_finding, PostgresHealthSettings, PostgresHealthSnapshot, POSTGRES_HEALTH_CHECK,
+    POSTGRES_HEALTH_FINDINGS,
 };
+use crate::probe_behind::read_global_probes_behind;
+use crate::probe_behind::BEHIND_ON_DEVICE_POLLS;
 use crate::probe_fleet::{
-    probe_fleet_findings, read_probe_fleet, FleetProbe, PROBE_FLEET_CHECK, PROBE_FLEET_FINDINGS,
+    probe_fleet_findings, read_probe_fleet, FleetProbe, ReplicaDiagnostics, PROBE_FLEET_CHECK,
+    PROBE_FLEET_FINDINGS,
 };
 use crate::probe_scheduling::PROBE_SCHEDULING_METRICS_KEY;
 use crate::probe_work_refusals::{probe_work_findings, read_work_refusals, PROBE_WORK_REFUSED};
@@ -234,6 +245,10 @@ const CHECK_OF_FINDING: &[(&str, &str)] = &[
     ("clickhouse", "clickhouse"),
     ("valkey", "valkey"),
     ("clickhouse-disk", "clickhouse-disk"),
+    (
+        crate::clickhouse_disk_forecast::CLICKHOUSE_DISK_FORECAST,
+        "clickhouse-disk",
+    ),
     ("migrations-pending", "migrations"),
     ("migration-failed", "migrations"),
     ("startup-migration-failed", "migrations"),
@@ -269,6 +284,8 @@ const CHECK_OF_FINDING: &[(&str, &str)] = &[
     ("global-probe-disconnected", "global-probes"),
     (PROBE_WORK_REFUSED, "global-probes"),
     (GLOBAL_PROBE_RELEASE, "global-probes"),
+    (GLOBAL_PROBE_BEHIND, "global-probes"),
+    (GLOBAL_PROBE_DEVICES_BEHIND, "global-probes"),
     ("shipped-encryption-secret", "runtime-config"),
     // This release's server turns nothing off for NODE_TLS_REJECT_UNAUTHORIZED.
     ("insecure-tls-bypass", "runtime-config"),
@@ -718,6 +735,9 @@ pub struct PgInstallationHealthFindings {
     address_check: Option<AddressCheckStore>,
     network_check: Option<NetworkCheckStore>,
     datastore_versions_read_on: Option<chrono::NaiveDate>,
+    device_poll_capacity: Option<Arc<dyn DevicePollCapacitySource>>,
+    disk_full_write_key: String,
+    insert_refusals_key: String,
 }
 
 impl std::fmt::Debug for PgInstallationHealthFindings {
@@ -772,7 +792,35 @@ impl PgInstallationHealthFindings {
             address_check: None,
             network_check: None,
             datastore_versions_read_on: None,
+            device_poll_capacity: None,
+            disk_full_write_key: ou_db_pg::disk_full_writes::DISK_FULL_WRITE_KEY.to_string(),
+            insert_refusals_key: INSERT_REFUSALS_KEY.to_string(),
         }
+    }
+
+    /// Where the processes keep the inserts ClickHouse refused them: the
+    /// Node release's key, or a test's own.
+    pub fn with_insert_refusals_key(mut self, key: &str) -> Self {
+        self.insert_refusals_key = key.to_string();
+        self
+    }
+
+    /// Where the processes keep the last write PostgreSQL refused for its
+    /// full disk: the Node release's key, or a test's own.
+    pub fn with_disk_full_write_key(mut self, key: &str) -> Self {
+        self.disk_full_write_key = key.to_string();
+        self
+    }
+
+    /// Where what a global probe behind on its network devices needs to keep
+    /// up is read, as its page reads it: its finding then says what to set.
+    /// Without one, it says to raise the setting.
+    pub fn with_device_poll_capacity(
+        mut self,
+        source: Option<Arc<dyn DevicePollCapacitySource>>,
+    ) -> Self {
+        self.device_poll_capacity = source;
+        self
     }
 
     /// The day the datastores' versions are judged on, for their end of
@@ -1057,6 +1105,18 @@ impl PgInstallationHealthFindings {
         if let Some(found) = read_replica {
             checks.push(found);
         }
+        // The last write PostgreSQL refused for its full disk, as a process
+        // kept it in Valkey (#12766): read while Valkey answers.
+        let disk_full_write = match self.cache.as_deref() {
+            Some(cache) if valkey.reachable => {
+                ou_db_pg::disk_full_writes::read(cache, &self.disk_full_write_key).await
+            }
+            _ => None,
+        };
+        // Every connection of OneUptime's pool in use while PostgreSQL answers
+        // a connection of the check's own: PostgreSQL's health is read through
+        // one such, as Node's doctor read it (#12767).
+        let is_pool_full = matches!(pg_ping, Err(PingFailure::PoolFull { .. }));
         let postgres = match pg_ping {
             Ok(()) => {
                 let active_connections = sqlx::query_scalar::<_, i64>(
@@ -1079,7 +1139,15 @@ impl PgInstallationHealthFindings {
             }
             Err(err) => {
                 let admin_path = catalogue().admin_path("postgres");
-                checks.push(err.finding(Datastore::Postgres, admin_path, self.install_kind));
+                // Stopped by its full disk, once it refused a write for it.
+                let stopped = stopped_by_disk_finding(
+                    disk_full_write.as_ref(),
+                    err.is_explained_by_disk(),
+                    self.install_kind,
+                );
+                checks.push(stopped.unwrap_or_else(|| {
+                    err.finding(Datastore::Postgres, admin_path, self.install_kind)
+                }));
                 PostgresHealthStatus {
                     reachable: false,
                     latency_ms: pg_latency_ms,
@@ -1119,6 +1187,7 @@ impl PgInstallationHealthFindings {
             last_address_check,
             network_check,
             clickhouse_version,
+            insert_refusals,
         ) = tokio::join!(
             Box::pin(async {
                 let cache = self.cache.as_ref()?;
@@ -1129,10 +1198,25 @@ impl PgInstallationHealthFindings {
                 Some(within_deadline(read).await)
             }),
             Box::pin(async {
-                if !postgres.reachable {
+                if postgres.reachable {
+                    return within_deadline(read_postgres_health(
+                        &self.pool,
+                        &self.postgres_health,
+                    ))
+                    .await;
+                }
+                if !is_pool_full {
                     return Err(UncheckedReason::DatastoreDown("postgres"));
                 }
-                within_deadline(read_postgres_health(&self.pool, &self.postgres_health)).await
+                // The pool is full: its lock waits and long transactions are
+                // named all the same, through a connection of the check's own.
+                let read = read_postgres_health_outside_pool(&self.pool, &self.postgres_health);
+                match within_deadline(read).await {
+                    Ok(Ok(snapshot)) => Ok(snapshot),
+                    // PostgreSQL turned that connection away: its finding says why.
+                    Ok(Err(_)) => Err(UncheckedReason::DatastoreDown("postgres")),
+                    Err(timed_out) => Err(timed_out),
+                }
             }),
             Box::pin(async {
                 let client = self.clickhouse.as_deref()?;
@@ -1322,9 +1406,34 @@ impl PgInstallationHealthFindings {
                     .ok()
                     .flatten()
             }),
+            // The inserts ClickHouse refused, as the processes that made them
+            // keep them (#12765): read while Valkey answers, whether ClickHouse
+            // does or not, and none when they cannot be read.
+            Box::pin(async {
+                self.clickhouse.as_ref()?;
+                let backend = self
+                    .cache
+                    .as_deref()?
+                    .as_valkey()
+                    .filter(|_| valkey.reachable)?;
+                read_insert_refusals(backend, &self.insert_refusals_key, Utc::now())
+                    .await
+                    .ok()
+            }),
         );
+        let postgres_health = postgres_health.map(|snapshot| PostgresHealthSnapshot {
+            disk_full_write: disk_full_write.clone(),
+            ..snapshot
+        });
         self.judge_postgres_health(&mut checks, postgres_health);
         self.judge_clickhouse_health(&mut checks, clickhouse_health);
+        // The inserts ClickHouse refused of late, a finding a reason.
+        for found in insert_refusal_findings(
+            insert_refusals.as_deref().unwrap_or_default(),
+            self.install_kind,
+        ) {
+            checks.push(found);
+        }
         // The datastores' versions against those OneUptime runs on (#12893):
         // Valkey's from the INFO its health was read from.
         let valkey_version = match &valkey_health {
@@ -1390,15 +1499,12 @@ impl PgInstallationHealthFindings {
             Ok(Err(err)) => checks.failed(GLOBAL_RUNNERS_CHECK, err),
             Err(reason) => checks.not_run(GLOBAL_RUNNERS_CHECK, reason),
         }
-        // What the global probes' releases are judged by (#12772): each copy's
-        // release, and since when this server's release runs here.
-        let replica_releases: BTreeMap<String, Vec<ReplicaRelease>> = match &probe_fleet {
+        // What the global probes' checks judge each by (#12772, #12962): what
+        // its copies reported, and since when this server's release runs here.
+        let fleet_replicas: BTreeMap<String, Vec<ReplicaDiagnostics>> = match &probe_fleet {
             Some(Ok(Ok(fleet))) => fleet
                 .iter()
-                .map(|probe| {
-                    let replicas = probe.replicas.iter().map(ReplicaRelease::of).collect();
-                    (probe.probe_id.clone(), replicas)
-                })
+                .map(|probe| (probe.probe_id.clone(), probe.replicas.clone()))
                 .collect(),
             _ => BTreeMap::new(),
         };
@@ -1441,8 +1547,8 @@ impl PgInstallationHealthFindings {
             let queues = self.check_queues(&mut checks).await;
             self.judge_scheduled_jobs(&mut checks, scheduled_jobs, &queues);
             let workers = self.check_workers().await;
-            let probes = self.check_probes(&mut checks).await;
-            self.check_probe_releases(&mut checks, &replica_releases, server_release_since)
+            let probes = self.check_probes(&mut checks, &fleet_replicas).await;
+            self.check_probe_releases(&mut checks, &fleet_replicas, server_release_since)
                 .await;
             self.check_version(&mut checks, upgrade.as_ref()).await;
             self.check_enterprise_license(&mut checks).await;
@@ -1789,9 +1895,12 @@ impl PgInstallationHealthFindings {
                                 used_percent: (used_percent * 10.0).round() / 10.0,
                             });
                         }
-                        if let Some(mut found) = self.fullest_disk_finding(&disks) {
-                            // Its fix is offered when automatic pruning is off.
-                            if self.is_clickhouse_pruning_off().await {
+                        let found = self.disk_findings(ch, &disks).await;
+                        // Their fix is offered when automatic pruning is off.
+                        let is_pruning_off =
+                            !found.is_empty() && self.is_clickhouse_pruning_off().await;
+                        for mut found in found {
+                            if is_pruning_off {
                                 found.action = Some(HealthAction::new(
                                     "enable-clickhouse-pruning",
                                     std::collections::BTreeMap::new(),
@@ -1842,6 +1951,69 @@ impl PgInstallationHealthFindings {
     }
 
     /// The fullest disk, when less of it is free than the limits allow.
+    /// ClickHouse's disks (`diskFindings`): the fullest, when it is short of
+    /// room, and the one that fills soonest, within two weeks (#12799) - one
+    /// finding a disk, the forecast's when it names the fullest. Every
+    /// replica's disks that answer, named by their node, where they can be
+    /// read; else the disks of the replica asked.
+    async fn disk_findings(
+        &self,
+        client: &ClickHouseClient,
+        local: &[ClickHouseDiskStatus],
+    ) -> Vec<HealthFinding> {
+        let now = Utc::now();
+        let (readings, trends) = tokio::join!(
+            within_deadline(crate::instance_capacity_read::read_clickhouse_disks(
+                client,
+                &self.clickhouse_cluster,
+            )),
+            within_deadline(crate::instance_capacity_read::read_trends(&self.pool, now)),
+        );
+        let disks: Vec<ClickHouseDiskStatus> = match readings.ok().flatten() {
+            Some(readings) if !readings.is_empty() => readings
+                .into_iter()
+                .filter(|reading| reading.total_bytes > 0.0 && reading.used_bytes >= 0.0)
+                .map(|reading| {
+                    let total = reading.total_bytes as u64;
+                    let used = (reading.used_bytes.min(reading.total_bytes)) as u64;
+                    ClickHouseDiskStatus {
+                        name: crate::instance_capacity::clickhouse_disk_scope(
+                            &reading.host,
+                            &reading.disk_name,
+                        ),
+                        free_bytes: total.saturating_sub(used),
+                        total_bytes: total,
+                        used_percent: used as f64 / total as f64 * 100.0,
+                    }
+                })
+                .collect(),
+            _ => local.to_vec(),
+        };
+        let forecast = crate::clickhouse_disk_forecast::soonest_to_fill(
+            &disks,
+            &trends.unwrap_or_default(),
+            now,
+        )
+        .map(|soonest| {
+            crate::clickhouse_disk_forecast::forecast_finding(
+                &soonest,
+                self.thresholds.disk_fix_free_percent,
+                self.install_kind,
+            )
+        });
+        let mut found = Vec::new();
+        if let Some(fullest) = self.fullest_disk_finding(&disks) {
+            let is_forecast = forecast
+                .as_ref()
+                .is_some_and(|forecast| forecast.values.get("disk") == fullest.values.get("disk"));
+            if !is_forecast {
+                found.push(fullest);
+            }
+        }
+        found.extend(forecast);
+        found
+    }
+
     fn fullest_disk_finding(&self, disks: &[ClickHouseDiskStatus]) -> Option<HealthFinding> {
         let (disk, free_percent) = disks
             .iter()
@@ -2904,7 +3076,7 @@ impl PgInstallationHealthFindings {
     async fn check_probe_releases(
         &self,
         checks: &mut Checks,
-        replicas: &BTreeMap<String, Vec<ReplicaRelease>>,
+        replicas: &BTreeMap<String, Vec<ReplicaDiagnostics>>,
         since: Option<DateTime<Utc>>,
     ) {
         match within_deadline(read_global_probe_releases(&self.pool)).await {
@@ -2914,7 +3086,12 @@ impl PgInstallationHealthFindings {
                     since,
                     Utc::now(),
                     &probes,
-                    |probe_id| replicas.get(probe_id).cloned().unwrap_or_default(),
+                    |probe_id| {
+                        replicas
+                            .get(probe_id)
+                            .map(|replicas| replicas.iter().map(ReplicaRelease::of).collect())
+                            .unwrap_or_default()
+                    },
                     self.install_kind,
                 );
                 for found in found {
@@ -2926,10 +3103,15 @@ impl PgInstallationHealthFindings {
         }
     }
 
-    async fn check_probes(&self, checks: &mut Checks) -> ProbeFleetHealthStatus {
+    async fn check_probes(
+        &self,
+        checks: &mut Checks,
+        fleet_replicas: &BTreeMap<String, Vec<ReplicaDiagnostics>>,
+    ) -> ProbeFleetHealthStatus {
         // The App replicas that still answer most probe requests for work
         // busy, from the views they write to Valkey (`probeWorkFindings`).
         // Views that cannot be read say nothing, as in Node.
+        let mut is_work_refused = false;
         if let Some(cache) = self.cache.as_deref() {
             let read = tokio::time::timeout(
                 READ_DEADLINE,
@@ -2938,9 +3120,50 @@ impl PgInstallationHealthFindings {
             .await
             .ok()
             .flatten();
+            is_work_refused = read
+                .as_ref()
+                .is_some_and(|refusals| refusals.is_refusing_now());
             for found in probe_work_findings(read.as_ref(), self.install_kind) {
                 checks.push(found);
             }
+        }
+        // The connected global probes that are behind (#9488, #9499), each
+        // with whose settings it is set by and how it runs, as its copies say.
+        match within_deadline(read_global_probes_behind(&self.pool)).await {
+            Ok(Ok(behind)) => {
+                let now = Utc::now();
+                let mut probes: Vec<BehindProbe> = Vec::with_capacity(behind.len());
+                for behind in behind {
+                    let replicas = fleet_replicas
+                        .get(&behind.id.to_string())
+                        .map(Vec::as_slice)
+                        .unwrap_or_default();
+                    let (config_env_prefix, run_by) = run_by(replicas, now);
+                    // What one behind on its devices needs to keep up, when
+                    // that can be told (`withDevicePollCapacity`); global
+                    // probes are few, so each is read in turn.
+                    let capacity = match &self.device_poll_capacity {
+                        Some(source) if behind.work == BEHIND_ON_DEVICE_POLLS => {
+                            within_deadline(source.capacity(behind.id))
+                                .await
+                                .ok()
+                                .flatten()
+                        }
+                        _ => None,
+                    };
+                    probes.push(BehindProbe {
+                        behind,
+                        config_env_prefix,
+                        run_by,
+                        capacity,
+                    });
+                }
+                for found in probe_behind_findings(&probes, is_work_refused, self.install_kind) {
+                    checks.push(found);
+                }
+            }
+            Ok(Err(err)) => checks.failed("global-probes", err),
+            Err(reason) => checks.not_run("global-probes", reason),
         }
         let cutoff = Utc::now() - ChronoDuration::seconds(GLOBAL_PROBE_ALIVE_WINDOW_SECS);
         let rows = match sqlx::query(
@@ -3563,8 +3786,14 @@ mod tests {
             );
             assert_eq!(check_of_finding(kind), Some(check));
         }
-        // What Node's checks alone found is found by none of this release's.
-        assert_eq!(check_of_finding("retention-not-applied"), None);
+        assert_eq!(
+            check_of_finding("clickhouse-inserts-refused"),
+            Some(CLICKHOUSE_HEALTH_CHECK)
+        );
+        assert_eq!(
+            check_of_finding("retention-not-applied"),
+            Some(CLICKHOUSE_HEALTH_CHECK)
+        );
         assert_eq!(check_of_finding("update-available"), Some("version"));
     }
 
