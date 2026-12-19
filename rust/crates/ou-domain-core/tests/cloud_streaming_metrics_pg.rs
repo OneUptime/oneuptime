@@ -575,6 +575,51 @@ async fn group_d_cloud_streaming_rotation_azure_state_label_rbac_and_added_metri
     assert_eq!(st, StatusCode::BAD_REQUEST);
     assert_eq!(cap_err["message"], ADDED_METRIC_RESOURCE_FULL);
 
+    // What reads an addition, and why a key metric did not report, are not served yet (#15682):
+    // refused once the request names an addition of the resource, or the resource.
+    let (st, _, readers) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/cloud-connection/resource-metrics/{cr_visible}/readers"),
+        &owner_jwt,
+        project_id,
+        Some(json!({ "key": res_key })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{readers}");
+    assert_eq!(
+        readers["message"],
+        "What reads an added metric is not served by this OneUptime server yet."
+    );
+    let (st, _, not_added) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/cloud-connection/resource-metrics/{cr_visible}/readers"),
+        &owner_jwt,
+        project_id,
+        Some(json!({ "key": "resource|aws::ec2::instance|nowhere|aws/ec2|nothing" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{not_added}");
+    assert_eq!(
+        not_added["message"],
+        "This metric is not added to what this resource's cloud connection reads."
+    );
+    let (st, _, unreported) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/cloud-connection/resource-metrics/{cr_visible}/unreported"),
+        &owner_jwt,
+        project_id,
+        Some(json!({ "keys": ["cpuutilization"] })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{unreported}");
+    assert_eq!(
+        unreported["message"],
+        "Why a key metric did not report is not served by this OneUptime server yet."
+    );
+
     // Remove CPUUtilization by key -> 9 remain persisted in Postgres CloudConnection.addedMetrics!
     let (st, _, rem_res) = send_json(
         &app,
