@@ -36,7 +36,8 @@ use ou_ai::code_task::{
     CODE_TASK_TRY_AGAIN_EXCEPTION_RESOLVED_MESSAGE, CODE_TASK_TRY_AGAIN_FIX_ON_ITS_WAY_MESSAGE,
     CODE_TASK_TRY_AGAIN_INVESTIGATION_MOVED_MESSAGE, CODE_TASK_TRY_AGAIN_MAY_HAVE_WRITTEN_MESSAGE,
     CODE_TASK_TRY_AGAIN_NOT_IN_CODE_MESSAGE, CODE_TASK_TRY_AGAIN_ONLY_FAILED_MESSAGE,
-    CODE_TASK_TRY_AGAIN_TOO_MANY_MESSAGE, EXTERNAL_PULL_REQUEST_WATCH_NOT_SERVED_MESSAGE,
+    CODE_TASK_TRY_AGAIN_TOO_MANY_MESSAGE, EXTERNAL_PR_NOT_FOUND_MESSAGE,
+    EXTERNAL_PULL_REQUEST_WATCH_NOT_SERVED_MESSAGE, EXTERNAL_REPO_NOT_FOUND_MESSAGE,
 };
 use ou_ai::daily_usage::AiDailyUsageCounter;
 use ou_ai::production_review::ask::PRODUCTION_REVIEWS_NOT_SERVED_MESSAGE;
@@ -3392,37 +3393,210 @@ async fn a_regressed_fix_gets_one_second_round_on_its_own_where_its_project_opte
     Ok(())
 }
 
-/// Following an outside pull request through its deploy to a production verdict is not served
-/// here yet: past Node's checks - a caller of a project, a JSON object asked - both routes say so,
-/// and a body that is no object is refused as Node refused it (#14464).
+/// A pull request OneUptime follows is asked after by its row, its address, or its repository and
+/// number, and told where it is on its way to a production verdict - as Node's
+/// `getPullRequestVerdict` told it, its baseline kept to how it is watched and where its verdict
+/// was posted. A caller is asked for credentials and a project first; an address no repository
+/// they may read holds, one another repository holds, and a pull request OneUptime does not
+/// follow are refused as Node refused them. Registering an outside pull request is not served
+/// here yet, and says so (#14464).
 #[tokio::test]
-async fn an_outside_pull_request_is_not_followed_here_yet_and_both_routes_say_so() -> TestResult {
+async fn a_followed_pull_requests_verdict_is_read_by_its_row_address_or_number() -> TestResult {
+    const MERGED: &str = "c0de1000-0000-4000-8000-0000000000c7";
+    const OPEN: &str = "c0de1000-0000-4000-8000-0000000000c8";
+    const SHA: &str = "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b";
+    const SUMMARY: &str = "No service-wide error, latency, exception, or SLO regression detected in the 27 hours since version v2.5.0 shipped this pull request.";
     let h = ou_testkit::or_skip!(harness().await?);
-    for path in [
-        "/ai-agent-task-pull-request/watch-pull-request",
-        "/ai-agent-task-pull-request/get-production-verdict",
+    sqlx::query(
+        r#"INSERT INTO "AIAgentTaskPullRequest" ("_id", "version", "projectId", "codeRepositoryId",
+               "title", "pullRequestUrl", "pullRequestNumber", "pullRequestState", "mergeCommitSha",
+               "mergedAt", "deployedAt", "deployedVersion", "deployedCommitSha", "productionCheck",
+               "productionStatus", "productionStatusAt", "productionSummary", "productionBaseline")
+           VALUES ($1::uuid, 1, $2::uuid, $3::uuid, 'Fix the checkout crash',
+               'https://github.com/acme/web/pull/42', 42, 'merged', $4,
+               '2026-12-06T10:00:00.123456Z', '2026-12-06T12:00:00Z', 'v2.5.0', $4, 'Telemetry',
+               'Verified', '2026-12-07T15:00:00Z', $5,
+               '{"externalWatch": {"registeredByExternalAgent": true, "mode": "DeployGuardrail",
+                  "productionCheck": "Telemetry", "postVerdictComment": true,
+                  "registeredAt": "2026-12-06T09:00:00.000Z"},
+                 "verdictComment": {"status": "Verified", "commentId": 123,
+                  "commentUrl": "https://github.com/acme/web/pull/42#issuecomment-123",
+                  "posting": "Review", "postedAt": "2026-12-07T15:00:00.000Z"},
+                 "telemetry": {"baselineErrorCount": 40}}')"#,
+    )
+    .bind(MERGED)
+    .bind(PROJ)
+    .bind(REPO_WEB)
+    .bind(SHA)
+    .bind(SUMMARY)
+    .execute(&h.pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "AIAgentTaskPullRequest" ("_id", "version", "projectId", "codeRepositoryId",
+               "title", "pullRequestNumber", "pullRequestState", "productionCheck")
+           VALUES ($1::uuid, 1, $2::uuid, $3::uuid, 'Retry the payment call', 7, 'open',
+               'Exception')"#,
+    )
+    .bind(OPEN)
+    .bind(PROJ)
+    .bind(REPO_API)
+    .execute(&h.pool)
+    .await?;
+    let path = "/ai-agent-task-pull-request/get-production-verdict";
+    let verified = json!({
+        "pullRequestId": MERGED,
+        "codeRepositoryId": REPO_WEB,
+        "pullRequestNumber": 42,
+        "pullRequestUrl": "https://github.com/acme/web/pull/42",
+        "pullRequestState": "merged",
+        "status": "Verified",
+        "productionStatus": "Verified",
+        "productionCheck": "Telemetry",
+        "watchMode": "DeployGuardrail",
+        "productionSummary": SUMMARY,
+        "mergedAt": "2026-12-06T10:00:00.123Z",
+        "mergeCommitSha": SHA,
+        "deployedAt": "2026-12-06T12:00:00.000Z",
+        "deployedVersion": "v2.5.0",
+        "deployedCommitSha": SHA,
+        "productionCheckedAt": "2026-12-07T15:00:00.000Z",
+        "verdictCommentUrl": "https://github.com/acme/web/pull/42#issuecomment-123",
+        "isFinal": true,
+    });
+
+    // By its row, its address (its files' page, without its scheme), or its repository and
+    // number - for its owner, and for a viewer of the project.
+    for (token, asked) in [
+        (&h.owner, json!({ "pullRequestId": MERGED })),
+        (&h.viewer, json!({ "pullRequestId": MERGED })),
+        (
+            &h.owner,
+            json!({ "pullRequestUrl": "github.com/acme/web/pull/42/files" }),
+        ),
+        (
+            &h.owner,
+            json!({ "pullRequestUrl": "https://github.com/acme/web/pull/42", "codeRepositoryId": REPO_WEB, "pullRequestNumber": "42" }),
+        ),
+        (
+            &h.owner,
+            json!({ "codeRepositoryId": REPO_WEB, "pullRequestNumber": 42 }),
+        ),
     ] {
-        let (status, body) = h
-            .post(
-                path,
-                &h.owner,
-                json!({ "pullRequestUrl": "https://github.com/acme/web/pull/7" }),
-            )
-            .await?;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {body}");
-        assert_eq!(
-            body["message"],
-            json!(EXTERNAL_PULL_REQUEST_WATCH_NOT_SERVED_MESSAGE),
-            "{path}"
-        );
-        let (status, body) = h.post(path, &h.owner, json!([1, 2])).await?;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {body}");
-        assert_eq!(
-            body["message"],
-            json!("Request body must be a JSON object."),
-            "{path}"
-        );
+        let (status, body) = h.post(path, token, asked.clone()).await?;
+        assert_eq!(status, StatusCode::OK, "{asked}: {body}");
+        assert_eq!(body, verified, "{asked}");
     }
+
+    // An open pull request no deploy has reached is not started.
+    let (status, body) = h
+        .post(
+            path,
+            &h.owner,
+            json!({ "codeRepositoryId": REPO_API, "pullRequestNumber": 7 }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body,
+        json!({
+            "pullRequestId": OPEN,
+            "codeRepositoryId": REPO_API,
+            "pullRequestNumber": 7,
+            "pullRequestState": "open",
+            "status": "NotStarted",
+            "productionCheck": "Exception",
+            "isFinal": false,
+        })
+    );
+
+    // What Node refused.
+    for (asked, status, refusal) in [
+        (
+            json!({}),
+            StatusCode::BAD_REQUEST,
+            "Provide pullRequestId, pullRequestUrl, or both codeRepositoryId and pullRequestNumber.",
+        ),
+        (
+            json!({ "pullRequestId": "nope" }),
+            StatusCode::BAD_REQUEST,
+            "'pullRequestId' must be a valid UUID.",
+        ),
+        (
+            json!({ "pullRequestUrl": "https://github.com/acme/web/issues/42" }),
+            StatusCode::BAD_REQUEST,
+            "Invalid pullRequestUrl. Expected a GitHub (/pull/<number>), GitLab (/-/merge_requests/<number>), or Forgejo/Gitea (/pulls/<number>) URL.",
+        ),
+        (
+            json!({ "pullRequestUrl": "https://github.com/acme/web/pull/42", "pullRequestNumber": 7 }),
+            StatusCode::BAD_REQUEST,
+            "The pullRequestNumber (7) does not match pullRequestUrl (#42).",
+        ),
+        (
+            json!({ "pullRequestUrl": "https://github.com/acme/web/pull/42", "codeRepositoryId": REPO_API }),
+            StatusCode::BAD_REQUEST,
+            "Pull request URL (acme/web#42) does not match connected repository acme/api.",
+        ),
+        (
+            json!({ "pullRequestUrl": "https://github.com/acme/mobile/pull/42" }),
+            StatusCode::NOT_FOUND,
+            EXTERNAL_REPO_NOT_FOUND_MESSAGE,
+        ),
+        (
+            json!({ "pullRequestUrl": "https://gitlab.com/acme/web/-/merge_requests/42" }),
+            StatusCode::NOT_FOUND,
+            EXTERNAL_REPO_NOT_FOUND_MESSAGE,
+        ),
+        (
+            json!({ "codeRepositoryId": REPO_WEB, "pullRequestNumber": 43 }),
+            StatusCode::NOT_FOUND,
+            EXTERNAL_PR_NOT_FOUND_MESSAGE,
+        ),
+        (
+            json!({ "pullRequestId": RUNNER }),
+            StatusCode::NOT_FOUND,
+            EXTERNAL_PR_NOT_FOUND_MESSAGE,
+        ),
+        (
+            json!([1, 2]),
+            StatusCode::BAD_REQUEST,
+            "Request body must be a JSON object.",
+        ),
+    ] {
+        let (answered, body) = h.post(path, &h.owner, asked.clone()).await?;
+        assert_eq!(answered, status, "{asked}: {body}");
+        assert_eq!(body["error"], json!(refusal), "{asked}");
+    }
+
+    // A caller with no credentials is asked for them, as Node's `assertTenantScoped` asked -
+    // on both routes.
+    for path in [path, "/ai-agent-task-pull-request/watch-pull-request"] {
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri(path)
+            .header(HEADER_PROJECT_ID, PROJ)
+            .header("content-type", "application/json")
+            .body(Body::from(json!({ "pullRequestId": MERGED }).to_string()))?;
+        let (status, _, body) = send(&h.code, request).await?;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}: {body}");
+    }
+
+    // Registering one is not served here yet: past Node's checks, it says so.
+    let path = "/ai-agent-task-pull-request/watch-pull-request";
+    let (status, body) = h
+        .post(
+            path,
+            &h.owner,
+            json!({ "pullRequestUrl": "https://github.com/acme/web/pull/7" }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(
+        body["error"],
+        json!(EXTERNAL_PULL_REQUEST_WATCH_NOT_SERVED_MESSAGE)
+    );
+    let (status, body) = h.post(path, &h.owner, json!([1, 2])).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"], json!("Request body must be a JSON object."));
     Ok(())
 }
 

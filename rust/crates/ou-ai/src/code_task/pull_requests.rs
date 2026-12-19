@@ -3,9 +3,10 @@
 //! and what production showed after each check - counting only those the caller may read.
 //!
 //! And `POST /ai-agent-task-pull-request/revert-pull-request`, which reverts a merged fix
-//! production showed made things worse ([`super::revert`]), and `/retry-regressed-fix`, which
+//! production showed made things worse ([`super::revert`]), `/retry-regressed-fix`, which
 //! fixes it again in a second round told what the first changed and what production showed
-//! ([`super::round_two`]).
+//! ([`super::round_two`]), and `/get-production-verdict`, where a pull request OneUptime follows
+//! is on its way to a production verdict ([`super::external_watch`]).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -21,6 +22,7 @@ use sqlx::Row;
 use uuid::Uuid;
 
 use super::access::table;
+use super::external_watch::get_pull_request_verdict;
 use super::filter::{carried_records_sql, readable_runs_sql};
 use super::present::PRODUCTION_CHECKS;
 use super::reads::fetch;
@@ -78,19 +80,73 @@ fn follow_up_of(props: &InteractionProps, body: &Map<String, Value>) -> Result<F
     })
 }
 
-/// What the two routes of an outside pull request's production watch answer past Node's checks
-/// (`ExternalPullRequestWatch`, #14464): this server does not follow one yet.
-pub const EXTERNAL_PULL_REQUEST_WATCH_NOT_SERVED_MESSAGE: &str = "Following an outside pull request through its deploy to a production verdict is not served by this OneUptime server yet.";
+/// What registering an outside pull request answers past Node's checks
+/// (`ExternalPullRequestWatch.watchPullRequest`, #14464): this server does not register one yet.
+pub const EXTERNAL_PULL_REQUEST_WATCH_NOT_SERVED_MESSAGE: &str = "Registering an outside pull request to be followed through its deploy to a production verdict is not served by this OneUptime server yet.";
 
 /// What a body that is not a JSON object is refused with (`readBodyObject`).
 const BODY_NOT_AN_OBJECT_MESSAGE: &str = "Request body must be a JSON object.";
 
-/// `POST /ai-agent-task-pull-request/watch-pull-request` and `/get-production-verdict`
-/// (`ExternalPullRequestWatch.watchPullRequest` and `.getPullRequestVerdict`): a pull request
-/// that OneUptime AI did not open - a person's, or an outside agent's - registered to be followed
-/// through its merge and deploy to a production verdict, and that verdict read. This server does
-/// not follow one yet: past Node's checks - a caller of a project, Code on, a JSON object asked -
-/// it says so.
+/// `CommonAPI.assertTenantScoped`: the project of a caller who brought credentials.
+fn assert_tenant_scoped(props: &InteractionProps) -> Result<Uuid, DbError> {
+    if props.is_anonymous() {
+        return Err(DbError::NotAuthenticated(
+            AUTHENTICATION_REQUIRED_MESSAGE.to_string(),
+        ));
+    }
+    props
+        .normalized_tenant_id()
+        .and_then(|tenant| Uuid::parse_str(&tenant).ok())
+        .ok_or_else(|| DbError::BadData(TENANT_REQUIRED_MESSAGE.to_string()))
+}
+
+/// `AIAgentTaskPullRequestAPI.readBodyObject`: the JSON object asked; none, or `null`, is an
+/// empty one.
+fn read_body_object(raw: &[u8]) -> Result<Map<String, Value>, DbError> {
+    if raw.iter().all(u8::is_ascii_whitespace) {
+        return Ok(Map::new());
+    }
+    match serde_json::from_slice(raw) {
+        Ok(Value::Object(body)) => Ok(body),
+        Ok(Value::Null) => Ok(Map::new()),
+        _ => Err(DbError::BadData(BODY_NOT_AN_OBJECT_MESSAGE.to_string())),
+    }
+}
+
+/// `POST /ai-agent-task-pull-request/get-production-verdict` (`ExternalPullRequestWatch
+/// .getPullRequestVerdict`): where a pull request OneUptime follows is on its way to a
+/// production verdict, and the verdict once there is one - for a person, or a project's API key.
+pub(crate) async fn production_verdict(
+    State(state): State<Arc<CodeTaskApiState>>,
+    headers: HeaderMap,
+    raw: Bytes,
+) -> Response {
+    let body = body_of(&raw);
+    let props = match caller(&state, headers, HashMap::new(), &body).await {
+        Ok(props) => props,
+        Err(refusal) => return refusal,
+    };
+    if let Err(error) = state
+        .server_products
+        .assert_product_is_on(ProductKey::Code)
+        .await
+    {
+        return next_err(&error, &props);
+    }
+    let result: Result<Value, DbError> = async {
+        let project_id = assert_tenant_scoped(&props)?;
+        let asked = read_body_object(&raw)?;
+        get_pull_request_verdict(&state, &props, project_id, &asked).await
+    }
+    .await;
+    answer(result, &props)
+}
+
+/// `POST /ai-agent-task-pull-request/watch-pull-request` (`ExternalPullRequestWatch
+/// .watchPullRequest`): a pull request OneUptime AI did not open - a person's, or an outside
+/// agent's - registered to be followed through its merge and deploy to a production verdict.
+/// This server does not register one yet: past Node's checks - a caller of a project, Code on, a
+/// JSON object asked - it says so.
 pub(crate) async fn external_pull_request_watch(
     State(state): State<Arc<CodeTaskApiState>>,
     headers: HeaderMap,
@@ -109,17 +165,8 @@ pub(crate) async fn external_pull_request_watch(
         return next_err(&error, &props);
     }
     let result: Result<Value, DbError> = async {
-        props
-            .normalized_tenant_id()
-            .filter(|tenant| !tenant.is_empty())
-            .ok_or_else(|| DbError::BadData(TENANT_REQUIRED_MESSAGE.to_string()))?;
-        // An empty body or `null` is no question; anything but an object is refused.
-        let asked: Option<Value> = serde_json::from_slice(&raw).ok();
-        if !raw.iter().all(u8::is_ascii_whitespace)
-            && !matches!(asked, Some(Value::Object(_) | Value::Null))
-        {
-            return Err(DbError::BadData(BODY_NOT_AN_OBJECT_MESSAGE.to_string()));
-        }
+        assert_tenant_scoped(&props)?;
+        read_body_object(&raw)?;
         Err(DbError::BadData(
             EXTERNAL_PULL_REQUEST_WATCH_NOT_SERVED_MESSAGE.to_string(),
         ))
