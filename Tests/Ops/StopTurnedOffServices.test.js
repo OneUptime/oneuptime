@@ -501,10 +501,33 @@ describe("the valkey container a release before left running (#14400)", () => {
     },
   );
 
-  test("docker-compose.scale.yml with none of its profiles points the app at Valkey: the container is left running, and keeping Valkey is said", () => {
-    const directory = workspace(
-      "HOST=oneuptime.example.com\nCOMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml\n",
+  test("docker-compose.scale.yml with no profile, which starts no Valkey: npm run update empties VALKEY_HOST there too, and npm start then removes the valkey container (#14660)", () => {
+    const config = updated(
+      "HOST=oneuptime.example.com\nCOMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml\nVALKEY_HOST=valkey\n",
     );
+    const directory = workspace(config);
+    const docker = fakeDocker({
+      services: stockServices(""),
+      containers: NODE_RELEASE_CONTAINERS,
+    });
+
+    try {
+      expect(readSettings(config).get("VALKEY_HOST")).toBe("");
+
+      const { result } = stopIn(directory, docker);
+
+      expect(result.removed).toEqual([VALKEY_CONTAINER, CLAMAV_CONTAINER]);
+      expect(result.kept).toEqual([]);
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  test("VALKEY_HOST kept for workers on another server that share this one's Valkey (ONEUPTIME_TIERS_ON_OTHER_HOSTS): the container is left running, and keeping Valkey is said", () => {
+    const config = updated(
+      "HOST=oneuptime.example.com\nCOMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml\nONEUPTIME_TIERS_ON_OTHER_HOSTS=worker\nVALKEY_HOST=valkey\n",
+    );
+    const directory = workspace(config);
     const services = stockServices("");
 
     services.app = {
@@ -517,12 +540,14 @@ describe("the valkey container a release before left running (#14400)", () => {
     });
 
     try {
+      expect(readSettings(config).get("VALKEY_HOST")).toBe("valkey");
+
       const { result, lines } = stopIn(directory, docker);
 
       expect(result.kept).toEqual([VALKEY_CONTAINER]);
       expect(lines).toEqual([
         REMOVED_CLAMAV,
-        "  ! Left the valkey container running: Compose no longer starts it with config.env's settings, but the app service still reaches Valkey there (VALKEY_HOST=valkey), and would be left with none. To keep Valkey, add ha to COMPOSE_PROFILES in config.env.",
+        "  ! Left the valkey container running: Compose no longer starts it with config.env's settings, but the app service still reaches Valkey there (VALKEY_HOST=valkey), and would be left with none. To keep Valkey, add ha to COMPOSE_PROFILES in config.env. To run without Valkey, as OneUptime then keeps its cache in its own process, empty VALKEY_HOST in config.env: npm start removes it once no service reaches it.",
       ]);
     } finally {
       fs.rmSync(directory, { recursive: true, force: true });
@@ -714,15 +739,15 @@ describeWithCompose("what Compose renders (#13069)", () => {
     expect(users(renamed)).toContain("app VALKEY_HOST=redis");
   });
 
-  test("with the ha profile, the valkey service, reached by its name and its network alias; with the scale overlay and none of its profiles, no valkey service, yet the app reaches it (#14400)", () => {
+  test("with the ha profile, the valkey service, reached by its name and its network alias; with the scale overlay and none of its profiles, no valkey service, and none reaches one (#14400, #14660)", () => {
     const ha = renderCompose(["docker-compose.yml"], {
       COMPOSE_PROFILES: "ha",
       VALKEY_HOST: "valkey",
     });
-    const scale = renderCompose([
-      "docker-compose.yml",
-      "docker-compose.scale.yml",
-    ]);
+    const scale = renderCompose(
+      ["docker-compose.yml", "docker-compose.scale.yml"],
+      { COMPOSE_PROFILES: undefined },
+    );
     const aliases = [];
 
     for (const network of Object.values(ha.services.valkey.networks || {})) {
@@ -736,10 +761,6 @@ describeWithCompose("what Compose renders (#13069)", () => {
       BUNDLED_VALKEY_HOSTS.slice().sort(),
     );
     expect(Object.keys(scale.services)).not.toContain("valkey");
-    expect(
-      bundledValkeyUsersOf(scale).map((user) => {
-        return user.service;
-      }),
-    ).toEqual(["app"]);
+    expect(bundledValkeyUsersOf(scale)).toEqual([]);
   });
 });

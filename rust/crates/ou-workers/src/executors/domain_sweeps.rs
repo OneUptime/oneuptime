@@ -10,7 +10,8 @@
 //! (`PacketCapture:*`, `NetworkDeviceDiscovery:AgeOutDiscoveredDevices`,
 //! `*:ExpireConnectionTests`, `Cloud:EvaluateCloudBudgets`,
 //! `Cloud:EvaluateCloudCommitments`, `Cloud:MakeCloudCostGroups`,
-//! `Cloud:SendCloudCostReports`) cleanly override their specific jobs when
+//! `Cloud:MoveOffRetiredCloudMetrics`, `Cloud:SendCloudCostReports`) cleanly
+//! override their specific jobs when
 //! composed in `ou-app`.
 
 use crate::catalog::{
@@ -121,8 +122,14 @@ impl DomainJobExecutor for DomainSweepsExecutor {
                     spec.name
                 )));
             }
+            // The moves read what each Cosmos DB account reported in ClickHouse, write each
+            // row with compare-and-set and tell the monitors' and SLOs' feeds: it is
+            // `ou_domain_core::retired_cloud_metrics`'s, which the server registers over this one.
             "Cloud:MoveOffRetiredCloudMetrics" => {
-                domain_jobs::move_off_retired_cloud_metrics(&self.deps, &ctx.deadline).await?
+                return Err(HandlerError::Failed(format!(
+                    "{} is run by the retired cloud metrics executor (ou_domain_core::retired_cloud_metrics), which this process did not register.",
+                    spec.name
+                )));
             }
             // A cost report reads ClickHouse's costs as each reader may read them: it is
             // `ou_domain_core::cloud_cost_reports`'s, which the server registers over this one.
