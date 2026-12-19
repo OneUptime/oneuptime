@@ -144,10 +144,7 @@ pub const PORTED_INSIGHT_TYPES: [&str; 24] = [
 /// Node's detectors that do not run on this server, by the insight type each files: AI
 /// Insights' own (`Detectors/Index.ts` `getAllDetectors`) and the telemetry lanes'
 /// (`getTelemetryAiDetectors`).
-pub const NOT_PORTED_INSIGHT_TYPES: [&str; 2] = [
-    "ProductFunnelDrop",
-    "FeatureFlagRegression",
-];
+pub const NOT_PORTED_INSIGHT_TYPES: [&str; 2] = ["ProductFunnelDrop", "FeatureFlagRegression"];
 
 /// `AIInsightSeverity.High`.
 pub const SEVERITY_HIGH: &str = "High";
