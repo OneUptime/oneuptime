@@ -4,6 +4,7 @@
 //! (`read_replica`), async `PgHooks` (and the `ModelHooks` of `hooks`), and Audit / Workflow / Realtime emitters.
 
 use crate::access_changes::{AccessChange, AccessChangeAnnouncer, AccessChangeRelay};
+use crate::creator_owner::is_owned_by_creator_first;
 use crate::encrypted_json::{decrypt_json, encrypt_json, encrypted_fields, is_encrypted_json};
 use crate::file_references;
 use crate::heap_future::boxed;
@@ -4695,6 +4696,10 @@ impl PgService {
 
         // UserAttribution, stamped once the record's checks have passed
         let props = on_create.create_by.props.clone();
+        // Node's `isOwnedByCreatorFirst`: a create the caller's permission let through only as one
+        // they will own, of a kind with owner rows of its own, makes them its owner before
+        // anything else happens to it, or is undone (`creator_owner`).
+        let is_owned_by_creator_first = is_owned_by_creator_first(table, &props);
         self.stamp_attribution(table, &mut on_create.create_by.data, &props, true);
         let _ = self.stamp_switch_attribution(table, &mut on_create.create_by.data, &props);
 
@@ -4762,6 +4767,12 @@ impl PgService {
         // Hold `RecordsBeingCreated` until after `on-create` workflow emission so updates
         // performed inside `on_create_success` mark `is_part_of_create = true` (#14146).
         let _creating_guard = CreateInProgressGuard::start(table.table_name, &record_id);
+        // Its creator's own, before anything else: or the create is undone (Node's
+        // `makeCreatorOwnerOrUndo`).
+        if is_owned_by_creator_first {
+            boxed(|| self.make_creator_owner_or_undo(table, record_id_uuid, &persisted, &props))
+                .await?;
+        }
         let tenant_id = Self::event_tenant_id(table, &persisted, &props);
         // Best-effort ShownImages + PublishedImages (`#14421` Finding 7) and
         // ProjectUsageChanged on first product record (`#14486` Finding 8).
@@ -4800,6 +4811,11 @@ impl PgService {
                     return Err(error);
                 }
             }
+        }
+        // Node's `autoOwnerOnCreate`: its creator one of its owners, once its hooks are done,
+        // best effort (a create its owning relied on made them one already, above).
+        if !props.ignore_hooks && !is_owned_by_creator_first {
+            boxed(|| self.auto_owner_on_create(table, record_id_uuid, &persisted, &props)).await;
         }
         let starts_workflows = table.workflow_create && on_create.starts_workflows;
         boxed(|| {
