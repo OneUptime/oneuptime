@@ -35,6 +35,7 @@ use crate::inventory::snapshot_throttle::with_jitter;
 use crate::inventory::xcp_ng;
 use crate::metric_catalog::{index_metric_name_service_name_map, MetricTypeEntry};
 use crate::otlp_codec::{AnyValue, KeyValue};
+use crate::retention_edition::RetentionOverrides;
 use crate::ttl_cache::TtlCache;
 use async_trait::async_trait;
 use axum::http::HeaderMap;
@@ -249,6 +250,10 @@ fn retention_pillar_default_days(config: Option<&Value>, pillar: TelemetryPillar
 /// 7. `HARDCODED_DEFAULT_TELEMETRY_RETENTION_IN_DAYS` (15)
 ///
 /// Finally clamped to `max_retention_days` when positive.
+///
+/// The resource's and the project's overrides (1 to 5) count only while the Enterprise feature
+/// `telemetry-retention` is active ([`crate::retention_edition`], Node's
+/// `applyRetentionOverrideEdition`): without it every row gets the project's default.
 pub fn resolve_telemetry_retention_days(
     pillar: TelemetryPillar,
     bucket_key: Option<&str>,
@@ -258,6 +263,16 @@ pub fn resolve_telemetry_retention_days(
     project_retention_days: Option<i64>,
     max_retention_days: Option<i64>,
 ) -> i64 {
+    let RetentionOverrides {
+        resource_config,
+        resource_days: resource_retention_days,
+        project_config,
+    } = RetentionOverrides {
+        resource_config,
+        resource_days: resource_retention_days,
+        project_config,
+    }
+    .counted();
     let candidates = [
         retention_bucket_days(resource_config, pillar, bucket_key),
         retention_pillar_default_days(resource_config, pillar),
