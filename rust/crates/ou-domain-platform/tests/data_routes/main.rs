@@ -9,6 +9,7 @@ mod alerts;
 mod checks_and_badges;
 mod circuit_breaker;
 mod data_security;
+mod issue_groups;
 mod pages;
 mod products;
 mod reconciliations;

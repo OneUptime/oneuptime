@@ -39,6 +39,7 @@ mod filter;
 mod fix_retry;
 mod fix_runs;
 pub(crate) mod gate;
+pub mod group_fix;
 mod host;
 pub(crate) mod present;
 pub(crate) mod pull_requests;

@@ -89,6 +89,19 @@ pub enum Cause {
 }
 
 impl Cause {
+    /// `isDataSecurityIssueGroupCause`: the cause a row or a fact names, if it is one.
+    pub fn read(value: &str) -> Option<Self> {
+        [
+            Self::DeclaredCode,
+            Self::Stack,
+            Self::Tags,
+            Self::Creator,
+            Self::NamePattern,
+        ]
+        .into_iter()
+        .find(|cause| cause.as_str() == value)
+    }
+
     /// As a group's row holds it.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -741,6 +754,91 @@ fn facts_of(check_id: &str, candidate: &Candidate, stores: &[&GroupStore]) -> Gr
     }
 }
 
+/// `readIssueGroupKeyPattern`: the name pattern a group's key was made with (`*-exports-*`), and
+/// the word of the names it is of (`exports`) - what a group of a pattern is narrowed from again.
+/// `None` for a key of any other fact.
+pub fn key_pattern(group_key: Option<&str>) -> Option<(String, String)> {
+    let key = group_key.unwrap_or_default();
+    let at = key.find("|name:")?;
+    let pattern = js_trim(&key[at + "|name:".len()..]).to_string();
+    let word = pattern_word(&pattern);
+    (!pattern.is_empty() && !word.is_empty()).then_some((pattern, word))
+}
+
+/// The word a pattern is of: its text without its stars, and without the `-`, `_` and `.` at
+/// either end.
+fn pattern_word(pattern: &str) -> String {
+    pattern
+        .replace('*', "")
+        .trim_matches(['-', '_', '.'])
+        .to_string()
+}
+
+/// `getIssueGroupFactsOfStores` (#10739): a group as some of its stores alone make it - for a
+/// reader who may read only some of its issues, so nothing it says is another store's. The fact
+/// the group is of stays; what the stores all are, where they are and the tags they all carry are
+/// worked out again from these stores alone; a name pattern is narrowed again from the pattern the
+/// group was made with (its key); the code the grouping found is left out.
+pub fn facts_of_stores(
+    facts: &GroupFacts,
+    group_key: Option<&str>,
+    stores: &[&GroupStore],
+) -> GroupFacts {
+    let candidate = match facts.cause {
+        Cause::NamePattern => {
+            let (pattern, word) = key_pattern(group_key).unwrap_or_else(|| {
+                let base = facts.pattern.clone().unwrap_or_default();
+                let word = pattern_word(&base);
+                (base, word)
+            });
+            Candidate {
+                pattern: Some((pattern.clone(), word)),
+                ..Candidate::new(Cause::NamePattern, 5, format!("name:{pattern}"))
+            }
+        }
+        Cause::Creator => Candidate {
+            creator: facts.creator.clone(),
+            ..Candidate::new(
+                Cause::Creator,
+                4,
+                format!(
+                    "creator:{}",
+                    facts.creator.clone().unwrap_or_default().to_lowercase()
+                ),
+            )
+        },
+        _ => match (&facts.stack_name, &facts.tag) {
+            (Some(stack), None) => Candidate {
+                stack_name: Some(stack.clone()),
+                ..Candidate::new(Cause::Stack, 0, format!("stack:{}", stack.to_lowercase()))
+            },
+            (_, Some((key, value))) => Candidate {
+                tag: Some((key.clone(), value.clone())),
+                tag_role: facts.tag_role,
+                ..Candidate::new(
+                    Cause::Tags,
+                    facts.tag_role.map_or(3, |role| match role {
+                        TagRole::Module => 1,
+                        TagRole::Stack => 2,
+                        TagRole::Component => 3,
+                    }),
+                    format!("tag:{}={}", fold_tag_key(key), value.to_lowercase()),
+                )
+            },
+            (None, None) => {
+                // Nothing to work from: the fact alone, with nothing of the other stores.
+                return GroupFacts {
+                    stack_name: facts.stack_name.clone(),
+                    creator: facts.creator.clone(),
+                    pattern: facts.pattern.clone(),
+                    ..GroupFacts::new(facts.cause, &facts.check_id)
+                };
+            }
+        },
+    };
+    facts_of(&facts.check_id, &candidate, stores)
+}
+
 /// The issues that could share one fact.
 struct Bucket<'a> {
     key: String,
@@ -1079,5 +1177,176 @@ mod tests {
             None
         );
         assert_eq!(GroupFacts::read(Some(&json!(["x"]))), None);
+    }
+
+    /// A store of `name`, as Node's reader tests make them.
+    fn reader_store(id: &str, name: &str) -> GroupStore {
+        GroupStore {
+            id: id.to_string(),
+            name: name.to_string(),
+            kind: Some("AWS S3 Bucket".to_string()),
+            provider: Some("aws".to_string()),
+            region: Some("us-east-1".to_string()),
+            account_number: Some("111122223333".to_string()),
+            ..GroupStore::default()
+        }
+    }
+
+    /// The one group these stores make, whole.
+    fn whole_group(stores: &[GroupStore]) -> Result<GroupDraft, String> {
+        let issues: Vec<GroupIssue> = stores
+            .iter()
+            .map(|store| GroupIssue {
+                id: format!("issue-{}", store.id),
+                check_id: "access-not-logged".to_string(),
+                data_store_id: store.id.clone(),
+                group_key: None,
+            })
+            .collect();
+        let mut drafts = group_issues(&issues, stores);
+        match (drafts.pop(), drafts.is_empty()) {
+            (Some(draft), true) => Ok(draft),
+            _ => Err("not one group".to_string()),
+        }
+    }
+
+    #[test]
+    fn a_group_s_key_says_the_pattern_it_was_made_with() {
+        for (key, pattern) in [
+            (
+                "access-not-logged|aws|name:*-exports-*",
+                Some(("*-exports-*", "exports")),
+            ),
+            ("access-not-logged|aws|name:acme-*", Some(("acme-*", "acme"))),
+            ("public-read|gcp|name:*_reports", Some(("*_reports", "reports"))),
+            ("access-not-logged|aws|tag:module=static-site", None),
+            ("access-not-logged|aws|stack:web", None),
+            ("x|aws|name:*", None),
+            ("", None),
+        ] {
+            assert_eq!(
+                key_pattern(Some(key)),
+                pattern.map(|(pattern, word)| (pattern.to_string(), word.to_string())),
+                "{key}"
+            );
+        }
+        assert_eq!(key_pattern(None), None);
+    }
+
+    #[test]
+    fn a_module_s_group_cut_down_is_its_stores_alone() -> Result<(), String> {
+        let theirs: Vec<GroupStore> = ["payments-site-a", "payments-site-b"]
+            .iter()
+            .enumerate()
+            .map(|(index, name)| GroupStore {
+                tags: tags(&[
+                    ("module", "static-site"),
+                    ("component", "checkout"),
+                    ("team", "payments"),
+                ]),
+                managed_as_code: Some("Terraform".to_string()),
+                ..reader_store(&format!("store-{index}"), name)
+            })
+            .collect();
+        let other = GroupStore {
+            region: Some("eu-west-3".to_string()),
+            account_number: Some("999988887777".to_string()),
+            tags: tags(&[
+                ("module", "static-site"),
+                ("component", "campaigns"),
+                ("repository", "acme/marketing-sites"),
+            ]),
+            managed_as_code: Some("Terraform".to_string()),
+            ..reader_store("store-9", "marketing-launch-microsite")
+        };
+        let all: Vec<GroupStore> = theirs.iter().cloned().chain([other]).collect();
+        let whole = whole_group(&all)?;
+        let found = whole.facts.clone().with_declared_code(Some(GroupCode {
+            repository_id: "repo-1".to_string(),
+            repository_name: "acme/marketing-sites".to_string(),
+            paths: vec!["modules/static-site/main.tf".to_string()],
+            code_kind: "Terraform".to_string(),
+            reason: "TagNamesRepository".to_string(),
+        }));
+        assert_eq!(found.cause, Cause::DeclaredCode);
+        assert_eq!(found.region, None);
+
+        let refs: Vec<&GroupStore> = theirs.iter().collect();
+        let cut = facts_of_stores(&found, Some(&whole.key), &refs);
+        assert_eq!(cut.cause, Cause::Tags);
+        assert_eq!(
+            cut.tag,
+            Some(("module".to_string(), "static-site".to_string()))
+        );
+        assert_eq!(cut.tag_role, Some(TagRole::Module));
+        assert_eq!(cut.code, None);
+        assert_eq!(cut.region.as_deref(), Some("us-east-1"));
+        assert_eq!(cut.account_number.as_deref(), Some("111122223333"));
+        assert_eq!(cut.store_kind.as_deref(), Some("AWS S3 Bucket"));
+        assert_eq!(cut.managed_as_code.as_deref(), Some("Terraform"));
+        // A tag only their stores share is theirs.
+        assert_eq!(
+            cut.tags,
+            vec![
+                ("component".to_string(), "checkout".to_string()),
+                ("module".to_string(), "static-site".to_string()),
+            ]
+        );
+        let said = serde_json::to_string(&cut)
+            .map_err(|error| error.to_string())?
+            .to_lowercase();
+        for left_out in [
+            "marketing-launch-microsite",
+            "eu-west-3",
+            "999988887777",
+            "campaigns",
+            "acme/marketing-sites",
+            "repo-1",
+        ] {
+            assert!(!said.contains(left_out), "{left_out} in {said}");
+        }
+        // Their part of every store is the group as it is.
+        let every: Vec<&GroupStore> = all.iter().collect();
+        assert_eq!(
+            facts_of_stores(&whole.facts, Some(&whole.key), &every),
+            whole.facts
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_name_pattern_s_group_is_narrowed_from_their_names() -> Result<(), String> {
+        let theirs = vec![
+            reader_store("store-1", "acme-exports-01"),
+            reader_store("store-2", "acme-exports-02"),
+        ];
+        let all: Vec<GroupStore> = theirs
+            .iter()
+            .cloned()
+            .chain([reader_store("store-3", "billing-exports-eu")])
+            .collect();
+        let whole = whole_group(&all)?;
+        assert_eq!(whole.facts.pattern.as_deref(), Some("*-exports-*"));
+        let refs: Vec<&GroupStore> = theirs.iter().collect();
+        for key in [Some(whole.key.as_str()), None] {
+            let cut = facts_of_stores(&whole.facts, key, &refs);
+            assert_eq!(cut.cause, Cause::NamePattern);
+            assert_eq!(cut.pattern.as_deref(), Some("acme-exports-*"), "{key:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_cause_is_read_by_its_name() {
+        for cause in [
+            Cause::DeclaredCode,
+            Cause::Stack,
+            Cause::Tags,
+            Cause::Creator,
+            Cause::NamePattern,
+        ] {
+            assert_eq!(Cause::read(cause.as_str()), Some(cause));
+        }
+        assert_eq!(Cause::read("Gossip"), None);
     }
 }
