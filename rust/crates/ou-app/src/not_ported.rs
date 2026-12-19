@@ -237,14 +237,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14466,
     },
     NotPortedRoute {
-        answer: "Production reviews of pull requests are not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/code-task/review-again/:taskId",
-            "POST /api/code-task/review-pull-request/:repositoryId",
-        ],
-        issue: 14464,
-    },
-    NotPortedRoute {
         answer: "Reading a list from its address is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-watchlist/read-now",

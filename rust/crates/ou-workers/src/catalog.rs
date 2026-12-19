@@ -521,7 +521,9 @@ impl DomainJobExecutor for NoRustExecutor {
 /// registering its own executor for each of them by name: `ou_ai` keeps the queue of OneUptime
 /// AI's runs, its insight scan reads with its detectors and redaction, its GitHub run
 /// outcomes answer a run's GitHub thread as the OneUptime GitHub App, its pull request sync
-/// reads OneUptime AI's pull requests from their code hosts, its minted token sweep revokes
+/// reads OneUptime AI's pull requests from their code hosts, its production reviews poll
+/// GitLab's, Forgejo's and Gitea's pull requests and review the ones that are due against
+/// production (with `ou_domain_platform`'s reads of their data), its minted token sweep revokes
 /// the short-lived GitLab tokens code fixes pushed with on GitLab, its sweeps over OneUptime
 /// AI's fixes settle those their runs left undone and see whether the others helped, and its
 /// evaluator has a rule whose fixes stopped helping ask again, its AI connections' reads read
@@ -565,7 +567,9 @@ impl DomainJobExecutor for NoRustExecutor {
 /// neither schedules nor takes them.
 pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "AI:EvaluateAdaptiveAutonomy",
+    "AIAgent:FindPullRequestsToReviewInProduction",
     "AIAgent:ReportGitHubRunOutcomes",
+    "AIAgent:ReviewPullRequestsInProduction",
     "AIAgent:RevokeMintedRepositoryTokens",
     "AIAgent:SyncPullRequestStates",
     "AIAgent:VerifyFixesInProduction",
