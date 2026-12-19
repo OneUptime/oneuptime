@@ -5,15 +5,13 @@
 //! the RUM sessions only when they may read those too, and the services' names as they may read
 //! them.
 
-mod attributes;
-mod cohorts;
-
 use std::collections::HashMap;
 
+use ou_analytics_api::scope::TelemetryServiceFilter;
+use ou_ai::feature_flags::attributes::{js_round, Comparison, VariantMetrics, Verdict};
+use ou_ai::feature_flags::cohorts::{self, Request, ServiceFilter};
 use serde_json::{json, Value};
 
-use self::attributes::{js_round, Comparison, VariantMetrics, Verdict};
-use self::cohorts::Request;
 use super::args::Args;
 use super::citation::CitationTarget;
 use super::error::ToolError;
@@ -188,6 +186,14 @@ fn nothing_found(flag_key: Option<&str>, only_regressions: bool) -> String {
     }
 }
 
+/// The services a read scope lets the caller read, as the cohorts' reads narrow to them.
+fn filter_of(filter: TelemetryServiceFilter) -> ServiceFilter {
+    ServiceFilter {
+        service_ids: filter.service_ids,
+        excluded_service_ids: filter.excluded_service_ids,
+    }
+}
+
 /// `query_feature_flag_impact`: each flag of each service the caller may read, its variants
 /// compared - the regressions first - in the last hour, or the window asked for.
 pub(super) async fn query_feature_flag_impact(
@@ -208,12 +214,14 @@ pub(super) async fn query_feature_flag_impact(
         .read_scope_of(read.credential()?, "SpanItemV3")
         .await?;
     let requested = service_id.map(|id| vec![id.to_owned()]);
-    let spans = span_scope.to_service_filter(requested.as_deref(), None);
+    let spans = filter_of(span_scope.to_service_filter(requested.as_deref(), None));
     let rum = match analytics
         .read_scope_of(read.credential()?, "RumSessionV1")
         .await
     {
-        Ok((_, scope)) => Some(scope.to_service_filter(requested.as_deref(), None)),
+        Ok((_, scope)) => Some(filter_of(
+            scope.to_service_filter(requested.as_deref(), None),
+        )),
         Err(_) => None,
     };
 
@@ -263,8 +271,8 @@ pub(super) async fn query_feature_flag_impact(
 
 #[cfg(test)]
 mod tests {
-    use super::attributes::{compare_variants, CompareInput};
     use super::*;
+    use ou_ai::feature_flags::attributes::{compare_variants, CompareInput};
 
     fn cohort(variant: &str, spans: u64, errors: u64, p99: f64) -> VariantMetrics {
         VariantMetrics {
