@@ -39,6 +39,9 @@ pub const MAX_RESOURCE_SCOPE_STORES: usize = 500;
 /// What the resource routes answer for a resource the caller may not read, or that is not there.
 pub const RESOURCE_NOT_FOUND: &str = "This resource could not be found.";
 
+/// A monitored database's row: its id, and the cluster, Docker host and Podman host it runs on.
+type ServerPlacementRow = (Uuid, Option<Uuid>, Option<Uuid>, Option<Uuid>);
+
 fn db(error: sqlx::Error) -> DbError {
     DbError::Database(error.to_string())
 }
@@ -293,7 +296,7 @@ impl ResourceCompliance<'_> {
 
     /// `toScopedStores`: each store with the resource its compliance is set on - a monitored
     /// database's platform is read once for all of them.
-    async fn to_scoped_stores(&self, stores: &[StoreRow]) -> Result<Vec<ScopedStore>, DbError> {
+    async fn scoped_stores(&self, stores: &[StoreRow]) -> Result<Vec<ScopedStore>, DbError> {
         let mut server_ids: Vec<Uuid> = Vec::new();
         let mut seen = HashSet::new();
         for id in stores.iter().filter_map(|store| store.database_server_id) {
@@ -303,7 +306,7 @@ impl ResourceCompliance<'_> {
         }
         let mut placements: HashMap<Uuid, DatabasePlacement> = HashMap::new();
         for chunk in server_ids.chunks(500) {
-            let servers: Vec<(Uuid, Option<Uuid>, Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
+            let servers: Vec<ServerPlacementRow> = sqlx::query_as(
                 r#"SELECT "_id", "kubernetesClusterId", "dockerHostId", "podmanHostId"
                    FROM "DatabaseServer" WHERE "_id" = ANY($1) AND "deletedAt" IS NULL
                    ORDER BY "createdAt" DESC LIMIT 500"#,
@@ -626,7 +629,7 @@ impl ResourceCompliance<'_> {
             .resource_stores(project_id, resource, MAX_RESOURCE_SCOPE_STORES as i64 + 1)
             .await?;
         let listed = &stores[..stores.len().min(MAX_RESOURCE_SCOPE_STORES)];
-        let scoped = self.to_scoped_stores(listed).await?;
+        let scoped = self.scoped_stores(listed).await?;
         let owned: Vec<String> = scoped
             .iter()
             .filter(|store| is_same_resource(store.owner.as_ref(), Some(resource)))
@@ -664,7 +667,7 @@ impl ResourceCompliance<'_> {
         let stores = self
             .resource_stores(project_id, resource, MAX_STORES)
             .await?;
-        let scoped = self.to_scoped_stores(&stores).await?;
+        let scoped = self.scoped_stores(&stores).await?;
         let owner = self
             .compliance_owner_of(project_id, props, resource, &scoped)
             .await?;
@@ -750,7 +753,7 @@ impl ResourceCompliance<'_> {
                 })
                 .collect()
         } else {
-            self.to_scoped_stores(&stores).await?
+            self.scoped_stores(&stores).await?
         };
         let frameworks = score_frameworks(&scoped, &issues, &settings);
         let turned_off = self.turned_off_settings(project_id, None).await?;
