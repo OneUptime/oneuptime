@@ -53,14 +53,14 @@ use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, SubsecRound, U
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
 use ou_jobs::{EnqueueJob, PgJobQueue};
+use ou_runtime::app_metrics::access::CONNECTION_READ_DUE_UNCLAIMED;
 use ou_telemetry::cloud_connection_service::ensure_cloud_connection_service;
 use ou_telemetry::discovery::cloud_app_resource::link_platform_resources_safely;
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
+use ou_workers::execution::JobDeadline;
 use ou_workers::executors::finding_alerts::server_url;
 use ou_workers::executors::support::failed;
-use ou_runtime::app_metrics::access::CONNECTION_READ_DUE_UNCLAIMED;
-use ou_workers::execution::JobDeadline;
 use ou_workers::queues::QueueName;
 use ou_workers::{ExecutorDeps, PgQueueBackend, WorkerQueueBackend};
 use serde_json::{json, Map, Value};
@@ -318,7 +318,10 @@ pub async fn enqueue_due_connection_reads(
         )));
     }
     if let Err(err) = PgJobQueue::new(pool.clone()).ensure_schema().await {
-        tracing::warn!("Could not ensure ou_jobs schema for {}: {err}", reads.job_name);
+        tracing::warn!(
+            "Could not ensure ou_jobs schema for {}: {err}",
+            reads.job_name
+        );
     }
     let mut tick = DueConnectionReadsTick::default();
     // The Worker queue's backlog could not be read: one batch, then stop.
@@ -473,8 +476,11 @@ async fn read_due(
     for row in rows {
         let provider: String = row.try_get("provider").unwrap_or_default();
         let config: Option<Value> = row.try_get("config").unwrap_or(None);
-        let interval_min =
-            configured_read_interval_minutes(&provider, config.as_ref(), reads.default_interval_min);
+        let interval_min = configured_read_interval_minutes(
+            &provider,
+            config.as_ref(),
+            reads.default_interval_min,
+        );
         due.push(PlannedClaim {
             id: row.try_get("_id")?,
             project_id: row.try_get("projectId")?,

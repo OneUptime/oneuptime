@@ -9,9 +9,8 @@ use crate::support::{keyless, TestResult};
 use chrono::{DateTime, Duration, SubsecRound, Utc};
 use ou_db_pg::testing::fresh_pool;
 use ou_domain_core::infra_jobs::connection_reads::{
-    enqueue_due_connection_reads, DueConnectionReadsStop, DueConnectionReadsTick,
-    CLOUD_DUE_READS, CLOUD_READ_ONE_JOB, DUE_CONNECTION_READS_BATCH_SIZE,
-    DUE_CONNECTION_READS_MAX_WORKER_BACKLOG,
+    enqueue_due_connection_reads, DueConnectionReadsStop, DueConnectionReadsTick, CLOUD_DUE_READS,
+    CLOUD_READ_ONE_JOB, DUE_CONNECTION_READS_BATCH_SIZE, DUE_CONNECTION_READS_MAX_WORKER_BACKLOG,
 };
 use ou_jobs::EnqueueJob;
 use ou_runtime::app_metrics::access::CONNECTION_READ_DUE_UNCLAIMED;
@@ -104,14 +103,9 @@ async fn a_tick_claims_the_most_overdue_first_and_stops_while_the_worker_queue_i
     // Two jobs short of the bound: room for two reads.
     let queue = worker_queue_holding(DUE_CONNECTION_READS_MAX_WORKER_BACKLOG - 2).await?;
 
-    let tick = enqueue_due_connection_reads(
-        &pool,
-        &queue,
-        &CLOUD_DUE_READS,
-        &JobDeadline::none(),
-        now,
-    )
-    .await?;
+    let tick =
+        enqueue_due_connection_reads(&pool, &queue, &CLOUD_DUE_READS, &JobDeadline::none(), now)
+            .await?;
     assert_eq!(
         tick,
         DueConnectionReadsTick {
@@ -205,14 +199,9 @@ async fn a_worker_backlog_that_cannot_be_read_lets_one_batch_through() -> TestRe
     .await?;
     let queue = InMemoryQueueBackend::new();
     queue.set_fail_backlog_reads(true);
-    let tick = enqueue_due_connection_reads(
-        &pool,
-        &queue,
-        &CLOUD_DUE_READS,
-        &JobDeadline::none(),
-        now,
-    )
-    .await?;
+    let tick =
+        enqueue_due_connection_reads(&pool, &queue, &CLOUD_DUE_READS, &JobDeadline::none(), now)
+            .await?;
     let batch = u64::try_from(DUE_CONNECTION_READS_BATCH_SIZE)?;
     assert_eq!(
         tick,
@@ -244,14 +233,9 @@ async fn a_batch_another_claim_holds_is_left_to_it() -> TestResult {
         .fetch_all(&mut *holding)
         .await?;
 
-    let tick = enqueue_due_connection_reads(
-        &pool,
-        &queue,
-        &CLOUD_DUE_READS,
-        &JobDeadline::none(),
-        now,
-    )
-    .await?;
+    let tick =
+        enqueue_due_connection_reads(&pool, &queue, &CLOUD_DUE_READS, &JobDeadline::none(), now)
+            .await?;
     assert_eq!(
         tick,
         DueConnectionReadsTick {
@@ -278,14 +262,9 @@ async fn claims_whose_reads_cannot_be_queued_are_handed_back() -> TestResult {
     let queue = InMemoryQueueBackend::new();
     queue.set_fail_enqueues(true);
 
-    let tick = enqueue_due_connection_reads(
-        &pool,
-        &queue,
-        &CLOUD_DUE_READS,
-        &JobDeadline::none(),
-        now,
-    )
-    .await?;
+    let tick =
+        enqueue_due_connection_reads(&pool, &queue, &CLOUD_DUE_READS, &JobDeadline::none(), now)
+            .await?;
     assert_eq!(
         tick,
         DueConnectionReadsTick {

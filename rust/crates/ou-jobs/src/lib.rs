@@ -552,10 +552,8 @@ impl PgJobQueue {
         let payloads: Vec<Value> = jobs.iter().map(|job| job.payload.clone()).collect();
         let priorities: Vec<i32> = jobs.iter().map(|job| job.priority).collect();
         let max_attempts: Vec<i32> = jobs.iter().map(|job| job.max_attempts.max(1)).collect();
-        let keys: Vec<Option<String>> = jobs
-            .iter()
-            .map(|job| job.idempotency_key.clone())
-            .collect();
+        let keys: Vec<Option<String>> =
+            jobs.iter().map(|job| job.idempotency_key.clone()).collect();
         let delays: Vec<f64> = jobs.iter().map(|job| job.delay.as_secs_f64()).collect();
         let inserted = sqlx::query_scalar::<_, String>(
             r#"INSERT INTO "ou_jobs" ("queue", "payload", "priority", "max_attempts", "idempotency_key", "available_at")
@@ -1105,8 +1103,8 @@ mod tests {
     /// round trip: each queue's workers are woken, a job whose key an active job holds - or one
     /// of the same batch - is left out, and each is counted by how it went.
     #[tokio::test]
-    async fn jobs_added_together_are_added_in_one_statement() -> Result<(), Box<dyn std::error::Error>>
-    {
+    async fn jobs_added_together_are_added_in_one_statement(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         use ou_runtime::app_metrics::worker::ENQUEUE_COUNT;
         let db = ou_testkit::or_skip!(ou_testkit::TestPgDatabase::create_empty().await?);
         let pool = db.connect().await?;
@@ -1116,7 +1114,10 @@ mod tests {
             idempotency_key: Some(key.to_string()),
             ..EnqueueJob::new(queue, json!({ "jobName": key }))
         };
-        assert!(queue.enqueue(&keyed("Bulk:Worker", "held")).await?.is_some());
+        assert!(queue
+            .enqueue(&keyed("Bulk:Worker", "held"))
+            .await?
+            .is_some());
         let mut listener = queue.listen().await?;
         let taken = queue
             .enqueue_many(&[
@@ -1131,11 +1132,10 @@ mod tests {
             ])
             .await?;
         assert_eq!(taken, 3);
-        let names: Vec<String> = sqlx::query_scalar(
-            r#"SELECT "payload"->>'jobName' FROM "ou_jobs" ORDER BY "id""#,
-        )
-        .fetch_all(&pool)
-        .await?;
+        let names: Vec<String> =
+            sqlx::query_scalar(r#"SELECT "payload"->>'jobName' FROM "ou_jobs" ORDER BY "id""#)
+                .fetch_all(&pool)
+                .await?;
         assert_eq!(names, ["held", "first", "second", "later"]);
         // The delayed one waits its minute.
         let waits: bool = sqlx::query_scalar(
@@ -1155,10 +1155,7 @@ mod tests {
             ["Bulk:Other", "Bulk:Worker"]
         );
         let counted = |queue: &str, outcome: &str| {
-            ENQUEUE_COUNT.sum_of(&[
-                ("messaging.destination.name", queue),
-                ("outcome", outcome),
-            ])
+            ENQUEUE_COUNT.sum_of(&[("messaging.destination.name", queue), ("outcome", outcome)])
         };
         assert_eq!(counted("Bulk:Worker", "enqueued"), 3.0);
         assert_eq!(counted("Bulk:Worker", "deduplicated"), 2.0);
