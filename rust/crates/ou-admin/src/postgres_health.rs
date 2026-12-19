@@ -17,11 +17,13 @@
 //! what could not be read and why. No text of a query is read: a session is
 //! named by its process ID, its application, its user and its state.
 //!
-//! Node said three more things under this check, which this release has no
-//! part in: a read replica that does not answer (this server reads from none),
-//! a pooler that strips the settings Node's connections started with, and a
-//! write PostgreSQL refused for its full disk, remembered by the process that
-//! met it.
+//! - a pooler that strips the settings OneUptime's connections start with
+//!   (`lock_timeout`, `statement_timeout`, `jit = off`), read through the pool
+//!   as `verifyRuntimeSessionSettings` read them;
+//! - a write PostgreSQL refused for its full disk, as the process that met it
+//!   kept it in Valkey (`ou_db_pg::disk_full_writes`), on any install.
+//!
+//! A read replica is checked beside the `postgres` check (`read_replica`).
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -37,6 +39,8 @@ use ou_db_pg::{
 use sqlx::postgres::PgRow;
 use sqlx::{AssertSqlSafe, PgPool, Row as _};
 
+use ou_db_pg::disk_full_writes::DiskFullWrite;
+
 use crate::health_catalogue::{
     catalogue, finding, format_bytes, length_of_time, FindingBuilder, HealthFinding,
 };
@@ -47,7 +51,7 @@ use crate::text::scrub_message;
 pub const POSTGRES_HEALTH_CHECK: &str = "postgres-health";
 
 /// The findings the check can find, by kind.
-pub const POSTGRES_HEALTH_FINDINGS: [&str; 7] = [
+pub const POSTGRES_HEALTH_FINDINGS: [&str; 8] = [
     "postgres-connections",
     "postgres-blocked-queries",
     "postgres-long-transaction",
@@ -55,7 +59,12 @@ pub const POSTGRES_HEALTH_FINDINGS: [&str; 7] = [
     "postgres-wraparound",
     "postgres-disk",
     "postgres-slot-retaining-wal",
+    POSTGRES_STARTUP_PARAMS_STRIPPED,
 ];
+
+/// A pooler stripped the settings OneUptime's connections start with
+/// (`PostgresStartupParamsStripped`).
+pub const POSTGRES_STARTUP_PARAMS_STRIPPED: &str = "postgres-startup-params-stripped";
 
 /// `POSTGRES_CONNECTIONS_NEAR_LIMIT_PERCENT` and `POSTGRES_CONNECTIONS_FIX_PERCENT`.
 const CONNECTIONS_WARN_PERCENT: f64 = 80.0;
@@ -115,6 +124,20 @@ pub struct PostgresVolume {
     pub source: PostgresVolumeSource,
 }
 
+/// The settings OneUptime's pool asks PostgreSQL for as each connection opens
+/// (`DATABASE_LOCK_TIMEOUT_MS`, `DATABASE_STATEMENT_TIMEOUT_MS`,
+/// `DATABASE_DISABLE_JIT`): a pooler that strips startup parameters leaves
+/// them out (`verifyRuntimeSessionSettings`' expectations).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ExpectedSession {
+    /// `lock_timeout`, in milliseconds; 0 asks for none.
+    pub lock_timeout_ms: u64,
+    /// `statement_timeout`, in milliseconds; 0 asks for none.
+    pub statement_timeout_ms: u64,
+    /// `jit = off`.
+    pub disable_jit: bool,
+}
+
 /// The settings the check reads.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PostgresHealthSettings {
@@ -122,6 +145,9 @@ pub struct PostgresHealthSettings {
     pub volume: Option<PostgresVolume>,
     /// Whether OneUptime reaches PostgreSQL through PgBouncer.
     pub is_behind_pgbouncer: bool,
+    /// What OneUptime's connections start with; `None` where the pool asks
+    /// for nothing of its own, as a test's.
+    pub session: Option<ExpectedSession>,
 }
 
 /// The setting of each volume, as its install names it (`POSTGRES_VOLUME_SETTINGS`).
@@ -151,9 +177,16 @@ impl PostgresHealthSettings {
                 .filter(|value| !value.is_empty())
         };
         let pooler = lower("DATABASE_POOLER").or_else(|| lower("DATABASE_HOST"));
+        // The pool's own settings, as ou-app opens its connections with them.
+        let session = ou_config::PostgresSessionSettings::from_env(env, &mut Vec::new());
         Self {
             volume,
             is_behind_pgbouncer: pooler.as_deref() == Some("pgbouncer"),
+            session: Some(ExpectedSession {
+                lock_timeout_ms: session.lock_timeout_ms,
+                statement_timeout_ms: session.statement_timeout_ms,
+                disable_jit: session.disable_jit,
+            }),
         }
     }
 }
@@ -383,8 +416,88 @@ pub struct PostgresHealthSnapshot {
     pub wal_bytes: Option<f64>,
     /// The replication slot nothing uses that keeps the most WAL.
     pub idle_slot: Option<IdleSlot>,
+    /// What a connection of OneUptime's pool runs with, where it asks for
+    /// settings of its own (`PostgresSessionDiagnostics`).
+    pub session: Option<SessionRead>,
+    /// The last write PostgreSQL refused for its full disk, as a process kept
+    /// it in Valkey (`PostgresDiskFullWrites.read`).
+    pub disk_full_write: Option<DiskFullWrite>,
     /// What could not be read, each with why.
     pub unread: Vec<String>,
+}
+
+/// What `SHOW lock_timeout`, `SHOW statement_timeout` and `SHOW jit` answer
+/// through OneUptime's pool, in milliseconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionRead {
+    /// `lock_timeout`; `None` when it does not read as a length of time.
+    pub lock_timeout_ms: Option<u64>,
+    /// `statement_timeout`; the same.
+    pub statement_timeout_ms: Option<u64>,
+    /// Whether `jit` is `on`.
+    pub is_jit_on: bool,
+}
+
+impl SessionRead {
+    /// Whether a pooler stripped what `expected` asks for: a timeout of 0 where
+    /// one was asked for, or JIT on where it was asked off
+    /// (`startupParametersStripped`, `lockTimeoutStripped`, `jitStripped`).
+    pub fn is_stripped(&self, expected: &ExpectedSession) -> bool {
+        let is_lost = |asked: u64, runs: Option<u64>| asked > 0 && runs == Some(0);
+        is_lost(expected.lock_timeout_ms, self.lock_timeout_ms)
+            || is_lost(expected.statement_timeout_ms, self.statement_timeout_ms)
+            || (expected.disable_jit && self.is_jit_on)
+    }
+}
+
+/// A length of time as `SHOW` answers it - `0`, `3s`, `500ms`, `1min` - in
+/// milliseconds; `None` when it is none (`parsePostgresDurationToMs`).
+pub fn parse_duration_ms(raw: &str) -> Option<u64> {
+    let text = raw.trim().to_lowercase();
+    if text.is_empty() {
+        return None;
+    }
+    if text == "0" {
+        return Some(0);
+    }
+    let digits = text
+        .find(|c: char| !c.is_ascii_digit() && c != '.')
+        .unwrap_or(text.len());
+    let (number, unit) = text.split_at(digits);
+    let amount: f64 = number
+        .parse()
+        .ok()
+        .filter(|amount: &f64| amount.is_finite())?;
+    let scale = match unit.trim() {
+        "us" => 0.001,
+        "" | "ms" => 1.0,
+        "s" => 1000.0,
+        "min" => 60_000.0,
+        "h" => 3_600_000.0,
+        "d" => 86_400_000.0,
+        _ => return None,
+    };
+    Some((amount * scale) as u64)
+}
+
+/// What a connection of `pool` runs with: one connection, as a query of
+/// OneUptime's would get.
+async fn read_session(pool: &PgPool) -> Result<SessionRead, sqlx::Error> {
+    let mut connection = pool.acquire().await?;
+    let lock: String = sqlx::query_scalar("SHOW lock_timeout")
+        .fetch_one(&mut *connection)
+        .await?;
+    let statement: String = sqlx::query_scalar("SHOW statement_timeout")
+        .fetch_one(&mut *connection)
+        .await?;
+    let jit: String = sqlx::query_scalar("SHOW jit")
+        .fetch_one(&mut *connection)
+        .await?;
+    Ok(SessionRead {
+        lock_timeout_ms: parse_duration_ms(&lock),
+        statement_timeout_ms: parse_duration_ms(&statement),
+        is_jit_on: jit.trim().eq_ignore_ascii_case("on"),
+    })
 }
 
 const CONNECTION_COUNTS_SQL: &str = r#"SELECT
@@ -641,6 +754,12 @@ pub async fn read_postgres_health(
         }
         Err(err) => failed("the replication slots", &err),
     }
+    if settings.session.is_some() {
+        match read_session(pool).await {
+            Ok(session) => snapshot.session = Some(session),
+            Err(err) => failed("the session settings", &err),
+        }
+    }
     snapshot.unread = unread;
     snapshot
 }
@@ -859,6 +978,14 @@ pub fn postgres_health_findings(
     .flatten()
     .collect();
     findings.extend(disk_findings(snapshot, settings, install_kind));
+    // A pooler stripped the settings OneUptime's connections start with.
+    let is_stripped = settings
+        .session
+        .zip(snapshot.session)
+        .is_some_and(|(expected, read)| read.is_stripped(&expected));
+    if is_stripped {
+        findings.push(of_postgres(POSTGRES_STARTUP_PARAMS_STRIPPED, false, install_kind).build());
+    }
     findings
 }
 
@@ -1194,10 +1321,55 @@ fn size(bytes: f64) -> String {
     format_bytes(bytes.clamp(0.0, 9_007_199_254_740_991.0) as u64)
 }
 
-/// PostgreSQL's disk while it answers (`postgresDiskFindings`): how full its
-/// volume is, where the install tells its size, and a replication slot
-/// nothing uses that keeps WAL on it - named in the disk's finding when it is
-/// what to fix there, else on its own.
+/// The fix that gives PostgreSQL's disk room, on this install, and the
+/// setting it names (`getGrowFix`): the chart's claim, CloudNativePG's, an
+/// external disk's size, or - where the volume's size is not known - the
+/// install's own words.
+fn grow_fix(
+    volume: Option<PostgresVolume>,
+    install_kind: InstallKind,
+) -> (String, Option<&'static str>) {
+    let catalogue = catalogue();
+    match volume.map(|volume| volume.source) {
+        None => (
+            catalogue.install_words("postgresDiskFull", install_kind),
+            None,
+        ),
+        Some(PostgresVolumeSource::Chart) => (
+            catalogue.word("postgresDisk.chartFix").to_string(),
+            Some(CHART_VOLUME_SETTING),
+        ),
+        Some(PostgresVolumeSource::Cnpg) => (
+            catalogue.word("postgresDisk.cnpgFix").to_string(),
+            Some(CNPG_VOLUME_SETTING),
+        ),
+        Some(PostgresVolumeSource::External) => (
+            catalogue.install_words("postgresDiskExternal", install_kind),
+            Some(if install_kind == InstallKind::Kubernetes {
+                EXTERNAL_VOLUME_SETTING
+            } else {
+                COMPOSE_VOLUME_SETTING
+            }),
+        ),
+    }
+}
+
+/// PostgreSQL's error, as a finding quotes it: without its trailing full
+/// stop, and "No space left on device" where it said nothing (`toErrorWords`).
+fn error_words(error: &str) -> String {
+    let words = error.trim().trim_end_matches('.');
+    if words.is_empty() {
+        "No space left on device".to_string()
+    } else {
+        words.to_string()
+    }
+}
+
+/// PostgreSQL's disk while it answers (`postgresDiskFindings`, `getDisk`): a
+/// write it refused for its disk, while that is remembered, on any install,
+/// or how full its volume is, where the install tells its size; and a
+/// replication slot nothing uses that keeps WAL on it - named in the disk's
+/// finding when it is what to fix there, else on its own.
 fn disk_findings(
     snapshot: &PostgresHealthSnapshot,
     settings: &PostgresHealthSettings,
@@ -1205,7 +1377,7 @@ fn disk_findings(
 ) -> Vec<HealthFinding> {
     let slot = idle_slot(snapshot);
     let fix_slot = slot.filter(|slot| is_idle_slot_fix(slot, settings.volume));
-    let disk = settings
+    let usage = settings
         .volume
         .zip(snapshot.databases_bytes)
         .map(|(volume, databases)| {
@@ -1213,10 +1385,29 @@ fn disk_findings(
             (volume, used, used / volume.size_bytes as f64 * 100.0)
         })
         .filter(|(_, _, percent)| *percent >= DISK_WARN_PERCENT);
+    let refused = snapshot
+        .disk_full_write
+        .as_ref()
+        .and_then(|write| write.at().map(|at| (write, at)));
+    if refused.is_none() && usage.is_none() {
+        return slot
+            .map(|slot| idle_slot_finding(slot, settings.volume, install_kind))
+            .into_iter()
+            .collect();
+    }
 
     let catalogue = catalogue();
-    if let Some((volume, used, percent)) = disk {
-        let mut built = of_postgres(
+    let mut built = match (refused, usage) {
+        // A refused write says the disk is full, whatever its size is told to be.
+        (Some((write, at)), _) => of_postgres("postgres-disk", true, install_kind)
+            .words(catalogue.word(if fix_slot.is_some() {
+                "postgresDisk.refusedWithSlot"
+            } else {
+                "postgresDisk.refused"
+            }))
+            .value("error", error_words(&write.error))
+            .time("time", at),
+        (None, Some((volume, used, percent))) => of_postgres(
             "postgres-disk",
             percent >= DISK_FIX_PERCENT || fix_slot.is_some(),
             install_kind,
@@ -1224,45 +1415,60 @@ fn disk_findings(
         // Rounded down: 89.9% is not said to be 90%.
         .value("percent", floored(percent))
         .value("used", size(used))
-        .value("total", format_bytes(volume.size_bytes));
-        built = match fix_slot {
-            Some(slot) => built
-                .words(catalogue.word("postgresDisk.usageWithSlot"))
+        .value("total", format_bytes(volume.size_bytes)),
+        (None, None) => return Vec::new(),
+    };
+    built = match fix_slot {
+        Some(slot) => {
+            if refused.is_none() {
+                built = built.words(catalogue.word("postgresDisk.usageWithSlot"));
+            }
+            built
                 .fix(catalogue.sentence("postgresIdleSlotFix"))
                 .value("slot", slot.name.clone())
-                .value("retained", size(slot.retained_bytes)),
-            None => {
-                let (fix, setting) = match volume.source {
-                    PostgresVolumeSource::Chart => (
-                        catalogue.word("postgresDisk.chartFix").to_string(),
-                        CHART_VOLUME_SETTING,
-                    ),
-                    PostgresVolumeSource::Cnpg => (
-                        catalogue.word("postgresDisk.cnpgFix").to_string(),
-                        CNPG_VOLUME_SETTING,
-                    ),
-                    PostgresVolumeSource::External => (
-                        catalogue.install_words("postgresDiskExternal", install_kind),
-                        if install_kind == InstallKind::Kubernetes {
-                            EXTERNAL_VOLUME_SETTING
-                        } else {
-                            COMPOSE_VOLUME_SETTING
-                        },
-                    ),
-                };
-                built.fix(&fix).value("setting", setting)
-            }
-        };
-        let mut findings = vec![built.build()];
-        if fix_slot.is_none() {
-            findings
-                .extend(slot.map(|slot| idle_slot_finding(slot, settings.volume, install_kind)));
+                .value("retained", size(slot.retained_bytes))
         }
-        return findings;
+        None => {
+            let (fix, setting) = grow_fix(settings.volume, install_kind);
+            let built = built.fix(&fix);
+            match setting {
+                Some(setting) => built.value("setting", setting),
+                None => built,
+            }
+        }
+    };
+    let mut findings = vec![built.build()];
+    if fix_slot.is_none() {
+        findings.extend(slot.map(|slot| idle_slot_finding(slot, settings.volume, install_kind)));
     }
-    slot.map(|slot| idle_slot_finding(slot, settings.volume, install_kind))
-        .into_iter()
-        .collect()
+    findings
+}
+
+/// PostgreSQL that does not answer after it refused a write of OneUptime's
+/// for its full disk, while that is remembered: its own finding says so,
+/// instead of only that it does not answer (`postgresStoppedByDiskFinding`,
+/// `getStopped`). `None` when none is remembered, or when its ping's error
+/// says what a full disk does not explain (`is_explained_by_disk`).
+pub fn stopped_by_disk_finding(
+    write: Option<&DiskFullWrite>,
+    is_explained_by_disk: bool,
+    install_kind: InstallKind,
+) -> Option<HealthFinding> {
+    let write = write?;
+    let at = write.at()?;
+    if !is_explained_by_disk {
+        return None;
+    }
+    let catalogue = catalogue();
+    let (fix, _) = grow_fix(None, install_kind);
+    Some(
+        of_postgres("postgres", true, install_kind)
+            .words(catalogue.word("postgresDisk.stopped"))
+            .fix(&fix)
+            .value("error", error_words(&write.error))
+            .time("time", at)
+            .build(),
+    )
 }
 
 /// A replication slot nothing uses that keeps more than 1 GB of WAL, on its own.
@@ -1336,7 +1542,31 @@ mod tests {
         let settings = |pairs: &[(&str, &str)]| {
             PostgresHealthSettings::from_env(&EnvSource::from_pairs(pairs.iter().copied()))
         };
-        assert_eq!(settings(&[]), PostgresHealthSettings::default());
+        // Nothing set: no volume, and the settings OneUptime's pool opens its
+        // connections with by default.
+        assert_eq!(
+            settings(&[]),
+            PostgresHealthSettings {
+                session: Some(ExpectedSession {
+                    lock_timeout_ms: 3000,
+                    statement_timeout_ms: 30_000,
+                    disable_jit: true,
+                }),
+                ..PostgresHealthSettings::default()
+            }
+        );
+        assert_eq!(
+            settings(&[
+                ("DATABASE_LOCK_TIMEOUT_MS", "0"),
+                ("DATABASE_DISABLE_JIT", "false"),
+            ])
+            .session,
+            Some(ExpectedSession {
+                lock_timeout_ms: 0,
+                statement_timeout_ms: 30_000,
+                disable_jit: false,
+            })
+        );
         for (setting, source) in [
             (CHART_VOLUME_SETTING, PostgresVolumeSource::Chart),
             (CNPG_VOLUME_SETTING, PostgresVolumeSource::Cnpg),
@@ -1697,6 +1927,7 @@ mod tests {
                 source,
             }),
             is_behind_pgbouncer: false,
+            session: None,
         };
         let used = |gigabytes: f64, slot: Option<f64>| PostgresHealthSnapshot {
             databases_bytes: Some((gigabytes - 1.0) * GIGABYTE),
@@ -1772,5 +2003,128 @@ mod tests {
         for id in POSTGRES_HEALTH_FINDINGS {
             assert!(catalogue().findings.contains_key(id), "{id}");
         }
+    }
+
+    #[test]
+    fn a_length_of_time_is_read_as_show_answers_it() {
+        assert_eq!(parse_duration_ms("0"), Some(0));
+        assert_eq!(parse_duration_ms("3s"), Some(3000));
+        assert_eq!(parse_duration_ms(" 500ms "), Some(500));
+        assert_eq!(parse_duration_ms("1min"), Some(60_000));
+        assert_eq!(parse_duration_ms("2h"), Some(7_200_000));
+        assert_eq!(parse_duration_ms("1500"), Some(1500));
+        assert_eq!(parse_duration_ms("soon"), None);
+        assert_eq!(parse_duration_ms(""), None);
+    }
+
+    #[test]
+    fn a_pooler_that_strips_the_connections_settings_is_worth_a_look() {
+        let expected = ExpectedSession {
+            lock_timeout_ms: 3000,
+            statement_timeout_ms: 30_000,
+            disable_jit: true,
+        };
+        let settings = PostgresHealthSettings {
+            session: Some(expected),
+            ..PostgresHealthSettings::default()
+        };
+        let kept = SessionRead {
+            lock_timeout_ms: Some(3000),
+            statement_timeout_ms: Some(30_000),
+            is_jit_on: false,
+        };
+        let read = |session: SessionRead| {
+            postgres_health_findings(
+                &PostgresHealthSnapshot {
+                    session: Some(session),
+                    ..PostgresHealthSnapshot::default()
+                },
+                &settings,
+                KIND,
+            )
+        };
+        assert!(read(kept).is_empty());
+        for stripped in [
+            SessionRead {
+                lock_timeout_ms: Some(0),
+                ..kept
+            },
+            SessionRead {
+                statement_timeout_ms: Some(0),
+                ..kept
+            },
+            SessionRead {
+                is_jit_on: true,
+                ..kept
+            },
+        ] {
+            let found = read(stripped);
+            assert_eq!(found.len(), 1, "{stripped:?}");
+            assert_eq!(found[0].id, POSTGRES_STARTUP_PARAMS_STRIPPED);
+            assert_eq!(found[0].level, InstallationHealthLevel::Warn);
+            assert_eq!(
+                found[0].admin_path.as_deref(),
+                Some("/admin/health/postgres")
+            );
+        }
+        // A pool that asks for none of them: nothing was stripped.
+        let none_asked = PostgresHealthSettings {
+            session: Some(ExpectedSession::default()),
+            ..PostgresHealthSettings::default()
+        };
+        let snapshot = PostgresHealthSnapshot {
+            session: Some(SessionRead {
+                lock_timeout_ms: Some(0),
+                statement_timeout_ms: Some(0),
+                is_jit_on: true,
+            }),
+            ..PostgresHealthSnapshot::default()
+        };
+        assert!(postgres_health_findings(&snapshot, &none_asked, KIND).is_empty());
+    }
+
+    #[test]
+    fn a_write_refused_for_the_full_disk_is_to_fix_on_any_install() -> Result<(), String> {
+        let refused = DiskFullWrite {
+            at: "2026-12-18T10:00:00.000Z".to_string(),
+            error: "could not extend file \"base/16384/2619\": No space left on device."
+                .to_string(),
+        };
+        let snapshot = PostgresHealthSnapshot {
+            disk_full_write: Some(refused.clone()),
+            ..PostgresHealthSnapshot::default()
+        };
+        let found = postgres_health_findings(&snapshot, &PostgresHealthSettings::default(), KIND);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].id, "postgres-disk");
+        assert_eq!(found[0].level, InstallationHealthLevel::Fix);
+        assert!(found[0]
+            .sentence
+            .starts_with("PostgreSQL refused a write of OneUptime's at "));
+        assert!(found[0].sentence.contains(
+            "because its disk is full (could not extend file \"base/16384/2619\": No space left on device)."
+        ));
+        assert_eq!(
+            found[0].fix_sentence.as_deref(),
+            Some("Free space on the disk of the server Docker Compose runs on, or grow it: PostgreSQL keeps its data there, in the postgres volume. An external PostgreSQL's disk is grown where it runs.")
+        );
+        no_placeholder_left(&found[0]);
+
+        // PostgreSQL that stopped answering after it: its own finding says so.
+        let stopped = stopped_by_disk_finding(Some(&refused), true, InstallKind::Kubernetes)
+            .ok_or("PostgreSQL stopped by its disk")?;
+        assert_eq!(stopped.id, "postgres");
+        assert_eq!(stopped.level, InstallationHealthLevel::Fix);
+        assert!(stopped
+            .sentence
+            .starts_with("PostgreSQL does not answer, and at "));
+        assert!(stopped
+            .fix_sentence
+            .as_deref()
+            .is_some_and(|fix| fix.starts_with("Raise postgresql.primary.persistence.size")));
+        // A password refused is not a full disk's doing; nor is anything said with none remembered.
+        assert_eq!(stopped_by_disk_finding(Some(&refused), false, KIND), None);
+        assert_eq!(stopped_by_disk_finding(None, true, KIND), None);
+        Ok(())
     }
 }
