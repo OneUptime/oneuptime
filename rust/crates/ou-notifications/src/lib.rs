@@ -41,6 +41,7 @@ pub mod rules;
 pub mod sending_health;
 pub mod server_aws_identity;
 pub mod slack;
+pub mod smpp_session;
 pub mod smpp_snpp;
 pub mod smtp_egress;
 pub mod teams;

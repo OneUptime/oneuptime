@@ -17,7 +17,9 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWrite
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
+use crate::smpp_session::{SmppAccount, SmppReceipts, ENQUIRE_LINK_INTERVAL};
 use crate::voice_sms::TelephonyError;
+use ou_delivery_ledger::DeliveryConfig;
 
 // ============================================================================
 // 1. SMPP v3.4 Binary PDU Encoder & Decoder (`Providers/Smpp/SmppPdu.ts`)
@@ -119,7 +121,7 @@ fn push_c_octet_string(buf: &mut Vec<u8>, text: &str) {
     buf.push(0);
 }
 
-fn encode_pdu_frame(
+pub(crate) fn encode_pdu_frame(
     command_id: u32,
     command_status: u32,
     sequence_number: u32,
@@ -316,7 +318,9 @@ impl std::fmt::Debug for SmppSendRequest {
     }
 }
 
-async fn read_smpp_pdu<S: AsyncRead + Unpin>(stream: &mut S) -> Result<SmppRawPdu, TelephonyError> {
+pub(crate) async fn read_smpp_pdu<S: AsyncRead + Unpin>(
+    stream: &mut S,
+) -> Result<SmppRawPdu, TelephonyError> {
     let mut header = [0u8; SMPP_HEADER_LENGTH];
     stream
         .read_exact(&mut header)
@@ -354,130 +358,56 @@ fn smpp_ton_and_addr(raw: &str) -> (u8, u8, String) {
     }
 }
 
-async fn run_smpp_exchange<S: AsyncRead + AsyncWrite + Unpin>(
-    stream: &mut S,
-    req: &SmppSendRequest,
-) -> Result<Option<String>, TelephonyError> {
-    let bind_pdu = encode_smpp_bind_pdu(&SmppBindParams {
-        command_id: SmppCommandId::BindTransceiver,
-        sequence_number: 1,
-        system_id: req.system_id.clone(),
-        password: req.password.clone(),
-        system_type: req.system_type.clone(),
-        interface_version: SMPP_INTERFACE_VERSION_34,
-        addr_ton: 0,
-        addr_npi: 0,
-        address_range: String::new(),
-    });
-    stream
-        .write_all(&bind_pdu)
-        .await
-        .map_err(|e| TelephonyError::Transport(format!("SMPP bind write failed: {e}")))?;
-    let bind_resp = read_smpp_pdu(stream).await?;
-    if bind_resp.command_id != SmppCommandId::BindTransceiverResp as u32
-        && bind_resp.command_id != SmppCommandId::BindTransmitterResp as u32
-    {
-        return Err(TelephonyError::Provider {
-            provider: "Smpp".to_owned(),
-            status_code: 502,
-            message: format!(
-                "SMPP unexpected bind response 0x{:08x}",
-                bind_resp.command_id
-            ),
-        });
-    }
-    if bind_resp.command_status != SMPP_STATUS_ROK {
-        return Err(TelephonyError::Provider {
-            provider: "Smpp".to_owned(),
-            status_code: 401,
-            message: format!(
-                "SMPP bind rejected (status 0x{:08x})",
-                bind_resp.command_status
-            ),
-        });
-    }
-
-    let (src_ton, src_npi, src_addr) = smpp_ton_and_addr(&req.source_addr);
-    let (dst_ton, dst_npi, dst_addr) = smpp_ton_and_addr(&req.dest_addr);
-    let (data_coding, short_message) = encode_smpp_message_body(&req.message);
-    let submit_pdu = encode_smpp_submit_sm_pdu(&SmppSubmitSmParams {
-        sequence_number: 2,
-        service_type: String::new(),
-        source_addr_ton: src_ton,
-        source_addr_npi: src_npi,
-        source_addr: src_addr,
-        dest_addr_ton: dst_ton,
-        dest_addr_npi: dst_npi,
-        dest_addr: dst_addr,
-        esm_class: 0,
-        protocol_id: 0,
-        priority_flag: 0,
-        registered_delivery: 1,
-        data_coding,
-        short_message,
-        tlvs: Vec::new(),
-    });
-    stream
-        .write_all(&submit_pdu)
-        .await
-        .map_err(|e| TelephonyError::Transport(format!("SMPP submit_sm write failed: {e}")))?;
-    let submit_resp = read_smpp_pdu(stream).await?;
-    if submit_resp.command_id != SmppCommandId::SubmitSmResp as u32 {
-        return Err(TelephonyError::Provider {
-            provider: "Smpp".to_owned(),
-            status_code: 502,
-            message: format!(
-                "SMPP unexpected submit_sm response 0x{:08x}",
-                submit_resp.command_id
-            ),
-        });
-    }
-    if submit_resp.command_status != SMPP_STATUS_ROK {
-        return Err(TelephonyError::Provider {
-            provider: "Smpp".to_owned(),
-            status_code: 400,
-            message: format!(
-                "SMPP submit_sm rejected (status 0x{:08x})",
-                submit_resp.command_status
-            ),
-        });
-    }
-    let message_id = decode_submit_sm_resp_message_id(&submit_resp.body);
-
-    // Best-effort graceful unbind.
-    let _ = stream.write_all(&encode_smpp_unbind_pdu(3)).await;
-    let _ = tokio::time::timeout(Duration::from_secs(2), read_smpp_pdu(stream)).await;
-    Ok(message_id)
-}
-
-/// Sends a single SMS over SMPP v3.4 (`bind_transceiver` -> `submit_sm` -> `unbind`).
+/// Sends one SMS over SMPP v3.4 on the account's bound transceiver session
+/// (`SmppSmsProvider.sendSms`): the session kept for the account, bound first
+/// when there is none or it broke, asking the SMSC for a delivery receipt
+/// (`registered_delivery = 1`). The receipt comes later on the session, which
+/// hands it to `receipts` on `config`, whose account it is.
 pub async fn send_smpp_sms(
     policy: &SsrfPolicy,
     req: &SmppSendRequest,
+    receipts: Option<Arc<dyn SmppReceipts>>,
+    config: DeliveryConfig,
 ) -> Result<Option<String>, TelephonyError> {
     if req.system_id.trim().is_empty() || req.password.is_empty() {
         return Err(TelephonyError::Validation(
             "SMPP requires System ID and Password.".to_owned(),
         ));
     }
-    let addr =
-        resolve_validated_tcp_target(policy, &req.host, req.port, req.use_tls, "SMPP").await?;
-    let tcp = tokio::time::timeout(req.timeout, TcpStream::connect(addr))
+    let account = SmppAccount {
+        host: req.host.clone(),
+        port: req.port,
+        use_tls: req.use_tls,
+        system_id: req.system_id.clone(),
+        password: req.password.clone(),
+        system_type: req.system_type.clone(),
+        config,
+        response_timeout: req.timeout,
+        enquire_link_interval: ENQUIRE_LINK_INTERVAL,
+    };
+    let session = crate::smpp_session::acquire(&account, policy, receipts).await?;
+    let (src_ton, src_npi, src_addr) = smpp_ton_and_addr(&req.source_addr);
+    let (dst_ton, dst_npi, dst_addr) = smpp_ton_and_addr(&req.dest_addr);
+    let (data_coding, short_message) = encode_smpp_message_body(&req.message);
+    session
+        .submit_sm(&SmppSubmitSmParams {
+            sequence_number: 0,
+            service_type: String::new(),
+            source_addr_ton: src_ton,
+            source_addr_npi: src_npi,
+            source_addr: src_addr,
+            dest_addr_ton: dst_ton,
+            dest_addr_npi: dst_npi,
+            dest_addr: dst_addr,
+            esm_class: 0,
+            protocol_id: 0,
+            priority_flag: 0,
+            registered_delivery: 1,
+            data_coding,
+            short_message,
+            tlvs: Vec::new(),
+        })
         .await
-        .map_err(|_| TelephonyError::Transport("SMPP connection timed out".to_owned()))?
-        .map_err(|e| TelephonyError::Transport(format!("SMPP connect failed: {e}")))?;
-
-    if req.use_tls {
-        let mut tls_stream = wrap_tls(tcp, &req.host, req.timeout, "SMPP").await?;
-        tokio::time::timeout(req.timeout, run_smpp_exchange(&mut tls_stream, req))
-            .await
-            .map_err(|_| TelephonyError::Transport("SMPP exchange timed out".to_owned()))?
-    } else {
-        let mut tcp = tcp;
-        tokio::time::timeout(req.timeout, run_smpp_exchange(&mut tcp, req))
-            .await
-            .map_err(|_| TelephonyError::Transport("SMPP exchange timed out".to_owned()))?
-    }
 }
 
 // ============================================================================
@@ -747,7 +677,7 @@ pub async fn send_snpp_page(
 // Shared SSRF-Validated TCP/TLS Helpers
 // ============================================================================
 
-async fn resolve_validated_tcp_target(
+pub(crate) async fn resolve_validated_tcp_target(
     policy: &SsrfPolicy,
     host: &str,
     port: u16,
@@ -798,7 +728,7 @@ async fn resolve_validated_tcp_target(
     Ok(SocketAddr::new(first_ip, port))
 }
 
-async fn wrap_tls(
+pub(crate) async fn wrap_tls(
     tcp: TcpStream,
     host: &str,
     timeout: Duration,

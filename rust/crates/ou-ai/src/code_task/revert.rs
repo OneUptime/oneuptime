@@ -21,7 +21,7 @@
 
 use std::time::Duration;
 
-use chrono::{SecondsFormat, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use ou_code_host::hosts::types::is_commit_sha;
 use ou_code_host::kind::CodeRepositoryType;
 use ou_db_pg::{DbError, InteractionProps};
@@ -73,13 +73,14 @@ const REVERT_PR_LOCK_TTL: Duration = Duration::from_secs(120);
 const MAX_REVERT_BRANCH_NAME_LENGTH: usize = 100;
 
 /// The longest note a task's context holds (`CODE_TASK_LIMITS.maxNoteLength`).
-const MAX_NOTE_LENGTH: usize = 4000;
+pub(super) const MAX_NOTE_LENGTH: usize = 4000;
 
 /// What the revert task's note is labelled.
 const REVERT_NOTE_LABEL: &str = "Regressed fix revert details";
 
 /// The statuses a run ends in (`AIRunStatusHelper.terminalStatuses`).
-const TERMINAL_STATUSES: [&str; 5] = ["Completed", "NoFixFound", "Error", "Cancelled", "Stale"];
+pub(super) const TERMINAL_STATUSES: [&str; 5] =
+    ["Completed", "NoFixFound", "Error", "Cancelled", "Stale"];
 
 /// How a revert was made: opened on the host, or queued for a Runner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -244,23 +245,29 @@ pub fn build_revert_runner_prompt(prompt: &RevertPrompt<'_>) -> String {
     utf16_prefix(&lines.join("\n"), MAX_MESSAGE_LENGTH).to_string()
 }
 
-/// The merged fix, as the revert reads it (root, every column it needs).
+/// The merged fix, as a revert or a second round reads it (root, every column they need).
 #[derive(Debug, Clone, Default)]
-struct RevertedFix {
-    id: Uuid,
-    ai_run_id: Option<Uuid>,
-    code_repository_id: Option<Uuid>,
-    title: Option<String>,
-    pull_request_number: Option<i64>,
-    pull_request_url: Option<String>,
-    pull_request_state: Option<String>,
-    merge_commit_sha: Option<String>,
-    base_ref_name: Option<String>,
-    production_status: Option<String>,
-    production_summary: Option<String>,
-    production_baseline: Option<Value>,
-    carried_incident_ids: Vec<String>,
-    carried_alert_ids: Vec<String>,
+pub(super) struct RevertedFix {
+    pub(super) id: Uuid,
+    pub(super) ai_run_id: Option<Uuid>,
+    pub(super) code_repository_id: Option<Uuid>,
+    pub(super) title: Option<String>,
+    pub(super) pull_request_number: Option<i64>,
+    pub(super) pull_request_url: Option<String>,
+    pub(super) pull_request_state: Option<String>,
+    pub(super) merge_commit_sha: Option<String>,
+    pub(super) base_ref_name: Option<String>,
+    pub(super) production_status: Option<String>,
+    /// The check that decided it, as stored.
+    pub(super) production_check: Option<String>,
+    pub(super) production_summary: Option<String>,
+    pub(super) production_baseline: Option<Value>,
+    /// When, in which version and at which commit its deploy was found.
+    pub(super) deployed_at: Option<DateTime<Utc>>,
+    pub(super) deployed_version: Option<String>,
+    pub(super) deployed_commit_sha: Option<String>,
+    pub(super) carried_incident_ids: Vec<String>,
+    pub(super) carried_alert_ids: Vec<String>,
 }
 
 impl RevertedFix {
@@ -275,15 +282,16 @@ impl RevertedFix {
 
 /// The run that opened the fix, with what its task's first turn adds (`readOriginalRun`).
 #[derive(Debug, Clone, Default)]
-struct OriginalRun {
-    code_task_id: Option<Uuid>,
-    triggered_by_ai_insight_id: Option<Uuid>,
-    triggered_by_data_security_issue_id: Option<Uuid>,
-    triggered_by_incident_id: Option<Uuid>,
-    triggered_by_alert_id: Option<Uuid>,
-    carried_incident_ids: Vec<String>,
-    carried_alert_ids: Vec<String>,
-    task_context: Option<Value>,
+pub(super) struct OriginalRun {
+    pub(super) code_task_id: Option<Uuid>,
+    pub(super) triggered_by_ai_insight_id: Option<Uuid>,
+    pub(super) triggered_by_data_security_issue_id: Option<Uuid>,
+    pub(super) triggered_by_telemetry_exception_id: Option<Uuid>,
+    pub(super) triggered_by_incident_id: Option<Uuid>,
+    pub(super) triggered_by_alert_id: Option<Uuid>,
+    pub(super) carried_incident_ids: Vec<String>,
+    pub(super) carried_alert_ids: Vec<String>,
+    pub(super) task_context: Option<Value>,
 }
 
 /// The incidents and alerts a run's request context names (`CarriedRecords.ofTaskContext`).
@@ -314,8 +322,8 @@ fn merged(lists: &[&[String]]) -> Vec<String> {
 }
 
 /// What a revert of `fix` carries (`collectCarriedRecords`): what the pull request lists, what
-/// its run lists, names in its request and was started for.
-fn collect_carried_records(
+/// its run lists, names in its request and was started for. A second round carries the same.
+pub(super) fn collect_carried_records(
     fix: &RevertedFix,
     run: Option<&OriginalRun>,
 ) -> (Vec<String>, Vec<String>) {
@@ -387,14 +395,15 @@ fn text_at(row: &sqlx::postgres::PgRow, column: &str) -> Result<Option<String>, 
 
 const REVERTED_FIX_SQL: &str = r#"SELECT "_id", "aiRunId", "codeRepositoryId", "title",
        "pullRequestNumber"::bigint AS "pullRequestNumber", "pullRequestUrl", "pullRequestState",
-       "mergeCommitSha", "baseRefName", "productionStatus", "productionSummary",
-       "productionBaseline", "carriedIncidentIds", "carriedAlertIds"
+       "mergeCommitSha", "baseRefName", "productionStatus", "productionCheck",
+       "productionSummary", "productionBaseline", "deployedAt", "deployedVersion",
+       "deployedCommitSha", "carriedIncidentIds", "carriedAlertIds"
 FROM "AIAgentTaskPullRequest"
 WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#;
 
 const ORIGINAL_RUN_SQL: &str = r#"SELECT "_id", "codeTaskId", "taskContext", "triggeredByIncidentId",
        "triggeredByAlertId", "triggeredByAiInsightId", "triggeredByDataSecurityIssueId",
-       "carriedIncidentIds", "carriedAlertIds"
+       "triggeredByTelemetryExceptionId", "carriedIncidentIds", "carriedAlertIds"
 FROM "AIRun"
 WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#;
 
@@ -623,7 +632,7 @@ fn revert_note(
 }
 
 /// The merged fix `pull_request_id` of the project, as the server reads it.
-async fn read_fix(
+pub(super) async fn read_fix(
     state: &CodeTaskApiState,
     project_id: Uuid,
     pull_request_id: Uuid,
@@ -648,8 +657,12 @@ async fn read_fix(
         merge_commit_sha: text_at(&row, "mergeCommitSha")?,
         base_ref_name: text_at(&row, "baseRefName")?,
         production_status: text_at(&row, "productionStatus")?,
+        production_check: text_at(&row, "productionCheck")?,
         production_summary: text_at(&row, "productionSummary")?,
         production_baseline: row.try_get("productionBaseline").map_err(failed)?,
+        deployed_at: row.try_get("deployedAt").map_err(failed)?,
+        deployed_version: text_at(&row, "deployedVersion")?,
+        deployed_commit_sha: text_at(&row, "deployedCommitSha")?,
         carried_incident_ids: ids_at(&row, "carriedIncidentIds")?,
         carried_alert_ids: ids_at(&row, "carriedAlertIds")?,
     }))
@@ -676,6 +689,9 @@ async fn read_run_row(
         triggered_by_data_security_issue_id: row
             .try_get("triggeredByDataSecurityIssueId")
             .map_err(failed)?,
+        triggered_by_telemetry_exception_id: row
+            .try_get("triggeredByTelemetryExceptionId")
+            .map_err(failed)?,
         triggered_by_incident_id: row.try_get("triggeredByIncidentId").map_err(failed)?,
         triggered_by_alert_id: row.try_get("triggeredByAlertId").map_err(failed)?,
         carried_incident_ids: ids_at(&row, "carriedIncidentIds")?,
@@ -692,15 +708,36 @@ async fn read_original_run(
     project_id: Uuid,
     ai_run_id: Uuid,
 ) -> Result<Option<OriginalRun>, DbError> {
-    let Some(mut run) = read_run_row(state, project_id, ai_run_id).await? else {
+    Ok(read_run_and_first_turn(state, project_id, ai_run_id)
+        .await?
+        .map(|(mut run, first_turn)| {
+            if let Some(first_turn) = first_turn {
+                take_from_first_turn(&mut run, &first_turn);
+            }
+            run
+        }))
+}
+
+/// The run `ai_run_id` of the project and, when it is a reply, its task's first turn.
+pub(super) async fn read_run_and_first_turn(
+    state: &CodeTaskApiState,
+    project_id: Uuid,
+    ai_run_id: Uuid,
+) -> Result<Option<(OriginalRun, Option<OriginalRun>)>, DbError> {
+    let Some(run) = read_run_row(state, project_id, ai_run_id).await? else {
         return Ok(None);
     };
-    let Some(task_id) = run.code_task_id.filter(|task_id| *task_id != ai_run_id) else {
-        return Ok(Some(run));
+    let first_turn = match run.code_task_id.filter(|task_id| *task_id != ai_run_id) {
+        Some(task_id) => read_run_row(state, project_id, task_id).await?,
+        None => None,
     };
-    let Some(first_turn) = read_run_row(state, project_id, task_id).await? else {
-        return Ok(Some(run));
-    };
+    Ok(Some((run, first_turn)))
+}
+
+/// What a reply turn takes from its task's first turn (`readOriginalRun`): the insight and Data
+/// Security issue it does not name, and what that one carries, names in its request and was
+/// started for.
+pub(super) fn take_from_first_turn(run: &mut OriginalRun, first_turn: &OriginalRun) {
     if run.triggered_by_ai_insight_id.is_none() {
         run.triggered_by_ai_insight_id = first_turn.triggered_by_ai_insight_id;
     }
@@ -731,7 +768,6 @@ async fn read_original_run(
         &context_alerts,
         &first_alert,
     ]);
-    Ok(Some(run))
 }
 
 /// The revert an earlier click made, when it still stands (`checkExistingRevert`): a revert
@@ -814,9 +850,10 @@ async fn persist_revert_evidence(state: &CodeTaskApiState, pull_request_id: Uuid
     }
 }
 
-/// The lock of one fix's revert (`acquireLock`): taken, or held by another click. Without a
-/// cache to take it in, the revert goes ahead on what the database says, as Node's does.
-async fn acquire_lock(state: &CodeTaskApiState, key: &str) -> bool {
+/// The lock of one fix's revert (`acquireLock`) - or of its second round, whose lock is held as
+/// long: taken, or held by another click. Without a cache to take it in, the revert goes ahead
+/// on what the database says, as Node's does.
+pub(super) async fn acquire_lock(state: &CodeTaskApiState, key: &str) -> bool {
     let Some(cache) = state.counters.as_ref() else {
         return true;
     };
@@ -835,7 +872,7 @@ async fn acquire_lock(state: &CodeTaskApiState, key: &str) -> bool {
 }
 
 /// Lets the lock go (`releaseLock`).
-async fn release_lock(state: &CodeTaskApiState, key: &str) {
+pub(super) async fn release_lock(state: &CodeTaskApiState, key: &str) {
     let Some(cache) = state.counters.as_ref() else {
         return;
     };

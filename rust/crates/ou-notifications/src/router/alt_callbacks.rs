@@ -1149,6 +1149,84 @@ async fn apply_sms_callback_update(
     }
 }
 
+/// A delivery receipt an SMSC sent on a bound SMPP session (`handleSmppDeliveryReceipt`):
+/// the SMS log of the message it names, found by the message id the SMSC gave it,
+/// moved into the receipt's status, with the SMSC's error code; its final status
+/// counted once, on `config`, whose account the session is; and the on-call page's
+/// notification told how it went. `false` when it names no message OneUptime sent.
+pub async fn apply_smpp_delivery_receipt(
+    store: &dyn crate::router::stores::NotificationDataStore,
+    receipt: &crate::smpp_session::SmppDeliveryReceipt,
+    config: DeliveryConfig,
+) -> bool {
+    let Ok(Some(log)) = store
+        .find_sms_log_by_provider_message_id(&receipt.message_id)
+        .await
+    else {
+        return false;
+    };
+    let error_code = receipt.err.as_deref().filter(|err| *err != "000");
+    let status_message = format!(
+        "SMPP delivery receipt: {}{}. Message ID: {}",
+        receipt.stat,
+        error_code
+            .map(|err| format!(" (err: {err})"))
+            .unwrap_or_default(),
+        receipt.message_id
+    );
+    apply_sms_callback_update(
+        store,
+        &log,
+        receipt.status,
+        Some(&status_message),
+        error_code,
+        config,
+    )
+    .await;
+    // Delivered: the page's notification says the SMSC delivered it (`recordProviderReport`).
+    if receipt.status == "Delivered" {
+        if let Some(timeline_id) = log.user_on_call_log_timeline_id.as_deref() {
+            let _ = store
+                .record_on_call_timeline_provider_report(timeline_id, "Sent", &status_message)
+                .await;
+        }
+    }
+    true
+}
+
+/// What an SMPP session does with its SMSC's delivery receipts: writes them to the
+/// SMS logs in `store` ([`apply_smpp_delivery_receipt`]).
+pub struct StoreSmppReceipts(Arc<dyn crate::router::stores::NotificationDataStore>);
+
+impl StoreSmppReceipts {
+    /// Receipts written to `store`.
+    pub fn new(store: Arc<dyn crate::router::stores::NotificationDataStore>) -> Self {
+        Self(store)
+    }
+}
+
+impl std::fmt::Debug for StoreSmppReceipts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StoreSmppReceipts").finish_non_exhaustive()
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::smpp_session::SmppReceipts for StoreSmppReceipts {
+    async fn receipt(
+        &self,
+        receipt: crate::smpp_session::SmppDeliveryReceipt,
+        account: DeliveryConfig,
+    ) {
+        if !apply_smpp_delivery_receipt(self.0.as_ref(), &receipt, account).await {
+            tracing::debug!(
+                message_id = %receipt.message_id,
+                "An SMPP delivery receipt named no SMS OneUptime sent."
+            );
+        }
+    }
+}
+
 async fn apply_call_callback_update(
     store: &dyn crate::router::stores::NotificationDataStore,
     log: &crate::router::stores::CallLogCallbackRecord,

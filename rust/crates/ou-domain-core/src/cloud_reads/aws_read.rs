@@ -28,11 +28,24 @@
 //! A connection that reads an AWS Organization reads each of its accounts this way, through
 //! the role of the same name in it ([`read_aws`], Node's `readOrganization`).
 //!
-//! What this read does not do yet, which Node's did (#14927): read the metrics people added to
-//! the reads, and leave to a stream the metrics it writes.
+//! The metrics people added to the reads ride in the same calls ([`super::aws_added`]): a
+//! type's is listed like the namespace's key metrics, a resource's own is read on the series its
+//! listing found, one split by a dimension reads a series per value, and each addition's unit is
+//! learned in the call that reads it.
+//!
+//! What this read does not do yet, which Node's did (#14927): leave to a stream the metrics it
+//! writes.
 
+use super::aws_added::{
+    added_key_metric, is_unit_probe_result, own_dimensions, pick_split_series, plan_unit_probes,
+    read_unit_probe, read_units, resource_additions_to_read, type_additions_of_namespace,
+    unit_probe_queries, units_json, UnitProbe, UnitProbeAddition, UnitState,
+    AWS_UNIT_PROBES_PER_READ,
+};
 use super::aws_catalog::{self, AwsKeyMetric, AwsNamespaceKeyMetrics};
-use super::aws_cloudwatch::{CloudWatch, ListedMetric, MetricQuery, MetricResult};
+use super::aws_cloudwatch::{
+    CloudWatch, Dimension, ListedMetric, MetricQuery, MetricResult, MAX_QUERIES_PER_CALL,
+};
 use super::payload::{
     build_metrics_payloads, connection_resource_attributes, count_points, kvlist_attribute,
     string_attribute, CloudMetric, CloudMetricDatapointSet, CloudMetricGroup, CloudMetricPoint,
@@ -46,6 +59,7 @@ use crate::cloud_costs::aws::{
 use crate::cloud_costs::records::{
     order_least_recently_read, organization_limit_warning, ReadBudget, ReadError,
 };
+use crate::cloud_parity::CloudAddedMetric;
 use crate::cloud_savings::aws::{caller_identity, role_for_account, sign_in, AwsKeys};
 use crate::cloud_savings::cloud::{split_list, CloudError, ConnectionSettings, FailureKind};
 use crate::cloud_savings::clouds::Clouds;
@@ -128,14 +142,38 @@ pub struct AwsReadAsk<'a> {
     pub now: DateTime<Utc>,
     /// What the read may take.
     pub budget: &'a ReadBudget,
+    /// What people added to the reads, beyond the key metrics (`CloudConnection.addedMetrics`).
+    pub added_metrics: &'a [CloudAddedMetric],
 }
 
 /// One series a read reads: the listed series, its key metric, and its resource.
 #[derive(Debug, Clone)]
 struct Series {
     metric: ListedMetric,
-    key_metric: &'static AwsKeyMetric,
+    key_metric: AwsKeyMetric,
     resource: MonitoredResource,
+    /// The addition it is of (`CloudAddedMetrics`), by its key: what its unit is learned and
+    /// kept by. None for a key metric.
+    added_key: Option<String>,
+}
+
+/// What one metric a namespace's listing reads: a key metric, or a type's addition - only of
+/// its type's resources, and split by its dimension where it is.
+struct ToList {
+    key_metric: AwsKeyMetric,
+    added_for_type: Option<String>,
+    split_by: Option<String>,
+    added_key: Option<String>,
+}
+
+/// Per resource, a split addition's series, picked once all are listed.
+struct SplitListing {
+    resource: MonitoredResource,
+    key_metric: AwsKeyMetric,
+    own: Vec<Dimension>,
+    split_by: String,
+    listed: Vec<ListedMetric>,
+    added_key: Option<String>,
 }
 
 fn iso(time: DateTime<Utc>) -> String {
@@ -368,37 +406,123 @@ impl Reader<'_> {
 
     /// Every series of the key metrics of one Region and namespace, with the resource it is
     /// about; per resource and metric only the series with the fewest dimensions (several when
-    /// they tie: an ElastiCache cluster's nodes) (`listSeries`).
+    /// they tie: an ElastiCache cluster's nodes) (`listSeries`). The namespace's type-wide
+    /// additions (`additions`) are listed like its key metrics, each kept for the resources of
+    /// its type; one split by a dimension keeps its series of each value.
     async fn list_series(
         &self,
         region: &str,
         namespace: &'static AwsNamespaceKeyMetrics,
         account_id: &str,
+        additions: &[CloudAddedMetric],
+        units: &BTreeMap<String, UnitState>,
     ) -> Result<Vec<Series>, ReadError> {
+        let to_list: Vec<ToList> = namespace
+            .metrics
+            .iter()
+            .map(|key_metric| ToList {
+                key_metric: key_metric.clone(),
+                added_for_type: None,
+                split_by: None,
+                added_key: None,
+            })
+            .chain(additions.iter().map(|added| {
+                ToList {
+                    key_metric: added_key_metric(
+                        added,
+                        units
+                            .get(&added.key)
+                            .and_then(|state| state.unit.as_deref()),
+                    ),
+                    added_for_type: Some(added.resource_type.to_lowercase()),
+                    split_by: added.split_by.clone(),
+                    added_key: Some(added.key.clone()),
+                }
+            }))
+            .collect();
         let mut order: Vec<String> = Vec::new();
         let mut kept: HashMap<String, Vec<Series>> = HashMap::new();
-        for key_metric in &namespace.metrics {
+        let mut split_order: Vec<String> = Vec::new();
+        let mut splits: HashMap<String, SplitListing> = HashMap::new();
+        for item in to_list {
             let listed = self
                 .cloudwatch(region)
                 .list_metrics(
                     &namespace.namespace,
-                    Some(&key_metric.metric_name),
+                    Some(&item.key_metric.metric_name),
                     false,
                     namespace.is_listed_when_quiet,
                 )
                 .await?;
             for metric in listed {
-                if !aws_catalog::is_key_metric_series(key_metric, &dimensions_of(&metric)) {
+                if !aws_catalog::is_key_metric_series(&item.key_metric, &dimensions_of(&metric)) {
+                    continue;
+                }
+                if let Some(split_by) = &item.split_by {
+                    // A split's series is one of the resource's own with the split one more: it
+                    // is the resource the series without it is about, and its own series is the
+                    // one of fewest dimensions.
+                    let own: Vec<Dimension> = metric
+                        .dimensions
+                        .iter()
+                        .filter(|dimension| dimension.name != *split_by)
+                        .cloned()
+                        .collect();
+                    if own.len() == metric.dimensions.len() || own.is_empty() {
+                        continue;
+                    }
+                    let Some(resource) = resolve_series(
+                        &ListedMetric {
+                            dimensions: own.clone(),
+                            ..metric.clone()
+                        },
+                        account_id,
+                        region,
+                    ) else {
+                        continue;
+                    };
+                    if item.added_for_type.as_deref()
+                        != Some(resource.resource_type.to_lowercase().as_str())
+                    {
+                        continue;
+                    }
+                    let key = format!("{}|{}", resource.identifier(), item.key_metric.metric_name);
+                    match splits.get_mut(&key) {
+                        Some(known) if own.len() == known.own.len() => known.listed.push(metric),
+                        Some(known) if own.len() > known.own.len() => {}
+                        _ => {
+                            if !splits.contains_key(&key) {
+                                split_order.push(key.clone());
+                            }
+                            splits.insert(
+                                key,
+                                SplitListing {
+                                    resource,
+                                    key_metric: item.key_metric.clone(),
+                                    own,
+                                    split_by: split_by.clone(),
+                                    listed: vec![metric],
+                                    added_key: item.added_key.clone(),
+                                },
+                            );
+                        }
+                    }
                     continue;
                 }
                 let Some(resource) = resolve_series(&metric, account_id, region) else {
                     continue;
                 };
-                let key = format!("{}|{}", resource.identifier(), key_metric.metric_name);
+                if let Some(added_for_type) = &item.added_for_type {
+                    if resource.resource_type.to_lowercase() != *added_for_type {
+                        continue;
+                    }
+                }
+                let key = format!("{}|{}", resource.identifier(), item.key_metric.metric_name);
                 let series = Series {
                     metric,
-                    key_metric,
+                    key_metric: item.key_metric.clone(),
                     resource,
+                    added_key: item.added_key.clone(),
                 };
                 match kept.get_mut(&key) {
                     None => {
@@ -418,10 +542,62 @@ impl Reader<'_> {
                 }
             }
         }
-        Ok(order
+        let mut all: Vec<Series> = order
             .into_iter()
             .filter_map(|key| kept.remove(&key))
             .flatten()
+            .collect();
+        for key in split_order {
+            let Some(split) = splits.remove(&key) else {
+                continue;
+            };
+            for metric in pick_split_series(&split.listed, &split.own, &split.split_by) {
+                all.push(Series {
+                    metric,
+                    key_metric: split.key_metric.clone(),
+                    resource: split.resource.clone(),
+                    added_key: split.added_key.clone(),
+                });
+            }
+        }
+        Ok(all)
+    }
+
+    /// A resource's own addition split by a dimension (`listOwnSplitSeries`, #9808): its series
+    /// of each value, as CloudWatch lists them now.
+    async fn list_own_split_series(
+        &self,
+        metric: &CloudAddedMetric,
+        account_id: &str,
+        learned_unit: Option<&str>,
+    ) -> Result<Vec<Series>, ReadError> {
+        let namespace = metric.namespace.as_deref().unwrap_or("");
+        let region = metric.region.as_deref().unwrap_or("");
+        let own = own_dimensions(metric);
+        let listed = self
+            .cloudwatch(region)
+            .list_metrics_on(namespace, Some(&metric.name), &own, false, false)
+            .await?;
+        let Some(resource) = resolve_series(
+            &ListedMetric {
+                namespace: namespace.to_string(),
+                metric_name: metric.name.clone(),
+                dimensions: own.clone(),
+            },
+            account_id,
+            region,
+        ) else {
+            return Ok(Vec::new());
+        };
+        let split_by = metric.split_by.as_deref().unwrap_or("");
+        Ok(pick_split_series(&listed, &own, split_by)
+            .into_iter()
+            .map(|listed| Series {
+                metric: listed,
+                key_metric: added_key_metric(metric, learned_unit),
+                resource: resource.clone(),
+                added_key: Some(metric.key.clone()),
+            })
             .collect())
     }
 
@@ -476,6 +652,27 @@ impl Reader<'_> {
         }
         Ok(names)
     }
+}
+
+/// The additions one GetMetricData call reads, as a unit probe asks them
+/// (`getAwsUnitProbeAdditions`): each series of one, by its key and query, with the unit it is
+/// believed to have without a probe - kept with it, else documented.
+fn unit_probe_additions(series: &[&Series]) -> Vec<UnitProbeAddition> {
+    series
+        .iter()
+        .enumerate()
+        .filter_map(|(index, item)| {
+            let key = item.added_key.clone()?;
+            Some(UnitProbeAddition {
+                key,
+                query_id: format!("q{index}"),
+                believed_unit: item.key_metric.unit.clone(),
+                namespace: item.metric.namespace.clone(),
+                metric_name: item.metric.metric_name.clone(),
+                dimensions: item.metric.dimensions.clone(),
+            })
+        })
+        .collect()
 }
 
 /// The groups a read's points are written in: one OTel resource per account and Region.
@@ -581,6 +778,7 @@ pub async fn read_account(ask: AwsReadAsk<'_>) -> Result<CloudReadResult, CloudE
         connection_id,
         now,
         budget,
+        added_metrics,
     } = ask;
     let mut state = state.clone();
     let mut warnings: Vec<String> = Vec::new();
@@ -675,9 +873,20 @@ pub async fn read_account(ask: AwsReadAsk<'_>) -> Result<CloudReadResult, CloudE
             Some((region.to_string(), entry))
         })
         .collect();
+    // The units the reads learned of the additions (#10077), of the ones that are still added:
+    // asked again in this read where that is due.
+    let mut units: BTreeMap<String, UnitState> = read_units(&state, added_metrics);
+    let mut unit_probes_left = AWS_UNIT_PROBES_PER_READ;
+    let namespace_additions: Vec<Vec<CloudAddedMetric>> = pairs
+        .iter()
+        .map(|(_, namespace)| type_additions_of_namespace(added_metrics, &namespace.namespace))
+        .collect();
     let asks: Vec<_> = pairs
         .iter()
-        .map(|(region, namespace)| reader.list_series(region, namespace, &account_id))
+        .zip(&namespace_additions)
+        .map(|((region, namespace), additions)| {
+            reader.list_series(region, namespace, &account_id, additions, &units)
+        })
         .collect();
     let listed: Vec<Result<Vec<Series>, ReadError>> =
         stream::iter(asks).buffered(CONCURRENCY).collect().await;
@@ -695,6 +904,48 @@ pub async fn read_account(ask: AwsReadAsk<'_>) -> Result<CloudReadResult, CloudE
                     namespace.namespace
                 ));
             }
+        }
+    }
+
+    // The resources' own additions, on the series their listing found.
+    for metric in resource_additions_to_read(added_metrics, &account_id, &active_pairs) {
+        let learned = units.get(&metric.key).and_then(|state| state.unit.clone());
+        if metric.split_by.is_some() {
+            // Split (#9808): its series of each value, as CloudWatch lists them now.
+            match reader
+                .list_own_split_series(&metric, &account_id, learned.as_deref())
+                .await
+            {
+                Ok(found) => series.extend(found),
+                Err(ReadError::BudgetSpent) => break,
+                Err(error) => {
+                    if let Some(refused) = refused(&error) {
+                        return Err(refused);
+                    }
+                    warnings.push(format!(
+                        "Could not list {} {} in {}: {error}",
+                        metric.namespace.as_deref().unwrap_or(""),
+                        metric.name,
+                        metric.region.as_deref().unwrap_or("")
+                    ));
+                }
+            }
+            continue;
+        }
+        let listed = ListedMetric {
+            namespace: metric.namespace.clone().unwrap_or_default(),
+            metric_name: metric.name.clone(),
+            dimensions: own_dimensions(&metric),
+        };
+        if let Some(resource) =
+            resolve_series(&listed, &account_id, metric.region.as_deref().unwrap_or(""))
+        {
+            series.push(Series {
+                metric: listed,
+                key_metric: added_key_metric(&metric, learned.as_deref()),
+                resource,
+                added_key: Some(metric.key.clone()),
+            });
         }
     }
 
@@ -741,9 +992,27 @@ pub async fn read_account(ask: AwsReadAsk<'_>) -> Result<CloudReadResult, CloudE
             cursors.insert(cursor_key, json!(iso(window.end)));
             continue;
         }
-        let asks: Vec<_> = regions
+        // The units of the additions the calls read, asked in those calls where it is due
+        // (#10077): no call more, only a few queries.
+        let probes_of: Vec<Vec<UnitProbe>> = regions
             .iter()
             .map(|region| {
+                let of_region = by_region.get(region).map_or(&[][..], Vec::as_slice);
+                let probes = plan_unit_probes(
+                    &unit_probe_additions(of_region),
+                    &units,
+                    now,
+                    MAX_QUERIES_PER_CALL.saturating_sub(of_region.len()),
+                    unit_probes_left,
+                );
+                unit_probes_left = unit_probes_left.saturating_sub(probes.len());
+                probes
+            })
+            .collect();
+        let asks: Vec<_> = regions
+            .iter()
+            .zip(&probes_of)
+            .map(|(region, probes)| {
                 let of_region = by_region.get(region).map_or(&[][..], Vec::as_slice);
                 let queries: Vec<MetricQuery> = of_region
                     .iter()
@@ -755,7 +1024,13 @@ pub async fn read_account(ask: AwsReadAsk<'_>) -> Result<CloudReadResult, CloudE
                         dimensions: item.metric.dimensions.clone(),
                         statistic: item.key_metric.statistic.clone(),
                         period_seconds,
+                        unit: None,
                     })
+                    .chain(
+                        probes
+                            .iter()
+                            .flat_map(|probe| unit_probe_queries(probe, period_seconds)),
+                    )
                     .collect();
                 let reader = &reader;
                 async move {
@@ -784,12 +1059,31 @@ pub async fn read_account(ask: AwsReadAsk<'_>) -> Result<CloudReadResult, CloudE
             }
             continue;
         }
-        for (region, outcome) in regions.iter().zip(read) {
+        for ((region, outcome), probes) in regions.iter().zip(read).zip(&probes_of) {
             let Ok(results) = outcome else {
                 continue;
             };
             let of_region = by_region.get(region).map_or(&[][..], Vec::as_slice);
+            // What the calls' unit queries say of each addition's unit (#10077); learned now,
+            // this read's points are written with it.
+            let mut learned_now: HashMap<String, String> = HashMap::new();
+            for probe in probes {
+                let before = units.get(&probe.key).and_then(|state| state.unit.clone());
+                let next = read_unit_probe(probe, &results, units.get(&probe.key), now);
+                if let Some(unit) = next
+                    .unit
+                    .clone()
+                    .filter(|unit| Some(unit) != before.as_ref())
+                {
+                    learned_now.insert(probe.key.clone(), unit);
+                }
+                units.insert(probe.key.clone(), next);
+            }
             for result in results {
+                // A unit query's answer is no series of the read's.
+                if is_unit_probe_result(&result.id) {
+                    continue;
+                }
                 let Some(item) = result
                     .id
                     .strip_prefix('q')
@@ -798,6 +1092,7 @@ pub async fn read_account(ask: AwsReadAsk<'_>) -> Result<CloudReadResult, CloudE
                 else {
                     continue;
                 };
+                let learned = item.added_key.as_ref().and_then(|key| learned_now.get(key));
                 let points: Vec<CloudMetricPoint> = result
                     .timestamps
                     .iter()
@@ -810,19 +1105,34 @@ pub async fn read_account(ask: AwsReadAsk<'_>) -> Result<CloudReadResult, CloudE
                 if !points.is_empty() {
                     reported.insert(item.resource.identifier());
                 }
-                groups.add(
-                    service_name,
-                    connection_id,
-                    &account_id,
-                    region,
-                    item,
-                    points,
-                );
+                match learned {
+                    Some(unit) => {
+                        let mut item = (*item).clone();
+                        item.key_metric.unit = unit.clone();
+                        groups.add(
+                            service_name,
+                            connection_id,
+                            &account_id,
+                            region,
+                            &item,
+                            points,
+                        );
+                    }
+                    None => groups.add(
+                        service_name,
+                        connection_id,
+                        &account_id,
+                        region,
+                        item,
+                        points,
+                    ),
+                }
             }
         }
         cursors.insert(cursor_key, json!(iso(window.end)));
     }
     state.insert("cursors".to_string(), Value::Object(cursors));
+    state.insert("awsAddedMetricUnits".to_string(), units_json(&units));
 
     // 4. Names for resources known by an id.
     let mut names: HashMap<String, String> = HashMap::new();

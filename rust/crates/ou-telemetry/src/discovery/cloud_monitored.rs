@@ -725,6 +725,71 @@ pub async fn record_sighting(pool: &PgPool, id: &str, resource: &MonitoredResour
     heartbeat::write_extras(pool, &CLOUD_MONITORED_RESOURCE, id, &said).await;
 }
 
+/// What a cloud connection's inventory knows of a resource beyond its metrics
+/// (`CloudResourceInventoryColumns`): written on the row it makes, and by every listing after.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ListedColumns {
+    /// `cloudTags`: the tags, one flat map.
+    pub tags: Value,
+    /// `cloudProperties`: the properties its type keeps.
+    pub properties: Value,
+    /// `cloudRelationships`: what it runs in, is part of, sends traffic to.
+    pub relationships: Value,
+    /// `cloudEndpoints`: the hosts and addresses it answers on.
+    pub endpoints: Value,
+    /// `cloudInventoryFingerprint`: a hash of all of it.
+    pub fingerprint: String,
+}
+
+/// A row [`find_or_create_listed`] found or made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FoundOrMade {
+    /// Its id.
+    pub id: Uuid,
+    /// It was made now.
+    pub created: bool,
+}
+
+impl MonitoredResource {
+    /// A resource a cloud's inventory names by its own id, which its monitoring never
+    /// reads (an AWS VPC, a Google Cloud network): an identity of the shape a reading's
+    /// would have, `provider|account|region|type|dimension=id` and the like, made by the
+    /// listing (Node's `getAwsInventoryIdentity` and `getGcpInventoryIdentity` for a type with
+    /// no metrics).
+    #[allow(clippy::too_many_arguments)]
+    pub fn listed(
+        provider: &'static str,
+        resource_type: &str,
+        name: &str,
+        provider_resource_id: &str,
+        account_id: &str,
+        region: &str,
+        identity_key: &str,
+        telemetry_attributes: Map<String, Value>,
+    ) -> Self {
+        Self {
+            provider,
+            resource_type: resource_type.to_string(),
+            name: name.to_string(),
+            provider_resource_id: provider_resource_id.to_string(),
+            account_id: account_id.to_string(),
+            region: region.to_string(),
+            resource_group: String::new(),
+            identity_key: identity_key.to_lowercase(),
+            telemetry_attributes,
+        }
+    }
+
+    /// The same resource under another name: what its cloud calls it, where that is not
+    /// what its readings say (an EC2 instance's Name tag).
+    pub fn named(&self, name: &str) -> Self {
+        Self {
+            name: name.to_string(),
+            ..self.clone()
+        }
+    }
+}
+
 /// `findOrCreateMonitoredResource`: the resource's row, made when there is none; none when
 /// the project has as many as it may. A cloud connection's read makes its resources' rows
 /// through this too, before their readings arrive.
@@ -733,10 +798,24 @@ pub async fn find_or_create(
     project_id: &str,
     resource: &MonitoredResource,
 ) -> Result<Option<Uuid>, InventoryWriteError> {
+    Ok(find_or_create_listed(pool, project_id, resource, None)
+        .await?
+        .map(|row| row.id))
+}
+
+/// [`find_or_create`] for a resource an inventory listed (`findOrCreateMonitoredResource`'s
+/// `inventory`): what the listing knows of it is set on the row it makes, before its label
+/// and owner rules run, so a rule on a tag sees the tag. Says whether it made the row.
+pub async fn find_or_create_listed(
+    pool: &PgPool,
+    project_id: &str,
+    resource: &MonitoredResource,
+    listed: Option<&ListedColumns>,
+) -> Result<Option<FoundOrMade>, InventoryWriteError> {
     let project = parse_id(project_id)?;
     let identifier = resource.identifier();
     if let Some(id) = find_row(pool, project, &identifier).await? {
-        return Ok(Some(id));
+        return Ok(Some(FoundOrMade { id, created: false }));
     }
     let budget = auto_create_budget();
     let live: i64 = sqlx::query_scalar(
@@ -774,12 +853,12 @@ pub async fn find_or_create(
         .iter()
         .find(|name| !taken.contains(&name.to_lowercase()))
         .unwrap_or(last);
-    let created = match create_row(pool, project, resource, &identifier, name).await {
+    let created = match create_row(pool, project, resource, &identifier, name, listed).await {
         // Another process made it first, or another resource took the name.
         Err(sqlx::Error::Database(err)) if err.is_unique_violation() => {
             match find_row(pool, project, &identifier).await? {
-                Some(id) => return Ok(Some(id)),
-                None => create_row(pool, project, resource, &identifier, last).await,
+                Some(id) => return Ok(Some(FoundOrMade { id, created: false })),
+                None => create_row(pool, project, resource, &identifier, last, listed).await,
             }
         }
         created => created,
@@ -790,7 +869,7 @@ pub async fn find_or_create(
     let record = id.to_string();
     write_discovered_line_in(pool, "CloudResource", &record).await;
     apply_rules_to_discovered_resource(pool, "CloudResource", project_id, &record).await;
-    Ok(Some(id))
+    Ok(Some(FoundOrMade { id, created: true }))
 }
 
 async fn find_row(
@@ -809,13 +888,15 @@ async fn find_row(
     .await
 }
 
-/// `createMonitoredResourceRow`.
+/// `createMonitoredResourceRow`: with what a listing knows of it, when an inventory listed it
+/// (`inventoriedAt` then too).
 async fn create_row(
     pool: &PgPool,
     project: Uuid,
     resource: &MonitoredResource,
     identifier: &str,
     name: &str,
+    listed: Option<&ListedColumns>,
 ) -> Result<Uuid, sqlx::Error> {
     let some = |value: &str| Some(short_text(value)).filter(|value| !value.is_empty());
     sqlx::query_scalar(
@@ -823,9 +904,11 @@ async fn create_row(
              ("projectId", "name", "slug", "resourceIdentifier", "cloudResourceKind",
               "otelCollectorStatus", "lastSeenAt", "cloudProvider", "cloudResourceType",
               "providerResourceId", "telemetryAttributes", "cloudRegion", "cloudAccountId",
-              "cloudResourceGroup", "version", "createdByActorType")
+              "cloudResourceGroup", "version", "createdByActorType", "cloudTags",
+              "cloudProperties", "cloudRelationships", "cloudEndpoints",
+              "cloudInventoryFingerprint", "inventoriedAt")
            VALUES ($1, $2, $3, $4, 'resource', 'connected', now(), $5, $6, $7, $8, $9, $10, $11,
-              1, 'System')
+              1, 'System', $12, $13, $14, $15, $16, CASE WHEN $17 THEN now() END)
            RETURNING "_id""#,
     )
     .bind(project)
@@ -839,8 +922,89 @@ async fn create_row(
     .bind(some(&resource.region))
     .bind(some(&resource.account_id))
     .bind(some(&resource.resource_group))
+    .bind(listed.map(|columns| columns.tags.clone()))
+    .bind(listed.map(|columns| columns.properties.clone()))
+    .bind(listed.map(|columns| columns.relationships.clone()))
+    .bind(listed.map(|columns| columns.endpoints.clone()))
+    .bind(listed.map(|columns| columns.fingerprint.clone()))
+    .bind(listed.is_some())
     .fetch_one(pool)
     .await
+}
+
+/// `recordInventoryListing`: a resource an inventory listed is alive - listed is alive, so one
+/// with no metrics OneUptime reads never goes "not reporting" - and what the listing knows of it
+/// replaces what the last one did, with what and where it is. Its name is never touched (a
+/// person may have renamed it), nor the attributes that select its metrics: metrics that
+/// arrive in another shape wrote theirs. A listing is a reading, not an edit: no feed line, no
+/// hooks.
+pub async fn record_listing(
+    pool: &PgPool,
+    id: Uuid,
+    resource: &MonitoredResource,
+    listed: &ListedColumns,
+    listed_at: chrono::DateTime<chrono::Utc>,
+) -> Result<(), sqlx::Error> {
+    let some = |value: &str| Some(short_text(value)).filter(|value| !value.is_empty());
+    sqlx::query(
+        r#"UPDATE "CloudResource"
+           SET "cloudProvider" = $2, "cloudResourceType" = $3, "providerResourceId" = $4,
+               "cloudRegion" = COALESCE($5, "cloudRegion"),
+               "cloudAccountId" = COALESCE($6, "cloudAccountId"),
+               "cloudResourceGroup" = COALESCE($7, "cloudResourceGroup"),
+               "cloudTags" = $8, "cloudProperties" = $9, "cloudRelationships" = $10,
+               "cloudEndpoints" = $11, "cloudInventoryFingerprint" = $12,
+               "inventoriedAt" = $13, "lastSeenAt" = $13, "otelCollectorStatus" = 'connected',
+               "updatedAt" = now(), "version" = COALESCE("version", 0) + 1
+           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(id)
+    .bind(resource.provider)
+    .bind(short_text(&resource.resource_type))
+    .bind(&resource.provider_resource_id)
+    .bind(some(&resource.region))
+    .bind(some(&resource.account_id))
+    .bind(some(&resource.resource_group))
+    .bind(&listed.tags)
+    .bind(&listed.properties)
+    .bind(&listed.relationships)
+    .bind(&listed.endpoints)
+    .bind(&listed.fingerprint)
+    .bind(listed_at)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Rows marked listed in one statement at most (`INVENTORY_TOUCH_BATCH_SIZE`).
+const LISTED_TOUCH_BATCH_SIZE: usize = 1000;
+
+/// `markListedUnchanged`: resources a listing said the same of as the last one did, only marked
+/// listed - when, and alive (`lastSeenAt` never moves back) - a thousand rows a statement,
+/// pinned to the project. How many it marked.
+pub async fn mark_listed_unchanged(
+    pool: &PgPool,
+    project: Uuid,
+    ids: &[Uuid],
+    listed_at: chrono::DateTime<chrono::Utc>,
+) -> Result<u64, sqlx::Error> {
+    let mut marked = 0;
+    for chunk in ids.chunks(LISTED_TOUCH_BATCH_SIZE) {
+        marked += sqlx::query(
+            r#"UPDATE "CloudResource"
+               SET "inventoriedAt" = $3,
+                   "lastSeenAt" = GREATEST(COALESCE("lastSeenAt", $3), $3),
+                   "otelCollectorStatus" = 'connected'
+               WHERE "projectId" = $1 AND "_id" = ANY($2::uuid[]) AND "deletedAt" IS NULL"#,
+        )
+        .bind(project)
+        .bind(chunk)
+        .bind(listed_at)
+        .execute(pool)
+        .await?
+        .rows_affected();
+    }
+    Ok(marked)
 }
 
 /// `getMonitoredResourceAutoCreateBudget` (`CLOUD_RESOURCE_AUTO_CREATE_BUDGET`).

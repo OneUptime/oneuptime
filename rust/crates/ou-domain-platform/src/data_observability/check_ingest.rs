@@ -9,6 +9,7 @@
 use crate::data_observability::asset_facts::{attribute, data_table_key};
 use crate::data_observability::check_alerts::DATA_CHECK_METRIC_NAME;
 use crate::data_observability::check_planner::data_observability_settings;
+use crate::data_observability::failing_rows::{mask_failing_rows, MaskedColumns};
 use crate::data_observability::js::decimal_column_text;
 use crate::data_observability::metric_rows::{
     build_metric_row, write_metric_rows, MetricDefinition, MetricRowsWriter, MetricValue,
@@ -232,11 +233,15 @@ pub async fn record_check_results(
             .filter(|i| *i != 0)
             .unwrap_or(DEFAULT_DATA_CHECK_INTERVAL_IN_MINUTES);
         // A project that keeps no failing rows keeps none of an earlier run either; one that
-        // keeps them keeps what a run brings, and none is brought here.
+        // keeps them keeps what a run brings, masked again by what the server knows
+        // (`getFailingRowsToWrite`), and a run that brings none leaves the last ones as they were.
         let failing_rows: Option<Option<Value>> = if settings.keep_failing_rows {
             result.failing_rows.as_ref().map(|rows| {
                 Some(Value::Array(
-                    rows.iter().cloned().map(Value::Object).collect(),
+                    mask_failing_rows(rows, &MaskedColumns::new())
+                        .into_iter()
+                        .map(Value::Object)
+                        .collect(),
                 ))
             })
         } else {
