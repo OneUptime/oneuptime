@@ -23,6 +23,10 @@
 //! - a write PostgreSQL refused for its full disk, as the process that met it
 //!   kept it in Valkey (`ou_db_pg::disk_full_writes`), on any install.
 //!
+//! While every connection of OneUptime's pool is in use and PostgreSQL
+//! answers, all of it is read through a connection of the check's own
+//! ([`read_postgres_health_outside_pool`]), as Node's doctor read it (#12767).
+//!
 //! A read replica is checked beside the `postgres` check (`read_replica`).
 
 use std::cmp::Ordering;
@@ -36,11 +40,12 @@ use ou_db_pg::{
     DATA_MIGRATION_ADVISORY_LOCK_ID, SCHEMA_MIGRATION_ADVISORY_LOCK_ID,
     STARTUP_MIGRATION_ADVISORY_LOCK_ID,
 };
-use sqlx::postgres::PgRow;
+use sqlx::postgres::{PgPoolOptions, PgRow};
 use sqlx::{AssertSqlSafe, PgPool, Row as _};
 
 use ou_db_pg::disk_full_writes::DiskFullWrite;
 
+use crate::datastore_ping::OWN_CONNECTION_DEADLINE;
 use crate::health_catalogue::{
     catalogue, finding, format_bytes, length_of_time, FindingBuilder, HealthFinding,
 };
@@ -762,6 +767,29 @@ pub async fn read_postgres_health(
     }
     snapshot.unread = unread;
     snapshot
+}
+
+/// Reads PostgreSQL's health through a connection of the check's own, outside
+/// OneUptime's `pool` and opened as the pool opens its own, then closes it:
+/// for while every connection of the pool is in use and PostgreSQL answers,
+/// as the Node release's doctor read it through its own connection (#12767),
+/// so its lock waits and long transactions are named all the same. Opened
+/// with the pool's settings, it runs with what a connection of the pool
+/// would. `Err` when PostgreSQL turns it away.
+pub async fn read_postgres_health_outside_pool(
+    pool: &PgPool,
+    settings: &PostgresHealthSettings,
+) -> Result<PostgresHealthSnapshot, sqlx::Error> {
+    let own = PgPoolOptions::new()
+        .max_connections(1)
+        .min_connections(0)
+        .acquire_timeout(OWN_CONNECTION_DEADLINE)
+        .test_before_acquire(false)
+        .connect_with((*pool.connect_options()).clone())
+        .await?;
+    let snapshot = read_postgres_health(&own, settings).await;
+    own.close().await;
+    Ok(snapshot)
 }
 
 pub(crate) async fn read_connection_counts(
