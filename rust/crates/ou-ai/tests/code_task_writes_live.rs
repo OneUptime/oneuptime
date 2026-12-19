@@ -18,7 +18,7 @@ use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode};
 use axum::Router;
-use chrono::{Duration, Utc};
+use chrono::{Duration, TimeZone, Utc};
 use http_body_util::BodyExt;
 use ou_ai::billing::{AiBilling, RechargeGuard};
 use ou_ai::code_fix::live::CodeTaskLive;
@@ -38,7 +38,7 @@ use ou_ai::code_task::{
     CODE_TASK_TRY_AGAIN_INVESTIGATION_MOVED_MESSAGE, CODE_TASK_TRY_AGAIN_MAY_HAVE_WRITTEN_MESSAGE,
     CODE_TASK_TRY_AGAIN_NOT_IN_CODE_MESSAGE, CODE_TASK_TRY_AGAIN_ONLY_FAILED_MESSAGE,
     CODE_TASK_TRY_AGAIN_TOO_MANY_MESSAGE, EXTERNAL_PR_NOT_FOUND_MESSAGE,
-    EXTERNAL_PULL_REQUEST_WATCH_NOT_SERVED_MESSAGE, EXTERNAL_REPO_NOT_FOUND_MESSAGE,
+    EXTERNAL_REPO_NOT_FOUND_MESSAGE, EXTERNAL_REPO_WRITE_REFUSED_MESSAGE,
 };
 use ou_ai::daily_usage::AiDailyUsageCounter;
 use ou_ai::production_review::ask::{ProductionReviewAsk, PRODUCTION_REVIEWS_NOT_SERVED_MESSAGE};
@@ -57,6 +57,10 @@ use ou_ai::{
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
 use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::{CacheBackend, LocalCacheBackend};
+use ou_code_host::linked_pull_requests::{
+    LinkedPullRequestReadProblem, LinkedPullRequestState, LinkedPullRequestStates, LinkedRepository,
+};
+use ou_code_host::pull_request_state::PullRequestState;
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{
     DbError, InteractionProps, PgService, PgServiceConfig, PlanType, RecordingRealtimeEmitter,
@@ -3567,10 +3571,9 @@ async fn a_regressed_fix_gets_one_second_round_on_its_own_where_its_project_opte
 /// A pull request OneUptime follows is asked after by its row, its address, or its repository and
 /// number, and told where it is on its way to a production verdict - as Node's
 /// `getPullRequestVerdict` told it, its baseline kept to how it is watched and where its verdict
-/// was posted. A caller is asked for credentials and a project first; an address no repository
-/// they may read holds, one another repository holds, and a pull request OneUptime does not
-/// follow are refused as Node refused them. Registering an outside pull request is not served
-/// here yet, and says so (#14464).
+/// was posted. A caller is asked for credentials and a project first, on both routes; an address
+/// no repository they may read holds, one another repository holds, and a pull request OneUptime
+/// does not follow are refused as Node refused them.
 #[tokio::test]
 async fn a_followed_pull_requests_verdict_is_read_by_its_row_address_or_number() -> TestResult {
     const MERGED: &str = "c0de1000-0000-4000-8000-0000000000c7";
@@ -3751,23 +3754,299 @@ async fn a_followed_pull_requests_verdict_is_read_by_its_row_address_or_number()
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}: {body}");
     }
 
-    // Registering one is not served here yet: past Node's checks, it says so.
+    // Registering one refuses a body that is not an object, as Node did.
+    let (status, body) = h
+        .post(
+            "/ai-agent-task-pull-request/watch-pull-request",
+            &h.owner,
+            json!([1, 2]),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"], json!("Request body must be a JSON object."));
+    Ok(())
+}
+
+/// A pull request's state, as its host would answer it: #13 closed without merging, #14 not on
+/// the host, #15 merged as `MERGED_FIX_SHA`.
+#[derive(Debug)]
+struct FakeHostPullRequests;
+
+#[async_trait::async_trait]
+impl LinkedPullRequestStates for FakeHostPullRequests {
+    async fn read_state(
+        &self,
+        _repository: &LinkedRepository,
+        number: i64,
+    ) -> Result<LinkedPullRequestState, LinkedPullRequestReadProblem> {
+        match number {
+            13 => Ok(LinkedPullRequestState {
+                state: PullRequestState::Closed,
+                merge_commit_sha: None,
+                merged_at: None,
+            }),
+            15 => Ok(LinkedPullRequestState {
+                state: PullRequestState::Merged,
+                merge_commit_sha: Some(MERGED_FIX_SHA.to_string()),
+                merged_at: Utc.with_ymd_and_hms(2026, 12, 6, 10, 0, 0).single(),
+            }),
+            14 => Err(LinkedPullRequestReadProblem::NotFound),
+            _ => Err(LinkedPullRequestReadProblem::ReadFailed(
+                "unreachable".to_string(),
+            )),
+        }
+    }
+}
+
+/// A pull request OneUptime AI did not open is registered to be followed to a production
+/// verdict, as Node's `watchPullRequest` registered it: by a person who may ask AI in its
+/// repository, for what they may read, its watch kept in `productionBaseline.externalWatch`.
+/// Registered again, the same row is updated - merged now, its watch waits for its deploy - and
+/// what else its baseline holds is kept. Its host's word counts: a closed one is refused, one
+/// the host does not have is not found, and a merged one is registered as merged.
+#[tokio::test]
+async fn an_outside_pull_request_is_registered_for_its_production_verdict_and_updated_again(
+) -> TestResult {
+    const SERVICE: &str = "c0de1000-0000-4000-8000-0000000000d9";
+    let h = ou_testkit::or_skip!(
+        harness_with(|state, _, _| state.with_linked_pull_requests(Arc::new(FakeHostPullRequests)))
+            .await?
+    );
+    sqlx::query(
+        r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug")
+           VALUES ($1::uuid, 1, $2::uuid, 'checkout', 'checkout-watch')"#,
+    )
+    .bind(SERVICE)
+    .bind(PROJ)
+    .execute(&h.pool)
+    .await?;
     let path = "/ai-agent-task-pull-request/watch-pull-request";
+
+    // Registered: open, its deploy's health watched for the service.
+    let asked = json!({
+        "pullRequestUrl": "https://github.com/acme/web/pull/77",
+        "serviceId": SERVICE,
+        "source": "claude-code",
+    });
+    let (status, body) = h.post(path, &h.owner, asked.clone()).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let id = body["pullRequestId"]
+        .as_str()
+        .ok_or("pullRequestId")?
+        .to_string();
+    assert_eq!(
+        body,
+        json!({
+            "pullRequestId": id,
+            "codeRepositoryId": REPO_WEB,
+            "pullRequestNumber": 77,
+            "pullRequestUrl": "https://github.com/acme/web/pull/77",
+            "pullRequestState": "open",
+            "status": "NotStarted",
+            "productionCheck": "Telemetry",
+            "watchMode": "DeployGuardrail",
+            "postVerdictComment": true,
+            "alreadyRegistered": false,
+        })
+    );
+    let row = sqlx::query(
+        r#"SELECT "title", "pullRequestState", "productionCheck", "productionBaseline",
+                  "repoOrganizationName", "repoName", "createdByUserId"::text AS "createdBy",
+                  "nextSyncAt" IS NOT NULL AS "syncs", "aiRunId" IS NULL AS "outside"
+           FROM "AIAgentTaskPullRequest" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&id)
+    .fetch_one(&h.pool)
+    .await?;
+    assert_eq!(text(&row, "title").as_deref(), Some("acme/web#77"));
+    assert_eq!(text(&row, "pullRequestState").as_deref(), Some("open"));
+    assert_eq!(text(&row, "productionCheck").as_deref(), Some("Telemetry"));
+    assert_eq!(text(&row, "repoOrganizationName").as_deref(), Some("acme"));
+    assert_eq!(text(&row, "repoName").as_deref(), Some("web"));
+    assert_eq!(text(&row, "createdBy").as_deref(), Some(OWNER));
+    assert!(row.try_get::<bool, _>("syncs")?);
+    assert!(row.try_get::<bool, _>("outside")?);
+    let watch = json_at(&row, "productionBaseline")["externalWatch"].clone();
+    assert!(watch["registeredAt"]
+        .as_str()
+        .is_some_and(|at| at.ends_with('Z')));
+    assert_eq!(
+        watch,
+        json!({
+            "registeredByExternalAgent": true,
+            "postVerdictComment": true,
+            "registeredAt": watch["registeredAt"],
+            "registeredBySource": "claude-code",
+            "registeredByUserId": OWNER,
+            "targetServiceId": SERVICE,
+            "mode": "DeployGuardrail",
+            "productionCheck": "Telemetry",
+        })
+    );
+
+    // Registered again, merged now: the same row, waiting for its deploy, what else its
+    // baseline held kept.
+    sqlx::query(
+        r#"UPDATE "AIAgentTaskPullRequest"
+           SET "productionBaseline" = "productionBaseline" || '{"verdictComment": {"commentId": 9}}'
+           WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&id)
+    .execute(&h.pool)
+    .await?;
     let (status, body) = h
         .post(
             path,
             &h.owner,
-            json!({ "pullRequestUrl": "https://github.com/acme/web/pull/7" }),
+            json!({
+                "codeRepositoryId": REPO_WEB,
+                "pullRequestNumber": "77",
+                "serviceId": SERVICE,
+                "title": "Retry the payment call",
+                "mergeCommitSha": MERGED_FIX_SHA,
+                "postVerdictComment": false,
+            }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let merged_at = body["mergedAt"].as_str().ok_or("mergedAt")?.to_string();
+    assert_eq!(
+        body,
+        json!({
+            "pullRequestId": id,
+            "codeRepositoryId": REPO_WEB,
+            "pullRequestNumber": 77,
+            "pullRequestUrl": "https://github.com/acme/web/pull/77",
+            "pullRequestState": "merged",
+            "status": "WaitingForDeploy",
+            "productionStatus": "AwaitingDeploy",
+            "productionCheck": "Telemetry",
+            "watchMode": "DeployGuardrail",
+            "postVerdictComment": false,
+            "alreadyRegistered": true,
+            "productionSummary": "Merged. Waiting for a recorded deploy of the service that contains the fix.",
+            "mergedAt": merged_at,
+            "mergeCommitSha": MERGED_FIX_SHA,
+        })
+    );
+    let row = sqlx::query(
+        r#"SELECT "title", "pullRequestState", "productionStatus", "mergeCommitSha",
+                  "productionBaseline", (SELECT COUNT(*) FROM "AIAgentTaskPullRequest"
+                  WHERE "pullRequestNumber" = 77) AS "rows"
+           FROM "AIAgentTaskPullRequest" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&id)
+    .fetch_one(&h.pool)
+    .await?;
+    assert_eq!(row.try_get::<i64, _>("rows")?, 1);
+    assert_eq!(
+        text(&row, "title").as_deref(),
+        Some("Retry the payment call")
+    );
+    assert_eq!(text(&row, "pullRequestState").as_deref(), Some("merged"));
+    assert_eq!(
+        text(&row, "productionStatus").as_deref(),
+        Some("AwaitingDeploy")
+    );
+    assert_eq!(
+        text(&row, "mergeCommitSha").as_deref(),
+        Some(MERGED_FIX_SHA)
+    );
+    let baseline = json_at(&row, "productionBaseline");
+    assert_eq!(baseline["verdictComment"], json!({ "commentId": 9 }));
+    assert_eq!(
+        baseline["externalWatch"]["postVerdictComment"],
+        json!(false)
+    );
+
+    // The host's word: closed, not there, merged.
+    let (status, body) = h
+        .post(
+            path,
+            &h.owner,
+            json!({ "pullRequestUrl": "https://github.com/acme/web/pull/13", "serviceId": SERVICE }),
         )
         .await?;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert_eq!(
         body["error"],
-        json!(EXTERNAL_PULL_REQUEST_WATCH_NOT_SERVED_MESSAGE)
+        json!("This pull request is closed without merging and cannot be watched in production.")
     );
-    let (status, body) = h.post(path, &h.owner, json!([1, 2])).await?;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert_eq!(body["error"], json!("Request body must be a JSON object."));
+    let (status, body) = h
+        .post(
+            path,
+            &h.owner,
+            json!({ "pullRequestUrl": "https://github.com/acme/web/pull/14", "serviceId": SERVICE }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(
+        body["error"],
+        json!("Pull request #14 was not found on the code host, or this repository's connection cannot access it.")
+    );
+    let (status, body) = h
+        .post(
+            path,
+            &h.owner,
+            json!({ "pullRequestUrl": "https://github.com/acme/web/pull/15", "incidentId": INCIDENT_ONE }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["pullRequestState"], json!("merged"));
+    assert_eq!(body["status"], json!("WaitingForDeploy"));
+    assert_eq!(body["productionCheck"], json!("Recurrence"));
+    assert_eq!(body["mergeCommitSha"], json!(MERGED_FIX_SHA));
+    assert_eq!(body["mergedAt"], json!("2026-12-06T10:00:00.000Z"));
+    let carried: Value = sqlx::query_scalar(
+        r#"SELECT "carriedIncidentIds" FROM "AIAgentTaskPullRequest" WHERE "pullRequestNumber" = 15"#,
+    )
+    .fetch_one(&h.pool)
+    .await?;
+    assert_eq!(carried, json!([INCIDENT_ONE]));
+
+    // What Node refused.
+    for (token, asked, status, refusal) in [
+        (
+            &h.viewer,
+            json!({ "pullRequestUrl": "https://github.com/acme/web/pull/78", "serviceId": SERVICE }),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            EXTERNAL_REPO_WRITE_REFUSED_MESSAGE.to_string(),
+        ),
+        (
+            &h.owner,
+            json!({ "pullRequestUrl": "https://github.com/acme/web/pull/78", "incidentId": RUNNER }),
+            StatusCode::NOT_FOUND,
+            "Incident not found in this project, or you do not have access to it.".to_string(),
+        ),
+        (
+            &h.owner,
+            json!({ "pullRequestUrl": "https://github.com/acme/web/pull/78" }),
+            StatusCode::BAD_REQUEST,
+            "Specify what to verify: exceptionId/exceptionFingerprint, serviceId (for deploy guardrails, performance, profile, log, metric, or telemetry), incidentId/alertId/monitorIds, or insightId.".to_string(),
+        ),
+        (
+            &h.owner,
+            json!({ "pullRequestUrl": "https://github.com/acme/web/pull/78", "monitorIds": [RUNNER] }),
+            StatusCode::NOT_FOUND,
+            "One or more monitors were not found in this project, or you do not have access to them.".to_string(),
+        ),
+        (
+            &h.owner,
+            json!({ "pullRequestUrl": "https://github.com/acme/mobile/pull/78", "serviceId": SERVICE }),
+            StatusCode::NOT_FOUND,
+            EXTERNAL_REPO_NOT_FOUND_MESSAGE.to_string(),
+        ),
+    ] {
+        let (answered, body) = h.post(path, token, asked.clone()).await?;
+        assert_eq!(answered, status, "{asked}: {body}");
+        assert_eq!(body["error"], json!(refusal), "{asked}");
+    }
+    let rows: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "AIAgentTaskPullRequest" WHERE "pullRequestNumber" IN (13, 14, 78)"#,
+    )
+    .fetch_one(&h.pool)
+    .await?;
+    assert_eq!(rows, 0);
     Ok(())
 }
 

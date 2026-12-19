@@ -244,13 +244,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Registering an outside pull request to be followed through its deploy to a production verdict is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/ai-agent-task-pull-request/watch-pull-request",
-        ],
-        issue: 14464,
-    },
-    NotPortedRoute {
         answer: "Responding to a security case with OneUptime AI is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-case/:caseId/ai-response/start",

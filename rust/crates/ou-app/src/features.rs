@@ -2309,7 +2309,13 @@ fn ai(
             context.env,
             context.datastores,
             context.database,
-        ));
+        ))
+        // An outside pull request registered to be followed is read on its host first, as
+        // Node's `LinkedPullRequestReader` reads it (#14464).
+        .with_linked_pull_requests(Arc::new(crate::database::linked_pull_request_reader(
+            context.env,
+            &context.database.service(),
+        )));
     let code_state = Arc::new(code_state);
     // A saving's pull request starts its task through Code's own state (#14929).
     let for_savings = Arc::clone(&code_state);
