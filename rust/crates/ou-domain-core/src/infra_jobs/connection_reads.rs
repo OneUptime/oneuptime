@@ -17,6 +17,10 @@ use crate::cloud_reads::aws_read::{
     read_aws, AwsReadAsk, CloudReadResult, CLOUD_READ_MAX_DURATION, CLOUD_READ_MAX_REQUESTS,
 };
 use crate::cloud_reads::azure_read::{is_read_type, load_known, read_subscriptions, AzureReadAsk};
+use crate::cloud_reads::collector_queues::{
+    find_collector_queues, split_messaging_metric_names, without_collector_queues, CollectorQueues,
+    COLLECTOR_QUEUES_UNKNOWN_WARNING, COLLECTOR_QUEUE_LOOKBACK_MS,
+};
 use crate::cloud_reads::gcp_read::{read_projects, GcpReadAsk};
 use crate::cloud_reads::lanes::{
     run_inventory, InventoryLaneOutcome, LaneAsk, CLOUD_READ_DEADLINE,
@@ -698,6 +702,41 @@ struct AwsRead {
     synced: SyncResult,
 }
 
+/// The queues and topics a collector delivered lately, of the Service Bus and Event Hubs
+/// metrics a read split per queue (`CloudConnectionPullRunner.findCollectorQueues`): none when it
+/// split none, and nothing is looked up. A lookup that fails leaves nothing out, and says so - a
+/// queue counted twice for one read, never one missing.
+async fn find_read_collector_queues(
+    clickhouse: Option<&ClickHouseClient>,
+    project_id: Uuid,
+    payloads: &[Value],
+    now: DateTime<Utc>,
+) -> (CollectorQueues, Option<String>) {
+    let names = split_messaging_metric_names(payloads);
+    if names.is_empty() {
+        return (CollectorQueues::default(), None);
+    }
+    let since = now - ChronoDuration::milliseconds(COLLECTOR_QUEUE_LOOKBACK_MS);
+    let found = match clickhouse {
+        Some(clickhouse) => find_collector_queues(clickhouse, project_id, &names, since, now)
+            .await
+            .map_err(|error| error.to_string()),
+        None => Err("this server has no telemetry store".to_string()),
+    };
+    match found {
+        Ok(queues) => (queues, None),
+        Err(error) => {
+            tracing::error!(
+                "Cloud connection read: the queues a collector reads could not be looked up: {error}"
+            );
+            (
+                CollectorQueues::default(),
+                Some(COLLECTOR_QUEUES_UNKNOWN_WARNING.to_string()),
+            )
+        }
+    }
+}
+
 /// The read itself: the connection's service, its resources, the account's metrics, the
 /// resources kept, and the metrics handed to the ingest. A refused credential, or metrics the
 /// ingest would not take, fail it - the read state is then kept as it was, so the next read
@@ -705,6 +744,7 @@ struct AwsRead {
 async fn run_aws_read(
     pool: &PgPool,
     clouds: &Clouds,
+    clickhouse: Option<&ClickHouseClient>,
     importer: &dyn ou_workers::TelemetryImporter,
     connection: CloudReadConnection<'_>,
     settings: &ConnectionSettings,
@@ -816,10 +856,24 @@ async fn run_aws_read(
         HashSet::new()
     };
     let mut points_left_to_streams: usize = 0;
+    // A queue or topic a collector delivered lately is the collector's (`CloudCollectorQueues`):
+    // the read leaves its series out of what it writes, per queue and per metric, and keeps them
+    // for the resources' readings below.
+    let collector =
+        find_read_collector_queues(clickhouse, connection.project_id, &read.payloads, now).await;
+    if let Some(warning) = &collector.1 {
+        read.warnings.push(warning.clone());
+    }
+    let mut points_left_to_collectors: usize = 0;
     for payload in &read.payloads {
         let (to_write, left_out) = without_streamed_metrics(payload, &streamed_keys);
         points_left_to_streams += left_out;
         let Some(to_write) = to_write else {
+            continue;
+        };
+        let own = without_collector_queues(&to_write, &collector.0);
+        points_left_to_collectors += own.left_out;
+        let Some(to_write) = own.payload else {
             continue;
         };
         importer
@@ -837,7 +891,9 @@ async fn run_aws_read(
         now,
     )
     .await;
-    read.points_written = read.points_written.saturating_sub(points_left_to_streams);
+    read.points_written = read
+        .points_written
+        .saturating_sub(points_left_to_streams + points_left_to_collectors);
     Ok(AwsRead { read, synced })
 }
 
@@ -881,7 +937,18 @@ async fn read_resources_connection(
         previous_secret.as_deref(),
     );
     let outcome = match &settings {
-        Ok(settings) => run_aws_read(pool, clouds, importer, connection, settings, now).await,
+        Ok(settings) => {
+            run_aws_read(
+                pool,
+                clouds,
+                reading.deps.clickhouse.as_ref(),
+                importer,
+                connection,
+                settings,
+                now,
+            )
+            .await
+        }
         Err(error) => Err(error.clone()),
     };
     let (AwsRead { read, synced }, settings) = match (outcome, settings) {
