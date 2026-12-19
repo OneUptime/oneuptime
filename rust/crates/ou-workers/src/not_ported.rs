@@ -121,22 +121,17 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "AIInsight:ScanForInsights",
         14466,
-        "Files new and rising exceptions, exceptions without a stack trace, trace latency regressions, error log spikes, regressions right after a deploy, metric and data drift, slow code in profiles, slow, failing and untraced operations in traces, error, missing and noisy logs, and high-cardinality metrics, histograms whose buckets do not fit and services missing metrics or request metrics; Node also ran 7 other detectors over feature flags, RUM, product funnels and LLM data, opened pull requests on its own for what the lanes and AI Insights filed, and ranked and correlated what it filed.",
+        "Files new and rising exceptions, exceptions without a stack trace, trace latency regressions, error log spikes, regressions right after a deploy, spikes of user frustration, Core Web Vitals regressions and product funnel drops in RUM apps, metric and data drift, slow code in profiles, slow, failing and untraced operations in traces, error, missing and noisy logs, and high-cardinality metrics, histograms whose buckets do not fit and services missing metrics or request metrics; Node also ran 4 other detectors over feature flags and LLM data, opened pull requests on its own for what the lanes and AI Insights filed, and ranked and correlated what it filed.",
     ),
     partial(
         "AutoRemediation:VerifyRemediations",
         14507,
         "Starts no follow-up round on a cluster or a resource after a fix of commands that did not help; opens no lasting pull request for a kubectl change a GitOps controller put back.",
     ),
-    not_run(
-        "Cloud:MoveOffRetiredCloudMetrics",
-        14927,
-        "Moved monitors, dashboards, SLOs and feeds off retired Azure and Pub/Sub metrics; the job here matched none of Node's metric names.",
-    ),
     partial(
         "CloudConnection:Read",
         14927,
-        "Signs in to AWS, Azure or Google Cloud, records the connection's status and reads what its accounts, and on AWS its resources, cost (Cost Explorer, Cost Management, the BigQuery billing export), and an AWS account's - or every account of an AWS Organization's - resources, key metrics and the metrics people added to them from CloudWatch, and an Azure connection's resources from Resource Manager and their key metrics and the metrics people added to them from Azure Monitor - in regional batches, asked again while Azure is busy, and leaving out for a day the metrics Azure said it does not serve - and a Google Cloud connection's projects' resources, key metrics and the metrics people added to them from Cloud Monitoring - split by a label for each resource's busiest values, learned by PromQL - and every resource of an Azure connection's subscriptions with its tags, properties, relationships and endpoints from Resource Graph, and of a Google Cloud connection's projects from Cloud Asset Inventory, and of an AWS account's from Cloud Control and its services' own lists, ties the project's apps to the resources they run as, and keeps on each resource the readings that say whether it is well; Node also read the retired metrics a monitor or a chart still reads, what changed in the accounts, the ways to spend less their cloud recommends and what their commitments cover.",
+        "Signs in to AWS, Azure or Google Cloud, records the connection's status and reads what its accounts, and on AWS its resources, cost (Cost Explorer, Cost Management, the BigQuery billing export), and an AWS account's - or every account of an AWS Organization's - resources, key metrics and the metrics people added to them from CloudWatch, and an Azure connection's resources from Resource Manager and their key metrics and the metrics people added to them from Azure Monitor - in regional batches, asked again while Azure is busy, and leaving out for a day the metrics Azure said it does not serve - and a Google Cloud connection's projects' resources, key metrics and the metrics people added to them from Cloud Monitoring - split by a label for each resource's busiest values, learned by PromQL - and every resource of an Azure connection's subscriptions with its tags, properties, relationships and endpoints from Resource Graph, and of a Google Cloud connection's projects from Cloud Asset Inventory, and of an AWS account's from Cloud Control and its services' own lists, ties the project's apps to the resources they run as, keeps on each resource the readings that say whether it is well, and keeps what changed in the accounts - CloudTrail and AWS Health, the Azure Activity Log, Google Cloud's audit log and Service Health - as change events, each written once and filed under the resource it names; Node also read the retired metrics a monitor or a chart still reads, marked the changes OneUptime AI or OneUptime's own AWS session made (#15657), kept the accounts' audit records as security events while the project's Cloud audit logs were on (#15658), and read the ways to spend less their cloud recommends and what their commitments cover.",
     ),
     not_run(
         "DataObservability:CheckBiRefreshes",
@@ -266,7 +261,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "InstanceHealth:RecordFindings",
         14998,
-        "Records what this release's checks of OneUptime Health find, keeps their answer for the Admin Dashboard to serve, and writes the upgrade reports; Node also checked the server setup checklist, and found more within the checks made here: ClickHouse's refused inserts, and PostgreSQL's full pool, which cannot be found here as sqlx counts no queries waiting for a connection.",
+        "Records what this release's checks of OneUptime Health find, keeps their answer for the Admin Dashboard to serve, and writes the upgrade reports; Node also checked the server setup checklist, and found more within the checks made here: PostgreSQL's full pool, which cannot be found here as sqlx counts no queries waiting for a connection.",
     ),
     partial(
         "OpenStack:RefreshUsage",

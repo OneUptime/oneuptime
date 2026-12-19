@@ -188,6 +188,8 @@ pub struct CodeToolRepository {
     pub hosted_at: CodeRepositoryType,
     /// The address it is cloned by.
     pub repository_url: Option<String>,
+    /// The branch its code is read on when none is named.
+    pub main_branch_name: Option<String>,
     /// The GitHub App installation a GitHub repository was connected through.
     pub github_app_installation_id: Option<String>,
 }
@@ -225,6 +227,7 @@ impl CodeToolRepository {
             repository_name: text_at(row, "repositoryName"),
             hosted_at: CodeRepositoryType::read(text_at(row, "repositoryHostedAt").as_deref()),
             repository_url: text_at(row, "repositoryUrl"),
+            main_branch_name: text_at(row, "mainBranchName"),
             github_app_installation_id: None,
         })
     }
@@ -253,10 +256,38 @@ pub async fn readable_code_repositories(
     project_id: Uuid,
     props: &InteractionProps,
 ) -> Result<Vec<CodeToolRepository>, DbError> {
+    Ok(code_tool_repositories(db, project_id, props, None)
+        .await?
+        .readable)
+}
+
+/// What the code tools may say of a project's repositories (`CodeToolRepositories`): the ones
+/// whose code OneUptime reads now, and beside them the plain Git repositories the same read
+/// found, so the tools can say why those are not read.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CodeToolRepositories {
+    /// Those whose code is read ([`readable_code_repositories`]).
+    pub readable: Vec<CodeToolRepository>,
+    /// The plain Git repositories: their branches are read, never their files.
+    pub plain_git: Vec<CodeToolRepository>,
+}
+
+/// `findCodeToolRepositories` (no allowance): the readable repositories `props` may read, and
+/// the plain Git ones - of the project, or the one `repository_id` names.
+pub async fn code_tool_repositories(
+    db: &PgService,
+    project_id: Uuid,
+    props: &InteractionProps,
+    repository_id: Option<Uuid>,
+) -> Result<CodeToolRepositories, DbError> {
+    let mut query = Map::from_iter([("projectId".to_string(), json!(project_id.to_string()))]);
+    if let Some(id) = repository_id {
+        query.insert("_id".to_string(), json!(id.to_string()));
+    }
     let found = db
         .find_by(
             table("CodeRepository")?,
-            Map::from_iter([("projectId".to_string(), json!(project_id.to_string()))]),
+            query,
             Some(&select_of(&READABLE_COLUMNS)),
             None,
             0,
@@ -279,6 +310,11 @@ pub async fn readable_code_repositories(
                 repository.repository_url.as_deref(),
             )
     };
+    let plain_git: Vec<CodeToolRepository> = repositories
+        .iter()
+        .filter(|repository| is_plain_git(repository))
+        .cloned()
+        .collect();
     let others: Vec<&CodeToolRepository> = repositories
         .iter()
         .filter(|repository| {
@@ -315,7 +351,10 @@ pub async fn readable_code_repositories(
         .cloned()
         .collect();
     if github.is_empty() {
-        return Ok(readable_others);
+        return Ok(CodeToolRepositories {
+            readable: readable_others,
+            plain_git,
+        });
     }
     // The one place that proves a row's installation is the project's: another tenant's
     // repositories are never read through an installation a row merely names.
@@ -336,7 +375,10 @@ pub async fn readable_code_repositories(
         })
         .collect();
     readable.extend(readable_others);
-    Ok(readable)
+    Ok(CodeToolRepositories {
+        readable,
+        plain_git,
+    })
 }
 
 /// `addInstallationIds`: the installation each repository was connected through, read as
@@ -788,6 +830,7 @@ mod tests {
             repository_name: Some("api".to_string()),
             hosted_at,
             repository_url: None,
+            main_branch_name: None,
             github_app_installation_id: None,
         };
         let github = repository(CodeRepositoryType::GitHub);

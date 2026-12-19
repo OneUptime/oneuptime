@@ -2,21 +2,23 @@
 //! `postgres-health` row of table 2; the Node release's
 //! `postgres-startup-params-stripped`, and the writes PostgreSQL refused for
 //! its disk, #12766): read through a real pool, and from what a process kept
-//! in a real Valkey.
+//! in a real Valkey. And PostgreSQL's health while every connection of the
+//! pool is in use (#12767), read through a connection of the check's own.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use ou_admin::health_findings::{InstallationHealthReport, PgInstallationHealthFindings};
 use ou_admin::postgres_health::{
-    ExpectedSession, PostgresHealthSettings, POSTGRES_HEALTH_CHECK,
-    POSTGRES_STARTUP_PARAMS_STRIPPED,
+    read_postgres_health_outside_pool, ExpectedSession, PostgresHealthSettings,
+    POSTGRES_HEALTH_CHECK, POSTGRES_STARTUP_PARAMS_STRIPPED,
 };
 use ou_admin::status_health::InstallationHealthLevel;
 use ou_cache::{CacheBackend, ValkeyCacheBackend};
 use ou_config::setup::InstallKind;
 use ou_config::{EnvSource, PostgresSessionSettings};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use sqlx::{Connection as _, PgConnection};
 use uuid::Uuid;
 
 use crate::support::TestResult;
@@ -178,6 +180,86 @@ async fn a_write_refused_for_the_full_disk_is_said_from_what_a_process_kept() ->
             .starts_with("PostgreSQL does not answer, and at "),
         "{}",
         postgres.sentence
+    );
+    Ok(())
+}
+
+/// While every connection of OneUptime's pool is in use and PostgreSQL
+/// answers, PostgreSQL's health is read through a connection of the check's
+/// own, as the Node release's doctor read it (#12767): the check is made, the
+/// transaction a session leaves open is named, and what that connection runs
+/// without, opened as the pool opens its own, is said.
+#[tokio::test]
+async fn while_the_pool_is_full_postgres_health_is_read_through_a_connection_of_its_own(
+) -> TestResult {
+    let Some((db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    // A session that leaves a transaction open.
+    let mut holder = PgConnection::connect(db.url()).await?;
+    sqlx::query("SET application_name = 'leaves-it-open'")
+        .execute(&mut holder)
+        .await?;
+    sqlx::query("BEGIN").execute(&mut holder).await?;
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut holder)
+        .await?;
+
+    // OneUptime's pool, every connection it may open in use. Its
+    // connections ask for none of OneUptime's settings, as behind a pooler
+    // that strips them.
+    let full = PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(Duration::from_secs(10))
+        .connect_lazy_with((*pool.connect_options()).clone());
+    let held = full.acquire().await?;
+    let settings = PostgresHealthSettings {
+        session: Some(expected()),
+        ..PostgresHealthSettings::default()
+    };
+
+    let snapshot = read_postgres_health_outside_pool(&full, &settings).await?;
+    assert!(snapshot.unread.is_empty(), "{:?}", snapshot.unread);
+    let open = snapshot
+        .vacuum_holders
+        .as_ref()
+        .and_then(|holders| holders.oldest_transaction.clone())
+        .ok_or("the open transaction")?;
+    assert_eq!(open.pid, pid);
+    assert_eq!(open.application.as_deref(), Some("leaves-it-open"));
+
+    let report = PgInstallationHealthFindings::new(full.clone())
+        .with_install_kind(InstallKind::DockerCompose)
+        .with_postgres_health(settings)
+        .evaluate_detailed()
+        .await;
+    drop(held);
+    sqlx::query("ROLLBACK").execute(&mut holder).await?;
+    full.close().await;
+    let postgres = report
+        .findings
+        .iter()
+        .find(|finding| finding.id == "postgres")
+        .ok_or_else(|| format!("the full pool: {:?}", ids(&report)))?;
+    assert!(
+        postgres
+            .sentence
+            .starts_with("OneUptime's pool is full while PostgreSQL answers"),
+        "{}",
+        postgres.sentence
+    );
+    assert!(
+        report
+            .checked
+            .iter()
+            .any(|check| check == POSTGRES_HEALTH_CHECK),
+        "{:?}",
+        report.unchecked
+    );
+    assert!(
+        ids(&report).contains(&POSTGRES_STARTUP_PARAMS_STRIPPED),
+        "{:?}",
+        ids(&report)
     );
     Ok(())
 }

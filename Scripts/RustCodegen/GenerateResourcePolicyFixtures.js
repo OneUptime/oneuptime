@@ -164,6 +164,9 @@ const TOOLS = [
   {
     name: "openstack",
     types: ["OpenStackCloud"],
+    more: () => {
+      return openStackCases();
+    },
     tests: [
       "OpenStackCommandPolicy.test.ts",
       "OpenStackCommandPolicyChanges.test.ts",
@@ -1258,6 +1261,212 @@ function xcpNgCases() {
 }
 
 // Words that have broken parsers before: each is tried after every program.
+/*
+ * The OpenStack policy's own tests build most of their IDs into templates,
+ * which stringLiterals cannot read: every read route is tried with its IDs and
+ * each of its options (a value it takes, one it refuses, none, and twice), with
+ * its paging and the global options; every change with each of its values
+ * right and wrong, out of order and with what may follow it; and the dry run
+ * of each.
+ */
+const OpenStackPolicy = require(
+  path.join(POLICY_DIR, "OpenStackCommandPolicy.ts"),
+);
+
+function openStackCases() {
+  const commands = [];
+  const argvs = [];
+  const ID = "358ee736-ba74-40ba-a354-7ead413c5df6";
+  const ID2 = "4d955c70-df91-45ae-be57-044f4bcaefec";
+  const UPPER = ID.toUpperCase();
+  const add = (words) => {
+    const command = commandOf(["openstack", ...words]);
+    if (command.length <= 2000) {
+      commands.push(command);
+    }
+  };
+  // Values each rule is tried with: the first it takes is "valid", and a few it refuses.
+  const SAMPLES = [
+    ID,
+    UPPER,
+    "9aee824cac87464292adffc328de1662",
+    "req-6e2493c0-6eb6-4345-9deb-90826d851f67",
+    "c48e3546b38a41b19856623b528568b9",
+    "default",
+    "42",
+    "compute-01",
+    "compute-01@lvmdriver-1#pool",
+    "web-1",
+    "RegionOne",
+    "2026-11-04T12:00:00Z",
+    "2026-11-04T12:00:00+02:00",
+    "m1.tiny",
+    "50",
+    "ACTIVE",
+    "error",
+    "in-use",
+    "active",
+    "DOWN",
+    "N/A",
+    "public",
+    "nova-compute",
+    "cinder-volume",
+  ];
+  const REFUSED = ["bad value", "web*", "0", "201", "ÄCTIVE", "x".repeat(300)];
+  const validFor = (rule) => {
+    return SAMPLES.find((sample) => {
+      return rule.accepts(sample);
+    });
+  };
+
+  for (const route of OpenStackPolicy.OPENSTACK_COMMAND_ROUTES) {
+    const words = route.command.split(" ");
+    const ids = route.positionals.map((positional) => {
+      return validFor(positional.rule) || "missing";
+    });
+    const base = [...words, ...ids];
+    add(base);
+    add([...base, "extra"]);
+    add([...base, "-f", "json"]);
+    add([...base, "-f", "yaml"]);
+    add([...base, "--format", "table", "-f", "json"]);
+    add([...base, "--os-region-name", "RegionTwo"]);
+    add([...base, "--os-region-name", "Region Two"]);
+    add([...base, "--os-cloud", "other"]);
+    add([...base, "--insecure"]);
+    add([...base, "--name=web-1"]);
+    add([...base, "--"]);
+    add([...base, "-c", "id"]);
+    add([...base, "--unknown-option", "x"]);
+    for (let index = 0; index < ids.length; index++) {
+      add([...words, ...ids.slice(0, index)]);
+      for (const refused of REFUSED) {
+        const wrong = ids.slice();
+        wrong[index] = refused;
+        add([...words, ...wrong]);
+      }
+    }
+    for (const name of Object.keys(route.options)) {
+      const option = route.options[name];
+      if (option.kind === "flag") {
+        add([...base, `--${name}`]);
+        add([...base, `--${name}`, `--${name}`]);
+        add([...base, `--${name}`, "--limit", "10"]);
+        continue;
+      }
+      const valid = validFor(option.rule) || "missing";
+      add([...base, `--${name}`, valid]);
+      add([...base, `--${name}`, valid, "--limit", "10"]);
+      add([...base, `--${name}`, valid, `--${name}`, valid]);
+      add([...base, `--${name}`]);
+      add([...base, `--${name}`, "--long"]);
+      for (const refused of REFUSED) {
+        add([...base, `--${name}`, refused]);
+      }
+    }
+    if (route.paging) {
+      for (const limit of ["1", "10", "200", "201", "0", "010", "ten"]) {
+        add([...base, "--limit", limit]);
+      }
+      if (route.paging.marker) {
+        const marker = validFor(route.paging.marker) || "missing";
+        add([...base, "--limit", "10", "--marker", marker]);
+        add([...base, "--marker", "bad value"]);
+      } else {
+        add([...base, "--marker", ID]);
+      }
+    } else {
+      add([...base, "--limit", "10"]);
+    }
+  }
+
+  const VALUES = {
+    "{server}": [ID],
+    "{servers}": [ID, ID2],
+    "{agent}": [ID],
+    "{host}": ["compute-01"],
+    "{reason}": ["disk failing on compute-01"],
+  };
+  const WRONG = {
+    "{server}": [UPPER, "web-1", "--soft"],
+    "{servers}": [UPPER, ID],
+    "{agent}": [UPPER],
+    "{host}": ["compute 01", "-x"],
+    "{reason}": ["-x", "rm -rf; reboot", "a".repeat(300)],
+  };
+  const spell = (route, values) => {
+    return route.spelling.split(" ").flatMap((piece) => {
+      return values[piece] || VALUES[piece] || [piece];
+    });
+  };
+
+  for (const route of OpenStackPolicy.OPENSTACK_CHANGE_ROUTES) {
+    const right = spell(route, {});
+    add(right);
+    add(["dry-run", ...right]);
+    add([...right, "extra"]);
+    add([...right, "--os-region-name", "RegionTwo"]);
+    add([...right, "--os-region-name", "bad region"]);
+    add([...right, "--down"]);
+    add(right.slice(0, -1));
+    add(right.slice().reverse());
+    if (route.takesDestination) {
+      add([...right, "--host", "compute-02"]);
+      add([...right, "--host", "compute-02", "--os-region-name", "RegionTwo"]);
+      add([...right, "--host"]);
+      add([...right, "--host", "bad host"]);
+      add(["dry-run", ...right, "--host", "compute-02.example.internal"]);
+    } else {
+      add([...right, "--host", "compute-02"]);
+    }
+    for (const piece of route.spelling.split(" ")) {
+      for (const wrong of WRONG[piece] || []) {
+        add(spell(route, { [piece]: [wrong] }));
+      }
+    }
+  }
+  const many = [];
+  for (let index = 0; index < 51; index++) {
+    many.push(`00000000-0000-4000-8000-${String(index).padStart(12, "0")}`);
+  }
+  add(["server", "evacuate", ...many]);
+  add(["server", "evacuate", ...many.slice(0, 50)]);
+  add(["server", "evacuate", ID, ID]);
+  add(["server", "evacuate", "--host", "compute-02"]);
+  add(["dry-run"]);
+  add(["dry-run", "server", "list"]);
+  add(["dry-run", "server", "delete", ID]);
+  add(["server", "delete", ID]);
+  add(["server", "set", "--state", "error", ID]);
+  add(["volume", "set", "--reset-status", ID]);
+  add(["compute", "service", "set", "--up", "compute-01", "nova-compute"]);
+  add(["user", "list"]);
+  add(["application", "credential", "list"]);
+  add(["security", "group", "rule", "list"]);
+  add(["server", "console", "log", "show", ID]);
+  add(["secret", "list"]);
+  add(["quota", "show"]);
+  add(["server", "resize", ID]);
+  add(["--os-region-name", "RegionTwo", "server", "list"]);
+  add(["--debug", "server", "list"]);
+  add([
+    "resource",
+    "provider",
+    "inventory",
+    "list",
+    ID,
+    "extra",
+    "words",
+    "here",
+  ]);
+  argvs.push(["openstack", "server list"]);
+  argvs.push(["openstack", "server", "list", "--limit", "5\n"]);
+  argvs.push(["openstack", "server", "show", `${ID}\u0000`]);
+  argvs.push(["openstack"]);
+  argvs.push(["nova", "list"]);
+  return { commands, argvs };
+}
+
 const ODD_WORDS = [
   "",
   "-",
