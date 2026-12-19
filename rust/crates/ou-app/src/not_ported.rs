@@ -139,7 +139,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         routes: &[
             "POST /api/data-observability/alerts/:id/explanation",
             "POST /api/data-observability/checks/suggest",
-            "POST /api/data-observability/watched-tables",
         ],
         issue: 14516,
     },
@@ -217,13 +216,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Loading evidence again for someone who may read only part of it is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/ai-investigation/evidence",
-        ],
-        issue: 14462,
-    },
-    NotPortedRoute {
         answer: "Opening a revert pull request for a deploy regression is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/ai-insight/deploy-regression-revert",
@@ -256,13 +248,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         answer: "Reading automatic response policies is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-automatic-response-policy/overview",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
-        answer: "Reading how far an erasure has got is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-user-erasure-request/progress",
         ],
         issue: 14511,
     },
@@ -323,14 +308,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/security-case/setup/test",
         ],
         issue: 14511,
-    },
-    NotPortedRoute {
-        // The Enterprise Edition's Open in OneUptime: nobody is signed in.
-        answer: "Signing in from Vercel is not served by this OneUptime server yet.",
-        routes: &[
-            "GET /identity/vercel/sso",
-        ],
-        issue: 15042,
     },
     NotPortedRoute {
         answer: "Triaging a security case with OneUptime AI is not served by this OneUptime server yet.",
@@ -398,7 +375,7 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         when: &[When::Create],
         gap: Gap::Partial,
         issue: 14524,
-        missing: "Matched a pull request that was merged already when it was linked to the deploy that shipped it, and said on the case's timeline that OneUptime follows it to its deploy and then checks the attack is turned away.",
+        missing: "Said on the case's timeline that OneUptime then checks the attack is turned away; a case's steps are not checked on this server yet.",
     },
 ];
 

@@ -28,8 +28,8 @@ use ou_auth::invitation_sso_sign_in::{
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_db_pg::server_products::{
-    parse_server_products_settings, parse_server_products_starting_value, product_off_message,
-    server_products_off, OffProduct, ProductKey, ServerProductOffReason,
+    parse_server_products_starting_value, product_off_message, server_products_off, OffProduct,
+    ProductKey, ServerProductOffReason,
 };
 use ou_db_pg::unique_constraints::{
     all_unique_when_required_specs, normalize_unique_name_key, unique_column_by_specs,
@@ -1109,25 +1109,7 @@ pub(crate) fn compute_server_products_off(
     state: &CoreDomainState,
     global: &crate::state::GlobalConfigState,
 ) -> BTreeMap<ProductKey, ServerProductOffReason> {
-    let settings =
-        parse_server_products_settings(global.server_products_raw.as_ref()).or_else(|| {
-            if global.server_products.is_empty() {
-                None
-            } else {
-                let off: Vec<ProductKey> = ProductKey::ALL
-                    .iter()
-                    .copied()
-                    .filter(|p| {
-                        p.is_switchable() && global.server_products.get(p.as_str()) == Some(&false)
-                    })
-                    .collect();
-                Some(ou_db_pg::server_products::ServerProductsSettings {
-                    off,
-                    changed_at: None,
-                    changed_by_user_id: None,
-                })
-            }
-        });
+    let settings = global.saved_server_products();
     let starting = parse_server_products_starting_value(&state.server_products_env);
     server_products_off(
         settings.as_ref(),

@@ -2073,9 +2073,10 @@ async fn a_vercel_webhook_needs_vercels_signature() -> TestResult {
     Ok(())
 }
 
-/// Who signs in from Vercel is what Vercel's ID token says (`VercelSignIn.ts`), and
-/// that check is not ported (#15042): nobody is signed in, and every sign-in is told
-/// it is not served yet, whatever the request says of itself.
+/// Who signs in from Vercel is what Vercel's ID token says (`VercelSignIn.ts`), and the
+/// in-memory module has no accounts to sign anybody in to: nobody is signed in, and every
+/// sign-in is told it is not served, whatever the request says of itself. The server's
+/// module signs people in (`tests/vercel_marketplace.rs`).
 #[tokio::test]
 async fn vercel_sso_signs_nobody_in_on_what_the_request_says() -> TestResult {
     let sso = "/vercel/sso?mode=sso&code=c1&state=s1";
