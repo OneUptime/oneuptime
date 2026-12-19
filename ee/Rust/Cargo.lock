@@ -2160,6 +2160,7 @@ dependencies = [
  "ou-model-hooks",
  "ou-resource-policy",
  "ou-runtime",
+ "ou-sandbox",
  "ou-schema-ir",
  "ou-security",
  "ou-security-connectors",
@@ -2455,6 +2456,7 @@ name = "ou-config"
 version = "18.8.0"
 dependencies = [
  "serde",
+ "serde_json",
  "thiserror",
 ]
 
@@ -2505,6 +2507,7 @@ dependencies = [
 name = "ou-databases"
 version = "18.8.0"
 dependencies = [
+ "regex-automata",
  "serde_json",
 ]
 
@@ -2521,6 +2524,7 @@ dependencies = [
  "ou-config",
  "ou-http-kit",
  "ou-runtime",
+ "ou-sandbox",
  "ou-schema-ir",
  "ou-testkit",
  "ou-wire",
@@ -2573,6 +2577,7 @@ dependencies = [
  "chrono",
  "fred",
  "ou-cache",
+ "ou-runtime",
  "tokio",
  "tracing",
 ]
@@ -2601,6 +2606,7 @@ dependencies = [
  "ou-billing",
  "ou-cache",
  "ou-code-host",
+ "ou-command-redaction",
  "ou-config",
  "ou-crypto",
  "ou-db-ch",
@@ -2613,6 +2619,7 @@ dependencies = [
  "ou-model-hooks",
  "ou-notifications",
  "ou-openstack",
+ "ou-resource-policy",
  "ou-schema-ir",
  "ou-security",
  "ou-telemetry",
@@ -3130,6 +3137,7 @@ dependencies = [
  "ou-http-kit",
  "ou-kubectl-policy",
  "ou-markdown",
+ "ou-resource-policy",
  "ou-runtime",
  "ou-sandbox",
  "ou-schema-ir",
@@ -3255,6 +3263,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tracing",
+ "unicode-normalization",
  "url",
  "uuid",
 ]
@@ -3395,6 +3404,7 @@ name = "ou-resource-policy"
 version = "18.8.0"
 dependencies = [
  "serde",
+ "serde_json",
 ]
 
 [[package]]

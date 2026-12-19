@@ -9,6 +9,7 @@ use ou_db_pg::DbError;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
+use super::cards::{ActionCard, LinePart};
 use super::monitor::SET_UP_MONITOR;
 use super::monitor_records::parse_website_address;
 use super::reads::{create_with_free_name, read_as_person, row_id, LIMIT_PER_PROJECT};
@@ -687,6 +688,30 @@ impl SetupAction for SetUpSlo {
                 "type": "SloView",
                 "params": { "sloId": slo_id.to_string() }
             })),
+            // Its card: its target and window (`WidgetBuilder.actionCard`).
+            card: Some(ActionCard {
+                title: SLO_CREATED,
+                heading: slo_name.clone(),
+                kind: SLO_KIND,
+                line: vec![LinePart::Sentence(Sentence::of(
+                    SLO_TARGET_OVER_DAYS,
+                    vec![
+                        ("target", percent(plan.target_percentage)),
+                        ("days", number(plan.window_days as f64)),
+                    ],
+                ))],
+                facts: None,
+                link: Some(json!({
+                    "type": "SloView",
+                    "params": { "sloId": slo_id.to_string() }
+                })),
+                test_page: None,
+            }),
         })
     }
 }
+
+/// An SLO's card: its title, its kind and its line (`AI_ACTION_CARD_LINES.sloCreated`).
+const SLO_CREATED: &str = "SLO created";
+const SLO_KIND: &str = "SLO";
+const SLO_TARGET_OVER_DAYS: &str = "Target {{target}} over {{days}} days";

@@ -47,6 +47,8 @@ pub struct McpCall {
     pub server_name_snapshot: String,
     /// The tool.
     pub tool_name: String,
+    /// What the tool was given; none when the plan holds no object.
+    pub arguments: Map<String, Value>,
     /// How it stands.
     pub status: McpCallStatus,
     /// When it was sent.
@@ -67,6 +69,11 @@ impl McpCall {
             server_name_snapshot: text(call, "serverNameSnapshot", MAX_SERVER_NAME_CHARS)
                 .unwrap_or_else(|| "MCP server".to_string()),
             tool_name: text(call, "toolName", MAX_TOOL_NAME_CHARS)?,
+            arguments: call
+                .get("arguments")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default(),
             status: call
                 .get("status")
                 .and_then(Value::as_str)

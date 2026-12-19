@@ -2391,3 +2391,1432 @@ async fn ai_insights_files_a_service_that_got_worse_right_after_a_deploy() -> Te
     assert_eq!(again.created + again.refreshed, 0, "{again:?}");
     Ok(())
 }
+
+/// One AI call as the ingest writes it: a span with the `gen_ai.*` columns denormalized.
+struct LlmCallSeed<'a> {
+    service_id: Uuid,
+    trace_id: String,
+    start: DateTime<Utc>,
+    kind: &'a str,
+    model: &'a str,
+    operation: &'a str,
+    agent: &'a str,
+    tool: &'a str,
+    conversation: &'a str,
+    issues: &'a [&'a str],
+    status_code: i32,
+    attributes: Value,
+    span_id: Option<String>,
+    parent_span_id: Option<String>,
+    duration_ms: i64,
+    input_tokens: i32,
+    output_tokens: i32,
+    total_tokens: i32,
+    cost: f64,
+}
+
+impl Default for LlmCallSeed<'_> {
+    fn default() -> Self {
+        Self {
+            service_id: Uuid::nil(),
+            trace_id: String::new(),
+            start: Utc::now(),
+            kind: "answer",
+            model: "gpt-4o",
+            operation: "chat",
+            agent: "",
+            tool: "",
+            conversation: "",
+            issues: &[],
+            status_code: 1,
+            attributes: json!({}),
+            span_id: None,
+            parent_span_id: None,
+            duration_ms: 800,
+            input_tokens: 0,
+            output_tokens: 0,
+            total_tokens: 0,
+            cost: 0.0,
+        }
+    }
+}
+
+fn llm_call_row(project_id: Uuid, seed: LlmCallSeed<'_>) -> Value {
+    let span_id = seed
+        .span_id
+        .clone()
+        .unwrap_or_else(|| format!("{:016x}", rand_span_id()));
+    let mut row = span_row(SpanSeed {
+        project_id,
+        service_id: seed.service_id,
+        trace_id: &seed.trace_id,
+        span_id,
+        parent_span_id: seed.parent_span_id.as_deref(),
+        name: if seed.tool.is_empty() {
+            seed.operation
+        } else {
+            seed.tool
+        },
+        kind: "SPAN_KIND_CLIENT",
+        start: seed.start,
+        duration_ms: seed.duration_ms,
+        status_code: seed.status_code,
+        status_message: "",
+        events: json!([]),
+        attributes: seed.attributes,
+    });
+    if let Some(row) = row.as_object_mut() {
+        for (key, value) in [
+            ("isLlmSpan", json!(true)),
+            ("llmSystem", json!("openai")),
+            ("llmOperation", json!(seed.operation)),
+            ("llmRequestModel", json!(seed.model)),
+            ("llmResponseModel", json!(seed.model)),
+            ("llmAgentName", json!(seed.agent)),
+            ("llmToolName", json!(seed.tool)),
+            ("llmConversationId", json!(seed.conversation)),
+            ("llmCallKind", json!(seed.kind)),
+            ("llmIssues", json!(seed.issues)),
+            ("llmInputTokens", json!(seed.input_tokens)),
+            ("llmOutputTokens", json!(seed.output_tokens)),
+            ("llmTotalTokens", json!(seed.total_tokens)),
+            ("llmCost", json!(seed.cost)),
+            ("llmUserEmail", json!("bob@example.com")),
+            ("llmUserMessagePreview", json!("my card number is on file")),
+        ] {
+            row.insert(key.to_string(), value);
+        }
+    }
+    row
+}
+
+fn rand_span_id() -> u64 {
+    let id = Uuid::new_v4();
+    let bytes = id.as_bytes();
+    u64::from_be_bytes([
+        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+    ])
+}
+
+async fn restrict_to_admins(
+    pool: &PgPool,
+    project_id: Uuid,
+    service_id: Uuid,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"INSERT INTO "LlmObservabilityConnection" (version, "projectId", name, provider, secrets,
+               "serviceId", "conversationReaders")
+           VALUES (1, $1, 'Claude', 'claude-enterprise', '{}', $2, 'admins')"#,
+    )
+    .bind(project_id)
+    .bind(service_id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// AI Insights' bad AI answers count each service's model's answers and bad answers in the last
+/// hour against the 24 hours before in ClickHouse, read why the bad ones ended, and file a
+/// service whose answers went bad - never a company AI tool's private one, and never a person or
+/// a prompt (#14466 finding 6).
+#[tokio::test]
+async fn ai_insights_files_an_ai_service_whose_answers_went_bad() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, clickhouse) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    let project_id = seed_project(&pool, true, false).await?;
+    let copilot = seed_service(&pool, project_id, "support-copilot").await?;
+    let assistant = seed_service(&pool, project_id, "assistant").await?;
+    restrict_to_admins(&pool, project_id, assistant).await?;
+    let now = Utc::now();
+    let mut spans = Vec::new();
+    let mut trace = 0_u32;
+    let mut next_trace = || {
+        trace += 1;
+        format!("{trace:032x}")
+    };
+    for service_id in [copilot, assistant] {
+        // The day before: 4 of 200 answers refused.
+        for index in 0..200_i64 {
+            spans.push(llm_call_row(
+                project_id,
+                LlmCallSeed {
+                    service_id,
+                    trace_id: next_trace(),
+                    start: now - Duration::hours(24) + Duration::minutes(index * 6),
+                    issues: if index % 50 == 0 { &["refused"] } else { &[] },
+                    ..LlmCallSeed::default()
+                },
+            ));
+        }
+        // The last hour: 12 of 40 bad - 10 cut off at the token limit, 2 refused by a filter.
+        for index in 0..40_i64 {
+            let (issues, reason): (&[&str], &str) = match index {
+                0..=9 => (&["cut_off"], "[\"length\"]"),
+                10 | 11 => (&["refused"], "content_filter"),
+                _ => (&[], "stop"),
+            };
+            spans.push(llm_call_row(
+                project_id,
+                LlmCallSeed {
+                    service_id,
+                    trace_id: next_trace(),
+                    start: now - Duration::minutes(50) + Duration::minutes(index),
+                    issues,
+                    attributes: json!({ "gen_ai.response.finish_reasons": reason }),
+                    ..LlmCallSeed::default()
+                },
+            ));
+        }
+        // Tool runs are no answers, whatever their status.
+        for index in 0..30_i64 {
+            spans.push(llm_call_row(
+                project_id,
+                LlmCallSeed {
+                    service_id,
+                    trace_id: next_trace(),
+                    start: now - Duration::minutes(40) + Duration::seconds(index * 10),
+                    kind: "tool",
+                    tool: "lookup_order",
+                    status_code: 2,
+                    ..LlmCallSeed::default()
+                },
+            ));
+        }
+    }
+    // The latest bad answer of support-copilot's: the trace the insight names.
+    let latest_bad = "5e1ec7ed5e1ec7ed5e1ec7ed5e1ec7ed";
+    spans.push(llm_call_row(
+        project_id,
+        LlmCallSeed {
+            service_id: copilot,
+            trace_id: latest_bad.to_string(),
+            start: now - Duration::minutes(5),
+            issues: &["cut_off"],
+            attributes: json!({ "gen_ai.response.finish_reasons": "[\"length\"]" }),
+            ..LlmCallSeed::default()
+        },
+    ));
+    clickhouse
+        .insert_json_each_row_bytes("SpanItemV3", ndjson(&spans).as_bytes())
+        .await?;
+
+    let scanner = InsightScanner::new(
+        pool.clone(),
+        Some(clickhouse.clone()),
+        products(&pool, ""),
+        None,
+    );
+    let summary = scanner.scan_all_projects(&never_out_of_time).await;
+    assert_eq!(summary.created, 1, "{summary:?}");
+
+    let rows = insights(&pool, project_id).await?;
+    let spike = rows.first().ok_or("no bad answers filed")?;
+    assert_eq!(
+        spike.try_get::<String, _>("insightType")?,
+        "LlmBadAnswerSpike"
+    );
+    assert_eq!(spike.try_get::<String, _>("status")?, "ActionRequired");
+    assert_eq!(
+        spike.try_get::<String, _>("title")?,
+        "AI bad answers spiked to 31.7% (Cut off) on gpt-4o chat in support-copilot"
+    );
+    assert_eq!(
+        spike.try_get::<String, _>("fingerprint")?,
+        format!("llm-bad-answer:{copilot}:gpt-4o:chat")
+    );
+    assert_eq!(spike.try_get::<String, _>("severity")?, "High");
+    assert_eq!(
+        spike.try_get::<Option<Uuid>, _>("telemetryServiceId")?,
+        Some(copilot)
+    );
+    assert_eq!(
+        spike
+            .try_get::<Option<String>, _>("serviceName")?
+            .as_deref(),
+        Some("support-copilot")
+    );
+    let evidence: Value = spike.try_get("evidence")?;
+    let bad = &evidence["llmBadAnswer"];
+    assert_eq!(bad["serviceId"], json!(copilot.to_string()));
+    assert_eq!(bad["model"], "gpt-4o");
+    assert_eq!(bad["operationName"], "chat");
+    assert_eq!(bad["provider"], "openai");
+    assert_eq!(bad["recentCallCount"], 41);
+    assert_eq!(bad["recentBadAnswerCount"], 13);
+    assert_eq!(bad["baselineCallCount"], 200);
+    assert_eq!(bad["baselineBadAnswerCount"], 4);
+    assert_eq!(bad["baselineBadAnswerRatePercent"], 2);
+    assert_eq!(bad["recentBadAnswerRatePercent"], 31.7073);
+    assert_eq!(bad["rateMultiplier"], 15.8537);
+    assert_eq!(
+        bad["issueBreakdown"],
+        json!({ "failed": 0, "refused": 2, "cutOff": 11, "empty": 0, "flagged": 0 })
+    );
+    assert_eq!(bad["topIssue"], "cut_off");
+    assert_eq!(
+        bad["topFinishReasons"],
+        json!([
+            { "reason": "length", "count": 11 },
+            { "reason": "content_filter", "count": 2 }
+        ])
+    );
+    assert_eq!(bad["sampleTraceId"], latest_bad);
+    let detail: String = spike.try_get("detailMarkdown")?;
+    assert!(
+        detail.starts_with("**AI bad-answer rate spike detected**\n\n- Service: support-copilot\n- Model: `gpt-4o`\n- Operation: `chat`\n- Provider: `openai`\n- Recent bad-answer rate (last 1h): 31.7% (13/41 calls)\n- Baseline bad-answer rate (prior 24h): 2.0% (4/200 calls)\n- Jump: 15.9x (+29.7pp)\n- Bad-answer breakdown: Refused: 2, Cut off: 11\n- Top finish reasons: `length` (11), `content_filter` (2)\n"),
+        "{detail}"
+    );
+    // Nothing of who asked, or what, is in it.
+    let everything = format!("{detail} {evidence}");
+    assert!(!everything.contains("bob@example.com"), "{everything}");
+    assert!(!everything.contains("card number"), "{everything}");
+    Ok(())
+}
+
+/// AI Insights' runaway agents read each conversation's tool calls of the last hour - the
+/// arguments hashed inside ClickHouse - and each agent's turns per conversation against the 24
+/// hours before, and file an agent that calls one tool the same way again and again, and one
+/// whose conversations take four times the turns they did (#14466 finding 6).
+#[tokio::test]
+async fn ai_insights_files_an_ai_agent_that_loops_and_one_that_runs_long() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, clickhouse) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    let project_id = seed_project(&pool, true, false).await?;
+    let billing = seed_service(&pool, project_id, "billing-copilot").await?;
+    let research = seed_service(&pool, project_id, "research-agent").await?;
+    let assistant = seed_service(&pool, project_id, "assistant").await?;
+    restrict_to_admins(&pool, project_id, assistant).await?;
+    let now = Utc::now();
+    let mut spans = Vec::new();
+    let mut trace = 0_u32;
+    let mut next_trace = || {
+        trace += 1;
+        format!("{trace:032x}")
+    };
+
+    // billing-copilot's agent looks the same invoice up six times in one conversation, and
+    // pages through tickets once each in another.
+    let arguments = "{\"invoiceId\":\"inv-42\",\"customer\":\"bob@example.com\"}";
+    for service_id in [billing, assistant] {
+        let loop_trace = next_trace();
+        for index in 0..6_i64 {
+            spans.push(llm_call_row(
+                project_id,
+                LlmCallSeed {
+                    service_id,
+                    trace_id: loop_trace.clone(),
+                    start: now - Duration::minutes(30) + Duration::seconds(index * 5),
+                    kind: "tool",
+                    agent: "billing-agent",
+                    tool: "query_invoice",
+                    conversation: "conv-of-bob@example.com",
+                    attributes: json!({ "gen_ai.tool.call.arguments": arguments }),
+                    ..LlmCallSeed::default()
+                },
+            ));
+        }
+        let paging_trace = next_trace();
+        for page in 0..6_i64 {
+            spans.push(llm_call_row(
+                project_id,
+                LlmCallSeed {
+                    service_id,
+                    trace_id: paging_trace.clone(),
+                    start: now - Duration::minutes(25) + Duration::seconds(page * 5),
+                    kind: "tool",
+                    agent: "billing-agent",
+                    tool: "list_tickets",
+                    conversation: "conv-paging",
+                    attributes: json!({ "gen_ai.tool.call.arguments": format!("{{\"page\":{page}}}") }),
+                    ..LlmCallSeed::default()
+                },
+            ));
+        }
+    }
+
+    // research-agent's planner: 3 answers a conversation the day before, 12 in the last hour.
+    for conversation in 0..12_i64 {
+        let trace_id = next_trace();
+        let started = now - Duration::hours(20) + Duration::hours(conversation);
+        for turn in 0..3_i64 {
+            spans.push(llm_call_row(
+                project_id,
+                LlmCallSeed {
+                    service_id: research,
+                    trace_id: trace_id.clone(),
+                    start: started + Duration::minutes(turn),
+                    agent: "planner",
+                    conversation: &format!("before-{conversation}"),
+                    model: "claude-sonnet-4-5",
+                    ..LlmCallSeed::default()
+                },
+            ));
+        }
+    }
+    let longest = "10a9e510a9e510a9e510a9e510a9e5aa";
+    for conversation in 0..6_i64 {
+        let trace_id = if conversation == 2 {
+            longest.to_string()
+        } else {
+            next_trace()
+        };
+        let started = now - Duration::minutes(55) + Duration::minutes(conversation * 5);
+        let turns = if conversation == 2 { 17 } else { 12 };
+        for turn in 0..turns {
+            spans.push(llm_call_row(
+                project_id,
+                LlmCallSeed {
+                    service_id: research,
+                    trace_id: trace_id.clone(),
+                    start: started + Duration::seconds(turn * 30),
+                    agent: "planner",
+                    conversation: &format!("now-{conversation}"),
+                    model: "claude-sonnet-4-5",
+                    ..LlmCallSeed::default()
+                },
+            ));
+        }
+    }
+    clickhouse
+        .insert_json_each_row_bytes("SpanItemV3", ndjson(&spans).as_bytes())
+        .await?;
+
+    let scanner = InsightScanner::new(
+        pool.clone(),
+        Some(clickhouse.clone()),
+        products(&pool, ""),
+        None,
+    );
+    let summary = scanner.scan_all_projects(&never_out_of_time).await;
+    assert_eq!(summary.created, 2, "{summary:?}");
+
+    let rows = insights(&pool, project_id).await?;
+    let of = |fingerprint: &str| {
+        rows.iter()
+            .find(|row| {
+                row.try_get::<String, _>("fingerprint").ok().as_deref() == Some(fingerprint)
+            })
+            .ok_or(format!("no {fingerprint} filed"))
+    };
+
+    let tool_loop = of(&format!(
+        "llm-tool-loop:{billing}:billing-agent:tool:query_invoice"
+    ))?;
+    assert_eq!(
+        tool_loop.try_get::<String, _>("insightType")?,
+        "LlmToolLoop"
+    );
+    assert_eq!(
+        tool_loop.try_get::<String, _>("title")?,
+        "AI tool loop: query_invoice repeated 6x in billing-copilot (agent billing-agent)"
+    );
+    assert_eq!(tool_loop.try_get::<String, _>("severity")?, "Medium");
+    assert_eq!(
+        tool_loop.try_get::<Option<Uuid>, _>("telemetryServiceId")?,
+        Some(billing)
+    );
+    let evidence: Value = tool_loop.try_get("evidence")?;
+    let looped = &evidence["llmToolLoop"];
+    assert_eq!(looped["detectionMode"], "repeated_tool_call");
+    assert_eq!(looped["agentName"], "billing-agent");
+    assert_eq!(looped["loopedToolName"], "query_invoice");
+    assert_eq!(looped["maxConsecutiveRepeats"], 6);
+    assert_eq!(looped["maxRepeatedCallsInConversation"], 6);
+    assert_eq!(looped["affectedConversationCount"], 1);
+    assert_eq!(looped["totalLoopToolCalls"], 6);
+    // The digest ClickHouse made of the tool and its arguments, and nothing of the arguments.
+    let digest = clickhouse
+        .query_statement_json_values(
+            &{
+                let mut statement = ou_db_ch::Statement::new();
+                statement.push_sql("SELECT lower(hex(cityHash64('query_invoice', ");
+                statement.push_text_param(arguments, ou_db_ch::ParamOptions::plain());
+                statement.push_sql("))) AS digest");
+                statement
+            },
+            &ou_db_ch::QuerySettings::default(),
+        )
+        .await?;
+    let digest = digest
+        .first()
+        .and_then(|row| row["digest"].as_str())
+        .ok_or("no digest")?
+        .to_string();
+    assert_eq!(
+        looped["loopedSignatureHash"],
+        json!(format!("sig:{digest}"))
+    );
+    let detail: String = tool_loop.try_get("detailMarkdown")?;
+    assert!(
+        detail.contains(&format!(
+            "- Looped tool: `query_invoice` (redacted signature `sig:{digest}`)\n- Max repeats in one conversation: 6 (6 consecutive)\n- Affected conversations (last 1h): 1 (6 loop tool calls)"
+        )),
+        "{detail}"
+    );
+    let everything = format!("{detail} {evidence}");
+    for private in ["bob@example.com", "inv-42", "conv-of-bob", "card number"] {
+        assert!(!everything.contains(private), "{private} in {everything}");
+    }
+
+    let turns = of(&format!("llm-tool-loop:{research}:planner:turns-spike"))?;
+    assert_eq!(
+        turns.try_get::<String, _>("title")?,
+        "AI agent turns spiked 4.3x to 12.8 avg turns/conversation in research-agent (agent planner)"
+    );
+    assert_eq!(turns.try_get::<String, _>("severity")?, "High");
+    let evidence: Value = turns.try_get("evidence")?;
+    let spike = &evidence["llmToolLoop"];
+    assert_eq!(spike["detectionMode"], "turns_spike");
+    assert_eq!(spike["recentConversationCount"], 6);
+    assert_eq!(spike["recentAvgTurnsPerConversation"], 12.83);
+    assert_eq!(spike["recentMaxTurnsPerConversation"], 17);
+    assert_eq!(spike["baselineConversationCount"], 12);
+    assert_eq!(spike["baselineAvgTurnsPerConversation"], 3);
+    assert_eq!(spike["turnsMultiplier"], 4.28);
+    assert_eq!(spike["model"], "claude-sonnet-4-5");
+    assert_eq!(spike["sampleTraceId"], longest);
+    assert!(spike.get("loopedToolName").is_none());
+    Ok(())
+}
+
+/// AI Insights' AI cost regressions add each service's model's calls up in ClickHouse - each
+/// model call once, an agent run that wraps calls not counted again - over the last hour
+/// against the 24 hours before, or the week before when the day had too few calls, and file
+/// what got dearer, naming the deploy of the last two hours (#14466 finding 6).
+#[tokio::test]
+async fn ai_insights_files_ai_calls_that_got_dearer_naming_the_deploy() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, clickhouse) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    let project_id = seed_project(&pool, true, false).await?;
+    let chat = seed_service(&pool, project_id, "chat-api").await?;
+    let summarizer = seed_service(&pool, project_id, "summarizer").await?;
+    let assistant = seed_service(&pool, project_id, "assistant").await?;
+    restrict_to_admins(&pool, project_id, assistant).await?;
+    let now = Utc::now();
+    let mut spans = Vec::new();
+    let mut trace = 0_u32;
+    let mut next_trace = || {
+        trace += 1;
+        format!("{trace:032x}")
+    };
+    let call = |service_id: Uuid,
+                trace_id: String,
+                start: DateTime<Utc>,
+                conversation: &str,
+                cost: f64,
+                tokens: i32| {
+        llm_call_row(
+            project_id,
+            LlmCallSeed {
+                service_id,
+                trace_id,
+                start,
+                conversation,
+                input_tokens: tokens * 3 / 4,
+                output_tokens: tokens / 4,
+                total_tokens: tokens,
+                cost,
+                ..LlmCallSeed::default()
+            },
+        )
+    };
+
+    for service_id in [chat, assistant] {
+        // The day before: a cent a call, two calls a conversation.
+        for index in 0..200_i64 {
+            spans.push(call(
+                service_id,
+                next_trace(),
+                now - Duration::hours(23) + Duration::minutes(index * 6),
+                &format!("day-{}", index / 2),
+                0.01,
+                500,
+            ));
+        }
+        // The last hour: four cents a call.
+        for index in 0..40_i64 {
+            spans.push(call(
+                service_id,
+                next_trace(),
+                now - Duration::minutes(50) + Duration::minutes(index),
+                &format!("hour-{}", index / 2),
+                0.04,
+                2000,
+            ));
+        }
+    }
+    // An agent run of chat-api's that reports the cost and tokens of the two calls it made:
+    // they are counted once, as the calls.
+    let run_trace = "a9e47a9e47a9e47a9e47a9e47a9e47a9";
+    spans.push(llm_call_row(
+        project_id,
+        LlmCallSeed {
+            service_id: chat,
+            trace_id: run_trace.to_string(),
+            span_id: Some("agentrun00000001".to_string()),
+            start: now - Duration::minutes(20),
+            kind: "agent",
+            conversation: "hour-run",
+            input_tokens: 3000,
+            output_tokens: 1000,
+            total_tokens: 4000,
+            cost: 0.08,
+            ..LlmCallSeed::default()
+        },
+    ));
+    for index in 0..2_i64 {
+        spans.push(llm_call_row(
+            project_id,
+            LlmCallSeed {
+                service_id: chat,
+                trace_id: run_trace.to_string(),
+                parent_span_id: Some("agentrun00000001".to_string()),
+                start: now - Duration::minutes(20) + Duration::milliseconds(100 + index * 200),
+                conversation: "hour-run",
+                input_tokens: 1500,
+                output_tokens: 500,
+                total_tokens: 2000,
+                cost: 0.04,
+                ..LlmCallSeed::default()
+            },
+        ));
+    }
+    // summarizer: 5 calls the day before - too few - and 300 the week before, at half a cent;
+    // 30 in the last hour at two cents.
+    for index in 0..5_i64 {
+        spans.push(call(
+            summarizer,
+            next_trace(),
+            now - Duration::hours(10) + Duration::minutes(index),
+            "",
+            0.005,
+            400,
+        ));
+    }
+    for index in 0..300_i64 {
+        spans.push(call(
+            summarizer,
+            next_trace(),
+            now - Duration::days(6) + Duration::minutes(index * 19),
+            "",
+            0.005,
+            400,
+        ));
+    }
+    for index in 0..30_i64 {
+        spans.push(call(
+            summarizer,
+            next_trace(),
+            now - Duration::minutes(45) + Duration::minutes(index),
+            "",
+            0.02,
+            400,
+        ));
+    }
+    clickhouse
+        .insert_json_each_row_bytes("SpanItemV3", ndjson(&spans).as_bytes())
+        .await?;
+
+    // chat-api was deployed 100 minutes ago - before the window the deploy regression reads -
+    // and OneUptime's own fix since names no deploy.
+    let deployed = now - Duration::minutes(100);
+    let deploy_id = Uuid::new_v4().to_string();
+    let mut changes = Vec::new();
+    for (id, at, source, version) in [
+        (deploy_id.as_str(), deployed, "github", "v3.1.0"),
+        (
+            "own-fix",
+            now - Duration::minutes(10),
+            "oneuptime-ai",
+            "v3.1.1",
+        ),
+    ] {
+        changes.push(json!({
+            "_id": id,
+            "projectId": project_id.to_string(),
+            "primaryEntityId": chat.to_string(),
+            "primaryEntityType": "Service",
+            "time": ch_time(at),
+            "eventType": "deployment",
+            "title": format!("Deploy chat-api {version}"),
+            "attributes": {
+                "service.version": version,
+                "vcs.ref.head.revision": "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b",
+                "oneuptime.change.source": source,
+            },
+            "retentionDate": "2099-01-01 00:00:00",
+            "createdAt": at.format("%Y-%m-%d %H:%M:%S").to_string(),
+        }));
+    }
+    clickhouse
+        .insert_json_each_row_bytes("ChangeEventV1", ndjson(&changes).as_bytes())
+        .await?;
+
+    let scanner = InsightScanner::new(
+        pool.clone(),
+        Some(clickhouse.clone()),
+        products(&pool, ""),
+        None,
+    );
+    let summary = scanner.scan_all_projects(&never_out_of_time).await;
+    let rows = insights(&pool, project_id).await?;
+    let filed: Vec<String> = rows
+        .iter()
+        .filter_map(|row| row.try_get::<String, _>("fingerprint").ok())
+        .collect();
+    assert_eq!(summary.created, 2, "{summary:?} {filed:?}");
+    let of = |fingerprint: &str| {
+        rows.iter()
+            .find(|row| {
+                row.try_get::<String, _>("fingerprint").ok().as_deref() == Some(fingerprint)
+            })
+            .ok_or(format!("no {fingerprint} filed: {filed:?}"))
+    };
+
+    let dearer = of(&format!("llm-cost-regression:{chat}:gpt-4o:chat"))?;
+    assert_eq!(
+        dearer.try_get::<String, _>("insightType")?,
+        "LlmCostRegression"
+    );
+    assert_eq!(
+        dearer.try_get::<String, _>("title")?,
+        "AI cost per call jumped 4.0x on gpt-4o chat in chat-api after deploy v3.1.0"
+    );
+    assert_eq!(dearer.try_get::<String, _>("severity")?, "High");
+    assert_eq!(
+        dearer.try_get::<Option<Uuid>, _>("telemetryServiceId")?,
+        Some(chat)
+    );
+    let evidence: Value = dearer.try_get("evidence")?;
+    let cost = &evidence["llmCostRegression"];
+    assert_eq!(cost["regressionDriver"], "cost_per_call");
+    assert_eq!(cost["baselineKind"], "post_deploy");
+    // The run's own cost and tokens are its calls': 42 calls, not 43.
+    assert_eq!(cost["recentCallCount"], 42);
+    assert_eq!(cost["recentConversationCount"], 21);
+    assert_eq!(cost["baselineCallCount"], 200);
+    assert_eq!(cost["baselineConversationCount"], 100);
+    assert_eq!(cost["recentTotalCostUsd"], 1.68);
+    assert_eq!(cost["recentAvgCostPerCallUsd"], 0.04);
+    assert_eq!(cost["baselineAvgCostPerCallUsd"], 0.01);
+    assert_eq!(cost["costPerCallMultiplier"], 4);
+    assert_eq!(cost["recentAvgTokensPerCall"], 2000);
+    assert_eq!(cost["baselineAvgTokensPerCall"], 500);
+    assert_eq!(cost["estimatedDailyCostIncreaseUsd"], 30.24);
+    assert_eq!(cost["costIncreasePercent"], 300);
+    assert_eq!(cost["deployChangeId"], json!(deploy_id));
+    assert_eq!(cost["deployVersion"], "v3.1.0");
+    assert_eq!(cost["deployCommitSha"], "1a2b3c4");
+    let detail: String = dearer.try_get("detailMarkdown")?;
+    assert!(
+        detail.starts_with("**AI cost / token regression detected**\n\n- Service: chat-api\n- Model: `gpt-4o`\n- Operation: `chat`\n- Provider: `openai`\n- Regression driver: cost per call (4.0x vs prior 24h baseline)\n- Avg cost per call: $0.0400 vs $0.0100 (4.0x) across 42 recent calls (200 baseline)\n- Avg tokens per call: 2000 (1500 in / 500 out) vs 500 baseline (4.0x)\n- Avg cost per conversation: $0.0800 vs $0.0200 (4.0x) across 21 recent conversations\n- Avg tokens per conversation: 4000 vs 1000 (4.0x)\n- Recent total spend (last 1h): $1.68 (est. +$30.24/day above baseline)\n- Recent deploy: `v3.1.0` (commit `1a2b3c4`) at "),
+        "{detail}"
+    );
+
+    let weekly = of(&format!("llm-cost-regression:{summarizer}:gpt-4o:chat"))?;
+    assert_eq!(
+        weekly.try_get::<String, _>("title")?,
+        "AI cost per call jumped 4.0x on gpt-4o chat in summarizer"
+    );
+    let evidence: Value = weekly.try_get("evidence")?;
+    let cost = &evidence["llmCostRegression"];
+    assert_eq!(cost["baselineKind"], "prior_7d");
+    assert_eq!(cost["baselineCallCount"], 305);
+    assert_eq!(cost["recentCallCount"], 30);
+    assert_eq!(cost["baselineAvgCostPerCallUsd"], 0.005);
+    assert!(cost.get("deployChangeId").is_none());
+    let detail: String = weekly.try_get("detailMarkdown")?;
+    assert!(
+        detail.contains("- Regression driver: cost per call (4.0x vs prior 7d baseline)"),
+        "{detail}"
+    );
+    let everything = format!("{evidence} {detail}");
+    for private in ["bob@example.com", "card number"] {
+        assert!(!everything.contains(private), "{private} in {everything}");
+    }
+    Ok(())
+}
+
+/// A RUM application of the project.
+async fn seed_rum_application(
+    pool: &PgPool,
+    project_id: Uuid,
+    name: &str,
+    is_archived: bool,
+) -> Result<Uuid, sqlx::Error> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "RumApplication" ("_id", "version", "projectId", "name", "slug",
+               "appIdentifier", "isArchived")
+           VALUES ($1, 1, $2, $3, $4, $5, $6)"#,
+    )
+    .bind(id)
+    .bind(project_id)
+    .bind(name)
+    .bind(format!("{}-{id}", name.to_lowercase().replace(' ', "-")))
+    .bind(name.to_lowercase().replace(' ', "-"))
+    .bind(is_archived)
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+/// One write of the header of a session of a project's RUM application, as the session replay
+/// ingest writes it.
+fn rum_session_row(
+    (project_id, application_id): (Uuid, Uuid),
+    session_id: &str,
+    start: DateTime<Utc>,
+    version: u64,
+    rage_clicks: i32,
+    routes: &[String],
+    app_version: &str,
+) -> Value {
+    json!({
+        "_id": Uuid::new_v4().to_string(),
+        "projectId": project_id.to_string(),
+        "rumApplicationId": application_id.to_string(),
+        "primaryEntityId": application_id.to_string(),
+        "primaryEntityType": "RealUserMonitor",
+        "sessionId": session_id,
+        "startTime": ch_time(start),
+        "version": version,
+        "isFinalized": version > 1,
+        "rageClickCount": rage_clicks,
+        "entryUrl": routes.first().cloned().unwrap_or_default(),
+        "routes": routes,
+        "appVersion": app_version,
+        "retentionDate": "2099-01-01 00:00:00",
+        "createdAt": start.format("%Y-%m-%d %H:%M:%S").to_string(),
+    })
+}
+
+/// AI Insights reads a project's RUM applications in Postgres, and their sessions, web vital
+/// metrics and changes in ClickHouse, and files a page whose users rage-click far more than the
+/// day before and a page whose Largest Contentful Paint crossed into Poor, each with the deploy
+/// it came with (#14466 finding 6): an archived app is not read, a vital an SDK reports twice is
+/// one insight, a steady vital is none, and the next scan refreshes both.
+#[tokio::test]
+async fn ai_insights_files_rum_frustration_spikes_and_web_vitals_regressions() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, clickhouse) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    let project_id = seed_project(&pool, true, false).await?;
+    let storefront = seed_rum_application(&pool, project_id, "Storefront", false).await?;
+    let archived = seed_rum_application(&pool, project_id, "Old shop", true).await?;
+    let now = Utc::now();
+    let page = |path: &str| format!("https://shop.example.com{path}");
+
+    let mut sessions = Vec::new();
+    for application_id in [storefront, archived] {
+        // The day before: 64 sessions through the checkout, 4 rage clicks among them.
+        for index in 0..64_i64 {
+            let session = format!("{application_id}-before-{index}");
+            sessions.push(rum_session_row(
+                (project_id, application_id),
+                &session,
+                now - Duration::hours(2) - Duration::minutes(index * 20),
+                2,
+                i32::from(index % 16 == 0),
+                &[page("/checkout"), page(&format!("/orders/{index}"))],
+                "2.4.0",
+            ));
+        }
+        // The last hour: 32 sessions, half of them rage-clicking twice - each session written
+        // first without its clicks, then finalized with them.
+        for index in 0..32_i64 {
+            let session = format!("{application_id}-after-{index}");
+            let start = now - Duration::minutes(55) + Duration::minutes(index);
+            let rage_clicks = if index % 2 == 0 { 2 } else { 0 };
+            for (version, clicks) in [(1, 0), (2, rage_clicks)] {
+                sessions.push(rum_session_row(
+                    (project_id, application_id),
+                    &session,
+                    start,
+                    version,
+                    clicks,
+                    &[page("/checkout?step=pay")],
+                    "2.4.1",
+                ));
+            }
+        }
+    }
+    clickhouse
+        .insert_json_each_row_bytes("RumSessionV1", ndjson(&sessions).as_bytes())
+        .await?;
+
+    // The checkout's LCP: 2.4 s the day before, 4.5 s in the last hour, reported under two names;
+    // its INP did not change.
+    let mut points = Vec::new();
+    for name in [
+        "web_vital.lcp",
+        "browser.largest_contentful_paint",
+        "web_vital.inp",
+    ] {
+        for (count, recent) in [(64_i64, false), (32, true)] {
+            for index in 0..count {
+                let (at, value, version) = if recent {
+                    (
+                        now - Duration::minutes(50) + Duration::minutes(index),
+                        if name == "web_vital.inp" {
+                            150.0
+                        } else {
+                            4500.0
+                        },
+                        "2.4.1",
+                    )
+                } else {
+                    (
+                        now - Duration::hours(2) - Duration::minutes(index * 20),
+                        if name == "web_vital.inp" {
+                            150.0
+                        } else {
+                            2400.0
+                        },
+                        "2.4.0",
+                    )
+                };
+                let mut point = metric_row(
+                    project_id,
+                    &storefront.to_string(),
+                    name,
+                    at,
+                    json!({ "app.route": "/checkout", "app.version": version }),
+                    json!({ "value": value }),
+                );
+                point["primaryEntityType"] = json!("RealUserMonitor");
+                points.push(point);
+            }
+        }
+    }
+    clickhouse
+        .insert_json_each_row_bytes("MetricItemV3", ndjson(&points).as_bytes())
+        .await?;
+
+    // The deploy of the app 40 minutes ago.
+    let deployed = now - Duration::minutes(40);
+    let change_id = Uuid::new_v4().to_string();
+    let change = json!({
+        "_id": change_id,
+        "projectId": project_id.to_string(),
+        "primaryEntityId": storefront.to_string(),
+        "primaryEntityType": "RealUserMonitor",
+        "time": ch_time(deployed),
+        "eventType": "deployment",
+        "title": "Deploy storefront 2.4.1",
+        "attributes": {
+            "service.version": "2.4.1",
+            "oneuptime.change.previous_version": "2.4.0",
+            "git.sha": "0123456789abcdef0123",
+        },
+        "retentionDate": "2099-01-01 00:00:00",
+        "createdAt": deployed.format("%Y-%m-%d %H:%M:%S").to_string(),
+    });
+    clickhouse
+        .insert_json_each_row_bytes("ChangeEventV1", ndjson(&[change]).as_bytes())
+        .await?;
+
+    let scanner = InsightScanner::new(
+        pool.clone(),
+        Some(clickhouse.clone()),
+        products(&pool, ""),
+        None,
+    );
+    let summary = scanner.scan_all_projects(&never_out_of_time).await;
+    assert_eq!(summary.created, 2, "{summary:?}");
+
+    let rows = insights(&pool, project_id).await?;
+    let of_type = |insight_type: &str| {
+        rows.iter().find(|row| {
+            row.try_get::<String, _>("insightType").ok().as_deref() == Some(insight_type)
+        })
+    };
+    let release = json!({
+        "changeId": change_id,
+        "changeTime": deployed.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        "changeTitle": "Deploy storefront 2.4.1",
+        "changeType": "deployment",
+        "commitSha": "0123456",
+        "appVersion": "2.4.1",
+        "previousAppVersion": "2.4.0",
+    });
+
+    let spike = of_type("RumFrustrationSpike").ok_or("no frustration spike filed")?;
+    assert_eq!(
+        spike.try_get::<String, _>("title")?,
+        "RUM frustration spike: rage clicks 16.0x on /checkout in Storefront"
+    );
+    assert_eq!(
+        spike.try_get::<String, _>("fingerprint")?,
+        format!("rum-frustration:{storefront}:/checkout")
+    );
+    assert_eq!(spike.try_get::<String, _>("severity")?, "High");
+    assert_eq!(spike.try_get::<String, _>("status")?, "ActionRequired");
+    assert_eq!(
+        spike
+            .try_get::<Option<String>, _>("serviceName")?
+            .as_deref(),
+        Some("Storefront")
+    );
+    let evidence: Value = spike.try_get("evidence")?;
+    let frustration = &evidence["rumFrustration"];
+    assert_eq!(frustration["rumApplicationId"], storefront.to_string());
+    assert_eq!(frustration["dominantSignal"], "rageClick");
+    assert_eq!(frustration["recentSessionCount"], 32);
+    assert_eq!(frustration["recentFrustratedSessionCount"], 16);
+    assert_eq!(frustration["recentSignals"]["rageClicks"], 32);
+    assert_eq!(frustration["baselineSessionCount"], 64);
+    assert_eq!(frustration["baselineSignals"]["rageClicks"], 4);
+    assert_eq!(frustration["spikeMultiplier"], 16);
+    assert_eq!(frustration["recentFrustrationRatePerSession"], 1);
+    assert_eq!(frustration["baselineFrustrationRatePerSession"], 0.0625);
+    assert_eq!(
+        frustration["sampleSessionIds"].as_array().map(Vec::len),
+        Some(5)
+    );
+    assert_eq!(frustration["releaseCorrelation"], release);
+    let detail: String = spike.try_get("detailMarkdown")?;
+    assert!(
+        detail.starts_with("**User frustration spike on `/checkout` in `Storefront`**\n\n- Dominant signal: **rage clicks** jumped **16.0x** vs prior 24h baseline\n- Recent (60m): 32 rage clicks across 32 sessions (1.00/session; 16 frustrated sessions, 50.0%)"),
+        "{detail}"
+    );
+    assert!(
+        detail.contains("- Correlated release: deployment `Deploy storefront 2.4.1`, version `2.4.0` -> `2.4.1`, commit `0123456`, at "),
+        "{detail}"
+    );
+
+    let regression = of_type("RumWebVitalsRegression").ok_or("no web vitals regression filed")?;
+    assert_eq!(
+        regression.try_get::<String, _>("title")?,
+        "Web Vitals regression: LCP p75 2400\u{a0}ms -> 4500\u{a0}ms (Poor) on /checkout in Storefront"
+    );
+    assert_eq!(
+        regression.try_get::<String, _>("fingerprint")?,
+        format!("rum-web-vitals:{storefront}:lcp:/checkout")
+    );
+    assert_eq!(regression.try_get::<String, _>("severity")?, "High");
+    let evidence: Value = regression.try_get("evidence")?;
+    let vitals = &evidence["rumWebVitals"];
+    assert_eq!(vitals["metricName"], "web_vital.lcp");
+    assert_eq!(vitals["route"], "/checkout");
+    assert_eq!(vitals["routeAttribute"], "app.route");
+    assert_eq!(vitals["recentP75"], 4500);
+    assert_eq!(vitals["baselineP75"], 2400);
+    assert_eq!(vitals["recentSampleCount"], 32);
+    assert_eq!(vitals["baselineSampleCount"], 64);
+    assert_eq!(vitals["recentRating"], "Poor");
+    assert_eq!(vitals["baselineRating"], "Good");
+    assert_eq!(vitals["releaseCorrelation"], release);
+    let metric_name: Option<String> =
+        sqlx::query_scalar(r#"SELECT "metricName" FROM "AIInsight" WHERE "_id" = $1"#)
+            .bind(regression.try_get::<Uuid, _>("_id")?)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(metric_name.as_deref(), Some("web_vital.lcp"));
+
+    // Nothing of the archived app, nor of a vital that did not change.
+    assert_eq!(
+        rows.len(),
+        2,
+        "{:?}",
+        rows.iter()
+            .map(|row| row.try_get::<String, _>("title"))
+            .collect::<Vec<_>>()
+    );
+
+    // Still found on the next scan: refreshed, not filed again.
+    let again = scanner.scan_all_projects(&never_out_of_time).await;
+    assert_eq!((again.created, again.refreshed), (0, 2), "{again:?}");
+    Ok(())
+}
+
+/// A saved funnel of a RUM application.
+async fn seed_saved_funnel(
+    pool: &PgPool,
+    project_id: Uuid,
+    application_id: Uuid,
+    name: &str,
+    definition: Value,
+) -> Result<Uuid, sqlx::Error> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "RumProductAnalyticsSavedView" ("_id", "version", "projectId",
+               "rumApplicationId", "name", "viewType", "definition")
+           VALUES ($1, 1, $2, $3, $4, 'funnel', $5)"#,
+    )
+    .bind(id)
+    .bind(project_id)
+    .bind(application_id)
+    .bind(name)
+    .bind(definition)
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+/// One product analytics event, as the recorder's ingest writes it.
+fn product_event_row(
+    project_id: Uuid,
+    application_id: Uuid,
+    session_id: &str,
+    visitor_id: &str,
+    kind: &str,
+    name: &str,
+    at: DateTime<Utc>,
+) -> Value {
+    json!({
+        "projectId": project_id.to_string(),
+        "rumApplicationId": application_id.to_string(),
+        "kind": kind,
+        "name": name,
+        "time": ch_time(at),
+        "sessionId": session_id,
+        "visitorId": visitor_id,
+        "identifiedUserKey": "",
+        "page": if kind == "page" { name } else { "" },
+    })
+}
+
+/// AI Insights reads a project's RUM applications and saved funnels in Postgres, and their
+/// product analytics events, sessions and changes in ClickHouse, and files a saved funnel whose
+/// checkout step's conversion fell, with the client errors it came with, and, for an app with no
+/// saved funnel, the flow most of its people took that fell (#14466 finding 6): one insight per
+/// app, funnel and step, refreshed on the next scan.
+#[tokio::test]
+async fn ai_insights_files_product_funnel_drops_of_saved_funnels_and_flows() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, clickhouse) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    let project_id = seed_project(&pool, true, false).await?;
+    let storefront = seed_rum_application(&pool, project_id, "Storefront", false).await?;
+    let docs = seed_rum_application(&pool, project_id, "Docs", false).await?;
+    let funnel = seed_saved_funnel(
+        &pool,
+        project_id,
+        storefront,
+        "Checkout",
+        json!({
+            "steps": [
+                { "kind": "page", "name": "/cart" },
+                { "kind": "custom", "name": "checkout_started" },
+            ],
+            "windowMs": 3_600_000,
+        }),
+    )
+    .await?;
+    let now = Utc::now();
+
+    let mut events = Vec::new();
+    let mut sessions = Vec::new();
+    // The day before: 40 people put something in the cart, 30 of them started the checkout five
+    // minutes later; in the last hours, 40 did and 10 started it.
+    for (window, offset, converted) in [
+        ("before", Duration::hours(20), 30),
+        ("after", Duration::hours(6), 10),
+    ] {
+        for index in 0..40_i64 {
+            let session = format!("cart-{window}-{index}");
+            let visitor = format!("visitor-{window}-{index}");
+            let at = now - offset + Duration::minutes(index * 5);
+            events.push(product_event_row(
+                project_id, storefront, &session, &visitor, "page", "/cart", at,
+            ));
+            if index < converted {
+                events.push(product_event_row(
+                    project_id,
+                    storefront,
+                    &session,
+                    &visitor,
+                    "custom",
+                    "checkout_started",
+                    at + Duration::minutes(5),
+                ));
+            }
+            // Half of the last hours' sessions met an error, none the day before.
+            let mut row = rum_session_row(
+                (project_id, storefront),
+                &session,
+                at,
+                2,
+                0,
+                &["https://shop.example.com/cart".to_string()],
+                "2.4.1",
+            );
+            row["errorCount"] = json!(if window == "after" && index % 2 == 0 {
+                1
+            } else {
+                0
+            });
+            row["visitorId"] = json!(visitor);
+            sessions.push(row);
+        }
+    }
+    // Docs has no saved funnel: 30 of 40 readers went from the docs to the install guide, then
+    // 8 of 40.
+    for (window, offset, converted) in [
+        ("before", Duration::hours(20), 30),
+        ("after", Duration::hours(5), 8),
+    ] {
+        for index in 0..40_i64 {
+            let session = format!("docs-{window}-{index}");
+            let visitor = format!("reader-{window}-{index}");
+            let at = now - offset + Duration::minutes(index * 5);
+            events.push(product_event_row(
+                project_id, docs, &session, &visitor, "page", "/docs", at,
+            ));
+            if index < converted {
+                events.push(product_event_row(
+                    project_id,
+                    docs,
+                    &session,
+                    &visitor,
+                    "page",
+                    "/docs/install",
+                    at + Duration::minutes(1),
+                ));
+            }
+        }
+    }
+    clickhouse
+        .insert_json_each_row_bytes("RumProductAnalyticsEventV1", ndjson(&events).as_bytes())
+        .await?;
+    clickhouse
+        .insert_json_each_row_bytes("RumSessionV1", ndjson(&sessions).as_bytes())
+        .await?;
+
+    let scanner = InsightScanner::new(
+        pool.clone(),
+        Some(clickhouse.clone()),
+        products(&pool, ""),
+        None,
+    );
+    let summary = scanner.scan_all_projects(&never_out_of_time).await;
+    assert_eq!(summary.created, 2, "{summary:?}");
+    let rows = insights(&pool, project_id).await?;
+    let fingerprint =
+        |row: &sqlx::postgres::PgRow| row.try_get::<String, _>("fingerprint").unwrap_or_default();
+
+    let saved = rows
+        .iter()
+        .find(|row| fingerprint(row) == format!("product-funnel:{storefront}:view-{funnel}:step-1"))
+        .ok_or("no drop of the saved funnel filed")?;
+    assert_eq!(
+        saved.try_get::<String, _>("insightType")?,
+        "ProductFunnelDrop"
+    );
+    assert_eq!(
+        saved.try_get::<String, _>("title")?,
+        "Funnel conversion drop: Checkout (/cart -> checkout_started) fell -50.0pp in Storefront"
+    );
+    assert_eq!(saved.try_get::<String, _>("severity")?, "High");
+    let evidence: Value = saved.try_get("evidence")?;
+    let drop = &evidence["productFunnel"];
+    assert_eq!(drop["funnelSource"], "saved-funnel");
+    assert_eq!(drop["savedViewId"], funnel.to_string());
+    assert_eq!(drop["recentEnteredCount"], 40);
+    assert_eq!(drop["recentConvertedCount"], 10);
+    assert_eq!(drop["baselineEnteredCount"], 40);
+    assert_eq!(drop["baselineConvertedCount"], 30);
+    assert_eq!(drop["percentagePointDrop"], 50);
+    assert_eq!(drop["correlation"]["recentErrorSessionRatePercent"], 50);
+    assert_eq!(drop["correlation"]["baselineErrorSessionRatePercent"], 0);
+    let detail: String = saved.try_get("detailMarkdown")?;
+    assert!(
+        detail.contains("**Correlated signals:**\n- client error session rate rose from 0.0% to 50.0% (+50.0pp)"),
+        "{detail}"
+    );
+
+    let inferred = rows
+        .iter()
+        .find(|row| {
+            fingerprint(row)
+                == format!("product-funnel:{docs}:page:/docs->page:/docs/install:step-1")
+        })
+        .ok_or("no drop of the flow filed")?;
+    assert_eq!(
+        inferred.try_get::<String, _>("title")?,
+        "Funnel conversion drop: /docs -> /docs/install (/docs -> /docs/install) fell -55.0pp in Docs"
+    );
+    let evidence: Value = inferred.try_get("evidence")?;
+    assert_eq!(
+        evidence["productFunnel"]["funnelSource"],
+        "inferred-transition"
+    );
+    assert_eq!(evidence["productFunnel"]["recentConvertedCount"], 8);
+    assert_eq!(rows.len(), 2);
+
+    let again = scanner.scan_all_projects(&never_out_of_time).await;
+    assert_eq!((again.created, again.refreshed), (0, 2), "{again:?}");
+    Ok(())
+}
+
+/// AI Insights' feature flag regressions read the spans of the last hour that carry an
+/// OpenTelemetry `feature_flag.*` evaluation in ClickHouse, compare each flag's variants of each
+/// service, and file the variant that fails, slows and throws against the flag's control - and
+/// nothing for a flag whose variants fare alike (#14466 finding 6).
+#[tokio::test]
+async fn ai_insights_files_the_feature_flag_variant_that_regressed_a_service() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, clickhouse) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    let project_id = seed_project(&pool, true, false).await?;
+    let checkout = seed_service(&pool, project_id, "checkout-api").await?;
+    let now = Utc::now();
+    let mut spans = Vec::new();
+    let flagged = |flag: &str, variant: &str| {
+        json!({
+            "feature_flag.key": flag,
+            "feature_flag.variant": variant,
+            "feature_flag.provider.name": "launchdarkly",
+        })
+    };
+    let mut first_failure: Option<String> = None;
+    for index in 0..200_i64 {
+        // checkout-v2's control: 2 of 200 requests fail, 150 ms.
+        let trace_id = format!("{:032x}", 10_000 + index);
+        spans.push(span_row(SpanSeed {
+            project_id,
+            service_id: checkout,
+            trace_id: &trace_id,
+            span_id: format!("off-{index}"),
+            parent_span_id: None,
+            name: "POST /checkout",
+            kind: "SPAN_KIND_SERVER",
+            start: now - Duration::minutes(50) + Duration::seconds(index * 12),
+            duration_ms: 150,
+            status_code: if index % 100 == 0 { 2 } else { 1 },
+            status_message: "",
+            events: json!([]),
+            attributes: flagged("checkout-v2", "false"),
+        }));
+        // Its new variant: 40 fail, 30 throw, 900 ms.
+        let failed = index < 40;
+        let trace_id = format!("{:032x}", 20_000 + index);
+        if failed && first_failure.is_none() {
+            first_failure = Some(trace_id.clone());
+        }
+        spans.push(span_row(SpanSeed {
+            project_id,
+            service_id: checkout,
+            trace_id: &trace_id,
+            span_id: format!("on-{index}"),
+            parent_span_id: None,
+            name: "POST /checkout",
+            kind: "SPAN_KIND_SERVER",
+            start: now - Duration::minutes(50) + Duration::seconds(index * 12),
+            duration_ms: 900,
+            status_code: if failed { 2 } else { 1 },
+            status_message: "",
+            events: if index < 30 {
+                json!([{
+                    "name": "exception",
+                    "time": ch_time(now),
+                    "timeUnixNano": 0,
+                    "attributes": { "exception.type": "TypeError", "exception.message": "cart is undefined" },
+                }])
+            } else {
+                json!([])
+            },
+            attributes: flagged("checkout-v2", "true"),
+        }));
+        // dark-mode: both variants fare alike.
+        for (offset, variant) in [(30_000, "on"), (40_000, "off")] {
+            let trace_id = format!("{:032x}", offset + index);
+            spans.push(span_row(SpanSeed {
+                project_id,
+                service_id: checkout,
+                trace_id: &trace_id,
+                span_id: format!("dark-{variant}-{index}"),
+                parent_span_id: None,
+                name: "GET /",
+                kind: "SPAN_KIND_SERVER",
+                start: now - Duration::minutes(45) + Duration::seconds(index * 10),
+                duration_ms: 80,
+                status_code: 1,
+                status_message: "",
+                events: json!([]),
+                attributes: flagged("dark-mode", variant),
+            }));
+        }
+    }
+    clickhouse
+        .insert_json_each_row_bytes("SpanItemV3", ndjson(&spans).as_bytes())
+        .await?;
+
+    let scanner = InsightScanner::new(
+        pool.clone(),
+        Some(clickhouse.clone()),
+        products(&pool, ""),
+        None,
+    );
+    let summary = scanner.scan_all_projects(&never_out_of_time).await;
+    let rows = insights(&pool, project_id).await?;
+    let filed: Vec<String> = rows
+        .iter()
+        .filter_map(|row| row.try_get::<String, _>("fingerprint").ok())
+        .collect();
+    assert_eq!(summary.created, 1, "{summary:?} {filed:?}");
+    let regression = rows.first().ok_or("no feature flag regression filed")?;
+    assert_eq!(
+        regression.try_get::<String, _>("insightType")?,
+        "FeatureFlagRegression"
+    );
+    assert_eq!(
+        regression.try_get::<String, _>("fingerprint")?,
+        format!("feature-flag-regression:{checkout}:checkout-v2:true")
+    );
+    assert_eq!(
+        regression.try_get::<String, _>("title")?,
+        "Feature flag \"checkout-v2\" (true) regressed checkout-api"
+    );
+    assert_eq!(regression.try_get::<String, _>("severity")?, "High");
+    assert_eq!(regression.try_get::<String, _>("status")?, "ActionRequired");
+    assert_eq!(
+        regression.try_get::<Option<Uuid>, _>("telemetryServiceId")?,
+        Some(checkout)
+    );
+    let evidence: Value = regression.try_get("evidence")?;
+    let flag = &evidence["featureFlagRegression"];
+    assert_eq!(flag["serviceId"], json!(checkout.to_string()));
+    assert_eq!(flag["flagKey"], "checkout-v2");
+    assert_eq!(flag["providerName"], "launchdarkly");
+    assert_eq!(flag["suspectVariant"], "true");
+    assert_eq!(flag["baselineVariant"], "false");
+    assert_eq!(
+        flag["signals"],
+        json!(["error_rate", "p99_latency", "exception_rate"])
+    );
+    assert_eq!(
+        flag["reasons"],
+        json!([
+            "span error rate 1% -> 20% (+19 pp, 20x, 40/200 spans)",
+            "p99 latency 150\u{a0}ms -> 900\u{a0}ms (+750\u{a0}ms, 6x)",
+            "exception rate 0% -> 15% (+15 pp, 30 exceptions)",
+        ])
+    );
+    assert_eq!(
+        flag["suspect"],
+        json!({
+            "variant": "true",
+            "spanCount": 200,
+            "errorSpanCount": 40,
+            "errorRatePercent": 20,
+            "p99LatencyMs": 900,
+            "exceptionCount": 30,
+            "exceptionRatePercent": 15,
+        })
+    );
+    assert_eq!(flag["baseline"]["errorRatePercent"], 1);
+    assert_eq!(flag["variantCount"], 2);
+    // The suspect's failed request read last stands for it: its earliest.
+    assert_eq!(flag["sampleTraceId"], json!(first_failure));
+    let detail: String = regression.try_get("detailMarkdown")?;
+    assert!(
+        detail.starts_with(
+            "**Feature flag `checkout-v2` degraded checkout-api for variant `true`**\n\n- Flag: `checkout-v2`\n- Suspect variant: `true` vs baseline `false`\n- Provider: `launchdarkly`\n- Window: "
+        ),
+        "{detail}"
+    );
+    assert!(
+        detail.contains("| Spans | 200 | 200 |\n| Span error rate | 1% | 20% |\n| p99 latency | 150\u{a0}ms | 900\u{a0}ms |\n| Exceptions | 0 (0%) | 30 (15%) |"),
+        "{detail}"
+    );
+    Ok(())
+}

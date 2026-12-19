@@ -256,6 +256,13 @@ pub(crate) struct Key {
     project_id: String,
 }
 
+impl Key {
+    /// The project the key belongs to: where a query of the billing export runs.
+    pub(crate) fn project_id(&self) -> &str {
+        &self.project_id
+    }
+}
+
 pub(crate) fn read_key(settings: &ConnectionSettings) -> Result<Key, CloudError> {
     let raw = settings.secret_text("serviceAccountJson");
     if raw.is_empty() {
@@ -380,7 +387,7 @@ pub(crate) async fn sign_in(
 
 /// `GcpInventoryClient.classify`: a 403 that says the API is off is a setting to turn on, said
 /// with the command that turns that API on; any other 403 is a missing role.
-fn classify(mut error: CloudError, api: &str) -> CloudError {
+pub(crate) fn classify(mut error: CloudError, api: &str) -> CloudError {
     let body = error.body.to_lowercase();
     if error.status == Some(403)
         && (body.contains("has not been used") || body.contains("is disabled"))
@@ -397,7 +404,7 @@ fn classify(mut error: CloudError, api: &str) -> CloudError {
 }
 
 /// Google's own reason in an error answer: `error.message`, else the body.
-fn google_reason(body: &str) -> String {
+pub(crate) fn google_reason(body: &str) -> String {
     serde_json::from_str::<Value>(body)
         .ok()
         .and_then(|parsed| {
@@ -479,7 +486,7 @@ pub(crate) async fn request(
 /// `runQuery`: a read-only query over the window (`@start`, `@end` as named parameters), run
 /// as a job in `query_project`, followed to its last page - each row's cells as text. The
 /// second figure is `false` when it stopped at `GCP_COST_MAX_CALLS`.
-async fn run_query(
+pub(crate) async fn run_query(
     clouds: &Clouds,
     token: &str,
     query_project: &str,

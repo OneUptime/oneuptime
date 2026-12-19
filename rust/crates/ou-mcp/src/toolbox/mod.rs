@@ -24,6 +24,7 @@ mod baseline;
 mod change_details;
 mod changes;
 mod citation;
+mod code;
 mod containers;
 mod context;
 mod error;
@@ -158,6 +159,9 @@ enum Gate {
     AnyOf(&'static [&'static str]),
     /// Whoever may read records of this table, as the table itself says.
     ReadsTable(&'static str),
+    /// Whoever may read records of one of these tables: a tool that reads two kinds of thing,
+    /// and holds what it reads of each to the caller's own reads.
+    ReadsAnyTable(&'static [&'static str]),
     /// Whoever both open (`getRequiredPermissionGroups`): a tool that reads two kinds of thing.
     Both(&'static [Gate; 2]),
     /// Whoever all of these open, which the tool's arguments name: what it reads is one of
@@ -172,11 +176,16 @@ impl Gate {
     /// never counts what a block keeps from its caller. Arguments that name nothing it reads are
     /// refused in words of their own.
     fn admits(self, props: &InteractionProps, args: &Args<'_>) -> Result<bool, ToolError> {
-        let permissions = match self {
-            Self::AnyOf(permissions) => permissions,
-            Self::ReadsTable(table) => {
-                ou_db_pg::find_table(table).map_or(&[][..], |table| table.read_permissions())
-            }
+        let read_permissions = |table: &str| {
+            ou_db_pg::find_table(table).map_or(&[][..], |table| table.read_permissions())
+        };
+        let permissions: Vec<&str> = match self {
+            Self::AnyOf(permissions) => permissions.to_vec(),
+            Self::ReadsTable(table) => read_permissions(table).to_vec(),
+            Self::ReadsAnyTable(tables) => tables
+                .iter()
+                .flat_map(|table| read_permissions(table).iter().copied())
+                .collect(),
             Self::Both(gates) => return Self::all_admit(gates, props, args),
             Self::Asked(gates) => return Self::all_admit(&gates(args)?, props, args),
         };
@@ -184,7 +193,7 @@ impl Gate {
         let blocked = permissions.iter().any(|permission| {
             held.blocked.contains(*permission) || held.blocked_for_some_labels.contains(*permission)
         });
-        Ok(!blocked && held.is_granted_any(permissions, None))
+        Ok(!blocked && held.is_granted_any(&permissions, None))
     }
 
     /// Whether `props` open every one of `gates`; not when there are none.
@@ -348,6 +357,29 @@ static TOOLS: &[Tool] = &[
         products: &[],
         redaction: HIDE_ALL,
         run: |read, args| Box::pin(change_details::get_change_details(read, args)),
+    },
+    Tool {
+        name: "find_code_for_exception",
+        // Either opens it (Node's one list of both): the exception is read as the caller, and
+        // the repository it resolves to is told only when the caller may read it.
+        gate: Gate::ReadsAnyTable(&["TelemetryException", "CodeRepository"]),
+        products: &[ProductKey::Code],
+        redaction: HIDE_ALL,
+        run: |read, args| Box::pin(code::find_code_for_exception(read, args)),
+    },
+    Tool {
+        name: "search_code",
+        gate: Gate::ReadsTable("CodeRepository"),
+        products: &[ProductKey::Code],
+        redaction: HIDE_ALL,
+        run: |read, args| Box::pin(code::search_code(read, args)),
+    },
+    Tool {
+        name: "read_code_file",
+        gate: Gate::ReadsTable("CodeRepository"),
+        products: &[ProductKey::Code],
+        redaction: HIDE_ALL,
+        run: |read, args| Box::pin(code::read_code_file(read, args)),
     },
     Tool {
         name: "query_feature_flag_impact",
@@ -544,6 +576,8 @@ pub(crate) struct Toolbox<'a> {
     /// What repositories' histories are opened with, which `get_change_details` reads a
     /// change's commits through; none on a server that reads no repository.
     pub(crate) code_commits: Option<&'a CodeHostCommits>,
+    /// What repositories' files are read with.
+    pub(crate) code_readers: Option<&'a ou_ai::code_task::RepositoryReaders>,
 }
 
 impl Toolbox<'_> {
@@ -591,6 +625,7 @@ impl Toolbox<'_> {
             api,
             analytics: self.analytics,
             code_commits: self.code_commits,
+            code_readers: self.code_readers,
             caller: &caller,
         };
         let output = tokio::time::timeout(
