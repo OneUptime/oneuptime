@@ -158,6 +158,7 @@ async fn assert_not_named_yet(
         key_columns: Vec::new(),
         constraint: None,
         field: Some("address".to_string()),
+        taken_by: None,
     })
 }
 

@@ -1,5 +1,7 @@
-//! The project's connected code, read for an agent (Node's `CodeTools.ts`): `search_code` finds
-//! file paths by a part of their name, and `read_code_file` reads a file's lines, numbered.
+//! The project's connected code, read for an agent (Node's `CodeTools.ts`):
+//! `find_code_for_exception` finds the repository an exception's code is in and the files and
+//! lines its stack trace names, `search_code` finds file paths by a part of their name, and
+//! `read_code_file` reads a file's lines, numbered.
 //!
 //! The trust posture is narrower than the telemetry tools': source is only read, only of the
 //! repositories the caller may read whose files OneUptime reads now
@@ -8,18 +10,27 @@
 //! through its file API - and every line goes through the same redaction as telemetry, which
 //! a repository's config files are a likelier home for a live credential than a log line is.
 
+use std::sync::Arc;
+
 use ou_ai::change_code::{code_tool_repositories, CodeToolRepository};
+use ou_ai::code_task::match_frame_to_repository_path;
+use ou_ai::code_task::readiness::resolve_repository_for_exception;
 use ou_ai::redaction::{private_key_blocks, redaction_placeholders};
 use ou_ai::setup_actions::words::english_number;
+use ou_ai::stack_frame_enricher::{enrich, format_source_snippets, EnrichInput};
 use ou_ai::suspect_commits::normalize_commit_sha;
+use ou_db_pg::PgRow;
+use ou_telemetry::source_maps::{max_bytes_per_resolve, ResolvedStackFrame};
+use serde_json::{json, Value};
 use uuid::Uuid;
 
 use super::args::Args;
+use super::citation::CitationTarget;
 use super::error::ToolError;
-use super::read::Reader;
-use super::serialize::{serialize_text, Serialized};
+use super::read::{plain, text, Page, Reader};
+use super::serialize::{serialize_rows, serialize_text, Row, Serialized, HIDE_ALL};
 use super::ToolOutput;
-use crate::caller::parse_node_uuid;
+use crate::caller::{js_trim, parse_node_uuid};
 
 /// The most lines one read shows.
 const MAX_LINES_PER_READ: usize = 400;
@@ -32,6 +43,10 @@ const MAX_SEARCH_RESULTS: i64 = 40;
 const MAX_CODE_PAYLOAD_BYTES: usize = 12 * 1024;
 /// The most runs of lines a message writes out; the rest it counts.
 const MAX_LINE_RANGES_WRITTEN: usize = 20;
+/// The most stack frames an exception's answer names (`selectedFrames`), from its top.
+const MAX_FRAMES_NAMED: usize = 15;
+/// The most snippets of resolved source an exception's answer shows.
+const MAX_SOURCE_SNIPPETS: usize = 3;
 
 /// Where OneUptime reads code, as the tools tell the agent when it reads none.
 const READ_HOSTS: &str = "GitHub, GitLab, Forgejo, Gitea and Azure DevOps repositories are read";
@@ -120,6 +135,290 @@ async fn target_repository(
 fn readers<'a>(read: &Reader<'a>) -> Result<&'a ou_ai::code_task::RepositoryReaders, ToolError> {
     read.code_readers
         .ok_or_else(|| ToolError::bad_data("This server reads no repository's code."))
+}
+
+/// `summarizeExceptionForLlm`: the exception in one line - its type, message and count, each
+/// redacted as any value a tool hands on is: the message is whatever the monitored app threw.
+fn describe_exception(exception: &PgRow) -> Serialized {
+    let exception_type = text(exception, "exceptionType")
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "Error".to_string());
+    let value = |key: &str| plain(exception, key).cloned().unwrap_or(Value::Null);
+    let row: Row = vec![
+        ("exceptionType", json!(exception_type)),
+        ("message", value("message")),
+        ("occurrences", value("occuranceCount")),
+    ];
+    let serialized = serialize_rows(&[row], HIDE_ALL);
+    Serialized {
+        text: format!(
+            "exception: {}",
+            serialized
+                .text
+                .strip_prefix("- ")
+                .unwrap_or(&serialized.text)
+        ),
+        ..serialized
+    }
+}
+
+/// A frame as an answer names it: the file and line of its source once a source map resolved
+/// it, and its function; the file the repository's own path when it is one of `tree`'s, which
+/// alone `read_code_file` opens.
+fn frame_row(frame: &ResolvedStackFrame, tree: &[String]) -> (Row, bool) {
+    let file = match (frame.resolved, frame.original_file_name.as_deref()) {
+        (true, Some(original)) if !original.is_empty() => original,
+        _ => frame.file_name.as_str(),
+    };
+    let line = match (frame.resolved, frame.original_line_number) {
+        (true, Some(original)) if original > 0 => original,
+        _ => frame.line_number,
+    };
+    let function = frame
+        .original_function_name
+        .as_deref()
+        .filter(|name| frame.resolved && !name.is_empty())
+        .unwrap_or(&frame.function_name);
+    let path = match_frame_to_repository_path(file, tree);
+    let openable = path.is_some();
+    let mut row: Row = vec![
+        ("file", json!(path.unwrap_or_else(|| file.to_string()))),
+        ("line", json!(line)),
+        ("function", json!(function)),
+        ("isApplicationCode", json!(frame.in_app)),
+        // Only a path of the repository's own is safe to hand to read_code_file.
+        ("openableWithReadCodeFile", json!(openable)),
+    ];
+    if frame.resolved {
+        row.push(("sourceMapResolved", json!(true)));
+    }
+    (row, openable)
+}
+
+/// `find_code_for_exception`: the repository an exception's code is in, and the files and lines
+/// its stack trace names - the bridge from a telemetry signal to the code that caused it.
+pub(super) async fn find_code_for_exception(
+    read: Reader<'_>,
+    args: Args<'_>,
+) -> Result<ToolOutput, ToolError> {
+    let Some(asked) = args.string("exceptionId") else {
+        return Err(ToolError::bad_data(
+            "exceptionId is required. Get one from top_exceptions.",
+        ));
+    };
+    let not_found = || {
+        ToolError::bad_data(format!(
+            "No exception found with id {asked} in this project."
+        ))
+    };
+    let id = parse_node_uuid(asked).ok_or_else(not_found)?;
+    // As the caller: one they may not read is not found.
+    let exception = read
+        .records(
+            "TelemetryException",
+            json!({ "_id": id.to_string() }),
+            json!({
+                "_id": true,
+                "message": true,
+                "exceptionType": true,
+                "stackTrace": true,
+                "fingerprint": true,
+                "occuranceCount": true,
+                "firstSeenAt": true,
+                "lastSeenAt": true,
+                "primaryEntityId": true,
+                "firstSeenInRelease": true,
+                "lastSeenInRelease": true,
+            }),
+            json!({}),
+            Page::first(1),
+        )
+        .await?
+        .into_iter()
+        .next()
+        .ok_or_else(not_found)?;
+    let described = describe_exception(&exception);
+    let stack_trace = text(&exception, "stackTrace").unwrap_or_default();
+    if js_trim(&stack_trace).is_empty() {
+        return Ok(ToolOutput {
+            result: Serialized {
+                text: format!(
+                    "{}\n\nThis exception has no stack trace recorded, so its code location cannot be determined. Consider search_code if you know roughly what the code is called.",
+                    described.text
+                ),
+                row_count: 0,
+                redaction_count: described.redaction_count,
+                is_truncated: false,
+            },
+            label: "Code location for exception (no stack trace)".to_string(),
+            target: None,
+        });
+    }
+
+    let project_id = Uuid::parse_str(read.project_id())
+        .map_err(|_| ToolError::bad_data("The project is not one OneUptime knows."))?;
+    let readers = readers(&read)?;
+    // A minified trace's frames, as the source maps uploaded for its release name them.
+    let service_id = text(&exception, "primaryEntityId");
+    let last_release = text(&exception, "lastSeenInRelease");
+    let first_release = text(&exception, "firstSeenInRelease");
+    let enriched = enrich(
+        read.service.primary_pool(),
+        EnrichInput {
+            project_id,
+            service_id: service_id.as_deref(),
+            service_version: last_release.as_deref(),
+            fallback_service_version: first_release.as_deref(),
+            stack_trace: &stack_trace,
+            include_snippets: true,
+        },
+        max_bytes_per_resolve(),
+    )
+    .await;
+    let resolved_frames: &[ResolvedStackFrame] = match enriched.is_resolved() {
+        true => &enriched.frames,
+        false => &[],
+    };
+    let resolution = resolve_repository_for_exception(
+        read.service,
+        readers,
+        project_id,
+        &stack_trace,
+        resolved_frames,
+    )
+    .await?;
+    // Resolved as OneUptime itself, it may name a repository the caller may not read: it is
+    // told only when they may.
+    let readable = match resolution {
+        Some(resolution) => code_tool_repositories(
+            read.service,
+            project_id,
+            &read.caller.props,
+            Some(resolution.id),
+        )
+        .await?
+        .readable
+        .into_iter()
+        .next()
+        .map(|repository| (resolution, repository)),
+        None => None,
+    };
+
+    // The application's own frames first: a library's is almost never where the fix is.
+    let frames = &enriched.frames;
+    let app_frames = frames.iter().filter(|frame| frame.in_app).count();
+    let selected: Vec<ResolvedStackFrame> = frames
+        .iter()
+        .filter(|frame| frame.in_app || app_frames == 0)
+        .take(MAX_FRAMES_NAMED)
+        .cloned()
+        .collect();
+    // A frame names its file as the running process saw it; read_code_file opens a path of the
+    // repository's. A tree that cannot be read leaves the frames named as they ran.
+    let tree = match &readable {
+        Some((_, repository)) => readers
+            .code_tree(project_id, repository)
+            .await
+            .unwrap_or_else(|why| {
+                tracing::debug!(%why, "find_code_for_exception: the repository's files were not read");
+                Arc::new(Vec::new())
+            }),
+        None => Arc::new(Vec::new()),
+    };
+    let (rows, openable): (Vec<Row>, Vec<bool>) =
+        selected.iter().map(|frame| frame_row(frame, &tree)).unzip();
+    let openable = openable.into_iter().filter(|openable| *openable).count();
+    let serialized = serialize_rows(&rows, HIDE_ALL);
+
+    let mut header = vec![described.text.clone()];
+    match &readable {
+        Some((resolution, _)) => {
+            header.push(format!(
+                "resolvedRepository: {}/{}",
+                resolution.organization_name, resolution.repository_name
+            ));
+            header.push(format!("repositoryId: {}", resolution.id));
+            header.push(format!(
+                "howResolved: {} ({})",
+                resolution.method, resolution.evidence
+            ));
+            header.push(match openable > 0 {
+                true => format!(
+                    "Use read_code_file with repositoryId={} and a file path below that has openableWithReadCodeFile=true, passing aroundLine=<the frame's line>.",
+                    resolution.id
+                ),
+                false => "None of these frames could be matched to a file in the repository's tree, so their paths are raw runtime paths and read_code_file will not open them. Use search_code to find the real path first.".to_string(),
+            });
+        }
+        None => header.push(
+            "resolvedRepository: none \u{2014} could not match this stack trace to any connected repository you can read. Say so rather than guessing which repo or file it is.".to_string(),
+        ),
+    }
+    if enriched.resolved_count > 0 {
+        header.push(format!(
+            "sourceMaps: resolved {} of {} stack frame(s) via uploaded source maps{}.",
+            enriched.resolved_count,
+            frames.len(),
+            enriched
+                .resolved_service_version
+                .as_deref()
+                .map(|release| format!(" (release {release})"))
+                .unwrap_or_default()
+        ));
+    }
+    if app_frames == 0 && !frames.is_empty() {
+        header.push(
+            "note: every frame looks like library/framework code, so these are NOT application code."
+                .to_string(),
+        );
+    }
+
+    let snippets = match enriched.resolved_count > 0 {
+        true => format_source_snippets(&selected, MAX_SOURCE_SNIPPETS),
+        false => String::new(),
+    };
+    let snippets = (!snippets.is_empty()).then(|| serialize_text(&snippets, 1));
+    let frames_text = match rows.is_empty() {
+        false => format!(
+            "\n\nstack frames (most recent first):\n{}{}",
+            serialized.text,
+            snippets
+                .as_ref()
+                .map(|snippets| format!("\n\nresolved source snippets:\n{}", snippets.text))
+                .unwrap_or_default()
+        ),
+        true => format!(
+            "\n\nThe stack trace could not be parsed into frames. Raw stack trace:\n{}",
+            serialize_text(&stack_trace, 1).text
+        ),
+    };
+    let label = match &readable {
+        Some((resolution, _)) => format!(
+            "Code location: {}/{} ({} frames)",
+            resolution.organization_name,
+            resolution.repository_name,
+            english_number(i64::try_from(rows.len()).unwrap_or(i64::MAX))
+        ),
+        None => "Code location for exception (no repository matched)".to_string(),
+    };
+    Ok(ToolOutput {
+        result: Serialized {
+            text: format!("{}{frames_text}", header.join("\n")),
+            row_count: rows.len(),
+            // Every value handed on counts what it hid.
+            redaction_count: described.redaction_count
+                + serialized.redaction_count
+                + snippets
+                    .as_ref()
+                    .map_or(0, |snippets| snippets.redaction_count),
+            is_truncated: serialized.is_truncated
+                || snippets
+                    .as_ref()
+                    .is_some_and(|snippets| snippets.is_truncated),
+        },
+        label,
+        target: Some(CitationTarget::page("Exceptions")),
+    })
 }
 
 /// `search_code`: the file paths of the repository that hold `query`, the shortest first.

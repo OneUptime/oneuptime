@@ -62,13 +62,13 @@ use ou_runtime::log_level::{apply_raised_log_level, LogLevelSwitch, RaiseApplied
 use ou_runtime::{read_process_rss_bytes, RuntimeState, ShutdownSignal};
 use rand::Rng;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
-use tokio::task::JoinSet;
+use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::MissedTickBehavior;
 use tracing::instrument::WithSubscriber;
 use uuid::Uuid;
@@ -83,9 +83,32 @@ struct DaemonWakeups {
     fast_aux: Arc<Notify>,
     slow_aux: Arc<Notify>,
     packet_captures: Arc<Notify>,
+    /// The timer of each feature woken when its work comes due (`arm_due_wakes`).
+    due_wakes: Arc<parking_lot::Mutex<BTreeMap<ProbePendingWorkFeature, JoinHandle<()>>>>,
 }
 
 impl DaemonWakeups {
+    /// Arms the timers the gate's latest hints call for, each in place of the one an earlier
+    /// answer set (Node's `armDueWakes`, #12511): a job that ticks less often than its work
+    /// comes due - Data Security's scans, Data Observability's collections - is woken at the
+    /// due time, while its hints say nothing is waiting. Its tick then polls. Hints that say
+    /// nothing of it, or none at all, leave it no timer.
+    fn arm_due_wakes(&self, gate: &ProbePendingWorkGate, now_ms: u64) {
+        let wakes = gate.due_wakes(now_ms);
+        let mut timers = self.due_wakes.lock();
+        for (_, timer) in std::mem::take(&mut *timers) {
+            timer.abort();
+        }
+        for (feature, delay_ms) in wakes {
+            let wakeups = self.clone();
+            let timer = tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                wakeups.notify_features(&[feature]);
+            });
+            timers.insert(feature, timer);
+        }
+    }
+
     fn notify_features(&self, features: &[ProbePendingWorkFeature]) {
         for &feature in features {
             match feature {
@@ -1234,6 +1257,7 @@ impl ProbeDaemon {
         .await;
         if let Ok(woken) = refreshed {
             wakeups.notify_features(&woken);
+            wakeups.arm_due_wakes(&self.pending_work, now_epoch_ms());
         }
         let _ = cron_runs::counted_carrying_on(
             true,
@@ -1676,10 +1700,12 @@ impl ProbeDaemon {
                                     Ok(resp) => {
                                         readiness.mark_alive_success();
                                         daemon.recent_problems.mark_check_in_answered();
+                                        let now_ms = now_epoch_ms();
                                         let woken = daemon
                                             .pending_work
-                                            .update_from_alive_response(&resp.json, now_epoch_ms());
+                                            .update_from_alive_response(&resp.json, now_ms);
                                         wakeups.notify_features(&woken);
+                                        wakeups.arm_due_wakes(&daemon.pending_work, now_ms);
                                         daemon.follow_raised_log_level(&resp.json);
                                     }
                                     Err(err) => {
@@ -2254,6 +2280,65 @@ mod tests {
     use parking_lot::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use tracing::level_filters::LevelFilter;
+
+    /// A scan whose work comes due between its five-minute ticks is woken when it comes due,
+    /// as Node's probe woke it (#12511, #14298): the slow auxiliary task's wake-up fires at the
+    /// due time the hints give and the margin, not at the next tick; a later answer moves the
+    /// timer, and one with work waiting, or with no hints, leaves none.
+    #[tokio::test(start_paused = true)]
+    async fn a_scan_is_woken_when_its_work_comes_due() {
+        let wakeups = DaemonWakeups::default();
+        let gate = ProbePendingWorkGate::new();
+        let slow = Arc::clone(&wakeups.slow_aux);
+        let woken = |wait: Duration| {
+            let slow = Arc::clone(&slow);
+            async move { tokio::time::timeout(wait, slow.notified()).await.is_ok() }
+        };
+        let hints = |due_in_ms: u64| {
+            json!({
+                "pendingWork": { "dataSecurity": false },
+                "pendingWorkDueInMs": { "dataSecurity": due_in_ms }
+            })
+        };
+
+        gate.update_from_alive_response(&hints(90_000), 0);
+        wakeups.arm_due_wakes(&gate, 0);
+        assert!(
+            !woken(Duration::from_millis(90_000)).await,
+            "not before it is due"
+        );
+        assert!(
+            woken(Duration::from_millis(
+                crate::pending_work::DUE_WAKE_MARGIN_MS + 10
+            ))
+            .await,
+            "woken at its due time and the margin"
+        );
+
+        // A later answer moves the timer: the earlier one never fires.
+        let now = 100_000;
+        gate.update_from_alive_response(&hints(30_000), now);
+        wakeups.arm_due_wakes(&gate, now);
+        gate.update_from_alive_response(&hints(200_000), now);
+        wakeups.arm_due_wakes(&gate, now);
+        assert!(
+            !woken(Duration::from_millis(60_000)).await,
+            "the moved timer is gone"
+        );
+        assert!(woken(Duration::from_millis(150_000)).await);
+
+        // Work waiting, or no hints: no timer.
+        gate.update_from_alive_response(&json!({ "pendingWork": { "dataSecurity": true } }), now);
+        wakeups.arm_due_wakes(&gate, now);
+        assert!(wakeups.due_wakes.lock().is_empty());
+        gate.update_from_alive_response(&hints(10_000), now);
+        wakeups.arm_due_wakes(&gate, now);
+        assert_eq!(wakeups.due_wakes.lock().len(), 1);
+        gate.update_from_alive_response(&json!({}), now);
+        wakeups.arm_due_wakes(&gate, now);
+        assert!(wakeups.due_wakes.lock().is_empty());
+        assert!(!woken(Duration::from_millis(60_000)).await);
+    }
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 

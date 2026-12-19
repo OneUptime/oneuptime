@@ -29,10 +29,15 @@ use crate::hosts::forgejo::ForgejoApi;
 use crate::hosts::gitlab::GitLabApi;
 use crate::hosts::http::{CodeHostHttpError, CodeHostHttpErrorKind, CodeHostTransport};
 use crate::hosts::smart_http::GitSmartHttp;
+use crate::hosts::types::CodeHostOpenedPullRequest;
 use crate::hosts::types::{
     is_commit_sha, CodeHostBranchNames, CodeHostChangedFile, CodeHostChangedFiles,
     CodeHostCommitFile, CodeHostCommitRange, CodeHostCommitSummary, CodeHostPullRequestDetails,
     CodeHostPullRequestStatus, CodeHostPullRequestSummary, MAX_BRANCH_NAMES,
+};
+use crate::hosts::writes::{
+    CodeHostBranch, CodeHostCommitMade, CodeHostFileBlob, CodeHostFileContent,
+    CodeHostFileExpected, CodeHostFileVersion, CodeHostFileWrite,
 };
 use crate::kind::CodeRepositoryType;
 use crate::{object, table, uuid_of};
@@ -87,6 +92,14 @@ fn not_read() -> CodeHostHttpError {
     CodeHostHttpError::new(
         CodeHostHttpErrorKind::Rejected,
         "This repository's Git server has no API OneUptime reads that with.",
+    )
+}
+
+/// What this repository's server has no API OneUptime writes through for.
+fn not_written() -> CodeHostHttpError {
+    CodeHostHttpError::new(
+        CodeHostHttpErrorKind::Rejected,
+        "This repository's Git server has no API OneUptime writes through.",
     )
 }
 
@@ -561,6 +574,208 @@ impl CodeHostConnectionApi {
             (None, None) => Err(not_read()),
         };
         self.settle(read).await
+    }
+
+    /// The branch the server itself says is the default, not a stored copy
+    /// (`CodeHostWriter.getDefaultBranchName`).
+    pub async fn default_branch_name(&mut self) -> Result<String, CodeHostHttpError> {
+        let read = match (&self.gitlab, &self.forgejo) {
+            (Some(gitlab), _) => gitlab.default_branch_name(&self.gitlab_project).await,
+            (None, Some(forgejo)) => forgejo.default_branch_name(&self.owner, &self.name).await,
+            (None, None) => Err(not_written()),
+        };
+        self.settle(read).await
+    }
+
+    /// A branch's head and protection, or none when it is not there
+    /// (`CodeHostWriter.getBranch`).
+    pub async fn branch(
+        &mut self,
+        branch_name: &str,
+    ) -> Result<Option<CodeHostBranch>, CodeHostHttpError> {
+        let read = match (&self.gitlab, &self.forgejo) {
+            (Some(gitlab), _) => gitlab.branch(&self.gitlab_project, branch_name).await,
+            (None, Some(forgejo)) => forgejo.branch(&self.owner, &self.name, branch_name).await,
+            (None, None) => Err(not_written()),
+        };
+        self.settle(read).await
+    }
+
+    /// A branch made from `from_branch_name` (`CodeHostWriter.createBranch`): false when one of
+    /// its name is there already.
+    pub async fn create_branch(
+        &mut self,
+        branch_name: &str,
+        from_branch_name: &str,
+    ) -> Result<bool, CodeHostHttpError> {
+        let made = match (&self.gitlab, &self.forgejo) {
+            (Some(gitlab), _) => {
+                gitlab
+                    .create_branch(&self.gitlab_project, branch_name, from_branch_name)
+                    .await
+            }
+            (None, Some(forgejo)) => {
+                forgejo
+                    .create_branch(&self.owner, &self.name, branch_name, from_branch_name)
+                    .await
+            }
+            (None, None) => Err(not_written()),
+        };
+        self.settle(made).await
+    }
+
+    /// The text of the file at `file_path` on `reference`, a branch or a commit, with its blob
+    /// SHA (`CodeHostReader.getFileContent`): none when there is no such file, it is a folder,
+    /// or it is binary.
+    pub async fn file_content(
+        &mut self,
+        reference: &str,
+        file_path: &str,
+    ) -> Result<Option<CodeHostFileContent>, CodeHostHttpError> {
+        let read = match (&self.gitlab, &self.forgejo) {
+            (Some(gitlab), _) => {
+                gitlab
+                    .file_content(&self.gitlab_project, reference, file_path)
+                    .await
+            }
+            (None, Some(forgejo)) => {
+                forgejo
+                    .file_content(&self.owner, &self.name, reference, file_path)
+                    .await
+            }
+            (None, None) => Err(not_read()),
+        };
+        self.settle(read).await
+    }
+
+    /// What a commit made on `reference` now would find at each path
+    /// (`CodeHostWriter.getFileBlobShas`): one answer per path, in their order - the file's blob
+    /// SHA (and on GitLab the last commit that changed it), none where there is no file, or why
+    /// it could not be read, in the words the server's API gave. One path that cannot be read
+    /// never stops the others.
+    pub async fn file_blobs(
+        &mut self,
+        reference: &str,
+        file_paths: &[String],
+    ) -> Vec<CodeHostFileBlob> {
+        let mut blobs = Vec::with_capacity(file_paths.len());
+        for file_path in file_paths {
+            let read = match (&self.gitlab, &self.forgejo) {
+                (Some(gitlab), _) => {
+                    gitlab
+                        .file_version(&self.gitlab_project, reference, file_path)
+                        .await
+                }
+                (None, Some(forgejo)) => forgejo
+                    .file_sha(&self.owner, &self.name, reference, file_path)
+                    .await
+                    .map(|sha| {
+                        sha.map(|blob_sha| CodeHostFileVersion {
+                            blob_sha,
+                            last_commit_id: None,
+                        })
+                    }),
+                (None, None) => Err(not_written()),
+            };
+            blobs.push(match self.settle(read).await {
+                Ok(version) => CodeHostFileBlob::Found {
+                    file_path: file_path.clone(),
+                    last_commit_id: version
+                        .as_ref()
+                        .and_then(|version| version.last_commit_id.clone()),
+                    blob_sha: version.map(|version| version.blob_sha),
+                },
+                Err(error) => CodeHostFileBlob::Unreadable {
+                    file_path: file_path.clone(),
+                    failure: Some(error.message)
+                        .filter(|message| !message.is_empty())
+                        .unwrap_or_else(|| "The server could not be reached.".to_string()),
+                },
+            });
+        }
+        blobs
+    }
+
+    /// One commit on `branch_name` that writes each file whole, held to the files as they were
+    /// read (`CodeHostWriter.commitFiles`): GitLab by the last commit of each, Forgejo and Gitea
+    /// by its blob. A file that moved refuses it, and nothing is written.
+    pub async fn commit_files(
+        &mut self,
+        branch_name: &str,
+        commit_message: &str,
+        files: &[CodeHostFileWrite],
+        expected: &[CodeHostFileExpected],
+    ) -> Result<CodeHostCommitMade, CodeHostHttpError> {
+        let made = match (&self.gitlab, &self.forgejo) {
+            (Some(gitlab), _) => {
+                gitlab
+                    .commit_files(
+                        &self.gitlab_project,
+                        branch_name,
+                        commit_message,
+                        files,
+                        expected,
+                    )
+                    .await
+            }
+            (None, Some(forgejo)) => {
+                forgejo
+                    .commit_files(
+                        &self.owner,
+                        &self.name,
+                        branch_name,
+                        commit_message,
+                        files,
+                        expected,
+                    )
+                    .await
+            }
+            (None, None) => Err(not_written()),
+        };
+        self.settle(made).await
+    }
+
+    /// A pull (or merge) request of `head_branch_name` into `base_branch_name`, ready for review
+    /// (`CodeHostWriter.openPullRequest`); its address made from the repository's when the
+    /// server answered none.
+    pub async fn open_pull_request(
+        &mut self,
+        base_branch_name: &str,
+        head_branch_name: &str,
+        title: &str,
+        body: &str,
+    ) -> Result<CodeHostOpenedPullRequest, CodeHostHttpError> {
+        let opened = match (&self.gitlab, &self.forgejo) {
+            (Some(gitlab), _) => {
+                gitlab
+                    .create_merge_request(
+                        &self.gitlab_project,
+                        head_branch_name,
+                        base_branch_name,
+                        title,
+                        body,
+                    )
+                    .await
+            }
+            (None, Some(forgejo)) => {
+                forgejo
+                    .create_pull_request(
+                        &self.owner,
+                        &self.name,
+                        head_branch_name,
+                        base_branch_name,
+                        title,
+                        body,
+                    )
+                    .await
+            }
+            (None, None) => Err(not_written()),
+        };
+        let mut opened = self.settle(opened).await?;
+        if opened.html_url.is_empty() {
+            opened.html_url = self.pull_request_url(opened.number);
+        }
+        Ok(opened)
     }
 
     /// Settles what one call to the server answered on the connection: a refused token
