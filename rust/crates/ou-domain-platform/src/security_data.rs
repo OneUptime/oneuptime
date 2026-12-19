@@ -834,10 +834,6 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         )
         .merge(crate::data_observability::bi::routes::routes())
         .merge(crate::data_observability::lineage::routes::routes())
-        .route(
-            "/data-observability/{action}",
-            refusing_actions(MethodFilter::POST, &DO_ACTIONS),
-        )
         // -- DataSecurityAPI --
         .merge(crate::data_security::routes::routes())
         .route(
@@ -4121,9 +4117,6 @@ pub(crate) const DO_CONNECT: Unserved = Unserved::thrown(
     ],
     DATA_OBSERVABILITY_NOT_SERVED,
 );
-
-/// `/data-observability/:action`.
-static DO_ACTIONS: [(&str, Unserved); 1] = [("watched-tables", DO_READ)];
 
 /// `/data-observability/alerts/:id/:action`.
 static DO_ALERT_ACTIONS: [(&str, Unserved); 1] = [("explanation", DO_READ)];
