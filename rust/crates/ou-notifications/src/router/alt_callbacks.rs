@@ -27,7 +27,7 @@ use axum::Json;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use chrono::Utc;
-use ou_delivery_ledger::DeliveryConfig;
+use ou_delivery_ledger::{DeliveryConfig, DeliveryProvider};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -414,9 +414,14 @@ fn build_alt_config_from_maps(
                 .map(str::to_owned)
                 .or_else(|| read_json_str(sec, &["password", "api_secret"])),
         ),
+        // The password as it was written, spaces and all (`readRawString`).
         TelephonyProviderKind::Snpp => (
             read_json_str(cfg, &["loginId", "login_id", "username", "api_key"]).unwrap_or_default(),
-            read_json_str(sec, &["password", "api_secret"]),
+            sec.get("password")
+                .and_then(Value::as_str)
+                .filter(|password| !password.is_empty())
+                .map(str::to_owned)
+                .or_else(|| read_json_str(sec, &["password", "api_secret"])),
         ),
         _ => (
             read_json_str(sec, &["apiKey", "api_key", "authToken", "secret"])
@@ -465,6 +470,18 @@ fn build_alt_config_from_maps(
     let mut use_tls = use_tls;
     let mut from = from;
     let mut smpp = crate::smpp_snpp::SmppSettings::default();
+    let mut snpp = crate::smpp_snpp::SnppSettings::default();
+    if kind == TelephonyProviderKind::Snpp {
+        // `SnppSmsProvider.sendSms`: the CA among the secrets first, switches and numbers
+        // written as text too; below zero is no wait at all, as Node's timers took it.
+        custom_ca_pem = read_json_str(sec, &["customCaPem", "custom_ca_pem"]).or(custom_ca_pem);
+        reject_unauthorized = read_json_switch(cfg, "rejectUnauthorized").or(reject_unauthorized);
+        use_tls = read_json_switch(cfg, "useTls").unwrap_or(use_tls);
+        snpp = crate::smpp_snpp::SnppSettings {
+            use_multi_line_data: read_json_switch(cfg, "useMultiLineData").unwrap_or(false),
+            timeout_ms: read_json_number(cfg, "timeoutMs").map(|ms| ms.max(0.0) as u64),
+        };
+    }
     if kind == TelephonyProviderKind::Smpp {
         // `SmppSmsProvider.sendSms`: the sender as `sourceAddr` (the API's) or `fromNumber` (the
         // dashboard's), the CA among the secrets first, switches written as text too.
@@ -547,6 +564,7 @@ fn build_alt_config_from_maps(
         custom_ca_pem,
         reject_unauthorized,
         smpp,
+        snpp,
     })
 }
 
@@ -1159,6 +1177,7 @@ async fn apply_sms_callback_update(
     status_message: Option<&str>,
     error_code: Option<&str>,
     config: DeliveryConfig,
+    provider: DeliveryProvider,
 ) {
     if is_stale_sms_status(log.status.as_deref(), next_status) {
         return;
@@ -1179,9 +1198,13 @@ async fn apply_sms_callback_update(
         crate::delivery_reports::count_sms_report(
             log.status.as_deref(),
             next_status,
-            config,
-            log.user_on_call_log_timeline_id.is_some(),
-            log.project_id.as_deref(),
+            crate::delivery_reports::ReportedMessage {
+                provider,
+                config,
+                is_on_call_page: log.user_on_call_log_timeline_id.is_some(),
+                project_id: log.project_id.as_deref(),
+                written_at: log.created_at,
+            },
             None,
         );
     }
@@ -1247,6 +1270,7 @@ pub async fn apply_smpp_delivery_receipt(
         Some(&status_message),
         error_code,
         config,
+        DeliveryProvider::Smpp,
     )
     .await;
     // Delivered: the page's notification says the SMSC delivered it (`recordProviderReport`).
@@ -1300,6 +1324,7 @@ async fn apply_call_callback_update(
     status_message: Option<&str>,
     error_code: Option<&str>,
     config: DeliveryConfig,
+    provider: DeliveryProvider,
 ) {
     if !is_call_status_before_outcome(log.status.as_deref()) {
         return;
@@ -1308,9 +1333,13 @@ async fn apply_call_callback_update(
     // (`recordCallEnd`).
     crate::delivery_reports::count_call_report(
         next_status,
-        config,
-        log.user_on_call_log_timeline_id.is_some(),
-        log.project_id.as_deref(),
+        crate::delivery_reports::ReportedMessage {
+            provider,
+            config,
+            is_on_call_page: log.user_on_call_log_timeline_id.is_some(),
+            project_id: log.project_id.as_deref(),
+            written_at: log.created_at,
+        },
     );
     let _ = store
         .update_call_log_status(&log.id, next_status, status_message, error_code)
@@ -1462,6 +1491,7 @@ pub async fn handle_aws_sms_status_callback(
                 None,
                 None,
                 config_of_accounts(&accounts, log.project_id.as_deref()),
+                DeliveryProvider::AwsEndUserMessaging,
             )
             .await;
         }
@@ -1522,6 +1552,7 @@ pub async fn handle_telnyx_sms_status_callback(
             None,
             None,
             crate::delivery_reports::provider_config_of_query(query.as_deref()),
+            DeliveryProvider::Telnyx,
         )
         .await;
     }
@@ -1583,6 +1614,7 @@ pub async fn handle_vonage_sms_status_callback(
             None,
             None,
             crate::delivery_reports::provider_config_of_query(query.as_deref()),
+            DeliveryProvider::Vonage,
         )
         .await;
     }
@@ -1641,6 +1673,7 @@ pub async fn handle_plivo_sms_status_callback(
             None,
             None,
             crate::delivery_reports::provider_config_of_query(uri.query()),
+            DeliveryProvider::Plivo,
         )
         .await;
     }
@@ -1707,6 +1740,7 @@ pub async fn handle_azure_acs_sms_events(
                                 None,
                                 None,
                                 config_of_accounts(&accounts, log.project_id.as_deref()),
+                                DeliveryProvider::AzureCommunicationServices,
                             )
                             .await;
                         }
@@ -1755,6 +1789,7 @@ pub async fn handle_sinch_sms_status_callback(
             None,
             None,
             crate::delivery_reports::provider_config_of_query(query.as_deref()),
+            DeliveryProvider::Sinch,
         )
         .await;
     }
@@ -1829,6 +1864,7 @@ pub async fn handle_telnyx_call_status_callback(
             None,
             None,
             crate::delivery_reports::provider_config_of_query(query.as_deref()),
+            DeliveryProvider::Telnyx,
         )
         .await;
     }
@@ -1891,6 +1927,7 @@ pub async fn handle_vonage_call_status_callback(
             None,
             None,
             crate::delivery_reports::provider_config_of_query(query.as_deref()),
+            DeliveryProvider::Vonage,
         )
         .await;
     }
@@ -2006,6 +2043,7 @@ pub async fn handle_plivo_call_status_callback(
             None,
             None,
             crate::delivery_reports::provider_config_of_query(uri.query()),
+            DeliveryProvider::Plivo,
         )
         .await;
     }
@@ -2087,6 +2125,7 @@ pub async fn handle_azure_acs_call_events(
                 reason,
                 code_str.as_deref(),
                 crate::delivery_reports::provider_config_of_query(query.as_deref()),
+                DeliveryProvider::AzureCommunicationServices,
             )
             .await;
             continue;
@@ -2099,6 +2138,7 @@ pub async fn handle_azure_acs_call_events(
                 None,
                 None,
                 crate::delivery_reports::provider_config_of_query(query.as_deref()),
+                DeliveryProvider::AzureCommunicationServices,
             )
             .await;
         }
@@ -2250,6 +2290,7 @@ pub async fn handle_sinch_voice_callback(
                     None,
                     None,
                     config_of_accounts(&signed_by, log.project_id.as_deref()),
+                    DeliveryProvider::Sinch,
                 )
                 .await;
             }
@@ -2371,6 +2412,7 @@ pub async fn handle_sip_voice_gateway_status_callback(
             composed_message.as_deref(),
             sip_code.as_deref(),
             crate::delivery_reports::provider_config_of_query(query.as_deref()),
+            DeliveryProvider::SipVoiceGateway,
         )
         .await;
     }

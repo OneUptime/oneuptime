@@ -6,8 +6,8 @@
 use crate::email::{sign_aws_sigv4, EmailError};
 use crate::messaging_push::{non_redirecting_client, NeverReachedRetry};
 use crate::smpp_snpp::{
-    send_smpp_sms, send_snpp_page, SmppSendRequest, SmppSettings, SnppSendRequest,
-    DEFAULT_SNPP_PORT,
+    send_smpp_sms, send_snpp_page, SmppSendRequest, SmppSettings, SnppSendRequest, SnppSettings,
+    DEFAULT_SNPP_PORT, DEFAULT_SNPP_TIMEOUT,
 };
 use aws_lc_rs::hmac;
 use aws_lc_rs::rand::SystemRandom;
@@ -2723,6 +2723,29 @@ pub enum TelephonyProviderKind {
     Snpp,
 }
 
+impl TelephonyProviderKind {
+    /// What a message through it is handed to, as `notification.send.count` names it
+    /// (`getCallAndSmsProvider`).
+    pub fn delivery_provider(self) -> ou_delivery_ledger::DeliveryProvider {
+        use ou_delivery_ledger::DeliveryProvider;
+        match self {
+            Self::Twilio => DeliveryProvider::Twilio,
+            Self::Gateway => DeliveryProvider::SmsAndCallGateway,
+            Self::HttpTemplate => DeliveryProvider::HttpTemplate,
+            Self::AwsEndUserMessaging => DeliveryProvider::AwsEndUserMessaging,
+            Self::AmazonSns => DeliveryProvider::AmazonSns,
+            Self::Telnyx => DeliveryProvider::Telnyx,
+            Self::Vonage => DeliveryProvider::Vonage,
+            Self::Plivo => DeliveryProvider::Plivo,
+            Self::AzureAcs => DeliveryProvider::AzureCommunicationServices,
+            Self::Sinch => DeliveryProvider::Sinch,
+            Self::SipVoiceGateway => DeliveryProvider::SipVoiceGateway,
+            Self::Smpp => DeliveryProvider::Smpp,
+            Self::Snpp => DeliveryProvider::Snpp,
+        }
+    }
+}
+
 /// Configuration for dispatching through any alternative telephony provider.
 #[derive(Clone)]
 pub struct AlternativeProviderConfig {
@@ -2765,6 +2788,8 @@ pub struct AlternativeProviderConfig {
     pub reject_unauthorized: Option<bool>,
     /// An SMPP account's settings beyond its server, credentials and sender (#15515).
     pub smpp: SmppSettings,
+    /// An SNPP account's settings beyond its server and credentials (#15672).
+    pub snpp: SnppSettings,
 }
 
 impl Default for AlternativeProviderConfig {
@@ -2789,6 +2814,7 @@ impl Default for AlternativeProviderConfig {
             custom_ca_pem: None,
             reject_unauthorized: None,
             smpp: SmppSettings::default(),
+            snpp: SnppSettings::default(),
         }
     }
 }
@@ -2818,6 +2844,7 @@ impl std::fmt::Debug for AlternativeProviderConfig {
             .field("has_custom_ca_pem", &self.custom_ca_pem.is_some())
             .field("reject_unauthorized", &self.reject_unauthorized)
             .field("smpp", &self.smpp)
+            .field("snpp", &self.snpp)
             .finish()
     }
 }
@@ -3350,8 +3377,13 @@ impl AlternativeTelephonyDispatcher {
                         password: cfg.api_secret.clone(),
                         pager_id: to.to_owned(),
                         message: fitted,
-                        use_multi_line_data: false,
-                        timeout: Duration::from_secs(15),
+                        use_multi_line_data: cfg.snpp.use_multi_line_data,
+                        timeout: cfg
+                            .snpp
+                            .timeout_ms
+                            .map_or(DEFAULT_SNPP_TIMEOUT, Duration::from_millis),
+                        custom_ca_pem: cfg.custom_ca_pem.clone(),
+                        reject_unauthorized: cfg.reject_unauthorized != Some(false),
                     },
                 )
                 .await?;

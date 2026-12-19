@@ -394,10 +394,12 @@ pub async fn hand_over(
         return Err(refused(AI_COMMANDS_OFF_ENQUEUE_MESSAGE));
     }
     let is_for_a_resource = command.step_type == CommandStepType::ResourceCommand;
+    // A fix's dry runs have a brake of their own (`cloud_dry_run`): they never spend this one.
     let in_the_last_hour: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(*) FROM "RunnerJob"
            WHERE "projectId" = $1 AND "origin" = 'AiRemediation' AND "createdAt" > $2
-             AND ("stepType" = 'ResourceCommand') = $3 AND "deletedAt" IS NULL"#,
+             AND ("stepType" = 'ResourceCommand') = $3 AND COALESCE("stepId", '') NOT LIKE 'ai-dry-run-%'
+             AND "deletedAt" IS NULL"#,
     )
     .bind(fix.project_id)
     .bind(now - chrono::Duration::hours(1))

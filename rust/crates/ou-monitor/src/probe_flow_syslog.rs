@@ -417,30 +417,55 @@ pub fn syslog_message_to_log_item_v3_row(
     })
 }
 
-/// Builds ClickHouse `LogItemV3` rows from the syslog messages a probe posted
-/// (`ProbeSyslogIngestService.ts` + `SyslogDeviceMatcher.ts`).
+/// The telemetry service a device with no name, and a message from no device, is filed under
+/// (`DEFAULT_SERVICE_NAME`).
+pub const DEFAULT_SYSLOG_SERVICE_NAME: &str = "network-devices";
+
+/// One log of a message a probe forwarded: for one device the message is attributed to, or,
+/// from no device, for the probe's project (Node's `ProbeSyslogTarget`). The ingest files it
+/// under its telemetry service, which says the row's entity and how long it is kept, and runs
+/// the project's drop filters, scrub rules and pipelines over it (`buildLogRow`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProbeSyslogLog {
+    /// The project it is for: its device's, or the probe's.
+    pub project_id: Uuid,
+    /// The device it is attributed to: none for a message kept for the probe's project.
+    pub device_id: Option<Uuid>,
+    /// The telemetry service it is filed under: its device's name, else
+    /// [`DEFAULT_SYSLOG_SERVICE_NAME`].
+    pub service_name: String,
+    /// Which device an event is about, in words: its name here, else the name it gives itself,
+    /// else its address. An event a pipeline names is marked with it too.
+    pub event_device: String,
+    /// What it counts against its project's logs budget (`getCountedBytes`): the line as the
+    /// device sent it, or the text of a message from a probe older than `raw`.
+    pub counted_bytes: u64,
+    /// The row: its time, severity, body and attributes, with no entity yet.
+    pub row: Value,
+}
+
+/// Reads the syslog messages a probe posted into the logs to store
+/// (`ProbeSyslogIngestService.processSyslogMessages` + `SyslogDeviceMatcher`).
 ///
 /// Each message is rebuilt from what the probe posted, and what is no message is skipped
 /// ([`ProbeSyslogMessage::from_json`]). The line the probe heard is read again with the reader
 /// every syslog path shares ([`ReadProbeSyslogMessage::of`]): its structured data, process and
 /// message ids, the text after its header for the vendor parsers, and whether it had a priority.
 ///
-/// Each message is stored once for each device it is attributed to
-/// ([`attribute_from_source`]): every device of the probe its address is, or the device of their
-/// project the message names instead, with the sender recorded as its relay
-/// (`syslog.relay.id`, `syslog.relay.name`) and how it was found (`syslog.matchedBy`). A message
-/// no device claims is kept, unmatched, for the probe's project, unless it is text with no
-/// priority that no vendor parser knows: an open port hears more than syslog. On a global probe
-/// it is dropped. Each log is stored under the time [`resolve_log_time`] gives, and kept for
-/// `retention_days` from `now`.
-pub async fn build_probe_syslog_log_item_v3_rows(
+/// Each message is one log for each device it is attributed to ([`attribute_from_source`]):
+/// every device of the probe its address is, or the device of their project the message names
+/// instead, with the sender recorded as its relay (`syslog.relay.id`, `syslog.relay.name`) and
+/// how it was found (`syslog.matchedBy`). A message no device claims is kept, unmatched, for the
+/// probe's project, unless it is text with no priority that no vendor parser knows: an open port
+/// hears more than syslog. On a global probe it is dropped. Each log is stored under the time
+/// [`resolve_log_time`] gives, and was created `now`.
+pub async fn build_probe_syslog_logs(
     pool: &PgPool,
     probe_id: Uuid,
     probe_project_id: Option<Uuid>,
     messages: &[Value],
     now: DateTime<Utc>,
-    retention_days: i64,
-) -> Vec<Value> {
+) -> Vec<ProbeSyslogLog> {
     let mut source_cache: HashMap<String, Vec<TrapCandidateDevice>> = HashMap::new();
     let mut indexes: HashMap<Uuid, Option<Arc<ProjectDeviceIndex>>> = HashMap::new();
     let mut out = Vec::with_capacity(messages.len());
@@ -450,6 +475,15 @@ pub async fn build_probe_syslog_log_item_v3_rows(
             continue;
         };
         let read = ReadProbeSyslogMessage::of(&message);
+        let counted_bytes = u64::try_from(
+            message
+                .raw
+                .as_deref()
+                .filter(|raw| !raw.is_empty())
+                .unwrap_or(&message.message)
+                .len(),
+        )
+        .unwrap_or(u64::MAX);
         let source_ip = canonicalize_ip_or_host(&read.source_ip_address);
         // The devices of this probe the address is, read once per address and batch.
         let source_devices = if source_ip.is_empty() {
@@ -488,20 +522,19 @@ pub async fn build_probe_syslog_log_item_v3_rows(
         );
         let log_time = resolve_log_time(read.timestamp, read.received_at, read.header_format, now);
         let row = |project_id: Uuid,
-                   entity: (&str, &str),
                    normalized: &NormalizedSyslogMessage,
                    attributes: Map<String, Value>| {
             syslog_message_to_log_item_v3_row(
                 project_id,
-                entity.0,
-                entity.1,
+                "",
+                "",
                 &read.message,
                 syslog_code_byte(read.facility),
                 syslog_code_byte(read.effective_severity(normalized.severity)),
                 attributes,
                 log_time.time,
                 now,
-                retention_days,
+                DEFAULT_SYSLOG_RETENTION_DAYS,
             )
         };
 
@@ -521,10 +554,6 @@ pub async fn build_probe_syslog_log_item_v3_rows(
                 "syslog.unmatched".to_string(),
                 Value::String("true".to_string()),
             );
-            attrs.insert(
-                "service.name".to_string(),
-                Value::String("syslog".to_string()),
-            );
             // Which device an event is about, in words, before the device has been added: the
             // name it gives itself, else its address.
             let event_device = normalized
@@ -534,12 +563,14 @@ pub async fn build_probe_syslog_log_item_v3_rows(
                 .or_else(|| normalized.header_hostname.clone())
                 .unwrap_or_else(|| source_ip.clone());
             mark_network_event(&mut attrs, Some(&event_device));
-            out.push(row(
+            out.push(ProbeSyslogLog {
                 project_id,
-                (&project_id.to_string(), "Project"),
-                &normalized,
-                attrs,
-            ));
+                device_id: None,
+                service_name: DEFAULT_SYSLOG_SERVICE_NAME.to_string(),
+                event_device,
+                counted_bytes,
+                row: row(project_id, &normalized, attrs),
+            });
             continue;
         }
 
@@ -587,19 +618,23 @@ pub async fn build_probe_syslog_log_item_v3_rows(
             }
             // Which device an event is about, in words: its name here, else the name it gives
             // itself, else its address.
-            let event_device = Some(found.device.name.trim())
-                .filter(|name| !name.is_empty())
+            let device_name = Some(found.device.name.as_str()).filter(|name| !name.is_empty());
+            let event_device = device_name
                 .map(str::to_string)
                 .or_else(|| normalized.identity.hostname.clone())
                 .or_else(|| normalized.header_hostname.clone())
                 .unwrap_or_else(|| source_ip.clone());
             mark_network_event(&mut attrs, Some(&event_device));
-            out.push(row(
-                found.device.project_id,
-                (&found.device.id.to_string(), "NetworkDevice"),
-                normalized,
-                attrs,
-            ));
+            out.push(ProbeSyslogLog {
+                project_id: found.device.project_id,
+                device_id: Some(found.device.id),
+                service_name: device_name
+                    .unwrap_or(DEFAULT_SYSLOG_SERVICE_NAME)
+                    .to_string(),
+                event_device,
+                counted_bytes,
+                row: row(found.device.project_id, normalized, attrs),
+            });
         }
     }
 

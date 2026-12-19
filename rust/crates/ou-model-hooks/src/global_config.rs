@@ -26,7 +26,6 @@ use ou_db_pg::{
     FindBy, HookContext, InteractionProps, ModelHooks, OnCreate, OnFind, OnUpdate, PgRow, UpdateBy,
 };
 use ou_http_kit::ssrf::{classify_ip, is_forbidden_hostname, AddressTier};
-use ou_tz::Tz;
 use rand::Rng;
 use serde_json::{Map, Value};
 use sqlx::PgPool;
@@ -396,21 +395,6 @@ const WHATSAPP_SETTINGS_COLUMNS: &[&str] = &[
 ];
 const TELEGRAM_SETTINGS_COLUMNS: &[&str] = &["telegramBotToken", "telegramBotUsername"];
 
-const GLOBAL_TELEMETRY_BUDGET_COLUMNS: &[&str] = &[
-    "logsDailyIngestionBudgetInGB",
-    "tracesDailyIngestionBudgetInGB",
-    "metricsDailyIngestionBudgetInGB",
-    "profilesDailyIngestionBudgetInGB",
-    "securityEventsDailyIngestionBudgetInGB",
-    "logsIngestionRateLimitInMBPerSecond",
-    "tracesIngestionRateLimitInMBPerSecond",
-    "metricsIngestionRateLimitInMBPerSecond",
-    "profilesIngestionRateLimitInMBPerSecond",
-    "securityEventsIngestionRateLimitInMBPerSecond",
-    "totalDailyIngestionBudgetInGB",
-    "totalIngestionRateLimitInMBPerSecond",
-];
-
 const MAX_TELEMETRY_BUDGET_VALUE: f64 = 1_000_000.0;
 
 /// Model hooks for `GlobalConfig`.
@@ -618,7 +602,9 @@ fn assert_not_set_by_environment(
     if props.is_root {
         return Ok(());
     }
-    let env = EnvSource::from_process_env().unwrap_or_default();
+    // The variables as the process holds them, as Node read `process.env`. None of the four is
+    // read from a `*_FILE` secret, so a secret file that cannot be read never hides them.
+    let env = EnvSource::from_os_pairs(std::env::vars_os());
 
     if touches_any(data, TWILIO_ACCOUNT_COLUMNS)
         && env.get_non_empty("GLOBAL_TWILIO_ACCOUNT_SID").is_some()
@@ -956,114 +942,195 @@ fn validate_twilio_and_provider_settings(
     Ok(())
 }
 
+/// What a telemetry ingestion budget column holds (`TelemetryIngestionBudgetValueKind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BudgetValueKind {
+    DailyBudget,
+    RateLimit,
+}
+
+/// The budgets of each signal, as Node lists them (`TELEMETRY_INGESTION_BUDGET_SIGNALS`): its words,
+/// its daily budget's column and its rate limit's.
+const BUDGET_SIGNALS: [(&str, &str, &str); 5] = [
+    (
+        "logs",
+        "logsDailyIngestionBudgetInGB",
+        "logsIngestionRateLimitInMBPerSecond",
+    ),
+    (
+        "traces",
+        "tracesDailyIngestionBudgetInGB",
+        "tracesIngestionRateLimitInMBPerSecond",
+    ),
+    (
+        "metrics",
+        "metricsDailyIngestionBudgetInGB",
+        "metricsIngestionRateLimitInMBPerSecond",
+    ),
+    (
+        "profiles",
+        "profilesDailyIngestionBudgetInGB",
+        "profilesIngestionRateLimitInMBPerSecond",
+    ),
+    (
+        "security events",
+        "securityEventsDailyIngestionBudgetInGB",
+        "securityEventsIngestionRateLimitInMBPerSecond",
+    ),
+];
+
+/// Why a budget value is refused (`getTelemetryIngestionBudgetValueProblem`, never allowing 0 on
+/// the server's own): a number of GB a day or MB a second, more than 0, at most 1,000,000, and at
+/// least a byte. Empty is no limit.
+fn budget_value_problem(value: &Value, kind: BudgetValueKind) -> Option<String> {
+    let (what, unit) = match kind {
+        BudgetValueKind::DailyBudget => ("A daily budget", "GB per day"),
+        BudgetValueKind::RateLimit => ("A rate limit", "MB per second"),
+    };
+    let number = match value {
+        Value::Null => return None,
+        Value::String(text) if text.is_empty() => return None,
+        Value::Number(number) => number.as_f64().unwrap_or(f64::NAN),
+        Value::String(text) if !js::trim(text).is_empty() => js::string_to_number(text),
+        _ => f64::NAN,
+    };
+    if !number.is_finite() {
+        return Some(format!("{what} must be a number of {unit}."));
+    }
+    if number <= 0.0 {
+        return Some(format!(
+            "{what} must be more than 0\u{a0}{unit}. Leave it empty for no limit."
+        ));
+    }
+    if number > MAX_TELEMETRY_BUDGET_VALUE {
+        return Some(format!("{what} can be at most 1,000,000\u{a0}{unit}."));
+    }
+    let bytes_per_unit = match kind {
+        BudgetValueKind::DailyBudget => 1024.0 * 1024.0 * 1024.0,
+        BudgetValueKind::RateLimit => 1024.0 * 1024.0,
+    };
+    if (number * bytes_per_unit).floor() < 1.0 {
+        return Some(format!("{what} must be at least one byte."));
+    }
+    None
+}
+
+/// A budget value that passed, as it is stored (`normalizeTelemetryIngestionBudgetValue`).
+fn stored_budget_value(value: &Value) -> Value {
+    match value {
+        Value::String(text) if text.is_empty() => Value::Null,
+        Value::String(text) => js::number_value(js::string_to_number(text)),
+        other => other.clone(),
+    }
+}
+
+/// `"HH:MM"` of a reset time, on the 24-hour clock with or without its leading zero
+/// (`/^([01]?\d|2[0-3]):([0-5]\d)$/`), as it is shown: `9:30` is `09:30`.
+fn reset_time_of(value: &Value) -> Option<String> {
+    let (hour, minute) = js::trim(value.as_str()?).split_once(':')?;
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    if !digits(hour) || !digits(minute) || hour.len() > 2 || minute.len() != 2 {
+        return None;
+    }
+    let (hour, minute): (u8, u8) = (hour.parse().ok()?, minute.parse().ok()?);
+    (hour <= 23 && minute <= 59).then(|| format!("{hour:02}:{minute:02}"))
+}
+
+/// The IANA database's name of a time zone written in any case, as `moment.tz.zone` finds it.
+/// The name is stored as the database writes it: every reader of the setting finds the zone by
+/// that name exactly (Node stored what was typed, which its own readers found in any case).
+fn known_time_zone(name: &str) -> Option<&'static str> {
+    ou_tz::TZ_VARIANTS
+        .iter()
+        .map(|zone| zone.name())
+        .find(|zone| zone.eq_ignore_ascii_case(name))
+}
+
+/// The server's telemetry ingestion budgets (`applyTelemetryIngestionBudgetRules`): each total and
+/// each signal's budget and rate limit refused in Node's words when it is no limit OneUptime can
+/// hold, and stored as a number; then the warning threshold, the reset time and its zone
+/// (`applyInstanceSettingRules`).
 fn validate_global_telemetry_budgets(data: &mut PgRow) -> Result<(), DbError> {
-    for &col in GLOBAL_TELEMETRY_BUDGET_COLUMNS {
-        let Some(raw) = data.get(col).cloned() else {
+    let mut columns = vec![
+        (
+            "totalDailyIngestionBudgetInGB",
+            BudgetValueKind::DailyBudget,
+            "Total daily budget".to_string(),
+        ),
+        (
+            "totalIngestionRateLimitInMBPerSecond",
+            BudgetValueKind::RateLimit,
+            "Total rate limit".to_string(),
+        ),
+    ];
+    for (words, daily, rate) in BUDGET_SIGNALS {
+        let mut capitalized = words.to_string();
+        capitalized[..1].make_ascii_uppercase();
+        columns.push((
+            daily,
+            BudgetValueKind::DailyBudget,
+            format!("{capitalized} daily budget"),
+        ));
+        columns.push((
+            rate,
+            BudgetValueKind::RateLimit,
+            format!("{capitalized} rate limit"),
+        ));
+    }
+    for (column, kind, label) in columns {
+        let Some(value) = data.get(column).cloned() else {
             continue;
         };
-        if raw.is_null() {
-            continue;
+        if let Some(problem) = budget_value_problem(&value, kind) {
+            return Err(DbError::BadData(format!("{label} is invalid. {problem}")));
         }
-        if let Some(s) = raw.as_str() {
-            if js::trim(s).is_empty() {
-                data.insert(col.to_string(), Value::Null);
-                continue;
-            }
-        }
-        let parsed = match &raw {
-            Value::Number(n) => n.as_f64().filter(|f| f.is_finite()),
-            Value::String(s) => js::trim(s).parse::<f64>().ok().filter(|f| f.is_finite()),
-            _ => None,
+        data.insert(column.to_string(), stored_budget_value(&value));
+    }
+
+    let is_empty = |value: &Value| value.is_null() || value.as_str() == Some("");
+    if let Some(value) = data.get("telemetryIngestionBudgetWarningPercent").cloned() {
+        let percent = match &value {
+            Value::Number(number) => number.as_f64().unwrap_or(f64::NAN),
+            Value::String(text) if !js::trim(text).is_empty() => js::string_to_number(text),
+            _ => f64::NAN,
         };
-        let Some(val) = parsed.filter(|&v| v > 0.0 && v <= MAX_TELEMETRY_BUDGET_VALUE) else {
-            return Err(DbError::BadData(format!(
-                "{col} must be a positive number up to 1,000,000."
-            )));
+        if !is_empty(&value) && !(percent.fract() == 0.0 && (1.0..=99.0).contains(&percent)) {
+            return Err(DbError::BadData(
+                "The warning threshold must be a whole percent from 1 to 99.".to_string(),
+            ));
+        }
+        let stored = if is_empty(&value) {
+            Value::Null
+        } else {
+            js::number_value(percent)
         };
-        data.insert(col.to_string(), Value::from(val));
+        data.insert("telemetryIngestionBudgetWarningPercent".to_string(), stored);
     }
-
-    if let Some(raw) = data.get("telemetryIngestionBudgetWarningPercent").cloned() {
-        if !raw.is_null() {
-            if raw.as_str().is_some_and(|s| js::trim(s).is_empty()) {
-                data.insert(
-                    "telemetryIngestionBudgetWarningPercent".to_string(),
-                    Value::Null,
-                );
-            } else {
-                let pct = parse_integer_value("telemetryIngestionBudgetWarningPercent", &raw)?;
-                if !(1..=99).contains(&pct) {
-                    return Err(DbError::BadData(
-                        "telemetryIngestionBudgetWarningPercent must be a whole number between 1 and 99.".to_string(),
-                    ));
-                }
-                data.insert(
-                    "telemetryIngestionBudgetWarningPercent".to_string(),
-                    Value::from(pct),
-                );
-            }
-        }
-    }
-
-    if let Some(raw) = data.get("telemetryIngestionBudgetResetTime").cloned() {
-        if !raw.is_null() {
-            let Some(text) = raw.as_str() else {
+    if let Some(value) = data.get("telemetryIngestionBudgetResetTime").cloned() {
+        let stored = match reset_time_of(&value) {
+            _ if is_empty(&value) => Value::Null,
+            Some(time) => Value::String(time),
+            None => {
                 return Err(DbError::BadData(
-                    "telemetryIngestionBudgetResetTime must be in HH:MM format (00:00 to 23:59)."
-                        .to_string(),
+                    "The reset time must be a time of day on the 24-hour clock, written HH:MM, for example 00:00 or 18:30.".to_string(),
                 ));
-            };
-            let trimmed = js::trim(text);
-            if trimmed.is_empty() {
-                data.insert("telemetryIngestionBudgetResetTime".to_string(), Value::Null);
-            } else {
-                let valid = trimmed.split_once(':').is_some_and(|(hh, mm)| {
-                    hh.len() == 2
-                        && mm.len() == 2
-                        && hh.parse::<u8>().is_ok_and(|h| h <= 23)
-                        && mm.parse::<u8>().is_ok_and(|m| m <= 59)
-                });
-                if !valid {
-                    return Err(DbError::BadData(
-                        "telemetryIngestionBudgetResetTime must be in HH:MM format (00:00 to 23:59)."
-                            .to_string(),
-                    ));
-                }
-                data.insert(
-                    "telemetryIngestionBudgetResetTime".to_string(),
-                    Value::String(trimmed.to_string()),
-                );
             }
-        }
+        };
+        data.insert("telemetryIngestionBudgetResetTime".to_string(), stored);
     }
-
-    if let Some(raw) = data.get("telemetryIngestionBudgetResetTimezone").cloned() {
-        if !raw.is_null() {
-            let Some(text) = raw.as_str() else {
+    if let Some(value) = data.get("telemetryIngestionBudgetResetTimezone").cloned() {
+        let zone = value.as_str().map(js::trim).and_then(known_time_zone);
+        let stored = match zone {
+            _ if is_empty(&value) => Value::Null,
+            Some(zone) => Value::String(zone.to_string()),
+            _ => {
                 return Err(DbError::BadData(
-                    "telemetryIngestionBudgetResetTimezone must be a valid IANA time zone."
-                        .to_string(),
+                    "The reset time zone must be an IANA time zone, for example UTC, Europe/Berlin or America/New_York.".to_string(),
                 ));
-            };
-            let trimmed = js::trim(text);
-            if trimmed.is_empty() {
-                data.insert(
-                    "telemetryIngestionBudgetResetTimezone".to_string(),
-                    Value::Null,
-                );
-            } else if trimmed.parse::<Tz>().is_err() {
-                return Err(DbError::BadData(format!(
-                    "\"{trimmed}\" is not a valid IANA time zone."
-                )));
-            } else {
-                data.insert(
-                    "telemetryIngestionBudgetResetTimezone".to_string(),
-                    Value::String(trimmed.to_string()),
-                );
             }
-        }
+        };
+        data.insert("telemetryIngestionBudgetResetTimezone".to_string(), stored);
     }
-
     Ok(())
 }
 
@@ -1765,6 +1832,29 @@ mod tests {
         v.as_object().cloned().unwrap_or_default()
     }
 
+    /// A setting the environment sets stays refused in the Admin Dashboard when a secret file
+    /// the environment names cannot be read: the variables are read as Node read `process.env`.
+    #[test]
+    fn a_setting_the_environment_sets_is_refused_when_a_secret_file_cannot_be_read() {
+        std::env::set_var(
+            "GLOBAL_EMAIL_SMTP_PASSWORD_FILE",
+            "/nonexistent/oneuptime/smtp-password",
+        );
+        std::env::set_var("GLOBAL_EMAIL_SERVER_TYPE", "SMTP");
+        assert!(EnvSource::from_process_env().is_err());
+        let data = map_of(json!({ "smtpHost": "mail.example.com" }));
+        let refused =
+            match assert_not_set_by_environment(&data, &InteractionProps::default(), false) {
+                Err(DbError::BadData(why)) => why,
+                other => format!("not refused: {other:?}"),
+            };
+        assert!(
+            refused.starts_with("This server's email settings are set by environment variables"),
+            "{refused}"
+        );
+        assert!(assert_not_set_by_environment(&data, &InteractionProps::root(), false).is_ok());
+    }
+
     #[test]
     fn five_retention_columns_accept_zero_as_forever_null_and_reject_bad_choices() {
         let mut data = map_of(json!({
@@ -2128,6 +2218,106 @@ mod tests {
             channels(json!({ "metaWhatsAppAppId": "1", "smtpHost": "mail" })),
             ["email", "whatsapp"]
         );
+    }
+
+    /// The server's telemetry ingestion budgets as Node takes them (`TelemetryIngestionBudget`,
+    /// `applyTelemetryIngestionBudgetRules`): refused in its words, stored as numbers.
+    #[test]
+    fn the_servers_ingestion_budgets_are_held_to_nodes_rules() {
+        let refused = |data: Value| match validate_global_telemetry_budgets(&mut map_of(data)) {
+            Err(DbError::BadData(why)) => why,
+            other => format!("not refused: {other:?}"),
+        };
+        let stored = |data: Value| {
+            let mut data = map_of(data);
+            let saved = validate_global_telemetry_budgets(&mut data);
+            assert!(saved.is_ok(), "{saved:?}");
+            Value::Object(data)
+        };
+        assert_eq!(
+            refused(json!({ "logsDailyIngestionBudgetInGB": 0 })),
+            "Logs daily budget is invalid. A daily budget must be more than 0\u{a0}GB per day. Leave it empty for no limit."
+        );
+        assert_eq!(
+            refused(json!({ "securityEventsIngestionRateLimitInMBPerSecond": "abc" })),
+            "Security events rate limit is invalid. A rate limit must be a number of MB per second."
+        );
+        assert_eq!(
+            refused(json!({ "totalIngestionRateLimitInMBPerSecond": 2_000_000 })),
+            "Total rate limit is invalid. A rate limit can be at most 1,000,000\u{a0}MB per second."
+        );
+        assert_eq!(
+            refused(json!({ "totalDailyIngestionBudgetInGB": 1e-12 })),
+            "Total daily budget is invalid. A daily budget must be at least one byte."
+        );
+        assert_eq!(
+            refused(json!({ "tracesDailyIngestionBudgetInGB": "  " })),
+            "Traces daily budget is invalid. A daily budget must be a number of GB per day."
+        );
+        assert_eq!(
+            refused(json!({ "metricsIngestionRateLimitInMBPerSecond": true })),
+            "Metrics rate limit is invalid. A rate limit must be a number of MB per second."
+        );
+        let budgets = stored(json!({
+            "totalDailyIngestionBudgetInGB": "0x10",
+            "profilesDailyIngestionBudgetInGB": " 2.5 ",
+            "logsIngestionRateLimitInMBPerSecond": "",
+            "tracesIngestionRateLimitInMBPerSecond": null,
+        }));
+        assert_eq!(budgets["totalDailyIngestionBudgetInGB"], 16);
+        assert_eq!(budgets["profilesDailyIngestionBudgetInGB"], 2.5);
+        assert_eq!(budgets["logsIngestionRateLimitInMBPerSecond"], Value::Null);
+        assert_eq!(
+            budgets["tracesIngestionRateLimitInMBPerSecond"],
+            Value::Null
+        );
+
+        let percent = "The warning threshold must be a whole percent from 1 to 99.";
+        for taken in ["50.0", "5e1", "+50", " 50 "] {
+            let saved = stored(json!({ "telemetryIngestionBudgetWarningPercent": taken }));
+            assert_eq!(
+                saved["telemetryIngestionBudgetWarningPercent"], 50,
+                "{taken}"
+            );
+        }
+        for wrong in [json!(100), json!(0), json!(50.5), json!("abc"), json!(" ")] {
+            let data = json!({ "telemetryIngestionBudgetWarningPercent": wrong });
+            assert_eq!(refused(data), percent, "{wrong}");
+        }
+        let empty = stored(json!({ "telemetryIngestionBudgetWarningPercent": "" }));
+        assert_eq!(empty["telemetryIngestionBudgetWarningPercent"], Value::Null);
+
+        let time = "The reset time must be a time of day on the 24-hour clock, written HH:MM, for example 00:00 or 18:30.";
+        for (written, kept) in [("9:30", "09:30"), (" 18:30 ", "18:30"), ("00:00", "00:00")] {
+            let saved = stored(json!({ "telemetryIngestionBudgetResetTime": written }));
+            assert_eq!(
+                saved["telemetryIngestionBudgetResetTime"], kept,
+                "{written}"
+            );
+        }
+        for wrong in ["+9:30", "12:+5", "24:00", "9:5", "123:00", " "] {
+            let data = json!({ "telemetryIngestionBudgetResetTime": wrong });
+            assert_eq!(refused(data), time, "{wrong}");
+        }
+        let zone = "The reset time zone must be an IANA time zone, for example UTC, Europe/Berlin or America/New_York.";
+        let saved = stored(json!({ "telemetryIngestionBudgetResetTimezone": " europe/berlin " }));
+        assert_eq!(
+            saved["telemetryIngestionBudgetResetTimezone"],
+            "Europe/Berlin"
+        );
+        assert_eq!(
+            refused(json!({ "telemetryIngestionBudgetResetTimezone": "Mars/Olympus" })),
+            zone
+        );
+        assert_eq!(
+            refused(json!({ "telemetryIngestionBudgetResetTimezone": 5 })),
+            zone
+        );
+        let none = stored(
+            json!({ "telemetryIngestionBudgetResetTimezone": "", "telemetryIngestionBudgetResetTime": null }),
+        );
+        assert_eq!(none["telemetryIngestionBudgetResetTimezone"], Value::Null);
+        assert_eq!(none["telemetryIngestionBudgetResetTime"], Value::Null);
     }
 
     #[test]

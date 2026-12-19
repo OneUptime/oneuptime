@@ -27,8 +27,8 @@ use crate::js;
 use crate::owner_feeds::id_of;
 use async_trait::async_trait;
 use ou_db_pg::{
-    CreateBy, DbError, HookContext, HookRegistryError, InteractionProps, ModelHooks, OnCreate,
-    PgHookRegistry, PgRow, UpdateBy,
+    relation_id, CreateBy, DbError, HookContext, HookRegistryError, InteractionProps, ModelHooks,
+    OnCreate, PgHookRegistry, PgRow, TakenBy, UpdateBy,
 };
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
@@ -475,6 +475,15 @@ fn is_archived(row: &PgRow) -> bool {
     row.get("isArchived") == Some(&Value::Bool(true))
 }
 
+/// `NameTakenBy.getHolder`: the resource that holds a value - archived or not - named where
+/// the caller may read it.
+async fn taken_by(ctx: HookContext<'_>, holder: &PgRow, props: &InteractionProps) -> TakenBy {
+    let id = holder.get("_id").and_then(relation_id::read);
+    ctx.service
+        .taken_by(ctx.table, id.as_deref(), is_archived(holder), props)
+        .await
+}
+
 /// `message`, with what to do when the resource that holds the value is archived.
 fn with_archived_hint(message: String, archived: bool) -> String {
     if archived {
@@ -518,6 +527,7 @@ pub async fn refuse_clash(
                 key_columns: vec!["projectId".to_string(), naming.identity_column.to_string()],
                 constraint: None,
                 field: Some(naming.identity_column.to_string()),
+                taken_by: Some(Box::new(taken_by(ctx, &holder, &create_by.props).await)),
             });
         }
     }
@@ -528,6 +538,7 @@ pub async fn refuse_clash(
                 message: name_taken_message(naming.resource_name, name, is_archived(&holder)),
                 key_columns: vec!["projectId".to_string(), "name".to_string()],
                 constraint: None,
+                taken_by: Some(Box::new(taken_by(ctx, &holder, &create_by.props).await)),
             });
         }
     }
@@ -602,12 +613,14 @@ pub async fn check_match_column(
     };
     let message = with_archived_hint(match_column.taken_message(&value), is_archived(&holder));
     let key_columns = vec!["projectId".to_string(), column.to_string()];
+    let holder = taken_by(ctx, &holder, &update_by.props).await;
     // A name, with its code; an identifier with the code of any other taken value.
     if column == "name" {
         return Err(DbError::NameTaken {
             message,
             key_columns,
             constraint: None,
+            taken_by: Some(Box::new(holder)),
         });
     }
     Err(DbError::ValueTaken {
@@ -615,6 +628,7 @@ pub async fn check_match_column(
         key_columns,
         constraint: None,
         field: Some(column.to_string()),
+        taken_by: Some(Box::new(holder)),
     })
 }
 
