@@ -449,10 +449,11 @@ async fn without_telemetry_retention_a_created_row_keeps_its_projects_default() 
         (date_of(&created, "retentionDate")? - window_start).num_seconds(),
         20 * DAY_SECONDS
     );
-    // A change event of a service its project's metrics, 40 days, not the service's own.
+    // A change event too: its project's default, neither its service's own nor the project's
+    // metrics retention (`applyRetentionOverrideEdition` clears the project's per-type config).
     assert_eq!(
         kept_seconds(&router, Some((CHECKOUT, "OpenTelemetry"))).await?,
-        40 * DAY_SECONDS
+        20 * DAY_SECONDS
     );
     Ok(())
 }
