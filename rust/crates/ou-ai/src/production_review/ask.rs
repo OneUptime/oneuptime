@@ -7,7 +7,8 @@
 //! repository, which is never reviewed on its own. The repository must be on a host with pull
 //! requests, reached the way it was connected, and the pull request open. Its next pushes are
 //! reviewed on their own only when its author is trusted the way the host's own reviews trust
-//! one. The routes do not serve it yet ([`PRODUCTION_REVIEWS_NOT_SERVED_MESSAGE`], #14464).
+//! one. Code's `review-pull-request` route asks it, and `review-again` asks its queue; a server
+//! composed without it answers [`PRODUCTION_REVIEWS_NOT_SERVED_MESSAGE`].
 
 use ou_code_host::github::binding::bound_installation_id;
 use ou_code_host::hosts::types::CodeHostPullRequestDetails;
@@ -24,8 +25,8 @@ use super::poller::ProductionReviewPoller;
 use super::queue::{ProductionReviewQueue, ProductionReviewRequest, ReviewRun, ReviewedHost};
 use super::report::ProductionReviewTrigger;
 
-/// What a request for a production review is answered with while this server does not review
-/// pull requests (#14464).
+/// What a request for a production review is answered with by a server that does not review
+/// pull requests: one composed without [`ProductionReviewAsk`].
 pub const PRODUCTION_REVIEWS_NOT_SERVED_MESSAGE: &str =
     "Production reviews of pull requests are not served by this OneUptime server yet.";
 
@@ -207,6 +208,11 @@ impl ProductionReviewAsk {
             trigger,
             poller,
         }
+    }
+
+    /// The queue reviews are asked on: a review asked again goes straight to it.
+    pub fn queue(&self) -> &ProductionReviewQueue {
+        &self.queue
     }
 
     /// `ask`: a review of the repository's pull request asked for now - its review task, created

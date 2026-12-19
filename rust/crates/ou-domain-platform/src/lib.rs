@@ -111,6 +111,7 @@ pub mod telemetry_field_readers;
 mod telemetry_reads;
 #[cfg(feature = "testing")]
 pub mod testing;
+pub mod threat_intel;
 pub mod tool_import;
 pub mod topology;
 pub mod unserved;
