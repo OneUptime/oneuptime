@@ -805,7 +805,7 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         )
         .route(
             "/security-user-erasure-request/progress",
-            refusing(MethodFilter::POST, &ERASURE_PROGRESS),
+            post(crate::security_user_erasure_progress::post_progress),
         )
         // -- SecurityBlocklistFeedAPI (unauthenticated firewall routes + secret rotation) --
         .route("/blocklist-feed", any(blocklist_feed_fallback))
@@ -4001,20 +4001,6 @@ static AUTOMATIC_TRUSTED_PROXIES: Unserved = Unserved::thrown(
         Check::Member,
     ],
     "Finding your trusted proxies is not served by this OneUptime server yet.",
-);
-
-/// `SecurityUserErasureRequestAPI`'s `/progress`.
-static ERASURE_PROGRESS: Unserved = Unserved::thrown(
-    &[
-        Check::SignedIn,
-        Check::ProductOn(ProductKey::SecurityEvents),
-        Check::Principal,
-        Check::CanRead(
-            "SecurityUserErasureRequest",
-            "Reading how far an erasure has got takes a role that can read Erasure Requests.",
-        ),
-    ],
-    "Reading how far an erasure has got is not served by this OneUptime server yet.",
 );
 
 // ---- Data Observability ----------------------------------------------------

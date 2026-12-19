@@ -102,6 +102,7 @@ use crate::code_webhooks::ProductNameSource;
 use crate::store::{LlmProviderStore, ProjectAiStore};
 use crate::usage::AiUsage;
 pub use host::{CodeFile, RepositoryReaders, Tree};
+pub use source_links::match_frame_to_repository_path;
 use telemetry::TelemetryReads;
 
 pub use access::{
