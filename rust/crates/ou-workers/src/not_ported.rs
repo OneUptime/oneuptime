@@ -98,16 +98,6 @@ pub const fn partial(job: &'static str, issue: u32, missing: &'static str) -> No
 
 /// The jobs this server does less of than Node did, sorted by name.
 pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
-    not_run(
-        "AIAgent:FindPullRequestsToReviewInProduction",
-        14464,
-        "Polled GitLab, Forgejo and Gitea for pull requests and queued production reviews; nothing here asks a code host.",
-    ),
-    not_run(
-        "AIAgent:ReviewPullRequestsInProduction",
-        14464,
-        "Ran the due AI reviews of pull requests against production and posted them; nothing here runs them.",
-    ),
     partial(
         "AIAgent:SyncPullRequestStates",
         14464,
