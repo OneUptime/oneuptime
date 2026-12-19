@@ -458,7 +458,8 @@ fn a_query_names_its_value_after_as_in_any_ascii_case_quoted_or_not() {
         "SELECT COUNT(*) AS `value` FROM t",
         "SELECT COUNT(*) AS [value] FROM t",
         "SELECT COUNT(*) AS\u{FEFF}value FROM t",
-        "SELECT COUNT(*) AS valueOf FROM t",
+        "SELECT COUNT(*) AS value",
+        "SELECT COUNT(*) AS value, 1 AS segment FROM t",
     ] {
         assert!(names_its_value(sql), "{sql}");
     }
@@ -471,6 +472,12 @@ fn a_query_names_its_value_after_as_in_any_ascii_case_quoted_or_not() {
         "SELECT COUNT(*) AS\u{85}value FROM t",
         "SELECT COUNT(*) A\u{17F} value FROM t",
         "SELECT COUNT(*) AS v\u{0430}lue FROM t",
+        // Node took these, whose number no check reads: its result is read by its value column.
+        "SELECT COUNT(*) AS valueOf FROM t",
+        "SELECT COUNT(*) AS values FROM t",
+        "SELECT COUNT(*) AS \"value_count\" FROM t",
+        "SELECT COUNT(*) AS \"value FROM t",
+        "SELECT COUNT(*) AS [value FROM t",
     ] {
         assert!(!names_its_value(sql), "{sql}");
     }

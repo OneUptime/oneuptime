@@ -383,8 +383,12 @@ fn read_pipeline_answer(answer: &[(String, JsonNode)]) -> Result<String, String>
     Ok(stages)
 }
 
-/// Whether a query names its number value: `/\bAS\s+["`[]?value["`\]]?/i`, its `\s` JavaScript's
-/// white space and its case folding ASCII's.
+/// Whether a query names its number value: `AS value`, in any ASCII case, bare or in its quotes
+/// (`"value"`, `` `value` ``, `[value]`), with JavaScript's white space before it.
+///
+/// Node's guard, `/\bAS\s+["`[]?value["`\]]?/i`, also took a name that only starts with
+/// `value` (`AS valueOf`, `AS values`, `AS "value_count"`), whose check is then never read: a
+/// check's result is read by its `value` column. Here the name is `value` itself.
 fn names_its_value(sql: &str) -> bool {
     let bytes = sql.as_bytes();
     let is_word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
@@ -401,8 +405,20 @@ fn names_its_value(sql: &str) -> bool {
         if after.len() == rest.len() {
             return false;
         }
-        let after = after.strip_prefix(['"', '`', '[']).unwrap_or(after);
-        strip_prefix_ascii_case(after, "value").is_some()
+        let quoted = |closer: char| (after.get(1..).unwrap_or_default(), Some(closer));
+        let (name, closer) = match after.as_bytes().first() {
+            Some(b'"') => quoted('"'),
+            Some(b'`') => quoted('`'),
+            Some(b'[') => quoted(']'),
+            _ => (after, None),
+        };
+        let Some(end) = strip_prefix_ascii_case(name, "value") else {
+            return false;
+        };
+        match closer {
+            Some(closer) => end.starts_with(closer),
+            None => end.as_bytes().first().is_none_or(|next| !is_word(*next)),
+        }
     })
 }
 
