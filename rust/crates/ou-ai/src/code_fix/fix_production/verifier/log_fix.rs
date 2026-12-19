@@ -362,7 +362,7 @@ impl FixProductionVerifier {
         let external: Option<super::ExternalWatch> = fix.baseline("externalWatch");
         if let (None, Some(watch)) = (&run, &external) {
             if watch.target_insight_id.as_deref().is_none_or(str::is_empty) {
-                return Ok(self.outside_log_target(fix.project_id, watch).await?);
+                return self.outside_log_target(fix.project_id, watch).await;
             }
         }
         if run.is_none() && external.is_none() {
