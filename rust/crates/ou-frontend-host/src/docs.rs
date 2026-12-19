@@ -2887,12 +2887,13 @@ fn read_search_params(uri: &Uri) -> (String, Option<usize>) {
 async fn docs_search_json(
     State(engine): State<Arc<DocsEngine>>,
     AxumPath(lang_file): AxumPath<String>,
+    headers: HeaderMap,
     uri: Uri,
 ) -> Response {
     // Index.ts routes only /docs/<route>/:lang.json here; any other name is a two-name
     // docs address (/docs/:categorypath/:pagepath).
     let Some(lang) = lang_file.strip_suffix(".json") else {
-        return docs_wildcard_dispatch(State(engine), uri).await;
+        return docs_wildcard_dispatch(State(engine), headers, uri).await;
     };
     if !is_supported_docs_language(lang) {
         return json_response(
@@ -2917,12 +2918,13 @@ async fn docs_search_json(
 async fn docs_search_index_json(
     State(engine): State<Arc<DocsEngine>>,
     AxumPath(lang_file): AxumPath<String>,
+    headers: HeaderMap,
     uri: Uri,
 ) -> Response {
     // Index.ts routes only /docs/<route>/:lang.json here; any other name is a two-name
     // docs address (/docs/:categorypath/:pagepath).
     let Some(lang) = lang_file.strip_suffix(".json") else {
-        return docs_wildcard_dispatch(State(engine), uri).await;
+        return docs_wildcard_dispatch(State(engine), headers, uri).await;
     };
     if !is_supported_docs_language(lang) {
         return json_response(StatusCode::NOT_FOUND, None, &serde_json::json!([]));
@@ -2937,12 +2939,13 @@ async fn docs_search_index_json(
 async fn docs_glossary_json(
     State(engine): State<Arc<DocsEngine>>,
     AxumPath(lang_file): AxumPath<String>,
+    headers: HeaderMap,
     uri: Uri,
 ) -> Response {
     // Index.ts routes only /docs/<route>/:lang.json here; any other name is a two-name
     // docs address (/docs/:categorypath/:pagepath).
     let Some(lang) = lang_file.strip_suffix(".json") else {
-        return docs_wildcard_dispatch(State(engine), uri).await;
+        return docs_wildcard_dispatch(State(engine), headers, uri).await;
     };
     if !is_supported_docs_language(lang) {
         return json_response(
@@ -3383,7 +3386,7 @@ async fn docs_tailwind_stylesheet(
         .as_ref()
         .filter(|_| views::is_tailwind_stylesheet_name(&name));
     let Some(sheet) = sheet else {
-        return docs_wildcard_dispatch(State(engine.clone()), uri).await;
+        return docs_wildcard_dispatch(State(engine.clone()), headers, uri).await;
     };
     let cache_control = if uri.path() == sheet.href() {
         "public, max-age=31536000, immutable"
