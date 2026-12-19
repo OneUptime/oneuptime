@@ -2243,6 +2243,7 @@ dependencies = [
  "ou-db-ch",
  "ou-kubectl-policy",
  "ou-resource-policy",
+ "ou-testkit",
  "parking_lot",
  "percent-encoding",
  "rand 0.8.8",
@@ -2255,6 +2256,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "sqlx",
  "tempfile",
  "thiserror",
  "tokio",
@@ -2264,6 +2266,7 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "uuid",
+ "webpki-roots 0.26.11",
  "x509-parser",
 ]
 
