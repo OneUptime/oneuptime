@@ -1317,7 +1317,7 @@ async fn read_tested_record<'a>(
 }
 
 /// What posts as projects' bots: the server's, else one of the store's database.
-fn bot_posts(state: &PlatformDomainState, pool: &PgPool) -> WorkspaceBotPosts {
+pub(crate) fn bot_posts(state: &PlatformDomainState, pool: &PgPool) -> WorkspaceBotPosts {
     state.workspace_bot_posts.clone().unwrap_or_else(|| {
         WorkspaceBotPosts::new(pool.clone(), Arc::new(dashboard_pg_service(pool, state)))
     })
