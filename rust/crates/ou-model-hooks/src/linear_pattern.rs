@@ -958,6 +958,21 @@ mod tests {
     }
 
     #[test]
+    fn a_modifier_group_is_a_pattern_as_node_reads_it() {
+        // ECMAScript 2025's `(?ims-ims:...)`, which V8 takes: Data Security's detectors that
+        // fold case are written so in the patterns "Scrub it" makes.
+        for pattern in ["(?i:abc)", "a(?-i:b)c", "(?is:a.b)", "(?<=(?i:id=))[0-9]+"] {
+            assert_eq!(check(pattern), None, "{pattern}");
+        }
+        for pattern in ["(?ii:a)", "(?-:a)", "(?x:a)"] {
+            assert!(
+                matches!(check(pattern), Some(PatternCheck::Invalid(_))),
+                "{pattern}"
+            );
+        }
+    }
+
+    #[test]
     fn a_back_reference_cannot_run_in_linear_time() {
         for pattern in ["(a)\\1", "(?<word>\\w+) \\k<word>", "(a)(b)\\2"] {
             assert_eq!(
