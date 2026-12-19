@@ -281,7 +281,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "LlmObservability:PullConnection",
         14466,
-        "Reads OpenAI, Anthropic, Azure OpenAI and Microsoft Foundry, Google Vertex AI and Amazon Bedrock accounts' usage and cost into telemetry; a Cursor, Claude Enterprise or Microsoft 365 Copilot connection records a failed read saying nothing was imported, where Node pulled its usage and conversations.",
+        "Reads OpenAI, Anthropic, Azure OpenAI and Microsoft Foundry, Google Vertex AI and Amazon Bedrock accounts' usage and cost into telemetry, and Claude Enterprise organizations' conversations as AI calls; a Cursor or Microsoft 365 Copilot connection records a failed read saying nothing was imported, where Node pulled Cursor's usage and cost and Microsoft 365 Copilot's conversations.",
     ),
     partial(
         "OpenStack:RefreshUsage",
