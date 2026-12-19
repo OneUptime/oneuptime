@@ -153,10 +153,10 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14516,
         "Reads which services read and write each table from their database spans; Node also read the jobs that ran - Kubernetes Jobs and functions on a timer - from their traces, with the tables each touched.",
     ),
-    not_run(
+    partial(
         "DataObservability:SyncBiDashboards",
         14516,
-        "Pulled Power BI datasets and their refresh history; nothing here calls Power BI.",
+        "Reads Metabase, Superset, Tableau, Looker, Hightouch and Census dashboards and the watched tables behind them every hour, but not Power BI's - its datasets, views and refresh history - which Node read: a Power BI tool's read fails saying so, and keeps what the last read left.",
     ),
     partial(
         "DataSecurity:AiEvaluateIssue",
