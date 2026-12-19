@@ -6,10 +6,12 @@
 //! ([`refresh_alert`]).
 //!
 //! Metabase, Superset, Tableau, Looker, Hightouch and Census are read. Power BI is not read by
-//! this server yet: its read fails saying so, and what an earlier read kept stays as it was.
+//! this server yet: its read fails saying so, and what an earlier read kept stays as it was. The
+//! tables its datasets' Power Query expressions read ([`power_query`]) are ported, not used yet.
 
 pub mod connectors;
 pub mod matching;
+pub mod power_query;
 pub mod refresh_alert;
 pub mod routes;
 pub mod summary;
