@@ -606,6 +606,7 @@ async fn a_person_has_oneuptime_ai_write_up_a_case_s_exposure_and_writes_a_part_
     };
     let (member, member_id) = platform.member_with(&[("SecurityMember", &[])]).await?;
     let bucket = store(&platform, "example-bucket", "Restricted").await?;
+    let unassessed = case(&platform, &["example-bucket"]).await?;
     let case = case(&platform, &["example-bucket"]).await?;
     issue(&platform, bucket, case, "public-read", "Critical").await?;
     let case_text = case.to_string();
@@ -801,7 +802,6 @@ async fn a_person_has_oneuptime_ai_write_up_a_case_s_exposure_and_writes_a_part_
         )
     );
     // A case not assessed yet has no part to save.
-    let unassessed = case(&platform, &["example-bucket"]).await?;
     let (status, answer) = ask(
         &platform,
         &member,
