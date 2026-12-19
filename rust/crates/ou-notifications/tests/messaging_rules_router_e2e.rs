@@ -171,7 +171,7 @@ async fn telegram_whatsapp_discord_expo_webpush_unifiedpush_and_signed_webhooks(
     });
     assert_eq!(std_msg["channelId"], "oncall_high");
 
-    // 5. Web Push 5-host allowlist + VAPID ES256
+    // 5. Web Push 6-host allowlist + VAPID ES256
     assert!(is_allowed_web_push_endpoint(
         "https://fcm.googleapis.com/fcm/send/abc"
     ));
@@ -186,6 +186,9 @@ async fn telegram_whatsapp_discord_expo_webpush_unifiedpush_and_signed_webhooks(
     ));
     assert!(is_allowed_web_push_endpoint(
         "https://android.googleapis.com/gcm/send/abc"
+    ));
+    assert!(is_allowed_web_push_endpoint(
+        "https://jmt17.google.com/fcm/send/abc"
     ));
     assert!(!is_allowed_web_push_endpoint(
         "https://evil.example.com/push"

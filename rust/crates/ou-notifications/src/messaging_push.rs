@@ -1,5 +1,5 @@
 //! Telegram, WhatsApp Cloud API (`v23.0`), Discord, Expo Push (+ Relay +
-//! Receipts), Web Push (strict 5-host allowlist + VAPID ES256), UnifiedPush
+//! Receipts), Web Push (strict 6-host allowlist + VAPID ES256), UnifiedPush
 //! RFC 8291 + RFC 8188 `aes128gcm` encryption/decryption, and DNS-pinned
 //! Outgoing Signed Webhooks.
 
@@ -56,11 +56,12 @@ pub const WHATSAPP_UNKNOWN_ID_HARD_WINDOW_SECS: i64 = 10 * 60;
 pub const EXPO_PUSH_CHUNK_SIZE: usize = 100;
 /// Expo push receipt IDs polled per request (`300`).
 pub const EXPO_RECEIPT_CHUNK_SIZE: usize = 300;
-/// Strict 5-host WHATWG allowlist for browser Web Push services.
-pub const ALLOWED_WEB_PUSH_HOSTS: [&str; 5] = [
+/// Strict 6-host WHATWG allowlist for browser Web Push services.
+pub const ALLOWED_WEB_PUSH_HOSTS: [&str; 6] = [
     "push.services.mozilla.com",
     "fcm.googleapis.com",
     "android.googleapis.com",
+    "jmt17.google.com",
     "notify.windows.com",
     "push.apple.com",
 ];
@@ -1573,13 +1574,13 @@ impl ExpoPushClient {
 }
 
 // ============================================================================
-// 5. Web Push (Strict 5-Host WHATWG Allowlist + VAPID ES256 + 404/410 Unverify)
+// 5. Web Push (Strict 6-Host WHATWG Allowlist + VAPID ES256 + 404/410 Unverify)
 // ============================================================================
 
-/// Validates a browser Web Push subscription endpoint strictly against the 5-host
+/// Validates a browser Web Push subscription endpoint strictly against the 6-host
 /// WHATWG allowlist (`push.services.mozilla.com`, `fcm.googleapis.com`,
-/// `android.googleapis.com`, `notify.windows.com`, `push.apple.com`), HTTPS only,
-/// no embedded credentials, no custom port.
+/// `android.googleapis.com`, `jmt17.google.com`, `notify.windows.com`,
+/// `push.apple.com`), HTTPS only, no embedded credentials, no custom port.
 pub fn is_allowed_web_push_endpoint(raw_url: &str) -> bool {
     let Ok(parsed) = Url::parse(raw_url.trim()) else {
         return false;
@@ -1646,7 +1647,7 @@ pub enum PushEndpointOutcome {
 }
 
 /// Sends an RFC 8291 encrypted Web Push notification with VAPID ES256 auth and
-/// strict 5-host allowlist enforcement.
+/// strict 6-host allowlist enforcement.
 #[allow(clippy::too_many_arguments)]
 pub async fn send_web_push(
     endpoint: &str,

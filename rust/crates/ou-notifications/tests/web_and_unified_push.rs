@@ -301,6 +301,7 @@ fn web_push_goes_only_to_the_browsers_push_services() {
         "https://fcm.googleapis.com/fcm/send/abc",
         "https://updates.push.services.mozilla.com/wpush/v2/abc",
         "https://android.googleapis.com/gcm/send/abc",
+        "https://jmt17.google.com/fcm/send/abc",
         "https://wns2-par02p.notify.windows.com/w/?token=abc",
         "https://web.push.apple.com/abc",
         "https://web.push.apple.com./abc",
@@ -315,6 +316,8 @@ fn web_push_goes_only_to_the_browsers_push_services() {
         "https://user:pw@fcm.googleapis.com/fcm/send/abc",
         "https://evil.example/fcm.googleapis.com",
         "https://notfcm.googleapis.com.evil.example/x",
+        "https://eviljmt17.google.com/fcm/send/x",
+        "https://jmt17.google.com.attacker.example/fcm/send/x",
         "https://xpush.apple.com/abc",
     ] {
         assert!(!is_allowed_web_push_endpoint(refused), "{refused}");
