@@ -14,13 +14,13 @@
 //! run a review is said in ([`composer`]), with its Sensitive data section's shapes
 //! ([`sensitive_report`]); how GitLab's, Forgejo's and Gitea's pull requests are found to review
 //! ([`poller`]), a GitHub one reviewed on its own ([`github_trigger`]), and one asked for in
-//! Code ([`ask`]); and the review itself, done ([`runner`]).
+//! Code ([`ask`]); the review itself, done ([`runner`]), with what it reads of the data a change
+//! touches - the watched tables it changes and the sensitive data it writes, with OneUptime AI's
+//! read of it ([`runner::DataReads`], which `ou_domain_platform::production_review::data_reads`
+//! implements); and a stored review as its reader may read it ([`read_filter`]).
 //!
-//! Not yet: what the review reads of the data a change touches - the watched tables it changes
-//! and the sensitive data it writes, with OneUptime AI's read of it ([`runner::DataReads`],
-//! Node's `ProductionReviewDataImpact`, `ProductionReviewSensitiveData` and
-//! `PullRequestLeakReview`). Until it is, this server reviews no pull request:
-//! `review-pull-request` and `review-again` answer that it does not, and the
+//! Not yet: asking for reviews. Until the jobs that carry them out run, this server reviews no
+//! pull request: `review-pull-request` and `review-again` answer that it does not, and the
 //! `AIAgent:*PullRequestsInProduction` jobs are not run (#14464).
 
 pub mod ai;
