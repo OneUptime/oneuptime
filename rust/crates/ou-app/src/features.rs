@@ -990,6 +990,17 @@ async fn drain_handles(
         }
     }
 
+    // Every SMPP session kept bound unbinds from its SMSC (`SmppConnectionPool.closeAll`, at
+    // `ShutdownPriority.DataStores`): one dropped without an unbind leaves its SMSC holding the
+    // bind until it times out, and some take no new one from the account meanwhile.
+    let remaining = shutdown_budget.remaining();
+    if tokio::time::timeout(remaining, ou_notifications::smpp_session::close_all())
+        .await
+        .is_err()
+    {
+        tracing::warn!("graceful shutdown: the SMPP sessions did not unbind within budget");
+    }
+
     report
 }
 
@@ -3822,6 +3833,99 @@ mod tests {
         assert!(!report.workers_finished);
         assert!(report.otlp_awaited);
         assert!(report.otlp_finished);
+    }
+
+    /// As the server stops, every SMPP session it kept bound unbinds from its SMSC (Node's
+    /// `SmppConnectionPool.closeAll` at `ShutdownPriority.DataStores`).
+    #[tokio::test]
+    async fn drain_background_tasks_unbinds_every_smpp_session(
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        use ou_notifications::smpp_session::active_session_count;
+        use ou_notifications::smpp_snpp::{decode_smpp_pdu, SmppCommandId, SMPP_HEADER_LENGTH};
+        use ou_notifications::voice_sms::{
+            AlternativeProviderConfig, AlternativeTelephonyDispatcher, TelephonyProviderKind,
+        };
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        fn frame(command_id: u32, sequence: u32, body: &[u8]) -> Vec<u8> {
+            let length = u32::try_from(SMPP_HEADER_LENGTH + body.len()).unwrap_or(u32::MAX);
+            let mut out = length.to_be_bytes().to_vec();
+            out.extend_from_slice(&command_id.to_be_bytes());
+            out.extend_from_slice(&0u32.to_be_bytes());
+            out.extend_from_slice(&sequence.to_be_bytes());
+            out.extend_from_slice(body);
+            out
+        }
+
+        // An SMSC that binds the transceiver and notes the unbind it is sent.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        let unbound = Arc::new(AtomicBool::new(false));
+        let noted = Arc::clone(&unbound);
+        tokio::spawn(async move {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            loop {
+                let mut header = [0u8; SMPP_HEADER_LENGTH];
+                if stream.read_exact(&mut header).await.is_err() {
+                    return;
+                }
+                let length =
+                    u32::from_be_bytes([header[0], header[1], header[2], header[3]]) as usize;
+                let mut full = header.to_vec();
+                full.resize(length.max(SMPP_HEADER_LENGTH), 0);
+                if stream
+                    .read_exact(&mut full[SMPP_HEADER_LENGTH..])
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                let Ok(pdu) = decode_smpp_pdu(&full) else {
+                    return;
+                };
+                let answer = frame(pdu.command_id | 0x8000_0000, pdu.sequence_number, b"\0");
+                if pdu.command_id == SmppCommandId::Unbind as u32 {
+                    noted.store(true, Ordering::SeqCst);
+                    let _ = stream.write_all(&answer).await;
+                    return;
+                }
+                if stream.write_all(&answer).await.is_err() {
+                    return;
+                }
+            }
+        });
+        // A text the server sends over SMPP keeps the account's session bound.
+        let dispatcher =
+            AlternativeTelephonyDispatcher::new().with_ssrf_policy(ou_http_kit::SsrfPolicy {
+                allowlist: ou_http_kit::AllowlistEntry::parse("127.0.0.1")
+                    .into_iter()
+                    .collect(),
+                ..ou_http_kit::SsrfPolicy::default()
+            });
+        let smpp = AlternativeProviderConfig {
+            kind: TelephonyProviderKind::Smpp,
+            base_url: format!("smpp://127.0.0.1:{port}"),
+            api_key: "esme-drain".to_owned(),
+            api_secret: Some("secret".to_owned()),
+            from: "OneUptime".to_owned(),
+            ..AlternativeProviderConfig::default()
+        };
+        dispatcher
+            .dispatch(&smpp, "+15552223333", "Checkout API is down", false)
+            .await?;
+        assert_eq!(active_session_count(), 1);
+
+        Routes::default()
+            .drain_background_tasks(Duration::from_secs(2))
+            .await;
+        assert!(
+            unbound.load(Ordering::SeqCst),
+            "the SMSC was sent no unbind"
+        );
+        assert_eq!(active_session_count(), 0);
+        Ok(())
     }
 
     #[tokio::test]

@@ -893,15 +893,6 @@ pub fn describe_target_entry_problem(resource_type: AiResourceType, entry: &str)
     ou_resource_policy::describe_target_entry_problem(resource_type, entry)
 }
 
-/// A word shown inside a message, cut so a huge entry cannot flood it (`shorten`).
-pub(crate) fn shorten(text: &str) -> String {
-    if text.encode_utf16().count() > 80 {
-        format!("{}...", utf16_prefix(text, 77))
-    } else {
-        text.to_string()
-    }
-}
-
 /// What an agent of this kind still needs before it may write, each in words an operator can act
 /// on (Node's `describeWhatWritesStillNeed`): an entry that can never match reads as protecting
 /// something; an OpenStack agent changes things with a credential of its own or not at all; an
@@ -4108,7 +4099,18 @@ mod tests {
             http: http.clone(),
         };
         let handle = tokio::spawn(async move { collector.run(ctx, rx).await });
-        tokio::time::sleep(Duration::from_millis(250)).await;
+        // Stopped once it registered, beat and ran the job, however loaded the machine is: a
+        // fixed wait was too short for that under load.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        while tokio::time::Instant::now() < deadline {
+            {
+                let snap = state.lock();
+                if snap.registered && snap.heartbeats >= 1 && !snap.results.is_empty() {
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
         let _ = tx.send(true);
         joined(handle).await??;
 
