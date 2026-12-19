@@ -474,11 +474,11 @@ async fn a_postgresql_store_is_claimed_collected_and_checked_as_node_did() -> Te
     Ok(())
 }
 
-/// A guard that approves one name, at one address: a name no DNS answers for.
+/// A guard that approves one name, at the addresses it was given: a name no DNS answers for.
 #[derive(Debug)]
 struct ApprovedAt {
     name: &'static str,
-    address: std::net::IpAddr,
+    addresses: Vec<std::net::IpAddr>,
 }
 
 #[async_trait]
@@ -490,14 +490,14 @@ impl DatabaseHostGuard for ApprovedAt {
     async fn approved_addresses(&self, host: &str) -> Result<Vec<std::net::IpAddr>, String> {
         match self.refusal(host).await {
             Some(refusal) => Err(refusal),
-            None => Ok(vec![self.address]),
+            None => Ok(self.addresses.clone()),
         }
     }
 }
 
 /// The collection dials the address the egress guard approved, never the store's host name
-/// again (#14974): a store named by a host no DNS answers for is collected at the one address
-/// its guard approved for that name.
+/// again (#14974): a store named by a host no DNS answers for is collected at the addresses its
+/// guard approved for that name, the test database's.
 #[tokio::test]
 async fn a_store_is_collected_at_the_address_its_guard_approved_never_by_its_name_again(
 ) -> TestResult {
@@ -514,10 +514,19 @@ async fn a_store_is_collected_at_the_address_its_guard_approved_never_by_its_nam
     )
     .await?;
     let mut url = url::Url::parse(customer.url())?;
-    let address = match url.host() {
-        Some(url::Host::Ipv4(ip)) => std::net::IpAddr::V4(ip),
-        Some(url::Host::Ipv6(ip)) => std::net::IpAddr::V6(ip),
-        _ => return Err("the test database is named by an address".into()),
+    // `postgres://` is no special scheme, so the URL keeps an IPv4 address (`127.0.0.1`, as CI
+    // names the test database) as the text it is, like a name: a name's addresses are DNS's.
+    let addresses: Vec<std::net::IpAddr> = match url.host() {
+        Some(url::Host::Ipv4(ip)) => vec![ip.into()],
+        Some(url::Host::Ipv6(ip)) => vec![ip.into()],
+        Some(url::Host::Domain(host)) => match host.parse::<std::net::IpAddr>() {
+            Ok(ip) => vec![ip],
+            Err(_) => tokio::net::lookup_host((host, 0))
+                .await?
+                .map(|found| found.ip())
+                .collect(),
+        },
+        None => return Err("the test database's URL names no host".into()),
     };
     url.set_host(Some("warehouse.invalid"))?;
 
@@ -528,7 +537,7 @@ async fn a_store_is_collected_at_the_address_its_guard_approved_never_by_its_nam
     let writer = RecordingWriter::default();
     let guard = ApprovedAt {
         name: "warehouse.invalid",
-        address,
+        addresses,
     };
     let ctx = CollectionContext {
         pool: &pool,
