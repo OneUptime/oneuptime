@@ -75,7 +75,9 @@ fn a_malformed_modifier_group_is_no_regular_expression() {
         ("(?i-i:a)", "Repeated flag in flag group"),
         ("(?-:a)", "Invalid flag group"),
         ("(?i--m:a)", "Multiple dashes in flag group"),
+        // Rust's regex has these; JavaScript has not.
         ("(?x:a)", "Invalid group"),
+        ("(?P<name>a)", "Invalid group"),
         ("(?i)a", "Invalid group"),
         ("(?i:a", "Unterminated group"),
     ] {
