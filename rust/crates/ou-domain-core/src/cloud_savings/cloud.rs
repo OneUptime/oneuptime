@@ -395,7 +395,16 @@ impl Endpoints {
         }
     }
 
-    /// Cloud Logging's API (`LOGGING_BASE_URL`).
+    /// Log Analytics' API, where a resource's own log lines are queried.
+    pub fn azure_log_analytics(&self, us_government: bool) -> String {
+        match &self.local_base {
+            Some(base) => format!("{base}/azure-logs"),
+            None if us_government => "https://api.loganalytics.us".to_string(),
+            None => "https://api.loganalytics.io".to_string(),
+        }
+    }
+
+    /// Cloud Logging's API (v2, `LOGGING_BASE_URL`), where a project's log entries are listed.
     pub fn gcp_logging(&self) -> String {
         match &self.local_base {
             Some(base) => format!("{base}/gcp-logging"),
