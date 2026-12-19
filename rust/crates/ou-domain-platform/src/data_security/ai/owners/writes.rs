@@ -509,7 +509,7 @@ mod tests {
             owner_id: "u1".to_string(),
             row_id: Uuid::from_u128(2).to_string(),
         };
-        assert!(remove_owners_refusal(&nobody, &[row.clone()])
+        assert!(remove_owners_refusal(&nobody, std::slice::from_ref(&row))
             .is_some_and(|refusal| refusal.ends_with("or for Delete Data Store User Owner.")));
         assert_eq!(
             add_owners_refusal(&InteractionProps::root(), &[OwnerKind::User]),
