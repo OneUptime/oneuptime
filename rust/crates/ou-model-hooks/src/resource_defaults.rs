@@ -6256,12 +6256,16 @@ impl ModelHooks for StatusPageSubscriberHooks {
                     .await;
             }
         }
-        // `onCreateSuccess`: the new subscriber is sent its confirmation, or its welcome.
+        // `onCreateSuccess`: the new subscriber is sent its confirmation, or its welcome - not
+        // waited for, as Node's create did not wait for the mail and the posts to go out.
         if let (Some(messages), Some(subscriber_id)) = (
             self.messages.get(),
             created.get("_id").and_then(ou_db_pg::relation_id::read),
         ) {
-            messages.subscriber_created(&subscriber_id).await;
+            let messages = Arc::clone(messages);
+            tokio::spawn(async move {
+                messages.subscriber_created(&subscriber_id).await;
+            });
         }
         Ok(created)
     }

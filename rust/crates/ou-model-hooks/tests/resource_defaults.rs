@@ -2058,11 +2058,16 @@ async fn status_page_resource_group_private_user_and_subscriber_hooks() -> TestR
     assert_eq!(sub["language"], json!("da"));
     assert_eq!(sub["isSubscriptionConfirmed"], json!(false));
     assert_eq!(sub["sendYouHaveSubscribedMessage"], json!(true));
-    // Handed on once it is created; the refused one never was.
-    assert_eq!(
-        handed.0.lock().clone(),
-        vec![sub["_id"].as_str().ok_or("subscriber id")?.to_string()]
-    );
+    // Handed on once it is created, without the create waiting for it; the refused one never
+    // was.
+    let created_id = sub["_id"].as_str().ok_or("subscriber id")?.to_string();
+    for _ in 0..100 {
+        if !handed.0.lock().is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(handed.0.lock().clone(), vec![created_id]);
     assert!(sub["unsubscribeToken"]
         .as_str()
         .is_some_and(|s| !s.is_empty()));
