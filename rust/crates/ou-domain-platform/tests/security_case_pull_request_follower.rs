@@ -636,7 +636,8 @@ async fn a_merged_link_is_followed_to_the_deploy_that_shipped_it_and_its_case_is
         .follower()
         .with_deploys(Arc::new(deploys) as Arc<dyn ShippedLinkDeploys>)
         .with_service(Arc::clone(&service));
-    let now = now();
+    // To the millisecond: a timeline line is posted at its deploy's time as a date keeps it.
+    let now = DateTime::from_timestamp_millis(now().timestamp_millis()).ok_or("now")?;
     let ago = |minutes: i64| now - ChronoDuration::minutes(minutes);
     let merged_at = ago(180);
 

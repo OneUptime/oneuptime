@@ -588,7 +588,8 @@ async fn a_link_merged_already_is_followed_to_the_deploy_that_shipped_it_at_once
     let project =
         Project::finding_deploys(pool, Some(Arc::new(deploys) as Arc<dyn ShippedLinkDeploys>))
             .await?;
-    let now = DateTime::from_timestamp_micros(Utc::now().timestamp_micros()).ok_or("now")?;
+    // To the millisecond: a timeline line is posted at its deploy's time as a date keeps it.
+    let now = DateTime::from_timestamp_millis(Utc::now().timestamp_millis()).ok_or("now")?;
     let merged_at = now - chrono::Duration::hours(2);
     let shipped = "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b";
     let unshipped = "ffeeddccbbaa99887766554433221100ffeeddcc";
