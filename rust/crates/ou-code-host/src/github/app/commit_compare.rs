@@ -16,6 +16,12 @@ pub const COMMIT_READ_PERMISSIONS: &[(&str, &str)] = &[
     ("pull_requests", "read"),
 ];
 
+/// Files GitHub lists per page of a pull request's files, at most (`PULL_REQUEST_FILES_PER_PAGE`).
+pub const PULL_REQUEST_FILES_PER_PAGE: usize = 100;
+
+/// The most pages of a pull request's files read: 300 files (`MAX_PULL_REQUEST_FILE_PAGES`).
+pub const MAX_PULL_REQUEST_FILE_PAGES: u32 = 3;
+
 /// A token of one installation that reads its repositories' commits and pull requests. The
 /// token is never printed.
 pub struct CommitReadToken {
@@ -105,5 +111,53 @@ impl GitHubApp {
                 .unwrap_or_default()
                 .to_string(),
         ))
+    }
+
+    /// The diff of each file pull request `number` changes in `owner/repository` - "" for a
+    /// binary file, or one too large for GitHub to show - read with `token`, at most
+    /// [`MAX_PULL_REQUEST_FILE_PAGES`] pages (`GitHubCommits.listPullRequestFilePatches`). None
+    /// when GitHub knows no such pull request.
+    pub async fn pull_request_file_patches(
+        &self,
+        token: &CommitReadToken,
+        owner: &str,
+        repository: &str,
+        number: i64,
+    ) -> Result<Option<Vec<String>>, GitHubAppError> {
+        let mut patches: Vec<String> = Vec::new();
+        for page in 1..=MAX_PULL_REQUEST_FILE_PAGES {
+            let url = format!(
+                "{}/repos/{}/{}/pulls/{number}/files?per_page={PULL_REQUEST_FILES_PER_PAGE}&page={page}",
+                self.api_base,
+                encode(owner),
+                encode(repository)
+            );
+            let doing = format!(
+                "OneUptime asked GitHub for the files of pull request #{number} of {owner}/{repository}, and"
+            );
+            let answer = self
+                .send(self.http()?.get(url).bearer_auth(&token.token), &doing)
+                .await?;
+            if answer.status == 404 {
+                return Ok(None);
+            }
+            if !answer.is_success() {
+                return Err(GitHubAppError::Failed(format!(
+                    "GitHub did not list the files of pull request #{number} of {owner}/{repository}. {}",
+                    answer.describe()
+                )));
+            }
+            let files = answer.body.as_array().cloned().unwrap_or_default();
+            patches.extend(files.iter().filter(|file| file.is_object()).map(|file| {
+                file.get("patch")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string()
+            }));
+            if files.len() < PULL_REQUEST_FILES_PER_PAGE {
+                break;
+            }
+        }
+        Ok(Some(patches))
     }
 }

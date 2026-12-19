@@ -781,7 +781,10 @@ async fn security_cases_data_obs_data_security_data_source_dashboards_integratio
             Method::POST,
             "/api/security-case-evidence/add-events",
             &auth,
-            &json!({ "securityCaseId": case_id, "events": [{"id":"e1"}] })
+            &json!({
+                "securityCaseId": case_id,
+                "events": [{ "eventUid": "e1", "time": "2026-12-18T10:00:00.000Z" }],
+            })
         )
         .await?
         .status,

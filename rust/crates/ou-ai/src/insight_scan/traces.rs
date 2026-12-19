@@ -994,18 +994,26 @@ fn push_operation_spans(
 }
 
 impl ClickHouseTraceReads<'_> {
-    /// Every service's p99 over the window, the busiest `limit` (`getServiceLatencyProfile`).
+    /// Every service's p99 over the window - or one service's - the busiest `limit`
+    /// (`getServiceLatencyProfile`).
     pub(crate) async fn latency_profile(
         &self,
         project_id: Uuid,
         window: TraceInsightWindow,
         limit: u32,
+        service_id: Option<&str>,
     ) -> Result<LatencyProfile, String> {
         let mut statement = Statement::new();
         statement.push_sql(
             "SELECT primaryEntityId, count() AS cnt, quantile(0.99)(durationUnixNano) AS p99_ns FROM SpanItemV3",
         );
         push_minute_window(&mut statement, project_id, window);
+        if let Some(service_id) = service_id {
+            statement
+                .push_sql(" AND primaryEntityId IN (")
+                .push_param(ChParamType::String, service_id)
+                .push_sql(")");
+        }
         // Ranked by volume: a slow request on the busiest services is the one that hurts.
         statement
             .push_sql(" GROUP BY primaryEntityId ORDER BY cnt DESC LIMIT ")
@@ -1105,7 +1113,7 @@ impl TraceReads for ClickHouseTraceReads<'_> {
         project_id: Uuid,
         window: TraceInsightWindow,
     ) -> Result<LatencyProfile, String> {
-        self.latency_profile(project_id, window, MAX_SERVICES_READ)
+        self.latency_profile(project_id, window, MAX_SERVICES_READ, None)
             .await
     }
 

@@ -475,7 +475,8 @@ describe(`${RELEASE}: the e2e jobs do not wait for the npm publish, and the rele
    * The Dockerfiles of every image the release e2e stacks' compose files
    * name, each as a template where one renders it: those they run, and the
    * optional profile images (SIP Voice Gateway, BrowserRunner). The App,
-   * Probe, and Runner images are built from their checked-in Rust Dockerfiles.
+   * Probe, Runner and SIP Voice Gateway images are built from their
+   * checked-in Rust Dockerfiles.
    */
   const STACK_DOCKERFILES = [
     "rust/Dockerfile.app",
@@ -485,7 +486,7 @@ describe(`${RELEASE}: the e2e jobs do not wait for the npm publish, and the rele
     "rust/Dockerfile.runner",
     "packages/Nginx/Dockerfile.tpl",
     "packages/E2E/Dockerfile.tpl",
-    "packages/SipVoiceGateway/Dockerfile.tpl",
+    "rust/Dockerfile.sip-voice-gateway",
   ];
 
   test("the packages it publishes are @oneuptime/common and @oneuptime/react-native-replay (the checks below are not vacuous)", () => {
@@ -575,7 +576,7 @@ describe(`${RELEASE}: the e2e jobs do not wait for the npm publish, and the rele
        * in <name>-docker-image-build, from one of the Dockerfiles above: the
        * template of the Dockerfile that job's build_docker_images.sh call
        * builds. (By its own build, not by its name: sip-voice-gateway is
-       * built from packages/SipVoiceGateway.)
+       * built from rust/Dockerfile.sip-voice-gateway.)
        */
       const match = /oneuptime\/([a-z0-9-]+):\$\{APP_TAG\}$/.exec(image);
       const build = match ? jobs[`${match[1]}-docker-image-build`] : undefined;
@@ -1300,10 +1301,10 @@ describe(`${RELEASE}: the SIP Voice Gateway is built off the critical path and r
     }
   });
 
-  test("builds packages/SipVoiceGateway's Dockerfile from the repository root, for both architectures", () => {
+  test("builds rust/Dockerfile.sip-voice-gateway from the repository root, for both architectures", () => {
     expect(call).toBeDefined();
     expect(flagValue(call.command, "--dockerfile")).toBe(
-      "./packages/SipVoiceGateway/Dockerfile",
+      "./rust/Dockerfile.sip-voice-gateway",
     );
     expect(flagValue(call.command, "--context")).toBe(".");
     expect(matrixPlatforms(jobs[BUILD])).toEqual([
