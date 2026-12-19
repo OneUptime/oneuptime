@@ -42230,7 +42230,7 @@
   "Runs in a lightweight Node sandbox without a browser.": "在无浏览器的轻量级 Node 沙箱中运行。",
   "Runs in a real browser (Chromium or Firefox) via Playwright.": "通过 Playwright 在真实浏览器（Chromium 或 Firefox）中运行。",
   "Runs in a sandbox that reaches the internet only, for up to {{minutes}} minutes. To reach your network, pick one of your Runners.": "在只能访问互联网的沙箱中运行，最多 {{minutes}} 分钟。要访问您的网络，请选择您的某个 Runner。",
-  "Runs in an {{sandbox}} sandbox, with no file or process access. It can call public APIs with {{axios}}. Use {{returnValue}} to hand a result to the next steps.": "在 {{sandbox}} 沙箱中运行，无法访问文件或进程。可以使用 {{axios}} 调用公共 API。使用 {{returnValue}} 将结果传给后续步骤。",
+  "Runs in the Runner's own JavaScript sandbox, with no file or process access. It can call public APIs with {{axios}}. Use {{returnValue}} to hand a result to the next steps.": "在 Runner 自己的 JavaScript 沙箱中运行，无法访问文件或进程。可以使用 {{axios}} 调用公共 API。使用 {{returnValue}} 将结果传给后续步骤。",
   "Runs inside the production EU cluster. Can reach internal services.": "在生产环境 EU 集群内运行。可访问内部服务。",
   "Runs kubectl commands on a runner: {{script}}": "在运行器上运行 kubectl 命令：{{script}}",
   "Runs next when Zabbix could not be reached, or refused the update.": "当无法连接 Zabbix 或其拒绝更新时，接着运行。",
