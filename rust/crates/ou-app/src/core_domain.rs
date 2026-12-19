@@ -110,7 +110,7 @@ pub fn state_with_providers<C>(
 where
     C: CacheBackend + AtomicCacheBackend + DistributedLock + std::fmt::Debug + 'static,
 {
-    Arc::new(core_state(
+    let state = Arc::new(core_state(
         app,
         env,
         datastores,
@@ -122,7 +122,10 @@ where
         ai_service,
         events,
         token_signing_key,
-    ))
+    ));
+    // OneUptime AI reads a cloud account live through the clouds this state reaches.
+    crate::cloud_live_reads::install(&state, datastores.postgres.clone());
+    state
 }
 
 /// [`state_with_providers`]'s state before it is shared, for a caller that wires one more
@@ -220,6 +223,36 @@ where
         core.ai_converter = Arc::new(LiveImportQueryConverter::new(ai));
     }
     core
+}
+
+/// The server setup checklist as OneUptime Health reads it (`server-setup`):
+/// through the core routes' own store on PostgreSQL, settings, Enterprise
+/// features and the Outage Notifications card's reader, as
+/// `GET /global-config/setup-checklist` answers it.
+pub(crate) fn server_setup_source(
+    app: &AppConfig,
+    env: &EnvSource,
+    datastores: &Datastores,
+    database: &AppDatabase,
+    edition: &Edition,
+    cache: Arc<dyn CacheBackend>,
+) -> Arc<dyn ou_admin::server_setup::ServerSetupSource> {
+    let encryption_secret = keys::encryption_secret(env);
+    let previous = env.previous_encryption_secret();
+    let store = PgCoreStore::new(datastores.postgres.clone())
+        .with_encryption_secret(&encryption_secret)
+        .with_previous_encryption_secret(previous.as_deref());
+    Arc::new(ou_domain_core::setup_checklist::HealthServerSetup::new(
+        Arc::new(store),
+        config(app, env),
+        crate::licensing::server_features(
+            edition.is_enterprise(),
+            crate::billing_enabled(env),
+            database.licensing(),
+        ),
+        server_alert_tests(app, env, datastores, database, edition, cache),
+        &env.get_non_empty("SERVER_PRODUCTS").unwrap_or_default(),
+    ))
 }
 
 /// The Outage Notifications card's tests, sent as the Workers' outage

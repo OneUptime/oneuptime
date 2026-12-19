@@ -1448,10 +1448,19 @@ fn iso(time: DateTime<Utc>) -> String {
 
 /// When each project's inventory was last read (`accountStates[project].inventoryReadAt`).
 fn inventory_read_at(state: &Map<String, Value>, project_id: &str) -> Option<DateTime<Utc>> {
+    project_read_at(state, project_id, "inventoryReadAt")
+}
+
+/// When a project was last read for `field` (`inventoryReadAt`, `changesReadAt`).
+pub(super) fn project_read_at(
+    state: &Map<String, Value>,
+    project_id: &str,
+    field: &str,
+) -> Option<DateTime<Utc>> {
     state
         .get("accountStates")
         .and_then(|states| states.get(project_id))
-        .and_then(|project| project.get("inventoryReadAt"))
+        .and_then(|project| project.get(field))
         .and_then(Value::as_str)
         .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
         .map(|at| at.with_timezone(&Utc))
@@ -1459,6 +1468,16 @@ fn inventory_read_at(state: &Map<String, Value>, project_id: &str) -> Option<Dat
 
 /// A project's inventory was read (or tried): the others go first next time (`markProjectRead`).
 fn mark_project_read(state: &mut Map<String, Value>, project_id: &str, now: DateTime<Utc>) {
+    mark_project_read_for(state, project_id, "inventoryReadAt", now);
+}
+
+/// A project read (or tried) for `field`: the others go first next time (`markProjectRead`).
+pub(super) fn mark_project_read_for(
+    state: &mut Map<String, Value>,
+    project_id: &str,
+    field: &str,
+    now: DateTime<Utc>,
+) {
     let states = state.entry("accountStates").or_insert_with(|| json!({}));
     if !states.is_object() {
         *states = json!({});
@@ -1471,7 +1490,7 @@ fn mark_project_read(state: &mut Map<String, Value>, project_id: &str, now: Date
             *project = json!({});
         }
         if let Some(project) = project.as_object_mut() {
-            project.insert("inventoryReadAt".to_string(), Value::from(iso(now)));
+            project.insert(field.to_string(), Value::from(iso(now)));
         }
     }
 }

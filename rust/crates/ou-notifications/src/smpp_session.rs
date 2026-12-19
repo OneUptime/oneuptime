@@ -4,9 +4,11 @@
 //!
 //! An SMS sent over SMPP asks the SMSC for a delivery receipt
 //! (`registered_delivery = 1`), which the SMSC sends later as a `deliver_sm` on
-//! a bound session. So a session is kept bound per SMPP account - its server
-//! and credentials - as a transceiver, kept alive with `enquire_link`, and
-//! every message of the account goes out on it:
+//! a bound session. So a session is kept bound per SMPP account - its server,
+//! credentials, bind mode and TLS settings - as a transceiver (or a transmitter,
+//! which asks for no receipt, when the account says so: `bindMode`), kept alive
+//! with `enquire_link` every `enquireLinkIntervalMs`, and every message of the
+//! account goes out on it:
 //!
 //! - each `deliver_sm` is answered with `deliver_sm_resp` at once, so the SMSC
 //!   does not send it again, and a delivery receipt in it - the SMPP v3.4
@@ -18,7 +20,12 @@
 //! - a `submit_sm` the SMSC throttles is sent again, twice at most.
 //!
 //! A session that breaks is bound again by the next message. At most
-//! [`MAX_POOLED_SESSIONS`] are kept; the least used goes first.
+//! [`MAX_POOLED_SESSIONS`] are kept; the least used goes first. As the server
+//! stops, every session unbinds ([`close_all`], Node's `SmppConnectionPool.closeAll`).
+//!
+//! Over TLS, the SMSC's certificate must chain to the account's own CA
+//! (`customCaPem`) when it names one, else to this process's roots, and is not
+//! checked when the account says so (`rejectUnauthorized: false`).
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -38,7 +45,7 @@ use tokio::task::JoinHandle;
 use crate::smpp_snpp::{
     encode_pdu_frame, encode_smpp_bind_pdu, encode_smpp_enquire_link_pdu,
     encode_smpp_submit_sm_pdu, encode_smpp_unbind_pdu, read_smpp_pdu, resolve_validated_tcp_target,
-    wrap_tls, SmppBindParams, SmppCommandId, SmppRawPdu, SmppSubmitSmParams,
+    wrap_tls_trusting, SmppBindParams, SmppCommandId, SmppRawPdu, SmppSubmitSmParams,
     SMPP_INTERFACE_VERSION_34, SMPP_STATUS_ROK,
 };
 use crate::voice_sms::TelephonyError;
@@ -288,6 +295,55 @@ pub trait SmppReceipts: Send + Sync + std::fmt::Debug {
     async fn receipt(&self, receipt: SmppDeliveryReceipt, account: DeliveryConfig);
 }
 
+/// How a session binds to its SMSC (`SmppBindMode`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SmppBindMode {
+    /// `bind_transceiver`: it sends, and takes the SMSC's delivery receipts.
+    #[default]
+    Transceiver,
+    /// `bind_transmitter`: it sends only, and asks for no receipt.
+    Transmitter,
+}
+
+impl SmppBindMode {
+    /// The mode an account's `bindMode` names: `transceiver` when it names none, `None` for
+    /// one that is neither (`VALID_SMPP_BIND_MODES`).
+    pub fn parse(written: Option<&str>) -> Option<Self> {
+        match written.map(str::trim).filter(|mode| !mode.is_empty()) {
+            None | Some("transceiver") => Some(Self::Transceiver),
+            Some("transmitter") => Some(Self::Transmitter),
+            Some(_) => None,
+        }
+    }
+
+    /// As an account's `bindMode` writes it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Transceiver => "transceiver",
+            Self::Transmitter => "transmitter",
+        }
+    }
+
+    /// The bind it sends, and the answer it waits for.
+    fn commands(self) -> (SmppCommandId, SmppCommandId) {
+        match self {
+            Self::Transceiver => (
+                SmppCommandId::BindTransceiver,
+                SmppCommandId::BindTransceiverResp,
+            ),
+            Self::Transmitter => (
+                SmppCommandId::BindTransmitter,
+                SmppCommandId::BindTransmitterResp,
+            ),
+        }
+    }
+
+    /// Whether the SMSC sends its delivery receipts on the session.
+    pub fn takes_receipts(self) -> bool {
+        self == Self::Transceiver
+    }
+}
+
 /// An SMPP account's session, as it is opened (`SmppSessionConfig`).
 #[derive(Clone)]
 pub struct SmppAccount {
@@ -297,6 +353,14 @@ pub struct SmppAccount {
     pub system_id: String,
     pub password: String,
     pub system_type: String,
+    /// How the session binds (`bindMode`).
+    pub bind_mode: SmppBindMode,
+    /// The CA (PEM) the SMSC's TLS certificate must chain to, in place of this process's
+    /// roots (`customCaPem`).
+    pub custom_ca_pem: Option<String>,
+    /// Whether the SMSC's TLS certificate is checked (`rejectUnauthorized`, true unless the
+    /// account says otherwise).
+    pub reject_unauthorized: bool,
     /// Whose account it is: a project's own, or the server's.
     pub config: DeliveryConfig,
     pub response_timeout: Duration,
@@ -311,14 +375,17 @@ impl std::fmt::Debug for SmppAccount {
             .field("use_tls", &self.use_tls)
             .field("system_id", &self.system_id)
             .field("password", &"[REDACTED]")
+            .field("bind_mode", &self.bind_mode)
+            .field("has_custom_ca_pem", &self.custom_ca_pem.is_some())
+            .field("reject_unauthorized", &self.reject_unauthorized)
             .field("config", &self.config)
             .finish_non_exhaustive()
     }
 }
 
 impl SmppAccount {
-    /// The key its session is kept under: its server and credentials, the
-    /// password only as a hash (`buildPoolKey`).
+    /// The key its session is kept under: its server, credentials, bind mode and TLS
+    /// settings, the password only as a hash (`buildPoolKey`).
     pub fn key(&self) -> String {
         let password = hex::encode(Sha256::digest(self.password.as_bytes()));
         let described = serde_json::json!({
@@ -328,7 +395,9 @@ impl SmppAccount {
             "systemId": self.system_id,
             "passwordHash": password,
             "systemType": self.system_type,
-            "bindMode": "transceiver",
+            "bindMode": self.bind_mode.as_str(),
+            "customCaPem": self.custom_ca_pem.as_deref().unwrap_or_default(),
+            "rejectUnauthorized": self.reject_unauthorized,
         });
         hex::encode(Sha256::digest(described.to_string().as_bytes()))
     }
@@ -420,8 +489,8 @@ impl Drop for SmppSession {
 
 impl SmppSession {
     /// Opens a connection to `account`'s SMSC - its address checked against
-    /// `policy` - and binds it as a transceiver, its receipts handed to
-    /// `receipts` (`connectAndBind`).
+    /// `policy` - and binds it as the account says (a transceiver, or a
+    /// transmitter), its receipts handed to `receipts` (`connectAndBind`).
     pub async fn bind(
         account: &SmppAccount,
         policy: &SsrfPolicy,
@@ -453,7 +522,17 @@ impl SmppSession {
                 ))
             })?;
         let stream: Box<dyn SmppStream> = if account.use_tls {
-            Box::new(wrap_tls(tcp, &account.host, timeout, "SMPP").await?)
+            Box::new(
+                wrap_tls_trusting(
+                    tcp,
+                    &account.host,
+                    timeout,
+                    "SMPP",
+                    account.custom_ca_pem.as_deref(),
+                    account.reject_unauthorized,
+                )
+                .await?,
+            )
         } else {
             Box::new(tcp)
         };
@@ -478,8 +557,9 @@ impl SmppSession {
             .push(tokio::spawn(read_frames(reader, Arc::clone(&shared))));
 
         let sequence = shared.next_sequence();
+        let (bind_command, bind_answer) = account.bind_mode.commands();
         let bind = encode_smpp_bind_pdu(&SmppBindParams {
-            command_id: SmppCommandId::BindTransceiver,
+            command_id: bind_command,
             sequence_number: sequence,
             system_id: account.system_id.clone(),
             password: account.password.clone(),
@@ -496,9 +576,7 @@ impl SmppSession {
                 return Err(err);
             }
         };
-        if answer.command_id != SmppCommandId::BindTransceiverResp as u32
-            || answer.command_status != SMPP_STATUS_ROK
-        {
+        if answer.command_id != bind_answer as u32 || answer.command_status != SMPP_STATUS_ROK {
             session.shared.end();
             return Err(TelephonyError::Provider {
                 provider: "Smpp".to_owned(),

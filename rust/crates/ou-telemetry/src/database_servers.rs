@@ -553,43 +553,8 @@ impl DatabaseServerWrites<'_> {
             // stands, and is theirs to tell.
             Ok(None) => {}
             Ok(Some(_)) if engine_changed => {
-                tracing::info!(
-                    "DatabaseServerService: database {} is now identified as {decided} (was {current}), from {} evidence.",
-                    row.id,
-                    evidence.as_str()
-                );
-                let link = self.database_link(row.project_id, row.id).await;
-                let now_shown = engine_display_name(&decided);
-                let was_shown = engine_display_name(current);
-                let info = FeedMarkdown::template(
-                    &[
-                        "🔎 ",
-                        " is now identified as **",
-                        "** (it was shown as ",
-                        "), from ",
-                        ".",
-                    ],
-                    &[
-                        MarkdownArg::Markdown(&link),
-                        MarkdownArg::Text(&now_shown),
-                        MarkdownArg::Text(&was_shown),
-                        MarkdownArg::Text(evidence.label()),
-                    ],
-                );
-                create_feed_item(
-                    self.service,
-                    DATABASE_SERVER_FEED,
-                    FeedItem {
-                        record_id: row.id.to_string(),
-                        project_id: row.project_id.to_string(),
-                        event_type: "DatabaseServerUpdated".to_string(),
-                        feed_info_in_markdown: info.into_string(),
-                        more_information_in_markdown: Some(ENGINE_CORRECTED_MORE.to_string()),
-                        display_color: Some(GRAY_500.to_string()),
-                        ..FeedItem::default()
-                    },
-                )
-                .await;
+                self.write_engine_corrected_feed(row, &decided, current, evidence)
+                    .await;
             }
             Ok(Some(_)) => {}
             Err(error) => tracing::warn!(
@@ -597,6 +562,55 @@ impl DatabaseServerWrites<'_> {
                 row.id
             ),
         }
+    }
+
+    /// `writeEngineCorrectedFeed`: a change of a database's engine, told in its feed - what it
+    /// is now, what it was shown as, and what named it.
+    pub(crate) async fn write_engine_corrected_feed(
+        &self,
+        row: &DatabaseServerRow,
+        now_system: &str,
+        previous_system: &str,
+        evidence: Evidence,
+    ) {
+        tracing::info!(
+            project_id = %row.project_id,
+            "DatabaseServerService: database {} is now identified as {now_system} (was {previous_system}), from {} evidence.",
+            row.id,
+            evidence.as_str()
+        );
+        let link = self.database_link(row.project_id, row.id).await;
+        let now_shown = engine_display_name(now_system);
+        let was_shown = engine_display_name(previous_system);
+        let info = FeedMarkdown::template(
+            &[
+                "🔎 ",
+                " is now identified as **",
+                "** (it was shown as ",
+                "), from ",
+                ".",
+            ],
+            &[
+                MarkdownArg::Markdown(&link),
+                MarkdownArg::Text(&now_shown),
+                MarkdownArg::Text(&was_shown),
+                MarkdownArg::Text(evidence.label()),
+            ],
+        );
+        create_feed_item(
+            self.service,
+            DATABASE_SERVER_FEED,
+            FeedItem {
+                record_id: row.id.to_string(),
+                project_id: row.project_id.to_string(),
+                event_type: "DatabaseServerUpdated".to_string(),
+                feed_info_in_markdown: info.into_string(),
+                more_information_in_markdown: Some(ENGINE_CORRECTED_MORE.to_string()),
+                display_color: Some(GRAY_500.to_string()),
+                ..FeedItem::default()
+            },
+        )
+        .await;
     }
 
     /// `recordOwnerSighting`: what a report of one of its endpoints tells the row that owns
