@@ -24,6 +24,8 @@ hex.workspace = true
 http.workspace = true
 hyper.workspace = true
 ou-base-api.workspace = true
+# The plan's active monitor limit, as a create of a monitor says it (`setup_actions::plan_limits`).
+ou-billing.workspace = true
 ou-cache.workspace = true
 ou-code-host.workspace = true
 ou-config.workspace = true

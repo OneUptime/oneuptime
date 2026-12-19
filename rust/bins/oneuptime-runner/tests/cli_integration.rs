@@ -389,7 +389,7 @@ fn step_process_command() -> ou_runbook::js_step_process::StepProcessCommand {
     ou_runbook::js_step_process::StepProcessCommand {
         program: env!("CARGO_BIN_EXE_oneuptime-runner").into(),
         args: vec![ou_runbook::js_step_process::RUN_JAVASCRIPT_STEP_FLAG.to_string()],
-        own_users: false,
+        sandbox: ou_runbook::js_step_sandbox::StepSandboxPrograms::none(),
     }
 }
 
@@ -398,7 +398,7 @@ fn shell_step(script: &str) -> ou_runbook::js_step_process::StepProcessCommand {
     ou_runbook::js_step_process::StepProcessCommand {
         program: "/bin/sh".into(),
         args: vec!["-c".to_string(), script.to_string()],
-        own_users: false,
+        sandbox: ou_runbook::js_step_sandbox::StepSandboxPrograms::none(),
     }
 }
 

@@ -429,11 +429,11 @@ async fn insert_label(pool: &PgPool, project_id: Uuid, name: &str) -> TestResult
     Ok(lbl_id)
 }
 
-/// The stack these tests run on: their creates run hooks inside hooks four deep - an alert an
-/// alert-to-incident rule declares an incident for, whose monitors take its status, each filed
-/// in its feed - and an unoptimized build's frames outgrow a test thread's 2 MiB there. A release
-/// build's are a fraction of theirs.
-const DEEP_HOOKS_STACK_BYTES: usize = 16 * 1024 * 1024;
+/// The stack these tests run on: a server worker's (tokio's default, 2 MiB). Their creates run
+/// hooks that create more inside them, and every such create's futures must fit the stack a
+/// worker has, or a server would overflow it where these tests do (#15108). In an unoptimized
+/// build the deepest of them needed under 1.5 MiB on 2026-12-19.
+const DEEP_HOOKS_STACK_BYTES: usize = 2 * 1024 * 1024;
 
 /// Runs `test` to its end on a runtime of its own, on a thread of [`DEEP_HOOKS_STACK_BYTES`].
 fn on_a_deep_stack<F>(test: fn() -> F) -> TestResult

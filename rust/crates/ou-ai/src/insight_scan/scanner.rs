@@ -772,6 +772,9 @@ mod tests {
                 "TraceLatencyRegression",
                 "ErrorLogSpike",
                 "DeployRegression",
+                "LlmBadAnswerSpike",
+                "LlmToolLoop",
+                "LlmCostRegression",
                 "MetricDrift",
                 "DataDrift",
                 "ExceptionMissingStackTrace"
@@ -785,6 +788,9 @@ mod tests {
                 "TraceLatencyRegression",
                 "ErrorLogSpike",
                 "DeployRegression",
+                "LlmBadAnswerSpike",
+                "LlmToolLoop",
+                "LlmCostRegression",
                 "MetricDrift",
                 "DataDrift"
             ]
@@ -807,7 +813,10 @@ mod tests {
                 "ExceptionSpike",
                 "TraceLatencyRegression",
                 "ErrorLogSpike",
-                "DeployRegression"
+                "DeployRegression",
+                "LlmBadAnswerSpike",
+                "LlmToolLoop",
+                "LlmCostRegression"
             ]
         );
         // Metric drift at 05:00 UTC, data drift an hour later: two looks, each claimed once.
