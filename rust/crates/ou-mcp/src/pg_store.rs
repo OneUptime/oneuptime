@@ -129,6 +129,7 @@ pub struct PgMcpBackend {
     ai_outcomes: Option<Arc<dyn McpAiOutcomes>>,
     workflow_runs: Option<Arc<dyn McpWorkflowRuns>>,
     code_commits: Option<Arc<CodeHostCommits>>,
+    code_readers: Option<Arc<ou_ai::code_task::RepositoryReaders>>,
 }
 
 impl fmt::Debug for PgMcpBackend {
@@ -144,6 +145,7 @@ impl fmt::Debug for PgMcpBackend {
             .field("has_ai_outcomes", &self.ai_outcomes.is_some())
             .field("has_workflow_runs", &self.workflow_runs.is_some())
             .field("reads_code_commits", &self.code_commits.is_some())
+            .field("reads_code_files", &self.code_readers.is_some())
             .finish()
     }
 }
@@ -163,6 +165,7 @@ impl PgMcpBackend {
             ai_outcomes: None,
             workflow_runs: None,
             code_commits: None,
+            code_readers: None,
         }
     }
 
@@ -185,6 +188,7 @@ impl PgMcpBackend {
             ai_outcomes: None,
             workflow_runs: None,
             code_commits: None,
+            code_readers: None,
         }
     }
 
@@ -252,6 +256,14 @@ impl PgMcpBackend {
         self
     }
 
+    /// What repositories' files are read with: what `search_code` and `read_code_file` read
+    /// through, GitHub's as the GitHub App and every other's through its connection.
+    #[must_use]
+    pub fn with_code_readers(mut self, readers: Arc<ou_ai::code_task::RepositoryReaders>) -> Self {
+        self.code_readers = Some(readers);
+        self
+    }
+
     /// OneUptime AI's read-only tools, run as the caller on this backend's service and routes.
     fn toolbox(&self) -> Toolbox<'_> {
         Toolbox {
@@ -262,6 +274,7 @@ impl PgMcpBackend {
             products: self.server_products.as_ref(),
             dashboard_base_url: self.dashboard_base_url.as_deref(),
             code_commits: self.code_commits.as_deref(),
+            code_readers: self.code_readers.as_deref(),
         }
     }
 

@@ -27,6 +27,8 @@
 //!   [`command_rollback`]: each undone when they did not help; [`agent_job`], [`command_access`]
 //!   and [`stored_plan`]: handed to the agent of their cluster or resource, where that still
 //!   lets OneUptime AI change it, and recorded as they go (`CommandPlanExecutor`).
+//! - [`mcp_fix_runner`]: a fix through the project's MCP servers, worked out by an AI run that
+//!   records each change for approval or makes it (`McpRemediationRunner.executeRun`).
 //! - [`mcp_changes`]: the changes through MCP servers a person approved, made one after the
 //!   other (`McpRemediationRunner.executeApprovedCalls`); [`mcp_rollback`]: each undone by the
 //!   undo tool its server names when they did not help (`executeCompensatingRollback`), as
@@ -105,6 +107,7 @@ pub mod git_ops_inspector;
 pub mod git_ops_owner;
 pub mod mcp_changes;
 pub mod mcp_compensation;
+pub mod mcp_fix_runner;
 pub mod mcp_plan;
 pub mod mcp_rollback;
 pub mod plan_runner;
