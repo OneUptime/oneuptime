@@ -128,11 +128,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14507,
         "Starts no follow-up round on a cluster or a resource after a fix of commands that did not help; opens no lasting pull request for a kubectl change a GitOps controller put back.",
     ),
-    not_run(
-        "Cloud:MoveOffRetiredCloudMetrics",
-        14927,
-        "Moved monitors, dashboards, SLOs and feeds off retired Azure and Pub/Sub metrics; the job here matched none of Node's metric names.",
-    ),
     partial(
         "CloudConnection:Read",
         14927,
@@ -266,7 +261,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "InstanceHealth:RecordFindings",
         14998,
-        "Records what this release's checks of OneUptime Health find, keeps their answer for the Admin Dashboard to serve, and writes the upgrade reports; Node also checked the server setup checklist, and found more within the checks made here: ClickHouse's refused inserts, and PostgreSQL's full pool, which cannot be found here as sqlx counts no queries waiting for a connection.",
+        "Records what this release's checks of OneUptime Health find, keeps their answer for the Admin Dashboard to serve, and writes the upgrade reports; Node also checked the server setup checklist, and found more within the checks made here: PostgreSQL's full pool, which cannot be found here as sqlx counts no queries waiting for a connection.",
     ),
     partial(
         "OpenStack:RefreshUsage",

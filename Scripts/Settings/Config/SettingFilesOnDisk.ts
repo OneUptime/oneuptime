@@ -12,6 +12,7 @@ import {
   renderChartSettingsNotRead,
   renderCloudTemplate,
   renderReadByEnterprise,
+  renderSettingList,
   renderSettingRegistry,
   renderSettingsNotRead,
   renderSettingsRead,
@@ -342,6 +343,12 @@ export const expectedSettingFiles: (
   files.push({
     path: SETTING_FILES.notRead,
     text: renderSettingsNotRead(byCode.notRead),
+  });
+
+  // Each setting as the Rust services read its value, for ou-config (#14998).
+  files.push({
+    path: SETTING_FILES.list,
+    text: renderSettingList(SETTING_GROUPS),
   });
 
   // What the Enterprise Edition's own code reads, for a checkout without ee/.

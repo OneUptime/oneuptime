@@ -2,11 +2,13 @@
 //! `OtelMetricsIngestService.runBatchHostEnrichment` / `scanHostInfraStatsFromMetrics`).
 //!
 //! Extracts CPU, memory, swap, fullest filesystem disk & inodes, 15m load average,
-//! boot time, failed systemd units, plus host hardware/OS/cloud metadata from an
-//! OTLP metrics batch and persists them onto the project's `"Host"` PostgreSQL row
-//! using COALESCE-per-column semantics (never zeroing fields omitted by a batch).
+//! boot time, failed systemd units, plus host hardware/OS metadata from an OTLP metrics
+//! batch and persists them onto the project's `"Host"` PostgreSQL row through the host's
+//! heartbeat (`HostService.updateLastSeen`), at most about once a minute: only what a batch
+//! says is written, so nothing it omits is cleared.
 
 use crate::discovery::{database_report, Batch, DiscoveredResource};
+use crate::inventory::heartbeat::{self, MetadataValue};
 use crate::otlp_codec::{
     AnyValue, KeyValue, NumberDataPoint, NumberValue, OtlpMetric, OtlpMetricData, ResourceMetrics,
     ScopeMetrics,
@@ -16,6 +18,7 @@ use crate::service_resolution::{
     NonServiceResourceKind, TelemetryPillar, TelemetryServiceResolver,
 };
 use chrono::{DateTime, Utc};
+use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -579,26 +582,163 @@ fn is_database_engine_resource_without_host_metrics(
 
 #[derive(Default)]
 struct HostBatchEntry {
+    /// `os.type` as the batch's first resource that says it says it.
     os_type: Option<String>,
+    /// `os.name`: `Android` makes the host's OS type `android` (`HostOperatingSystem`).
+    os_name: Option<String>,
     os_version: Option<String>,
     host_id: Option<String>,
     host_arch: Option<String>,
     host_type: Option<String>,
     host_ip_addresses: Option<String>,
     agent_version: Option<String>,
-    deployment_environment: Option<String>,
-    runtime_name: Option<String>,
-    runtime_version: Option<String>,
-    cloud_provider: Option<String>,
-    cloud_platform: Option<String>,
-    cloud_region: Option<String>,
-    cloud_account_id: Option<String>,
     cpu_cores: Option<i32>,
     total_memory_bytes: Option<i64>,
     process_count: Option<i32>,
     has_infra_signal: bool,
     labels: BTreeSet<String>,
     readings: HostReadings,
+}
+
+impl HostBatchEntry {
+    /// The OS type the host keeps (`HostOperatingSystem.getOsType`): `android` when `os.name`
+    /// says Android, otherwise `os.type` as it came.
+    fn host_os_type(&self) -> Option<String> {
+        let os_name = self.os_name.as_deref().unwrap_or("").trim();
+        if os_name.eq_ignore_ascii_case("android") {
+            return Some("android".to_string());
+        }
+        self.os_type
+            .as_deref()
+            .map(str::trim)
+            .filter(|os_type| !os_type.is_empty())
+            .map(str::to_string)
+    }
+
+    /// `HostService.fingerprintExtras`: the SHA-256 of what the batch says of the host, as
+    /// `JSON.stringify` writes it, `null` for what it does not say. The process count, the
+    /// capacity and the readings are left out: gauges that move on every scrape would make
+    /// every batch a change, and the window would never hold.
+    fn fingerprint(&self) -> String {
+        let text = |value: &Option<String>| {
+            value
+                .as_deref()
+                .and_then(|value| serde_json::to_string(value).ok())
+                .unwrap_or_else(|| "null".to_string())
+        };
+        let fields = [
+            ("osType", text(&self.os_type)),
+            ("osName", text(&self.os_name)),
+            ("osVersion", text(&self.os_version)),
+            ("hostId", text(&self.host_id)),
+            ("hostArch", text(&self.host_arch)),
+            ("hostType", text(&self.host_type)),
+            ("hostIpAddresses", text(&self.host_ip_addresses)),
+            ("agentVersion", text(&self.agent_version)),
+            // What only a resource's own sighting says of its host (`autoDiscoverHost`).
+            ("deploymentEnvironment", "null".to_string()),
+            ("runtimeName", "null".to_string()),
+            ("runtimeVersion", "null".to_string()),
+            ("cloudProvider", "null".to_string()),
+            ("cloudPlatform", "null".to_string()),
+            ("cloudRegion", "null".to_string()),
+            ("cloudAccountId", "null".to_string()),
+        ];
+        let json: Vec<String> = fields
+            .iter()
+            .map(|(key, value)| format!(r#""{key}":{value}"#))
+            .collect();
+        hex::encode(Sha256::digest(format!("{{{}}}", json.join(",")).as_bytes()))
+    }
+
+    /// What `updateLastSeen` writes of the batch (`metadata`): the host's facts, its capacity
+    /// and process count, and its readings with when they were taken (`now`), each only when
+    /// the batch says it.
+    fn metadata(&self, now: DateTime<Utc>) -> Vec<(&'static str, MetadataValue)> {
+        let mut metadata = Vec::new();
+        let texts = [
+            ("osType", self.host_os_type()),
+            ("osVersion", self.os_version.clone()),
+            ("hostId", self.host_id.clone()),
+            ("hostArch", self.host_arch.clone()),
+            ("hostType", self.host_type.clone()),
+            ("hostIpAddresses", self.host_ip_addresses.clone()),
+        ];
+        for (column, value) in texts {
+            if let Some(value) = value {
+                metadata.push((column, MetadataValue::Text(value)));
+            }
+        }
+        if let Some(cores) = self.cpu_cores {
+            metadata.push(("cpuCores", MetadataValue::Integer(cores)));
+        }
+        if let Some(bytes) = self.total_memory_bytes {
+            metadata.push(("totalMemoryBytes", MetadataValue::Bigint(bytes)));
+        }
+        if let Some(count) = self.process_count {
+            metadata.push(("processCount", MetadataValue::Integer(count)));
+        }
+        if let Some(version) = &self.agent_version {
+            metadata.push(("agentVersion", MetadataValue::Text(version.clone())));
+        }
+        // `toHostReadingColumns`: only what was read, a mountpoint with its percent.
+        let readings = &self.readings;
+        if !readings.has_any() {
+            return metadata;
+        }
+        let numbers = [
+            ("latestCpuPercent", readings.cpu_percent),
+            ("latestMemoryPercent", readings.memory_percent),
+            ("latestSwapPercent", readings.swap_percent),
+        ];
+        for (column, value) in numbers {
+            if let Some(value) = value {
+                metadata.push((column, MetadataValue::Number(value)));
+            }
+        }
+        let fullest = [
+            (
+                ("latestDiskPercent", readings.disk_percent),
+                ("latestDiskMountpoint", &readings.disk_mountpoint),
+            ),
+            (
+                ("latestInodesPercent", readings.inodes_percent),
+                ("latestInodesMountpoint", &readings.inodes_mountpoint),
+            ),
+        ];
+        for ((column, percent), (mountpoint_column, mountpoint)) in fullest {
+            if let Some(percent) = percent {
+                metadata.push((column, MetadataValue::Number(percent)));
+                if let Some(mountpoint) = mountpoint {
+                    metadata.push((mountpoint_column, MetadataValue::Text(mountpoint.clone())));
+                }
+            }
+        }
+        if let Some(load) = readings.load_average_15m {
+            metadata.push(("latestLoadAverage15m", MetadataValue::Number(load)));
+        }
+        if let Some(booted_at) = readings.booted_at {
+            metadata.push(("bootedAt", MetadataValue::Timestamp(booted_at)));
+        }
+        if let Some(units) = &readings.failed_systemd_units {
+            metadata.push((
+                "failedSystemdUnitCount",
+                heartbeat::count_value(units.len()),
+            ));
+            let kept = units
+                .iter()
+                .take(HOST_FAILED_SYSTEMD_UNITS_KEPT)
+                .cloned()
+                .map(serde_json::Value::String)
+                .collect();
+            metadata.push((
+                "failedSystemdUnits",
+                MetadataValue::Json(serde_json::Value::Array(kept)),
+            ));
+        }
+        metadata.push(("readingsUpdatedAt", MetadataValue::Timestamp(now)));
+        metadata
+    }
 }
 
 /// `oneuptime.host.heartbeat`: what says when a host's collector was heard, so that a page
@@ -678,8 +818,14 @@ impl HostHeartbeats {
 }
 
 /// Walks an OTLP metrics batch once per host, creates/finds `"Host"` rows (respecting
-/// Node's phantom-host gates), and writes COALESCE-per-column hardware facts, OS/cloud
-/// attributes, and latest host readings (`OtelMetricsIngestService.runBatchHostEnrichment`).
+/// Node's phantom-host gates), and writes what the batch says of each host: its facts, its
+/// capacity, its process count and its latest readings (`OtelMetricsIngestService.
+/// runBatchHostEnrichment`). Each host's row is written through `HostService.updateLastSeen`'s
+/// heartbeat ([`heartbeat::HOST`]): seen alive at most about once a minute across every ingest
+/// process, and what the batch says at most once a window too, so a host costs one write a
+/// minute or so however many batches name it, and its readings refresh as often as the Host
+/// page says. What only a resource's own sighting says of its host (its environment, runtime
+/// and cloud) is written there, as Node's `autoDiscoverHost` wrote it.
 pub async fn run_batch_host_enrichment(
     pool: &PgPool,
     resolver: &TelemetryServiceResolver,
@@ -716,13 +862,10 @@ pub async fn run_batch_host_enrichment(
         }
 
         if entry.os_type.is_none() {
-            let os_name = non_empty_trimmed(attrs, "os.name");
-            let raw_os = if os_name.is_some_and(|n| n.eq_ignore_ascii_case("android")) {
-                Some("android")
-            } else {
-                non_empty_trimmed(attrs, "os.type")
-            };
-            entry.os_type = raw_os.map(|v| cut_chars(v, 100));
+            entry.os_type = non_empty_trimmed(attrs, "os.type").map(|v| cut_chars(v, 100));
+        }
+        if entry.os_name.is_none() {
+            entry.os_name = non_empty_trimmed(attrs, "os.name").map(|v| cut_chars(v, 100));
         }
         if entry.os_version.is_none() {
             entry.os_version = non_empty_trimmed(attrs, "os.description")
@@ -745,35 +888,6 @@ pub async fn run_batch_host_enrichment(
             entry.agent_version =
                 non_empty_trimmed(attrs, "oneuptime.agent.version").map(|v| cut_chars(v, 100));
         }
-        if entry.deployment_environment.is_none() {
-            entry.deployment_environment = non_empty_trimmed(attrs, "deployment.environment.name")
-                .or_else(|| non_empty_trimmed(attrs, "deployment.environment"))
-                .map(|v| cut_chars(v, 100));
-        }
-        if entry.runtime_name.is_none() {
-            entry.runtime_name =
-                non_empty_trimmed(attrs, "process.runtime.name").map(|v| cut_chars(v, 100));
-        }
-        if entry.runtime_version.is_none() {
-            entry.runtime_version =
-                non_empty_trimmed(attrs, "process.runtime.version").map(|v| cut_chars(v, 100));
-        }
-        if entry.cloud_provider.is_none() {
-            entry.cloud_provider =
-                non_empty_trimmed(attrs, "cloud.provider").map(|v| cut_chars(v, 100));
-        }
-        if entry.cloud_platform.is_none() {
-            entry.cloud_platform =
-                non_empty_trimmed(attrs, "cloud.platform").map(|v| cut_chars(v, 100));
-        }
-        if entry.cloud_region.is_none() {
-            entry.cloud_region =
-                non_empty_trimmed(attrs, "cloud.region").map(|v| cut_chars(v, 100));
-        }
-        if entry.cloud_account_id.is_none() {
-            entry.cloud_account_id =
-                non_empty_trimmed(attrs, "cloud.account.id").map(|v| cut_chars(v, 100));
-        }
 
         if stats.has_infra_signal {
             entry.has_infra_signal = true;
@@ -790,20 +904,22 @@ pub async fn run_batch_host_enrichment(
     }
 
     for (host_name, entry) in aggregator {
+        // Phantom-host gate: a host is written only when the batch carries a real host signal
+        // of it - its `os.type`, or any `system.*` / `process.*` metric.
         if entry.os_type.is_none() && !entry.has_infra_signal {
             continue;
         }
 
         let mut host = DiscoveredResource::new(NonServiceResourceKind::Host, host_name.as_str());
         host.facts = [
-            ("osType", &entry.os_type),
-            ("osVersion", &entry.os_version),
-            ("hostId", &entry.host_id),
-            ("hostType", &entry.host_type),
-            ("agentVersion", &entry.agent_version),
+            ("osType", entry.host_os_type()),
+            ("osVersion", entry.os_version.clone()),
+            ("hostId", entry.host_id.clone()),
+            ("hostType", entry.host_type.clone()),
+            ("agentVersion", entry.agent_version.clone()),
         ]
         .into_iter()
-        .filter_map(|(column, value)| Some((column, value.clone()?)))
+        .filter_map(|(column, value)| Some((column, value?)))
         .collect();
         let Some(res) = resolver
             .resolve_or_discover_resource(project_id, &host)
@@ -812,100 +928,14 @@ pub async fn run_batch_host_enrichment(
             continue;
         };
 
-        let has_readings = entry.readings.has_any();
-        let failed_unit_count: Option<i32> = entry
-            .readings
-            .failed_systemd_units
-            .as_ref()
-            .and_then(|u| i32::try_from(u.len()).ok());
-        let failed_units_json: Option<serde_json::Value> =
-            entry.readings.failed_systemd_units.as_ref().map(|u| {
-                serde_json::Value::Array(
-                    u.iter()
-                        .take(HOST_FAILED_SYSTEMD_UNITS_KEPT)
-                        .cloned()
-                        .map(serde_json::Value::String)
-                        .collect(),
-                )
-            });
-
-        let update_res = sqlx::query(
-            r#"UPDATE "Host"
-               SET "otelCollectorStatus" = 'connected',
-                   "lastSeenAt" = CURRENT_TIMESTAMP,
-                   "osType" = COALESCE($2, "osType"),
-                   "osVersion" = COALESCE($3, "osVersion"),
-                   "hostId" = COALESCE($4, "hostId"),
-                   "hostArch" = COALESCE($5, "hostArch"),
-                   "hostType" = COALESCE($6, "hostType"),
-                   "hostIpAddresses" = COALESCE($7, "hostIpAddresses"),
-                   "agentVersion" = COALESCE($8, "agentVersion"),
-                   "deploymentEnvironment" = COALESCE($9, "deploymentEnvironment"),
-                   "runtimeName" = COALESCE($10, "runtimeName"),
-                   "runtimeVersion" = COALESCE($11, "runtimeVersion"),
-                   "cloudProvider" = COALESCE($12, "cloudProvider"),
-                   "cloudPlatform" = COALESCE($13, "cloudPlatform"),
-                   "cloudRegion" = COALESCE($14, "cloudRegion"),
-                   "cloudAccountId" = COALESCE($15, "cloudAccountId"),
-                   "cpuCores" = COALESCE($16, "cpuCores"),
-                   "totalMemoryBytes" = COALESCE($17, "totalMemoryBytes"),
-                   "processCount" = COALESCE($18, "processCount"),
-                   "latestCpuPercent" = COALESCE($19::float8::numeric, "latestCpuPercent"),
-                   "latestMemoryPercent" = COALESCE($20::float8::numeric, "latestMemoryPercent"),
-                   "latestSwapPercent" = COALESCE($21::float8::numeric, "latestSwapPercent"),
-                   "latestDiskPercent" = COALESCE($22::float8::numeric, "latestDiskPercent"),
-                   "latestDiskMountpoint" = COALESCE($23, "latestDiskMountpoint"),
-                   "latestInodesPercent" = COALESCE($24::float8::numeric, "latestInodesPercent"),
-                   "latestInodesMountpoint" = COALESCE($25, "latestInodesMountpoint"),
-                   "latestLoadAverage15m" = COALESCE($26::float8::numeric, "latestLoadAverage15m"),
-                   "bootedAt" = COALESCE($27, "bootedAt"),
-                   "failedSystemdUnitCount" = COALESCE($28, "failedSystemdUnitCount"),
-                   "failedSystemdUnits" = COALESCE($29, "failedSystemdUnits"),
-                   "readingsUpdatedAt" = CASE WHEN $30 THEN CURRENT_TIMESTAMP ELSE "readingsUpdatedAt" END
-               WHERE _id = $1::uuid
-                 AND "deletedAt" IS NULL"#,
+        heartbeat::write_heartbeat(
+            pool,
+            &heartbeat::HOST,
+            &res.service_id,
+            &entry.metadata(Utc::now()),
+            &entry.fingerprint(),
         )
-        .bind(&res.service_id)
-        .bind(entry.os_type.as_deref())
-        .bind(entry.os_version.as_deref())
-        .bind(entry.host_id.as_deref())
-        .bind(entry.host_arch.as_deref())
-        .bind(entry.host_type.as_deref())
-        .bind(entry.host_ip_addresses.as_deref())
-        .bind(entry.agent_version.as_deref())
-        .bind(entry.deployment_environment.as_deref())
-        .bind(entry.runtime_name.as_deref())
-        .bind(entry.runtime_version.as_deref())
-        .bind(entry.cloud_provider.as_deref())
-        .bind(entry.cloud_platform.as_deref())
-        .bind(entry.cloud_region.as_deref())
-        .bind(entry.cloud_account_id.as_deref())
-        .bind(entry.cpu_cores)
-        .bind(entry.total_memory_bytes)
-        .bind(entry.process_count)
-        .bind(entry.readings.cpu_percent)
-        .bind(entry.readings.memory_percent)
-        .bind(entry.readings.swap_percent)
-        .bind(entry.readings.disk_percent)
-        .bind(entry.readings.disk_mountpoint.as_deref())
-        .bind(entry.readings.inodes_percent)
-        .bind(entry.readings.inodes_mountpoint.as_deref())
-        .bind(entry.readings.load_average_15m)
-        .bind(entry.readings.booted_at)
-        .bind(failed_unit_count)
-        .bind(failed_units_json)
-        .bind(has_readings)
-        .execute(pool)
         .await;
-
-        if let Err(err) = update_res {
-            tracing::warn!(
-                project_id,
-                host_name = %host_name,
-                error = %err,
-                "Host batch enrichment update failed"
-            );
-        }
 
         if !entry.labels.is_empty() {
             let labels_vec: Vec<String> = entry.labels.into_iter().collect();

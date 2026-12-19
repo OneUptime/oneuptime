@@ -607,6 +607,9 @@ impl Composition {
             // And the writes PostgreSQL refuses it for its full disk, for
             // OneUptime Health to say on every process (#12766).
             ou_db_pg::disk_full_writes::install(Arc::clone(&valkey) as Arc<dyn CacheBackend>);
+            // And the inserts ClickHouse refuses it for a reason no retry gets
+            // past, by table and reason (#12765).
+            ou_admin::clickhouse_insert_refusals::install(Arc::clone(&valkey));
             // And its own record, as Node's `ProcessRegistry.start` (#14998): its
             // view every ten seconds, which Health > Processes lists, and how
             // each of its boots ended.
@@ -970,6 +973,19 @@ async fn drain_handles(
         {
             tracing::warn!(
                 "graceful shutdown: the counts of refused telemetry were not written within budget"
+            );
+        }
+    }
+
+    // What the drop filters discarded since the last write (`flushDroppedCounts`).
+    if let Some(recorder) = ou_telemetry::drop_filter_drops::installed() {
+        let remaining = shutdown_budget.remaining();
+        if tokio::time::timeout(remaining, recorder.flush_all())
+            .await
+            .is_err()
+        {
+            tracing::warn!(
+                "graceful shutdown: the drop filters' counts of what they dropped were not written within budget"
             );
         }
     }
