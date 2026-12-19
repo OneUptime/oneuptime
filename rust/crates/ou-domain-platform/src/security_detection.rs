@@ -37,8 +37,8 @@ use ou_security::entity_risk::{
     EntityRiskObservation,
 };
 use ou_security::watchlist::{
-    ip_in_cidr, parse_cidr, parse_watchlist_url_body, OBSERVABLE_FILE_HASH_MD5,
-    OBSERVABLE_FILE_HASH_SHA1, OBSERVABLE_FILE_HASH_SHA256,
+    ip_in_cidr, parse_cidr, OBSERVABLE_FILE_HASH_MD5, OBSERVABLE_FILE_HASH_SHA1,
+    OBSERVABLE_FILE_HASH_SHA256,
 };
 use ou_security_connectors::redaction::short_error_text;
 use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult, JobSpec};
