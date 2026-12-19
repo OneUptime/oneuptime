@@ -7,10 +7,10 @@
 
 use crate::harness::{attributes, harness, nanos, says, text, Harness, Reading, TestResult};
 use chrono::Utc;
-use ou_telemetry::database_engine_readings::{self, ENGINE_READINGS_CACHE_NAMESPACE};
 use ou_telemetry::correlation::{
     entity_key, key_for_database_endpoint, key_for_database_server_row, EntityType,
 };
+use ou_telemetry::database_engine_readings::{self, ENGINE_READINGS_CACHE_NAMESPACE};
 use ou_telemetry::discovery::{database_report, Batch};
 use ou_telemetry::otlp_codec::{AnyValue, KeyValue};
 use ou_telemetry::service_resolution::TelemetryPillar;
@@ -603,8 +603,7 @@ async fn a_database_discovery_archived_is_restored_when_its_collector_reports() 
 }
 
 #[tokio::test]
-async fn a_database_s_engine_readings_are_kept_with_the_health_its_templates_give() -> TestResult
-{
+async fn a_database_s_engine_readings_are_kept_with_the_health_its_templates_give() -> TestResult {
     let h = ou_testkit::or_skip!(harness().await?);
     let batch = |backends: f64| {
         scoped_metrics(
@@ -641,7 +640,10 @@ async fn a_database_s_engine_readings_are_kept_with_the_health_its_templates_giv
             "Count|postgresql.connection.max|": 1,
         })
     );
-    assert!(instance["at"].as_str().is_some_and(|at| at.ends_with('Z')), "{instance}");
+    assert!(
+        instance["at"].as_str().is_some_and(|at| at.ends_with('Z')),
+        "{instance}"
+    );
 
     // Within the minute, another batch's readings wait for the next window.
     h.metrics(vec![batch(99.0)]).await?;

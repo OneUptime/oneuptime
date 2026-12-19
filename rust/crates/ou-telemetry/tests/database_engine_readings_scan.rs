@@ -27,7 +27,11 @@ fn a_batch_is_read_for_the_templates_queries_as_node_read_it() -> TestResult {
         if scan["twice"].as_bool().unwrap_or_default() {
             read += accumulate(&mut accumulators, scope_metrics);
         }
-        assert_eq!(read as u64, scan["read"].as_u64().unwrap_or_default(), "{scan}");
+        assert_eq!(
+            read as u64,
+            scan["read"].as_u64().unwrap_or_default(),
+            "{scan}"
+        );
         let theirs: BTreeMap<String, f64> = serde_json::from_value(scan["values"].clone())?;
         let ours = finish(&accumulators);
         assert_eq!(ours.len(), theirs.len(), "{scan}");

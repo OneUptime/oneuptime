@@ -388,7 +388,10 @@ pub fn parse_readings(value: &Value) -> Option<EngineReadings> {
             .iter()
             // A JSON number only: Node keeps what is `typeof "number"` and finite.
             .filter_map(|(key, value)| {
-                Some((key.clone(), value.as_f64().filter(|value| value.is_finite())?))
+                Some((
+                    key.clone(),
+                    value.as_f64().filter(|value| value.is_finite())?,
+                ))
             })
             .collect();
         instances.insert(name.clone(), ReadingsInstance { at, values });
@@ -468,7 +471,10 @@ fn truncate_to_millis(at: DateTime<Utc>) -> DateTime<Utc> {
 
 /// `getFreshDatabaseEngineInstances`: the instances that reported within fifteen minutes (and
 /// not more than fifteen minutes ahead: a reading from the future is a clock fault).
-pub fn fresh_instances(readings: Option<&EngineReadings>, now: DateTime<Utc>) -> Vec<&ReadingsInstance> {
+pub fn fresh_instances(
+    readings: Option<&EngineReadings>,
+    now: DateTime<Utc>,
+) -> Vec<&ReadingsInstance> {
     let Some(readings) = readings else {
         return Vec::new();
     };

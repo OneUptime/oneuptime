@@ -24,6 +24,7 @@ use crate::correlation::{
     extract_resource_entity_keys, key_for_database_endpoint, key_for_database_server_row,
     DatabaseCallEntityKeys, EntityType, MessagingEntityKeys, OpenStackTraceEntityKeys,
 };
+use crate::database_engine_readings::EngineReadingsBatch;
 use crate::decompress::{
     check_content_length_header, decompress_payload_with_limit, parse_content_encoding,
     DecompressError, MAX_DECOMPRESSED_OTLP_BODY_BYTES, MAX_OTLP_REQUEST_BYTES,
@@ -43,7 +44,6 @@ use crate::exception::{
 use crate::exception_store::{
     resolve_exception_items_in_pg, save_or_update_telemetry_exceptions_batch,
 };
-use crate::database_engine_readings::EngineReadingsBatch;
 use crate::host_readings::{
     run_batch_host_enrichment, scan_host_infra_stats_from_metrics, HostHeartbeats,
 };
@@ -1388,7 +1388,9 @@ impl OtlpIngestService {
                 }
             }
             if !engine_readings.is_empty() {
-                engine_readings.flush(pool, &SnapshotThrottle::global()).await;
+                engine_readings
+                    .flush(pool, &SnapshotThrottle::global())
+                    .await;
             }
         }
         self.service_resolver

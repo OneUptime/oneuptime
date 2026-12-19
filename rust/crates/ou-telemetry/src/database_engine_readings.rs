@@ -102,7 +102,10 @@ pub fn accumulate(accumulators: &mut Accumulators, scope_metrics: &[ScopeMetrics
             continue;
         }
         let points = metric.data.number_points();
-        for query in queries.iter().filter(|query| query.metric_name == metric.name) {
+        for query in queries
+            .iter()
+            .filter(|query| query.metric_name == metric.name)
+        {
             for point in points {
                 let pinned = query.attributes.iter().all(|(key, value)| {
                     read_attribute(&point.attributes, key).as_deref() == Some(value.as_str())

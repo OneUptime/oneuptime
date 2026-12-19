@@ -35,7 +35,10 @@ fn every_template_node_had_is_read() -> TestResult {
     assert_eq!(ours.len(), queries.len());
     for (ours, theirs) in ours.iter().zip(queries) {
         assert_eq!(ours.key, theirs["key"].as_str().unwrap_or_default());
-        assert_eq!(ours.metric_name, theirs["metricName"].as_str().unwrap_or_default());
+        assert_eq!(
+            ours.metric_name,
+            theirs["metricName"].as_str().unwrap_or_default()
+        );
         assert_eq!(
             ours.aggregation.as_str(),
             theirs["aggregationType"].as_str().unwrap_or_default()
@@ -114,7 +117,10 @@ fn readings_are_judged_to_the_verdict_node_stored() -> TestResult {
                 ours.value,
                 theirs["value"]
             );
-            assert_eq!(ours.is_breached, theirs["isBreached"].as_bool().unwrap_or_default());
+            assert_eq!(
+                ours.is_breached,
+                theirs["isBreached"].as_bool().unwrap_or_default()
+            );
             judged += 1;
             breached += usize::from(ours.is_breached);
         }
@@ -125,7 +131,10 @@ fn readings_are_judged_to_the_verdict_node_stored() -> TestResult {
         );
     }
     // The scenarios cross lines and leave them uncrossed.
-    assert!(judged > 200 && breached > 50, "{judged} judged, {breached} breached");
+    assert!(
+        judged > 200 && breached > 50,
+        "{judged} judged, {breached} breached"
+    );
     Ok(())
 }
 

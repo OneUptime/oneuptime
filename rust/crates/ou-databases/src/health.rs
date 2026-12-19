@@ -71,7 +71,11 @@ impl EngineJudgement {
 
 /// `judgeDatabaseEngineReadings`: the engine's readings against every template its engine is
 /// offered.
-pub fn judge_readings(engine: Option<&str>, readings: &Value, now: DateTime<Utc>) -> EngineJudgement {
+pub fn judge_readings(
+    engine: Option<&str>,
+    readings: &Value,
+    now: DateTime<Utc>,
+) -> EngineJudgement {
     let readings = parse_readings(readings);
     let instances = fresh_instances(readings.as_ref(), now);
     if instances.is_empty() {
@@ -113,7 +117,11 @@ fn alias_value(
     alias: &str,
     values: &BTreeMap<String, f64>,
 ) -> Option<f64> {
-    if let Some(formula) = template.formula.as_ref().filter(|formula| formula.alias == alias) {
+    if let Some(formula) = template
+        .formula
+        .as_ref()
+        .filter(|formula| formula.alias == alias)
+    {
         return evaluate_formula(&formula.expression, values);
     }
     values.get(alias).copied().filter(|value| value.is_finite())
