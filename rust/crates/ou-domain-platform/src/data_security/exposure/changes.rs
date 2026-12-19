@@ -159,9 +159,13 @@ struct ResourceIndex {
     ambiguous: HashSet<String>,
 }
 
+/// A resource as the index knows it (`CloudIndexedResource`): its row id, its provider id and its
+/// type.
+type IndexedResource = (String, String, String);
+
 impl ResourceIndex {
-    /// The index of `rows`: each a row id, its provider id and its type.
-    fn new(rows: &[(String, String, String)]) -> Self {
+    /// The index of `rows`.
+    fn new(rows: &[IndexedResource]) -> Self {
         let mut index = Self::default();
         for (row_id, provider_resource_id, kind) in rows {
             let id = js_trim(provider_resource_id).to_lowercase();
@@ -236,7 +240,7 @@ impl StoreChangeMatcher {
     /// A matcher of `stores`.
     pub fn new(stores: &[StoreForChange]) -> Self {
         let mut matcher = Self::default();
-        let mut rows_by_account: Vec<(String, Vec<(String, String, String)>)> = Vec::new();
+        let mut rows_by_account: Vec<(String, Vec<IndexedResource>)> = Vec::new();
         for store in stores.iter().filter(|store| !store.id.is_empty()) {
             if let Some(cloud_resource_id) =
                 store.cloud_resource_id.as_ref().filter(|id| !id.is_empty())
