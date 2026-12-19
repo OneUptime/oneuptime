@@ -602,7 +602,9 @@ fn assert_not_set_by_environment(
     if props.is_root {
         return Ok(());
     }
-    let env = EnvSource::from_process_env().unwrap_or_default();
+    // The variables as the process holds them, as Node read `process.env`. None of the four is
+    // read from a `*_FILE` secret, so a secret file that cannot be read never hides them.
+    let env = EnvSource::from_os_pairs(std::env::vars_os());
 
     if touches_any(data, TWILIO_ACCOUNT_COLUMNS)
         && env.get_non_empty("GLOBAL_TWILIO_ACCOUNT_SID").is_some()
@@ -1828,6 +1830,29 @@ mod tests {
 
     fn map_of(v: Value) -> Map<String, Value> {
         v.as_object().cloned().unwrap_or_default()
+    }
+
+    /// A setting the environment sets stays refused in the Admin Dashboard when a secret file
+    /// the environment names cannot be read: the variables are read as Node read `process.env`.
+    #[test]
+    fn a_setting_the_environment_sets_is_refused_when_a_secret_file_cannot_be_read() {
+        std::env::set_var(
+            "GLOBAL_EMAIL_SMTP_PASSWORD_FILE",
+            "/nonexistent/oneuptime/smtp-password",
+        );
+        std::env::set_var("GLOBAL_EMAIL_SERVER_TYPE", "SMTP");
+        assert!(EnvSource::from_process_env().is_err());
+        let data = map_of(json!({ "smtpHost": "mail.example.com" }));
+        let refused =
+            match assert_not_set_by_environment(&data, &InteractionProps::default(), false) {
+                Err(DbError::BadData(why)) => why,
+                other => format!("not refused: {other:?}"),
+            };
+        assert!(
+            refused.starts_with("This server's email settings are set by environment variables"),
+            "{refused}"
+        );
+        assert!(assert_not_set_by_environment(&data, &InteractionProps::root(), false).is_ok());
     }
 
     #[test]
