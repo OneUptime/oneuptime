@@ -53,7 +53,7 @@ fn every_template_node_had_is_read() -> TestResult {
 fn each_engine_is_offered_the_templates_node_offered_it() -> TestResult {
     let node = node()?;
     for (engine, ids) in node["templatesByEngine"].as_object().ok_or("engines")? {
-        let ours: Vec<&str> = templates_of(Some(engine))
+        let ours: Vec<&str> = templates_of(Some(engine.as_str()))
             .iter()
             .map(|template| template.id.as_str())
             .collect();
