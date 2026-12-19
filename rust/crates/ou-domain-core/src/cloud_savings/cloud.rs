@@ -395,6 +395,14 @@ impl Endpoints {
         }
     }
 
+    /// Cloud Monitoring's Prometheus API (v1): PromQL over its own metrics.
+    pub fn gcp_prometheus(&self) -> String {
+        match &self.local_base {
+            Some(base) => format!("{base}/gcp-prometheus"),
+            None => "https://monitoring.googleapis.com/v1".to_string(),
+        }
+    }
+
     /// Resource Manager's API (v3), where an organization's projects are searched.
     pub fn gcp_resource_manager(&self) -> String {
         match &self.local_base {
