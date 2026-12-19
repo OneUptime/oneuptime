@@ -29,7 +29,9 @@
 
 use ou_cache::{CacheMode, DistributedLock, ValkeyCacheBackend, ValkeyTimeouts};
 use ou_config::setup::SetupConfig;
-use ou_config::{ClickHouseSettings, DatastoreConfig, EnvSource, PostgresSettings};
+use ou_config::{
+    ClickHouseSettings, DatastoreConfig, EnvSource, MigrationLockSettings, PostgresSettings,
+};
 use ou_db_ch::{
     apply_clickhouse_baseline, plan_clickhouse_baseline, ClickHouseBaseline, ClickHouseClient,
     ClickHouseConfig, ClusterTarget,
@@ -643,49 +645,22 @@ fn schema_migrations_that_ran(
     baseline.iter().chain(&postgres.applied).cloned().collect()
 }
 
-/// How the statements of a schema migration wait for a table's lock
-/// (`DATABASE_MIGRATION_LOCK_TIMEOUT_MS`, a whole number of milliseconds, 0
-/// waiting as long as it takes) and how long a migration that ran out is
-/// tried again (`DATABASE_MIGRATION_LOCK_RETRY_TIMEOUT_MS`, 0 never), as the
-/// Node release's `SchemaMigrationRunner` held them. Unset, a migration
-/// waits as long as it takes, as before; with a lock wait set and the retry
-/// unset, Node's ten minutes of retries.
+/// How the statements of a schema migration wait for a table's lock, and how
+/// long a migration that ran out is tried again, as the Node release's
+/// `SchemaMigrationRunner` held them ([`MigrationLockSettings`]): unset,
+/// Node's 2 s and ten minutes (#14725).
 pub fn migration_statement_lock_policy(env: &EnvSource) -> StatementLockPolicy {
     let mut warnings = Vec::new();
-    let lock_timeout_ms = env.parse_int(
-        "DATABASE_MIGRATION_LOCK_TIMEOUT_MS",
-        0,
-        Some(0),
-        None,
-        &mut warnings,
-    );
-    let retry_ms = env.parse_int(
-        "DATABASE_MIGRATION_LOCK_RETRY_TIMEOUT_MS",
-        DEFAULT_MIGRATION_LOCK_RETRY_MS,
-        Some(0),
-        None,
-        &mut warnings,
-    );
+    let settings = MigrationLockSettings::from_env(env, &mut warnings);
     for warning in &warnings {
         tracing::warn!(key = %warning.key, "{}", warning.message);
     }
-    let lock_timeout = u64::try_from(lock_timeout_ms)
-        .ok()
-        .filter(|ms| *ms > 0)
-        .map(Duration::from_millis);
     StatementLockPolicy {
-        lock_timeout,
-        retry_for: match lock_timeout {
-            Some(_) => Duration::from_millis(u64::try_from(retry_ms).unwrap_or(0)),
-            None => Duration::ZERO,
-        },
+        lock_timeout: settings.lock_timeout_ms.map(Duration::from_millis),
+        retry_for: Duration::from_millis(settings.retry_for_ms),
         ..StatementLockPolicy::default()
     }
 }
-
-/// How long a migration that runs out of its lock wait is tried again when
-/// `DATABASE_MIGRATION_LOCK_RETRY_TIMEOUT_MS` does not say (Node's ten minutes).
-const DEFAULT_MIGRATION_LOCK_RETRY_MS: i64 = 10 * 60 * 1000;
 
 async fn plan_with_bridge(
     pool: &PgPool,

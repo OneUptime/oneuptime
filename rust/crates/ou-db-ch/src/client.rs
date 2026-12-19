@@ -23,9 +23,10 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
 use std::io::Write;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::task::Poll;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use thiserror::Error;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
@@ -442,6 +443,9 @@ pub struct WalFlushReport {
     pub merged_inserts: usize,
     /// Number of permanently rejected poison records/chunks moved to the dead-letter log.
     pub dead_lettered_records: usize,
+    /// When the earliest of the segments those were in was begun: about when the first of
+    /// them was received (`None` when none was dead-lettered).
+    pub dead_lettered_since: Option<SystemTime>,
     /// Number of sealed WAL segments compacted (deleted) after completion.
     pub compacted_segments: usize,
 }
@@ -2116,15 +2120,26 @@ impl ClickHouseClient {
             let outcomes = join_all_futures(futures).await;
             let mut remaining = Vec::new();
             let mut transient_err: Option<ClickHouseError> = None;
+            let mut segment_dead_lettered = 0usize;
             for (flushed_recs, inserts_done, dlq_recs, unsent, err) in outcomes {
                 report.flushed_records = report.flushed_records.saturating_add(flushed_recs);
                 report.merged_inserts = report.merged_inserts.saturating_add(inserts_done);
                 report.dead_lettered_records =
                     report.dead_lettered_records.saturating_add(dlq_recs);
+                segment_dead_lettered = segment_dead_lettered.saturating_add(dlq_recs);
                 remaining.extend(unsent);
                 if transient_err.is_none() {
                     transient_err = err;
                 }
+            }
+            // What was dead-lettered of the segment was received from about when it was begun.
+            if segment_dead_lettered > 0 {
+                let begun = wal.segment_begun_at(seg_id).unwrap_or_else(SystemTime::now);
+                report.dead_lettered_since = Some(
+                    report
+                        .dead_lettered_since
+                        .map_or(begun, |since| since.min(begun)),
+                );
             }
 
             if let Some(err) = transient_err {
@@ -2224,13 +2239,23 @@ pub(crate) fn ndjson_row_count(ndjson: &[u8]) -> usize {
 }
 
 /// A table as the metrics name it (`db.collection.name`): without its database.
-pub(crate) fn collection_name(table: &str) -> &str {
+pub fn collection_name(table: &str) -> &str {
     table.rsplit('.').next().unwrap_or(table)
+}
+
+/// The write-ahead log's batches this process is writing to ClickHouse now.
+static ACTIVE_WAL_INSERTS: AtomicUsize = AtomicUsize::new(0);
+
+/// The write-ahead log's batches this process is writing to ClickHouse now, as Node's fan-in
+/// writer counted its inserts in flight (`oneuptime.telemetry.fanin.active_inserts`).
+pub fn active_wal_inserts() -> usize {
+    ACTIVE_WAL_INSERTS.load(Ordering::Relaxed)
 }
 
 /// One batch the write-ahead log hands on, to ClickHouse or to the telemetry writer, counted
 /// as Node's fan-in writer counted each flush (`dispatchInsert`): its rows and bytes, and by its
 /// outcome how many and how long. One that failed for a while is written again later: a retry.
+/// It is in flight ([`active_wal_inserts`]) until it is finished, or dropped unfinished.
 struct FlushedBatch {
     table: String,
     started: Instant,
@@ -2244,6 +2269,7 @@ impl FlushedBatch {
         if !record.payload.is_empty() {
             telemetry_ingest::FANIN_BATCH_BYTES.record(record.payload.len() as f64, &collection);
         }
+        ACTIVE_WAL_INSERTS.fetch_add(1, Ordering::Relaxed);
         Self {
             table: record.table.clone(),
             started: Instant::now(),
@@ -2266,9 +2292,30 @@ impl FlushedBatch {
     }
 }
 
+impl Drop for FlushedBatch {
+    fn drop(&mut self) {
+        ACTIVE_WAL_INSERTS.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_batch_is_in_flight_until_it_is_finished_or_dropped() {
+        let record = WalRecord {
+            table: "oneuptime.LogItemV3".to_string(),
+            payload: b"{}\n".to_vec(),
+        };
+        let finished = FlushedBatch::start(&record);
+        let dropped = FlushedBatch::start(&record);
+        assert_eq!(active_wal_inserts(), 2);
+        finished.finish(&Ok(RecordDelivery::Flushed));
+        assert_eq!(active_wal_inserts(), 1);
+        drop(dropped);
+        assert_eq!(active_wal_inserts(), 0);
+    }
 
     #[test]
     fn a_statement_reads_by_its_first_word() {

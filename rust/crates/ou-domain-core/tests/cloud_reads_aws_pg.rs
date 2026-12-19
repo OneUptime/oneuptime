@@ -8,7 +8,13 @@
 //! - the next read carries on from where the last one stopped, adds nothing twice, and keeps the
 //!   resource seen;
 //! - a refused credential fails the read and keeps where it got to; metrics the ingest would not
-//!   take fail it too, so the same window is read again.
+//!   take fail it too, so the same window is read again;
+//! - the instance keeps the newest value of the metrics its health is judged by and its page
+//!   leads with, and the severity of what its rules find: failing status checks are critical,
+//!   passing ones clear it, and readings an hour old are no longer judged;
+//! - a metric a person added for every instance is listed and read with the key metrics, its
+//!   unit checked in the same call and kept; one added for the instance alone is read on the
+//!   series its listing found, with no listing of its own.
 
 use async_trait::async_trait;
 use axum::body::Bytes;
@@ -56,6 +62,8 @@ struct FakeAws {
     seen: Mutex<Vec<Seen>>,
     /// Every call is refused as an unknown credential.
     refuse: Mutex<bool>,
+    /// The instance reports its status checks, each point with this value.
+    status_check: Mutex<Option<f64>>,
 }
 
 impl FakeAws {
@@ -89,8 +97,9 @@ fn listed(metric_name: &str) -> Value {
     ]})
 }
 
-/// Three points of every query, from the window's start, five minutes apart.
-fn metric_data(request: &Value) -> Value {
+/// Three points of every query, from the window's start, five minutes apart - the status
+/// checks' at the value the fake is told.
+fn metric_data(request: &Value, status_check: Option<f64>) -> Value {
     let start = request["StartTime"].as_i64().unwrap_or_default();
     let results: Vec<Value> = request["MetricDataQueries"]
         .as_array()
@@ -98,10 +107,18 @@ fn metric_data(request: &Value) -> Value {
         .unwrap_or_default()
         .iter()
         .map(|query| {
+            let values = match status_check {
+                Some(value)
+                    if query["MetricStat"]["Metric"]["MetricName"] == "StatusCheckFailed" =>
+                {
+                    json!([value, value, value])
+                }
+                _ => json!([12.5, 40.0, 7.25]),
+            };
             json!({
                 "Id": query["Id"],
                 "Timestamps": [start, start + 300, start + 600],
-                "Values": [12.5, 40.0, 7.25],
+                "Values": values,
                 "StatusCode": "Complete",
             })
         })
@@ -153,14 +170,22 @@ async fn handle(
         if target == "GraniteServiceVersion20100801.ListMetrics" {
             let metric_name = request["MetricName"].as_str().unwrap_or_default();
             if request["Namespace"] == "AWS/EC2"
-                && ["CPUUtilization", "NetworkIn"].contains(&metric_name)
+                && ([
+                    "CPUUtilization",
+                    "NetworkIn",
+                    "DiskReadOps",
+                    "DiskWriteBytes",
+                ]
+                .contains(&metric_name)
+                    || (metric_name == "StatusCheckFailed" && fake.status_check.lock().is_some()))
             {
                 return json_response(StatusCode::OK, listed(metric_name));
             }
             return json_response(StatusCode::OK, json!({ "Metrics": [] }));
         }
         if target == "GraniteServiceVersion20100801.GetMetricData" {
-            return json_response(StatusCode::OK, metric_data(&request));
+            let status_check = *fake.status_check.lock();
+            return json_response(StatusCode::OK, metric_data(&request, status_check));
         }
     }
     if path == format!("/aws/tagging/{REGION}/")
@@ -692,5 +717,224 @@ async fn metrics_the_ingest_refuses_are_read_again() -> TestResult {
         time("2026-12-18T09:10:00Z").timestamp(),
         "a first read's window again, an hour back from now"
     );
+    Ok(())
+}
+
+/// The connection's added metrics, as an instance's page keeps them.
+async fn set_added(w: &World, metrics: Value) -> TestResult {
+    sqlx::query(r#"UPDATE "CloudConnection" SET "addedMetrics" = $2 WHERE "_id" = $1"#)
+        .bind(w.connection_id)
+        .bind(json!({ "metrics": metrics }))
+        .execute(&w.pool)
+        .await?;
+    Ok(())
+}
+
+/// Every query the read's GetMetricData calls asked.
+fn queries_asked(w: &World) -> Vec<Value> {
+    w.fake
+        .calls_of("GraniteServiceVersion20100801.GetMetricData")
+        .iter()
+        .flat_map(|call| {
+            call["MetricDataQueries"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_metric_added_for_every_instance_is_read_with_the_key_metrics_and_its_unit_checked(
+) -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let now = time("2026-12-18T10:07:30Z");
+    let w = world(pool, now).await?;
+    let key = "type|aws::ec2::instance||aws/ec2|diskreadops";
+    set_added(
+        &w,
+        json!([{
+            "key": key, "provider": "aws", "scope": "type", "resourceType": "AWS::EC2::Instance",
+            "namespace": "AWS/EC2", "name": "DiskReadOps", "aggregation": "Sum", "unit": "",
+            "addedAt": "2026-12-18T09:00:00.000Z"
+        }]),
+    )
+    .await?;
+    let pulled = w.read(now).await?;
+    assert_eq!(pulled.last_error, None, "{:?}", pulled.summary);
+    // Listed like a key metric of the namespace.
+    assert!(w
+        .fake
+        .calls_of("GraniteServiceVersion20100801.ListMetrics")
+        .iter()
+        .any(|call| call["MetricName"] == "DiskReadOps"));
+    let queries = queries_asked(&w);
+    let own: Vec<&Value> = queries
+        .iter()
+        .filter(|query| query["MetricStat"]["Metric"]["MetricName"] == "DiskReadOps")
+        .collect();
+    // Its own query, with its statistic, and one of the unit AWS documents for it.
+    assert_eq!(own.len(), 2, "{queries:?}");
+    assert_eq!(own[0]["MetricStat"]["Stat"], "Sum");
+    assert!(own[0]["MetricStat"].get("Unit").is_none());
+    assert_eq!(own[1]["Id"], "u0x14");
+    assert_eq!(own[1]["MetricStat"]["Stat"], "SampleCount");
+    assert_eq!(own[1]["MetricStat"]["Unit"], "Count");
+    let imported = w.ingest.imported.lock().clone();
+    let payload = &imported[0].2;
+    assert_eq!(
+        points_of(payload, "amazonaws.com/AWS/EC2/DiskReadOps"),
+        vec![12.5, 40.0, 7.25]
+    );
+    // The unit query's answer is no series of the read's.
+    assert_eq!(pulled.summary["pointsWritten"], 9, "{}", pulled.summary);
+    assert_eq!(
+        pulled.state["awsAddedMetricUnits"][key]["unit"], "Count",
+        "{}",
+        pulled.state
+    );
+    assert_eq!(
+        pulled.state["awsAddedMetricUnits"][key]["checkedAt"],
+        iso(now)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_metric_added_for_the_instance_alone_is_read_on_its_series_without_a_listing(
+) -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let now = time("2026-12-18T10:07:30Z");
+    let w = world(pool, now).await?;
+    // The first read finds the instance in its Region.
+    w.read(now).await?;
+    set_added(
+        &w,
+        json!([{
+            "key": "resource|aws::ec2::instance|c1|aws/ec2|diskwritebytes",
+            "provider": "aws", "scope": "resource", "resourceType": "AWS::EC2::Instance",
+            "cloudResourceId": "c1d2e3f4-0000-4000-8000-000000000001",
+            "accountId": ACCOUNT, "region": REGION, "namespace": "AWS/EC2",
+            "dimensions": [{ "name": "InstanceId", "value": INSTANCE }],
+            "name": "DiskWriteBytes", "aggregation": "Average", "unit": "Bytes",
+            "addedAt": "2026-12-18T09:00:00.000Z"
+        }]),
+    )
+    .await?;
+    let listed_before = w
+        .fake
+        .calls_of("GraniteServiceVersion20100801.ListMetrics")
+        .len();
+    let later = now + Duration::minutes(15);
+    let pulled = w.read(later).await?;
+    assert_eq!(pulled.last_error, None, "{:?}", pulled.summary);
+    assert!(!w
+        .fake
+        .calls_of("GraniteServiceVersion20100801.ListMetrics")
+        .iter()
+        .skip(listed_before)
+        .any(|call| call["MetricName"] == "DiskWriteBytes"));
+    let queries = queries_asked(&w);
+    assert!(
+        queries.iter().any(|query| {
+            query["Id"].as_str().is_some_and(|id| id.starts_with('q'))
+                && query["MetricStat"]["Metric"]["MetricName"] == "DiskWriteBytes"
+                && query["MetricStat"]["Metric"]["Dimensions"]
+                    == json!([{ "Name": "InstanceId", "Value": INSTANCE }])
+                && query["MetricStat"]["Stat"] == "Average"
+        }),
+        "{queries:?}"
+    );
+    let imported = w.ingest.imported.lock().clone();
+    let Some((_, _, payload)) = imported.last() else {
+        return Ok(());
+    };
+    assert_eq!(
+        points_of(payload, "amazonaws.com/AWS/EC2/DiskWriteBytes"),
+        vec![12.5, 40.0, 7.25]
+    );
+    Ok(())
+}
+
+/// The instance's readings, when they were written, and its severity.
+async fn health_of(w: &World) -> Result<(Value, Option<DateTime<Utc>>, Option<String>), AnyError> {
+    let row = sqlx::query(
+        r#"SELECT "cloudReadings", "cloudReadingsAt", "healthSeverity" FROM "CloudResource"
+           WHERE "projectId" = $1 AND "cloudConnectionId" = $2 AND "cloudResourceKind" = 'resource'"#,
+    )
+    .bind(w.project_id)
+    .bind(w.connection_id)
+    .fetch_one(&w.pool)
+    .await?;
+    Ok((
+        row.try_get::<Option<Value>, _>("cloudReadings")?
+            .unwrap_or(Value::Null),
+        row.try_get("cloudReadingsAt")?,
+        row.try_get("healthSeverity")?,
+    ))
+}
+
+#[tokio::test]
+async fn an_instance_keeps_its_readings_and_failing_status_checks_are_critical() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let now = time("2026-12-18T10:07:30Z");
+    let w = world(pool, now).await?;
+    *w.fake.status_check.lock() = Some(1.0);
+    let pulled = w.read(now).await?;
+    assert_eq!(pulled.last_error, None, "{:?}", pulled.summary);
+    let (readings, at, severity) = health_of(&w).await?;
+    // The newest point of each metric its rules judge and its page leads with.
+    assert_eq!(
+        readings["aws/ec2/statuscheckfailed"]["value"], 1,
+        "{readings}"
+    );
+    assert_eq!(
+        readings["aws/ec2/cpuutilization"]["value"], 7.25,
+        "{readings}"
+    );
+    assert_eq!(
+        readings["aws/ec2/cpuutilization"]["time"], "2026-12-18T09:05:00.000Z",
+        "{readings}"
+    );
+    assert_eq!(at, Some(now));
+    assert_eq!(severity.as_deref(), Some("critical"));
+
+    // Its checks pass again: it is well, and says so at the next read.
+    *w.fake.status_check.lock() = Some(0.0);
+    let later = now + Duration::minutes(10);
+    w.read(later).await?;
+    let (readings, at, severity) = health_of(&w).await?;
+    assert_eq!(
+        readings["aws/ec2/statuscheckfailed"]["value"], 0,
+        "{readings}"
+    );
+    assert_eq!(at, Some(later));
+    assert_eq!(severity, None);
+
+    // Failing again, then nothing read for over an hour: its severity is cleared.
+    *w.fake.status_check.lock() = Some(1.0);
+    let failing = later + Duration::minutes(10);
+    w.read(failing).await?;
+    assert_eq!(health_of(&w).await?.2.as_deref(), Some("critical"));
+    sqlx::query(
+        r#"UPDATE "CloudResource" SET "cloudReadingsAt" = $2
+           WHERE "projectId" = $1 AND "cloudConnectionId" = $3"#,
+    )
+    .bind(w.project_id)
+    .bind(failing - Duration::hours(2))
+    .bind(w.connection_id)
+    .execute(&w.pool)
+    .await?;
+    *w.fake.status_check.lock() = None;
+    // A read that brings nothing of it: the old readings stand, but are no longer judged.
+    sqlx::query(
+        r#"UPDATE "CloudConnection" SET "pullState" = jsonb_set("pullState", '{activePairs}', '[]'::jsonb)
+           WHERE "_id" = $1"#,
+    )
+    .bind(w.connection_id)
+    .execute(&w.pool)
+    .await?;
+    w.read(failing + Duration::minutes(10)).await?;
+    assert_eq!(health_of(&w).await?.2, None);
     Ok(())
 }

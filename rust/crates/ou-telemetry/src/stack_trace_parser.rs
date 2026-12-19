@@ -61,6 +61,70 @@ pub struct DetectedMobileFault {
     pub kind: MobileAppFaultKind,
     /// Whether the fault came from an Apple MetricKit diagnostic event.
     pub is_metrickit: bool,
+    /// The event it was reported as (`app.crash`, `device.anr`, `metrickit.diagnostic.hang`):
+    /// Node's `getMobileAppFaultEventName`.
+    pub event_name: &'static str,
+}
+
+/// The attribute log ingest keeps a record's event name in (`LogEventNameAttributeKey`).
+pub const LOG_EVENT_NAME_ATTRIBUTE: &str = "event.name";
+
+/// opentelemetry-swift's MetricKit diagnostics, one per Apple diagnostic
+/// (`METRICKIT_DIAGNOSTIC_PREFIX`).
+pub const METRICKIT_DIAGNOSTIC_PREFIX: &str = "metrickit.diagnostic.";
+
+/// MetricKit's crash (`METRICKIT_CRASH_EVENT_NAME`).
+pub const METRICKIT_CRASH_EVENT_NAME: &str = "metrickit.diagnostic.crash";
+
+/// MetricKit's hang (`METRICKIT_HANG_EVENT_NAME`).
+pub const METRICKIT_HANG_EVENT_NAME: &str = "metrickit.diagnostic.hang";
+
+/// The attribute opentelemetry-swift names each MetricKit diagnostic in, the only place 2.3.0
+/// named it (`METRICKIT_DIAGNOSTIC_NAME_ATTRIBUTE`).
+pub const METRICKIT_DIAGNOSTIC_NAME_ATTRIBUTE: &str = "name";
+
+/// How long a MetricKit hang lasted, in seconds (`METRICKIT_HANG_DURATION_ATTRIBUTE`).
+pub const METRICKIT_HANG_DURATION_ATTRIBUTE: &str = "metrickit.diagnostic.hang.hang_duration";
+
+/// The event names each fault is reported under, in every SDK OneUptime reads
+/// (`MOBILE_APP_FAULT_EVENT_NAMES`), in Node's order of the kinds.
+const MOBILE_APP_FAULT_EVENT_NAMES: &[(MobileAppFaultKind, &[&str])] = &[
+    (
+        MobileAppFaultKind::Crash,
+        &["app.crash", "device.crash", METRICKIT_CRASH_EVENT_NAME],
+    ),
+    (MobileAppFaultKind::Anr, &["device.anr"]),
+    (MobileAppFaultKind::Hang, &[METRICKIT_HANG_EVENT_NAME]),
+];
+
+/// The MetricKit diagnostic a record's `name` attribute names: a name in the
+/// `metrickit.diagnostic.` namespace, the only `name` values read as an event's, since a `name`
+/// attribute can mean anything elsewhere (Node's `readMetricKitDiagnosticName`).
+pub fn read_metrickit_diagnostic_name(attrs: &BTreeMap<String, String>) -> Option<&str> {
+    let trimmed = js_trim(attrs.get(METRICKIT_DIAGNOSTIC_NAME_ATTRIBUTE)?);
+    (trimmed.starts_with(METRICKIT_DIAGNOSTIC_PREFIX)
+        && trimmed.len() > METRICKIT_DIAGNOSTIC_PREFIX.len())
+    .then_some(trimmed)
+}
+
+/// The fault a name is the event of, as it is reported.
+fn mobile_app_fault_of_event_name(name: &str) -> Option<(MobileAppFaultKind, &'static str)> {
+    MOBILE_APP_FAULT_EVENT_NAMES
+        .iter()
+        .find_map(|(kind, names)| names.iter().find(|n| **n == name).map(|n| (*kind, *n)))
+}
+
+/// The fault event name a log record reports - from its `event.name`, or from a MetricKit
+/// diagnostic's `name` attribute, the first that names a fault - or none when it is not a mobile
+/// app's crash, ANR or hang (Node's `getMobileAppFaultEventName`).
+pub fn mobile_app_fault_event_name(attrs: &BTreeMap<String, String>) -> Option<&'static str> {
+    let event_name = attrs
+        .get(LOG_EVENT_NAME_ATTRIBUTE)
+        .map(|name| js_trim(name));
+    event_name
+        .into_iter()
+        .chain(read_metrickit_diagnostic_name(attrs))
+        .find_map(|name| mobile_app_fault_of_event_name(name).map(|(_, name)| name))
 }
 
 impl MobileAppFaultKind {
@@ -84,29 +148,16 @@ impl MobileAppFaultKind {
 }
 
 /// Detects mobile fault events (`app.crash`, `device.crash`, `device.anr`,
-/// `metrickit.diagnostic.crash`, `metrickit.diagnostic.hang`) from log attributes.
+/// `metrickit.diagnostic.crash`, `metrickit.diagnostic.hang`) from log attributes: the event
+/// [`mobile_app_fault_event_name`] reads, and its kind (Node's `getMobileAppFaultKind`).
 pub fn detect_mobile_app_fault(attrs: &BTreeMap<String, String>) -> Option<DetectedMobileFault> {
-    let candidate = attrs
-        .get("event.name")
-        .map(String::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            attrs
-                .get("name")
-                .map(String::as_str)
-                .map(str::trim)
-                .filter(|s| s.starts_with("metrickit.diagnostic."))
-        })?;
-
-    let is_metrickit = candidate.starts_with("metrickit.diagnostic.");
-    let kind = match candidate {
-        "app.crash" | "device.crash" | "metrickit.diagnostic.crash" => MobileAppFaultKind::Crash,
-        "device.anr" => MobileAppFaultKind::Anr,
-        "metrickit.diagnostic.hang" => MobileAppFaultKind::Hang,
-        _ => return None,
-    };
-    Some(DetectedMobileFault { kind, is_metrickit })
+    let event_name = mobile_app_fault_event_name(attrs)?;
+    let (kind, _) = mobile_app_fault_of_event_name(event_name)?;
+    Some(DetectedMobileFault {
+        kind,
+        is_metrickit: event_name.starts_with(METRICKIT_DIAGNOSTIC_PREFIX),
+        event_name,
+    })
 }
 
 // ============================================================================
@@ -274,177 +325,198 @@ fn parse_apple(raw: &str) -> Vec<StackFrame> {
 // MetricKit JSON Call Stack Tree -> Readable Apple Crash Report
 // ============================================================================
 
-/// Transforms a MetricKit JSON call stack tree (`callStackFrames` / `callStackRootFrames` /
-/// optional `callStackTree` wrapper) into readable Apple crash report text, matching Node's
-/// `toReadableMetricKitStackTrace`. Returns `None` if `raw` is not a valid MetricKit tree.
-pub fn to_readable_metrickit_stack_trace(raw: &str, fault: MobileAppFaultKind) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > MAX_METRICKIT_JSON_BYTES || !trimmed.starts_with('{') {
-        return None;
-    }
-    let parsed: Value = serde_json::from_str(trimmed).ok()?;
-    let root = parsed.as_object()?;
-    let tree = root
-        .get("callStackTree")
-        .and_then(Value::as_object)
-        .unwrap_or(root);
-    let call_stacks = tree.get("callStacks").and_then(Value::as_array)?;
-    if call_stacks.is_empty() {
-        return None;
-    }
+/// One frame of a MetricKit call stack (Node's `MetricKitStackFrame`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct MetricKitStackFrame {
+    binary_name: String,
+    binary_uuid: String,
+    /// Bytes into the binary's text segment.
+    offset: u64,
+    /// Where the frame's code was in memory, when Apple's shape says.
+    address: Option<u64>,
+}
 
-    let heading_suffix = match fault {
-        MobileAppFaultKind::Hang => " Hung",
-        _ => " Crashed",
+/// One call stack of a tree (Node's `MetricKitCallStack`), the innermost frame first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct MetricKitCallStack {
+    thread_attributed: bool,
+    frames: Vec<MetricKitStackFrame>,
+}
+
+/// A value as Node's `readText` reads it: a string, trimmed; `""` for anything else.
+fn metrickit_text(value: Option<&Value>) -> String {
+    value
+        .and_then(Value::as_str)
+        .map(|text| js_trim(text).to_string())
+        .unwrap_or_default()
+}
+
+/// A value as Node's `readNonNegativeInteger` reads it: a number, or a string `Number` reads as
+/// one, finite and not negative, floored.
+fn metrickit_non_negative_integer(value: Option<&Value>) -> Option<u64> {
+    let parsed = match value? {
+        Value::Number(number) => number.as_f64()?,
+        Value::String(text) => {
+            let trimmed = js_trim(text);
+            if trimmed.is_empty() {
+                return None;
+            }
+            match trimmed
+                .strip_prefix("0x")
+                .or_else(|| trimmed.strip_prefix("0X"))
+            {
+                Some(hex) => u64::from_str_radix(hex, 16).ok()? as f64,
+                None => trimmed.parse::<f64>().ok()?,
+            }
+        }
+        _ => return None,
     };
+    (parsed.is_finite() && parsed >= 0.0).then(|| parsed.floor() as u64)
+}
 
-    #[derive(Clone)]
-    struct MkFrame {
-        binary_name: String,
-        binary_uuid: Option<String>,
-        offset: Option<u64>,
-        address: Option<u64>,
-        symbol: Option<String>,
+/// One frame, its offset under `offset_key`; none without a binary or an offset (Node's
+/// `readFrame`).
+fn read_metrickit_frame(raw: &Value, offset_key: &str) -> Option<MetricKitStackFrame> {
+    let raw = raw.as_object()?;
+    let binary_name = metrickit_text(raw.get("binaryName"));
+    let offset = metrickit_non_negative_integer(raw.get(offset_key))?;
+    if binary_name.is_empty() {
+        return None;
     }
+    Some(MetricKitStackFrame {
+        binary_name,
+        binary_uuid: metrickit_text(raw.get("binaryUUID")),
+        offset,
+        address: metrickit_non_negative_integer(raw.get("address")),
+    })
+}
 
-    fn collect_frames(nodes: &[Value], depth: usize, out: &mut Vec<MkFrame>) {
-        if depth >= MAX_METRICKIT_DEPTH || out.len() >= MAX_METRICKIT_FRAMES_PER_STACK {
+/// Apple's frames, each with its callers in `subFrames`: flattened depth first, a frame before
+/// its subframes, so the innermost frame stays first (Node's `flattenAppleFrames`).
+fn flatten_apple_frames(raw_frames: &[Value], into: &mut Vec<MetricKitStackFrame>, depth: usize) {
+    for raw_frame in raw_frames {
+        if into.len() >= MAX_METRICKIT_FRAMES_PER_STACK || depth > MAX_METRICKIT_DEPTH {
             return;
         }
-        for node in nodes {
-            if out.len() >= MAX_METRICKIT_FRAMES_PER_STACK {
+        if let Some(frame) = read_metrickit_frame(raw_frame, "offsetIntoBinaryTextSegment") {
+            into.push(frame);
+        }
+        if let Some(sub_frames) = raw_frame.get("subFrames").and_then(Value::as_array) {
+            flatten_apple_frames(sub_frames, into, depth + 1);
+        }
+    }
+}
+
+/// One call stack, in either shape: opentelemetry-swift's own (2.5.2 and later,
+/// `callStackFrames` with `offsetAddress`, flat) or Apple's (`callStackRootFrames` with
+/// `offsetIntoBinaryTextSegment`, each frame's callers nested). Node's `readCallStack`.
+fn read_metrickit_call_stack(raw: &Value) -> Option<MetricKitCallStack> {
+    let raw = raw.as_object()?;
+    let mut frames = Vec::new();
+    if let Some(raw_frames) = raw.get("callStackFrames").and_then(Value::as_array) {
+        for raw_frame in raw_frames {
+            if frames.len() >= MAX_METRICKIT_FRAMES_PER_STACK {
                 break;
             }
-            let Some(obj) = node.as_object() else {
-                continue;
-            };
-            let binary_name = obj
-                .get("binaryName")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("unknown")
-                .to_string();
-            let binary_uuid = obj
-                .get("binaryUUID")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string);
-            let offset = obj
-                .get("offsetIntoBinaryTextSegment")
-                .and_then(Value::as_u64);
-            let address = obj.get("address").and_then(Value::as_u64);
-            let symbol = obj
-                .get("symbol")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty() && *s != "(null)" && *s != "<redacted>")
-                .map(ToString::to_string);
-            out.push(MkFrame {
-                binary_name,
-                binary_uuid,
-                offset,
-                address,
-                symbol,
-            });
-            if let Some(sub) = obj.get("subFrames").and_then(Value::as_array) {
-                collect_frames(sub, depth + 1, out);
+            if let Some(frame) = read_metrickit_frame(raw_frame, "offsetAddress") {
+                frames.push(frame);
             }
         }
+    } else {
+        let raw_frames = raw.get("callStackRootFrames").and_then(Value::as_array)?;
+        flatten_apple_frames(raw_frames, &mut frames, 0);
     }
+    Some(MetricKitCallStack {
+        thread_attributed: raw.get("threadAttributed") == Some(&Value::Bool(true)),
+        frames,
+    })
+}
 
-    let mut parsed_stacks: Vec<(usize, bool, Vec<MkFrame>)> = Vec::new();
-    let mut binary_uuids: BTreeMap<String, String> = BTreeMap::new();
+/// One frame as an unsymbolicated line of an Apple crash report (Node's `formatFrame`): the
+/// runtime address and its binary's load address when Apple's shape gives the address, else the
+/// binary and the offset.
+fn format_metrickit_frame(frame: &MetricKitStackFrame, index: usize) -> String {
+    let position = match frame.address {
+        Some(address) if address >= frame.offset => format!(
+            "0x{address:016x} 0x{:x} + {}",
+            address - frame.offset,
+            frame.offset
+        ),
+        _ => format!("{} + {}", frame.binary_name, frame.offset),
+    };
+    format!("{index:<4}{:<30} {position}", frame.binary_name)
+}
 
-    for (idx, cs) in call_stacks.iter().take(MAX_METRICKIT_STACKS).enumerate() {
-        let Some(obj) = cs.as_object() else {
-            continue;
-        };
-        let attributed = obj
-            .get("threadAttributed")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let mut frames = Vec::new();
-        if let Some(arr) = obj.get("callStackRootFrames").and_then(Value::as_array) {
-            collect_frames(arr, 0, &mut frames);
-        } else if let Some(arr) = obj.get("callStackFrames").and_then(Value::as_array) {
-            collect_frames(arr, 0, &mut frames);
-        }
-        if frames.is_empty() {
-            continue;
-        }
-        for f in &frames {
-            if let Some(ref uuid) = f.binary_uuid {
-                binary_uuids
-                    .entry(f.binary_name.clone())
-                    .or_insert_with(|| uuid.clone());
-            }
-        }
-        parsed_stacks.push((idx, attributed, frames));
-    }
-
-    if parsed_stacks.is_empty() {
+/// Transforms a MetricKit JSON call stack tree into the text an Apple crash report draws an
+/// unsymbolicated thread with (Node's `toReadableMetricKitStackTrace`,
+/// `parseMetricKitCallStackTree` and `formatMetricKitCallStackTree`): the thread the diagnostic
+/// is about first, then the others in their order, each keeping its own number, then the binary
+/// images in the order they were first named. In either shape, with or without Apple's
+/// `callStackTree` wrapper; `None` for anything else, a tree with no frame at all included, and
+/// the caller keeps the text it had.
+pub fn to_readable_metrickit_stack_trace(raw: &str, fault: MobileAppFaultKind) -> Option<String> {
+    let trimmed = js_trim(raw);
+    if !trimmed.starts_with('{')
+        || !trimmed.ends_with('}')
+        || trimmed.len() > MAX_METRICKIT_JSON_BYTES
+    {
         return None;
     }
+    let mut parsed: Value = serde_json::from_str(trimmed).ok()?;
+    if parsed.get("callStackTree").is_some_and(Value::is_object) {
+        parsed = parsed.get("callStackTree")?.clone();
+    }
+    let call_stacks: Vec<MetricKitCallStack> = parsed
+        .get("callStacks")
+        .and_then(Value::as_array)?
+        .iter()
+        .take(MAX_METRICKIT_STACKS)
+        .filter_map(read_metrickit_call_stack)
+        .collect();
+    if call_stacks.iter().all(|stack| stack.frames.is_empty()) {
+        return None;
+    }
+    let per_thread = parsed.get("callStackPerThread") != Some(&Value::Bool(false));
 
-    // Attributed thread first, preserving relative order among ties.
-    parsed_stacks.sort_by_key(|(idx, attributed, _)| (!*attributed, *idx));
+    let mut ordered: Vec<(usize, &MetricKitCallStack)> = call_stacks.iter().enumerate().collect();
+    ordered.sort_by_key(|(index, stack)| (!stack.thread_attributed, *index));
 
-    let mut out = String::new();
-    for (pos, (idx, attributed, frames)) in parsed_stacks.iter().enumerate() {
-        if pos > 0 {
-            out.push('\n');
+    let mut blocks: Vec<String> = Vec::new();
+    let mut images: Vec<(&str, &str)> = Vec::new();
+    for (index, stack) in ordered {
+        if stack.frames.is_empty() {
+            continue;
         }
-        if *attributed {
-            out.push_str(&format!("Thread {idx}{heading_suffix}:\n"));
+        let heading = if !per_thread {
+            format!("Call stack {index}:")
+        } else if !stack.thread_attributed {
+            format!("Thread {index}:")
+        } else if fault == MobileAppFaultKind::Hang {
+            format!("Thread {index} Hung:")
         } else {
-            out.push_str(&format!("Call stack {idx}:\n"));
-        }
-        for (f_idx, f) in frames.iter().enumerate() {
-            if let Some(addr) = f.address {
-                if let Some(off) = f.offset {
-                    let load = addr.saturating_sub(off);
-                    if let Some(ref sym) = f.symbol {
-                        out.push_str(&format!(
-                            "{f_idx} {} 0x{addr:x} 0x{load:x} + {off} ({sym})\n",
-                            f.binary_name
-                        ));
-                    } else {
-                        out.push_str(&format!(
-                            "{f_idx} {} 0x{addr:x} 0x{load:x} + {off}\n",
-                            f.binary_name
-                        ));
-                    }
-                } else if let Some(ref sym) = f.symbol {
-                    out.push_str(&format!("{f_idx} {} 0x{addr:x} {sym}\n", f.binary_name));
-                } else {
-                    out.push_str(&format!("{f_idx} {} 0x{addr:x}\n", f.binary_name));
-                }
-            } else if let Some(off) = f.offset {
-                out.push_str(&format!(
-                    "{f_idx} {} {} + {off}\n",
-                    f.binary_name, f.binary_name
-                ));
-            } else if let Some(ref sym) = f.symbol {
-                out.push_str(&format!("{f_idx} {} {sym}\n", f.binary_name));
-            } else {
-                out.push_str(&format!(
-                    "{f_idx} {} {} + 0\n",
-                    f.binary_name, f.binary_name
-                ));
+            format!("Thread {index} Crashed:")
+        };
+        let mut lines = vec![heading];
+        for (frame_index, frame) in stack.frames.iter().enumerate() {
+            lines.push(format_metrickit_frame(frame, frame_index));
+            if !images.iter().any(|(name, _)| *name == frame.binary_name) {
+                images.push((&frame.binary_name, &frame.binary_uuid));
             }
         }
+        blocks.push(lines.join("\n"));
     }
-
-    if !binary_uuids.is_empty() {
-        out.push_str("\nBinary Images:\n");
-        for (name, uuid) in binary_uuids {
-            out.push_str(&format!("{name} <{uuid}>\n"));
-        }
+    if !images.is_empty() {
+        let mut image_lines = vec!["Binary Images:".to_string()];
+        image_lines.extend(images.iter().map(|(name, uuid)| {
+            if uuid.is_empty() {
+                (*name).to_string()
+            } else {
+                format!("{name} <{uuid}>")
+            }
+        }));
+        blocks.push(image_lines.join("\n"));
     }
-
-    Some(out)
+    Some(blocks.join("\n\n"))
 }
 
 // ============================================================================

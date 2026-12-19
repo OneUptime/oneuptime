@@ -98,6 +98,10 @@ const ANSWERED_BY_NO_ROUTE: &[(&str, &str)] = &[
         "production reads with LiveControllerProber",
     ),
     (
+        "Reading what OneUptime protects is not served by this OneUptime server yet.",
+        "only a store without a PostgreSQL pool answers it",
+    ),
+    (
         "Refreshing a monitor's current status is not served by this OneUptime server yet.",
         "production refreshes with StoreMonitorRefresher",
     ),
@@ -126,6 +130,12 @@ const ANSWERED_BY_NO_ROUTE: &[(&str, &str)] = &[
         "production takes them with LiveVideoCallOAuthProvider",
     ),
 ];
+
+/// The refusals only the enterprise module (`ee/Rust/ou-ee`) answers, whose
+/// source this test, of the Community Edition, does not read: the module's own
+/// tests check it answers each as the register says.
+const ANSWERED_IN_THE_ENTERPRISE_MODULE: &[&str] =
+    &["Signing in from Vercel is not served by this OneUptime server yet."];
 
 /// The tables whose Node hooks the enterprise module ports
 /// (`ee/Rust/ou-ee`), which this test, of the Community Edition, does not
@@ -327,8 +337,18 @@ fn every_refusal_in_the_source_is_in_the_register_or_answered_by_no_route() -> T
     );
     let gone: Vec<&&str> = registered
         .iter()
-        .filter(|answer| !found.contains(**answer))
+        .filter(|answer| {
+            !found.contains(**answer) && !ANSWERED_IN_THE_ENTERPRISE_MODULE.contains(*answer)
+        })
         .collect();
+    let unregistered: Vec<&&str> = ANSWERED_IN_THE_ENTERPRISE_MODULE
+        .iter()
+        .filter(|answer| !registered.contains(**answer))
+        .collect();
+    assert!(
+        unregistered.is_empty(),
+        "ANSWERED_IN_THE_ENTERPRISE_MODULE names refusals NOT_PORTED_ROUTES does not: {unregistered:#?}"
+    );
     assert!(
         gone.is_empty(),
         "NOT_PORTED_ROUTES names refusals no longer in the source: remove them: {gone:#?}"

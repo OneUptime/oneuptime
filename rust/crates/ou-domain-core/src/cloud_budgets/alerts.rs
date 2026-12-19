@@ -148,6 +148,10 @@ pub struct NewAlert {
     pub owner_user_ids: Vec<Uuid>,
     /// The teams who own it.
     pub owner_teams_ids: Vec<Uuid>,
+    /// The OpenStack clouds it is on the Alerts page of.
+    pub open_stack_cloud_ids: Vec<Uuid>,
+    /// Its labels.
+    pub label_ids: Vec<Uuid>,
 }
 
 /// The alert, created as OneUptime creates it (`AlertService.create` as root), its owners
@@ -166,17 +170,21 @@ pub async fn create_alert(deps: &ExecutorDeps, alert: &NewAlert) -> Result<Optio
     );
     data.insert("seriesFingerprint".to_string(), json!(alert.fingerprint));
     data.insert("isCreatedAutomatically".to_string(), json!(true));
-    if !alert.on_call_policy_ids.is_empty() {
-        data.insert(
-            "onCallDutyPolicies".to_string(),
-            Value::Array(
-                alert
-                    .on_call_policy_ids
-                    .iter()
-                    .map(|id| json!({"_id": id.to_string()}))
-                    .collect(),
-            ),
-        );
+    for (column, ids) in [
+        ("onCallDutyPolicies", &alert.on_call_policy_ids),
+        ("openStackClouds", &alert.open_stack_cloud_ids),
+        ("labels", &alert.label_ids),
+    ] {
+        if !ids.is_empty() {
+            data.insert(
+                column.to_string(),
+                Value::Array(
+                    ids.iter()
+                        .map(|id| json!({"_id": id.to_string()}))
+                        .collect(),
+                ),
+            );
+        }
     }
     let mut create = CreateBy::new(data, InteractionProps::root());
     if !alert.owner_user_ids.is_empty() || !alert.owner_teams_ids.is_empty() {

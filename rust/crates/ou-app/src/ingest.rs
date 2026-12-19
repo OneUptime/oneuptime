@@ -77,18 +77,22 @@ use ou_ingest::telemetry_writer::{
     WriterSheds, DEFAULT_WRITER_CONCURRENT_INSERTS, DEFAULT_WRITER_MAX_INFLIGHT_BYTES,
     DEFAULT_WRITER_MAX_INFLIGHT_REQUESTS,
 };
+use ou_monitor::ingest_loss::{self, IngestLossLedger, STORAGE_REFUSED};
 use ou_monitor::monitor_keys::KeySecrets as MonitorKeySecrets;
 use ou_security::event_normalizer::{normalize_connection_event, SecurityEventFormat};
 use ou_security::{
     CacheRateLimitStore, ClientIpResolver, ClusterKeyAuthorization, WrongClusterKeyLimit,
 };
+use ou_telemetry::key_refusals::{self, KeyRefusalRecorder, PgKeyRefusalWriter};
 use ou_telemetry::scrub_rules::PgScrubRuleStore;
 use ou_telemetry::telemetry_config::TelemetryConfigVersions;
+use ou_telemetry::wal_writer::IngestLossSink;
 use ou_telemetry::{
     build_production_otlp_router, CacheClock, KeySecrets, PgBillingProjectAdmission,
     PgIngestionKeys, ProductionOtlpConfig, ProductionOtlpRuntime, QueueShedder,
-    QueueShedderSettings, ScrubRuleStore, SystemClock, ValkeyQueueShedder, ValkeyRpmLimiter,
-    WalBatcherConfig, DEFAULT_PROJECT_QUEUE_LIMIT, DEFAULT_VALKEY_MEMORY_LIMIT_PERCENT,
+    QueueShedderSettings, ScrubRuleStore, SystemClock, TelemetryIngestionSwitch,
+    ValkeyQueueShedder, ValkeyRpmLimiter, WalBatcherConfig, DEFAULT_PROJECT_QUEUE_LIMIT,
+    DEFAULT_VALKEY_MEMORY_LIMIT_PERCENT,
 };
 use ou_workers::ExecutorDeps;
 use parking_lot::Mutex;
@@ -241,6 +245,8 @@ fn queue_shedder_settings(env: &EnvSource) -> QueueShedderSettings {
     }
 }
 
+/// The production OTLP runtime, its WAL in `wal_dir` when one is given (else
+/// `TELEMETRY_WAL_DIR`).
 fn build_otlp_runtime_parts(
     env: &EnvSource,
     env_names: &[String],
@@ -248,6 +254,7 @@ fn build_otlp_runtime_parts(
     database: &AppDatabase,
     edition: &Edition,
     enterprise: &EnterpriseContext<'_>,
+    wal_dir: Option<PathBuf>,
 ) -> Result<ProductionOtlpRuntime, String> {
     let db_config = database.config();
     let wal_config = WalBatcherConfig::new(WalConfig::new(telemetry_wal_dir(env)));
@@ -259,13 +266,37 @@ fn build_otlp_runtime_parts(
         db_config.previous_encryption_secret,
     );
     config.apply_env(env);
+    if let Some(dir) = wal_dir {
+        config.wal_config = WalBatcherConfig::from_env(dir, env);
+    }
     config.billing_enabled = crate::billing_enabled(env);
     config.subscription_plans = SubscriptionPlans::from_env(crate::env_vars(env, env_names));
     config.billing_service = billing_service(env, edition, enterprise);
     config.ingestion_disabled = telemetry_ingestion_disabled(env);
     config.shedder_settings = queue_shedder_settings(env);
-    build_production_otlp_router(config)
-        .map_err(|err| format!("the production OTLP runtime cannot be built: {err}"))
+    let runtime = build_production_otlp_router(config)
+        .map_err(|err| format!("the production OTLP runtime cannot be built: {err}"))?;
+    // What the write-ahead log took and ClickHouse refused for good is recorded as lost
+    // (`TelemetryIngestLoss`): one ledger for the process.
+    let ledger = ingest_loss::installed().unwrap_or_else(|| {
+        let ledger = IngestLossLedger::new(datastores.postgres.clone());
+        ingest_loss::install(Some(Arc::clone(&ledger)));
+        ledger
+    });
+    runtime
+        .service
+        .wal_writer
+        .set_loss_sink(Arc::new(LostToTheLedger(ledger)));
+    Ok(runtime)
+}
+
+/// The ledger of lost telemetry, as the write-ahead log hands it what ClickHouse refused.
+struct LostToTheLedger(Arc<IngestLossLedger>);
+
+impl IngestLossSink for LostToTheLedger {
+    fn record_storage_refused(&self, received_at: DateTime<Utc>, batches: usize) {
+        self.0.record(received_at, STORAGE_REFUSED, batches);
+    }
 }
 
 /// Builds the production OTLP HTTP/gRPC runtime for `composition` on PostgreSQL,
@@ -282,7 +313,31 @@ pub fn build_otlp_runtime_for_composition(
         &composition.database,
         &composition.edition,
         &enterprise,
+        None,
     )
+}
+
+/// The trace ingest a process that runs no Telemetry keeps the company AI tools' conversations
+/// through (#14466): the production pipeline - drop filters, the project's fail-closed scrub
+/// rules, trace pipelines, retention - over a WAL of its own under `TELEMETRY_WAL_DIR`, which its
+/// importer delivers as it writes
+/// ([`ou_ai::llm_connections::chat_import::OtlpChatImporter::draining`]). Its background tasks
+/// are not started: nothing else writes to it.
+pub(crate) fn build_chat_import_otlp_service(
+    composition: &Composition,
+    signing_key: &TokenSigningKey,
+) -> Result<Arc<ou_telemetry::OtlpIngestService>, String> {
+    let enterprise = EnterpriseContext::of_composition(composition, signing_key);
+    build_otlp_runtime_parts(
+        &composition.env,
+        &composition.env_names,
+        &composition.datastores,
+        &composition.database,
+        &composition.edition,
+        &enterprise,
+        Some(telemetry_wal_dir(&composition.env).join("llm-conversations")),
+    )
+    .map(|runtime| runtime.service)
 }
 
 /// Builds the production OTLP HTTP router from `context`, reusing the started
@@ -299,6 +354,7 @@ pub fn otlp_router(context: &Context<'_>) -> Result<Router, &'static str> {
         context.database,
         context.edition,
         &enterprise,
+        None,
     ) {
         Ok(runtime) => Ok(runtime.router),
         Err(error) => {
@@ -836,6 +892,13 @@ fn telemetry_key_store(context: &Context<'_>) -> Arc<PgTelemetryKeyStore> {
         clock.clone(),
     ));
     let admission = Arc::new(billing_admission.into_project_admission());
+    // Each refusal of a key this process knows is written to its row, for the key's page
+    // (`TelemetryIngestRefusalRecorder`): one recorder for the process.
+    if key_refusals::installed().is_none() {
+        key_refusals::install(Some(KeyRefusalRecorder::new(Arc::new(
+            PgKeyRefusalWriter::new(pool.clone()),
+        ))));
+    }
     let keys = Arc::new(PgIngestionKeys::new(
         pool,
         KeySecrets::new(config.encryption_secret, config.previous_encryption_secret),
@@ -1112,10 +1175,15 @@ pub fn build_mqtt_broker(context: &Context<'_>) -> Arc<MqttBroker> {
     let ingest_buffer = Arc::new(ClickHouseInserts::new(
         context.datastores.clickhouse.clone(),
     ));
-    let mut broker = MqttBroker::new(key_store, ingest_buffer, mqtt_cfg.max_connections);
-    if let Some(runtime) = context.otlp {
-        broker = broker.with_otlp_service(Arc::clone(&runtime.service));
-    }
+    let broker = MqttBroker::new(key_store, ingest_buffer, mqtt_cfg.max_connections);
+    // Each publish is dropped while telemetry ingestion is switched off, as every route's is:
+    // the OTLP service's switch, or the setting's.
+    let broker = match context.otlp {
+        Some(runtime) => broker.with_otlp_service(Arc::clone(&runtime.service)),
+        None => broker.with_ingestion_switch(Arc::new(TelemetryIngestionSwitch::new(
+            telemetry_ingestion_disabled(context.env),
+        ))),
+    };
     Arc::new(broker)
 }
 

@@ -8,8 +8,12 @@ use flate2::read::GzDecoder;
 use logged::Logged;
 use ou_config::EnvSource;
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig, IngestBuffer, WalConfig};
+use ou_runtime::app_metrics::telemetry_ingest::{
+    FANIN_ACTIVE_INSERTS, FANIN_BUFFERED_ROWS, FANIN_PENDING_BYTES, REJECTED_COUNT,
+};
 use ou_telemetry::auth::{BudgetSignal, QueueShedder};
 use ou_telemetry::valkey_gates::{QueueShedderSettings, ValkeyQueueShedder};
+use ou_telemetry::wal_writer::IngestLossSink;
 use ou_telemetry::wal_writer::{WalBatchWriter, WalBatcherConfig, WalWriterError};
 use parking_lot::Mutex;
 use serde::Serialize;
@@ -650,5 +654,201 @@ async fn env_source_configures_wal_limits_and_shedder_enforces_fair_per_project_
         .is_none());
     let _ = ch_stop.send(());
 
+    Ok(())
+}
+
+/// The writer reports what it holds as Node's fan-in writer did (`registerFanInGauges`): the rows
+/// still in memory by table, the bytes not yet in ClickHouse, in memory and in the write-ahead log
+/// on disk, and the batches being written now. The gauges are this process's, and nextest runs
+/// each test in a process of its own.
+#[tokio::test]
+async fn the_writer_reports_the_rows_and_bytes_it_holds_and_the_batches_it_writes() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let mut cfg = WalBatcherConfig::new(WalConfig::new(dir.path().join("wal")));
+    cfg.max_batch_rows = 3;
+    cfg.max_batch_bytes = 64 * 1024;
+    let writer = Arc::new(WalBatchWriter::open(cfg)?);
+    writer.observe_own_metrics();
+    let gauge = |read: Vec<(f64, Vec<(String, String)>)>| -> Vec<(f64, String)> {
+        read.into_iter()
+            .map(|(value, attributes)| {
+                let table = attributes
+                    .into_iter()
+                    .map(|(_, table)| table)
+                    .collect::<Vec<_>>()
+                    .join(",");
+                (value, table)
+            })
+            .collect()
+    };
+    let row = |id: u64| TestRow {
+        id,
+        msg: format!("row-{id}"),
+    };
+
+    // Held in memory: by table, and in the bytes waiting.
+    writer
+        .enqueue_rows("oneuptime.LogItemV3", &[row(1), row(2)])
+        .await?;
+    writer.enqueue_rows("SpanItemV3", &[row(3)]).await?;
+    assert_eq!(
+        gauge(FANIN_BUFFERED_ROWS.read_now()),
+        [
+            (2.0, "LogItemV3".to_string()),
+            (1.0, "SpanItemV3".to_string())
+        ]
+    );
+    let in_memory = writer.stats().in_memory_bytes as f64;
+    assert!(in_memory > 0.0);
+    assert_eq!(
+        gauge(FANIN_PENDING_BYTES.read_now()),
+        [(in_memory, String::new())]
+    );
+
+    // In the write-ahead log on disk: no row in memory, its bytes still waiting.
+    writer.flush_all_to_wal().await?;
+    assert!(gauge(FANIN_BUFFERED_ROWS.read_now()).is_empty());
+    let on_disk = writer.stats().wal_disk_bytes as f64;
+    assert!(on_disk > 0.0);
+    assert_eq!(
+        gauge(FANIN_PENDING_BYTES.read_now()),
+        [(on_disk, String::new())]
+    );
+
+    // In ClickHouse: nothing waits, and nothing is being written.
+    let (ch_url, received, shutdown_tx) = start_mock_clickhouse().await?;
+    let ch = ClickHouseClient::new(ClickHouseConfig::new(ch_url))?;
+    writer.drain_wal_to_clickhouse(&ch).await?;
+    assert_eq!(received.lock().len(), 2);
+    assert_eq!(
+        gauge(FANIN_PENDING_BYTES.read_now()),
+        [(0.0, String::new())]
+    );
+    assert_eq!(
+        gauge(FANIN_ACTIVE_INSERTS.read_now()),
+        [(0.0, String::new())]
+    );
+
+    // A writer that is gone reads nothing.
+    drop(writer);
+    assert!(gauge(FANIN_PENDING_BYTES.read_now()).is_empty());
+    let _ = shutdown_tx.send(());
+    Ok(())
+}
+
+/// What the sink was handed as lost.
+#[derive(Default)]
+struct Lost(Mutex<Vec<(chrono::DateTime<chrono::Utc>, usize)>>);
+
+impl IngestLossSink for Lost {
+    fn record_storage_refused(&self, received_at: chrono::DateTime<chrono::Utc>, batches: usize) {
+        self.0.lock().push((received_at, batches));
+    }
+}
+
+/// A ClickHouse that refuses for good any body holding `POISON`, and takes the rest.
+async fn start_refusing_clickhouse(
+) -> Result<(String, tokio::sync::oneshot::Sender<()>), Box<dyn std::error::Error>> {
+    let app = Router::new().route(
+        "/",
+        post(|headers: http::HeaderMap, body: Bytes| async move {
+            let payload = if headers
+                .get("content-encoding")
+                .and_then(|value| value.to_str().ok())
+                == Some("gzip")
+            {
+                let mut text = String::new();
+                let _ = GzDecoder::new(body.as_ref()).read_to_string(&mut text);
+                text
+            } else {
+                String::from_utf8_lossy(&body).to_string()
+            };
+            if payload.contains("POISON") {
+                (
+                    http::StatusCode::BAD_REQUEST,
+                    "Code: 27. DB::Exception: Cannot parse input (CANNOT_PARSE_INPUT_ASSERTION_FAILED)",
+                )
+            } else {
+                (http::StatusCode::OK, "")
+            }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app)
+            .with_graceful_shutdown(async {
+                let _ = rx.await;
+            })
+            .await;
+    });
+    Ok((format!("http://{addr}"), tx))
+}
+
+/// Telemetry the log took and ClickHouse then refused for good is counted as refused once taken
+/// in (`storage_refused`, as Node's fan-in counted it) and handed to the sink as lost, from about
+/// when it was received (Node's `TelemetryIngestLoss`). What ClickHouse takes is neither. The
+/// counters are this process's, and nextest runs each test in a process of its own.
+#[tokio::test]
+async fn telemetry_clickhouse_refuses_for_good_is_counted_and_recorded_as_lost() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let mut cfg = WalBatcherConfig::new(WalConfig::new(dir.path().join("wal")));
+    cfg.max_batch_rows = 1;
+    let writer = WalBatchWriter::open(cfg)?;
+    let lost = Arc::new(Lost::default());
+    writer.set_loss_sink(lost.clone());
+    let before = chrono::Utc::now() - chrono::Duration::seconds(5);
+
+    writer
+        .enqueue_row(
+            "LogItemV3",
+            &TestRow {
+                id: 1,
+                msg: "POISON".into(),
+            },
+        )
+        .await?;
+    writer
+        .enqueue_row(
+            "SpanItemV3",
+            &TestRow {
+                id: 2,
+                msg: "fine".into(),
+            },
+        )
+        .await?;
+    let (ch_url, shutdown_tx) = start_refusing_clickhouse().await?;
+    let ch = ClickHouseClient::new(ClickHouseConfig::new(ch_url))?;
+    writer.drain_wal_to_clickhouse(&ch).await?;
+
+    let refused = [
+        ("telemetry.signal", "unknown"),
+        ("telemetry.surface", "fan-in"),
+        ("reason", "storage_refused"),
+    ];
+    assert_eq!(REJECTED_COUNT.sum_of(&refused), 1.0);
+    {
+        let lost = lost.0.lock();
+        assert_eq!(lost.len(), 1);
+        let (received_at, batches) = lost[0];
+        assert_eq!(batches, 1);
+        assert!(received_at >= before && received_at <= chrono::Utc::now());
+    }
+
+    // Nothing more is lost when ClickHouse takes it all.
+    writer
+        .enqueue_row(
+            "LogItemV3",
+            &TestRow {
+                id: 3,
+                msg: "fine too".into(),
+            },
+        )
+        .await?;
+    writer.drain_wal_to_clickhouse(&ch).await?;
+    assert_eq!(REJECTED_COUNT.sum_of(&refused), 1.0);
+    assert_eq!(lost.0.lock().len(), 1);
+    let _ = shutdown_tx.send(());
     Ok(())
 }

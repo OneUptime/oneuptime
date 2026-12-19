@@ -2060,7 +2060,11 @@ version = "18.8.0"
 dependencies = [
  "axum",
  "clap",
+ "futures",
+ "http",
  "http-body-util",
+ "hyper",
+ "hyper-util",
  "ou-app",
  "ou-cache",
  "ou-codegen",
@@ -2140,12 +2144,24 @@ dependencies = [
  "axum",
  "clap",
  "ou-config",
+ "ou-js-step-sandbox",
  "ou-runbook",
  "ou-runtime",
  "serde_json",
  "tempfile",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "oneuptime-sip-voice-gateway"
+version = "18.8.0"
+dependencies = [
+ "ou-config",
+ "ou-sip-gateway",
+ "serde_json",
+ "tokio",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -2168,6 +2184,8 @@ dependencies = [
  "hmac 0.12.1",
  "http",
  "http-body-util",
+ "hyper",
+ "hyper-util",
  "log",
  "ou-base-api",
  "ou-cache",
@@ -2215,17 +2233,23 @@ dependencies = [
  "crc32fast",
  "flate2",
  "hex",
+ "hmac 0.12.1",
  "http",
  "http-body-util",
+ "hyper",
+ "hyper-util",
+ "md-5 0.10.6",
  "ou-command-redaction",
  "ou-config",
  "ou-database-agent",
  "ou-db-ch",
  "ou-kubectl-policy",
  "ou-resource-policy",
+ "ou-testkit",
  "parking_lot",
  "percent-encoding",
  "rand 0.8.8",
+ "rcgen",
  "regex-automata",
  "reqwest",
  "rustix",
@@ -2233,7 +2257,10 @@ dependencies = [
  "rustls-pki-types",
  "serde",
  "serde_json",
+ "sha1 0.10.7",
  "sha2 0.10.9",
+ "sqlx",
+ "stringprep",
  "tempfile",
  "thiserror",
  "tokio",
@@ -2243,6 +2270,8 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "uuid",
+ "webpki-roots 0.26.11",
+ "x509-parser",
 ]
 
 [[package]]
@@ -2263,6 +2292,7 @@ dependencies = [
  "hyper",
  "ou-ai",
  "ou-base-api",
+ "ou-billing",
  "ou-cache",
  "ou-code-host",
  "ou-config",
@@ -2277,6 +2307,7 @@ dependencies = [
  "ou-log-redaction",
  "ou-markdown",
  "ou-model-hooks",
+ "ou-resource-policy",
  "ou-runbook",
  "ou-runtime",
  "ou-schema-ir",
@@ -2285,6 +2316,7 @@ dependencies = [
  "ou-telemetry",
  "ou-testkit",
  "ou-wire",
+ "ou-workflow",
  "parking_lot",
  "rand 0.8.8",
  "regex-automata",
@@ -2294,6 +2326,7 @@ dependencies = [
  "sha1 0.10.7",
  "sha2 0.10.9",
  "sqlx",
+ "tempfile",
  "thiserror",
  "tokio",
  "tower",
@@ -2432,6 +2465,7 @@ dependencies = [
  "ou-crypto",
  "ou-db-pg",
  "ou-http-kit",
+ "ou-runtime",
  "ou-security",
  "ou-testkit",
  "ou-wire",
@@ -2529,6 +2563,7 @@ dependencies = [
  "moka",
  "ou-config",
  "ou-http-kit",
+ "ou-runtime",
  "parking_lot",
  "percent-encoding",
  "rand 0.8.8",
@@ -2810,6 +2845,7 @@ dependencies = [
  "ou-markdown",
  "ou-model-hooks",
  "ou-notifications",
+ "ou-openstack",
  "ou-schema-ir",
  "ou-security",
  "ou-telemetry",
@@ -2865,6 +2901,7 @@ dependencies = [
  "ou-jobs",
  "ou-markdown",
  "ou-model-hooks",
+ "ou-monitor",
  "ou-monitor-text",
  "ou-notifications",
  "ou-runtime",
@@ -2917,6 +2954,7 @@ dependencies = [
  "ou-db-ch",
  "ou-db-pg",
  "ou-delivery-ledger",
+ "ou-domain-core",
  "ou-domain-incidents",
  "ou-domain-platform",
  "ou-http-kit",
@@ -3262,6 +3300,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-js-step-sandbox"
+version = "18.8.0"
+dependencies = [
+ "libc",
+ "rustix",
+ "seccompiler",
+]
+
+[[package]]
 name = "ou-kubectl-policy"
 version = "18.8.0"
 dependencies = [
@@ -3316,11 +3363,13 @@ dependencies = [
  "ou-analytics-api",
  "ou-base-api",
  "ou-cache",
+ "ou-code-host",
  "ou-crypto",
  "ou-db-ch",
  "ou-db-pg",
  "ou-domain-incidents",
  "ou-http-kit",
+ "ou-jobs",
  "ou-model-hooks",
  "ou-monitor",
  "ou-runbook",
@@ -3331,6 +3380,7 @@ dependencies = [
  "ou-telemetry",
  "ou-testkit",
  "ou-wire",
+ "ou-workflow",
  "parking_lot",
  "percent-encoding",
  "rand 0.8.8",
@@ -3491,6 +3541,7 @@ dependencies = [
  "ou-schema-ir",
  "ou-security",
  "ou-setup",
+ "ou-sip-gateway",
  "ou-testkit",
  "ou-tz",
  "ou-wire",
@@ -3518,6 +3569,18 @@ dependencies = [
  "url",
  "uuid",
  "webpki-roots 0.26.11",
+]
+
+[[package]]
+name = "ou-openstack"
+version = "18.8.0"
+dependencies = [
+ "chrono",
+ "flate2",
+ "ou-kubernetes",
+ "ou-markdown",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -3628,10 +3691,12 @@ dependencies = [
  "chrono",
  "futures",
  "http",
+ "ou-admin",
  "ou-auth",
  "ou-base-api",
  "ou-cache",
  "ou-db-pg",
+ "ou-runtime",
  "ou-schema-ir",
  "ou-testkit",
  "parking_lot",
@@ -3679,6 +3744,7 @@ dependencies = [
  "ou-db-pg",
  "ou-http-kit",
  "ou-jobs",
+ "ou-js-step-sandbox",
  "ou-kubectl-policy",
  "ou-markdown",
  "ou-model-hooks",
@@ -3693,6 +3759,7 @@ dependencies = [
  "rcgen",
  "regex-automata",
  "reqwest",
+ "rustix",
  "rustls",
  "serde",
  "serde_json",
@@ -3789,6 +3856,7 @@ dependencies = [
  "ou-crypto",
  "ou-http-kit",
  "ou-network-events",
+ "ou-runtime",
  "parking_lot",
  "percent-encoding",
  "regex-automata",
@@ -3874,6 +3942,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-sip-gateway"
+version = "18.8.0"
+dependencies = [
+ "aes",
+ "base64 0.22.1",
+ "bytes",
+ "chrono",
+ "hex",
+ "hmac 0.12.1",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "md-5 0.10.6",
+ "ou-config",
+ "ou-http-kit",
+ "rand 0.8.8",
+ "rcgen",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha1 0.10.7",
+ "sha2 0.10.9",
+ "subtle",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+ "tokio-util",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "ou-telemetry"
 version = "18.8.0"
 dependencies = [
@@ -3892,6 +3995,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "ou-admin",
  "ou-billing",
  "ou-cache",
  "ou-config",
@@ -4009,6 +4113,7 @@ dependencies = [
  "ou-cache",
  "ou-config",
  "ou-crypto",
+ "ou-databases",
  "ou-db-ch",
  "ou-db-pg",
  "ou-delivery-ledger",
@@ -4067,6 +4172,7 @@ dependencies = [
  "ou-config",
  "ou-crypto",
  "ou-db-pg",
+ "ou-delivery-ledger",
  "ou-http-kit",
  "ou-jobs",
  "ou-markdown",
@@ -4700,6 +4806,15 @@ dependencies = [
  "pbkdf2",
  "salsa20",
  "sha2 0.10.9",
+]
+
+[[package]]
+name = "seccompiler"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a4ae55de56877481d112a559bbc12667635fdaf5e005712fd4e2b2fa50ffc884"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

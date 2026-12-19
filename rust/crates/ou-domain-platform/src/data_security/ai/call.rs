@@ -15,7 +15,10 @@
 //! - the project's AI switch, credits and daily limits stop it as they stop every AI call.
 
 use super::input::{is_valid_uuid, Prompt};
-use ou_ai::governance::AI_DATA_SECURITY_ISSUE_ANALYSIS_FEATURE;
+use ou_ai::governance::{
+    AI_DATA_SECURITY_ISSUE_ANALYSIS_FEATURE, AI_DATA_SECURITY_ISSUE_GROUP_NAME_FEATURE,
+    AI_DATA_SECURITY_STORE_OWNERS_FEATURE,
+};
 use ou_ai::{AiLogRequest, AiLogResponse, ProjectLlm};
 use ou_db_pg::DbError;
 use uuid::Uuid;
@@ -26,6 +29,10 @@ use uuid::Uuid;
 pub enum Feature {
     /// OneUptime AI's analysis of an issue that opened (`AnalyzeIssue`).
     AnalyzeIssue,
+    /// Who owns a store that has no owners (`ProposeStoreOwners`).
+    ProposeStoreOwners,
+    /// A group of issues one mistake made, named (`NameIssueGroup`).
+    NameIssueGroup,
 }
 
 impl Feature {
@@ -33,6 +40,8 @@ impl Feature {
     pub const fn label(self) -> &'static str {
         match self {
             Self::AnalyzeIssue => AI_DATA_SECURITY_ISSUE_ANALYSIS_FEATURE,
+            Self::ProposeStoreOwners => AI_DATA_SECURITY_STORE_OWNERS_FEATURE,
+            Self::NameIssueGroup => AI_DATA_SECURITY_ISSUE_GROUP_NAME_FEATURE,
         }
     }
 
@@ -41,6 +50,7 @@ impl Feature {
     pub const fn uses_fast_model(self) -> bool {
         match self {
             Self::AnalyzeIssue => false,
+            Self::ProposeStoreOwners | Self::NameIssueGroup => true,
         }
     }
 }
@@ -110,5 +120,16 @@ mod tests {
             Feature::AnalyzeIssue.label(),
             "AI Data Security Issue Analysis"
         );
+        assert_eq!(
+            Feature::ProposeStoreOwners.label(),
+            "AI Data Security Store Owners"
+        );
+        assert!(Feature::ProposeStoreOwners.uses_fast_model());
+        assert_eq!(
+            Feature::NameIssueGroup.label(),
+            "AI Data Security Issue Group Name"
+        );
+        assert!(Feature::NameIssueGroup.uses_fast_model());
+        assert!(!Feature::AnalyzeIssue.uses_fast_model());
     }
 }

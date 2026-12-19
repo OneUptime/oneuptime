@@ -12,12 +12,16 @@ mod paced_attempts;
 pub use paced_attempts::{AttemptPace, PacedAttempt};
 
 use async_trait::async_trait;
+use fred::clients::SubscriberClient;
 use fred::prelude::*;
 use fred::types::config::{Server, TlsConnector};
 use moka::future::Cache;
 use moka::ops::compute::{CompResult, Op};
 use ou_config::{ConfigError, ConfigWarning, EnvSource};
 use ou_http_kit::TrustRoots;
+use ou_runtime::app_metrics::cache::{
+    count_shared_cache_lookups, count_valkey_reconnect, observe_valkey_connection, CacheOutcome,
+};
 use paced_attempts::{millis, read_answer, AttemptsInARow, START_PACED_ATTEMPT_LUA};
 use parking_lot::Mutex;
 use percent_encoding::{percent_decode_str, utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
@@ -965,7 +969,8 @@ pub const INCREMENT_IF_BELOW_LUA: &str = "local current = tonumber(redis.call('G
 #[derive(Clone)]
 pub struct ValkeyCacheBackend {
     client: Client,
-    subscriber: Client,
+    /// Subscribes its channels again after each reconnection (`ValkeySubscriptions`).
+    subscriber: SubscriberClient,
 }
 
 impl std::fmt::Debug for ValkeyCacheBackend {
@@ -1014,9 +1019,25 @@ impl ValkeyCacheBackend {
         let config = valkey_config(url, tls)?;
         let client = client_builder(config.clone(), timeouts.connect, timeouts.command).build()?;
         client.init().await?;
-        let subscriber = client_builder(config, timeouts.connect, None).build()?;
+        let subscriber =
+            client_builder(config, timeouts.connect, None).build_subscriber_client()?;
         subscriber.init().await?;
+        let _resubscribing = subscriber.manage_subscriptions();
         Ok(Self { client, subscriber })
+    }
+
+    /// Records the connection of the client the cache's commands go through as the Valkey
+    /// client `client` (`redis.client`, Node's `primary`): each reconnection it makes from now
+    /// on, and whether it is connected each time the metrics are sent (`recordReconnect`,
+    /// `registerRedisConnectionGauge`). The server calls it for the one connection it keeps;
+    /// its subscriber's, as Node's `ValkeySubscriptions`', is not counted.
+    pub fn record_connection_metrics(&self, client: &'static str) {
+        let _reconnects = self.client.on_reconnect(move |_server| async move {
+            count_valkey_reconnect(client);
+            Ok(())
+        });
+        let connection = self.client.clone();
+        observe_valkey_connection(client, move || connection.is_connected());
     }
 
     /// The client the cache's commands go through, connected as it was:
@@ -1145,6 +1166,77 @@ impl ValkeyCacheBackend {
             .await?)
     }
 
+    /// Adds `member` to the set at `key`, and the set to expire `ttl` after
+    /// (`SADD` then `EXPIRE`, at once).
+    pub async fn set_add_with_expiry(
+        &self,
+        key: &str,
+        member: &str,
+        ttl: Duration,
+    ) -> Result<(), CacheError> {
+        let _: i64 = self
+            .client
+            .eval(
+                SADD_EXPIRE_LUA,
+                vec![key.to_string()],
+                vec![member.to_string(), ttl.as_secs().max(1).to_string()],
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// Sets `key` to `value` unless it holds one, and its expiry to `ttl`
+    /// either way (`SET NX EX`, then `EXPIRE`, at once): when something
+    /// began, kept while it goes on.
+    pub async fn keep_first_with_expiry(
+        &self,
+        key: &str,
+        value: &str,
+        ttl: Duration,
+    ) -> Result<(), CacheError> {
+        let _: i64 = self
+            .client
+            .eval(
+                SET_NX_EXPIRE_LUA,
+                vec![key.to_string()],
+                vec![value.to_string(), ttl.as_secs().max(1).to_string()],
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// Takes `members` out of the set at `key` (`SREM`); nothing to take is
+    /// no command.
+    pub async fn set_remove(&self, key: &str, members: &[String]) -> Result<(), CacheError> {
+        if members.is_empty() {
+            return Ok(());
+        }
+        let _: i64 = self
+            .client
+            .eval(SREM_LUA, vec![key.to_string()], members.to_vec())
+            .await?;
+        Ok(())
+    }
+
+    /// Every member of the set at `key` (`SMEMBERS`); none when no set is
+    /// there. Read with a script, which answers a flat list whatever
+    /// protocol the connection speaks.
+    pub async fn set_members(&self, key: &str) -> Result<Vec<String>, CacheError> {
+        Ok(self
+            .client
+            .eval(SMEMBERS_LUA, vec![key.to_string()], Vec::<String>::new())
+            .await?)
+    }
+
+    /// The value at each of `keys`, in their order (`MGET`): none where no
+    /// value is.
+    pub async fn get_many(&self, keys: &[String]) -> Result<Vec<Option<String>>, CacheError> {
+        if keys.is_empty() {
+            return Ok(Vec::new());
+        }
+        Ok(self.client.mget(keys.to_vec()).await?)
+    }
+
     /// The `server` section of the server's `INFO`, as it answers it: which
     /// server it is, and its release.
     pub async fn server_info(&self) -> Result<String, CacheError> {
@@ -1212,15 +1304,40 @@ const LRANGE_LUA: &str = "return redis.call('LRANGE', KEYS[1], ARGV[1], ARGV[2])
 /// `HDEL KEYS[1]` of every field in `ARGV`.
 const HDEL_LUA: &str = "return redis.call('HDEL', KEYS[1], unpack(ARGV))";
 
+/// `SADD KEYS[1] ARGV[1]`, then `EXPIRE KEYS[1] ARGV[2]`.
+const SADD_EXPIRE_LUA: &str = "redis.call('SADD', KEYS[1], ARGV[1])
+redis.call('EXPIRE', KEYS[1], ARGV[2])
+return 1";
+
+/// `SREM KEYS[1]` of every member in `ARGV`.
+const SREM_LUA: &str = "return redis.call('SREM', KEYS[1], unpack(ARGV))";
+
+/// `SMEMBERS KEYS[1]`.
+const SMEMBERS_LUA: &str = "return redis.call('SMEMBERS', KEYS[1])";
+
+/// `SET KEYS[1] ARGV[1] EX ARGV[2] NX`, then `EXPIRE KEYS[1] ARGV[2]`.
+const SET_NX_EXPIRE_LUA: &str = "redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2], 'NX')
+redis.call('EXPIRE', KEYS[1], ARGV[2])
+return 1";
+
 /// A builder of a client of `config` whose connections take at most
 /// `connect`, and its commands `command` (none: no limit).
+/// How a client reconnects after its connection drops (`Redis.computeRetryDelay`'s
+/// `retryStrategy`): for as long as it takes, the wait doubling from 50 ms up to 5 s, with
+/// fred's jitter. Without a policy fred never reconnects, and every command after a dropped
+/// connection fails until the process restarts (#15571).
+fn reconnect_policy() -> ReconnectPolicy {
+    ReconnectPolicy::new_exponential(0, 50, 5_000, 2)
+}
+
 fn client_builder(config: Config, connect: Duration, command: Option<Duration>) -> Builder {
     let mut builder = Builder::from_config(config);
     builder
         .with_connection_config(|connection| connection.connection_timeout = connect)
         .with_performance_config(|performance| {
             performance.default_command_timeout = command.unwrap_or(Duration::ZERO);
-        });
+        })
+        .set_policy(reconnect_policy());
     builder
 }
 
@@ -1427,8 +1544,16 @@ fn tls_setting_error(details: &'static str) -> fred::error::Error {
 
 #[async_trait]
 impl CacheBackend for ValkeyCacheBackend {
+    /// Each lookup counted as a hit, a miss or an error (`GlobalCache.getString`).
     async fn get(&self, key: &str) -> Result<Option<String>, CacheError> {
-        Ok(self.client.get(key).await?)
+        let found: Result<Option<String>, fred::error::Error> = self.client.get(key).await;
+        let outcome = match &found {
+            Ok(Some(_)) => CacheOutcome::Hit,
+            Ok(None) => CacheOutcome::Miss,
+            Err(_) => CacheOutcome::Error,
+        };
+        count_shared_cache_lookups(outcome, 1);
+        Ok(found?)
     }
 
     async fn set(&self, key: &str, value: String, ttl: Duration) -> Result<(), CacheError> {
@@ -1818,6 +1943,77 @@ mod tests {
                 "expected error for {bad}"
             );
         }
+        Ok(())
+    }
+
+    /// The id Valkey knows `client`'s connection by (`CLIENT ID`).
+    async fn connection_id(client: &impl ClientLike) -> Result<i64, fred::error::Error> {
+        client
+            .custom(
+                fred::types::CustomCommand::new_static(
+                    "CLIENT",
+                    fred::types::ClusterHash::Random,
+                    false,
+                ),
+                vec!["ID".to_string()],
+            )
+            .await
+    }
+
+    /// Closes the connection Valkey knows by `id` (`CLIENT KILL ID`), from `other`: no other
+    /// client of a shared Valkey is touched.
+    async fn close_connection(other: &Client, id: i64) -> Result<(), fred::error::Error> {
+        let _: i64 = other
+            .custom(
+                fred::types::CustomCommand::new_static(
+                    "CLIENT",
+                    fred::types::ClusterHash::Random,
+                    false,
+                ),
+                vec!["KILL".to_string(), "ID".to_string(), id.to_string()],
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// Both clients reconnect after their connection is closed, and the subscriber subscribes
+    /// its channels again (#15571): commands go through, and what is published still arrives.
+    #[tokio::test]
+    async fn both_clients_reconnect_and_the_subscriber_subscribes_again() -> TestResult {
+        let Ok(url) = std::env::var("OU_TEST_VALKEY_URL") else {
+            return Ok(());
+        };
+        let valkey = ValkeyCacheBackend::connect(&url).await?;
+        let other = ValkeyCacheBackend::connect(&url).await?;
+        let channel = format!("test-resubscribe-{}", Uuid::new_v4().simple());
+        // Asked before it subscribes: a subscribed connection answers nothing else.
+        let subscriber_id = connection_id(&valkey.subscriber).await?;
+        let mut messages = valkey.subscribe(&channel).await?;
+
+        close_connection(other.client(), connection_id(&valkey.client).await?).await?;
+        close_connection(other.client(), subscriber_id).await?;
+
+        // The command client answers again.
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let mut answered = false;
+        while !answered && Instant::now() < deadline {
+            answered = valkey.get(&channel).await.is_ok();
+            if !answered {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+        assert!(answered, "the command client did not reconnect");
+
+        // And the subscriber hears the channel again.
+        let mut heard = None;
+        while heard.is_none() && Instant::now() < deadline {
+            valkey.publish(&channel, "after".to_string()).await?;
+            heard = tokio::time::timeout(Duration::from_millis(200), messages.recv())
+                .await
+                .ok()
+                .flatten();
+        }
+        assert_eq!(heard.as_deref(), Some("after"));
         Ok(())
     }
 }

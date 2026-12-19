@@ -10,6 +10,7 @@
 //! - Exact HTTP responses (`200`, `400`, `401`, `402`, `403`, `413`, `415`, `422`,
 //!   `429`, `503` + `Retry-After: 5`).
 
+use crate::apple_crash_register::{pair_or_record, RegisteredAppleCrash};
 use crate::apple_symbolication::{AppleSymbolTableSource, PgAppleSymbolTables};
 use crate::auth::{
     authorize_before_body, authorize_budget_after_body, evaluate_validate_endpoint,
@@ -34,8 +35,9 @@ use crate::discovery::probe_read::LeftOutData;
 use crate::discovery::Batch;
 use crate::entity_registry::{extract_registry_entities, reconcile_entities_in_pg};
 use crate::exception::{
-    extract_exceptions_with_fingerprints_from_span, extract_log_exception_contents,
-    finish_log_exception, symbolicate_log_exception, OccurrenceFingerprints,
+    extract_exceptions_with_fingerprints_from_span, finish_log_exception, log_crash_signature,
+    mark_crash_repeat, read_log_exception_contents, scrub_changed_record,
+    symbolicate_log_exception, ExceptionContent, LogRecordReadings, OccurrenceFingerprints,
 };
 use crate::exception_store::{
     resolve_exception_items_in_pg, save_or_update_telemetry_exceptions_batch,
@@ -58,10 +60,11 @@ use crate::otlp_codec::{
     TABLE_SCRUB_RULE_VALUE_COUNT_V1, TABLE_SPAN_V3,
 };
 use crate::pipelines::{
-    is_reserved_metric_name, CompiledDropFilter, DropFilterRule, LlmModelPrice,
-    LogDropFilterService, LogPipeline, LogPipelineService, LogScrubRuleService, MetricPipelineRule,
-    MetricPipelineRuleService, ScrubRuleStore, ScrubRulesUnreadableError, ScrubSidecars,
-    TraceDropFilterService, TracePipeline, TracePipelineService, TraceScrubRuleService,
+    is_reserved_metric_name, with_own_phone_and_ssn_patterns, CompiledDropFilter, DropFilterRule,
+    LlmModelPrice, LogDropFilterService, LogPipeline, LogPipelineService, LogScrubRuleService,
+    MetricPipelineRule, MetricPipelineRuleService, ScrubRuleStore, ScrubRulesUnreadableError,
+    ScrubSidecars, TraceDropFilterService, TracePipeline, TracePipelineService,
+    TraceScrubRuleService,
 };
 use crate::service_resolution::{
     log_severity_retention_bucket, resolve_telemetry_retention_days, service_name_header,
@@ -616,6 +619,8 @@ impl OtlpIngestService {
         // Fail-closed: load scrub rules BEFORE accepting any log rows.
         let scrub_rules =
             LogScrubRuleService::load_compiled(self.scrub_store.as_ref(), project_id).await?;
+        // The rules as they read before #11030, for the exceptions they split then.
+        let earlier_rules = with_own_phone_and_ssn_patterns(&scrub_rules);
         let drop_filters = LogDropFilterService::compile(
             cfg.log_drop_filters.clone(),
             cfg.security_events_reads_logs,
@@ -702,6 +707,8 @@ impl OtlpIngestService {
                         now,
                         &mut sidecars,
                     );
+                    // Whether the rules changed it, read before the pipelines.
+                    let scrub_changed = scrub_changed_record(&pre_scrub, &row);
                     LogPipelineService::process_log(&mut row, &cfg.log_pipelines);
                     let severity_bucket =
                         log_severity_retention_bucket(&row.severity_text, row.severity_number);
@@ -718,7 +725,16 @@ impl OtlpIngestService {
                         row.retention_date = format_retention_date(now, row_retention);
                     }
                     if extract_exceptions {
-                        if let Some(mut contents) = extract_log_exception_contents(&pre_scrub, &row)
+                        if let Some(mut contents) =
+                            read_log_exception_contents(&LogRecordReadings {
+                                arrived: &pre_scrub,
+                                scrub_changed,
+                                stored: &row,
+                                pipelines: &cfg.log_pipelines,
+                                earlier_rules: earlier_rules.as_deref(),
+                                encryption_secret: &self.encryption_secret,
+                                now,
+                            })
                         {
                             // An iOS app's crash or hang is named by its dSYMs before it is
                             // grouped (#9922).
@@ -734,13 +750,43 @@ impl OtlpIngestService {
                                     .await;
                                 }
                             }
-                            let (exc, fps, stored_only) = finish_log_exception(
+                            let (mut exc, mut fps, mut stored_only) = finish_log_exception(
                                 contents,
                                 &row,
                                 &self.encryption_secret,
                                 now,
                                 row_retention,
                             );
+                            // One iOS crash, two reports (#9923): KSCrash's and MetricKit's of
+                            // the same crash on the same install. The second is kept under the
+                            // first one's exception, named as a repeat of it, and counted nowhere.
+                            let crashed = ExceptionContent {
+                                exception_type: exc.exception_type.clone().unwrap_or_default(),
+                                message: exc.message.clone().unwrap_or_default(),
+                                stack_trace: exc.stack_trace.clone().unwrap_or_default(),
+                            };
+                            if let Some(signature) = log_crash_signature(&row, &crashed) {
+                                let occurrence = RegisteredAppleCrash {
+                                    occurrence_id: exc.id.clone(),
+                                    fingerprint: fps.fingerprint_v1.clone(),
+                                    fingerprint_v2: fps.primary_fingerprint.clone(),
+                                    fingerprint_candidates: Some(fps.candidates.clone()),
+                                    signature: signature.clone(),
+                                    paired_with: None,
+                                    recorded_at: now.timestamp_millis(),
+                                };
+                                if let Some(first) = pair_or_record(
+                                    &row.project_id,
+                                    &row.primary_entity_id,
+                                    &signature,
+                                    occurrence,
+                                    now.timestamp_millis(),
+                                )
+                                .await
+                                {
+                                    mark_crash_repeat(&mut exc, &mut fps, &mut stored_only, &first);
+                                }
+                            }
                             meter.record_row(metered, None, &exc);
                             exc_pairs.push((exc, fps));
                             exc_stored_only.push(stored_only);

@@ -8,8 +8,8 @@ use crate::access::{
     RealtimeReaderIdentity, RealtimeReaders, RealtimeSessions,
 };
 use crate::bus::{
-    tag_of, ActiveRoomRegistry, BatchKey, ClusterMessage, EngineAnswer, ModelEventBatcher,
-    RealtimeBus,
+    tag_of, waiting_events, ActiveRoomRegistry, BatchKey, ClusterMessage, EngineAnswer,
+    ModelEventBatcher, RealtimeBus,
 };
 use crate::postmortem::{
     InMemoryPostmortemDocumentStore, PostmortemDocumentKnownState, PostmortemDocumentStore,
@@ -41,10 +41,16 @@ use axum::routing::get;
 use axum::Router;
 use chrono::{Duration as ChronoDuration, Utc};
 use futures::StreamExt as _;
+use ou_admin::realtime_connections::{
+    RealtimeConnectionCounts, RealtimeConnectionErrorKind, RealtimeTransport,
+};
+use ou_runtime::app_metrics::realtime::{
+    self as live_updates, count_events, observe_live_updates, EventOutcome, LiveUpdatesNow,
+};
 use parking_lot::Mutex;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -165,6 +171,9 @@ struct ConnectedSocket {
     closed: AtomicBool,
     /// A WebSocket is probing to carry the socket.
     upgrading: AtomicBool,
+    /// It connected on long-polling, and was counted so: its move to a
+    /// WebSocket is counted too (Node's `socket.conn.once("upgrade")`).
+    connected_on_polling: AtomicBool,
 }
 
 impl ConnectedSocket {
@@ -179,6 +188,7 @@ impl ConnectedSocket {
             closing: Notify::new(),
             closed: AtomicBool::new(false),
             upgrading: AtomicBool::new(false),
+            connected_on_polling: AtomicBool::new(false),
         }
     }
 
@@ -250,6 +260,12 @@ impl ConnectedSocket {
     }
 }
 
+/// Answers a request to follow records with `outcome`, counted (`recordJoin`).
+fn answer_join(sock: &ConnectedSocket, ack_id: Option<u64>, outcome: JoinOutcome) {
+    live_updates::count_join(outcome.as_str());
+    sock.send_ack(ack_id, json!(JoinAnswer { outcome }));
+}
+
 /// A relayed request's wait for its answer, given up however the request ends: answered,
 /// timed out, or left by its client.
 struct PendingRelay<'a> {
@@ -298,6 +314,8 @@ pub struct RealtimeServer {
     session_timers: Mutex<HashMap<String, ScheduledSessionClose>>,
     timer_generation: AtomicU64,
     master_api_key_invalidations: AtomicU64,
+    /// Where the connections it refuses and takes are counted.
+    connection_counts: Mutex<Option<Arc<RealtimeConnectionCounts>>>,
 }
 
 impl Drop for RealtimeServer {
@@ -322,6 +340,7 @@ pub struct RealtimeServerBuilder {
     timings: EngineTimings,
     postmortem_timings: PostmortemWriteBackTimings,
     session_tick: Duration,
+    connection_counts: Option<Arc<RealtimeConnectionCounts>>,
 }
 
 impl RealtimeServerBuilder {
@@ -339,7 +358,16 @@ impl RealtimeServerBuilder {
             timings: EngineTimings::default(),
             postmortem_timings: PostmortemWriteBackTimings::default(),
             session_tick: Duration::from_secs(1),
+            connection_counts: None,
         }
+    }
+
+    /// Counts the connections it refuses, by why, and those it takes, by
+    /// transport, where OneUptime Health reads them (#12776, #12976).
+    #[must_use]
+    pub fn connection_counts(mut self, counts: Arc<RealtimeConnectionCounts>) -> Self {
+        self.connection_counts = Some(counts);
+        self
     }
 
     /// Keeps its Engine.IO sessions by `timings`.
@@ -365,7 +393,7 @@ impl RealtimeServerBuilder {
 
     /// The server, not yet listening to its bus.
     pub fn build(self) -> Arc<RealtimeServer> {
-        RealtimeServer::assemble(
+        let server = RealtimeServer::assemble(
             self.provider,
             self.bus,
             (
@@ -375,7 +403,9 @@ impl RealtimeServerBuilder {
             self.postmortem_store,
             self.timings,
             self.postmortem_timings,
-        )
+        );
+        *server.connection_counts.lock() = self.connection_counts;
+        server
     }
 
     /// The server, listening to its bus and watching its sessions: mount
@@ -438,7 +468,7 @@ impl RealtimeServer {
         postmortem_timings: PostmortemWriteBackTimings,
     ) -> Arc<Self> {
         let join_access = Arc::new(RealtimeJoinAccess::new(provider.clone(), sessions.clone()));
-        Arc::new(Self {
+        let server = Arc::new(Self {
             provider,
             postmortem_store,
             readers,
@@ -457,7 +487,38 @@ impl RealtimeServer {
             session_timers: Mutex::new(HashMap::new()),
             timer_generation: AtomicU64::new(0),
             master_api_key_invalidations: AtomicU64::new(0),
-        })
+            connection_counts: Mutex::new(None),
+        });
+        // What it holds, read each time the metrics are sent (`registerRealtimeGauges`): the
+        // server built last, as a process runs one.
+        let observed = Arc::downgrade(&server);
+        observe_live_updates(move || {
+            let server = observed.upgrade()?;
+            Some(LiveUpdatesNow {
+                connections: server.connected_socket_count(),
+                rooms: server.rooms().scope_count(),
+                pending_events: waiting_events(),
+            })
+        });
+        server
+    }
+
+    /// One connection refused, for `kind` (engine.io's `connection_error`).
+    fn count_refusal(&self, kind: RealtimeConnectionErrorKind) {
+        let counts = self.connection_counts.lock().clone();
+        if let Some(counts) = counts {
+            counts.record_refusal(kind);
+        }
+    }
+
+    /// One connection taken on `transport`, or its upgrade: in the metrics, and in what the
+    /// health page reads.
+    fn count_connection(&self, transport: RealtimeTransport) {
+        live_updates::count_connection(transport.as_str());
+        let counts = self.connection_counts.lock().clone();
+        if let Some(counts) = counts {
+            counts.record_connection(transport);
+        }
     }
 
     /// Returns the Axum `Router` mounting `/realtime/socket` and `/realtime/socket/`.
@@ -839,8 +900,16 @@ impl RealtimeServer {
             model_name: model_name.to_string(),
             event_type,
         };
-        for id in model_ids {
+        for (at, id) in model_ids.iter().enumerate() {
             if !self.batcher.enqueue(key.clone(), id.clone()) {
+                // The rest are dropped with it, each counted, as Node drops each past the limit.
+                let rest = u64::try_from(model_ids.len() - at - 1).unwrap_or(u64::MAX);
+                count_events(
+                    &key.model_name,
+                    key.event_type.as_str(),
+                    EventOutcome::Dropped,
+                    rest,
+                );
                 break;
             }
         }
@@ -925,6 +994,8 @@ impl RealtimeServer {
             )
             .await;
 
+        // The changes told to at least one page (`recordEvent`'s `delivered`).
+        let mut delivered: HashSet<&str> = HashSet::new();
         for (sid, subscribed_rooms) in candidate_sockets {
             // A socket hears only while it has a session and is still connected.
             let Some((ident, sock)) = socket_identities.get(&sid).zip(self.get_socket(&sid)) else {
@@ -942,13 +1013,22 @@ impl RealtimeServer {
                 });
                 if subscribed_rooms.contains(&model_room) {
                     sock.emit_event(&model_room, payload.clone());
+                    delivered.insert(mid.as_str());
                 }
                 let rec_room = record_room_id(tenant_id, model_name, mid);
                 if subscribed_rooms.contains(&rec_room) {
                     sock.emit_event(&rec_room, payload);
+                    delivered.insert(mid.as_str());
                 }
             }
         }
+        let delivered = u64::try_from(delivered.len()).unwrap_or(u64::MAX);
+        count_events(
+            model_name,
+            event_type.as_str(),
+            EventOutcome::Delivered,
+            delivered,
+        );
     }
 
     /// Emits `{}` to `{tenantId}-ProjectUsage` locally and across HA replicas.
@@ -1346,6 +1426,13 @@ impl RealtimeServer {
                     return true;
                 }
                 *sock.connected_namespace.lock() = true;
+                // socket.io's `connection`: counted by the transport it is on now.
+                if sock.is_polling() {
+                    sock.connected_on_polling.store(true, Ordering::SeqCst);
+                    self.count_connection(RealtimeTransport::Polling);
+                } else {
+                    self.count_connection(RealtimeTransport::WebSocket);
+                }
                 sock.send_socket_packet(&SocketPacket::Connect {
                     namespace: "/".to_string(),
                     data: Some(json!({ "sid": sock.socket_id })),
@@ -1395,21 +1482,11 @@ impl RealtimeServer {
             client_events::LISTEN_TO_MODEL_EVENT => {
                 let Ok(req) = serde_json::from_value::<ListenToModelEventPayload>(payload.clone())
                 else {
-                    sock.send_ack(
-                        ack_id,
-                        json!(JoinAnswer {
-                            outcome: JoinOutcome::InvalidRequest
-                        }),
-                    );
+                    answer_join(sock, ack_id, JoinOutcome::InvalidRequest);
                     return;
                 };
                 let Some(room) = req.target_room_id() else {
-                    sock.send_ack(
-                        ack_id,
-                        json!(JoinAnswer {
-                            outcome: JoinOutcome::InvalidRequest
-                        }),
-                    );
+                    answer_join(sock, ack_id, JoinOutcome::InvalidRequest);
                     return;
                 };
 
@@ -1438,7 +1515,7 @@ impl RealtimeServer {
                     | JoinOutcome::Failed => {}
                 }
 
-                sock.send_ack(ack_id, json!(JoinAnswer { outcome }));
+                answer_join(sock, ack_id, outcome);
             }
 
             client_events::STOP_LISTEN_TO_MODEL_EVENT => {
@@ -1453,21 +1530,11 @@ impl RealtimeServer {
                 let Ok(req) =
                     serde_json::from_value::<ListenToProjectUsagePayload>(payload.clone())
                 else {
-                    sock.send_ack(
-                        ack_id,
-                        json!(JoinAnswer {
-                            outcome: JoinOutcome::InvalidRequest
-                        }),
-                    );
+                    answer_join(sock, ack_id, JoinOutcome::InvalidRequest);
                     return;
                 };
                 let Some(room) = req.target_room_id() else {
-                    sock.send_ack(
-                        ack_id,
-                        json!(JoinAnswer {
-                            outcome: JoinOutcome::InvalidRequest
-                        }),
-                    );
+                    answer_join(sock, ack_id, JoinOutcome::InvalidRequest);
                     return;
                 };
 
@@ -1491,7 +1558,7 @@ impl RealtimeServer {
                     | JoinOutcome::Failed => {}
                 }
 
-                sock.send_ack(ack_id, json!(JoinAnswer { outcome }));
+                answer_join(sock, ack_id, outcome);
             }
 
             client_events::STOP_LISTEN_TO_PROJECT_USAGE => {
@@ -1768,21 +1835,32 @@ async fn handle_get(
     ws: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Response {
     if query.eio != Some(ENGINE_IO_VERSION) {
+        server.count_refusal(RealtimeConnectionErrorKind::Other);
         return (StatusCode::BAD_REQUEST, "Unsupported protocol version").into_response();
     }
 
     match query.transport.as_deref() {
         Some("websocket") => {
+            // A WebSocket request without its Upgrade header - a proxy in front dropped it - is
+            // answered as engine.io answers it (`Server.errors.BAD_REQUEST`): the address check
+            // reads that as the proxy's doing, not OneUptime's (#15383).
             let Ok(upgrade) = ws else {
-                return (StatusCode::BAD_REQUEST, "WebSocket upgrade required").into_response();
+                // engine.io's TRANSPORT_HANDSHAKE_ERROR: a proxy dropped the Upgrade header.
+                server.count_refusal(RealtimeConnectionErrorKind::UpgradeNotForwarded);
+                return engine_io_bad_request().into_response();
             };
             // A long-polling session moves to a WebSocket only on the replica holding it, and
             // only once, one probe at a time: one held elsewhere is not relayed, and its page
             // goes on polling.
             let upgrading = match query.sid {
-                Some(sid) => match server.get_socket(&sid).filter(|sock| sock.claim_upgrade()) {
-                    Some(sock) => Some(sock),
-                    None => return unknown_session().into_response(),
+                Some(sid) => match server.get_socket(&sid) {
+                    Some(sock) if sock.claim_upgrade() => Some(sock),
+                    // Already upgrading or upgraded: engine.io closes the probe, unsaid.
+                    Some(_) => return unknown_session().into_response(),
+                    None => {
+                        server.count_refusal(RealtimeConnectionErrorKind::UnknownSession);
+                        return unknown_session().into_response();
+                    }
                 },
                 None => None,
             };
@@ -1791,7 +1869,7 @@ async fn handle_get(
                 .on_upgrade(move |socket| run_websocket_session(server, socket, creds, upgrading))
         }
         Some("polling") => match query.sid {
-            Some(sid) => server.answer(&sid, None).await.into_response(),
+            Some(sid) => server.answer_counted(&sid, None).await.into_response(),
             None => {
                 let creds = HandshakeCredentials::from_headers(&headers);
                 let sock = server.open_socket(creds, SocketSink::Polling(VecDeque::new()));
@@ -1799,8 +1877,20 @@ async fn handle_get(
                 polling_answer(&[open]).into_response()
             }
         },
-        _ => (StatusCode::BAD_REQUEST, "Transport unknown").into_response(),
+        _ => {
+            server.count_refusal(RealtimeConnectionErrorKind::UnknownTransport);
+            (StatusCode::BAD_REQUEST, "Transport unknown").into_response()
+        }
     }
+}
+
+/// engine.io's answer to a request it cannot take: 400, `{"code": 3, "message": "Bad request"}`.
+fn engine_io_bad_request() -> impl IntoResponse {
+    (
+        StatusCode::BAD_REQUEST,
+        [(header::CONTENT_TYPE, "application/json")],
+        json!({ "code": 3, "message": "Bad request" }).to_string(),
+    )
 }
 
 async fn handle_post(
@@ -1809,9 +1899,19 @@ async fn handle_post(
     body: Body,
 ) -> Response {
     if query.eio != Some(ENGINE_IO_VERSION) || query.transport.as_deref() != Some("polling") {
+        // As engine.io tells them apart: a transport it does not offer, one that is not the
+        // session's, or a handshake that is not a GET or speaks another version.
+        server.count_refusal(match (query.transport.as_deref(), &query.sid) {
+            (Some("polling"), _) => RealtimeConnectionErrorKind::Other,
+            (Some("websocket"), Some(_)) => RealtimeConnectionErrorKind::BadRequest,
+            (Some("websocket"), None) => RealtimeConnectionErrorKind::Other,
+            _ => RealtimeConnectionErrorKind::UnknownTransport,
+        });
         return (StatusCode::BAD_REQUEST, "Unsupported protocol or transport").into_response();
     }
     let Some(sid) = query.sid else {
+        // engine.io's BAD_HANDSHAKE_METHOD: a handshake is a GET.
+        server.count_refusal(RealtimeConnectionErrorKind::Other);
         return (StatusCode::BAD_REQUEST, "Session ID required").into_response();
     };
     let Ok(bytes) = axum::body::to_bytes(body, DEFAULT_MAX_PAYLOAD_BYTES).await else {
@@ -1819,10 +1919,20 @@ async fn handle_post(
     };
     // Read as engine.io reads a body: as UTF-8, a byte that is not as U+FFFD.
     let raw = String::from_utf8_lossy(&bytes).into_owned();
-    server.answer(&sid, Some(raw)).await.into_response()
+    server.answer_counted(&sid, Some(raw)).await.into_response()
 }
 
 impl RealtimeServer {
+    /// [`Self::answer`], with a session no replica holds counted as refused (engine.io's
+    /// UNKNOWN_SID).
+    async fn answer_counted(self: &Arc<Self>, sid: &str, body: Option<String>) -> EngineAnswer {
+        let answer = self.answer(sid, body).await;
+        if is_unknown_session(&answer) {
+            self.count_refusal(RealtimeConnectionErrorKind::UnknownSession);
+        }
+        answer
+    }
+
     /// The answer to a long-polling request for session `sid`: a poll (`body` `None`) or a
     /// POST. A session another replica holds is asked of that replica, over the bus: polling
     /// works whichever replica a request reaches, sticky routing or not.
@@ -1930,6 +2040,12 @@ fn polling_answer(packets: &[EnginePacket]) -> EngineAnswer {
     }
 }
 
+/// Whether `answer` is engine.io's to a request for a session it does not hold.
+fn is_unknown_session(answer: &EngineAnswer) -> bool {
+    let unknown = unknown_session();
+    answer.status == unknown.status && answer.body == unknown.body
+}
+
 /// engine.io's answer to a request for a session it does not hold.
 fn unknown_session() -> EngineAnswer {
     EngineAnswer {
@@ -2019,6 +2135,9 @@ async fn run_websocket_session(
                 "5" => {
                     sock.move_to_websocket(out_tx.clone());
                     probing = false;
+                    if sock.connected_on_polling.load(Ordering::SeqCst) {
+                        server.count_connection(RealtimeTransport::Upgraded);
+                    }
                 }
                 _ => break,
             }

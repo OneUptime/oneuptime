@@ -35,12 +35,15 @@ pub mod project_references;
 pub mod props;
 pub mod query;
 pub mod rbac;
+pub mod read_audience;
+pub mod read_audience_reader;
 pub mod read_replica;
 pub mod record_privacy;
 pub mod rehash_on_use;
 mod related_columns;
 pub mod relation_id;
 pub mod release;
+pub mod rule_emptied_limits;
 pub mod schema_migrations;
 pub mod server_products;
 pub mod service;
@@ -112,23 +115,28 @@ pub use props::{
 pub use query::{
     column_expr_sql, compile_branches_where, compile_capped_count, compile_count_by_group,
     compile_delete, compile_insert, compile_m2m_batch_read, compile_paged_find,
-    compile_paged_find_with_sort_keys, compile_sort, compile_sort_with_order, compile_update,
-    decode_buffer_object, decode_bytea_value, decode_pg_bytea_hex, encode_bytea_wire,
-    escape_like_literal, extract_uuid, glob_to_like_pattern, holds_for_empty_column,
-    is_virtual_column, quote_ident, quote_table_ident, sanitize_retired_query,
-    sanitize_retired_select, sanitize_retired_sort, sanitize_select, select_column_sql,
-    single_pk_lookup_id, unwrap_typed_wire_scalar, validate_uuid, virtual_column_sql, CompiledSql,
-    FindStrategy, OwnerTables, PagedFindPlan, ParamBinder, RetiredQuerySanitization,
-    ScopePredicate, ScopedQueryBranch, SelectPlan, SelectedRelation, SortDirection, SortItem,
-    SqlParam, WhereOptions, COUNT_BY_GROUP_MAX_COLUMNS, COUNT_BY_GROUP_MAX_GROUPS, EXAMPLE_UUID,
-    MAX_JSON_QUERY_KEYS, MAX_JSON_QUERY_KEY_LENGTH, MAX_JSON_QUERY_VALUES_PER_KEY,
-    MAX_SELECT_DEPTH, MAX_WILDCARD_PATTERNS, MONOTONIC_UPDATED_AT_SQL, NUMERIC_TEXT_SQL_REGEX,
+    compile_paged_find_with_sort_keys, compile_sort, compile_sort_for, compile_sort_with_order,
+    compile_update, decode_buffer_object, decode_bytea_value, decode_pg_bytea_hex,
+    encode_bytea_wire, escape_like_literal, extract_uuid, glob_to_like_pattern,
+    holds_for_empty_column, is_virtual_column, quote_ident, quote_table_ident,
+    sanitize_retired_query, sanitize_retired_select, sanitize_retired_sort, sanitize_select,
+    select_column_sql, single_pk_lookup_id, unwrap_typed_wire_scalar, validate_uuid,
+    virtual_column_sql, CompiledSql, FindStrategy, OwnerTables, PagedFindPlan, ParamBinder,
+    RetiredQuerySanitization, ScopePredicate, ScopedQueryBranch, SelectPlan, SelectedRelation,
+    SortDirection, SortItem, SortNulls, SqlParam, WhereOptions, COUNT_BY_GROUP_MAX_COLUMNS,
+    COUNT_BY_GROUP_MAX_GROUPS, EXAMPLE_UUID, MAX_JSON_QUERY_KEYS, MAX_JSON_QUERY_KEY_LENGTH,
+    MAX_JSON_QUERY_VALUES_PER_KEY, MAX_SELECT_DEPTH, MAX_WILDCARD_PATTERNS,
+    MONOTONIC_UPDATED_AT_SQL, NUMERIC_TEXT_SQL_REGEX,
 };
 pub use rbac::{
     effective_column_permissions, effective_relation_permissions, plan_required_message,
     ColumnWithholdingPlan, EditionWriteGate, HeldPermissions, RbacCreateResult, RbacEngine,
     RbacQueryResult, RbacUpdateResult, MIN_ROTATED_SCIM_BEARER_TOKEN_LENGTH, PLAN_UNKNOWN_MESSAGE,
     SUBSCRIPTION_UNPAID_MESSAGE,
+};
+pub use read_audience::{AudienceCondition, NarrowedThrough, ReadAudience};
+pub use read_audience_reader::{
+    ReadAudienceOptions, ReadAudienceSubject, ReadNarrowingPermissions, ReadNarrowingRow,
 };
 pub use read_replica::{
     MarkingRealtimeEmitter, ReadReplicaFallbacks, ReadReplicaRouter, ReadReplicaRouting,
@@ -137,15 +145,16 @@ pub use read_replica::{
 pub use rehash_on_use::RehashOnUse;
 pub use service::{
     can_emit_workflow_for_record, compile_list_lock, compile_list_write, compute_move_in_list,
-    parse_list_changes, AuditEmitter, AuditEvent, CountByGroupExecRequest, CountByGroupResult,
-    CountByGroupRow, CountExecRequest, CountResult, CreateResult, DeleteExecRequest,
-    FindExecRequest, FindResult, InMemoryPgExecutor, InsertExecRequest, ListChange, ListChanges,
-    ListPlace, LockListExecRequest, LockedList, M2mWrite, ModelEventEmitters, MoveInListResult,
-    MovedRow, NoopPgHooks, OneRowOfWrite, PgDriverErrorInfo, PgExecutor, PgHooks, PgRow, PgService,
-    PgServiceConfig, PostgresErrorTranslator, PubSubRealtimeEmitter, RealtimeDeleteDecision,
-    RealtimeEvent, RealtimeEventEmitter, RecordingAuditEmitter, RecordingRealtimeEmitter,
-    RecordingWorkflowEmitter, SignInSettingsClearedAudit, Slug, SqlxPgExecutor, UpdateExecRequest,
-    WorkflowTriggerEmitter, WorkflowTriggerEvent, SLUG_SUFFIX_LENGTH,
+    parse_list_changes, AuditEmitter, AuditEvent, AuditUpdate, CountByGroupExecRequest,
+    CountByGroupResult, CountByGroupRow, CountExecRequest, CountResult, CreateResult,
+    DeleteExecRequest, FindExecRequest, FindResult, InMemoryPgExecutor, InsertExecRequest,
+    ListChange, ListChanges, ListPlace, LockListExecRequest, LockedList, M2mWrite,
+    ModelEventEmitters, MoveInListResult, MovedRow, NoopPgHooks, OneRowOfWrite, PgDriverErrorInfo,
+    PgExecutor, PgHooks, PgRow, PgService, PgServiceConfig, PostgresErrorTranslator,
+    PubSubRealtimeEmitter, RealtimeDeleteDecision, RealtimeEvent, RealtimeEventEmitter,
+    RecordingAuditEmitter, RecordingRealtimeEmitter, RecordingWorkflowEmitter,
+    SignInSettingsClearedAudit, Slug, SqlxPgExecutor, UpdateExecRequest, WorkflowTriggerEmitter,
+    WorkflowTriggerEvent, SLUG_SUFFIX_LENGTH,
 };
 pub use workspace_messaging::{
     NotPortedWorkspaceMessaging, WorkspaceMessaging, WorkspaceMessagingRelay,

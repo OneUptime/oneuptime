@@ -23,6 +23,7 @@ pub mod catalog;
 pub mod closed_loop_events;
 pub mod closed_loop_tools;
 mod consent;
+pub mod data_table_tools;
 pub mod docs_tools;
 pub mod event_broadcaster;
 pub mod oauth;
@@ -32,8 +33,10 @@ mod qs;
 mod sdk_schema;
 pub mod server;
 pub mod setup_health_tool;
+pub mod setup_tools;
 pub mod telemetry_tools;
 mod toolbox;
+pub mod workflow_runs;
 pub mod workflow_tools;
 
 use axum::Router;
@@ -77,6 +80,7 @@ pub use closed_loop_events::{
     MIN_MCP_WEBHOOK_SECRET_LENGTH,
 };
 pub use consent::{InMemoryProjectDirectory, ProjectDirectory};
+pub use data_table_tools::{is_data_table_tool, GET_DATA_TABLE_FRESHNESS_TOOL_NAME};
 pub use docs_tools::{
     is_docs_tool, McpDocsHit, McpDocsPage, McpDocsReader, McpDocsSection, READ_DOCS_TOOL_NAME,
     SEARCH_DOCS_TOOL_NAME,
@@ -137,6 +141,8 @@ pub use server::{
     SUPPORTED_PROTOCOL_VERSIONS,
 };
 pub use setup_health_tool::{is_setup_health_tool, GET_SETUP_HEALTH_TOOL_NAME};
+pub use setup_tools::{is_setup_tool, SETUP_TOOL_NAMES};
+pub use workflow_runs::{McpWorkflowRuns, WorkflowRunAsk, WorkflowRunRefusal};
 
 /// Builds the complete `ou-mcp` Axum router combining Streamable HTTP JSON-RPC 2.0,
 /// OAuth 2.1 + PKCE + DCR + CIMD, RFC 9728/8414 discovery metadata, live SSE events, and webhooks.

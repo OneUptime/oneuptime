@@ -1,14 +1,16 @@
 //! The Security product's own routes on the test PostgreSQL and ClickHouse, answered as Node's
-//! answer them: what pasted log lines become, and what the detection rules page says of events no
-//! rule judged or could count.
+//! answer them: what pasted log lines become, what the detection rules page says of events no
+//! rule judged or could count, what the Protected Entities page lists of what OneUptime protects
+//! by itself, and the security events kept on a case.
 
 mod common;
 
 use axum::http::{Method, StatusCode};
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use common::{member_headers, send_json, HttpResponse, TestResult};
 use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_ch::{format_clickhouse_datetime, format_clickhouse_datetime64, ClickHouseClient};
+use ou_db_pg::{PermissionScope, UserPermission, UserTenantAccessPermission};
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::state::*;
 use serde_json::{json, Value};
@@ -345,5 +347,589 @@ async fn the_rules_page_is_told_of_events_no_rule_judged_or_could_count() -> Tes
         let said = refused.text()?;
         assert!(said.contains("takes a role that can read"), "{said}");
     }
+    Ok(())
+}
+
+/// The network device core-switch of `project`, polled at 192.0.2.250, which its endpoints are
+/// seen on.
+async fn seed_switch(pool: &PgPool, project: Uuid) -> TestResult<Uuid> {
+    let device = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "NetworkDevice" ("_id", "version", "projectId", "name", "slug", "hostname",
+               "isReachable")
+           VALUES ($1, 1, $2, 'core-switch', $3, '192.0.2.250', true)"#,
+    )
+    .bind(device)
+    .bind(project)
+    .bind(format!("core-switch-{}", device.simple()))
+    .execute(pool)
+    .await?;
+    Ok(device)
+}
+
+/// An endpoint `hostname` at `address`, by its MAC address `mac`, seen on `device`.
+async fn seed_endpoint(
+    pool: &PgPool,
+    project: Uuid,
+    device: Uuid,
+    (mac, address, hostname): (&str, &str, &str),
+) -> TestResult {
+    sqlx::query(
+        r#"INSERT INTO "NetworkEndpoint" ("_id", "version", "projectId", "attachedNetworkDeviceId",
+               "macAddress", "ipAddress", "hostname")
+           VALUES ($1, 1, $2, $3, $4, $5, $6)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project)
+    .bind(device)
+    .bind(mac)
+    .bind(address)
+    .bind(hostname)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// A project that trusts 198.51.100.200 as its proxy, with a host web-3 at 203.0.113.7 and
+/// 10.0.0.5, a probe checking from 198.51.100.77, an Address Name "Office" for 192.0.2.0/25, a
+/// network device core-switch at 192.0.2.250 and a network endpoint printer-1 at 192.0.2.44.
+async fn seed_protected_project(pool: &PgPool) -> TestResult<String> {
+    let project = seed_project(pool, "198.51.100.200", false).await?;
+    let project_id = Uuid::parse_str(&project)?;
+    sqlx::query(
+        r#"INSERT INTO "Host" ("_id", "version", "projectId", "name", "slug", "hostIdentifier",
+               "hostIpAddresses")
+           VALUES ($1, 1, $2, 'web-3', 'web-3', 'host-web-3', '203.0.113.7, 10.0.0.5')"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Probe" ("_id", "version", "projectId", "key", "name", "slug",
+               "probeVersion", "egressIpAddress")
+           VALUES ($1, 1, $2, 'probe-key', 'Edge probe', 'edge-probe', '1.0.0', '198.51.100.77')"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "NetworkAddressName" ("_id", "version", "projectId", "name", "address")
+           VALUES ($1, 1, $2, 'Office', '192.0.2.0/25')"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .execute(pool)
+    .await?;
+    let switch = seed_switch(pool, project_id).await?;
+    seed_endpoint(
+        pool,
+        project_id,
+        switch,
+        ("02:00:00:00:00:2c", "192.0.2.44", "printer-1"),
+    )
+    .await?;
+    Ok(project)
+}
+
+/// The group of `source` in what the route answered.
+fn group_of<'a>(body: &'a Value, source: &str) -> TestResult<&'a Value> {
+    body["groups"]
+        .as_array()
+        .and_then(|groups| groups.iter().find(|group| group["source"] == source))
+        .ok_or_else(|| format!("no {source} group in {body}").into())
+}
+
+#[tokio::test]
+async fn the_protected_entities_page_lists_what_oneuptime_protects_as_the_reader_may_read_it(
+) -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = seed_protected_project(&pool).await?;
+    let state = pg_state(&pool);
+    let path = "/api/security-protected-entity/automatic";
+
+    // A Project Admin is told every source, in Node's order, with the record that holds each
+    // address.
+    let admin = ask(&state, (&project, "ProjectAdmin"), path, json!({})).await?;
+    assert_eq!(admin.status, StatusCode::OK, "{}", admin.text()?);
+    let body: Value = admin.json()?;
+    let sources: Vec<&str> = body["groups"]
+        .as_array()
+        .ok_or("groups")?
+        .iter()
+        .filter_map(|group| group["source"].as_str())
+        .collect();
+    assert_eq!(
+        sources,
+        [
+            "LocalRange",
+            "OneUptimeCloud",
+            "Probe",
+            "GlobalProbe",
+            "AddressName",
+            "Host",
+            "KubernetesNode",
+            "CloudResource",
+            "NetworkDevice",
+            "NetworkEndpoint",
+            "Edge",
+            "GoogleFrontEnd",
+            "TrustedProxy",
+        ]
+    );
+    let host = group_of(&body, "Host")?;
+    assert_eq!(host["isRead"], true);
+    assert_eq!(host["hasMore"], false);
+    assert_eq!(
+        host["protections"],
+        json!([
+            { "protectedValue": "203.0.113.7", "name": "web-3" },
+            { "protectedValue": "10.0.0.5", "name": "web-3" },
+        ])
+    );
+    assert_eq!(
+        group_of(&body, "Probe")?["protections"],
+        json!([{ "protectedValue": "198.51.100.77", "name": "Edge probe" }])
+    );
+    assert_eq!(
+        group_of(&body, "AddressName")?["protections"],
+        json!([{ "protectedValue": "192.0.2.0/25", "name": "Office" }])
+    );
+    assert_eq!(
+        group_of(&body, "NetworkDevice")?["protections"],
+        json!([{ "protectedValue": "192.0.2.250", "name": "core-switch" }])
+    );
+    assert_eq!(
+        group_of(&body, "NetworkEndpoint")?["protections"],
+        json!([{ "protectedValue": "192.0.2.44", "name": "printer-1" }])
+    );
+    assert_eq!(
+        group_of(&body, "TrustedProxy")?["protections"],
+        json!([{ "protectedValue": "198.51.100.200" }])
+    );
+    let local = group_of(&body, "LocalRange")?;
+    assert_eq!(local["protections"].as_array().map(Vec::len), Some(16));
+    assert_eq!(
+        local["protections"][0],
+        json!({ "protectedValue": "0.0.0.0/8" })
+    );
+    // No Google Cloud load balancer of the project: Google's front ends are named by no record.
+    let google = group_of(&body, "GoogleFrontEnd")?;
+    assert_eq!(google["protections"].as_array().map(Vec::len), Some(11));
+    assert_eq!(google["protections"][0].get("name"), None);
+    // Nothing connected in front of the app, no cloud resources: read, and empty.
+    for empty in ["Edge", "CloudResource", "KubernetesNode", "OneUptimeCloud"] {
+        let group = group_of(&body, empty)?;
+        assert_eq!(group["isRead"], true, "{empty}");
+        assert_eq!(group["protections"], json!([]), "{empty}");
+    }
+
+    // A Security Member reads Protected Entities, but not the project's hosts: the hosts are
+    // listed as not read, never by their records; what no record holds is listed all the same.
+    let member = ask(&state, (&project, "SecurityMember"), path, json!({})).await?;
+    assert_eq!(member.status, StatusCode::OK, "{}", member.text()?);
+    let body: Value = member.json()?;
+    let host = group_of(&body, "Host")?;
+    assert_eq!(host["isRead"], false);
+    assert_eq!(host["protections"], json!([]));
+    assert_eq!(host["hasMore"], false);
+    assert_eq!(group_of(&body, "LocalRange")?["isRead"], true);
+    assert_eq!(
+        group_of(&body, "TrustedProxy")?["protections"],
+        json!([{ "protectedValue": "198.51.100.200" }])
+    );
+    assert!(!body.to_string().contains("web-3"), "{body}");
+
+    // One who may not read Protected Entities is refused in Node's words.
+    let refused = ask(&state, (&project, "StatusPageAdmin"), path, json!({})).await?;
+    assert_eq!(
+        refused.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        refused.text()?
+    );
+    assert_eq!(
+        refused.json()?["error"],
+        "Reading what OneUptime protects takes a role that can read Protected Entities."
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_protected_entities_page_lists_fifty_addresses_of_a_source_and_says_there_are_more(
+) -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = seed_project(&pool, "", false).await?;
+    let project_id = Uuid::parse_str(&project)?;
+    let switch = seed_switch(&pool, project_id).await?;
+    for last in 1..=51 {
+        let mac = format!("02:00:00:00:01:{last:02x}");
+        let (address, hostname) = (format!("192.0.2.{last}"), format!("camera-{last}"));
+        seed_endpoint(&pool, project_id, switch, (&mac, &address, &hostname)).await?;
+    }
+    let state = pg_state(&pool);
+    let answered = ask(
+        &state,
+        (&project, "ProjectAdmin"),
+        "/api/security-protected-entity/automatic",
+        json!({}),
+    )
+    .await?;
+    assert_eq!(answered.status, StatusCode::OK, "{}", answered.text()?);
+    let body: Value = answered.json()?;
+    let endpoints = group_of(&body, "NetworkEndpoint")?;
+    assert_eq!(endpoints["protections"].as_array().map(Vec::len), Some(50));
+    assert_eq!(endpoints["hasMore"], true);
+    assert_eq!(group_of(&body, "Host")?["hasMore"], false);
+    Ok(())
+}
+
+/// A kept event as its evidence row holds it: name, id, snapshot, who kept it and when it was.
+type KeptEvent = (String, String, Value, Option<Uuid>, Option<DateTime<Utc>>);
+
+/// A case of `project` to keep events on, with the status and priority a case opens at.
+async fn seed_case(pool: &PgPool, project: Uuid) -> TestResult<Uuid> {
+    let case = Uuid::new_v4();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO "SecurityCaseStatus" ("_id", "projectId", "name", "slug", "color", "order", "isNewStatus", "version", "createdByActorType", "createdAt", "updatedAt")
+           VALUES (gen_random_uuid(), '{project}', 'New', 'new-{s}', '#ef4444', 1, true, 1, 'System', NOW(), NOW());
+           INSERT INTO "SecurityCasePriority" ("_id", "projectId", "name", "slug", "color", "order", "isMediumPriority", "version", "createdByActorType", "createdAt", "updatedAt")
+           VALUES (gen_random_uuid(), '{project}', 'Medium', 'medium-{s}', '#eab308', 3, true, 1, 'System', NOW(), NOW());
+           INSERT INTO "SecurityCase" ("_id", "projectId", "title", "source", "securityCaseStatusId", "securityCasePriorityId", "version", "createdByActorType", "createdAt", "updatedAt")
+           SELECT '{case}'::uuid, '{project}', 'Encoded PowerShell on web-3', 'Manual', status."_id", priority."_id", 1, 'System', NOW(), NOW()
+           FROM "SecurityCaseStatus" status, "SecurityCasePriority" priority
+           WHERE status."projectId" = '{project}' AND priority."projectId" = '{project}';"#,
+        s = project.simple()
+    )))
+    .execute(pool)
+    .await?;
+    Ok(case)
+}
+
+/// A security event of `source` at `at`, named by `uid`.
+fn security_event(
+    project: &str,
+    source: Uuid,
+    uid: &str,
+    at: DateTime<Utc>,
+    message: &str,
+) -> Value {
+    json!({
+        "_id": Uuid::now_v7().to_string(),
+        "createdAt": format_clickhouse_datetime(at),
+        "projectId": project,
+        "primaryEntityId": source.to_string(),
+        "time": format_clickhouse_datetime64(at),
+        "eventUid": uid,
+        "className": "Process Activity",
+        "activityName": "Launch",
+        "severityName": "High",
+        "message": message,
+        "vendorName": "Microsoft",
+        "productName": "Defender",
+        "principalHost": "web-3",
+        "attributes": { "process.command_line": "powershell -enc ..." },
+        "retentionDate": format_clickhouse_datetime(at + Duration::days(30)),
+    })
+}
+
+/// What keeping `body` on a case answered, asked with `headers`.
+async fn keep_events(
+    state: &Arc<PlatformDomainState>,
+    headers: &[(&str, &str)],
+    body: Value,
+) -> TestResult<Value> {
+    let answered = send_json(
+        &common::router(Arc::clone(state)),
+        Method::POST,
+        "/api/security-case-evidence/add-events",
+        headers,
+        &body,
+    )
+    .await?;
+    assert_eq!(answered.status, StatusCode::OK, "{}", answered.text()?);
+    answered.json()
+}
+
+#[tokio::test]
+async fn events_are_kept_on_a_case_as_oneuptime_reads_them_for_the_person_keeping_them(
+) -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_chdb, ch) =
+        ou_testkit::or_skip!(fresh_clickhouse_tables(&["SecurityEventItemV1"]).await?);
+    let state = state_over(
+        PgPlatformStore::new(pool.clone(), &PlatformConfig::default()).with_clickhouse(ch.clone()),
+    );
+    let project = seed_project(&pool, "", false).await?;
+    let project_id = Uuid::parse_str(&project)?;
+    let case = seed_case(&pool, project_id).await?;
+    // Two services; payments-api is labelled Payments.
+    let label = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color")
+           VALUES ($1, 1, $2, 'Payments', $3, '#000000')"#,
+    )
+    .bind(label)
+    .bind(project_id)
+    .bind(format!("payments-{}", label.simple()))
+    .execute(&pool)
+    .await?;
+    let (payments, billing) = (Uuid::new_v4(), Uuid::new_v4());
+    for (id, name) in [(payments, "payments-api"), (billing, "billing-api")] {
+        sqlx::query(
+            r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug")
+               VALUES ($1, 1, $2, $3, $4)"#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(name)
+        .bind(format!("{name}-{}", id.simple()))
+        .execute(&pool)
+        .await?;
+    }
+    sqlx::query(r#"INSERT INTO "ServiceLabel" ("serviceId", "labelId") VALUES ($1, $2)"#)
+        .bind(payments)
+        .bind(label)
+        .execute(&pool)
+        .await?;
+    let hunt = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "SecurityHunt" ("_id", "version", "projectId", "name", "searchQuery", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Encoded PowerShell', 'powershell', NOW(), NOW())"#,
+    )
+    .bind(hunt)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    let at = DateTime::from_timestamp_millis((Utc::now() - Duration::hours(1)).timestamp_millis())
+        .ok_or("a time")?;
+    let iso = |at: DateTime<Utc>| at.to_rfc3339_opts(SecondsFormat::Millis, true);
+    store_events(
+        &ch,
+        &[
+            security_event(
+                &project,
+                payments,
+                "evt-1",
+                at,
+                "Encoded PowerShell from web-3",
+            ),
+            security_event(
+                &project,
+                billing,
+                "evt-2",
+                at,
+                "Encoded PowerShell from billing-1",
+            ),
+            security_event(
+                &project,
+                payments,
+                "evt-3",
+                at - Duration::minutes(10),
+                "Earlier",
+            ),
+            security_event(&project, payments, "evt-4", at, "Encoded PowerShell again"),
+            security_event(
+                &project,
+                billing,
+                "evt-5",
+                at,
+                "Encoded PowerShell on billing-2",
+            ),
+        ],
+    )
+    .await?;
+    // A detection on the case kept two events it matched, both past their retention now.
+    let detection = Uuid::new_v4();
+    let copy = |uid: &str, source: Uuid, message: &str| {
+        json!({
+            "time": iso(at), "eventUid": uid, "sourceId": source.to_string(),
+            "severityName": "Medium", "className": "Authentication", "message": message,
+        })
+    };
+    sqlx::query(
+        r#"INSERT INTO "SecurityDetection" ("_id", "projectId", "securityCaseId", "title",
+               "ruleName", "severity", "source", "fingerprint", "eventCount", "fireCount",
+               "firstSeenAt", "lastSeenAt", "matchedEvents", "version", "createdByActorType",
+               "createdAt", "updatedAt")
+           VALUES ($1, $2, $3, 'Brute force on web-3', 'Brute force', 'High', 'DetectionRule',
+               'brute-force', 2, 1, NOW(), NOW(), $4, 1, 'System', NOW(), NOW())"#,
+    )
+    .bind(detection)
+    .bind(project_id)
+    .bind(case)
+    .bind(json!({
+        "events": [
+            copy("evt-gone", payments, "Failed sign-in for alice"),
+            copy("evt-gone-billing", billing, "Failed sign-in for bob"),
+        ],
+        "outcomes": {},
+    }))
+    .execute(&pool)
+    .await?;
+    let admin_user = Uuid::new_v4().to_string();
+    let admin = member_headers(&admin_user, &project, "SecurityAdmin");
+
+    // A Security Admin keeps four events by what the hunt found: two as OneUptime read them, one
+    // named a little off its time, and none at another time or that nobody has.
+    let kept = keep_events(
+        &state,
+        &admin,
+        json!({
+            "securityCaseId": case,
+            "securityHuntId": hunt,
+            "events": [
+                { "eventUid": "evt-1", "time": iso(at) },
+                { "eventUid": "evt-2", "time": iso(at + Duration::milliseconds(400)) },
+                { "eventUid": "evt-3", "time": iso(at) },
+                { "eventUid": "nobody", "time": iso(at) },
+            ],
+        }),
+    )
+    .await?;
+    assert_eq!(
+        kept,
+        json!({ "added": ["evt-1", "evt-2"], "alreadyOnCase": [], "notFound": ["evt-3", "nobody"] })
+    );
+    let rows: Vec<KeptEvent> = sqlx::query_as(
+        r#"SELECT "name", "eventUid", "eventSnapshot", "createdByUserId", "eventTime"
+           FROM "SecurityCaseEvidence" WHERE "securityCaseId" = $1 AND "kind" = 'Event'
+           ORDER BY "eventUid""#,
+    )
+    .bind(case)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(rows.len(), 2);
+    let (name, uid, snapshot, by, time) = &rows[0];
+    assert_eq!(
+        (name.as_str(), uid.as_str()),
+        ("Encoded PowerShell from web-3", "evt-1")
+    );
+    assert_eq!(snapshot["sourceId"], payments.to_string());
+    assert_eq!(snapshot["severityName"], "High");
+    assert_eq!(
+        snapshot["hunt"],
+        json!({ "id": hunt.to_string(), "name": "Encoded PowerShell" })
+    );
+    assert_eq!(snapshot["time"], iso(at));
+    assert_eq!(snapshot.get("detection"), None);
+    assert_eq!(by.map(|by| by.to_string()), Some(admin_user.clone()));
+    assert_eq!(*time, Some(at));
+    assert_eq!(rows[1].2["sourceId"], billing.to_string());
+    // The case's timeline says it once for them all, with the hunt.
+    let feed: Vec<(String, Option<String>, String, String)> = sqlx::query_as(
+        r#"SELECT "feedInfoInMarkdown", "moreInformationInMarkdown", "securityCaseFeedEventType",
+                  "displayColor"
+           FROM "SecurityCaseFeed" WHERE "securityCaseId" = $1 ORDER BY "createdAt""#,
+    )
+    .bind(case)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(feed.len(), 1);
+    assert_eq!(
+        feed[0].0,
+        "🔖 Kept 2 security events found by the hunt **Encoded PowerShell** as evidence."
+    );
+    assert!(
+        feed[0]
+            .1
+            .as_deref()
+            .is_some_and(|more| more.contains("High")
+                && more.contains("Encoded PowerShell from web")
+                && more.contains("Encoded PowerShell from billing")),
+        "{:?}",
+        feed[0].1
+    );
+    assert_eq!(
+        (feed[0].2.as_str(), feed[0].3.as_str()),
+        ("Evidence", "#6b7280")
+    );
+
+    // Kept already: left as it was.
+    let again = keep_events(
+        &state,
+        &admin,
+        json!({ "securityCaseId": case, "events": [{ "eventUid": "evt-1", "time": iso(at) }] }),
+    )
+    .await?;
+    assert_eq!(
+        again,
+        json!({ "added": [], "alreadyOnCase": ["evt-1"], "notFound": [] })
+    );
+
+    // Kept from what the case's detection matched: the event past its retention is kept as the
+    // detection kept it, named by it.
+    let matched = keep_events(
+        &state,
+        &admin,
+        json!({
+            "securityCaseId": case,
+            "securityDetectionId": detection,
+            "events": [{ "eventUid": "evt-gone", "time": iso(at) }],
+        }),
+    )
+    .await?;
+    assert_eq!(matched["added"], json!(["evt-gone"]));
+    let snapshot: Value = sqlx::query_scalar(
+        r#"SELECT "eventSnapshot" FROM "SecurityCaseEvidence" WHERE "eventUid" = 'evt-gone'"#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(snapshot["message"], "Failed sign-in for alice");
+    assert_eq!(
+        snapshot["detection"],
+        json!({ "id": detection.to_string(), "name": "Brute force" })
+    );
+    let said: String = sqlx::query_scalar(
+        r#"SELECT "feedInfoInMarkdown" FROM "SecurityCaseFeed" WHERE "securityCaseId" = $1
+           ORDER BY "createdAt" DESC LIMIT 1"#,
+    )
+    .bind(case)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        said,
+        "🔖 Kept 1 security event matched by **Brute force** as evidence."
+    );
+
+    // Pat reads security events of the services labelled Payments only: billing's event and
+    // the detection's copy of one are not found for him, said the same way, and payments' is
+    // kept.
+    let pat_user = Uuid::new_v4().to_string();
+    let pat = member_headers(&pat_user, &project, "SecurityViewer");
+    common::resolver().set_user_tenant_permissions(
+        &pat_user,
+        &project,
+        UserTenantAccessPermission {
+            permissions: vec![
+                UserPermission::allow("CreateSecurityCaseEvidence"),
+                UserPermission::allow("ReadSecurityCase"),
+                UserPermission::allow("ReadSecurityEvent")
+                    .with_scope(PermissionScope::Labels)
+                    .with_labels([label.to_string()]),
+            ],
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+    let pats = keep_events(
+        &state,
+        &pat,
+        json!({
+            "securityCaseId": case,
+            "securityDetectionId": detection,
+            "events": [
+                { "eventUid": "evt-4", "time": iso(at) },
+                { "eventUid": "evt-5", "time": iso(at) },
+                { "eventUid": "evt-gone-billing", "time": iso(at) },
+            ],
+        }),
+    )
+    .await?;
+    assert_eq!(
+        pats,
+        json!({ "added": ["evt-4"], "alreadyOnCase": [], "notFound": ["evt-5", "evt-gone-billing"] })
+    );
     Ok(())
 }

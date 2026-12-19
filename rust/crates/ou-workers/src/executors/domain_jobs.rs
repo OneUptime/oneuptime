@@ -283,7 +283,8 @@ pub async fn cleanup_stale_message_queues(
     Ok(res.rows_affected())
 }
 
-/// `OpenStack:RefreshCapacity`, `OpenStack:RefreshUsage`, `OpenStack:SendProjectNotices`.
+/// `OpenStack:SendProjectNotices`; `OpenStack:RefreshCapacity` and `OpenStack:RefreshUsage` are
+/// refused here, being a domain crate's.
 pub async fn run_openstack_job(
     deps: &ExecutorDeps,
     job_name: &str,
@@ -294,53 +295,14 @@ pub async fn run_openstack_job(
     }
     let now = Utc::now();
     match job_name {
-        "OpenStack:RefreshCapacity" => {
-            let res = sqlx::query(
-                r#"UPDATE "OpenStackCloud"
-                   SET "capacitySnapshot" = jsonb_build_object(
-                           'refreshedAt', $1::text,
-                           'vcpuAllocated', COALESCE("vcpuAllocated", 0),
-                           'vcpuCapacity', COALESCE("vcpuCapacity", 0),
-                           'memoryAllocatedBytes', COALESCE("memoryAllocatedBytes", 0),
-                           'memoryCapacityBytes', COALESCE("memoryCapacityBytes", 0)
-                       ),
-                       "updatedAt" = NOW()
-                   WHERE "_id" IN (
-                       SELECT "_id" FROM "OpenStackCloud"
-                       WHERE "deletedAt" IS NULL
-                         AND COALESCE("isArchived", FALSE) = FALSE
-                       ORDER BY "_id" ASC
-                       LIMIT $2
-                   )"#,
-            )
-            .bind(now.to_rfc3339())
-            .bind(BATCH_LIMIT)
-            .execute(&deps.pool)
-            .await
-            .map_err(failed)?;
-            Ok(res.rows_affected())
-        }
-        "OpenStack:RefreshUsage" => {
-            let res = sqlx::query(
-                r#"UPDATE "OpenStackCloud"
-                   SET "usageReadAt" = $1, "updatedAt" = $1
-                   WHERE "_id" IN (
-                       SELECT "_id" FROM "OpenStackCloud"
-                       WHERE "deletedAt" IS NULL
-                         AND COALESCE("isArchived", FALSE) = FALSE
-                         AND ("usageReadAt" IS NULL OR "usageReadAt" < $2)
-                       ORDER BY "_id" ASC
-                       LIMIT $3
-                   )"#,
-            )
-            .bind(now)
-            .bind(now - ChronoDuration::minutes(15))
-            .bind(BATCH_LIMIT)
-            .execute(&deps.pool)
-            .await
-            .map_err(failed)?;
-            Ok(res.rows_affected())
-        }
+        // Worked out by `ou_domain_core::infra_jobs::openstack_capacity` and `openstack_usage`,
+        // which the server registers over this one (`RUN_BY_A_DOMAIN_CRATE`).
+        "OpenStack:RefreshCapacity" => Err(HandlerError::Failed(
+            "OpenStack:RefreshCapacity is run by ou_domain_core's capacity refresh, which this process did not register.".to_string(),
+        )),
+        "OpenStack:RefreshUsage" => Err(HandlerError::Failed(
+            "OpenStack:RefreshUsage is run by ou_domain_core's usage refresh, which this process did not register.".to_string(),
+        )),
         _ => {
             // OpenStack:SendProjectNotices
             let notices: Vec<(Uuid, Uuid, Option<String>)> = sqlx::query_as(
@@ -598,12 +560,9 @@ pub async fn run_data_security_job(
     let data = ctx.payload.get("data").unwrap_or(&ctx.payload);
 
     match job_name {
-        "DataSecurity:ScanTelemetry"
-        | "DataSecurity:ProposeStoreOwners"
-        | "DataSecurity:DraftRecordsOfProcessing" => {
+        "DataSecurity:ScanTelemetry" | "DataSecurity:DraftRecordsOfProcessing" => {
             let target_job = match job_name {
                 "DataSecurity:ScanTelemetry" => "DataSecurity:ScanProjectTelemetry",
-                "DataSecurity:ProposeStoreOwners" => "DataSecurity:ProposeProjectStoreOwners",
                 _ => "DataSecurity:DraftRecords",
             };
             let projects: Vec<Uuid> = sqlx::query_scalar(

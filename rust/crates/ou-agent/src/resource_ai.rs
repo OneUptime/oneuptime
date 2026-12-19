@@ -36,12 +36,10 @@ use reqwest::{Client, Method, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::fs;
 use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{watch, Semaphore};
 use tracing::{debug, info, warn};
 
@@ -85,11 +83,9 @@ pub const OPENSTACK_WRITE_CREDENTIAL_SECRET_ENV: &str =
     "ONEUPTIME_AI_OPENSTACK_WRITE_APPLICATION_CREDENTIAL_SECRET";
 
 /// An XCP-ng AI agent's Xen Orchestra tokens: every read uses the first, a fix only the second
-/// (`RESOURCE_AI_XO_READ_TOKEN_ENV`, `RESOURCE_AI_XO_WRITE_TOKEN_ENV`). The read token's older
-/// names still read.
+/// (`RESOURCE_AI_XO_READ_TOKEN_ENV`, `RESOURCE_AI_XO_WRITE_TOKEN_ENV`).
 pub const XO_READ_TOKEN_ENV: &str = "ONEUPTIME_AI_XO_READ_TOKEN";
 pub const XO_WRITE_TOKEN_ENV: &str = "ONEUPTIME_AI_XO_WRITE_TOKEN";
-const XO_READ_TOKEN_LEGACY_ENVS: [&str; 2] = ["ONEUPTIME_AI_XO_TOKEN", "XO_TOKEN"];
 
 /// Minimum payload size before compressing job results with gzip.
 pub const RESULT_GZIP_THRESHOLD_BYTES: usize = 1024;
@@ -206,112 +202,6 @@ fn denied_policy(argv: &[String], reason: impl Into<String>) -> ResourceCommandP
     }
 }
 
-fn allowed_policy(
-    tier: ResourceCommandTier,
-    argv: &[String],
-    verb: impl Into<String>,
-    reason: impl Into<String>,
-    targets: Vec<String>,
-    requires_human: bool,
-) -> ResourceCommandPolicyResult {
-    ResourceCommandPolicyResult {
-        tier,
-        reason: reason.into(),
-        program: argv.first().cloned().unwrap_or_default(),
-        args: argv.get(1..).map(<[String]>::to_vec).unwrap_or_default(),
-        verb: verb.into(),
-        display_command: render_resource_display_command(argv),
-        targets,
-        requires_human,
-    }
-}
-
-fn extract_positional_targets(args: &[String], skip_first: usize) -> Vec<String> {
-    let mut targets = Vec::new();
-    let mut skip_next = false;
-    for arg in args.iter().skip(skip_first) {
-        if skip_next {
-            skip_next = false;
-            continue;
-        }
-        if let Some(flag) = arg.strip_prefix("--") {
-            if !flag.contains('=')
-                && matches!(
-                    flag,
-                    "signal" | "time" | "format" | "filter" | "tail" | "since" | "until"
-                )
-            {
-                skip_next = true;
-            }
-            continue;
-        }
-        if arg.starts_with('-') && arg.len() > 1 {
-            if matches!(arg.as_str(), "-t" | "-s" | "-f" | "-n" | "-u") {
-                skip_next = true;
-            }
-            continue;
-        }
-        if !arg.is_empty() {
-            targets.push(arg.clone());
-        }
-    }
-    targets
-}
-
-fn evaluate_simple_catalog(
-    argv: &[String],
-    read_verbs: &[&str],
-    safe_write_verbs: &[&str],
-    risky_write_verbs: &[&str],
-    human_verbs: &[&str],
-) -> ResourceCommandPolicyResult {
-    let args = &argv[1..];
-    let Some(verb) = args.first().map(String::as_str) else {
-        return denied_policy(argv, "missing subcommand");
-    };
-    if read_verbs.contains(&verb) {
-        return allowed_policy(
-            ResourceCommandTier::Read,
-            argv,
-            verb,
-            format!("read-only {} {verb}", argv[0]),
-            Vec::new(),
-            false,
-        );
-    }
-    let targets = extract_positional_targets(args, 1);
-    if safe_write_verbs.contains(&verb) {
-        if targets.is_empty() {
-            return denied_policy(argv, format!("{} {verb} requires a target", argv[0]));
-        }
-        return allowed_policy(
-            ResourceCommandTier::SafeWrite,
-            argv,
-            verb,
-            format!("safe write: {} {verb}", argv[0]),
-            targets,
-            human_verbs.contains(&verb),
-        );
-    }
-    if risky_write_verbs.contains(&verb) {
-        if targets.is_empty() {
-            return denied_policy(argv, format!("{} {verb} requires a target", argv[0]));
-        }
-        return allowed_policy(
-            ResourceCommandTier::RiskyWrite,
-            argv,
-            verb,
-            format!("risky write: {} {verb}", argv[0]),
-            targets,
-            human_verbs.contains(&verb),
-        );
-    }
-    denied_policy(
-        argv,
-        format!("{} subcommand \"{verb}\" is not allowed", argv[0]),
-    )
-}
-
 /// Evaluate an argv against the resource-type command policy (total & fail-closed).
 ///
 /// A type whose Node policy is ported (`ou_resource_policy::has_tool_policy`) is judged by it
@@ -355,46 +245,23 @@ pub fn evaluate_resource_argv(
         | AiResourceType::VMwareVCenter
         | AiResourceType::CephCluster
         | AiResourceType::Host => ou_resource_policy::evaluate_argv(resource_type, argv),
-        AiResourceType::DatabaseServer => evaluate_simple_catalog(
-            argv,
-            &[
-                "ping",
-                "status",
-                "connections",
-                "locks",
-                "slow_queries",
-                "replication",
-                "tables",
-                "settings",
-                "explain",
-            ],
-            &["cancel_query", "analyze"],
-            &["terminate_backend", "vacuum"],
-            &["terminate_backend"],
-        ),
-        // Node's Cloud AI agent ran only its closed catalog of cloud operations
-        // (`cloud <operation> [RESOURCE] [--flag value]...`, CloudOperationCatalog), never an
-        // aws, az or gcloud command, and that catalog is not in this build: every command is
-        // refused, as Node refused one for a type it had no policy for.
+        // Node's closed catalog of diagnostics (`db <operation> [argument] [--flag value]...`,
+        // ou_resource_policy::database), never SQL or a database command.
+        AiResourceType::DatabaseServer => ou_resource_policy::evaluate_argv(resource_type, argv),
+        // Judged above by Node's closed catalog of cloud operations (`cloud <operation>
+        // [RESOURCE] [--flag value]...`, ou_resource_policy::cloud), never as an aws, az or
+        // gcloud command.
         AiResourceType::AwsAccount
         | AiResourceType::AzureSubscription
         | AiResourceType::GoogleCloudProject => {
             ou_resource_policy::evaluate_argv(resource_type, argv)
         }
         AiResourceType::OpenStackCloud => crate::openstack_ai::evaluate_openstack_argv(argv),
-        AiResourceType::XcpNgPool => evaluate_simple_catalog(
-            argv,
-            &[
-                "list-commands",
-                "xo.getAllObjects",
-                "vm.get",
-                "host.get",
-                "sr.get",
-            ],
-            &["vm.start", "vm.restart"],
-            &["vm.stop", "vm.migrate"],
-            &["vm.migrate"],
-        ),
+        // Node's XCP-ng AI agent ran only `xo-cli rest get <path>` and `xo-cli rest post
+        // <collection>/<uuid>/actions/<action>` as its policy read them (XcpNgCommandPolicy), on
+        // paths it built itself; that policy and executor are not in this build, so every command
+        // is refused, as Node refused one for a type it had no policy for.
+        AiResourceType::XcpNgPool => ou_resource_policy::evaluate_argv(resource_type, argv),
     }
 }
 
@@ -501,6 +368,9 @@ pub struct ResourceAiConfig {
     pub database: DatabaseIdentity,
     /// What its configuration lets OneUptime AI do on the resource, defaults included.
     pub ai_settings: AgentAiSettings,
+    /// Why the resource this agent serves is not one it can serve as configured: it registers as
+    /// nothing until this is fixed (an XCP-ng pool named by anything but its UUID).
+    pub identity_problem: Option<String>,
 }
 
 /// What an agent's configuration lets OneUptime AI do (Node's `AgentAiSettings`).
@@ -592,7 +462,45 @@ pub fn resolve_resource_ai_agent_key(env: &EnvSource) -> Option<String> {
         .or_else(|| env.get_non_empty("ONEUPTIME_SERVICE_TOKEN"))
 }
 
+/// An XCP-ng pool's identity (Node's `resolveXcpNgPoolIdentity`): its XAPI UUID, in lower case,
+/// from `ONEUPTIME_AI_AGENT_RESOURCE_NAME` or `XCP_NG_POOL_ID`. Unset is no problem: the agent
+/// asks Xen Orchestra for the one pool it manages when it starts. A name is a problem, never
+/// looked up: pools are matched by UUID, and a name would make a pool of its own.
+pub fn resolve_xcp_ng_pool_identity(env: &EnvSource) -> (String, Option<String>) {
+    let named = [
+        "ONEUPTIME_AI_AGENT_RESOURCE_NAME",
+        "RESOURCE_IDENTIFIER",
+        crate::xcp_ng_ai::XCP_NG_POOL_ID_ENV,
+    ]
+    .into_iter()
+    .find_map(|name| env.get_non_empty(name).map(|value| (name, value)));
+    let Some((source, value)) = named else {
+        return (String::new(), None);
+    };
+    let groups: Vec<&str> = value.split('-').collect();
+    let is_uuid = groups.len() == 5
+        && groups
+            .iter()
+            .zip([8usize, 4, 4, 4, 12])
+            .all(|(group, length)| {
+                group.len() == length && group.chars().all(|c| c.is_ascii_hexdigit())
+            });
+    if is_uuid {
+        return (value.to_lowercase(), None);
+    }
+    (
+        String::new(),
+        Some(format!(
+            "{source}=\"{}\" is not a pool's UUID. Set it to the XAPI UUID of the pool this agent serves (on the pool's Settings in OneUptime, or in Xen Orchestra), or leave it unset when Xen Orchestra manages one pool: the agent then asks Xen Orchestra which.",
+            utf16_prefix(&value, 64)
+        )),
+    )
+}
+
 fn resolve_resource_identifier(env: &EnvSource, resource_type: Option<AiResourceType>) -> String {
+    if resource_type == Some(AiResourceType::XcpNgPool) {
+        return resolve_xcp_ng_pool_identity(env).0;
+    }
     if let Some(v) = env
         .get_non_empty("ONEUPTIME_AI_AGENT_RESOURCE_NAME")
         .or_else(|| env.get_non_empty("RESOURCE_IDENTIFIER"))
@@ -619,9 +527,7 @@ fn resolve_resource_identifier(env: &EnvSource, resource_type: Option<AiResource
         Some(AiResourceType::AwsAccount) => env.get_non_empty("AWS_ACCOUNT_ID"),
         Some(AiResourceType::AzureSubscription) => env.get_non_empty("AZURE_SUBSCRIPTION_ID"),
         Some(AiResourceType::GoogleCloudProject) => env.get_non_empty("GOOGLE_CLOUD_PROJECT"),
-        Some(AiResourceType::XcpNgPool) => env
-            .get_non_empty("XCP_NG_POOL_ID")
-            .or_else(|| env.get_non_empty("XCP_NG_POOL_NAME")),
+        Some(AiResourceType::XcpNgPool) => None,
         Some(AiResourceType::OpenStackCloud) => env
             .get_non_empty("OPENSTACK_CLOUD_NAME")
             .or_else(|| env.get_non_empty("OS_CLOUD")),
@@ -660,6 +566,11 @@ impl ResourceAiConfig {
             .and_then(|v| AiResourceType::parse(&v))
             .or(default_type);
         let resource_identifier = resolve_resource_identifier(env, resource_type);
+        let identity_problem = if resource_type == Some(AiResourceType::XcpNgPool) {
+            resolve_xcp_ng_pool_identity(env).1
+        } else {
+            None
+        };
         let agent_id = env
             .get_non_empty("ONEUPTIME_AGENT_ID")
             .unwrap_or_else(|| format!("ou-resource-ai-{resource_identifier}"));
@@ -823,7 +734,18 @@ impl ResourceAiConfig {
             data_observability,
             database,
             ai_settings,
+            identity_problem,
         }
+    }
+
+    /// The resource the agent found it serves at start-up (an XCP-ng pool Xen Orchestra named),
+    /// written where everything reads it: its id too, when it was made from it.
+    pub fn adopt_resource_identifier(&mut self, identifier: &str) {
+        let derived = format!("ou-resource-ai-{}", self.resource_identifier);
+        if self.agent_id == derived {
+            self.agent_id = format!("ou-resource-ai-{identifier}");
+        }
+        self.resource_identifier = identifier.to_string();
     }
 
     /// Builds the nested `posture` JSON object expected by `/resource-ai-agent-ingest/register`
@@ -850,6 +772,51 @@ impl ResourceAiConfig {
             posture["dataObservability"] =
                 serde_json::to_value(data_observability_posture(&self.data_observability))
                     .unwrap_or(Value::Null);
+        }
+        posture
+    }
+
+    /// The posture with what the executor last saw of its resource (Node's `buildPosture`): its
+    /// version, whether it answered and why not, its facts - the configuration's identity facts
+    /// winning over the executor's - and the targets it protects; and when it was reported.
+    /// Without an answer, what the configuration says.
+    pub fn build_posture_probed(
+        &self,
+        protected_targets: &[String],
+        probe: Option<&crate::posture::NormalizedProbe>,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Value {
+        let protected = match probe {
+            Some(probe) => merge_targets(&[protected_targets, &probe.protected_targets]),
+            None => protected_targets.to_vec(),
+        };
+        let within_bounds = protected.len() <= MAX_POSTURE_LIST_ENTRIES
+            && self.write_targets.len() <= MAX_POSTURE_LIST_ENTRIES;
+        let shown: Vec<String> = protected
+            .iter()
+            .take(MAX_POSTURE_LIST_ENTRIES)
+            .cloned()
+            .collect();
+        let mut posture = self.build_posture(&shown);
+        if !within_bounds {
+            posture["allowWrites"] = json!(false);
+        }
+        posture["reportedAt"] = json!(now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+        if let Some(probe) = probe {
+            posture["reachable"] = json!(probe.reachable);
+            if let Some(version) = &probe.tool_version {
+                posture["toolVersion"] = json!(version);
+            }
+            if let (false, Some(reason)) = (probe.reachable, &probe.reach_error) {
+                posture["reachError"] = json!(reason);
+            }
+            posture["details"] = Value::Object(crate::posture::read_details(
+                probe
+                    .details
+                    .clone()
+                    .into_iter()
+                    .chain(self.database.details.clone()),
+            ));
         }
         posture
     }
@@ -919,13 +886,6 @@ pub fn fixes_need_a_second_opt_in(resource_type: AiResourceType) -> bool {
     resource_type == AiResourceType::OpenStackCloud
 }
 
-/// The Xen Orchestra token every read uses (`ONEUPTIME_AI_XO_READ_TOKEN`, or an older name).
-pub fn xo_read_token(env: &EnvSource) -> Option<String> {
-    std::iter::once(XO_READ_TOKEN_ENV)
-        .chain(XO_READ_TOKEN_LEGACY_ENVS)
-        .find_map(|name| env.get_non_empty(name))
-}
-
 /// Why an entry of the write or protected targets means nothing to this type's tool, or `None`
 /// (`describeTargetEntryProblem`).
 pub fn describe_target_entry_problem(resource_type: AiResourceType, entry: &str) -> Option<String> {
@@ -933,25 +893,7 @@ pub fn describe_target_entry_problem(resource_type: AiResourceType, entry: &str)
         AiResourceType::OpenStackCloud => {
             crate::openstack_ai::describe_openstack_target_entry_problem(entry)
         }
-        AiResourceType::XcpNgPool => describe_xcp_ng_target_entry_problem(entry),
         other => ou_resource_policy::describe_target_entry_problem(other, entry),
-    }
-}
-
-/// The UUID an XCP-ng target entry names: `vm/<uuid>` (or `pbd/`, `host/`, `schedule/`, `*/`)
-/// names the object whose UUID it holds, as Node's `matchesBareUuidEntry` and its kind-and-UUID
-/// targets read it; the agent's own rules name an object by its UUID alone.
-fn xcp_ng_entry_id(entry: &str) -> String {
-    let value = ou_resource_policy::core::js_trim(entry);
-    match value.split_once('/') {
-        Some((kind, id))
-            if ["vm", "pbd", "host", "schedule", "*"]
-                .iter()
-                .any(|known| kind.eq_ignore_ascii_case(known)) =>
-        {
-            id.to_string()
-        }
-        _ => value.to_string(),
     }
 }
 
@@ -962,54 +904,6 @@ pub(crate) fn shorten(text: &str) -> String {
     } else {
         text.to_string()
     }
-}
-
-fn is_uuid_any_case(text: &str) -> bool {
-    let parts: Vec<&str> = text.split('-').collect();
-    parts.len() == 5
-        && parts
-            .iter()
-            .zip([8, 4, 4, 4, 12])
-            .all(|(part, len)| part.len() == len && part.chars().all(|c| c.is_ascii_hexdigit()))
-}
-
-/// XCP-ng's `describeTargetEntryProblem`: a VM's name would never match a target, which is always
-/// a kind and a UUID, so the agent stays read-only until such an entry is fixed rather than leave
-/// that VM unprotected.
-pub fn describe_xcp_ng_target_entry_problem(entry: &str) -> Option<String> {
-    let value = ou_resource_policy::core::js_trim(entry);
-    if value.is_empty() || value == "*" {
-        return None;
-    }
-    // `^(?:(vm|pbd|host|schedule|\*)\/)?([0-9a-f*-]+)$` with the i flag.
-    let id = match value.split_once('/') {
-        Some((kind, id))
-            if ["vm", "pbd", "host", "schedule", "*"]
-                .iter()
-                .any(|known| kind.eq_ignore_ascii_case(known)) =>
-        {
-            id
-        }
-        Some(_) => "",
-        None => value,
-    };
-    let reads = !id.is_empty()
-        && id
-            .chars()
-            .all(|c| c.is_ascii_hexdigit() || c == '*' || c == '-');
-    if !reads {
-        return Some(format!(
-            "\"{}\" names nothing the XCP-ng AI agent changes: its targets are vm/<uuid>, pbd/<uuid>, host/<uuid> and schedule/<uuid> (or a UUID alone), never a name; * matches any run of characters",
-            shorten(value)
-        ));
-    }
-    if id != "*" && !id.contains('*') && !is_uuid_any_case(id) {
-        return Some(format!(
-            "\"{}\" is not a UUID: write the object's UUID as Xen Orchestra shows it (vm/e8a5b2c1-3d4e-4f5a-8b6c-7d8e9f0a1b2c), or a glob of one",
-            shorten(value)
-        ));
-    }
-    None
 }
 
 /// What an agent of this kind still needs before it may write, each in words an operator can act
@@ -1144,19 +1038,6 @@ impl PrepareGuard {
                 config.allow_writes,
                 &config.write_targets,
                 protected_targets,
-            );
-        }
-        if resource_type == AiResourceType::XcpNgPool {
-            // An entry written as Node's agent reads it, `vm/<uuid>`, names the UUID this agent's
-            // rules name the VM by.
-            let ids = |entries: &[String]| -> Vec<String> {
-                entries.iter().map(|entry| xcp_ng_entry_id(entry)).collect()
-            };
-            return get_write_scope_refusal(
-                result,
-                config.allow_writes,
-                &ids(&config.write_targets),
-                &ids(protected_targets),
             );
         }
         get_write_scope_refusal(
@@ -1695,7 +1576,25 @@ impl ResourceAiIngestClient {
         previous_agent_key: Option<&str>,
         resource_id: Option<&str>,
     ) -> Result<ResourceRegisterResponse, AgentError> {
-        let posture = config.build_posture(protected_targets);
+        self.register_with_posture(
+            config,
+            protected_targets,
+            config.build_posture(protected_targets),
+            previous_agent_key,
+            resource_id,
+        )
+        .await
+    }
+
+    /// The same, with the posture as the agent built it (what its executor last saw too).
+    pub async fn register_with_posture(
+        &self,
+        config: &ResourceAiConfig,
+        protected_targets: &[String],
+        posture: Value,
+        previous_agent_key: Option<&str>,
+        resource_id: Option<&str>,
+    ) -> Result<ResourceRegisterResponse, AgentError> {
         let mut body = json!({
             "agentId": config.agent_id,
             "agentVersion": config.agent_version,
@@ -1879,8 +1778,22 @@ impl ResourceAiIngestClient {
         job_id: &str,
         result: &ResourceCommandExecutionResult,
     ) -> Result<(), AgentError> {
+        self.submit_job_result_with_output(
+            job_id,
+            result,
+            crate::openstack_ai::format_resource_output(result),
+        )
+        .await
+    }
+
+    /// The job's result with `output` as the text OneUptime stores and the model reads.
+    pub async fn submit_job_result_with_output(
+        &self,
+        job_id: &str,
+        result: &ResourceCommandExecutionResult,
+        formatted_output: String,
+    ) -> Result<(), AgentError> {
         let enc = utf8_percent_encode(job_id, PATH_SEGMENT_ENCODE_SET);
-        let formatted_output = crate::openstack_ai::format_resource_output(result);
         let mut wire = json!({
             "success": result.success,
             "exitCode": if result.exit_code >= 0 {
@@ -2687,427 +2600,6 @@ pub async fn execute_proxmox_api_command(
     }
 }
 
-/// Executes Xen Orchestra `/rest/v0` REST calls natively for `XcpNgPool` without needing `xo-cli`.
-pub async fn execute_xcpng_api_command(
-    env: &EnvSource,
-    cmd: &GuardedCommand,
-) -> ResourceCommandExecutionResult {
-    let Some(base_url) = env
-        .get_non_empty("ONEUPTIME_AI_XO_URL")
-        .or_else(|| env.get_non_empty("XO_URL"))
-    else {
-        return ResourceCommandExecutionResult {
-            success: false,
-            exit_code: -1,
-            stdout: String::new(),
-            stderr: String::new(),
-            truncated: false,
-            error: Some("XO_URL / ONEUPTIME_AI_XO_URL is not configured for XcpNgPool".to_string()),
-        };
-    };
-    let is_write = cmd.tier != ResourceCommandTier::Read;
-    // A change runs with the write token alone, never the read-only one (Node's XcpNgExecutor):
-    // without it the agent is read-only (`describe_what_writes_still_need`), and a change that
-    // still reaches this point is refused rather than sent with the read token.
-    let token = if is_write {
-        let Some(write_token) = env.get_non_empty(XO_WRITE_TOKEN_ENV) else {
-            return ResourceCommandExecutionResult {
-                success: false,
-                exit_code: -1,
-                stdout: String::new(),
-                stderr: String::new(),
-                truncated: false,
-                error: Some(format!(
-                    "{}: changes use a Xen Orchestra token of their own, and {XO_WRITE_TOKEN_ENV} is not set.",
-                    refusal_prefix(Some(AiResourceType::XcpNgPool))
-                )),
-            };
-        };
-        Some(write_token)
-    } else {
-        xo_read_token(env)
-    };
-    let ca_file = env
-        .get_non_empty("ONEUPTIME_AI_XO_CA_FILE")
-        .or_else(|| env.get_non_empty("XO_CA_FILE"));
-    let verify_tls = env
-        .get_non_empty("XO_VERIFY_SSL")
-        .is_none_or(|v| !v.eq_ignore_ascii_case("false"));
-    let timeout = Duration::from_millis(cmd.timeout_in_ms.clamp(1_000, 300_000));
-    let mut builder = Client::builder().timeout(timeout);
-    if let Some(ca_path) = ca_file.as_deref() {
-        match fs::read(ca_path)
-            .ok()
-            .and_then(|pem| reqwest::Certificate::from_pem_bundle(&pem).ok())
-        {
-            Some(certs) => {
-                for c in certs {
-                    builder = builder.add_root_certificate(c);
-                }
-            }
-            None => {
-                return ResourceCommandExecutionResult {
-                    success: false,
-                    exit_code: -1,
-                    stdout: String::new(),
-                    stderr: String::new(),
-                    truncated: false,
-                    error: Some(format!("failed to load XO CA file '{ca_path}'")),
-                };
-            }
-        }
-    } else {
-        builder = builder.danger_accept_invalid_certs(!verify_tls);
-    }
-    let Ok(http) = builder.build() else {
-        return ResourceCommandExecutionResult {
-            success: false,
-            exit_code: -1,
-            stdout: String::new(),
-            stderr: String::new(),
-            truncated: false,
-            error: Some("failed to initialize Xen Orchestra HTTP client".to_string()),
-        };
-    };
-
-    // Map `xo-cli rest <method> <path>` or `xo-cli <action>` to `/rest/v0/...`.
-    let (method, rel_path) = match (
-        cmd.args.first().map(String::as_str),
-        cmd.args.get(1).map(String::as_str),
-        cmd.args.get(2).map(String::as_str),
-    ) {
-        (Some("rest"), Some(m), Some(p)) => {
-            let meth = match m.to_ascii_lowercase().as_str() {
-                "post" => Method::POST,
-                "put" => Method::PUT,
-                "delete" => Method::DELETE,
-                _ => Method::GET,
-            };
-            (meth, p.to_string())
-        }
-        (Some("list-objects"), _, _) => (Method::GET, "/rest/v0/vms?fields=*".to_string()),
-        (Some(action), target, _) => {
-            let path = if action.starts_with('/') {
-                action.to_string()
-            } else if let Some(t) = target {
-                format!("/rest/v0/{}/{}", action.replace('.', "/"), t)
-            } else {
-                format!("/rest/v0/{}", action.replace('.', "/"))
-            };
-            (if is_write { Method::POST } else { Method::GET }, path)
-        }
-        _ => (Method::GET, "/rest/v0/pools".to_string()),
-    };
-    let clean_path = if rel_path.starts_with('/') {
-        rel_path
-    } else {
-        format!("/rest/v0/{rel_path}")
-    };
-    let url = format!("{}{clean_path}", base_url.trim_end_matches('/'));
-    let mut req = http
-        .request(method, &url)
-        .header("Accept", "application/json");
-    if let Some(tok) = token {
-        req = req.header("Cookie", format!("authenticationToken={tok}"));
-    }
-    match req.send().await {
-        Ok(resp) => {
-            let status = resp.status();
-            let text = resp.text().await.unwrap_or_default();
-            if status.is_success() {
-                redacted_exec_result(cmd.resource_type, "xo-cli", true, 0, &text, "", None)
-            } else {
-                let err = format!("Xen Orchestra HTTP {}", status.as_u16());
-                redacted_exec_result(cmd.resource_type, "xo-cli", false, 1, "", &text, Some(err))
-            }
-        }
-        Err(err) => redacted_exec_result(
-            cmd.resource_type,
-            "xo-cli",
-            false,
-            1,
-            "",
-            &err.to_string(),
-            Some(err.to_string()),
-        ),
-    }
-}
-
-/// Executes native Redis/Valkey RESP diagnostics over TCP (zero external CLI required),
-/// or invokes engine diagnostic tools (`psql`, `mysql`, `mongosh`) for `DatabaseServer`.
-pub async fn execute_database_command(
-    env: &EnvSource,
-    cmd: &GuardedCommand,
-) -> ResourceCommandExecutionResult {
-    let engine = env
-        .get_non_empty("ONEUPTIME_AI_DATABASE_ENGINE")
-        .or_else(|| env.get_non_empty("DATABASE_ENGINE"))
-        .or_else(|| cmd.args.first().cloned())
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let endpoint = env
-        .get_non_empty("ONEUPTIME_AI_DATABASE_ENDPOINT")
-        .or_else(|| env.get_non_empty("DATABASE_ENDPOINT"))
-        .unwrap_or_else(|| "127.0.0.1".to_string());
-    let username = env
-        .get_non_empty("ONEUPTIME_AI_DATABASE_USERNAME")
-        .or_else(|| env.get_non_empty("DATABASE_USERNAME"))
-        .unwrap_or_default();
-    let password = env
-        .get_non_empty("ONEUPTIME_AI_DATABASE_PASSWORD")
-        .or_else(|| env.get_non_empty("DATABASE_PASSWORD"))
-        .unwrap_or_default();
-    let database = env
-        .get_non_empty("ONEUPTIME_AI_DATABASE_NAME")
-        .or_else(|| env.get_non_empty("DATABASE_NAME"))
-        .unwrap_or_default();
-    let tls_mode = env
-        .get_non_empty("ONEUPTIME_AI_DATABASE_TLS_MODE")
-        .or_else(|| env.get_non_empty("DATABASE_TLS_MODE"));
-    let ca_file = env
-        .get_non_empty("ONEUPTIME_AI_DATABASE_CA_FILE")
-        .or_else(|| env.get_non_empty("DATABASE_CA_FILE"));
-    let timeout = Duration::from_millis(cmd.timeout_in_ms.clamp(1_000, 300_000));
-
-    let op = cmd
-        .args
-        .last()
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_else(|| "status".to_string());
-
-    if matches!(engine.as_str(), "redis" | "valkey" | "keydb" | "dragonfly") {
-        let addr = if endpoint.contains(':') {
-            endpoint.clone()
-        } else {
-            format!("{endpoint}:6379")
-        };
-        let resp_cmd: Vec<&str> = match op.as_str() {
-            "ping" => vec!["PING"],
-            "clients" | "connections" => vec!["CLIENT", "LIST"],
-            "slowlog" | "slow-queries" => vec!["SLOWLOG", "GET", "20"],
-            "memory" => vec!["MEMORY", "STATS"],
-            _ => vec!["INFO"],
-        };
-        return execute_redis_resp_command(&addr, &username, &password, &resp_cmd, timeout).await;
-    }
-
-    if matches!(engine.as_str(), "postgres" | "postgresql") {
-        let (host, port) = endpoint
-            .rsplit_once(':')
-            .map_or((endpoint.as_str(), "5432"), |(h, p)| (h, p));
-        let sql = match op.as_str() {
-            "connections" | "activity" => {
-                "SELECT pid, usename, datname, state, wait_event_type, wait_event, left(query, 200) AS query FROM pg_stat_activity ORDER BY backend_start DESC LIMIT 50;"
-            }
-            "locks" => {
-                "SELECT pid, locktype, mode, granted, relation::regclass FROM pg_locks WHERE NOT granted LIMIT 50;"
-            }
-            "replication" => "SELECT * FROM pg_stat_replication;",
-            _ => "SELECT version(), now(), pg_is_in_recovery();",
-        };
-        let mut extra_env = vec![
-            ("PGHOST".to_string(), host.to_string()),
-            ("PGPORT".to_string(), port.to_string()),
-        ];
-        if !username.is_empty() {
-            extra_env.push(("PGUSER".to_string(), username));
-        }
-        if !password.is_empty() {
-            extra_env.push(("PGPASSWORD".to_string(), password));
-        }
-        if !database.is_empty() {
-            extra_env.push(("PGDATABASE".to_string(), database));
-        }
-        if let Some(mode) = tls_mode {
-            extra_env.push(("PGSSLMODE".to_string(), mode));
-        }
-        if let Some(ca) = ca_file {
-            extra_env.push(("PGSSLROOTCERT".to_string(), ca));
-        }
-        let args = vec!["-X".to_string(), "-c".to_string(), sql.to_string()];
-        return run_command_with_env(
-            AiResourceType::DatabaseServer,
-            "psql",
-            &args,
-            &extra_env,
-            timeout,
-            "db",
-        )
-        .await;
-    }
-
-    if matches!(engine.as_str(), "mysql" | "mariadb" | "percona") {
-        let (host, port) = endpoint
-            .rsplit_once(':')
-            .map_or((endpoint.as_str(), "3306"), |(h, p)| (h, p));
-        let sql = match op.as_str() {
-            "connections" | "processlist" => "SHOW FULL PROCESSLIST;",
-            "replication" => "SHOW REPLICA STATUS\\G",
-            _ => "SHOW GLOBAL STATUS WHERE Variable_name IN ('Uptime','Threads_connected','Threads_running','Slow_queries');",
-        };
-        let mut args = vec![
-            format!("--host={host}"),
-            format!("--port={port}"),
-            "-e".to_string(),
-            sql.to_string(),
-        ];
-        if !username.is_empty() {
-            args.push(format!("--user={username}"));
-        }
-        if let Some(ca) = ca_file {
-            args.push(format!("--ssl-ca={ca}"));
-        }
-        let mut extra_env = Vec::new();
-        if !password.is_empty() {
-            extra_env.push(("MYSQL_PWD".to_string(), password));
-        }
-        return run_command_with_env(
-            AiResourceType::DatabaseServer,
-            "mysql",
-            &args,
-            &extra_env,
-            timeout,
-            "db",
-        )
-        .await;
-    }
-
-    if matches!(engine.as_str(), "mongodb" | "mongo") {
-        let js = match op.as_str() {
-            "connections" => "JSON.stringify(db.serverStatus().connections)",
-            "replication" => "JSON.stringify(rs.status())",
-            _ => "JSON.stringify(db.serverStatus().uptime)",
-        };
-        let mut args = vec![
-            endpoint,
-            "--quiet".to_string(),
-            "--eval".to_string(),
-            js.to_string(),
-        ];
-        if !username.is_empty() {
-            args.push("--username".to_string());
-            args.push(username);
-        }
-        if !password.is_empty() {
-            args.push("--password".to_string());
-            args.push(password);
-        }
-        if let Some(ca) = ca_file {
-            args.push("--tls".to_string());
-            args.push("--tlsCAFile".to_string());
-            args.push(ca);
-        }
-        return run_command_with_env(
-            AiResourceType::DatabaseServer,
-            "mongosh",
-            &args,
-            &[],
-            timeout,
-            "db",
-        )
-        .await;
-    }
-
-    ResourceCommandExecutionResult {
-        success: false,
-        exit_code: -1,
-        stdout: String::new(),
-        stderr: String::new(),
-        truncated: false,
-        error: Some(format!(
-            "unsupported or unconfigured database engine '{engine}'; set ONEUPTIME_AI_DATABASE_ENGINE (postgres, mysql, redis, mongodb)"
-        )),
-    }
-}
-
-fn encode_resp_array(parts: &[&str]) -> Vec<u8> {
-    let mut out = format!("*{}\r\n", parts.len()).into_bytes();
-    for p in parts {
-        out.extend_from_slice(format!("${}\r\n{p}\r\n", p.len()).as_bytes());
-    }
-    out
-}
-
-async fn execute_redis_resp_command(
-    addr: &str,
-    username: &str,
-    password: &str,
-    cmd_parts: &[&str],
-    timeout: Duration,
-) -> ResourceCommandExecutionResult {
-    let res = tokio::time::timeout(timeout, async {
-        let mut stream = tokio::net::TcpStream::connect(addr)
-            .await
-            .map_err(|e| format!("failed to connect to Redis/Valkey at {addr}: {e}"))?;
-        if !password.is_empty() {
-            let auth_wire = if username.is_empty() {
-                encode_resp_array(&["AUTH", password])
-            } else {
-                encode_resp_array(&["AUTH", username, password])
-            };
-            stream
-                .write_all(&auth_wire)
-                .await
-                .map_err(|e| format!("failed writing AUTH: {e}"))?;
-            let mut auth_buf = [0u8; 512];
-            let n = stream
-                .read(&mut auth_buf)
-                .await
-                .map_err(|e| format!("failed reading AUTH response: {e}"))?;
-            let auth_text = String::from_utf8_lossy(&auth_buf[..n]);
-            if auth_text.starts_with('-') {
-                return Err(format!("Redis/Valkey AUTH failed: {}", auth_text.trim()));
-            }
-        }
-        stream
-            .write_all(&encode_resp_array(cmd_parts))
-            .await
-            .map_err(|e| format!("failed writing command: {e}"))?;
-        let mut buf = vec![0u8; 64 * 1024];
-        let n = stream
-            .read(&mut buf)
-            .await
-            .map_err(|e| format!("failed reading response: {e}"))?;
-        Ok::<String, String>(String::from_utf8_lossy(&buf[..n]).to_string())
-    })
-    .await;
-
-    match res {
-        Ok(Ok(text)) => redacted_exec_result(
-            AiResourceType::DatabaseServer,
-            "db",
-            true,
-            0,
-            &text,
-            "",
-            None,
-        ),
-        Ok(Err(err)) => {
-            let err_copy = err.clone();
-            redacted_exec_result(
-                AiResourceType::DatabaseServer,
-                "db",
-                false,
-                1,
-                "",
-                &err_copy,
-                Some(err),
-            )
-        }
-        Err(_) => ResourceCommandExecutionResult {
-            success: false,
-            exit_code: 124,
-            stdout: String::new(),
-            stderr: String::new(),
-            truncated: false,
-            error: Some(format!(
-                "Redis/Valkey command timed out after {}ms",
-                timeout.as_millis()
-            )),
-        },
-    }
-}
-
 /// Executes guarded commands across all 13 `AiResourceType` variants with real drivers,
 /// credential env mapping, container `nsenter` support, and native API clients.
 pub async fn execute_resource_guarded_command(
@@ -3127,7 +2619,11 @@ pub async fn execute_resource_guarded_command(
             | AiResourceType::VMwareVCenter
             | AiResourceType::CephCluster
     );
-    if program_override.is_some() && !spawns_cli {
+    // A cloud command is one call of the catalog, an XCP-ng command one call of Xen Orchestra's
+    // REST API, never a program: nothing stands in for either.
+    let calls_an_api =
+        guarded.resource_type.is_cloud() || guarded.resource_type == AiResourceType::XcpNgPool;
+    if program_override.is_some() && !spawns_cli && !calls_an_api {
         return execute_guarded_command(guarded, program_override).await;
     }
     let binary = program_override.unwrap_or(guarded.program.as_str());
@@ -3137,8 +2633,10 @@ pub async fn execute_resource_guarded_command(
             crate::openstack_ai::execute_openstack_guarded_command(config, env, guarded).await
         }
         AiResourceType::ProxmoxCluster => execute_proxmox_api_command(env, guarded).await,
-        AiResourceType::XcpNgPool => execute_xcpng_api_command(env, guarded).await,
-        AiResourceType::DatabaseServer => execute_database_command(env, guarded).await,
+        AiResourceType::XcpNgPool => crate::xcp_ng_ai::execute(config, env, guarded).await,
+        AiResourceType::DatabaseServer => {
+            crate::database_ai::execute_database_command(env, guarded).await
+        }
         AiResourceType::Host => {
             let use_nsenter = program_override.is_none()
                 && env
@@ -3289,21 +2787,13 @@ pub async fn execute_resource_guarded_command(
             )
             .await
         }
-        // Never a free-form aws, az or gcloud command: the policy refuses every cloud command
-        // until Node's operation catalog is ported, and so does the executor.
+        // Never a free-form aws, az or gcloud command: one operation of the catalog, carried
+        // out as the API calls it maps to.
         AiResourceType::AwsAccount
         | AiResourceType::AzureSubscription
-        | AiResourceType::GoogleCloudProject => ResourceCommandExecutionResult {
-            success: false,
-            exit_code: -1,
-            stdout: String::new(),
-            stderr: String::new(),
-            truncated: false,
-            error: Some(format!(
-                "{}: it runs only its catalog of cloud operations, and this agent does not carry it yet, so it runs no command.",
-                refusal_prefix(Some(guarded.resource_type))
-            )),
-        },
+        | AiResourceType::GoogleCloudProject => {
+            crate::cloud_ai::execute(config, env, guarded).await
+        }
     }
 }
 
@@ -3344,12 +2834,12 @@ pub async fn handle_resource_command_job_with_env(
     job_heartbeat_interval: Duration,
 ) -> Result<ResourceCommandExecutionResult, AgentError> {
     let checked = PrepareGuard::check(config, job, agent_resource_id, executor_protected_targets)
-        .and_then(
-            |guarded| match executor_refusal(config, &guarded, executor_protected_targets) {
+        .and_then(|guarded| {
+            match executor_refusal(config, env, &guarded, executor_protected_targets) {
                 Some(refusal) => Err(refusal),
                 None => Ok(guarded),
-            },
-        );
+            }
+        });
     let (outcome, was_stopped) = match checked {
         Ok(guarded) => {
             // Check initial lease / stop signal before executing.
@@ -3426,7 +2916,23 @@ pub async fn handle_resource_command_job_with_env(
     };
 
     if !was_stopped {
-        client.submit_job_result(&job.job_id, &outcome).await?;
+        // A cloud command's output is its own lines, the first of which the server reads (the
+        // write path, the value a change replaced), never a program's labelled streams.
+        if config.resource_type.is_some_and(AiResourceType::is_cloud) {
+            client
+                .submit_job_result_with_output(&job.job_id, &outcome, outcome.stdout.clone())
+                .await?;
+        } else if config.resource_type == Some(AiResourceType::XcpNgPool) {
+            client
+                .submit_job_result_with_output(
+                    &job.job_id,
+                    &outcome,
+                    crate::xcp_ng_ai::format_xcp_ng_output(&outcome),
+                )
+                .await?;
+        } else {
+            client.submit_job_result(&job.job_id, &outcome).await?;
+        }
     }
     Ok(outcome)
 }
@@ -3436,9 +2942,16 @@ pub async fn handle_resource_command_job_with_env(
 /// one it cannot identify (Node's `HostExecutor.getProtectedProcessRefusal`).
 fn executor_refusal(
     config: &ResourceAiConfig,
+    env: &EnvSource,
     guarded: &GuardedCommand,
     executor_protected_targets: &[String],
 ) -> Option<String> {
+    if guarded.resource_type.is_cloud() {
+        return crate::cloud_ai::prepare_refusal(config, env, guarded);
+    }
+    if guarded.resource_type == AiResourceType::XcpNgPool {
+        return crate::xcp_ng_ai::prepare_refusal(config, env, guarded);
+    }
     if guarded.resource_type != AiResourceType::Host || guarded.tier == ResourceCommandTier::Read {
         return None;
     }
@@ -3486,6 +2999,23 @@ async fn run_resource_ai_loop(
             "ONEUPTIME_INGESTION_KEY".to_string(),
         )));
     }
+    if let Some(problem) = &config.identity_problem {
+        return Err(AgentError::Config(ConfigError::InvalidValue {
+            key: crate::xcp_ng_ai::XCP_NG_POOL_ID_ENV.to_string(),
+            reason: problem.clone(),
+        }));
+    }
+    let mut config = config;
+    if config.resource_type == Some(AiResourceType::XcpNgPool)
+        && config.resource_identifier.is_empty()
+    {
+        ctx.health.set_phase("resolving identity");
+        match crate::xcp_ng_ai::await_pool_id(&config, &ctx.env, &mut shutdown).await {
+            Some(pool) => config.adopt_resource_identifier(&pool),
+            // Shut down while it was still asking.
+            None => return Ok(()),
+        }
+    }
     let http = build_http_client_with_proxy(
         ctx.config.http_proxy.as_deref(),
         ctx.config.https_proxy.as_deref(),
@@ -3503,12 +3033,27 @@ async fn run_resource_ai_loop(
     // What this agent never changes: the configured targets and what its executor protects of
     // itself (its own units, engine and process tree). Every check of a change asks with this
     // list, and the posture reports it.
-    let protected_targets = crate::host_ai::executor_protected_targets(
-        config.resource_type,
-        &config.protected_targets,
-        &ctx.env,
-    );
-    let posture = config.build_posture(&protected_targets);
+    let protected_targets = merge_targets(&[
+        &crate::host_ai::executor_protected_targets(
+            config.resource_type,
+            &config.protected_targets,
+            &ctx.env,
+        ),
+        &crate::cloud_ai::protected_targets(&config, &ctx.env),
+    ]);
+    // What the executor sees of its resource: once before the agent registers, then every
+    // minute on a task of its own, so no heartbeat and no command waits for a slow resource.
+    let prober = crate::posture::PostureProber::new(config.resource_type, &ctx.env);
+    prober.refresh().await;
+    let mut posture_refresh = tokio::task::JoinSet::new();
+    {
+        let (prober, stop) = (prober.clone(), shutdown.clone());
+        posture_refresh.spawn(async move {
+            prober
+                .refresh_every(crate::posture::DEFAULT_PROBE_REFRESH, stop)
+                .await
+        });
+    }
 
     // Build Proxmox guest power-task poller up front so it runs even while registration retries.
     let pve_poller = if config.proxmox_guest_tasks_enabled {
@@ -3583,10 +3128,16 @@ async fn run_resource_ai_loop(
         }
         if registered_agent_id.is_none() {
             ctx.health.set_phase("registering");
+            let posture = config.build_posture_probed(
+                &protected_targets,
+                prober.latest().as_ref(),
+                chrono::Utc::now(),
+            );
             match client
-                .register_with_continuity(
+                .register_with_posture(
                     &config,
                     &protected_targets,
+                    posture,
                     previous_agent_key.as_deref(),
                     resource_id.as_deref(),
                 )
@@ -3651,6 +3202,11 @@ async fn run_resource_ai_loop(
                 return Ok(());
             }
             _ = heartbeat_tick.tick() => {
+                let posture = config.build_posture_probed(
+                    &protected_targets,
+                    prober.latest().as_ref(),
+                    chrono::Utc::now(),
+                );
                 if let Err(err) = client
                     .heartbeat_with_posture(&agent_id, Some(&config.agent_version), Some(&posture))
                     .await
@@ -3828,6 +3384,7 @@ mod tests {
     use axum::{Json, Router};
     use flate2::read::GzDecoder;
     use parking_lot::Mutex;
+    use std::fs;
     use std::future::IntoFuture;
     use std::io::Read;
     use tokio::net::TcpListener;
@@ -4182,7 +3739,7 @@ mod tests {
                 &["xo-cli".into(), "vm.stop".into(), "vm-1".into()],
             )
             .tier,
-            ResourceCommandTier::RiskyWrite
+            ResourceCommandTier::Denied
         );
     }
 
@@ -4787,42 +4344,44 @@ mod tests {
         );
         assert_eq!(ho(&["kill", "not-a-pid"]), ResourceCommandTier::Denied);
 
-        // Simple catalog missing subcommand / missing target / unknown subcommand
+        // The db catalog: one operation, its one session for a change, nothing else.
+        let db = |words: &[&str]| {
+            let argv: Vec<String> = std::iter::once("db")
+                .chain(words.iter().copied())
+                .map(str::to_string)
+                .collect();
+            evaluate_resource_argv(AiResourceType::DatabaseServer, &argv)
+        };
+        assert_eq!(db(&[]).tier, ResourceCommandTier::Denied);
+        assert_eq!(db(&["cancel-query"]).tier, ResourceCommandTier::Denied);
+        let cancel = db(&["cancel-query", "42"]);
+        assert_eq!(cancel.tier, ResourceCommandTier::SafeWrite);
+        assert_eq!(cancel.targets, vec!["session:42".to_string()]);
         assert_eq!(
-            evaluate_resource_argv(AiResourceType::DatabaseServer, &["db".into()]).tier,
-            ResourceCommandTier::Denied
+            db(&["terminate-session", "42"]).tier,
+            ResourceCommandTier::RiskyWrite
         );
+        assert_eq!(db(&["terminate-session"]).tier, ResourceCommandTier::Denied);
+        // The old rules' words are not the catalog's.
+        for words in [
+            &["cancel_query", "42"][..],
+            &["terminate_backend", "42"],
+            &["vacuum", "orders"],
+            &["analyze", "orders"],
+            &["explain", "select 1"],
+            &["drop_table"],
+            &["sql", "select 1"],
+            &["sessions", "--host", "evil"],
+        ] {
+            assert_eq!(db(words).tier, ResourceCommandTier::Denied, "{words:?}");
+        }
         assert_eq!(
-            evaluate_resource_argv(
-                AiResourceType::DatabaseServer,
-                &["db".into(), "cancel_query".into()]
-            )
-            .tier,
-            ResourceCommandTier::Denied
-        );
-        assert_eq!(
-            evaluate_resource_argv(
-                AiResourceType::DatabaseServer,
-                &["db".into(), "cancel_query".into(), "42".into()]
-            )
-            .tier,
-            ResourceCommandTier::SafeWrite
-        );
-        assert_eq!(
-            evaluate_resource_argv(
-                AiResourceType::DatabaseServer,
-                &["db".into(), "terminate_backend".into()]
-            )
-            .tier,
-            ResourceCommandTier::Denied
-        );
-        assert_eq!(
-            evaluate_resource_argv(
-                AiResourceType::DatabaseServer,
-                &["db".into(), "drop_table".into()]
-            )
-            .tier,
-            ResourceCommandTier::Denied
+            db(&["sessions", "--limit=20"]).args,
+            vec![
+                "sessions".to_string(),
+                "--limit".to_string(),
+                "20".to_string()
+            ]
         );
 
         // PrepareGuard edge errors & write scope
@@ -5639,8 +5198,8 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_cloud_agent_never_runs_a_cloud_cli_command() -> Result<(), Box<dyn std::error::Error>>
-    {
+    async fn a_cloud_agent_runs_only_its_catalog_and_never_a_change_while_read_only(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
         let (canary, mark) = canary_program(dir.path(), "aws")?;
         let (base, _results) = result_recording_server().await?;
@@ -5649,10 +5208,27 @@ mod tests {
             "ingestion-key",
             build_http_client(None, Duration::from_secs(5), true)?,
         );
-        for (resource_type, identifier) in [
-            ("AwsAccount", "123456789012"),
-            ("AzureSubscription", "00000000-0000-4000-8000-000000000001"),
-            ("GoogleCloudProject", "prod-project"),
+        let aws_change =
+            "cloud stop-instance arn:aws:ec2:us-east-1:123456789012:instance/i-0123456789abcdef0";
+        for (resource_type, identifier, read, change) in [
+            (
+                "AwsAccount",
+                "123456789012",
+                "cloud describe arn:aws:ecs:us-east-1:123456789012:service/prod/web",
+                aws_change,
+            ),
+            (
+                "AzureSubscription",
+                "00000000-0000-4000-8000-000000000001",
+                "cloud read-logs /subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/prod/providers/Microsoft.Web/sites/web",
+                "cloud reboot-instance /subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/prod/providers/Microsoft.Compute/virtualMachines/vm-1",
+            ),
+            (
+                "GoogleCloudProject",
+                "prod-project",
+                "cloud recent-events //run.googleapis.com/projects/prod-project/locations/us-central1/services/web",
+                "cloud scale-in //run.googleapis.com/projects/prod-project/locations/us-central1/services/web --count 1",
+            ),
         ] {
             let Some(parsed) = AiResourceType::parse(resource_type) else {
                 return Err(format!("{resource_type} is not a resource type").into());
@@ -5668,21 +5244,74 @@ mod tests {
                 "Cloud AI agent",
                 &canary,
                 &[
-                    // What the cloud CLI would read as a change, sent as a read.
+                    // What a cloud CLI would read as deleting or exporting a log group: no
+                    // operation of the catalog, so the policy denies it.
                     (
                         "cloud logs delete-log-group --log-group-name prod",
-                        "has no command policy",
+                        "cloud read-logs takes --filter, --minutes and --limit, not --log-group-name",
                     ),
                     (
                         "cloud logs create-export-task --log-group-name prod --destination other-bucket",
-                        "has no command policy",
+                        "not --log-group-name",
                     ),
-                    ("cloud describe instances", "has no command policy"),
-                    ("cloud whoami", "has no command policy"),
+                    (
+                        "cloud delete-instance i-0123456789abcdef0",
+                        "deleting, terminating or purging anything is never available",
+                    ),
+                    (
+                        "cloud get-secret-value prod/db",
+                        "secrets and keys are never read or changed",
+                    ),
+                    ("cloud s3 cp s3://prod ./", "storage and database contents are never read or written"),
+                    ("cloud aws s3 ls", "cloud is not the aws CLI and never runs one"),
                     ("aws s3 ls", "is not a program the Cloud AI agent runs"),
+                    // A read of the catalog runs on OneUptime, never on the agent.
+                    (
+                        read,
+                        "runs on OneUptime through the account's read-only connection, not on the agent",
+                    ),
+                    // A change sent as a read is not approved for what it does.
+                    (change, "but this agent's policy reads it as"),
                 ],
             )
             .await?;
+            // A change is never run for an investigation, nor for a fix while the agent is
+            // read-only (ONEUPTIME_AI_ALLOW_WRITES unset).
+            let policy = evaluate_resource_argv(parsed, &tokenize_resource_command(change)?);
+            assert!(policy.tier.is_write(), "{change}: {policy:?}");
+            for (origin, why) in [
+                ("AiInvestigation", "an investigation may only run read-only commands"),
+                (
+                    "AiRemediation",
+                    "this agent is read-only (ONEUPTIME_AI_ALLOW_WRITES is not set)",
+                ),
+            ] {
+                let job = resource_job(
+                    "change-1",
+                    origin,
+                    resource_type,
+                    identifier,
+                    change,
+                    policy.tier.as_str(),
+                )?;
+                let outcome = handle_resource_command_job_with_env(
+                    &cfg,
+                    &EnvSource::new(),
+                    &client,
+                    &job,
+                    None,
+                    &[],
+                    Some(&canary),
+                    Duration::from_secs(10),
+                )
+                .await?;
+                let error = outcome.error.unwrap_or_default();
+                assert!(!outcome.success, "{change} ran");
+                assert!(
+                    error.starts_with("Refused by the Cloud AI agent: ") && error.contains(why),
+                    "{origin} {change}: {error}"
+                );
+            }
         }
         assert!(
             !mark.exists(),
@@ -6626,7 +6255,7 @@ mod tests {
             "ONEUPTIME_AI_PROTECTED_TARGETS: \"xo-appliance\" names nothing the XCP-ng AI agent changes"
         )));
         assert_eq!(
-            describe_xcp_ng_target_entry_problem("vm/abc"),
+            ou_resource_policy::xcp_ng::describe_xcp_ng_target_entry_problem("vm/abc"),
             Some("\"vm/abc\" is not a UUID: write the object's UUID as Xen Orchestra shows it (vm/e8a5b2c1-3d4e-4f5a-8b6c-7d8e9f0a1b2c), or a glob of one".to_string())
         );
         for fine in [
@@ -6637,57 +6266,118 @@ mod tests {
             "VM/e8a5b2c1-3d4e-4f5a-8b6c-7d8e9f0a1b2c",
             "schedule/e8a5*",
         ] {
-            assert_eq!(describe_xcp_ng_target_entry_problem(fine), None, "{fine}");
+            assert_eq!(
+                ou_resource_policy::xcp_ng::describe_xcp_ng_target_entry_problem(fine),
+                None,
+                "{fine}"
+            );
         }
 
-        // A protected entry written as Node's agent reads it protects the VM this agent's rules
-        // name by its UUID.
+        // A change targets `vm/<uuid>`: a protected entry naming it so, or by its UUID alone (any
+        // case, or a glob of one), protects it; another VM's protects nothing here.
         let vm = "e8a5b2c1-3d4e-4f5a-8b6c-7d8e9f0a1b2c";
-        let mut protected = config(&[(
+        let mut guarded_config = config(&[(
             "ONEUPTIME_AI_XO_WRITE_TOKEN",
             "ZyXw9876543210ZyXw9876543210ZyXw9876543210",
         )]);
-        protected.protected_targets = vec![format!("vm/{vm}")];
-        let stop = evaluate_resource_argv(
-            AiResourceType::XcpNgPool,
-            &["xo-cli".to_string(), "vm.stop".to_string(), vm.to_string()],
+        let argv: Vec<String> = [
+            "xo-cli".to_string(),
+            "rest".to_string(),
+            "post".to_string(),
+            format!("vms/{vm}/actions/hard_shutdown"),
+        ]
+        .to_vec();
+        let stop = evaluate_resource_argv(AiResourceType::XcpNgPool, &argv);
+        assert_eq!(
+            stop.tier,
+            ResourceCommandTier::RiskyWrite,
+            "{}",
+            stop.reason
         );
-        let refusal = PrepareGuard::describe_write_refusal(
-            &protected,
-            &stop,
-            &protected.protected_targets.clone(),
-            AiResourceType::XcpNgPool,
-        );
-        assert!(
-            refusal.as_deref().is_some_and(|r| r.contains("protected")),
-            "{refusal:?}"
-        );
+        assert_eq!(stop.targets, vec![format!("vm/{vm}")]);
+        let refusal_with = |config: &ResourceAiConfig| {
+            PrepareGuard::describe_write_refusal(
+                config,
+                &stop,
+                &config.protected_targets.clone(),
+                AiResourceType::XcpNgPool,
+            )
+        };
+        for entry in [
+            format!("vm/{vm}"),
+            vm.to_string(),
+            vm.to_uppercase(),
+            "e8a5*".to_string(),
+        ] {
+            guarded_config.protected_targets = vec![entry.clone()];
+            let refusal = refusal_with(&guarded_config);
+            assert!(
+                refusal
+                    .as_deref()
+                    .is_some_and(|r| r.contains("which the XCP-ng AI agent protects")),
+                "{entry}: {refusal:?}"
+            );
+        }
+        guarded_config.protected_targets =
+            vec!["vm/ffffffff-3d4e-4f5a-8b6c-7d8e9f0a1b2c".to_string()];
+        assert_eq!(refusal_with(&guarded_config), None);
+        // Write targets name what may change the same way.
+        guarded_config.protected_targets = Vec::new();
+        guarded_config.write_targets = vec!["vm/0000*".to_string()];
+        assert!(refusal_with(&guarded_config).is_some());
+        guarded_config.write_targets = vec![vm.to_string()];
+        assert_eq!(refusal_with(&guarded_config), None);
     }
 
     #[tokio::test]
-    async fn an_xcp_ng_change_is_never_sent_with_the_read_token(
+    async fn the_xcp_ng_agent_judges_with_nodes_policy_and_no_program_stands_in_for_its_api(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-        let api = Router::new()
-            .fallback(
-                |State(seen): State<Arc<Mutex<Vec<String>>>>, uri: axum::http::Uri| async move {
-                    seen.lock().push(uri.to_string());
-                    Json(json!({}))
-                },
-            )
-            .with_state(Arc::clone(&seen));
-        let base = serve(api).await?;
-        let env = EnvSource::from_pairs([
-            ("ONEUPTIME_AI_XO_URL", base.as_str()),
-            (
-                "ONEUPTIME_AI_XO_READ_TOKEN",
-                "AbCdEf0123456789AbCdEf0123456789AbCdEf0123",
-            ),
-        ]);
         let vm = "e8a5b2c1-3d4e-4f5a-8b6c-7d8e9f0a1b2c";
-        let argv = vec!["xo-cli".to_string(), "vm.start".to_string(), vm.to_string()];
+        let words =
+            |command: &str| -> Vec<String> { command.split(' ').map(str::to_string).collect() };
+        // JSON-RPC and xo-cli's own commands are never run; reads and actions are what Node's
+        // policy reads them as.
+        for (command, tier) in [
+            (
+                format!("xo-cli vm.start id={vm}"),
+                ResourceCommandTier::Denied,
+            ),
+            (
+                "xo-cli register https://xo admin".to_string(),
+                ResourceCommandTier::Denied,
+            ),
+            (
+                "xo-cli rest get users".to_string(),
+                ResourceCommandTier::Denied,
+            ),
+            (
+                "xo-cli rest get /rest/v0/pools".to_string(),
+                ResourceCommandTier::Read,
+            ),
+            (
+                format!("xo-cli rest post vms/{vm}/actions/start"),
+                ResourceCommandTier::SafeWrite,
+            ),
+            (
+                format!("xo-cli rest del vms/{vm}"),
+                ResourceCommandTier::Denied,
+            ),
+        ] {
+            let policy = evaluate_resource_argv(AiResourceType::XcpNgPool, &words(&command));
+            assert_eq!(policy.tier, tier, "{command}: {}", policy.reason);
+        }
+
+        // A command that reached the executor runs as one call of Xen Orchestra's API, never as
+        // the program a test would put in its place: unconfigured, it is refused, sending
+        // nothing.
+        let env = EnvSource::from_pairs([(
+            "ONEUPTIME_AI_XO_READ_TOKEN",
+            "AbCdEf0123456789AbCdEf0123456789AbCdEf0123",
+        )]);
+        let config = ResourceAiConfig::from_env(&env, Some(AiResourceType::XcpNgPool));
+        let argv = words("xo-cli rest get pools");
         let policy = evaluate_resource_argv(AiResourceType::XcpNgPool, &argv);
-        let start = GuardedCommand {
+        let command = GuardedCommand {
             resource_type: AiResourceType::XcpNgPool,
             program: "xo-cli".to_string(),
             args: argv[1..].to_vec(),
@@ -6697,20 +6387,21 @@ mod tests {
             policy,
             timeout_in_ms: 5_000,
         };
-        assert_ne!(start.tier, ResourceCommandTier::Read);
-        let outcome = execute_xcpng_api_command(&env, &start).await;
-        assert!(!outcome.success);
+        assert!(executor_refusal(&config, &env, &command, &[])
+            .is_some_and(|refusal| refusal
+                .starts_with("Refused by the XCP-ng AI agent: XO_ADDRESS is not set.")),);
+        let outcome =
+            execute_resource_guarded_command(&config, &env, &command, Some("/bin/echo")).await;
+        assert!(!outcome.success, "{outcome:?}");
+        assert_eq!(outcome.exit_code, -1);
+        assert!(outcome.stdout.is_empty(), "{outcome:?}");
         assert!(
             outcome
                 .error
                 .as_deref()
-                .is_some_and(|error| error.contains("ONEUPTIME_AI_XO_WRITE_TOKEN is not set")),
+                .is_some_and(|error| error
+                    .starts_with("Refused by the XCP-ng AI agent: XO_ADDRESS is not set.")),
             "{outcome:?}"
-        );
-        assert!(
-            seen.lock().is_empty(),
-            "requests were sent: {:?}",
-            seen.lock()
         );
         Ok(())
     }
@@ -7220,6 +6911,7 @@ mod tests {
     struct LoopFake {
         register_bodies: Vec<Value>,
         heartbeat_agent_ids: Vec<Value>,
+        heartbeat_postures: Vec<Value>,
         claims: usize,
         disconnects: usize,
         other_requests: Vec<String>,
@@ -7254,7 +6946,9 @@ mod tests {
                 "/resource-ai-agent-ingest/heartbeat",
                 post(
                     move |State(st): State<SharedLoopFake>, Json(body): Json<Value>| async move {
-                        st.lock().heartbeat_agent_ids.push(body["agentId"].clone());
+                        let mut seen = st.lock();
+                        seen.heartbeat_agent_ids.push(body["agentId"].clone());
+                        seen.heartbeat_postures.push(body["posture"].clone());
                         heartbeat_status
                     },
                 ),
@@ -7327,6 +7021,103 @@ mod tests {
             }
         })
         .await
+    }
+
+    /// A Database AI agent of `env`'s database against the fake ingest API at `base`.
+    fn database_loop_config(base: &str, env: &EnvSource) -> ResourceAiConfig {
+        let mut cfg = ResourceAiConfig::from_env(env, Some(AiResourceType::DatabaseServer));
+        cfg.oneuptime_url = base.to_string();
+        cfg.ingestion_key = "k".to_string();
+        cfg.agent_id = "db-agent".to_string();
+        cfg.poll_interval = Duration::from_millis(20);
+        cfg.heartbeat_interval = Duration::from_millis(20);
+        cfg.claim_wait_seconds = 1;
+        cfg
+    }
+
+    #[tokio::test]
+    async fn a_database_agents_posture_says_what_its_executor_saw_of_the_database(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some(valkey) = ou_testkit::service_url(ou_testkit::VALKEY_URL_VAR)? else {
+            return Ok(());
+        };
+        let valkey = url::Url::parse(&valkey)?;
+        let endpoint = format!(
+            "{}:{}",
+            valkey.host_str().unwrap_or("127.0.0.1"),
+            valkey.port().unwrap_or(6379)
+        );
+        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let closed_port = closed.local_addr()?.port();
+        drop(closed);
+        for (endpoint, reachable) in [
+            (endpoint, true),
+            (format!("127.0.0.1:{closed_port}"), false),
+        ] {
+            let (base, state) = start_loop_fake(false).await?;
+            let env = EnvSource::from_pairs([
+                ("DATABASE_SYSTEM", "valkey"),
+                ("DATABASE_ENDPOINT", endpoint.as_str()),
+                ("DATABASE_SERVER_ADDRESS", "cache.internal"),
+                ("DATABASE_SERVER_PORT", "6379"),
+            ]);
+            let cfg = database_loop_config(&base, &env);
+            assert_eq!(cfg.resource_identifier, "valkey|cache.internal:6379");
+            let (tx, rx) = watch::channel(false);
+            let run = tokio::spawn(run_resource_ai_loop("resource-ai", cfg, loop_ctx(env)?, rx));
+            wait_until(|| state.lock().heartbeat_postures.len() >= 2).await?;
+            tx.send(true)?;
+            joined(run).await??;
+            let seen = state.lock();
+            let registered = &seen.register_bodies[0]["posture"];
+            for posture in [registered, &seen.heartbeat_postures[1]] {
+                assert_eq!(posture["reachable"], json!(reachable), "{posture}");
+                // What the configuration says of the database wins; the executor adds its own.
+                assert_eq!(posture["details"]["serverAddress"], "cache.internal");
+                assert_eq!(posture["details"]["serverPort"], 6379);
+                assert_eq!(posture["details"]["databaseSystem"], "valkey");
+                assert_eq!(posture["details"]["databaseEngine"], "redis");
+                assert_eq!(posture["details"]["tls"], "off");
+                assert_eq!(posture["details"]["agentLogin"], false);
+                assert!(posture["reportedAt"]
+                    .as_str()
+                    .is_some_and(|at| at.ends_with('Z') && at.len() == 24));
+                if reachable {
+                    assert!(posture["toolVersion"]
+                        .as_str()
+                        .is_some_and(|version| version.starts_with("Valkey ")));
+                    assert!(posture.get("reachError").is_none(), "{posture}");
+                    assert!(posture["details"]["serverVersion"].is_string());
+                } else {
+                    assert!(posture.get("toolVersion").is_none(), "{posture}");
+                    // Said in full by the executor, kept to the posture's bound.
+                    let said = format!("Could not connect to the Valkey server at 127.0.0.1:{closed_port}: nothing accepts connections at 127.0.0.1:{closed_port} (DATABASE_ENDPOINT). Check the address, that the server is up, and that it listens on an address the agent's container can reach. Inside the agent's container 127.0.0.1 is the container itself: use host.docker.internal:{closed_port}, or run the agent with network_mode: host like the collector.");
+                    assert_eq!(
+                        posture["reachError"],
+                        json!(ou_database_agent::js::utf16_prefix(
+                            &said,
+                            MAX_POSTURE_STRING_LENGTH
+                        ))
+                    );
+                }
+            }
+        }
+        // An agent whose executor has no look of its own reports what its configuration says.
+        let (base, state) = start_loop_fake(false).await?;
+        let (tx, rx) = watch::channel(false);
+        let run = tokio::spawn(run_resource_ai_loop(
+            "resource-ai",
+            loop_config(&base),
+            loop_ctx(EnvSource::new())?,
+            rx,
+        ));
+        wait_until(|| !state.lock().heartbeat_postures.is_empty()).await?;
+        tx.send(true)?;
+        joined(run).await??;
+        let host = &state.lock().register_bodies[0]["posture"];
+        assert!(host.get("reachable").is_none(), "{host}");
+        assert!(host["reportedAt"].is_string());
+        Ok(())
     }
 
     #[tokio::test]
@@ -7420,6 +7211,32 @@ mod tests {
         let cluster = &seen.otlp_metrics[0]["resourceMetrics"][0]["resource"]["attributes"][0];
         assert_eq!(cluster["key"], "proxmox.cluster.name");
         assert_eq!(cluster["value"]["stringValue"], "host-1");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_agent_removes_the_job_directories_an_earlier_run_left_behind(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let orphan = spawn_sandbox::create_job_dir_in(&spawn_sandbox::job_dir_parent())?;
+        let orphan_path = orphan.path().to_path_buf();
+        // A command of an earlier run of the agent, which stopped before the command ended.
+        std::mem::forget(orphan);
+        let (base, state) = start_loop_fake(false).await?;
+        let (tx, rx) = watch::channel(false);
+        let run = tokio::spawn(run_resource_ai_loop(
+            "resource-ai",
+            loop_config(&base),
+            loop_ctx(EnvSource::new())?,
+            rx,
+        ));
+        wait_until(|| !state.lock().register_bodies.is_empty()).await?;
+        tx.send(true)?;
+        joined(run).await??;
+        assert!(
+            !orphan_path.exists(),
+            "{} was left behind",
+            orphan_path.display()
+        );
         Ok(())
     }
 
@@ -7651,7 +7468,8 @@ mod tests {
         assert!(pve_res.success, "{pve_res:?}");
         assert!(pve_res.stdout.contains("pve1"));
 
-        // 5. Native Xen Orchestra REST API executor works without `xo-cli` binary!
+        // 5. Xen Orchestra: what Node's agent never read (it reads XO_ADDRESS and its tokens) is
+        // no address, so the command is refused and no request made.
         let xo_env = EnvSource::from_pairs([
             ("ONEUPTIME_AI_XO_URL", base.as_str()),
             ("ONEUPTIME_AI_XO_TOKEN", "xo-tok"),
@@ -7683,9 +7501,17 @@ mod tests {
             ),
             timeout_in_ms: 5_000,
         };
-        let xo_res = execute_xcpng_api_command(&xo_env, &xo_cmd).await;
-        assert!(xo_res.success, "{xo_res:?}");
-        assert!(xo_res.stdout.contains("pool-1"));
+        let xo_config = ResourceAiConfig::from_env(&xo_env, Some(AiResourceType::XcpNgPool));
+        let xo_res = crate::xcp_ng_ai::execute(&xo_config, &xo_env, &xo_cmd).await;
+        assert!(!xo_res.success, "{xo_res:?}");
+        assert!(xo_res.stdout.is_empty());
+        assert!(
+            xo_res
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("XO_ADDRESS is not set.")),
+            "{xo_res:?}"
+        );
         Ok(())
     }
 }

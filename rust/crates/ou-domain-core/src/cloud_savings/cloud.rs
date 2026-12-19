@@ -279,7 +279,8 @@ impl Endpoints {
 
     /// Every cloud answered at `base` (a test's fake cloud): AWS's services under
     /// `{base}/aws/{service}/{region}/`, Entra under `{base}/azure-login`, Resource Manager
-    /// under `{base}/azure`, Google's token under `{base}/gcp-token`, Compute Engine
+    /// under `{base}/azure`, Azure Monitor's regional data plane under
+    /// `{base}/azure-metrics/{region}`, Google's token under `{base}/gcp-token`, Compute Engine
     /// under `{base}/gcp`, BigQuery under `{base}/gcp-bigquery` and Resource Manager under
     /// `{base}/gcp-resource-manager`.
     pub fn local(base: impl Into<String>) -> Self {
@@ -303,6 +304,21 @@ impl Endpoints {
         }
     }
 
+    /// IAM's one global endpoint of the partition `region` is in (Node's `getIamEndpoint`):
+    /// IAM answers at no Region's own host.
+    pub fn aws_iam(&self, region: &str) -> String {
+        match &self.local_base {
+            Some(base) => format!("{base}/aws/iam/{region}/"),
+            None if region.starts_with("us-gov-") => {
+                "https://iam.us-gov.amazonaws.com/".to_string()
+            }
+            None if region.starts_with("cn-") => {
+                "https://iam.cn-north-1.amazonaws.com.cn/".to_string()
+            }
+            None => "https://iam.amazonaws.com/".to_string(),
+        }
+    }
+
     /// Where Microsoft Entra ID hands out a token, for the cloud the connection names.
     pub fn azure_login(&self, us_government: bool) -> String {
         match &self.local_base {
@@ -318,6 +334,15 @@ impl Endpoints {
             Some(base) => format!("{base}/azure"),
             None if us_government => "https://management.usgovcloudapi.net".to_string(),
             None => "https://management.azure.com".to_string(),
+        }
+    }
+
+    /// Azure Monitor's regional metrics data plane, where `metrics:getBatch` is asked: a host of
+    /// the Region's own (`<region>.metrics.monitor.azure.com`), in the public cloud alone.
+    pub fn azure_metrics_batch(&self, region: &str) -> String {
+        match &self.local_base {
+            Some(base) => format!("{base}/azure-metrics/{region}"),
+            None => format!("https://{region}.metrics.monitor.azure.com"),
         }
     }
 
@@ -351,6 +376,22 @@ impl Endpoints {
         match &self.local_base {
             Some(base) => format!("{base}/gcp-bigquery"),
             None => "https://bigquery.googleapis.com/bigquery/v2".to_string(),
+        }
+    }
+
+    /// Cloud Monitoring's API: a project's time series.
+    pub fn gcp_monitoring(&self) -> String {
+        match &self.local_base {
+            Some(base) => format!("{base}/gcp-monitoring"),
+            None => "https://monitoring.googleapis.com/v3".to_string(),
+        }
+    }
+
+    /// Cloud Asset Inventory's API (v1), where a project's resources are listed.
+    pub fn gcp_asset(&self) -> String {
+        match &self.local_base {
+            Some(base) => format!("{base}/gcp-asset"),
+            None => "https://cloudasset.googleapis.com/v1".to_string(),
         }
     }
 

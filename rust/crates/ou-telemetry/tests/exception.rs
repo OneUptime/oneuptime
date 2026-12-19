@@ -3,15 +3,19 @@ use std::collections::{BTreeMap, HashSet};
 use chrono::Utc;
 use ou_telemetry::exception::{
     collapse_long_digit_runs, compute_occurrence_fingerprints, derive_project_fingerprint_key,
-    extract_exception_from_log, extract_exceptions_from_span, fold_separated_numbers_v3,
+    extract_exception_from_log, extract_exceptions_from_span,
+    extract_exceptions_with_fingerprints_from_span, fold_separated_numbers_v3,
     fold_separated_numbers_v4, grouping_key_v2, grouping_key_v3, grouping_key_v4, grouping_text,
-    grouping_text_v1, is_changed_only_where_folded, keyed_fingerprint_of_text,
-    keyed_fingerprint_v1, normalize_exception_text, normalize_frame_function,
-    normalize_frame_module, parse_stack_trace, resolve_group_fingerprint, sha256_hex,
+    grouping_text_v1, is_changed_only_where_folded, is_non_actionable_error_class,
+    is_reported_exception_event, keyed_fingerprint_of_text, keyed_fingerprint_v1,
+    normalize_exception_text, normalize_frame_function, normalize_frame_module, parse_stack_trace,
+    read_deployment_environment, read_resource_release, resolve_group_fingerprint, sha256_hex,
     ExceptionContent, ExceptionGroupingBasis,
 };
-use ou_telemetry::otlp_codec::{LogItemV3, ScalarEntityKeys, SpanItemV3};
-use serde_json::json;
+use ou_telemetry::otlp_codec::{
+    decode_traces_json, span_to_row, LogItemV3, RowMaterializeContext, ScalarEntityKeys, SpanItemV3,
+};
+use serde_json::{json, Value};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -282,10 +286,16 @@ fn extract_exceptions_from_spans_and_logs_pre_scrub_vs_post_scrub() -> TestResul
         status_message: Some("err".to_string()),
         has_exception: true,
         attributes: BTreeMap::from([
-            ("service.version".to_string(), "1.2.3".to_string()),
+            ("resource.service.version".to_string(), "1.2.3".to_string()),
+            (
+                "resource.deployment.environment.name".to_string(),
+                " prod ".to_string(),
+            ),
+            // The span's own are neither its release nor its environment.
+            ("service.version".to_string(), "9.9.9".to_string()),
             (
                 "deployment.environment.name".to_string(),
-                "prod".to_string(),
+                "span-env".to_string(),
             ),
         ]),
         attribute_keys: Vec::new(),
@@ -389,11 +399,15 @@ fn extract_exceptions_from_spans_and_logs_pre_scrub_vs_post_scrub() -> TestResul
     let (log_exc, log_fps) =
         extract_exception_from_log(&arrived_log, &stored_log, "secret", now, 15)
             .ok_or("expected log exception")?;
-    // Stored message is POST-SCRUB; stack-based v2/v3/v4 deduplicate to 4 unique hashes ([v1, kv1, v2..v4, kv2..kv4])
+    // Stored message is POST-SCRUB. What it arrived as dedupes to 4 hashes (stack-based v2/v3/v4
+    // are one: [v1, kv1, v2, kv2]); the stored text's v1 comes first, then its v2 - the arrived
+    // one's, in its own place - as Node's `findsGroupsOfStoredText` tries them.
     assert_eq!(log_exc.message.as_deref(), Some("[REDACTED] failed"));
     assert_eq!(log_exc.exception_type.as_deref(), Some("ValueError"));
     assert_eq!(log_exc.fingerprint.len(), 64);
-    assert_eq!(log_fps.candidates.len(), 4);
+    assert_eq!(log_fps.candidates.len(), 5);
+    assert_eq!(log_fps.candidates[1], log_fps.hashes.v2);
+    assert_eq!(log_fps.candidates[2], log_fps.hashes.v1);
 
     // Non-exception info log returns None
     arrived_log.severity_number = 9;
@@ -753,4 +767,216 @@ fn grouping_v1_text_and_fingerprints_are_the_ones_node_makes() {
     assert_eq!(fps.hashes.v1, v1);
     assert_eq!(fps.hashes.kv1, kv1);
     assert_eq!(fps.fingerprint_v1, v1);
+}
+
+/// The span a test sends with `events`, as ingest first makes its row.
+fn span_row_with_events(events: Value) -> Result<SpanItemV3, Box<dyn std::error::Error>> {
+    let request = decode_traces_json(
+        json!({"resourceSpans": [{
+            "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "checkout"}}]},
+            "scopeSpans": [{"scope": {}, "spans": [{
+                "traceId": "0af7651916cd43dd8448eb211c80319c",
+                "spanId": "b7ad6b7169203331",
+                "name": "POST /pay",
+                "kind": 2,
+                "startTimeUnixNano": "1767225600000000000",
+                "endTimeUnixNano": "1767225600100000000",
+                "events": events,
+            }]}],
+        }]})
+        .to_string()
+        .as_bytes(),
+    )?;
+    let resource_spans = request.resource_spans.first().ok_or("no resource")?;
+    let scope_spans = resource_spans.scope_spans.first().ok_or("no scope")?;
+    let span = scope_spans.spans.first().ok_or("no span")?;
+    let ctx = RowMaterializeContext {
+        project_id: "proj-1".to_string(),
+        primary_entity_id: "svc-1".to_string(),
+        primary_entity_type: "Service".to_string(),
+        entity_keys: Vec::new(),
+        scalar_entity_keys: ScalarEntityKeys::default(),
+        resource_stamps: BTreeMap::new(),
+        retention_days: 15,
+        now: Utc::now(),
+    };
+    Ok(span_to_row(
+        span,
+        resource_spans.resource.as_ref(),
+        scope_spans.scope.as_ref(),
+        &ctx,
+    ))
+}
+
+fn declared(message: &str, class: Value) -> Value {
+    json!({
+        "name": "exception",
+        "timeUnixNano": "1767225600050000000",
+        "attributes": [
+            {"key": "exception.type", "value": {"stringValue": "Error"}},
+            {"key": "exception.message", "value": {"stringValue": message}},
+            {"key": "error.class", "value": class},
+        ],
+    })
+}
+
+/// #15489: only the two classes Node's `isNonActionableErrorClass` names declare an exception no
+/// defect, spelled as they are; any other value, or none, stays an Issue.
+#[test]
+fn only_a_user_error_or_an_expected_denial_is_no_defect() {
+    assert!(is_non_actionable_error_class(Some("user-error")));
+    assert!(is_non_actionable_error_class(Some("expected-denial")));
+    for other in [
+        "code-fault",
+        "infrastructure",
+        "unknown",
+        "USER-ERROR",
+        " user-error",
+        "",
+    ] {
+        assert!(!is_non_actionable_error_class(Some(other)), "{other}");
+    }
+    assert!(!is_non_actionable_error_class(None));
+
+    let event = |name: &str, attributes: Value| json!({"name": name, "attributes": attributes});
+    assert!(is_reported_exception_event(&event("exception", json!({}))));
+    assert!(is_reported_exception_event(&json!({"name": "exception"})));
+    assert!(is_reported_exception_event(&event(
+        "exception",
+        json!({"error.class": 1})
+    )));
+    assert!(!is_reported_exception_event(&event(
+        "exception",
+        json!({"error.class": "expected-denial"})
+    )));
+    // A fault event is never an exception, whatever it declares.
+    assert!(!is_reported_exception_event(&event("fault", json!({}))));
+}
+
+/// #15489: a span whose only exception its emitter declared no defect has none, as Node's
+/// `getSpanEvents` set `hasException`; its event is stored as it came.
+#[test]
+fn a_span_whose_only_exception_is_no_defect_has_none() -> TestResult {
+    let denied = span_row_with_events(json!([declared(
+        "Password is wrong",
+        json!({"stringValue": "expected-denial"})
+    )]))?;
+    assert!(!denied.has_exception);
+    assert_eq!(denied.events.len(), 1);
+    assert!(extract_exceptions_from_span(&denied, None, "secret", Utc::now(), 15).is_empty());
+
+    let failed = span_row_with_events(json!([
+        declared(
+            "Password is wrong",
+            json!({"stringValue": "expected-denial"})
+        ),
+        declared(
+            "Upstream timed out",
+            json!({"stringValue": "infrastructure"})
+        ),
+    ]))?;
+    assert!(failed.has_exception);
+    Ok(())
+}
+
+/// #15489: what an exception's emitter declared is read as the event arrived, before any rule
+/// (Node's `getSpanEvents` reads it before `collectSpanExceptions` scrubs): a rule that hides
+/// `error.class` leaves a declared one no Issue, and one that writes it cannot silence one. What
+/// is stored is what the rules left.
+#[test]
+fn an_event_s_declared_class_is_read_as_it_arrived() -> TestResult {
+    let mut span = span_row_with_events(json!([
+        declared("Coupon has expired", json!({"stringValue": "user-error"})),
+        declared(
+            "Upstream timed out",
+            json!({"stringValue": "infrastructure"})
+        ),
+    ]))?;
+    let arrived = span.events.clone();
+    for (event, scrubbed) in span.events.iter_mut().zip(["[REDACTED]", "user-error"]) {
+        event["attributes"]["error.class"] = json!(scrubbed);
+    }
+
+    let rows = extract_exceptions_with_fingerprints_from_span(
+        &span,
+        Some(&arrived),
+        "secret",
+        Utc::now(),
+        15,
+    );
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].0.message.as_deref(), Some("Upstream timed out"));
+    assert_eq!(
+        rows[0].0.attributes.get("error.class").map(String::as_str),
+        Some("user-error")
+    );
+
+    // With nothing scrubbed, the stored event is the arrived one.
+    let rows = extract_exceptions_from_span(&span, None, "secret", Utc::now(), 15);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].message.as_deref(), Some("Coupon has expired"));
+    Ok(())
+}
+
+fn stored(entries: &[(&str, &str)]) -> BTreeMap<String, String> {
+    entries
+        .iter()
+        .map(|(key, value)| (key.to_string(), value.to_string()))
+        .collect()
+}
+
+/// #15594: a resource's environment is the first of its two keys that holds a non-blank value,
+/// trimmed (Node's `readDeploymentEnvironment`), and its release its `service.version`: never one
+/// the span or the record sets on itself.
+#[test]
+fn an_exception_s_environment_and_release_are_its_resource_s() {
+    let environment =
+        |entries: &[(&str, &str)]| read_deployment_environment(&stored(entries), "resource.");
+    assert_eq!(
+        environment(&[("resource.deployment.environment.name", " production ")]).as_deref(),
+        Some("production")
+    );
+    // A blank new key falls through to the old one; a set one wins over it.
+    assert_eq!(
+        environment(&[
+            ("resource.deployment.environment.name", " \t"),
+            ("resource.deployment.environment", "staging\n"),
+        ])
+        .as_deref(),
+        Some("staging")
+    );
+    assert_eq!(
+        environment(&[
+            ("resource.deployment.environment.name", "prod"),
+            ("resource.deployment.environment", "staging"),
+        ])
+        .as_deref(),
+        Some("prod")
+    );
+    assert_eq!(
+        environment(&[("deployment.environment.name", "span-env")]),
+        None
+    );
+    assert_eq!(
+        environment(&[("resource.deployment.environment", "  ")]),
+        None
+    );
+    // Keys read with no prefix, as a resource's own attributes are named.
+    assert_eq!(
+        read_deployment_environment(&stored(&[("deployment.environment", "qa")]), "").as_deref(),
+        Some("qa")
+    );
+
+    assert_eq!(
+        read_resource_release(&stored(&[("resource.service.version", "1.4.2")])).as_deref(),
+        Some("1.4.2")
+    );
+    assert_eq!(
+        read_resource_release(&stored(&[("service.version", "9.9.9")])),
+        None
+    );
+    assert_eq!(
+        read_resource_release(&stored(&[("resource.service.version", "")])),
+        None
+    );
 }

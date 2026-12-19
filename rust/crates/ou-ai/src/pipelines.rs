@@ -595,6 +595,8 @@ pub struct AiState {
     notifier: Arc<dyn AiNotificationSender>,
     /// Base dashboard URL for AI settings links in owner notifications.
     dashboard_url: Option<String>,
+    /// What the project's plan holds Ask AI's setup actions to before their card is shown.
+    plan_limits: crate::setup_actions::plan_limits::PlanLimits,
     /// Optional closed-loop MCP event publisher (`McpEventBroadcaster` bridge).
     closed_loop_publisher: Option<Arc<dyn ClosedLoopEventPublisher>>,
     /// Optional PostgreSQL-backed AI first-responder hold releaser (`POST /ai-first-responder/page-now`, #14416).
@@ -778,6 +780,7 @@ impl AiState {
             log_store: None,
             notifier: Arc::new(NoopAiNotificationSender),
             dashboard_url: None,
+            plan_limits: crate::setup_actions::plan_limits::PlanLimits::default(),
             closed_loop_publisher: None,
             first_responder_hold_releaser: None,
             clickhouse_client: None,
@@ -833,8 +836,6 @@ impl AiState {
         self.wrong_keys_shared
     }
 
-    /// Holds a trial without a card back from testing a provider the project added, as
-    /// `gate` says (`ou_db_pg::trial_features`).
     /// Tells a coding agent what OneUptime remembers of the repository it works in, from the
     /// lessons kept in `store` (`memoryBrief`).
     #[must_use]
@@ -846,6 +847,8 @@ impl AiState {
         self
     }
 
+    /// Holds a trial without a card back from testing a provider the project added, as
+    /// `gate` says (`ou_db_pg::trial_features`).
     pub fn with_trial_gate(mut self, gate: Arc<dyn TrialFeatureGate>) -> Self {
         self.trial_gate = gate;
         self
@@ -989,6 +992,17 @@ impl AiState {
         self
     }
 
+    /// What the project's plan holds Ask AI's setup actions to before their card is shown:
+    /// pay as you go, and the Free plan's active monitors and status pages
+    /// (`readMonitorPlanRefusal`, `StatusPageService.getCreateRefusal`).
+    pub fn with_plan_limits(
+        mut self,
+        plan_limits: crate::setup_actions::plan_limits::PlanLimits,
+    ) -> Self {
+        self.plan_limits = plan_limits;
+        self
+    }
+
     /// Attaches a [`ClosedLoopEventPublisher`] so insight triage, deploy regression, and
     /// code-fix verdict/CI status updates publish closed-loop events for MCP SSE & webhooks.
     pub fn with_closed_loop_publisher(
@@ -1067,6 +1081,12 @@ impl AiState {
             pool: self.pipeline_store.pg_pool()?.clone(),
             billing_enabled: self.is_billing_enabled(),
             products: self.server_products.clone(),
+            // The Dashboard's address less its path: the server's own.
+            public_origin: self
+                .dashboard_url
+                .as_deref()
+                .map(|url| url.strip_suffix("/dashboard").unwrap_or(url).to_string()),
+            plan_limits: self.plan_limits.clone(),
         })
     }
 
@@ -2083,6 +2103,11 @@ pub fn build_pipelines_router(state: Arc<AiState>) -> Router {
             "/ai-chat/rename-conversation",
             post(ask_ai::routes::rename_conversation),
         )
+        // Ask AI's setup actions, one call each, outside the chat (the MCP server's setup tools)
+        .route(
+            crate::setup_actions::runner::SETUP_ACTION_RUN_ROUTE,
+            post(ask_ai::routes::run_setup_action),
+        )
         // SRE Investigations
         // The investigation card of an incident or alert and its buttons (#14462).
         .route(
@@ -2380,6 +2405,11 @@ pub fn build_app_pipelines_router(state: Arc<AiState>) -> Router {
         .route(
             "/ai-chat/rename-conversation",
             post(ask_ai::routes::rename_conversation),
+        )
+        // Ask AI's setup actions, one call each, outside the chat (the MCP server's setup tools)
+        .route(
+            crate::setup_actions::runner::SETUP_ACTION_RUN_ROUTE,
+            post(ask_ai::routes::run_setup_action),
         )
         // SRE Investigations
         // The investigation card of an incident or alert and its buttons (#14462).
@@ -3334,6 +3364,10 @@ async fn count_round_request(
     let ttl = std::time::Duration::from_secs(ROUND_RATE_LIMIT_WINDOW_SECONDS * 2);
     match counters.increment_with_expiry(&key, ttl).await {
         Ok(count) if count > bucket.per_user_limit() => {
+            ou_security::count_rate_limit_refusal(
+                bucket.name(),
+                ou_security::RateLimitGranularity::Fixed,
+            );
             if count == bucket.per_user_limit() + 1 {
                 tracing::warn!(
                     "AutoRemediationRoundRateLimit: refused {} requests from user {user} for the rest of this window",
@@ -3347,6 +3381,7 @@ async fn count_round_request(
         }
         Ok(_) => Ok(()),
         Err(error) => {
+            ou_security::count_rate_limit_unavailable();
             tracing::warn!(
                 %error,
                 "AutoRemediationRoundRateLimit: rate limit counter unavailable, allowing {} requests unthrottled",
@@ -3793,22 +3828,105 @@ async fn auto_remediation_round_try_again(
             .alert_id
             .as_deref()
             .and_then(|s| Uuid::parse_str(s).ok());
-        sqlx::query(
+        // The run of the same kind as the last one (`tryAgain`): a round that picks a runbook
+        // picks again, one that composes commands or changes composes again. The new run names
+        // the fix, so it works that fix, with the provider the last one used.
+        let last_run: Option<(Option<String>, Option<Uuid>)> = match existing
+            .ai_run_id
+            .as_deref()
+            .and_then(|id| Uuid::parse_str(id).ok())
+        {
+            Some(last) => sqlx::query_as(
+                r#"SELECT "runType", "llmProviderId" FROM "AIRun" WHERE "_id" = $1 AND "projectId" = $2"#,
+            )
+            .bind(last)
+            .bind(pid)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| AiError::Internal(format!("failed to read the fix's last run: {e}")))?,
+            None => None,
+        };
+        let run_type = match &last_run {
+            Some((run_type, _)) if run_type.as_deref() == Some("RemediationPlan") => {
+                "RemediationPlan"
+            }
+            None if !matches!(
+                existing.suggestion_type.as_str(),
+                "CommandPlan" | "McpToolCalls"
+            ) =>
+            {
+                "RemediationPlan"
+            }
+            _ => "RemediationExecution",
+        };
+        // The fix names its new run before the run exists, as it was read - one conditional
+        // write, so of two presses at once one starts it, and a fix that moved on meanwhile is
+        // left alone. What the last run left on it goes: nothing it recorded ran.
+        let last_run_id = existing
+            .ai_run_id
+            .as_deref()
+            .and_then(|id| Uuid::parse_str(id).ok());
+        let admitted = sqlx::query(
+            r#"UPDATE "AutoRemediationSuggestion"
+               SET "status" = 'Planning', "aiRunId" = $1, "commandPlan" = NULL,
+                   "mcpToolCallPlan" = NULL, "rationaleMarkdown" = NULL,
+                   "updatedAt" = $2, "version" = "version" + 1
+               WHERE "_id" = $3 AND "deletedAt" IS NULL AND "status" = $4
+                 AND "aiRunId" IS NOT DISTINCT FROM $5"#,
+        )
+        .bind(new_run_id)
+        .bind(now)
+        .bind(sid)
+        .bind(&existing.status)
+        .bind(last_run_id)
+        .execute(pool)
+        .await
+        .map_err(|e| AiError::Internal(format!("failed to start the fix again: {e}")))?;
+        if admitted.rows_affected() == 0 {
+            return Err(AiError::BadData(
+                "This fix was already tried again, or it moved on.".to_string(),
+            ));
+        }
+        let created = sqlx::query(
             r#"INSERT INTO "AIRun" (
                    "_id", "createdAt", "updatedAt", "version", "projectId",
                    "runType", "status", "attemptCount", "handedBackCount",
-                   "triggeredByIncidentId", "triggeredByAlertId"
+                   "codeFixRecommendation", "triggeredByIncidentId", "triggeredByAlertId",
+                   "triggeredByAutoRemediationSuggestionId", "llmProviderId"
                )
-               VALUES ($1, $2, $2, 1, $3, 'RemediationPlan', 'Queued', 0, 0, $4, $5)"#,
+               VALUES ($1, $2, $2, 1, $3, $6, 'Queued', 0, 0, 'NotRecommended', $4, $5, $7, $8)"#,
         )
         .bind(new_run_id)
         .bind(now)
         .bind(pid)
         .bind(inc_uuid)
         .bind(al_uuid)
+        .bind(run_type)
+        .bind(sid)
+        .bind(last_run.and_then(|(_, provider)| provider))
         .execute(pool)
-        .await
-        .map_err(|e| AiError::Internal(format!("failed to create retry AIRun: {e}")))?;
+        .await;
+        if let Err(e) = created {
+            // Named but never created: the fix is put back as it was.
+            let _ = sqlx::query(
+                r#"UPDATE "AutoRemediationSuggestion"
+                   SET "status" = $2, "aiRunId" = $3, "commandPlan" = $4, "mcpToolCallPlan" = $5,
+                       "rationaleMarkdown" = $6, "updatedAt" = now(), "version" = "version" + 1
+                   WHERE "_id" = $1 AND "status" = 'Planning' AND "aiRunId" = $7"#,
+            )
+            .bind(sid)
+            .bind(&existing.status)
+            .bind(last_run_id)
+            .bind(existing.command_plan.as_ref())
+            .bind(existing.mcp_tool_call_plan.as_ref())
+            .bind(existing.rationale_markdown.as_deref())
+            .bind(new_run_id)
+            .execute(pool)
+            .await;
+            return Err(AiError::Internal(format!(
+                "failed to create retry AIRun: {e}"
+            )));
+        }
 
         let _ = crate::remediation::enqueue_ou_job(
             pool,
@@ -3819,20 +3937,9 @@ async fn auto_remediation_round_try_again(
                 "runId": new_run_id.to_string(),
                 "aiRunId": new_run_id.to_string(),
                 "projectId": pid.to_string(),
-                "runType": "RemediationPlan",
+                "runType": run_type,
             }),
         )
-        .await;
-
-        let _ = sqlx::query(
-            r#"UPDATE "AutoRemediationSuggestion"
-               SET "status" = 'Planning', "aiRunId" = $1, "updatedAt" = $2, "version" = "version" + 1
-               WHERE "_id" = $3 AND "deletedAt" IS NULL"#,
-        )
-        .bind(new_run_id)
-        .bind(now)
-        .bind(sid)
-        .execute(pool)
         .await;
     }
 
@@ -4854,11 +4961,83 @@ async fn code_fix_get_code_repositories(
             .list_project_code_repositories(&project_id)
             .await?
     };
-    let serialized: Vec<Value> = repos
+    let mut serialized: Vec<Value> = repos
         .iter()
         .map(|r| serialize_repository_for_agent(r, agent.as_ref()))
         .collect();
+    // The fix of an exception is told what OneUptime remembers of its repository, for the files
+    // its stack trace names and its service (Node's `exceptionMemoryBrief`).
+    if let (Some(run), [repository], Some(Value::Object(fields))) =
+        (run.as_ref(), repos.as_slice(), serialized.first_mut())
+    {
+        let memory = exception_memory_brief(&state, run, repository).await;
+        if !memory.is_empty() {
+            fields.insert("memoryBrief".to_string(), json!(memory));
+        }
+    }
     Ok(Json(json!({ "repositories": serialized })))
+}
+
+/// What OneUptime remembers of `repository`, as the fix of run `run`'s exception is told it
+/// (Node's `exceptionMemoryBrief`): for the files the exception's stack trace names, and its
+/// service. Empty for a run of no exception, or one of another project.
+async fn exception_memory_brief(
+    state: &AiState,
+    run: &AiRunRecord,
+    repository: &CodeFixRepositoryRecord,
+) -> String {
+    let exception_id = run.triggered_by_telemetry_exception_id.clone().or_else(|| {
+        run.task_context
+            .as_ref()
+            .and_then(|context| {
+                context
+                    .get("exceptionId")
+                    .or_else(|| context.get("sourceId"))
+            })
+            .and_then(Value::as_str)
+            .map(ToString::to_string)
+    });
+    let Some(exception_id) = exception_id else {
+        return String::new();
+    };
+    let exception = match state
+        .pipeline_store
+        .get_telemetry_exception_details(&exception_id)
+        .await
+    {
+        Ok(Some(exception)) if exception.project_id.eq_ignore_ascii_case(&run.project_id) => {
+            exception
+        }
+        Ok(_) => return String::new(),
+        Err(error) => {
+            tracing::debug!(run_id = %run.id, "The exception of a fix could not be read for its memory: {error}");
+            return String::new();
+        }
+    };
+    let candidates = crate::code_task::stack_repository::candidate_paths(&exception.stack_trace);
+    let service_ids: Vec<String> = exception.primary_entity_id.iter().cloned().collect();
+    let repository_name = [
+        repository.repository_name.as_str(),
+        repository.name.as_str(),
+    ]
+    .into_iter()
+    .find(|name| !name.is_empty());
+    memory_brief_of(
+        state,
+        MemoryAsk {
+            project_id: &run.project_id,
+            run_id: &run.id,
+            repository_id: &repository.id,
+            repository_name,
+            candidates: &candidates,
+            service_ids: &service_ids,
+            service_name: exception
+                .service_name
+                .as_deref()
+                .filter(|name| !name.is_empty()),
+        },
+    )
+    .await
 }
 
 async fn code_fix_get_instrumentation_task_details(
@@ -5096,7 +5275,46 @@ async fn service_task_details(
         "projectId": run.project_id,
     });
     match resolved_repository_for_agent(state, agent, run, resolution).await? {
-        Some(repository) => answer["repositories"] = json!([repository]),
+        Some(repository) => {
+            // What OneUptime remembers of the repository and of the service.
+            let text_of = |key: &str| {
+                repository
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .filter(|text| !text.is_empty())
+                    .map(str::to_string)
+            };
+            let telemetry_service: Vec<String> = run
+                .task_context
+                .as_ref()
+                .and_then(|context| context.get("telemetryServiceId"))
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+                .map(str::to_string)
+                .into_iter()
+                .collect();
+            let (repository_id, repository_name) = (
+                text_of("id").unwrap_or_default(),
+                text_of("repositoryName").or_else(|| text_of("name")),
+            );
+            let memory_brief = memory_brief_of(
+                state,
+                MemoryAsk {
+                    project_id: &run.project_id,
+                    run_id: &run.id,
+                    repository_id: &repository_id,
+                    repository_name: repository_name.as_deref(),
+                    candidates: &[],
+                    service_ids: &telemetry_service,
+                    service_name,
+                },
+            )
+            .await;
+            if !memory_brief.is_empty() {
+                answer["memoryBrief"] = json!(memory_brief);
+            }
+            answer["repositories"] = json!([repository]);
+        }
         None => {
             answer["repositories"] = json!([]);
             answer["resolutionError"] =
@@ -5228,21 +5446,27 @@ async fn code_fix_get_github_task_details(
         }
     };
     // What OneUptime remembers of the repository, for the files of the pull request.
-    let memory_brief = match &state.lesson_store {
-        Some(lessons) => {
-            crate::code_fix::lessons::brief::build_for_code_fix_task(
-                lessons,
-                &run.project_id,
-                &repository.id,
-                &crate::code_fix::lessons::brief::candidate_file_paths(
-                    files.iter().map(|file| file.filename.as_str()),
-                ),
-                Utc::now(),
-            )
-            .await
-        }
-        None => String::new(),
-    };
+    let candidates: Vec<String> = files.iter().map(|file| file.filename.clone()).collect();
+    let repository_name = [
+        github.repository_name.as_str(),
+        repository.repository_name.as_str(),
+        repository.name.as_str(),
+    ]
+    .into_iter()
+    .find(|name| !name.is_empty());
+    let memory_brief = memory_brief_of(
+        &state,
+        MemoryAsk {
+            project_id: &run.project_id,
+            run_id: &run.id,
+            repository_id: &repository.id,
+            repository_name,
+            candidates: &candidates,
+            service_ids: &[],
+            service_name: None,
+        },
+    )
+    .await;
     let mut answer = json!({
         "taskType": run.code_fix_task_type,
         "commandType": github.command_type,
@@ -5303,6 +5527,57 @@ async fn code_fix_get_github_task_details(
     Ok(Json(answer))
 }
 
+/// What a coding agent's memory brief is asked for: the run, its repository, the files and the
+/// services of its task.
+struct MemoryAsk<'a> {
+    project_id: &'a str,
+    run_id: &'a str,
+    repository_id: &'a str,
+    repository_name: Option<&'a str>,
+    candidates: &'a [String],
+    service_ids: &'a [String],
+    service_name: Option<&'a str>,
+}
+
+/// What OneUptime remembers of a repository, as a coding agent working a run is told it
+/// (`CodeAgentMemoryContextBuilder.buildForCodeFixTask`): the repository's lessons, and - read
+/// for every reader of the project - its past fixes' outcomes and its services' team notes and
+/// recurring failures. Empty when nothing is remembered, or the lessons are kept nowhere.
+async fn memory_brief_of(state: &AiState, ask: MemoryAsk<'_>) -> String {
+    use crate::code_fix::lessons::brief::{
+        build_for_code_fix_task, MemoryBriefInput, MemoryDatabase, MemoryStores,
+    };
+    let (Some(lessons), Ok(project_id), Ok(repository_id)) = (
+        state.lesson_store.as_ref(),
+        Uuid::parse_str(ask.project_id),
+        Uuid::parse_str(ask.repository_id),
+    ) else {
+        return String::new();
+    };
+    let pool = state.pipeline_store.pg_pool();
+    let db = pool.map(|pool| {
+        ou_db_pg::PgService::new(
+            Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+            ou_db_pg::PgServiceConfig::default(),
+        )
+    });
+    let mut input = MemoryBriefInput::new(project_id, repository_id, ask.candidates);
+    input.repository_name = ask.repository_name;
+    input.service_ids = ask.service_ids;
+    input.service_name = ask.service_name;
+    input.exclude_run_id = Uuid::parse_str(ask.run_id).ok();
+    build_for_code_fix_task(
+        MemoryStores {
+            lessons,
+            database: pool
+                .zip(db.as_ref())
+                .map(|(pool, db)| MemoryDatabase { db, pool }),
+        },
+        &input,
+    )
+    .await
+}
+
 /// As [`code_fix_get_github_task_details`], for a CI repair of a pull request on GitLab,
 /// Forgejo or Gitea: the pull request and its files, read from that host now through the
 /// repository's connection. Its description and its thread are not told: the repair is asked
@@ -5341,7 +5616,32 @@ async fn code_host_repair_details(
     let html_url = Some(pull_request.html_url)
         .filter(|url| !url.is_empty())
         .or_else(|| asked_on.url.clone());
-    Ok(Json(json!({
+    // What OneUptime remembers of the repository, for the files of the pull request.
+    let candidates: Vec<String> = changed
+        .files
+        .iter()
+        .map(|file| file.filename.clone())
+        .collect();
+    let repository_name = [
+        repository.repository_name.as_str(),
+        repository.name.as_str(),
+    ]
+    .into_iter()
+    .find(|name| !name.is_empty());
+    let memory_brief = memory_brief_of(
+        state,
+        MemoryAsk {
+            project_id: &run.project_id,
+            run_id: &run.id,
+            repository_id: &repository.id,
+            repository_name,
+            candidates: &candidates,
+            service_ids: &[],
+            service_name: None,
+        },
+    )
+    .await;
+    let mut answer = json!({
         "taskType": run.code_fix_task_type,
         "commandType": "Revise",
         "instruction": format!(
@@ -5385,7 +5685,11 @@ async fn code_host_repair_details(
         "filesTruncated": changed.has_more || changed.files.len() >= MAX_PULL_REQUEST_FILES,
         "comments": [],
         "ciRepair": ci_repair_json(repair),
-    })))
+    });
+    if let (false, Some(fields)) = (memory_brief.is_empty(), answer.as_object_mut()) {
+        fields.insert("memoryBrief".to_string(), json!(memory_brief));
+    }
+    Ok(Json(answer))
 }
 
 /// The failing CI a run repairs, as the worker is told it.

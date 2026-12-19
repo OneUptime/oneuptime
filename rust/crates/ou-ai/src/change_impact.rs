@@ -10,6 +10,7 @@
 //! title, nor from what a model says - because which change OneUptime calls a suspect must not
 //! be steerable by text in telemetry.
 
+use crate::code_fix::fix_production::verdict::js_to_fixed;
 use crate::quoted_untrusted_line;
 
 /// The longest an exception's type or a version runs in a reason: both are text telemetry
@@ -111,8 +112,9 @@ pub fn format_rate(rate: f64) -> String {
     if percent < 1.0 {
         return format!("{}%", fixed_trimmed(percent, 2));
     }
-    // One digit after the point, `.0` dropped: `toFixed(1).replace(/\.0$/, "")`.
-    let text = format!("{percent:.1}");
+    // One digit after the point, `.0` dropped: `toFixed(1).replace(/\.0$/, "")`, an exact half
+    // rounded away from zero as JavaScript's is.
+    let text = js_to_fixed(percent, 1);
     format!("{}%", text.strip_suffix(".0").unwrap_or(&text))
 }
 
@@ -121,7 +123,7 @@ pub fn format_duration_ms(ms: f64) -> String {
     if ms < 1000.0 {
         return format!("{} ms", js_round(ms));
     }
-    let text = format!("{:.1}", ms / 1000.0);
+    let text = js_to_fixed(ms / 1000.0, 1);
     format!("{} s", text.strip_suffix(".0").unwrap_or(&text))
 }
 
@@ -300,6 +302,9 @@ mod tests {
         assert_eq!(format_duration_ms(999.0), "999 ms");
         assert_eq!(format_duration_ms(1000.0), "1 s");
         assert_eq!(format_duration_ms(1900.0), "1.9 s");
+        // An exact half is rounded away from zero, as `toFixed` rounds it.
+        assert_eq!(format_duration_ms(2250.0), "2.3 s");
+        assert_eq!(format_rate(0.0225), "2.3%");
         assert_eq!(format_per_minute(0.0), "0/min");
         assert_eq!(format_per_minute(0.5), "0.5/min");
         assert_eq!(format_per_minute(2.0), "2/min");

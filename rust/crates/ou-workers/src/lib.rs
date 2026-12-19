@@ -18,13 +18,16 @@ pub mod job_failures;
 mod job_metrics;
 pub mod kubernetes_compliance;
 pub mod monitor_destination;
+pub mod monitor_resources;
 pub mod network_settings;
 pub mod node_dates;
 pub mod not_ported;
 pub mod owner_dispatch;
 pub mod owner_words;
 mod pg_queue;
-pub mod probe_behind;
+/// Whether a probe is behind, read by OneUptime Health too: kept in ou-admin,
+/// which the checks are in, and named here as the jobs have always named it.
+pub use ou_admin::probe_behind;
 pub mod process_registry;
 pub mod queue_inspector;
 pub mod queues;
@@ -82,6 +85,7 @@ pub mod executors {
     pub mod stored_checks;
     pub mod support;
     pub mod telemetry;
+    pub mod upgrade_reports;
     pub mod user_on_call_log;
     pub mod workspace_app_health;
     pub mod workspace_reaction_notes;
