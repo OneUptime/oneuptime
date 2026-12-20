@@ -5,19 +5,20 @@
 //! They start once the boot's steps are done, with the executors of the 351
 //! core jobs but those `ou_workers::not_ported` says are not run (which are
 //! neither scheduled nor taken, and are named in the start-up log and
-//! `/api/runtime-info`), all 6 background queue consumers (`MarketingEvent`, `AuditLogWrite`,
-//! `RecordCreatedFollowUp`, `AIInvestigation`, `Telemetry`, `SessionReplay`),
+//! `/api/runtime-info`), all 5 background queue consumers (`MarketingEvent`, `AuditLogWrite`,
+//! `RecordCreatedFollowUp`, `AIInvestigation`, `Telemetry`),
 //! `ou-monitor`'s `MonitorIngest` / `TelemetryMonitorEvaluation` consumers and
 //! `IncomingRequestMonitor:CheckHeartbeat` sweep, `Workflow` / `Runbook` job
 //! executors, Enterprise worker jobs (when running Enterprise), and the local
 //! `ServerAlerts:Standby` 1-minute failover timer.
 //!
 //! Scheduled run history is recorded in Valkey (`ValkeyRunRecorder`) in HA mode
-//! so OneUptime Health reads one history across replicas, or in-process
-//! (`InMemoryRunRecorder`) in single-node zero-Valkey mode. They are worked
-//! until the server begins to shut down (the binary turns the runtime's gate to
-//! `ShuttingDown`); then no job is taken, and the running ones are drained for
-//! as long as the process lives.
+//! so OneUptime Health reads one history across replicas, or in PostgreSQL
+//! (`PgRunRecorder`, `ou_scheduled_job_runs`) in single-node zero-Valkey mode
+//! so run history survives restarts and remains readable by OneUptime Health.
+//! They are worked until the server begins to shut down (the binary turns the
+//! runtime's gate to `ShuttingDown`); then no job is taken, and the running
+//! ones are drained for as long as the process lives.
 
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -103,20 +104,17 @@ use ou_workers::consumers::ai_investigation::{
     RUN_AI_INVESTIGATION_JOB_NAME,
 };
 use ou_workers::cron::{HandlerError, JobDictionary, WorkerJobContext, WorkerJobHandler};
-use ou_workers::execution::{
-    InMemoryRunRecorder, JobDeadline, NoopBootMigrationHooks, PgCronLeaseStore,
-    ScheduledJobRunRecorder,
-};
+use ou_workers::execution::{JobDeadline, PgCronLeaseStore, ScheduledJobRunRecorder};
 use ou_workers::owner_dispatch::{
     all_owner_notification_jobs, OwnerNotificationDispatcher, OwnerProductGate, PgOwnerProbeRunner,
 };
 use ou_workers::queues::QueueName;
-use ou_workers::scheduled_job_records::RegisteredJobRecords;
+use ou_workers::scheduled_job_records::{PgRegisteredJobRecords, RegisteredJobRecords};
 use ou_workers::{
     register_executors, register_queue_consumers, BrandingSource, CacheServerAlertsCheckStore,
     DriverSettings, ExecutorDeps, OneUptimeBranding, PgProcessRegistry, PgQueueBackend,
-    RecordOnCallPolicyStarter, ValkeyRunRecorder, WorkerConfig, WorkerError, WorkerQueueBackend,
-    WorkerRunReport, WorkerRuntime,
+    PgRunRecorder, RecordOnCallPolicyStarter, ValkeyRunRecorder, WorkerConfig, WorkerError,
+    WorkerQueueBackend, WorkerRunReport, WorkerRuntime,
 };
 use ou_workflow::WorkflowJobExecutor;
 use serde_json::{json, Value};
@@ -206,11 +204,11 @@ pub async fn start(composition: &Composition) -> Result<BackgroundJobs, String> 
 /// Starts the background jobs of `composition`'s server on its PostgreSQL job
 /// queue (its tables made: [`ensure_queue`]) and active cache/lock backend:
 /// the core executors but those of the jobs `ou_workers::not_ported` says are
-/// not run, all 6 background queue consumers, `ou-monitor`'s
+/// not run, all 5 background queue consumers, `ou-monitor`'s
 /// `MonitorIngest` / `TelemetryMonitorEvaluation` consumers and
 /// `IncomingRequestMonitor:CheckHeartbeat`, `Workflow` / `Runbook` executors,
-/// `ValkeyRunRecorder` (or `InMemoryRunRecorder` in single-node mode), the
-/// local `ServerAlerts:Standby` timer, the boot, and the driver.
+/// `ValkeyRunRecorder` (or `PgRunRecorder` in single-node mode), the
+/// local `ServerAlerts:Standby` timer, the boot gate, and the driver.
 /// The Profiler's reads the insight scan finds slow code with (`ou_analytics_api::reads`), over
 /// the server's ClickHouse, telling callers apart as the API does: the scan reads as OneUptime.
 fn insight_scan_telemetry(
@@ -264,7 +262,7 @@ pub async fn start_with_auth(
     let lock: Arc<dyn DistributedLock> = composition.datastores.distributed_lock();
     let run_recorder: Arc<dyn ScheduledJobRunRecorder> = match &composition.datastores.cache {
         Some(valkey) => Arc::new(ValkeyRunRecorder::new(valkey.client().clone())),
-        None => Arc::new(InMemoryRunRecorder::default()),
+        None => Arc::new(PgRunRecorder::new(pool.clone())),
     };
     let queue = Arc::new(queue);
     let runtime = Arc::new(WorkerRuntime::new(
@@ -745,6 +743,13 @@ pub async fn start_with_auth(
         env,
         &composition.datastores,
     );
+    let shadowed = executors.shadowed_domain_jobs();
+    if !shadowed.is_empty() {
+        return Err(format!(
+            "worker startup refused: jobs shadow ou-workers domain executors without being listed in RUN_BY_A_DOMAIN_CRATE: {}",
+            shadowed.join(", ")
+        ));
+    }
     runtime.init_catalog(executors).await.map_err(not_started)?;
     ou_monitor::ingest_jobs::register(
         &runtime,
@@ -828,13 +833,13 @@ pub async fn start_with_auth(
         let _ = ou_workers::bullmq_cutover::warn_on_legacy_bullmq_backlog(valkey).await;
     }
 
-    // PostgreSQL answered: the catalog's jobs are on its queue.
+    // PostgreSQL answered: migrations already completed in server startup
+    // (`oneuptime::migrate`), so open the worker gate directly.
     let clickhouse = health::check_clickhouse(&composition.datastores.clickhouse)
         .await
         .is_ok();
     runtime
-        .boot(true, clickhouse, &NoopBootMigrationHooks, &[])
-        .await
+        .open_boot_gate(true, clickhouse)
         .map_err(not_started)?;
     // Recover any sleeping (`Waiting`) workflows persisted in PostgreSQL whose delayed
     // continuation was in legacy BullMQ or lost before cutover (#14396 Finding 2).
@@ -858,17 +863,22 @@ pub async fn start_with_auth(
 }
 
 /// The scheduled jobs `runtime` registers, with the records their runs leave
-/// in Valkey, for OneUptime Health; none where the server has no Valkey,
-/// which keeps no record.
+/// in Valkey (HA mode) or PostgreSQL (`ou_scheduled_job_runs`, single-node
+/// zero-Valkey mode), for OneUptime Health.
 pub fn scheduled_job_records(
     runtime: &WorkerRuntime,
     datastores: &Datastores,
 ) -> Option<Arc<dyn ScheduledJobsSource>> {
-    let valkey = datastores.cache.as_ref()?;
-    Some(Arc::new(RegisteredJobRecords::new(
-        Arc::clone(runtime.dictionary()),
-        Arc::clone(valkey),
-    )))
+    match &datastores.cache {
+        Some(valkey) => Some(Arc::new(RegisteredJobRecords::new(
+            Arc::clone(runtime.dictionary()),
+            Arc::clone(valkey),
+        ))),
+        None => Some(Arc::new(PgRegisteredJobRecords::new(
+            Arc::clone(runtime.dictionary()),
+            datastores.postgres.clone(),
+        ))),
+    }
 }
 
 /// What the ported jobs' executors read and write through: `composition`'s

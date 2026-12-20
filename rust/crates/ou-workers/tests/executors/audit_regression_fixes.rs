@@ -589,55 +589,9 @@ async fn inventory_cleanup_spares_disconnected_parents_and_honors_anchors() -> T
             .await?;
     assert!(!unreg_exists);
 
-    // 3. RUM: never deletes RumApplicationClient; flips silent RumApplication to disconnected
-    let rum_app: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "RumApplication"
-           (version, "projectId", name, slug, "appIdentifier", "otelCollectorStatus", "lastSeenAt")
-           VALUES (1, $1, 'Web App', 'web-app', 'rum-web-1', 'connected', $2) RETURNING _id"#,
-    )
-    .bind(project_id)
-    .bind(now - ChronoDuration::minutes(30))
-    .fetch_one(&pool)
-    .await?;
-    let rum_client: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "RumApplicationClient"
-           (version, "projectId", "rumApplicationId", "clientName", "lastSeenAt")
-           VALUES (1, $1, $2, 'iOS Safari', $3) RETURNING _id"#,
-    )
-    .bind(project_id)
-    .bind(rum_app)
-    .bind(now - ChronoDuration::days(60))
-    .fetch_one(&pool)
-    .await?;
-
-    run_job(&deps, "Rum:CleanupStaleResources", JobDeadline::none()).await?;
-    let rum_status: Option<String> = sqlx::query_scalar(
-        r#"SELECT "otelCollectorStatus" FROM "RumApplication" WHERE "_id" = $1"#,
-    )
-    .bind(rum_app)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(rum_status.as_deref(), Some("disconnected"));
-    assert!(
-        sqlx::query_scalar::<_, bool>(
-            r#"SELECT EXISTS(SELECT 1 FROM "RumApplicationClient" WHERE "_id" = $1)"#
-        )
-        .bind(rum_client)
-        .fetch_one(&pool)
-        .await?,
-        "RumApplicationClient must NEVER be deleted"
-    );
-
-    // 4. CloudResource & ServerlessFunction parents are NEVER deleted by CleanupStaleResources
-    let cloud_parent: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "CloudResource"
-           (version, "projectId", name, slug, "resourceIdentifier", "lastSeenAt")
-           VALUES (1, $1, 'Prod RDS', 'prod-rds', 'arn:aws:rds:us-east-1:1:db:prod', $2) RETURNING _id"#,
-    )
-    .bind(project_id)
-    .bind(now - ChronoDuration::days(60))
-    .fetch_one(&pool)
-    .await?;
+    // 3. Rum:CleanupStaleResources and Cloud:CleanupStaleResources are owned by
+    //    `ou-telemetry-jobs` (`RUN_BY_A_DOMAIN_CRATE`) and tested there.
+    // 4. ServerlessFunction parents are NEVER deleted by CleanupStaleResources
     let fn_parent: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "ServerlessFunction"
            (version, "projectId", name, slug, "functionIdentifier", "lastSeenAt")
@@ -648,21 +602,12 @@ async fn inventory_cleanup_spares_disconnected_parents_and_honors_anchors() -> T
     .fetch_one(&pool)
     .await?;
 
-    run_job(&deps, "Cloud:CleanupStaleResources", JobDeadline::none()).await?;
     run_job(
         &deps,
         "Serverless:CleanupStaleResources",
         JobDeadline::none(),
     )
     .await?;
-    assert!(
-        sqlx::query_scalar::<_, bool>(
-            r#"SELECT EXISTS(SELECT 1 FROM "CloudResource" WHERE "_id" = $1)"#
-        )
-        .bind(cloud_parent)
-        .fetch_one(&pool)
-        .await?
-    );
     assert!(
         sqlx::query_scalar::<_, bool>(
             r#"SELECT EXISTS(SELECT 1 FROM "ServerlessFunction" WHERE "_id" = $1)"#
@@ -1666,52 +1611,9 @@ async fn broken_sql_and_status_literal_fixes_work_on_live_postgres() -> TestResu
         })
         .await?;
 
-    // 3. TelemetryUsage:MeterTelemetryUsage is ou-telemetry-jobs' now, tested
-    //    there against a real ClickHouse (tests/jobs/telemetry_usage_meter.rs).
-
-    // 5. SecurityDetection insert creates SecurityCase & satisfies NOT NULL securityCaseId
-    sqlx::query(
-        r#"INSERT INTO "SecurityCaseStatus"
-           (version, "projectId", name, slug, color, "order", "isNewStatus")
-           VALUES (1, $1, 'New', 'sec-new', '#ff0000', 1, TRUE)"#,
-    )
-    .bind(project_id)
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "SecurityCasePriority"
-           (version, "projectId", name, slug, color, "order", "isMediumPriority")
-           VALUES (1, $1, 'Medium', 'sec-med', '#ffaa00', 2, TRUE)"#,
-    )
-    .bind(project_id)
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "DetectionRule"
-           (version, "projectId", name, "sigmaRuleYaml", "isEnabled", "matchCountThreshold")
-           VALUES (1, $1, 'SSH Brute Force', 'title: SSH', TRUE, 1)"#,
-    )
-    .bind(project_id)
-    .execute(&pool)
-    .await?;
-    run_job(
-        &deps,
-        "DetectionRules:EvaluateDetectionRules",
-        JobDeadline::none(),
-    )
-    .await?;
-    let det_case_id: Uuid = sqlx::query_scalar(
-        r#"SELECT "securityCaseId" FROM "SecurityDetection" WHERE "projectId" = $1 LIMIT 1"#,
-    )
-    .bind(project_id)
-    .fetch_one(&pool)
-    .await?;
-    let case_count: i32 =
-        sqlx::query_scalar(r#"SELECT "detectionCount" FROM "SecurityCase" WHERE _id = $1"#)
-            .bind(det_case_id)
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(case_count, 1);
+    // 3. TelemetryUsage:MeterTelemetryUsage, DetectionRules:EvaluateDetectionRules,
+    //    ToolImport:SweepStaleToolImports, and MessageQueue:CleanupStaleResources are owned
+    //    by domain crates (`RUN_BY_A_DOMAIN_CRATE`) and tested in their owning crates.
 
     // 6. DataMigrations markers (NOT "DataMigration"); CredentialsAtRest:EncryptInPlace, whose
     //    markers wait a day here, is tested in credentials_at_rest.rs.
@@ -1729,7 +1631,7 @@ async fn broken_sql_and_status_literal_fixes_work_on_live_postgres() -> TestResu
     .await?;
     assert_eq!(migration_markers, 1);
 
-    // 7. Status literal fixes: AIAgent, Runner, ToolImportRun, IncidentVideoCall, MessageQueue
+    // 7. Status literal fixes: AIAgent and Runner
     let agent_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "AIAgent"
            (version, "projectId", key, name, slug, "aiAgentVersion", "connectionStatus", "lastAlive")
@@ -1748,40 +1650,9 @@ async fn broken_sql_and_status_literal_fixes_work_on_live_postgres() -> TestResu
     .bind(now - ChronoDuration::minutes(15))
     .fetch_one(&pool)
     .await?;
-    let import_id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "ToolImportRun"
-           (version, "projectId", source, status, "updatedAt")
-           VALUES (1, $1, 'Datadog', 'Importing', $2) RETURNING _id"#,
-    )
-    .bind(project_id)
-    .bind(now - ChronoDuration::minutes(45))
-    .fetch_one(&pool)
-    .await?;
-    let mq_id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "MessageQueue"
-           (version, "projectId", name, slug, "queueIdentifier", "messagingSystem", "destinationName",
-            "discoverySource", "lastSeenAt")
-           VALUES (1, $1, 'orders', 'orders-q', 'kafka:orders', 'kafka', 'orders', 'traces', $2) RETURNING _id"#,
-    )
-    .bind(project_id)
-    .bind(now - ChronoDuration::days(60))
-    .fetch_one(&pool)
-    .await?;
 
     run_job(&deps, "AIAgent:UpdateConnectionStatus", JobDeadline::none()).await?;
     run_job(&deps, "Runner:UpdateLiveStatus", JobDeadline::none()).await?;
-    run_job(
-        &deps,
-        "ToolImport:SweepStaleToolImports",
-        JobDeadline::none(),
-    )
-    .await?;
-    run_job(
-        &deps,
-        "MessageQueue:CleanupStaleResources",
-        JobDeadline::none(),
-    )
-    .await?;
 
     assert_eq!(
         sqlx::query_scalar::<_, String>(
@@ -1800,21 +1671,6 @@ async fn broken_sql_and_status_literal_fixes_work_on_live_postgres() -> TestResu
         .fetch_one(&pool)
         .await?,
         "disconnected"
-    );
-    assert_eq!(
-        sqlx::query_scalar::<_, String>(r#"SELECT status FROM "ToolImportRun" WHERE _id = $1"#)
-            .bind(import_id)
-            .fetch_one(&pool)
-            .await?,
-        "Failed"
-    );
-    assert!(
-        sqlx::query_scalar::<_, bool>(
-            r#"SELECT COALESCE("isArchived", FALSE) AND "autoArchivedAt" IS NOT NULL FROM "MessageQueue" WHERE _id = $1"#
-        )
-        .bind(mq_id)
-        .fetch_one(&pool)
-        .await?
     );
 
     Ok(())
@@ -2350,18 +2206,7 @@ async fn all_inventory_domains_honor_connected_anchors_special_rules_and_receivi
     .fetch_one(&pool)
     .await?;
 
-    let rum_outage_app: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "RumApplication"
-           (version, "projectId", name, slug, "appIdentifier", "otelCollectorStatus", "lastSeenAt")
-           VALUES (1, $1, 'Outage RUM', 'outage-rum', 'rum-outage', 'connected', $2) RETURNING _id"#,
-    )
-    .bind(project_id)
-    .bind(now - ChronoDuration::minutes(32))
-    .fetch_one(&pool)
-    .await?;
-
     run_job(&deps, "Docker:CleanupStaleResources", JobDeadline::none()).await?;
-    run_job(&deps, "Rum:CleanupStaleResources", JobDeadline::none()).await?;
 
     let docker_outage_status: String =
         sqlx::query_scalar(r#"SELECT "otelCollectorStatus" FROM "DockerHost" WHERE _id = $1"#)
@@ -2371,15 +2216,6 @@ async fn all_inventory_domains_honor_connected_anchors_special_rules_and_receivi
     assert_eq!(
         docker_outage_status, "connected",
         "ReceivingCoverage must prevent false disconnect during OneUptime downtime"
-    );
-    let rum_outage_status: String =
-        sqlx::query_scalar(r#"SELECT "otelCollectorStatus" FROM "RumApplication" WHERE _id = $1"#)
-            .bind(rum_outage_app)
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(
-        rum_outage_status, "connected",
-        "ReceivingCoverage must prevent false RUM disconnect during OneUptime downtime"
     );
 
     // Clear receiving periods so remaining tests evaluate steady-state receiving time.
@@ -2989,96 +2825,8 @@ async fn all_inventory_domains_honor_connected_anchors_special_rules_and_receivi
     );
 
     // -----------------------------------------------------------------------
-    // G. Cloud (`environment` 15m + instances vs `resource` 60m) & Serverless
+    // G. Serverless (Cloud:CleanupStaleResources is owned by `ou-telemetry-jobs`)
     // -----------------------------------------------------------------------
-    let cloud_env_conn: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "CloudResource"
-           (version, "projectId", name, slug, "resourceIdentifier", "cloudResourceKind", "otelCollectorStatus", "lastSeenAt")
-           VALUES (1, $1, 'ECS Env', 'ecs-env', 'ecs:1', 'environment', 'connected', $2) RETURNING _id"#,
-    )
-    .bind(project_id)
-    .bind(now)
-    .fetch_one(&pool)
-    .await?;
-    let cloud_res_30m: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "CloudResource"
-           (version, "projectId", name, slug, "resourceIdentifier", "cloudResourceKind", "otelCollectorStatus", "healthSeverity", "lastSeenAt")
-           VALUES (1, $1, 'RDS 30m', 'rds-30m', 'rds:30m', 'resource', 'connected', 'warning', $2) RETURNING _id"#,
-    )
-    .bind(project_id)
-    .bind(now - ChronoDuration::minutes(30))
-    .fetch_one(&pool)
-    .await?;
-    let cloud_res_75m: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "CloudResource"
-           (version, "projectId", name, slug, "resourceIdentifier", "cloudResourceKind", "otelCollectorStatus", "healthSeverity", "lastSeenAt")
-           VALUES (1, $1, 'RDS 75m', 'rds-75m', 'rds:75m', 'resource', 'connected', 'critical', $2) RETURNING _id"#,
-    )
-    .bind(project_id)
-    .bind(now - ChronoDuration::minutes(75))
-    .fetch_one(&pool)
-    .await?;
-    let cloud_inst_stale: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "CloudResourceInstance"
-           (version, "projectId", "cloudResourceId", "instanceName", "lastSeenAt")
-           VALUES (1, $1, $2, 'task-old', $3) RETURNING _id"#,
-    )
-    .bind(project_id)
-    .bind(cloud_env_conn)
-    .bind(now - ChronoDuration::minutes(30))
-    .fetch_one(&pool)
-    .await?;
-    let cloud_inst_fresh: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "CloudResourceInstance"
-           (version, "projectId", "cloudResourceId", "instanceName", "lastSeenAt")
-           VALUES (1, $1, $2, 'task-live', $3) RETURNING _id"#,
-    )
-    .bind(project_id)
-    .bind(cloud_env_conn)
-    .bind(now - ChronoDuration::minutes(3))
-    .fetch_one(&pool)
-    .await?;
-    run_job(&deps, "Cloud:CleanupStaleResources", JobDeadline::none()).await?;
-    assert!(
-        !sqlx::query_scalar::<_, bool>(
-            r#"SELECT EXISTS(SELECT 1 FROM "CloudResourceInstance" WHERE _id = $1)"#
-        )
-        .bind(cloud_inst_stale)
-        .fetch_one(&pool)
-        .await?
-    );
-    assert!(
-        sqlx::query_scalar::<_, bool>(
-            r#"SELECT EXISTS(SELECT 1 FROM "CloudResourceInstance" WHERE _id = $1)"#
-        )
-        .bind(cloud_inst_fresh)
-        .fetch_one(&pool)
-        .await?
-    );
-    assert_eq!(
-        sqlx::query_scalar::<_, String>(
-            r#"SELECT "otelCollectorStatus" FROM "CloudResource" WHERE _id = $1"#
-        )
-        .bind(cloud_res_30m)
-        .fetch_one(&pool)
-        .await?,
-        "connected",
-        "Cloud Resource (cloudResourceKind = 'resource') has a 60m disconnect window, not 15m"
-    );
-    let res75_row = sqlx::query(
-        r#"SELECT "otelCollectorStatus", "healthSeverity" FROM "CloudResource" WHERE _id = $1"#,
-    )
-    .bind(cloud_res_75m)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(
-        res75_row.try_get::<String, _>("otelCollectorStatus")?,
-        "disconnected"
-    );
-    assert_eq!(
-        res75_row.try_get::<Option<String>, _>("healthSeverity")?,
-        None
-    );
 
     // Serverless: idle/disconnected function keeps its instance; connected function prunes stale
     let fn_conn: Uuid = sqlx::query_scalar(
@@ -3194,52 +2942,17 @@ async fn all_inventory_domains_honor_connected_anchors_special_rules_and_receivi
 // ============================================================================
 
 #[tokio::test]
-async fn clickhouse_failure_never_marks_gdpr_erasure_completed_and_the_metrics_move_is_not_guessed(
-) -> TestResult {
+async fn domain_crate_owned_jobs_are_refused_by_ou_workers_fallbacks() -> TestResult {
     ou_testkit::trace_everything();
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let (ch, _queries) = spawn_mock_clickhouse(Arc::new(|_body| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "simulated ClickHouse outage".to_string(),
-        )
-    }))
-    .await?;
     let (base_deps, _cache) = deps(&pool, Vec::new());
-    let failing_ch_deps = base_deps.clone().with_clickhouse(ch);
 
-    let project_id = create_project(&pool, "ChFailureSafety").await?;
-    let now = Utc::now();
-
-    // 1. SecurityEvents:EraseUsers MUST mark Failed (NEVER Completed) on ClickHouse error!
-    let erasure_id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "SecurityUserErasureRequest"
-           (version, "projectId", "userToErase", tokens, status, "requestedAt")
-           VALUES (1, $1, 'alice@example.com', '[]'::jsonb, 'Pending', $2) RETURNING _id"#,
-    )
-    .bind(project_id)
-    .bind(now)
-    .fetch_one(&pool)
-    .await?;
-    run_job(
-        &failing_ch_deps,
-        "SecurityEvents:EraseUsers",
-        JobDeadline::none(),
-    )
-    .await?;
-    let erasure_row = sqlx::query(
-        r#"SELECT status, "failureReason", "completedAt" FROM "SecurityUserErasureRequest" WHERE _id = $1"#,
-    )
-    .bind(erasure_id)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(erasure_row.try_get::<String, _>("status")?, "Failed");
-    assert!(erasure_row
-        .try_get::<Option<String>, _>("failureReason")?
-        .is_some());
-    assert!(erasure_row
-        .try_get::<Option<chrono::DateTime<Utc>>, _>("completedAt")?
-        .is_none());
+    // 1. SecurityEvents:EraseUsers runs in `ou-domain-platform` (`RUN_BY_A_DOMAIN_CRATE`,
+    //    tested against ClickHouse failures in `ou-domain-platform/tests/integration/security_user_erasure_pg_ch.rs`).
+    let erase_users =
+        find_job_spec("SecurityEvents:EraseUsers", false).ok_or("the catalog has the job")?;
+    assert!(is_run_by_a_domain_crate(erase_users.name));
+    assert!(!DomainExecutorRegistry::all_ported(&base_deps).runs(erase_users));
 
     // 2. Cloud:EvaluateCloudBudgets runs in ou-domain-core now; its failed ClickHouse
     //    read failing the run and writing nothing is held in

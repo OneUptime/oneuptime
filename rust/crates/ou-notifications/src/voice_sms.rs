@@ -1568,39 +1568,6 @@ pub fn build_twiml_for_call(
     fitted_twiml
 }
 
-/// The hex HMAC-SHA256 of an on-call keypad action (`"{timeline_id}:{action}:{expires}"`).
-fn keypad_signature_hex(secret: &str, timeline_id: &str, action: &str, expires_at: i64) -> String {
-    let payload = format!("{timeline_id}:{action}:{expires_at}");
-    hex::encode(hmac_sha256(secret.as_bytes(), payload.as_bytes()))
-}
-
-/// Signs an on-call DTMF keypad action token (`HMAC-SHA256(secret, "{timeline_id}:{action}:{expires}")`).
-pub fn sign_keypad_token(secret: &str, timeline_id: &str, action: &str, expires_at: i64) -> String {
-    let signature = keypad_signature_hex(secret, timeline_id, action, expires_at);
-    format!("{expires_at}.{signature}")
-}
-
-/// Verifies an on-call DTMF keypad action token in constant time and checks expiration.
-pub fn verify_keypad_token(
-    secret: &str,
-    timeline_id: &str,
-    action: &str,
-    token: &str,
-    now_secs: i64,
-) -> bool {
-    let Some((exp_str, presented_hex)) = token.split_once('.') else {
-        return false;
-    };
-    let Ok(expires_at) = exp_str.parse::<i64>() else {
-        return false;
-    };
-    if expires_at < now_secs {
-        return false;
-    }
-    let expected_hex = keypad_signature_hex(secret, timeline_id, action, expires_at);
-    bool::from(presented_hex.as_bytes().ct_eq(expected_hex.as_bytes()))
-}
-
 // ============================================================================
 // 2. TwilioWebhookSignature (HMAC-SHA1 Base64 + Dual-Lock :token)
 // ============================================================================

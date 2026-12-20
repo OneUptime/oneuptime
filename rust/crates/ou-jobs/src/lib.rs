@@ -509,6 +509,27 @@ impl PgJobQueue {
         .execute(&self.pool)
         .await?;
 
+        sqlx::query(
+            r#"CREATE TABLE IF NOT EXISTS "ou_scheduled_job_runs" (
+                "job_name" VARCHAR(200) PRIMARY KEY NOT NULL,
+                "attempted_at" TIMESTAMPTZ NOT NULL,
+                "outcome" VARCHAR(32) NOT NULL,
+                "started_at" TIMESTAMPTZ NULL,
+                "finished_at" TIMESTAMPTZ NULL,
+                "duration_ms" BIGINT NULL,
+                "succeeded_at" TIMESTAMPTZ NULL,
+                "failed_at" TIMESTAMPTZ NULL,
+                "error" TEXT NULL,
+                "failures_in_a_row" BIGINT NOT NULL DEFAULT 0,
+                "skips_in_a_row" BIGINT NOT NULL DEFAULT 0,
+                "records_processed" BIGINT NULL,
+                "summary" TEXT NULL,
+                "updated_at" TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )"#,
+        )
+        .execute(&self.pool)
+        .await?;
+
         self.add_job_failure_columns().await?;
 
         sqlx::query(

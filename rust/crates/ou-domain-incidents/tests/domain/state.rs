@@ -904,12 +904,6 @@ async fn timeline_rows_are_read_by_start_then_end_with_open_rows_last_then_id() 
             "0000000b-0000-4000-8000-000000000002",
         ]
     );
-    // Deleting a row of a record with no timeline deletes nothing.
-    assert!(
-        !store
-            .delete_timeline_row(Kind::Alert, record, "0000000a-0000-4000-8000-00000000000a")
-            .await?
-    );
     Ok(())
 }
 

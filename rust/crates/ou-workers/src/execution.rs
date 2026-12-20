@@ -1753,6 +1753,36 @@ impl BootCoordinator {
         self.gate_open.load(Ordering::SeqCst)
     }
 
+    /// Opens the worker job-pulling gate after datastore readiness is confirmed,
+    /// for callers (such as `oneuptime` server startup) whose schema, data, and
+    /// startup migrations have already been executed externally before worker start.
+    pub fn open_after_external_migrations(
+        &self,
+        postgres_connected: bool,
+        clickhouse_connected: bool,
+        clickhouse_connect_non_fatal: bool,
+    ) -> Result<BootStatus, BootError> {
+        if !postgres_connected {
+            return Err(BootError::PostgresNotConnected);
+        }
+        if !clickhouse_connected && !clickhouse_connect_non_fatal {
+            return Err(BootError::ClickHouseNotConnected);
+        }
+
+        self.gate_open.store(true, Ordering::SeqCst);
+
+        Ok(BootStatus {
+            postgres_ready: postgres_connected,
+            clickhouse_ready: clickhouse_connected,
+            clickhouse_schema_synced: false,
+            data_migrations_ran: false,
+            data_migration_error: None,
+            startup_migrations_succeeded: Vec::new(),
+            startup_migrations_failed: BTreeMap::new(),
+            workers_gate_open: true,
+        })
+    }
+
     /// Runs the complete worker boot sequence and opens the worker gate on success.
     ///
     /// Contract (`Workers/Index.ts`):

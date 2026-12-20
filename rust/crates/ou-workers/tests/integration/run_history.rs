@@ -18,8 +18,8 @@ use ou_workers::run_history::{
     describe_run_error, describe_run_error_with_limit, describe_run_summary, outcome_word,
     RECORDS_SINCE_TTL_SECS, RECORD_TTL_SECS,
 };
-use ou_workers::scheduled_job_records::RegisteredJobRecords;
-use ou_workers::ValkeyRunRecorder;
+use ou_workers::scheduled_job_records::{PgRegisteredJobRecords, RegisteredJobRecords};
+use ou_workers::{PgRunRecorder, ValkeyRunRecorder};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -515,4 +515,121 @@ async fn oneuptime_health_reads_the_jobs_the_worker_registers_by_their_records()
         ],
     )
     .await
+}
+
+/// In single-node zero-Valkey mode, `PgRunRecorder` + `PgRegisteredJobRecords`
+/// persist scheduled job run history in PostgreSQL (`ou_scheduled_job_runs`) so
+/// it survives restarts and remains readable by OneUptime Health (#14410 F8).
+#[tokio::test]
+async fn pg_run_recorder_persists_run_history_for_single_node_health_across_restarts() -> TestResult
+{
+    let db = ou_testkit::or_skip!(ou_testkit::TestPgDatabase::create_empty().await?);
+    let pool = db.connect().await?;
+    ou_jobs::PgJobQueue::new(pool.clone())
+        .ensure_schema()
+        .await?;
+
+    let prefix = format!("pg-hist-{}:", uuid::Uuid::new_v4());
+    let dictionary = Arc::new(JobDictionary::new());
+    let handler: Arc<dyn WorkerJobHandler> = FnJobHandler::new("Test:Job", |_ctx| async { Ok(()) });
+    for (name, schedule) in [
+        ("Test:Healthy", "* * * * *"),
+        ("Test:Failing", "* * * * *"),
+        ("Test:New", "0 3 * * *"),
+    ] {
+        let _ = dictionary.register_cron(
+            name,
+            CronOptions::new(schedule),
+            Arc::clone(&handler),
+            false,
+            &read_worker_queues(None, Some("worker")),
+            false,
+        );
+    }
+
+    let now = Utc::now();
+    // Recorder instance 1 writes runs (success -> skipped -> failure streak).
+    let recorder = PgRunRecorder::new(pool.clone()).with_key_prefix(prefix.clone());
+    recorder
+        .write(&ScheduledJobRunRecord {
+            started_at: now - chrono::Duration::minutes(2),
+            finished_at: now - chrono::Duration::minutes(2) + chrono::Duration::milliseconds(420),
+            done: Some(JobExecutionResult {
+                records_processed: 7,
+                summary: "processed 7 rows".to_string(),
+            }),
+            ..run("Test:Healthy", ScheduledJobOutcome::Success, None)?
+        })
+        .await?;
+    recorder
+        .write(&ScheduledJobRunRecord {
+            started_at: now - chrono::Duration::minutes(1),
+            finished_at: now - chrono::Duration::minutes(1),
+            ..run("Test:Healthy", ScheduledJobOutcome::Skipped, None)?
+        })
+        .await?;
+    for minutes_ago in [3, 2, 1] {
+        let started_at = now - chrono::Duration::minutes(minutes_ago);
+        recorder
+            .write(&ScheduledJobRunRecord {
+                started_at,
+                finished_at: started_at + chrono::Duration::seconds(1),
+                ..run(
+                    "Test:Failing",
+                    ScheduledJobOutcome::Failed,
+                    Some("the database refused"),
+                )?
+            })
+            .await?;
+    }
+    drop(recorder);
+
+    // Fresh reader instance ("after restart") sees all persisted history.
+    let source =
+        PgRegisteredJobRecords::new(Arc::clone(&dictionary), pool.clone()).with_key_prefix(prefix);
+    let read = source.read(now).await;
+    let jobs = read.as_ref().map_err(|unread| format!("{unread:?}"))?;
+    assert_eq!(jobs.jobs.len(), 3);
+
+    let healthy = jobs
+        .jobs
+        .iter()
+        .find(|j| j.name == "Test:Healthy")
+        .and_then(|j| j.record.as_ref())
+        .ok_or("healthy record")?;
+    assert_eq!(healthy.outcome.as_deref(), Some("skipped"));
+    assert_eq!(healthy.skips_in_a_row, 1);
+    assert_eq!(healthy.failures_in_a_row, 0);
+    assert_eq!(healthy.duration_ms, Some(420));
+    assert!(healthy.succeeded_at.is_some());
+
+    let failing = jobs
+        .jobs
+        .iter()
+        .find(|j| j.name == "Test:Failing")
+        .and_then(|j| j.record.as_ref())
+        .ok_or("failing record")?;
+    assert_eq!(failing.outcome.as_deref(), Some("failed"));
+    assert_eq!(failing.failures_in_a_row, 3);
+    assert_eq!(failing.error.as_deref(), Some("the database refused"));
+
+    let new_job = jobs
+        .jobs
+        .iter()
+        .find(|j| j.name == "Test:New")
+        .ok_or("new job")?;
+    assert_eq!(new_job.record, None);
+
+    let findings = scheduled_job_findings(jobs, &[], now, InstallKind::DockerCompose);
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(
+        findings[0].sentence,
+        "The scheduled job Test:Failing failed its last 3 runs. The last error: the database refused"
+    );
+    let answer = scheduled_jobs_answer(&read, now);
+    assert_eq!(answer["isChecked"], true);
+
+    let empty = PgRegisteredJobRecords::new(Arc::new(JobDictionary::new()), pool);
+    assert_eq!(empty.read(now).await, Err(ScheduledJobsUnread::NoJobsHere));
+    Ok(())
 }

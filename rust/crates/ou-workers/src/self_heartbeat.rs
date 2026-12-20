@@ -294,10 +294,16 @@ pub async fn send_self_heartbeat(
             }
         }
         Ok(Err(err)) => {
-            tracing::warn!("Could not read queue liveness before self-heartbeat to {host}: {err}");
+            tracing::warn!(
+                "Holding back self-heartbeat to {host}: the queues could not be read: {err}"
+            );
+            return None;
         }
         Err(_) => {
-            tracing::warn!("Timed out reading queue liveness before self-heartbeat to {host}");
+            tracing::warn!(
+                "Holding back self-heartbeat to {host}: the queues could not be read: timed out"
+            );
+            return None;
         }
     }
 
@@ -559,6 +565,15 @@ mod tests {
         .await?;
         let held_overdue = send_self_heartbeat(&deps, now).await;
         assert!(held_overdue.is_none());
+        assert_eq!(received.lock().len(), 1);
+
+        // 4. When queue liveness cannot be read (e.g. `ou_cron_leases` / `ou_jobs` unavailable),
+        //    heartbeat MUST hold back and NOT POST (Node `SelfHeartbeat.getHoldBack` parity).
+        sqlx::query(r#"DROP TABLE "ou_cron_leases""#)
+            .execute(&pool)
+            .await?;
+        let held_unreadable = send_self_heartbeat(&deps, now).await;
+        assert!(held_unreadable.is_none());
         assert_eq!(received.lock().len(), 1);
 
         server.abort();
