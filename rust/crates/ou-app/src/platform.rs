@@ -156,6 +156,12 @@ where
         env,
     ))
     .with_security_connections(SecurityConnections::new(stores))
+    // One-step address & campaign blocks from a case start real playbook runs through the engine.
+    .with_one_step_block_run_starter(Arc::new(
+        ou_domain_security::playbook::run_hooks::EngineOneStepRunStarter::new(
+            context.database.service(),
+        ),
+    ))
     // A decided playbook step's approval messages are drawn again in Slack and Microsoft Teams.
     .with_workspace_messaging(Arc::new(context.database.workspace_messaging()));
     // OneUptime AI converts an imported dashboard's query, writes a check from a sentence and
