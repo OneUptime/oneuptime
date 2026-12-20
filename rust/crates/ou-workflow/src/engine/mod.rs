@@ -26,13 +26,12 @@ mod run;
 mod store;
 mod sweeper;
 
-#[cfg(any(test, feature = "testing"))]
-pub use store::NoopOAuth2Refresher;
 pub use store::{
-    enqueue_workflow_run, EnqueuedWorkflowRun, InMemoryWorkflowQueue, InMemoryWorkflowStore,
-    PgWorkflowQueue, QueuedWorkflowJob, RunByHand, WorkflowQueue, WorkflowStore,
-    HUNTRESS_ERROR_RECORD_INTERVAL_MS, WORKFLOW_QUEUE_NAME,
+    enqueue_workflow_run, EnqueuedWorkflowRun, PgWorkflowQueue, QueuedWorkflowJob, RunByHand,
+    WorkflowQueue, WorkflowStore, HUNTRESS_ERROR_RECORD_INTERVAL_MS, WORKFLOW_QUEUE_NAME,
 };
+#[cfg(any(test, feature = "testkit"))]
+pub use store::{InMemoryWorkflowQueue, InMemoryWorkflowStore, NoopOAuth2Refresher};
 pub use sweeper::{
     running_workflow_stale_threshold_ms, TimeoutJobsSweeper, TimeoutSweepReport,
     MIN_RUNNING_STALE_TIMEOUT_MS, SCHEDULED_TIMEOUT_SECS, TIMEOUT_SWEEPER_BATCH_SIZE,
@@ -281,7 +280,7 @@ impl WorkflowEngine {
 
     /// Creates an engine wired with in-memory defaults, for tests: its OAuth 2.0 refresher
     /// fails every request, and its integrations are recorded rather than made.
-    #[cfg(any(test, feature = "testing"))]
+    #[cfg(any(test, feature = "testkit"))]
     pub fn in_memory(store: Arc<dyn WorkflowStore>, queue: Arc<dyn WorkflowQueue>) -> Self {
         Self {
             config: WorkflowEngineConfig::default(),

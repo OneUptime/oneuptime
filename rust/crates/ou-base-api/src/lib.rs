@@ -18,12 +18,14 @@ pub mod session_token;
 pub mod signing_key;
 pub mod wire_response;
 
+#[cfg(any(test, feature = "testkit"))]
+pub use auth::InMemoryAuthResolver;
 pub use auth::{
     authenticate_request, extract_cookie_value, extract_project_id_raw, extract_user_access_token,
     resolve_caller, resolve_user_middleware, AuthRefusal, AuthRequestInput, AuthResolver,
-    InMemoryAuthResolver, McpDelegationClaims, ProjectAuthState, ProjectPlan, RefusedBy,
-    ResolvedApiKey, SsoCheckStatus, SsoEvidence, SsoShown, UserSessionClaims, COOKIE_USER_TOKEN,
-    HEADER_MCP_DELEGATION, HEADER_PROJECT_ID, MASTER_API_KEY_AUDIT_NAME,
+    McpDelegationClaims, ProjectAuthState, ProjectPlan, RefusedBy, ResolvedApiKey, SsoCheckStatus,
+    SsoEvidence, SsoShown, UserSessionClaims, COOKIE_USER_TOKEN, HEADER_MCP_DELEGATION,
+    HEADER_PROJECT_ID, MASTER_API_KEY_AUDIT_NAME,
 };
 pub use markdown_files::{
     PgMarkdownFilesResolver, MARKDOWN_FILES_MAX_COUNT, MARKDOWN_FILES_MAX_REFERENCES,
@@ -39,7 +41,9 @@ pub use pg_auth::{
     AccessChange, AccessChangeAnnouncer, AuthClock, PgAuthResolver, PgAuthSettings,
     SubscriptionPlan, SystemClock, ACCESS_CHANGES_CHANNEL,
 };
+#[cfg(any(test, feature = "testkit"))]
+pub use router::NoopMarkdownFilesResolver;
 pub use router::{
     render_rows_as_csv, BaseApiConfig, BaseApiRouter, BaseApiState, CreateGate, CreateRefusal,
-    MarkdownFileEntry, MarkdownFilesResolver, MountedRouteSummary, NoopMarkdownFilesResolver,
+    MarkdownFileEntry, MarkdownFilesResolver, MountedRouteSummary,
 };

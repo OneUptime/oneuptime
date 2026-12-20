@@ -8,9 +8,11 @@ license.workspace = true
 workspace = true
 
 [features]
+# In-memory store, provider, and recording notifier test doubles excluded from production binaries.
+testkit = []
 # The runs of a test over each store, in memory and on PostgreSQL
 # (`ou_domain_platform::testing`).
-testing = ["ou-db-pg/testing", "ou-db-ch/testing", "dep:ou-testkit"]
+testing = ["testkit", "ou-db-pg/testing", "ou-db-ch/testing", "dep:ou-testkit"]
 
 [dependencies]
 async-trait.workspace = true
@@ -87,6 +89,8 @@ yaml-rust2.workspace = true
 
 [dev-dependencies]
 hmac.workspace = true
+ou-base-api = { workspace = true, features = ["testkit"] }
+ou-notifications = { version = "18.8.0", path = "../ou-notifications", features = ["testkit"] }
 # What a test seeds and reads to see that a resource it makes took its project's rules.
 ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks", features = ["testing"] }
 ou-cache.workspace = true

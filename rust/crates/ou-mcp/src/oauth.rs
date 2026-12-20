@@ -28,16 +28,20 @@ use url::Url;
 mod cimd_and_limits;
 mod server_engine;
 
+#[cfg(any(test, feature = "testkit"))]
+pub use cimd_and_limits::InMemoryLiveAccessChecker;
 pub use cimd_and_limits::{
-    AuthenticatedOAuthPrincipal, CimdDnsLookup, CimdResolver, InMemoryLiveAccessChecker,
-    LiveAccessChecker, LiveUserAccess, McpRateLimitBucket, McpRateLimiter, RateLimitRefusal,
-    RegisteredOAuthClient, SystemCimdDnsLookup, INVALID_TOKEN_DESCRIPTION, MAX_STATE_LENGTH,
+    AuthenticatedOAuthPrincipal, CimdDnsLookup, CimdResolver, LiveAccessChecker, LiveUserAccess,
+    McpRateLimitBucket, McpRateLimiter, RateLimitRefusal, RegisteredOAuthClient,
+    SystemCimdDnsLookup, INVALID_TOKEN_DESCRIPTION, MAX_STATE_LENGTH,
     TOO_MANY_REQUESTS_DESCRIPTION,
 };
+#[cfg(any(test, feature = "testkit"))]
+pub use server_engine::InMemoryMcpOAuthStore;
 pub use server_engine::{
-    parse_basic_client_auth, AuthorizeParams, InMemoryMcpOAuthStore, McpOAuthServer, McpOAuthStore,
-    OAuthGrantRecord, OAuthParameters, ParamValue, RegisterClientResponse, RevocationParams,
-    StoredOAuthToken, TokenEndpointParams, TokenEndpointResponse, BASIC_CLIENT_CHALLENGE,
+    parse_basic_client_auth, AuthorizeParams, McpOAuthServer, McpOAuthStore, OAuthGrantRecord,
+    OAuthParameters, ParamValue, RegisterClientResponse, RevocationParams, StoredOAuthToken,
+    TokenEndpointParams, TokenEndpointResponse, BASIC_CLIENT_CHALLENGE,
 };
 pub(crate) use server_engine::{server_error, strip_auth_scheme};
 

@@ -165,8 +165,10 @@ pub use voice_sms::{
     TelephonyError, TelephonyProviderKind, TwilioClient, TwimlStep, CALL_CODE_CHARACTER_SEPARATOR,
     CALL_CODE_PAUSE, CALL_LANGUAGE_VOICES, CALL_VOICES, ONEUPTIME_SPOKEN_NAME,
 };
+#[cfg(any(test, feature = "testkit"))]
+pub use whatsapp_store::InMemoryWhatsAppStatusStore;
 pub use whatsapp_store::{
     build_whatsapp_status_message, parse_whatsapp_db_status, whatsapp_status_db_value,
-    InMemoryWhatsAppStatusStore, PgWhatsAppStatusStore, WhatsAppSentRecord, WhatsAppStatusMoved,
-    WhatsAppStatusStore, WhatsAppStatusStoreError, WhatsAppStatusTransition,
+    PgWhatsAppStatusStore, WhatsAppSentRecord, WhatsAppStatusMoved, WhatsAppStatusStore,
+    WhatsAppStatusStoreError, WhatsAppStatusTransition,
 };

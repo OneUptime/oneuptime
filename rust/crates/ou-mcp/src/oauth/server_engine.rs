@@ -8,9 +8,11 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use http::StatusCode;
 use ou_base_api::SsoEvidence;
 use ou_security::{sign_mcp_delegation_token, verify_mcp_delegation_token, McpDelegationClaims};
+#[cfg(any(test, feature = "testkit"))]
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+#[cfg(any(test, feature = "testkit"))]
 use std::collections::HashMap;
 use std::sync::Arc;
 // Tokio's clock, so a test can let a cached metadata document's lifetime pass.
@@ -402,6 +404,7 @@ pub trait McpOAuthStore: Send + Sync + std::fmt::Debug {
     ) -> Result<(), String>;
 }
 
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Default)]
 struct OAuthMemoryState {
     clients: HashMap<String, RegisteredOAuthClient>,
@@ -411,11 +414,13 @@ struct OAuthMemoryState {
 }
 
 /// In-memory [`McpOAuthStore`] for unit tests and single-process test fixtures.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Default)]
 pub struct InMemoryMcpOAuthStore {
     inner: RwLock<OAuthMemoryState>,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl InMemoryMcpOAuthStore {
     /// Creates an empty in-memory OAuth store.
     pub fn new() -> Self {
@@ -423,6 +428,7 @@ impl InMemoryMcpOAuthStore {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 #[async_trait]
 impl McpOAuthStore for InMemoryMcpOAuthStore {
     async fn insert_client(
@@ -613,7 +619,8 @@ impl std::fmt::Debug for McpOAuthServer {
 }
 
 impl McpOAuthServer {
-    /// Creates an `McpOAuthServer` backed by an in-memory store.
+    /// Creates an `McpOAuthServer` backed by an in-memory store (for tests).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn new(
         config: McpOAuthConfig,
         cimd: Arc<CimdResolver>,

@@ -7,6 +7,10 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+# In-memory store and provider test doubles excluded from production binaries.
+testkit = []
+
 [dependencies]
 async-trait.workspace = true
 aws-lc-rs.workspace = true
@@ -70,8 +74,10 @@ uuid.workspace = true
 # What a test seeds and reads to see that a resource it makes took its project's rules.
 ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks", features = ["testing"] }
 http-body-util.workspace = true
+ou-base-api = { workspace = true, features = ["testkit"] }
 ou-db-ch = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
+ou-domain-core = { path = ".", features = ["testkit"] }
 ou-domain-incidents = { version = "18.8.0", path = "../ou-domain-incidents" }
 ou-testkit.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

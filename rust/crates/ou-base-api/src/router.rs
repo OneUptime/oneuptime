@@ -65,10 +65,12 @@ pub trait MarkdownFilesResolver: Send + Sync {
     ) -> Result<(Vec<MarkdownFileEntry>, Vec<String>), DbError>;
 }
 
-/// Default `MarkdownFilesResolver` returning tokens as `leftOut` when no blob store is wired.
+/// Test `MarkdownFilesResolver` returning tokens as `leftOut` when no blob store is wired.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Default)]
 pub struct NoopMarkdownFilesResolver;
 
+#[cfg(any(test, feature = "testkit"))]
 #[async_trait]
 impl MarkdownFilesResolver for NoopMarkdownFilesResolver {
     async fn resolve_tokens(
@@ -139,7 +141,7 @@ pub trait CreateGate: Send + Sync {
 pub struct BaseApiState {
     service: Arc<PgService>,
     auth_resolver: Arc<dyn AuthResolver>,
-    markdown_resolver: Arc<dyn MarkdownFilesResolver>,
+    markdown_resolver: Option<Arc<dyn MarkdownFilesResolver>>,
     create_gate: Option<Arc<dyn CreateGate>>,
 }
 
@@ -210,9 +212,7 @@ impl BaseApiRouter {
         let state = BaseApiState {
             service: Arc::new(pg_service),
             auth_resolver: config.auth_resolver,
-            markdown_resolver: config
-                .markdown_files_resolver
-                .unwrap_or_else(|| Arc::new(NoopMarkdownFilesResolver)),
+            markdown_resolver: config.markdown_files_resolver,
             create_gate,
         };
 
@@ -1443,11 +1443,11 @@ async fn handle_markdown_files(
         }
     }
 
-    match state
-        .markdown_resolver
-        .resolve_tokens(&tokens, &resolve_props)
-        .await
-    {
+    let resolved = match &state.markdown_resolver {
+        Some(resolver) => resolver.resolve_tokens(&tokens, &resolve_props).await,
+        None => Ok((Vec::new(), tokens.clone())),
+    };
+    match resolved {
         Ok((files, left_out)) => json_response(
             StatusCode::OK,
             json!({ "files": files, "leftOut": left_out }),
@@ -2820,7 +2820,7 @@ mod tests {
         let debug_state = BaseApiState {
             service: Arc::new(PgService::new(exec.clone(), PgServiceConfig::default())),
             auth_resolver: auth.clone(),
-            markdown_resolver: Arc::new(NoopMarkdownFilesResolver),
+            markdown_resolver: Some(Arc::new(NoopMarkdownFilesResolver)),
             create_gate: None,
         };
         assert!(format!("{debug_state:?}").contains("BaseApiState"));

@@ -9,7 +9,8 @@ workspace = true
 
 [features]
 # A fake of a product's API to ask in tests (`ou_security_connectors::testing`).
-testing = []
+testkit = []
+testing = ["testkit"]
 
 [dependencies]
 async-trait.workspace = true

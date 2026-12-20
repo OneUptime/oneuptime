@@ -7,6 +7,10 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Test doubles (`InMemoryAuthResolver`, `NoopMarkdownFilesResolver`) excluded from production binaries.
+testkit = []
+
 [dependencies]
 async-trait.workspace = true
 axum.workspace = true
@@ -38,6 +42,7 @@ uuid.workspace = true
 
 [dev-dependencies]
 http-body-util.workspace = true
+ou-base-api = { path = ".", features = ["testkit"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
 tower.workspace = true

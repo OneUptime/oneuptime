@@ -8,8 +8,10 @@ license.workspace = true
 workspace = true
 
 [features]
+# In-memory executor and recording emitters excluded from production binaries.
+testkit = []
 # Test fixtures (`ou_db_pg::testing`) for the crates above this one.
-testing = ["dep:ou-testkit", "dep:url"]
+testing = ["testkit", "dep:ou-testkit", "dep:url"]
 
 [dependencies]
 async-trait.workspace = true

@@ -558,11 +558,13 @@ pub trait LiveAccessChecker: Send + Sync + std::fmt::Debug {
 }
 
 /// In-memory `LiveAccessChecker` for deterministic unit and integration testing.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Default)]
 pub struct InMemoryLiveAccessChecker {
     records: RwLock<HashMap<(String, String), LiveUserAccess>>,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl InMemoryLiveAccessChecker {
     /// Creates an empty live access store.
     pub fn new() -> Self {
@@ -576,6 +578,7 @@ impl InMemoryLiveAccessChecker {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 #[async_trait]
 impl LiveAccessChecker for InMemoryLiveAccessChecker {
     async fn check_live_access(

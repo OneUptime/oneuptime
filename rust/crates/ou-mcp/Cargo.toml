@@ -7,6 +7,10 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+# In-memory MCP server/OAuth/backend test doubles excluded from production binaries.
+testkit = []
+
 [dependencies]
 ou-config.workspace = true
 async-trait.workspace = true
@@ -57,6 +61,8 @@ uuid.workspace = true
 # The paused clock lets a test outlive a cached metadata document without waiting.
 tokio = { workspace = true, features = ["test-util"] }
 http-body-util.workspace = true
+ou-base-api = { workspace = true, features = ["testkit"] }
+ou-mcp = { path = ".", features = ["testkit"] }
 # The telemetry tools are tested against the analytics routes they call, on a ClickHouse
 # database of the tests' own.
 ou-db-ch = { workspace = true, features = ["testing"] }

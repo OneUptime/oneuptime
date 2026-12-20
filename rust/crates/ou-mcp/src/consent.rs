@@ -34,6 +34,7 @@ use ou_base_api::{
 use ou_db_pg::{InteractionProps, PlanType, UserType};
 use ou_security::SameOriginRequest;
 use ou_wire::{build_error_response, ErrorField, ExceptionCode};
+#[cfg(any(test, feature = "testkit"))]
 use parking_lot::RwLock;
 use serde_json::{json, Map, Value};
 use std::cmp::Ordering;
@@ -73,12 +74,14 @@ pub trait ProjectDirectory: Send + Sync + std::fmt::Debug {
     async fn project_names(&self, project_ids: &[String]) -> Result<Vec<(String, String)>, String>;
 }
 
-/// An in-memory [`ProjectDirectory`].
+/// An in-memory [`ProjectDirectory`] for tests.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Default)]
 pub struct InMemoryProjectDirectory {
     names: RwLock<HashMap<String, String>>,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl InMemoryProjectDirectory {
     /// An empty directory: no project is found.
     pub fn new() -> Self {
@@ -91,6 +94,7 @@ impl InMemoryProjectDirectory {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 #[async_trait]
 impl ProjectDirectory for InMemoryProjectDirectory {
     async fn project_names(&self, project_ids: &[String]) -> Result<Vec<(String, String)>, String> {
@@ -392,11 +396,13 @@ async fn list_projects(
     if project_ids.is_empty() {
         return Ok(Vec::new());
     }
-    let projects = state
-        .project_directory
-        .project_names(&project_ids)
-        .await
-        .map_err(|_| ConsentError::Fault)?;
+    let projects = match &state.project_directory {
+        Some(directory) => directory
+            .project_names(&project_ids)
+            .await
+            .map_err(|_| ConsentError::Fault)?,
+        None => Vec::new(),
+    };
     let mut listed = Vec::new();
     for (id, name) in projects {
         let refusal = project_eligibility(state, session, headers, &id)

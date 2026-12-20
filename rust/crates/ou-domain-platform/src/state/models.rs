@@ -2,6 +2,7 @@ use super::*;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_db_pg::DbError;
+#[cfg(any(test, feature = "testkit"))]
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -1032,12 +1033,14 @@ pub trait SubscriberNotifier: Send + Sync + fmt::Debug {
 }
 
 /// In-memory recording [`SubscriberNotifier`] used in unit and integration tests.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Default)]
 pub struct RecordingSubscriberNotifier {
     pub(super) messages: RwLock<Vec<SubscriberNotificationMessage>>,
     pub(super) team_notices: RwLock<Vec<TeamUnsubscribeNotice>>,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl RecordingSubscriberNotifier {
     /// Snapshot of all dispatched subscriber messages.
     pub fn messages(&self) -> Vec<SubscriberNotificationMessage> {
@@ -1050,6 +1053,7 @@ impl RecordingSubscriberNotifier {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 #[async_trait]
 impl SubscriberNotifier for RecordingSubscriberNotifier {
     async fn send_subscriber_message(&self, message: SubscriberNotificationMessage) {

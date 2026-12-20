@@ -29,13 +29,15 @@ pub trait DomainVerifier: Send + Sync + std::fmt::Debug {
     ) -> Result<DnsVerificationOutcome, DomainError>;
 }
 
-/// Reference in-memory `DomainVerifier`.
+/// In-memory `DomainVerifier` for tests.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Default)]
 pub struct InMemoryDomainVerifier {
     /// Domains explicitly configured as failing verification.
     pub failing_domains: RwLock<HashSet<String>>,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 #[async_trait]
 impl DomainVerifier for InMemoryDomainVerifier {
     async fn verify_txt(
@@ -76,9 +78,11 @@ pub trait AiQueryConverter: Send + Sync + std::fmt::Debug {
 
 /// An in-memory `AiQueryConverter` for tests: it answers with the query it was sent, as it
 /// was sent.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Default)]
 pub struct InMemoryAiQueryConverter;
 
+#[cfg(any(test, feature = "testkit"))]
 #[async_trait]
 impl AiQueryConverter for InMemoryAiQueryConverter {
     async fn convert_query(
@@ -108,10 +112,12 @@ pub trait ProbeNotifier: Send + Sync + std::fmt::Debug {
     ) -> Result<Value, DomainError>;
 }
 
-/// Reference in-memory `ProbeNotifier`.
+/// In-memory `ProbeNotifier` for tests.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Default)]
 pub struct InMemoryProbeNotifier;
 
+#[cfg(any(test, feature = "testkit"))]
 #[async_trait]
 impl ProbeNotifier for InMemoryProbeNotifier {
     async fn trigger_monitor_refresh(
@@ -208,10 +214,12 @@ pub struct GitHubConnectStateRecord {
     pub expires_at_ms: i64,
 }
 
-/// Reference in-memory `GitHubClient`.
+/// In-memory `GitHubClient` for tests.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Default)]
 pub struct InMemoryGitHubClient;
 
+#[cfg(any(test, feature = "testkit"))]
 #[async_trait]
 impl GitHubClient for InMemoryGitHubClient {
     async fn list_installation_choices(&self, user_id: &str) -> Result<Vec<Value>, DomainError> {
@@ -287,10 +295,12 @@ pub trait ControllerProber: Send + Sync + std::fmt::Debug {
     async fn read_now(&self, project_id: &str, connection_id: &str) -> Result<Value, DomainError>;
 }
 
-/// Reference in-memory `ControllerProber`.
+/// In-memory `ControllerProber` for tests.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Default)]
 pub struct InMemoryControllerProber;
 
+#[cfg(any(test, feature = "testkit"))]
 #[async_trait]
 impl ControllerProber for InMemoryControllerProber {
     async fn test_connection(&self, payload: &Value) -> Result<Value, DomainError> {
@@ -334,10 +344,12 @@ pub trait CloudConnectionClient: Send + Sync + std::fmt::Debug {
     ) -> Result<Vec<Value>, DomainError>;
 }
 
-/// Reference in-memory `CloudConnectionClient`.
+/// In-memory `CloudConnectionClient` for tests.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Default)]
 pub struct InMemoryCloudConnectionClient;
 
+#[cfg(any(test, feature = "testkit"))]
 #[async_trait]
 impl CloudConnectionClient for InMemoryCloudConnectionClient {
     async fn test_connection(&self, payload: &Value) -> Result<Value, DomainError> {

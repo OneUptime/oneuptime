@@ -22,6 +22,7 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use http::{HeaderMap, HeaderValue};
+#[cfg(any(test, feature = "testkit"))]
 use ou_crypto::{timing_safe_equal, verify_hs256_jwt};
 use ou_db_pg::{
     validate_uuid, DbError, InteractionProps, PlanType, UserGlobalAccessPermission, UserPermission,
@@ -30,10 +31,13 @@ use ou_db_pg::{
 use ou_wire::{
     is_valid_request_id, HEADER_API_KEY, HEADER_MULTI_TENANT, HEADER_REQUEST_ID, HEADER_TENANT_ID,
 };
+#[cfg(any(test, feature = "testkit"))]
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+#[cfg(any(test, feature = "testkit"))]
+use std::collections::HashSet;
 use uuid::Uuid;
 
 /// Header name carrying an MCP server delegation token (`McpDelegationToken.HEADER_NAME`).
@@ -912,6 +916,7 @@ async fn authenticate_session(
 // In-Memory AuthResolver for Comprehensive Unit & HTTP Integration Tests
 // ============================================================================
 
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Default)]
 struct InMemoryAuthState {
     jwt_secret: String,
@@ -932,17 +937,20 @@ struct InMemoryAuthState {
 
 /// Deterministic in-memory `AuthResolver` supporting real HS256 JWT verification (`ou-crypto`),
 /// MCP delegation, Master & Project API keys, blocked users/projects, and SSO enforcement.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug)]
 pub struct InMemoryAuthResolver {
     state: RwLock<InMemoryAuthState>,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl Default for InMemoryAuthResolver {
     fn default() -> Self {
         Self::new("test-jwt-signing-secret")
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl InMemoryAuthResolver {
     /// Creates an `InMemoryAuthResolver` verifying HS256 JWTs with `jwt_secret`.
     pub fn new(jwt_secret: impl Into<String>) -> Self {
@@ -1072,6 +1080,7 @@ impl InMemoryAuthResolver {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 #[async_trait]
 impl AuthResolver for InMemoryAuthResolver {
     async fn is_mcp_oauth_enabled(&self) -> bool {

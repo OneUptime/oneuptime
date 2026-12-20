@@ -11,7 +11,9 @@ use crate::voice_sms::{
     rewrite_twilio_public_path, AlternativeTelephonyDispatcher, CallAndSmsGatewayClient,
     TwilioClient,
 };
-use crate::whatsapp_store::{InMemoryWhatsAppStatusStore, WhatsAppStatusStore};
+#[cfg(any(test, feature = "testkit"))]
+use crate::whatsapp_store::InMemoryWhatsAppStatusStore;
+use crate::whatsapp_store::WhatsAppStatusStore;
 use crate::workspace_broken_state::BrokenNotice;
 use crate::workspace_user_groups::TeamsAppCredentials;
 use axum::extract::State;
@@ -326,8 +328,17 @@ impl std::fmt::Debug for NotificationRouterState {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl Default for NotificationRouterState {
     fn default() -> Self {
+        Self::with_whatsapp_statuses(Arc::new(InMemoryWhatsAppStatusStore::new()))
+    }
+}
+
+impl NotificationRouterState {
+    /// Creates a `NotificationRouterState` backed by an explicit [`WhatsAppStatusStore`]
+    /// (for production servers, [`crate::PgWhatsAppStatusStore`]).
+    pub fn with_whatsapp_statuses(whatsapp_statuses: Arc<dyn WhatsAppStatusStore>) -> Self {
         Self {
             mail_service: None,
             request_sessions: None,
@@ -374,7 +385,7 @@ impl Default for NotificationRouterState {
             whatsapp_phone_number_id: None,
             whatsapp_app_secret: None,
             whatsapp_verify_token: None,
-            whatsapp_statuses: Arc::new(InMemoryWhatsAppStatusStore::new()),
+            whatsapp_statuses,
             whatsapp_sends: WhatsAppSendsOnTheirWay::default(),
             expo_client: None,
             push_relay_server_enabled: false,
@@ -414,9 +425,7 @@ impl Default for NotificationRouterState {
             project_sends: None,
         }
     }
-}
 
-impl NotificationRouterState {
     /// Configures a shared [`RateLimitStore`] (such as a Valkey-backed
     /// [`ou_security::CacheRateLimitStore`]) for `cluster_key` wrong-key limiting,
     /// `slack_replay_store`, and `push_relay_rate_limits`.

@@ -54,33 +54,35 @@ pub use api::{
     WorkflowState, HUNTRESS_MAX_BODY_BYTES, PUBLIC_WEBHOOK_MAX_BODY_BYTES,
     SIGNED_WEBHOOK_TRIGGER_IDS,
 };
-pub use approval_storage::{
-    ApprovalStorage, InMemoryApprovalStorage, PgApprovalStorage, ValkeyApprovalStorage,
-};
+#[cfg(any(test, feature = "testkit"))]
+pub use approval_storage::InMemoryApprovalStorage;
+pub use approval_storage::{ApprovalStorage, PgApprovalStorage, ValkeyApprovalStorage};
 pub use components::{
     base_model_descriptors_for_table, default_dns_lookup, pascal_case_to_dashes,
     static_builtin_descriptors, workflow_private_record_refusal, ApprovalDecision, ApprovalRecord,
     ApprovalStatus, ApprovalStore, BaseModelStore, ChildWorkflowInvoker, ComponentCategory,
     ComponentDescriptor, ComponentRegistry, ComponentRunContext, ComponentRunOutcome,
-    InMemoryBaseModelStore, IntegrationBackend, RecordingIntegrationBackend, StoredWorkflowFile,
-    API_COMPONENT_MAX_RESPONSE_BYTES, FOREACH_DEFAULT_MAX_ITEMS, FOREACH_HARD_MAX_ITEMS,
-    PRIVATE_RECORD_TABLES, WORKFLOW_PRIVATE_RECORDS_SENTENCE,
+    IntegrationBackend, StoredWorkflowFile, API_COMPONENT_MAX_RESPONSE_BYTES,
+    FOREACH_DEFAULT_MAX_ITEMS, FOREACH_HARD_MAX_ITEMS, PRIVATE_RECORD_TABLES,
+    WORKFLOW_PRIVATE_RECORDS_SENTENCE,
 };
+#[cfg(any(test, feature = "testkit"))]
+pub use components::{InMemoryBaseModelStore, RecordingIntegrationBackend};
 pub use condition::evaluate_condition;
 pub use domain_steps::{
     AiGenerateTextRequest, AiGenerateTextResult, AiTextBackend, OnCallPageAbout, OnCallPageAs,
     OnCallPageBackend, OnCallPageRequest, OnCallPageResult, PageTargetKind, PagedPerson,
     RunbookStartBackend, RunbookStartRequest, RunbookStartResult,
 };
-#[cfg(any(test, feature = "testing"))]
-pub use engine::NoopOAuth2Refresher;
 pub use engine::{
     enqueue_workflow_run, running_workflow_stale_threshold_ms, EnqueuedWorkflowRun,
-    InMemoryWorkflowQueue, InMemoryWorkflowStore, PgWorkflowQueue, QueuedWorkflowJob, RunByHand,
-    TimeoutJobsSweeper, TimeoutSweepReport, WorkflowEngine, WorkflowEngineConfig,
-    WorkflowEngineParts, WorkflowQueue, WorkflowStore, MIN_RUNNING_STALE_TIMEOUT_MS,
-    SCHEDULED_TIMEOUT_SECS, TIMEOUT_SWEEPER_BATCH_SIZE, WAITING_TIMEOUT_SECS, WORKFLOW_QUEUE_NAME,
+    PgWorkflowQueue, QueuedWorkflowJob, RunByHand, TimeoutJobsSweeper, TimeoutSweepReport,
+    WorkflowEngine, WorkflowEngineConfig, WorkflowEngineParts, WorkflowQueue, WorkflowStore,
+    MIN_RUNNING_STALE_TIMEOUT_MS, SCHEDULED_TIMEOUT_SECS, TIMEOUT_SWEEPER_BATCH_SIZE,
+    WAITING_TIMEOUT_SECS, WORKFLOW_QUEUE_NAME,
 };
+#[cfg(any(test, feature = "testkit"))]
+pub use engine::{InMemoryWorkflowQueue, InMemoryWorkflowStore, NoopOAuth2Refresher};
 pub use irc::{IrcAsyncStream, IrcTlsConnector};
 pub use live_integration::{
     build_teams_workflow_adaptive_card, fit_text_to_length, LiveIntegrationBackend,

@@ -499,11 +499,6 @@ fn is_private(row: &PgRow) -> bool {
     row.get("isPrivate").and_then(Value::as_bool) == Some(true)
 }
 
-/// The record `row`'s `column` names, if it names one.
-pub(super) fn id_in(row: &PgRow, column: &str) -> Option<Uuid> {
-    row.get(column).and_then(|id| extract_uuid(id).ok())
-}
-
 /// Whether `user` owns the private record `record`: named on it, or a member of a team named
 /// on it who has accepted their invitation.
 fn owns_record(state: &InMemoryState, kind: &PrivateRecordKind, record: Uuid, user: Uuid) -> bool {

@@ -5,17 +5,22 @@
 use crate::principal::RunPrincipal;
 use crate::types::{IncidentSeveritySummary, WorkflowError};
 use async_trait::async_trait;
+#[cfg(any(test, feature = "testkit"))]
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use ou_http_kit::SsrfPolicy;
 use ou_sandbox::{DnsLookup, HttpBridge, SandboxRunner, TokioDnsLookup};
 use ou_schema_ir::pg_tables;
+#[cfg(any(test, feature = "testkit"))]
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+#[cfg(any(test, feature = "testkit"))]
+use std::collections::BTreeSet;
 use std::fmt::{self, Debug};
 use std::sync::Arc;
+#[cfg(any(test, feature = "testkit"))]
 use uuid::Uuid;
 
 pub use crate::base_model::base_model_descriptors_for_table;
@@ -234,7 +239,8 @@ pub trait IntegrationBackend: Send + Sync + Debug {
     }
 }
 
-/// Default in-memory recording `IntegrationBackend` used in tests and dry/stub deployments.
+/// In-memory recording `IntegrationBackend` used in tests.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Default)]
 pub struct RecordingIntegrationBackend {
     /// Recorded calls `(component_id, project_id, args)`.
@@ -243,6 +249,7 @@ pub struct RecordingIntegrationBackend {
     pub canned_responses: Mutex<BTreeMap<String, Value>>,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl fmt::Debug for RecordingIntegrationBackend {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let calls_guard = self.calls.lock();
@@ -261,6 +268,7 @@ impl fmt::Debug for RecordingIntegrationBackend {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl RecordingIntegrationBackend {
     /// Configures a canned return value for `component_id`.
     pub fn set_response(&self, component_id: impl Into<String>, value: Value) {
@@ -275,6 +283,7 @@ impl RecordingIntegrationBackend {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 #[async_trait]
 impl IntegrationBackend for RecordingIntegrationBackend {
     async fn execute_integration(
@@ -460,7 +469,9 @@ pub struct StoredWorkflowFile {
     pub bytes: Vec<u8>,
 }
 
-/// Thread-safe in-memory `BaseModelStore` enforcing project isolation and private-record refusal.
+/// Thread-safe in-memory `BaseModelStore` enforcing project isolation and private-record refusal
+/// (for tests).
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Default)]
 pub struct InMemoryBaseModelStore {
     /// Map `(table_name, id)` -> record JSON object.
@@ -469,6 +480,7 @@ pub struct InMemoryBaseModelStore {
     private_ids: Mutex<BTreeSet<(String, String)>>,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl InMemoryBaseModelStore {
     /// Inserts a record directly (for test setup). If `is_private` is `true`, marks it private.
     pub fn seed_record(
@@ -534,6 +546,7 @@ impl InMemoryBaseModelStore {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 #[async_trait]
 impl BaseModelStore for InMemoryBaseModelStore {
     async fn is_private_record(&self, table_name: &str, record_id: &str) -> bool {
@@ -914,6 +927,7 @@ impl BaseModelStore for InMemoryBaseModelStore {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 fn stored_file_from_record(id: &str, rec: &Map<String, Value>) -> StoredWorkflowFile {
     let name = rec
         .get("name")

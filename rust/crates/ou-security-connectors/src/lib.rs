@@ -38,7 +38,7 @@ pub mod response_http;
 mod retry;
 pub mod settings;
 pub mod splunk;
-#[cfg(feature = "testing")]
+#[cfg(any(test, feature = "testkit"))]
 pub mod testing;
 pub mod transport;
 mod types;

@@ -2,11 +2,13 @@
 //! in PostgreSQL (`PgWhatsAppStatusStore`), plus an in-memory implementation
 //! (`InMemoryWhatsAppStatusStore`) for unit tests.
 
+#[cfg(any(test, feature = "testkit"))]
 use std::collections::HashMap;
 use std::fmt;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+#[cfg(any(test, feature = "testkit"))]
 use parking_lot::Mutex;
 use serde_json::Value;
 use sqlx::PgPool;
@@ -226,11 +228,13 @@ fn truncate_status_message(message: &str) -> String {
 }
 
 /// In-memory [`WhatsAppStatusStore`] for unit tests and single-process fixtures.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Default)]
 pub struct InMemoryWhatsAppStatusStore {
     statuses: Mutex<HashMap<String, WhatsAppDeliveryStatus>>,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl InMemoryWhatsAppStatusStore {
     /// Creates an empty in-memory store.
     pub fn new() -> Self {
@@ -266,6 +270,7 @@ impl InMemoryWhatsAppStatusStore {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 #[async_trait]
 impl WhatsAppStatusStore for InMemoryWhatsAppStatusStore {
     async fn get_status(

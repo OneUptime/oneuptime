@@ -20,7 +20,9 @@
 //! card through the integration backend (`request-approval-notify`), which
 //! delivers it. The step reports what it delivered, as Node's does.
 
-use crate::approval_storage::{ApprovalStorage, InMemoryApprovalStorage, StoredApproval};
+#[cfg(any(test, feature = "testkit"))]
+use crate::approval_storage::InMemoryApprovalStorage;
+use crate::approval_storage::{ApprovalStorage, StoredApproval};
 use crate::components::{ComponentRunContext, ComponentRunOutcome, IntegrationBackend};
 use crate::js;
 use crate::types::WorkflowError;
@@ -229,8 +231,9 @@ pub struct ApprovalStore {
     storage: Arc<dyn ApprovalStorage>,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl Default for ApprovalStore {
-    /// Requests kept in this process only.
+    /// Requests kept in this process only (for tests).
     fn default() -> Self {
         Self::new(Arc::new(InMemoryApprovalStorage::default()))
     }

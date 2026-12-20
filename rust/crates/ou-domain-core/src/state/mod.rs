@@ -1,42 +1,54 @@
-//! Storage traits, external provider traits, domain models, and complete
-//! in-memory reference implementations for `ou-domain-core`.
+//! Storage traits, external provider traits, domain models, and in-memory
+//! test implementations (behind the `testkit` feature) for `ou-domain-core`.
 
+#[cfg(any(test, feature = "testkit"))]
 mod in_memory_core;
+#[cfg(any(test, feature = "testkit"))]
 mod in_memory_infra;
 mod providers;
 mod records_core;
 mod records_infra;
 mod traits;
 
+#[cfg(any(test, feature = "testkit"))]
 pub use in_memory_core::InMemoryCoreStore;
 pub use providers::*;
 pub use records_core::*;
 pub use records_infra::*;
 pub use traits::*;
 
+#[cfg(any(test, feature = "testkit"))]
+use crate::cloud_parity::to_stored_cloud_added_metrics;
 use crate::cloud_parity::{
     build_azure_stream_state, iso_millis, normalize_cloud_provider, rotate_cloud_stream_key_hashes,
-    to_stored_cloud_added_metrics, CloudAddedMetric, CloudResourceMetricsContext,
-    CloudResourceSibling, StreamKeyRotationOutcome, AZURE_ONLY_STREAMING_MESSAGE,
+    CloudAddedMetric, CloudResourceMetricsContext, CloudResourceSibling, StreamKeyRotationOutcome,
+    AZURE_ONLY_STREAMING_MESSAGE,
 };
 use crate::custom_domain_certificates::CustomDomainServices;
 use crate::custom_domains::LiveDomainVerifier;
 use crate::github::LiveGitHubClient;
 use crate::live_clients::{LiveCloudConnectionClient, LiveControllerProber};
 use crate::not_served::NotServed;
-use crate::reauthentication::{
-    CacheReauthenticationStore, InMemoryReauthenticationStore, ReauthenticationStore,
-};
+#[cfg(any(test, feature = "testkit"))]
+use crate::reauthentication::InMemoryReauthenticationStore;
+use crate::reauthentication::{CacheReauthenticationStore, ReauthenticationStore};
+#[cfg(any(test, feature = "testkit"))]
 use crate::welcome_checklist::apply_welcome_checklist_mutation;
 use crate::DomainError;
 use async_trait::async_trait;
-use ou_auth::account_mail::{AccountMailer, InMemoryAccountMailer, UndeliveredAccountMailer};
+#[cfg(any(test, feature = "testkit"))]
+use ou_auth::account_mail::InMemoryAccountMailer;
+use ou_auth::account_mail::{AccountMailer, UndeliveredAccountMailer};
 use ou_auth::message_limits::{MessageLimitConfig, MessageLimits};
-use ou_auth::passkeys::{CacheChallengeStore, ChallengeStore, InMemoryChallengeStore};
+#[cfg(any(test, feature = "testkit"))]
+use ou_auth::passkeys::InMemoryChallengeStore;
+use ou_auth::passkeys::{CacheChallengeStore, ChallengeStore};
 use ou_auth::HttpProtocol;
 use ou_base_api::AuthResolver;
 use ou_billing::{BillingProvider, BillingService, BillingSettings, SubscriptionPlans};
-use ou_cache::{AtomicCacheBackend, CacheBackend, DistributedLock, LocalCacheBackend};
+#[cfg(any(test, feature = "testkit"))]
+use ou_cache::LocalCacheBackend;
+use ou_cache::{AtomicCacheBackend, CacheBackend, DistributedLock};
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
 /// Whether an Enterprise Edition feature works now (Node's
@@ -47,11 +59,13 @@ use ou_db_pg::server_products::{
     parse_server_products_settings, switchable_products, ProductKey, ServerProductsSettings,
 };
 use ou_db_pg::{InteractionProps, PermissionRefreshRelay, PlanType, SignInSettingsClearedAudit};
+#[cfg(any(test, feature = "testkit"))]
+use ou_security::InMemoryRateLimitStore;
 use ou_security::{
     CacheRateLimitStore, ClientIpResolver, Clock, IdentityRateLimit, IdentityRateLimitConfig,
-    InMemoryRateLimitStore, SystemClock, VerificationCodeRateLimit,
-    VerificationCodeRateLimitConfig,
+    SystemClock, VerificationCodeRateLimit, VerificationCodeRateLimitConfig,
 };
+#[cfg(any(test, feature = "testkit"))]
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -264,6 +278,7 @@ impl Default for CoreDomainConfig {
 
 /// How many monitors' locks the in-process lock keeps at once, should no
 /// Valkey be configured.
+#[cfg(any(test, feature = "testkit"))]
 const MONITOR_LOCKS_KEPT: u64 = 100_000;
 
 /// The monitor type a person sets by hand: the one Node's active monitor
@@ -441,7 +456,9 @@ impl std::fmt::Debug for CoreDomainState {
 }
 
 impl CoreDomainState {
-    /// Builds a `CoreDomainState` wired with all reference in-memory providers.
+    /// Builds a `CoreDomainState` wired with all in-memory test providers.
+    /// Production servers use [`Self::with_refusing_providers`].
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_in_memory_providers(
         config: CoreDomainConfig,
         auth: Arc<dyn AuthResolver>,
@@ -718,7 +735,8 @@ impl CoreDomainState {
     }
 
     /// Reads time off `clock` from now on, with the in-memory stores that
-    /// keep things for a while (confirmations, attempt counts) reading it too.
+    /// keep things for a while (confirmations, attempt counts) reading it too (for tests).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn set_clock(&mut self, clock: Arc<dyn Clock>) {
         self.reauthentication = Arc::new(InMemoryReauthenticationStore::new(Arc::clone(&clock)));
         self.identity_rate_limit = Arc::new(IdentityRateLimit::new(

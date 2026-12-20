@@ -14,12 +14,14 @@
 //! in-memory engines. Nothing in it expires, and nothing outside the process
 //! sees it.
 
+#[cfg(any(test, feature = "testkit"))]
 use std::collections::HashMap;
 use std::fmt::Debug;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use fred::prelude::*;
+#[cfg(any(test, feature = "testkit"))]
 use parking_lot::Mutex;
 use sqlx::PgPool;
 use tokio::sync::OnceCell;
@@ -269,12 +271,14 @@ impl ApprovalStorage for ValkeyApprovalStorage {
 
 /// [`ApprovalStorage`] in this process (`InMemoryWorkflowApprovalStorageBackend`),
 /// without its TTLs: nothing here expires.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Default)]
 pub struct InMemoryApprovalStorage {
     records: Mutex<HashMap<String, String>>,
     indexes: Mutex<HashMap<String, Vec<String>>>,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 #[async_trait]
 impl ApprovalStorage for InMemoryApprovalStorage {
     async fn get_entry(

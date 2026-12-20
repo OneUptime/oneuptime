@@ -45,9 +45,13 @@ use ou_auth::request_origin::{
 use ou_auth::AuthError;
 use ou_cache::{AtomicCacheBackend, CacheBackend, CacheError};
 use ou_db_pg::InteractionProps;
-use ou_security::{Clock, IdentityRateLimitBucket, RateLimitDecision};
+#[cfg(any(test, feature = "testkit"))]
+use ou_security::Clock;
+use ou_security::{IdentityRateLimitBucket, RateLimitDecision};
+#[cfg(any(test, feature = "testkit"))]
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
+#[cfg(any(test, feature = "testkit"))]
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -167,13 +171,15 @@ pub trait ReauthenticationStore: Send + Sync + std::fmt::Debug {
     async fn delete(&self, key: &str) -> Result<(), DomainError>;
 }
 
-/// A [`ReauthenticationStore`] in this process, its expiries read off `clock`.
+/// A [`ReauthenticationStore`] in this process, its expiries read off `clock` (for tests).
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug)]
 pub struct InMemoryReauthenticationStore {
     clock: Arc<dyn Clock>,
     entries: Mutex<HashMap<String, (String, u64)>>,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl InMemoryReauthenticationStore {
     /// An empty store whose entries expire by `clock`.
     pub fn new(clock: Arc<dyn Clock>) -> Self {
@@ -195,6 +201,7 @@ impl InMemoryReauthenticationStore {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 #[async_trait]
 impl ReauthenticationStore for InMemoryReauthenticationStore {
     async fn get(&self, key: &str) -> Result<Option<String>, DomainError> {
@@ -300,6 +307,7 @@ impl ReauthenticationStore for CacheReauthenticationStore {
 }
 
 /// Valkey's refusal to count a value that is not a count.
+#[cfg(any(test, feature = "testkit"))]
 fn not_an_integer(_: std::num::ParseIntError) -> DomainError {
     DomainError::ServiceUnavailable("ERR value is not an integer or out of range".to_string())
 }
