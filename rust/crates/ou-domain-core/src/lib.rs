@@ -62,6 +62,7 @@ pub mod probe_work_hooks;
 pub mod product_feedback;
 pub mod project_defaults;
 pub mod projects;
+pub mod projects_served_again;
 pub mod reauthentication;
 pub mod retired_cloud_metrics;
 pub mod server_config;
