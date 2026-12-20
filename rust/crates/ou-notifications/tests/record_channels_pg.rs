@@ -1273,9 +1273,12 @@ async fn a_playbook_step_s_approval_is_posted_signed_and_drawn_again_once_decide
         "Approval needed on",
         "Credential stuffing",
         "Contain account takeover",
-        "Suspend Okta User",
+        "Suspend the user in Okta",
         "alice@acme.test",
         "bob@acme.test",
+        "Nothing it acts on is on your protected list.",
+        "Can be undone: each one, with",
+        "Unsuspend the user in Okta",
         "Approve Some lets you leave some out",
     ] {
         assert!(said.contains(words), "{words:?} in {said}");
@@ -1326,7 +1329,12 @@ async fn a_playbook_step_s_approval_is_posted_signed_and_drawn_again_once_decide
     assert_eq!(updates.len(), 1, "{updates:?}");
     assert_eq!(updates[0]["channel"], "C_OPS");
     let said = words(&updates[0]);
-    for words in ["Approved by Ada Approver", "Done at", "Suspend Okta User"] {
+    for words in [
+        "Approved by Ada Approver",
+        "Done at",
+        "Suspend the user in Okta",
+        "Unsuspend the user in Okta",
+    ] {
         assert!(said.contains(words), "{words:?} in {said}");
     }
     assert_eq!(buttons(&updates[0]), ["Open Case"]);

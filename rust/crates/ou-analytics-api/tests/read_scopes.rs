@@ -8,7 +8,8 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use ou_analytics_api::read_scope::{
-    restricted_ai_services, AiConnection, ReadScopes, ResourceScopeStore, COMPANY_TOOL_PROVIDERS,
+    restricted_ai_services, AiConnection, LabelledTable, ReadScopes, ResourceScopeStore,
+    COMPANY_TOOL_PROVIDERS,
 };
 use ou_analytics_api::scope::{
     authorize_and_scope_query, authorize_and_scope_query_with_columns,
@@ -102,7 +103,7 @@ impl ResourceScopeStore for NamingStore {
 
     async fn labelled_ids(
         &self,
-        kind: &OwnerTableEntry,
+        kind: &LabelledTable,
         project_id: &str,
         label_ids: &[String],
     ) -> Result<Vec<String>, String> {
@@ -928,7 +929,7 @@ impl ResourceScopeStore for FailingStore {
 
     async fn labelled_ids(
         &self,
-        _kind: &OwnerTableEntry,
+        _kind: &LabelledTable,
         _project_id: &str,
         _label_ids: &[String],
     ) -> Result<Vec<String>, String> {
@@ -1536,6 +1537,61 @@ fn reaches_rows_of_no_resource_matches_node_on_create_scope() -> TestResult {
         log,
         OperationKind::Read
     ));
+
+    Ok(())
+}
+
+/// #14600: `CloudCostV1` is owned through `CloudAccount`, which carries labels in
+/// `CloudAccountLabel` without user/team owner tables. A label-limited grant or block must
+/// resolve `CloudAccount` via `CloudAccountLabel` instead of returning an empty set.
+#[tokio::test]
+async fn cloud_cost_label_grants_and_blocks_resolve_cloud_accounts() -> TestResult {
+    let labelled = LabelledTable::for_table("CloudAccount").ok_or("CloudAccount label table")?;
+    assert_eq!(labelled.table_name, "CloudAccount");
+    assert_eq!(labelled.join_table, "CloudAccountLabel");
+    assert_eq!(labelled.source_fk, "cloudAccountId");
+    assert_eq!(labelled.target_fk, "labelId");
+
+    let cost = table("CloudCostV1")?;
+    let store = Arc::new(NamingStore::default());
+    let scopes = ReadScopes::new(Arc::clone(&store) as Arc<dyn ResourceScopeStore>);
+
+    let granted = scopes
+        .scope_to_table(
+            member(vec![row(
+                "CloudViewer",
+                Row {
+                    labels: &[L1],
+                    scope: Some(PermissionScope::Labels),
+                    ..Row::default()
+                },
+            )]),
+            cost,
+            OperationKind::Read,
+        )
+        .await?;
+    assert_eq!(
+        granted.readable_resource_ids,
+        Some(vec![format!("cloudaccount|labels={L1}|{P}")])
+    );
+    assert!(granted.blocked_resource_ids.is_empty());
+
+    let blocked = scopes
+        .scope_to_table(
+            member(vec![allow("CloudViewer"), block("CloudViewer", &[L2])]),
+            cost,
+            OperationKind::Read,
+        )
+        .await?;
+    assert_eq!(blocked.readable_resource_ids, None);
+    assert_eq!(
+        blocked.blocked_resource_ids,
+        vec![format!("cloudaccount|labels={L2}|{P}")]
+    );
+    assert_eq!(
+        store.lookups(),
+        vec!["labelled CloudAccount", "labelled CloudAccount"]
+    );
 
     Ok(())
 }

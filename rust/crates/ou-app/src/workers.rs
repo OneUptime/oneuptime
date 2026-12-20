@@ -435,7 +435,11 @@ pub async fn start_with_auth(
         composition.datastores.atomic_cache(),
     );
     ou_telemetry_jobs::register_executors(&mut executors, &deps);
-    ou_domain_platform::register_executors(&mut executors, &deps);
+    ou_domain_platform::register_executors_with_ai(
+        &mut executors,
+        &deps,
+        Some(Arc::clone(&ai_service) as Arc<dyn ProjectLlm>),
+    );
     // A collection adds no table past a project's free ones where watched tables are charged and
     // it has no way to pay, and the daily count reads the same billing (`WatchedTableLimit`).
     ou_domain_platform::data_observability::store_scanner::register_watched_table_jobs(
@@ -445,13 +449,15 @@ pub async fn start_with_auth(
     );
     ou_domain_security::register_executors(&mut executors, &deps);
     // OneUptime AI's work on Data Security's issues, asked through the project's AI.
-    ou_domain_platform::data_security::ai::executor::register_executors(
+    ou_domain_platform::data_security::ai::executor::register_executors_with_code_tasks(
         &mut executors,
         &deps,
         Arc::clone(&ai_service) as Arc<dyn ProjectLlm>,
+        Some(Arc::clone(&jobs_code_tasks)),
     );
-    // The pull requests people link to security cases, followed on their code hosts with the
-    // reader that checked them when they were linked; a change shows on the case's page at once.
+    // The pull requests people link to security cases and Data Security issues, followed on their
+    // code hosts with the reader that checked them when they were linked; changes show at once.
+    let worker_realtime = composition.database.emitters().realtime;
     executors.register_job(
         FOLLOW_LINKED_PULL_REQUESTS_JOB,
         Arc::new(
@@ -470,7 +476,16 @@ pub async fn start_with_auth(
                 &composition.datastores,
             )))
             .with_service(composition.database.service())
-            .with_realtime(composition.database.emitters().realtime),
+            .with_realtime(Arc::clone(&worker_realtime))
+            .with_data_security_linked_fixes(Arc::new(
+                crate::database::data_security_linked_fixes(
+                    env,
+                    &composition.database.service(),
+                    &composition.datastores,
+                    &worker_realtime,
+                    &composition.config.base_url(),
+                ),
+            )),
         ),
     );
     let transcripts_of_calls = crate::call_transcripts::call_transcripts(
@@ -1589,7 +1604,14 @@ fn fix_production_verifier(
     // comment is written once for every replica, linking into the Dashboard.
     .with_cache(composition.datastores.cache_backend())
     .with_atomic_cache(composition.datastores.atomic_cache())
-    .with_dashboard_url(format!("{}/dashboard", composition.config.base_url()));
+    .with_dashboard_url(format!("{}/dashboard", composition.config.base_url()))
+    .with_data_security(crate::database::data_security_fix_verifier(
+        &composition.env,
+        &composition.database.service(),
+        &composition.datastores,
+        &composition.database.emitters().realtime,
+        &composition.config.base_url(),
+    ));
     if let Some(github_app) = crate::features::github_app(&composition.env) {
         verifier = verifier.with_github_app(Arc::new(github_app));
     }

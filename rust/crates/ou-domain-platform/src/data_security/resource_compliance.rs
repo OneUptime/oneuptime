@@ -48,21 +48,21 @@ fn db(error: sqlx::Error) -> DbError {
 
 /// A store as scoping and scoring read it (`ScopedStore`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct ScopedStore {
-    owner: Option<ResourceRef>,
-    input: StoreInput,
+pub(crate) struct ScopedStore {
+    pub(crate) owner: Option<ResourceRef>,
+    pub(crate) input: StoreInput,
 }
 
 /// A store's row, as the resource pages read it.
 #[derive(Debug, Clone)]
-struct StoreRow {
-    id: Uuid,
-    cloud_resource_id: Option<Uuid>,
-    service_id: Option<Uuid>,
-    database_server_id: Option<Uuid>,
-    data_type_ids: Vec<String>,
-    subject_countries: Vec<String>,
-    is_evaluated: bool,
+pub(crate) struct StoreRow {
+    pub(crate) id: Uuid,
+    pub(crate) cloud_resource_id: Option<Uuid>,
+    pub(crate) service_id: Option<Uuid>,
+    pub(crate) database_server_id: Option<Uuid>,
+    pub(crate) data_type_ids: Vec<String>,
+    pub(crate) subject_countries: Vec<String>,
+    pub(crate) is_evaluated: bool,
 }
 
 type StoreTuple = (
@@ -296,7 +296,10 @@ impl ResourceCompliance<'_> {
 
     /// `toScopedStores`: each store with the resource its compliance is set on - a monitored
     /// database's platform is read once for all of them.
-    async fn scoped_stores(&self, stores: &[StoreRow]) -> Result<Vec<ScopedStore>, DbError> {
+    pub(crate) async fn scoped_stores(
+        &self,
+        stores: &[StoreRow],
+    ) -> Result<Vec<ScopedStore>, DbError> {
         let mut server_ids: Vec<Uuid> = Vec::new();
         let mut seen = HashSet::new();
         for id in stores.iter().filter_map(|store| store.database_server_id) {
@@ -344,7 +347,10 @@ impl ResourceCompliance<'_> {
 
     /// `readProjectSettings`: what every resource of the project turned off or on, oldest
     /// first.
-    async fn project_settings(&self, project_id: Uuid) -> Result<Vec<ScopeSetting>, DbError> {
+    pub(crate) async fn project_settings(
+        &self,
+        project_id: Uuid,
+    ) -> Result<Vec<ScopeSetting>, DbError> {
         let rows: Vec<(String, Uuid, String, Option<String>, bool)> = sqlx::query_as(
             r#"SELECT "resourceType", "resourceId", "framework", "requirement", "isEnabled"
                FROM "DataSecurityComplianceSetting"

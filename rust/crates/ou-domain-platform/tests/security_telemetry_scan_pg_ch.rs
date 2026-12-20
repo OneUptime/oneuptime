@@ -13,6 +13,9 @@ use ou_db_ch::{
 };
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_platform::security_telemetry_scan::scan_telemetry_for_security_events;
+use ou_domain_platform::security_trusted_proxies::clear_cache as clear_trusted_proxies_cache;
+use ou_domain_platform::security_user_erasure::erased_tokens::clear_cache as clear_erased_tokens_cache;
+use ou_domain_platform::security_vault_lookups::clear_scrub_rule_cache;
 use ou_domain_platform::threat_intel::indicator_rows::{
     indicator_row, insert_indicator_rows, IndicatorRow,
 };
@@ -90,7 +93,7 @@ async fn store(ch: &ClickHouseClient, table: &str, rows: &[Value]) -> TestResult
 
 async fn events_of(ch: &ClickHouseClient, project: Uuid) -> TestResult<Vec<Value>> {
     let mut stmt = Statement::from_sql(
-        "SELECT eventUid, className, severityName, principalIp, principalUser, targetIp, message, productName, traceId, attributes, primaryEntityId FROM ",
+        "SELECT eventUid, className, severityName, principalIp, principalUser, targetIp, message, productName, traceId, requestOutcome, attributes, primaryEntityId FROM ",
     );
     stmt.push_identifier(ch.database());
     stmt.push_sql(".SecurityEventItemV1 WHERE projectId = ");
@@ -747,5 +750,294 @@ async fn a_scan_that_fails_says_so_on_its_source_and_reads_the_same_again() -> T
         row.get::<String, _>("cursor"),
         cursor.to_rfc3339_opts(SecondsFormat::Millis, true)
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn trace_scan_follows_requests_resolves_vaults_names_scrub_rules_and_trusts_own_load_balancers(
+) -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let mut tables = TABLES.to_vec();
+    tables.extend_from_slice(&[
+        "ExceptionItemV3",
+        "SecurityAddressVaultV1",
+        "SecurityUserVaultV1",
+    ]);
+    let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse_tables(&tables).await?);
+
+    clear_trusted_proxies_cache();
+    clear_erased_tokens_cache();
+    clear_scrub_rule_cache();
+
+    // Project WITHOUT manual securityTrustedProxies: the ALB below must come from CloudResource.
+    let project = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "name", "slug", "version", "createdByActorType",
+               "createdAt", "updatedAt")
+           VALUES ($1, 'TraceFollow', $2, 1, 'System', NOW(), NOW())"#,
+    )
+    .bind(project)
+    .bind(format!("trace-follow-{}", project.simple()))
+    .execute(&pool)
+    .await?;
+
+    // Seed an AWS CloudConnection + internet-facing ALB with a non-private ENI IP (198.51.100.200).
+    let cloud_conn = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "CloudConnection" ("_id", "version", "projectId", "name", "provider", "secrets", "config")
+           VALUES ($1, 1, $2, 'Prod AWS', 'aws', '', '{}'::jsonb)"#,
+    )
+    .bind(cloud_conn)
+    .bind(project)
+    .execute(&pool)
+    .await?;
+    let alb_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "CloudResource" (
+               "_id", "version", "projectId", "name", "slug", "resourceIdentifier", "cloudResourceKind",
+               "cloudProvider", "cloudResourceType", "cloudAccountId", "cloudRegion",
+               "cloudProperties", "cloudEndpoints", "cloudRelationships",
+               "providerResourceId", "cloudConnectionId", "isArchived"
+           ) VALUES ($1, 1, $2, 'prod-alb', $3, $4, 'resource', 'aws',
+                     'AWS::ElasticLoadBalancingV2::LoadBalancer', '111111111111', 'us-east-1',
+                     $5, '["prod-alb.us-east-1.elb.amazonaws.com"]'::jsonb, '[]'::jsonb,
+                     'arn:aws:elasticloadbalancing:us-east-1:111111111111:loadbalancer/app/prod-alb/abcdef0123456789',
+                     $6, FALSE)"#,
+    )
+    .bind(alb_id)
+    .bind(project)
+    .bind(format!("alb-{}", alb_id.simple()))
+    .bind(format!("alb-ident-{}", alb_id.simple()))
+    .bind(json!({
+        "Type": "application",
+        "Scheme": "internet-facing",
+        "Subnets": ["subnet-1"],
+        "InterfaceSubnets": ["subnet-1"],
+        "InterfaceAddresses": ["198.51.100.200"],
+        "InterfacesRead": true
+    }))
+    .bind(cloud_conn)
+    .execute(&pool)
+    .await?;
+
+    // Seed an enabled IP-address TraceScrubRule that redacts span attributes.
+    let scrub_rule_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "TraceScrubRule" (
+               "_id", "version", "projectId", "name", "patternType", "scrubAction",
+               "fieldsToScrub", "isEnabled", "sortOrder", "createdByActorType", "createdAt", "updatedAt"
+           ) VALUES ($1, 1, $2, 'Hide client IPs', 'ipAddress', 'redact', 'all', true, 1, 'System', NOW(), NOW())"#,
+    )
+    .bind(scrub_rule_id)
+    .bind(project)
+    .execute(&pool)
+    .await?;
+
+    // Seed an erasure request for bob's token so UserVaultLookup refuses to name it fail-closed.
+    let erased_token = "[HASHED:bbbbbbbbbbbbbbbb]";
+    let active_user_token = "[HASHED:aaaaaaaaaaaaaaaa]";
+    let addr_token = "[HASHED:0123456789abcdef]";
+    sqlx::query(
+        r#"INSERT INTO "SecurityUserErasureRequest" (
+               "_id", "version", "projectId", "tokens", "status", "requestedAt",
+               "createdByActorType", "createdAt", "updatedAt"
+           ) VALUES (gen_random_uuid(), 1, $1, $2, 'Completed', NOW(), 'System', NOW(), NOW())"#,
+    )
+    .bind(project)
+    .bind(json!([erased_token]))
+    .execute(&pool)
+    .await?;
+
+    let now = Utc::now();
+    let at = now - Duration::minutes(5);
+    let cursor = now - Duration::minutes(9);
+    let service = Uuid::new_v4();
+    turn_on(&pool, project, "traces", cursor).await?;
+
+    // Populate address and user vaults in ClickHouse.
+    store(
+        &ch,
+        "SecurityAddressVaultV1",
+        &[json!({
+            "projectId": project.to_string(),
+            "token": addr_token,
+            "address": "203.0.113.88",
+            "firstSeenAt": format_clickhouse_datetime(at),
+            "lastSeenAt": format_clickhouse_datetime(at),
+        })],
+    )
+    .await?;
+    store(
+        &ch,
+        "SecurityUserVaultV1",
+        &[
+            json!({
+                "projectId": project.to_string(),
+                "token": active_user_token,
+                "userValue": "alice@example.com",
+                "firstSeenAt": format_clickhouse_datetime(at),
+                "lastSeenAt": format_clickhouse_datetime(at),
+            }),
+            json!({
+                "projectId": project.to_string(),
+                "token": erased_token,
+                "userValue": "bob@example.com",
+                "firstSeenAt": format_clickhouse_datetime(at),
+                "lastSeenAt": format_clickhouse_datetime(at),
+            }),
+        ],
+    )
+    .await?;
+
+    // Trace 1: SQLi span arriving through the project's own ALB (198.51.100.200) with a hashed
+    // X-Forwarded-For client IP, hashed active user, child DB span, and PostgresError exception.
+    let mut trace1_server = span_row(
+        project,
+        service,
+        &Span {
+            trace: "t-follow-db-err",
+            id: "s-srv-1",
+            kind: "SPAN_KIND_SERVER",
+            attributes: json!({
+                "url.full": "https://shop.example/items?id=1 union select password",
+                "http.request.method": "GET",
+                "http.response.status_code": "500",
+                "network.peer.address": "198.51.100.200",
+                "http.request.header.x-forwarded-for": addr_token,
+                "enduser.id": active_user_token,
+            }),
+        },
+        at,
+    );
+    trace1_server["statusCode"] = json!(2);
+    let mut trace1_db = span_row(
+        project,
+        service,
+        &Span {
+            trace: "t-follow-db-err",
+            id: "s-db-1",
+            kind: "SPAN_KIND_CLIENT",
+            attributes: json!({
+                "db.system": "postgresql",
+                "db.statement": "SELECT * FROM items WHERE id = 1 union select password",
+            }),
+        },
+        at,
+    );
+    trace1_db["parentSpanId"] = json!("s-srv-1");
+    trace1_db["statusCode"] = json!(2);
+
+    // Trace 2: SQLi span with redacted client IP (must name the TraceScrubRule) and an erased
+    // hashed user (must NOT resolve from SecurityUserVaultV1).
+    let trace2_server = span_row(
+        project,
+        service,
+        &Span {
+            trace: "t-scrub-erased",
+            id: "s-srv-2",
+            kind: "SPAN_KIND_SERVER",
+            attributes: json!({
+                "url.full": "https://shop.example/items?id=1 union select secret",
+                "http.request.method": "GET",
+                "http.response.status_code": "200",
+                "network.peer.address": "[REDACTED]",
+                "enduser.id": erased_token,
+            }),
+        },
+        at,
+    );
+
+    store(
+        &ch,
+        "SpanItemV3",
+        &[trace1_server, trace1_db, trace2_server],
+    )
+    .await?;
+    store(
+        &ch,
+        "ExceptionItemV3",
+        &[json!({
+            "projectId": project.to_string(),
+            "primaryEntityId": service.to_string(),
+            "primaryEntityType": "OpenTelemetry",
+            "time": format_clickhouse_datetime64(at),
+            "timeUnixNano": 0,
+            "exceptionType": "PostgresError",
+            "message": "syntax error at or near union",
+            "traceId": "t-follow-db-err",
+            "spanId": "s-db-1",
+            "sessionId": "",
+            "userId": "",
+            "duplicateOf": "",
+            "fingerprint": "fp-pg-union",
+            "attributes": {},
+            "entityKeys": [],
+            "serviceEntityKey": "",
+            "retentionDate": format_clickhouse_datetime(at + Duration::days(15)),
+            "_id": Uuid::now_v7().to_string(),
+            "createdAt": format_clickhouse_datetime(at),
+        })],
+    )
+    .await?;
+
+    let summary = scan_telemetry_for_security_events(&deps(&pool, &ch), BUDGET).await?;
+    assert_eq!(
+        (
+            summary.sources_scanned,
+            summary.sources_failed,
+            summary.events_found
+        ),
+        (1, 0, 2),
+        "{summary:?}"
+    );
+
+    let events = events_of(&ch, project).await?;
+    let followed = events
+        .iter()
+        .find(|e| text(e, "traceId") == "t-follow-db-err")
+        .ok_or("missing followed trace event")?;
+    // Followed into DB span + exception: Reached Database outcome, severity raised to Critical, DB & exception evidence stamped.
+    assert_eq!(text(followed, "requestOutcome"), "Reached Database");
+    assert_eq!(text(followed, "severityName"), "Critical");
+    assert_eq!(
+        followed["attributes"]["oneuptime.exception.type"],
+        json!("PostgresError")
+    );
+    assert_eq!(
+        followed["attributes"]["oneuptime.database.system"],
+        json!("postgresql")
+    );
+    // Own ALB (198.51.100.200) trusted -> hashed X-Forwarded-For token resolved via SecurityAddressVaultV1.
+    assert_eq!(text(followed, "principalIp"), "203.0.113.88");
+    assert!(followed["attributes"]
+        .get("oneuptime.request.client_address_hidden")
+        .is_none());
+    // Active hashed user resolved via SecurityUserVaultV1 and original token kept.
+    assert_eq!(text(followed, "principalUser"), "alice@example.com");
+    assert_eq!(
+        followed["attributes"]["oneuptime.principal_user_hashed_as"],
+        json!(active_user_token)
+    );
+
+    let scrubbed = events
+        .iter()
+        .find(|e| text(e, "traceId") == "t-scrub-erased")
+        .ok_or("missing scrubbed/erased trace event")?;
+    // Redacted client IP remains empty and names the matching TraceScrubRule.
+    assert_eq!(text(scrubbed, "principalIp"), "");
+    assert_eq!(
+        scrubbed["attributes"]["oneuptime.request.client_address_hidden"],
+        json!("scrub-rule")
+    );
+    assert_eq!(
+        scrubbed["attributes"]["oneuptime.request.client_address_scrub_rule_id"],
+        json!(scrub_rule_id.to_string())
+    );
+    assert_eq!(
+        scrubbed["attributes"]["oneuptime.request.client_address_scrub_rule"],
+        json!("Hide client IPs")
+    );
+    // Erased hashed user is NOT resolved from SecurityUserVaultV1 (fail-closed).
+    assert_eq!(text(scrubbed, "principalUser"), erased_token);
     Ok(())
 }

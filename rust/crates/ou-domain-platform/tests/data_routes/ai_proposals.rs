@@ -284,21 +284,28 @@ async fn a_person_without_the_permission_or_a_kind_this_server_cannot_make_does_
         refused("Say why you are dismissing this proposal, so OneUptime AI and your team know.")
     );
 
-    // A kind a Node server proposed that this one cannot make: refused, and still dismissable.
-    let scrub = proposal(&platform, "ScrubTelemetry", &json!({}), Some(bucket), None).await?;
-    let (status, answer) = press(&platform, &member, scrub, "approve", json!({})).await?;
+    // A kind this server cannot make: refused, and still dismissable.
+    let unknown = proposal(
+        &platform,
+        "FutureUnknownKind",
+        &json!({}),
+        Some(bucket),
+        None,
+    )
+    .await?;
+    let (status, answer) = press(&platform, &member, unknown, "approve", json!({})).await?;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
     assert_eq!(answer, refused("This kind of proposal is not one this version of OneUptime can make, so nothing was done."));
     let (status, answer) = press(
         &platform,
         &member,
-        scrub,
+        unknown,
         "dismiss",
         json!({ "reason": "Not needed" }),
     )
     .await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
-    let kept = status_of(&platform, scrub).await?;
+    let kept = status_of(&platform, unknown).await?;
     assert_eq!(kept["status"], json!("Dismissed"));
     assert_eq!(kept["dismissReason"], json!("Not needed"));
     let lines = platform

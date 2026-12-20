@@ -575,6 +575,100 @@ pub async fn get_drop_metric_impact(
     Ok(impact)
 }
 
+/// Counts monitors, dashboards, recording rules and SLOs reading the metrics of `service_id`
+/// carrying `attribute_key` (`findMetricScrubRuleReaders`, #10753). Returns `None` if ClickHouse
+/// or any reader kind could not be checked so the caller conservatively waits for approval.
+#[allow(clippy::too_many_arguments)]
+pub async fn find_metric_scrub_rule_readers(
+    pool: &PgPool,
+    clickhouse: Option<&ClickHouseClient>,
+    service: &PgService,
+    project_id: Uuid,
+    service_id: &str,
+    attribute_key: &str,
+    props: &InteractionProps,
+    now: DateTime<Utc>,
+) -> Option<BTreeMap<String, usize>> {
+    let ch = clickhouse?;
+    let since = now - Duration::hours(METRIC_DROP_LOOKBACK_IN_HOURS);
+    let stmt = build_metric_names_with_attribute_statement(
+        project_id,
+        service_id,
+        attribute_key,
+        since,
+        now,
+        MAX_METRIC_NAMES_COUNTED + 1,
+    );
+    let settings = QuerySettings {
+        max_execution_time_secs: Some(READ_TIME_LIMIT_IN_SECONDS),
+        timeout_overflow_mode: Some(TimeoutOverflowMode::Throw),
+        ..QuerySettings::background()
+    };
+    let rows = match ch.query_statement_json_values(&stmt, &settings).await {
+        Ok(rows) => rows,
+        Err(error) => {
+            tracing::warn!(
+                %project_id,
+                service_id,
+                attribute_key,
+                %error,
+                "DataSecurity: could not read which metrics carry attribute"
+            );
+            return None;
+        }
+    };
+    let names: Vec<String> = rows
+        .iter()
+        .map(|row| read_text(row.get("metricName")))
+        .filter(|name| !name.is_empty())
+        .collect();
+    let is_every_metric = names.len() > MAX_METRIC_NAMES_COUNTED;
+    let carrying: std::collections::HashSet<String> = names.into_iter().collect();
+    let readers = find_metric_readers_pg(
+        pool,
+        service,
+        project_id,
+        props,
+        FindMetricReadersOptions {
+            keeps_references: false,
+            follows_output_metrics: true,
+        },
+        |reference| {
+            is_reference_dropped(reference, service_id, &|metric_name: &str| {
+                is_every_metric || carrying.contains(metric_name)
+            })
+        },
+    )
+    .await;
+    let (monitors, monitors_checked, monitors_hidden, _) =
+        users_of(readers.get(MetricReaderKind::Monitor).clone());
+    let (dashboards, dashboards_checked, dashboards_hidden, _) =
+        users_of(readers.get(MetricReaderKind::Dashboard).clone());
+    let (slos, slos_checked, slos_hidden, _) =
+        users_of(readers.get(MetricReaderKind::ServiceLevelObjective).clone());
+    let (recording_rules, recording_rules_checked, recording_rules_hidden, _) =
+        users_of(readers.get(MetricReaderKind::MetricRecordingRule).clone());
+    if !monitors_checked || !dashboards_checked || !slos_checked || !recording_rules_checked {
+        return None;
+    }
+    let mut counts = BTreeMap::new();
+    counts.insert("Monitor".to_string(), monitors.len() + monitors_hidden);
+    counts.insert(
+        "Dashboard".to_string(),
+        dashboards.len() + dashboards_hidden,
+    );
+    counts.insert("SavedView".to_string(), 0);
+    counts.insert(
+        "RecordingRule".to_string(),
+        recording_rules.len() + recording_rules_hidden,
+    );
+    counts.insert(
+        "ServiceLevelObjective".to_string(),
+        slos.len() + slos_hidden,
+    );
+    Some(counts)
+}
+
 /// Executes `POST /api/data-store-finding/:id/drop-metric` (`createDropRuleForFinding` + route).
 pub async fn drop_metric(
     pool: &PgPool,

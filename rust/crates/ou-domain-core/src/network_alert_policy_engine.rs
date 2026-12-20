@@ -30,8 +30,10 @@ use ou_billing::{
 use ou_config::EnvSource;
 use ou_db_pg::{find_table, DbError, DeleteBy, InteractionProps, PgService, UpdateBy};
 use serde_json::{json, Map, Value};
-use sqlx::{PgPool, Row};
+use sqlx::{PgPool, Postgres, Row, Transaction};
 use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
+use tokio::sync::Mutex;
 use uuid::Uuid;
 
 /// Monitor writes one project's run may make (`MAX_MONITORS_PER_POLICY_SYNC`).
@@ -45,6 +47,53 @@ const MAX_RECORDED_FAILURES_PER_RUN: usize = 20;
 
 /// What a project whose subscription is unpaid is told (`stopIfPlanRefusesAnotherMonitor`).
 pub const UNPAID_SUBSCRIPTION_MESSAGE: &str = "This project's subscription is unpaid, so no monitors can be provisioned. Update the payment method and settle the outstanding invoices, and the next sync will provision them.";
+
+/// What a monitor create is told when the project's subscription is unpaid
+/// (`MonitorService.onBeforeCreate`).
+pub const UNPAID_SUBSCRIPTION_CREATE_MONITOR_MESSAGE: &str = "Your subscription is unpaid. Please update your payment method and pay all the outstanding invoices to add more monitors.";
+
+/// Advisory lock prefix for active monitor limits (`ProjectLimitLock.getLockKey` with
+/// `ActiveMonitorLimit.LIMIT_NAME`).
+const ACTIVE_MONITOR_LIMIT_LOCK_PREFIX: &str = "project-limit:active-monitors:";
+
+/// How long a monitor write waits to acquire the project's active-monitor limit lock.
+const LIMIT_LOCK_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Interval between non-blocking lock attempts (releases the connection while waiting so small
+/// pools cannot deadlock while another write commits).
+const LIMIT_LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(25);
+
+/// Holds Postgres's transaction-scoped advisory lock (`project-limit:active-monitors:<uuid>`)
+/// while a monitor create or type-change update writes to `"Monitor"`, so two concurrent
+/// writes at the project's active monitor limit cannot both pass.
+pub struct ActiveMonitorLimitGuard {
+    project_id: Uuid,
+    tx: Mutex<Option<Transaction<'static, Postgres>>>,
+}
+
+impl std::fmt::Debug for ActiveMonitorLimitGuard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ActiveMonitorLimitGuard")
+            .field("project_id", &self.project_id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ActiveMonitorLimitGuard {
+    /// Explicitly rolls back the lock transaction so the advisory lock and connection are
+    /// released immediately after the write commits or fails.
+    pub async fn release(&self) {
+        if let Some(tx) = self.tx.lock().await.take() {
+            let _ = tx.rollback().await;
+        }
+    }
+}
+
+/// Project billing state needed to enforce active-monitor limits and unpaid checks.
+struct ProjectMonitorPlanInfo {
+    is_unpaid: bool,
+    limit: Option<ActiveMonitorPlanLimit>,
+}
 
 /// The standard plans' variables (`SUBSCRIPTION_PLAN_*`).
 const SUBSCRIPTION_PLAN_VARS: [&str; 5] = [
@@ -133,10 +182,125 @@ impl MonitorPlanCheck {
         })
     }
 
-    async fn ask(&self, pool: &PgPool, project_id: Uuid) -> Result<Option<PlanRefusal>, String> {
+    /// Whether billing enforcement is enabled on this check.
+    pub fn is_billing_enabled(&self) -> bool {
+        self.billing_enabled
+    }
+
+    /// Enforces the unpaid subscription check and active-monitor limit on a non-`Manual` monitor
+    /// create (`MonitorService.onBeforeCreate` + `ActiveMonitorLimit.assertRoomFor`).
+    ///
+    /// Runs unlocked as a fast check before preparing the create; [`Self::lock_and_assert_room`]
+    /// enforces the limit again under Postgres's project limit lock right before `INSERT`.
+    pub async fn assert_create_allowed(
+        &self,
+        pool: &PgPool,
+        project_id: Uuid,
+    ) -> Result<(), DbError> {
         if !self.billing_enabled {
+            return Ok(());
+        }
+        let info = self.read_plan_info(pool, project_id).await?;
+        if info.is_unpaid {
+            return Err(DbError::BadData(
+                UNPAID_SUBSCRIPTION_CREATE_MONITOR_MESSAGE.to_string(),
+            ));
+        }
+        let Some(limit) = info.limit else {
+            return Ok(());
+        };
+        let count: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*)::bigint FROM "Monitor"
+               WHERE "projectId" = $1 AND "monitorType" <> 'Manual' AND "deletedAt" IS NULL"#,
+        )
+        .bind(project_id)
+        .fetch_one(pool)
+        .await
+        .map_err(|err| DbError::Database(err.to_string()))?;
+        if let Some(refusal) = active_monitor_limit_refusal_message(
+            limit,
+            usize::try_from(count).unwrap_or(usize::MAX),
+            1,
+        ) {
+            return Err(DbError::BadData(refusal));
+        }
+        Ok(())
+    }
+
+    /// Takes the project's active-monitor advisory lock (`project-limit:active-monitors:<uuid>`)
+    /// and verifies `adding` more active monitors fit within the plan limit
+    /// (`ActiveMonitorLimit.getCreateLimit` / `assertRoomFor`).
+    ///
+    /// Returns `Ok(None)` when billing is off, `adding == 0`, or the project's plan has no active
+    /// monitor cap. Otherwise returns a guard that keeps the advisory lock held until the write
+    /// commits or fails (call [`ActiveMonitorLimitGuard::release`] in success/error hooks).
+    pub async fn lock_and_assert_room(
+        &self,
+        pool: &PgPool,
+        project_id: Uuid,
+        adding: usize,
+    ) -> Result<Option<ActiveMonitorLimitGuard>, DbError> {
+        if !self.billing_enabled || adding == 0 {
             return Ok(None);
         }
+        let info = self.read_plan_info(pool, project_id).await?;
+        let Some(limit) = info.limit else {
+            return Ok(None);
+        };
+        let lock_key = format!(
+            "{ACTIVE_MONITOR_LIMIT_LOCK_PREFIX}{}",
+            project_id.hyphenated()
+        );
+        let deadline = Instant::now() + LIMIT_LOCK_TIMEOUT;
+        let mut tx = loop {
+            let mut tx = pool
+                .begin()
+                .await
+                .map_err(|err| DbError::Database(err.to_string()))?;
+            let acquired: bool =
+                sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0))")
+                    .bind(&lock_key)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(|err| DbError::Database(err.to_string()))?;
+            if acquired {
+                break tx;
+            }
+            let _ = tx.rollback().await;
+            if Instant::now() >= deadline {
+                return Err(DbError::Database(
+                    "Timed out waiting for the project's active monitor limit lock.".to_string(),
+                ));
+            }
+            tokio::time::sleep(LIMIT_LOCK_RETRY_INTERVAL).await;
+        };
+        let count: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*)::bigint FROM "Monitor"
+               WHERE "projectId" = $1 AND "monitorType" <> 'Manual' AND "deletedAt" IS NULL"#,
+        )
+        .bind(project_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|err| DbError::Database(err.to_string()))?;
+        if let Some(refusal) = active_monitor_limit_refusal_message(
+            limit,
+            usize::try_from(count).unwrap_or(usize::MAX),
+            adding,
+        ) {
+            let _ = tx.rollback().await;
+            return Err(DbError::BadData(refusal));
+        }
+        Ok(Some(ActiveMonitorLimitGuard {
+            project_id,
+            tx: Mutex::new(Some(tx)),
+        }))
+    }
+
+    async fn read_plan_info(
+        &self,
+        pool: &PgPool,
+        project_id: Uuid,
+    ) -> Result<ProjectMonitorPlanInfo, DbError> {
         let row = sqlx::query(
             r#"SELECT "paymentProviderPlanId", "paymentProviderSubscriptionStatus",
                       "paymentProviderMeteredSubscriptionStatus", "activeMonitorsLimit"
@@ -145,36 +309,48 @@ impl MonitorPlanCheck {
         .bind(project_id)
         .fetch_optional(pool)
         .await
-        .map_err(|err| err.to_string())?
+        .map_err(|err| DbError::Database(err.to_string()))?
         .ok_or_else(|| {
-            format!(
+            DbError::BadData(format!(
                 "Project {project_id} is not on this server any more, so nothing was changed or charged."
-            )
+            ))
         })?;
         let text = |column: &str| row.try_get::<Option<String>, _>(column).ok().flatten();
         let plan_id = text("paymentProviderPlanId").filter(|id| !id.is_empty()).ok_or_else(|| {
-            "This project has no plan yet, so OneUptime cannot tell what it may use. Choose a plan in Project Settings > Billing and Invoices > Billing.".to_string()
+            DbError::BadData("This project has no plan yet, so OneUptime cannot tell what it may use. Choose a plan in Project Settings > Billing and Invoices > Billing.".to_string())
         })?;
         let active = |status: Option<String>| {
             status.as_deref().is_none_or(|status| {
                 status.is_empty() || matches!(status, "active" | "trialing" | "past_due")
             })
         };
-        if !active(text("paymentProviderSubscriptionStatus"))
-            || !active(text("paymentProviderMeteredSubscriptionStatus"))
-        {
-            return Ok(Some(PlanRefusal::Unpaid));
-        }
+        let is_unpaid = !active(text("paymentProviderSubscriptionStatus"))
+            || !active(text("paymentProviderMeteredSubscriptionStatus"));
         let plan = self
             .plans
             .plan_type(&plan_id)
-            .map_err(|_| "Plan ID is invalid".to_string())?;
+            .map_err(|_| DbError::BadData("Plan ID is invalid".to_string()))?;
         let project_limit: Option<i64> = row
             .try_get::<Option<i32>, _>("activeMonitorsLimit")
             .ok()
             .flatten()
             .map(i64::from);
-        let Some(limit) = lower_limit(project_limit, plan == "Free", self.free_plan_limit) else {
+        let limit = lower_limit(project_limit, plan == "Free", self.free_plan_limit);
+        Ok(ProjectMonitorPlanInfo { is_unpaid, limit })
+    }
+
+    async fn ask(&self, pool: &PgPool, project_id: Uuid) -> Result<Option<PlanRefusal>, String> {
+        if !self.billing_enabled {
+            return Ok(None);
+        }
+        let info = self
+            .read_plan_info(pool, project_id)
+            .await
+            .map_err(|err| err.to_string())?;
+        if info.is_unpaid {
+            return Ok(Some(PlanRefusal::Unpaid));
+        }
+        let Some(limit) = info.limit else {
             return Ok(None);
         };
         let count: i64 = sqlx::query_scalar(

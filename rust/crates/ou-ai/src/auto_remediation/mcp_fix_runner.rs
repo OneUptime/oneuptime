@@ -187,13 +187,17 @@ pub(crate) async fn execute_remediation(
             )
             .await
         }
-        SuggestionType::CommandPlan => Err(crate::investigation::refuse_run(
-            pool,
-            project_id,
-            run_id,
-            crate::investigation::FIXES_NOT_WORKED_OUT,
-        )
-        .await),
+        SuggestionType::CommandPlan => {
+            super::execution_runner::execute_command_plan(
+                services,
+                remediation,
+                run_id,
+                preferred_provider,
+                attempt,
+                fixing,
+            )
+            .await
+        }
         SuggestionType::Runbook => Err(end_as_error(
             pool,
             run_id,

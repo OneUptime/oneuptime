@@ -15,12 +15,13 @@
 //!   the scan's fingerprints, passwords kept as they are, the fields no detector placed and the
 //!   drafts run in shadow.
 //! - [`content_classifier::classify_content`]: what one object holds, from its name and its first
-//!   bytes - CSV, TSV, JSON, JSON lines, key-value files, YAML, XML, HTML, keys, free text, gzip.
+//!   bytes - CSV, TSV, JSON, JSON lines, key-value files, YAML, XML, HTML, DOCX, XLSX, PPTX, keys,
+//!   free text, gzip.
 //! - [`password_hashes`], [`fingerprint`], [`masking`], [`finding_tally`], [`unplaced_fields`],
 //!   [`shadow_count`], [`code_words`], and [`detector_prefilter`]: the expressions a database
 //!   search is narrowed by.
 //!
-//! Not here: Office documents and other ZIP archives are answered "not scanned"
+//! Not here: non-Office ZIP archives are answered "not scanned"
 //! ([`content_classifier`]); the names-and-addresses model is not run, though what it found can be
 //! given ([`field_classifier::ModelRecognitions`]); and a project's own pattern, someone's own
 //! regular expression, is matched by what the caller passes in ([`CandidateFinder`]).
@@ -51,6 +52,7 @@ pub mod js;
 pub mod json;
 pub mod markup;
 pub mod masking;
+pub mod office_documents;
 pub mod password_hashes;
 pub mod path_pattern;
 pub mod percent_decoded_text;
@@ -64,6 +66,7 @@ pub mod text_readings;
 pub mod text_scanner;
 pub mod unplaced_fields;
 pub mod validators;
+pub mod zip_reader;
 
 pub use custom_data_type_detector::CandidateFinder;
 pub use field_classifier::{classify_field, FieldClassification};

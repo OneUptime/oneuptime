@@ -1026,3 +1026,197 @@ fn a_user_id_is_trimmed_and_cut_and_a_blank_one_names_nobody() {
     assert_eq!(read_exception_user_id(&[&blank]), "process");
     assert_eq!(read_exception_user_id(&[&attributes(&[])]), "");
 }
+
+#[tokio::test]
+async fn docker_compose_stderr_corpus_and_inferred_severity_gate_exception_extraction() -> TestResult
+{
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    let ts = now_nano();
+
+    // 1. Benign Docker Compose stderr records (as emitted by the collector / unified agent):
+    //    Postgres LOG/DETAIL/HINT/STATEMENT, Redis */#/banner, Nginx [notice]/access,
+    //    Alembic, Prisma, curl, Spring Boot, Uvicorn, OTel collector startup.
+    let benign_records = vec![
+        json!({
+            "timeUnixNano": ts,
+            "severityNumber": 9,
+            "severityText": "LOG",
+            "body": {"stringValue": "2026-11-26 03:59:26.495 UTC [73] LOG:  database system is ready to accept connections"},
+            "attributes": [string("log.iostream", "stderr")],
+        }),
+        json!({
+            "timeUnixNano": ts,
+            "severityNumber": 0,
+            "severityText": "",
+            "body": {"stringValue": "2026-11-26 03:59:26.552 UTC [77] DETAIL:  Key (email)=(alice@example.com) already exists."},
+            "attributes": [
+                string("log.iostream", "stderr"),
+                {"key": "oneuptime.severity.inferred", "value": {"boolValue": true}},
+            ],
+        }),
+        json!({
+            "timeUnixNano": ts,
+            "severityNumber": 0,
+            "severityText": "",
+            "body": {"stringValue": "2026-11-26 03:59:26.552 UTC [77] HINT:  Future log output will appear in directory \"log\"."},
+            "attributes": [
+                string("log.iostream", "stderr"),
+                {"key": "oneuptime.severity.inferred", "value": {"boolValue": true}},
+            ],
+        }),
+        json!({
+            "timeUnixNano": ts,
+            "severityNumber": 10,
+            "severityText": "*",
+            "body": {"stringValue": "1:M 26 Nov 2026 04:02:18.123 * Ready to accept connections tcp"},
+            "attributes": [string("log.iostream", "stderr")],
+        }),
+        json!({
+            "timeUnixNano": ts,
+            "severityNumber": 13,
+            "severityText": "#",
+            "body": {"stringValue": "1:C 26 Nov 2026 04:02:18.120 # oO0OoO0OoO0Oo Redis is starting oO0OoO0OoO0Oo"},
+            "attributes": [string("log.iostream", "stderr")],
+        }),
+        json!({
+            "timeUnixNano": ts,
+            "severityNumber": 10,
+            "severityText": "notice",
+            "body": {"stringValue": "2026/11/26 04:02:14 [notice] 1#1: start worker processes"},
+            "attributes": [string("log.iostream", "stderr")],
+        }),
+        json!({
+            "timeUnixNano": ts,
+            "severityNumber": 0,
+            "severityText": "",
+            "body": {"stringValue": "172.18.0.1 - - [26/Nov/2026:04:02:18 +0000] \"GET /healthz HTTP/1.1\" 200 2 \"-\" \"curl/8.5.0\""},
+            "attributes": [
+                string("log.iostream", "stderr"),
+                {"key": "oneuptime.severity.inferred", "value": {"boolValue": true}},
+            ],
+        }),
+        json!({
+            "timeUnixNano": ts,
+            "severityNumber": 9,
+            "severityText": "INFO",
+            "body": {"stringValue": "INFO  [alembic.runtime.migration] Running upgrade 20260101 -> 20260201"},
+            "attributes": [string("log.iostream", "stderr")],
+        }),
+        json!({
+            "timeUnixNano": ts,
+            "severityNumber": 0,
+            "severityText": "",
+            "body": {"stringValue": "All migrations have been successfully applied."},
+            "attributes": [
+                string("log.iostream", "stderr"),
+                {"key": "oneuptime.severity.inferred", "value": {"boolValue": true}},
+            ],
+        }),
+        // 2. Legacy / external collector sending stream-inferred stderr as ERROR with
+        //    `oneuptime.severity.inferred = true`: Path B must NOT create a TelemetryException.
+        json!({
+            "timeUnixNano": ts,
+            "severityNumber": 17,
+            "severityText": "ERROR",
+            "body": {"stringValue": "Error: inferred stderr chatter\n    at probe (/app/healthcheck.js:12:4)"},
+            "attributes": [
+                string("log.iostream", "stderr"),
+                {"key": "oneuptime.severity.inferred", "value": {"boolValue": true}},
+            ],
+        }),
+    ];
+
+    let benign_payload = json!({
+        "resourceLogs": [{
+            "resource": {"attributes": [string("service.name", "compose-stack")]},
+            "scopeLogs": [{"scope": {"name": "oneuptime.docker-agent"}, "logRecords": benign_records}],
+        }],
+    });
+    h.ingest_logs(&benign_payload).await?;
+
+    let stored_logs = h.rows(TABLE_LOG_V3).await?;
+    assert_eq!(stored_logs.len(), 10);
+    // The 9 benign container records stay below Error severity.
+    for row in &stored_logs[..9] {
+        let sev_num = row["severityNumber"].as_i64().unwrap_or(99);
+        assert!(
+            sev_num < 17,
+            "benign stderr line indexed at Error/Fatal: {row}"
+        );
+    }
+    // Zero exceptions extracted from benign stderr lines or stream-inferred ERROR records.
+    assert!(
+        h.rows(TABLE_EXCEPTION_V3).await?.is_empty(),
+        "benign or stream-inferred stderr logs must not create exception rows"
+    );
+    assert!(
+        h.issues().await?.is_empty(),
+        "benign or stream-inferred stderr logs must not create TelemetryException groups"
+    );
+
+    // 3. Real uncaught exceptions & stack traces on stderr (explicitly parsed as ERROR/FATAL,
+    //    without `oneuptime.severity.inferred = true`), PLUS explicit `exception.*` attributes
+    //    (Path A) MUST still extract exceptions!
+    let real_crash_records = vec![
+        json!({
+            "timeUnixNano": ts,
+            "severityNumber": 17,
+            "severityText": "ERROR",
+            "body": {"stringValue": "Traceback (most recent call last):\n  File \"/app/worker.py\", line 42, in process\n    raise ValueError(\"bad payload\")\nValueError: bad payload"},
+            "attributes": [string("log.iostream", "stderr")],
+        }),
+        json!({
+            "timeUnixNano": ts,
+            "severityNumber": 17,
+            "severityText": "ERROR",
+            "body": {"stringValue": "TypeError: Cannot read properties of undefined (reading 'id')\n    at handler (/app/server.js:88:11)"},
+            "attributes": [string("log.iostream", "stderr")],
+        }),
+        json!({
+            "timeUnixNano": ts,
+            "severityNumber": 21,
+            "severityText": "PANIC",
+            "body": {"stringValue": "panic: nil pointer dereference\n\ngoroutine 1 [running]:\nmain.handle()\n\t/app/main.go:29 +0x1a"},
+            "attributes": [string("log.iostream", "stderr")],
+        }),
+        // Path A: Explicit `exception.*` attributes always extract even if inferred is set.
+        json!({
+            "timeUnixNano": ts,
+            "severityNumber": 17,
+            "severityText": "ERROR",
+            "body": {"stringValue": "explicit sdk exception"},
+            "attributes": [
+                string("log.iostream", "stderr"),
+                {"key": "oneuptime.severity.inferred", "value": {"boolValue": true}},
+                string("exception.type", "RuntimeError"),
+                string("exception.message", "explicit crash"),
+                string("exception.stacktrace", "RuntimeError: explicit crash\n    at run (/app/sdk.js:5:2)"),
+            ],
+        }),
+    ];
+
+    let crash_payload = json!({
+        "resourceLogs": [{
+            "resource": {"attributes": [string("service.name", "compose-stack")]},
+            "scopeLogs": [{"scope": {"name": "oneuptime.docker-agent"}, "logRecords": real_crash_records}],
+        }],
+    });
+    h.ingest_logs(&crash_payload).await?;
+
+    let exc_rows = h.rows(TABLE_EXCEPTION_V3).await?;
+    assert_eq!(exc_rows.len(), 4, "{exc_rows:#?}");
+    let mut issues = h.issues().await?;
+    issues.sort();
+    assert_eq!(
+        issues,
+        vec![
+            "Cannot read properties of undefined (reading 'id')".to_string(),
+            "bad payload".to_string(),
+            "explicit crash".to_string(),
+            "nil pointer dereference".to_string(),
+        ]
+    );
+    Ok(())
+}

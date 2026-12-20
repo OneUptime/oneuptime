@@ -744,9 +744,11 @@ impl PgMonitorEvaluator {
         self
     }
 
-    /// Wires both ClickHouse `MonitorLogV4` logging ([`ClickHouseMonitorLogWriter`])
-    /// and ClickHouse series/match-history reads ([`ClickHouseMonitorSeriesReader`]).
+    /// Wires ClickHouse `MonitorLogV4` logging ([`ClickHouseMonitorLogWriter`]),
+    /// ClickHouse series/match-history reads ([`ClickHouseMonitorSeriesReader`]),
+    /// and OpenStack alert context reads on [`MonitorRecords`].
     pub fn with_clickhouse(mut self, client: ClickHouseClient) -> Self {
+        self.records = self.records.with_clickhouse(client.clone());
         self.monitor_log = Some(Arc::new(ClickHouseMonitorLogWriter::new(client.clone())));
         self.series_reader = Some(Arc::new(ClickHouseMonitorSeriesReader::new(client)));
         self

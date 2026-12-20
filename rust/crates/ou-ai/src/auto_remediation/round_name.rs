@@ -4,11 +4,62 @@
 //! (`AutoRemediationSuggestion.ruleNameSnapshot`), and it is what is left to say the round was a
 //! cluster's once the cluster is deleted.
 
+use super::resource_type::AiResourceType;
+
 /// What a cluster's round's name starts with.
 pub const CLUSTER_ROUND_NAME_PREFIX: &str = "AI remediation for cluster";
 
 /// What ends the name of every round after the first, before its number.
 const ROUND_OPENING: &str = " (round ";
+
+/// ` (round N)` after a name, for every round after the first.
+fn round_suffix(round: u32) -> String {
+    if round > 1 {
+        format!(" (round {round})")
+    } else {
+        String::new()
+    }
+}
+
+/// The name a cluster-level round carries (`getClusterRoundNameSnapshot`).
+pub fn cluster_round_name_snapshot(cluster_name: &str, round: u32) -> String {
+    format!(
+        "{CLUSTER_ROUND_NAME_PREFIX} \"{cluster_name}\"{}",
+        round_suffix(round)
+    )
+}
+
+/// The name a resource-level round carries (`getResourceRoundNameSnapshot`).
+pub fn resource_round_name_snapshot(
+    resource_type: AiResourceType,
+    resource_name: &str,
+    round: u32,
+) -> String {
+    format!(
+        "AI remediation for {} \"{resource_name}\"{}",
+        resource_type.noun(),
+        round_suffix(round)
+    )
+}
+
+/// The round number carried by a cluster or resource round name, or 1 if unnamed / round 1
+/// (`parseResourceRoundNumber`).
+pub fn parse_round_number(name: Option<&str>) -> u32 {
+    let Some(name) = name else {
+        return 1;
+    };
+    let Some(inner) = name.strip_suffix(')') else {
+        return 1;
+    };
+    let digits = inner.len() - inner.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+    let (opening, number) = inner.split_at(inner.len() - digits);
+    match opening.strip_suffix(ROUND_OPENING) {
+        Some(named) if !number.is_empty() && named.ends_with('"') => {
+            number.parse::<u32>().ok().filter(|n| *n >= 1).unwrap_or(1)
+        }
+        _ => 1,
+    }
+}
 
 /// The cluster's name inside a cluster round's name, or none when `name` is not one's
 /// (`parseClusterRoundNameSnapshot`). A rule can be named like a cluster's round, so it is only

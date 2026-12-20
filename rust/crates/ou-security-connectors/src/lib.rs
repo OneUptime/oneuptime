@@ -18,6 +18,7 @@ pub mod alert_closing;
 pub mod aws_security_hub;
 pub mod catalog;
 pub mod cloudflare;
+pub mod containment;
 pub mod crowdsec;
 pub mod crowdstrike_falcon;
 pub mod elastic_security;

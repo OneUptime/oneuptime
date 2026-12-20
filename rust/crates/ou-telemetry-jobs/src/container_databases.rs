@@ -1150,7 +1150,8 @@ impl Run<'_> {
             .execute(&self.deps.pool)
             .await
             {
-                Ok(_) => self.stats.scaled_to_zero += 1,
+                Ok(done) if done.rows_affected() > 0 => self.stats.scaled_to_zero += 1,
+                Ok(_) => {}
                 Err(error) => tracing::error!(
                     "{JOB_NAME}: resetting the instance count of database {id} ({identifier}) failed for {}: {error}",
                     parent_label(parent)

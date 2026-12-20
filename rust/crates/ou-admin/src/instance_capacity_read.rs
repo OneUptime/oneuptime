@@ -13,10 +13,10 @@
 //! What this release does not read, which the Node release did: a Queue
 //! Valkey (its jobs are in PostgreSQL), PgBouncer's pools, whether the
 //! telemetry writers turned inserts away (each counts its own refusals, at
-//! `/metrics/telemetry-writer-shed-rate`), the critical queues a critical
-//! worker itself takes (those an app leaves to critical workers are read),
-//! and the forecast of a ClickHouse disk from what a day of telemetry takes
-//! on it: a disk is forecast from the hourly samples alone.
+//! `/metrics/telemetry-writer-shed-rate`), and the critical queues a critical
+//! worker itself takes (those an app leaves to critical workers are read).
+//! ClickHouse's disks are forecast from their partitions first
+//! (`crate::clickhouse_growth`), and from hourly samples otherwise.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -29,11 +29,14 @@ use serde::Deserialize;
 use sqlx::{PgPool, Row as _};
 use uuid::Uuid;
 
+use crate::clickhouse_growth::{
+    disk_outlooks, read_clickhouse_disk_forecast_reads, ClickhouseDiskForecastInput,
+};
 use crate::instance_capacity::{
-    answer, CapacityAnswer, CapacityCheck, CapacityFacts, CapacityValkey, ClickhouseDiskReading,
-    ClickhouseDiskSettings, NearLimitBefore, PostgresDiskReading, PostgresReading, ProbeReading,
-    QueueJobsRunBy, QueueReading, TrendPoint, ValkeyReading, CAPACITY_QUEUES,
-    PROBE_MONITOR_LATE_AFTER_MS, TREND_DAYS, TREND_POINT_MS,
+    answer, clickhouse_disk_scope, CapacityAnswer, CapacityCheck, CapacityFacts, CapacityValkey,
+    ClickhouseDiskReading, ClickhouseDiskSettings, NearLimitBefore, PostgresDiskReading,
+    PostgresReading, ProbeReading, QueueJobsRunBy, QueueReading, TrendPoint, ValkeyReading,
+    CAPACITY_QUEUES, PROBE_MONITOR_LATE_AFTER_MS, TREND_DAYS, TREND_POINT_MS,
 };
 use crate::postgres_health;
 use crate::valkey_health::ValkeyInfo;
@@ -527,6 +530,7 @@ pub async fn read_capacity_facts(
         postgres,
         postgres_disk,
         clickhouse_disks,
+        clickhouse_disk_forecast_reads,
         clickhouse_disk_settings,
         probes,
     ) = tokio::join!(
@@ -556,6 +560,21 @@ pub async fn read_capacity_facts(
             }
         },
         async {
+            match clickhouse {
+                Some(client) => Some(
+                    read_clickhouse_disk_forecast_reads(
+                        client,
+                        &settings.clickhouse_cluster,
+                        pool,
+                        now,
+                        None,
+                    )
+                    .await,
+                ),
+                None => None,
+            }
+        },
+        async {
             match pool {
                 Some(pool) => Some(read_clickhouse_disk_settings(pool).await),
                 None => None,
@@ -568,6 +587,27 @@ pub async fn read_capacity_facts(
             }
         },
     );
+    let clickhouse_disks = clickhouse_disks.map(|mut disks| {
+        if let Some(reads) = clickhouse_disk_forecast_reads.as_ref() {
+            let inputs: Vec<ClickhouseDiskForecastInput> = disks
+                .iter()
+                .map(|disk| ClickhouseDiskForecastInput {
+                    host: disk.host.clone(),
+                    disk_name: disk.disk_name.clone(),
+                    used_in_bytes: disk.used_bytes,
+                    total_in_bytes: disk.total_bytes,
+                })
+                .collect();
+            let outlooks = disk_outlooks(&inputs, reads, now);
+            for disk in &mut disks {
+                let scope = clickhouse_disk_scope(&disk.host, &disk.disk_name);
+                if let Some(outlook) = outlooks.get(&scope) {
+                    disk.forecast = Some(outlook.forecast.clone());
+                }
+            }
+        }
+        disks
+    });
     CapacityFacts {
         valkey,
         queues,

@@ -10,15 +10,15 @@
 //! Project Owner or Project Admin, OneUptime or a server admin). Anyone else is offered fewer
 //! tools, never more data than they may read.
 //!
-//! The two reads a workflow's draft is written with ([`ASK_AI_WORKFLOW_READS`]) are Ask AI's
-//! own: they read the Builder's components, and only the project's custom field names, as the
-//! person. They are offered, as Node offered them, to whoever may read the project's workflows.
+//! The two reads a workflow's draft is written with ([`ASK_AI_WORKFLOW_READS`]), the incidents
+//! reads (`who_is_told`, `get_setup_health`), and the code readers (`find_code_for_exception`,
+//! `search_code`, `read_code_file`) run as the signed-in person themselves, so each is offered
+//! under Node's viewer-scoped permission gate rather than requiring whole-table OneUptime access.
 //!
 //! Left out for everyone, because on this server they would answer with something that is not
-//! the project's data: the docs tools (`search_docs`, `read_docs`, `find_dashboard_page`), the
-//! code readers (`search_code`, `read_code_file`), the data security rule drafter, and the tools
-//! whose records are read from tables this server does not fill (security, data security, data
-//! observability, profiles and feature flags).
+//! the project's data: the docs tools (`search_docs`, `read_docs`, `find_dashboard_page`),
+//! the data security rule drafter, and the tools whose records are read from tables this server
+//! does not fill (security, data security, data observability, profiles and feature flags).
 
 use ou_db_pg::record_privacy::{private_record_columns, should_bypass_record_privacy};
 use ou_db_pg::table_permission::ModelPermissions;
@@ -34,6 +34,32 @@ use crate::setup_actions::workflow::{
 /// a draft holds together (`FindWorkflowComponentsTool`, `CheckWorkflowDraftTool`).
 pub const ASK_AI_WORKFLOW_READS: [&str; 2] = [FIND_WORKFLOW_COMPONENTS, CHECK_WORKFLOW_DRAFT];
 
+/// How Ask AI decides whether a person may be offered a tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AskAiGate {
+    /// Whole-table OneUptime read: caller must read every table in `tables` project-wide with no
+    /// block, and bypass record privacy if any table can hold private records or `reads_ai_runs`.
+    WholeTables,
+    /// Viewer-scoped `get_setup_health` (`SETUP_HEALTH_TOOL_PERMISSIONS`): runs as the signed-in
+    /// person via `SetupHealthService.getForCaller`, offered to any project role.
+    SetupHealth,
+    /// Viewer-scoped `who_is_told` (`WhoIsToldTools.ts`): runs as the signed-in person via
+    /// `WhoIsToldService.getForMonitor`, offered to whoever holds any `Monitor` read permission
+    /// (including label-scoped) with no block.
+    MonitorReaders,
+    /// Viewer-scoped `search_code` / `read_code_file` (`CodeTools.ts`): runs as the signed-in
+    /// person via `PgService`, offered to whoever holds any `CodeRepository` read permission
+    /// (including label-scoped) with no block.
+    CodeReaders,
+    /// Viewer-scoped `find_code_for_exception` (`CodeTools.ts`): runs as the signed-in person via
+    /// `PgService`, offered to whoever holds any `TelemetryException` OR `CodeRepository` read
+    /// permission with no block.
+    CodeForExceptionReaders,
+}
+
+/// Who may read Setup Health (`SETUP_HEALTH_TOOL_PERMISSIONS` in Node's `SetupHealthTools.ts`).
+const SETUP_HEALTH_READERS: [&str; 4] = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer"];
+
 /// One tool Ask AI may offer, and the tables what it returns is read from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AskAiTool {
@@ -47,6 +73,8 @@ pub struct AskAiTool {
     /// Whether it reads OneUptime AI's own runs, which only whoever may read every incident
     /// and alert may be shown.
     pub reads_ai_runs: bool,
+    /// How Ask AI gates offering this tool to a signed-in person.
+    pub gate: AskAiGate,
 }
 
 const fn pg(name: &'static str, tables: &'static [&'static str]) -> AskAiTool {
@@ -55,6 +83,21 @@ const fn pg(name: &'static str, tables: &'static [&'static str]) -> AskAiTool {
         tables,
         reads_clickhouse: false,
         reads_ai_runs: false,
+        gate: AskAiGate::WholeTables,
+    }
+}
+
+const fn pg_gated(
+    name: &'static str,
+    tables: &'static [&'static str],
+    gate: AskAiGate,
+) -> AskAiTool {
+    AskAiTool {
+        name,
+        tables,
+        reads_clickhouse: false,
+        reads_ai_runs: false,
+        gate,
     }
 }
 
@@ -64,6 +107,7 @@ const fn ch(name: &'static str, tables: &'static [&'static str]) -> AskAiTool {
         tables,
         reads_clickhouse: true,
         reads_ai_runs: false,
+        gate: AskAiGate::WholeTables,
     }
 }
 
@@ -127,11 +171,33 @@ pub const ASK_AI_TOOLS: [AskAiTool; 39] = [
             "CloudResource",
             "NetworkDevice",
             "StorageArray",
+            "ServerlessFunction",
+            "IoTFleet",
         ],
     ),
     ch(
         "query_resource_telemetry",
-        &["MetricItemV3", "SpanItemV3", "LogItemV3"],
+        &[
+            "Host",
+            "KubernetesCluster",
+            "DockerHost",
+            "PodmanHost",
+            "DockerSwarmCluster",
+            "ProxmoxCluster",
+            "VMwareVCenter",
+            "CephCluster",
+            "OpenStackCloud",
+            "XcpNgPool",
+            "DatabaseServer",
+            "CloudResource",
+            "NetworkDevice",
+            "StorageArray",
+            "ServerlessFunction",
+            "IoTFleet",
+            "MetricItemV3",
+            "SpanItemV3",
+            "LogItemV3",
+        ],
     ),
     ch("query_containers", &["MetricItemV3"]),
     ch("query_network_transceivers", &["MetricItemV3"]),
@@ -151,16 +217,18 @@ pub const ASK_AI_TOOLS: [AskAiTool; 39] = [
     pg("query_workflows", &["Workflow"]),
     pg("query_probes", &["Probe"]),
     pg("query_teams", &["Team"]),
-    pg("who_is_told", &["Monitor", "OnCallDutyPolicy"]),
-    pg(
+    pg_gated("who_is_told", &["Monitor"], AskAiGate::MonitorReaders),
+    pg_gated(
         "get_setup_health",
         &["Monitor", "OnCallDutyPolicy", "StatusPage"],
+        AskAiGate::SetupHealth,
     ),
     AskAiTool {
         name: "get_ai_investigation",
         tables: &["AIRun", "AIRunEvent", "Incident", "Alert"],
         reads_clickhouse: false,
         reads_ai_runs: true,
+        gate: AskAiGate::WholeTables,
     },
     pg("query_ai_insights", &["AIInsight"]),
     pg("top_exceptions", &["TelemetryException"]),
@@ -183,12 +251,19 @@ pub const ASK_AI_TOOLS: [AskAiTool; 39] = [
 
 /// More tools that read only what they say, on PostgreSQL or ClickHouse: offered on the same
 /// terms as [`ASK_AI_TOOLS`].
-pub const ASK_AI_MORE_TOOLS: [AskAiTool; 3] = [
+pub const ASK_AI_MORE_TOOLS: [AskAiTool; 5] = [
     ch("get_change_details", &["ChangeEventV1"]),
     pg("list_code_repositories", &["CodeRepository"]),
-    pg(
+    pg_gated(
         "find_code_for_exception",
         &["CodeRepository", "TelemetryException"],
+        AskAiGate::CodeForExceptionReaders,
+    ),
+    pg_gated("search_code", &["CodeRepository"], AskAiGate::CodeReaders),
+    pg_gated(
+        "read_code_file",
+        &["CodeRepository"],
+        AskAiGate::CodeReaders,
     ),
 ];
 
@@ -238,6 +313,21 @@ fn holds_private_records(table: &str) -> bool {
     !private_record_columns(table).is_empty()
 }
 
+/// Whether `held` holds any read permission of `table` (including label-scoped) with no block
+/// on any of them (matching Node's viewer-scoped tool gates).
+fn holds_any_table_read(held: &HeldPermissions, table: &str) -> bool {
+    let Some((names, wildcard)) = read_permissions_of(table) else {
+        return false;
+    };
+    let mut all = names;
+    if let Some(wildcard) = wildcard {
+        if !all.contains(&wildcard) {
+            all.push(wildcard);
+        }
+    }
+    holds_any_of(held, &all)
+}
+
 /// Whether `held` may read the project's workflows, as Node's workflow reads asked
 /// (`requiredPermissions`): one of Workflow's read permissions, and no block on any of them.
 fn reads_workflows(held: &HeldPermissions) -> bool {
@@ -259,14 +349,34 @@ pub fn offered_tool_names(props: &InteractionProps, reads_clickhouse: bool) -> V
             if sees_everything {
                 return true;
             }
-            let private_ok = reads_private_records
-                || !(tool.reads_ai_runs
-                    || tool.tables.iter().any(|table| holds_private_records(table)));
-            private_ok
-                && tool
-                    .tables
-                    .iter()
-                    .all(|table| reads_whole_table(&held, table))
+            match tool.gate {
+                AskAiGate::WholeTables => {
+                    let private_ok = reads_private_records
+                        || !(tool.reads_ai_runs
+                            || tool.tables.iter().any(|table| holds_private_records(table)));
+                    private_ok
+                        && tool
+                            .tables
+                            .iter()
+                            .all(|table| reads_whole_table(&held, table))
+                }
+                AskAiGate::SetupHealth => holds_any_of(&held, &SETUP_HEALTH_READERS),
+                AskAiGate::MonitorReaders => holds_any_table_read(&held, "Monitor"),
+                AskAiGate::CodeReaders => holds_any_table_read(&held, "CodeRepository"),
+                AskAiGate::CodeForExceptionReaders => {
+                    let mut combined = Vec::new();
+                    for table in ["TelemetryException", "CodeRepository"] {
+                        if let Some((names, wildcard)) = read_permissions_of(table) {
+                            for name in names.into_iter().chain(wildcard) {
+                                if !combined.contains(&name) {
+                                    combined.push(name);
+                                }
+                            }
+                        }
+                    }
+                    holds_any_of(&held, &combined)
+                }
+            }
         })
         .map(|tool| tool.name.to_string())
         .chain(workflow_reads)
@@ -316,6 +426,8 @@ pub fn citation_label(tool_name: &str) -> String {
         "get_change_details" => "Change",
         "list_code_repositories" => "Code repositories",
         "find_code_for_exception" => "Code for exception",
+        "search_code" => "Code search",
+        "read_code_file" => "Code file",
         FIND_WORKFLOW_COMPONENTS => WORKFLOW_COMPONENTS_CITATION,
         CHECK_WORKFLOW_DRAFT => WORKFLOW_DRAFT_CITATION,
         other => return other.replace('_', " "),
@@ -432,8 +544,65 @@ mod tests {
     }
 
     #[test]
+    fn viewer_and_scoped_readers_get_viewer_scoped_incidents_and_code_tools() {
+        // A Viewer gets get_setup_health (even without whole-table OnCall/StatusPage grants).
+        let viewer = member_with(&["Viewer"]);
+        let offered = offered_tool_names(&viewer, false);
+        assert!(offered.iter().any(|name| name == "get_setup_health"));
+        assert!(offered.iter().any(|name| name == "who_is_told"));
+
+        // A Monitor-only reader (even label-scoped!) gets who_is_told without OnCallDutyPolicy.
+        let mut monitor_reader = member_with(&[]);
+        if let Some(access) = monitor_reader
+            .user_tenant_access_permission
+            .get_mut(PROJECT)
+        {
+            access
+                .permissions
+                .push(UserPermission::allow("ReadProjectMonitor").with_labels(["lbl-1"]));
+        }
+        let offered = offered_tool_names(&monitor_reader, false);
+        assert!(
+            offered.iter().any(|name| name == "who_is_told"),
+            "label-scoped Monitor reader must be offered who_is_told: {offered:?}"
+        );
+        assert!(!offered.iter().any(|name| name == "query_monitors"));
+        assert!(!offered.iter().any(|name| name == "get_setup_health"));
+
+        // Blocking ReadProjectMonitor removes who_is_told.
+        let mut blocked_monitor = member_with(&["ProjectMember"]);
+        if let Some(access) = blocked_monitor
+            .user_tenant_access_permission
+            .get_mut(PROJECT)
+        {
+            access
+                .permissions
+                .push(UserPermission::block("ReadProjectMonitor"));
+        }
+        let offered = offered_tool_names(&blocked_monitor, false);
+        assert!(!offered.iter().any(|name| name == "who_is_told"));
+        assert!(offered.iter().any(|name| name == "get_setup_health"));
+
+        // A CodeRepository reader gets search_code, read_code_file, and find_code_for_exception.
+        let code_reader = member_with(&["ReadCodeRepository"]);
+        let offered = offered_tool_names(&code_reader, false);
+        for tool in ["search_code", "read_code_file", "find_code_for_exception"] {
+            assert!(offered.iter().any(|name| name == tool), "{tool}");
+        }
+
+        // An exception-only reader gets find_code_for_exception but not search_code / read_code_file.
+        let exception_reader = member_with(&["ReadTelemetryException"]);
+        let offered = offered_tool_names(&exception_reader, false);
+        assert!(offered.iter().any(|name| name == "find_code_for_exception"));
+        assert!(!offered.iter().any(|name| name == "search_code"));
+        assert!(!offered.iter().any(|name| name == "read_code_file"));
+    }
+
+    #[test]
     fn a_citation_is_named_for_what_it_read() {
         assert_eq!(citation_label("query_incidents"), "Incidents");
+        assert_eq!(citation_label("search_code"), "Code search");
+        assert_eq!(citation_label("read_code_file"), "Code file");
         assert_eq!(citation_label("some_new_tool"), "some new tool");
     }
 }

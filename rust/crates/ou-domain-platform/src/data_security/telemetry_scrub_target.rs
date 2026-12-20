@@ -14,7 +14,7 @@ use super::kinds::kind;
 use super::rum_session_places::RUM_SESSION_TAGS_PREFIX;
 
 /// The rules a place is reached by (`ScrubRuleSignal`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ScrubRuleSignal {
     Log,
     Trace,

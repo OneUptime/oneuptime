@@ -20,6 +20,7 @@ use ou_db_pg::{
     find_table, AccessChange, AccessChangeAnnouncer, AccessChangeRelay, DbError, HookRegistryError,
     InteractionProps, PgHookRegistry,
 };
+use ou_domain_core::network_alert_policy_engine::UNPAID_SUBSCRIPTION_CREATE_MONITOR_MESSAGE;
 use ou_model_hooks::ModelHookDeps;
 use ou_telemetry::{shared_generation_key, shared_verdict_key};
 use parking_lot::Mutex as SyncMutex;
@@ -1020,6 +1021,363 @@ async fn app_database_enforces_payg_crud_gates_and_project_billing_lifecycle() -
     assert_eq!(
         mock.cancelled_subscriptions.lock().clone(),
         vec!["sub_app_flat".to_string(), "sub_app_metered".to_string()]
+    );
+
+    // Cleanup shared Valkey keys created by this test.
+    let cache = datastores.cache_backend();
+    for pid in [free_pid, growth_pid] {
+        let _ = cache.delete(&shared_verdict_key(&pid)).await;
+        let _ = cache.delete(&shared_generation_key(&pid)).await;
+    }
+    Ok(())
+}
+
+/// Regression test for `#14670`: on a billed server, non-`Manual` monitor creates and type-change
+/// updates enforce:
+/// - unpaid subscription refusal (`UNPAID_SUBSCRIPTION_CREATE_MONITOR_MESSAGE`);
+/// - Free plan active monitor limit (`ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN`), while `Manual`
+///   monitors remain unlimited and enabling/unarchiving an already active monitor stays allowed;
+/// - reseller/project `activeMonitorsLimit` on paid plans;
+/// - concurrent creates at `limit - 1` serialized under Postgres's `project-limit:active-monitors`
+///   advisory lock so only one succeeds.
+#[tokio::test]
+async fn app_database_enforces_monitor_unpaid_and_active_monitor_limits_under_lock() -> TestResult {
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let env = services.env(&[
+        ("BILLING_ENABLED", "true"),
+        ("BILLING_PRIVATE_KEY", "sk_test_app_db"),
+        ("ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN", "2"),
+        (
+            "SUBSCRIPTION_PLAN_FREE",
+            "Free,price_free_m,price_free_y,0,0,1,0",
+        ),
+        (
+            "SUBSCRIPTION_PLAN_GROWTH",
+            "Growth,price_growth_m,price_growth_y,22,220,2,14",
+        ),
+    ]);
+    let datastores = Datastores::connect(&env, LIMIT).await?;
+    let database = AppDatabase::new(&env, &datastores)?;
+    let mock = Arc::new(MockAppBillingProvider::new(true));
+    database.set_billing_provider(Arc::clone(&mock) as Arc<dyn BillingProvider>);
+
+    let svc = database.service();
+    let project_table = find_table("Project").ok_or("Project table")?;
+    let monitor_table = find_table("Monitor").ok_or("Monitor table")?;
+
+    let create_project = |name: &str, plan_id: &str| {
+        let svc = Arc::clone(&svc);
+        let name = name.to_string();
+        let plan_id = plan_id.to_string();
+        async move {
+            let row = svc
+                .create(
+                    project_table,
+                    json!({
+                        "name": name,
+                        "paymentProviderPlanId": plan_id,
+                        "createdOwnerEmail": "owner@limits.test"
+                    })
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default(),
+                    &InteractionProps::root(),
+                    Vec::new(),
+                )
+                .await?
+                .record;
+            let pid = row
+                .get("_id")
+                .and_then(ou_db_pg::relation_id::read)
+                .ok_or_else(|| "project _id".to_string())?;
+            Ok::<String, Box<dyn std::error::Error + Send + Sync>>(pid)
+        }
+    };
+
+    let free_pid = create_project("Free Limit Co", "price_free_m").await?;
+    let free_uuid = Uuid::parse_str(&free_pid)?;
+    let free_props = InteractionProps {
+        tenant_id: Some(free_pid.clone()),
+        ..InteractionProps::root()
+    };
+
+    // 1. Unpaid subscription refuses active monitor create with Node's exact message,
+    //    while Manual monitor create is still allowed.
+    sqlx::query(
+        r#"UPDATE "Project" SET "paymentProviderSubscriptionStatus" = 'unpaid' WHERE "_id" = $1"#,
+    )
+    .bind(free_uuid)
+    .execute(&datastores.postgres)
+    .await?;
+
+    let unpaid_err = svc
+        .create(
+            monitor_table,
+            json!({
+                "projectId": free_pid,
+                "name": "Unpaid API Monitor",
+                "monitorType": "API"
+            })
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+            &free_props,
+            Vec::new(),
+        )
+        .await
+        .err()
+        .ok_or("expected BadData when subscription is unpaid")?;
+    assert!(
+        matches!(&unpaid_err, DbError::BadData(msg) if msg == UNPAID_SUBSCRIPTION_CREATE_MONITOR_MESSAGE),
+        "unexpected unpaid error: {unpaid_err:?}"
+    );
+
+    let manual_while_unpaid = svc
+        .create(
+            monitor_table,
+            json!({
+                "projectId": free_pid,
+                "name": "Manual While Unpaid",
+                "monitorType": "Manual"
+            })
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+            &free_props,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let manual_id = Uuid::parse_str(
+        manual_while_unpaid
+            .get("_id")
+            .and_then(ou_db_pg::relation_id::read)
+            .ok_or("manual _id")?
+            .as_str(),
+    )?;
+
+    // Metered subscription canceled also counts as unpaid.
+    sqlx::query(
+        r#"UPDATE "Project"
+           SET "paymentProviderSubscriptionStatus" = 'active',
+               "paymentProviderMeteredSubscriptionStatus" = 'canceled'
+           WHERE "_id" = $1"#,
+    )
+    .bind(free_uuid)
+    .execute(&datastores.postgres)
+    .await?;
+    let metered_unpaid_err = svc
+        .create(
+            monitor_table,
+            json!({
+                "projectId": free_pid,
+                "name": "Metered Unpaid Monitor",
+                "monitorType": "API"
+            })
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+            &free_props,
+            Vec::new(),
+        )
+        .await
+        .err()
+        .ok_or("expected BadData when metered subscription is canceled")?;
+    assert!(
+        matches!(&metered_unpaid_err, DbError::BadData(msg) if msg == UNPAID_SUBSCRIPTION_CREATE_MONITOR_MESSAGE),
+        "unexpected metered unpaid error: {metered_unpaid_err:?}"
+    );
+
+    // Restore both subscription statuses to active.
+    sqlx::query(
+        r#"UPDATE "Project"
+           SET "paymentProviderMeteredSubscriptionStatus" = 'active'
+           WHERE "_id" = $1"#,
+    )
+    .bind(free_uuid)
+    .execute(&datastores.postgres)
+    .await?;
+
+    // 2. Free plan limit = 2: first active monitor succeeds; then two concurrent active creates
+    //    race for the single remaining slot — advisory lock lets exactly one succeed.
+    let first_api = svc
+        .create(
+            monitor_table,
+            json!({
+                "projectId": free_pid,
+                "name": "Active Monitor 1",
+                "monitorType": "API"
+            })
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+            &free_props,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let first_api_id = Uuid::parse_str(
+        first_api
+            .get("_id")
+            .and_then(ou_db_pg::relation_id::read)
+            .ok_or("first api monitor _id")?
+            .as_str(),
+    )?;
+
+    let create_racer = |name: &'static str| {
+        let svc = Arc::clone(&svc);
+        let pid = free_pid.clone();
+        let props = free_props.clone();
+        async move {
+            svc.create(
+                monitor_table,
+                json!({
+                    "projectId": pid,
+                    "name": name,
+                    "monitorType": "API"
+                })
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+                &props,
+                Vec::new(),
+            )
+            .await
+        }
+    };
+    let (r1, r2) = tokio::join!(
+        create_racer("Race Monitor A"),
+        create_racer("Race Monitor B")
+    );
+    let results = [r1, r2];
+    let ok_count = results.iter().filter(|r| r.is_ok()).count();
+    let refused_msgs: Vec<String> = results
+        .iter()
+        .filter_map(|r| match r {
+            Err(DbError::BadData(msg)) => Some(msg.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        ok_count, 1,
+        "exactly one concurrent create at limit-1 must pass"
+    );
+    assert_eq!(
+        refused_msgs.len(),
+        1,
+        "second concurrent create must be refused with BadData"
+    );
+    assert_eq!(
+        refused_msgs[0],
+        "This project has reached the Free plan's limit of 2 active monitors, so no more can be added. Upgrade the plan in Project Settings > Billing and Invoices > Billing to add more. Manual monitors do not count towards the limit; monitors that are turned off or archived do."
+    );
+    let active_count: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*)::bigint FROM "Monitor"
+           WHERE "projectId" = $1 AND "monitorType" <> 'Manual' AND "deletedAt" IS NULL"#,
+    )
+    .bind(free_uuid)
+    .fetch_one(&datastores.postgres)
+    .await?;
+    assert_eq!(active_count, 2);
+
+    // 3. At the limit:
+    //    - Another Manual monitor succeeds.
+    svc.create(
+        monitor_table,
+        json!({
+            "projectId": free_pid,
+            "name": "Manual At Limit",
+            "monitorType": "Manual"
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default(),
+        &free_props,
+        Vec::new(),
+    )
+    .await?;
+
+    //    - Re-enabling or unarchiving an already active monitor stays allowed.
+    svc.update_one_by_id(
+        monitor_table,
+        first_api_id,
+        json!({ "disableActiveMonitoring": false, "isArchived": false })
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+        None,
+        &free_props,
+    )
+    .await?;
+
+    //    - Converting a Manual monitor to API is refused with the active monitor limit message.
+    let convert_err = svc
+        .update_one_by_id(
+            monitor_table,
+            manual_id,
+            json!({ "monitorType": "API" })
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+            None,
+            &free_props,
+        )
+        .await
+        .err()
+        .ok_or("expected BadData when converting Manual monitor to API at Free plan limit")?;
+    assert!(
+        matches!(&convert_err, DbError::BadData(msg) if msg == "This project has reached the Free plan's limit of 2 active monitors, so no more can be added. Upgrade the plan in Project Settings > Billing and Invoices > Billing to add more. Manual monitors do not count towards the limit; monitors that are turned off or archived do."),
+        "unexpected convert error: {convert_err:?}"
+    );
+
+    // 4. Paid Growth project with reseller `activeMonitorsLimit = 1` refuses 2nd active monitor
+    //    with the plan-limit wording.
+    let growth_pid = create_project("Reseller Growth Co", "price_growth_m").await?;
+    let growth_uuid = Uuid::parse_str(&growth_pid)?;
+    let growth_props = InteractionProps {
+        tenant_id: Some(growth_pid.clone()),
+        ..InteractionProps::root()
+    };
+    sqlx::query(r#"UPDATE "Project" SET "activeMonitorsLimit" = 1 WHERE "_id" = $1"#)
+        .bind(growth_uuid)
+        .execute(&datastores.postgres)
+        .await?;
+    svc.create(
+        monitor_table,
+        json!({
+            "projectId": growth_pid,
+            "name": "Reseller Monitor 1",
+            "monitorType": "API"
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default(),
+        &growth_props,
+        Vec::new(),
+    )
+    .await?;
+    let reseller_err = svc
+        .create(
+            monitor_table,
+            json!({
+                "projectId": growth_pid,
+                "name": "Reseller Monitor 2",
+                "monitorType": "API"
+            })
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+            &growth_props,
+            Vec::new(),
+        )
+        .await
+        .err()
+        .ok_or("expected BadData at project activeMonitorsLimit")?;
+    assert!(
+        matches!(&reseller_err, DbError::BadData(msg) if msg == "This project has reached its plan's limit of 1 active monitor, so no more can be added. Delete monitors you no longer need, or change the plan in Project Settings > Billing and Invoices > Billing. Manual monitors do not count towards the limit; monitors that are turned off or archived do."),
+        "unexpected reseller limit error: {reseller_err:?}"
     );
 
     // Cleanup shared Valkey keys created by this test.

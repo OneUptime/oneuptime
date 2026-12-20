@@ -25,8 +25,13 @@ use crate::api::{
 };
 use crate::external_mcp::toolkit::may_use_servers;
 use crate::governance::AI_DISABLED_MESSAGE;
+use crate::incidents_tool_reads::WHO_IS_TOLD;
 use crate::llm::is_js_white_space;
 use crate::pipelines::{AiState, SPOOFABLE_HEADERS};
+use crate::setup_actions::runner::{
+    is_run_outside_chat, run as run_setup_action_outside_chat, RunRefusal,
+};
+use crate::setup_actions::{setup_action, SetupActionContext};
 
 use super::actions::{decisions_of, pending_action_ids, PermissionMode};
 use super::page_context::{collapse_white_space, is_uuid_text, utf16_prefix, RequestedPageContext};
@@ -913,21 +918,25 @@ async fn setup_action_run(
     props: &InteractionProps,
     body: &Map<String, Value>,
 ) -> Result<Value, DbError> {
-    use crate::setup_actions::runner::{is_run_outside_chat, run, RunRefusal};
-    use crate::setup_actions::{setup_action, SetupActionContext};
     let named = body
         .get("action")
         .and_then(Value::as_str)
         .map(str::trim)
         .unwrap_or_default();
-    if let (Some(products), Some(action)) = (
-        state.server_products(),
-        setup_action(named).filter(|_| is_run_outside_chat(named)),
-    ) {
-        if let Some(off) = products.first_off(action.products()).await {
-            return Err(DbError::Forbidden(
-                ou_db_pg::server_products::product_off_message(off),
-            ));
+    if let Some(products) = state.server_products() {
+        let required_products: Option<&[ProductKey]> = if named == WHO_IS_TOLD {
+            Some(&[ProductKey::Monitors])
+        } else {
+            setup_action(named)
+                .filter(|_| is_run_outside_chat(named))
+                .map(|action| action.products())
+        };
+        if let Some(keys) = required_products {
+            if let Some(off) = products.first_off(keys).await {
+                return Err(DbError::Forbidden(
+                    ou_db_pg::server_products::product_off_message(off),
+                ));
+            }
         }
     }
     // A member or a project API key of this one project, never anonymous.
@@ -963,7 +972,9 @@ async fn setup_action_run(
     };
     // Arguments that are not given are none; ones that are not an object are refused.
     let arguments = body.get("arguments").cloned().unwrap_or_else(|| json!({}));
-    match run(action, &arguments, &ctx, props.is_read_only_credential).await {
+    match run_setup_action_outside_chat(action, &arguments, &ctx, props.is_read_only_credential)
+        .await
+    {
         Ok(result) => Ok(result.to_json()),
         Err(RunRefusal::BadData(message)) => Err(DbError::BadData(message)),
         Err(RunRefusal::Forbidden(message)) => Err(DbError::Forbidden(message)),

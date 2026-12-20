@@ -22,8 +22,8 @@
 use super::evidence::ChangeFact;
 use super::planner::Planner;
 use super::reader::{
-    owned_store_ids, read_changes_of_stores, read_directory, read_new_owner_stores, OwnerStore,
-    MAX_STORES_PER_CHANGES_READ,
+    owned_store_ids, read_changes_of_stores, read_directory, read_new_owner_stores,
+    CodeOwnersFileCache, OwnerStore, MAX_STORES_PER_CHANGES_READ,
 };
 use crate::data_security::ai::engine::{
     match_rules, read_data_types, read_rule_subject, read_rules, read_switches, RuleSubject,
@@ -38,6 +38,7 @@ use crate::data_security::jobs::queue_ai_evaluation;
 use crate::data_security::kinds::is_declared_kind;
 use crate::data_security::reconciler::status;
 use chrono::{DateTime, Duration, Utc};
+use ou_ai::code_task::CodeTaskApiState;
 use ou_ai::ProjectLlm;
 use ou_db_pg::PgRow;
 use ou_workers::executors::support::ExecutorDeps;
@@ -72,6 +73,7 @@ pub struct RunOutcome {
 pub async fn run(
     deps: &ExecutorDeps,
     llm: &dyn ProjectLlm,
+    code_tasks: Option<&CodeTaskApiState>,
     project_id: Uuid,
     cloud_connection_id: Option<Uuid>,
     now: DateTime<Utc>,
@@ -80,6 +82,7 @@ pub async fn run(
     if let Err(error) = Box::pin(run_into(
         deps,
         llm,
+        code_tasks,
         project_id,
         cloud_connection_id,
         now,
@@ -97,6 +100,7 @@ pub async fn run(
 async fn run_into(
     deps: &ExecutorDeps,
     llm: &dyn ProjectLlm,
+    code_tasks: Option<&CodeTaskApiState>,
     project_id: Uuid,
     cloud_connection_id: Option<Uuid>,
     now: DateTime<Utc>,
@@ -162,6 +166,7 @@ async fn run_into(
         let stores = Stores {
             deps,
             llm,
+            code_tasks,
             project_id,
             now,
             budget: usize::try_from(budget).unwrap_or(0),
@@ -275,6 +280,7 @@ pub async fn decide_for_store(
 struct Stores<'a> {
     deps: &'a ExecutorDeps,
     llm: &'a dyn ProjectLlm,
+    code_tasks: Option<&'a CodeTaskApiState>,
     project_id: Uuid,
     now: DateTime<Utc>,
     budget: usize,
@@ -327,6 +333,7 @@ impl Stores<'_> {
         // Who changed the stores, read MAX_STORES_PER_CHANGES_READ at a time as the run reaches
         // them.
         let mut changes: HashMap<String, Vec<ChangeFact>> = HashMap::new();
+        let mut code_owners_cache: CodeOwnersFileCache = CodeOwnersFileCache::new();
         for (at, store) in candidates.iter().enumerate() {
             if *proposed >= self.budget {
                 break;
@@ -347,13 +354,19 @@ impl Stores<'_> {
             let planner = Planner {
                 deps: self.deps,
                 llm: self.llm,
+                code_tasks: self.code_tasks,
                 project_id: self.project_id,
                 directory: &directory,
                 namer: &namer,
                 llm_provider_id: &llm_provider_id,
             };
             let outcome = planner
-                .plan(store, false, changes.get(&store_id).cloned())
+                .plan(
+                    store,
+                    false,
+                    changes.get(&store_id).cloned(),
+                    &mut code_owners_cache,
+                )
                 .await?;
             let PlanOutcome::Planned(planned) = outcome else {
                 continue;
@@ -374,6 +387,7 @@ impl Stores<'_> {
                         project_id: self.project_id,
                         issue: None,
                         data_store_id: Some(store.id),
+                        group_id: None,
                         kind: ProposalKind::SetStoreOwners,
                         change,
                         work: &judge,
@@ -381,6 +395,8 @@ impl Stores<'_> {
                         // Not sensitive: listed after every store that is.
                         risk_score: Some(0),
                         now: self.now,
+                        code_tasks: self.code_tasks,
+                        clouds: None,
                     },
                 )
                 .await?;

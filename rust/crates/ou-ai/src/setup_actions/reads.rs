@@ -3,8 +3,9 @@
 //! monitor's criteria name, the language its words are written in, what a monitor costs on the
 //! Free plan, and a create whose name is numbered when the project requires unique names.
 
-use ou_db_pg::{find_table, CreateBy, DbError, PlanType};
+use ou_db_pg::{find_table, CreateBy, DbError, InteractionProps, PlanType};
 use serde_json::{json, Map, Value};
+use std::collections::HashMap;
 use uuid::Uuid;
 
 use super::monitor_records::{
@@ -35,6 +36,201 @@ pub fn row_id(row: &Map<String, Value>, column: &str) -> Option<Uuid> {
 /// A boolean a read row holds; false when it holds none.
 pub fn row_flag(row: &Map<String, Value>, column: &str) -> bool {
     row.get(column).and_then(Value::as_bool).unwrap_or(false)
+}
+
+/// Where a test page offer sends a page (`SetupTestPageTarget`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TestPageTarget {
+    /// A test page to the person themselves: a monitor they own, their ladder.
+    SelfTarget,
+    /// A test page to the policy just made or changed: its people.
+    Policy,
+}
+
+/// What the model is told of a test page offer (`getTestPageOfferForModel`).
+pub fn test_page_offer(ctx: &SetupActionContext, target: TestPageTarget) -> &'static str {
+    match (ctx.is_outside_chat, target) {
+        (false, TestPageTarget::SelfTarget) => {
+            "Under your answer the person can send themselves a test page; offer it in one sentence and never say one was sent."
+        }
+        (false, TestPageTarget::Policy) => {
+            "Under your answer the person can test the policy with a test page; offer it in one sentence and never say one was sent."
+        }
+        (true, TestPageTarget::SelfTarget) => {
+            "To check that a page reaches them, the person can send themselves one: Send me a test page, under User Settings > Notification Methods in OneUptime. No test page was sent."
+        }
+        (true, TestPageTarget::Policy) => {
+            "To check that the policy reaches its people, On-Call > Readiness in OneUptime sends each of them a test page. No test page was sent."
+        }
+    }
+}
+
+/// What the model is told of a missing phone number or mobile app (`getMissingMethodAdviceForModel`).
+pub fn missing_method_advice(ctx: &SetupActionContext) -> &'static str {
+    if ctx.is_outside_chat {
+        "If the details say a phone number or the app is missing, tell the person to add and verify it under User Settings > Notification Methods in OneUptime."
+    } else {
+        "If the approval card said a phone number or the app is missing, tell the person to add and verify it in Notification Methods, and end with that page's citation (find_dashboard_page \"Notification Methods\")."
+    }
+}
+
+/// The project's rows of `table`, read as the person with a custom nested `select`.
+pub async fn read_as_person_with_select(
+    ctx: &SetupActionContext,
+    table: &str,
+    query: Map<String, Value>,
+    select: Map<String, Value>,
+    sort: Option<(&str, &str)>,
+    limit: u32,
+) -> Result<Vec<Map<String, Value>>, DbError> {
+    let descriptor = find_table(table)
+        .ok_or_else(|| DbError::Database(format!("the table {table} is not known")))?;
+    let mut query = query;
+    query.insert("projectId".to_string(), json!(ctx.project_id.to_string()));
+    let sort = sort.map(|(column, order)| {
+        let mut sort = Map::new();
+        sort.insert(column.to_string(), json!(order));
+        sort
+    });
+    let found = ctx
+        .service
+        .find_by(
+            descriptor,
+            query,
+            Some(&select),
+            sort.as_ref(),
+            0,
+            limit,
+            &ctx.props,
+            false,
+        )
+        .await?;
+    Ok(found.rows)
+}
+
+/// A member's account details read for memberships the person was permitted to see (`addMemberUsers`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MemberUserInfo {
+    /// Display name, when set.
+    pub name: Option<String>,
+    /// Email address, when set.
+    pub email: Option<String>,
+}
+
+/// Reads `{ name, email }` of `User` rows for ONLY the `TeamMember` IDs the caller could read
+/// (`SetupPlan.addMemberUsers`). A caller's membership read may not be allowed to select the
+/// `user` relation directly (`CurrentUser`), so we enrich only those already-authorized
+/// membership rows as root inside `ctx.project_id`.
+pub async fn read_member_users(
+    ctx: &SetupActionContext,
+    member_ids: &[Uuid],
+) -> Result<HashMap<Uuid, MemberUserInfo>, DbError> {
+    if member_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let Some(table) = find_table("TeamMember") else {
+        return Ok(HashMap::new());
+    };
+    let ids: Vec<String> = member_ids.iter().map(Uuid::to_string).collect();
+    let mut query = Map::new();
+    query.insert(
+        "_id".to_string(),
+        json!({ "_type": "Includes", "value": ids }),
+    );
+    query.insert("projectId".to_string(), json!(ctx.project_id.to_string()));
+    let select: Map<String, Value> = serde_json::from_value(json!({
+        "_id": true,
+        "user": { "_id": true, "name": true, "email": true }
+    }))
+    .unwrap_or_default();
+    let found = ctx
+        .service
+        .find_by(
+            table,
+            query,
+            Some(&select),
+            None,
+            0,
+            LIMIT_PER_PROJECT,
+            &InteractionProps::root(),
+            false,
+        )
+        .await?;
+    let mut out = HashMap::new();
+    for row in found.rows {
+        let Some(member_id) = row_id(&row, "_id") else {
+            continue;
+        };
+        let Some(user) = row.get("user").and_then(Value::as_object) else {
+            continue;
+        };
+        let name = user
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let email = user
+            .get("email")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        out.insert(member_id, MemberUserInfo { name, email });
+    }
+    Ok(out)
+}
+
+/// Whether `text` is a valid email address, matching Node's `Email.isValid`.
+pub fn is_valid_email(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.len() > 254 || trimmed.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let Some((local, domain)) = trimmed.split_once('@') else {
+        return false;
+    };
+    if local.is_empty() || local.len() > 64 || domain.is_empty() || domain.contains('@') {
+        return false;
+    }
+    if local.starts_with('.') || local.ends_with('.') || local.contains("..") {
+        return false;
+    }
+    if domain.starts_with('.') || domain.ends_with('.') || domain.contains("..") {
+        return false;
+    }
+    let labels: Vec<&str> = domain.split('.').collect();
+    if labels.len() < 2 {
+        return false;
+    }
+    let tld = labels.last().copied().unwrap_or_default();
+    if tld.len() < 2 || !tld.chars().all(|c| c.is_ascii_alphabetic()) {
+        return false;
+    }
+    labels.iter().all(|label| {
+        !label.is_empty()
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    })
+}
+
+/// Whether this self-hosted server pages admin-added phone numbers before verification
+/// (`GlobalConfigService.getAllowUnverifiedAdminPhoneNotifications`). Always false on Cloud
+/// (`ctx.billing_enabled`) and on read failure.
+pub async fn allow_unverified_admin_phone_notifications(ctx: &SetupActionContext) -> bool {
+    if ctx.billing_enabled {
+        return false;
+    }
+    sqlx::query_scalar::<_, Option<bool>>(
+        r#"SELECT "allowUnverifiedAdminPhoneNotifications" FROM "GlobalConfig" WHERE "deletedAt" IS NULL LIMIT 1"#,
+    )
+    .fetch_optional(&ctx.pool)
+    .await
+    .ok()
+    .flatten()
+    .flatten()
+    .unwrap_or(false)
 }
 
 /// The project's rows of `table`, read as the person.
@@ -212,5 +408,16 @@ mod tests {
         assert_eq!(numbered_name("example.com", 1), "example.com");
         assert_eq!(numbered_name("example.com", 2), "example.com 2");
         assert_eq!(numbered_name(" example.com ", 3), "example.com 3");
+    }
+
+    #[test]
+    fn email_validation_accepts_valid_and_rejects_malformed() {
+        assert!(is_valid_email("ana@acme.com"));
+        assert!(is_valid_email("  ben+ops@sub.example.co  "));
+        assert!(!is_valid_email(""));
+        assert!(!is_valid_email("Ana Lopez"));
+        assert!(!is_valid_email("ana@localhost"));
+        assert!(!is_valid_email("ana@.acme.com"));
+        assert!(!is_valid_email("a..b@acme.com"));
     }
 }

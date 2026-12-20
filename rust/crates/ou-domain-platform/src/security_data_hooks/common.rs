@@ -2,6 +2,7 @@
 //! and columns they read, the moments and callers they weigh as Node does, and the jobs they
 //! queue on the worker queue.
 
+use crate::data_security::linked_fixes::DataSecurityLinkedFixStarter;
 use crate::security_case_pull_request_follower::ShippedLinkDeploys;
 use crate::security_protected_addresses::ProtectedAddresses;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, SecondsFormat, Utc};
@@ -43,6 +44,10 @@ pub struct SecurityDataHookDeps {
     /// (`FixProductionVerifier.findDeployContainingFix`); without it one linked merged already is
     /// followed to its deploy by the job alone.
     pub linked_fix_deploys: Option<Arc<dyn ShippedLinkDeploys>>,
+    /// What starts following a pull request linked to a Data Security issue once it is kept
+    /// (`DataSecurityLinkedFixes.startFollowing`): takes a leak's baseline at once and checks an
+    /// already-merged fix immediately.
+    pub data_security_linked_fixes: Option<Arc<dyn DataSecurityLinkedFixStarter>>,
     /// Cloud API client (`AWS`, `Azure`, `GCP`) for Cloud WAF access checks in model hooks.
     pub clouds: Option<Arc<Clouds>>,
     /// Primary `ENCRYPTION_SECRET` for decrypting `CloudConnection.secrets`.
@@ -69,6 +74,7 @@ impl SecurityDataHookDeps {
             dashboard_url: DashboardUrl::default(),
             linked_pull_requests: None,
             linked_fix_deploys: None,
+            data_security_linked_fixes: None,
             clouds: None,
             encryption_secret: String::new(),
             previous_encryption_secret: None,
@@ -103,6 +109,15 @@ impl SecurityDataHookDeps {
         self
     }
 
+    /// The same, starting production follow-up for Data Security linked fixes with `starter`.
+    pub fn with_data_security_linked_fixes(
+        mut self,
+        starter: Arc<dyn DataSecurityLinkedFixStarter>,
+    ) -> Self {
+        self.data_security_linked_fixes = Some(starter);
+        self
+    }
+
     /// The same, calling AWS / Azure / Google Cloud APIs with `clouds`.
     pub fn with_clouds(mut self, clouds: Arc<Clouds>) -> Self {
         self.clouds = Some(clouds);
@@ -129,6 +144,10 @@ impl std::fmt::Debug for SecurityDataHookDeps {
             .field("dashboard_url", &self.dashboard_url.as_str())
             .field("linked_pull_requests", &self.linked_pull_requests.is_some())
             .field("linked_fix_deploys", &self.linked_fix_deploys.is_some())
+            .field(
+                "data_security_linked_fixes",
+                &self.data_security_linked_fixes.is_some(),
+            )
             .finish()
     }
 }
@@ -302,6 +321,41 @@ pub async fn enqueue(postgres: Option<&PgPool>, job: &EnqueueJob, what: &str) ->
     }
 }
 
+/// Enqueues a single-attempt `Runbook:Execute` job on the `Runbook` queue for `execution_id`
+/// (`RunbookStarter.enqueueExecution`).
+///
+/// # Errors
+///
+/// When the `ou_jobs` row cannot be written.
+pub async fn enqueue_runbook_execution_job(
+    pool: &PgPool,
+    execution_id: uuid::Uuid,
+    now: DateTime<Utc>,
+) -> Result<(), String> {
+    let exec_str = execution_id.to_string();
+    let mut job = EnqueueJob::new(
+        QueueName::Runbook.as_str(),
+        json!({
+            "jobName": "Runbook:Execute",
+            "isScheduledRun": false,
+            "dueAt": now,
+            "runbookExecutionId": exec_str,
+            "enqueuedAt": now,
+            "data": {
+                "runbookExecutionId": exec_str,
+                "enqueuedAt": now,
+            },
+        }),
+    );
+    job.idempotency_key = Some(format!("runbook-execution:{execution_id}"));
+    job.max_attempts = 1;
+    PgJobQueue::new(pool.clone())
+        .enqueue(&job)
+        .await
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -445,7 +499,7 @@ mod tests {
     fn the_deps_say_what_they_reach_and_a_table_is_found_by_name() {
         assert_eq!(
             format!("{:?}", SecurityDataHookDeps::default()),
-            "SecurityDataHookDeps { postgres: false, cache: false, dashboard_url: \"http://localhost/dashboard\", linked_pull_requests: false, linked_fix_deploys: false }"
+            "SecurityDataHookDeps { postgres: false, cache: false, dashboard_url: \"http://localhost/dashboard\", linked_pull_requests: false, linked_fix_deploys: false, data_security_linked_fixes: false }"
         );
         assert!(table("SecurityBlock").is_ok());
         assert!(

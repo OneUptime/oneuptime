@@ -42,7 +42,7 @@ const LATEST_RELEASE_URL: string =
 
 // What the script says on every system the agent does not run on, after why.
 const NOT_SUPPORTED: string = [
-  "The agent runs on Linux with systemd, macOS and Windows, on x86-64 and ARM64. Nothing was downloaded or installed.",
+  "The agent runs on Linux (systemd, OpenRC, or SysV), FreeBSD (x86-64), macOS and Windows (x86-64 and ARM64). Nothing was downloaded or installed.",
   "See https://oneuptime.com/docs/monitor/server-monitor#supported-systems",
   "",
 ].join("\n");
@@ -197,17 +197,30 @@ function runInstaller(data: {
   args?: Array<string> | undefined;
   extraPath?: string | undefined;
   systemd?: boolean | undefined;
+  openrc?: boolean | undefined;
+  sysv?: boolean | undefined;
   osRelease?: string | null | undefined;
 }): Run {
   const name: string = path.basename(data.bin);
   const calls: string = path.join(workDir, `calls-${name}`);
   const systemdDir: string = path.join(workDir, `systemd-${name}`);
+  const openrcDir: string = path.join(workDir, `openrc-${name}`);
+  const openrcRun: string = path.join(workDir, `openrc-run-${name}`);
+  const sysvDir: string = path.join(workDir, `sysv-${name}`);
   const osRelease: string = path.join(workDir, `os-release-${name}`);
 
   fs.writeFileSync(calls, "");
 
   if (data.systemd !== false) {
     fs.mkdirSync(systemdDir, { recursive: true });
+  }
+
+  if (data.openrc === true) {
+    fs.mkdirSync(openrcDir, { recursive: true });
+  }
+
+  if (data.sysv === true) {
+    fs.mkdirSync(sysvDir, { recursive: true });
   }
 
   if (typeof data.osRelease === "string") {
@@ -226,6 +239,9 @@ function runInstaller(data: {
         RELEASE: releaseArchive,
         TMPDIR: workDir,
         ONEUPTIME_SYSTEMD_DIR: systemdDir,
+        ONEUPTIME_OPENRC_DIR: openrcDir,
+        ONEUPTIME_OPENRC_RUN: openrcRun,
+        ONEUPTIME_SYSV_DIR: sysvDir,
         ONEUPTIME_OS_RELEASE: osRelease,
       },
       timeout: 20000,
@@ -442,6 +458,65 @@ describe("the infrastructure agent's install script", () => {
     ]);
     expect(fs.readdirSync(binDir)).toEqual(["oneuptime-infrastructure-agent"]);
   });
+
+  test("on FreeBSD x86-64, installs the FreeBSD agent", () => {
+    const binDir: string = path.join(workDir, "on-freebsd-amd64");
+    const run: Run = runInstaller({
+      bin: makeBin({
+        uid: 0,
+        curl: true,
+        wget: false,
+        system: "FreeBSD",
+        machine: "amd64",
+      }),
+      home: path.join(workDir, "freebsd-home"),
+      args: ["-b", binDir],
+      systemd: false,
+    });
+
+    expect(run.stderr).toBe("");
+    expect(run.status).toBe(0);
+    expect(run.calls).toEqual([
+      LATEST_RELEASE_URL,
+      `${RELEASE_BASE}/oneuptime-infrastructure-agent_freebsd_amd64.tar.gz`,
+    ]);
+    expect(fs.readdirSync(binDir)).toEqual(["oneuptime-infrastructure-agent"]);
+  });
+
+  test("on Alpine Linux with OpenRC (no systemd), installs the Linux agent", () => {
+    const binDir: string = path.join(workDir, "on-alpine-openrc");
+    const run: Run = runInstaller({
+      bin: makeBin({ uid: 0, curl: true, wget: false }),
+      home: path.join(workDir, "alpine-openrc-home"),
+      args: ["-b", binDir],
+      systemd: false,
+      openrc: true,
+      osRelease:
+        'NAME="Alpine Linux"\nID=alpine\nPRETTY_NAME="Alpine Linux v3.20"\n',
+    });
+
+    expect(run.stderr).toBe("");
+    expect(run.status).toBe(0);
+    expect(run.calls).toEqual([LATEST_RELEASE_URL, RELEASE_URL]);
+    expect(fs.readdirSync(binDir)).toEqual(["oneuptime-infrastructure-agent"]);
+  });
+
+  test("on non-systemd Linux with SysV init (/etc/init.d), installs the Linux agent", () => {
+    const binDir: string = path.join(workDir, "on-sysv-linux");
+    const run: Run = runInstaller({
+      bin: makeBin({ uid: 0, curl: true, wget: false }),
+      home: path.join(workDir, "sysv-home"),
+      args: ["-b", binDir],
+      systemd: false,
+      sysv: true,
+      osRelease: 'NAME="Devuan GNU/Linux"\nID=devuan\n',
+    });
+
+    expect(run.stderr).toBe("");
+    expect(run.status).toBe(0);
+    expect(run.calls).toEqual([LATEST_RELEASE_URL, RELEASE_URL]);
+    expect(fs.readdirSync(binDir)).toEqual(["oneuptime-infrastructure-agent"]);
+  });
 });
 
 /*
@@ -488,8 +563,8 @@ describe("the infrastructure agent's install script, on a system the agent does 
     expect(run.stdout).not.toContain("Failed to download");
   }
 
-  test.each(["FreeBSD", "OpenBSD", "NetBSD"])(
-    "on %s, says that no agent is built for it",
+  test.each(["OpenBSD", "NetBSD"])(
+    "on %s, says that no prebuilt agent archive is built for it",
     (system: string) => {
       const run: Run & { binDir: string } = runOn({
         folder: `on-${system.toLowerCase()}`,
@@ -506,9 +581,9 @@ describe("the infrastructure agent's install script, on a system the agent does 
     },
   );
 
-  test("on a Linux without systemd, names the system and says that the agent runs on Linux only as a systemd service", () => {
+  test("on a Linux without systemd, OpenRC, or SysV init, names the system and stops", () => {
     const run: Run & { binDir: string } = runOn({
-      folder: "on-alpine",
+      folder: "on-no-init-alpine",
       systemd: false,
       osRelease: [
         'NAME="Alpine Linux"',
@@ -522,7 +597,7 @@ describe("the infrastructure agent's install script, on a system the agent does 
 
     expectNothingDone(run);
     expect(run.stdout).toBe(
-      `This system (Alpine Linux v3.20) does not run systemd, and on Linux the OneUptime infrastructure agent runs only as a systemd service.\n${NOT_SUPPORTED}`,
+      `This system (Alpine Linux v3.20) does not run systemd, OpenRC, or SysV init, so the OneUptime infrastructure agent cannot install itself as a service here.\n${NOT_SUPPORTED}`,
     );
   });
 
@@ -535,7 +610,7 @@ describe("the infrastructure agent's install script, on a system the agent does 
 
     expectNothingDone(run);
     expect(run.stdout).toBe(
-      `This system (Void Linux) does not run systemd, and on Linux the OneUptime infrastructure agent runs only as a systemd service.\n${NOT_SUPPORTED}`,
+      `This system (Void Linux) does not run systemd, OpenRC, or SysV init, so the OneUptime infrastructure agent cannot install itself as a service here.\n${NOT_SUPPORTED}`,
     );
   });
 
@@ -550,11 +625,11 @@ describe("the infrastructure agent's install script, on a system the agent does 
 
     expectNothingDone(run);
     expect(run.stdout).toBe(
-      `This system (Android) does not run systemd, and on Linux the OneUptime infrastructure agent runs only as a systemd service.\n${NOT_SUPPORTED}`,
+      `This system (Android) does not run systemd, OpenRC, or SysV init, so the OneUptime infrastructure agent cannot install itself as a service here.\n${NOT_SUPPORTED}`,
     );
   });
 
-  test("on a Linux without systemd that does not name itself, says this system", () => {
+  test("on a Linux without a supported init system that does not name itself, says this system", () => {
     const run: Run & { binDir: string } = runOn({
       folder: "on-unnamed",
       systemd: false,
@@ -563,7 +638,7 @@ describe("the infrastructure agent's install script, on a system the agent does 
 
     expectNothingDone(run);
     expect(run.stdout).toBe(
-      `This system does not run systemd, and on Linux the OneUptime infrastructure agent runs only as a systemd service.\n${NOT_SUPPORTED}`,
+      `This system does not run systemd, OpenRC, or SysV init, so the OneUptime infrastructure agent cannot install itself as a service here.\n${NOT_SUPPORTED}`,
     );
   });
 
@@ -571,6 +646,7 @@ describe("the infrastructure agent's install script, on a system the agent does 
     ["Linux", "armv7l", "Linux"],
     ["Linux", "i686", "Linux"],
     ["Darwin", "i386", "macOS"],
+    ["FreeBSD", "arm64", "FreeBSD"],
   ])(
     "on %s on %s, says that no agent is built for that processor",
     (system: string, machine: string, label: string) => {

@@ -10,23 +10,25 @@
 # as any other user, it installs it in $HOME/bin. -b <directory> installs it
 # there instead.
 #
-# The agent runs on Linux with systemd, macOS and Windows, on x86-64 and
-# ARM64. On any other system the script says so, names the system, and stops
-# before it downloads or installs anything (#14712). It used to ask for an
-# archive no release has, such as oneuptime-infrastructure-agent_freebsd_amd64,
-# and say "Failed to download", which reads like a network problem; and on a
-# Linux without systemd, such as Alpine Linux or Termux, it installed an agent
-# whose `configure` then failed, as the agent installs itself on Linux only as
-# a systemd service. Windows installs the agent with winget or the MSI.
+# The agent runs as a service on Linux (systemd, OpenRC, or SysV init),
+# FreeBSD (x86-64), macOS and Windows (x86-64 and ARM64). On any other system
+# the script says so, names the system, and stops before it downloads or
+# installs anything (#14712, #14713). Windows installs the agent with winget
+# or the MSI.
 #
 # For the tests (packages/App/Tests/FeatureSet/Docs/InfrastructureAgentInstallScript.test.ts):
 #   ONEUPTIME_OS_RELEASE   the system's os-release file (/etc/os-release)
-#   ONEUPTIME_SYSTEMD_DIR  there only where systemd runs the system
-#                          (/run/systemd/system)
+#   ONEUPTIME_SYSTEMD_DIR  there only where systemd runs (/run/systemd/system)
+#   ONEUPTIME_OPENRC_DIR   there only where OpenRC runs (/run/openrc)
+#   ONEUPTIME_OPENRC_RUN   OpenRC script runner (/sbin/openrc-run)
+#   ONEUPTIME_SYSV_DIR     SysV init scripts directory (/etc/init.d)
 set -e
 
 OS_RELEASE="${ONEUPTIME_OS_RELEASE:-/etc/os-release}"
 SYSTEMD_DIR="${ONEUPTIME_SYSTEMD_DIR:-/run/systemd/system}"
+OPENRC_DIR="${ONEUPTIME_OPENRC_DIR:-/run/openrc}"
+OPENRC_RUN="${ONEUPTIME_OPENRC_RUN:-/sbin/openrc-run}"
+SYSV_DIR="${ONEUPTIME_SYSV_DIR:-/etc/init.d}"
 SUPPORTED_SYSTEMS_DOCS="https://oneuptime.com/docs/monitor/server-monitor#supported-systems"
 
 usage() {
@@ -65,7 +67,7 @@ done
 # where the docs say more, and stops: nothing is downloaded or installed yet.
 unsupported() {
   echo "$1"
-  echo "The agent runs on Linux with systemd, macOS and Windows, on x86-64 and ARM64. Nothing was downloaded or installed."
+  echo "The agent runs on Linux (systemd, OpenRC, or SysV), FreeBSD (x86-64), macOS and Windows (x86-64 and ARM64). Nothing was downloaded or installed."
   echo "See ${SUPPORTED_SYSTEMS_DOCS}"
   exit 1
 }
@@ -115,6 +117,10 @@ case $SYSTEM in
     OS=darwin
     OS_LABEL=macOS
     ;;
+  FreeBSD)
+    OS=freebsd
+    OS_LABEL=FreeBSD
+    ;;
   MINGW* | MSYS* | CYGWIN*)
     echo "This is Windows (${SYSTEM}), where this script does not install the agent. Install it with winget, in an Administrator Command Prompt:"
     echo "  winget install --id OneUptime.InfrastructureAgent --exact --scope machine"
@@ -132,6 +138,9 @@ case $ARCH in
     ARCH=amd64
     ;;
   aarch64 | arm64)
+    if [ "$OS" = "freebsd" ]; then
+      unsupported "No OneUptime infrastructure agent is built for ${OS_LABEL} on ${ARCH}."
+    fi
     ARCH=arm64
     ;;
   *)
@@ -139,11 +148,19 @@ case $ARCH in
     ;;
 esac
 
-# Where systemd runs the system, it makes this directory (sd_booted(3)), and
-# where it does not, `configure` has no systemd to install the service with.
-if [ "$OS" = "linux" ] && [ ! -d "$SYSTEMD_DIR" ]; then
-  NAME=$(system_name)
-  unsupported "This system${NAME:+ (${NAME})} does not run systemd, and on Linux the OneUptime infrastructure agent runs only as a systemd service."
+# On Linux, the agent installs itself as a service via systemd, OpenRC
+# (Alpine, Gentoo, Artix), or SysV init (/etc/init.d, excluding Android/Termux).
+if [ "$OS" = "linux" ]; then
+  HAS_INIT=0
+  if [ -d "$SYSTEMD_DIR" ] || [ -d "$OPENRC_DIR" ] || [ -f "$OPENRC_RUN" ]; then
+    HAS_INIT=1
+  elif [ -z "${ANDROID_ROOT:-}" ] && [ "$(uname -o 2> /dev/null || true)" != "Android" ] && [ -d "$SYSV_DIR" ]; then
+    HAS_INIT=1
+  fi
+  if [ "$HAS_INIT" = "0" ]; then
+    NAME=$(system_name)
+    unsupported "This system${NAME:+ (${NAME})} does not run systemd, OpenRC, or SysV init, so the OneUptime infrastructure agent cannot install itself as a service here."
+  fi
 fi
 
 echo "Installing to ${BINDIR}"

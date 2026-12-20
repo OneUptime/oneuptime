@@ -23,7 +23,8 @@
 
 use super::call::{ask, CallRequest, Feature};
 use super::decision::DecisionReason;
-use super::dossier::read_dossier;
+use super::dossier::read_dossier_with_code_tasks;
+use super::engine::read_data_types;
 use super::facts::{
     analysis_input_hash, hold_analysis_to_facts, read_analysis, AnalysisRecord, Verdict,
 };
@@ -34,8 +35,11 @@ use super::prompt::{
 use crate::data_security::feed::{write_issue_line, IssueLine};
 use chrono::{DateTime, Utc};
 use ou_ai::ai_context::AiContextActivity;
+use ou_ai::code_task::CodeTaskApiState;
+use ou_ai::governance::AI_DISABLED_MESSAGE;
 use ou_ai::run_queue::{INSUFFICIENT_AI_BALANCE, PROJECT_DAILY_LIMIT_REACHED, PROVIDER_MISSING};
 use ou_ai::ProjectLlm;
+use ou_db_pg::{DbError, PgService};
 use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_workers::executors::support::ExecutorDeps;
 use serde_json::Value;
@@ -138,6 +142,34 @@ pub fn project_language_of(member_languages: &[String]) -> String {
         )
 }
 
+/// `UserLanguage.getLanguage`: the language a person picked for their account, else English.
+pub async fn user_language(pool: &PgPool, user_id: &str) -> String {
+    let Ok(user_id) = Uuid::parse_str(user_id) else {
+        return DEFAULT_LANGUAGE.to_string();
+    };
+    let language: Result<Option<Option<String>>, sqlx::Error> = sqlx::query_scalar(
+        r#"SELECT "language" FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await;
+    language
+        .ok()
+        .flatten()
+        .flatten()
+        .and_then(|language| ou_i18n::to_supported_language(language.trim()))
+        .unwrap_or(DEFAULT_LANGUAGE)
+        .to_string()
+}
+
+/// The language of the person who asked, else the project's.
+pub async fn language_of_caller(pool: &PgPool, project_id: Uuid, user_id: Option<&str>) -> String {
+    match user_id {
+        Some(user_id) => user_language(pool, user_id).await,
+        None => project_language(pool, project_id).await,
+    }
+}
+
 /// `ProjectLanguage.getLanguage`: the language a project's people read in - the one more than
 /// half of its members picked for their account, else English. A read that fails is English.
 pub async fn project_language(pool: &PgPool, project_id: Uuid) -> String {
@@ -181,6 +213,17 @@ pub async fn project_language(pool: &PgPool, project_id: Uuid) -> String {
     }
 }
 
+/// Whether `project_id` has AI enabled (`AIService.isProjectAIEnabled`).
+pub async fn is_project_ai_enabled(pool: &PgPool, project_id: Uuid) -> Result<bool, sqlx::Error> {
+    let on: Option<bool> = sqlx::query_scalar(
+        r#"SELECT COALESCE("enableAi", TRUE) FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(on == Some(true))
+}
+
 /// What an analysis is written from, read and hashed once (`AnalysisInput`).
 struct AnalysisInput {
     dossier: Dossier,
@@ -190,15 +233,19 @@ struct AnalysisInput {
 }
 
 /// `readInput`: the issue's facts, and their hash.
+#[allow(clippy::too_many_arguments)]
 async fn read_input(
-    deps: &ExecutorDeps,
+    service: &PgService,
+    pool: &PgPool,
+    code_tasks: Option<&CodeTaskApiState>,
     project_id: Uuid,
     issue_id: Uuid,
     language: String,
     namer: &DataTypeNamer,
     now: DateTime<Utc>,
 ) -> Result<AnalysisInput, String> {
-    let dossier = read_dossier(&deps.service, &deps.pool, project_id, issue_id, now).await?;
+    let dossier =
+        read_dossier_with_code_tasks(service, pool, code_tasks, project_id, issue_id, now).await?;
     let built = analysis_facts(&dossier, namer, &mut Marks::default());
     let input_hash = analysis_input_hash(&built.data, &language);
     Ok(AnalysisInput {
@@ -212,9 +259,11 @@ async fn read_input(
 /// The engine's Analyze (`DataSecurityIssueAnalysis.analyze`): the issue's analysis, written as
 /// OneUptime AI when what it is written from changed - or it has none. Never fails: what stopped
 /// it is the outcome's reason.
+#[allow(clippy::too_many_arguments)]
 pub async fn analyze(
     deps: &ExecutorDeps,
     llm: &dyn ProjectLlm,
+    code_tasks: Option<&CodeTaskApiState>,
     project_id: Uuid,
     issue_id: Uuid,
     namer: &DataTypeNamer,
@@ -234,7 +283,18 @@ pub async fn analyze(
         Some(stored) => stored.record.language.clone(),
         None => project_language(&deps.pool, project_id).await,
     };
-    let input = match read_input(deps, project_id, issue_id, language, namer, now).await {
+    let input = match read_input(
+        &deps.service,
+        &deps.pool,
+        code_tasks,
+        project_id,
+        issue_id,
+        language,
+        namer,
+        now,
+    )
+    .await
+    {
         Ok(input) => input,
         Err(error) => {
             tracing::error!("DataSecurity AI: could not analyze issue {issue_id} of project {project_id}: {error}");
@@ -265,10 +325,13 @@ pub async fn analyze(
         }
     }
     let written = write(
-        deps,
+        &deps.service,
+        &deps.pool,
         llm,
+        Feature::AnalyzeIssue,
         project_id,
         issue_id,
+        None,
         &input,
         stored.as_ref(),
         namer,
@@ -276,12 +339,84 @@ pub async fn analyze(
     )
     .await;
     match written {
-        Some(analysis) => AnalysisOutcome {
+        Ok(Some(analysis)) => AnalysisOutcome {
             analyzed: true,
             reason: DecisionReason::Analyzed,
             analysis: Some(analysis),
         },
-        None => AnalysisOutcome::not_analyzed(DecisionReason::AnalysisFailed, stored),
+        Ok(None) => AnalysisOutcome::not_analyzed(DecisionReason::AnalysisFailed, stored),
+        Err(error) => {
+            tracing::error!("DataSecurity AI: could not analyze issue {issue_id} of project {project_id}: {error}");
+            AnalysisOutcome::not_analyzed(DecisionReason::AnalysisFailed, stored)
+        }
+    }
+}
+
+/// `DataSecurityIssueAnalysis.analyzeForPerson`: Explain with AI / Analyze / Analyze Again.
+/// Returns `(analysis, is_new)`. Refuses when project AI is off, when the issue is missing, or
+/// when the model call fails or returns an unreadable analysis.
+#[allow(clippy::too_many_arguments)]
+pub async fn analyze_for_person(
+    service: &PgService,
+    pool: &PgPool,
+    llm: &dyn ProjectLlm,
+    code_tasks: Option<&CodeTaskApiState>,
+    project_id: Uuid,
+    issue_id: Uuid,
+    user_id: Option<Uuid>,
+    force: bool,
+    now: DateTime<Utc>,
+) -> Result<(StoredAnalysis, bool), DbError> {
+    if !is_project_ai_enabled(pool, project_id)
+        .await
+        .map_err(|error| DbError::Database(error.to_string()))?
+    {
+        return Err(DbError::BadData(AI_DISABLED_MESSAGE.to_string()));
+    }
+    let stored = read_stored(pool, project_id, issue_id)
+        .await
+        .map_err(|error| DbError::Database(error.to_string()))?;
+    let keeps_language = stored.is_some() && !force;
+    let language = match &stored {
+        Some(stored) if keeps_language => stored.record.language.clone(),
+        _ => match user_id {
+            Some(user_id) => user_language(pool, &user_id.to_string()).await,
+            None => project_language(pool, project_id).await,
+        },
+    };
+    let (namer, _) = read_data_types(pool, project_id)
+        .await
+        .map_err(|error| DbError::Database(error.to_string()))?;
+    let input = read_input(
+        service, pool, code_tasks, project_id, issue_id, language, &namer, now,
+    )
+    .await
+    .map_err(DbError::BadData)?;
+    if let Some(stored) = stored.as_ref() {
+        if !force && stored.input_hash == input.input_hash {
+            return Ok((stored.clone(), false));
+        }
+    }
+    let written = write(
+        service,
+        pool,
+        llm,
+        Feature::ExplainIssue,
+        project_id,
+        issue_id,
+        user_id,
+        &input,
+        stored.as_ref(),
+        &namer,
+        "",
+    )
+    .await?;
+    match written {
+        Some(analysis) => Ok((analysis, true)),
+        None => Err(DbError::BadData(
+            "OneUptime AI's answer could not be read as an analysis. Try again in a moment."
+                .to_string(),
+        )),
     }
 }
 
@@ -313,54 +448,50 @@ fn analysis_line(verdict: Verdict, previous: Option<Verdict>) -> String {
 }
 
 /// `write`: one model call, its answer held to the facts, and the analysis kept on the issue with
-/// its timeline's line. `None` when the answer could not be read as an analysis, or the call
-/// failed: nothing is kept then.
+/// its timeline's line. `Ok(None)` when the answer could not be read as an analysis: nothing is
+/// kept then.
 #[allow(clippy::too_many_arguments)]
 async fn write(
-    deps: &ExecutorDeps,
+    service: &PgService,
+    pool: &PgPool,
     llm: &dyn ProjectLlm,
+    feature: Feature,
     project_id: Uuid,
     issue_id: Uuid,
+    user_id: Option<Uuid>,
     input: &AnalysisInput,
     previous: Option<&StoredAnalysis>,
     namer: &DataTypeNamer,
     llm_provider_id: &str,
-) -> Option<StoredAnalysis> {
+) -> Result<Option<StoredAnalysis>, DbError> {
     // The project's AI context first: the team's notes on its systems, so the path to fixed is
     // the team's own.
-    let ai_context = AiContextActivity::read(&deps.pool, project_id, &[]).await;
+    let ai_context = AiContextActivity::read(pool, project_id, &[]).await;
     let prompt = issue_analysis_prompt(&input.dossier, &input.language, namer, ai_context.as_ref());
     let response = ask(
         llm,
         CallRequest {
             project_id,
-            user_id: None,
-            feature: Feature::AnalyzeIssue,
+            user_id,
+            feature,
             prompt: &prompt,
             max_tokens: ANALYSIS_MAX_TOKENS,
             temperature: Some(ANALYSIS_TEMPERATURE),
             // No person started it: the call's own messages and bounds hold.
-            protect_request_parameters: true,
+            protect_request_parameters: user_id.is_none(),
             rule_picked_provider_id: llm_provider_id,
         },
     )
-    .await;
-    let response = match response {
-        Ok(response) => response,
-        Err(error) => {
-            tracing::error!("DataSecurity AI: could not analyze issue {issue_id} of project {project_id}: {error}");
-            return None;
-        }
-    };
+    .await?;
     let record = read_analysis_answer(&response.content)
         .and_then(|answer| hold_analysis_to_facts(&answer, &input.built.facts, &input.language));
     let Some(record) = record else {
         tracing::error!("DataSecurity AI: the analysis of issue {issue_id} of project {project_id} could not be read; nothing was kept.");
-        return None;
+        return Ok(None);
     };
     let analyzed_at = Utc::now();
     let llm_log_id = Some(response.llm_log_id).filter(|id| !id.is_nil());
-    let kept = sqlx::query(
+    sqlx::query(
         r#"UPDATE "DataSecurityIssue"
            SET "aiVerdict" = $2, "aiAnalysis" = $3, "aiAnalyzedAt" = $4,
                "aiAnalysisInputHash" = $5, "aiAnalysisLlmLogId" = $6
@@ -372,18 +503,16 @@ async fn write(
     .bind(analyzed_at)
     .bind(&input.input_hash)
     .bind(llm_log_id)
-    .execute(&deps.pool)
-    .await;
-    if let Err(error) = kept {
-        tracing::error!("DataSecurity AI: could not keep the analysis of issue {issue_id} of project {project_id}: {error}");
-        return None;
-    }
+    .execute(pool)
+    .await
+    .map_err(|error| DbError::Database(error.to_string()))?;
     let line = analysis_line(
         record.verdict,
         previous.map(|previous| previous.record.verdict),
     );
+    let user_id_str = user_id.map(|id| id.to_string());
     write_issue_line(
-        &deps.service,
+        service,
         project_id,
         issue_id,
         IssueLine {
@@ -391,15 +520,15 @@ async fn write(
             color: PURPLE_500,
             markdown: &line,
         },
-        None,
+        user_id_str.as_deref(),
     )
     .await;
-    Some(StoredAnalysis {
+    Ok(Some(StoredAnalysis {
         record,
         analyzed_at: Some(analyzed_at),
         input_hash: input.input_hash.clone(),
         llm_log_id,
-    })
+    }))
 }
 
 #[cfg(test)]

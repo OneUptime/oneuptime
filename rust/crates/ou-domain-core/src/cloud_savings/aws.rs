@@ -210,7 +210,7 @@ pub fn is_role_arn(value: &str) -> bool {
 }
 
 /// The STS Region for a connection: its first Region's partition's home.
-fn sts_region(settings: &ConnectionSettings) -> &'static str {
+pub fn sts_region(settings: &ConnectionSettings) -> &'static str {
     let first = split_list(&settings.config_text("regions"))
         .into_iter()
         .next()
@@ -261,6 +261,35 @@ pub fn error_message(body: &str) -> String {
             .unwrap_or_default();
     }
     read_tag(text, "Message")
+}
+
+/// Why AWS refused a call, read from its access-denied message (Node's `AwsRefusalCause`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AwsRefusalCause {
+    /// No identity-based policy on the caller allows the action.
+    NoIdentityPolicyAllows,
+    /// The resource's own policy explicitly denies or fails to allow the caller.
+    ResourcePolicy,
+    /// Any other refusal (SCP, permissions boundary, bare "Access Denied").
+    Unknown,
+}
+
+/// Classifies why AWS refused a call from its error body (Node's `awsRefusalCauseOf`).
+pub fn aws_refusal_cause_of(body: &str) -> AwsRefusalCause {
+    let words = error_message(body)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    if words.contains("because no identity-based policy allows") {
+        return AwsRefusalCause::NoIdentityPolicyAllows;
+    }
+    if words.contains("with an explicit deny in a resource-based policy")
+        || words.contains("because no resource-based policy allows")
+    {
+        return AwsRefusalCause::ResourcePolicy;
+    }
+    AwsRefusalCause::Unknown
 }
 
 /// RFC 3986's unreserved characters are kept; everything else is percent-encoded.
@@ -518,7 +547,7 @@ pub(crate) async fn read_query(
 }
 
 /// Encodes each `/`-separated path segment with AWS's RFC-3986 unreserved set (`encodeAwsPath`).
-fn encode_aws_path(path: &str) -> String {
+pub fn encode_aws_path(path: &str) -> String {
     if path.is_empty() || path == "/" {
         return "/".to_string();
     }
@@ -535,7 +564,7 @@ fn encode_aws_path(path: &str) -> String {
 }
 
 /// Encodes sorted AWS query parameters (`encodeAwsQuery`), preserving empty values like `logging=`.
-fn encode_aws_query(query: &[(&str, &str)]) -> String {
+pub fn encode_aws_query(query: &[(&str, &str)]) -> String {
     let mut pairs: Vec<(String, String)> = query
         .iter()
         .map(|(k, v)| {
@@ -551,6 +580,267 @@ fn encode_aws_query(query: &[(&str, &str)]) -> String {
         .map(|(k, v)| format!("{k}={v}"))
         .collect::<Vec<_>>()
         .join("&")
+}
+
+/// The answer of one AWS REST call ([`send_aws_rest`]).
+#[derive(Debug, Clone)]
+pub struct AwsRestAnswer {
+    /// HTTP status code.
+    pub status: u16,
+    /// Response headers.
+    pub headers: reqwest::header::HeaderMap,
+    /// Response body bytes (capped to `max_body_bytes` when specified).
+    pub bytes: Vec<u8>,
+}
+
+impl AwsRestAnswer {
+    /// Response body interpreted as UTF-8 text (lossy).
+    pub fn text(&self) -> String {
+        String::from_utf8_lossy(&self.bytes).into_owned()
+    }
+}
+
+/// Sends a signed AWS Query API call (`POST /` with form-encoded body, XML response).
+#[allow(clippy::too_many_arguments)]
+pub async fn send_aws_query(
+    clouds: &Clouds,
+    keys: &AwsKeys,
+    service: &str,
+    region: &str,
+    url_override: Option<&str>,
+    fields: &[(&str, String)],
+    step: &str,
+    safe_to_repeat: bool,
+) -> Result<String, CloudError> {
+    send(
+        clouds,
+        &Query {
+            keys,
+            service,
+            region,
+            step,
+            safe_to_repeat,
+            url: url_override,
+        },
+        fields,
+    )
+    .await
+}
+
+/// Sends a signed AWS JSON-protocol API call (`POST /` with `X-Amz-Target`).
+#[allow(clippy::too_many_arguments)]
+pub async fn send_aws_json(
+    clouds: &Clouds,
+    keys: &AwsKeys,
+    service: &str,
+    region: &str,
+    url_override: Option<&str>,
+    target: &str,
+    json_version: &str,
+    body: &Value,
+    step: &str,
+    safe_to_repeat: bool,
+) -> Result<Value, CloudError> {
+    let url = url_override.map_or_else(|| clouds.endpoints.aws(service, region), str::to_string);
+    let content_type = format!("application/x-amz-json-{json_version}");
+    let payload = body.to_string();
+    let secrets: Vec<&str> = std::iter::once(keys.secret_access_key.as_str())
+        .chain(keys.session_token.as_deref())
+        .collect();
+    let mut attempt = 0u32;
+    loop {
+        attempt += 1;
+        let headers = ou_notifications::sign_aws_sigv4_with_headers(
+            "POST",
+            &url,
+            region,
+            service,
+            keys.access_key_id.trim(),
+            &keys.secret_access_key,
+            keys.session_token.as_deref(),
+            &[
+                ("content-type", content_type.as_str()),
+                ("x-amz-target", target),
+            ],
+            payload.as_bytes(),
+            Utc::now(),
+        )
+        .map_err(|e| CloudError::settings(format!("The AWS request could not be signed: {e}")))?;
+        let sent = clouds
+            .http
+            .post(&url)
+            .headers(headers)
+            .header(reqwest::header::ACCEPT, "application/json")
+            .body(payload.clone())
+            .send()
+            .await;
+        let response = match sent {
+            Ok(response) => response,
+            Err(error) => {
+                if safe_to_repeat && attempt < clouds.attempts {
+                    clouds.pause(attempt).await;
+                    continue;
+                }
+                return Err(CloudError::unreachable(PROVIDER_TITLE, step, &error));
+            }
+        };
+        let status = response.status().as_u16();
+        let text = response.text().await.unwrap_or_default();
+        if (200..300).contains(&status) {
+            return Ok(serde_json::from_str::<Value>(&text)
+                .ok()
+                .filter(Value::is_object)
+                .unwrap_or_else(|| json!({})));
+        }
+        let code = error_code(&text);
+        let throttled = THROTTLING_CODES.contains(&code.as_str()) || status == 429;
+        let transient =
+            TRANSIENT_CODES.contains(&code.as_str()) || matches!(status, 500 | 502 | 503 | 504);
+        if (throttled || (transient && safe_to_repeat)) && attempt < clouds.attempts {
+            clouds.pause(attempt).await;
+            continue;
+        }
+        return Err(classify(step, status, &text, &secrets));
+    }
+}
+
+/// Sends a signed AWS REST API request (S3, S3 Control, OpenSearch, EFS, etc.).
+///
+/// Signs all `extra_headers` (including `x-amz-expected-bucket-owner`, `x-amz-account-id`,
+/// `content-type`, `range`) with SigV4. When `max_body_bytes` is `Some(limit)`, streams the
+/// response and stops once `limit` bytes have been read.
+#[allow(clippy::too_many_arguments)]
+pub async fn send_aws_rest(
+    clouds: &Clouds,
+    keys: &AwsKeys,
+    service: &str,
+    region: &str,
+    url_override: Option<&str>,
+    method: reqwest::Method,
+    path: &str,
+    query: &[(&str, &str)],
+    extra_headers: &[(&str, &str)],
+    body: &[u8],
+    step: &str,
+    max_body_bytes: Option<usize>,
+    safe_to_repeat: bool,
+) -> Result<AwsRestAnswer, CloudError> {
+    let region = if region.trim().is_empty() {
+        "us-east-1"
+    } else {
+        region.trim()
+    };
+    let base = url_override.map_or_else(|| clouds.endpoints.aws(service, region), str::to_string);
+    let encoded_path = encode_aws_path(path);
+    let encoded_query = encode_aws_query(query);
+    let url = if encoded_query.is_empty() {
+        format!("{}{encoded_path}", base.trim_end_matches('/'))
+    } else {
+        format!(
+            "{}{encoded_path}?{encoded_query}",
+            base.trim_end_matches('/')
+        )
+    };
+    let secrets: Vec<&str> = std::iter::once(keys.secret_access_key.as_str())
+        .chain(keys.session_token.as_deref())
+        .collect();
+    let mut attempt = 0u32;
+    'retry: loop {
+        attempt += 1;
+        let headers = ou_notifications::sign_aws_sigv4_with_headers(
+            method.as_str(),
+            &url,
+            region,
+            service,
+            keys.access_key_id.trim(),
+            &keys.secret_access_key,
+            keys.session_token.as_deref(),
+            extra_headers,
+            body,
+            Utc::now(),
+        )
+        .map_err(|e| CloudError::settings(format!("The AWS request could not be signed: {e}")))?;
+        let mut req = clouds.http.request(method.clone(), &url).headers(headers);
+        if !body.is_empty() || matches!(method, reqwest::Method::PUT | reqwest::Method::POST) {
+            req = req.body(body.to_vec());
+        }
+        let sent = req.send().await;
+        let mut response = match sent {
+            Ok(response) => response,
+            Err(error) => {
+                if safe_to_repeat && attempt < clouds.attempts {
+                    clouds.pause(attempt).await;
+                    continue 'retry;
+                }
+                return Err(CloudError::unreachable(PROVIDER_TITLE, step, &error));
+            }
+        };
+        let status = response.status().as_u16();
+        let resp_headers = response.headers().clone();
+        if (200..300).contains(&status) {
+            let bytes = match max_body_bytes {
+                Some(limit) => {
+                    let mut out: Vec<u8> = Vec::new();
+                    while out.len() < limit {
+                        match response.chunk().await {
+                            Ok(Some(chunk)) => {
+                                let remaining = limit.saturating_sub(out.len());
+                                let take = chunk.len().min(remaining);
+                                out.extend_from_slice(&chunk[..take]);
+                                if take < chunk.len() {
+                                    break;
+                                }
+                            }
+                            Ok(None) => break,
+                            Err(error) => {
+                                if safe_to_repeat && attempt < clouds.attempts {
+                                    clouds.pause(attempt).await;
+                                    continue 'retry;
+                                }
+                                return Err(CloudError::unreachable(PROVIDER_TITLE, step, &error));
+                            }
+                        }
+                    }
+                    out
+                }
+                None => response
+                    .bytes()
+                    .await
+                    .map(|b| b.to_vec())
+                    .unwrap_or_default(),
+            };
+            return Ok(AwsRestAnswer {
+                status,
+                headers: resp_headers,
+                bytes,
+            });
+        }
+        let error_type = resp_headers
+            .get("x-amzn-errortype")
+            .and_then(|v| v.to_str().ok())
+            .map(|v| v.split(':').next().unwrap_or_default().trim().to_string())
+            .unwrap_or_default();
+        let text = response.text().await.unwrap_or_default();
+        let code = Some(error_code(&text))
+            .filter(|c| !c.is_empty())
+            .unwrap_or(error_type);
+        let throttled = THROTTLING_CODES.contains(&code.as_str()) || status == 429;
+        let transient =
+            TRANSIENT_CODES.contains(&code.as_str()) || matches!(status, 500 | 502 | 503 | 504);
+        if (throttled || (transient && safe_to_repeat)) && attempt < clouds.attempts {
+            clouds.pause(attempt).await;
+            continue 'retry;
+        }
+        let error_body = if text.trim_start().starts_with('{')
+            || text.trim_start().starts_with('<')
+            || code.is_empty()
+        {
+            text
+        } else {
+            json!({ "__type": code, "message": text }).to_string()
+        };
+        return Err(classify(step, status, &error_body, &secrets));
+    }
 }
 
 /// Reads an S3 REST endpoint (`GET`), signed with SigV4 through `settings` (Node's
@@ -723,8 +1013,13 @@ pub struct AwsCall {
 
 impl AwsCall {
     /// The keys the connection's calls are signed with.
-    pub(crate) fn keys(&self) -> &AwsKeys {
+    pub fn keys(&self) -> &AwsKeys {
         &self.keys
+    }
+
+    /// `"The role"` or `"The access key"`: who may not call what AWS refused.
+    pub fn subject(&self) -> &'static str {
+        self.subject
     }
 }
 
@@ -732,12 +1027,13 @@ fn is_role(settings: &ConnectionSettings) -> bool {
     settings.config_text("authMethod") != "aws-access-key"
 }
 
-fn is_organization(settings: &ConnectionSettings) -> bool {
+/// Whether the connection reads every account of an AWS Organization.
+pub fn is_organization(settings: &ConnectionSettings) -> bool {
     settings.config_text("readScope") == "organization" && is_role(settings)
 }
 
 /// The role a member account is read with: the same role, by name, in that account.
-pub(crate) fn role_for_account(role_arn: &str, account: &str) -> String {
+pub fn role_for_account(role_arn: &str, account: &str) -> String {
     let marker = ":role/";
     let Some(index) = role_arn.find(marker) else {
         return role_arn.to_string();

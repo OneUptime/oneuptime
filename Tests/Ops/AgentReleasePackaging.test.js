@@ -145,6 +145,7 @@ function makeFakeAgentBinaries(dir) {
     ["linux", "arm64", "oneuptime-agent"],
     ["darwin", "amd64", "oneuptime-agent"],
     ["darwin", "arm64", "oneuptime-agent"],
+    ["freebsd", "amd64", "oneuptime-agent"],
     ["windows", "amd64", "oneuptime-agent.exe"],
     ["windows", "arm64", "oneuptime-agent.exe"],
   ];
@@ -232,7 +233,7 @@ describe(`${RELEASE}: native Rust oneuptime-agent build and packaging jobs`, () 
   const build = jobs["oneuptime-agent-build"];
   const pkg = jobs["infrastructure-agent-build"];
 
-  test("compiles rust/bins/oneuptime-agent for all 6 host targets with --locked", () => {
+  test("compiles rust/bins/oneuptime-agent for all 7 host targets with --locked", () => {
     expect(build).toBeDefined();
     expect(build.if).toBe("github.ref == 'refs/heads/release'");
     expect(build.permissions).toEqual({ contents: "read" });
@@ -247,6 +248,7 @@ describe(`${RELEASE}: native Rust oneuptime-agent build and packaging jobs`, () 
       "linux/arm64:aarch64-unknown-linux-musl",
       "darwin/amd64:x86_64-apple-darwin",
       "darwin/arm64:aarch64-apple-darwin",
+      "freebsd/amd64:x86_64-unknown-freebsd",
       "windows/amd64:x86_64-pc-windows-msvc",
       "windows/arm64:aarch64-pc-windows-msvc",
     ]);
@@ -371,7 +373,11 @@ describe(`${RELEASE}: native Rust oneuptime-agent build and packaging jobs`, () 
         return leg.target;
       })
       .sort();
-    expect(linted).toEqual(["aarch64-apple-darwin", "x86_64-pc-windows-msvc"]);
+    expect(linted).toEqual([
+      "aarch64-apple-darwin",
+      "x86_64-pc-windows-msvc",
+      "x86_64-unknown-freebsd",
+    ]);
     expect(platforms.env.RUSTFLAGS).toBe("-D warnings");
 
     const commands = platforms.steps.map(stepCommand).join("\n");
@@ -705,14 +711,18 @@ describe(`${SCRIPTS}/PackageRustAgentRelease.sh end-to-end packaging and determi
 
     // Verify every expected release asset exists and is byte-for-byte identical across runs.
     const expectedAssets = [
+      "oneuptime-infrastructure-agent_amd64.apk",
       "oneuptime-infrastructure-agent_amd64.deb",
       "oneuptime-infrastructure-agent_amd64.rpm",
+      "oneuptime-infrastructure-agent_arm64.apk",
       "oneuptime-infrastructure-agent_arm64.deb",
       "oneuptime-infrastructure-agent_arm64.rpm",
       "oneuptime-infrastructure-agent_darwin_amd64.tar.gz",
       "oneuptime-infrastructure-agent_darwin_amd64.tar.gz.cdx.json",
       "oneuptime-infrastructure-agent_darwin_arm64.tar.gz",
       "oneuptime-infrastructure-agent_darwin_arm64.tar.gz.cdx.json",
+      "oneuptime-infrastructure-agent_freebsd_amd64.tar.gz",
+      "oneuptime-infrastructure-agent_freebsd_amd64.tar.gz.cdx.json",
       "oneuptime-infrastructure-agent_linux_amd64.tar.gz",
       "oneuptime-infrastructure-agent_linux_amd64.tar.gz.cdx.json",
       "oneuptime-infrastructure-agent_linux_arm64.tar.gz",
@@ -774,6 +784,55 @@ describe(`${SCRIPTS}/PackageRustAgentRelease.sh end-to-end packaging and determi
       expect(spec).toContain("/usr/bin/oneuptime-infrastructure-agent");
       expect(spec).toContain("/usr/bin/oneuptime-agent");
       expect(spec).not.toContain("git");
+      expect(spec).not.toContain("systemd");
+    }
+
+    // Alpine .apk v2 packages carry two concatenated gzipped tar streams:
+    // control (.PKGINFO with matching datahash and arch) + data (/usr/bin binaries).
+    for (const [arch, apkArch] of [
+      ["amd64", "x86_64"],
+      ["arm64", "aarch64"],
+    ]) {
+      const apkPath = path.join(
+        first.outDir,
+        `oneuptime-infrastructure-agent_${arch}.apk`,
+      );
+      const inspect = run("python3", [
+        "-c",
+        [
+          "import hashlib, io, json, sys, tarfile, zlib",
+          "raw = open(sys.argv[1], 'rb').read()",
+          "d1 = zlib.decompressobj(16 + zlib.MAX_WBITS)",
+          "c_tar = d1.decompress(raw)",
+          "data_gz = d1.unused_data",
+          "d2 = zlib.decompressobj(16 + zlib.MAX_WBITS)",
+          "d_tar = d2.decompress(data_gz)",
+          "assert d2.unused_data == b''",
+          "with tarfile.open(fileobj=io.BytesIO(c_tar), mode='r:') as tf:",
+          "    pkginfo = tf.extractfile('.PKGINFO').read().decode('utf-8')",
+          "with tarfile.open(fileobj=io.BytesIO(d_tar), mode='r:') as tf:",
+          "    names = [(m.name, m.linkname) for m in tf.getmembers()]",
+          "print(json.dumps({'pkginfo': pkginfo, 'datahash': hashlib.sha256(data_gz).hexdigest(), 'names': names}))",
+        ].join("\n"),
+        apkPath,
+      ]);
+      expect(inspect.status).toBe(0);
+      const parsed = JSON.parse(inspect.stdout);
+      expect(parsed.pkginfo).toContain(
+        "pkgname = oneuptime-infrastructure-agent\n",
+      );
+      expect(parsed.pkginfo).toContain("pkgver = 18.8.0-r0\n");
+      expect(parsed.pkginfo).toContain(`arch = ${apkArch}\n`);
+      expect(parsed.pkginfo).toContain(`datahash = ${parsed.datahash}\n`);
+      expect(parsed.pkginfo).not.toContain("systemd");
+      expect(parsed.names).toContainEqual([
+        "usr/bin/oneuptime-infrastructure-agent",
+        "",
+      ]);
+      expect(parsed.names).toContainEqual([
+        "usr/bin/oneuptime-agent",
+        "oneuptime-infrastructure-agent",
+      ]);
     }
 
     // SBOMs are deterministic CycloneDX 1.6 with pinned commit timestamp.

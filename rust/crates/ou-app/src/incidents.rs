@@ -180,6 +180,7 @@ pub fn router(
     // The person a page reaches joins the channels of the record it pages for.
     let dispatcher = Arc::new(
         dispatcher
+            .with_cache(context.datastores.cache_backend())
             .with_paging_feed(paging_feed.clone())
             .with_workspace_messaging(Arc::new(context.database.workspace_messaging())),
     );

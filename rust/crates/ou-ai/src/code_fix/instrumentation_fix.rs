@@ -171,6 +171,7 @@ async fn enqueue_instrumentation_fix(
             task_context,
             llm_provider_id: decision.llm_provider_id,
             code_repository_id,
+            ..SubjectRun::default()
         },
     )
     .await?;

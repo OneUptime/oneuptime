@@ -1049,46 +1049,43 @@ async fn a_failed_step_carries_on_when_it_says_so_and_later_steps_wait_on_its_re
 }
 
 /// A step that fails and does not carry on ends the run as failed, saying which step and why,
-/// and nothing after it runs. A step this server does not take fails so - before anybody is asked
-/// to approve it - and never says it did what it did not.
+/// and nothing after it runs.
 #[tokio::test]
-async fn a_step_that_fails_ends_the_run_and_one_this_server_does_not_take_says_so() -> TestResult {
+async fn a_step_that_fails_ends_the_run_and_nothing_after_it_runs() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let w = world(&pool).await?;
+    let missing_priority = Uuid::new_v4();
     let playbook = w
         .playbook(
-            "Suspend",
+            "Escalate",
             json!([
-                step("note", "Add Case Note", json!({ "note": "Suspending" })),
+                step("note", "Add Case Note", json!({ "note": "Escalating" })),
                 step(
-                    "suspend",
-                    "Suspend Okta User",
-                    json!({ "connectionId": Uuid::new_v4().to_string() }),
+                    "priority",
+                    "Set Case Priority",
+                    json!({ "priorityId": missing_priority.to_string() }),
                 ),
-                step("after", "Add Case Note", json!({ "note": "Suspended" })),
+                step("after", "Add Case Note", json!({ "note": "Escalated" })),
             ]),
         )
         .await?;
     let run = w.start(playbook).await?;
     assert_eq!(w.run_queued().await?, 1);
 
-    let not_taken = "This OneUptime server does not take the step \"Suspend the user in Okta\" yet (https://github.com/OneUptime/oneuptime/issues/14511). Nothing was done.";
     let (status, index, results, error) = w.run_row(run).await?;
     assert_eq!(status, "Failed");
     assert_eq!(index, 2);
+    let step_err = results[1]["error"].as_str().unwrap_or_default().to_string();
+    assert!(!step_err.is_empty(), "step 2 should record its error");
     assert_eq!(
         error.as_deref(),
-        Some(format!("Step 2 (Suspend the user in Okta) failed: {not_taken}").as_str())
+        Some(format!("Step 2 (Set the priority) failed: {step_err}").as_str())
     );
     assert_eq!(
         w.step_statuses(run).await?,
         ["Succeeded", "Failed", "Pending"]
     );
-    assert_eq!(results[1]["error"], json!(not_taken));
-    assert_eq!(w.notes().await?, ["Suspending"]);
-    // Nobody was asked to approve a suspension this server would not make.
-    assert!(w.lines("ApprovalRequested").await?.is_empty());
-    assert!(w.queued(SECURITY_CASE_NOTIFICATION_JOB).await?.is_empty());
+    assert_eq!(w.notes().await?, ["Escalating"]);
     let failed: (String, Option<String>, String) = sqlx::query_as(
         r#"SELECT "feedInfoInMarkdown", "moreInformationInMarkdown", "displayColor" FROM "SecurityCaseFeed"
            WHERE "securityCaseId" = $1 AND "securityCaseFeedEventType" = 'PlaybookRun'
@@ -1099,11 +1096,12 @@ async fn a_step_that_fails_ends_the_run_and_one_this_server_does_not_take_says_s
     .await?;
     assert_eq!(
         failed.0,
-        "❌ Playbook **Suspend** stopped: step 2 (Suspend the user in Okta) failed."
+        "❌ Playbook **Escalate** stopped: step 2 (Set the priority) failed."
     );
     assert!(failed
         .1
-        .is_some_and(|details| details.contains("does not take the step")));
+        .as_deref()
+        .is_some_and(|details| details.contains(&step_err)));
     assert_eq!(failed.2, "#ef4444");
     Ok(())
 }

@@ -6,7 +6,9 @@
 //! are the server's (`OpenStackResourceService.getBlastRadius`).
 
 use crate::capacity::OrderedMap;
+use crate::links::ReachAcrossProducts;
 use ou_kubernetes::js_builtins::{locale_compare_default, number_to_string, serialize_number};
+pub use ou_markdown::{remove_openstack_reach_from_description, OPENSTACK_REACH_HEADING};
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Serialize, Serializer};
 use std::cmp::Ordering;
@@ -221,6 +223,23 @@ impl BlastRadiusProject {
     }
 }
 
+/// One owning or carried resource named on a blast radius (`OpenStackBlastRadiusOwner`):
+/// a Heat stack, a Magnum cluster, an Octavia amphora, or an Octavia load balancer.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlastRadiusOwner {
+    /// Its `OpenStackResourceKind`.
+    pub kind: String,
+    /// Its `externalId`.
+    pub external_id: String,
+    /// Its display name, when known.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Its status, when known.
+    #[serde(default)]
+    pub status: Option<String>,
+}
+
 /// What a failed part takes with it (`OpenStackBlastRadius`).
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -240,6 +259,22 @@ pub struct BlastRadius {
     /// False when what was collected cannot say.
     #[serde(default)]
     pub is_known: bool,
+    /// What it takes with it beyond the cloud (hosts, Kubernetes nodes/clusters, services, and
+    /// hypervisor instances).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub across_products: Option<ReachAcrossProducts>,
+    /// What a failed part belongs to (Magnum cluster of a stack/instance, Heat stack of a cluster/instance/volume).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub belongs_to: Option<Vec<BlastRadiusOwner>>,
+    /// Magnum clusters with a server on this hypervisor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub magnum_clusters: Option<Vec<BlastRadiusOwner>>,
+    /// Amphorae sitting on this hypervisor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amphorae: Option<Vec<BlastRadiusOwner>>,
+    /// Load balancers carried by those amphorae.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load_balancers: Option<Vec<BlastRadiusOwner>>,
 }
 
 impl BlastRadius {

@@ -15,28 +15,33 @@
 //! Data Observability suggests and watches.
 
 use super::ai::owner_notice::{self, NoticeOutcome};
+use super::cloud::runner::{due_connections, read_connection, ConnectionReadOutcome};
 use super::content_scan::runner::{queue_due_scans, scan_store, ScanContext, ScanOutcome};
 use super::discovery::discover_project;
 use super::evaluator::evaluate_project;
 use super::grouper::Grouper;
 use super::jobs::{
-    queue_discovery, queue_evaluation, queue_telemetry_scan, HeldOwnerNotice, DISCOVER_PROJECT_JOB,
-    EVALUATE_PROJECT_JOB, GROUP_ISSUES_JOB, NOTIFY_OWNERS_JOB, SCAN_PROJECT_TELEMETRY_JOB,
-    SCAN_STORE_JOB,
+    queue_connection_read, queue_discovery, queue_evaluation, queue_telemetry_scan,
+    read_connection_read_account_ids, HeldOwnerNotice, DISCOVER_PROJECT_JOB, EVALUATE_PROJECT_JOB,
+    GROUP_ISSUES_JOB, NOTIFY_OWNERS_JOB, READ_CONNECTION_JOB, READ_DUE_CONNECTIONS_JOB,
+    SCAN_PROJECT_TELEMETRY_JOB, SCAN_STORE_JOB,
 };
 use super::schedules::{discovery_projects, evaluation_projects};
 use super::telemetry::scanner::{scan_project_telemetry_job, telemetry_scan_projects};
+use crate::data_observability::collection::DatabaseHostGuard;
 use crate::data_observability::store_scanner::server_database_host_guard;
 use async_trait::async_trait;
 use chrono::Utc;
 use ou_db_pg::server_products::{
     off_product_of_record_table, ProductKey, ServerProductsOff, ServerProductsSource,
 };
+use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::executors::support::ExecutorDeps;
 use serde_json::Value;
 use sqlx::PgPool;
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// Finds each project's stores every quarter of an hour.
@@ -49,13 +54,15 @@ pub const SCAN_DUE_STORES_JOB: &str = "DataSecurity:ScanDueStores";
 pub const SCAN_TELEMETRY_JOB: &str = "DataSecurity:ScanTelemetry";
 
 /// The jobs [`DataSecurityExecutor`] runs.
-pub const JOBS: [&str; 10] = [
+pub const JOBS: [&str; 12] = [
     DISCOVER_JOB,
     DISCOVER_PROJECT_JOB,
     EVALUATE_ALL_JOB,
     EVALUATE_PROJECT_JOB,
     GROUP_ISSUES_JOB,
     NOTIFY_OWNERS_JOB,
+    READ_CONNECTION_JOB,
+    READ_DUE_CONNECTIONS_JOB,
     SCAN_DUE_STORES_JOB,
     SCAN_PROJECT_TELEMETRY_JOB,
     SCAN_STORE_JOB,
@@ -67,6 +74,8 @@ pub const JOBS: [&str; 10] = [
 pub struct DataSecurityExecutor {
     deps: ExecutorDeps,
     products: ServerProductsSource,
+    clouds: Option<Arc<Clouds>>,
+    host_guard: Option<Arc<dyn DatabaseHostGuard>>,
 }
 
 impl DataSecurityExecutor {
@@ -74,7 +83,30 @@ impl DataSecurityExecutor {
     pub fn new(deps: ExecutorDeps) -> Self {
         // The server says at its start what it refuses in its environment.
         let products = ServerProductsSource::from_env(&deps.env, &mut Vec::new());
-        Self { deps, products }
+        let clouds = Clouds::new(Arc::clone(&deps.env))
+            .map(|clouds| Arc::new(clouds.with_cache(Arc::clone(&deps.cache))))
+            .ok();
+        Self {
+            deps,
+            products,
+            clouds,
+            host_guard: None,
+        }
+    }
+
+    /// Replaces the cloud client bundle (tests inject local HTTP endpoints).
+    #[must_use]
+    pub fn with_clouds(mut self, clouds: Arc<Clouds>) -> Self {
+        self.clouds = Some(clouds);
+        self
+    }
+
+    /// Replaces the database/search host egress guard (tests inject a guard that admits
+    /// local mock servers).
+    #[must_use]
+    pub fn with_host_guard(mut self, guard: Arc<dyn DatabaseHostGuard>) -> Self {
+        self.host_guard = Some(guard);
+        self
     }
 
     async fn off(&self) -> ServerProductsOff {
@@ -209,6 +241,7 @@ impl DomainJobExecutor for DataSecurityExecutor {
                     service: &self.deps.service,
                     pool,
                     clickhouse: self.deps.clickhouse.as_ref(),
+                    code_tasks: None,
                 };
                 let outcome = grouper
                     .group_project(project_id, Utc::now())
@@ -250,6 +283,92 @@ impl DomainJobExecutor for DataSecurityExecutor {
                     ),
                 })
             }
+            READ_DUE_CONNECTIONS_JOB => {
+                if self.are_data_stores_off().await {
+                    return Ok(done(
+                        0,
+                        "Data Security and Data Observability are off".into(),
+                    ));
+                }
+                let due = due_connections(pool, self.deps.clickhouse.as_ref(), Utc::now())
+                    .await
+                    .map_err(|error| failed(error.to_string()))?;
+                let mut queued = 0usize;
+                for item in &due {
+                    if ctx.deadline.has_passed() {
+                        break;
+                    }
+                    if queue_connection_read(
+                        pool,
+                        item.project_id,
+                        item.cloud_connection_id,
+                        item.account_ids.as_deref(),
+                    )
+                    .await
+                    {
+                        queued += 1;
+                    }
+                }
+                Ok(done(
+                    queued,
+                    format!("Queued configuration reads for {queued} cloud connections"),
+                ))
+            }
+            READ_CONNECTION_JOB => {
+                let (Some(project_id), Some(cloud_connection_id)) = (
+                    id_in(&ctx.payload, "projectId"),
+                    id_in(&ctx.payload, "cloudConnectionId"),
+                ) else {
+                    return Ok(done(0, "The job names no cloud connection".into()));
+                };
+                let payload = ctx.payload.get("data").unwrap_or(&ctx.payload);
+                let account_ids = read_connection_read_account_ids(payload);
+                let fallback_clouds;
+                let clouds = match self.clouds.as_deref() {
+                    Some(c) => c,
+                    None => {
+                        fallback_clouds =
+                            Clouds::new(Arc::clone(&self.deps.env)).map_err(failed)?;
+                        &fallback_clouds
+                    }
+                };
+                let scope = (!account_ids.is_empty()).then_some(account_ids.as_slice());
+                let outcome = read_connection(
+                    &self.deps,
+                    clouds,
+                    project_id,
+                    cloud_connection_id,
+                    scope,
+                    Utc::now(),
+                )
+                .await
+                .map_err(failed)?;
+                Ok(match outcome {
+                    ConnectionReadOutcome::Skipped => done(
+                        0,
+                        format!("Connection {cloud_connection_id} skipped (disabled or Data Security off)"),
+                    ),
+                    ConnectionReadOutcome::Recorded {
+                        stores_recorded,
+                        requests_made,
+                        complete,
+                    } => done(
+                        stores_recorded,
+                        format!(
+                            "Connection {cloud_connection_id}: {stores_recorded} stores read ({requests_made} requests, complete={complete})"
+                        ),
+                    ),
+                    ConnectionReadOutcome::Failed {
+                        error,
+                        requests_made,
+                    } => done(
+                        0,
+                        format!(
+                            "Connection {cloud_connection_id} failed after {requests_made} requests: {error}"
+                        ),
+                    ),
+                })
+            }
             SCAN_DUE_STORES_JOB => {
                 if self.is_data_security_off().await {
                     return Ok(done(0, "Data Security is off".into()));
@@ -269,14 +388,25 @@ impl DomainJobExecutor for DataSecurityExecutor {
                 ) else {
                     return Ok(done(0, "The job names no store".into()));
                 };
-                let guard = server_database_host_guard(&self.deps);
+                let default_guard = server_database_host_guard(&self.deps);
+                let guard: &dyn DatabaseHostGuard = match self.host_guard.as_deref() {
+                    Some(custom) => custom,
+                    None => &default_guard,
+                };
                 let previous = self.deps.env.previous_encryption_secret();
+                let is_billing_enabled =
+                    self.deps
+                        .env
+                        .parse_switch("BILLING_ENABLED", false, true, &mut Vec::new());
                 let scan = ScanContext {
                     pool,
                     service: &self.deps.service,
-                    guard: &guard,
+                    guard,
                     secrets: (self.deps.service.encryption_secret(), previous.as_deref()),
                     trial_gate: self.deps.trial_gate.as_ref(),
+                    clouds: self.clouds.as_deref(),
+                    is_billing_enabled,
+                    env: Some(&self.deps.env),
                 };
                 Ok(
                     match scan_store(&scan, project_id, data_store_id)

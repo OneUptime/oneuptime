@@ -68,6 +68,7 @@ parking_lot.workspace = true
 percent-encoding.workspace = true
 rand.workspace = true
 regex-automata.workspace = true
+reqwest.workspace = true
 rustls-pki-types.workspace = true
 serde.workspace = true
 serde_json.workspace = true

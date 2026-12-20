@@ -715,7 +715,12 @@ test.describe("before the first paint", () => {
 
     expect(await isAppRunning(page)).toBe(false);
     expect((await drawnPage(page)).dataTheme).toBe("dark");
-    expect((await drawnPage(page)).canvas).toBe(DARK_CANVAS);
+    await expect
+      .poll(async (): Promise<string> => {
+        return (await drawnPage(page)).canvas;
+      })
+      .toBe(DARK_CANVAS);
+    expect(await isAppRunning(page)).toBe(false);
   });
 
   test("a link's own theme is drawn before anything loads, over the dashboard's and the visitor's", async ({

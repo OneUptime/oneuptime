@@ -301,15 +301,28 @@ pub fn read_aws_trail_event(event: &Value, account_id: &str, region: &str) -> Op
     })
 }
 
+/// One raw audit record collected from a cloud account's change read (`CloudAuditRecord`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct CloudAuditRecord {
+    /// The AWS account, Azure subscription, or Google Cloud project the record belongs to.
+    pub account_id: String,
+    /// The raw audit record as the cloud returned it (CloudTrail event, Activity Log event,
+    /// or Google Cloud `LogEntry`).
+    pub record: Value,
+}
+
 /// What a Region's CloudTrail recorded between `start` and `end` (`lookupAwsChanges`).
 #[derive(Debug)]
 pub struct TrailListing {
     pub changes: Vec<CloudChange>,
     /// Every page was read: nothing older was left out.
     pub complete: bool,
+    /// Raw CloudTrail records collected when `keep_audit_records` was requested.
+    pub audit_records: Vec<CloudAuditRecord>,
 }
 
 /// `lookupAwsChanges`: the written calls of the window, newest first, five pages at most.
+#[allow(clippy::too_many_arguments)]
 pub async fn lookup_aws_changes(
     clouds: &Clouds,
     keys: &AwsKeys,
@@ -318,8 +331,10 @@ pub async fn lookup_aws_changes(
     start: DateTime<Utc>,
     end: DateTime<Utc>,
     budget: &ReadBudget,
+    keep_audit_records: bool,
 ) -> Result<TrailListing, ReadError> {
     let mut changes = Vec::new();
+    let mut audit_records = Vec::new();
     let mut token = String::new();
     let step = format!("activity request in {region}");
     for _ in 0..AWS_CHANGE_MAX_PAGES {
@@ -341,16 +356,26 @@ pub async fn lookup_aws_changes(
             provider_title: PROVIDER_TITLE,
         };
         let answer = send_json(clouds, keys, call, &body, budget).await?;
-        changes.extend(
-            read_array(answer.get("Events"))
-                .iter()
-                .filter_map(|event| read_aws_trail_event(event, account_id, region)),
-        );
+        for event in read_array(answer.get("Events")) {
+            if let Some(change) = read_aws_trail_event(event, account_id, region) {
+                changes.push(change);
+            }
+            if keep_audit_records {
+                let record = parse_trail_event(event.get("CloudTrailEvent"));
+                if !read_text(record.get("eventID")).is_empty() {
+                    audit_records.push(CloudAuditRecord {
+                        account_id: account_id.to_string(),
+                        record: Value::Object(record),
+                    });
+                }
+            }
+        }
         let next = read_text(answer.get("NextToken"));
         if next.is_empty() || next == token {
             return Ok(TrailListing {
                 changes,
                 complete: true,
+                audit_records,
             });
         }
         token = next;
@@ -358,6 +383,7 @@ pub async fn lookup_aws_changes(
     Ok(TrailListing {
         changes,
         complete: false,
+        audit_records,
     })
 }
 
@@ -512,6 +538,8 @@ pub struct ChangesResult {
     pub warnings: Vec<String>,
     /// Every account and Region was read to its end.
     pub complete: bool,
+    /// Raw audit records collected when `keep_audit_records` was requested.
+    pub audit_records: Vec<CloudAuditRecord>,
 }
 
 fn account_state<'a>(
@@ -616,6 +644,7 @@ pub async fn read_changes(
     state: &mut Map<String, Value>,
     now: DateTime<Utc>,
     budget: &ReadBudget,
+    keep_audit_records: bool,
 ) -> Result<ChangesResult, CloudError> {
     let mut result = ChangesResult {
         complete: true,
@@ -665,7 +694,16 @@ pub async fn read_changes(
                 .iter()
                 .zip(starts)
                 .map(|(region, start)| {
-                    lookup_aws_changes(clouds, keys, &account_id, region, start, now, budget)
+                    lookup_aws_changes(
+                        clouds,
+                        keys,
+                        &account_id,
+                        region,
+                        start,
+                        now,
+                        budget,
+                        keep_audit_records,
+                    )
                 })
                 .collect::<Vec<_>>(),
         )
@@ -675,6 +713,7 @@ pub async fn read_changes(
         for (region, outcome) in account.regions.iter().zip(outcomes) {
             match outcome {
                 Ok(listing) => {
+                    result.audit_records.extend(listing.audit_records);
                     result.changes.extend(keep_new_changes(
                         state,
                         &change_place(&account_id, region),

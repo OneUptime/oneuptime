@@ -456,7 +456,10 @@ async fn with_no_rule_set_up_a_new_incident_gets_a_fix_through_the_servers_that_
         .await?;
     let made =
         evaluate_rules_for_incident(&world.pool, world.project_id, world.incident_id).await?;
-    assert_eq!(reasons(&made.entries), ["NoRulesConfigured"]);
+    assert_eq!(
+        reasons(&made.entries),
+        ["ClusterNoneLinked", "ResourceNoneLinked"]
+    );
 
     // Its tools never read: the fix reads them, and may find one that changes something.
     sqlx::query(r#"UPDATE "ExternalMcpServer" SET "tools" = NULL WHERE "_id" = $1"#)
@@ -465,7 +468,14 @@ async fn with_no_rule_set_up_a_new_incident_gets_a_fix_through_the_servers_that_
         .await?;
     let made =
         evaluate_rules_for_incident(&world.pool, world.project_id, world.incident_id).await?;
-    assert_eq!(reasons(&made.entries), ["AiFixingThroughMcpServers"]);
+    assert_eq!(
+        reasons(&made.entries),
+        [
+            "ClusterNoneLinked",
+            "ResourceNoneLinked",
+            "AiFixingThroughMcpServers"
+        ]
+    );
     let (stored, run) = world.mcp_fix(world.only_fix().await?).await?;
     assert_eq!(
         (

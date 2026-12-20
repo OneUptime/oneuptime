@@ -2587,12 +2587,14 @@ fn ai(
     ));
     // The code agent's production telemetry tools resolve which services a repository serves
     // with the app's repository readers and read audience (#14464).
+    let repo_readers = repository_readers(context);
+    ou_ai::code_reads::install_repository_readers(Arc::new(repo_readers.clone()));
     state_builder = state_builder.with_telemetry_scope(Arc::new(
         ou_ai::code_fix::telemetry_scope::TelemetryScope::new(
             context.database.service(),
             context.datastores.postgres.clone(),
         )
-        .with_readers(repository_readers(context)),
+        .with_readers(repo_readers),
     ));
     let pipeline_state = Arc::new(state_builder);
     let pipeline_wiring = vec![(
