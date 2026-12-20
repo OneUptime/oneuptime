@@ -25,7 +25,8 @@ use crate::cloud_reads::collector_queues::{
 };
 use crate::cloud_reads::gcp_read::{read_projects, GcpReadAsk};
 use crate::cloud_reads::lanes::{
-    lane_duration, run_changes, run_inventory, InventoryLaneOutcome, LaneAsk, CLOUD_READ_DEADLINE,
+    lane_duration, run_changes_with_audit, run_inventory, CloudAuditSink, InventoryLaneOutcome,
+    LaneAsk, CLOUD_READ_DEADLINE,
 };
 use crate::cloud_reads::readings;
 use crate::cloud_reads::resource_sync::{self, load_held, resource_budget_warning, SyncResult};
@@ -786,6 +787,29 @@ pub async fn read_single_cloud_connection(
     costs: Option<&CloudReading>,
     now: DateTime<Utc>,
 ) -> Result<bool, sqlx::Error> {
+    read_single_cloud_connection_with_audit(
+        pool,
+        connection_id,
+        encryption_secret,
+        probe_override_url,
+        costs,
+        None,
+        now,
+    )
+    .await
+}
+
+/// Reads a single `CloudConnection`, handing its accounts' audit records to `audit` while the
+/// project's Cloud audit logs are on (`CloudAuditSecurityEvents`).
+pub async fn read_single_cloud_connection_with_audit(
+    pool: &PgPool,
+    connection_id: Uuid,
+    encryption_secret: &str,
+    probe_override_url: Option<&str>,
+    costs: Option<&CloudReading>,
+    audit: Option<&dyn CloudAuditSink>,
+    now: DateTime<Utc>,
+) -> Result<bool, sqlx::Error> {
     let row = sqlx::query(
         r#"SELECT "_id", "projectId", "name", "provider", "config", "isEnabled",
                   "secrets"::text AS "secretsText", "pullState", "lastPullResult",
@@ -829,8 +853,16 @@ pub async fn read_single_cloud_connection(
                 interval_min,
                 encryption_secret,
             };
-            read_resources_connection(pool, reading, clouds, importer.as_ref(), connection, now)
-                .await?;
+            read_resources_connection(
+                pool,
+                reading,
+                clouds,
+                importer.as_ref(),
+                audit,
+                connection,
+                now,
+            )
+            .await?;
             return Ok(true);
         }
     }
@@ -1366,6 +1398,7 @@ async fn read_resources_connection(
     reading: &CloudReading,
     clouds: &Clouds,
     importer: &dyn ou_workers::TelemetryImporter,
+    audit: Option<&dyn CloudAuditSink>,
     connection: CloudReadConnection<'_>,
     now: DateTime<Utc>,
 ) -> Result<(), sqlx::Error> {
@@ -1465,7 +1498,7 @@ async fn read_resources_connection(
         cache: Some(reading.deps.cache.as_ref()),
         clickhouse: reading.deps.clickhouse.as_ref(),
     };
-    let changes = match run_changes(&lane, &sink, &mut state).await {
+    let changes = match run_changes_with_audit(&lane, &sink, audit, &mut state).await {
         Ok(changes) => changes,
         Err(error) => {
             let kind = failure_kind_word(error.kind);
@@ -1869,6 +1902,8 @@ struct ConnectionReadsExecutor {
     deps: ExecutorDeps,
     /// What a cloud connection's read reads with.
     costs: CloudReading,
+    /// Optional Cloud Audit Logs sink (`CloudAuditSecurityEvents`, wired by `ou-domain-platform`).
+    audit: Option<Arc<dyn CloudAuditSink>>,
 }
 
 #[async_trait]
@@ -1905,12 +1940,13 @@ impl DomainJobExecutor for ConnectionReadsExecutor {
                             .to_string(),
                     });
                 };
-                let ran = read_single_cloud_connection(
+                let ran = read_single_cloud_connection_with_audit(
                     &self.deps.pool,
                     cid,
                     enc_secret,
                     None,
                     Some(&self.costs),
+                    self.audit.as_deref(),
                     now,
                 )
                 .await
@@ -2105,6 +2141,7 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
     let exec: Arc<dyn DomainJobExecutor> = Arc::new(ConnectionReadsExecutor {
         deps: deps.clone(),
         costs: CloudReading::of(deps),
+        audit: None,
     });
     for job_name in [
         CLOUD_READ_DUE_JOB,
@@ -2118,4 +2155,19 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
     ] {
         registry.register_job(job_name, Arc::clone(&exec));
     }
+}
+
+/// Overrides [`CLOUD_READ_ONE_JOB`] on `registry` so every `CloudConnection:Read` hands its
+/// accounts' audit records to `audit` while the project's Cloud audit logs are on.
+pub fn register_cloud_read_executor_with_audit(
+    registry: &mut DomainExecutorRegistry,
+    deps: &ExecutorDeps,
+    audit: Arc<dyn CloudAuditSink>,
+) {
+    let exec: Arc<dyn DomainJobExecutor> = Arc::new(ConnectionReadsExecutor {
+        deps: deps.clone(),
+        costs: CloudReading::of(deps),
+        audit: Some(audit),
+    });
+    registry.register_job(CLOUD_READ_ONE_JOB, exec);
 }

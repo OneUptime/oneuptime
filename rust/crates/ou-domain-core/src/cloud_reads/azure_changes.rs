@@ -7,7 +7,7 @@
 //! - **ServiceHealth**: an outage, a maintenance or an advisory Azure published.
 //! - **ResourceHealth**: a resource's health changed, and whether Azure or someone caused it.
 
-use super::aws_changes::ChangesResult;
+use super::aws_changes::{ChangesResult, CloudAuditRecord};
 use super::azure_inventory::is_budget_spent;
 use super::azure_inventory::Arm;
 use super::change_window::{change_place, keep_new_changes, window_start, LogOrder};
@@ -265,8 +265,9 @@ pub async fn read_changes(
     state: &mut Map<String, Value>,
     now: DateTime<Utc>,
     budget: &ReadBudget,
+    keep_audit_records: bool,
 ) -> Result<ChangesResult, CloudError> {
-    read_activity(clouds, settings, state, now, budget)
+    read_activity(clouds, settings, state, now, budget, keep_audit_records)
         .await
         .map_err(explain_expired_secret)
 }
@@ -277,6 +278,7 @@ async fn read_activity(
     state: &mut Map<String, Value>,
     now: DateTime<Utc>,
     budget: &ReadBudget,
+    keep_audit_records: bool,
 ) -> Result<ChangesResult, CloudError> {
     let arm = Arm::signed_in(clouds, settings, budget).await?;
     let mut result = ChangesResult {
@@ -320,6 +322,14 @@ async fn read_activity(
     for (subscription_id, outcome) in subscription_ids.iter().zip(outcomes) {
         match outcome {
             Ok((events, complete)) => {
+                if keep_audit_records {
+                    result
+                        .audit_records
+                        .extend(events.iter().map(|event| CloudAuditRecord {
+                            account_id: subscription_id.clone(),
+                            record: event.clone(),
+                        }));
+                }
                 let changes: Vec<CloudChange> = events
                     .iter()
                     .filter_map(|event| read_azure_activity_event(event, subscription_id))

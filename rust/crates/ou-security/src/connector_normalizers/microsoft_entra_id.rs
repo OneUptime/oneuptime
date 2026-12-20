@@ -146,6 +146,11 @@ fn attributes_of(record: &JsObject, log: EntraLog) -> serde_json::Map<String, Va
     attributes
 }
 
+/// The error code of a sign-in (0 when it worked, or said nothing) (`readSignInErrorCode`).
+pub fn read_sign_in_error_code(sign_in: &JsObject) -> i64 {
+    outcome_of(sign_in).1
+}
+
 /// How a sign-in ended, and its error code (0 when it worked, or said nothing).
 fn outcome_of(sign_in: &JsObject) -> (&'static str, i64) {
     let code = match read_value(sign_in, "status.errorCode") {

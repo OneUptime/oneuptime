@@ -18,6 +18,7 @@
 pub mod calendar_feed_cache;
 pub mod calendar_feed_urls;
 pub mod caller;
+pub mod cloud_audit_security_events;
 pub mod connect_callback;
 pub mod custom_domain_readiness;
 pub mod dashboards_integrations;
@@ -90,6 +91,7 @@ pub mod security_event_dedupe;
 pub mod security_event_forward;
 pub mod security_event_rows;
 mod security_event_scope;
+pub mod security_event_store_once;
 pub mod security_hunts;
 mod security_incident_security;
 mod security_log_line_check;
@@ -728,6 +730,15 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
     registry.register_job(
         "ToolImport:SweepStaleToolImports",
         Arc::new(tool_import::worker::SweepToolImportsExecutor::new(
+            deps.clone(),
+        )),
+    );
+    // CloudConnection:Read keeps the connected cloud accounts' audit records as security events
+    // while the project's Cloud audit logs are on (#15658).
+    ou_domain_core::infra_jobs::connection_reads::register_cloud_read_executor_with_audit(
+        registry,
+        deps,
+        Arc::new(cloud_audit_security_events::PlatformCloudAuditSink::new(
             deps.clone(),
         )),
     );
