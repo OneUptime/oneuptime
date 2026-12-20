@@ -83,6 +83,7 @@ pub mod insight_triage;
 pub mod insights_api;
 pub mod investigation;
 pub mod investigation_card;
+pub mod investigation_coverage;
 pub(crate) mod investigation_engine;
 pub mod investigation_fix;
 pub mod investigation_grading;

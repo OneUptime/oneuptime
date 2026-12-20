@@ -18,14 +18,17 @@
 pub mod calendar_feed_cache;
 pub mod calendar_feed_urls;
 pub mod caller;
+pub mod cloud_audit_security_events;
 pub mod connect_callback;
 pub mod custom_domain_readiness;
 pub mod dashboards_integrations;
 pub mod data_observability;
 pub mod data_security;
 pub mod detection_reads;
+pub mod detection_rule_draft;
 pub mod detection_rule_evaluator;
 pub mod detection_rule_exceptions;
+pub mod detection_rule_retrohunt;
 mod detection_rule_routes;
 pub mod drop_filter_impact;
 pub mod external_calendar_read_now;
@@ -54,17 +57,20 @@ pub mod public_dashboard;
 pub mod public_dashboard_lists;
 pub mod public_form;
 pub mod receiving_gaps;
+pub mod refused_telemetry;
 pub mod request_transport;
 pub mod rule_run;
 pub mod rule_run_permission;
 pub mod scrub_rule_helpers;
 pub mod scrub_rule_readers;
 pub mod security_arrivals;
+pub mod security_attack_campaigns;
 pub mod security_automatic_response;
 mod security_block_check;
 pub mod security_block_destinations;
 mod security_block_reads;
 pub mod security_blocklist_feed_health;
+pub mod security_blocklist_reconciler;
 pub mod security_campaign_containment;
 pub mod security_case_ai_hold;
 mod security_case_entity_activity;
@@ -76,6 +82,7 @@ pub mod security_case_notifications;
 pub mod security_case_pull_request_follower;
 pub mod security_case_targets;
 pub mod security_case_values;
+pub mod security_cloud_waf;
 pub mod security_connections;
 pub mod security_data;
 pub mod security_data_hooks;
@@ -86,10 +93,12 @@ pub mod security_event_dedupe;
 pub mod security_event_forward;
 pub mod security_event_rows;
 mod security_event_scope;
+pub mod security_event_store_once;
 pub mod security_hunts;
 mod security_incident_security;
 mod security_log_line_check;
 pub mod security_log_scan;
+pub mod security_own_load_balancers;
 pub mod security_playbook_ai_fix;
 pub mod security_playbook_blocklist;
 pub mod security_playbook_decision;
@@ -681,8 +690,6 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
     let data_stores: Arc<dyn DomainJobExecutor> =
         Arc::new(data_observability::store_scanner::DataStoreScannerExecutor::new(deps.clone()));
     for job_name in [
-        "DataSecurity:ReadDueConnections",
-        "DataSecurity:ReadConnection",
         "DataObservability:CollectDueStores",
         "DataObservability:CollectStore",
         "DataObservability:SyncBiDashboards",
@@ -726,6 +733,15 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
     registry.register_job(
         "ToolImport:SweepStaleToolImports",
         Arc::new(tool_import::worker::SweepToolImportsExecutor::new(
+            deps.clone(),
+        )),
+    );
+    // CloudConnection:Read keeps the connected cloud accounts' audit records as security events
+    // while the project's Cloud audit logs are on (#15658).
+    ou_domain_core::infra_jobs::connection_reads::register_cloud_read_executor_with_audit(
+        registry,
+        deps,
+        Arc::new(cloud_audit_security_events::PlatformCloudAuditSink::new(
             deps.clone(),
         )),
     );

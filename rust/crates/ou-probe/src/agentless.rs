@@ -23,17 +23,48 @@ use crate::data_security;
 use crate::discovery::{
     execute_and_report_discovery_scan, expand_scan_targets_bounded, DiscoveryRunOverrides,
 };
+use crate::host::{
+    parse_collection_job as parse_host_collection_job,
+    parse_connection_test_job as parse_host_connection_test_job, HostCollectorDeps,
+    HostCollectorRouter, HostCollectorState, HOST_PROBE_COLLECTION_CONCURRENCY,
+};
 use crate::monitors::MonitorExecutor;
+use crate::openstack::checks::OpenStackCheckDeps;
+use crate::openstack::types::{
+    normalize_openstack_auth_url, OpenStackApiCheckJob, OpenStackApiCheckResult,
+    OpenStackApiTokenResult, OpenStackCheckFault, OpenStackCheckReport,
+    OpenStackCollectionErrorCode, OpenStackCollectionJob, OpenStackCollectionReport,
+    OpenStackConnectionTestJob, OpenStackConnectionTestReport, OpenStackLifecycleCheckJob,
+    OpenStackLifecycleRun, OPENSTACK_COLLECTION_MAX_PAYLOAD_BYTES,
+    OPENSTACK_PROBE_API_CHECK_CONCURRENCY, OPENSTACK_PROBE_COLLECTION_CONCURRENCY,
+    OPENSTACK_PROBE_LIFECYCLE_CHECK_CONCURRENCY,
+};
+use crate::openstack::{
+    collect_openstack, run_api_check as execute_openstack_api_check,
+    run_lifecycle_check as execute_openstack_lifecycle_check, split_openstack_collection_report,
+    test_openstack, OpenStackCollectorDeps, OpenStackPollerState,
+};
 use crate::packet_capture::PacketCaptures;
 use crate::pending_work::{ProbePendingWorkFeature, ProbePendingWorkGate};
 use crate::server_busy::{
     ServerBusyTracker, WORK_DATA_OBSERVABILITY, WORK_DATA_SECURITY, WORK_DISCOVERY_SCANS,
     WORK_HOST, WORK_OPENSTACK, WORK_OPENSTACK_CHECKS, WORK_STORAGE_ARRAY, WORK_VMWARE, WORK_XCP_NG,
 };
+use crate::storage_array::{
+    collect_storage_array, production_deps as storage_array_production_deps,
+    report_to_json as storage_array_report_to_json,
+    test_report_to_json as storage_array_test_report_to_json, test_storage_array,
+    StorageArrayCollectionJob, StorageArrayConnectionTestJob, StorageArrayPollerDeps,
+    StorageArrayPollerState, STORAGE_ARRAY_PROBE_COLLECTION_CONCURRENCY,
+};
 use crate::vmware::{
     parse_collection_job as parse_vmware_collection_job,
     parse_connection_test_job as parse_vmware_connection_test_job, soap::VSphereSessionCache,
     VMwareCollector, VMwareCollectorDeps, VMWARE_PROBE_COLLECTION_CONCURRENCY,
+};
+use crate::xcp_ng::{
+    parse_collection_job, parse_connection_test_job, XcpNgCollector, XcpNgCollectorDeps,
+    XcpNgCollectorState, XCP_NG_PROBE_COLLECTION_CONCURRENCY,
 };
 use chrono::{SecondsFormat, Utc};
 use futures::stream::{self, StreamExt};
@@ -42,8 +73,12 @@ use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::task::JoinHandle;
+
+/// Maximum upload attempts for an OpenStack lifecycle check report (`REPORT_ATTEMPTS` in
+/// `FetchOpenStackChecks.ts`).
+const OPENSTACK_CHECK_REPORT_ATTEMPTS: usize = 5;
 
 struct AtomicFlagGuard(Arc<AtomicBool>);
 
@@ -61,6 +96,23 @@ impl Drop for AtomicFlagGuard {
     }
 }
 
+struct RunningSetGuard {
+    set: Arc<Mutex<BTreeSet<String>>>,
+    id: String,
+}
+
+impl RunningSetGuard {
+    fn new(set: Arc<Mutex<BTreeSet<String>>>, id: String) -> Self {
+        Self { set, id }
+    }
+}
+
+impl Drop for RunningSetGuard {
+    fn drop(&mut self) {
+        self.set.lock().remove(&self.id);
+    }
+}
+
 /// Tracks in-flight auxiliary & agentless jobs across a `ProbeDaemon` instance.
 #[derive(Debug, Clone)]
 pub struct AgentlessCoordinator {
@@ -74,16 +126,34 @@ pub struct AgentlessCoordinator {
     packet_captures: PacketCaptures,
     data_security_in_progress: Arc<AtomicBool>,
     running_host_ids: Arc<Mutex<BTreeSet<String>>>,
+    running_host_test_ids: Arc<Mutex<BTreeSet<String>>>,
+    host_fetch_in_progress: Arc<AtomicBool>,
+    host_state: HostCollectorState,
+    host_tasks: Arc<Mutex<Vec<JoinHandle<()>>>>,
     running_vmware_ids: Arc<Mutex<BTreeSet<String>>>,
     running_vmware_test_ids: Arc<Mutex<BTreeSet<String>>>,
     vmware_fetch_in_progress: Arc<AtomicBool>,
     vmware_sessions: VSphereSessionCache,
     vmware_tasks: Arc<Mutex<Vec<JoinHandle<()>>>>,
     running_xcp_ng_ids: Arc<Mutex<BTreeSet<String>>>,
+    running_xcp_ng_test_ids: Arc<Mutex<BTreeSet<String>>>,
+    xcp_ng_fetch_in_progress: Arc<AtomicBool>,
+    xcp_ng_state: XcpNgCollectorState,
+    xcp_ng_tasks: Arc<Mutex<Vec<JoinHandle<()>>>>,
     running_storage_array_ids: Arc<Mutex<BTreeSet<String>>>,
+    running_storage_array_test_ids: Arc<Mutex<BTreeSet<String>>>,
+    storage_array_fetch_in_progress: Arc<AtomicBool>,
+    storage_array_state: Arc<StorageArrayPollerState>,
+    storage_array_tasks: Arc<Mutex<Vec<JoinHandle<()>>>>,
     running_openstack_ids: Arc<Mutex<BTreeSet<String>>>,
+    running_openstack_test_ids: Arc<Mutex<BTreeSet<String>>>,
+    openstack_fetch_in_progress: Arc<AtomicBool>,
+    openstack_state: Arc<OpenStackPollerState>,
+    openstack_tasks: Arc<Mutex<Vec<JoinHandle<()>>>>,
     running_openstack_api_checks: Arc<Mutex<BTreeSet<String>>>,
     running_openstack_lifecycle_checks: Arc<Mutex<BTreeSet<String>>>,
+    openstack_checks_fetch_in_progress: Arc<AtomicBool>,
+    openstack_check_tasks: Arc<Mutex<Vec<JoinHandle<()>>>>,
     data_observability_in_progress: Arc<AtomicBool>,
 }
 
@@ -113,16 +183,34 @@ impl AgentlessCoordinator {
             packet_captures,
             data_security_in_progress: Arc::new(AtomicBool::new(false)),
             running_host_ids: Arc::default(),
+            running_host_test_ids: Arc::default(),
+            host_fetch_in_progress: Arc::new(AtomicBool::new(false)),
+            host_state: HostCollectorState::default(),
+            host_tasks: Arc::default(),
             running_vmware_ids: Arc::default(),
             running_vmware_test_ids: Arc::default(),
             vmware_fetch_in_progress: Arc::new(AtomicBool::new(false)),
             vmware_sessions: VSphereSessionCache::new(),
             vmware_tasks: Arc::default(),
             running_xcp_ng_ids: Arc::default(),
+            running_xcp_ng_test_ids: Arc::default(),
+            xcp_ng_fetch_in_progress: Arc::new(AtomicBool::new(false)),
+            xcp_ng_state: XcpNgCollectorState::default(),
+            xcp_ng_tasks: Arc::default(),
             running_storage_array_ids: Arc::default(),
+            running_storage_array_test_ids: Arc::default(),
+            storage_array_fetch_in_progress: Arc::new(AtomicBool::new(false)),
+            storage_array_state: Arc::new(StorageArrayPollerState::new()),
+            storage_array_tasks: Arc::default(),
             running_openstack_ids: Arc::default(),
+            running_openstack_test_ids: Arc::default(),
+            openstack_fetch_in_progress: Arc::new(AtomicBool::new(false)),
+            openstack_state: Arc::new(OpenStackPollerState::new()),
+            openstack_tasks: Arc::default(),
             running_openstack_api_checks: Arc::default(),
             running_openstack_lifecycle_checks: Arc::default(),
+            openstack_checks_fetch_in_progress: Arc::new(AtomicBool::new(false)),
+            openstack_check_tasks: Arc::default(),
             data_observability_in_progress: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -250,15 +338,56 @@ impl AgentlessCoordinator {
         Ok(count)
     }
 
-    /// Polls `POST /probe/host/work` and executes host collections and connection tests.
+    /// Returns the host IDs currently being collected by this coordinator.
+    pub fn running_host_ids(&self) -> Vec<String> {
+        self.running_host_ids.lock().iter().cloned().collect()
+    }
+
+    /// Awaits all currently spawned agentless host collection and connection-test tasks.
+    pub async fn wait_for_host_tasks(&self) {
+        loop {
+            let handles: Vec<JoinHandle<()>> = {
+                let mut guard = self.host_tasks.lock();
+                std::mem::take(&mut *guard)
+            };
+            if handles.is_empty() {
+                break;
+            }
+            for handle in handles {
+                let _ = handle.await;
+            }
+        }
+    }
+
+    /// Polls `POST /probe/host/work`, runs up to [`HOST_PROBE_COLLECTION_CONCURRENCY`] (16)
+    /// concurrent agentless host collections (SSH, WinRM, SNMP, Redfish) and concurrent
+    /// on-demand connection tests, and reports gzip-compressed OTLP metrics to
+    /// `POST /probe/host/collection` and test results to `POST /probe/host/test`.
     pub async fn poll_host_work_once(&self, now_ms: u64) -> Result<usize, ProbeClientError> {
+        let deps = Arc::new(HostCollectorDeps::production(
+            self.config.trusted_cas.clone(),
+        ));
+        self.poll_host_work_once_with_deps(now_ms, deps).await
+    }
+
+    /// Same as [`Self::poll_host_work_once`], with injectable protocol dependencies for tests.
+    pub async fn poll_host_work_once_with_deps(
+        &self,
+        now_ms: u64,
+        deps: Arc<HostCollectorDeps>,
+    ) -> Result<usize, ProbeClientError> {
         if !self.is_agentless_allowed() {
             return Ok(0);
         }
-        let running: Vec<String> = self.running_host_ids.lock().iter().cloned().collect();
+        let Some(fetch_guard) = AtomicFlagGuard::try_acquire(&self.host_fetch_in_progress) else {
+            tracing::debug!("Previous agentless host work request is still in flight.");
+            return Ok(0);
+        };
+        let running = self.running_host_ids();
+        let has_local_work = !running.is_empty() || !self.running_host_test_ids.lock().is_empty();
         if !self.pending_work.should_poll(
             ProbePendingWorkFeature::HostCollection,
-            !running.is_empty(),
+            has_local_work,
             None,
             now_ms,
         ) {
@@ -278,34 +407,145 @@ impl AgentlessCoordinator {
             }
             Err(err) => return Err(err),
         };
+        drop(fetch_guard);
+
+        self.host_tasks.lock().retain(|h| !h.is_finished());
 
         let collections = extract_array(&body, "collections");
         let tests = extract_array(&body, "tests");
-        let total = collections.len() + tests.len();
+        let mut started = 0usize;
 
-        for job in collections {
-            let Some(host_id) = extract_string_id(&job, &["hostId", "id"]) else {
+        for raw_job in collections {
+            let Some(job) = parse_host_collection_job(&raw_job) else {
                 continue;
             };
-            if !self.running_host_ids.lock().insert(host_id.clone()) {
-                continue;
+            {
+                let mut guard = self.running_host_ids.lock();
+                if guard.contains(&job.host_id) {
+                    continue;
+                }
+                if guard.len() >= HOST_PROBE_COLLECTION_CONCURRENCY {
+                    tracing::warn!(
+                        host_id = %job.host_id,
+                        limit = HOST_PROBE_COLLECTION_CONCURRENCY,
+                        "Agentless host collection skipped: concurrency limit already reached"
+                    );
+                    continue;
+                }
+                guard.insert(job.host_id.clone());
             }
-            let report = execute_host_collection(&job, &host_id);
-            self.running_host_ids.lock().remove(&host_id);
-            if let Err(err) = self.client.ingest_host_collection(report).await {
-                tracing::warn!(host_id, error = %err, "failed to report host collection");
-            }
+
+            let client = self.client.clone();
+            let state = self.host_state.clone();
+            let deps = Arc::clone(&deps);
+            let running_set = Arc::clone(&self.running_host_ids);
+            let handle = tokio::spawn(async move {
+                let host_id = job.host_id.clone();
+                let _running_guard = RunningSetGuard::new(running_set, host_id.clone());
+                let report = HostCollectorRouter::collect_with_deps(&job, &state, &deps).await;
+                let label = if job.host_name.is_empty() {
+                    host_id.as_str()
+                } else {
+                    job.host_name.as_str()
+                };
+                tracing::debug!(
+                    host = %label,
+                    succeeded = report.succeeded,
+                    error_code = ?report.error_code,
+                    duration_ms = report.duration_ms,
+                    "Agentless host collection finished"
+                );
+                match serde_json::to_value(&report) {
+                    Ok(payload) => match client.ingest_host_collection(payload).await {
+                        Ok(answer) if answer.get("accepted") == Some(&Value::Bool(false)) => {
+                            let reason = answer
+                                .get("reason")
+                                .and_then(Value::as_str)
+                                .unwrap_or("no reason given");
+                            tracing::warn!(
+                                host_id = %host_id,
+                                reason = %reason,
+                                "Agentless host collection report was not accepted"
+                            );
+                        }
+                        Ok(_) => {}
+                        Err(err) => {
+                            tracing::warn!(
+                                host_id = %host_id,
+                                error = %err,
+                                "failed to report host collection"
+                            );
+                        }
+                    },
+                    Err(err) => {
+                        tracing::warn!(
+                            host_id = %host_id,
+                            error = %err,
+                            "failed to serialize host collection report"
+                        );
+                    }
+                }
+            });
+            self.host_tasks.lock().push(handle);
+            started += 1;
         }
-        for job in tests {
-            let Some(test_id) = extract_string_id(&job, &["hostConnectionTestId", "id"]) else {
+
+        // Connection tests run immediately alongside scheduled collections.
+        for raw_job in tests {
+            let Some(job) = parse_host_connection_test_job(&raw_job) else {
                 continue;
             };
-            let report = execute_host_test(&job, &test_id);
-            if let Err(err) = self.client.ingest_host_test(report).await {
-                tracing::warn!(test_id, error = %err, "failed to report host test");
+            if !self
+                .running_host_test_ids
+                .lock()
+                .insert(job.host_connection_test_id.clone())
+            {
+                continue;
             }
+
+            let client = self.client.clone();
+            let deps = Arc::clone(&deps);
+            let running_tests = Arc::clone(&self.running_host_test_ids);
+            let handle = tokio::spawn(async move {
+                let test_id = job.host_connection_test_id.clone();
+                let _running_guard = RunningSetGuard::new(running_tests, test_id.clone());
+                let report = HostCollectorRouter::test_with_deps(&job, &deps).await;
+                match serde_json::to_value(&report) {
+                    Ok(payload) => match client.ingest_host_test(payload).await {
+                        Ok(answer) if answer.get("accepted") == Some(&Value::Bool(false)) => {
+                            let reason = answer
+                                .get("reason")
+                                .and_then(Value::as_str)
+                                .unwrap_or("no reason given");
+                            tracing::warn!(
+                                host_connection_test_id = %test_id,
+                                reason = %reason,
+                                "Agentless host connection test report was not accepted"
+                            );
+                        }
+                        Ok(_) => {}
+                        Err(err) => {
+                            tracing::warn!(
+                                test_id = %test_id,
+                                error = %err,
+                                "failed to report host test"
+                            );
+                        }
+                    },
+                    Err(err) => {
+                        tracing::warn!(
+                            test_id = %test_id,
+                            error = %err,
+                            "failed to serialize host test report"
+                        );
+                    }
+                }
+            });
+            self.host_tasks.lock().push(handle);
+            started += 1;
         }
-        Ok(total)
+
+        Ok(started)
     }
 
     /// Polls `POST /probe/data-observability/work`, validates environment variable names,
@@ -652,15 +892,57 @@ impl AgentlessCoordinator {
         Ok(started)
     }
 
-    /// Polls `POST /probe/xcp-ng/work` and reports collections and connection tests.
+    /// Returns the XCP-ng connection IDs currently being collected by this coordinator.
+    pub fn running_xcp_ng_connection_ids(&self) -> Vec<String> {
+        self.running_xcp_ng_ids.lock().iter().cloned().collect()
+    }
+
+    /// Awaits all currently spawned XCP-ng collection and connection test background tasks.
+    pub async fn wait_for_xcp_ng_tasks(&self) {
+        loop {
+            let handles: Vec<JoinHandle<()>> = {
+                let mut guard = self.xcp_ng_tasks.lock();
+                std::mem::take(&mut *guard)
+            };
+            if handles.is_empty() {
+                break;
+            }
+            for handle in handles {
+                let _ = handle.await;
+            }
+        }
+    }
+
+    /// Polls `POST /probe/xcp-ng/work`, runs up to [`XCP_NG_PROBE_COLLECTION_CONCURRENCY`]
+    /// concurrent XCP-ng collections (Xen Orchestra OpenMetrics + REST events or direct XAPI
+    /// JSON-RPC + RRD) and on-demand connection tests, and posts gzip-compressed collection
+    /// reports to `POST /probe/xcp-ng/collection` and test reports to `POST /probe/xcp-ng/test`.
     pub async fn poll_xcp_ng_work_once(&self, now_ms: u64) -> Result<usize, ProbeClientError> {
+        let deps = Arc::new(XcpNgCollectorDeps::production(
+            self.config.trusted_cas.clone(),
+            self.config.probe_version.clone(),
+        ));
+        self.poll_xcp_ng_work_once_with_deps(now_ms, deps).await
+    }
+
+    /// Same as [`Self::poll_xcp_ng_work_once`], with injectable transport/DNS dependencies for tests.
+    pub async fn poll_xcp_ng_work_once_with_deps(
+        &self,
+        now_ms: u64,
+        deps: Arc<XcpNgCollectorDeps>,
+    ) -> Result<usize, ProbeClientError> {
         if !self.is_agentless_allowed() {
             return Ok(0);
         }
-        let running: Vec<String> = self.running_xcp_ng_ids.lock().iter().cloned().collect();
+        let Some(fetch_guard) = AtomicFlagGuard::try_acquire(&self.xcp_ng_fetch_in_progress) else {
+            tracing::debug!("Previous XCP-ng work request is still in flight.");
+            return Ok(0);
+        };
+        let running = self.running_xcp_ng_connection_ids();
+        let has_local_work = !running.is_empty() || !self.running_xcp_ng_test_ids.lock().is_empty();
         if !self.pending_work.should_poll(
             ProbePendingWorkFeature::XcpNg,
-            !running.is_empty(),
+            has_local_work,
             None,
             now_ms,
         ) {
@@ -680,63 +962,209 @@ impl AgentlessCoordinator {
             }
             Err(err) => return Err(err),
         };
+        drop(fetch_guard);
+
+        self.xcp_ng_tasks.lock().retain(|h| !h.is_finished());
+
         let collections = extract_array(&body, "collections");
         let tests = extract_array(&body, "tests");
-        let total = collections.len() + tests.len();
+        let mut started = 0usize;
 
-        for job in collections {
-            let Some(id) = extract_string_id(&job, &["xcpNgConnectionId", "id"]) else {
+        for raw_job in collections {
+            let Some(job) = parse_collection_job(&raw_job) else {
                 continue;
             };
-            if !self.running_xcp_ng_ids.lock().insert(id.clone()) {
-                continue;
+            {
+                let mut guard = self.running_xcp_ng_ids.lock();
+                if guard.contains(&job.xcp_ng_connection_id) {
+                    continue;
+                }
+                if guard.len() >= XCP_NG_PROBE_COLLECTION_CONCURRENCY {
+                    tracing::warn!(
+                        xcp_ng_connection_id = %job.xcp_ng_connection_id,
+                        limit = XCP_NG_PROBE_COLLECTION_CONCURRENCY,
+                        "XCP-ng collection skipped: concurrency limit already reached"
+                    );
+                    continue;
+                }
+                guard.insert(job.xcp_ng_connection_id.clone());
             }
-            let report = unsupported_platform_collection(
-                &job,
-                "xcpNgConnectionId",
-                &id,
-                "Internal",
-                "XCP-ng collection is not yet supported by the Rust probe.",
-            );
-            self.running_xcp_ng_ids.lock().remove(&id);
-            if let Err(err) = self.client.ingest_xcp_ng_collection(report).await {
-                tracing::warn!(xcp_ng_connection_id = %id, error = %err, "failed to report XCP-ng collection");
-            }
+
+            let client = self.client.clone();
+            let state = self.xcp_ng_state.clone();
+            let deps = Arc::clone(&deps);
+            let running_set = Arc::clone(&self.running_xcp_ng_ids);
+            let handle = tokio::spawn(async move {
+                let conn_id = job.xcp_ng_connection_id.clone();
+                let _running_guard = RunningSetGuard::new(running_set, conn_id.clone());
+                let report = XcpNgCollector::collect_with_deps(&job, &state, &deps).await;
+                let label = if job.connection_name.is_empty() {
+                    conn_id.as_str()
+                } else {
+                    job.connection_name.as_str()
+                };
+                tracing::debug!(
+                    connection = %label,
+                    status = %report.status,
+                    error_code = ?report.error_code,
+                    duration_in_ms = report.duration_in_ms,
+                    "XCP-ng collection finished"
+                );
+                match serde_json::to_value(&report) {
+                    Ok(payload) => match client.ingest_xcp_ng_collection(payload).await {
+                        Ok(answer) if answer.get("accepted") == Some(&Value::Bool(false)) => {
+                            let reason = answer
+                                .get("reason")
+                                .and_then(Value::as_str)
+                                .unwrap_or("no reason given");
+                            tracing::warn!(
+                                xcp_ng_connection_id = %conn_id,
+                                reason = %reason,
+                                "The collection report of XCP-ng connection was not accepted"
+                            );
+                        }
+                        Ok(_) => {}
+                        Err(err) => {
+                            tracing::warn!(
+                                xcp_ng_connection_id = %conn_id,
+                                error = %err,
+                                "failed to report XCP-ng collection"
+                            );
+                        }
+                    },
+                    Err(err) => {
+                        tracing::warn!(
+                            xcp_ng_connection_id = %conn_id,
+                            error = %err,
+                            "failed to serialize XCP-ng collection report"
+                        );
+                    }
+                }
+            });
+            self.xcp_ng_tasks.lock().push(handle);
+            started += 1;
         }
-        for job in tests {
-            let Some(id) = extract_string_id(&job, &["xcpNgConnectionTestId", "id"]) else {
+
+        // Tests are a person waiting in the dashboard: run concurrently alongside collections.
+        for raw_job in tests {
+            let Some(job) = parse_connection_test_job(&raw_job) else {
                 continue;
             };
-            let report = unsupported_platform_test(
-                "xcpNgConnectionTestId",
-                &id,
-                "Internal",
-                "XCP-ng connection testing is not yet supported by the Rust probe.",
-            );
-            if let Err(err) = self.client.ingest_xcp_ng_test(report).await {
-                tracing::warn!(xcp_ng_test_id = %id, error = %err, "failed to report XCP-ng test");
+            if !self
+                .running_xcp_ng_test_ids
+                .lock()
+                .insert(job.xcp_ng_connection_test_id.clone())
+            {
+                continue;
             }
+
+            let client = self.client.clone();
+            let deps = Arc::clone(&deps);
+            let running_tests = Arc::clone(&self.running_xcp_ng_test_ids);
+            let handle = tokio::spawn(async move {
+                let test_id = job.xcp_ng_connection_test_id.clone();
+                let _running_guard = RunningSetGuard::new(running_tests, test_id.clone());
+                let report = XcpNgCollector::test_with_deps(&job, &deps).await;
+                match serde_json::to_value(&report) {
+                    Ok(payload) => match client.ingest_xcp_ng_test(payload).await {
+                        Ok(answer) if answer.get("accepted") == Some(&Value::Bool(false)) => {
+                            let reason = answer
+                                .get("reason")
+                                .and_then(Value::as_str)
+                                .unwrap_or("no reason given");
+                            tracing::warn!(
+                                xcp_ng_test_id = %test_id,
+                                reason = %reason,
+                                "The XCP-ng connection test report was not accepted"
+                            );
+                        }
+                        Ok(_) => {}
+                        Err(err) => {
+                            tracing::warn!(
+                                xcp_ng_test_id = %test_id,
+                                error = %err,
+                                "failed to report XCP-ng test"
+                            );
+                        }
+                    },
+                    Err(err) => {
+                        tracing::warn!(
+                            xcp_ng_test_id = %test_id,
+                            error = %err,
+                            "failed to serialize XCP-ng test report"
+                        );
+                    }
+                }
+            });
+            self.xcp_ng_tasks.lock().push(handle);
+            started += 1;
         }
-        Ok(total)
+
+        Ok(started)
     }
 
-    /// Polls `POST /probe/storage-array/work` and reports collections and connection tests.
+    /// Returns the IDs of storage array connections currently being collected by this probe.
+    pub fn running_storage_array_connection_ids(&self) -> Vec<String> {
+        self.running_storage_array_ids
+            .lock()
+            .iter()
+            .cloned()
+            .collect()
+    }
+
+    /// Awaits every currently spawned storage array collection and connection test task.
+    pub async fn wait_for_storage_array_tasks(&self) {
+        loop {
+            let handles: Vec<JoinHandle<()>> = {
+                let mut tasks = self.storage_array_tasks.lock();
+                std::mem::take(&mut *tasks)
+            };
+            if handles.is_empty() {
+                break;
+            }
+            for handle in handles {
+                let _ = handle.await;
+            }
+        }
+    }
+
+    /// Polls `POST /probe/storage-array/work`, runs up to
+    /// [`STORAGE_ARRAY_PROBE_COLLECTION_CONCURRENCY`] concurrent storage array collections
+    /// (Dell PowerMax Unisphere, HPE Nimble, HPE 3PAR/Primera/Alletra WSAPI) and urgent
+    /// connection tests, and posts gzip-compressed collection reports to
+    /// `POST /probe/storage-array/collection` and test reports to `POST /probe/storage-array/test`.
     pub async fn poll_storage_array_work_once(
         &self,
         now_ms: u64,
     ) -> Result<usize, ProbeClientError> {
+        let deps = storage_array_production_deps(
+            self.config.trusted_cas.clone(),
+            self.config.probe_version.clone(),
+        );
+        self.poll_storage_array_work_once_with_deps(now_ms, deps)
+            .await
+    }
+
+    /// Same as [`Self::poll_storage_array_work_once`], with injectable transport/DNS dependencies for tests.
+    pub async fn poll_storage_array_work_once_with_deps(
+        &self,
+        now_ms: u64,
+        deps: Arc<StorageArrayPollerDeps>,
+    ) -> Result<usize, ProbeClientError> {
         if !self.is_agentless_allowed() {
             return Ok(0);
         }
-        let running: Vec<String> = self
-            .running_storage_array_ids
-            .lock()
-            .iter()
-            .cloned()
-            .collect();
+        let Some(fetch_guard) = AtomicFlagGuard::try_acquire(&self.storage_array_fetch_in_progress)
+        else {
+            tracing::debug!("Previous storage array work request is still in flight.");
+            return Ok(0);
+        };
+        let running = self.running_storage_array_connection_ids();
+        let has_local_work =
+            !running.is_empty() || !self.running_storage_array_test_ids.lock().is_empty();
         if !self.pending_work.should_poll(
             ProbePendingWorkFeature::StorageArray,
-            !running.is_empty(),
+            has_local_work,
             None,
             now_ms,
         ) {
@@ -756,55 +1184,219 @@ impl AgentlessCoordinator {
             }
             Err(err) => return Err(err),
         };
+        drop(fetch_guard);
+
+        self.storage_array_tasks.lock().retain(|h| !h.is_finished());
+
         let collections = extract_array(&body, "collections");
         let tests = extract_array(&body, "tests");
-        let total = collections.len() + tests.len();
+        let mut started = 0usize;
 
-        for job in collections {
-            let Some(id) = extract_string_id(&job, &["storageArrayConnectionId", "id"]) else {
+        for raw_job in collections {
+            let Some(job) = StorageArrayCollectionJob::from_json(&raw_job) else {
                 continue;
             };
-            if !self.running_storage_array_ids.lock().insert(id.clone()) {
-                continue;
+            {
+                let mut guard = self.running_storage_array_ids.lock();
+                if guard.contains(&job.storage_array_connection_id) {
+                    continue;
+                }
+                if guard.len() >= STORAGE_ARRAY_PROBE_COLLECTION_CONCURRENCY {
+                    tracing::warn!(
+                        storage_array_connection_id = %job.storage_array_connection_id,
+                        limit = STORAGE_ARRAY_PROBE_COLLECTION_CONCURRENCY,
+                        "Storage array collection skipped: concurrency limit already reached"
+                    );
+                    continue;
+                }
+                guard.insert(job.storage_array_connection_id.clone());
             }
-            let report = unsupported_platform_collection(
-                &job,
-                "storageArrayConnectionId",
-                &id,
-                "PlatformNotSupported",
-                "Storage array collection is not yet supported by the Rust probe.",
-            );
-            self.running_storage_array_ids.lock().remove(&id);
-            if let Err(err) = self.client.ingest_storage_array_collection(report).await {
-                tracing::warn!(storage_array_connection_id = %id, error = %err, "failed to report storage array collection");
-            }
+
+            let client = self.client.clone();
+            let state = Arc::clone(&self.storage_array_state);
+            let deps = Arc::clone(&deps);
+            let running_set = Arc::clone(&self.running_storage_array_ids);
+            let handle = tokio::spawn(async move {
+                let conn_id = job.storage_array_connection_id.clone();
+                let _running_guard = RunningSetGuard::new(running_set, conn_id.clone());
+                let report = collect_storage_array(&job, &state, &deps).await;
+                let label = if job.connection_name.is_empty() {
+                    conn_id.as_str()
+                } else {
+                    job.connection_name.as_str()
+                };
+                tracing::debug!(
+                    connection = %label,
+                    status = %report.status,
+                    error_code = ?report.error_code,
+                    duration_in_ms = report.duration_in_ms,
+                    "Storage array collection finished"
+                );
+                let payload = storage_array_report_to_json(&report);
+                match client.ingest_storage_array_collection(payload).await {
+                    Ok(answer) if answer.get("accepted") == Some(&Value::Bool(false)) => {
+                        let reason = answer
+                            .get("reason")
+                            .and_then(Value::as_str)
+                            .unwrap_or("no reason given");
+                        tracing::warn!(
+                            storage_array_connection_id = %conn_id,
+                            reason = %reason,
+                            "The collection report of storage array connection was not accepted"
+                        );
+                    }
+                    Ok(_) => {}
+                    Err(err) => {
+                        tracing::warn!(
+                            storage_array_connection_id = %conn_id,
+                            error = %err,
+                            "failed to report storage array collection"
+                        );
+                    }
+                }
+            });
+            self.storage_array_tasks.lock().push(handle);
+            started += 1;
         }
-        for job in tests {
-            let Some(id) = extract_string_id(&job, &["storageArrayConnectionTestId", "id"]) else {
+
+        // Tests are a person waiting in the dashboard: run concurrently alongside collections.
+        for raw_job in tests {
+            let Some(job) = StorageArrayConnectionTestJob::from_json(&raw_job) else {
                 continue;
             };
-            let report = unsupported_platform_test(
-                "storageArrayConnectionTestId",
-                &id,
-                "PlatformNotSupported",
-                "Storage array connection testing is not yet supported by the Rust probe.",
-            );
-            if let Err(err) = self.client.ingest_storage_array_test(report).await {
-                tracing::warn!(storage_array_test_id = %id, error = %err, "failed to report storage array test");
+            if !self
+                .running_storage_array_test_ids
+                .lock()
+                .insert(job.storage_array_connection_test_id.clone())
+            {
+                continue;
             }
+
+            let client = self.client.clone();
+            let deps = Arc::clone(&deps);
+            let running_tests = Arc::clone(&self.running_storage_array_test_ids);
+            let handle = tokio::spawn(async move {
+                let test_id = job.storage_array_connection_test_id.clone();
+                let _running_guard = RunningSetGuard::new(running_tests, test_id.clone());
+                let report = test_storage_array(&job, &deps).await;
+                let payload = storage_array_test_report_to_json(&report);
+                match client.ingest_storage_array_test(payload).await {
+                    Ok(answer) if answer.get("accepted") == Some(&Value::Bool(false)) => {
+                        let reason = answer
+                            .get("reason")
+                            .and_then(Value::as_str)
+                            .unwrap_or("no reason given");
+                        tracing::warn!(
+                            storage_array_test_id = %test_id,
+                            reason = %reason,
+                            "The storage array connection test report was not accepted"
+                        );
+                    }
+                    Ok(_) => {}
+                    Err(err) => {
+                        tracing::warn!(
+                            storage_array_test_id = %test_id,
+                            error = %err,
+                            "failed to report storage array test"
+                        );
+                    }
+                }
+            });
+            self.storage_array_tasks.lock().push(handle);
+            started += 1;
         }
-        Ok(total)
+
+        Ok(started)
     }
 
-    /// Polls `POST /probe/openstack/work` and reports cloud collections and connection tests.
+    /// Returns the IDs of OpenStack clouds currently being collected by this probe.
+    pub fn running_openstack_cloud_ids(&self) -> Vec<String> {
+        self.running_openstack_ids.lock().iter().cloned().collect()
+    }
+
+    /// Awaits every currently spawned OpenStack cloud collection and connection test task.
+    pub async fn wait_for_openstack_tasks(&self) {
+        loop {
+            let handles: Vec<JoinHandle<()>> = {
+                let mut tasks = self.openstack_tasks.lock();
+                std::mem::take(&mut *tasks)
+            };
+            if handles.is_empty() {
+                break;
+            }
+            for handle in handles {
+                let _ = handle.await;
+            }
+        }
+    }
+
+    /// Returns the IDs of OpenStack API checks currently running on this probe.
+    pub fn running_openstack_api_check_ids(&self) -> Vec<String> {
+        self.running_openstack_api_checks
+            .lock()
+            .iter()
+            .cloned()
+            .collect()
+    }
+
+    /// Returns the IDs of OpenStack lifecycle checks currently running on this probe.
+    pub fn running_openstack_lifecycle_check_ids(&self) -> Vec<String> {
+        self.running_openstack_lifecycle_checks
+            .lock()
+            .iter()
+            .cloned()
+            .collect()
+    }
+
+    /// Awaits every currently spawned OpenStack API and lifecycle check task.
+    pub async fn wait_for_openstack_check_tasks(&self) {
+        loop {
+            let handles: Vec<JoinHandle<()>> = {
+                let mut tasks = self.openstack_check_tasks.lock();
+                std::mem::take(&mut *tasks)
+            };
+            if handles.is_empty() {
+                break;
+            }
+            for handle in handles {
+                let _ = handle.await;
+            }
+        }
+    }
+
+    /// Polls `POST /probe/openstack/work`, runs up to
+    /// [`OPENSTACK_PROBE_COLLECTION_CONCURRENCY`] concurrent OpenStack cloud collections and
+    /// urgent connection tests, splits large collection reports into bounded gzip-compressed
+    /// uploads to `POST /probe/openstack/collection`, and reports tests to
+    /// `POST /probe/openstack/test`.
     pub async fn poll_openstack_work_once(&self, now_ms: u64) -> Result<usize, ProbeClientError> {
+        let deps = Arc::new(self.openstack_state.collector_deps(
+            self.config.trusted_cas.clone(),
+            self.config.probe_version.clone(),
+        ));
+        self.poll_openstack_work_once_with_deps(now_ms, deps).await
+    }
+
+    /// Same as [`Self::poll_openstack_work_once`], with injectable transport/DNS/clock dependencies for tests.
+    pub async fn poll_openstack_work_once_with_deps(
+        &self,
+        now_ms: u64,
+        deps: Arc<OpenStackCollectorDeps>,
+    ) -> Result<usize, ProbeClientError> {
         if !self.is_agentless_allowed() {
             return Ok(0);
         }
-        let running: Vec<String> = self.running_openstack_ids.lock().iter().cloned().collect();
+        let Some(fetch_guard) = AtomicFlagGuard::try_acquire(&self.openstack_fetch_in_progress)
+        else {
+            tracing::debug!("Previous OpenStack work request is still in flight.");
+            return Ok(0);
+        };
+        let running = self.running_openstack_cloud_ids();
+        let has_local_work =
+            !running.is_empty() || !self.running_openstack_test_ids.lock().is_empty();
         if !self.pending_work.should_poll(
             ProbePendingWorkFeature::OpenStackWork,
-            !running.is_empty(),
+            has_local_work,
             None,
             now_ms,
         ) {
@@ -824,63 +1416,209 @@ impl AgentlessCoordinator {
             }
             Err(err) => return Err(err),
         };
+        drop(fetch_guard);
+
+        self.openstack_tasks.lock().retain(|h| !h.is_finished());
+
         let collections = extract_array(&body, "collections");
         let tests = extract_array(&body, "tests");
-        let total = collections.len() + tests.len();
+        let mut started = 0usize;
 
-        for job in collections {
-            let Some(id) = extract_string_id(&job, &["openStackCloudId", "id"]) else {
-                continue;
+        for raw_job in collections {
+            let parsed = OpenStackCollectionJob::from_json(&raw_job);
+            let cloud_id = match &parsed {
+                Ok(job) => job.open_stack_cloud_id.clone(),
+                Err(_) => match extract_string_id(&raw_job, &["openStackCloudId", "id"]) {
+                    Some(id) => id,
+                    None => continue,
+                },
             };
-            if !self.running_openstack_ids.lock().insert(id.clone()) {
-                continue;
+            {
+                let mut guard = self.running_openstack_ids.lock();
+                if guard.contains(&cloud_id) {
+                    continue;
+                }
+                if guard.len() >= OPENSTACK_PROBE_COLLECTION_CONCURRENCY {
+                    tracing::warn!(
+                        openstack_cloud_id = %cloud_id,
+                        limit = OPENSTACK_PROBE_COLLECTION_CONCURRENCY,
+                        "OpenStack collection skipped: concurrency limit already reached"
+                    );
+                    continue;
+                }
+                guard.insert(cloud_id.clone());
             }
-            let report = unsupported_platform_collection(
-                &job,
-                "openStackCloudId",
-                &id,
-                "Internal",
-                "OpenStack cloud collection is not yet supported by the Rust probe.",
-            );
-            self.running_openstack_ids.lock().remove(&id);
-            if let Err(err) = self.client.ingest_openstack_collection(report).await {
-                tracing::warn!(openstack_cloud_id = %id, error = %err, "failed to report OpenStack collection");
-            }
+
+            let client = self.client.clone();
+            let deps = Arc::clone(&deps);
+            let running_set = Arc::clone(&self.running_openstack_ids);
+            let handle = tokio::spawn(async move {
+                let _running_guard = RunningSetGuard::new(running_set, cloud_id.clone());
+                let (label, report) = match parsed {
+                    Ok(job) => {
+                        let lbl = if job.cloud_name.is_empty() {
+                            cloud_id.clone()
+                        } else {
+                            job.cloud_name.clone()
+                        };
+                        let rep = collect_openstack(&job, &deps).await;
+                        (lbl, rep)
+                    }
+                    Err(reason) => (
+                        cloud_id.clone(),
+                        invalid_openstack_collection_report(&raw_job, &cloud_id, reason),
+                    ),
+                };
+                tracing::debug!(
+                    cloud = %label,
+                    status = %report.status,
+                    error_code = ?report.error_code,
+                    duration_in_ms = report.duration_in_ms,
+                    "OpenStack collection finished"
+                );
+                let max_bytes = deps
+                    .max_payload_bytes
+                    .unwrap_or(OPENSTACK_COLLECTION_MAX_PAYLOAD_BYTES);
+                for part in split_openstack_collection_report(report, max_bytes) {
+                    match serde_json::to_value(&part) {
+                        Ok(payload) => match client.ingest_openstack_collection(payload).await {
+                            Ok(answer) if answer.get("accepted") == Some(&Value::Bool(false)) => {
+                                let reason = answer
+                                    .get("reason")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("no reason given");
+                                tracing::warn!(
+                                    openstack_cloud_id = %cloud_id,
+                                    reason = %reason,
+                                    "The collection report of OpenStack cloud was not accepted"
+                                );
+                            }
+                            Ok(_) => {}
+                            Err(err) => {
+                                tracing::warn!(
+                                    openstack_cloud_id = %cloud_id,
+                                    error = %err,
+                                    "failed to report OpenStack collection"
+                                );
+                            }
+                        },
+                        Err(err) => {
+                            tracing::warn!(
+                                openstack_cloud_id = %cloud_id,
+                                error = %err,
+                                "failed to serialize OpenStack collection report"
+                            );
+                        }
+                    }
+                }
+            });
+            self.openstack_tasks.lock().push(handle);
+            started += 1;
         }
-        for job in tests {
-            let Some(id) = extract_string_id(&job, &["openStackConnectionTestId", "id"]) else {
-                continue;
+
+        // Connection tests are a person waiting in the dashboard: run concurrently alongside collections.
+        for raw_job in tests {
+            let parsed = OpenStackConnectionTestJob::from_json(&raw_job);
+            let test_id = match &parsed {
+                Ok(job) => job.open_stack_cloud_connection_test_id.clone(),
+                Err(_) => match extract_string_id(
+                    &raw_job,
+                    &[
+                        "openStackCloudConnectionTestId",
+                        "openStackConnectionTestId",
+                        "id",
+                    ],
+                ) {
+                    Some(id) => id,
+                    None => continue,
+                },
             };
-            let report = unsupported_platform_test(
-                "openStackConnectionTestId",
-                &id,
-                "Internal",
-                "OpenStack connection testing is not yet supported by the Rust probe.",
-            );
-            if let Err(err) = self.client.ingest_openstack_test(report).await {
-                tracing::warn!(openstack_test_id = %id, error = %err, "failed to report OpenStack test");
+            if !self
+                .running_openstack_test_ids
+                .lock()
+                .insert(test_id.clone())
+            {
+                continue;
             }
+
+            let client = self.client.clone();
+            let deps = Arc::clone(&deps);
+            let running_tests = Arc::clone(&self.running_openstack_test_ids);
+            let handle = tokio::spawn(async move {
+                let _running_guard = RunningSetGuard::new(running_tests, test_id.clone());
+                let report = match parsed {
+                    Ok(job) => test_openstack(&job, &deps).await,
+                    Err(reason) => invalid_openstack_test_report(&raw_job, &test_id, reason),
+                };
+                match serde_json::to_value(&report) {
+                    Ok(payload) => match client.ingest_openstack_test(payload).await {
+                        Ok(answer) if answer.get("accepted") == Some(&Value::Bool(false)) => {
+                            let reason = answer
+                                .get("reason")
+                                .and_then(Value::as_str)
+                                .unwrap_or("no reason given");
+                            tracing::warn!(
+                                openstack_test_id = %test_id,
+                                reason = %reason,
+                                "The OpenStack connection test report was not accepted"
+                            );
+                        }
+                        Ok(_) => {}
+                        Err(err) => {
+                            tracing::warn!(
+                                openstack_test_id = %test_id,
+                                error = %err,
+                                "failed to report OpenStack test"
+                            );
+                        }
+                    },
+                    Err(err) => {
+                        tracing::warn!(
+                            openstack_test_id = %test_id,
+                            error = %err,
+                            "failed to serialize OpenStack test report"
+                        );
+                    }
+                }
+            });
+            self.openstack_tasks.lock().push(handle);
+            started += 1;
         }
-        Ok(total)
+
+        Ok(started)
     }
 
-    /// Polls `POST /probe/openstack/checks/work` and reports API & lifecycle check results.
+    /// Polls `POST /probe/openstack/checks/work`, runs up to
+    /// [`OPENSTACK_PROBE_API_CHECK_CONCURRENCY`] API checks and
+    /// [`OPENSTACK_PROBE_LIFECYCLE_CHECK_CONCURRENCY`] lifecycle checks concurrently, and posts
+    /// reports to `POST /probe/openstack/checks/report` (retrying lifecycle reports up to 5 times
+    /// so a lifecycle verdict is not lost to a brief control-plane restart).
     pub async fn poll_openstack_checks_once(&self, now_ms: u64) -> Result<usize, ProbeClientError> {
+        let deps = Arc::new(
+            self.openstack_state
+                .check_deps(self.config.trusted_cas.clone()),
+        );
+        self.poll_openstack_checks_once_with_deps(now_ms, deps)
+            .await
+    }
+
+    /// Same as [`Self::poll_openstack_checks_once`], with injectable transport/DNS/clock/ping dependencies for tests.
+    pub async fn poll_openstack_checks_once_with_deps(
+        &self,
+        now_ms: u64,
+        deps: Arc<OpenStackCheckDeps>,
+    ) -> Result<usize, ProbeClientError> {
         if !self.is_agentless_allowed() {
             return Ok(0);
         }
-        let running_api: Vec<String> = self
-            .running_openstack_api_checks
-            .lock()
-            .iter()
-            .cloned()
-            .collect();
-        let running_lc: Vec<String> = self
-            .running_openstack_lifecycle_checks
-            .lock()
-            .iter()
-            .cloned()
-            .collect();
+        let Some(fetch_guard) =
+            AtomicFlagGuard::try_acquire(&self.openstack_checks_fetch_in_progress)
+        else {
+            tracing::debug!("Previous OpenStack checks request is still in flight.");
+            return Ok(0);
+        };
+        let running_api = self.running_openstack_api_check_ids();
+        let running_lc = self.running_openstack_lifecycle_check_ids();
         if !self.pending_work.should_poll(
             ProbePendingWorkFeature::OpenStackChecks,
             !running_api.is_empty() || !running_lc.is_empty(),
@@ -907,41 +1645,153 @@ impl AgentlessCoordinator {
             }
             Err(err) => return Err(err),
         };
+        drop(fetch_guard);
+
+        self.openstack_check_tasks
+            .lock()
+            .retain(|h| !h.is_finished());
+
         let api_checks = extract_array(&body, "apiChecks");
         let lifecycle_checks = extract_array(&body, "lifecycleChecks");
-        let total = api_checks.len() + lifecycle_checks.len();
+        let mut started = 0usize;
 
-        for job in api_checks {
-            let Some(id) = extract_string_id(&job, &["openStackCloudId", "id"]) else {
-                continue;
+        for raw_job in api_checks {
+            let parsed = OpenStackApiCheckJob::from_json(&raw_job);
+            let check_id = match &parsed {
+                Ok(job) => job.open_stack_cloud_check_id.clone(),
+                Err(_) => match extract_string_id(
+                    &raw_job,
+                    &["openStackCloudCheckId", "id", "openStackCloudId"],
+                ) {
+                    Some(id) => id,
+                    None => continue,
+                },
             };
-            if !self.running_openstack_api_checks.lock().insert(id.clone()) {
-                continue;
-            }
-            let report = run_openstack_api_check(&job, &id);
-            self.running_openstack_api_checks.lock().remove(&id);
-            if let Err(err) = self.client.ingest_openstack_checks_report(report).await {
-                tracing::warn!(openstack_cloud_id = %id, error = %err, "failed to report OpenStack API check");
-            }
-        }
-        for job in lifecycle_checks {
-            let Some(id) = extract_string_id(&job, &["openStackCloudId", "id"]) else {
-                continue;
-            };
-            if !self
-                .running_openstack_lifecycle_checks
-                .lock()
-                .insert(id.clone())
             {
-                continue;
+                let mut guard = self.running_openstack_api_checks.lock();
+                if guard.contains(&check_id) {
+                    continue;
+                }
+                if guard.len() >= OPENSTACK_PROBE_API_CHECK_CONCURRENCY {
+                    tracing::warn!(
+                        openstack_check_id = %check_id,
+                        limit = OPENSTACK_PROBE_API_CHECK_CONCURRENCY,
+                        "OpenStack API check skipped: concurrency limit already reached"
+                    );
+                    continue;
+                }
+                guard.insert(check_id.clone());
             }
-            let report = run_openstack_lifecycle_check(&job, &id);
-            self.running_openstack_lifecycle_checks.lock().remove(&id);
-            if let Err(err) = self.client.ingest_openstack_checks_report(report).await {
-                tracing::warn!(openstack_cloud_id = %id, error = %err, "failed to report OpenStack lifecycle check");
-            }
+
+            let client = self.client.clone();
+            let deps = Arc::clone(&deps);
+            let running_set = Arc::clone(&self.running_openstack_api_checks);
+            let handle = tokio::spawn(async move {
+                let _running_guard = RunningSetGuard::new(running_set, check_id.clone());
+                let (settings_version, result) = match parsed {
+                    Ok(job) => (
+                        job.settings_version,
+                        execute_openstack_api_check(&job, &deps).await,
+                    ),
+                    Err(reason) => (
+                        raw_job
+                            .get("settingsVersion")
+                            .and_then(Value::as_i64)
+                            .unwrap_or(0),
+                        invalid_openstack_api_check_result(&raw_job, reason),
+                    ),
+                };
+                let report = OpenStackCheckReport {
+                    open_stack_cloud_check_id: check_id.clone(),
+                    settings_version,
+                    kind: "api".to_string(),
+                    api: Some(result),
+                    lifecycle: None,
+                };
+                post_openstack_check_report(&client, &report, 1, deps.report_retry_delay).await;
+            });
+            self.openstack_check_tasks.lock().push(handle);
+            started += 1;
         }
-        Ok(total)
+
+        for raw_job in lifecycle_checks {
+            let parsed = OpenStackLifecycleCheckJob::from_json(&raw_job);
+            let check_id = match &parsed {
+                Ok(job) => job.open_stack_cloud_check_id.clone(),
+                Err(_) => match extract_string_id(
+                    &raw_job,
+                    &["openStackCloudCheckId", "id", "openStackCloudId"],
+                ) {
+                    Some(id) => id,
+                    None => continue,
+                },
+            };
+            {
+                let mut guard = self.running_openstack_lifecycle_checks.lock();
+                if guard.contains(&check_id) {
+                    continue;
+                }
+                if guard.len() >= OPENSTACK_PROBE_LIFECYCLE_CHECK_CONCURRENCY {
+                    tracing::warn!(
+                        openstack_check_id = %check_id,
+                        limit = OPENSTACK_PROBE_LIFECYCLE_CHECK_CONCURRENCY,
+                        "OpenStack lifecycle check skipped: concurrency limit already reached"
+                    );
+                    continue;
+                }
+                guard.insert(check_id.clone());
+            }
+
+            let client = self.client.clone();
+            let deps = Arc::clone(&deps);
+            let running_set = Arc::clone(&self.running_openstack_lifecycle_checks);
+            let handle = tokio::spawn(async move {
+                let _running_guard = RunningSetGuard::new(running_set, check_id.clone());
+                let (settings_version, runs) = match parsed {
+                    Ok(job) => {
+                        let runs = execute_openstack_lifecycle_check(&job, &deps).await;
+                        let summary: Vec<String> = runs
+                            .iter()
+                            .map(|r| match r.failed_step.as_deref() {
+                                Some(step) => format!("{} {} at {step}", r.region_name, r.status),
+                                None => format!("{} {}", r.region_name, r.status),
+                            })
+                            .collect();
+                        tracing::debug!(
+                            cloud = %(if job.cloud_name.is_empty() { job.open_stack_cloud_id.as_str() } else { job.cloud_name.as_str() }),
+                            summary = %summary.join(", "),
+                            "OpenStack lifecycle check finished"
+                        );
+                        (job.settings_version, runs)
+                    }
+                    Err(reason) => (
+                        raw_job
+                            .get("settingsVersion")
+                            .and_then(Value::as_i64)
+                            .unwrap_or(0),
+                        invalid_openstack_lifecycle_runs(&raw_job, reason),
+                    ),
+                };
+                let report = OpenStackCheckReport {
+                    open_stack_cloud_check_id: check_id.clone(),
+                    settings_version,
+                    kind: "lifecycle".to_string(),
+                    api: None,
+                    lifecycle: Some(runs),
+                };
+                post_openstack_check_report(
+                    &client,
+                    &report,
+                    OPENSTACK_CHECK_REPORT_ATTEMPTS,
+                    deps.report_retry_delay,
+                )
+                .await;
+            });
+            self.openstack_check_tasks.lock().push(handle);
+            started += 1;
+        }
+
+        Ok(started)
     }
 }
 
@@ -955,54 +1805,6 @@ pub fn is_valid_probe_connection_variable(name: &str) -> bool {
 /// (max `max_hosts`), delegating to [`crate::discovery::expand_scan_targets_bounded`].
 pub fn expand_scan_targets(raw: &str, max_hosts: usize) -> Vec<String> {
     expand_scan_targets_bounded(raw, max_hosts)
-}
-
-fn execute_host_collection(job: &Value, host_id: &str) -> Value {
-    let start = Instant::now();
-    let settings_version = job.get("settingsVersion").cloned().unwrap_or(json!(1));
-    let protocol = job
-        .get("protocol")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("configured protocol");
-
-    // Agentless host collectors (SSH, WinRM, Redfish, SNMP) are tracked in #14256-#14263.
-    // Never mark a host healthy or collected when no metrics were actually collected (#14427).
-    json!({
-        "hostId": host_id,
-        "settingsVersion": settings_version,
-        "succeeded": false,
-        "collectionStatus": "Failed",
-        "collectedAt": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
-        "durationMs": start.elapsed().as_millis() as u64,
-        "resourceMetrics": [],
-        "errorCode": "ProtocolError",
-        "errorMessage": format!(
-            "Agentless host collection over {protocol} is not yet supported by the Rust probe."
-        ),
-    })
-}
-
-fn execute_host_test(job: &Value, test_id: &str) -> Value {
-    let start = Instant::now();
-    let protocol = job
-        .get("protocol")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("configured protocol");
-
-    json!({
-        "hostConnectionTestId": test_id,
-        "succeeded": false,
-        "status": "Failed",
-        "durationMs": start.elapsed().as_millis() as u64,
-        "errorCode": "ProtocolError",
-        "errorMessage": format!(
-            "Agentless host connection testing over {protocol} is not yet supported by the Rust probe."
-        ),
-    })
 }
 
 #[cfg(test)]
@@ -1029,70 +1831,186 @@ async fn scan_data_security_store(
     }
 }
 
-fn unsupported_platform_collection(
-    job: &Value,
-    id_field: &str,
-    id_value: &str,
-    error_code: &'static str,
-    error_message: &'static str,
-) -> Value {
-    let start = Instant::now();
-    let settings_version = job.get("settingsVersion").cloned().unwrap_or(json!(1));
-    json!({
-        id_field: id_value,
-        "settingsVersion": settings_version,
-        "succeeded": false,
-        "collectionStatus": "Failed",
-        "collectedAt": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
-        "durationMs": start.elapsed().as_millis() as u64,
-        "resourceMetrics": [],
-        "errorCode": error_code,
-        "errorMessage": error_message,
-    })
+fn classify_invalid_openstack_job(
+    raw_job: &Value,
+    parse_reason: String,
+) -> (OpenStackCollectionErrorCode, String) {
+    if let Some(auth_url) = raw_job.get("authUrl").and_then(Value::as_str) {
+        if let Err(url_err) = normalize_openstack_auth_url(auth_url) {
+            return (OpenStackCollectionErrorCode::InvalidAddress, url_err);
+        }
+    }
+    (
+        OpenStackCollectionErrorCode::InvalidCredential,
+        parse_reason,
+    )
 }
 
-fn unsupported_platform_test(
-    id_field: &str,
-    id_value: &str,
-    error_code: &'static str,
-    error_message: &'static str,
-) -> Value {
-    let start = Instant::now();
-    json!({
-        id_field: id_value,
-        "succeeded": false,
-        "status": "Failed",
-        "durationMs": start.elapsed().as_millis() as u64,
-        "errorCode": error_code,
-        "errorMessage": error_message,
-    })
+fn invalid_openstack_collection_report(
+    raw_job: &Value,
+    cloud_id: &str,
+    parse_reason: String,
+) -> OpenStackCollectionReport {
+    let (code, message) = classify_invalid_openstack_job(raw_job, parse_reason);
+    let settings_version = raw_job
+        .get("settingsVersion")
+        .or_else(|| raw_job.get("collectionSettingsVersion"))
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    OpenStackCollectionReport {
+        open_stack_cloud_id: cloud_id.to_string(),
+        settings_version,
+        collected_at: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
+        status: "Failed".to_string(),
+        error_code: Some(code),
+        error_message: Some(message),
+        presented_certificate: None,
+        summary: None,
+        resource_metrics: None,
+        resource_logs: None,
+        duration_in_ms: 0,
+    }
 }
 
-fn run_openstack_api_check(_job: &Value, cloud_id: &str) -> Value {
-    let start = Instant::now();
-    json!({
-        "kind": "api",
-        "openStackCloudId": cloud_id,
-        "succeeded": false,
-        "durationMs": start.elapsed().as_millis() as u64,
-        "checkedAt": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
-        "errorCode": "Internal",
-        "errorMessage": "OpenStack API checks are not yet supported by the Rust probe.",
-    })
+fn invalid_openstack_test_report(
+    raw_job: &Value,
+    test_id: &str,
+    parse_reason: String,
+) -> OpenStackConnectionTestReport {
+    let (code, message) = classify_invalid_openstack_job(raw_job, parse_reason);
+    OpenStackConnectionTestReport {
+        open_stack_cloud_connection_test_id: test_id.to_string(),
+        status: "Failed".to_string(),
+        error_code: Some(code),
+        error_message: Some(message),
+        presented_certificate: None,
+        summary: None,
+        duration_in_ms: 0,
+    }
 }
 
-fn run_openstack_lifecycle_check(_job: &Value, cloud_id: &str) -> Value {
-    let start = Instant::now();
-    json!({
-        "kind": "lifecycle",
-        "openStackCloudId": cloud_id,
-        "succeeded": false,
-        "durationMs": start.elapsed().as_millis() as u64,
-        "checkedAt": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
-        "runs": [],
-        "errorCode": "Internal",
-        "errorMessage": "OpenStack lifecycle checks are not yet supported by the Rust probe.",
-    })
+fn invalid_openstack_api_check_result(
+    raw_job: &Value,
+    parse_reason: String,
+) -> OpenStackApiCheckResult {
+    let (code, message) = classify_invalid_openstack_job(raw_job, parse_reason);
+    OpenStackApiCheckResult {
+        started_at: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
+        duration_in_ms: 0,
+        region_names: Vec::new(),
+        token: OpenStackApiTokenResult {
+            status: "Failed".to_string(),
+            duration_in_ms: 0,
+            error_code: Some(code),
+            message: Some(message),
+        },
+        services: Vec::new(),
+        certificates: Vec::new(),
+        warnings: Vec::new(),
+    }
+}
+
+fn invalid_openstack_lifecycle_runs(
+    raw_job: &Value,
+    parse_reason: String,
+) -> Vec<OpenStackLifecycleRun> {
+    let (_code, message) = classify_invalid_openstack_job(raw_job, parse_reason);
+    let now = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+    let regions: Vec<String> = raw_job
+        .get("regions")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(ToString::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let targets = if regions.is_empty() {
+        vec![String::new()]
+    } else {
+        regions
+    };
+    targets
+        .into_iter()
+        .map(|region_name| OpenStackLifecycleRun {
+            run_id: "unknown".to_string(),
+            region_name,
+            started_at: now.clone(),
+            finished_at: now.clone(),
+            status: "Failed".to_string(),
+            failed_step: Some("prepare".to_string()),
+            fault: Some(OpenStackCheckFault {
+                source: "probe".to_string(),
+                code: None,
+                message: message.clone(),
+            }),
+            message: None,
+            steps: Vec::new(),
+            phases: std::collections::BTreeMap::new(),
+            janitor: None,
+            leftover_count: 0,
+            verified_project_id: None,
+            verified_project_name: None,
+            trace_id: None,
+            request_count: 0,
+            write_count: 0,
+            warnings: Vec::new(),
+        })
+        .collect()
+}
+
+/// Posts an OpenStack API or lifecycle check report, retrying transient network/server errors
+/// up to `attempts` times (`postOpenStackCheckReport` in `FetchOpenStackChecks.ts`).
+async fn post_openstack_check_report(
+    client: &ProbeApiClient,
+    report: &OpenStackCheckReport,
+    attempts: usize,
+    retry_delay: Duration,
+) -> bool {
+    let payload = match serde_json::to_value(report) {
+        Ok(v) => v,
+        Err(err) => {
+            tracing::warn!(
+                openstack_check_id = %report.open_stack_cloud_check_id,
+                error = %err,
+                "failed to serialize OpenStack check report"
+            );
+            return false;
+        }
+    };
+    let tries = attempts.max(1);
+    for attempt in 1..=tries {
+        match client.ingest_openstack_checks_report(payload.clone()).await {
+            Ok(answer) if answer.get("accepted") == Some(&Value::Bool(false)) => {
+                // Heard and explicitly refused: asking again would get the same answer.
+                let reason = answer
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .unwrap_or("no reason given");
+                tracing::warn!(
+                    openstack_check_id = %report.open_stack_cloud_check_id,
+                    reason = %reason,
+                    "The report of OpenStack check was not accepted"
+                );
+                return false;
+            }
+            Ok(_) => return true,
+            Err(err) => {
+                tracing::warn!(
+                    openstack_check_id = %report.open_stack_cloud_check_id,
+                    attempt,
+                    max_attempts = tries,
+                    error = %err,
+                    "failed to report OpenStack check"
+                );
+            }
+        }
+        if attempt < tries && !retry_delay.is_zero() {
+            tokio::time::sleep(retry_delay).await;
+        }
+    }
+    false
 }
 
 fn extract_array(body: &Value, key: &str) -> Vec<Value> {
@@ -1120,15 +2038,30 @@ fn extract_string_id(obj: &Value, keys: &[&str]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::host::ssh::{SshCommandExecutor, SshExecResult};
+    use crate::host::types::HostCollectionCredentials;
+    use crate::openstack::client::SystemOpenStackClock;
+    use crate::openstack::keystone::{OpenStackBackoffMemory, OpenStackCollectorMemory};
+    use crate::openstack::transport::{
+        OpenStackHttpRequest, OpenStackHttpResponse, OpenStackTransport, OpenStackTransportError,
+    };
+    use crate::openstack::types::get_openstack_check_key;
+    use crate::storage_array::{
+        StorageArrayHttpRequest, StorageArrayHttpResponse, StorageArrayTransport,
+        StorageArrayTransportError,
+    };
     use crate::test_support::{decode_json_body, serve};
     use crate::vmware::tls::{
         VSphereHttpRequest, VSphereHttpResponse, VSphereTransport, VSphereTransportError,
+    };
+    use crate::xcp_ng::http::{
+        XcpNgHttpRequest, XcpNgHttpResponse, XcpNgTransport, XcpNgTransportError,
     };
     use async_trait::async_trait;
     use axum::{
         body::Bytes,
         extract::State,
-        http::{HeaderMap, HeaderValue, StatusCode},
+        http::{header::CONTENT_ENCODING, HeaderMap, HeaderValue, StatusCode},
         response::IntoResponse,
         routing::{get, post},
         Json, Router,
@@ -1229,13 +2162,16 @@ mod tests {
             )
             .route(
                 "/probe-ingest/probe/host/collection",
-                post(|State(s): State<MockCp>, Json(body): Json<Value>| async move {
-                    s.reported_routes.lock().push("host-collection".to_string());
-                    s.reported_payloads
-                        .lock()
-                        .insert("host-collection".to_string(), body);
-                    Json(json!({ "accepted": true }))
-                }),
+                post(
+                    |State(s): State<MockCp>, headers: HeaderMap, body: Bytes| async move {
+                        let parsed = decode_json_body(&headers, &body);
+                        s.reported_routes.lock().push("host-collection".to_string());
+                        s.reported_payloads
+                            .lock()
+                            .insert("host-collection".to_string(), parsed);
+                        Json(json!({ "accepted": true }))
+                    },
+                ),
             )
             .route(
                 "/probe-ingest/probe/host/test",
@@ -1326,32 +2262,38 @@ mod tests {
             )
             .route(
                 "/probe-ingest/probe/xcp-ng/collection",
-                post(|State(s): State<MockCp>, Json(body): Json<Value>| async move {
-                    s.reported_routes.lock().push("xcp-collection".to_string());
-                    s.reported_payloads
-                        .lock()
-                        .insert("xcp-collection".to_string(), body);
-                    Json(json!({ "accepted": true }))
-                }),
+                post(
+                    |State(s): State<MockCp>, headers: HeaderMap, body: Bytes| async move {
+                        let parsed = decode_json_body(&headers, &body);
+                        s.reported_routes.lock().push("xcp-collection".to_string());
+                        s.reported_payloads
+                            .lock()
+                            .insert("xcp-collection".to_string(), parsed);
+                        Json(json!({ "accepted": true }))
+                    },
+                ),
             )
             .route(
                 "/probe-ingest/probe/storage-array/work",
                 post(|State(s): State<MockCp>| async move {
                     Json(json!({
-                        "collections": [{ "storageArrayConnectionId": "sa-1", "managementUrl": s.target_url }],
+                        "collections": [{ "storageArrayConnectionId": "sa-1", "storageSystem": "dell.powermax", "managementUrl": s.target_url }],
                         "tests": []
                     }))
                 }),
             )
             .route(
                 "/probe-ingest/probe/storage-array/collection",
-                post(|State(s): State<MockCp>, Json(body): Json<Value>| async move {
-                    s.reported_routes.lock().push("storage-collection".to_string());
-                    s.reported_payloads
-                        .lock()
-                        .insert("storage-collection".to_string(), body);
-                    Json(json!({ "accepted": true }))
-                }),
+                post(
+                    |State(s): State<MockCp>, headers: HeaderMap, body: Bytes| async move {
+                        let parsed = decode_json_body(&headers, &body);
+                        s.reported_routes.lock().push("storage-collection".to_string());
+                        s.reported_payloads
+                            .lock()
+                            .insert("storage-collection".to_string(), parsed);
+                        Json(json!({ "accepted": true }))
+                    },
+                ),
             )
             .route(
                 "/probe-ingest/probe/openstack/work",
@@ -1364,13 +2306,18 @@ mod tests {
             )
             .route(
                 "/probe-ingest/probe/openstack/collection",
-                post(|State(s): State<MockCp>, Json(body): Json<Value>| async move {
-                    s.reported_routes.lock().push("openstack-collection".to_string());
-                    s.reported_payloads
-                        .lock()
-                        .insert("openstack-collection".to_string(), body);
-                    Json(json!({ "accepted": true }))
-                }),
+                post(
+                    |State(s): State<MockCp>, headers: HeaderMap, body: Bytes| async move {
+                        let parsed = decode_json_body(&headers, &body);
+                        s.reported_routes
+                            .lock()
+                            .push("openstack-collection".to_string());
+                        s.reported_payloads
+                            .lock()
+                            .insert("openstack-collection".to_string(), parsed);
+                        Json(json!({ "accepted": true }))
+                    },
+                ),
             )
             .route(
                 "/probe-ingest/probe/openstack/checks/work",
@@ -1414,6 +2361,7 @@ mod tests {
         let _ = coord.report_packet_capture_capability_once().await?;
         assert_eq!(coord.poll_discovery_scans_once(1_000).await?, 1);
         assert_eq!(coord.poll_host_work_once(1_000).await?, 2);
+        coord.wait_for_host_tasks().await;
         let search_url = target_base.clone();
         assert_eq!(
             coord
@@ -1430,9 +2378,13 @@ mod tests {
         assert_eq!(coord.poll_vmware_work_once(1_000).await?, 2);
         coord.wait_for_vmware_tasks().await;
         assert_eq!(coord.poll_xcp_ng_work_once(1_000).await?, 1);
+        coord.wait_for_xcp_ng_tasks().await;
         assert_eq!(coord.poll_storage_array_work_once(1_000).await?, 1);
+        coord.wait_for_storage_array_tasks().await;
         assert_eq!(coord.poll_openstack_work_once(1_000).await?, 1);
+        coord.wait_for_openstack_tasks().await;
         assert_eq!(coord.poll_openstack_checks_once(1_000).await?, 1);
+        coord.wait_for_openstack_check_tasks().await;
 
         let routes = cp_state.reported_routes.lock().clone();
         for expected in [
@@ -1456,35 +2408,34 @@ mod tests {
             );
         }
 
-        // #14427: Never mark unimplemented agentless collectors, connection tests, or OpenStack
-        // checks healthy/succeeded when nothing was actually collected.
         let payloads = cp_state.reported_payloads.lock().clone();
-        for route in [
-            "host-collection",
-            "host-test",
-            "xcp-collection",
-            "storage-collection",
-            "openstack-collection",
-            "openstack-checks",
-        ] {
-            let body = payloads
-                .get(route)
-                .ok_or_else(|| format!("missing payload for {route}"))?;
-            assert_eq!(
-                body["succeeded"],
-                json!(false),
-                "{route} must not report succeeded=true before collector exists: {body}"
-            );
-            let msg = body
-                .get("errorMessage")
-                .or_else(|| body.get("error"))
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            assert!(
-                msg.contains("not yet supported"),
-                "{route} must report an honest unsupported message, got: {body}"
-            );
-        }
+        // OpenStack (#14261) runs the real collector and outside API check (refusing http://).
+        let os_col = payloads
+            .get("openstack-collection")
+            .ok_or("missing payload for openstack-collection")?;
+        assert_eq!(os_col["openStackCloudId"], json!("os-1"));
+        assert_eq!(os_col["status"], json!("Failed"));
+        assert_eq!(os_col["errorCode"], json!("InvalidAddress"));
+        let os_chk = payloads
+            .get("openstack-checks")
+            .ok_or("missing payload for openstack-checks")?;
+        assert_eq!(os_chk["openStackCloudCheckId"], json!("os-1"));
+        assert_eq!(os_chk["kind"], json!("api"));
+        assert_eq!(os_chk["api"]["token"]["status"], json!("Failed"));
+        assert_eq!(os_chk["api"]["token"]["errorCode"], json!("InvalidAddress"));
+        // Host (#14259) runs the real agentless collector (failing missing Redfish credentials).
+        let host_col = payloads
+            .get("host-collection")
+            .ok_or("missing payload for host-collection")?;
+        assert_eq!(host_col["hostId"], json!("h-1"));
+        assert_eq!(host_col["succeeded"], json!(false));
+        assert_eq!(host_col["errorCode"], json!("AuthenticationFailed"));
+        let host_test = payloads
+            .get("host-test")
+            .ok_or("missing payload for host-test")?;
+        assert_eq!(host_test["hostConnectionTestId"], json!("ht-1"));
+        assert_eq!(host_test["succeeded"], json!(false));
+        assert_eq!(host_test["errorCode"], json!("AuthenticationFailed"));
         // VMware (#14257) runs the real vCenter collector & connection tester (refusing http://).
         let vmware_col = payloads
             .get("vmware-collection")
@@ -1515,10 +2466,20 @@ mod tests {
             ds_body.get("error").is_none(),
             "unexpected error for data-security: {ds_body}"
         );
-        assert_eq!(
-            payloads["storage-collection"]["errorCode"],
-            json!("PlatformNotSupported")
-        );
+        // Storage Array (#14260) runs the real platform pollers and refuses http:// addresses.
+        let sa_body = payloads
+            .get("storage-collection")
+            .ok_or("missing payload for storage-collection")?;
+        assert_eq!(sa_body["storageArrayConnectionId"], json!("sa-1"));
+        assert_eq!(sa_body["status"], json!("Failed"));
+        assert_eq!(sa_body["errorCode"], json!("InvalidAddress"));
+        // XCP-ng (#14258) now runs the real collector and refuses non-HTTPS addresses honestly.
+        let xcp_body = payloads
+            .get("xcp-collection")
+            .ok_or("missing payload for xcp-collection")?;
+        assert_eq!(xcp_body["xcpNgConnectionId"], json!("xcp-1"));
+        assert_eq!(xcp_body["status"], json!("Failed"));
+        assert_eq!(xcp_body["errorCode"], json!("InvalidAddress"));
         Ok(())
     }
 
@@ -2274,7 +3235,7 @@ mod tests {
                 post(
                     |State(s): State<VmwareCp>, headers: HeaderMap, body: Bytes| async move {
                         let encoding = headers
-                            .get(axum::http::header::CONTENT_ENCODING)
+                            .get(CONTENT_ENCODING)
                             .and_then(|v| v.to_str().ok())
                             .map(ToString::to_string);
                         s.collection_encodings.lock().push(encoding);
@@ -2393,6 +3354,1189 @@ mod tests {
         );
         assert_eq!(tests[0]["status"], json!("Failed"));
         assert_eq!(tests[0]["errorCode"], json!("InvalidAddress"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn host_poll_enforces_concurrency_cap_sends_gzip_and_reports_running_ids() -> TestResult {
+        #[derive(Debug)]
+        struct GatedSshExecutor {
+            started: Arc<AtomicUsize>,
+            cap_reached: Arc<Notify>,
+            release: Arc<Notify>,
+        }
+
+        #[async_trait]
+        impl SshCommandExecutor for GatedSshExecutor {
+            async fn execute(
+                &self,
+                address: &str,
+                _port: u16,
+                _credentials: &HostCollectionCredentials,
+                _trusted_identity_fingerprint: Option<&str>,
+                _command: &str,
+            ) -> SshExecResult {
+                if !address.contains("urgent-test") {
+                    let count = self.started.fetch_add(1, Ordering::SeqCst) + 1;
+                    if count == HOST_PROBE_COLLECTION_CONCURRENCY {
+                        self.cap_reached.notify_waiters();
+                    }
+                    self.release.notified().await;
+                }
+                SshExecResult {
+                    succeeded: true,
+                    stdout: Some(
+                        "===ONEUPTIME_SECTION:UNAME===\nLinux\nx86_64\n6.6.0\n===ONEUPTIME_SECTION:HOSTNAME===\napp-01\n===ONEUPTIME_SECTION:NPROC===\n2\n===ONEUPTIME_SECTION:PROC_STAT===\ncpu 100 0 50 350 0 0 0 0\n===ONEUPTIME_SECTION:PROC_MEMINFO===\nMemTotal: 4000000 kB\nMemFree: 2000000 kB\n"
+                            .to_string(),
+                    ),
+                    error_code: None,
+                    error_message: None,
+                    presented_identity: None,
+                }
+            }
+        }
+
+        #[derive(Clone, Default)]
+        struct HostCp {
+            work_requests: Arc<Mutex<Vec<Value>>>,
+            collection_encodings: Arc<Mutex<Vec<Option<String>>>>,
+            collection_reports: Arc<Mutex<Vec<Value>>>,
+            test_reports: Arc<Mutex<Vec<Value>>>,
+        }
+
+        let state = HostCp::default();
+        let app = Router::new()
+            .route(
+                "/probe-ingest/probe/host/work",
+                post(
+                    |State(s): State<HostCp>, Json(body): Json<Value>| async move {
+                        let call_idx = {
+                            let mut reqs = s.work_requests.lock();
+                            reqs.push(body);
+                            reqs.len()
+                        };
+                        if call_idx == 1 {
+                            // Hand out 18 hosts (> concurrency cap 16): probe must start only 16.
+                            let cols: Vec<Value> = (1..=18)
+                                .map(|i| {
+                                    json!({
+                                        "hostId": format!("host-{i:02}"),
+                                        "hostIdentifier": format!("app-{i:02}.prod"),
+                                        "hostName": format!("App {i}"),
+                                        "protocol": "SSH",
+                                        "address": format!("10.0.10.{i}"),
+                                        "port": 22,
+                                        "useTls": false,
+                                        "credentials": {
+                                            "protocol": "SSH",
+                                            "authMethod": "SshPassword",
+                                            "username": "monitor",
+                                            "password": "ultra-secret-ssh-password"
+                                        },
+                                        "collectionIntervalInMinutes": 1,
+                                        "settingsVersion": i
+                                    })
+                                })
+                                .collect();
+                            Json(json!({ "collections": cols, "tests": [] }))
+                        } else {
+                            Json(json!({
+                                "collections": [],
+                                "tests": [{
+                                    "hostConnectionTestId": "ht-urgent-1",
+                                    "protocol": "SSH",
+                                    "address": "urgent-test.internal",
+                                    "port": 22,
+                                    "useTls": false,
+                                    "credentials": {
+                                        "protocol": "SSH",
+                                        "authMethod": "SshPassword",
+                                        "username": "monitor",
+                                        "password": "ultra-secret-test-password"
+                                    }
+                                }]
+                            }))
+                        }
+                    },
+                ),
+            )
+            .route(
+                "/probe-ingest/probe/host/collection",
+                post(
+                    |State(s): State<HostCp>, headers: HeaderMap, body: Bytes| async move {
+                        let enc = headers
+                            .get(axum::http::header::CONTENT_ENCODING)
+                            .and_then(|v| v.to_str().ok())
+                            .map(ToString::to_string);
+                        s.collection_encodings.lock().push(enc);
+                        let parsed = decode_json_body(&headers, &body);
+                        s.collection_reports.lock().push(parsed);
+                        Json(json!({ "accepted": true }))
+                    },
+                ),
+            )
+            .route(
+                "/probe-ingest/probe/host/test",
+                post(
+                    |State(s): State<HostCp>, Json(body): Json<Value>| async move {
+                        s.test_reports.lock().push(body);
+                        Json(json!({ "accepted": true }))
+                    },
+                ),
+            )
+            .with_state(state.clone());
+
+        let cp_base = format!("http://{}", serve(app).await?);
+        let env = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", cp_base.as_str()),
+            ("PROBE_ID", "probe-host-e2e"),
+            ("PROBE_KEY", "a-strong-random-key-host-e2e"),
+        ]);
+        let cfg = ProbeConfig::from_env(&env, None)?;
+        let client = ProbeApiClient::new(&cfg)?;
+        let exec = MonitorExecutor::from_config(&cfg);
+        let coord = AgentlessCoordinator::new(
+            cfg,
+            client,
+            exec,
+            ProbePendingWorkGate::new(),
+            ServerBusyTracker::new(),
+        );
+
+        let ssh_exec = Arc::new(GatedSshExecutor {
+            started: Arc::new(AtomicUsize::new(0)),
+            cap_reached: Arc::new(Notify::new()),
+            release: Arc::new(Notify::new()),
+        });
+        let prod_deps = HostCollectorDeps::production(crate::trusted_ca::TrustedCas::default());
+        let deps = Arc::new(HostCollectorDeps {
+            create_http_client: prod_deps.create_http_client,
+            ssh_executor: ssh_exec.clone(),
+            create_snmp_client: prod_deps.create_snmp_client,
+            now: Arc::new(Utc::now),
+            max_payload_bytes: crate::host::HOST_COLLECTION_MAX_PAYLOAD_BYTES,
+        });
+
+        let started_1 = coord
+            .poll_host_work_once_with_deps(1_000, Arc::clone(&deps))
+            .await?;
+        assert_eq!(started_1, HOST_PROBE_COLLECTION_CONCURRENCY);
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while ssh_exec.started.load(Ordering::SeqCst) < HOST_PROBE_COLLECTION_CONCURRENCY {
+                ssh_exec.cap_reached.notified().await;
+            }
+        })
+        .await
+        .map_err(|_| "timed out waiting for 16 host collections to start")?;
+
+        assert_eq!(coord.running_host_ids().len(), 16);
+
+        // Second tick while 16 collections are running reports all 16 IDs AND executes the urgent test immediately!
+        let started_2 = coord
+            .poll_host_work_once_with_deps(11_000, Arc::clone(&deps))
+            .await?;
+        assert_eq!(started_2, 1);
+
+        let reqs = state.work_requests.lock().clone();
+        assert_eq!(reqs.len(), 2);
+        let running_sent = reqs[1]["runningHostIds"]
+            .as_array()
+            .ok_or("missing runningHostIds")?;
+        assert_eq!(running_sent.len(), 16);
+
+        ssh_exec.release.notify_waiters();
+        coord.wait_for_host_tasks().await;
+        assert!(coord.running_host_ids().is_empty());
+
+        let reports = state.collection_reports.lock().clone();
+        assert_eq!(reports.len(), 16);
+        for report in &reports {
+            assert_eq!(report["succeeded"], json!(true));
+            assert!(report["resourceMetrics"].is_array());
+            let wire = serde_json::to_string(report)?;
+            assert!(!wire.contains("ultra-secret-ssh-password"));
+        }
+
+        let encodings = state.collection_encodings.lock().clone();
+        assert_eq!(encodings.len(), 16);
+        assert!(
+            encodings.iter().all(|e| e.as_deref() == Some("gzip")),
+            "expected Content-Encoding: gzip on every host collection upload, got {encodings:?}"
+        );
+
+        let tests = state.test_reports.lock().clone();
+        assert_eq!(tests.len(), 1);
+        assert_eq!(tests[0]["hostConnectionTestId"], json!("ht-urgent-1"));
+        assert_eq!(tests[0]["succeeded"], json!(true));
+        let wire_test = serde_json::to_string(&tests[0])?;
+        assert!(!wire_test.contains("ultra-secret-test-password"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn xcp_ng_poll_enforces_concurrency_cap_sends_gzip_and_reports_running_ids() -> TestResult
+    {
+        type CapturedCollectionReport = (Option<String>, Value);
+
+        #[derive(Clone)]
+        struct XcpCpState {
+            work_calls: Arc<AtomicUsize>,
+            work_running_ids: Arc<Mutex<Vec<Vec<String>>>>,
+            collection_reports: Arc<Mutex<Vec<CapturedCollectionReport>>>,
+            test_reports: Arc<Mutex<Vec<Value>>>,
+        }
+
+        let cp_state = XcpCpState {
+            work_calls: Arc::new(AtomicUsize::new(0)),
+            work_running_ids: Arc::default(),
+            collection_reports: Arc::default(),
+            test_reports: Arc::default(),
+        };
+
+        let app = Router::new()
+            .route(
+                "/probe-ingest/probe/xcp-ng/work",
+                post(
+                    |State(s): State<XcpCpState>, Json(body): Json<Value>| async move {
+                        let call = s.work_calls.fetch_add(1, Ordering::SeqCst);
+                        let running: Vec<String> = body
+                            .get("runningXcpNgConnectionIds")
+                            .and_then(Value::as_array)
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(Value::as_str)
+                                    .map(ToString::to_string)
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        s.work_running_ids.lock().push(running);
+                        if call == 0 {
+                            // Hand out 6 connections (exceeds cap of 4): probe must only start 4.
+                            let collections: Vec<Value> = (1..=6)
+                                .map(|i| {
+                                    json!({
+                                        "xcpNgConnectionId": format!("xcp-conn-{i}"),
+                                        "connectionName": format!("XO {i}"),
+                                        "connectionType": "XenOrchestra",
+                                        "address": format!("https://xo-{i}.lab.internal"),
+                                        "openMetricsSecret": "super-secret-xo-token",
+                                        "collectionIntervalInMinutes": 1,
+                                        "settingsVersion": i,
+                                    })
+                                })
+                                .collect();
+                            Json(json!({ "collections": collections, "tests": [] }))
+                        } else {
+                            // Second tick hands out an urgent connection test while 4 reads are running.
+                            Json(json!({
+                                "collections": [],
+                                "tests": [{
+                                    "xcpNgConnectionTestId": "xcp-test-1",
+                                    "connectionType": "XenOrchestra",
+                                    "address": "https://xo-test.lab.internal",
+                                    "openMetricsSecret": "super-secret-test-token",
+                                }]
+                            }))
+                        }
+                    },
+                ),
+            )
+            .route(
+                "/probe-ingest/probe/xcp-ng/collection",
+                post(
+                    |State(s): State<XcpCpState>, headers: HeaderMap, body: Bytes| async move {
+                        let enc = headers
+                            .get(CONTENT_ENCODING)
+                            .and_then(|v| v.to_str().ok())
+                            .map(ToString::to_string);
+                        let parsed = decode_json_body(&headers, &body);
+                        s.collection_reports.lock().push((enc, parsed));
+                        Json(json!({ "accepted": true }))
+                    },
+                ),
+            )
+            .route(
+                "/probe-ingest/probe/xcp-ng/test",
+                post(
+                    |State(s): State<XcpCpState>, Json(body): Json<Value>| async move {
+                        s.test_reports.lock().push(body);
+                        Json(json!({ "accepted": true }))
+                    },
+                ),
+            )
+            .with_state(cp_state.clone());
+
+        let cp_base = format!("http://{}", serve(app).await?);
+        let env = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", cp_base.as_str()),
+            ("PROBE_ID", "probe-xcp-conc"),
+            ("PROBE_KEY", "probe-xcp-conc-strong-key-123456"),
+        ]);
+        let cfg = ProbeConfig::from_env(&env, None)?;
+        let client = ProbeApiClient::new(&cfg)?;
+        let exec = MonitorExecutor::from_config(&cfg);
+        let coord = AgentlessCoordinator::new(
+            cfg,
+            client,
+            exec,
+            ProbePendingWorkGate::new(),
+            ServerBusyTracker::new(),
+        );
+
+        let started_collections = Arc::new(AtomicUsize::new(0));
+        let all_four_started = Arc::new(Notify::new());
+        let release_collections = Arc::new(Notify::new());
+
+        #[derive(Debug)]
+        struct GatedXoTransport {
+            is_test: bool,
+            started: Arc<AtomicUsize>,
+            all_four_started: Arc<Notify>,
+            release: Arc<Notify>,
+        }
+
+        #[async_trait]
+        impl XcpNgTransport for GatedXoTransport {
+            async fn send(
+                &self,
+                req: XcpNgHttpRequest,
+            ) -> Result<XcpNgHttpResponse, XcpNgTransportError> {
+                if !self.is_test && req.path == "/openmetrics/metrics" {
+                    let count = self.started.fetch_add(1, Ordering::SeqCst) + 1;
+                    if count == XCP_NG_PROBE_COLLECTION_CONCURRENCY {
+                        self.all_four_started.notify_waiters();
+                    }
+                    self.release.notified().await;
+                }
+                if req.path == "/openmetrics/health" {
+                    return Ok(XcpNgHttpResponse {
+                        status: 200,
+                        headers: BTreeMap::new(),
+                        body: r#"{"status":"ok"}"#.to_string(),
+                    });
+                }
+                if req.path == "/openmetrics/metrics" {
+                    return Ok(XcpNgHttpResponse {
+                        status: 200,
+                        headers: BTreeMap::new(),
+                        body: "# TYPE xcp_pool_connected gauge\nxcp_pool_connected{pool_id=\"11111111-1111-1111-1111-111111111111\",pool_name=\"Prod\"} 1 1700000000\n# EOF\n"
+                            .to_string(),
+                    });
+                }
+                Ok(XcpNgHttpResponse {
+                    status: 404,
+                    headers: BTreeMap::new(),
+                    body: String::new(),
+                })
+            }
+        }
+
+        let started_c = Arc::clone(&started_collections);
+        let four_c = Arc::clone(&all_four_started);
+        let release_c = Arc::clone(&release_collections);
+        let deps = Arc::new(XcpNgCollectorDeps {
+            resolve: Arc::new(|_, _, _| {
+                Box::pin(async { Ok(vec![IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5))]) })
+            }),
+            create_transport: Arc::new(move |addr, _, _, _| {
+                let is_test = addr.host.starts_with("xo-test");
+                Arc::new(GatedXoTransport {
+                    is_test,
+                    started: Arc::clone(&started_c),
+                    all_four_started: Arc::clone(&four_c),
+                    release: Arc::clone(&release_c),
+                })
+            }),
+            now: Arc::new(Utc::now),
+            scope_version: "test".to_string(),
+            max_payload_bytes: crate::xcp_ng::XCP_NG_COLLECTION_MAX_PAYLOAD_BYTES,
+            collection_timeout: None,
+            test_timeout: None,
+            token_check_interval: None,
+        });
+
+        // Tick 1: server returns 6 jobs, probe starts only XCP_NG_PROBE_COLLECTION_CONCURRENCY (4).
+        let started_first = coord
+            .poll_xcp_ng_work_once_with_deps(1_000, Arc::clone(&deps))
+            .await?;
+        assert_eq!(started_first, XCP_NG_PROBE_COLLECTION_CONCURRENCY);
+
+        // Wait until all 4 collections are mid-flight inside the transport.
+        if started_collections.load(Ordering::SeqCst) < XCP_NG_PROBE_COLLECTION_CONCURRENCY {
+            all_four_started.notified().await;
+        }
+        assert_eq!(coord.running_xcp_ng_connection_ids().len(), 4);
+
+        // Tick 2 while 4 reads are running: must report all 4 runningXcpNgConnectionIds and run test concurrently.
+        let started_second = coord
+            .poll_xcp_ng_work_once_with_deps(11_000, Arc::clone(&deps))
+            .await?;
+        assert_eq!(started_second, 1);
+
+        // Release the 4 collections and await all background tasks.
+        release_collections.notify_waiters();
+        coord.wait_for_xcp_ng_tasks().await;
+        assert!(coord.running_xcp_ng_connection_ids().is_empty());
+
+        let running_sent = cp_state.work_running_ids.lock().clone();
+        assert_eq!(running_sent.len(), 2);
+        assert!(running_sent[0].is_empty());
+        assert_eq!(running_sent[1].len(), 4);
+
+        let col_reports = cp_state.collection_reports.lock().clone();
+        assert_eq!(col_reports.len(), 4);
+        for (enc, body) in &col_reports {
+            assert_eq!(
+                enc.as_deref(),
+                Some("gzip"),
+                "XCP-ng collection uploads must always be gzip-compressed"
+            );
+            assert_eq!(body["status"], json!("Succeeded"));
+            let serialized = serde_json::to_string(body)?;
+            assert!(!serialized.contains("super-secret-xo-token"));
+        }
+
+        let test_reports = cp_state.test_reports.lock().clone();
+        assert_eq!(test_reports.len(), 1);
+        assert_eq!(
+            test_reports[0]["xcpNgConnectionTestId"],
+            json!("xcp-test-1")
+        );
+        assert_eq!(test_reports[0]["status"], json!("Succeeded"));
+        let serialized_test = serde_json::to_string(&test_reports[0])?;
+        assert!(!serialized_test.contains("super-secret-test-token"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn storage_array_poll_enforces_concurrency_cap_sends_gzip_and_reports_running_ids(
+    ) -> TestResult {
+        type CapturedCollectionReport = (Option<String>, Value);
+
+        #[derive(Clone, Default)]
+        struct SaCpState {
+            work_calls: Arc<AtomicUsize>,
+            work_running_ids: Arc<Mutex<Vec<Vec<String>>>>,
+            collection_reports: Arc<Mutex<Vec<CapturedCollectionReport>>>,
+            test_reports: Arc<Mutex<Vec<Value>>>,
+        }
+
+        let cp_state = SaCpState::default();
+        let app = Router::new()
+            .route(
+                "/probe-ingest/probe/storage-array/work",
+                post(
+                    |State(s): State<SaCpState>, Json(body): Json<Value>| async move {
+                        let call = s.work_calls.fetch_add(1, Ordering::SeqCst);
+                        let running: Vec<String> = body
+                            .get("runningStorageArrayConnectionIds")
+                            .and_then(Value::as_array)
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(Value::as_str)
+                                    .map(ToString::to_string)
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        s.work_running_ids.lock().push(running);
+                        if call == 0 {
+                            // Hand out 4 connections (exceeds cap of 2): probe must start only 2.
+                            let cols: Vec<Value> = (1..=4)
+                                .map(|i| {
+                                    json!({
+                                        "storageArrayConnectionId": format!("sa-conn-{i}"),
+                                        "connectionName": format!("Nimble {i}"),
+                                        "storageSystem": "hpe.nimble",
+                                        "address": format!("https://nimble-{i}.lab.internal:5392"),
+                                        "username": "guest",
+                                        "password": "ultra-secret-storage-pw",
+                                        "collectionIntervalInMinutes": 5,
+                                        "settingsVersion": i,
+                                    })
+                                })
+                                .collect();
+                            Json(json!({ "collections": cols, "tests": [] }))
+                        } else {
+                            // Second tick hands out an urgent test while 2 collections are running.
+                            Json(json!({
+                                "collections": [],
+                                "tests": [{
+                                    "storageArrayConnectionTestId": "sa-test-1",
+                                    "storageSystem": "hpe.nimble",
+                                    "address": "https://nimble-test.lab.internal:5392",
+                                    "username": "guest",
+                                    "password": "ultra-secret-test-pw",
+                                }]
+                            }))
+                        }
+                    },
+                ),
+            )
+            .route(
+                "/probe-ingest/probe/storage-array/collection",
+                post(
+                    |State(s): State<SaCpState>, headers: HeaderMap, body: Bytes| async move {
+                        let enc = headers
+                            .get(CONTENT_ENCODING)
+                            .and_then(|v| v.to_str().ok())
+                            .map(ToString::to_string);
+                        let parsed = decode_json_body(&headers, &body);
+                        s.collection_reports.lock().push((enc, parsed));
+                        Json(json!({ "accepted": true }))
+                    },
+                ),
+            )
+            .route(
+                "/probe-ingest/probe/storage-array/test",
+                post(
+                    |State(s): State<SaCpState>, Json(body): Json<Value>| async move {
+                        s.test_reports.lock().push(body);
+                        Json(json!({ "accepted": true }))
+                    },
+                ),
+            )
+            .with_state(cp_state.clone());
+
+        let cp_base = format!("http://{}", serve(app).await?);
+        let env = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", cp_base.as_str()),
+            ("PROBE_ID", "probe-sa-conc"),
+            ("PROBE_KEY", "probe-sa-conc-strong-key-123456"),
+        ]);
+        let cfg = ProbeConfig::from_env(&env, None)?;
+        let client = ProbeApiClient::new(&cfg)?;
+        let exec = MonitorExecutor::from_config(&cfg);
+        let coord = AgentlessCoordinator::new(
+            cfg,
+            client,
+            exec,
+            ProbePendingWorkGate::new(),
+            ServerBusyTracker::new(),
+        );
+
+        let started_cols = Arc::new(AtomicUsize::new(0));
+        let cap_reached = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+
+        #[derive(Debug)]
+        struct GatedNimbleTransport {
+            is_test: bool,
+            started: Arc<AtomicUsize>,
+            cap_reached: Arc<Notify>,
+            release: Arc<Notify>,
+        }
+
+        #[async_trait]
+        impl StorageArrayTransport for GatedNimbleTransport {
+            async fn send(
+                &self,
+                req: StorageArrayHttpRequest,
+            ) -> Result<StorageArrayHttpResponse, StorageArrayTransportError> {
+                if !self.is_test && req.path.starts_with("/v1/groups/detail") {
+                    let c = self.started.fetch_add(1, Ordering::SeqCst) + 1;
+                    if c == STORAGE_ARRAY_PROBE_COLLECTION_CONCURRENCY {
+                        self.cap_reached.notify_waiters();
+                    }
+                    self.release.notified().await;
+                }
+                let body = if req.method == "POST" && req.path == "/v1/tokens" {
+                    json!({ "data": { "id": "t1", "session_token": "tok1" } })
+                } else if req.method == "DELETE" {
+                    json!({})
+                } else if req.path.starts_with("/v1/groups/detail") {
+                    json!({ "data": [{ "id": "g1", "name": "grp", "usable_capacity_bytes": 1000 }], "totalRows": 1 })
+                } else if req.path.starts_with("/v1/arrays/detail") {
+                    json!({ "data": [{ "name": "a1", "role": "leader", "serial": "SN-01", "model": "Alletra 6030" }], "totalRows": 1 })
+                } else {
+                    json!({ "data": [], "totalRows": 0 })
+                };
+                Ok(StorageArrayHttpResponse {
+                    status: 200,
+                    headers: BTreeMap::new(),
+                    body: body.to_string(),
+                })
+            }
+        }
+
+        let started_c = Arc::clone(&started_cols);
+        let cap_c = Arc::clone(&cap_reached);
+        let release_c = Arc::clone(&release);
+        let deps = Arc::new(StorageArrayPollerDeps {
+            resolve: Arc::new(|_, _| {
+                Box::pin(async { Ok(vec![IpAddr::V4(Ipv4Addr::new(10, 0, 5, 20))]) })
+            }),
+            create_transport: Arc::new(move |addr, _, _| {
+                Arc::new(GatedNimbleTransport {
+                    is_test: addr.host.starts_with("nimble-test"),
+                    started: Arc::clone(&started_c),
+                    cap_reached: Arc::clone(&cap_c),
+                    release: Arc::clone(&release_c),
+                })
+            }),
+            now: Arc::new(Utc::now),
+            scope_version: "test".to_string(),
+            max_payload_bytes: crate::storage_array::STORAGE_ARRAY_COLLECTION_MAX_PAYLOAD_BYTES,
+            collection_timeout: None,
+            test_timeout: None,
+        });
+
+        let started_1 = coord
+            .poll_storage_array_work_once_with_deps(1_000, Arc::clone(&deps))
+            .await?;
+        assert_eq!(started_1, STORAGE_ARRAY_PROBE_COLLECTION_CONCURRENCY);
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while started_cols.load(Ordering::SeqCst) < STORAGE_ARRAY_PROBE_COLLECTION_CONCURRENCY {
+                cap_reached.notified().await;
+            }
+        })
+        .await
+        .map_err(|_| "timed out waiting for 2 storage array collections to start")?;
+        assert_eq!(coord.running_storage_array_connection_ids().len(), 2);
+
+        // Second tick while 2 collections run: reports both IDs and runs urgent test immediately!
+        let started_2 = coord
+            .poll_storage_array_work_once_with_deps(11_000, Arc::clone(&deps))
+            .await?;
+        assert_eq!(started_2, 1);
+
+        release.notify_waiters();
+        coord.wait_for_storage_array_tasks().await;
+        assert!(coord.running_storage_array_connection_ids().is_empty());
+
+        let running_sent = cp_state.work_running_ids.lock().clone();
+        assert_eq!(running_sent.len(), 2);
+        assert!(running_sent[0].is_empty());
+        assert_eq!(running_sent[1].len(), 2);
+
+        let col_reports = cp_state.collection_reports.lock().clone();
+        assert_eq!(col_reports.len(), 2);
+        for (enc, body) in &col_reports {
+            assert_eq!(enc.as_deref(), Some("gzip"));
+            assert_eq!(body["status"], json!("Succeeded"));
+            assert!(!serde_json::to_string(body)?.contains("ultra-secret-storage-pw"));
+        }
+
+        let test_reports = cp_state.test_reports.lock().clone();
+        assert_eq!(test_reports.len(), 1);
+        assert_eq!(
+            test_reports[0]["storageArrayConnectionTestId"],
+            json!("sa-test-1")
+        );
+        assert_eq!(test_reports[0]["status"], json!("Succeeded"));
+        assert!(!serde_json::to_string(&test_reports[0])?.contains("ultra-secret-test-pw"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn openstack_poll_enforces_concurrency_cap_sends_gzip_and_runs_tests_concurrently(
+    ) -> TestResult {
+        type CapturedCollectionReport = (Option<String>, Value);
+
+        #[derive(Clone, Default)]
+        struct OsCpState {
+            work_calls: Arc<AtomicUsize>,
+            work_running_ids: Arc<Mutex<Vec<Vec<String>>>>,
+            collection_reports: Arc<Mutex<Vec<CapturedCollectionReport>>>,
+            test_reports: Arc<Mutex<Vec<Value>>>,
+        }
+
+        let cp_state = OsCpState::default();
+        let app = Router::new()
+            .route(
+                "/probe-ingest/probe/openstack/work",
+                post(
+                    |State(s): State<OsCpState>, Json(body): Json<Value>| async move {
+                        let call = s.work_calls.fetch_add(1, Ordering::SeqCst);
+                        let running: Vec<String> = body
+                            .get("runningOpenStackCloudIds")
+                            .and_then(Value::as_array)
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(Value::as_str)
+                                    .map(ToString::to_string)
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        s.work_running_ids.lock().push(running);
+                        if call == 0 {
+                            // Hand out 6 clouds (exceeds cap of 4): probe must start only 4.
+                            let cols: Vec<Value> = (1..=6)
+                                .map(|i| {
+                                    json!({
+                                        "openStackCloudId": format!("os-cloud-{i}"),
+                                        "cloudName": format!("Cloud {i}"),
+                                        "authUrl": format!("https://keystone-{i}.lab.internal:5000/v3"),
+                                        "credential": {
+                                            "kind": "applicationCredential",
+                                            "id": format!("app-cred-{i}"),
+                                            "secret": "ultra-secret-openstack-cred",
+                                        },
+                                        "regions": ["RegionOne"],
+                                        "endpointInterface": "public",
+                                        "trustedCertificateFingerprints": [],
+                                        "collectionIntervalInMinutes": 5,
+                                        "settingsVersion": i,
+                                    })
+                                })
+                                .collect();
+                            Json(json!({ "collections": cols, "tests": [] }))
+                        } else {
+                            // Second tick hands out an urgent connection test while 4 collections run.
+                            Json(json!({
+                                "collections": [],
+                                "tests": [{
+                                    "openStackCloudConnectionTestId": "os-test-1",
+                                    "authUrl": "https://keystone-test.lab.internal:5000/v3",
+                                    "credential": {
+                                        "kind": "applicationCredential",
+                                        "id": "app-test-1",
+                                        "secret": "ultra-secret-os-test-cred",
+                                    },
+                                    "regions": ["RegionOne"],
+                                    "endpointInterface": "public",
+                                    "trustedCertificateFingerprints": [],
+                                }]
+                            }))
+                        }
+                    },
+                ),
+            )
+            .route(
+                "/probe-ingest/probe/openstack/collection",
+                post(
+                    |State(s): State<OsCpState>, headers: HeaderMap, body: Bytes| async move {
+                        let enc = headers
+                            .get(CONTENT_ENCODING)
+                            .and_then(|v| v.to_str().ok())
+                            .map(ToString::to_string);
+                        let parsed = decode_json_body(&headers, &body);
+                        s.collection_reports.lock().push((enc, parsed));
+                        Json(json!({ "accepted": true }))
+                    },
+                ),
+            )
+            .route(
+                "/probe-ingest/probe/openstack/test",
+                post(
+                    |State(s): State<OsCpState>, Json(body): Json<Value>| async move {
+                        s.test_reports.lock().push(body);
+                        Json(json!({ "accepted": true }))
+                    },
+                ),
+            )
+            .with_state(cp_state.clone());
+
+        let cp_base = format!("http://{}", serve(app).await?);
+        let env = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", cp_base.as_str()),
+            ("PROBE_ID", "probe-os-conc"),
+            ("PROBE_KEY", "probe-os-conc-strong-key-123456"),
+        ]);
+        let cfg = ProbeConfig::from_env(&env, None)?;
+        let client = ProbeApiClient::new(&cfg)?;
+        let exec = MonitorExecutor::from_config(&cfg);
+        let coord = AgentlessCoordinator::new(
+            cfg,
+            client,
+            exec,
+            ProbePendingWorkGate::new(),
+            ServerBusyTracker::new(),
+        );
+
+        let started_cols = Arc::new(AtomicUsize::new(0));
+        let cap_reached = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+
+        #[derive(Debug)]
+        struct GatedOpenStackTransport {
+            started: Arc<AtomicUsize>,
+            cap_reached: Arc<Notify>,
+            release: Arc<Notify>,
+        }
+
+        #[async_trait]
+        impl OpenStackTransport for GatedOpenStackTransport {
+            async fn send(
+                &self,
+                req: OpenStackHttpRequest,
+            ) -> Result<OpenStackHttpResponse, OpenStackTransportError> {
+                let is_test = req.url.contains("keystone-test");
+                if !is_test && req.method == "GET" && req.url.ends_with("/v3/projects") {
+                    let c = self.started.fetch_add(1, Ordering::SeqCst) + 1;
+                    if c == OPENSTACK_PROBE_COLLECTION_CONCURRENCY {
+                        self.cap_reached.notify_waiters();
+                    }
+                    self.release.notified().await;
+                }
+                if req.method == "POST" && req.url.ends_with("/v3/auth/tokens") {
+                    let mut headers = BTreeMap::new();
+                    headers.insert(
+                        "x-subject-token".to_string(),
+                        vec!["tok-os-gated".to_string()],
+                    );
+                    let host_prefix = if is_test {
+                        "keystone-test"
+                    } else {
+                        "keystone-1"
+                    };
+                    return Ok(OpenStackHttpResponse {
+                        status: 201,
+                        headers,
+                        body: json!({
+                            "token": {
+                                "expires_at": "2099-01-01T00:00:00Z",
+                                "project": { "id": "p1", "name": "demo" },
+                                "roles": [{ "name": "reader" }],
+                                "catalog": [{
+                                    "type": "identity",
+                                    "name": "keystone",
+                                    "endpoints": [{
+                                        "interface": "public",
+                                        "region_id": "RegionOne",
+                                        "url": format!("https://{host_prefix}.lab.internal:5000/v3")
+                                    }]
+                                }]
+                            }
+                        })
+                        .to_string(),
+                    });
+                }
+                if req.method == "DELETE" && req.url.ends_with("/v3/auth/tokens") {
+                    return Ok(OpenStackHttpResponse {
+                        status: 204,
+                        headers: BTreeMap::new(),
+                        body: String::new(),
+                    });
+                }
+                let body = if req.url.ends_with("/projects") {
+                    json!({ "projects": [{ "id": "p1", "name": "demo", "enabled": true }] })
+                } else if req.url.ends_with("/domains") {
+                    json!({ "domains": [{ "id": "default", "name": "Default", "enabled": true }] })
+                } else if req.url.ends_with("/regions") {
+                    json!({ "regions": [{ "id": "RegionOne" }] })
+                } else if req.url.ends_with("/users") {
+                    json!({ "users": [] })
+                } else if req.url.ends_with("/groups") {
+                    json!({ "groups": [] })
+                } else {
+                    json!({})
+                };
+                Ok(OpenStackHttpResponse {
+                    status: 200,
+                    headers: BTreeMap::new(),
+                    body: body.to_string(),
+                })
+            }
+        }
+
+        let started_c = Arc::clone(&started_cols);
+        let cap_c = Arc::clone(&cap_reached);
+        let release_c = Arc::clone(&release);
+        let deps = Arc::new(OpenStackCollectorDeps {
+            resolve: Arc::new(|_| {
+                Box::pin(async { Ok(vec![IpAddr::V4(Ipv4Addr::new(10, 0, 8, 10))]) })
+            }),
+            create_transport: Arc::new(move |_, _| {
+                Arc::new(GatedOpenStackTransport {
+                    started: Arc::clone(&started_c),
+                    cap_reached: Arc::clone(&cap_c),
+                    release: Arc::clone(&release_c),
+                })
+            }),
+            clock: Arc::new(SystemOpenStackClock),
+            memory: Arc::new(OpenStackCollectorMemory::new()),
+            scope_version: "test".to_string(),
+            max_payload_bytes: Some(OPENSTACK_COLLECTION_MAX_PAYLOAD_BYTES),
+            collection_timeout_in_ms: Some(30_000),
+            test_timeout_in_ms: Some(30_000),
+            request_timeout_in_ms: Some(10_000),
+            page_size: None,
+            summary_mode_instance_limit: None,
+            rolling_bytes_per_collection: None,
+        });
+
+        let started_1 = coord
+            .poll_openstack_work_once_with_deps(1_000, Arc::clone(&deps))
+            .await?;
+        assert_eq!(started_1, OPENSTACK_PROBE_COLLECTION_CONCURRENCY);
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while started_cols.load(Ordering::SeqCst) < OPENSTACK_PROBE_COLLECTION_CONCURRENCY {
+                cap_reached.notified().await;
+            }
+        })
+        .await
+        .map_err(|_| "timed out waiting for 4 OpenStack collections to start")?;
+        assert_eq!(coord.running_openstack_cloud_ids().len(), 4);
+
+        // Second tick while 4 collections run: reports all 4 running IDs and runs urgent test immediately!
+        let started_2 = coord
+            .poll_openstack_work_once_with_deps(11_000, Arc::clone(&deps))
+            .await?;
+        assert_eq!(started_2, 1);
+
+        release.notify_waiters();
+        coord.wait_for_openstack_tasks().await;
+        assert!(coord.running_openstack_cloud_ids().is_empty());
+
+        let running_sent = cp_state.work_running_ids.lock().clone();
+        assert_eq!(running_sent.len(), 2);
+        assert!(running_sent[0].is_empty());
+        assert_eq!(running_sent[1].len(), 4);
+
+        let col_reports = cp_state.collection_reports.lock().clone();
+        assert_eq!(col_reports.len(), 4);
+        for (enc, body) in &col_reports {
+            assert_eq!(
+                enc.as_deref(),
+                Some("gzip"),
+                "OpenStack collection reports must always be gzip-compressed"
+            );
+            assert_eq!(body["status"], json!("Succeeded"));
+            assert!(!serde_json::to_string(body)?.contains("ultra-secret-openstack-cred"));
+        }
+
+        let test_reports = cp_state.test_reports.lock().clone();
+        assert_eq!(test_reports.len(), 1);
+        assert_eq!(
+            test_reports[0]["openStackCloudConnectionTestId"],
+            json!("os-test-1")
+        );
+        assert_eq!(test_reports[0]["status"], json!("Succeeded"));
+        assert!(!serde_json::to_string(&test_reports[0])?.contains("ultra-secret-os-test-cred"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn openstack_checks_poll_runs_api_and_lifecycle_checks_and_retries_lifecycle_report(
+    ) -> TestResult {
+        #[derive(Clone, Default)]
+        struct ChecksCpState {
+            work_calls: Arc<AtomicUsize>,
+            lifecycle_report_attempts: Arc<AtomicUsize>,
+            reports: Arc<Mutex<Vec<Value>>>,
+        }
+
+        let cp_state = ChecksCpState::default();
+        let app = Router::new()
+            .route(
+                "/probe-ingest/probe/openstack/checks/work",
+                post(|State(s): State<ChecksCpState>| async move {
+                    let call = s.work_calls.fetch_add(1, Ordering::SeqCst);
+                    if call > 0 {
+                        return Json(json!({ "apiChecks": [], "lifecycleChecks": [] }));
+                    }
+                    Json(json!({
+                        "apiChecks": [{
+                            "openStackCloudCheckId": "chk-api-1",
+                            "openStackCloudId": "cloud-1",
+                            "cloudName": "Prod",
+                            "authUrl": "https://keystone.chk.internal:5000/v3",
+                            "regions": ["RegionOne"],
+                            "endpointInterface": "public",
+                            "trustedCertificateFingerprints": [],
+                            "settingsVersion": 3,
+                            "intervalInMinutes": 1,
+                            "credential": {
+                                "kind": "applicationCredential",
+                                "id": "api-cred",
+                                "secret": "ultra-secret-api-chk"
+                            }
+                        }],
+                        "lifecycleChecks": [{
+                            "openStackCloudCheckId": "chk-lc-1",
+                            "openStackCloudId": "cloud-1",
+                            "cloudName": "Prod",
+                            "authUrl": "https://keystone.chk.internal:5000/v3",
+                            "regions": ["RegionOne"],
+                            "endpointInterface": "public",
+                            "trustedCertificateFingerprints": [],
+                            "settingsVersion": 4,
+                            "intervalInMinutes": 30,
+                            "checkKey": get_openstack_check_key("chk-lc-1"),
+                            "expectedProjectName": "canary",
+                            "options": {},
+                            "isSweepOnly": true,
+                            "credential": {
+                                "kind": "applicationCredential",
+                                "id": "lc-cred",
+                                "secret": "ultra-secret-lc-chk"
+                            }
+                        }]
+                    }))
+                }),
+            )
+            .route(
+                "/probe-ingest/probe/openstack/checks/report",
+                post(
+                    |State(s): State<ChecksCpState>, headers: HeaderMap, body: Bytes| async move {
+                        let parsed = decode_json_body(&headers, &body);
+                        if parsed["kind"] == json!("lifecycle") {
+                            let attempt =
+                                s.lifecycle_report_attempts.fetch_add(1, Ordering::SeqCst) + 1;
+                            if attempt < 3 {
+                                return (
+                                    StatusCode::SERVICE_UNAVAILABLE,
+                                    Json(json!({ "message": "server restarting" })),
+                                )
+                                    .into_response();
+                            }
+                        }
+                        s.reports.lock().push(parsed);
+                        Json(json!({ "accepted": true })).into_response()
+                    },
+                ),
+            )
+            .with_state(cp_state.clone());
+
+        let cp_base = format!("http://{}", serve(app).await?);
+        let env = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", cp_base.as_str()),
+            ("PROBE_ID", "probe-os-checks"),
+            ("PROBE_KEY", "probe-os-checks-strong-key-123456"),
+        ]);
+        let cfg = ProbeConfig::from_env(&env, None)?;
+        let client = ProbeApiClient::new(&cfg)?;
+        let exec = MonitorExecutor::from_config(&cfg);
+        let coord = AgentlessCoordinator::new(
+            cfg,
+            client,
+            exec,
+            ProbePendingWorkGate::new(),
+            ServerBusyTracker::new(),
+        );
+
+        #[derive(Debug)]
+        struct MockCheckTransport;
+
+        #[async_trait]
+        impl OpenStackTransport for MockCheckTransport {
+            async fn send(
+                &self,
+                req: OpenStackHttpRequest,
+            ) -> Result<OpenStackHttpResponse, OpenStackTransportError> {
+                if req.method == "POST" && req.url.ends_with("/v3/auth/tokens") {
+                    let mut headers = BTreeMap::new();
+                    headers.insert("x-subject-token".to_string(), vec!["tok-chk".to_string()]);
+                    return Ok(OpenStackHttpResponse {
+                        status: 201,
+                        headers,
+                        body: json!({
+                            "token": {
+                                "expires_at": "2099-01-01T00:00:00Z",
+                                "project": { "id": "p-canary", "name": "canary" },
+                                "roles": [{ "name": "member" }],
+                                "catalog": [
+                                    {
+                                        "type": "compute",
+                                        "name": "nova",
+                                        "endpoints": [{
+                                            "interface": "public",
+                                            "region_id": "RegionOne",
+                                            "url": "https://nova.chk.internal:8774/v2.1"
+                                        }]
+                                    },
+                                    {
+                                        "type": "network",
+                                        "name": "neutron",
+                                        "endpoints": [{
+                                            "interface": "public",
+                                            "region_id": "RegionOne",
+                                            "url": "https://neutron.chk.internal:9696"
+                                        }]
+                                    },
+                                    {
+                                        "type": "volumev3",
+                                        "name": "cinder",
+                                        "endpoints": [{
+                                            "interface": "public",
+                                            "region_id": "RegionOne",
+                                            "url": "https://cinder.chk.internal:8776/v3/p-canary"
+                                        }]
+                                    }
+                                ]
+                            }
+                        })
+                        .to_string(),
+                    });
+                }
+                if req.url.contains("/projects") || req.url.contains("/os-hypervisors") {
+                    return Ok(OpenStackHttpResponse {
+                        status: 403,
+                        headers: BTreeMap::new(),
+                        body: String::new(),
+                    });
+                }
+                let body = if req.url.contains("/servers") {
+                    json!({ "servers": [] })
+                } else if req.url.contains("/volumes") {
+                    json!({ "volumes": [] })
+                } else if req.url.contains("/floatingips") {
+                    json!({ "floatingips": [] })
+                } else if req.url.contains("/security-groups") {
+                    json!({ "security_groups": [] })
+                } else if req.url.contains("/agents") {
+                    json!({ "agents": [] })
+                } else if req.url.contains("/limits") {
+                    json!({ "limits": {} })
+                } else {
+                    json!({})
+                };
+                Ok(OpenStackHttpResponse {
+                    status: 200,
+                    headers: BTreeMap::new(),
+                    body: body.to_string(),
+                })
+            }
+        }
+
+        let deps = Arc::new(OpenStackCheckDeps {
+            resolve: Arc::new(|_| {
+                Box::pin(async { Ok(vec![IpAddr::V4(Ipv4Addr::new(10, 0, 8, 20))]) })
+            }),
+            create_transport: Arc::new(|_, _, _| Arc::new(MockCheckTransport)),
+            clock: Arc::new(SystemOpenStackClock),
+            ping: Arc::new(|_, _| Box::pin(async { false })),
+            random_hex: Arc::new(|_| "abc123".to_string()),
+            random_uuid: Arc::new(|| "4e3e0ec6-2938-40b1-8504-09eb1d4b0dee".to_string()),
+            backoff: Arc::new(OpenStackBackoffMemory::default()),
+            user_agent: "test".to_string(),
+            report_retry_delay: Duration::ZERO,
+        });
+
+        let started = coord
+            .poll_openstack_checks_once_with_deps(1_000, deps)
+            .await?;
+        assert_eq!(started, 2);
+        coord.wait_for_openstack_check_tasks().await;
+        assert!(coord.running_openstack_api_check_ids().is_empty());
+        assert!(coord.running_openstack_lifecycle_check_ids().is_empty());
+
+        assert_eq!(
+            cp_state.lifecycle_report_attempts.load(Ordering::SeqCst),
+            3,
+            "lifecycle report must retry across transient 503s until accepted"
+        );
+        let reports = cp_state.reports.lock().clone();
+        assert_eq!(reports.len(), 2);
+
+        let api_rep = reports
+            .iter()
+            .find(|r| r["kind"] == json!("api"))
+            .ok_or("missing API check report")?;
+        assert_eq!(api_rep["openStackCloudCheckId"], json!("chk-api-1"));
+        assert_eq!(api_rep["api"]["token"]["status"], json!("Passed"));
+        assert!(!serde_json::to_string(api_rep)?.contains("ultra-secret-api-chk"));
+
+        let lc_rep = reports
+            .iter()
+            .find(|r| r["kind"] == json!("lifecycle"))
+            .ok_or("missing lifecycle check report")?;
+        assert_eq!(lc_rep["openStackCloudCheckId"], json!("chk-lc-1"));
+        assert_eq!(lc_rep["lifecycle"][0]["status"], json!("Swept"));
+        assert!(!serde_json::to_string(lc_rep)?.contains("ultra-secret-lc-chk"));
         Ok(())
     }
 }

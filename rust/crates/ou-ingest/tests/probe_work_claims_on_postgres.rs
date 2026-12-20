@@ -878,12 +878,29 @@ async fn all_agentless_and_data_work_endpoints_claim_and_decrypt_from_postgres()
     .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(host_work["collections"][0]["hostId"], host_id.to_string());
+    assert_eq!(host_work["collections"][0]["hostName"], "db-node-1");
+    assert_eq!(
+        host_work["collections"][0]["hostIdentifier"],
+        format!("host-id-{}", host_id.simple())
+    );
+    assert_eq!(
+        host_work["collections"][0]["collectionIntervalInMinutes"],
+        1
+    );
     assert_eq!(host_work["collections"][0]["password"], "ssh-pass-1");
+    assert_eq!(
+        host_work["collections"][0]["credentials"]["password"],
+        "ssh-pass-1"
+    );
     assert_eq!(
         host_work["tests"][0]["hostConnectionTestId"],
         host_test_id.to_string()
     );
     assert_eq!(host_work["tests"][0]["password"], "ssh-test-pass");
+    assert_eq!(
+        host_work["tests"][0]["credentials"]["password"],
+        "ssh-test-pass"
+    );
 
     // 2. VMware vCenter + ConnectionTest
     let vc_id = Uuid::new_v4();
@@ -921,16 +938,29 @@ async fn all_agentless_and_data_work_endpoints_claim_and_decrypt_from_postgres()
 
     // 3. XCP-ng Connection
     let xcp_id = Uuid::new_v4();
+    let xcp_pool_hosts = json!([{
+        "hostUuid": "11111111-1111-1111-1111-111111111111",
+        "address": "https://10.0.0.21",
+        "certificateFingerprint": "AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99"
+    }]);
+    let xcp_watermark = json!({
+        "lastTimestampSeconds": 1_700_000_000_i64,
+        "seenUuidsAtLastTimestamp": ["msg-1"]
+    });
     sqlx::query(
         r#"INSERT INTO "XcpNgConnection"
              ("_id", "version", "projectId", "name", "collectionProbeId",
-              "address", "connectionType", "apiToken")
-           VALUES ($1, 1, $2, 'xcp-1', $3, 'https://xo.internal', 'XenOrchestra', $4)"#,
+              "address", "connectionType", "apiToken", "collectionIntervalInMinutes",
+              "xapiPoolId", "xapiMasterAddress", "xapiPoolHosts", "messageWatermark")
+           VALUES ($1, 1, $2, 'xcp-1', $3, 'https://xo.internal', 'XenOrchestra', $4, 3,
+                   'pool-uuid-1', 'https://10.0.0.20', $5, $6)"#,
     )
     .bind(xcp_id)
     .bind(project_id)
     .bind(probe_id)
     .bind(ou_crypto::encrypt("xo-token-7", &test_secret()))
+    .bind(&xcp_pool_hosts)
+    .bind(&xcp_watermark)
     .execute(&pool)
     .await?;
     let (st, xcp_work) = post_json(
@@ -944,7 +974,19 @@ async fn all_agentless_and_data_work_endpoints_claim_and_decrypt_from_postgres()
         xcp_work["collections"][0]["xcpNgConnectionId"],
         xcp_id.to_string()
     );
+    assert_eq!(xcp_work["collections"][0]["connectionName"], "xcp-1");
+    assert_eq!(xcp_work["collections"][0]["collectionIntervalInMinutes"], 3);
     assert_eq!(xcp_work["collections"][0]["apiToken"], "xo-token-7");
+    assert_eq!(xcp_work["collections"][0]["xapiPoolId"], "pool-uuid-1");
+    assert_eq!(
+        xcp_work["collections"][0]["xapiMasterAddress"],
+        "https://10.0.0.20"
+    );
+    assert_eq!(xcp_work["collections"][0]["xapiPoolHosts"], xcp_pool_hosts);
+    assert_eq!(
+        xcp_work["collections"][0]["messageWatermark"],
+        xcp_watermark
+    );
 
     // 4. Storage Array Connection
     let sa_id = Uuid::new_v4();
@@ -971,6 +1013,8 @@ async fn all_agentless_and_data_work_endpoints_claim_and_decrypt_from_postgres()
         sa_work["collections"][0]["storageArrayConnectionId"],
         sa_id.to_string()
     );
+    assert_eq!(sa_work["collections"][0]["connectionName"], "ontap-1");
+    assert_eq!(sa_work["collections"][0]["collectionIntervalInMinutes"], 5);
     assert_eq!(sa_work["collections"][0]["password"], "sa-secret-9");
 
     // 5. OpenStack Cloud + OpenStack Cloud Checks (API + Lifecycle)
@@ -978,8 +1022,9 @@ async fn all_agentless_and_data_work_endpoints_claim_and_decrypt_from_postgres()
     sqlx::query(
         r#"INSERT INTO "OpenStackCloud"
              ("_id", "version", "projectId", "name", "slug", "collectionProbeId", "collectionMethod",
-              "authUrl", "credentialKind", "applicationCredentialId", "credentialSecret")
-           VALUES ($1, 1, $2, 'os-prod', $3, $4, 'Probe', 'https://keystone.internal:5000/v3', 'ApplicationCredential', 'app-1', $5)"#,
+              "authUrl", "credentialKind", "applicationCredentialId", "credentialSecret",
+              "collectionIntervalInMinutes")
+           VALUES ($1, 1, $2, 'os-prod', $3, $4, 'Probe', 'https://keystone.internal:5000/v3', 'ApplicationCredential', 'app-1', $5, 3)"#,
     )
     .bind(os_id)
     .bind(project_id)
@@ -999,9 +1044,19 @@ async fn all_agentless_and_data_work_endpoints_claim_and_decrypt_from_postgres()
         os_work["collections"][0]["openStackCloudId"],
         os_id.to_string()
     );
+    assert_eq!(os_work["collections"][0]["cloudName"], "os-prod");
+    assert_eq!(os_work["collections"][0]["collectionIntervalInMinutes"], 3);
     assert_eq!(
         os_work["collections"][0]["credentialSecret"],
         "os-cred-secret"
+    );
+    assert_eq!(
+        os_work["collections"][0]["credential"],
+        json!({
+            "kind": "applicationCredential",
+            "id": "app-1",
+            "secret": "os-cred-secret",
+        })
     );
 
     let chk_id = Uuid::new_v4();
@@ -1009,8 +1064,8 @@ async fn all_agentless_and_data_work_endpoints_claim_and_decrypt_from_postgres()
         r#"INSERT INTO "OpenStackCloudCheck"
              ("_id", "version", "projectId", "probeId", "openStackCloudId",
               "isApiCheckEnabled", "isLifecycleCheckEnabled", "authUrl", "credentialKind",
-              "credentialSecret", "osProfilerKey")
-           VALUES ($1, 1, $2, $3, $4, true, true, 'https://keystone.internal:5000/v3', 'ApplicationCredential', $5, $6)"#,
+              "applicationCredentialId", "credentialSecret", "lifecycleProjectName", "osProfilerKey")
+           VALUES ($1, 1, $2, $3, $4, true, true, 'https://keystone.internal:5000/v3', 'ApplicationCredential', 'chk-app-1', $5, 'canary-check', $6)"#,
     )
     .bind(chk_id)
     .bind(project_id)
@@ -1020,6 +1075,22 @@ async fn all_agentless_and_data_work_endpoints_claim_and_decrypt_from_postgres()
     .bind(ou_crypto::encrypt("profiler-hmac-key", &test_secret()))
     .execute(&pool)
     .await?;
+    // First, verify runningApiCheckIds and runningLifecycleCheckIds exclude by check `_id`.
+    let (st_excl, chk_excl) = post_json(
+        &router,
+        "/probe/openstack/checks/work",
+        json!({
+            "probeId": probe_id.to_string(),
+            "probeKey": probe_key,
+            "runningApiCheckIds": [chk_id.to_string()],
+            "runningLifecycleCheckIds": [chk_id.to_string()],
+        }),
+    )
+    .await?;
+    assert_eq!(st_excl, StatusCode::OK);
+    assert_eq!(chk_excl["apiChecks"], json!([]));
+    assert_eq!(chk_excl["lifecycleChecks"], json!([]));
+
     let (st, chk_work) = post_json(
         &router,
         "/probe/openstack/checks/work",
@@ -1027,7 +1098,35 @@ async fn all_agentless_and_data_work_endpoints_claim_and_decrypt_from_postgres()
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        chk_work["apiChecks"][0]["openStackCloudCheckId"],
+        chk_id.to_string()
+    );
+    assert_eq!(chk_work["apiChecks"][0]["cloudName"], "os-prod");
     assert_eq!(chk_work["apiChecks"][0]["credentialSecret"], "chk-secret");
+    assert_eq!(
+        chk_work["apiChecks"][0]["credential"],
+        json!({
+            "kind": "applicationCredential",
+            "id": "chk-app-1",
+            "secret": "chk-secret",
+        })
+    );
+    assert_eq!(
+        chk_work["lifecycleChecks"][0]["openStackCloudCheckId"],
+        chk_id.to_string()
+    );
+    assert_eq!(chk_work["lifecycleChecks"][0]["cloudName"], "os-prod");
+    assert_eq!(
+        chk_work["lifecycleChecks"][0]["expectedProjectName"],
+        "canary-check"
+    );
+    assert_eq!(
+        chk_work["lifecycleChecks"][0]["checkKey"]
+            .as_str()
+            .map(str::len),
+        Some(12)
+    );
     assert_eq!(
         chk_work["lifecycleChecks"][0]["osProfilerKey"],
         "profiler-hmac-key"

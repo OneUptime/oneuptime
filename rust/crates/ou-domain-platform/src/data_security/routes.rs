@@ -8,7 +8,9 @@ use super::ai::ai_input::AiInput;
 use super::compliance::ResourceRef;
 use super::declared_store_record::{describe, NOT_DECLARED, STORE_NOT_FOUND as UNREAD_STORE};
 use super::issue_groups::{CodeFixState, IssueGroups};
-use super::jobs::{queue_evaluation, queue_store_scan};
+use super::jobs::{
+    get_store_read_account_ids, queue_connection_read, queue_evaluation, queue_store_scan,
+};
 use super::overview::overview;
 use super::record_of_processing::{RecordField, RecordFieldAction};
 use super::record_reader::RecordReader;
@@ -39,8 +41,6 @@ const RECORD_FIELD_UNREAD: &str = "Say which field of the record to change, and 
 const RESOURCE_KIND_UNREAD: &str = "Name the kind of resource: a Kubernetes cluster, a Docker or Podman host, a database, a cloud resource or a service.";
 /// What a resource route answers a request with no resource id (`readResourceRequest`).
 const RESOURCE_ID_UNREAD: &str = "A valid resource ID is required.";
-/// What checking a store a cloud connection found answers here.
-pub const CLOUD_STORE_NOT_READ: &str = "OneUptime does not read cloud accounts on this server yet, so this store's configuration cannot be read again. Its checks run on what was last read of it.";
 
 fn db(error: sqlx::Error) -> DbError {
     DbError::Database(error.to_string())
@@ -144,13 +144,15 @@ route!(
 );
 
 route!(
-    /// `POST /data-store/:id/check-now`: the project's checks, run again now.
+    /// `POST /data-store/:id/check-now`: reads the store's cloud connection (scoped to the
+    /// store's AWS account when applicable) and runs the project's checks now.
     check_store_now,
     DS_OPERATE,
     |call| {
         let id = call.path_id("Not found.")?;
-        let found: Option<Option<Uuid>> = sqlx::query_scalar(
-            r#"SELECT "cloudConnectionId" FROM "DataStore"
+        let found = sqlx::query(
+            r#"SELECT "cloudConnectionId", "provider", "cloudAccountNumber"
+               FROM "DataStore"
                WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
         )
         .bind(id)
@@ -158,15 +160,25 @@ route!(
         .fetch_optional(&call.pool)
         .await
         .map_err(db)?;
-        match found {
-            None => Err(DbError::BadData(STORE_NOT_FOUND.to_string())),
-            // A check of what was read before would not say what the store is now.
-            Some(Some(_)) => Err(DbError::BadData(CLOUD_STORE_NOT_READ.to_string())),
-            Some(None) => {
-                queue_evaluation(&call.pool, call.project_id).await;
-                Ok(json!({}))
-            }
+        let Some(row) = found else {
+            return Err(DbError::BadData(STORE_NOT_FOUND.to_string()));
+        };
+        let conn_id: Option<Uuid> = row.try_get("cloudConnectionId").map_err(db)?;
+        if let Some(cloud_connection_id) = conn_id {
+            let provider: Option<String> = row.try_get("provider").map_err(db)?;
+            let account_number: Option<String> = row.try_get("cloudAccountNumber").map_err(db)?;
+            let scoped =
+                get_store_read_account_ids(&[(provider.as_deref(), account_number.as_deref())]);
+            queue_connection_read(
+                &call.pool,
+                call.project_id,
+                cloud_connection_id,
+                scoped.as_deref(),
+            )
+            .await;
         }
+        queue_evaluation(&call.pool, call.project_id).await;
+        Ok(json!({}))
     }
 );
 

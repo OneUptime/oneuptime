@@ -612,6 +612,8 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "DataSecurity:ProposeOwnerRules",
     "DataSecurity:ProposeProjectStoreOwners",
     "DataSecurity:ProposeStoreOwners",
+    "DataSecurity:ReadConnection",
+    "DataSecurity:ReadDueConnections",
     "DataSecurity:ScanDueStores",
     "DataSecurity:ScanProjectTelemetry",
     "DataSecurity:ScanStore",

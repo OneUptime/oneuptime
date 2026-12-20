@@ -9,6 +9,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_ch::{ChParamType, QuerySettings, Statement};
 use ou_markdown::{FeedMarkdown, MarkdownArg};
+use ou_telemetry::LOG_SEVERITY_INFERRED_ATTRIBUTE;
 use serde::Deserialize;
 use serde_json::json;
 use uuid::Uuid;
@@ -108,7 +109,10 @@ fn push_error_severities(statement: &mut Statement) {
         }
         statement.push_param(ChParamType::String, *severity);
     }
-    statement.push_sql(")");
+    statement.push_sql(&format!(
+        ") AND NOT (has(attributeKeys, '{LOG_SEVERITY_INFERRED_ATTRIBUTE}') \
+         AND lowerUTF8(attributes['{LOG_SEVERITY_INFERRED_ATTRIBUTE}']) = 'true')"
+    ));
 }
 
 /// The project's Error/Fatal lines from `start` to `now`, by minute as Node's histogram

@@ -27,6 +27,10 @@ const MAX_CUSTOM_DATA_TYPES: i64 = 500;
 /// How much one scan reads (`ContentScanLimits`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScanLimits {
+    /// The most objects sampled in an object store scan (`maxObjectsPerScan || 2000`).
+    pub max_objects: usize,
+    /// The most bytes read per object (`maxBytesPerObject || 65536`).
+    pub max_bytes_per_object: usize,
     /// The most bytes of a scan.
     pub max_bytes_total: u64,
     /// The most rows of one table.
@@ -112,9 +116,10 @@ pub async fn scan_setup(
     now: DateTime<Utc>,
 ) -> Result<ScanSetup, sqlx::Error> {
     let setting = sqlx::query(
-        r#"SELECT "maxBytesPerScan", "maxRowsPerTable", "maxTablesPerScan", "keepMaskedSamples",
-                  "contentScanIntervalInHours", "allowedValues", "disabledDataTypeIds",
-                  "isModelScanEnabled", "isTelemetryScanEnabled", "telemetrySampleSize"
+        r#"SELECT "maxObjectsPerScan", "maxBytesPerObject", "maxBytesPerScan", "maxRowsPerTable",
+                  "maxTablesPerScan", "keepMaskedSamples", "contentScanIntervalInHours",
+                  "allowedValues", "disabledDataTypeIds", "isModelScanEnabled",
+                  "isTelemetryScanEnabled", "telemetrySampleSize"
            FROM "DataSecuritySetting" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
     )
     .bind(project_id)
@@ -201,6 +206,8 @@ pub async fn scan_setup(
     Ok(ScanSetup {
         scanner: Scanner::new(options),
         limits: ScanLimits {
+            max_objects: whole(count("maxObjectsPerScan", 2_000)?),
+            max_bytes_per_object: whole(count("maxBytesPerObject", 65_536)?),
             max_bytes_total: u64::try_from(count("maxBytesPerScan", 52_428_800)?).unwrap_or(0),
             max_rows_per_table: whole(count("maxRowsPerTable", 1_000)?),
             max_tables: whole(count("maxTablesPerScan", 200)?),

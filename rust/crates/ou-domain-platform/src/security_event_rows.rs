@@ -6,7 +6,10 @@
 //! row does (`buildSecurityEventDbRow`).
 
 use chrono::{DateTime, Duration, Utc};
-use ou_db_ch::{format_clickhouse_datetime, format_clickhouse_datetime64, ClickHouseClient};
+use ou_db_ch::{
+    format_clickhouse_datetime, format_clickhouse_datetime64, ClickHouseClient,
+    ClickHouseInsertSettings,
+};
 use ou_db_pg::Slug;
 use ou_model_hooks::resource_feeds::write_discovered_line_in;
 use ou_model_hooks::resource_rules::apply_rules_to_discovered_resource;
@@ -250,16 +253,54 @@ pub async fn insert_security_event_rows(
     clickhouse: &ClickHouseClient,
     rows: &[Value],
 ) -> Result<(), String> {
+    insert_security_event_rows_with_settings(clickhouse, rows, None).await
+}
+
+/// Writes `rows` to `SecurityEventItemV1` synchronously (`async_insert = 0`,
+/// `insert_distributed_sync = 1`), so a concurrent reader waiting on the product lock sees them
+/// immediately before the lock is released (`SecurityEventStoreOnce`).
+///
+/// # Errors
+///
+/// When ClickHouse refuses them.
+pub async fn insert_security_event_rows_sync(
+    clickhouse: &ClickHouseClient,
+    rows: &[Value],
+) -> Result<(), String> {
+    let settings = ClickHouseInsertSettings::default()
+        .synchronous()
+        .with_additional("insert_distributed_sync", "1");
+    insert_security_event_rows_with_settings(clickhouse, rows, Some(&settings)).await
+}
+
+async fn insert_security_event_rows_with_settings(
+    clickhouse: &ClickHouseClient,
+    rows: &[Value],
+    settings: Option<&ClickHouseInsertSettings>,
+) -> Result<(), String> {
     for chunk in rows.chunks(1000) {
         let mut body = String::new();
         for row in chunk {
             body.push_str(&row.to_string());
             body.push('\n');
         }
-        clickhouse
-            .insert_json_each_row_bytes("SecurityEventItemV1", body.as_bytes())
-            .await
-            .map_err(|e| format!("The security events could not be stored: {e}"))?;
+        let result = match settings {
+            Some(settings) => {
+                clickhouse
+                    .insert_json_each_row_bytes_with_settings(
+                        "SecurityEventItemV1",
+                        body.as_bytes(),
+                        settings,
+                    )
+                    .await
+            }
+            None => {
+                clickhouse
+                    .insert_json_each_row_bytes("SecurityEventItemV1", body.as_bytes())
+                    .await
+            }
+        };
+        result.map_err(|e| format!("The security events could not be stored: {e}"))?;
     }
     Ok(())
 }

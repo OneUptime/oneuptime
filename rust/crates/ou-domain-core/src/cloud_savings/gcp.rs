@@ -120,14 +120,29 @@ fn describe(target_type: &str, id: &str) -> String {
 }
 
 /// The service account key's fields a sign-in needs.
-struct Key {
-    client_email: String,
-    private_key: String,
-    token_uri: String,
-    project_id: String,
+#[derive(Clone)]
+pub struct GcpKey {
+    /// Service account email.
+    pub client_email: String,
+    /// PEM private key.
+    pub private_key: String,
+    /// Token endpoint URI.
+    pub token_uri: String,
+    /// Default GCP project ID from the key file.
+    pub project_id: String,
 }
 
-fn read_key(settings: &ConnectionSettings) -> Result<Key, CloudError> {
+impl std::fmt::Debug for GcpKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GcpKey")
+            .field("client_email", &self.client_email)
+            .field("project_id", &self.project_id)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Reads and validates a GCP service account JSON key from connection settings.
+pub fn read_key(settings: &ConnectionSettings) -> Result<GcpKey, CloudError> {
     let raw = {
         let json = settings.secret_text("serviceAccountJson");
         if json.is_empty() {
@@ -152,7 +167,7 @@ fn read_key(settings: &ConnectionSettings) -> Result<Key, CloudError> {
             .unwrap_or("")
             .to_string()
     };
-    let key = Key {
+    let key = GcpKey {
         client_email: text("client_email"),
         private_key: text("private_key"),
         token_uri: {
@@ -183,13 +198,32 @@ fn read_key(settings: &ConnectionSettings) -> Result<Key, CloudError> {
     Ok(key)
 }
 
+/// Broad scope for Google Cloud APIs whose IAM role gates permissions (such as Cloud Armor +
+/// Network Security + Resource Manager `testIamPermissions`).
+pub const CLOUD_PLATFORM_SCOPE: &str = "https://www.googleapis.com/auth/cloud-platform";
+
+/// Returns the service account `client_email` from a GCP connection's settings.
+pub fn service_account_email(settings: &ConnectionSettings) -> Result<String, CloudError> {
+    Ok(read_key(settings)?.client_email)
+}
+
 async fn sign_in(
     clouds: &Clouds,
     settings: &ConnectionSettings,
-    key: &Key,
+    key: &GcpKey,
+) -> Result<String, CloudError> {
+    sign_in_with_scope(clouds, settings, key, COMPUTE_SCOPE).await
+}
+
+/// Signs the GCP service account in for an arbitrary OAuth `scope`, caching tokens until expiry.
+pub async fn sign_in_with_scope(
+    clouds: &Clouds,
+    settings: &ConnectionSettings,
+    key: &GcpKey,
+    scope: &str,
 ) -> Result<String, CloudError> {
     let cache_key = format!(
-        "gcp|{}|{}|{COMPUTE_SCOPE}",
+        "gcp|{}|{}|{scope}",
         settings.connection_id, key.client_email
     );
     if let Some(token) = clouds.kept_token(&cache_key) {
@@ -199,7 +233,7 @@ async fn sign_in(
         &key.client_email,
         &key.private_key,
         &key.token_uri,
-        COMPUTE_SCOPE,
+        scope,
         Utc::now().timestamp(),
     )
     .map_err(CloudError::settings)?;
@@ -259,6 +293,82 @@ async fn sign_in(
         .unwrap_or(3600);
     clouds.keep_token(cache_key, &token, expires_in);
     Ok(token)
+}
+
+/// Sends one authenticated Google Cloud API request using the `cloud-platform` scope, retrying
+/// transient `429`/`5xx` answers.
+#[allow(clippy::too_many_arguments)]
+pub async fn request_json(
+    clouds: &Clouds,
+    settings: &ConnectionSettings,
+    method: Method,
+    url: &str,
+    body: Option<&Value>,
+    step: &str,
+    provider_title: &str,
+) -> Result<Value, CloudError> {
+    let key = read_key(settings)?;
+    let token = sign_in_with_scope(clouds, settings, &key, CLOUD_PLATFORM_SCOPE).await?;
+    let payload = body.map(Value::to_string);
+    let secrets: [&str; 2] = [&key.private_key, &token];
+    let safe_to_repeat = method == Method::GET;
+    let mut attempt = 0u32;
+    loop {
+        attempt += 1;
+        let mut req = clouds
+            .http
+            .request(method.clone(), url)
+            .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(reqwest::header::ACCEPT, "application/json");
+        if let Some(payload) = &payload {
+            req = req
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .body(payload.clone());
+        }
+        let sent = req.send().await;
+        let response = match sent {
+            Ok(response) => response,
+            Err(error) => {
+                if safe_to_repeat && attempt < clouds.attempts {
+                    clouds.pause(attempt).await;
+                    continue;
+                }
+                return Err(CloudError::unreachable(provider_title, step, &error));
+            }
+        };
+        let status = response.status().as_u16();
+        let text = response.text().await.unwrap_or_default();
+        if (200..300).contains(&status) {
+            let parsed = if text.trim().is_empty() {
+                json!({})
+            } else {
+                serde_json::from_str::<Value>(&text).unwrap_or_else(|_| json!({}))
+            };
+            return Ok(parsed);
+        }
+        if (status == 429 || matches!(status, 500 | 502 | 503 | 504)) && attempt < clouds.attempts {
+            clouds.pause(attempt).await;
+            continue;
+        }
+        let detail = serde_json::from_str::<Value>(&text)
+            .ok()
+            .and_then(|v| {
+                v.get("error")
+                    .and_then(|e| e.get("message"))
+                    .and_then(Value::as_str)
+                    .map(|m| m.trim().to_string())
+            })
+            .filter(|m| !m.is_empty())
+            .unwrap_or_else(|| text.chars().take(500).collect());
+        return Err(CloudError::from_status(
+            scrub(
+                &format!("{provider_title} {step} failed with HTTP {status}: {detail}"),
+                &secrets,
+            ),
+            status,
+            scrub(&text, &secrets),
+        ));
+    }
 }
 
 /// The resource a change is made to, in a project the connection reads, and a token of
@@ -349,8 +459,216 @@ fn google_error_of(error: &CloudError) -> (String, String) {
 }
 
 /// What Google said of a failure, in its own words.
-fn google_message(error: &CloudError) -> String {
+pub fn google_message(error: &CloudError) -> String {
     google_error_of(error).0
+}
+
+/// Classifies a GCP 403 error that says the API is disabled as `FailureKind::Settings` with the
+/// `gcloud services enable` command hint (`GcpInventoryClient.classify`).
+pub fn classify_gcp_error(mut error: CloudError, api: &str) -> CloudError {
+    let body = error.body.to_lowercase();
+    if error.status == Some(403)
+        && (body.contains("has not been used") || body.contains("is disabled"))
+    {
+        if !api.is_empty() {
+            error.message = format!(
+                "{} Turn it on for the project: gcloud services enable {api}",
+                error.message
+            );
+        }
+        error.kind = FailureKind::Settings;
+    } else if error.status == Some(403) {
+        error.kind = FailureKind::Permission;
+    }
+    error
+}
+
+/// Sends an authenticated HTTP request to a Google Cloud API endpoint, streaming up to
+/// `max_body_bytes` bytes when specified.
+#[allow(clippy::too_many_arguments)]
+pub async fn send_gcp_http(
+    clouds: &Clouds,
+    token: &str,
+    method: Method,
+    url: &str,
+    extra_headers: &[(&str, &str)],
+    body: Option<&[u8]>,
+    step: &str,
+    api: &str,
+    max_body_bytes: Option<usize>,
+    safe_to_repeat: bool,
+) -> Result<Vec<u8>, CloudError> {
+    let mut attempt = 0u32;
+    'retry: loop {
+        attempt += 1;
+        let mut builder = clouds.http.request(method.clone(), url).bearer_auth(token);
+        for (name, value) in extra_headers {
+            builder = builder.header(*name, *value);
+        }
+        if let Some(payload) = body {
+            builder = builder.body(payload.to_vec());
+        } else if method == Method::POST {
+            builder = builder.body(Vec::<u8>::new());
+        }
+        let mut response = match builder.send().await {
+            Ok(response) => response,
+            Err(error) => {
+                if safe_to_repeat && attempt < clouds.attempts {
+                    clouds.pause(attempt).await;
+                    continue 'retry;
+                }
+                return Err(CloudError::unreachable(PROVIDER_TITLE, step, &error));
+            }
+        };
+        let status = response.status().as_u16();
+        let retry_after = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map(std::time::Duration::from_secs);
+        if (200..300).contains(&status) {
+            return match max_body_bytes {
+                Some(limit) => {
+                    let mut out: Vec<u8> = Vec::new();
+                    while out.len() < limit {
+                        match response.chunk().await {
+                            Ok(Some(chunk)) => {
+                                let remaining = limit.saturating_sub(out.len());
+                                let take = chunk.len().min(remaining);
+                                out.extend_from_slice(&chunk[..take]);
+                                if take < chunk.len() {
+                                    break;
+                                }
+                            }
+                            Ok(None) => break,
+                            Err(error) => {
+                                if safe_to_repeat && attempt < clouds.attempts {
+                                    clouds.pause(attempt).await;
+                                    continue 'retry;
+                                }
+                                return Err(CloudError::unreachable(PROVIDER_TITLE, step, &error));
+                            }
+                        }
+                    }
+                    Ok(out)
+                }
+                None => Ok(response
+                    .bytes()
+                    .await
+                    .map(|b| b.to_vec())
+                    .unwrap_or_default()),
+            };
+        }
+        let text = response.text().await.unwrap_or_default();
+        let throttled = status == 429;
+        let transient = matches!(status, 500 | 502 | 503 | 504 | 529);
+        if (throttled || (transient && safe_to_repeat)) && attempt < clouds.attempts {
+            clouds.pause_as_asked(attempt, retry_after).await;
+            continue 'retry;
+        }
+        let error = CloudError::from_status(String::new(), status, scrub(&text, &[token]));
+        let message = google_message(&error);
+        let detail = if message.is_empty() {
+            text.chars().take(500).collect()
+        } else {
+            message
+        };
+        let failed = CloudError {
+            message: scrub(
+                &format!("{PROVIDER_TITLE} {step} failed with HTTP {status}: {detail}"),
+                &[token],
+            ),
+            ..error
+        };
+        return Err(classify_gcp_error(failed, api));
+    }
+}
+
+/// Sends an authenticated JSON request to a Google Cloud API endpoint.
+#[allow(clippy::too_many_arguments)]
+pub async fn send_gcp_json(
+    clouds: &Clouds,
+    token: &str,
+    method: Method,
+    url: &str,
+    body: Option<&Value>,
+    step: &str,
+    api: &str,
+    safe_to_repeat: bool,
+) -> Result<Value, CloudError> {
+    let payload = body.map(Value::to_string);
+    let headers: Vec<(&str, &str)> = if payload.is_some() {
+        vec![
+            ("accept", "application/json"),
+            ("content-type", "application/json"),
+        ]
+    } else {
+        vec![("accept", "application/json")]
+    };
+    let bytes = send_gcp_http(
+        clouds,
+        token,
+        method,
+        url,
+        &headers,
+        payload.as_deref().map(str::as_bytes),
+        step,
+        api,
+        None,
+        safe_to_repeat,
+    )
+    .await?;
+    Ok(serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+}
+
+/// Searches all active GCP projects visible to the service account via Resource Manager v3.
+pub async fn search_gcp_projects(
+    clouds: &Clouds,
+    token: &str,
+) -> Result<Vec<(String, String)>, CloudError> {
+    let mut projects = Vec::new();
+    let mut page_token = String::new();
+    for _ in 0..20 {
+        let mut url = format!(
+            "{}/projects:search?query={}&pageSize=500",
+            clouds.endpoints.gcp_resource_manager(),
+            utf8_percent_encode("state:ACTIVE", COMPONENT)
+        );
+        if !page_token.is_empty() {
+            url.push_str(&format!(
+                "&pageToken={}",
+                utf8_percent_encode(&page_token, COMPONENT)
+            ));
+        }
+        let answer = send_gcp_json(
+            clouds,
+            token,
+            Method::GET,
+            &url,
+            None,
+            "projects request",
+            "cloudresourcemanager.googleapis.com",
+            true,
+        )
+        .await?;
+        for project in answer
+            .get("projects")
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice)
+        {
+            let id = text_at(project.get("projectId"));
+            if !id.is_empty() {
+                projects.push((id, text_at(project.get("displayName"))));
+            }
+        }
+        let next = text_at(answer.get("nextPageToken"));
+        if next.is_empty() || next == page_token {
+            break;
+        }
+        page_token = next;
+    }
+    Ok(projects)
 }
 
 /// Whether Google answered that what was asked for is there already (409 alreadyExists).

@@ -8,7 +8,7 @@
 //! - **Service Health.** The incidents Google published that affect the project. A project
 //!   without the Service Health API is asked again a day later.
 
-use super::aws_changes::ChangesResult;
+use super::aws_changes::{ChangesResult, CloudAuditRecord};
 use super::change_window::{
     change_place, health_window_start, is_health_paused, is_older_than, keep_new_changes,
     mark_health_read, pause_health, window_start, LogOrder,
@@ -300,6 +300,7 @@ pub async fn read_changes(
     state: &mut Map<String, Value>,
     now: DateTime<Utc>,
     budget: &ReadBudget,
+    keep_audit_records: bool,
 ) -> Result<ChangesResult, CloudError> {
     let mut result = ChangesResult {
         complete: true,
@@ -344,6 +345,14 @@ pub async fn read_changes(
     for (project_id, outcome) in projects.iter().zip(outcomes) {
         match outcome {
             Ok((entries, complete)) => {
+                if keep_audit_records {
+                    result
+                        .audit_records
+                        .extend(entries.iter().map(|entry| CloudAuditRecord {
+                            account_id: project_id.clone(),
+                            record: entry.clone(),
+                        }));
+                }
                 let changes: Vec<CloudChange> = entries
                     .iter()
                     .filter_map(|entry| read_gcp_audit_entry(entry, project_id))

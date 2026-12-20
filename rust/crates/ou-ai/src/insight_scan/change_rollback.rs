@@ -931,7 +931,7 @@ async fn resolve_kubernetes_target_detailed(
     Ok(DetailedTarget::Target(target))
 }
 
-fn parse_change_row(row: &Value) -> Option<RecordedChange> {
+pub(crate) fn parse_change_row(row: &Value) -> Option<RecordedChange> {
     let time = ou_db_ch::parse_datetime_value(row.get("time")?).ok()?;
     let attributes = row
         .get("attributes")

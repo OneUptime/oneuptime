@@ -30,7 +30,12 @@ use crate::network_parity::{
     validate_appliance_serial, TrafficUsageApplianceRow, DELETE_EMPTY_SITES_REFUSED_MESSAGE,
     NETWORK_SITE_DELETE_PERMISSIONS,
 };
-use crate::openstack_notices::{is_notice_armed, NoticeAddress, NoticeChannel};
+use crate::openstack_notice_writer::decide as decide_openstack_notices;
+use crate::openstack_notices::{NoticeAddress, NoticeChannel};
+use crate::openstack_reach::{
+    blast_radius as openstack_blast_radius, maintenance_reach as openstack_maintenance_reach,
+    ReachPart,
+};
 use crate::shown_image_access::{build_pg_service, enrich_props_for_project};
 use crate::state::{CoreDomainState, NetworkDiscoveryImportRecord, ResourceAiAgentRecord};
 use crate::{
@@ -54,8 +59,15 @@ use ou_db_pg::table_permission::{
     NETWORK_DEVICE_DISCOVERY_SCAN, NETWORK_DEVICE_NAMING_RULE, NETWORK_ENDPOINT,
 };
 use ou_db_pg::{DatabaseRequestType, InteractionProps};
+use ou_kubernetes::js_builtins::serialize_number;
 use ou_model_hooks::resource_rules::apply_rules_to_discovered_resource;
+use ou_openstack::blast_radius::{describe_blast_radius, SomeHoldings};
+use ou_openstack::maintenance_part::read_maintenance_parts;
+use ou_openstack::project_notice::{
+    count_not_told, notice_channel, NotToldReason, NoticeChannel as OpenStackNoticeChannel,
+};
 use rand::RngCore;
+use serde::Serialize;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use sqlx::postgres::PgRow;
@@ -6694,6 +6706,44 @@ async fn build_openstack_status_page_plan(
     Ok((plan, plan_key))
 }
 
+/// One told project entry in `POST /openstack-project-notice/who-would-be-told/:cloudId`
+/// (`OpenStackProjectNoticeAPI.whoWouldBeTold`).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WhoWouldBeToldRow {
+    project_id: String,
+    name: Option<String>,
+    channel: Option<OpenStackNoticeChannel>,
+    address: String,
+    #[serde(serialize_with = "serialize_number")]
+    instance_count: f64,
+    #[serde(serialize_with = "serialize_number")]
+    volume_count: f64,
+    #[serde(serialize_with = "serialize_number")]
+    router_count: f64,
+    #[serde(serialize_with = "serialize_number")]
+    floating_ip_count: f64,
+}
+
+/// One reason-count entry in `notTold` (`countOpenStackProjectsNotTold`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WhoWouldBeToldNotTold {
+    reason: NotToldReason,
+    count: usize,
+}
+
+/// Exact Node response shape for `POST /openstack-project-notice/who-would-be-told/:cloudId`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WhoWouldBeToldAnswer {
+    summary: String,
+    is_reach_known: bool,
+    of_no_project: SomeHoldings,
+    told: Vec<WhoWouldBeToldRow>,
+    not_told: Vec<WhoWouldBeToldNotTold>,
+}
+
 async fn handle_openstack_notice_cloud_action(
     state: Arc<CoreDomainState>,
     action: &'static str,
@@ -6926,75 +6976,160 @@ async fn handle_openstack_notice_cloud_action(
             })))
         }
         "who-would-be-told" => {
-            let kind = body_opt_str(&payload, "kind")
-                .ok_or_else(|| DomainError::BadData("kind is required.".to_string()))?;
-            let ext_id = body_opt_str(&payload, "externalId")
-                .ok_or_else(|| DomainError::BadData("externalId is required.".to_string()))?;
-            let blast = compute_openstack_blast_radius(pool, cid, kind, ext_id).await?;
-            let affected_projects: Vec<String> = blast
-                .get("projects")
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|p| {
-                            p.get("projectId")
-                                .and_then(Value::as_str)
-                                .map(str::to_string)
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-
-            let notices = if affected_projects.is_empty() {
-                Vec::new()
+            if !caller_sees(&state, "OpenStackCloud", &cid_str, &project_id, &props).await? {
+                return Err(DomainError::NotFound(
+                    "OpenStack Cloud not found".to_string(),
+                ));
+            }
+            let (radius, owner_project_id) = if payload.contains_key("parts") {
+                let parts: Vec<_> = read_maintenance_parts(payload.get("parts"))
+                    .into_iter()
+                    .filter(|part| part.open_stack_cloud_id == cid_str)
+                    .collect();
+                if parts.is_empty() {
+                    return Err(DomainError::BadData(
+                        "Name a host or a zone of this cloud.".to_string(),
+                    ));
+                }
+                let radius = openstack_maintenance_reach(pool, pid, cid, &parts)
+                    .await
+                    .map_err(|e| {
+                        DomainError::Internal(format!(
+                            "Could not read OpenStack maintenance reach: {e}"
+                        ))
+                    })?;
+                (radius, None)
             } else {
-                sqlx::query(
-                    r#"SELECT "_id", "openStackProjectId", "email", "webhookUrl", "statusPageId",
-                              "isEnabled", "previewSeenAt", "previewedRecipient"
-                       FROM "OpenStackProjectNotice"
-                       WHERE "openStackCloudId" = $1
-                         AND "projectId" = $2
-                         AND "openStackProjectId" = ANY($3)
-                         AND "deletedAt" IS NULL"#,
+                let kind = payload.get("kind").and_then(Value::as_str);
+                let ext_id = payload.get("externalId").and_then(Value::as_str);
+                let (Some(kind), Some(ext_id)) = (kind, ext_id) else {
+                    return Err(DomainError::BadData(
+                        "kind and externalId are required".to_string(),
+                    ));
+                };
+                let row = sqlx::query(
+                    r#"SELECT "kind", "name", "regionName", "hypervisorName", "externalId",
+                              "openStackProjectId", "facts"
+                       FROM "OpenStackResource"
+                       WHERE "projectId" = $1
+                         AND "openStackCloudId" = $2
+                         AND "kind" = $3
+                         AND "externalId" = $4
+                         AND "deletedAt" IS NULL
+                       LIMIT 1"#,
                 )
-                .bind(cid)
                 .bind(pid)
-                .bind(&affected_projects)
-                .fetch_all(pool)
+                .bind(cid)
+                .bind(kind)
+                .bind(ext_id)
+                .fetch_optional(pool)
                 .await
-                .unwrap_or_default()
+                .map_err(|e| {
+                    DomainError::Internal(format!("Could not read OpenStack part: {e}"))
+                })?;
+                let Some(row) = row else {
+                    return Err(DomainError::NotFound(
+                        "That part is not in this cloud's inventory".to_string(),
+                    ));
+                };
+                let part = ReachPart {
+                    kind: row.try_get::<String, _>("kind").map_err(|e| {
+                        DomainError::Internal(format!("Could not read OpenStack part kind: {e}"))
+                    })?,
+                    name: row.try_get("name").map_err(|e| {
+                        DomainError::Internal(format!("Could not read OpenStack part name: {e}"))
+                    })?,
+                    region_name: row.try_get("regionName").map_err(|e| {
+                        DomainError::Internal(format!("Could not read OpenStack part region: {e}"))
+                    })?,
+                    hypervisor_name: row.try_get("hypervisorName").map_err(|e| {
+                        DomainError::Internal(format!(
+                            "Could not read OpenStack part hypervisor: {e}"
+                        ))
+                    })?,
+                    external_id: row.try_get("externalId").map_err(|e| {
+                        DomainError::Internal(format!(
+                            "Could not read OpenStack part externalId: {e}"
+                        ))
+                    })?,
+                    facts: row.try_get("facts").map_err(|e| {
+                        DomainError::Internal(format!("Could not read OpenStack part facts: {e}"))
+                    })?,
+                };
+                let owner_project_id: Option<String> = row
+                    .try_get::<Option<String>, _>("openStackProjectId")
+                    .map_err(|e| {
+                        DomainError::Internal(format!(
+                            "Could not read OpenStack part openStackProjectId: {e}"
+                        ))
+                    })?
+                    .filter(|s| !s.is_empty());
+                let radius = openstack_blast_radius(pool, pid, cid, &part, true)
+                    .await
+                    .map_err(|e| {
+                        DomainError::Internal(format!("Could not read OpenStack blast radius: {e}"))
+                    })?;
+                (radius, owner_project_id)
             };
 
-            let mut told: Vec<Value> = Vec::new();
-            let mut told_projects: HashSet<String> = HashSet::new();
-            for notice in &notices {
-                let read = |stored: &str| state.config.read_stored_value(stored);
-                if !is_notice_armed(notice, &read).unwrap_or(false) {
-                    continue;
-                }
-                let tells = notice_address_of(&state, notice)?;
-                let os_p: String = notice.try_get("openStackProjectId").unwrap_or_default();
-                told_projects.insert(os_p.clone());
-                told.push(json!({
-                    "noticeId": notice.try_get::<Uuid, _>("_id").map(|u| u.to_string()).unwrap_or_default(),
-                    "projectId": os_p,
-                    "channel": tells.channel().map(NoticeChannel::name),
-                    "address": tells.address(),
-                }));
-            }
-            let not_told: Vec<Value> = affected_projects
-                .iter()
-                .filter(|p| !told_projects.contains(*p))
-                .map(|p| json!({ "projectId": p }))
-                .collect();
+            let service = build_pg_service(
+                pool,
+                &state.config.encryption_secret,
+                state.config.previous_encryption_secret.as_deref(),
+                state.config.billing_enabled,
+            );
+            let decision = decide_openstack_notices(
+                &service,
+                pool,
+                pid,
+                cid,
+                Some(&radius),
+                owner_project_id.as_deref(),
+            )
+            .await
+            .map_err(|e| {
+                DomainError::Internal(format!("Could not decide OpenStack project notices: {e}"))
+            })?;
 
-            Ok(Json(json!({
-                "summary": format!("{} notice(s) would be sent across {} affected project(s).", told.len(), affected_projects.len()),
-                "isReachKnown": true,
-                "ofNoProject": affected_projects.is_empty(),
-                "told": told,
-                "notTold": not_told,
-            })))
+            let answer = WhoWouldBeToldAnswer {
+                summary: describe_blast_radius(&radius),
+                is_reach_known: decision.is_reach_known,
+                of_no_project: decision.of_no_project,
+                told: decision
+                    .told
+                    .iter()
+                    .map(|told| {
+                        let address = told
+                            .notice
+                            .email
+                            .as_deref()
+                            .filter(|s| !s.is_empty())
+                            .or_else(|| {
+                                told.notice.webhook_url.as_deref().filter(|s| !s.is_empty())
+                            })
+                            .unwrap_or("")
+                            .to_string();
+                        WhoWouldBeToldRow {
+                            project_id: told.project.project_id.clone(),
+                            name: told.project.name.clone(),
+                            channel: notice_channel(&told.notice),
+                            address,
+                            instance_count: told.project.holdings.instance_count,
+                            volume_count: told.project.holdings.volume_count,
+                            router_count: told.project.holdings.router_count,
+                            floating_ip_count: told.project.holdings.floating_ip_count,
+                        }
+                    })
+                    .collect(),
+                not_told: count_not_told(&decision.not_told)
+                    .into_iter()
+                    .map(|(reason, count)| WhoWouldBeToldNotTold { reason, count })
+                    .collect(),
+            };
+            let value = serde_json::to_value(answer).map_err(|e| {
+                DomainError::Internal(format!("Could not serialize who-would-be-told answer: {e}"))
+            })?;
+            Ok(Json(value))
         }
         "maintenance-covering" => {
             let host_name = body_opt_str(&payload, "hostName")

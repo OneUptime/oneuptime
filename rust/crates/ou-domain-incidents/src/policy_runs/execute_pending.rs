@@ -29,12 +29,14 @@ use crate::paging_feed::RunFeedNews;
 use crate::policy_runs::ai_holds::{classify_ended_ai_hold, AI_HOLD_HOLDING, AI_HOLD_TIME_RAN_OUT};
 use crate::policy_runs::in_flight::{
     forget_level_in_flight, forget_started_feed, keep_level_in_flight, level_in_flight,
-    read_started_feeds_pending, LevelInFlight, StartedFeedPending,
+    read_started_feeds_pending, LevelInFlight, PageStart, ScheduledSend, StartedFeedPending,
 };
 use crate::policy_runs::run_message::{refresh_on_call_policy_run_message_now, RunMessageConfig};
 use crate::state::{DomainError, ManualClock, NotificationDispatcher, OnCallStore};
 use chrono::{DateTime, Duration, Utc};
 use ou_cache::CacheBackend;
+use ou_delivery_ledger::timing::{self, PageStartMoment, ScheduledSendMoment};
+use ou_runtime::app_metrics::notification::{PageStartKind, SendSchedule};
 use serde::{Deserialize, Serialize};
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
@@ -149,6 +151,7 @@ pub(crate) struct PendingRunRow {
     pub(crate) status_message: String,
     pub(crate) created_at: DateTime<Utc>,
     pub(crate) paging_starts_at: Option<DateTime<Utc>>,
+    pub(crate) paging_started_early_reason: Option<String>,
     pub(crate) on_call_duty_policy_id: Option<Uuid>,
     pub(crate) policy_is_archived: bool,
     pub(crate) policy_is_deleted: bool,
@@ -319,7 +322,7 @@ pub async fn execute_pending_runs(
 
 /// The columns of a [`PendingRunRow`], of the run `e` and its policy `p`.
 const RUN_COLUMNS: &str = r#"SELECT e."_id", e."projectId", e."status", e."statusMessage", e."createdAt",
-       e."pagingStartsAt", e."onCallDutyPolicyId",
+       e."pagingStartsAt", e."pagingStartedEarlyReason", e."onCallDutyPolicyId",
        COALESCE(p."isArchived", false) AS policy_is_archived,
        (e."onCallDutyPolicyId" IS NOT NULL AND p."_id" IS NULL) AS policy_is_deleted,
        e."lastExecutedEscalationRuleId",
@@ -406,6 +409,7 @@ fn run_of(row: &PgRow) -> Result<PendingRunRow, sqlx::Error> {
             .unwrap_or_default(),
         created_at: row.try_get("createdAt")?,
         paging_starts_at: row.try_get("pagingStartsAt")?,
+        paging_started_early_reason: row.try_get("pagingStartedEarlyReason")?,
         on_call_duty_policy_id: row.try_get("onCallDutyPolicyId")?,
         policy_is_archived: row.try_get("policy_is_archived")?,
         policy_is_deleted: row.try_get("policy_is_deleted")?,
@@ -642,6 +646,41 @@ async fn process_pending_run(
             summary.skipped += 1;
             return;
         }
+        let existing_in_flight = level_in_flight(deps.cache, &run_id_str).await;
+        let existing_page_start = existing_in_flight
+            .as_ref()
+            .and_then(|level| level.page_start.as_ref())
+            .and_then(|start| {
+                Some(PageStartMoment {
+                    started_at: start.started_at,
+                    start: PageStartKind::parse(&start.start)?,
+                })
+            });
+        let page_start = if let Some(ps) = existing_page_start {
+            ps
+        } else if run.status == "Waiting" {
+            PageStartMoment {
+                started_at: timing::get_due_moment(run.paging_starts_at, now),
+                start: PageStartKind::PageStarted,
+            }
+        } else if let Some(kept) = timing::take_run_page_start(deps.cache, &run_id_str).await {
+            kept
+        } else if run.paging_started_early_reason.is_none()
+            && run.page_again_number <= 0
+            && run.triggered_by_user_id.is_none()
+            && !run.is_test_page
+            && run.record.is_some()
+        {
+            PageStartMoment {
+                started_at: timing::get_due_moment(Some(run.created_at), now),
+                start: PageStartKind::RecordCreated,
+            }
+        } else {
+            PageStartMoment {
+                started_at: timing::get_due_moment(run.paging_starts_at, now),
+                start: PageStartKind::PageStarted,
+            }
+        };
         let clock = Arc::new(ManualClock::new(now));
         let engine = EscalationEngine::new(
             Arc::clone(&deps.oncall_store),
@@ -656,15 +695,23 @@ async fn process_pending_run(
             started_at: now,
             heartbeat_at: now,
             stopped: false,
-            first_user_ids: Vec::new(),
+            first_user_ids: existing_in_flight
+                .as_ref()
+                .map(|l| l.first_user_ids.clone())
+                .unwrap_or_default(),
             scheduled_send: None,
-            page_start: None,
-            page_again: None,
+            page_start: Some(PageStart {
+                started_at: page_start.started_at,
+                start: page_start.start.as_str().to_string(),
+            }),
+            page_again: existing_in_flight.and_then(|l| l.page_again),
         };
         keep_level_in_flight(deps.cache, &run_id_str, &in_flight).await;
 
         let outcome_res = if run.status == "Waiting" {
-            let res = engine.wake_waiting_execution(&run_id_str).await;
+            let res =
+                timing::run_in_page_start(page_start, engine.wake_waiting_execution(&run_id_str))
+                    .await;
             if is_ai_held && matches!(&res, Ok(outcome) if outcome.claimed) {
                 if let Err(err) = sqlx::query(
                     r#"UPDATE "OnCallDutyPolicyExecutionLog"
@@ -704,7 +751,11 @@ async fn process_pending_run(
                             .recover_started_feed_entry_for_escalation(&run_id_str)
                             .await;
                     }
-                    engine.advance_execution(&run_id_str, None, true).await
+                    timing::run_in_page_start(
+                        page_start,
+                        engine.advance_execution(&run_id_str, None, true),
+                    )
+                    .await
                 }
                 Ok(false) => {
                     forget_level_in_flight(deps.cache, &run_id_str).await;
@@ -720,7 +771,8 @@ async fn process_pending_run(
     }
 
     // 4. Handle `Executing` runs.
-    if let Some(existing) = level_in_flight(deps.cache, &run_id_str).await {
+    let existing_in_flight = level_in_flight(deps.cache, &run_id_str).await;
+    if let Some(existing) = &existing_in_flight {
         if !existing.stopped
             && (now - existing.heartbeat_at) < Duration::minutes(IN_FLIGHT_HEARTBEAT_WINDOW_MINUTES)
         {
@@ -738,6 +790,44 @@ async fn process_pending_run(
         }
     }
 
+    let same_level_in_flight = existing_in_flight.as_ref().filter(|existing| {
+        existing.rule_id.is_empty()
+            || run
+                .last_executed_rule_id
+                .is_some_and(|r| r.to_string().eq_ignore_ascii_case(&existing.rule_id))
+    });
+    let preserved_page_start = same_level_in_flight
+        .and_then(|level| level.page_start.as_ref())
+        .and_then(|start| {
+            Some(PageStartMoment {
+                started_at: start.started_at,
+                start: PageStartKind::parse(&start.start)?,
+            })
+        });
+    let scheduled_send = if preserved_page_start.is_some() {
+        None
+    } else {
+        let preserved_send = same_level_in_flight
+            .and_then(|level| level.scheduled_send.as_ref())
+            .and_then(|send| {
+                Some(ScheduledSendMoment {
+                    due_at: send.due_at,
+                    schedule: SendSchedule::parse(&send.schedule)?,
+                })
+            });
+        Some(preserved_send.unwrap_or_else(|| {
+            let wait = Duration::minutes(run.execute_next_in_minutes.max(0));
+            let due_at = timing::get_due_moment(
+                Some(run.last_rule_executed_at.unwrap_or(run.created_at) + wait),
+                now,
+            );
+            ScheduledSendMoment {
+                due_at,
+                schedule: SendSchedule::Escalation,
+            }
+        }))
+    };
+
     let in_flight = LevelInFlight {
         rule_id: run
             .last_executed_rule_id
@@ -747,8 +837,14 @@ async fn process_pending_run(
         heartbeat_at: now,
         stopped: false,
         first_user_ids: Vec::new(),
-        scheduled_send: None,
-        page_start: None,
+        scheduled_send: scheduled_send.map(|send| ScheduledSend {
+            due_at: send.due_at,
+            schedule: send.schedule.as_str().to_string(),
+        }),
+        page_start: preserved_page_start.map(|start| PageStart {
+            started_at: start.started_at,
+            start: start.start.as_str().to_string(),
+        }),
         page_again: None,
     };
     keep_level_in_flight(deps.cache, &run_id_str, &in_flight).await;
@@ -772,7 +868,13 @@ async fn process_pending_run(
         Arc::clone(&deps.dispatcher),
         clock,
     );
-    let outcome_res = engine.advance_execution(&run_id_str, None, false).await;
+    let outcome_res = if let Some(ps) = preserved_page_start {
+        timing::run_in_page_start(ps, engine.advance_execution(&run_id_str, None, false)).await
+    } else if let Some(ss) = scheduled_send {
+        timing::run_as_scheduled_send(ss, engine.advance_execution(&run_id_str, None, false)).await
+    } else {
+        engine.advance_execution(&run_id_str, None, false).await
+    };
     record_advance_outcome(deps, run.id, &in_flight, now, outcome_res, summary).await;
 }
 

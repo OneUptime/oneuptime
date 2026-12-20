@@ -74,6 +74,8 @@ pub struct DevicePollCapacity {
     /// It polls its devices faster than they ask: it is catching up
     /// (`CatchingUp`); else slower (`NeedsMore`).
     pub is_catching_up: bool,
+    /// The devices the probe polls (`deviceCount`).
+    pub device_count: u64,
     /// The devices it polled a minute while behind.
     pub polls_per_minute: f64,
     /// The polls its devices ask for a minute, each polled on time.
@@ -98,6 +100,7 @@ impl DevicePollCapacity {
         let whole = |key: &str| answer.get(key).and_then(Value::as_u64);
         Some(Self {
             is_catching_up,
+            device_count: whole("deviceCount").unwrap_or(0),
             polls_per_minute: number("pollsPerMinute"),
             polls_due_per_minute: number("pollsDuePerMinute"),
             suggested_copies: whole("suggestedCopies"),
@@ -744,6 +747,7 @@ mod tests {
     fn needs(copies: u64, each: u64) -> DevicePollCapacity {
         DevicePollCapacity {
             is_catching_up: false,
+            device_count: 0,
             polls_per_minute: 190.4,
             polls_due_per_minute: 1234.0,
             suggested_copies: Some(copies),

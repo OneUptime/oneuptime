@@ -12,16 +12,17 @@
 use crate::monitor_keys::PauseReason;
 use chrono::{DateTime, Utc};
 use ou_cache::CacheBackend;
+use ou_delivery_ledger::timing::{self as ledger_timing, PageStartMoment};
+use ou_runtime::app_metrics::notification::PageStartKind;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::future::Future;
-use std::time::Duration;
 
 /// Cache namespace matching Node's `OnCallPageTiming.CACHE_NAMESPACE`.
-pub const PAGE_TIMING_CACHE_NAMESPACE: &str = "on-call-page-start";
-/// Cache TTL in seconds matching Node's `OnCallPageTiming.CACHE_EXPIRES_IN_SECONDS` (1 hour).
-pub const PAGE_TIMING_CACHE_TTL_SECONDS: u64 = 60 * 60;
+pub const PAGE_TIMING_CACHE_NAMESPACE: &str = ledger_timing::PAGE_START_CACHE_NAMESPACE;
+/// Cache TTL in seconds matching Node's `OnCallPageTiming.CACHE_EXPIRES_IN_SECONDS` (6 hours).
+pub const PAGE_TIMING_CACHE_TTL_SECONDS: u64 = ledger_timing::TIMING_CACHE_TTL.as_secs();
 
 /// Single filter evaluation outcome in [`MonitorEvaluationCriteriaResult`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -218,12 +219,32 @@ impl MonitorEvaluationSummary {
 /// Where an on-call page's latency clock started (`OnCallPageStart`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum OnCallPageStart {
-    #[serde(rename = "check-received")]
+    #[serde(rename = "monitor_data_received")]
     CheckReceived,
-    #[serde(rename = "record-created")]
+    #[serde(rename = "record_created")]
     RecordCreated,
-    #[serde(rename = "page-started")]
+    #[serde(rename = "page_started")]
     PageStarted,
+}
+
+impl From<OnCallPageStart> for PageStartKind {
+    fn from(value: OnCallPageStart) -> Self {
+        match value {
+            OnCallPageStart::CheckReceived => Self::MonitorDataReceived,
+            OnCallPageStart::RecordCreated => Self::RecordCreated,
+            OnCallPageStart::PageStarted => Self::PageStarted,
+        }
+    }
+}
+
+impl From<PageStartKind> for OnCallPageStart {
+    fn from(value: PageStartKind) -> Self {
+        match value {
+            PageStartKind::MonitorDataReceived => Self::CheckReceived,
+            PageStartKind::RecordCreated => Self::RecordCreated,
+            PageStartKind::PageStarted => Self::PageStarted,
+        }
+    }
 }
 
 /// Start moment carried across evaluation & paging (`OnCallPageStartMoment`).
@@ -233,32 +254,39 @@ pub struct OnCallPageStartMoment {
     pub start: OnCallPageStart,
 }
 
+impl From<OnCallPageStartMoment> for PageStartMoment {
+    fn from(value: OnCallPageStartMoment) -> Self {
+        Self {
+            started_at: value.started_at,
+            start: value.start.into(),
+        }
+    }
+}
+
+impl From<PageStartMoment> for OnCallPageStartMoment {
+    fn from(value: PageStartMoment) -> Self {
+        Self {
+            started_at: value.started_at,
+            start: value.start.into(),
+        }
+    }
+}
+
 impl OnCallPageStartMoment {
     /// Serializes to the JSON cache representation Node uses (`OnCallPageTiming.toCacheValue`).
     pub fn to_cache_value(&self) -> String {
-        json!({
-            "startedAt": self.started_at.timestamp_millis(),
-            "start": self.start,
-        })
-        .to_string()
+        PageStartMoment::from(*self).to_cache_value()
     }
 
     /// Parses a cached page start (`OnCallPageTiming.fromCacheValue`).
     pub fn from_cache_value(raw: &str) -> Option<Self> {
-        let parsed: Value = serde_json::from_str(raw).ok()?;
-        let started_at_ms = parsed.get("startedAt")?.as_i64()?;
-        let start: OnCallPageStart = serde_json::from_value(parsed.get("start")?.clone()).ok()?;
-        let started_at = DateTime::from_timestamp_millis(started_at_ms)?;
-        Some(Self { started_at, start })
+        PageStartMoment::from_cache_value(raw).map(Self::from)
     }
 }
 
-tokio::task_local! {
-    static RECORD_CREATION_START: OnCallPageStartMoment;
-    static PAGE_START: OnCallPageStartMoment;
-}
-
-/// Task-local + cache-backed page timing matching Node's `OnCallPageTiming`.
+/// Task-local + cache-backed page timing matching Node's `OnCallPageTiming`, delegating to
+/// [`ou_delivery_ledger::timing`] so monitor ingestion and on-call paging share the exact same
+/// task-local context and Valkey keys.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct OnCallPageTiming;
 
@@ -266,24 +294,19 @@ impl OnCallPageTiming {
     /// Clamps `due_at` so a clock-skewed future timestamp never exceeds `now`
     /// (`OnCallPageTiming.getDueMoment`).
     pub fn get_due_moment(due_at: Option<DateTime<Utc>>, now: DateTime<Utc>) -> DateTime<Utc> {
-        match due_at {
-            Some(dt) if dt <= now => dt,
-            _ => now,
-        }
+        ledger_timing::get_due_moment(due_at, now)
     }
 
-    /// Runs `fut` with the check/record arrival moment bound in task-local storage
-    /// (`OnCallPageTiming.runWithCheckReceivedAt`).
+    /// Runs `fut` with the monitor data arrival moment bound in the shared task-local storage
+    /// (`OnCallPageTiming.runAsMonitorTriggered`). When `received_at` is `None`, clears any outer
+    /// monitor trigger so the record's creation time is used instead.
     pub async fn run_with_check_received_at<T, F: Future<Output = T>>(
         received_at: Option<DateTime<Utc>>,
         now: DateTime<Utc>,
         fut: F,
     ) -> T {
-        let moment = OnCallPageStartMoment {
-            started_at: Self::get_due_moment(received_at, now),
-            start: OnCallPageStart::CheckReceived,
-        };
-        RECORD_CREATION_START.scope(moment, fut).await
+        let clamped = received_at.map(|dt| Self::get_due_moment(Some(dt), now));
+        ledger_timing::run_as_monitor_triggered(clamped, fut).await
     }
 
     /// Runs `fut` inside an active page start scope (`OnCallPageTiming.runInPageStart`).
@@ -291,47 +314,37 @@ impl OnCallPageTiming {
         moment: OnCallPageStartMoment,
         fut: F,
     ) -> T {
-        PAGE_START.scope(moment, fut).await
+        ledger_timing::run_in_page_start(moment.into(), fut).await
     }
 
     /// Returns the active check/record start moment if inside one, otherwise a fresh
     /// `PageStarted` moment clamped to `now` (`OnCallPageTiming.startPage`).
     pub fn start_page(due_at: Option<DateTime<Utc>>, now: DateTime<Utc>) -> OnCallPageStartMoment {
-        if let Ok(moment) = RECORD_CREATION_START.try_with(|m| *m) {
-            return moment;
+        if let Some(received_at) = ledger_timing::current_monitor_data_received_at() {
+            return OnCallPageStartMoment {
+                started_at: received_at,
+                start: OnCallPageStart::CheckReceived,
+            };
         }
-        OnCallPageStartMoment {
-            started_at: Self::get_due_moment(due_at, now),
-            start: OnCallPageStart::PageStarted,
-        }
+        ledger_timing::start_page(due_at, now).into()
     }
 
     /// Returns the current task's active `PageStart` moment, if any.
     pub fn current_page_start() -> Option<OnCallPageStartMoment> {
-        PAGE_START.try_with(|m| *m).ok()
+        ledger_timing::current_page_start().map(OnCallPageStartMoment::from)
     }
 
-    /// Returns the current task's active check-received moment, if any.
+    /// Returns the current task's active monitor check-received moment, if any.
     pub fn current_record_start() -> Option<OnCallPageStartMoment> {
-        RECORD_CREATION_START.try_with(|m| *m).ok()
+        ledger_timing::current_monitor_data_received_at().map(|started_at| OnCallPageStartMoment {
+            started_at,
+            start: OnCallPageStart::CheckReceived,
+        })
     }
 
     /// Stores the current page start for `notification_id` in `cache` (best-effort).
     pub async fn remember_page_start_of(cache: &dyn CacheBackend, notification_id: &str) {
-        let Some(moment) = Self::current_page_start().or_else(Self::current_record_start) else {
-            return;
-        };
-        if notification_id.trim().is_empty() {
-            return;
-        }
-        let key = format!("{PAGE_TIMING_CACHE_NAMESPACE}:{notification_id}");
-        let _ = cache
-            .set(
-                &key,
-                moment.to_cache_value(),
-                Duration::from_secs(PAGE_TIMING_CACHE_TTL_SECONDS),
-            )
-            .await;
+        ledger_timing::remember_page_start_of(cache, notification_id).await;
     }
 
     /// Reads and deletes the stored page start for `notification_id` (best-effort).
@@ -339,13 +352,69 @@ impl OnCallPageTiming {
         cache: &dyn CacheBackend,
         notification_id: &str,
     ) -> Option<OnCallPageStartMoment> {
-        if notification_id.trim().is_empty() {
+        ledger_timing::take_page_start_of(cache, notification_id)
+            .await
+            .map(OnCallPageStartMoment::from)
+    }
+
+    /// Extracts when OneUptime received the monitor data from a monitor check payload
+    /// (`OnCallPageTiming.getMonitorDataReceivedAt`): `None` for any check of absence
+    /// (`onlyCheckForIncomingRequestReceivedAt`, `onlyCheckRequestReceivedAt`,
+    /// `onlyCheckForIncomingEmailReceivedAt`); otherwise `incomingRequestReceivedAt` (when that
+    /// key is present) or `dataReceivedAt`.
+    pub fn monitor_data_received_at(check: &Value) -> Option<DateTime<Utc>> {
+        let obj = check.as_object()?;
+        if obj.get("onlyCheckForIncomingRequestReceivedAt") == Some(&Value::Bool(true))
+            || obj.get("onlyCheckRequestReceivedAt") == Some(&Value::Bool(true))
+            || obj.get("onlyCheckForIncomingEmailReceivedAt") == Some(&Value::Bool(true))
+        {
             return None;
         }
-        let key = format!("{PAGE_TIMING_CACHE_NAMESPACE}:{notification_id}");
-        let raw = cache.get(&key).await.ok()??;
-        let _ = cache.delete(&key).await;
-        OnCallPageStartMoment::from_cache_value(&raw)
+        let field = if obj.contains_key("incomingRequestReceivedAt") {
+            obj.get("incomingRequestReceivedAt")
+        } else {
+            obj.get("dataReceivedAt")
+        }?;
+        parse_iso_timestamp(field)
+    }
+
+    /// Stamps `dataReceivedAt` onto a monitor check payload from OneUptime's own ingestion
+    /// timestamp (clamped `<= now`) and strips any sender-supplied `dataReceivedAt`
+    /// (`OnCallPageTiming.stampMonitorDataReceivedAt`).
+    pub fn stamp_monitor_data_received_at(
+        check: &mut Value,
+        stamp: Option<&Value>,
+        now: DateTime<Utc>,
+    ) {
+        let Some(obj) = check.as_object_mut() else {
+            return;
+        };
+        if let Some(dt) = stamp.and_then(parse_iso_timestamp) {
+            let clamped = Self::get_due_moment(Some(dt), now);
+            obj.insert(
+                "dataReceivedAt".to_string(),
+                Value::String(clamped.to_rfc3339()),
+            );
+        } else {
+            obj.remove("dataReceivedAt");
+        }
+    }
+}
+
+fn parse_iso_timestamp(value: &Value) -> Option<DateTime<Utc>> {
+    match value {
+        Value::String(raw) => DateTime::parse_from_rfc3339(raw.trim())
+            .ok()
+            .map(|dt| dt.with_timezone(&Utc)),
+        Value::Object(map)
+            if matches!(
+                map.get("_type").and_then(Value::as_str),
+                Some("Date" | "DateTime")
+            ) =>
+        {
+            map.get("value").and_then(parse_iso_timestamp)
+        }
+        _ => None,
     }
 }
 
@@ -420,5 +489,50 @@ mod tests {
         assert!(OnCallPageTiming::take_page_start_of(&cache, "notif-1")
             .await
             .is_none());
+    }
+
+    #[test]
+    fn monitor_data_received_at_and_stamp_match_node_rules() {
+        let now = Utc::now();
+        let past = now - chrono::Duration::seconds(30);
+        let future = now + chrono::Duration::seconds(60);
+
+        // Absence checks return None even when timestamps are present.
+        for flag in [
+            "onlyCheckForIncomingRequestReceivedAt",
+            "onlyCheckRequestReceivedAt",
+            "onlyCheckForIncomingEmailReceivedAt",
+        ] {
+            let check = json!({
+                flag: true,
+                "incomingRequestReceivedAt": past.to_rfc3339(),
+                "dataReceivedAt": past.to_rfc3339(),
+            });
+            assert_eq!(OnCallPageTiming::monitor_data_received_at(&check), None);
+        }
+
+        // incomingRequestReceivedAt wins when key is present; dataReceivedAt used otherwise.
+        let req_check = json!({
+            "incomingRequestReceivedAt": past.to_rfc3339(),
+            "dataReceivedAt": now.to_rfc3339(),
+        });
+        assert_eq!(
+            OnCallPageTiming::monitor_data_received_at(&req_check).map(|t| t.timestamp_millis()),
+            Some(past.timestamp_millis())
+        );
+
+        // Stamping strips probe-supplied dataReceivedAt when ingestion stamp is missing,
+        // and clamps future timestamps to `now`.
+        let mut spoofed = json!({ "dataReceivedAt": past.to_rfc3339() });
+        OnCallPageTiming::stamp_monitor_data_received_at(&mut spoofed, None, now);
+        assert!(spoofed.get("dataReceivedAt").is_none());
+
+        let mut future_check = json!({ "dataReceivedAt": past.to_rfc3339() });
+        let future_val = json!(future.to_rfc3339());
+        OnCallPageTiming::stamp_monitor_data_received_at(&mut future_check, Some(&future_val), now);
+        assert_eq!(
+            OnCallPageTiming::monitor_data_received_at(&future_check).map(|t| t.timestamp_millis()),
+            Some(now.timestamp_millis())
+        );
     }
 }

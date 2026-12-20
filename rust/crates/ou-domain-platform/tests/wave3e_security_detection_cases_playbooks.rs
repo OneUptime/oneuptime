@@ -14,8 +14,9 @@
 
 mod common;
 
+use axum::extract::{Path as AxumPath, State as AxumState};
 use axum::http::{Method, StatusCode};
-use axum::routing::{delete, post};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use chrono::{Duration, Utc};
 use ou_cache::LocalCacheBackend;
@@ -846,32 +847,167 @@ async fn wave3e_security_cases_playbooks_blocklists_and_feed_parity() -> TestRes
     .await?;
     assert_eq!(dup_resp.status, StatusCode::BAD_REQUEST);
 
-    // 4. Cloudflare mock block/unblock (#14476)
-    let cf_blocks = Arc::new(AtomicUsize::new(0));
-    let cf_unblocks = Arc::new(AtomicUsize::new(0));
-    let cf_b = Arc::clone(&cf_blocks);
-    let cf_u = Arc::clone(&cf_unblocks);
+    // 4. Cloudflare mock block/unblock (#14476 — full IP Lists + Custom Rules parity)
+    #[derive(Default)]
+    struct CfMockState {
+        lists: parking_lot::Mutex<Vec<Value>>,
+        items: parking_lot::Mutex<std::collections::HashMap<String, Vec<Value>>>,
+        ruleset: parking_lot::Mutex<Option<Value>>,
+        blocks: AtomicUsize,
+        unblocks: AtomicUsize,
+    }
+    let cf_state = Arc::new(CfMockState::default());
     let cf_mock = Router::new()
         .route(
-            "/zones/z1/firewall/access_rules/rules",
-            post(move || {
-                let b = Arc::clone(&cf_b);
-                async move {
-                    b.fetch_add(1, Ordering::SeqCst);
-                    Json(json!({ "success": true, "result": { "id": "cf-rule-123" } }))
+            "/zones",
+            get(|| async {
+                Json(json!({
+                    "success": true,
+                    "result": [{
+                        "id": "z1",
+                        "name": "example.com",
+                        "account": { "id": "acc-1" },
+                        "plan": { "legacy_id": "pro" }
+                    }],
+                    "result_info": { "total_pages": 1 }
+                }))
+            }),
+        )
+        .route(
+            "/accounts/acc-1/rules/lists",
+            get(|AxumState(st): AxumState<Arc<CfMockState>>| async move {
+                let lists = st.lists.lock().clone();
+                Json(json!({ "success": true, "result": lists }))
+            })
+            .post(
+                |AxumState(st): AxumState<Arc<CfMockState>>, Json(body): Json<Value>| async move {
+                    let name = body["name"].as_str().unwrap_or("list").to_string();
+                    let list = json!({
+                        "id": format!("list-{name}"),
+                        "name": name,
+                        "kind": body["kind"].as_str().unwrap_or("ip"),
+                        "description": body["description"].as_str().unwrap_or(""),
+                        "num_items": 0
+                    });
+                    st.lists.lock().push(list.clone());
+                    Json(json!({ "success": true, "result": list }))
+                },
+            ),
+        )
+        .route(
+            "/accounts/acc-1/rules/lists/{list_id}/items",
+            get(
+                |AxumState(st): AxumState<Arc<CfMockState>>, AxumPath(list_id): AxumPath<String>| async move {
+                    let items = st
+                        .items
+                        .lock()
+                        .get(&list_id)
+                        .cloned()
+                        .unwrap_or_default();
+                    Json(json!({ "success": true, "result": items }))
+                },
+            )
+            .post(
+                |AxumState(st): AxumState<Arc<CfMockState>>,
+                 AxumPath(list_id): AxumPath<String>,
+                 Json(body): Json<Value>| async move {
+                    let mut map = st.items.lock();
+                    let list = map.entry(list_id).or_default();
+                    if let Some(arr) = body.as_array() {
+                        for item in arr {
+                            let ip = item["ip"].as_str().unwrap_or("").to_string();
+                            let comment = item["comment"].as_str().unwrap_or("").to_string();
+                            list.push(json!({
+                                "id": format!("item-{}", Uuid::new_v4().simple()),
+                                "ip": ip,
+                                "comment": comment
+                            }));
+                            st.blocks.fetch_add(1, Ordering::SeqCst);
+                        }
+                    }
+                    Json(json!({ "success": true, "result": { "operation_id": "op-1" } }))
+                },
+            )
+            .delete(
+                |AxumState(st): AxumState<Arc<CfMockState>>,
+                 AxumPath(list_id): AxumPath<String>,
+                 Json(body): Json<Value>| async move {
+                    let ids: HashSet<String> = body["items"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|v| v["id"].as_str().map(str::to_string))
+                        .collect();
+                    let mut map = st.items.lock();
+                    if let Some(list) = map.get_mut(&list_id) {
+                        let before = list.len();
+                        list.retain(|it| {
+                            !it["id"].as_str().is_some_and(|id| ids.contains(id))
+                        });
+                        st.unblocks
+                            .fetch_add(before.saturating_sub(list.len()), Ordering::SeqCst);
+                    }
+                    Json(json!({ "success": true, "result": { "operation_id": "op-1" } }))
+                },
+            ),
+        )
+        .route(
+            "/accounts/acc-1/rules/lists/bulk_operations/{op_id}",
+            get(|| async {
+                Json(json!({ "success": true, "result": { "status": "completed" } }))
+            }),
+        )
+        .route(
+            "/accounts/acc-1/firewall/access_rules/rules",
+            get(|| async {
+                Json(json!({
+                    "success": true,
+                    "result": [],
+                    "result_info": { "total_pages": 1 }
+                }))
+            }),
+        )
+        .route(
+            "/zones/z1/rulesets/phases/http_request_firewall_custom/entrypoint",
+            get(|AxumState(st): AxumState<Arc<CfMockState>>| async move {
+                match st.ruleset.lock().clone() {
+                    Some(rs) => (StatusCode::OK, Json(json!({ "success": true, "result": rs }))),
+                    None => (
+                        StatusCode::NOT_FOUND,
+                        Json(json!({ "success": false, "errors": [{ "code": 10003, "message": "not found" }] })),
+                    ),
                 }
             }),
         )
         .route(
-            "/zones/z1/firewall/access_rules/rules/cf-rule-123",
-            delete(move || {
-                let u = Arc::clone(&cf_u);
-                async move {
-                    u.fetch_add(1, Ordering::SeqCst);
-                    Json(json!({ "success": true }))
-                }
-            }),
-        );
+            "/zones/z1/rulesets",
+            post(
+                |AxumState(st): AxumState<Arc<CfMockState>>, Json(body): Json<Value>| async move {
+                    let rs = json!({
+                        "id": "rs-1",
+                        "name": body["name"].as_str().unwrap_or("default"),
+                        "rules": body["rules"].clone()
+                    });
+                    *st.ruleset.lock() = Some(rs.clone());
+                    Json(json!({ "success": true, "result": rs }))
+                },
+            ),
+        )
+        .route(
+            "/zones/z1/rulesets/{rs_id}",
+            put(
+                |AxumState(st): AxumState<Arc<CfMockState>>, Json(body): Json<Value>| async move {
+                    let rs = json!({
+                        "id": "rs-1",
+                        "name": "default",
+                        "rules": body["rules"].clone()
+                    });
+                    *st.ruleset.lock() = Some(rs.clone());
+                    Json(json!({ "success": true, "result": rs }))
+                },
+            ),
+        )
+        .with_state(Arc::clone(&cf_state));
     let cf_listener = TcpListener::bind("127.0.0.1:0").await?;
     let cf_port = cf_listener.local_addr()?.port();
     let cf_server = tokio::spawn(axum::serve(cf_listener, cf_mock).into_future());
@@ -881,11 +1017,11 @@ async fn wave3e_security_cases_playbooks_blocklists_and_feed_parity() -> TestRes
         r#"INSERT INTO "SecurityEventConnection" (
                "_id", "version", "projectId", "name", "provider", "config", "secrets",
                "isEnabled", "blockingSettings", "createdByActorType", "createdAt", "updatedAt"
-           ) VALUES ($1, 1, $2, 'Cloudflare Edge', 'Cloudflare', $3, $4, true, '{"enabled":true}', 'System', NOW(), NOW())"#,
+           ) VALUES ($1, 1, $2, 'Cloudflare Edge', 'cloudflare', $3, $4, true, '{"isEnabled":true}', 'System', NOW(), NOW())"#,
     )
     .bind(cf_conn_id)
     .bind(project_id)
-    .bind(json!({ "apiBaseUrl": format!("http://127.0.0.1:{cf_port}"), "zoneId": "z1" }))
+    .bind(json!({ "apiBaseUrl": format!("http://127.0.0.1:{cf_port}"), "accountId": "acc-1", "zoneId": "z1" }))
     .bind(json!({ "apiToken": "cf-secret" }).to_string())
     .execute(&pool)
     .await?;
@@ -909,9 +1045,9 @@ async fn wave3e_security_cases_playbooks_blocklists_and_feed_parity() -> TestRes
     .execute(&pool)
     .await?;
     let _ = reconcile_project_blocklist(&deps, project_id, &policy).await?;
-    assert_eq!(cf_blocks.load(Ordering::SeqCst), 1);
+    assert_eq!(cf_state.blocks.load(Ordering::SeqCst), 1);
 
-    // Expire block -> reconcile removes rule from Cloudflare!
+    // Expire block -> reconcile removes item from Cloudflare!
     sqlx::query(
         r#"UPDATE "SecurityBlock" SET "expiresAt" = NOW() - INTERVAL '1 minute'
            WHERE "_id" = $1"#,
@@ -920,7 +1056,7 @@ async fn wave3e_security_cases_playbooks_blocklists_and_feed_parity() -> TestRes
     .execute(&pool)
     .await?;
     assert_eq!(expire_security_blocks(&deps, &policy).await?, 1);
-    assert_eq!(cf_unblocks.load(Ordering::SeqCst), 1);
+    assert_eq!(cf_state.unblocks.load(Ordering::SeqCst), 1);
     let _ = reconcile_project_blocklist(&deps, project_id, &policy).await?;
 
     // 5. Firewall feed parity assertions (#14476 Finding 3)

@@ -376,6 +376,9 @@ async fn record_scan_with_kind(
     if let Some(records) = result.estimated_records {
         columns.insert("estimatedRecords".to_string(), json!(records));
     }
+    if let Some(ref posture) = result.posture {
+        columns.insert("posture".to_string(), Value::Object(posture.clone()));
+    }
     let stores = table("DataStore").map_err(|error| error.to_string())?;
     service
         .update_columns_by_id_without_hooks(stores, scan.data_store_id, columns)

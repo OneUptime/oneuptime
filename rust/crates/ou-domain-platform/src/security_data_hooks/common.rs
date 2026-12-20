@@ -2,12 +2,14 @@
 //! and columns they read, the moments and callers they weigh as Node does, and the jobs they
 //! queue on the worker queue.
 
+use crate::data_security::linked_fixes::DataSecurityLinkedFixStarter;
 use crate::security_case_pull_request_follower::ShippedLinkDeploys;
 use crate::security_protected_addresses::ProtectedAddresses;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, SecondsFormat, Utc};
 use ou_cache::CacheBackend;
 use ou_code_host::linked_pull_requests::LinkedPullRequestStates;
 use ou_db_pg::{DbError, HeldPermissions, InteractionProps, PgRow, UserType};
+use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_http_kit::ssrf::SsrfPolicy;
 use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_model_hooks::DashboardUrl;
@@ -42,6 +44,16 @@ pub struct SecurityDataHookDeps {
     /// (`FixProductionVerifier.findDeployContainingFix`); without it one linked merged already is
     /// followed to its deploy by the job alone.
     pub linked_fix_deploys: Option<Arc<dyn ShippedLinkDeploys>>,
+    /// What starts following a pull request linked to a Data Security issue once it is kept
+    /// (`DataSecurityLinkedFixes.startFollowing`): takes a leak's baseline at once and checks an
+    /// already-merged fix immediately.
+    pub data_security_linked_fixes: Option<Arc<dyn DataSecurityLinkedFixStarter>>,
+    /// Cloud API client (`AWS`, `Azure`, `GCP`) for Cloud WAF access checks in model hooks.
+    pub clouds: Option<Arc<Clouds>>,
+    /// Primary `ENCRYPTION_SECRET` for decrypting `CloudConnection.secrets`.
+    pub encryption_secret: String,
+    /// Optional previous `ENCRYPTION_SECRET_PREVIOUS`.
+    pub previous_encryption_secret: Option<String>,
 }
 
 impl SecurityDataHookDeps {
@@ -62,6 +74,10 @@ impl SecurityDataHookDeps {
             dashboard_url: DashboardUrl::default(),
             linked_pull_requests: None,
             linked_fix_deploys: None,
+            data_security_linked_fixes: None,
+            clouds: None,
+            encryption_secret: String::new(),
+            previous_encryption_secret: None,
         }
     }
 
@@ -92,6 +108,32 @@ impl SecurityDataHookDeps {
         self.linked_fix_deploys = Some(deploys);
         self
     }
+
+    /// The same, starting production follow-up for Data Security linked fixes with `starter`.
+    pub fn with_data_security_linked_fixes(
+        mut self,
+        starter: Arc<dyn DataSecurityLinkedFixStarter>,
+    ) -> Self {
+        self.data_security_linked_fixes = Some(starter);
+        self
+    }
+
+    /// The same, calling AWS / Azure / Google Cloud APIs with `clouds`.
+    pub fn with_clouds(mut self, clouds: Arc<Clouds>) -> Self {
+        self.clouds = Some(clouds);
+        self
+    }
+
+    /// The same, decrypting cloud connection secrets with `encryption_secret` (and optional previous secret).
+    pub fn with_encryption_secrets(
+        mut self,
+        encryption_secret: impl Into<String>,
+        previous_encryption_secret: Option<String>,
+    ) -> Self {
+        self.encryption_secret = encryption_secret.into();
+        self.previous_encryption_secret = previous_encryption_secret;
+        self
+    }
 }
 
 impl std::fmt::Debug for SecurityDataHookDeps {
@@ -102,6 +144,10 @@ impl std::fmt::Debug for SecurityDataHookDeps {
             .field("dashboard_url", &self.dashboard_url.as_str())
             .field("linked_pull_requests", &self.linked_pull_requests.is_some())
             .field("linked_fix_deploys", &self.linked_fix_deploys.is_some())
+            .field(
+                "data_security_linked_fixes",
+                &self.data_security_linked_fixes.is_some(),
+            )
             .finish()
     }
 }
@@ -453,7 +499,7 @@ mod tests {
     fn the_deps_say_what_they_reach_and_a_table_is_found_by_name() {
         assert_eq!(
             format!("{:?}", SecurityDataHookDeps::default()),
-            "SecurityDataHookDeps { postgres: false, cache: false, dashboard_url: \"http://localhost/dashboard\", linked_pull_requests: false, linked_fix_deploys: false }"
+            "SecurityDataHookDeps { postgres: false, cache: false, dashboard_url: \"http://localhost/dashboard\", linked_pull_requests: false, linked_fix_deploys: false, data_security_linked_fixes: false }"
         );
         assert!(table("SecurityBlock").is_ok());
         assert!(

@@ -18,10 +18,14 @@ use ou_admin::delivery_ledger::{
 };
 use ou_cache::{CacheBackend, ValkeyCacheBackend};
 use ou_config::EnvSource;
+use ou_delivery_ledger::CustomChannelIdentity;
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_notifications::custom_channel::CUSTOM_CHANNEL_NOT_ACTIVE_MESSAGE;
 use ou_notifications::email_templates::EmailEnvelope;
-use ou_runtime::app_metrics::notification::{SEND_COUNT, SEND_DURATION};
+use ou_runtime::app_metrics::notification::{
+    CHANNEL, CUSTOM_CHANNEL_ID, CUSTOM_CHANNEL_NAME, ON_CALL_PAGE, OUTCOME, PROVIDER,
+    PROVIDER_CONFIG, SEND_COUNT, SEND_DURATION,
+};
 use ou_workers::user_notifications::{
     record_timeline_send_result_from, ChannelDispatcher, NotificationAbout,
 };
@@ -504,5 +508,97 @@ async fn a_page_to_a_custom_channel_is_sent_only_while_custom_channels_are_activ
     );
     assert_eq!(SEND_COUNT.sum_of(&sent), 1.0);
     assert_eq!(SEND_DURATION.count_of(&sent), 1);
+    Ok(())
+}
+
+/// On-call pages handed to a custom channel attach `notification.custom_channel.id` and
+/// `notification.custom_channel.name` to `notification.send.count` and
+/// `notification.send.duration` (both when refused as `not_sent` and when delivered).
+#[tokio::test]
+async fn a_page_to_a_custom_channel_labels_its_channel_id_and_name() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (service, posted) = channel_service().await?;
+    let channel_url = format!("{service}/channel/labeled");
+    let dispatcher = ChannelDispatcher::new(
+        pool.clone(),
+        None,
+        &EnvSource::new(),
+        false,
+        "https://oneuptime.example.com",
+    )
+    .with_ssrf_policy(SsrfPolicy {
+        allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
+        ..SsrfPolicy::default()
+    });
+    let project_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Project" (version, name, slug) VALUES (1, 'Labeled', $1) RETURNING _id"#,
+    )
+    .bind(format!("labeled-{}", Uuid::new_v4().simple()))
+    .fetch_one(&pool)
+    .await?;
+    let channel_id = Uuid::new_v4().to_string();
+    let custom_channel = CustomChannelIdentity::of(&channel_id, Some("Ops Pager"));
+    let payload = json!({ "eventType": "on-call.incident.created", "title": "API latency" });
+
+    let refused = sending_page(&pool, "customNotificationChannelId").await?;
+    let out = dispatcher
+        .send_custom_channel_page(
+            &channel_url,
+            Some("channel-secret"),
+            Some("on-call.incident.created"),
+            &payload,
+            &NotificationAbout {
+                project_id: Some(project_id),
+                user_on_call_log_timeline_id: Some(refused),
+                custom_channel: custom_channel.clone(),
+                ..NotificationAbout::default()
+            },
+        )
+        .await;
+    assert!(!out.sent, "{out:?}");
+
+    let sent = sending_page(&pool, "customNotificationChannelId").await?;
+    let out = dispatcher
+        .clone()
+        .with_enterprise_features(Arc::new(EveryFeature))
+        .send_custom_channel_page(
+            &channel_url,
+            Some("channel-secret"),
+            Some("on-call.incident.created"),
+            &payload,
+            &NotificationAbout {
+                project_id: Some(project_id),
+                user_on_call_log_timeline_id: Some(sent),
+                custom_channel,
+                ..NotificationAbout::default()
+            },
+        )
+        .await;
+    assert!(out.sent, "{out:?}");
+    assert_eq!(*posted.lock(), ["/channel/labeled"]);
+
+    let not_sent_labels = [
+        (CHANNEL, "custom_channel"),
+        (PROVIDER, "none"),
+        (PROVIDER_CONFIG, "global"),
+        (ON_CALL_PAGE, "true"),
+        (OUTCOME, "not_sent"),
+        (CUSTOM_CHANNEL_ID, channel_id.as_str()),
+        (CUSTOM_CHANNEL_NAME, "Ops Pager"),
+    ];
+    assert_eq!(SEND_COUNT.sum_of(&not_sent_labels), 1.0);
+    assert_eq!(SEND_DURATION.count_of(&not_sent_labels), 0);
+
+    let sent_labels = [
+        (CHANNEL, "custom_channel"),
+        (PROVIDER, "custom_channel"),
+        (PROVIDER_CONFIG, "global"),
+        (ON_CALL_PAGE, "true"),
+        (OUTCOME, "success"),
+        (CUSTOM_CHANNEL_ID, channel_id.as_str()),
+        (CUSTOM_CHANNEL_NAME, "Ops Pager"),
+    ];
+    assert_eq!(SEND_COUNT.sum_of(&sent_labels), 1.0);
+    assert_eq!(SEND_DURATION.count_of(&sent_labels), 1);
     Ok(())
 }

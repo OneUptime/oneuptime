@@ -9,7 +9,9 @@
 //!   `docker.swarm.service.replicas.{desired,running}`)
 
 use crate::framework::{AgentError, AgentResult, Collector, CollectorContext};
-use crate::severity::{derive_severity, LogStreamKind, MultilineRecombiner};
+use crate::severity::{
+    derive_severity, LogStreamKind, MultilineRecombiner, SEVERITY_INFERRED_ATTR,
+};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use parking_lot::Mutex;
@@ -724,13 +726,20 @@ pub fn build_container_otlp_logs(
 
 fn make_container_log_record(body: &str, ts_nanos: &str, stream: LogStreamKind) -> Value {
     let sev = derive_severity(body, stream);
+    let mut attrs = vec![otlp_kv("log.iostream", stream.as_str())];
+    if !sev.parsed {
+        attrs.push(json!({
+            "key": SEVERITY_INFERRED_ATTR,
+            "value": { "boolValue": true },
+        }));
+    }
     json!({
         "timeUnixNano": ts_nanos,
         "observedTimeUnixNano": ts_nanos,
         "severityNumber": sev.number,
         "severityText": sev.text,
         "body": { "stringValue": body },
-        "attributes": [otlp_kv("log.iostream", stream.as_str())],
+        "attributes": attrs,
     })
 }
 
@@ -1818,6 +1827,79 @@ mod tests {
             .ok_or("records")?;
         assert_eq!(records.len(), 1);
         assert_eq!(records[0]["body"]["stringValue"], "aaaa");
+        Ok(())
+    }
+
+    #[test]
+    fn container_log_records_mark_inferred_severity_only_when_unparsed() -> TestResult {
+        let lines = vec![
+            parse_docker_json_log_line(
+                r#"{"log":"2026-11-26 03:59:26.552 UTC [77] DETAIL:  Key (id)=(1) already exists.\n","stream":"stderr","time":"2026-04-10T12:00:00.000000000Z"}"#,
+                "pg1",
+            )
+            .ok_or("pg detail")?,
+            parse_docker_json_log_line(
+                r#"{"log":"2026-11-26 03:59:26.495 UTC [73] LOG:  database system is ready to accept connections\n","stream":"stderr","time":"2026-04-10T12:00:01.000000000Z"}"#,
+                "pg1",
+            )
+            .ok_or("pg log")?,
+            parse_docker_json_log_line(
+                r#"{"log":"TypeError: cannot read property id of undefined\n","stream":"stderr","time":"2026-04-10T12:00:02.000000000Z"}"#,
+                "pg1",
+            )
+            .ok_or("node crash")?,
+            parse_docker_json_log_line(
+                r#"{"log":"    at handle (/app/index.js:12:5)\n","stream":"stderr","time":"2026-04-10T12:00:02.000000001Z"}"#,
+                "pg1",
+            )
+            .ok_or("node frame")?,
+            parse_docker_json_log_line(
+                r#"{"log":"Server listening on port 8080\n","stream":"stdout","time":"2026-04-10T12:00:03.000000000Z"}"#,
+                "pg1",
+            )
+            .ok_or("stdout plain")?,
+        ];
+
+        let otlp = build_container_otlp_logs(
+            ContainerRuntime::Docker,
+            "compose-host",
+            "18.7.0",
+            lines,
+            1024 * 1024,
+        );
+        let records = otlp
+            .pointer("/resourceLogs/0/scopeLogs/0/logRecords")
+            .and_then(Value::as_array)
+            .ok_or("log records")?;
+        assert_eq!(records.len(), 4);
+
+        let has_inferred = |rec: &Value| {
+            rec.get("attributes")
+                .and_then(Value::as_array)
+                .is_some_and(|attrs| {
+                    attrs.iter().any(|a| {
+                        a.get("key").and_then(Value::as_str) == Some(SEVERITY_INFERRED_ATTR)
+                            && a.pointer("/value/boolValue").and_then(Value::as_bool) == Some(true)
+                    })
+                })
+        };
+
+        // 0: Postgres DETAIL on stderr -> Unspecified (0) + inferred=true
+        assert_eq!(records[0]["severityNumber"], 0);
+        assert_eq!(records[0]["severityText"], "");
+        assert!(has_inferred(&records[0]));
+
+        // 1: Postgres LOG on stderr -> Information (9) + explicitly parsed (no inferred attr)
+        assert_eq!(records[1]["severityNumber"], 9);
+        assert!(!has_inferred(&records[1]));
+
+        // 2: Real Node TypeError stack trace on stderr -> Error (17) + explicitly parsed
+        assert_eq!(records[2]["severityNumber"], 17);
+        assert!(!has_inferred(&records[2]));
+
+        // 3: Plain stdout prose -> Information (9) + inferred=true
+        assert_eq!(records[3]["severityNumber"], 9);
+        assert!(has_inferred(&records[3]));
         Ok(())
     }
 
