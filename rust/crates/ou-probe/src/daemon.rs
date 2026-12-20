@@ -50,6 +50,7 @@ use crate::recent_problems::{
     PROBE_RECENT_PROBLEMS_FIELD,
 };
 use crate::registration::{self, ProbeReadiness};
+use crate::self_telemetry::{ProbeSelfTelemetry, SelfMonitoringChange};
 use crate::server_busy::{
     ServerBusyTracker, WORK_MONITORS, WORK_MONITOR_TESTS, WORK_NETWORK_DEVICES,
     WORK_NETWORK_DEVICE_DIAGNOSTICS, WORK_PENDING_WORK,
@@ -59,6 +60,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use futures::stream::{self, StreamExt};
 use http::{header, HeaderName, HeaderValue, StatusCode};
 use ou_runtime::log_level::{apply_raised_log_level, LogLevelSwitch, RaiseApplied, RaisedLogLevel};
+use ou_runtime::own_telemetry::describe_serve_failure;
 use ou_runtime::{read_process_rss_bytes, RuntimeState, ShutdownSignal};
 use rand::Rng;
 use serde_json::{json, Value};
@@ -71,6 +73,7 @@ use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::MissedTickBehavior;
 use tracing::instrument::WithSubscriber;
+use tracing::{Dispatch, Instrument as _};
 use uuid::Uuid;
 
 /// Per-subsystem wake-up handles used by `/alive` and `/pending-work` to trigger
@@ -310,7 +313,6 @@ fn next_check_of(
 }
 
 const SYSLOG_BIND_FAILED: &str = "syslog receiver could not bind UDP/TCP port";
-const OTLP_METRICS_EXPORT_INTERVAL: Duration = Duration::from_secs(60);
 /// Interval between SNMPv3 trap receiver user syncs (`SyncSnmpTrapReceiver.ts`: 30 seconds).
 const DEFAULT_SNMP_TRAP_SYNC_INTERVAL: Duration = Duration::from_secs(30);
 
@@ -361,6 +363,8 @@ pub struct ProbeDaemon {
     /// The logs a raise for the global probes reaches: this process's (`None`), or a
     /// test's.
     raised_logs: Option<LogLevelSwitch>,
+    /// OTLP traces, metrics, and logs exporter (env-configured or dynamic `/alive` self-monitoring).
+    self_telemetry: ProbeSelfTelemetry,
 }
 
 impl ProbeDaemon {
@@ -401,6 +405,14 @@ impl ProbeDaemon {
             client.clone(),
             config.snmp_trap_rate_limit_per_minute,
         ));
+        let started_at = Instant::now();
+        let batcher_for_telemetry = batcher.clone();
+        let self_telemetry = ProbeSelfTelemetry::new(
+            &config,
+            started_at,
+            Arc::new(move || batcher_for_telemetry.pending_count()),
+        )
+        .map_err(ProbeClientError::Config)?;
 
         Ok(Self {
             config,
@@ -428,9 +440,10 @@ impl ProbeDaemon {
             network_device_poll_deadline: NETWORK_DEVICE_POLL_DEADLINE,
             start_passive_receivers: true,
             instance_id: Uuid::new_v4().to_string(),
-            started_at: Instant::now(),
+            started_at,
             registration_wait: registration::wait,
             raised_logs: None,
+            self_telemetry,
         })
     }
 
@@ -576,6 +589,24 @@ impl ProbeDaemon {
         &self.agentless
     }
 
+    /// Returns a handle to the daemon's [`ProbeSelfTelemetry`] exporter.
+    pub fn self_telemetry(&self) -> &ProbeSelfTelemetry {
+        &self.self_telemetry
+    }
+
+    /// Overrides the self-telemetry flush intervals (for fast tests).
+    #[cfg(test)]
+    fn with_self_telemetry_intervals(
+        mut self,
+        metric_interval: Duration,
+        log_span_interval: Duration,
+    ) -> Self {
+        self.self_telemetry = self
+            .self_telemetry
+            .with_flush_intervals(metric_interval, log_span_interval);
+        self
+    }
+
     /// Overrides how long it waits before trying to register again (for fast tests).
     #[cfg(test)]
     fn with_registration_wait(
@@ -601,6 +632,12 @@ impl ProbeDaemon {
             Some(switch) => switch.apply(raise.as_ref()),
             None => apply_raised_log_level(raise.as_ref()),
         }
+    }
+
+    /// Switches dynamic global-probe self-monitoring on, updates its key, or stops it as an
+    /// `/alive` answer says (Node's `ProbeSelfMonitoring.applyAliveAnswer`, `#12833`, `#14225`).
+    fn follow_self_monitoring(&self, answer: &Value) -> SelfMonitoringChange {
+        self.self_telemetry.apply_alive_answer(answer)
     }
 
     /// Registers the probe, or checks its ID in, until OneUptime answers, as the Node probe's
@@ -1410,7 +1447,11 @@ impl ProbeDaemon {
         runtime_state: RuntimeState,
         shutdown: ShutdownSignal,
     ) -> Result<String, String> {
-        let subscriber = self.recent_problems.tee_current_subscriber();
+        let recent_sub = self.recent_problems.tee_current_subscriber();
+        let subscriber = self
+            .self_telemetry
+            .collector()
+            .tee_subscriber(Dispatch::new(recent_sub));
         Box::pin(
             self.run_with_shutdown_inner(runtime_state, shutdown)
                 .with_subscriber(subscriber),
@@ -1483,7 +1524,7 @@ impl ProbeDaemon {
                 .prometheus_port
                 .filter(|&p| p != self.config.port)
             {
-                let prom_addr = format!("{}:{prom_port}", self.config.bind_host);
+                let prom_addr = format!("{}:{prom_port}", self.config.prometheus_host);
                 match TcpListener::bind(&prom_addr).await {
                     Ok(listener) => {
                         let prom_state = runtime_state.clone();
@@ -1514,13 +1555,24 @@ impl ProbeDaemon {
                         tracing::info!(%prom_addr, "probe Prometheus metrics endpoint listening");
                     }
                     Err(err) => {
-                        tracing::warn!(%prom_addr, error = %err, "failed to bind OPENTELEMETRY_PROMETHEUS_PORT");
+                        tracing::warn!("{}", describe_serve_failure(prom_port, &err));
                     }
                 }
             }
         }
-        if self.config.enable_profiling {
-            tracing::info!("probe profiling requested (ENABLE_PROFILING=true)");
+        self.self_telemetry.log_profiling_status();
+
+        // OTLP self-telemetry exporter (env-configured OTLP traces/metrics/logs, or dynamic
+        // global-probe self-monitoring from `/alive` answers even when DISABLE_TELEMETRY=true).
+        {
+            let telemetry = self.self_telemetry.clone();
+            let otlp_shutdown = shutdown.clone();
+            bg_tasks.spawn(
+                async move {
+                    telemetry.run(otlp_shutdown).await;
+                }
+                .with_current_subscriber(),
+            );
         }
 
         // Optional IncomingRequestIngress server
@@ -1563,41 +1615,6 @@ impl ProbeDaemon {
             }
             .with_current_subscriber(),
         );
-
-        // Optional OTLP HTTP/JSON self-telemetry exporter (`OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT`).
-        if !self.config.disable_telemetry {
-            if let Some(ref endpoint) = self.config.otlp_endpoint {
-                let otlp_cfg = self.config.clone();
-                let otlp_endpoint = endpoint.clone();
-                let otlp_started = self.started_at;
-                let otlp_batcher = self.batcher.clone();
-                let otlp_shutdown = shutdown.clone();
-                bg_tasks.spawn(
-                    async move {
-                        let mut tick = tokio::time::interval(OTLP_METRICS_EXPORT_INTERVAL);
-                        let mut stop = Box::pin(otlp_shutdown.wait());
-                        loop {
-                            tokio::select! {
-                                () = &mut stop => break,
-                                _ = tick.tick() => {
-                                    if let Err(err) = export_otlp_metrics_once(
-                                        &otlp_cfg,
-                                        &otlp_endpoint,
-                                        otlp_started.elapsed().as_secs_f64(),
-                                        otlp_batcher.pending_count(),
-                                    )
-                                    .await
-                                    {
-                                        tracing::debug!(error = %err, "probe OTLP metrics export failed");
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    .with_current_subscriber(),
-                );
-            }
-        }
 
         // Optional passive receivers (non-fatal bind warnings matching Config.ts)
         if self.start_passive_receivers {
@@ -1691,10 +1708,12 @@ impl ProbeDaemon {
                             _ = alive_tick.tick() => {
                                 let now = Utc::now();
                                 let check_in = daemon.build_alive_check_in(now);
+                                let alive_span = tracing::info_span!("probe.alive");
                                 match cron_runs::counted(
                                     cron_runs::ALIVE,
                                     daemon.client.send_alive(check_in),
                                 )
+                                .instrument(alive_span)
                                 .await
                                 {
                                     Ok(resp) => {
@@ -1707,6 +1726,7 @@ impl ProbeDaemon {
                                         wakeups.notify_features(&woken);
                                         wakeups.arm_due_wakes(&daemon.pending_work, now_ms);
                                         daemon.follow_raised_log_level(&resp.json);
+                                        daemon.follow_self_monitoring(&resp.json);
                                     }
                                     Err(err) => {
                                         let reason = alive_failure_reason(&err);
@@ -2097,6 +2117,8 @@ async fn run_monitor_check(
     probe_id: &str,
     deadline_ms: u64,
 ) {
+    let monitor_type = monitor_label(monitor, &["monitorType"]);
+    let span = tracing::info_span!("probe.monitor.check", monitor_type = %monitor_type);
     let budget = check_budget::budget_for(
         monitor.get("monitoringInterval").and_then(Value::as_str),
         Duration::from_millis(deadline_ms),
@@ -2114,7 +2136,8 @@ async fn run_monitor_check(
                 tracing::warn!(error = %err, "failed to enqueue probe monitor response");
             }
         }
-    };
+    }
+    .instrument(span);
     if tokio::time::timeout(Duration::from_millis(deadline_ms), check)
         .await
         .is_err()
@@ -2265,6 +2288,7 @@ mod tests {
     use crate::test_support::{
         capture_logs, dns_reply, joined, serve, wait_until, FakeDns, FakeResolver,
     };
+    use axum::body::Bytes;
     use axum::extract::Path;
     use axum::http::{HeaderValue, StatusCode};
     use axum::response::IntoResponse;
@@ -2273,11 +2297,13 @@ mod tests {
         routing::{get, post},
         Json, Router,
     };
+    use flate2::read::GzDecoder;
     use ou_config::EnvSource;
     use ou_http_kit::{AllowlistEntry, SsrfPolicy};
     use ou_runtime::app_metrics::cron;
     use ou_runtime::ShutdownController;
     use parking_lot::Mutex;
+    use std::io::Read as _;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use tracing::level_filters::LevelFilter;
 
@@ -4846,6 +4872,178 @@ mod tests {
         assert_eq!(got[0]["securityName"], json!("synced-v3-user"));
         assert_eq!(got[0]["securityLevel"], json!("authPriv"));
         assert_eq!(got[0]["signedBy"], json!({ "projectIds": ["proj-synced"] }));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn daemon_dynamically_switches_self_monitoring_from_alive_answers_even_when_telemetry_disabled(
+    ) -> TestResult {
+        #[derive(Clone)]
+        struct CapturedMetricRequest {
+            token: Option<String>,
+            self_telemetry: Option<String>,
+            body: Value,
+        }
+
+        #[derive(Clone)]
+        struct SelfMonState {
+            self_monitoring_on: Arc<AtomicBool>,
+            metrics_tokens: Arc<Mutex<Vec<CapturedMetricRequest>>>,
+            traces_count: Arc<AtomicUsize>,
+        }
+
+        fn gunzip_json(headers: &axum::http::HeaderMap, body: &Bytes) -> Option<Value> {
+            let is_gzip = headers
+                .get(header::CONTENT_ENCODING)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v.eq_ignore_ascii_case("gzip"));
+            let bytes = if is_gzip {
+                let mut dec = GzDecoder::new(body.as_ref());
+                let mut out = Vec::new();
+                dec.read_to_end(&mut out).ok()?;
+                out
+            } else {
+                body.to_vec()
+            };
+            serde_json::from_slice(&bytes).ok()
+        }
+
+        let state = SelfMonState {
+            self_monitoring_on: Arc::new(AtomicBool::new(true)),
+            metrics_tokens: Arc::default(),
+            traces_count: Arc::default(),
+        };
+        let app =
+            Router::new()
+                .route(
+                    "/probe-ingest/register",
+                    post(|| async { Json(json!({ "_id": "probe-dyn-self-mon" })) }),
+                )
+                .route(
+                    "/probe-ingest/alive",
+                    post(|State(s): State<SelfMonState>| async move {
+                        if s.self_monitoring_on.load(Ordering::SeqCst) {
+                            Json(json!({
+                                "pendingWork": {},
+                                "selfMonitoring": { "ingestionKey": "dynamic-watch-key" }
+                            }))
+                        } else {
+                            Json(json!({ "pendingWork": {} }))
+                        }
+                    }),
+                )
+                .route(
+                    "/probe-ingest/probe/packet-capture/capability",
+                    post(|| async { Json(json!({ "ok": true })) }),
+                )
+                .route(
+                    "/probe-ingest/probe/monitor/list",
+                    post(|| async { Json(json!([])) }),
+                )
+                .route(
+                    "/probe-ingest/probe/monitor-test/list",
+                    post(|| async { Json(json!([])) }),
+                )
+                .route(
+                    "/probe-ingest/probe/pending-work",
+                    post(|| async { Json(json!({ "pendingWork": {} })) }),
+                )
+                .route(
+                    "/otlp/v1/metrics",
+                    post(
+                        |State(s): State<SelfMonState>,
+                         headers: axum::http::HeaderMap,
+                         body: Bytes| async move {
+                            let tok = headers
+                                .get("x-oneuptime-token")
+                                .and_then(|v| v.to_str().ok())
+                                .map(ToString::to_string);
+                            let self_hdr = headers
+                                .get("x-oneuptime-self-telemetry")
+                                .and_then(|v| v.to_str().ok())
+                                .map(ToString::to_string);
+                            if let Some(body) = gunzip_json(&headers, &body) {
+                                s.metrics_tokens.lock().push(CapturedMetricRequest {
+                                    token: tok,
+                                    self_telemetry: self_hdr,
+                                    body,
+                                });
+                            }
+                            StatusCode::OK
+                        },
+                    ),
+                )
+                .route(
+                    "/otlp/v1/traces",
+                    post(
+                        |State(s): State<SelfMonState>,
+                         headers: axum::http::HeaderMap,
+                         body: Bytes| async move {
+                            if gunzip_json(&headers, &body).is_some() {
+                                s.traces_count.fetch_add(1, Ordering::SeqCst);
+                            }
+                            StatusCode::OK
+                        },
+                    ),
+                )
+                .route("/otlp/v1/logs", post(|| async { StatusCode::OK }))
+                .with_state(state.clone());
+
+        let base = format!("http://{}", serve(app).await?);
+        let cfg = daemon_config(
+            &base,
+            &[
+                (
+                    "REGISTER_PROBE_KEY",
+                    "a-strong-random-register-key-for-selfmon",
+                ),
+                ("DISABLE_TELEMETRY", "true"),
+            ],
+        )?;
+        let daemon = ProbeDaemon::new(cfg)?
+            .with_passive_receivers(false)
+            .with_intervals(Duration::from_secs(60), Duration::from_millis(60))
+            .with_self_telemetry_intervals(Duration::from_millis(50), Duration::from_millis(40));
+        let daemon_handle = daemon.clone();
+        let runtime = RuntimeState::new("probe", "OneUptime", "18.8.0", "test");
+        let shutdown = ShutdownController::new();
+        let task = tokio::spawn(daemon.run_with_shutdown(runtime.clone(), shutdown.subscribe()));
+
+        // Wait until /alive turned self-monitoring ON and metrics + traces reached /otlp/v1/*.
+        wait_until(&|| {
+            !state.metrics_tokens.lock().is_empty() && state.traces_count.load(Ordering::SeqCst) > 0
+        })
+        .await?;
+
+        let captured = state
+            .metrics_tokens
+            .lock()
+            .first()
+            .cloned()
+            .ok_or("no metrics delivered")?;
+        assert_eq!(captured.token.as_deref(), Some("dynamic-watch-key"));
+        assert_eq!(captured.self_telemetry.as_deref(), Some("true"));
+        let res_attrs = captured.body["resourceMetrics"][0]["resource"]["attributes"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert!(res_attrs.contains(&json!({
+            "key": "oneuptime.self",
+            "value": { "boolValue": true }
+        })));
+
+        // Now turn self-monitoring OFF in `/alive` and verify the daemon stops exporting without restart.
+        state.self_monitoring_on.store(false, Ordering::SeqCst);
+        wait_until(&|| {
+            daemon_handle
+                .self_telemetry()
+                .active_self_monitoring_target()
+                .is_none()
+        })
+        .await?;
+
+        shutdown.trigger(runtime.gate());
+        let _ = joined(task).await?;
         Ok(())
     }
 }

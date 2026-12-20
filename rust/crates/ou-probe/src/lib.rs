@@ -24,6 +24,7 @@ pub mod proxy_tunnel;
 pub mod receivers;
 pub mod recent_problems;
 pub(crate) mod registration;
+pub mod self_telemetry;
 pub mod server_busy;
 #[cfg(test)]
 pub(crate) mod test_support;
