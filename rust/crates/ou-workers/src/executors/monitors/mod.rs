@@ -1,0 +1,1381 @@
+//! Production executors for `Monitor` (10), `Probe` (4), `TelemetryMonitor` (1),
+//! and `Slo` (1) worker jobs (4 domains, 16 core jobs).
+
+mod probe_status;
+mod template_sync;
+#[cfg(test)]
+mod tests;
+
+pub use probe_status::*;
+pub use template_sync::*;
+
+use crate::catalog::{
+    DomainExecutorRegistry, DomainJobExecutor, JobDomain, JobExecutionResult, JobSpec,
+};
+use crate::cron::{HandlerError, WorkerJobContext};
+use crate::execution::JobDeadline;
+use crate::executors::monitor_status_follow_up;
+use crate::executors::monitor_status_timelines;
+use crate::executors::probe_major_release;
+use crate::executors::stored_checks::{self, StoredCheckLimits};
+use crate::executors::support::{failed, ExecutorDeps};
+use crate::queues::QueueName;
+use async_trait::async_trait;
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_jobs::{EnqueueJob, PgJobQueue};
+use serde_json::{json, Map, Value};
+use sqlx::{PgPool, Row};
+use std::collections::HashSet;
+use std::sync::Arc;
+use uuid::Uuid;
+
+pub(super) const BATCH_LIMIT: i64 = 500;
+pub(super) const PROBE_OFFLINE_AFTER_MINUTES: i64 = 3;
+/// A change Running that has not written anything for this long was left by a worker that
+/// stopped (`MONITOR_TEMPLATE_CHANGE_STALE_RUNNING_MS`).
+pub(super) const TEMPLATE_CHANGE_STALE_RUNNING_MINUTES: i64 = 5;
+/// A change that has gone quiet this long is looked at (`MONITOR_TEMPLATE_CHANGE_STALE_QUEUED_MS`).
+pub(super) const TEMPLATE_CHANGE_STALE_QUEUED_MINUTES: i64 = 2;
+/// A change Queued this long fails (`MONITOR_TEMPLATE_CHANGE_MAX_QUEUED_MS`).
+pub(super) const TEMPLATE_CHANGE_MAX_QUEUED_HOURS: i64 = 6;
+/// How often a change left behind is picked up again (`MAX_MONITOR_TEMPLATE_CHANGE_RESUMES`).
+pub(super) const MAX_TEMPLATE_CHANGE_RESUMES: i32 = 3;
+/// Why a monitor was not reached when the change failed (`MONITOR_NOT_REACHED_FAILED`).
+pub(super) const MONITOR_NOT_REACHED_FAILED: &str = "The change stopped before it finished.";
+pub(super) const RUN_TEMPLATE_CHANGES_JOB_NAME: &str = "MonitorTemplate:RunTemplateChanges";
+pub(super) const CHECK_PROBE_STATUS_JOB_NAME: &str = "ProbeStatusMonitor:CheckProbeStatus";
+pub(super) const EVENT_PROBE_STATUS_CHANGED_OWNER: &str =
+    "Send probe status changed notification when I am the owner of the probe";
+pub(super) const PROBE_GRACE_NAMESPACE: &str = "probe-connection-status";
+pub(super) const PROBE_GRACE_MISSED_TICK_SECS: u64 = 120;
+pub(super) const PROBE_GRACE_COOLDOWN_SECS: u64 = 10 * 60;
+pub(super) const RECEIVING_GAP_THRESHOLD_MS: i64 = 90_000;
+pub(super) const RECEIVING_RECONNECT_GRACE_MS: i64 = 2 * 60 * 1_000;
+pub(super) const RECEIVING_OPEN_GAP_MAX_TRUST_MS: i64 = 60 * 60 * 1_000;
+pub(super) const RECEIVING_MAX_EXTENSION_MS: i64 = 24 * 60 * 60 * 1_000;
+
+/// Registers executors for [`JobDomain::Monitor`], [`JobDomain::Probe`] and
+/// [`JobDomain::TelemetryMonitor`]. The SLO domain's one job, `Slo:EvaluateSlos`, is
+/// `ou_domain_platform`'s ([`crate::catalog::RUN_BY_A_DOMAIN_CRATE`]).
+pub fn register(registry: &mut DomainExecutorRegistry, deps: &ExecutorDeps) {
+    let executor: Arc<dyn DomainJobExecutor> = Arc::new(MonitorsExecutor { deps: deps.clone() });
+    for domain in [
+        JobDomain::Monitor,
+        JobDomain::Probe,
+        JobDomain::TelemetryMonitor,
+    ] {
+        registry.register_domain(domain, Arc::clone(&executor));
+    }
+}
+
+/// Executes monitor, probe and telemetry monitor domain jobs.
+#[derive(Debug, Clone)]
+pub struct MonitorsExecutor {
+    pub(super) deps: ExecutorDeps,
+}
+
+impl MonitorsExecutor {
+    /// Constructs a [`MonitorsExecutor`] backed by `deps`.
+    pub fn new(deps: ExecutorDeps) -> Self {
+        Self { deps }
+    }
+}
+
+#[async_trait]
+impl DomainJobExecutor for MonitorsExecutor {
+    async fn execute(
+        &self,
+        spec: &'static JobSpec,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        let count = match spec.name {
+            "Monitor:KeepCurrentStateConsistent" => {
+                return monitor_status_timelines::keep_current_state_consistent(&self.deps, ctx)
+                    .await;
+            }
+            "Monitor:TrimAgedStoredChecks" => {
+                return stored_checks::trim_aged_stored_checks(
+                    &self.deps,
+                    ctx,
+                    &StoredCheckLimits::default(),
+                )
+                .await;
+            }
+            "Monitor:TrimOversizedStoredChecks" => {
+                return stored_checks::trim_oversized_stored_checks(
+                    &self.deps,
+                    ctx,
+                    &StoredCheckLimits::default(),
+                )
+                .await;
+            }
+            "Monitor:ClearStoredLogScreenshots" => {
+                return stored_checks::clear_stored_log_screenshots(
+                    &self.deps,
+                    ctx,
+                    &StoredCheckLimits::default(),
+                )
+                .await;
+            }
+            "MonitorTemplate:SweepTemplateChanges" => {
+                sweep_template_changes(&self.deps, &ctx.deadline).await?
+            }
+            "MonitorTemplate:RunTemplateChanges" => run_template_changes(&self.deps, ctx).await?,
+            "MonitorStatusTimeline:FollowUpStatusChanges" => {
+                monitor_status_follow_up::follow_up_status_changes(&self.deps, ctx).await?
+            }
+            "Probe:UpdateConnectionStatus" => {
+                update_probe_connection_status(&self.deps, &ctx.deadline).await?
+            }
+            "IncomingEmailMonitor:CheckOnlineStatus"
+            | "IncomingRequestMonitor:CheckHeartbeat"
+            | "Probe:UpdateBehind"
+            | "ProbeStatusMonitor:CheckProbeStatus"
+            | "ServerMonitor:CheckOnlineStatus"
+            | "TelemetryMonitor:MonitorTelemetryMonitor" => {
+                return Err(HandlerError::Failed(format!(
+                    "{} is run by ou_monitor, whose executor for it this process did not register.",
+                    spec.name
+                )));
+            }
+            probe_major_release::PROBE_MAJOR_RELEASE_JOB_NAME => {
+                return probe_major_release::run(&self.deps, ctx).await;
+            }
+            _ => {
+                return Err(HandlerError::Failed(format!(
+                    "MonitorsExecutor received unexpected job {}",
+                    spec.name
+                )));
+            }
+        };
+
+        Ok(JobExecutionResult {
+            records_processed: count,
+            summary: format!("{}: processed {count} records", spec.name),
+        })
+    }
+}
+
+/// `MonitorTemplate:SweepTemplateChanges` (`MonitorTemplateChangeRunner.sweep`), every minute:
+/// the backstop of changes of monitors' template. A change that has gone quiet is picked up
+/// where it stopped (a Running change resumes past the monitors it dealt with, which are
+/// never touched again), up to three times, and one that cannot go on fails with a sentence
+/// saying what was kept and how to try the rest again.
+pub(super) async fn sweep_template_changes(
+    deps: &ExecutorDeps,
+    deadline: &JobDeadline,
+) -> Result<u64, HandlerError> {
+    if deadline.has_passed() {
+        return Ok(0);
+    }
+    let now = Utc::now();
+    let quiet_before = now - ChronoDuration::minutes(TEMPLATE_CHANGE_STALE_QUEUED_MINUTES);
+    let stale = sqlx::query(
+        r#"SELECT "_id", "projectId", "status", "resumeCount", "createdAt", "updatedAt",
+                  "monitorIds", "results", "progress"
+           FROM "MonitorTemplateChange"
+           WHERE "deletedAt" IS NULL
+             AND "status" IN ('Queued', 'Running')
+             AND "updatedAt" < $1
+           ORDER BY "createdAt" ASC, "_id" ASC
+           LIMIT 10000"#,
+    )
+    .bind(quiet_before)
+    .fetch_all(&deps.pool)
+    .await
+    .map_err(failed)?;
+
+    let mut picked_up = 0_u64;
+    let queue = PgJobQueue::new(deps.pool.clone());
+    let _ = queue.ensure_schema().await;
+    for row in stale {
+        if deadline.has_passed() {
+            break;
+        }
+        let change_id: Uuid = row.try_get("_id").map_err(failed)?;
+        let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
+        let status: String = row.try_get("status").map_err(failed)?;
+        let created_at: DateTime<Utc> = row.try_get("createdAt").map_err(failed)?;
+        let updated_at: DateTime<Utc> = row.try_get("updatedAt").map_err(failed)?;
+        if status == "Running" {
+            if now - updated_at < ChronoDuration::minutes(TEMPLATE_CHANGE_STALE_RUNNING_MINUTES) {
+                continue;
+            }
+            let resume_count: i32 = row.try_get("resumeCount").map_err(failed)?;
+            if resume_count >= MAX_TEMPLATE_CHANGE_RESUMES {
+                fail_template_change(
+                    &deps.pool,
+                    &row,
+                    "The change stopped before it finished, more often than it is picked up again. What it changed is kept: retry the monitors it did not reach.",
+                )
+                .await;
+                continue;
+            }
+            sqlx::query(
+                r#"UPDATE "MonitorTemplateChange"
+                   SET "resumeCount" = "resumeCount" + 1,
+                       "updatedAt" = NOW()
+                   WHERE "_id" = $1 AND "status" = 'Running'"#,
+            )
+            .bind(change_id)
+            .execute(&deps.pool)
+            .await
+            .map_err(failed)?;
+        } else if now - created_at > ChronoDuration::hours(TEMPLATE_CHANGE_MAX_QUEUED_HOURS) {
+            fail_template_change(
+                &deps.pool,
+                &row,
+                "The change waited too long to start. Nothing was changed: start it again.",
+            )
+            .await;
+            continue;
+        }
+        // Run it again, under the key a change is queued with, so a change whose job is
+        // still queued or running is not queued twice.
+        let mut job = EnqueueJob::new(
+            QueueName::Worker.as_str(),
+            json!({
+                "jobName": RUN_TEMPLATE_CHANGES_JOB_NAME,
+                "data": {
+                    "projectId": project_id.to_string(),
+                    "monitorTemplateChangeId": change_id.to_string(),
+                }
+            }),
+        );
+        job.idempotency_key = Some(format!("monitor-template-change:{change_id}"));
+        match queue.enqueue(&job).await {
+            Ok(_) => picked_up += 1,
+            Err(error) => tracing::error!(
+                error = %error,
+                "Monitor template change: could not queue change {change_id} again; the next sweep tries again."
+            ),
+        }
+    }
+    Ok(picked_up)
+}
+
+/// Fails a change that cannot go on (`failChange`): every monitor it did not reach is listed
+/// as not reached, because the change stopped before it finished, and the change says why.
+/// What it changed is kept. A failure to record it is logged; the next sweep tries again.
+pub(super) async fn fail_template_change(
+    pool: &PgPool,
+    row: &sqlx::postgres::PgRow,
+    message: &str,
+) {
+    let change_id: Option<Uuid> = row.try_get("_id").ok();
+    let monitor_ids: Vec<String> = row
+        .try_get::<Option<Value>, _>("monitorIds")
+        .ok()
+        .flatten()
+        .and_then(|ids| ids.as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|id| id.as_str().map(ToString::to_string))
+        .collect();
+    let mut results = row
+        .try_get::<Option<Value>, _>("results")
+        .ok()
+        .flatten()
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({ "lines": [], "processedCount": 0 }));
+    let mut progress = row
+        .try_get::<Option<Value>, _>("progress")
+        .ok()
+        .flatten()
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
+    let processed = results
+        .get("processedCount")
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as usize;
+    let mut not_reached = progress
+        .get("notReached")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let mut lines = results
+        .get("lines")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    for monitor_id in monitor_ids.iter().skip(processed) {
+        lines.push(json!({
+            "monitorId": monitor_id,
+            "outcome": "notReached",
+            "reason": MONITOR_NOT_REACHED_FAILED,
+        }));
+        not_reached += 1;
+    }
+    results["lines"] = Value::Array(lines);
+    results["processedCount"] = json!(monitor_ids.len());
+    progress["total"] = json!(monitor_ids.len());
+    progress["processed"] = json!(monitor_ids.len());
+    progress["notReached"] = json!(not_reached);
+    let written = sqlx::query(
+        r#"UPDATE "MonitorTemplateChange"
+           SET "status" = 'Failed',
+               "error" = $2,
+               "results" = $3,
+               "progress" = $4,
+               "completedAt" = NOW(),
+               "updatedAt" = NOW()
+           WHERE "_id" = $1"#,
+    )
+    .bind(change_id)
+    .bind(message)
+    .bind(&results)
+    .bind(&progress)
+    .execute(pool)
+    .await;
+    if let Err(error) = written {
+        tracing::error!(
+            error = %error,
+            "Monitor template change {change_id:?}: could not record that it failed."
+        );
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct LoadedTemplate {
+    pub(super) id: Uuid,
+    pub(super) name: String,
+    pub(super) monitor_type: String,
+    pub(super) monitor_steps: Option<Value>,
+    pub(super) monitoring_interval: Option<String>,
+    pub(super) minimum_probe_agreement: Option<i32>,
+    pub(super) custom_fields: Option<Value>,
+    pub(super) label_ids: Vec<Uuid>,
+}
+
+/// Executes a one-off `MonitorTemplate:RunTemplateChanges` job for a specific change ID
+/// and/or drains remaining queued changes for `projectId` (`#14423` Finding 3).
+pub(super) async fn run_template_changes(
+    deps: &ExecutorDeps,
+    ctx: &WorkerJobContext,
+) -> Result<u64, HandlerError> {
+    let data = ctx.payload.get("data").unwrap_or(&ctx.payload);
+    let explicit_change_id = data
+        .get("monitorTemplateChangeId")
+        .or_else(|| data.get("changeId"))
+        .and_then(Value::as_str)
+        .and_then(|s| Uuid::parse_str(s).ok());
+    let explicit_project_id = data
+        .get("projectId")
+        .and_then(Value::as_str)
+        .and_then(|s| Uuid::parse_str(s).ok());
+
+    let mut processed_changes = 0u64;
+    let mut handled_ids: HashSet<Uuid> = HashSet::new();
+
+    if let Some(cid) = explicit_change_id {
+        if execute_single_template_change(deps, cid, &ctx.deadline).await? {
+            processed_changes = processed_changes.saturating_add(1);
+        }
+        handled_ids.insert(cid);
+    }
+
+    if let Some(pid) = explicit_project_id {
+        while !ctx.deadline.has_passed() {
+            let next_id: Option<Uuid> = sqlx::query_scalar(
+                r#"SELECT "_id"
+                   FROM "MonitorTemplateChange"
+                   WHERE "projectId" = $1
+                     AND "deletedAt" IS NULL
+                     AND "status" IN ('Pending', 'Queued')
+                   ORDER BY "createdAt" ASC, "_id" ASC
+                   LIMIT 1"#,
+            )
+            .bind(pid)
+            .fetch_optional(&deps.pool)
+            .await
+            .map_err(failed)?;
+
+            let Some(cid) = next_id else {
+                break;
+            };
+            if !handled_ids.insert(cid) {
+                break;
+            }
+            if execute_single_template_change(deps, cid, &ctx.deadline).await? {
+                processed_changes = processed_changes.saturating_add(1);
+            }
+        }
+    }
+
+    Ok(processed_changes)
+}
+
+pub(super) async fn execute_single_template_change(
+    deps: &ExecutorDeps,
+    change_id: Uuid,
+    deadline: &JobDeadline,
+) -> Result<bool, HandlerError> {
+    let claimed = sqlx::query(
+        r#"UPDATE "MonitorTemplateChange"
+           SET "status" = 'Running',
+               "startedAt" = COALESCE("startedAt", NOW()),
+               "updatedAt" = NOW()
+           WHERE "_id" = $1
+             AND "deletedAt" IS NULL
+             AND "status" IN ('Pending', 'Queued', 'Running')
+           RETURNING "projectId", "monitorTemplateId", "monitorTemplateName",
+                     "settings", "monitorIds", "results", "progress",
+                     "stopRequestedAt", "networkDeviceAutoImportRuleId""#,
+    )
+    .bind(change_id)
+    .fetch_optional(&deps.pool)
+    .await
+    .map_err(failed)?;
+
+    let Some(row) = claimed else {
+        return Ok(false);
+    };
+
+    let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
+    let template_id: Option<Uuid> = row.try_get("monitorTemplateId").map_err(failed)?;
+    let template_name_snapshot: Option<String> =
+        row.try_get("monitorTemplateName").map_err(failed)?;
+    let settings: Value = row
+        .try_get::<Option<Value>, _>("settings")
+        .map_err(failed)?
+        .unwrap_or_else(|| json!({}));
+    let monitor_ids_val: Value = row
+        .try_get::<Option<Value>, _>("monitorIds")
+        .map_err(failed)?
+        .unwrap_or_else(|| json!([]));
+    let existing_results: Value = row
+        .try_get::<Option<Value>, _>("results")
+        .map_err(failed)?
+        .unwrap_or_else(|| json!({}));
+    let existing_progress: Value = row
+        .try_get::<Option<Value>, _>("progress")
+        .map_err(failed)?
+        .unwrap_or_else(|| json!({}));
+    let initial_stop_requested: Option<DateTime<Utc>> =
+        row.try_get("stopRequestedAt").map_err(failed)?;
+    let auto_import_rule_id: Option<Uuid> = row
+        .try_get("networkDeviceAutoImportRuleId")
+        .map_err(failed)?;
+
+    let kind = settings
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or("link")
+        .trim()
+        .to_ascii_lowercase();
+    let apply_template_settings = settings
+        .get("applyTemplateSettings")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let clear_template_settings = settings
+        .get("clearTemplateSettings")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let delete_template_when_done = settings
+        .get("deleteTemplateWhenDone")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let target_ids: Vec<String> = monitor_ids_val
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut lines: Vec<Value> = existing_results
+        .get("lines")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut processed_ids: HashSet<String> = lines
+        .iter()
+        .filter_map(|line| line.get("monitorId").and_then(Value::as_str))
+        .map(str::to_ascii_lowercase)
+        .collect();
+
+    let mut resolved_incidents = existing_progress
+        .get("resolvedIncidents")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let mut resolved_alerts = existing_progress
+        .get("resolvedAlerts")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+
+    let loaded_template = if let Some(tid) = template_id {
+        load_monitor_template_for_worker(&deps.pool, project_id, tid)
+            .await
+            .map_err(failed)?
+    } else {
+        None
+    };
+
+    if kind == "link" && loaded_template.is_none() {
+        for mid in &target_ids {
+            if processed_ids.insert(mid.to_ascii_lowercase()) {
+                lines.push(json!({
+                    "monitorId": mid,
+                    "outcome": "notReached",
+                    "reason": "This monitor template was not found.",
+                }));
+            }
+        }
+        persist_template_change_state(
+            &deps.pool,
+            change_id,
+            "Failed",
+            &target_ids,
+            &lines,
+            resolved_incidents,
+            resolved_alerts,
+            false,
+            None,
+            None,
+            Some("This monitor template was not found."),
+            true,
+        )
+        .await?;
+        return Ok(true);
+    }
+
+    let effective_template_name = loaded_template
+        .as_ref()
+        .map(|t| t.name.clone())
+        .or(template_name_snapshot)
+        .unwrap_or_default();
+
+    let mut stopped = initial_stop_requested.is_some();
+    let flush_every = if target_ids.len() <= 25 {
+        1usize
+    } else {
+        10usize
+    };
+    let mut since_flush = 0usize;
+
+    for mid in &target_ids {
+        if processed_ids.contains(&mid.to_ascii_lowercase()) {
+            continue;
+        }
+        if deadline.has_passed() {
+            // Leave status as Running so sweep can resume remaining monitors.
+            persist_template_change_state(
+                &deps.pool,
+                change_id,
+                "Running",
+                &target_ids,
+                &lines,
+                resolved_incidents,
+                resolved_alerts,
+                false,
+                None,
+                None,
+                None,
+                false,
+            )
+            .await?;
+            return Ok(true);
+        }
+        if !stopped {
+            let stop_at: Option<DateTime<Utc>> = sqlx::query_scalar(
+                r#"SELECT "stopRequestedAt" FROM "MonitorTemplateChange" WHERE "_id" = $1"#,
+            )
+            .bind(change_id)
+            .fetch_optional(&deps.pool)
+            .await
+            .ok()
+            .flatten()
+            .flatten();
+            if stop_at.is_some() {
+                stopped = true;
+            }
+        }
+        if stopped {
+            if processed_ids.insert(mid.to_ascii_lowercase()) {
+                lines.push(json!({
+                    "monitorId": mid,
+                    "outcome": "notReached",
+                    "reason": "Stopped before this monitor was reached.",
+                }));
+            }
+            continue;
+        }
+
+        let (line, inc_res, alert_res) = process_single_monitor_in_template_change(
+            &deps.pool,
+            project_id,
+            mid,
+            &kind,
+            template_id,
+            loaded_template.as_ref(),
+            &effective_template_name,
+            apply_template_settings,
+            clear_template_settings,
+        )
+        .await;
+        processed_ids.insert(mid.to_ascii_lowercase());
+        lines.push(line);
+        resolved_incidents = resolved_incidents.saturating_add(inc_res);
+        resolved_alerts = resolved_alerts.saturating_add(alert_res);
+        since_flush += 1;
+
+        if since_flush >= flush_every {
+            since_flush = 0;
+            persist_template_change_state(
+                &deps.pool,
+                change_id,
+                "Running",
+                &target_ids,
+                &lines,
+                resolved_incidents,
+                resolved_alerts,
+                false,
+                None,
+                None,
+                None,
+                false,
+            )
+            .await?;
+        }
+    }
+
+    if stopped {
+        persist_template_change_state(
+            &deps.pool,
+            change_id,
+            "Stopped",
+            &target_ids,
+            &lines,
+            resolved_incidents,
+            resolved_alerts,
+            false,
+            None,
+            None,
+            None,
+            true,
+        )
+        .await?;
+        return Ok(true);
+    }
+
+    let mut is_template_deleted = false;
+    let mut is_auto_import_rule_pointed: Option<bool> = None;
+    let mut auto_import_rule_error: Option<String> = None;
+
+    if delete_template_when_done && kind == "unlink" {
+        if let Some(tid) = template_id {
+            is_template_deleted = try_delete_unlinked_template(&deps.pool, project_id, tid).await;
+        }
+    }
+
+    if let (Some(rule_id), Some(tid)) = (auto_import_rule_id, template_id) {
+        if kind == "link" {
+            let (pointed, err_msg) =
+                try_point_auto_import_rule(&deps.pool, project_id, rule_id, tid).await;
+            is_auto_import_rule_pointed = pointed;
+            auto_import_rule_error = err_msg;
+        }
+    }
+
+    persist_template_change_state(
+        &deps.pool,
+        change_id,
+        "Completed",
+        &target_ids,
+        &lines,
+        resolved_incidents,
+        resolved_alerts,
+        is_template_deleted,
+        is_auto_import_rule_pointed,
+        auto_import_rule_error.as_deref(),
+        None,
+        true,
+    )
+    .await?;
+
+    Ok(true)
+}
+
+pub(super) async fn load_monitor_template_for_worker(
+    pool: &PgPool,
+    project_id: Uuid,
+    template_id: Uuid,
+) -> Result<Option<LoadedTemplate>, sqlx::Error> {
+    let row = sqlx::query(
+        r#"SELECT "_id", "templateName", "monitorType", "monitorSteps",
+                  "monitoringInterval", "minimumProbeAgreement", "customFields"
+           FROM "MonitorTemplate"
+           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(template_id)
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await?;
+
+    let Some(row) = row else {
+        return Ok(None);
+    };
+
+    let label_ids: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT "labelId" FROM "MonitorTemplateLabel" WHERE "monitorTemplateId" = $1"#,
+    )
+    .bind(template_id)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+
+    Ok(Some(LoadedTemplate {
+        id: row.try_get("_id")?,
+        name: row
+            .try_get::<Option<String>, _>("templateName")?
+            .unwrap_or_default(),
+        monitor_type: row
+            .try_get::<Option<String>, _>("monitorType")?
+            .unwrap_or_default(),
+        monitor_steps: row.try_get("monitorSteps")?,
+        monitoring_interval: row.try_get("monitoringInterval")?,
+        minimum_probe_agreement: row.try_get("minimumProbeAgreement")?,
+        custom_fields: row.try_get("customFields")?,
+        label_ids,
+    }))
+}
+
+struct LoadedMonitorForTemplate {
+    monitor_id: Uuid,
+    monitor_id_str: String,
+    monitor_name: String,
+    monitor_type: String,
+    current_template_id: Option<Uuid>,
+    current_steps: Option<Value>,
+    current_interval: Option<String>,
+    current_agreement: Option<i32>,
+    current_custom_fields: Option<Value>,
+    auto_dev_id: Option<String>,
+}
+
+async fn apply_link_template_to_monitor(
+    pool: &PgPool,
+    project_id: Uuid,
+    mon: LoadedMonitorForTemplate,
+    template: Option<&LoadedTemplate>,
+    template_name: &str,
+    apply_template_settings: bool,
+) -> (Value, u64, u64) {
+    let Some(tpl) = template else {
+        return (
+            json!({
+                "monitorId": mon.monitor_id_str,
+                "monitorName": mon.monitor_name,
+                "outcome": "failed",
+                "reason": "This monitor template was not found.",
+            }),
+            0,
+            0,
+        );
+    };
+    if !tpl.monitor_type.is_empty()
+        && !mon.monitor_type.is_empty()
+        && !tpl.monitor_type.eq_ignore_ascii_case(&mon.monitor_type)
+    {
+        return (
+            json!({
+                "monitorId": mon.monitor_id_str,
+                "monitorName": mon.monitor_name,
+                "outcome": "failed",
+                "reason": format!(
+                    "This monitor's type is {}, and this template's type is {}. Only monitors of the template's type can be linked to it.",
+                    mon.monitor_type, tpl.monitor_type
+                ),
+            }),
+            0,
+            0,
+        );
+    }
+    if mon.current_template_id == Some(tpl.id) && !apply_template_settings {
+        return (
+            json!({
+                "monitorId": mon.monitor_id_str,
+                "monitorName": mon.monitor_name,
+                "outcome": "unchanged",
+            }),
+            0,
+            0,
+        );
+    }
+
+    let mut new_steps = mon.current_steps.clone();
+    let mut new_interval = mon.current_interval;
+    let mut new_agreement = mon.current_agreement;
+    let mut new_custom_fields = mon.current_custom_fields.clone();
+
+    if apply_template_settings {
+        if let Some(tpl_steps) = tpl.monitor_steps.as_ref() {
+            let effective_type = if !tpl.monitor_type.trim().is_empty() {
+                tpl.monitor_type.as_str()
+            } else {
+                mon.monitor_type.as_str()
+            };
+            match worker_build_synced_steps(
+                effective_type,
+                tpl_steps,
+                mon.current_steps.as_ref(),
+                mon.auto_dev_id.as_deref(),
+            ) {
+                Ok(merged) => new_steps = Some(merged),
+                Err(reason) => {
+                    return (
+                        json!({
+                            "monitorId": mon.monitor_id_str,
+                            "monitorName": mon.monitor_name,
+                            "outcome": "failed",
+                            "reason": reason,
+                        }),
+                        0,
+                        0,
+                    );
+                }
+            }
+        }
+        if let Some(interval) = tpl.monitoring_interval.clone() {
+            new_interval = Some(interval);
+        }
+        if let Some(agree) = tpl.minimum_probe_agreement {
+            new_agreement = Some(agree);
+        }
+        if let Some(overlaid) = worker_overlay_custom_fields(
+            mon.current_custom_fields.as_ref(),
+            tpl.custom_fields.as_ref(),
+        ) {
+            new_custom_fields = Some(overlaid);
+        }
+    }
+
+    let update_res = sqlx::query(
+        r#"UPDATE "Monitor"
+           SET "monitorTemplateId" = $2,
+               "monitorSteps" = $3,
+               "monitoringInterval" = $4,
+               "minimumProbeAgreement" = $5,
+               "customFields" = $6,
+               "version" = "version" + 1,
+               "updatedAt" = NOW()
+           WHERE "_id" = $1 AND "projectId" = $7 AND "deletedAt" IS NULL"#,
+    )
+    .bind(mon.monitor_id)
+    .bind(tpl.id)
+    .bind(&new_steps)
+    .bind(&new_interval)
+    .bind(new_agreement)
+    .bind(&new_custom_fields)
+    .bind(project_id)
+    .execute(pool)
+    .await;
+
+    if let Err(err) = update_res {
+        return (
+            json!({
+                "monitorId": mon.monitor_id_str,
+                "monitorName": mon.monitor_name,
+                "outcome": "failed",
+                "reason": err.to_string(),
+            }),
+            0,
+            0,
+        );
+    }
+
+    if apply_template_settings && !tpl.label_ids.is_empty() {
+        let _ = sqlx::query(r#"DELETE FROM "MonitorLabel" WHERE "monitorId" = $1"#)
+            .bind(mon.monitor_id)
+            .execute(pool)
+            .await;
+        for label_id in &tpl.label_ids {
+            let _ = sqlx::query(
+                r#"INSERT INTO "MonitorLabel" ("monitorId", "labelId")
+                   VALUES ($1, $2) ON CONFLICT DO NOTHING"#,
+            )
+            .bind(mon.monitor_id)
+            .bind(label_id)
+            .execute(pool)
+            .await;
+        }
+    }
+
+    let (ri, ra) = if apply_template_settings {
+        resolve_removed_criteria_in_worker(
+            pool,
+            project_id,
+            mon.monitor_id,
+            &mon.monitor_name,
+            template_name,
+            WorkerCriteriaReplacedBecause::LinkedToTemplate,
+            mon.current_steps.as_ref(),
+            new_steps.as_ref(),
+        )
+        .await
+    } else {
+        (0, 0)
+    };
+
+    (
+        json!({
+            "monitorId": mon.monitor_id_str,
+            "monitorName": mon.monitor_name,
+            "outcome": "changed",
+        }),
+        ri,
+        ra,
+    )
+}
+
+async fn apply_unlink_template_from_monitor(
+    pool: &PgPool,
+    project_id: Uuid,
+    mon: LoadedMonitorForTemplate,
+    target_template_id: Option<Uuid>,
+    template_name: &str,
+    clear_template_settings: bool,
+) -> (Value, u64, u64) {
+    match (target_template_id, mon.current_template_id) {
+        (Some(wanted), Some(actual)) if wanted != actual => {
+            return (
+                json!({
+                    "monitorId": mon.monitor_id_str,
+                    "monitorName": mon.monitor_name,
+                    "outcome": "skipped",
+                    "reason": "This monitor is linked to a different template.",
+                }),
+                0,
+                0,
+            );
+        }
+        (Some(_), None) | (None, None) => {
+            return (
+                json!({
+                    "monitorId": mon.monitor_id_str,
+                    "monitorName": mon.monitor_name,
+                    "outcome": "unchanged",
+                }),
+                0,
+                0,
+            );
+        }
+        _ => {}
+    }
+
+    let is_clearing =
+        clear_template_settings && worker_has_monitor_criteria(mon.current_steps.as_ref());
+    let new_steps = if is_clearing {
+        mon.current_steps
+            .as_ref()
+            .map(worker_clear_monitor_criteria)
+    } else {
+        mon.current_steps.clone()
+    };
+
+    let update_res = sqlx::query(
+        r#"UPDATE "Monitor"
+           SET "monitorTemplateId" = NULL,
+               "monitorSteps" = $2,
+               "version" = "version" + 1,
+               "updatedAt" = NOW()
+           WHERE "_id" = $1 AND "projectId" = $3 AND "deletedAt" IS NULL"#,
+    )
+    .bind(mon.monitor_id)
+    .bind(&new_steps)
+    .bind(project_id)
+    .execute(pool)
+    .await;
+
+    if let Err(err) = update_res {
+        return (
+            json!({
+                "monitorId": mon.monitor_id_str,
+                "monitorName": mon.monitor_name,
+                "outcome": "failed",
+                "reason": err.to_string(),
+            }),
+            0,
+            0,
+        );
+    }
+
+    let effective_tpl_name = if !template_name.is_empty() {
+        template_name.to_string()
+    } else if let Some(prev_tid) = mon.current_template_id {
+        sqlx::query_scalar::<_, Option<String>>(
+            r#"SELECT "templateName" FROM "MonitorTemplate" WHERE "_id" = $1"#,
+        )
+        .bind(prev_tid)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+        .flatten()
+        .unwrap_or_default()
+    } else {
+        String::new()
+    };
+
+    let (ri, ra) = if is_clearing {
+        resolve_removed_criteria_in_worker(
+            pool,
+            project_id,
+            mon.monitor_id,
+            &mon.monitor_name,
+            &effective_tpl_name,
+            WorkerCriteriaReplacedBecause::ClearedOnUnlink,
+            mon.current_steps.as_ref(),
+            new_steps.as_ref(),
+        )
+        .await
+    } else {
+        (0, 0)
+    };
+
+    (
+        json!({
+            "monitorId": mon.monitor_id_str,
+            "monitorName": mon.monitor_name,
+            "outcome": "changed",
+        }),
+        ri,
+        ra,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn process_single_monitor_in_template_change(
+    pool: &PgPool,
+    project_id: Uuid,
+    monitor_id_str: &str,
+    kind: &str,
+    target_template_id: Option<Uuid>,
+    template: Option<&LoadedTemplate>,
+    template_name: &str,
+    apply_template_settings: bool,
+    clear_template_settings: bool,
+) -> (Value, u64, u64) {
+    let Ok(monitor_id) = Uuid::parse_str(monitor_id_str) else {
+        return (
+            json!({
+                "monitorId": monitor_id_str,
+                "outcome": "failed",
+                "reason": "Invalid monitorId.",
+            }),
+            0,
+            0,
+        );
+    };
+
+    let mon_row = match sqlx::query(
+        r#"SELECT "_id", "name", "monitorType", "monitorTemplateId", "monitorSteps",
+                  "monitoringInterval", "minimumProbeAgreement", "customFields",
+                  "autoProvisionedNetworkDeviceId"
+           FROM "Monitor"
+           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(monitor_id)
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+    {
+        Ok(Some(row)) => row,
+        Ok(None) => {
+            return (
+                json!({
+                    "monitorId": monitor_id_str,
+                    "outcome": "skipped",
+                    "reason": "Monitor not found.",
+                }),
+                0,
+                0,
+            );
+        }
+        Err(err) => {
+            return (
+                json!({
+                    "monitorId": monitor_id_str,
+                    "outcome": "failed",
+                    "reason": err.to_string(),
+                }),
+                0,
+                0,
+            );
+        }
+    };
+
+    let mon = LoadedMonitorForTemplate {
+        monitor_id,
+        monitor_id_str: monitor_id_str.to_string(),
+        monitor_name: mon_row
+            .try_get::<Option<String>, _>("name")
+            .ok()
+            .flatten()
+            .unwrap_or_default(),
+        monitor_type: mon_row
+            .try_get::<Option<String>, _>("monitorType")
+            .ok()
+            .flatten()
+            .unwrap_or_default(),
+        current_template_id: mon_row
+            .try_get::<Option<Uuid>, _>("monitorTemplateId")
+            .ok()
+            .flatten(),
+        current_steps: mon_row
+            .try_get::<Option<Value>, _>("monitorSteps")
+            .ok()
+            .flatten(),
+        current_interval: mon_row
+            .try_get::<Option<String>, _>("monitoringInterval")
+            .ok()
+            .flatten(),
+        current_agreement: mon_row
+            .try_get::<Option<i32>, _>("minimumProbeAgreement")
+            .ok()
+            .flatten(),
+        current_custom_fields: mon_row
+            .try_get::<Option<Value>, _>("customFields")
+            .ok()
+            .flatten(),
+        auto_dev_id: mon_row
+            .try_get::<Option<Uuid>, _>("autoProvisionedNetworkDeviceId")
+            .ok()
+            .flatten()
+            .map(|u| u.to_string()),
+    };
+
+    if kind == "link" {
+        apply_link_template_to_monitor(
+            pool,
+            project_id,
+            mon,
+            template,
+            template_name,
+            apply_template_settings,
+        )
+        .await
+    } else {
+        apply_unlink_template_from_monitor(
+            pool,
+            project_id,
+            mon,
+            target_template_id,
+            template_name,
+            clear_template_settings,
+        )
+        .await
+    }
+}
+
+pub(super) async fn try_delete_unlinked_template(
+    pool: &PgPool,
+    project_id: Uuid,
+    template_id: Uuid,
+) -> bool {
+    let remaining_monitors: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "Monitor"
+           WHERE "projectId" = $1 AND "monitorTemplateId" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .bind(template_id)
+    .fetch_one(pool)
+    .await
+    .unwrap_or(1);
+    if remaining_monitors > 0 {
+        return false;
+    }
+    let blocking_policies: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "NetworkAlertPolicy"
+           WHERE "projectId" = $1 AND "monitorTemplateId" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .bind(template_id)
+    .fetch_one(pool)
+    .await
+    .unwrap_or(0);
+    if blocking_policies > 0 {
+        return false;
+    }
+    let blocking_rules: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "NetworkDeviceAutoImportRule"
+           WHERE "projectId" = $1 AND "monitorTemplateId" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .bind(template_id)
+    .fetch_one(pool)
+    .await
+    .unwrap_or(0);
+    if blocking_rules > 0 {
+        return false;
+    }
+
+    sqlx::query(
+        r#"UPDATE "MonitorTemplate"
+           SET "deletedAt" = NOW(), "updatedAt" = NOW()
+           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(template_id)
+    .bind(project_id)
+    .execute(pool)
+    .await
+    .is_ok_and(|res| res.rows_affected() > 0)
+}
+
+pub(super) async fn try_point_auto_import_rule(
+    pool: &PgPool,
+    project_id: Uuid,
+    rule_id: Uuid,
+    target_template_id: Uuid,
+) -> (Option<bool>, Option<String>) {
+    let current_tpl: Option<Option<Uuid>> = sqlx::query_scalar(
+        r#"SELECT "monitorTemplateId"
+           FROM "NetworkDeviceAutoImportRule"
+           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(rule_id)
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+
+    let Some(current_tpl) = current_tpl else {
+        return (
+            None,
+            Some(
+                "The rule was deleted while its monitors moved, so no rule was pointed at the template."
+                    .to_string(),
+            ),
+        );
+    };
+    if current_tpl == Some(target_template_id) {
+        return (Some(true), None);
+    }
+    let Some(old_tpl_id) = current_tpl else {
+        return (
+            None,
+            Some(
+                "The rule's monitor template was cleared while its monitors moved, so it was left as it is."
+                    .to_string(),
+            ),
+        );
+    };
+
+    let left: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*)
+           FROM "Monitor"
+           WHERE "projectId" = $1
+             AND "monitorTemplateId" = $2
+             AND "autoProvisionedNetworkDeviceId" IS NOT NULL
+             AND "networkAlertPolicyId" IS NULL
+             AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .bind(old_tpl_id)
+    .fetch_one(pool)
+    .await
+    .unwrap_or(1);
+
+    if left > 0 {
+        return (Some(false), None);
+    }
+
+    match sqlx::query(
+        r#"UPDATE "NetworkDeviceAutoImportRule"
+           SET "monitorTemplateId" = $3, "updatedAt" = NOW()
+           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(rule_id)
+    .bind(project_id)
+    .bind(target_template_id)
+    .execute(pool)
+    .await
+    {
+        Ok(_) => (Some(true), None),
+        Err(err) => (Some(false), Some(err.to_string())),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn persist_template_change_state(
+    pool: &PgPool,
+    change_id: Uuid,
+    status: &str,
+    target_ids: &[String],
+    lines: &[Value],
+    resolved_incidents: u64,
+    resolved_alerts: u64,
+    is_template_deleted: bool,
+    is_auto_import_rule_pointed: Option<bool>,
+    auto_import_rule_error: Option<&str>,
+    error_message: Option<&str>,
+    mark_completed: bool,
+) -> Result<(), HandlerError> {
+    let mut changed = 0u64;
+    let mut unchanged = 0u64;
+    let mut skipped = 0u64;
+    let mut failed_cnt = 0u64;
+    let mut not_reached = 0u64;
+    for entry in lines {
+        match entry.get("outcome").and_then(Value::as_str) {
+            Some("changed") => changed += 1,
+            Some("unchanged") => unchanged += 1,
+            Some("skipped") => skipped += 1,
+            Some("failed") => failed_cnt += 1,
+            Some("notReached") => not_reached += 1,
+            _ => {}
+        }
+    }
+    let processed = changed + unchanged + skipped + failed_cnt + not_reached;
+    let progress = json!({
+        "total": target_ids.len(),
+        "processed": processed,
+        "changed": changed,
+        "unchanged": unchanged,
+        "skipped": skipped,
+        "failed": failed_cnt,
+        "notReached": not_reached,
+        "resolvedIncidents": resolved_incidents,
+        "resolvedAlerts": resolved_alerts,
+    });
+    let mut results_obj = Map::new();
+    results_obj.insert("processedCount".to_string(), json!(lines.len()));
+    results_obj.insert("lines".to_string(), Value::Array(lines.to_vec()));
+    results_obj.insert(
+        "isTemplateDeleted".to_string(),
+        Value::Bool(is_template_deleted),
+    );
+    if let Some(pointed) = is_auto_import_rule_pointed {
+        results_obj.insert("isAutoImportRulePointed".to_string(), Value::Bool(pointed));
+    }
+    if let Some(err) = auto_import_rule_error {
+        results_obj.insert(
+            "autoImportRuleError".to_string(),
+            Value::String(err.to_string()),
+        );
+    }
+
+    sqlx::query(
+        r#"UPDATE "MonitorTemplateChange"
+           SET "status" = $2,
+               "results" = $3,
+               "progress" = $4,
+               "error" = COALESCE($5, "error"),
+               "completedAt" = CASE WHEN $6 THEN NOW() ELSE "completedAt" END,
+               "updatedAt" = NOW()
+           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(change_id)
+    .bind(status)
+    .bind(Value::Object(results_obj))
+    .bind(progress)
+    .bind(error_message)
+    .bind(mark_completed)
+    .execute(pool)
+    .await
+    .map_err(failed)?;
+    Ok(())
+}
