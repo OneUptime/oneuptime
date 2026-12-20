@@ -23,11 +23,11 @@ use crate::self_hosted_billing::{
 };
 use async_trait::async_trait;
 use aws_lc_rs::signature::{RsaPublicKeyComponents, RSA_PKCS1_2048_8192_SHA256};
-use aws_lc_rs::{digest, hmac};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_config::EnvSource;
+use ou_http_kit::{sign_aws_request, AwsSignInput};
 use ou_notifications::aws_sts::aws_sts_host;
 use parking_lot::{Mutex, RwLock};
 use reqwest::Client;
@@ -296,14 +296,9 @@ impl OidcJwtVerifier {
 // AWS Signature Version 4 Signer for AWS Marketplace JSON-RPC APIs
 // ============================================================================
 
-fn hmac_sha256(key: &[u8], data: &[u8]) -> Vec<u8> {
-    hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, key), data)
-        .as_ref()
-        .to_vec()
-}
-
 /// Computes AWS Signature Version 4 `(x_amz_date, authorization_header)` for an
-/// AWS Marketplace JSON-RPC POST request (`AwsMarketplaceAPI.ts`).
+/// AWS Marketplace JSON-RPC POST request (`AwsMarketplaceAPI.ts`), delegating to
+/// the shared signer in `ou-http-kit`.
 pub fn sign_aws_sigv4_headers(
     access_key_id: &str,
     secret_access_key: &str,
@@ -313,33 +308,29 @@ pub fn sign_aws_sigv4_headers(
     payload: &[u8],
     now: DateTime<Utc>,
 ) -> (String, String) {
-    let amz_date = now.format("%Y%m%dT%H%M%SZ").to_string();
-    let date_stamp = now.format("%Y%m%d").to_string();
-    let payload_hash = hex::encode(digest::digest(&digest::SHA256, payload));
-    let canonical_headers = format!(
-        "content-type:{content_type}\nhost:{host}\nx-amz-date:{amz_date}\nx-amz-target:{target}\n"
-    );
-    let signed_headers = "content-type;host;x-amz-date;x-amz-target";
-    let canonical_request =
-        format!("POST\n/\n\n{canonical_headers}\n{signed_headers}\n{payload_hash}");
-    let canonical_hash = hex::encode(digest::digest(
-        &digest::SHA256,
-        canonical_request.as_bytes(),
-    ));
-    let scope = format!("{date_stamp}/{AWS_SIGNING_REGION}/{AWS_SIGNING_SERVICE}/aws4_request");
-    let string_to_sign = format!("AWS4-HMAC-SHA256\n{amz_date}\n{scope}\n{canonical_hash}");
-
-    let k_date = hmac_sha256(
-        format!("AWS4{secret_access_key}").as_bytes(),
-        date_stamp.as_bytes(),
-    );
-    let k_region = hmac_sha256(&k_date, AWS_SIGNING_REGION.as_bytes());
-    let k_service = hmac_sha256(&k_region, AWS_SIGNING_SERVICE.as_bytes());
-    let k_signing = hmac_sha256(&k_service, b"aws4_request");
-    let signature = hex::encode(hmac_sha256(&k_signing, string_to_sign.as_bytes()));
-    let authorization = format!(
-        "AWS4-HMAC-SHA256 Credential={access_key_id}/{scope}, SignedHeaders={signed_headers}, Signature={signature}"
-    );
+    let headers = sign_aws_request(&AwsSignInput {
+        method: "POST",
+        host,
+        path: "/",
+        query: &[],
+        headers: &[("content-type", content_type), ("x-amz-target", target)],
+        body: payload,
+        access_key_id,
+        secret_access_key,
+        session_token: None,
+        region: AWS_SIGNING_REGION,
+        service: AWS_SIGNING_SERVICE,
+        now,
+    });
+    let mut amz_date = String::new();
+    let mut authorization = String::new();
+    for (name, value) in headers {
+        if name == "X-Amz-Date" {
+            amz_date = value;
+        } else if name == "Authorization" {
+            authorization = value;
+        }
+    }
     (amz_date, authorization)
 }
 
