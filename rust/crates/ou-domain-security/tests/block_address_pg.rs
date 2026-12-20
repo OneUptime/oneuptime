@@ -9,9 +9,9 @@
 #![recursion_limit = "256"]
 
 use async_trait::async_trait;
-use axum::extract::State;
+use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
-use axum::routing::post;
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use chrono::{Duration as ChronoDuration, Utc};
 use ou_base_api::pg_auth::{props_of_person_in_project, PgAuthResolver, PgAuthSettings};
@@ -182,10 +182,15 @@ impl WorkspaceMessaging for Channels {
     }
 }
 
-/// Captures every Cloudflare firewall access-rule POST made by `reconcile_project_blocklist`.
+/// Captures every Cloudflare IP list item POST made by `reconcile_project_blocklist`
+/// (with full Cloudflare IP Lists + Custom Rules state).
 #[derive(Debug, Default)]
 struct MockCloudflareState {
-    posts: Mutex<Vec<(String, Value)>>,
+    lists: Mutex<Vec<Value>>,
+    items: Mutex<std::collections::HashMap<String, Vec<Value>>>,
+    ruleset: Mutex<Option<Value>>,
+    /// `(authorization_header, list_id, item_json)`
+    posts: Mutex<Vec<(String, String, Value)>>,
 }
 
 struct MockCloudflare {
@@ -200,8 +205,56 @@ impl Drop for MockCloudflare {
     }
 }
 
-async fn cf_create_rule(
+async fn cf_list_zones() -> Json<Value> {
+    Json(json!({
+        "success": true,
+        "result": [{
+            "id": "zone-1",
+            "name": "example.com",
+            "account": { "id": "acc-1" },
+            "plan": { "legacy_id": "pro" }
+        }],
+        "result_info": { "total_pages": 1 }
+    }))
+}
+
+async fn cf_get_lists(State(state): State<Arc<MockCloudflareState>>) -> Json<Value> {
+    let lists = state.lists.lock().clone();
+    Json(json!({ "success": true, "result": lists }))
+}
+
+async fn cf_create_list(
     State(state): State<Arc<MockCloudflareState>>,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    let name = body["name"].as_str().unwrap_or("list").to_string();
+    let list = json!({
+        "id": name.clone(),
+        "name": name,
+        "kind": body["kind"].as_str().unwrap_or("ip"),
+        "description": body["description"].as_str().unwrap_or(""),
+        "num_items": 0
+    });
+    state.lists.lock().push(list.clone());
+    Json(json!({ "success": true, "result": list }))
+}
+
+async fn cf_get_list_items(
+    State(state): State<Arc<MockCloudflareState>>,
+    AxumPath(list_id): AxumPath<String>,
+) -> Json<Value> {
+    let items = state
+        .items
+        .lock()
+        .get(&list_id)
+        .cloned()
+        .unwrap_or_default();
+    Json(json!({ "success": true, "result": items }))
+}
+
+async fn cf_add_list_items(
+    State(state): State<Arc<MockCloudflareState>>,
+    AxumPath(list_id): AxumPath<String>,
     headers: axum::http::HeaderMap,
     Json(body): Json<Value>,
 ) -> (StatusCode, Json<Value>) {
@@ -210,23 +263,133 @@ async fn cf_create_rule(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_string();
-    state.posts.lock().push((auth, body));
+    let mut map = state.items.lock();
+    let list = map.entry(list_id.clone()).or_default();
+    if let Some(arr) = body.as_array() {
+        for item in arr {
+            state
+                .posts
+                .lock()
+                .push((auth.clone(), list_id.clone(), item.clone()));
+            list.push(json!({
+                "id": format!("cf-item-{}", Uuid::new_v4().simple()),
+                "ip": item["ip"].as_str().unwrap_or(""),
+                "comment": item["comment"].as_str().unwrap_or("")
+            }));
+        }
+    }
     (
         StatusCode::OK,
         Json(json!({
             "success": true,
-            "result": { "id": format!("cf-rule-{}", Uuid::new_v4().simple()) }
+            "result": { "operation_id": "op-1" }
         })),
     )
+}
+
+async fn cf_delete_list_items(
+    State(state): State<Arc<MockCloudflareState>>,
+    AxumPath(list_id): AxumPath<String>,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    let ids: std::collections::HashSet<String> = body["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v["id"].as_str().map(str::to_string))
+        .collect();
+    if let Some(list) = state.items.lock().get_mut(&list_id) {
+        list.retain(|it| !it["id"].as_str().is_some_and(|id| ids.contains(id)));
+    }
+    Json(json!({
+        "success": true,
+        "result": { "operation_id": "op-1" }
+    }))
+}
+
+async fn cf_bulk_op() -> Json<Value> {
+    Json(json!({ "success": true, "result": { "status": "completed" } }))
+}
+
+async fn cf_access_rules() -> Json<Value> {
+    Json(json!({
+        "success": true,
+        "result": [],
+        "result_info": { "total_pages": 1 }
+    }))
+}
+
+async fn cf_get_entrypoint(
+    State(state): State<Arc<MockCloudflareState>>,
+) -> (StatusCode, Json<Value>) {
+    match state.ruleset.lock().clone() {
+        Some(rs) => (
+            StatusCode::OK,
+            Json(json!({ "success": true, "result": rs })),
+        ),
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(
+                json!({ "success": false, "errors": [{ "code": 10003, "message": "not found" }] }),
+            ),
+        ),
+    }
+}
+
+async fn cf_create_ruleset(
+    State(state): State<Arc<MockCloudflareState>>,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    let rs = json!({
+        "id": "rs-1",
+        "name": body["name"].as_str().unwrap_or("default"),
+        "rules": body["rules"].clone()
+    });
+    *state.ruleset.lock() = Some(rs.clone());
+    Json(json!({ "success": true, "result": rs }))
+}
+
+async fn cf_update_ruleset(
+    State(state): State<Arc<MockCloudflareState>>,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    let rs = json!({
+        "id": "rs-1",
+        "name": "default",
+        "rules": body["rules"].clone()
+    });
+    *state.ruleset.lock() = Some(rs.clone());
+    Json(json!({ "success": true, "result": rs }))
 }
 
 async fn spawn_mock_cloudflare() -> TestResult<MockCloudflare> {
     let state = Arc::new(MockCloudflareState::default());
     let router = Router::new()
+        .route("/zones", get(cf_list_zones))
         .route(
-            "/zones/{zone_id}/firewall/access_rules/rules",
-            post(cf_create_rule),
+            "/accounts/acc-1/rules/lists",
+            get(cf_get_lists).post(cf_create_list),
         )
+        .route(
+            "/accounts/acc-1/rules/lists/{list_id}/items",
+            get(cf_get_list_items)
+                .post(cf_add_list_items)
+                .delete(cf_delete_list_items),
+        )
+        .route(
+            "/accounts/acc-1/rules/lists/bulk_operations/{op_id}",
+            get(cf_bulk_op),
+        )
+        .route(
+            "/accounts/acc-1/firewall/access_rules/rules",
+            get(cf_access_rules),
+        )
+        .route(
+            "/zones/{zone_id}/rulesets/phases/http_request_firewall_custom/entrypoint",
+            get(cf_get_entrypoint),
+        )
+        .route("/zones/{zone_id}/rulesets", post(cf_create_ruleset))
+        .route("/zones/{zone_id}/rulesets/{rs_id}", put(cf_update_ruleset))
         .with_state(Arc::clone(&state));
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
@@ -792,6 +955,7 @@ impl TestWorld {
         .bind(self.project)
         .bind(json!({
             "apiToken": "cf-secret-token",
+            "accountId": "acc-1",
             "zoneId": "zone-1",
             "apiBaseUrl": base_url
         }))
@@ -808,7 +972,7 @@ impl TestWorld {
                    "config", "secrets", "blockingSettings", "createdAt", "updatedAt"
                ) VALUES (
                    $1, 1, $2, 'Defender', 'microsoft-defender-xdr', TRUE,
-                   '{}'::jsonb, '{}', '{"isEnabled":true}'::jsonb, NOW(), NOW()
+                   '{"blockIndicators":true}'::jsonb, '{}', '{"isEnabled":true}'::jsonb, NOW(), NOW()
                )"#,
         )
         .bind(id)
@@ -1912,14 +2076,13 @@ async fn block_address_step_enforces_on_cloudflare_feed_and_fails_when_unenforce
         "{results}"
     );
 
-    // Verify Cloudflare received the exact POST payload with Bearer token
+    // Verify Cloudflare received the exact IP list item POST with Bearer token
     let cf_posts = cf.state.posts.lock().clone();
     assert!(
-        cf_posts.iter().any(|(auth, body)| {
+        cf_posts.iter().any(|(auth, list_id, body)| {
             auth == "Bearer cf-secret-token"
-                && body["mode"] == "block"
-                && body["configuration"]["target"] == "ip"
-                && body["configuration"]["value"] == "198.51.100.70"
+                && list_id == "oneuptime_block"
+                && body["ip"] == "198.51.100.70"
         }),
         "Cloudflare posts: {cf_posts:?}"
     );
@@ -2348,8 +2511,9 @@ async fn automatic_response_block_step_records_policy_action_and_writes_own_line
     assert!(
         cf_posts
             .iter()
-            .any(|(_, b)| b["mode"] == "managed_challenge"
-                && b["configuration"]["value"] == "198.51.100.77"),
+            .any(|(auth, list_id, b)| auth == "Bearer cf-secret-token"
+                && list_id == "oneuptime_challenge"
+                && b["ip"] == "198.51.100.77"),
         "{cf_posts:?}"
     );
 

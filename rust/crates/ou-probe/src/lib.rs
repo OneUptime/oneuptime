@@ -31,4 +31,6 @@ pub mod server_busy;
 #[cfg(test)]
 pub(crate) mod test_support;
 pub mod trusted_ca;
+pub mod vmware;
 pub mod wire;
+pub mod xcp_ng;

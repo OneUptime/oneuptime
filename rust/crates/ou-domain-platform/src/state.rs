@@ -22,7 +22,7 @@ use crate::topology::{
 use crate::PlatformError;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
-use ou_base_api::SubscriptionPlan;
+use ou_base_api::{AuthResolver, SubscriptionPlan};
 use ou_cache::{AtomicCacheBackend, CacheBackend, LocalCacheBackend};
 use ou_config::{ConfigWarning, DatastoreConfig, EnvSource};
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
@@ -4746,6 +4746,9 @@ pub struct PlatformDomainState {
     /// composed it; those routes then refuse as they did before they were
     /// served.
     pub hooked_service: Option<Arc<PgService>>,
+    /// Auth resolver used for enriching chat member props (plan & edition) when
+    /// drawing the Slack Home tab after OAuth connect.
+    pub auth_resolver: Option<Arc<dyn AuthResolver>>,
     /// What Run now applies a rule with; `None` where no server composed it, which then runs none.
     pub rule_runs: Option<Arc<dyn RuleRuns>>,
     /// Reads a calendar drawn on the maintenance calendar at once (Read now on Calendar
@@ -4802,8 +4805,13 @@ pub struct PlatformDomainState {
     /// What the install charges for watched tables, and how a project's way to pay is read
     /// (`WatchedTableLimit`): nothing is charged where no server composed it.
     pub watched_table_billing: crate::data_observability::watched_tables::WatchedTableBilling,
-    /// The clouds Data Security and cloud readers reach (`ou_domain_core::cloud_savings::clouds::Clouds`):
-    /// real clouds on a server, or a local test double; `None` where none is wired.
+    /// Optional injectable DNS resolver for AWS load balancers in
+    /// `POST /api/security-trusted-proxies/automatic` (`None` uses the caching system resolver).
+    pub own_load_balancer_dns:
+        Option<Arc<dyn crate::security_own_load_balancers::OwnLoadBalancerDnsResolver>>,
+    /// The clouds Data Security, Cloud WAF routes, and cloud readers reach
+    /// (`ou_domain_core::cloud_savings::clouds::Clouds`): real clouds on a server,
+    /// or a local test double; `None` where none is wired.
     pub clouds: Option<Arc<ou_domain_core::cloud_savings::clouds::Clouds>>,
 }
 
@@ -4874,6 +4882,7 @@ impl PlatformDomainState {
             workspace_cache: Arc::clone(&workspace_cache) as Arc<dyn CacheBackend>,
             workspace_lock_cache: workspace_cache,
             hooked_service: None,
+            auth_resolver: None,
             rule_runs: None,
             external_calendar_reader: None,
             security_connections: None,
@@ -4890,6 +4899,7 @@ impl PlatformDomainState {
             teams_connect: crate::teams_connect::TeamsConnectApp::default(),
             slack_connect: crate::slack_connect::SlackConnectApp::default(),
             watched_table_billing: Default::default(),
+            own_load_balancer_dns: None,
             clouds: None,
         }
     }
@@ -5059,6 +5069,21 @@ impl PlatformDomainState {
     /// Runs rules over the records there are already through `runs`.
     pub fn with_rule_runs(mut self, runs: Arc<dyn RuleRuns>) -> Self {
         self.rule_runs = Some(runs);
+        self
+    }
+
+    /// Overrides DNS resolution for AWS load balancers in automatic trusted proxies (for tests).
+    pub fn with_own_load_balancer_dns(
+        mut self,
+        dns: Arc<dyn crate::security_own_load_balancers::OwnLoadBalancerDnsResolver>,
+    ) -> Self {
+        self.own_load_balancer_dns = Some(dns);
+        self
+    }
+
+    /// Resolves project plans and edition when drawing the Slack Home tab.
+    pub fn with_auth_resolver(mut self, auth: Arc<dyn AuthResolver>) -> Self {
+        self.auth_resolver = Some(auth);
         self
     }
 

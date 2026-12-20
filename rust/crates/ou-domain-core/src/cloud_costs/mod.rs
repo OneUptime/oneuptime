@@ -15,8 +15,9 @@
 //!   checked after.
 //! - [`savings`]: once a day after the costs, the ways to spend less each cloud recommends -
 //!   AWS Cost Optimization Hub ([`aws_savings`]), Azure Advisor ([`azure_savings`]), Google
-//!   Cloud's Recommender ([`gcp_savings`]) - kept in step, and each account's summary of them,
-//!   with what its commitments cover ([`commitments`]).
+//!   Cloud's Recommender ([`gcp_savings`]) - kept in step, OneUptime's own right-sizing from
+//!   the resources' metrics ([`right_sizing`]), and each account's summary of them, with what
+//!   its commitments cover ([`commitments`]).
 
 pub mod accounts;
 pub mod aws;
@@ -31,6 +32,7 @@ pub mod gcp;
 pub mod gcp_savings;
 pub mod lane;
 pub mod records;
+pub mod right_sizing;
 pub mod savings;
 pub mod summary;
 pub mod writer;

@@ -1306,12 +1306,33 @@ enum ScopeOwner<'a> {
 }
 
 /// A project's budgets today (`TelemetryIngestionBudgetStatusReader.getProjectStatus`).
+pub async fn read_project_budget_status(
+    pool: &sqlx::PgPool,
+    valkey: Option<&ValkeyCacheBackend>,
+    project_id: Uuid,
+    now_ms: i64,
+) -> Result<Value, String> {
+    project_status_at(pool, valkey, project_id, now_ms)
+        .await
+        .map_err(|err| err.to_string())
+}
+
+/// A project's budgets today (`TelemetryIngestionBudgetStatusReader.getProjectStatus`).
 async fn project_status(
     state: &CoreDomainState,
     pool: &sqlx::PgPool,
     project_id: Uuid,
 ) -> Result<Value, DomainError> {
-    let now_ms = state.now_ms();
+    let valkey = state.cache.as_ref().and_then(|cache| cache.as_valkey());
+    project_status_at(pool, valkey, project_id, state.now_ms()).await
+}
+
+async fn project_status_at(
+    pool: &sqlx::PgPool,
+    valkey: Option<&ValkeyCacheBackend>,
+    project_id: Uuid,
+    now_ms: i64,
+) -> Result<Value, DomainError> {
     let now = DateTime::<Utc>::from_timestamp_millis(now_ms).unwrap_or_else(Utc::now);
     let instance = read_instance_settings(pool).await;
     let project = read_project_overrides(pool, project_id).await;
@@ -1379,7 +1400,6 @@ async fn project_status(
             BUDGET_TOTAL_SIGNAL_SLUG,
         ));
     }
-    let valkey = state.cache.as_ref().and_then(|cache| cache.as_valkey());
     let counters = read_day_counters(valkey, &day_keys).await;
     let queue_refusals = read_queue_refusals(pool, project_id, now_ms).await;
 
