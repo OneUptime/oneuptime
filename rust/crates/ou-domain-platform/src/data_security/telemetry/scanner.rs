@@ -15,6 +15,7 @@ use super::sample_record::{
 use crate::data_security::content_scan::findings::{record_telemetry_scan, ScanOf};
 use crate::data_security::content_scan::sampler::ContentScanResult;
 use crate::data_security::content_scan::setup::{scan_setup, ScanSetup};
+use crate::data_security::data_type_proving::get_telemetry_shadow_detectors;
 use crate::data_security::discovery::{ensure_telemetry_store, TelemetryOwner};
 use crate::data_security::integrations::on_new_telemetry_findings;
 use crate::data_security::jobs::queue_evaluation;
@@ -38,7 +39,13 @@ use ou_data_classifier::field_collector::{FieldCollector, FieldCollectorLimits};
 use ou_data_classifier::fingerprint::FingerprintAccumulator;
 use ou_data_classifier::js::JsString;
 use ou_data_classifier::password_hashes::find_plaintext_password_fields;
+use ou_data_classifier::shadow_count::{
+    count_shadow_field, shadow_store_key, ShadowCounts, ShadowDetector,
+};
 use ou_data_classifier::text_scanner::{find_sensitive_values, Scanner, ScannerOptions};
+use ou_data_classifier::unplaced_fields::{
+    describe_unplaced_field, UnplacedField, MAX_UNPLACED_FIELDS_PER_SCAN,
+};
 use ou_data_classifier::FieldValue;
 use ou_database_agent::js::{is_js_uuid, js_trim, utf16_prefix};
 use ou_db_ch::{
@@ -2753,11 +2760,183 @@ fn sample_records_by_data_type(
     by_type
 }
 
-fn finalize_sample(sample: StoreSample, setup: &ScanSetup) -> ContentScanResult {
+const MAX_UNPLACED_ATTRIBUTES_PER_SERVICE: usize = 50;
+
+const TELEMETRY_ATTRIBUTE_BASES: &[&str] = &[
+    "attributes.",
+    "logs.attributes.",
+    "spans.attributes.",
+    "sessions.attributes.",
+    RUM_SESSION_TAGS_PREFIX,
+    "sessions.identifiedUserTraits.",
+];
+
+const CONVENTION_ATTRIBUTE_NAMESPACES: &[&str] = &[
+    "oneuptime",
+    "otel",
+    "telemetry",
+    "service",
+    "deployment",
+    "host",
+    "os",
+    "process",
+    "container",
+    "k8s",
+    "cloud",
+    "faas",
+    "aws",
+    "azure",
+    "gcp",
+    "heroku",
+    "device",
+    "browser",
+    "webengine",
+    "code",
+    "thread",
+    "log",
+    "http",
+    "url",
+    "net",
+    "network",
+    "server",
+    "client",
+    "user_agent",
+    "rpc",
+    "db",
+    "messaging",
+    "exception",
+    "error",
+    "event",
+    "gen_ai",
+    "feature_flag",
+    "tls",
+    "dns",
+    "system",
+    "process_runtime",
+    "jvm",
+    "nodejs",
+    "v8js",
+    "go",
+    "dotnet",
+];
+
+fn get_telemetry_attribute_key(location: &str) -> Option<&str> {
+    let mut key: Option<&str> = None;
+    for base in TELEMETRY_ATTRIBUTE_BASES {
+        if let Some(rest) = location.strip_prefix(base) {
+            key = Some(rest);
+            break;
+        }
+    }
+    if key.is_none() {
+        if let Some(after_events) = location.strip_prefix("events.") {
+            if let Some(dot) = after_events.find('.') {
+                key = Some(&after_events[dot + 1..]);
+            }
+        }
+    }
+    if let Some(k) = key {
+        let stripped = k.strip_prefix("resource.").unwrap_or(k);
+        if !stripped.is_empty() {
+            return Some(stripped);
+        }
+    }
+    None
+}
+
+fn is_convention_attribute_key(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    let namespace = lower.split('.').next().unwrap_or("");
+    CONVENTION_ATTRIBUTE_NAMESPACES.contains(&namespace)
+}
+
+fn describe_unplaced_attribute(
+    location: &str,
+    location_kind: DataStoreLocationKind,
+    values: &[FieldValue],
+    neighbours: &[&str],
+) -> Option<UnplacedField> {
+    let is_attribute = location_kind == DataStoreLocationKind::Attribute
+        || (location_kind == DataStoreLocationKind::Field && location != METRIC_NAME_LOCATION);
+    if !is_attribute {
+        return None;
+    }
+    if let Some(key) = get_telemetry_attribute_key(location) {
+        if is_convention_attribute_key(key) {
+            return None;
+        }
+    }
+    describe_unplaced_field(location, values, neighbours, location_kind.as_str())
+}
+
+fn share_unplaced_attributes(stores: &[Vec<UnplacedField>], max: usize) -> Vec<Vec<UnplacedField>> {
+    let mut queues: Vec<std::collections::VecDeque<UnplacedField>> = stores
+        .iter()
+        .map(|fields| {
+            let mut sorted = fields.clone();
+            sorted.sort_by(|a, b| {
+                b.value_count
+                    .cmp(&a.value_count)
+                    .then_with(|| a.location.cmp(&b.location))
+            });
+            std::collections::VecDeque::from(sorted)
+        })
+        .collect();
+    let mut shared: Vec<Vec<UnplacedField>> = vec![Vec::new(); stores.len()];
+    let mut given = 0usize;
+    let mut any_left = true;
+    while any_left && given < max {
+        any_left = false;
+        for index in 0..queues.len() {
+            if given >= max {
+                break;
+            }
+            let Some(next) = queues[index].pop_front() else {
+                continue;
+            };
+            any_left = true;
+            if shared[index].len() < MAX_UNPLACED_FIELDS_PER_SCAN {
+                shared[index].push(next);
+                given += 1;
+            }
+        }
+    }
+    shared
+}
+
+fn share_unplaced_attributes_by_owner(scans: &mut [TelemetryStoreScan]) {
+    let mut by_owner: HashMap<String, Vec<usize>> = HashMap::new();
+    for (index, scan) in scans.iter().enumerate() {
+        by_owner
+            .entry(scan.service_id.to_lowercase())
+            .or_default()
+            .push(index);
+    }
+    for indices in by_owner.values() {
+        let inputs: Vec<Vec<UnplacedField>> = indices
+            .iter()
+            .map(|&idx| scans[idx].result.unplaced_fields.clone())
+            .collect();
+        let shared = share_unplaced_attributes(&inputs, MAX_UNPLACED_ATTRIBUTES_PER_SERVICE);
+        for (&idx, chosen) in indices.iter().zip(shared) {
+            scans[idx].result.unplaced_fields = chosen;
+        }
+    }
+}
+
+fn finalize_sample(
+    sample: StoreSample,
+    setup: &ScanSetup,
+    shadow_detectors: &[ShadowDetector],
+) -> ContentScanResult {
     let collected = sample.collector.fields();
     let mut locations: Vec<LocationFindings> = Vec::new();
     let mut fingerprints = FingerprintAccumulator::new(&setup.fingerprint_key);
     let mut plaintext_password_fields: Vec<String> = Vec::new();
+    let mut shadow_counts = ShadowCounts::new();
+    let mut unplaced_fields: Vec<UnplacedField> = Vec::new();
+    let neighbour_names_owned: Vec<String> = sample.location_kinds.keys().cloned().collect();
+    let neighbour_refs: Vec<&str> = neighbour_names_owned.iter().map(String::as_str).collect();
 
     let field_options = FieldOptions {
         max_matched_value_indexes: MAX_FINDING_SAMPLE_RECORDS,
@@ -2766,6 +2945,7 @@ fn finalize_sample(sample: StoreSample, setup: &ScanSetup) -> ContentScanResult 
 
     for field in collected {
         let path = field.path.to_string();
+        count_shadow_field(&mut shadow_counts, shadow_detectors, &path, &field.values);
         let classifications =
             classify_field_with(&path, &field.values, &setup.scanner, &field_options);
         if !classifications.is_empty() {
@@ -2801,6 +2981,18 @@ fn finalize_sample(sample: StoreSample, setup: &ScanSetup) -> ContentScanResult 
                 classifications,
                 sample_records: Some(sample_records),
             });
+            continue;
+        }
+
+        let location_kind = sample
+            .location_kinds
+            .get(&path)
+            .copied()
+            .unwrap_or(DataStoreLocationKind::Attribute);
+        if let Some(unplaced) =
+            describe_unplaced_attribute(&path, location_kind, &field.values, &neighbour_refs)
+        {
+            unplaced_fields.push(unplaced);
         }
     }
 
@@ -2865,6 +3057,12 @@ fn finalize_sample(sample: StoreSample, setup: &ScanSetup) -> ContentScanResult 
         is_complete,
         next_state,
         posture: None,
+        unplaced_fields,
+        shadow_counts: if shadow_detectors.is_empty() {
+            BTreeMap::new()
+        } else {
+            shadow_counts
+        },
     }
 }
 
@@ -2989,21 +3187,29 @@ pub async fn scan_project_telemetry(
     }
 
     let owner_names = read_owner_names(pool, project_id, &state.stores).await;
-    state
+    let shadow_detectors_by_store =
+        get_telemetry_shadow_detectors(pool, project_id, &setup.allowed_values).await;
+    let mut scans: Vec<TelemetryStoreScan> = state
         .stores
         .into_iter()
         .map(|(_, sample)| {
             let service_id = sample.owner_id.clone();
             let store_kind = sample.kind;
             let service_name = owner_names.get(&service_id.to_lowercase()).cloned();
+            let store_key = shadow_store_key(store_kind, &service_id);
+            let detectors = shadow_detectors_by_store
+                .get(&store_key)
+                .map_or(&[][..], Vec::as_slice);
             TelemetryStoreScan {
                 service_id,
                 service_name,
                 kind: store_kind,
-                result: finalize_sample(sample, setup),
+                result: finalize_sample(sample, setup, detectors),
             }
         })
-        .collect()
+        .collect();
+    share_unplaced_attributes_by_owner(&mut scans);
+    scans
 }
 
 // ============================================================================

@@ -236,6 +236,20 @@ pub struct ServiceFact {
     pub owner_team_ids: Vec<String>,
 }
 
+/// The code owners of the file that declares the store, as the file writes them
+/// (`DataStoreOwnerCodeFact`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CodeFact {
+    /// Repository full name (`owner/repo`).
+    pub repository_name: String,
+    /// Path of the file declaring the store.
+    pub file_path: String,
+    /// Path of the CODEOWNERS file.
+    pub code_owners_path: String,
+    /// Owner entries from CODEOWNERS (`@org/team`, `alice@acme.com`, `@alice`).
+    pub owners: Vec<String>,
+}
+
 /// Someone the cloud's change log names as having changed the store (`DataStoreOwnerChangeFact`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ChangeFact {
@@ -258,6 +272,8 @@ pub struct Facts {
     pub services: Vec<ServiceFact>,
     /// How many services the service map sees using it.
     pub services_using_it: usize,
+    /// The code owners of the file that declares it.
+    pub code_owners: Vec<CodeFact>,
     /// Who changed it.
     pub changes: Vec<ChangeFact>,
     /// The person who added it to OneUptime, when a person did.
@@ -279,6 +295,8 @@ pub struct EvidenceSet {
 pub const MAX_OWNER_SERVICES: usize = 5;
 /// The most people who changed it read for one store (`MAX_OWNER_CHANGE_ACTORS`).
 pub const MAX_OWNER_CHANGE_ACTORS: usize = 3;
+/// The most code owners read for one declaring file (`MAX_OWNER_CODE_OWNERS`).
+pub const MAX_OWNER_CODE_OWNERS: usize = 5;
 
 /// `namesInTagValue`: the names a tag's value lists - "payments", or "payments, platform".
 fn names_in_tag_value(value: &str) -> Vec<&str> {
@@ -363,6 +381,49 @@ fn service_evidence(services: &[ServiceFact], directory: &Directory) -> Vec<Evid
         .collect()
 }
 
+/// Whether a CODEOWNERS entry is a team handle (`@org/team`, `isCodeOwnerTeam`).
+fn is_code_owner_team(owner: &str) -> bool {
+    owner.starts_with('@') && owner.contains('/')
+}
+
+/// `codeOwnerEvidence`: maps CODEOWNERS entries for declaring files to project teams/people.
+fn code_owner_evidence(facts: &[CodeFact], directory: &Directory) -> Vec<Evidence> {
+    let mut drafts: Vec<Evidence> = Vec::new();
+    for fact in facts {
+        for owner in fact.owners.iter().take(MAX_OWNER_CODE_OWNERS) {
+            let mut base = Evidence {
+                source: Some(EvidenceSource::CodeOwners),
+                repository_name: Some(fact.repository_name.clone()),
+                file_path: Some(fact.file_path.clone()),
+                code_owners_path: Some(fact.code_owners_path.clone()),
+                code_owner: Some(owner.clone()),
+                owners: Vec::new(),
+                ..Evidence::default()
+            };
+            if is_code_owner_team(owner) {
+                match directory.team_by_name(owner) {
+                    Some(found) => base.owners = vec![OwnerRef::team(&found.id)],
+                    None => base.unmatched = Some(Unmatched::NoTeamNamed),
+                }
+                drafts.push(base);
+                continue;
+            }
+            if owner.contains('@') && !owner.starts_with('@') {
+                match directory.person_by_email(owner) {
+                    Some(person) => base.owners = vec![OwnerRef::user(&person.id)],
+                    None => base.unmatched = Some(Unmatched::NoMemberWithEmail),
+                }
+                drafts.push(base);
+                continue;
+            }
+            // "@alice": a handle on the code host, no one OneUptime can match.
+            base.unmatched = Some(Unmatched::UnknownHandle);
+            drafts.push(base);
+        }
+    }
+    drafts
+}
+
 /// `changeEvidence`: who changed the store, by the email address in what the cloud's change log
 /// calls them. One it names no member of the project by - a role, an automation, someone outside
 /// the project - says nothing of who owns it, and is left out.
@@ -397,6 +458,7 @@ fn change_evidence(changes: &[ChangeFact], directory: &Directory) -> Vec<Evidenc
 pub fn assemble(facts: &Facts, directory: &Directory, store_label_ids: &[String]) -> EvidenceSet {
     let mut drafts = tag_evidence(&facts.cloud_tags, directory);
     drafts.extend(service_evidence(&facts.services, directory));
+    drafts.extend(code_owner_evidence(&facts.code_owners, directory));
     drafts.extend(change_evidence(&facts.changes, directory));
     if let Some(user_id) = facts
         .added_by_user_id
@@ -535,6 +597,7 @@ mod tests {
     #[test]
     fn the_evidence_names_candidates_teams_first_in_the_order_they_were_named() {
         let facts = Facts {
+            code_owners: Vec::new(),
             cloud_tags: vec![
                 ("owner".to_string(), "user2@example.com".to_string()),
                 ("team".to_string(), "payments, nobody".to_string()),

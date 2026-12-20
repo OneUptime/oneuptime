@@ -235,7 +235,8 @@ const QUEUED_RUN_TYPES: [&str; 4] = [
 
 /// Sends a queued run to the workers (`sendToWorkers`): one whose job is still waiting is not
 /// sent twice, and a run is claimed by one worker however often it is sent.
-pub(crate) async fn send_to_workers(
+/// Enqueues an `AIInvestigation` job for an already-created `AIRun` row.
+pub async fn send_to_workers(
     pool: &PgPool,
     run_id: Uuid,
     project_id: Uuid,

@@ -11,6 +11,8 @@ use super::kinds::kind;
 
 /// `RUM_SESSION_TAGS_PREFIX`.
 pub const RUM_SESSION_TAGS_PREFIX: &str = "sessions.tags.";
+/// `RUM_SET_TAGS_CALL`: the recorder method that writes session tags (`setTags`).
+pub const RUM_SET_TAGS_CALL: &str = "setTags";
 
 /// `isRumSessionTagLocation`: whether a session replay store's place is one of a session's tags.
 pub fn is_rum_session_tag_location(location: Option<&str>) -> bool {

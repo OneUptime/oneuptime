@@ -98,71 +98,6 @@ pub const fn partial(job: &'static str, issue: u32, missing: &'static str) -> No
 
 /// The jobs this server does less of than Node did, sorted by name.
 pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
-    partial(
-        "DataSecurity:AiEvaluateIssue",
-        14516,
-        "Analyzes each new or reopened issue, proposes owners for a store with none and records what each kind of work did, but proposes no scrub rules for a telemetry issue, weighs no code owners of the file that declares a store when it proposes its owners, and the analysis names no code that declares the store, all of which Node did.",
-    ),
-    not_run(
-        "DataSecurity:DecideDataTypes",
-        14516,
-        "Queued custom data type discovery for projects with types to prove; nothing here discovers them.",
-    ),
-    not_run(
-        "DataSecurity:DiscoverDataTypes",
-        14516,
-        "Had OneUptime AI discover a project's custom data types; nothing here does.",
-    ),
-    not_run(
-        "DataSecurity:DraftRecords",
-        14516,
-        "Had OneUptime AI draft a project's records of processing; nothing here does.",
-    ),
-    not_run(
-        "DataSecurity:DraftRecordsOfProcessing",
-        14516,
-        "Queued record drafting for projects with automatic AI on; nothing here drafts them.",
-    ),
-    partial(
-        "DataSecurity:GroupIssues",
-        14516,
-        "Groups a project's issues by what made their stores and has OneUptime AI name each open group; Node also looked for the code that declares them, and proposed each group's fix with OneUptime AI.",
-    ),
-    not_run(
-        "DataSecurity:JudgeFindings",
-        14516,
-        "Had OneUptime AI judge a store's findings; nothing here does.",
-    ),
-    partial(
-        "DataSecurity:ProposeProjectStoreOwners",
-        14516,
-        "Has OneUptime AI propose owners for a project's stores that have none from their cloud tags, the services that use them, who changed them and who added them; Node also weighed the code owners of the file that declares each store, in a repository connected to Code.",
-    ),
-    not_run(
-        "DataSecurity:ProposeTelemetryFixes",
-        14516,
-        "Had OneUptime AI propose fixes for sensitive data found in telemetry; nothing here does.",
-    ),
-    not_run(
-        "DataSecurity:SuggestFieldTypes",
-        14516,
-        "Had OneUptime AI suggest field types for a store; nothing here does.",
-    ),
-    not_run(
-        "DataSecurity:TuneScans",
-        14516,
-        "Had OneUptime AI propose scan tuning for a project; nothing here does.",
-    ),
-    partial(
-        "DetectionRules:EvaluateDetectionRules",
-        14511,
-        "Its alerts and incidents are not linked to the records their entities name, and its new cases are not triaged by OneUptime AI.",
-    ),
-    partial(
-        "DetectionRules:EvaluateRealTime",
-        14511,
-        "Has EvaluateDetectionRules's gaps: the records its alerts and incidents name and AI triage.",
-    ),
     not_run(
         "SecurityCases:CheckResponseSteps",
         14511,
@@ -187,21 +122,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "SecurityCases:WorkCasesWithAi",
         14511,
         "Handed due cases to the AI agent; nothing here does.",
-    ),
-    partial(
-        "SecurityEvents:EraseUsers",
-        14511,
-        "Blanks a user in the security events only; Node also rewrote the vault token and the user's alerts, incidents, fingerprints and threat-intel stamps.",
-    ),
-    partial(
-        "SecurityEvents:ScanLogsForSecurityEvents",
-        14511,
-        "Reads SSH, sudo, Kubernetes audit, CloudTrail, CEF, LEEF, Palo Alto, FortiGate, Cisco ASA and web attack lines with Node's cursor, but not Windows, Google Cloud, Azure or OpenStack lines, and does not follow a line into its traced request, name what a scrub rule hid, trust the project's own load balancers, or store once what another way reads.",
-    ),
-    partial(
-        "SecurityEvents:ScanTelemetryForSecurityEvents",
-        14511,
-        "Reads traces, network flows, the audit log and session replay with Node's cursors, but does not follow a request into its trace, name what a scrub rule hid or trust the project's own load balancers.",
     ),
 ];
 

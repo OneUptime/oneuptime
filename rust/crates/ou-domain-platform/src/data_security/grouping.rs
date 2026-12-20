@@ -275,7 +275,7 @@ impl GroupFacts {
     }
 
     /// `getIssueGroupOriginName`: the name the module or stack the group is of goes by.
-    fn origin_name(&self) -> Option<&str> {
+    pub fn origin_name(&self) -> Option<&str> {
         self.stack_name.as_deref().or_else(|| {
             let (_, value) = self.tag.as_ref()?;
             matches!(self.tag_role?, TagRole::Module | TagRole::Stack).then_some(value.as_str())
@@ -703,6 +703,8 @@ pub struct GroupDraft {
     pub issue_ids: Vec<String>,
     /// Their stores, in the same order.
     pub data_store_ids: Vec<String>,
+    /// How many of the group's stores carry tags saying they are declared as code.
+    pub declared_as_code_count: usize,
 }
 
 /// The value every store shares; none where two differ.
@@ -984,6 +986,10 @@ fn group_partition(
                 facts: facts_of(check_id, &bucket.candidate, &stores),
                 issue_ids: held.iter().map(|(_, issue)| issue.id.clone()).collect(),
                 data_store_ids: stores.iter().map(|store| store.id.clone()).collect(),
+                declared_as_code_count: stores
+                    .iter()
+                    .filter(|store| store.managed_as_code.is_some())
+                    .count(),
             }
         })
         .collect()

@@ -342,6 +342,8 @@ pub(crate) struct TurnLinks {
     pub(crate) alert_id: Option<Uuid>,
     /// The Data Security issue it is about.
     pub(crate) data_security_issue_id: Option<Uuid>,
+    /// The security case it is about, when a security playbook started it (`triggeredBySecurityCaseId`).
+    pub(crate) security_case_id: Option<Uuid>,
     /// The LLM provider it is written with, when one was picked for it (an AI rule's): none
     /// for the project's own.
     pub(crate) llm_provider_id: Option<Uuid>,
@@ -502,9 +504,10 @@ impl TaskRuns<'_> {
              \"taskContext\", \"title\", \"taskNumber\", \"carriedIncidentIds\", \
              \"carriedAlertIds\", \"triggeredByAiInsightId\", \"triggeredByTelemetryExceptionId\", \
              \"triggeredByIncidentId\", \"triggeredByAlertId\", \"triggeredByDataSecurityIssueId\", \
-             \"triggeredByAutoRemediationSuggestionId\", \"llmProviderId\", \"createdAt\", \"updatedAt\") \
+             \"triggeredByAutoRemediationSuggestionId\", \"llmProviderId\", \"triggeredBySecurityCaseId\", \
+             \"createdAt\", \"updatedAt\") \
              VALUES ($1, 1, $2, '{CODE_FIX}', 'CodeRequest', 'Queued', $3, $4, $5, $6, $7, $8, $9, $10, \
-             $11, $12, $13, $14, $15, $16, $17, now(), now())"
+             $11, $12, $13, $14, $15, $16, $17, $18, now(), now())"
         )))
         .bind(id)
         .bind(self.project_id)
@@ -523,6 +526,7 @@ impl TaskRuns<'_> {
         .bind(turn.links.data_security_issue_id)
         .bind(turn.links.auto_remediation_suggestion_id)
         .bind(turn.links.llm_provider_id)
+        .bind(turn.links.security_case_id)
         .execute(&self.state.pool)
         .await
         .map_err(failed)?;
@@ -887,6 +891,7 @@ pub(crate) async fn start_for_data_security_issue(
     repository_id: Uuid,
     issue_id: Uuid,
     message: &str,
+    triggered_by_security_case_id: Option<Uuid>,
 ) -> Result<(Uuid, String), DbError> {
     start_for_with_links(
         state,
@@ -896,6 +901,7 @@ pub(crate) async fn start_for_data_security_issue(
         message,
         TurnLinks {
             data_security_issue_id: Some(issue_id),
+            security_case_id: triggered_by_security_case_id,
             ..TurnLinks::default()
         },
     )
@@ -938,16 +944,21 @@ async fn start_for_with_links(
     Ok((task_id, full_name))
 }
 
-/// Starts a `FixSensitiveDataInTelemetry` code-fix run for `props` in `repository_id`
-/// (`TelemetryLeakFix.start` -> `CodeTaskAccess.getReadableRepository`, `CodeTaskGate.assertCanStart`,
-/// `SubjectCodeFixRun.enqueueSubjectCodeFixRun`): returns the queued run's id and the repository's
-/// full name.
-pub(crate) async fn enqueue_telemetry_leak_fix(
+/// Starts a `FixSensitiveDataInTelemetry` or `FixInfrastructureCode` code-fix run for `props`
+/// in `repository_id` (`TelemetryLeakFix.start` / `DataSecurityCodeTask.requestGroupFix` ->
+/// `CodeTaskAccess.getReadableRepository`, `CodeTaskGate.assertCanStart`,
+/// `SubjectCodeFixRun.enqueueSubjectCodeFixRun`): returns the queued run's id and the
+/// repository's full name. Supports `props.is_root` for automated proposals and playbooks.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn enqueue_data_security_subject_fix(
     state: &CodeTaskApiState,
     props: &InteractionProps,
     project_id: Uuid,
     repository_id: Uuid,
+    task_type: CodeFixTaskType,
     task_context: Map<String, Value>,
+    llm_provider_id: Option<Uuid>,
+    triggered_by_security_case_id: Option<Uuid>,
 ) -> Result<(Uuid, String), DbError> {
     let repository = state
         .access(props, project_id)
@@ -959,12 +970,13 @@ pub(crate) async fn enqueue_telemetry_leak_fix(
         state.pool(),
         crate::code_fix::subject_run::SubjectRun {
             project_id,
-            task_type: Some(CodeFixTaskType::FixSensitiveDataInTelemetry),
+            task_type: Some(task_type),
             incident_id: None,
             alert_id: None,
+            security_case_id: triggered_by_security_case_id,
             user_id: user_of(props),
             task_context,
-            llm_provider_id: None,
+            llm_provider_id,
             code_repository_id: Some(repository.id),
         },
     )

@@ -24,8 +24,13 @@ use super::{
 /// The tool's name (`PUBLISH_STATUS_PAGE_TOOL_NAME`).
 pub const PUBLISH_STATUS_PAGE: &str = "publish_status_page";
 
+/// The tool's name (`ADD_MONITORS_TO_STATUS_PAGE_TOOL_NAME`).
+pub const ADD_MONITORS_TO_STATUS_PAGE: &str = "add_monitors_to_status_page";
+
 /// Where it runs in a plan (`SETUP_PLAN_ORDER.statusPage`): after the monitors it shows.
 const PLAN_ORDER: u32 = 30;
+/// Where adding monitors to an existing page runs (`SETUP_PLAN_ORDER.statusPageMonitors`).
+const ADD_MONITORS_PLAN_ORDER: u32 = 40;
 
 /// Create Status Page's own rule: a name of at least two letters (`STATUS_PAGE_NAME_MIN_LENGTH`).
 const STATUS_PAGE_NAME_MIN_LENGTH: usize = 2;
@@ -691,5 +696,432 @@ fn status_page_card(
             "params": { "statusPageId": status_page_id.to_string() }
         })),
         test_page: None,
+    }
+}
+
+// ============================================================================
+// add_monitors_to_status_page
+// ============================================================================
+
+const ADD_MONITORS_DESCRIPTION: &str = "Add monitors to an existing status page, as Add Multiple Monitors does: each with its status, uptime and history, after the ones it shows; monitors it shows already are left as they are. Name the page by its name (query_status_pages) and the monitors by their names (query_monitors), or by the address of one set_up_website_monitoring sets up in the same answer. It always shows the person an approval card, in every mode.";
+const ADD_MONITORS_TITLE: &str = "Add monitors to status page {{statusPage}}";
+const ADD_MONITORS_TITLE_UNNAMED: &str = "Add monitors to a status page";
+const ADDS_LINE: &str = "Adds {{resources}}.";
+const ALREADY_ON_STATUS_PAGE_LINE: &str = "Already on it: {{monitors}}.";
+const ADDED_MONITORS_TO_STATUS_PAGE_CITATION: &str = "Added monitors to status page \"{{name}}\"";
+const MONITORS_ADDED_CARD_TITLE: &str = "Monitors added to the status page";
+const MONITORS_ADDED_CARD_LINE: &str = "Added {{monitors}}";
+
+/// A status page of the project, found as the person reads it (`findStatusPage`).
+struct FoundStatusPage {
+    id: Uuid,
+    name: String,
+}
+
+async fn find_status_page(
+    args: &Map<String, Value>,
+    ctx: &SetupActionContext,
+) -> Result<Option<FoundStatusPage>, DbError> {
+    let by_id = |id: Uuid| {
+        let mut query = Map::new();
+        query.insert("_id".to_string(), json!(id.to_string()));
+        query
+    };
+    if let Some(id) = arg_string(args, "statusPageId").and_then(|s| Uuid::parse_str(s).ok()) {
+        let rows = read_as_person(ctx, "StatusPage", by_id(id), &["_id", "name"], None, 1).await?;
+        return Ok(rows.into_iter().next().and_then(|row| {
+            Some(FoundStatusPage {
+                id: row_id(&row, "_id")?,
+                name: row
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+            })
+        }));
+    }
+    let Some(named) = arg_string(args, "statusPage") else {
+        return Ok(None);
+    };
+    if let Ok(id) = Uuid::parse_str(named) {
+        let rows = read_as_person(ctx, "StatusPage", by_id(id), &["_id", "name"], None, 1).await?;
+        return Ok(rows.into_iter().next().and_then(|row| {
+            Some(FoundStatusPage {
+                id: row_id(&row, "_id")?,
+                name: row
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+            })
+        }));
+    }
+    let mut query = Map::new();
+    query.insert(
+        "name".to_string(),
+        json!({ "_type": "Search", "value": named }),
+    );
+    let wanted = named.to_lowercase();
+    let rows = read_as_person(
+        ctx,
+        "StatusPage",
+        query,
+        &["_id", "name"],
+        None,
+        LIMIT_PER_PROJECT,
+    )
+    .await?;
+    Ok(rows.into_iter().find_map(|row| {
+        let name = row.get("name").and_then(Value::as_str)?;
+        if name.trim().to_lowercase() != wanted {
+            return None;
+        }
+        Some(FoundStatusPage {
+            id: row_id(&row, "_id")?,
+            name: name.to_string(),
+        })
+    }))
+}
+
+fn no_such_status_page(named: &str) -> String {
+    let what = if named.is_empty() {
+        "no status page was named".to_string()
+    } else {
+        format!("\"{named}\" is no status page of this project")
+    };
+    format!(
+        "Nothing proposed: {what}. Find it with query_status_pages, or propose publish_status_page to make one."
+    )
+}
+
+/// `add_monitors_to_status_page` (Node's `AddMonitorsToStatusPageTool`, #6829).
+#[derive(Debug, Clone, Copy)]
+pub struct AddMonitorsToStatusPage;
+
+#[async_trait]
+impl SetupAction for AddMonitorsToStatusPage {
+    fn name(&self) -> &'static str {
+        ADD_MONITORS_TO_STATUS_PAGE
+    }
+
+    fn description(&self) -> &'static str {
+        ADD_MONITORS_DESCRIPTION
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "statusPage": {
+                    "type": "string",
+                    "description": "The status page, by its name."
+                },
+                "monitors": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "The monitors to add, by name (at least one)."
+                }
+            },
+            "required": ["statusPage", "monitors"]
+        })
+    }
+
+    fn required_permission_groups(&self, _args: &Map<String, Value>) -> Vec<Vec<&'static str>> {
+        vec![create_permissions("StatusPageResource")]
+    }
+
+    fn products(&self) -> &'static [ProductKey] {
+        &[ProductKey::StatusPages]
+    }
+
+    fn plan_order(&self) -> u32 {
+        ADD_MONITORS_PLAN_ORDER
+    }
+
+    fn title(&self, args: &Map<String, Value>) -> Sentence {
+        match arg_string(args, "statusPage").filter(|named| Uuid::parse_str(named).is_err()) {
+            Some(named) => Sentence::of(ADD_MONITORS_TITLE, vec![("statusPage", json_text(named))]),
+            None => Sentence::plain(ADD_MONITORS_TITLE_UNNAMED),
+        }
+    }
+
+    async fn prepare(&self, args: Map<String, Value>, ctx: &SetupActionContext) -> Prepared {
+        let Ok(Some(status_page)) = find_status_page(&args, ctx).await else {
+            return Prepared {
+                arguments: args,
+                words: CardWords::default(),
+            };
+        };
+        let mut description = Vec::new();
+        if let Ok(monitors) = read_monitors_to_show(ctx, &read_names(&args, "monitors")).await {
+            let mut query = Map::new();
+            query.insert(
+                "statusPageId".to_string(),
+                json!(status_page.id.to_string()),
+            );
+            if let Ok(existing) = read_as_person(
+                ctx,
+                "StatusPageResource",
+                query,
+                &["_id", "monitorId"],
+                None,
+                LIMIT_PER_PROJECT,
+            )
+            .await
+            {
+                let shown_ids: Vec<Uuid> = existing
+                    .iter()
+                    .filter_map(|resource| row_id(resource, "monitorId"))
+                    .collect();
+                let to_add = MonitorsToShow {
+                    existing: monitors
+                        .existing
+                        .iter()
+                        .filter(|monitor| !shown_ids.contains(&monitor.id))
+                        .cloned()
+                        .collect(),
+                    set_up_in_plan: monitors.set_up_in_plan.clone(),
+                    not_found: Vec::new(),
+                };
+                let already_shown: Vec<&SetupMonitor> = monitors
+                    .existing
+                    .iter()
+                    .filter(|monitor| shown_ids.contains(&monitor.id))
+                    .collect();
+                if !to_add.existing.is_empty() || !to_add.set_up_in_plan.is_empty() {
+                    description.push(Sentence::of(
+                        ADDS_LINE,
+                        vec![("resources", list(describe_monitors_to_show(&to_add)))],
+                    ));
+                }
+                if !already_shown.is_empty() {
+                    description.push(Sentence::of(
+                        ALREADY_ON_STATUS_PAGE_LINE,
+                        vec![(
+                            "monitors",
+                            list(
+                                already_shown
+                                    .iter()
+                                    .map(|monitor| quoted_name(&monitor.name))
+                                    .collect(),
+                            ),
+                        )],
+                    ));
+                }
+                if !monitors.not_found.is_empty() {
+                    description.push(Sentence::of(
+                        MONITORS_NOT_FOUND,
+                        vec![(
+                            "names",
+                            list(
+                                monitors
+                                    .not_found
+                                    .iter()
+                                    .map(|name| quoted_name(name))
+                                    .collect(),
+                            ),
+                        )],
+                    ));
+                }
+            }
+        }
+        let mut arguments = args;
+        arguments.insert(
+            "statusPageId".to_string(),
+            json!(status_page.id.to_string()),
+        );
+        let (title, named_arguments) = if !status_page.name.is_empty() {
+            (
+                Some(Sentence::of(
+                    ADD_MONITORS_TITLE,
+                    vec![("statusPage", json_text(&status_page.name))],
+                )),
+                vec!["statusPage".to_string(), "statusPageId".to_string()],
+            )
+        } else {
+            (None, Vec::new())
+        };
+        Prepared {
+            arguments,
+            words: CardWords {
+                title,
+                description,
+                named_arguments,
+                described_arguments: vec!["monitors".to_string()],
+            },
+        }
+    }
+
+    async fn check(
+        &self,
+        args: &Map<String, Value>,
+        ctx: &SetupActionContext,
+    ) -> Option<SetupRefusal> {
+        let status_page = match find_status_page(args, ctx).await {
+            Ok(Some(page)) => page,
+            Ok(None) => {
+                return Some(SetupRefusal::told(no_such_status_page(
+                    arg_string(args, "statusPage").unwrap_or_default(),
+                )));
+            }
+            Err(_) => return None,
+        };
+        let _ = status_page;
+        match read_monitors_to_show(ctx, &read_names(args, "monitors")).await {
+            Ok(monitors) if monitors.existing.is_empty() && monitors.set_up_in_plan.is_empty() => {
+                Some(SetupRefusal::told(no_monitors_to_show(&monitors.not_found)))
+            }
+            _ => None,
+        }
+    }
+
+    async fn execute(
+        &self,
+        args: &Map<String, Value>,
+        ctx: &SetupActionContext,
+    ) -> Result<ActionResult, ActionFailure> {
+        let Some(status_page) = find_status_page(args, ctx).await? else {
+            return Err(ActionFailure::BadData(no_such_status_page(
+                arg_string(args, "statusPage").unwrap_or_default(),
+            )));
+        };
+        let monitors = find_monitors_by_name(ctx, &read_names(args, "monitors")).await?;
+        if monitors.found.is_empty() {
+            return Err(ActionFailure::BadData(no_monitors_to_show(
+                &monitors.not_found,
+            )));
+        }
+        let result = add_monitors_to_page(ctx, status_page.id, &monitors.found).await?;
+        if result.added.is_empty() && result.already_shown.is_empty() {
+            return Err(ActionFailure::BadData(format!(
+                "No monitor was added to \"{}\": {}.",
+                status_page.name,
+                result
+                    .failed
+                    .iter()
+                    .map(|(monitor, reason)| format!("\"{}\" ({reason})", monitor.name))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            )));
+        }
+        let quoted = |items: &[SetupMonitor]| -> String {
+            items
+                .iter()
+                .map(|monitor| format!("\"{}\"", monitor.name))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let name = status_page.name.clone();
+        let mut row = vec![
+            format!("id={}", status_page.id),
+            format!("name={name}"),
+            format!("added={}", quoted(&result.added)),
+        ];
+        if !result.already_shown.is_empty() {
+            row.push(format!("alreadyShown={}", quoted(&result.already_shown)));
+        }
+        if !result.failed.is_empty() {
+            row.push(format!(
+                "notAdded={}",
+                result
+                    .failed
+                    .iter()
+                    .map(|(monitor, reason)| format!("{} ({reason})", monitor.name))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ));
+        }
+        let headline = if result.added.is_empty() {
+            format!("Nothing was added to the status page \"{name}\".")
+        } else {
+            format!(
+                "Added {} to the status page \"{name}\".",
+                quoted(&result.added)
+            )
+        };
+        let already = if result.already_shown.is_empty() {
+            String::new()
+        } else {
+            format!(" It already showed {}.", quoted(&result.already_shown))
+        };
+        let not_added = if result.failed.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " Not added: {}.",
+                result
+                    .failed
+                    .iter()
+                    .map(|(monitor, reason)| format!("\"{}\" ({reason})", monitor.name))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            )
+        };
+        let not_found = if monitors.not_found.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " Not found, so not added: {}.",
+                monitors.not_found.join(", ")
+            )
+        };
+        let card_line = if result.added.is_empty() {
+            Vec::new()
+        } else {
+            vec![LinePart::Sentence(Sentence::of(
+                MONITORS_ADDED_CARD_LINE,
+                vec![(
+                    "monitors",
+                    list(
+                        result
+                            .added
+                            .iter()
+                            .map(|monitor| quoted_name(&monitor.name))
+                            .collect(),
+                    ),
+                )],
+            ))]
+        };
+        let card_facts = if result.failed.is_empty() {
+            Vec::new()
+        } else {
+            vec![CardFact {
+                label: NOT_ADDED_FACT,
+                value: FactValue::List(
+                    result
+                        .failed
+                        .iter()
+                        .map(|(monitor, _)| quoted_name(&monitor.name))
+                        .collect(),
+                ),
+            }]
+        };
+        Ok(ActionResult {
+            text_for_llm: format!(
+                "{headline}{already}{not_added}{not_found}\n- {}",
+                row.join(" | ")
+            ),
+            row_count: 1,
+            citation: Sentence::of(
+                ADDED_MONITORS_TO_STATUS_PAGE_CITATION,
+                vec![("name", super::words::text(&name))],
+            ),
+            citation_target: Some(json!({
+                "type": "StatusPageView",
+                "params": { "statusPageId": status_page.id.to_string() }
+            })),
+            card: Some(ActionCard {
+                title: MONITORS_ADDED_CARD_TITLE,
+                heading: name,
+                kind: STATUS_PAGE_KIND,
+                line: card_line,
+                facts: Some(card_facts),
+                link: Some(json!({
+                    "type": "StatusPageView",
+                    "params": { "statusPageId": status_page.id.to_string() }
+                })),
+                test_page: None,
+            }),
+        })
     }
 }

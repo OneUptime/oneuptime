@@ -817,39 +817,17 @@ pub fn build_all_tool_metadata() -> Vec<AiToolMetadata> {
             "steps": {"type": "array"},
             "connections": {"type": "array"}
         }), &["workflowId"]),
-        write_tool("invite_people", "Invite team members to this project by email address.", true, true, json!({
-            "emails": {"type": "array", "items": {"type": "string"}}
-        }), &["emails"]),
-        write_tool("set_up_paging", "Create an on-call duty policy and incident/alert paging rules.", true, true, json!({
-            "includeMe": {"type": "boolean"},
-            "alsoPage": {"type": "array"},
-            "teams": {"type": "array"},
-            "afterMinutes": {"type": "integer"}
-        }), &[]),
-        write_tool("add_to_on_call_policy", "Add users or teams to an existing on-call duty policy.", true, true, json!({
-            "policy": {"type": "string"},
-            "alsoPage": {"type": "array"},
-            "teams": {"type": "array"}
-        }), &["policy"]),
-        write_tool("apply_setup_health_fix", "Apply a guided setup health remediation fix.", true, true, json!({
-            "fix": {"type": "string"},
-            "channel": {"type": "string"},
-            "policy": {"type": "string"},
-            "target": {"type": "string"},
-            "monitors": {"type": "array"}
-        }), &["fix"]),
-        write_tool("set_how_to_reach_me", "Configure the signed-in user's personal on-call notification ladder.", true, true, json!({
-            "steps": {"type": "array"}
-        }), &["steps"]),
+        setup_tool(&crate::setup_actions::invite::InvitePeople),
+        setup_tool(&crate::setup_actions::paging::SetUpPaging),
+        setup_tool(&crate::setup_actions::paging::AddToOnCallPolicy),
+        setup_tool(&crate::setup_actions::health_fix::ApplySetupHealthFix),
+        setup_tool(&crate::setup_actions::ladder::SetHowToReachMe),
         setup_tool(&crate::setup_actions::website::SetUpWebsiteMonitoring),
         setup_tool(&crate::setup_actions::monitor::SetUpMonitor),
         setup_tool(&crate::setup_actions::service_monitor::SetUpServiceMonitor),
         setup_tool(&crate::setup_actions::slo::SetUpSlo),
         setup_tool(&crate::setup_actions::status_page::PublishStatusPage),
-        write_tool("add_monitors_to_status_page", "Attach monitors to an existing status page.", true, true, json!({
-            "statusPage": {"type": "string"},
-            "monitors": {"type": "array"}
-        }), &["statusPage", "monitors"]),
+        setup_tool(&crate::setup_actions::status_page::AddMonitorsToStatusPage),
 
         // --- 7 Run-Only Tools ---
         run_only_tool("run_kubectl", "Run one read-only kubectl command on a connected Kubernetes cluster via its Kubernetes AI Agent.", false, false, json!({
@@ -2159,6 +2137,26 @@ impl PgClickHouseToolExecutor {
             "run_runbook" => self.tool_run_runbook(args).await,
             "page_on_call_policy" => self.tool_page_on_call_policy(args).await,
             "add_security_case_note" => self.tool_add_security_case_note(args).await,
+            "invite_people" => {
+                self.run_setup_action(&crate::setup_actions::invite::InvitePeople, args)
+                    .await
+            }
+            "set_up_paging" => {
+                self.run_setup_action(&crate::setup_actions::paging::SetUpPaging, args)
+                    .await
+            }
+            "add_to_on_call_policy" => {
+                self.run_setup_action(&crate::setup_actions::paging::AddToOnCallPolicy, args)
+                    .await
+            }
+            "apply_setup_health_fix" => {
+                self.run_setup_action(&crate::setup_actions::health_fix::ApplySetupHealthFix, args)
+                    .await
+            }
+            "set_how_to_reach_me" => {
+                self.run_setup_action(&crate::setup_actions::ladder::SetHowToReachMe, args)
+                    .await
+            }
             "create_workflow" => {
                 self.run_setup_action(&crate::setup_actions::workflow::CreateWorkflow, args)
                     .await
@@ -2181,6 +2179,13 @@ impl PgClickHouseToolExecutor {
             "publish_status_page" => {
                 self.run_setup_action(&crate::setup_actions::status_page::PublishStatusPage, args)
                     .await
+            }
+            "add_monitors_to_status_page" => {
+                self.run_setup_action(
+                    &crate::setup_actions::status_page::AddMonitorsToStatusPage,
+                    args,
+                )
+                .await
             }
             "set_up_slo" => {
                 self.run_setup_action(&crate::setup_actions::slo::SetUpSlo, args)
@@ -4019,7 +4024,7 @@ impl PgClickHouseToolExecutor {
     }
 
     /// Runs one of OneUptime AI's actions as the writer's props, with the toolbox's gates
-    /// (`crate::setup_actions::execute`).
+    /// (`prepare`, `check`, and `crate::setup_actions::execute`).
     async fn run_setup_action(
         &self,
         action: &dyn crate::setup_actions::SetupAction,
@@ -4029,7 +4034,17 @@ impl PgClickHouseToolExecutor {
             .writer_context()
             .ok_or_else(|| TOOL_CREATES_NOT_WIRED_MESSAGE.to_string())?;
         let arguments = args.as_object().cloned().unwrap_or_default();
-        let outcome = crate::setup_actions::execute(action, &arguments, &ctx).await;
+        let taken = crate::setup_actions::arguments_the_schema_takes(action, &arguments);
+        let prepared = action.prepare(taken, &ctx).await;
+        if let Some(refusal) = action.check(&prepared.arguments, &ctx).await {
+            return Ok(ToolExecutionOutcome {
+                success: false,
+                text: refusal.told_model.clone(),
+                row_count: None,
+                error_message: Some(refusal.told_model),
+            });
+        }
+        let outcome = crate::setup_actions::execute(action, &prepared.arguments, &ctx).await;
         Ok(match outcome.result {
             Some(result) => ToolExecutionOutcome {
                 success: true,

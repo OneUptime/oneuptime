@@ -9,8 +9,12 @@
 //! people are in (the record's transfers). OneUptime AI drafts it on request, in Article 35(7)'s
 //! four parts; a part a person edited is never drafted again.
 
-use super::compliance_facts::read_compliance_facts;
+use super::compliance_facts::{fact_keys, facts_hash, read_compliance_facts};
+use super::held_text::{
+    char_count, clean_section_markdown, cut_with_ellipsis, unfounded_numbers, without_fact_ids,
+};
 use super::record_of_processing::RecordTransfer;
+use chrono::{DateTime, SecondsFormat, Utc};
 use ou_database_agent::js::{js_trim, utf16_prefix};
 use serde::Serialize;
 use serde_json::Value;
@@ -114,6 +118,57 @@ pub fn impact_assessment_triggers(
 /// Article 35(7)'s parts, in its order (`IMPACT_ASSESSMENT_PARTS`): the keys of an assessment's
 /// sections. Never rename one.
 pub const IMPACT_ASSESSMENT_PARTS: [&str; 4] = ["processing", "necessity", "risks", "measures"];
+
+/// `IMPACT_ASSESSMENT_VERSION`.
+pub const IMPACT_ASSESSMENT_VERSION: i64 = 1;
+
+/// The longest part a draft keeps (`MAX_IMPACT_ASSESSMENT_SECTION_LENGTH`).
+pub const MAX_IMPACT_ASSESSMENT_SECTION_LENGTH: usize = 4_000;
+
+/// The shortest drafted part that says anything (`MIN_IMPACT_ASSESSMENT_SECTION_LENGTH`).
+pub const MIN_IMPACT_ASSESSMENT_SECTION_LENGTH: usize = 40;
+
+/// `SECTION_TOO_LONG_MESSAGE`: refused when a person's edit exceeds [`MAX_EDITED_SECTION_LENGTH`].
+pub const SECTION_TOO_LONG_MESSAGE: &str =
+    "This part is longer than an assessment keeps. Shorten it, then save it again.";
+
+/// `isImpactAssessmentPart`.
+pub fn is_impact_assessment_part(value: &str) -> bool {
+    IMPACT_ASSESSMENT_PARTS.contains(&value)
+}
+
+/// `IMPACT_ASSESSMENT_PART_TITLES`.
+pub fn impact_assessment_part_title(part: &str) -> &'static str {
+    match part {
+        "processing" => "The Processing and Its Purposes",
+        "necessity" => "Necessity and Proportionality",
+        "risks" => "Risks to the People It Is About",
+        "measures" => "Measures That Address the Risks",
+        _ => "",
+    }
+}
+
+/// `IMPACT_ASSESSMENT_PART_ARTICLES`.
+pub fn impact_assessment_part_article(part: &str) -> &'static str {
+    match part {
+        "processing" => "Art. 35(7)(a)",
+        "necessity" => "Art. 35(7)(b)",
+        "risks" => "Art. 35(7)(c)",
+        "measures" => "Art. 35(7)(d)",
+        _ => "",
+    }
+}
+
+/// `IMPACT_ASSESSMENT_PART_ASKS`.
+pub fn impact_assessment_part_ask(part: &str) -> &'static str {
+    match part {
+        "processing" => "what the store holds, about whom, where it is kept and who receives it, and why it is processed",
+        "necessity" => "whether holding this data, for this long and in these places, is necessary for the purpose and in proportion to it - and what the facts leave open",
+        "risks" => "the risks to the people it is about, from the store's open issues, how exposed it is, who can reach it and where its data goes",
+        "measures" => "the measures in place - its encryption, who can reach it, its backups and the fixes on its timeline - and which risks they do not yet address",
+        _ => "",
+    }
+}
 
 /// Who wrote a part (`ImpactAssessmentSectionSource`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -288,6 +343,184 @@ pub fn impact_assessment_status(
     } else {
         ImpactAssessmentStatus::Drafted
     }
+}
+
+fn all_fact_keys(facts: &[Value]) -> Vec<String> {
+    facts
+        .iter()
+        .filter_map(|fact| fact.get("key").and_then(Value::as_str).map(str::to_string))
+        .collect()
+}
+
+/// `getStaleImpactAssessmentParts`: the parts written over facts that say something else now.
+pub fn stale_impact_assessment_parts(
+    assessment: Option<&StoreImpactAssessment>,
+    facts: &[Value],
+) -> Vec<&'static str> {
+    let Some(assessment) = assessment else {
+        return Vec::new();
+    };
+    IMPACT_ASSESSMENT_PARTS
+        .iter()
+        .copied()
+        .filter(|part| {
+            let Some(section) = assessment.sections.get(*part) else {
+                return false;
+            };
+            let Some(stored_hash) = section.facts_hash.as_deref().filter(|h| !h.is_empty()) else {
+                return false;
+            };
+            let keys = if section.source == ImpactAssessmentSectionSource::Edited {
+                all_fact_keys(facts)
+            } else {
+                section.fact_keys.clone()
+            };
+            facts_hash(facts, &keys) != stored_hash
+        })
+        .collect()
+}
+
+/// One part of OneUptime AI's answer (`ImpactAssessmentAnswer[part]`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImpactAssessmentAnswerPart {
+    /// Its Markdown text before holding to facts.
+    pub markdown: String,
+    /// The fact ids it cited.
+    pub facts: Vec<String>,
+}
+
+/// `holdImpactAssessmentToFacts`: each part keeps only the ids of facts it was given, with the
+/// ids taken out of its words, and is dropped when it cites none, says too little, or says a
+/// number none of its facts holds.
+pub fn hold_impact_assessment_to_facts(
+    answer: &BTreeMap<String, ImpactAssessmentAnswerPart>,
+    facts: &[Value],
+    now: DateTime<Utc>,
+) -> BTreeMap<String, ImpactAssessmentSection> {
+    let mut sections = BTreeMap::new();
+    let drafted_at = now.to_rfc3339_opts(SecondsFormat::Millis, true);
+    for part in IMPACT_ASSESSMENT_PARTS {
+        let Some(raw) = answer.get(part) else {
+            continue;
+        };
+        let keys = fact_keys(facts, &raw.facts);
+        if keys.is_empty() {
+            continue;
+        }
+        let cleaned = without_fact_ids(&clean_section_markdown(&raw.markdown));
+        let markdown = cut_with_ellipsis(&cleaned, MAX_IMPACT_ASSESSMENT_SECTION_LENGTH);
+        if char_count(&markdown) < MIN_IMPACT_ASSESSMENT_SECTION_LENGTH {
+            continue;
+        }
+        let cited: Vec<Value> = facts
+            .iter()
+            .filter(|fact| {
+                fact.get("key")
+                    .and_then(Value::as_str)
+                    .is_some_and(|key| keys.iter().any(|k| k == key))
+            })
+            .cloned()
+            .collect();
+        if !unfounded_numbers(&markdown, &cited).is_empty() {
+            continue;
+        }
+        let hash = facts_hash(facts, &keys);
+        sections.insert(
+            part.to_string(),
+            ImpactAssessmentSection {
+                part: part.to_string(),
+                markdown,
+                source: ImpactAssessmentSectionSource::Drafted,
+                fact_keys: keys,
+                facts_hash: Some(hash),
+                drafted_at: Some(drafted_at.clone()),
+                edited_at: None,
+                edited_by_user_id: None,
+            },
+        );
+    }
+    sections
+}
+
+/// `mergeImpactAssessmentDraft`: every part a person edited stays as they wrote it; a part still
+/// OneUptime AI's is the new draft's where it wrote one.
+pub fn merge_impact_assessment_draft(
+    previous: Option<&StoreImpactAssessment>,
+    drafted: &BTreeMap<String, ImpactAssessmentSection>,
+    facts: &[Value],
+    triggers: &[ImpactAssessmentTrigger],
+    language: &str,
+    now: DateTime<Utc>,
+) -> StoreImpactAssessment {
+    let mut sections = BTreeMap::new();
+    for part in IMPACT_ASSESSMENT_PARTS {
+        let prev = previous.and_then(|assessment| assessment.sections.get(part));
+        if let Some(prev) = prev {
+            if prev.source == ImpactAssessmentSectionSource::Edited {
+                sections.insert(part.to_string(), prev.clone());
+                continue;
+            }
+        }
+        if let Some(section) = drafted.get(part) {
+            sections.insert(part.to_string(), section.clone());
+        } else if let Some(prev) = prev {
+            sections.insert(part.to_string(), prev.clone());
+        }
+    }
+    StoreImpactAssessment {
+        version: IMPACT_ASSESSMENT_VERSION,
+        language: language.to_string(),
+        sections,
+        facts: facts.to_vec(),
+        triggers: triggers.to_vec(),
+        drafted_at: Some(now.to_rfc3339_opts(SecondsFormat::Millis, true)),
+    }
+}
+
+/// `editImpactAssessmentSection`: a person's words for one part, cleaned and marked Edited; an
+/// empty text removes the part so OneUptime AI may draft it again.
+pub fn edit_impact_assessment_section(
+    assessment: Option<&StoreImpactAssessment>,
+    part: &str,
+    markdown: &str,
+    facts: &[Value],
+    user_id: Option<&str>,
+    language: &str,
+    now: DateTime<Utc>,
+) -> Result<StoreImpactAssessment, &'static str> {
+    if char_count(markdown) > MAX_EDITED_SECTION_LENGTH {
+        return Err(SECTION_TOO_LONG_MESSAGE);
+    }
+    let cleaned = clean_section_markdown(markdown);
+    let mut next = assessment
+        .cloned()
+        .unwrap_or_else(|| StoreImpactAssessment {
+            version: IMPACT_ASSESSMENT_VERSION,
+            language: language.to_string(),
+            sections: BTreeMap::new(),
+            facts: Vec::new(),
+            triggers: Vec::new(),
+            drafted_at: None,
+        });
+    if cleaned.is_empty() {
+        next.sections.remove(part);
+    } else {
+        let hash = facts_hash(facts, &all_fact_keys(facts));
+        next.sections.insert(
+            part.to_string(),
+            ImpactAssessmentSection {
+                part: part.to_string(),
+                markdown: cleaned,
+                source: ImpactAssessmentSectionSource::Edited,
+                fact_keys: Vec::new(),
+                facts_hash: Some(hash),
+                drafted_at: None,
+                edited_at: Some(now.to_rfc3339_opts(SecondsFormat::Millis, true)),
+                edited_by_user_id: user_id.map(str::to_string),
+            },
+        );
+    }
+    Ok(next)
 }
 
 #[cfg(test)]

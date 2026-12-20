@@ -479,6 +479,10 @@ pub struct CapacityForecast {
     pub basis: Option<ForecastBasis>,
     /// When it reaches its limit, for days.
     pub full_at: Option<String>,
+    /// ClickHouse's disks: what disk usage settles at under its rate and retention
+    /// (`Some(Some(bytes))` when it settles, `Some(None)` when it does not settle,
+    /// `None` when omitted for non-partition forecasts).
+    pub settles_at: Option<Option<f64>>,
 }
 
 impl Serialize for CapacityForecast {
@@ -498,6 +502,9 @@ impl Serialize for CapacityForecast {
         map.serialize_entry("basis", &self.basis)?;
         if let Some(full_at) = &self.full_at {
             map.serialize_entry("fullAt", full_at)?;
+        }
+        if let Some(settles_at) = &self.settles_at {
+            map.serialize_entry("settlesAt", settles_at)?;
         }
         map.end()
     }
@@ -1376,6 +1383,17 @@ pub fn to_forecast(
     basis: Option<ForecastBasis>,
     now: DateTime<Utc>,
 ) -> CapacityForecast {
+    to_forecast_with_settles_at(growth, per_day, basis, now, None)
+}
+
+/// [`to_forecast`] with an optional ClickHouse partition `settlesAt` value.
+pub fn to_forecast_with_settles_at(
+    growth: Growth,
+    per_day: Option<f64>,
+    basis: Option<ForecastBasis>,
+    now: DateTime<Utc>,
+    settles_at: Option<Option<f64>>,
+) -> CapacityForecast {
     let full_at = match growth {
         Growth::Days(days) => iso_millis(now.timestamp_millis() + (days * DAY_MS).round() as i64),
         _ => None,
@@ -1385,6 +1403,7 @@ pub fn to_forecast(
         per_day,
         basis,
         full_at,
+        settles_at,
     }
 }
 
