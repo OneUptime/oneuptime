@@ -35,6 +35,13 @@ use crate::server_busy::{
     ServerBusyTracker, WORK_DATA_OBSERVABILITY, WORK_DATA_SECURITY, WORK_DISCOVERY_SCANS,
     WORK_HOST, WORK_OPENSTACK, WORK_OPENSTACK_CHECKS, WORK_STORAGE_ARRAY, WORK_VMWARE, WORK_XCP_NG,
 };
+use crate::storage_array::{
+    collect_storage_array, production_deps as storage_array_production_deps,
+    report_to_json as storage_array_report_to_json,
+    test_report_to_json as storage_array_test_report_to_json, test_storage_array,
+    StorageArrayCollectionJob, StorageArrayConnectionTestJob, StorageArrayPollerDeps,
+    StorageArrayPollerState, STORAGE_ARRAY_PROBE_COLLECTION_CONCURRENCY,
+};
 use crate::vmware::{
     parse_collection_job as parse_vmware_collection_job,
     parse_connection_test_job as parse_vmware_connection_test_job, soap::VSphereSessionCache,
@@ -115,6 +122,10 @@ pub struct AgentlessCoordinator {
     xcp_ng_state: XcpNgCollectorState,
     xcp_ng_tasks: Arc<Mutex<Vec<JoinHandle<()>>>>,
     running_storage_array_ids: Arc<Mutex<BTreeSet<String>>>,
+    running_storage_array_test_ids: Arc<Mutex<BTreeSet<String>>>,
+    storage_array_fetch_in_progress: Arc<AtomicBool>,
+    storage_array_state: Arc<StorageArrayPollerState>,
+    storage_array_tasks: Arc<Mutex<Vec<JoinHandle<()>>>>,
     running_openstack_ids: Arc<Mutex<BTreeSet<String>>>,
     running_openstack_api_checks: Arc<Mutex<BTreeSet<String>>>,
     running_openstack_lifecycle_checks: Arc<Mutex<BTreeSet<String>>>,
@@ -162,6 +173,10 @@ impl AgentlessCoordinator {
             xcp_ng_state: XcpNgCollectorState::default(),
             xcp_ng_tasks: Arc::default(),
             running_storage_array_ids: Arc::default(),
+            running_storage_array_test_ids: Arc::default(),
+            storage_array_fetch_in_progress: Arc::new(AtomicBool::new(false)),
+            storage_array_state: Arc::new(StorageArrayPollerState::new()),
+            storage_array_tasks: Arc::default(),
             running_openstack_ids: Arc::default(),
             running_openstack_api_checks: Arc::default(),
             running_openstack_lifecycle_checks: Arc::default(),
@@ -1057,23 +1072,68 @@ impl AgentlessCoordinator {
         Ok(started)
     }
 
-    /// Polls `POST /probe/storage-array/work` and reports collections and connection tests.
+    /// Returns the IDs of storage array connections currently being collected by this probe.
+    pub fn running_storage_array_connection_ids(&self) -> Vec<String> {
+        self.running_storage_array_ids
+            .lock()
+            .iter()
+            .cloned()
+            .collect()
+    }
+
+    /// Awaits every currently spawned storage array collection and connection test task.
+    pub async fn wait_for_storage_array_tasks(&self) {
+        loop {
+            let handles: Vec<JoinHandle<()>> = {
+                let mut tasks = self.storage_array_tasks.lock();
+                std::mem::take(&mut *tasks)
+            };
+            if handles.is_empty() {
+                break;
+            }
+            for handle in handles {
+                let _ = handle.await;
+            }
+        }
+    }
+
+    /// Polls `POST /probe/storage-array/work`, runs up to
+    /// [`STORAGE_ARRAY_PROBE_COLLECTION_CONCURRENCY`] concurrent storage array collections
+    /// (Dell PowerMax Unisphere, HPE Nimble, HPE 3PAR/Primera/Alletra WSAPI) and urgent
+    /// connection tests, and posts gzip-compressed collection reports to
+    /// `POST /probe/storage-array/collection` and test reports to `POST /probe/storage-array/test`.
     pub async fn poll_storage_array_work_once(
         &self,
         now_ms: u64,
     ) -> Result<usize, ProbeClientError> {
+        let deps = storage_array_production_deps(
+            self.config.trusted_cas.clone(),
+            self.config.probe_version.clone(),
+        );
+        self.poll_storage_array_work_once_with_deps(now_ms, deps)
+            .await
+    }
+
+    /// Same as [`Self::poll_storage_array_work_once`], with injectable transport/DNS dependencies for tests.
+    pub async fn poll_storage_array_work_once_with_deps(
+        &self,
+        now_ms: u64,
+        deps: Arc<StorageArrayPollerDeps>,
+    ) -> Result<usize, ProbeClientError> {
         if !self.is_agentless_allowed() {
             return Ok(0);
         }
-        let running: Vec<String> = self
-            .running_storage_array_ids
-            .lock()
-            .iter()
-            .cloned()
-            .collect();
+        let Some(fetch_guard) = AtomicFlagGuard::try_acquire(&self.storage_array_fetch_in_progress)
+        else {
+            tracing::debug!("Previous storage array work request is still in flight.");
+            return Ok(0);
+        };
+        let running = self.running_storage_array_connection_ids();
+        let has_local_work =
+            !running.is_empty() || !self.running_storage_array_test_ids.lock().is_empty();
         if !self.pending_work.should_poll(
             ProbePendingWorkFeature::StorageArray,
-            !running.is_empty(),
+            has_local_work,
             None,
             now_ms,
         ) {
@@ -1093,44 +1153,129 @@ impl AgentlessCoordinator {
             }
             Err(err) => return Err(err),
         };
+        drop(fetch_guard);
+
+        self.storage_array_tasks.lock().retain(|h| !h.is_finished());
+
         let collections = extract_array(&body, "collections");
         let tests = extract_array(&body, "tests");
-        let total = collections.len() + tests.len();
+        let mut started = 0usize;
 
-        for job in collections {
-            let Some(id) = extract_string_id(&job, &["storageArrayConnectionId", "id"]) else {
+        for raw_job in collections {
+            let Some(job) = StorageArrayCollectionJob::from_json(&raw_job) else {
                 continue;
             };
-            if !self.running_storage_array_ids.lock().insert(id.clone()) {
-                continue;
+            {
+                let mut guard = self.running_storage_array_ids.lock();
+                if guard.contains(&job.storage_array_connection_id) {
+                    continue;
+                }
+                if guard.len() >= STORAGE_ARRAY_PROBE_COLLECTION_CONCURRENCY {
+                    tracing::warn!(
+                        storage_array_connection_id = %job.storage_array_connection_id,
+                        limit = STORAGE_ARRAY_PROBE_COLLECTION_CONCURRENCY,
+                        "Storage array collection skipped: concurrency limit already reached"
+                    );
+                    continue;
+                }
+                guard.insert(job.storage_array_connection_id.clone());
             }
-            let report = unsupported_platform_collection(
-                &job,
-                "storageArrayConnectionId",
-                &id,
-                "PlatformNotSupported",
-                "Storage array collection is not yet supported by the Rust probe.",
-            );
-            self.running_storage_array_ids.lock().remove(&id);
-            if let Err(err) = self.client.ingest_storage_array_collection(report).await {
-                tracing::warn!(storage_array_connection_id = %id, error = %err, "failed to report storage array collection");
-            }
+
+            let client = self.client.clone();
+            let state = Arc::clone(&self.storage_array_state);
+            let deps = Arc::clone(&deps);
+            let running_set = Arc::clone(&self.running_storage_array_ids);
+            let handle = tokio::spawn(async move {
+                let conn_id = job.storage_array_connection_id.clone();
+                let _running_guard = RunningSetGuard::new(running_set, conn_id.clone());
+                let report = collect_storage_array(&job, &state, &deps).await;
+                let label = if job.connection_name.is_empty() {
+                    conn_id.as_str()
+                } else {
+                    job.connection_name.as_str()
+                };
+                tracing::debug!(
+                    connection = %label,
+                    status = %report.status,
+                    error_code = ?report.error_code,
+                    duration_in_ms = report.duration_in_ms,
+                    "Storage array collection finished"
+                );
+                let payload = storage_array_report_to_json(&report);
+                match client.ingest_storage_array_collection(payload).await {
+                    Ok(answer) if answer.get("accepted") == Some(&Value::Bool(false)) => {
+                        let reason = answer
+                            .get("reason")
+                            .and_then(Value::as_str)
+                            .unwrap_or("no reason given");
+                        tracing::warn!(
+                            storage_array_connection_id = %conn_id,
+                            reason = %reason,
+                            "The collection report of storage array connection was not accepted"
+                        );
+                    }
+                    Ok(_) => {}
+                    Err(err) => {
+                        tracing::warn!(
+                            storage_array_connection_id = %conn_id,
+                            error = %err,
+                            "failed to report storage array collection"
+                        );
+                    }
+                }
+            });
+            self.storage_array_tasks.lock().push(handle);
+            started += 1;
         }
-        for job in tests {
-            let Some(id) = extract_string_id(&job, &["storageArrayConnectionTestId", "id"]) else {
+
+        // Tests are a person waiting in the dashboard: run concurrently alongside collections.
+        for raw_job in tests {
+            let Some(job) = StorageArrayConnectionTestJob::from_json(&raw_job) else {
                 continue;
             };
-            let report = unsupported_platform_test(
-                "storageArrayConnectionTestId",
-                &id,
-                "PlatformNotSupported",
-                "Storage array connection testing is not yet supported by the Rust probe.",
-            );
-            if let Err(err) = self.client.ingest_storage_array_test(report).await {
-                tracing::warn!(storage_array_test_id = %id, error = %err, "failed to report storage array test");
+            if !self
+                .running_storage_array_test_ids
+                .lock()
+                .insert(job.storage_array_connection_test_id.clone())
+            {
+                continue;
             }
+
+            let client = self.client.clone();
+            let deps = Arc::clone(&deps);
+            let running_tests = Arc::clone(&self.running_storage_array_test_ids);
+            let handle = tokio::spawn(async move {
+                let test_id = job.storage_array_connection_test_id.clone();
+                let _running_guard = RunningSetGuard::new(running_tests, test_id.clone());
+                let report = test_storage_array(&job, &deps).await;
+                let payload = storage_array_test_report_to_json(&report);
+                match client.ingest_storage_array_test(payload).await {
+                    Ok(answer) if answer.get("accepted") == Some(&Value::Bool(false)) => {
+                        let reason = answer
+                            .get("reason")
+                            .and_then(Value::as_str)
+                            .unwrap_or("no reason given");
+                        tracing::warn!(
+                            storage_array_test_id = %test_id,
+                            reason = %reason,
+                            "The storage array connection test report was not accepted"
+                        );
+                    }
+                    Ok(_) => {}
+                    Err(err) => {
+                        tracing::warn!(
+                            storage_array_test_id = %test_id,
+                            error = %err,
+                            "failed to report storage array test"
+                        );
+                    }
+                }
+            });
+            self.storage_array_tasks.lock().push(handle);
+            started += 1;
         }
-        Ok(total)
+
+        Ok(started)
     }
 
     /// Polls `POST /probe/openstack/work` and reports cloud collections and connection tests.
@@ -1411,6 +1556,10 @@ mod tests {
     use super::*;
     use crate::host::ssh::{SshCommandExecutor, SshExecResult};
     use crate::host::types::HostCollectionCredentials;
+    use crate::storage_array::{
+        StorageArrayHttpRequest, StorageArrayHttpResponse, StorageArrayTransport,
+        StorageArrayTransportError,
+    };
     use crate::test_support::{decode_json_body, serve};
     use crate::vmware::tls::{
         VSphereHttpRequest, VSphereHttpResponse, VSphereTransport, VSphereTransportError,
@@ -1638,20 +1787,23 @@ mod tests {
                 "/probe-ingest/probe/storage-array/work",
                 post(|State(s): State<MockCp>| async move {
                     Json(json!({
-                        "collections": [{ "storageArrayConnectionId": "sa-1", "managementUrl": s.target_url }],
+                        "collections": [{ "storageArrayConnectionId": "sa-1", "storageSystem": "dell.powermax", "managementUrl": s.target_url }],
                         "tests": []
                     }))
                 }),
             )
             .route(
                 "/probe-ingest/probe/storage-array/collection",
-                post(|State(s): State<MockCp>, Json(body): Json<Value>| async move {
-                    s.reported_routes.lock().push("storage-collection".to_string());
-                    s.reported_payloads
-                        .lock()
-                        .insert("storage-collection".to_string(), body);
-                    Json(json!({ "accepted": true }))
-                }),
+                post(
+                    |State(s): State<MockCp>, headers: HeaderMap, body: Bytes| async move {
+                        let parsed = decode_json_body(&headers, &body);
+                        s.reported_routes.lock().push("storage-collection".to_string());
+                        s.reported_payloads
+                            .lock()
+                            .insert("storage-collection".to_string(), parsed);
+                        Json(json!({ "accepted": true }))
+                    },
+                ),
             )
             .route(
                 "/probe-ingest/probe/openstack/work",
@@ -1733,6 +1885,7 @@ mod tests {
         assert_eq!(coord.poll_xcp_ng_work_once(1_000).await?, 1);
         coord.wait_for_xcp_ng_tasks().await;
         assert_eq!(coord.poll_storage_array_work_once(1_000).await?, 1);
+        coord.wait_for_storage_array_tasks().await;
         assert_eq!(coord.poll_openstack_work_once(1_000).await?, 1);
         assert_eq!(coord.poll_openstack_checks_once(1_000).await?, 1);
 
@@ -1761,11 +1914,7 @@ mod tests {
         // #14427: Never mark unimplemented agentless collectors, connection tests, or OpenStack
         // checks healthy/succeeded when nothing was actually collected.
         let payloads = cp_state.reported_payloads.lock().clone();
-        for route in [
-            "storage-collection",
-            "openstack-collection",
-            "openstack-checks",
-        ] {
+        for route in ["openstack-collection", "openstack-checks"] {
             let body = payloads
                 .get(route)
                 .ok_or_else(|| format!("missing payload for {route}"))?;
@@ -1827,10 +1976,13 @@ mod tests {
             ds_body.get("error").is_none(),
             "unexpected error for data-security: {ds_body}"
         );
-        assert_eq!(
-            payloads["storage-collection"]["errorCode"],
-            json!("PlatformNotSupported")
-        );
+        // Storage Array (#14260) runs the real platform pollers and refuses http:// addresses.
+        let sa_body = payloads
+            .get("storage-collection")
+            .ok_or("missing payload for storage-collection")?;
+        assert_eq!(sa_body["storageArrayConnectionId"], json!("sa-1"));
+        assert_eq!(sa_body["status"], json!("Failed"));
+        assert_eq!(sa_body["errorCode"], json!("InvalidAddress"));
         // XCP-ng (#14258) now runs the real collector and refuses non-HTTPS addresses honestly.
         let xcp_body = payloads
             .get("xcp-collection")
@@ -3164,6 +3316,226 @@ mod tests {
         assert_eq!(test_reports[0]["status"], json!("Succeeded"));
         let serialized_test = serde_json::to_string(&test_reports[0])?;
         assert!(!serialized_test.contains("super-secret-test-token"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn storage_array_poll_enforces_concurrency_cap_sends_gzip_and_reports_running_ids(
+    ) -> TestResult {
+        type CapturedCollectionReport = (Option<String>, Value);
+
+        #[derive(Clone, Default)]
+        struct SaCpState {
+            work_calls: Arc<AtomicUsize>,
+            work_running_ids: Arc<Mutex<Vec<Vec<String>>>>,
+            collection_reports: Arc<Mutex<Vec<CapturedCollectionReport>>>,
+            test_reports: Arc<Mutex<Vec<Value>>>,
+        }
+
+        let cp_state = SaCpState::default();
+        let app = Router::new()
+            .route(
+                "/probe-ingest/probe/storage-array/work",
+                post(
+                    |State(s): State<SaCpState>, Json(body): Json<Value>| async move {
+                        let call = s.work_calls.fetch_add(1, Ordering::SeqCst);
+                        let running: Vec<String> = body
+                            .get("runningStorageArrayConnectionIds")
+                            .and_then(Value::as_array)
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(Value::as_str)
+                                    .map(ToString::to_string)
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        s.work_running_ids.lock().push(running);
+                        if call == 0 {
+                            // Hand out 4 connections (exceeds cap of 2): probe must start only 2.
+                            let cols: Vec<Value> = (1..=4)
+                                .map(|i| {
+                                    json!({
+                                        "storageArrayConnectionId": format!("sa-conn-{i}"),
+                                        "connectionName": format!("Nimble {i}"),
+                                        "storageSystem": "hpe.nimble",
+                                        "address": format!("https://nimble-{i}.lab.internal:5392"),
+                                        "username": "guest",
+                                        "password": "ultra-secret-storage-pw",
+                                        "collectionIntervalInMinutes": 5,
+                                        "settingsVersion": i,
+                                    })
+                                })
+                                .collect();
+                            Json(json!({ "collections": cols, "tests": [] }))
+                        } else {
+                            // Second tick hands out an urgent test while 2 collections are running.
+                            Json(json!({
+                                "collections": [],
+                                "tests": [{
+                                    "storageArrayConnectionTestId": "sa-test-1",
+                                    "storageSystem": "hpe.nimble",
+                                    "address": "https://nimble-test.lab.internal:5392",
+                                    "username": "guest",
+                                    "password": "ultra-secret-test-pw",
+                                }]
+                            }))
+                        }
+                    },
+                ),
+            )
+            .route(
+                "/probe-ingest/probe/storage-array/collection",
+                post(
+                    |State(s): State<SaCpState>, headers: HeaderMap, body: Bytes| async move {
+                        let enc = headers
+                            .get(CONTENT_ENCODING)
+                            .and_then(|v| v.to_str().ok())
+                            .map(ToString::to_string);
+                        let parsed = decode_json_body(&headers, &body);
+                        s.collection_reports.lock().push((enc, parsed));
+                        Json(json!({ "accepted": true }))
+                    },
+                ),
+            )
+            .route(
+                "/probe-ingest/probe/storage-array/test",
+                post(
+                    |State(s): State<SaCpState>, Json(body): Json<Value>| async move {
+                        s.test_reports.lock().push(body);
+                        Json(json!({ "accepted": true }))
+                    },
+                ),
+            )
+            .with_state(cp_state.clone());
+
+        let cp_base = format!("http://{}", serve(app).await?);
+        let env = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", cp_base.as_str()),
+            ("PROBE_ID", "probe-sa-conc"),
+            ("PROBE_KEY", "probe-sa-conc-strong-key-123456"),
+        ]);
+        let cfg = ProbeConfig::from_env(&env, None)?;
+        let client = ProbeApiClient::new(&cfg)?;
+        let exec = MonitorExecutor::from_config(&cfg);
+        let coord = AgentlessCoordinator::new(
+            cfg,
+            client,
+            exec,
+            ProbePendingWorkGate::new(),
+            ServerBusyTracker::new(),
+        );
+
+        let started_cols = Arc::new(AtomicUsize::new(0));
+        let cap_reached = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+
+        #[derive(Debug)]
+        struct GatedNimbleTransport {
+            is_test: bool,
+            started: Arc<AtomicUsize>,
+            cap_reached: Arc<Notify>,
+            release: Arc<Notify>,
+        }
+
+        #[async_trait]
+        impl StorageArrayTransport for GatedNimbleTransport {
+            async fn send(
+                &self,
+                req: StorageArrayHttpRequest,
+            ) -> Result<StorageArrayHttpResponse, StorageArrayTransportError> {
+                if !self.is_test && req.path.starts_with("/v1/groups/detail") {
+                    let c = self.started.fetch_add(1, Ordering::SeqCst) + 1;
+                    if c == STORAGE_ARRAY_PROBE_COLLECTION_CONCURRENCY {
+                        self.cap_reached.notify_waiters();
+                    }
+                    self.release.notified().await;
+                }
+                let body = if req.method == "POST" && req.path == "/v1/tokens" {
+                    json!({ "data": { "id": "t1", "session_token": "tok1" } })
+                } else if req.method == "DELETE" {
+                    json!({})
+                } else if req.path.starts_with("/v1/groups/detail") {
+                    json!({ "data": [{ "id": "g1", "name": "grp", "usable_capacity_bytes": 1000 }], "totalRows": 1 })
+                } else if req.path.starts_with("/v1/arrays/detail") {
+                    json!({ "data": [{ "name": "a1", "role": "leader", "serial": "SN-01", "model": "Alletra 6030" }], "totalRows": 1 })
+                } else {
+                    json!({ "data": [], "totalRows": 0 })
+                };
+                Ok(StorageArrayHttpResponse {
+                    status: 200,
+                    headers: BTreeMap::new(),
+                    body: body.to_string(),
+                })
+            }
+        }
+
+        let started_c = Arc::clone(&started_cols);
+        let cap_c = Arc::clone(&cap_reached);
+        let release_c = Arc::clone(&release);
+        let deps = Arc::new(StorageArrayPollerDeps {
+            resolve: Arc::new(|_, _| {
+                Box::pin(async { Ok(vec![IpAddr::V4(Ipv4Addr::new(10, 0, 5, 20))]) })
+            }),
+            create_transport: Arc::new(move |addr, _, _| {
+                Arc::new(GatedNimbleTransport {
+                    is_test: addr.host.starts_with("nimble-test"),
+                    started: Arc::clone(&started_c),
+                    cap_reached: Arc::clone(&cap_c),
+                    release: Arc::clone(&release_c),
+                })
+            }),
+            now: Arc::new(Utc::now),
+            scope_version: "test".to_string(),
+            max_payload_bytes: crate::storage_array::STORAGE_ARRAY_COLLECTION_MAX_PAYLOAD_BYTES,
+            collection_timeout: None,
+            test_timeout: None,
+        });
+
+        let started_1 = coord
+            .poll_storage_array_work_once_with_deps(1_000, Arc::clone(&deps))
+            .await?;
+        assert_eq!(started_1, STORAGE_ARRAY_PROBE_COLLECTION_CONCURRENCY);
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while started_cols.load(Ordering::SeqCst) < STORAGE_ARRAY_PROBE_COLLECTION_CONCURRENCY {
+                cap_reached.notified().await;
+            }
+        })
+        .await
+        .map_err(|_| "timed out waiting for 2 storage array collections to start")?;
+        assert_eq!(coord.running_storage_array_connection_ids().len(), 2);
+
+        // Second tick while 2 collections run: reports both IDs and runs urgent test immediately!
+        let started_2 = coord
+            .poll_storage_array_work_once_with_deps(11_000, Arc::clone(&deps))
+            .await?;
+        assert_eq!(started_2, 1);
+
+        release.notify_waiters();
+        coord.wait_for_storage_array_tasks().await;
+        assert!(coord.running_storage_array_connection_ids().is_empty());
+
+        let running_sent = cp_state.work_running_ids.lock().clone();
+        assert_eq!(running_sent.len(), 2);
+        assert!(running_sent[0].is_empty());
+        assert_eq!(running_sent[1].len(), 2);
+
+        let col_reports = cp_state.collection_reports.lock().clone();
+        assert_eq!(col_reports.len(), 2);
+        for (enc, body) in &col_reports {
+            assert_eq!(enc.as_deref(), Some("gzip"));
+            assert_eq!(body["status"], json!("Succeeded"));
+            assert!(!serde_json::to_string(body)?.contains("ultra-secret-storage-pw"));
+        }
+
+        let test_reports = cp_state.test_reports.lock().clone();
+        assert_eq!(test_reports.len(), 1);
+        assert_eq!(
+            test_reports[0]["storageArrayConnectionTestId"],
+            json!("sa-test-1")
+        );
+        assert_eq!(test_reports[0]["status"], json!("Succeeded"));
+        assert!(!serde_json::to_string(&test_reports[0])?.contains("ultra-secret-test-pw"));
         Ok(())
     }
 }
