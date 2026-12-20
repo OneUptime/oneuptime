@@ -444,21 +444,6 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
       shipped: ["1024"],
     },
     {
-      name: "OPEN_SOURCE_DEPLOYMENT_WEBHOOK_URL",
-      why: "OneUptime records the deployment reports self-hosted installations send, and does not forward them to this address yet (#14695).",
-      lastShippedIn: "18.7.0",
-      helm: ["openSourceDeployment.webhookUrl"],
-    },
-    {
-      name: "GOOGLE_ANALYTICS_MEASUREMENT_PROTOCOL_API_SECRET",
-      why: "OneUptime does not send billing conversions to Google Analytics yet (#14695).",
-      lastShippedIn: "18.7.0",
-      helm: [
-        "analytics.googleAnalytics.measurementProtocolApiSecret",
-        "analytics.googleAnalytics.existingSecret.name",
-      ],
-    },
-    {
       name: "REDIS_IP_FAMILY",
       why: "OneUptime connects to each address Valkey's host name resolves to, IPv4 and IPv6, in turn, so there is no address family to choose.",
       lastShippedIn: "18.7.0",

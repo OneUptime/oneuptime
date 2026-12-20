@@ -111,20 +111,31 @@ pub(crate) fn to_json(message: &WorkspaceMessage) -> Value {
     {
         set("hasCreatedCard", json!(true));
     }
-    // Its rows of buttons, as Node kept `appendMessageBlocks`.
-    let rows: Vec<Value> = message
+    // Appended blocks (Markdown, Context, Buttons) in order, preserving exact layout.
+    let appended: Vec<Value> = message
         .blocks
         .iter()
         .filter_map(|block| match block {
-            WorkspaceMessageBlocks::Buttons(buttons) => {
-                Some(Value::Array(buttons.iter().map(button_json).collect()))
-            }
+            WorkspaceMessageBlocks::Buttons(buttons) => Some(json!({
+                "kind": "buttons",
+                "buttons": buttons.iter().map(button_json).collect::<Vec<_>>(),
+            })),
+            WorkspaceMessageBlocks::Markdown { text, workspaces } => Some(json!({
+                "kind": "markdown",
+                "text": text,
+                "workspaces": workspaces.iter().map(|w| w.as_str()).collect::<Vec<_>>(),
+            })),
+            WorkspaceMessageBlocks::Context { text, workspaces } => Some(json!({
+                "kind": "context",
+                "text": text,
+                "workspaces": workspaces.iter().map(|w| w.as_str()).collect::<Vec<_>>(),
+            })),
             // The Created card is kept as `hasCreatedCard`.
             _ => None,
         })
         .collect();
-    if !rows.is_empty() {
-        set("buttonRows", Value::Array(rows));
+    if !appended.is_empty() {
+        set("appendedBlocks", Value::Array(appended));
     }
     if let Some(channel) = &message.except_channel {
         set(
@@ -249,22 +260,70 @@ pub(crate) fn from_json(json: &Value) -> Option<WorkspaceMessage> {
     if is_on("hasCreatedCard") {
         message.blocks.push(WorkspaceMessageBlocks::CreatedCard);
     }
-    for row in json
-        .get("buttonRows")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        let buttons: Vec<WorkspaceButton> = row
-            .as_array()
+    if let Some(appended) = json.get("appendedBlocks").and_then(Value::as_array) {
+        for block in appended {
+            let kind = block.get("kind").and_then(Value::as_str).unwrap_or("");
+            let workspaces = |b: &Value| -> Vec<WorkspaceType> {
+                b.get("workspaces")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .filter_map(WorkspaceType::from_value)
+                    .collect()
+            };
+            match kind {
+                "buttons" => {
+                    let buttons: Vec<WorkspaceButton> = block
+                        .get("buttons")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(button_of)
+                        .collect();
+                    if !buttons.is_empty() {
+                        message
+                            .blocks
+                            .push(WorkspaceMessageBlocks::Buttons(buttons));
+                    }
+                }
+                "markdown" => {
+                    if let Some(text) = block.get("text").and_then(Value::as_str) {
+                        message.blocks.push(WorkspaceMessageBlocks::Markdown {
+                            text: text.to_string(),
+                            workspaces: workspaces(block),
+                        });
+                    }
+                }
+                "context" => {
+                    if let Some(text) = block.get("text").and_then(Value::as_str) {
+                        message.blocks.push(WorkspaceMessageBlocks::Context {
+                            text: text.to_string(),
+                            workspaces: workspaces(block),
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+    } else {
+        for row in json
+            .get("buttonRows")
+            .and_then(Value::as_array)
             .into_iter()
             .flatten()
-            .filter_map(button_of)
-            .collect();
-        if !buttons.is_empty() {
-            message
-                .blocks
-                .push(WorkspaceMessageBlocks::Buttons(buttons));
+        {
+            let buttons: Vec<WorkspaceButton> = row
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(button_of)
+                .collect();
+            if !buttons.is_empty() {
+                message
+                    .blocks
+                    .push(WorkspaceMessageBlocks::Buttons(buttons));
+            }
         }
     }
     message.except_channel = json.get("exceptChannel").and_then(|channel| {

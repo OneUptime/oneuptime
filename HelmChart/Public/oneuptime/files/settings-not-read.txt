@@ -35,7 +35,6 @@ GLOBAL_PROBE_2_NODE_MAX_HEAP_MB	OneUptime's services run no Node.js any more, so
 GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_DISK_BYTES	Docker Compose's probe-2 has no browser runner, so it runs no browsers to cap.
 GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES	Docker Compose's probe-2 has no browser runner, so it runs no browsers to cap.
 GLOBAL_RUNNER_NODE_MAX_HEAP_MB	OneUptime's services run no Node.js any more, so there is no heap to size.
-GOOGLE_ANALYTICS_MEASUREMENT_PROTOCOL_API_SECRET	OneUptime does not send billing conversions to Google Analytics yet (#14695).
 INBOUND_EMAIL_PROVIDER	SendGrid is the only inbound email provider OneUptime supports, so there is nothing to choose.
 INCOMING_REQUEST_INGEST_COALESCE_ENABLED	OneUptime queues each request an Incoming Request monitor receives as a job of its own, and does not coalesce a monitor's requests yet (#14207).
 INCOMING_REQUEST_MAX_PENDING_MEGABYTES_PER_MONITOR	OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so no requests wait per monitor to be bounded (#14207).
@@ -48,7 +47,6 @@ MQTT_BATCH_MAX_PENDING_MIB	OneUptime hands each MQTT publish to its telemetry wr
 MQTT_BATCH_MAX_WAIT_MS	OneUptime hands each MQTT publish to its telemetry writer as it arrives, so no publishes wait in a batch (#14688).
 NOTIFICATION_GLOBAL_CONFIG_CACHE_TTL_MS	OneUptime reads the server's notification settings for each message it sends, and its email event webhook secrets once at start, so there is no cache to size.
 OPENTELEMETRY_TRACE_PROPAGATION_HOSTS	OneUptime's server sends no traces of its own, so there are no trace headers to propagate.
-OPEN_SOURCE_DEPLOYMENT_WEBHOOK_URL	OneUptime records the deployment reports self-hosted installations send, and does not forward them to this address yet (#14695).
 PROBE_INGEST_SLOW_REQUEST_THRESHOLD_IN_MS	OneUptime does not time the requests probes send yet, so it logs no slow ones (#14693).
 PUBLIC_MESSAGE_RATE_LIMIT_ENTERPRISE_LICENSE_PAGE_LINKS_PER_CONTACT	OneUptime limits the requests to the license page per license key and per IP address, and does not count the links it emails yet (#14689).
 PUBLIC_MESSAGE_RATE_LIMIT_ENTERPRISE_LICENSE_PAGE_LINKS_PER_IP	OneUptime limits the requests to the license page per license key and per IP address, and does not count the links it emails yet (#14689).
@@ -109,8 +107,6 @@ VALKEY_QUEUE_SENTINEL_USERNAME	OneUptime keeps its queues in PostgreSQL, so it c
 VALKEY_QUEUE_USERNAME	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
 WORKER_NODE_MAX_HEAP_MB	OneUptime's services run no Node.js any more, so there is no heap to size.
 WORKFLOW_QUOTA_CACHE_TTL_SECONDS	OneUptime counts a project's workflow runs in PostgreSQL for each run, and keeps no cached count yet (#14693).
-analytics.googleAnalytics.existingSecret.name	OneUptime does not send billing conversions to Google Analytics yet (#14695).
-analytics.googleAnalytics.measurementProtocolApiSecret	OneUptime does not send billing conversions to Google Analytics yet (#14695).
 app.nodeMaxHeapMb	OneUptime's services run no Node.js any more, so there is no heap to size.
 app.telemetryFanInMaxBatchRowsSessionReplay	OneUptime inserts each session replay chunk as it arrives, so replay rows are never batched.	2000
 app.telemetryFanInMaxPendingRows	OneUptime bounds the telemetry it holds by bytes, which TELEMETRY_FANIN_MAX_PENDING_BYTES sets, not by rows.	200000
@@ -142,7 +138,6 @@ incomingRequests.maxPendingRequestsPerMonitor	OneUptime evaluates each request a
 incomingRequests.maxRequestsPerJob	OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so there is no job of many requests to bound (#14207).
 ingest.nodeMaxHeapMb	OneUptime's services run no Node.js any more, so there is no heap to size.
 nginx.nodeMaxHeapMb	OneUptime's services run no Node.js any more, so there is no heap to size.
-openSourceDeployment.webhookUrl	OneUptime records the deployment reports self-hosted installations send, and does not forward them to this address yet (#14695).
 probes.*.nodeMaxHeapMb	OneUptime's services run no Node.js any more, so there is no heap to size.
 sessionReplay.inlineStagingMaxBytes	OneUptime stores each session replay chunk while it answers the request, so no replay body is staged.	65536
 sessionReplay.workerConcurrency	OneUptime stores each session replay chunk while it answers the request, and its replay worker only drains the chunks a Node.js release left queued, so there is no replay worker to size.	20

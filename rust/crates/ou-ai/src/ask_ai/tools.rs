@@ -18,7 +18,7 @@
 //! Left out for everyone, because on this server they would answer with something that is not
 //! the project's data: the docs tools (`search_docs`, `read_docs`, `find_dashboard_page`),
 //! the data security rule drafter, and the tools whose records are read from tables this server
-//! does not fill (security, data security, data observability, profiles and feature flags).
+//! does not fill (security, data security, data observability and profiles).
 
 use ou_db_pg::record_privacy::{private_record_columns, should_bypass_record_privacy};
 use ou_db_pg::table_permission::ModelPermissions;
@@ -251,8 +251,12 @@ pub const ASK_AI_TOOLS: [AskAiTool; 39] = [
 
 /// More tools that read only what they say, on PostgreSQL or ClickHouse: offered on the same
 /// terms as [`ASK_AI_TOOLS`].
-pub const ASK_AI_MORE_TOOLS: [AskAiTool; 5] = [
+pub const ASK_AI_MORE_TOOLS: [AskAiTool; 6] = [
     ch("get_change_details", &["ChangeEventV1"]),
+    ch(
+        "query_feature_flag_impact",
+        &["SpanItemV3", "ExceptionItemV3", "RumSessionV1", "Service"],
+    ),
     pg("list_code_repositories", &["CodeRepository"]),
     pg_gated(
         "find_code_for_exception",
@@ -422,6 +426,7 @@ pub fn citation_label(tool_name: &str) -> String {
         "baseline_anomaly" => "Metric baseline",
         "query_traces" => "Traces",
         "get_trace" => "Trace",
+        "query_feature_flag_impact" => "Feature flag impact",
         "recent_changes" => "Recent changes",
         "get_change_details" => "Change",
         "list_code_repositories" => "Code repositories",

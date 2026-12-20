@@ -57,6 +57,7 @@ use ou_domain_core::hooks::ProjectBillingConfig;
 use ou_domain_core::monitors_parity::MonitorLifecycleHooks;
 use ou_domain_core::network_alert_policy_engine::{ActiveMonitorLimitGuard, MonitorPlanCheck};
 use ou_domain_core::network_parity::register_network_hooks_with_plans;
+use ou_domain_core::saas_analytics::SaasAnalytics;
 use ou_domain_incidents::call_transcripts::{CallTranscripts, CallTranscriptsRelay};
 use ou_domain_incidents::policy_runs::schedule_roster::{
     ScheduleChangeTeller, ScheduleChangeTellerRelay,
@@ -1777,6 +1778,8 @@ pub struct AppDatabase {
     trial_gate: Arc<dyn TrialFeatureGate>,
     /// Pay-as-you-go billing's admission of a project, where billing is on.
     payg_admission: Option<Arc<PgBillingProjectAdmission>>,
+    /// Server-side product analytics (PostHog), outbound marketing events, and GA4 Measurement Protocol (`#14695`, `#15568`).
+    saas_analytics: Arc<SaasAnalytics>,
     /// Per-project activation milestone recorder shared across PG hooks, ClickHouse ingest,
     /// identity invitations, on-call execution, and subscribers (`#14805`).
     milestones: Arc<ProjectMilestones>,
@@ -1831,12 +1834,15 @@ impl AppDatabase {
         );
         let subscription_plans = subscription_plans_from_env(env, env_names);
         let billing_provider: Arc<dyn BillingProvider> = Arc::new(billing_relay.clone());
+        let saas_analytics = Arc::new(SaasAnalytics::from_env(env, module.is_some()));
         let project_billing = ProjectBillingConfig {
             billing_enabled,
             billing_settings: billing_settings.clone(),
             subscription_plans: subscription_plans.clone(),
             billing_provider: Some(Arc::clone(&billing_provider)),
             cache: Some(datastores.cache_backend()),
+            pool: Some(datastores.postgres.clone()),
+            saas_analytics: Arc::clone(&saas_analytics),
             operator_slack: OperatorSlackWebhooks::from_lookup(|name| env.get_non_empty(name)),
         };
         let encryption_secret = keys::encryption_secret(env);
@@ -2052,8 +2058,15 @@ impl AppDatabase {
             approval_signing_key,
             trial_gate,
             payg_admission,
+            saas_analytics,
             milestones,
         })
+    }
+
+    /// Shared server-side product analytics, outbound marketing event dispatcher, and
+    /// Google Analytics Measurement Protocol client (`#14695`, `#15568`).
+    pub fn saas_analytics(&self) -> Arc<SaasAnalytics> {
+        Arc::clone(&self.saas_analytics)
     }
 
     /// The shared [`ProjectMilestones`] recorder wired to Postgres, `AccessChangeRelay`,

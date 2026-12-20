@@ -260,20 +260,14 @@ async fn it_reports_what_npm_run_doctor_reports_for_the_same_config() -> TestRes
     let report: Value = serde_json::from_str(&ran.said)?;
     assert_eq!(schema_errors(&report)?, Vec::<String>::new());
     assert_eq!(schema_errors(&node)?, Vec::<String>::new());
-    // The address checks of HOST are not ported yet (see the issue drafts).
-    let not_ported = ["https-not-answering"];
-    let expected: Vec<&Value> = node["findings"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|entry| !not_ported.contains(&entry["id"].as_str().unwrap_or_default()))
-        .collect();
+    let expected: Vec<&Value> = node["findings"].as_array().into_iter().flatten().collect();
     let found: Vec<&Value> = report["findings"]
         .as_array()
         .into_iter()
         .flatten()
         .collect();
     assert_eq!(found, expected);
+    assert_eq!(report["summary"], node["summary"]);
     assert_eq!(
         (ran.code, &report["exitCode"], &node["exitCode"]),
         (1, &json!(1), &json!(1))
@@ -290,7 +284,7 @@ async fn it_reports_what_npm_run_doctor_reports_for_the_same_config() -> TestRes
     assert!(human
         .said
         .contains("  \u{2717} Docker is installed but not running."));
-    assert!(human.said.ends_with("\n\n3 things to fix, and 8 worth a look.\nThe Docker Compose guide has more: https://oneuptime.com/docs/installation/docker-compose#troubleshooting\n"));
+    assert!(human.said.ends_with("\n\n4 things to fix, and 8 worth a look.\nThe Docker Compose guide has more: https://oneuptime.com/docs/installation/docker-compose#troubleshooting\n"));
     let quiet = doctor_with(
         &DoctorArgs {
             quiet: true,
@@ -304,7 +298,7 @@ async fn it_reports_what_npm_run_doctor_reports_for_the_same_config() -> TestRes
         .starts_with("What needs attention on this server:\n"));
     assert!(quiet
         .said
-        .ends_with("\n\n3 things to fix, and 8 worth a look.\n"));
+        .ends_with("\n\n4 things to fix, and 8 worth a look.\n"));
     let after_start = doctor_with(
         &DoctorArgs {
             after_start: true,
@@ -961,13 +955,18 @@ async fn it_says_every_service_runs_when_each_does() -> TestResult {
         "{}",
         ran.said
     );
+    // Healthy running services do not trigger `docker compose logs`, though `container_run_findings`
+    // inspects them for restarts/memory/images.
     assert!(!ran
         .runner
         .shown()
         .iter()
-        .any(|command| command.starts_with("docker compose logs")
-            || command.starts_with("docker inspect")
-            || command.starts_with("docker compose config --format")));
+        .any(|command| command.starts_with("docker compose logs")));
+    assert!(ran
+        .runner
+        .shown()
+        .iter()
+        .any(|command| command.starts_with("docker inspect")));
 
     // Nothing is said of the services when Compose cannot list them, as Doctor.js says nothing.
     let unlisted = docker_up(ROOMY);
@@ -1690,5 +1689,67 @@ async fn an_answer_that_is_no_json_is_said_unreadable() -> TestResult {
     let (ran, _install) = doctor_asking(router, "", |a| a).await?;
     assert_eq!(ran.code, 1);
     assert!(ran.said.contains("  ! OneUptime could not say how its databases, migrations, queues and setup are (HTTP 200).\n"), "{}", ran.said);
+    Ok(())
+}
+
+#[tokio::test]
+async fn compose_env_file_differs_is_reported_only_when_dot_env_links_to_config_env() -> TestResult
+{
+    let raw = [
+        "# ok",
+        "// c-style comment",
+        "A='it''s'",
+        "B='unclosed",
+        "C=a${b",
+        "D=${A:?}",
+        "E=val # comment",
+        "F='safe $val # kept'",
+        "stray-line",
+    ]
+    .join("\n");
+    let found = config_checks::compose_env_file_findings(&raw);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].id.as_deref(), Some("config-compose-env-differs"));
+    assert_eq!(found[0].details.len(), 7);
+    let details = found[0].details.join("\n");
+    assert!(details.contains("line 2: starts with \"//\""));
+    assert!(details.contains("line 3 (A):"));
+    assert!(details.contains("line 4 (B): quote is not closed"));
+    assert!(details.contains("line 5 (C):"));
+    assert!(details.contains("line 6 (D):"));
+    assert!(details.contains("line 7 (E):"));
+    assert!(!details.contains("line 8 (F)"));
+    assert!(details.contains("line 9: has no"));
+    assert!(!details.contains("it''s"));
+
+    // Clean template produces zero findings.
+    let template_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../config.example.env");
+    let template = std::fs::read_to_string(template_path)?;
+    assert!(config_checks::compose_env_file_findings(&template).is_empty());
+
+    // Live doctor run: only emitted when `.env` symlinks to `config.env`.
+    let router = Router::new()
+        .route("/status/ready", get(|| async { "{}" }))
+        .route(
+            "/api/admin/health/doctor",
+            post(|| async { r#"{"findings":[]}"# }),
+        );
+    let (without_link, install) =
+        doctor_asking(router, "// comment compose refuses\n", |a| a).await?;
+    assert!(
+        !without_link.said.contains("through the .env link"),
+        "{}",
+        without_link.said
+    );
+
+    std::os::unix::fs::symlink("config.env", install.path().join(".env"))?;
+    let mut args = install.args();
+    args.json = true;
+    let ran = doctor_with(&args, docker_down()).await;
+    assert!(
+        ran.said.contains("\"config-compose-env-differs\""),
+        "{}",
+        ran.said
+    );
     Ok(())
 }

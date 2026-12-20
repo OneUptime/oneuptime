@@ -95,7 +95,7 @@ const {
   linesSinceDatastoreWait,
 } = require("./DatastoreWaitLine");
 const { runningFindings } = require("./ScaleTiers");
-const { composeEnvOf } = require("./ComposeFiles");
+const { composeEnvOf, isEnvLinkTo } = require("./ComposeFiles");
 const { outOfMemoryAdvice } = require("./LowRamProfile");
 const {
   changedDefaultFindings,
@@ -733,6 +733,158 @@ const sslConfigFindings = (settings) => {
  * generated secret that still holds config.example.env's placeholder, Let's
  * Encrypt account/contact configuration, and HTTP/2 turned off for HOST.
  */
+/*
+ * Lines of config.env that Docker Compose reads differently from WithConfig.sh,
+ * or refuses outright ("failed to read .env: line N"), when `.env` is the link
+ * `oneuptime init` makes to config.env (#14015). Values are never echoed so
+ * secrets never leak into doctor output.
+ */
+const MAX_COMPOSE_ENV_DETAIL_LINES = 12;
+
+const composeEnvLineProblem = (rawLine, lineNumber) => {
+  const line = rawLine.replace(/\r$/, "").trim();
+
+  if (!line || line.startsWith("#")) {
+    return null;
+  }
+
+  if (line.startsWith("//")) {
+    return `line ${lineNumber}: starts with "//" (Docker Compose only accepts "#" comments and fails to read .env)`;
+  }
+
+  const eq = line.indexOf("=");
+
+  if (eq === -1) {
+    return `line ${lineNumber}: has no "=" (Docker Compose may fail or inherit from the shell instead of skipping it)`;
+  }
+
+  const rawKey = line
+    .slice(0, eq)
+    .trim()
+    .replace(/^export[ \t]+/, "");
+  const label = rawKey
+    ? `line ${lineNumber} (${rawKey})`
+    : `line ${lineNumber}`;
+  const value = line.slice(eq + 1).trim();
+
+  if (!value) {
+    return null;
+  }
+
+  const first = value[0];
+
+  if (first === "'" || first === '"') {
+    if (value.length < 2 || value[value.length - 1] !== first) {
+      return `${label}: quote is not closed (Docker Compose refuses unclosed quotes)`;
+    }
+
+    const inner = value.slice(1, -1);
+
+    if (first === "'") {
+      if (inner.includes("'")) {
+        return `${label}: single-quoted value contains "'" (Docker Compose stops at the inner quote)`;
+      }
+      if (inner !== inner.trim()) {
+        return `${label}: spaces just inside quotes are trimmed by npm start but kept by Docker Compose`;
+      }
+      return null;
+    }
+
+    // Double-quoted value.
+    let escaped = false;
+    let hasEscape = false;
+
+    for (let i = 0; i < inner.length; i++) {
+      const ch = inner[i];
+
+      if (escaped) {
+        if (
+          ch === "n" ||
+          ch === "r" ||
+          ch === "t" ||
+          ch === "\\" ||
+          ch === '"'
+        ) {
+          hasEscape = true;
+        }
+        escaped = false;
+        continue;
+      }
+
+      if (ch === "\\") {
+        escaped = true;
+        continue;
+      }
+
+      if (ch === '"') {
+        return `${label}: double-quoted value contains an unescaped '"' (Docker Compose stops at the inner quote)`;
+      }
+    }
+
+    if (escaped) {
+      return `${label}: double-quoted value ends with an unescaped "\\" (Docker Compose treats the closing quote as escaped)`;
+    }
+
+    if (inner.includes("$")) {
+      return `${label}: contains "$" outside single quotes (Docker Compose expands variables and rejects malformed \${...})`;
+    }
+
+    if (hasEscape) {
+      return `${label}: double-quoted value contains backslash escapes that Docker Compose interprets`;
+    }
+
+    if (inner !== inner.trim()) {
+      return `${label}: spaces just inside quotes are trimmed by npm start but kept by Docker Compose`;
+    }
+
+    return null;
+  }
+
+  if (value.includes("$")) {
+    return `${label}: contains "$" outside single quotes (Docker Compose expands variables and rejects malformed \${...})`;
+  }
+
+  if (/[ \t]#/.test(value)) {
+    return `${label}: unquoted value contains " #" (Docker Compose strips the rest of the line as a comment)`;
+  }
+
+  return null;
+};
+
+const composeEnvFileFindings = (rawConfig) => {
+  const problems = [];
+  const lines = String(rawConfig || "").split("\n");
+
+  for (let i = 0; i < lines.length; i++) {
+    const problem = composeEnvLineProblem(lines[i], i + 1);
+
+    if (problem) {
+      problems.push(problem);
+    }
+  }
+
+  if (problems.length === 0) {
+    return [];
+  }
+
+  const shown = problems.slice(0, MAX_COMPOSE_ENV_DETAIL_LINES);
+
+  if (problems.length > MAX_COMPOSE_ENV_DETAIL_LINES) {
+    shown.push(
+      `... and ${problems.length - MAX_COMPOSE_ENV_DETAIL_LINES} more`,
+    );
+  }
+
+  const entry = finding(
+    "config-compose-env-differs",
+    "warn",
+    `${CONFIG_FILE} has ${problems.length} ${problems.length === 1 ? "line" : "lines"} that a plain docker compose command reads differently or refuses through the .env link (npm start and oneuptime commands are unaffected).`,
+    `Rewrite those lines in ${CONFIG_FILE} so Docker Compose and npm start read them alike (use # for comments, wrap values containing $ or " #" in single quotes, and avoid unclosed or nested quotes), or run Compose through npm start or sh Scripts/Install/WithConfig.sh docker compose ...`,
+  );
+  entry.details = shown;
+  return [entry];
+};
+
 const configFindings = (settings, interfaces, options) => {
   const given = options || {};
   const findings = fromPreflight(
@@ -2689,6 +2841,11 @@ const run = async (options) => {
     ]);
   }
 
+  // Lines Compose reads differently or refuses via the `.env -> config.env` link (#14015).
+  if (isEnvLinkTo(cwd, CONFIG_FILE, given.fileSystem)) {
+    add(composeEnvFileFindings(rawConfig));
+  }
+
   // A name in config.env that reaches no part of OneUptime (ConfigSettings.js).
   add(
     settingNameFindings(settings, knownSettingNames(cwd, settings)).map(
@@ -3498,6 +3655,7 @@ module.exports = {
   applySafeConfigFixes,
   sslConfigFindings,
   day2ConfigFindings,
+  composeEnvFileFindings,
   configFindings,
   containersOf,
   logLinesOf,

@@ -495,6 +495,13 @@ async fn perform_change_plan(
         .map_err(|_| DomainError::BadData("Invalid project ID.".to_string()))?;
 
     if let Some(marketplace) = project.billing_marketplace.clone() {
+        let marketplace_seats = u64::try_from(
+            project
+                .payment_provider_subscription_seats
+                .unwrap_or(1)
+                .max(1),
+        )
+        .unwrap_or(1);
         if let Some(pool) = state.store.pg_pool() {
             sqlx::query(
                 r#"UPDATE "Project"
@@ -517,6 +524,19 @@ async fn perform_change_plan(
             state.store.upsert_project(project).await?;
         }
         state.auth.forget_current_plan(project_id).await;
+        if let Some(pool) = state.store.pg_pool() {
+            state
+                .saas_analytics
+                .on_plan_changed(
+                    pool,
+                    &state.subscription_plans,
+                    pid,
+                    from_plan_id.as_deref(),
+                    payment_provider_plan_id,
+                    marketplace_seats,
+                )
+                .await;
+        }
         // What every plan change tells people, then the marketplace billing in the Enterprise
         // Edition hears of it (Node's `changeMarketplaceBilledPlan`): on Vercel the resource's
         // plan follows.
@@ -717,6 +737,19 @@ async fn perform_change_plan(
     // The new plan applies to this server's next request (`forgetCurrentPlan`), and what a
     // plan change tells people is the Enterprise Edition's billing's to tell.
     state.auth.forget_current_plan(project_id).await;
+    if let Some(pool) = state.store.pg_pool() {
+        state
+            .saas_analytics
+            .on_plan_changed(
+                pool,
+                &state.subscription_plans,
+                pid,
+                from_plan_id.as_deref(),
+                payment_provider_plan_id,
+                preserved_seats,
+            )
+            .await;
+    }
     if let Some(hooks) = &state.project_billing_hooks {
         hooks
             .after_plan_change(&PlanChanged {

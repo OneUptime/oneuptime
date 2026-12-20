@@ -5,6 +5,7 @@ mod backup_check_in;
 mod clickhouse;
 mod common;
 mod doctor;
+mod doctor_parity;
 mod dumps;
 mod image;
 mod init;

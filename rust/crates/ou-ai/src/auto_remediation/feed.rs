@@ -5,7 +5,8 @@
 //! is logged, and the fix stays as it was settled.
 
 use ou_db_pg::workspace_messaging::{
-    WorkspaceEventType, WorkspaceMessage, WorkspaceRecord, WorkspaceUpdateKind,
+    WorkspaceEventType, WorkspaceMessage, WorkspaceMessageBlocks, WorkspaceRecord,
+    WorkspaceUpdateKind,
 };
 use ou_db_pg::PgService;
 use ou_model_hooks::alert_feed::{AlertFeedEventType, ALERT_FEED};
@@ -30,6 +31,10 @@ pub struct FixNote {
     pub color: &'static str,
     /// Whether it is posted to the record's channels too (`pingWorkspace`).
     pub posts_to_channels: bool,
+    /// Blocks appended under the Markdown in Slack / Microsoft Teams (`appendMessageBlocks`).
+    pub blocks: Vec<WorkspaceMessageBlocks>,
+    /// Key under which posted workspace messages are kept to edit in place (`keepPostsAs`).
+    pub keep_posts_as: Option<String>,
 }
 
 impl FixNote {
@@ -40,6 +45,8 @@ impl FixNote {
             more_information: None,
             color: INDIGO_500,
             posts_to_channels: false,
+            blocks: Vec::new(),
+            keep_posts_as: None,
         }
     }
 
@@ -55,6 +62,21 @@ impl FixNote {
     #[must_use]
     pub fn in_color(mut self, color: &'static str) -> Self {
         self.color = color;
+        self
+    }
+
+    /// Appends remediation approval blocks and keeps the workspace posts under
+    /// `WorkspaceLiveMessageKey.forRemediationFix(suggestion_id)` (`RemediationChatMessage.withFixMessage`).
+    #[must_use]
+    pub fn with_fix_message(
+        mut self,
+        suggestion_id: Uuid,
+        blocks: Vec<WorkspaceMessageBlocks>,
+    ) -> Self {
+        if !blocks.is_empty() {
+            self.blocks = blocks;
+            self.keep_posts_as = Some(super::chat_message::live_message_key(suggestion_id));
+        }
         self
     }
 }
@@ -112,6 +134,10 @@ pub async fn say(services: &RemediationServices, suggestion: &Suggestion, note: 
         let mut message = WorkspaceMessage::new(record, note.markdown);
         // Posted where a rule wants OneUptime AI's updates.
         message.update_kinds = Some(vec![WorkspaceUpdateKind::Ai]);
+        if !note.blocks.is_empty() {
+            message.blocks = note.blocks;
+            message.keep_posts_as = note.keep_posts_as;
+        }
         services.messaging.post_message(&message).await;
     }
 }

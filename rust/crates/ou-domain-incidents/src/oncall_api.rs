@@ -3855,6 +3855,18 @@ async fn test_page_person(
         })
         .map(|message| message.id);
 
+    state.notify_test_page_sent(
+        &project_id,
+        &exec_id,
+        &caller_id,
+        if target_uid.eq_ignore_ascii_case(&caller_id) {
+            "Self"
+        } else {
+            "Member"
+        },
+        body.record_kind.as_deref().unwrap_or("Incident"),
+    );
+
     Ok(json_no_cache(&json!({
         "executionLogId": exec_id,
         "pagedCount": u8::from(delivered),
@@ -3891,7 +3903,7 @@ async fn test_page_policy(
         .escalation_engine
         .start_execution_with_options(
             StartExecutionRequest {
-                project_id,
+                project_id: project_id.clone(),
                 on_call_duty_policy_id: pol.id,
                 record_kind: TriggeredRecordKind::TestPage,
                 record_id: Uuid::new_v4().to_string(),
@@ -3905,6 +3917,13 @@ async fn test_page_policy(
         )
         .await?;
     let log = record_sender(&state, log, &caller_id).await?;
+    state.notify_test_page_sent(
+        &project_id,
+        &log.id,
+        &caller_id,
+        "Policy",
+        body.record_kind.as_deref().unwrap_or("Incident"),
+    );
 
     Ok(json_no_cache(&json!({
         "executionLogId": log.id,
@@ -4129,6 +4148,13 @@ async fn fire_drill_start(
             )
             .await?;
         let log = record_sender(&state, log, &caller_id).await?;
+        state.notify_test_page_sent(
+            &project_id,
+            &log.id,
+            &caller_id,
+            "Policy",
+            failure.event.kind.as_str(),
+        );
         runs.push(json!({
             "policyId": pol.id,
             "policyName": pol.name,
@@ -4376,6 +4402,7 @@ async fn test_page_acknowledge_post(
         .escalation_engine
         .acknowledge_execution(&run.id, &user_id)
         .await?;
+    state.notify_test_page_acknowledged(&project_id, &run.id, &user_id, &message.channel);
     Ok(json_no_cache(&json!({ "answer": "Acknowledged" })))
 }
 

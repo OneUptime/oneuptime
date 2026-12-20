@@ -763,6 +763,8 @@
     {"name":"ANALYTICS_KEY","type":"string","group":"cloud","owner":"oneuptime","takes":"text","restart":"process","helmValue":"analytics.key"},
     {"name":"ANALYTICS_HOST","type":"string","group":"cloud","owner":"oneuptime","takes":"text","restart":"process","helmValue":"analytics.host"},
     {"name":"GOOGLE_TAG_MANAGER_ENABLED","type":"boolean","group":"cloud","default":"true","owner":"oneuptime","takes":"true or false","restart":"process","helmValue":"analytics.googleTagManager.enabled"},
+    {"name":"GOOGLE_ANALYTICS_MEASUREMENT_PROTOCOL_API_SECRET","type":"secret","group":"cloud","secret":true,"owner":"oneuptime","takes":"a secret","restart":"process","helmValue":"analytics.googleAnalytics.measurementProtocolApiSecret"},
+    {"name":"OPEN_SOURCE_DEPLOYMENT_WEBHOOK_URL","type":"string","group":"cloud","secret":true,"owner":"oneuptime","takes":"a secret","restart":"process","helmValue":"openSourceDeployment.webhookUrl"},
     {"name":"NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_USER","type":"string","group":"cloud","secret":true,"owner":"oneuptime","takes":"a secret","restart":"process","helmValue":"notifications.webhooks.slack.onCreateUser"},
     {"name":"NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_PROJECT","type":"string","group":"cloud","secret":true,"owner":"oneuptime","takes":"a secret","restart":"process","helmValue":"notifications.webhooks.slack.onCreateProject"},
     {"name":"NOTIFICATION_SLACK_WEBHOOK_ON_DELETED_PROJECT","type":"string","group":"cloud","secret":true,"owner":"oneuptime","takes":"a secret","restart":"process","helmValue":"notifications.webhooks.slack.onDeleteProject"},
