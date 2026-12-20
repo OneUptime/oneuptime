@@ -544,26 +544,26 @@ impl ModelHooks for CodeRepositoryHooks {
 // ============================================================================
 
 /// Refusal when deleting a built-in project team (`BuiltInTeam.BUILT_IN_TEAM_DELETE_MESSAGE`).
-pub const BUILT_IN_TEAM_DELETE_MESSAGE: &str =
+pub(super) const BUILT_IN_TEAM_DELETE_MESSAGE: &str =
     "This team comes with every project and can't be deleted.";
 
 /// Refusal when adding owners to a built-in project team (`BuiltInTeam.BUILT_IN_TEAM_OWNERS_MESSAGE`).
-pub const BUILT_IN_TEAM_OWNERS_MESSAGE: &str =
+pub(super) const BUILT_IN_TEAM_OWNERS_MESSAGE: &str =
     "This team comes with every project and can't have owners.";
 
 /// Refusal when mutating teams while SCIM Push Groups manages the project.
-pub const SCIM_PUSH_GROUPS_CREATE_TEAM_MESSAGE: &str =
+pub(super) const SCIM_PUSH_GROUPS_CREATE_TEAM_MESSAGE: &str =
     "Cannot create teams while SCIM Push Groups is enabled for this project. Disable Push Groups to manage teams from OneUptime.";
 
 /// Refusal when deleting teams while SCIM Push Groups manages the project.
-pub const SCIM_PUSH_GROUPS_DELETE_TEAM_MESSAGE: &str =
+pub(super) const SCIM_PUSH_GROUPS_DELETE_TEAM_MESSAGE: &str =
     "Cannot delete teams while SCIM Push Groups is enabled for this project. Disable Push Groups to manage teams from OneUptime.";
 
 /// Refusal when a non-root caller attempts to set `User.newUnverifiedTemporaryEmail` directly.
-pub const PENDING_EMAIL_NOT_WRITABLE_MESSAGE: &str = "A new email address waits until it is confirmed, so it cannot be set directly. Change your email address to send a new address a link.";
+pub(super) const PENDING_EMAIL_NOT_WRITABLE_MESSAGE: &str = "A new email address waits until it is confirmed, so it cannot be set directly. Change your email address to send a new address a link.";
 
 /// Refusal when a non-root, non-master-admin caller tries to change another user's email address.
-pub const OWN_EMAIL_ONLY_MESSAGE: &str = "You can only change your own email address.";
+pub(super) const OWN_EMAIL_ONLY_MESSAGE: &str = "You can only change your own email address.";
 
 async fn is_scim_push_groups_enabled(
     ctx: &HookContext<'_>,

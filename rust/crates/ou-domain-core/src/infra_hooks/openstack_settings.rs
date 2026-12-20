@@ -50,19 +50,19 @@ pub(super) const ENDPOINT_INTERFACE_MESSAGE: &str =
 
 /// Keystone's address as it is kept (`OpenStackAddress`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct KeystoneAddress {
+pub(super) struct KeystoneAddress {
     /// `https://host[:port][/path]`, with no version and no trailing slash.
-    pub url: String,
-    pub host: String,
-    pub port: u16,
+    pub(super) url: String,
+    pub(super) host: String,
+    pub(super) port: u16,
     /// The path, with no version and no trailing slash: "" or "/identity".
-    pub path: String,
+    pub(super) path: String,
 }
 
 /// `OpenStackAuthUrl.normalize`: the address a clouds.yaml or openrc file says, written back
 /// without the version on its end, which the probe adds itself. Unlike a vCenter, Keystone often
 /// lives under a path, so a path stays.
-pub fn normalize_auth_url(input: &str) -> Result<KeystoneAddress, &'static str> {
+pub(super) fn normalize_auth_url(input: &str) -> Result<KeystoneAddress, &'static str> {
     let words = |fault: AddressFault| {
         match fault {
         AddressFault::Empty => {

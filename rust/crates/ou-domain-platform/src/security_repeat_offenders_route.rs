@@ -34,20 +34,20 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 /// The most values one read asks about (`SECURITY_BLOCK_FOR_VALUES_MAX`).
-pub const VALUES_MAX: usize = 50;
+pub(crate) const VALUES_MAX: usize = 50;
 
 /// The longest text read as a value.
 const VALUE_TEXT_MAX: usize = 100;
 
 /// The most networks one address is read as having sent from (`MAX_ASNS_PER_ADDRESS`).
-pub const MAX_ASNS_PER_ADDRESS: usize = 5;
+pub(crate) const MAX_ASNS_PER_ADDRESS: usize = 5;
 
 /// The most addresses one read of their networks asks about (`MAX_ADDRESSES_PER_READ`).
-pub const MAX_ADDRESSES_PER_READ: usize = 50;
+pub(crate) const MAX_ADDRESSES_PER_READ: usize = 50;
 
 /// The ASN Cloudflare's firewall events carry for each request
 /// (`SECURITY_ATTACK_NETWORK_ASN_ATTRIBUTE`).
-pub const NETWORK_ASN_ATTRIBUTE: &str = "cloudflare.client.asn";
+pub(crate) const NETWORK_ASN_ATTRIBUTE: &str = "cloudflare.client.asn";
 
 /// Who may ask, in Node's order and words: the permission to read the blocklist. A server without
 /// the database to read it from says it does not serve the read.
@@ -66,7 +66,7 @@ static REPEAT_OFFENDERS: Unserved = Unserved::thrown(
 
 /// The addresses asked about, as blocks write them, each with every spelling an event may hold it
 /// in; a value that is no single address is left out (`getAddressSpellingsToRead`).
-pub fn spellings_to_read(addresses: &[String]) -> BTreeMap<String, Vec<String>> {
+pub(crate) fn spellings_to_read(addresses: &[String]) -> BTreeMap<String, Vec<String>> {
     let mut spellings_of: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for address in addresses {
         let Some(read) = read_value(address) else {
@@ -130,7 +130,7 @@ fn campaign_asn(value: &Value) -> Option<String> {
 
 /// The rows, as each address asked about's networks: the spellings an event held it in added up,
 /// each network once, at most five (`readAddressAsnRows`).
-pub fn read_asn_rows(
+pub(crate) fn read_asn_rows(
     spellings_of: &BTreeMap<String, Vec<String>>,
     rows: &[Value],
 ) -> BTreeMap<String, Vec<String>> {

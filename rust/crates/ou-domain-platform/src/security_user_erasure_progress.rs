@@ -40,17 +40,17 @@ use uuid::Uuid;
 
 /// The most open requests one answer covers (`SECURITY_USER_ERASURE_PROGRESS_LIMIT`): a project
 /// has a few at a time.
-pub const PROGRESS_LIMIT: i64 = 100;
+pub(crate) const PROGRESS_LIMIT: i64 = 100;
 
 /// How much longer each failed run waits than the one before it (`RETRY_BACKOFF_MS`): 10, 20,
 /// 30... minutes.
-pub const RETRY_BACKOFF_MS: i64 = 10 * 60 * 1000;
+pub(crate) const RETRY_BACKOFF_MS: i64 = 10 * 60 * 1000;
 
 /// How long after no event names the person the final read of the findings starts
 /// (`DETECTION_TURN_SETTLE_MS`): a detection turn's time (`SECURITY_PROJECT_WORK_JOB_TIMEOUT_IN_MS`,
 /// twelve minutes) and the grace to finish what is in flight (`JOB_DEADLINE_GRACE_MS`, thirty
 /// seconds).
-pub const DETECTION_TURN_SETTLE_MS: i64 = 12 * 60 * 1000 + 30 * 1000;
+pub(crate) const DETECTION_TURN_SETTLE_MS: i64 = 12 * 60 * 1000 + 30 * 1000;
 
 /// The latest time a JavaScript date holds (8.64e15 ms): a finding's time past it is none.
 const LATEST_DATE_MS: u128 = 8_640_000_000_000_000;
@@ -77,7 +77,7 @@ const IN_PROGRESS: &str = "InProgress";
 
 /// Where an Erasing request is (`SecurityUserErasureStage`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Stage {
+pub(crate) enum Stage {
     /// Claimed: taking the person out of Postgres and telling ClickHouse.
     Starting,
     /// Told: waiting for ClickHouse to apply what it was told.
@@ -94,7 +94,7 @@ pub enum Stage {
 
 impl Stage {
     /// The stage as the page reads it.
-    pub fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Starting => "starting",
             Self::Applying => "applying",
@@ -108,19 +108,19 @@ impl Stage {
 
 /// One of the project's open requests, as the worker keeps it.
 #[derive(Debug, Clone)]
-pub struct OpenRequest {
+pub(crate) struct OpenRequest {
     /// Its `_id`.
-    pub id: Uuid,
+    pub(crate) id: Uuid,
     /// Its `status`.
-    pub status: String,
+    pub(crate) status: String,
     /// Where the worker got to (`progress`), whatever the column holds.
-    pub progress: Option<Value>,
+    pub(crate) progress: Option<Value>,
     /// How many of its runs failed (`attempts`).
-    pub attempts: Option<i32>,
+    pub(crate) attempts: Option<i32>,
     /// Why its last run failed (`failureReason`); none, or only spaces, when it did not.
-    pub failure_reason: Option<String>,
+    pub(crate) failure_reason: Option<String>,
     /// When it last changed (`updatedAt`).
-    pub updated_at: Option<DateTime<Utc>>,
+    pub(crate) updated_at: Option<DateTime<Utc>>,
 }
 
 /// A time as a JavaScript date's ISO 8601 text: milliseconds, and `Z`.
@@ -213,7 +213,7 @@ fn not_before(time_ms: i64, now: DateTime<Utc>) -> String {
 
 /// The line for an open request (Queued or Erasing), or none for one that is over
 /// (`getErasureProgressLine`), as the answer holds it (`progressLineToJSON`).
-pub fn progress_line(request: &OpenRequest, now: DateTime<Utc>) -> Option<Value> {
+pub(crate) fn progress_line(request: &OpenRequest, now: DateTime<Utc>) -> Option<Value> {
     let mut line = Map::new();
     line.insert("requestId".to_string(), json!(request.id.to_string()));
     line.insert("status".to_string(), json!(request.status));

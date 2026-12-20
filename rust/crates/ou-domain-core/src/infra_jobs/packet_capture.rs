@@ -63,9 +63,9 @@ pub const UPLOAD_TIMEOUT_MESSAGE: &str = "The probe did not upload this capture 
 
 /// The statuses the sweeps read and write (`PacketCaptureStatus`).
 mod status {
-    pub const PENDING: &str = "Pending";
-    pub const RUNNING: &str = "Running";
-    pub const FAILED: &str = "Failed";
+    pub(super) const PENDING: &str = "Pending";
+    pub(super) const RUNNING: &str = "Running";
+    pub(super) const FAILED: &str = "Failed";
 }
 
 /// A capture still Pending, created before `$4`.

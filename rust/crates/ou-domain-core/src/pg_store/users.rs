@@ -59,7 +59,7 @@ const LIVE_SESSION_WITHOUT_SSO: &str = r#"s."isRevoked" = false AND s."refreshTo
     AND (s."additionalInfo" ->> 'isGlobalLogin') IS DISTINCT FROM 'false' AND s."deletedAt" IS NULL"#;
 
 /// Exact 33 routine email event types (`ROUTINE_EMAIL_EVENT_TYPES`).
-pub const ROUTINE_EMAIL_EVENT_TYPES: [&str; 33] = [
+pub(crate) const ROUTINE_EMAIL_EVENT_TYPES: [&str; 33] = [
     "Send incident note posted notification when I am the owner of the incident",
     "Send alert note posted notification when I am the owner of the alert",
     "Send incident episode note posted notification when I am the owner of the incident episode",

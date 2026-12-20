@@ -115,16 +115,16 @@ const TRANSIENT_CODES: [&str; 9] = [
 /// What a project is told when the check of its role, or the sign-in to it, fails
 /// (`CLOUD_CONNECT_ROLE_SIGN_IN_WORDS`).
 mod words {
-    pub const CHECK_RATE_LIMITED: &str = "AWS asked OneUptime to slow down while it checked that the role requires your project's external ID, so nothing was read through it. OneUptime tries again on the next read.";
-    pub const SIGN_IN_RATE_LIMITED: &str = "AWS asked OneUptime to slow down while it signed in to the role, so nothing was read through it. OneUptime tries again on the next read.";
-    pub const CHECK_UNANSWERED: &str = "AWS did not answer while OneUptime checked that the role requires your project's external ID, so nothing was read through it. OneUptime tries again on the next read.";
-    pub const SIGN_IN_UNANSWERED: &str = "AWS did not answer while OneUptime signed in to the role, so nothing was read through it. OneUptime tries again on the next read.";
-    pub const SERVER_CREDENTIALS_REFUSED: &str = "AWS did not take the credentials this OneUptime signs in to roles with, so it could not sign in to the role. That is not the role's setup: OneUptime tries again on the next read, and the server's log says why.";
-    pub const CHECK_FAILED: &str = "OneUptime could not check that the role requires your project's external ID, so it does not sign in to it. Check that the role ARN is right, then test the connection again.";
-    pub const SIGN_IN_NOT_PERMITTED: &str = "OneUptime could not sign in to the role. Check that the role exists and trusts OneUptime with your project's external ID: run the setup command again.";
-    pub const SIGN_IN_REFUSED: &str = "AWS did not let OneUptime sign in to the role. Check that the role ARN is right and that the role trusts OneUptime with your project's external ID: run the setup command again.";
-    pub const NO_CREDENTIALS_RETURNED: &str = "AWS did not return credentials for the role.";
-    pub const NO_SERVER_IDENTITY: &str = "This OneUptime has no AWS identity to sign in to the role with: no Cloud Connect access key is set, and the server's own AWS credentials did not work. The server's log says why. Connect with an access key instead.";
+    pub(super) const CHECK_RATE_LIMITED: &str = "AWS asked OneUptime to slow down while it checked that the role requires your project's external ID, so nothing was read through it. OneUptime tries again on the next read.";
+    pub(super) const SIGN_IN_RATE_LIMITED: &str = "AWS asked OneUptime to slow down while it signed in to the role, so nothing was read through it. OneUptime tries again on the next read.";
+    pub(super) const CHECK_UNANSWERED: &str = "AWS did not answer while OneUptime checked that the role requires your project's external ID, so nothing was read through it. OneUptime tries again on the next read.";
+    pub(super) const SIGN_IN_UNANSWERED: &str = "AWS did not answer while OneUptime signed in to the role, so nothing was read through it. OneUptime tries again on the next read.";
+    pub(super) const SERVER_CREDENTIALS_REFUSED: &str = "AWS did not take the credentials this OneUptime signs in to roles with, so it could not sign in to the role. That is not the role's setup: OneUptime tries again on the next read, and the server's log says why.";
+    pub(super) const CHECK_FAILED: &str = "OneUptime could not check that the role requires your project's external ID, so it does not sign in to it. Check that the role ARN is right, then test the connection again.";
+    pub(super) const SIGN_IN_NOT_PERMITTED: &str = "OneUptime could not sign in to the role. Check that the role exists and trusts OneUptime with your project's external ID: run the setup command again.";
+    pub(super) const SIGN_IN_REFUSED: &str = "AWS did not let OneUptime sign in to the role. Check that the role ARN is right and that the role trusts OneUptime with your project's external ID: run the setup command again.";
+    pub(super) const NO_CREDENTIALS_RETURNED: &str = "AWS did not return credentials for the role.";
+    pub(super) const NO_SERVER_IDENTITY: &str = "This OneUptime has no AWS identity to sign in to the role with: no Cloud Connect access key is set, and the server's own AWS credentials did not work. The server's log says why. Connect with an access key instead.";
 }
 
 /// AWS keys: an access key, or a role's session.
