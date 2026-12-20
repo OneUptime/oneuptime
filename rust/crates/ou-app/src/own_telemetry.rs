@@ -23,6 +23,7 @@ use axum::routing::get;
 use axum::Router;
 use chrono::{DateTime, Utc};
 use ou_config::EnvSource;
+use ou_http_kit::MeasuredRequestExt;
 use ou_runtime::app_metrics::health as health_metrics;
 use ou_runtime::own_telemetry::{
     configure_trace_propagation_hosts, describe_serve_failure,
