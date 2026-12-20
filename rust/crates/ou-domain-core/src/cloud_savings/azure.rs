@@ -75,11 +75,13 @@ fn describe(target_type: &str, id: &str) -> String {
     }
 }
 
-pub(crate) fn is_guid(value: &str) -> bool {
+/// Returns true when `value` is a canonical 36-character GUID.
+pub fn is_guid(value: &str) -> bool {
     uuid::Uuid::parse_str(value.trim()).is_ok() && value.trim().len() == 36
 }
 
-pub(crate) fn is_tenant(value: &str) -> bool {
+/// Returns true when `value` is a valid Entra ID tenant GUID or verified domain.
+pub fn is_tenant(value: &str) -> bool {
     let value = value.trim();
     if is_guid(value) {
         return true;
@@ -99,7 +101,7 @@ pub(crate) fn is_tenant(value: &str) -> bool {
 }
 
 /// An ARM id OneUptime may send a request to: "/subscriptions/...", nothing that leaves it.
-pub(crate) fn is_resource_id(value: &str) -> bool {
+pub fn is_resource_id(value: &str) -> bool {
     value.starts_with("/subscriptions/")
         && !value.contains("..")
         && !value.contains(['?', '#', '\\', ' '])
@@ -107,7 +109,7 @@ pub(crate) fn is_resource_id(value: &str) -> bool {
 }
 
 /// Microsoft Entra refuses an expired client secret with AADSTS7000222.
-pub(crate) fn explain_expired_secret(error: CloudError) -> CloudError {
+pub fn explain_expired_secret(error: CloudError) -> CloudError {
     if format!("{} {}", error.body, error.message).contains("AADSTS7000222") {
         return CloudError {
             message: "The app's client secret has expired. Run the setup command again and paste what it prints.".to_string(),
@@ -120,7 +122,7 @@ pub(crate) fn explain_expired_secret(error: CloudError) -> CloudError {
 
 /// Signs the connection's app in to Resource Manager (Microsoft Entra ID's client credentials):
 /// a token kept until shortly before it ends. Also what a read of costs signs in with.
-pub(crate) async fn sign_in(
+pub async fn sign_in(
     clouds: &Clouds,
     settings: &ConnectionSettings,
     us_government: bool,
@@ -137,7 +139,7 @@ pub(crate) async fn sign_in(
 /// The same for another of the cloud's resources, by its `scope`: a data plane's - an Event Hubs
 /// namespace's own address, `https://<namespace>.servicebus.windows.net/.default` (Node's
 /// `getDataPlaneToken`), where the role the app holds decides what it may do.
-pub(crate) async fn sign_in_for(
+pub async fn sign_in_for(
     clouds: &Clouds,
     settings: &ConnectionSettings,
     us_government: bool,
@@ -289,7 +291,7 @@ async fn open(
 }
 
 /// What Azure said of a failure, in its own words.
-fn arm_message(error: &CloudError) -> String {
+pub fn arm_message(error: &CloudError) -> String {
     serde_json::from_str::<Value>(&error.body)
         .ok()
         .and_then(|body| {
@@ -304,7 +306,7 @@ fn arm_message(error: &CloudError) -> String {
 
 /// Whether Azure refused because a lock holds the resource (`ScopeLocked`), read from its
 /// words - "...because following scope(s) are locked" - as well as its code (`isLocked`).
-fn is_locked(error: &CloudError) -> bool {
+pub fn is_locked(error: &CloudError) -> bool {
     if error.status != Some(409) {
         return false;
     }
@@ -1079,6 +1081,251 @@ pub async fn undo(
         DELETE_SNAPSHOT | RELEASE_ADDRESS => Err(CloudError::settings(CANNOT_BE_UNDONE)),
         other => Err(not_made(PROVIDER_TITLE, other)),
     }
+}
+
+/// Sends an authenticated HTTP request to an Azure ARM or Storage endpoint, returning up to
+/// `max_body_bytes` bytes (or the full response body when `None`).
+#[allow(clippy::too_many_arguments)]
+pub async fn send_azure_http(
+    clouds: &Clouds,
+    token: &str,
+    secret: &str,
+    method: Method,
+    url: &str,
+    extra_headers: &[(&str, &str)],
+    body: Option<&[u8]>,
+    step: &str,
+    max_body_bytes: Option<usize>,
+    safe_to_repeat: bool,
+) -> Result<Vec<u8>, CloudError> {
+    let mut attempt = 0u32;
+    'retry: loop {
+        attempt += 1;
+        let mut builder = clouds.http.request(method.clone(), url).bearer_auth(token);
+        for (name, value) in extra_headers {
+            builder = builder.header(*name, *value);
+        }
+        if let Some(payload) = body {
+            builder = builder.body(payload.to_vec());
+        } else if method == Method::POST {
+            builder = builder.body(Vec::<u8>::new());
+        }
+        let mut response = match builder.send().await {
+            Ok(response) => response,
+            Err(error) => {
+                if safe_to_repeat && attempt < clouds.attempts {
+                    clouds.pause(attempt).await;
+                    continue 'retry;
+                }
+                return Err(CloudError::unreachable(PROVIDER_TITLE, step, &error));
+            }
+        };
+        let status = response.status().as_u16();
+        let retry_after = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map(std::time::Duration::from_secs);
+        if (200..300).contains(&status) {
+            return match max_body_bytes {
+                Some(limit) => {
+                    let mut out: Vec<u8> = Vec::new();
+                    while out.len() < limit {
+                        match response.chunk().await {
+                            Ok(Some(chunk)) => {
+                                let remaining = limit.saturating_sub(out.len());
+                                let take = chunk.len().min(remaining);
+                                out.extend_from_slice(&chunk[..take]);
+                                if take < chunk.len() {
+                                    break;
+                                }
+                            }
+                            Ok(None) => break,
+                            Err(error) => {
+                                if safe_to_repeat && attempt < clouds.attempts {
+                                    clouds.pause(attempt).await;
+                                    continue 'retry;
+                                }
+                                return Err(CloudError::unreachable(PROVIDER_TITLE, step, &error));
+                            }
+                        }
+                    }
+                    Ok(out)
+                }
+                None => Ok(response
+                    .bytes()
+                    .await
+                    .map(|b| b.to_vec())
+                    .unwrap_or_default()),
+            };
+        }
+        let text = response.text().await.unwrap_or_default();
+        let throttled = status == 429;
+        let transient = matches!(status, 500 | 502 | 503 | 504 | 529);
+        if (throttled || (transient && safe_to_repeat)) && attempt < clouds.attempts {
+            clouds.pause_as_asked(attempt, retry_after).await;
+            continue 'retry;
+        }
+        let secrets = [secret, token];
+        let error = CloudError::from_status(String::new(), status, scrub(&text, &secrets));
+        let message = arm_message(&error);
+        let detail = if message.is_empty() {
+            text.chars().take(500).collect()
+        } else {
+            message
+        };
+        return Err(explain_expired_secret(CloudError {
+            message: scrub(
+                &format!("{PROVIDER_TITLE} {step} failed with HTTP {status}: {detail}"),
+                &secrets,
+            ),
+            ..error
+        }));
+    }
+}
+
+/// Sends an authenticated JSON request to Azure ARM.
+#[allow(clippy::too_many_arguments)]
+pub async fn send_azure_json(
+    clouds: &Clouds,
+    token: &str,
+    secret: &str,
+    method: Method,
+    url: &str,
+    body: Option<&Value>,
+    step: &str,
+    safe_to_repeat: bool,
+) -> Result<Value, CloudError> {
+    let payload = body.map(Value::to_string);
+    let headers: Vec<(&str, &str)> = if payload.is_some() {
+        vec![
+            ("accept", "application/json"),
+            ("content-type", "application/json"),
+        ]
+    } else {
+        vec![("accept", "application/json")]
+    };
+    let bytes = send_azure_http(
+        clouds,
+        token,
+        secret,
+        method,
+        url,
+        &headers,
+        payload.as_deref().map(str::as_bytes),
+        step,
+        None,
+        safe_to_repeat,
+    )
+    .await?;
+    Ok(serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+}
+
+/// Lists all Azure subscriptions visible to the app (`(subscriptionId, displayName, state)`).
+pub async fn list_azure_subscriptions(
+    clouds: &Clouds,
+    management: &str,
+    token: &str,
+    secret: &str,
+) -> Result<Vec<(String, String, String)>, CloudError> {
+    let mut url = format!("{management}/subscriptions?api-version=2022-12-01");
+    let host_of = |raw: &str| {
+        reqwest::Url::parse(raw).ok().and_then(|u| {
+            u.host_str()
+                .map(|h| (h.to_string(), u.port_or_known_default()))
+        })
+    };
+    let management_host = host_of(management);
+    let mut out = Vec::new();
+    for _ in 0..50 {
+        let answer = send_azure_json(
+            clouds,
+            token,
+            secret,
+            Method::GET,
+            &url,
+            None,
+            "subscriptions request",
+            true,
+        )
+        .await?;
+        for item in answer
+            .get("value")
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice)
+        {
+            let id = text_at(item.get("subscriptionId"));
+            if !id.is_empty() {
+                out.push((
+                    id,
+                    text_at(item.get("displayName")),
+                    text_at(item.get("state")),
+                ));
+            }
+        }
+        let next = text_at(answer.get("nextLink"));
+        if next.is_empty() || next == url || host_of(&next) != management_host {
+            break;
+        }
+        url = next;
+    }
+    Ok(out)
+}
+
+/// Runs a paginated Azure Resource Graph query across `subscription_ids`, returning
+/// `(rows, is_complete)`.
+pub async fn query_azure_resource_graph(
+    clouds: &Clouds,
+    management: &str,
+    token: &str,
+    secret: &str,
+    subscription_ids: &[String],
+    query: &str,
+) -> Result<(Vec<Value>, bool), CloudError> {
+    let url =
+        format!("{management}/providers/Microsoft.ResourceGraph/resources?api-version=2022-10-01");
+    let mut rows = Vec::new();
+    let mut skip_token = String::new();
+    for _ in 0..20 {
+        let mut options = json!({ "$top": 1000, "resultFormat": "objectArray" });
+        if !skip_token.is_empty() {
+            options["$skipToken"] = Value::from(skip_token.as_str());
+        }
+        let body = json!({
+            "subscriptions": subscription_ids,
+            "query": query,
+            "options": options,
+        });
+        let answer = send_azure_json(
+            clouds,
+            token,
+            secret,
+            Method::POST,
+            &url,
+            Some(&body),
+            "resource graph query",
+            true,
+        )
+        .await?;
+        for row in answer
+            .get("data")
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice)
+        {
+            rows.push(if row.is_object() {
+                row.clone()
+            } else {
+                json!({})
+            });
+        }
+        let next = text_at(answer.get("$skipToken"));
+        if next.is_empty() || next == skip_token {
+            return Ok((rows, true));
+        }
+        skip_token = next;
+    }
+    Ok((rows, false))
 }
 
 #[cfg(test)]

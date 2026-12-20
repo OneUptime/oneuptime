@@ -319,6 +319,21 @@ impl Endpoints {
         }
     }
 
+    /// S3 Control's account-scoped endpoint (`{account_id}.s3-control.{region}.{domain}`).
+    pub fn aws_s3_control(&self, account_id: &str, region: &str) -> String {
+        match &self.local_base {
+            Some(base) => format!("{base}/aws/s3-control/{account_id}/{region}/"),
+            None => {
+                let domain = if region.starts_with("cn-") {
+                    "amazonaws.com.cn"
+                } else {
+                    "amazonaws.com"
+                };
+                format!("https://{account_id}.s3-control.{region}.{domain}/")
+            }
+        }
+    }
+
     /// Savings Plans' endpoint and signing Region for `cost_region`
     /// (`getAwsSavingsPlansEndpoint`): one global endpoint signed for `us-east-1` in the
     /// commercial partition; the Region's own host elsewhere (China at
@@ -372,6 +387,20 @@ impl Endpoints {
         } else {
             "https://management.azure.com/.default"
         }
+    }
+
+    /// Azure Blob Storage's data-plane host for `account_name`.
+    pub fn azure_blob(&self, account_name: &str, us_government: bool) -> String {
+        match &self.local_base {
+            Some(base) => format!("{base}/azure-blob/{account_name}"),
+            None if us_government => format!("https://{account_name}.blob.core.usgovcloudapi.net"),
+            None => format!("https://{account_name}.blob.core.windows.net"),
+        }
+    }
+
+    /// The OAuth scope for Azure Storage data-plane requests (same in public and US Gov clouds).
+    pub fn azure_storage_scope() -> &'static str {
+        "https://storage.azure.com/.default"
     }
 
     /// Where Google hands out a token: the service account key's own address.
@@ -461,6 +490,14 @@ impl Endpoints {
         match &self.local_base {
             Some(base) => format!("{base}/gcp-resource-manager"),
             None => "https://cloudresourcemanager.googleapis.com/v3".to_string(),
+        }
+    }
+
+    /// Google Cloud Storage's JSON API (v1).
+    pub fn gcp_storage(&self) -> String {
+        match &self.local_base {
+            Some(base) => format!("{base}/gcp-storage"),
+            None => "https://storage.googleapis.com/storage/v1".to_string(),
         }
     }
 }
