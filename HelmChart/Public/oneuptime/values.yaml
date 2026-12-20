@@ -4039,8 +4039,14 @@ externalClickhouse:
 notifications:
   webhooks:
     slack:
+      # This is the webhook that will be called when a user is created or signs up.
+      onCreateUser:
+      onDeleteProject:
+      onCreateProject:
       # Called when a subscription changes.
       onSubscriptionUpdate:
+      # Called with each thumbs up or thumbs down people give an answer from OneUptime AI in Microsoft Teams, and what they wrote.
+      onAiFeedback:
 
 # Startup, liveness, and readiness probes for stateless OneUptime services.
 # Always keep timeoutSeconds <= periodSeconds so probes never overlap.

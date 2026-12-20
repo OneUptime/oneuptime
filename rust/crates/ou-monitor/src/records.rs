@@ -27,6 +27,7 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use data_encoding::HEXLOWER;
 use ou_config::{ConfigWarning, EnvSource};
 use ou_db_ch::ClickHouseClient;
+use ou_db_pg::milestones::ActivationMilestone;
 use ou_db_pg::on_call_run_feed::{OnCallRunFeedNews, OnCallRunFeedRelay};
 use ou_db_pg::{find_table, CreateBy, DbError, InteractionProps, PgRow, PgService};
 use ou_domain_core::openstack_notice_writer::{
@@ -714,6 +715,17 @@ impl std::fmt::Debug for MonitorRecords {
 }
 
 impl MonitorRecords {
+    /// Records an activation milestone through the shared `PgService` (`#14805`).
+    pub fn reach_milestone_in_background(
+        &self,
+        project_id: impl Into<String>,
+        milestone: ActivationMilestone,
+        reached_at: Option<DateTime<Utc>>,
+    ) {
+        self.service
+            .reach_milestone_in_background(project_id, milestone, reached_at);
+    }
+
     /// Reads from `pool`, writes through `service`, and opens none of a kind
     /// its `DISABLE_AUTOMATIC_*_CREATION` switch in `env` turns off.
     pub fn new(pool: PgPool, service: Arc<PgService>, env: &EnvSource) -> Self {
@@ -1840,6 +1852,13 @@ impl MonitorRecords {
                 .execute(&self.pool)
                 .await;
             if scheduled.is_ok() {
+                if !is_archived {
+                    self.service.reach_milestone_in_background(
+                        project_id.to_string(),
+                        ActivationMilestone::FirstOnCallPolicyExecuted,
+                        None,
+                    );
+                }
                 self.run_feed
                     .tell_run(run_id, OnCallRunFeedNews::Created)
                     .await;

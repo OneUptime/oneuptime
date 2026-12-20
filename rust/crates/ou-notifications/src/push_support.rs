@@ -511,6 +511,18 @@ pub fn push_failure_reason(result: &SinglePushDispatchResult) -> Option<String> 
     })
 }
 
+/// Default icon URL for Browser Web Push and UnifiedPush notifications
+/// (`PushNotificationUtil.DEFAULT_ICON`).
+pub const DEFAULT_WEB_PUSH_ICON: &str = "/dashboard/assets/img/OneUptimePNG/1.png";
+
+/// Default badge URL for Browser Web Push and UnifiedPush notifications
+/// (`PushNotificationUtil.DEFAULT_BADGE`).
+pub const DEFAULT_WEB_PUSH_BADGE: &str = "/dashboard/assets/img/OneUptimePNG/6.png";
+
+/// Default browser notification tag when no caller sets one
+/// (`PushNotificationService.sendWebPushNotification`).
+pub const DEFAULT_WEB_PUSH_TAG: &str = "oneuptime-notification";
+
 /// Input for sending one push notification to any `UserPush` device type.
 #[derive(Debug, Clone)]
 pub struct DevicePushMessage<'a> {
@@ -524,6 +536,15 @@ pub struct DevicePushMessage<'a> {
     pub volume: Option<f32>,
     pub category_id: Option<&'a str>,
     pub data: BTreeMap<String, String>,
+    /// Browser notification replacement tag (`PushNotificationMessage.tag`).
+    pub tag: Option<&'a str>,
+    /// Optional icon URL (`PushNotificationMessage.icon`, defaults to [`DEFAULT_WEB_PUSH_ICON`]).
+    pub icon: Option<&'a str>,
+    /// Optional badge URL (`PushNotificationMessage.badge`, defaults to [`DEFAULT_WEB_PUSH_BADGE`]).
+    pub badge: Option<&'a str>,
+    /// Whether the browser keeps the notification visible until dismissed
+    /// (`PushNotificationMessage.requireInteraction`).
+    pub require_interaction: bool,
 }
 
 /// Sends a push notification to one registered device, selecting Browser Web Push
@@ -570,10 +591,27 @@ pub async fn send_push_to_device(
                     };
                 }
             };
+            let icon = msg
+                .icon
+                .filter(|s| !s.is_empty())
+                .unwrap_or(DEFAULT_WEB_PUSH_ICON);
+            let badge = msg
+                .badge
+                .filter(|s| !s.is_empty())
+                .unwrap_or(DEFAULT_WEB_PUSH_BADGE);
+            let tag = msg
+                .tag
+                .filter(|s| !s.is_empty())
+                .unwrap_or(DEFAULT_WEB_PUSH_TAG);
             let mut payload = json!({
                 "title": msg.title,
                 "body": msg.body,
+                "icon": icon,
+                "badge": badge,
                 "data": msg.data,
+                "tag": tag,
+                "requireInteraction": msg.require_interaction,
+                "actions": [],
             });
             if let Some(u) = msg.url.filter(|s| !s.is_empty()) {
                 payload["url"] = Value::String(u.to_owned());
@@ -647,10 +685,26 @@ pub async fn send_push_to_device(
                     };
                 }
             };
+            let icon = msg
+                .icon
+                .filter(|s| !s.is_empty())
+                .unwrap_or(DEFAULT_WEB_PUSH_ICON);
+            let badge = msg
+                .badge
+                .filter(|s| !s.is_empty())
+                .unwrap_or(DEFAULT_WEB_PUSH_BADGE);
+            let tag = msg
+                .tag
+                .filter(|s| !s.is_empty())
+                .unwrap_or(DEFAULT_WEB_PUSH_TAG);
             let mut payload = json!({
                 "title": msg.title,
                 "body": msg.body,
+                "icon": icon,
+                "badge": badge,
                 "data": msg.data,
+                "tag": tag,
+                "requireInteraction": msg.require_interaction,
             });
             if let Some(u) = msg.url.filter(|s| !s.is_empty()) {
                 payload["url"] = Value::String(u.to_owned());

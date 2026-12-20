@@ -130,14 +130,23 @@ pub fn compute_remediation_plan_fingerprint(
         .collect()
 }
 
-/// Returns `true` when `command_plan` contains a riskier write command requiring two approvals.
+/// Returns `true` when `command_plan` contains a riskier write command requiring two approvals
+/// (`RemediationApprovalsNeeded.hasRiskierChangeNow`).
 pub fn command_plan_is_risky(command_plan: Option<&Value>) -> bool {
-    let Some(plan) = command_plan else {
+    let Some(plan_val) = command_plan else {
         return false;
     };
-    if let Some(cmds) = plan.get("commands").and_then(Value::as_array) {
+    if let Some(parsed) = CommandPlan::parse(Some(plan_val)) {
+        return parsed
+            .commands
+            .iter()
+            .any(crate::auto_remediation::command_policy::is_riskier_change_now);
+    }
+    if let Some(cmds) = plan_val.get("commands").and_then(Value::as_array) {
         return cmds.iter().any(|c| {
-            c.get("tier")
+            c.get("kubectlTier")
+                .or_else(|| c.get("resourceCommandTier"))
+                .or_else(|| c.get("tier"))
                 .and_then(Value::as_str)
                 .is_some_and(|t| t.eq_ignore_ascii_case("RiskyWrite"))
                 || c.get("command").and_then(Value::as_str).is_some_and(|cmd| {
@@ -149,7 +158,8 @@ pub fn command_plan_is_risky(command_plan: Option<&Value>) -> bool {
                 })
         });
     }
-    plan.get("tier")
+    plan_val
+        .get("tier")
         .and_then(Value::as_str)
         .is_some_and(|t| t.eq_ignore_ascii_case("RiskyWrite"))
 }

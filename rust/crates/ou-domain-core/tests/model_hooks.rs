@@ -2150,6 +2150,7 @@ async fn project_hooks_run_saas_billing_lifecycle_on_create_and_delete() -> Test
         subscription_plans: plans,
         billing_provider: Some(Arc::clone(&billing) as Arc<dyn BillingProvider>),
         cache: Some(Arc::new(LocalCacheBackend::new(64))),
+        ..ProjectBillingConfig::default()
     };
 
     let mut hooks = PgHookRegistry::new();
