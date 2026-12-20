@@ -1650,6 +1650,58 @@ impl SlackClient {
         Ok((channels, read_next_cursor(&body)))
     }
 
+    /// Lists the workspaces OneUptime's Slack Enterprise organization installation is currently
+    /// added to (`auth.teams.list`, Node's `SlackOrganization.listWorkspaces`), paginated up to
+    /// 50 pages of 200 workspaces.
+    pub async fn auth_teams_list(
+        &self,
+        auth_token: &str,
+    ) -> Result<Vec<(String, String)>, SlackError> {
+        const MAX_WORKSPACE_PAGES: usize = 50;
+        let mut workspaces: Vec<(String, String)> = Vec::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..MAX_WORKSPACE_PAGES {
+            let mut form = vec![("limit", "200".to_owned())];
+            if let Some(c) = cursor.as_deref().filter(|s| !s.is_empty()) {
+                form.push(("cursor", c.to_owned()));
+            }
+            let body = self.call_form(auth_token, "auth.teams.list", &form).await?;
+            if let Some(teams) = body.get("teams").and_then(Value::as_array) {
+                for team in teams {
+                    let Some(obj) = team.as_object() else {
+                        continue;
+                    };
+                    let id = obj
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .unwrap_or_default();
+                    if id.is_empty() || workspaces.iter().any(|(existing, _)| existing == id) {
+                        continue;
+                    }
+                    let name = obj
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(id);
+                    workspaces.push((id.to_owned(), name.to_owned()));
+                }
+            }
+            cursor = read_next_cursor(&body);
+            if cursor.is_none() {
+                break;
+            }
+        }
+        Ok(workspaces)
+    }
+
+    /// Calls `auth.test` to inspect the workspace and Enterprise organization a bot token belongs
+    /// to (`SlackOrganization.isSameOrganization` / `getEnterpriseIdOfWorkspace`).
+    pub async fn auth_test(&self, auth_token: &str) -> Result<Value, SlackError> {
+        self.call_form(auth_token, "auth.test", &[]).await
+    }
+
     /// The channel `channel` is, via `conversations.info`.
     pub async fn conversations_info(
         &self,
