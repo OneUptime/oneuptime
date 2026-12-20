@@ -712,8 +712,16 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         )
         // -- SecurityCaseContextAPI --
         .route(
-            "/security-case-context/{action}",
-            refusing_actions(MethodFilter::POST, &SECURITY_CASE_CONTEXT_ACTIONS),
+            "/security-case-context/matches",
+            post(crate::security_case_context::routes::post_matches),
+        )
+        .route(
+            "/security-case-context/impact",
+            post(crate::security_case_context::routes::post_impact),
+        )
+        .route(
+            "/security-case-context/story",
+            post(crate::security_case_context::routes::post_story),
         )
         // -- SecurityCaseEvidenceAPI --
         .route(
@@ -3519,22 +3527,12 @@ pub(crate) const SECURITY_EVENT_READ: Permissions = Permissions::Of(
 const READ_EVENTS_REFUSED: &str =
     "Reading security events takes a Security role, or Project Owner or Project Admin.";
 
-/// What the security event reads are refused with here.
-const READING_EVENTS_NOT_SERVED: &str =
-    "Reading security events is not served by this OneUptime server yet.";
-
 /// A signed-in member of the project who may read security events.
-const SECURITY_EVENT_READER: &[Check] = &[
+pub(crate) const SECURITY_EVENT_READER: &[Check] = &[
     Check::SignedIn,
     Check::Member,
     Check::Permitted(SECURITY_EVENT_READ, READ_EVENTS_REFUSED),
 ];
-
-/// `SecurityCaseAPI`'s reads of the events around a case or a resource:
-/// `/entity-activity`, `/connections`, `/connections/telemetry`,
-/// `/resource-security` and `/resource-security-scope`.
-pub(crate) static READING_SECURITY_EVENTS: Unserved =
-    Unserved::thrown(SECURITY_EVENT_READER, READING_EVENTS_NOT_SERVED);
 
 /// `SecurityCaseAPI`'s `/incident-security`, in Node's order and words
 /// ([`crate::security_incident_security`]); only a server without the database to read it from
@@ -3550,22 +3548,6 @@ pub(crate) static INCIDENT_SECURITY: Unserved = Unserved::thrown(
     ],
     "Reading an incident's security cases is not served by this OneUptime server yet.",
 );
-
-/// `SecurityCaseContextAPI`'s `/story`, `/impact` and `/matches`.
-static SECURITY_CASE_CONTEXT_ACTIONS: [(&str, Unserved); 3] = [
-    (
-        "story",
-        Unserved::thrown(SECURITY_EVENT_READER, READING_EVENTS_NOT_SERVED),
-    ),
-    (
-        "impact",
-        Unserved::thrown(SECURITY_EVENT_READER, READING_EVENTS_NOT_SERVED),
-    ),
-    (
-        "matches",
-        Unserved::thrown(SECURITY_EVENT_READER, READING_EVENTS_NOT_SERVED),
-    ),
-];
 
 /// `SecurityProtectedEntityAPI`'s `/automatic`.
 static AUTOMATIC_PROTECTIONS: Unserved = Unserved::thrown(

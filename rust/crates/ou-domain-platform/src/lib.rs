@@ -73,6 +73,7 @@ pub mod security_blocklist_feed_health;
 pub mod security_blocklist_reconciler;
 pub mod security_campaign_containment;
 pub mod security_case_connections;
+pub mod security_case_context;
 mod security_case_entity_activity;
 mod security_case_event_evidence;
 pub mod security_case_ingest;

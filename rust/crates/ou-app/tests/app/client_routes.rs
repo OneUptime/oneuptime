@@ -61,9 +61,6 @@ const INGRESS: &str = include_str!("../../../../../packages/Nginx/default.conf.t
 #[rustfmt::skip]
 const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     // #14511: the Security product's routes that refuse (ou_app::not_ported).
-    ("POST", "/api/security-case-context/impact", "#14511"),
-    ("POST", "/api/security-case-context/matches", "#14511"),
-    ("POST", "/api/security-case-context/story", "#14511"),
     ("POST", "/api/security-case/{}/ai-response/actions/{}/approve", "#14511"),
     ("POST", "/api/security-case/{}/ai-response/actions/{}/decline", "#14511"),
     ("POST", "/api/security-case/{}/ai-response/start", "#14511"),

@@ -722,7 +722,7 @@ fn add_to_record_list(
     }
 }
 
-fn related_ids_from_row(row: &PgRow, relation: FactRelation) -> Vec<String> {
+pub fn related_ids_from_row(row: &PgRow, relation: FactRelation) -> Vec<String> {
     let Some(val) = row.get(relation.column) else {
         return Vec::new();
     };
