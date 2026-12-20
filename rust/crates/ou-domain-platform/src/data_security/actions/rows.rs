@@ -129,19 +129,25 @@ mod tests {
     }
 
     #[test]
-    fn each_row_is_a_line_of_its_values_in_its_order() {
+    fn each_row_is_a_line_of_its_values_in_key_order() {
         let rows = [
-            row(json!({ "id": "p1", "kind": "ScrubRule", "riskScore": 80, "note": null,
-                        "empty": "", "nested": { "a": [1, 2] }, "ok": true, "ratio": 1.5 })),
+            row(
+                json!({ "id": "p1", "kind": "ScrubRule", "riskScore": 80, "note": null,
+                        "empty": "", "nested": { "a": [1, 2] }, "ok": true, "ratio": 1.5 }),
+            ),
             row(json!({ "id": "p2" })),
         ];
         let serialized = serialize_rows(&rows, None, RedactionOptions::default());
         assert_eq!(
             serialized.text,
-            "- id=p1 | kind=ScrubRule | riskScore=80 | nested={\"a\":[1,2]} | ok=true | ratio=1.5\n- id=p2"
+            "- id=p1 | kind=ScrubRule | nested={\"a\":[1,2]} | ok=true | ratio=1.5 | riskScore=80\n- id=p2"
         );
         assert_eq!(
-            (serialized.row_count, serialized.is_truncated, serialized.redaction_count),
+            (
+                serialized.row_count,
+                serialized.is_truncated,
+                serialized.redaction_count
+            ),
             (2, false, 0)
         );
         assert_eq!(serialized.bytes, serialized.text.len());
@@ -151,21 +157,26 @@ mod tests {
     fn no_rows_say_so_and_a_long_list_says_how_much_is_left() {
         let none = serialize_rows(&[], Some(0), RedactionOptions::default());
         assert_eq!(none.text, "(no rows found)");
-        let many: Vec<Map<String, Value>> = (0..60)
-            .map(|index| row(json!({ "n": index })))
-            .collect();
+        let many: Vec<Map<String, Value>> =
+            (0..60).map(|index| row(json!({ "n": index }))).collect();
         let shown = serialize_rows(&many, Some(75), RedactionOptions::default());
         assert!(shown.is_truncated);
         assert_eq!(shown.row_count, 75);
         assert!(shown.text.starts_with("- n=0\n- n=1\n"));
-        assert!(shown.text.contains("- n=49\n… [showing the first 50 of 75 rows;"));
+        assert!(shown
+            .text
+            .contains("- n=49\n… [showing the first 50 of 75 rows;"));
         assert!(!shown.text.contains("n=50"));
     }
 
     #[test]
     fn a_long_value_is_cut_and_a_secret_is_hidden() {
         let long = "x".repeat(MAX_FIELD_LENGTH + 10);
-        let cut = serialize_rows(&[row(json!({ "text": long }))], None, RedactionOptions::default());
+        let cut = serialize_rows(
+            &[row(json!({ "text": long }))],
+            None,
+            RedactionOptions::default(),
+        );
         assert!(cut.is_truncated);
         assert!(cut.text.ends_with("… [truncated]"));
         assert_eq!(
@@ -173,7 +184,9 @@ mod tests {
             "- text=".len() + MAX_FIELD_LENGTH + "… [truncated]".encode_utf16().count()
         );
         let secret = serialize_rows(
-            &[row(json!({ "header": "Bearer abcdefghijklmnopqrstuvwxyz0123456789" }))],
+            &[row(
+                json!({ "header": "Bearer abcdefghijklmnopqrstuvwxyz0123456789" }),
+            )],
             None,
             RedactionOptions::default(),
         );

@@ -3,6 +3,11 @@
 use crate::common::{router, send, send_json, HttpResponse, TestResult};
 use axum::http::{Method, StatusCode};
 use axum::Router;
+use ou_ai::billing::{AiBilling, RechargeGuard};
+use ou_ai::code_task::CodeTaskApiState;
+use ou_ai::daily_usage::AiDailyUsageCounter;
+use ou_ai::store::pg::PgAiStore;
+use ou_ai::usage::AiUsage;
 use ou_ai::ProjectLlm;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::trial_features::{NothingHeldBack, TrialFeatureGate};
@@ -28,6 +33,7 @@ pub type Caller = Vec<(&'static str, &'static str)>;
 pub struct Platform {
     _database: ou_testkit::TestPgDatabase,
     pub pool: PgPool,
+    pub state: Arc<PlatformDomainState>,
     pub router: Router,
     pub project: &'static str,
 }
@@ -52,6 +58,79 @@ impl Platform {
             state.with_project_llm(llm)
         })
         .await
+    }
+
+    /// The platform wired with `CodeTaskApiState` (for `fix_data_security_issue_with_ai`).
+    pub async fn start_with_code_tasks() -> TestResult<Option<Self>> {
+        let Some((database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(None);
+        };
+        PgJobQueue::new(pool.clone()).ensure_schema().await?;
+        let mut hooks = PgHookRegistry::new();
+        register_model_hooks(
+            &mut hooks,
+            &SecurityDataHookDeps::new(Some(pool.clone()), None),
+        )?;
+        let service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig {
+                hooks,
+                encryption_secret: PlatformConfig::default().encryption_secret,
+                ..PgServiceConfig::default()
+            },
+        ));
+        let ai_store = Arc::new(PgAiStore::new(pool.clone(), Arc::clone(&service)));
+        let usage = AiUsage::new(
+            ai_store.clone(),
+            ai_store.clone(),
+            ai_store.clone(),
+            AiDailyUsageCounter::without_valkey(),
+            false,
+        );
+        let billing = AiBilling::new(
+            ai_store.clone(),
+            RechargeGuard::without_valkey(),
+            false,
+            None,
+        );
+        let code_tasks = Arc::new(CodeTaskApiState::new(
+            crate::common::auth_resolver(),
+            Arc::clone(&service),
+            pool.clone(),
+            ai_store.clone(),
+            ai_store,
+            usage,
+            billing,
+        ));
+        let config = PlatformConfig::default();
+        let store = PgPlatformStore::new(pool.clone(), &config);
+        let state = Arc::new(
+            PlatformDomainState::with_components(
+                config,
+                Arc::new(store) as Arc<dyn PlatformStore>,
+                Arc::new(InMemoryDataSourceExecutor::default()),
+                Arc::new(InMemoryOAuthProvider),
+                Arc::new(InMemoryHealthProbe::default()),
+            )
+            .with_hooked_service(service)
+            .with_trial_gate(Arc::new(NothingHeldBack))
+            .with_code_tasks(code_tasks),
+        );
+        let project: &'static str = Box::leak(Uuid::new_v4().to_string().into_boxed_str());
+        let platform = Self {
+            _database: database,
+            pool,
+            router: router(Arc::clone(&state)),
+            state,
+            project,
+        };
+        platform
+            .run(
+                &[r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
+                   VALUES ('{project}', 1, 'Shop', 'shop')"#],
+            )
+            .await?;
+        Ok(Some(platform))
     }
 
     /// The platform of a server that charges for watched tables as `billing` says.
@@ -121,12 +200,13 @@ impl Platform {
         )
         .with_hooked_service(service)
         .with_trial_gate(trial_gate);
-        let state = compose(state);
+        let state = Arc::new(compose(state));
         let project: &'static str = Box::leak(Uuid::new_v4().to_string().into_boxed_str());
         let platform = Self {
             _database: database,
             pool,
-            router: router(Arc::new(state)),
+            router: router(Arc::clone(&state)),
+            state,
             project,
         };
         platform
@@ -168,6 +248,42 @@ impl Platform {
         Ok((
             crate::common::member_with_grants(user, self.project, grants),
             user,
+        ))
+    }
+
+    /// A member of the project holding `allow` while blocked by a team from `blocked`.
+    pub async fn member_with_blocked(
+        &self,
+        allow: &'static str,
+        blocked: &'static str,
+    ) -> TestResult<Caller> {
+        let user: &'static str = Box::leak(Uuid::new_v4().to_string().into_boxed_str());
+        self.run(&[&format!(
+            r#"INSERT INTO "User" ("_id", "version", "email", "name", "slug")
+               VALUES ('{user}', 1, '{user}@example.com', 'Ada', '{user}')"#
+        )])
+        .await?;
+        Ok(crate::common::member_with_blocked_headers(
+            user,
+            self.project,
+            allow,
+            blocked,
+        ))
+    }
+
+    /// A member signed in over a read-only MCP OAuth connection.
+    pub async fn read_only_mcp_member(&self, permissions: &'static str) -> TestResult<Caller> {
+        let user: &'static str = Box::leak(Uuid::new_v4().to_string().into_boxed_str());
+        self.run(&[&format!(
+            r#"INSERT INTO "User" ("_id", "version", "email", "name", "slug")
+               VALUES ('{user}', 1, '{user}@example.com', 'Ada', '{user}')"#
+        )])
+        .await?;
+        Ok(crate::common::mcp_member_headers(
+            user,
+            self.project,
+            permissions,
+            false,
         ))
     }
 

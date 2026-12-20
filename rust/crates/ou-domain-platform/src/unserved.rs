@@ -687,15 +687,20 @@ impl Check {
 }
 
 /// Products required by `ProductsOfRequest.dataSecurityAction`: every recognized
-/// outside-chat Data Security action requires `DataSecurity`, and code-fix
-/// actions also require `Code`.
-fn data_security_action_products(action: &str) -> &'static [ProductKey] {
+/// outside-chat Data Security action requires `DataSecurity`, and
+/// `fix_data_security_issue_with_ai` also requires `Code`. Unknown or empty actions
+/// require none so the runner refuses them as unknown (HTTP 400) rather than product-off.
+pub(crate) fn data_security_action_products(action: &str) -> &'static [ProductKey] {
     match action {
-        "fix_data_security_issue_with_ai"
-        | "create_data_security_code_fix"
-        | "fix_issue_with_ai" => &[ProductKey::DataSecurity, ProductKey::Code],
-        "" => &[],
-        _ => &[ProductKey::DataSecurity],
+        crate::data_security::actions::FIX_DATA_SECURITY_ISSUE_WITH_AI => {
+            &[ProductKey::DataSecurity, ProductKey::Code]
+        }
+        name if crate::data_security::actions::DATA_SECURITY_ACTIONS_RUN_OUTSIDE_CHAT
+            .contains(&name) =>
+        {
+            &[ProductKey::DataSecurity]
+        }
+        _ => &[],
     }
 }
 

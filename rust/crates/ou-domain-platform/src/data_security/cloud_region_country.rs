@@ -240,6 +240,54 @@ pub fn cloud_region_location(region: Option<&str>) -> Option<CloudRegionLocation
     None
 }
 
+/// One known cloud region, with its cloud family (`KnownCloudRegion`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KnownCloudRegion {
+    /// `"aws"`, `"azure"`, `"gcp"`, or `"multi-region"`.
+    pub cloud: &'static str,
+    /// The region code in lower case.
+    pub region: &'static str,
+    /// Country ISO 3166-1 alpha-2, or `None` for a multi-region area.
+    pub country: Option<&'static str>,
+    /// Whether all countries of this region are in the EEA.
+    pub is_in_eea: bool,
+}
+
+/// Every region this list knows, cloud by cloud (`getKnownCloudRegions`):
+/// what a residency rule drafted from a sentence is told it can name.
+pub fn known_cloud_regions() -> Vec<KnownCloudRegion> {
+    let mut regions = Vec::with_capacity(
+        AWS_REGION_COUNTRIES.len()
+            + AZURE_REGION_COUNTRIES.len()
+            + GCP_REGION_COUNTRIES.len()
+            + MULTI_REGION_COUNTRIES.len()
+            + MULTI_REGION_IN_EEA.len(),
+    );
+    let mut add = |cloud: &'static str, table: &[(&'static str, &'static str)]| {
+        for &(region, country) in table {
+            regions.push(KnownCloudRegion {
+                cloud,
+                region,
+                country: Some(country),
+                is_in_eea: is_eea_country(Some(country)),
+            });
+        }
+    };
+    add("aws", AWS_REGION_COUNTRIES);
+    add("azure", AZURE_REGION_COUNTRIES);
+    add("gcp", GCP_REGION_COUNTRIES);
+    add("multi-region", MULTI_REGION_COUNTRIES);
+    for region in MULTI_REGION_IN_EEA {
+        regions.push(KnownCloudRegion {
+            cloud: "multi-region",
+            region,
+            country: None,
+            is_in_eea: true,
+        });
+    }
+    regions
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

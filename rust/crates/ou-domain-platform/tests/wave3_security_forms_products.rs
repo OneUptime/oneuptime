@@ -351,13 +351,13 @@ async fn server_product_switches_refuse_off_products_with_403_and_node_message()
     assert_eq!(fix_resp.status, StatusCode::FORBIDDEN);
     assert_eq!(fix_resp.json()?["error"], off_msg(ProductKey::Code, reason));
 
-    // DataSecurityAction run with fix_issue_with_ai also refuses when Code is off.
+    // DataSecurityAction run with fix_data_security_issue_with_ai also refuses when Code is off.
     let action_resp = send_json(
         &router,
         Method::POST,
         "/api/data-security-actions/run",
         &auth,
-        &json!({ "action": "fix_issue_with_ai" }),
+        &json!({ "action": "fix_data_security_issue_with_ai" }),
     )
     .await?;
     assert_eq!(action_resp.status, StatusCode::FORBIDDEN);

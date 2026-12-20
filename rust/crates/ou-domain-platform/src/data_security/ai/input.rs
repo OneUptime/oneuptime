@@ -1813,3 +1813,70 @@ pub fn build_pull_request_review_prompt(
     ]);
     Prompt::new(instructions, facts, &marks)
 }
+
+/// The most labels or teams sent to `RuleFromSentence` (`MAX_RULE_DRAFT_NAMES`).
+pub const MAX_RULE_DRAFT_NAMES: usize = 200;
+/// Maximum length of a label or team name in a rule draft prompt (`MAX_RULE_DRAFT_NAME_LENGTH`).
+pub const MAX_RULE_DRAFT_NAME_LENGTH: usize = 100;
+/// Maximum sentence length accepted by `draft_data_security_rule` (`MAX_RULE_SENTENCE_LENGTH`).
+pub const MAX_RULE_SENTENCE_LENGTH: usize = 1_000;
+
+/// Builds the Data Security AI prompt for `RuleFromSentence` (`buildRuleFromSentencePrompt`).
+pub fn build_rule_from_sentence_prompt(
+    instructions: &str,
+    sentence: &str,
+    data_categories: &[&str],
+    regions: &[crate::data_security::cloud_region_country::KnownCloudRegion],
+    labels: &[String],
+    teams: &[String],
+    retry_problem: Option<&str>,
+) -> Prompt {
+    let mut marks = Marks::default();
+    let clean_sentence = customer_text(
+        Some(sentence),
+        MAX_RULE_SENTENCE_LENGTH,
+        "sentence",
+        &mut marks,
+    );
+    let mut clean_names = |values: &[String], path: &str| -> Vec<Data> {
+        values
+            .iter()
+            .take(MAX_RULE_DRAFT_NAMES)
+            .enumerate()
+            .filter_map(|(index, value)| {
+                let cleaned = customer_text(
+                    Some(value),
+                    MAX_RULE_DRAFT_NAME_LENGTH,
+                    &format!("{path}[{index}]"),
+                    &mut marks,
+                );
+                (!cleaned.is_empty()).then_some(Data::text(cleaned))
+            })
+            .collect()
+    };
+    let categories: Vec<Data> = data_categories.iter().map(|c| Data::text(*c)).collect();
+    let cloud_regions: Vec<Data> = regions
+        .iter()
+        .map(|region| {
+            let country = region.country.unwrap_or("several countries");
+            let eea = if region.is_in_eea { ", EEA" } else { "" };
+            Data::text(format!(
+                "{} ({}, {}{})",
+                region.region, region.cloud, country, eea
+            ))
+        })
+        .collect();
+    let label_list = clean_names(labels, "labels");
+    let team_list = clean_names(teams, "teams");
+    let previous_draft = retry_problem
+        .map(|problem| Data::without_empty(vec![("problem", Some(Data::text(problem)))]));
+    let facts = Data::without_empty(vec![
+        ("sentence", Some(Data::text(clean_sentence))),
+        ("dataCategories", Some(Data::List(categories))),
+        ("cloudRegions", Some(Data::List(cloud_regions))),
+        ("labels", Some(Data::List(label_list))),
+        ("teams", Some(Data::List(team_list))),
+        ("previousDraft", previous_draft),
+    ]);
+    Prompt::new(instructions, facts, &marks)
+}

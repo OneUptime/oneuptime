@@ -813,6 +813,16 @@ fn rule_covers(
     data_type_of_pattern_type(&rule.pattern_type) == Some(finding.data_type_id)
 }
 
+/// `doesScrubRuleCover`: whether `rule` covers `finding` at ingest.
+pub fn does_scrub_rule_cover(
+    rule: &CoveringScrubRule,
+    finding: &TelemetryFindingReference<'_>,
+) -> bool {
+    scrub_target(Some(finding.kind), finding.location)
+        .is_some_and(|target| rule_covers(rule, &target, finding))
+        || drop_rule_covers(rule, finding)
+}
+
 /// `findCoveringScrubRule`: the first enabled rule that hides a finding at ingest - or drops it.
 pub fn find_covering_scrub_rule<'a>(
     coverage: &'a ScrubCoverage,

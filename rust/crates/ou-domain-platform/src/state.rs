@@ -4646,6 +4646,9 @@ pub struct PlatformDomainState {
     /// a sentence, a security case's exposure write-up); `None` on a server without OneUptime AI,
     /// where they refuse as not served.
     pub project_llm: Option<Arc<dyn ou_ai::ProjectLlm>>,
+    /// Code's task runner & repository access (`CodeTaskApiState`), used by Data Security's
+    /// Fix with AI action; `None` where no server composed it.
+    pub code_tasks: Option<Arc<ou_ai::code_task::CodeTaskApiState>>,
     /// What keeps the on-call user groups (Slack user groups, Microsoft Teams
     /// tags) in step, for the schedule page's card: the server's, with its
     /// Microsoft Teams app and its locks in Valkey; where none is set, one
@@ -4748,6 +4751,7 @@ impl PlatformDomainState {
             receiving_coverage,
             import_query_converter: None,
             project_llm: None,
+            code_tasks: None,
             workspace_user_groups: None,
             workspace_bot_posts: None,
             trial_gate: Arc::new(NothingHeldBack),
@@ -5030,6 +5034,12 @@ impl PlatformDomainState {
     /// Attaches the project's OneUptime AI, for the routes that ask it as the person waits.
     pub fn with_project_llm(mut self, llm: Arc<dyn ou_ai::ProjectLlm>) -> Self {
         self.project_llm = Some(llm);
+        self
+    }
+
+    /// Attaches Code's task runner & repository access for Fix with AI.
+    pub fn with_code_tasks(mut self, code_tasks: Arc<ou_ai::code_task::CodeTaskApiState>) -> Self {
+        self.code_tasks = Some(code_tasks);
         self
     }
 
