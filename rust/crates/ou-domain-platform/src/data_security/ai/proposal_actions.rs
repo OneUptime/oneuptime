@@ -458,6 +458,150 @@ pub struct ApproveAsk {
     pub changes: Option<Value>,
 }
 
+async fn parse_approved_changes(
+    action: Action,
+    maker: &Maker<'_>,
+    asked: Option<&Value>,
+) -> Result<Option<ApprovedChanges>, DbError> {
+    let Some(asked) = asked.filter(|value| !value.is_null()) else {
+        return Ok(None);
+    };
+    Ok(Some(match action {
+        Action::StoreOwners => {
+            ApprovedChanges::Owners(read_store_owner_changes(maker, asked).await?)
+        }
+        Action::AddDataType => {
+            ApprovedChanges::AddDataType(read_add_data_type_changes(maker, asked).await?)
+        }
+        Action::FixTelemetryLeaksInCode => {
+            ApprovedChanges::FixTelemetryLeaksInCode(read_telemetry_fix_changes(asked)?)
+        }
+        Action::FixIssueGroupInCode => {
+            ApprovedChanges::GroupCodeRepository(read_fix_group_in_code_changes(asked)?)
+        }
+        Action::FixIssueGroupInCloud => {
+            ApprovedChanges::GroupCloudIncludeStores(read_fix_group_in_cloud_changes(asked)?)
+        }
+        Action::OwnerRule
+        | Action::ConfirmFindings
+        | Action::TurnOffDataType
+        | Action::AddScanExclusion
+        | Action::ScrubTelemetry => {
+            return Err(bad(PROPOSAL_TAKES_NO_CHANGES_MESSAGE));
+        }
+    }))
+}
+
+async fn apply_approved_action(
+    press: &Press<'_>,
+    maker: &Maker<'_>,
+    action: Action,
+    proposal: &PersonProposal,
+    changes: Option<&ApprovedChanges>,
+    owner_changes: Option<&[OwnerRef]>,
+    now: DateTime<Utc>,
+) -> Result<(Value, String, Option<String>), DbError> {
+    let group_desk = GroupFixDesk {
+        service: press.service,
+        pool: press.pool,
+        code_tasks: press.code_tasks,
+        clouds: press.clouds,
+        secrets: press.secrets,
+        dashboard: press.dashboard,
+        now,
+    };
+    match action {
+        Action::StoreOwners => apply_store_owners(
+            maker,
+            proposal.plan.as_ref(),
+            proposal.data_store_id,
+            owner_changes,
+        )
+        .await
+        .map(|m| (m.result, m.summary_markdown, None)),
+        Action::OwnerRule => apply_owner_rule(maker, proposal.plan.as_ref())
+            .await
+            .map(|m| (m.result, m.summary_markdown, None)),
+        Action::ScrubTelemetry => apply_scrub_telemetry(
+            press.service,
+            press.pool,
+            press.project_id,
+            proposal.data_store_id,
+            proposal.plan.as_ref(),
+            press.props,
+        )
+        .await
+        .map(|m| (m.result, m.summary_markdown, m.details_markdown)),
+        Action::FixIssueGroupInCode => {
+            let repo_override = match changes {
+                Some(ApprovedChanges::GroupCodeRepository(id)) => Some(id.as_str()),
+                _ => None,
+            };
+            apply_fix_group_in_code(
+                &group_desk,
+                press.project_id,
+                proposal.group_id,
+                proposal.plan.as_ref(),
+                press.props,
+                repo_override,
+            )
+            .await
+            .map(|m| (m.result, m.summary_markdown, None))
+        }
+        Action::FixIssueGroupInCloud => {
+            let include_stores = match changes {
+                Some(ApprovedChanges::GroupCloudIncludeStores(ids)) => ids.clone(),
+                _ => Vec::new(),
+            };
+            apply_fix_group_in_cloud(
+                &group_desk,
+                press.project_id,
+                proposal.group_id,
+                proposal.plan.as_ref(),
+                press.props,
+                include_stores,
+            )
+            .await
+            .map(|m| (m.result, m.summary_markdown, None))
+        }
+        Action::ConfirmFindings => apply_confirm_findings(maker, proposal.plan.as_ref(), now)
+            .await
+            .map(|m| (m.result, m.summary_markdown, None)),
+        Action::TurnOffDataType => apply_turn_off_data_type(maker, proposal.plan.as_ref())
+            .await
+            .map(|m| (m.result, m.summary_markdown, None)),
+        Action::AddScanExclusion => apply_add_scan_exclusion(maker, proposal.plan.as_ref())
+            .await
+            .map(|m| (m.result, m.summary_markdown, None)),
+        Action::AddDataType => {
+            let custom_type_id = match changes {
+                Some(ApprovedChanges::AddDataType(id)) => Some(*id),
+                _ => None,
+            };
+            apply_add_data_type(maker, custom_type_id)
+                .await
+                .map(|m| (m.result, m.summary_markdown, None))
+        }
+        Action::FixTelemetryLeaksInCode => {
+            let picked_repo_id = match changes {
+                Some(ApprovedChanges::FixTelemetryLeaksInCode(id)) => Some(*id),
+                _ => None,
+            };
+            apply_telemetry_leak_fix(
+                maker,
+                press.clickhouse,
+                press.code_tasks,
+                press.dashboard,
+                proposal.plan.as_ref(),
+                picked_repo_id,
+                now,
+            )
+            .await
+            .map(|m| (m.result, m.summary_markdown, None))
+        }
+    }
+}
+
 /// `approve`.
 pub async fn approve(press: &Press<'_>, ask: &ApproveAsk) -> Result<Value, DbError> {
     let proposal = read_for_person(press, &ask.proposal_id).await?;
@@ -483,33 +627,7 @@ pub async fn approve(press: &Press<'_>, ask: &ApproveAsk) -> Result<Value, DbErr
         props: press.props,
         user_id: &user_id,
     };
-    let mut changes: Option<ApprovedChanges> = None;
-    if let Some(asked) = ask.changes.as_ref().filter(|value| !value.is_null()) {
-        changes = Some(match action {
-            Action::StoreOwners => {
-                ApprovedChanges::Owners(read_store_owner_changes(&maker, asked).await?)
-            }
-            Action::AddDataType => {
-                ApprovedChanges::AddDataType(read_add_data_type_changes(&maker, asked).await?)
-            }
-            Action::FixTelemetryLeaksInCode => {
-                ApprovedChanges::FixTelemetryLeaksInCode(read_telemetry_fix_changes(asked)?)
-            }
-            Action::FixIssueGroupInCode => {
-                ApprovedChanges::GroupCodeRepository(read_fix_group_in_code_changes(asked)?)
-            }
-            Action::FixIssueGroupInCloud => {
-                ApprovedChanges::GroupCloudIncludeStores(read_fix_group_in_cloud_changes(asked)?)
-            }
-            Action::OwnerRule
-            | Action::ConfirmFindings
-            | Action::TurnOffDataType
-            | Action::AddScanExclusion
-            | Action::ScrubTelemetry => {
-                return Err(bad(PROPOSAL_TAKES_NO_CHANGES_MESSAGE));
-            }
-        });
-    }
+    let changes = parse_approved_changes(action, &maker, ask.changes.as_ref()).await?;
     let owner_changes = match &changes {
         Some(ApprovedChanges::Owners(owners)) => Some(owners.as_slice()),
         _ => None,
@@ -619,105 +737,16 @@ pub async fn approve(press: &Press<'_>, ask: &ApproveAsk) -> Result<Value, DbErr
     if claimed == 0 {
         return Err(bad(PROPOSAL_JUST_ACTED_ON_MESSAGE));
     }
-    let group_desk = GroupFixDesk {
-        service: press.service,
-        pool: press.pool,
-        code_tasks: press.code_tasks,
-        clouds: press.clouds,
-        secrets: press.secrets,
-        dashboard: press.dashboard,
+    let made = apply_approved_action(
+        press,
+        &maker,
+        action,
+        &proposal,
+        changes.as_ref(),
+        owner_changes,
         now,
-    };
-    let made: Result<(Value, String, Option<String>), DbError> = match action {
-        Action::StoreOwners => apply_store_owners(
-            &maker,
-            proposal.plan.as_ref(),
-            proposal.data_store_id,
-            owner_changes,
-        )
-        .await
-        .map(|m| (m.result, m.summary_markdown, None)),
-        Action::OwnerRule => apply_owner_rule(&maker, proposal.plan.as_ref())
-            .await
-            .map(|m| (m.result, m.summary_markdown, None)),
-        Action::ScrubTelemetry => apply_scrub_telemetry(
-            press.service,
-            press.pool,
-            press.project_id,
-            proposal.data_store_id,
-            proposal.plan.as_ref(),
-            press.props,
-        )
-        .await
-        .map(|m| (m.result, m.summary_markdown, m.details_markdown)),
-        Action::FixIssueGroupInCode => {
-            let repo_override = match &changes {
-                Some(ApprovedChanges::GroupCodeRepository(id)) => Some(id.as_str()),
-                _ => None,
-            };
-            apply_fix_group_in_code(
-                &group_desk,
-                press.project_id,
-                proposal.group_id,
-                proposal.plan.as_ref(),
-                press.props,
-                repo_override,
-            )
-            .await
-            .map(|m| (m.result, m.summary_markdown, None))
-        }
-        Action::FixIssueGroupInCloud => {
-            let include_stores = match &changes {
-                Some(ApprovedChanges::GroupCloudIncludeStores(ids)) => ids.clone(),
-                _ => Vec::new(),
-            };
-            apply_fix_group_in_cloud(
-                &group_desk,
-                press.project_id,
-                proposal.group_id,
-                proposal.plan.as_ref(),
-                press.props,
-                include_stores,
-            )
-            .await
-            .map(|m| (m.result, m.summary_markdown, None))
-        }
-        Action::ConfirmFindings => apply_confirm_findings(&maker, proposal.plan.as_ref(), now)
-            .await
-            .map(|m| (m.result, m.summary_markdown, None)),
-        Action::TurnOffDataType => apply_turn_off_data_type(&maker, proposal.plan.as_ref())
-            .await
-            .map(|m| (m.result, m.summary_markdown, None)),
-        Action::AddScanExclusion => apply_add_scan_exclusion(&maker, proposal.plan.as_ref())
-            .await
-            .map(|m| (m.result, m.summary_markdown, None)),
-        Action::AddDataType => {
-            let custom_type_id = match &changes {
-                Some(ApprovedChanges::AddDataType(id)) => Some(*id),
-                _ => None,
-            };
-            apply_add_data_type(&maker, custom_type_id)
-                .await
-                .map(|m| (m.result, m.summary_markdown, None))
-        }
-        Action::FixTelemetryLeaksInCode => {
-            let picked_repo_id = match &changes {
-                Some(ApprovedChanges::FixTelemetryLeaksInCode(id)) => Some(*id),
-                _ => None,
-            };
-            apply_telemetry_leak_fix(
-                &maker,
-                press.clickhouse,
-                press.code_tasks,
-                press.dashboard,
-                proposal.plan.as_ref(),
-                picked_repo_id,
-                now,
-            )
-            .await
-            .map(|m| (m.result, m.summary_markdown, None))
-        }
-    };
+    )
+    .await;
     let (made_result, summary_markdown, details_markdown) = match made {
         Ok(made) => made,
         Err(DbError::NotAuthorized(refusal)) => {

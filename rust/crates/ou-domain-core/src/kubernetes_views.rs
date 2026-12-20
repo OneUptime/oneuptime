@@ -453,6 +453,226 @@ async fn add_claim_pods(
     Ok(())
 }
 
+async fn part_namespace(
+    pool: &PgPool,
+    project_id: Uuid,
+    cluster_id: Uuid,
+    namespace_name: &str,
+    part_row: Value,
+) -> Result<Value, DomainError> {
+    let what = "the Kubernetes object";
+    let live = r#""projectId" = $1 AND "kubernetesClusterId" = $2 AND "deletedAt" IS NULL"#;
+    let sql = format!(
+        r#"SELECT {PART_COLUMNS}
+           FROM "KubernetesResource"
+           WHERE {live}
+             AND "namespaceKey" = $3
+             AND "kind" = 'Pod'
+             AND "healthSeverity" IS NOT NULL
+           ORDER BY
+             CASE "healthSeverity" WHEN 'critical' THEN 0 ELSE 1 END,
+             "lastSeenAt" DESC
+           LIMIT {limit}"#,
+        limit = PART_POD_LIMIT + 1
+    );
+    let flagged_pods = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(project_id)
+        .bind(cluster_id)
+        .bind(namespace_name)
+        .fetch_all(pool)
+        .await
+        .map_err(failed(what))?;
+    let workloads_too = !flagged_pods.is_empty();
+    let sql = format!(
+        r#"SELECT {PART_COLUMNS}
+           FROM "KubernetesResource"
+           WHERE {live}
+             AND "namespaceKey" = $3
+             AND "kind" <> 'Pod'
+             AND (
+               "healthSeverity" IS NOT NULL
+               {workloads}
+             )
+           ORDER BY
+             CASE "healthSeverity" WHEN 'critical' THEN 0 WHEN 'warning' THEN 1 ELSE 2 END,
+             "lastSeenAt" DESC
+           LIMIT {PART_CANDIDATE_LIMIT}"#,
+        workloads = if workloads_too {
+            r#"OR "kind" = ANY($4)"#
+        } else {
+            ""
+        }
+    );
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(project_id)
+        .bind(cluster_id)
+        .bind(namespace_name);
+    if workloads_too {
+        query = query.bind(NEEDS_ATTENTION_WORKLOAD_KINDS.map(str::to_string).to_vec());
+    }
+    let objects = query.fetch_all(pool).await.map_err(failed(what))?;
+    let is_truncated = flagged_pods.len() > PART_POD_LIMIT;
+    let pods = flagged_pods
+        .iter()
+        .take(PART_POD_LIMIT)
+        .map(part_json)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(failed(what))?;
+    let objects = objects
+        .iter()
+        .map(part_json)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(failed(what))?;
+    Ok(part_answer(
+        part_row,
+        pods,
+        Vec::new(),
+        objects,
+        is_truncated,
+    ))
+}
+
+async fn fetch_part_pod_candidates(
+    pool: &PgPool,
+    project_id: Uuid,
+    cluster_id: Uuid,
+    kind: &str,
+    name: &str,
+    part_namespace: &str,
+) -> Result<(Vec<PgRow>, Vec<PartRow>), DomainError> {
+    let what = "the Kubernetes object";
+    let live = r#""projectId" = $1 AND "kubernetesClusterId" = $2 AND "deletedAt" IS NULL"#;
+    let mut jobs: Vec<PartRow> = Vec::new();
+    let candidates: Vec<PgRow> = match kind {
+        "Node" => {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                r#"SELECT {PART_COLUMNS}
+                   FROM "KubernetesResource"
+                   WHERE {live}
+                     AND "kind" = 'Pod'
+                     AND "spec"->>'nodeName' = $3
+                   ORDER BY "lastSeenAt" DESC
+                   LIMIT {limit}"#,
+                limit = PART_POD_LIMIT + 1
+            )))
+            .bind(project_id)
+            .bind(cluster_id)
+            .bind(name)
+            .fetch_all(pool)
+            .await
+        }
+        // A Deployment's pods belong to its ReplicaSets, `<name>-<hash>`; a
+        // DeploymentConfig's to its ReplicationControllers, `<name>-<n>`, and
+        // OpenShift labels them with its name. A name prefix finds them, and a
+        // longer-named neighbour's too: the owner rule below drops those.
+        "Deployment" | "DeploymentConfig" => {
+            let owner_kind = if kind == "Deployment" {
+                "ReplicaSet"
+            } else {
+                "ReplicationController"
+            };
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                r#"SELECT {PART_COLUMNS}
+                   FROM "KubernetesResource"
+                   WHERE {live}
+                     AND "kind" = 'Pod'
+                     AND "namespaceKey" = $3
+                     AND (
+                       jsonb_path_exists(
+                         "ownerReferences",
+                         '$.items[*] ? (@.kind == $kind && @.name starts with $prefix)',
+                         jsonb_build_object('kind', $4::text, 'prefix', $5::text)
+                       )
+                       OR "labels"->>'deploymentconfig' = $6
+                       OR "labels"->>'openshift.io/deployment-config.name' = $6
+                     )
+                   ORDER BY "lastSeenAt" DESC
+                   LIMIT {PART_CANDIDATE_LIMIT}"#
+            )))
+            .bind(project_id)
+            .bind(cluster_id)
+            .bind(part_namespace)
+            .bind(owner_kind)
+            .bind(format!("{name}-"))
+            .bind(name)
+            .fetch_all(pool)
+            .await
+        }
+        "CronJob" => {
+            let job_rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+                r#"SELECT {PART_COLUMNS}
+                   FROM "KubernetesResource"
+                   WHERE {live}
+                     AND "kind" = 'Job'
+                     AND "namespaceKey" = $3
+                     AND "ownerReferences"->'items' @> jsonb_build_array(
+                       jsonb_build_object('kind', 'CronJob', 'name', $4::text)
+                     )
+                   ORDER BY "resourceCreationTimestamp" DESC NULLS LAST
+                   LIMIT {PART_CANDIDATE_LIMIT}"#
+            )))
+            .bind(project_id)
+            .bind(cluster_id)
+            .bind(part_namespace)
+            .bind(name)
+            .fetch_all(pool)
+            .await
+            .map_err(failed(what))?;
+            jobs = part_rows(&job_rows).map_err(failed(what))?;
+            // A CronJob's Jobs are `<cronjob>-<scheduled minute>`.
+            if jobs.is_empty() {
+                Ok(Vec::new())
+            } else {
+                sqlx::query(sqlx::AssertSqlSafe(format!(
+                    r#"SELECT {PART_COLUMNS}
+                       FROM "KubernetesResource"
+                       WHERE {live}
+                         AND "kind" = 'Pod'
+                         AND "namespaceKey" = $3
+                         AND jsonb_path_exists(
+                           "ownerReferences",
+                           '$.items[*] ? (@.kind == "Job" && @.name starts with $prefix)',
+                           jsonb_build_object('prefix', $4::text)
+                         )
+                       ORDER BY "lastSeenAt" DESC
+                       LIMIT {PART_CANDIDATE_LIMIT}"#
+                )))
+                .bind(project_id)
+                .bind(cluster_id)
+                .bind(part_namespace)
+                .bind(format!("{name}-"))
+                .fetch_all(pool)
+                .await
+            }
+        }
+        // A StatefulSet, DaemonSet or Job owns its pods by name.
+        _ => {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                r#"SELECT {PART_COLUMNS}
+                   FROM "KubernetesResource"
+                   WHERE {live}
+                     AND "kind" = 'Pod'
+                     AND "namespaceKey" = $3
+                     AND "ownerReferences"->'items' @> jsonb_build_array(
+                       jsonb_build_object('kind', $4::text, 'name', $5::text)
+                     )
+                   ORDER BY "lastSeenAt" DESC
+                   LIMIT {limit}"#,
+                limit = PART_POD_LIMIT + 1
+            )))
+            .bind(project_id)
+            .bind(cluster_id)
+            .bind(part_namespace)
+            .bind(kind)
+            .bind(name)
+            .fetch_all(pool)
+            .await
+        }
+    }
+    .map_err(failed(what))?;
+    Ok((candidates, jobs))
+}
+
 /// `getPart`: an object with what it runs, for its own page. Without a namespace
 /// the object is the first of that name by namespace.
 pub async fn part(
@@ -503,7 +723,7 @@ pub async fn part(
     let part_name = text(&found, "name")
         .map_err(failed(what))?
         .unwrap_or_default();
-    let part_namespace = text(&found, "namespaceKey")
+    let part_namespace_key = text(&found, "namespaceKey")
         .map_err(failed(what))?
         .unwrap_or_default();
 
@@ -516,74 +736,7 @@ pub async fn part(
         } else {
             part_name
         };
-        let sql = format!(
-            r#"SELECT {PART_COLUMNS}
-               FROM "KubernetesResource"
-               WHERE {live}
-                 AND "namespaceKey" = $3
-                 AND "kind" = 'Pod'
-                 AND "healthSeverity" IS NOT NULL
-               ORDER BY
-                 CASE "healthSeverity" WHEN 'critical' THEN 0 ELSE 1 END,
-                 "lastSeenAt" DESC
-               LIMIT {limit}"#,
-            limit = PART_POD_LIMIT + 1
-        );
-        let flagged_pods = sqlx::query(sqlx::AssertSqlSafe(sql))
-            .bind(project_id)
-            .bind(cluster_id)
-            .bind(&namespace_name)
-            .fetch_all(pool)
-            .await
-            .map_err(failed(what))?;
-        let workloads_too = !flagged_pods.is_empty();
-        let sql = format!(
-            r#"SELECT {PART_COLUMNS}
-               FROM "KubernetesResource"
-               WHERE {live}
-                 AND "namespaceKey" = $3
-                 AND "kind" <> 'Pod'
-                 AND (
-                   "healthSeverity" IS NOT NULL
-                   {workloads}
-                 )
-               ORDER BY
-                 CASE "healthSeverity" WHEN 'critical' THEN 0 WHEN 'warning' THEN 1 ELSE 2 END,
-                 "lastSeenAt" DESC
-               LIMIT {PART_CANDIDATE_LIMIT}"#,
-            workloads = if workloads_too {
-                r#"OR "kind" = ANY($4)"#
-            } else {
-                ""
-            }
-        );
-        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql))
-            .bind(project_id)
-            .bind(cluster_id)
-            .bind(&namespace_name);
-        if workloads_too {
-            query = query.bind(NEEDS_ATTENTION_WORKLOAD_KINDS.map(str::to_string).to_vec());
-        }
-        let objects = query.fetch_all(pool).await.map_err(failed(what))?;
-        let is_truncated = flagged_pods.len() > PART_POD_LIMIT;
-        let pods = flagged_pods
-            .iter()
-            .take(PART_POD_LIMIT)
-            .map(part_json)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(failed(what))?;
-        let objects = objects
-            .iter()
-            .map(part_json)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(failed(what))?;
-        return Ok(part_answer(
-            part_row,
-            pods,
-            Vec::new(),
-            objects,
-            is_truncated,
-        ));
+        return part_namespace(pool, project_id, cluster_id, &namespace_name, part_row).await;
     }
 
     if !KINDS_WITH_PODS.contains(&kind) {
@@ -596,134 +749,15 @@ pub async fn part(
         ));
     }
 
-    let mut jobs: Vec<PartRow> = Vec::new();
-    let candidates: Vec<PgRow> = match kind {
-        "Node" => {
-            sqlx::query(sqlx::AssertSqlSafe(format!(
-                r#"SELECT {PART_COLUMNS}
-                   FROM "KubernetesResource"
-                   WHERE {live}
-                     AND "kind" = 'Pod'
-                     AND "spec"->>'nodeName' = $3
-                   ORDER BY "lastSeenAt" DESC
-                   LIMIT {limit}"#,
-                limit = PART_POD_LIMIT + 1
-            )))
-            .bind(project_id)
-            .bind(cluster_id)
-            .bind(name)
-            .fetch_all(pool)
-            .await
-        }
-        // A Deployment's pods belong to its ReplicaSets, `<name>-<hash>`; a
-        // DeploymentConfig's to its ReplicationControllers, `<name>-<n>`, and
-        // OpenShift labels them with its name. A name prefix finds them, and a
-        // longer-named neighbour's too: the owner rule below drops those.
-        "Deployment" | "DeploymentConfig" => {
-            let owner_kind = if kind == "Deployment" {
-                "ReplicaSet"
-            } else {
-                "ReplicationController"
-            };
-            sqlx::query(sqlx::AssertSqlSafe(format!(
-                r#"SELECT {PART_COLUMNS}
-                   FROM "KubernetesResource"
-                   WHERE {live}
-                     AND "kind" = 'Pod'
-                     AND "namespaceKey" = $3
-                     AND (
-                       jsonb_path_exists(
-                         "ownerReferences",
-                         '$.items[*] ? (@.kind == $kind && @.name starts with $prefix)',
-                         jsonb_build_object('kind', $4::text, 'prefix', $5::text)
-                       )
-                       OR "labels"->>'deploymentconfig' = $6
-                       OR "labels"->>'openshift.io/deployment-config.name' = $6
-                     )
-                   ORDER BY "lastSeenAt" DESC
-                   LIMIT {PART_CANDIDATE_LIMIT}"#
-            )))
-            .bind(project_id)
-            .bind(cluster_id)
-            .bind(&part_namespace)
-            .bind(owner_kind)
-            .bind(format!("{name}-"))
-            .bind(name)
-            .fetch_all(pool)
-            .await
-        }
-        "CronJob" => {
-            let job_rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-                r#"SELECT {PART_COLUMNS}
-                   FROM "KubernetesResource"
-                   WHERE {live}
-                     AND "kind" = 'Job'
-                     AND "namespaceKey" = $3
-                     AND "ownerReferences"->'items' @> jsonb_build_array(
-                       jsonb_build_object('kind', 'CronJob', 'name', $4::text)
-                     )
-                   ORDER BY "resourceCreationTimestamp" DESC NULLS LAST
-                   LIMIT {PART_CANDIDATE_LIMIT}"#
-            )))
-            .bind(project_id)
-            .bind(cluster_id)
-            .bind(&part_namespace)
-            .bind(name)
-            .fetch_all(pool)
-            .await
-            .map_err(failed(what))?;
-            jobs = part_rows(&job_rows).map_err(failed(what))?;
-            // A CronJob's Jobs are `<cronjob>-<scheduled minute>`.
-            if jobs.is_empty() {
-                Ok(Vec::new())
-            } else {
-                sqlx::query(sqlx::AssertSqlSafe(format!(
-                    r#"SELECT {PART_COLUMNS}
-                       FROM "KubernetesResource"
-                       WHERE {live}
-                         AND "kind" = 'Pod'
-                         AND "namespaceKey" = $3
-                         AND jsonb_path_exists(
-                           "ownerReferences",
-                           '$.items[*] ? (@.kind == "Job" && @.name starts with $prefix)',
-                           jsonb_build_object('prefix', $4::text)
-                         )
-                       ORDER BY "lastSeenAt" DESC
-                       LIMIT {PART_CANDIDATE_LIMIT}"#
-                )))
-                .bind(project_id)
-                .bind(cluster_id)
-                .bind(&part_namespace)
-                .bind(format!("{name}-"))
-                .fetch_all(pool)
-                .await
-            }
-        }
-        // A StatefulSet, DaemonSet or Job owns its pods by name.
-        _ => {
-            sqlx::query(sqlx::AssertSqlSafe(format!(
-                r#"SELECT {PART_COLUMNS}
-                   FROM "KubernetesResource"
-                   WHERE {live}
-                     AND "kind" = 'Pod'
-                     AND "namespaceKey" = $3
-                     AND "ownerReferences"->'items' @> jsonb_build_array(
-                       jsonb_build_object('kind', $4::text, 'name', $5::text)
-                     )
-                   ORDER BY "lastSeenAt" DESC
-                   LIMIT {limit}"#,
-                limit = PART_POD_LIMIT + 1
-            )))
-            .bind(project_id)
-            .bind(cluster_id)
-            .bind(&part_namespace)
-            .bind(kind)
-            .bind(name)
-            .fetch_all(pool)
-            .await
-        }
-    }
-    .map_err(failed(what))?;
+    let (candidates, jobs) = fetch_part_pod_candidates(
+        pool,
+        project_id,
+        cluster_id,
+        kind,
+        name,
+        &part_namespace_key,
+    )
+    .await?;
 
     let job_names: BTreeSet<String> = jobs
         .iter()

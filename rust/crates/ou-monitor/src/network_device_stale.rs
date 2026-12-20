@@ -256,6 +256,245 @@ fn stale_dedupe_key(monitor_id: Uuid, device_id: Uuid) -> String {
     format!("network-device-stale-poll-reported:{monitor_id}:{device_id}")
 }
 
+async fn load_missing_probes(
+    pool: &PgPool,
+    needed_probes: &[Uuid],
+    probe_cache: &mut HashMap<Uuid, StalePollProbe>,
+) -> Result<(), EvaluationError> {
+    if needed_probes.is_empty() {
+        return Ok(());
+    }
+    let prows = sqlx::query(
+        r#"SELECT "_id", "name", "connectionStatus", "lastAlive",
+                  "devicePollsLateSince", "devicePollsLastLateAt", "devicePollsLastLateDueAt"
+           FROM "Probe"
+           WHERE "_id" = ANY($1::uuid[]) AND "deletedAt" IS NULL"#,
+    )
+    .bind(needed_probes)
+    .fetch_all(pool)
+    .await?;
+    for prow in prows {
+        let pid: Uuid = prow.try_get("_id")?;
+        probe_cache.insert(
+            pid,
+            StalePollProbe {
+                id: pid,
+                name: prow
+                    .try_get::<Option<String>, _>("name")?
+                    .unwrap_or_default(),
+                connection_status: prow.try_get("connectionStatus")?,
+                last_alive: prow.try_get("lastAlive")?,
+                device_polls_late_since: prow.try_get("devicePollsLateSince")?,
+                device_polls_last_late_at: prow.try_get("devicePollsLastLateAt")?,
+                device_polls_last_late_due_at: prow.try_get("devicePollsLastLateDueAt")?,
+            },
+        );
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn evaluate_device_stale_monitors(
+    pool: &PgPool,
+    evaluator: &PgMonitorEvaluator,
+    cache: Option<&dyn CacheBackend>,
+    device: &StalePollDevice,
+    probe: Option<&StalePollProbe>,
+    base_cutoff: DateTime<Utc>,
+    backlog_cutoff: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+    summary: &mut StalePollSweepSummary,
+) -> Result<(), EvaluationError> {
+    let monitors = sqlx::query(
+        r#"SELECT m."_id", m."monitorSteps", m."createdAt"
+           FROM "MonitorNetworkDevice" mnd
+           INNER JOIN "Monitor" m ON m."_id" = mnd."monitorId"
+           WHERE mnd."networkDeviceId" = $1
+             AND m."projectId" = $2
+             AND m."monitorType" = 'Network Device'
+             AND m."deletedAt" IS NULL
+             AND m."isArchived" = FALSE
+             AND m."disableActiveMonitoring" = FALSE"#,
+    )
+    .bind(device.id)
+    .bind(device.project_id)
+    .fetch_all(pool)
+    .await?;
+
+    let spell = spell_of(Some(device));
+    for mrow in monitors {
+        let monitor_id: Uuid = mrow.try_get("_id")?;
+        let monitor_created_at: DateTime<Utc> = mrow.try_get("createdAt")?;
+        let steps: Value = mrow
+            .try_get::<Option<Value>, _>("monitorSteps")?
+            .unwrap_or(Value::Null);
+
+        let cls = classify_stale_poll(
+            device,
+            probe,
+            monitor_created_at,
+            base_cutoff,
+            backlog_cutoff,
+        );
+        match cls.state {
+            StalePollState::OnTime => continue,
+            StalePollState::WaitingForProbe => {
+                summary.waiting_for_probe += 1;
+                continue;
+            }
+            StalePollState::Stale => {}
+        }
+
+        let Some(step_val) = first_unreachable_step(&steps) else {
+            continue;
+        };
+        let step_id = step_val
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("default");
+
+        let dedupe_key = stale_dedupe_key(monitor_id, device.id);
+        if let Some(c) = cache {
+            if c.get(&dedupe_key).await.ok().flatten().as_deref() == Some(spell.as_str()) {
+                summary.deduplicated += 1;
+                continue;
+            }
+        }
+
+        let mut payload = json!({
+            "projectId": device.project_id.to_string(),
+            "monitorId": monitor_id.to_string(),
+            "monitorStepId": step_id,
+            "networkDeviceId": device.id.to_string(),
+            "isOnline": false,
+            "isStalePoll": true,
+            "pingResponse": {
+                "packetsSent": 0,
+                "packetsReceived": 0,
+                "packetLossPercent": 100.0,
+                "isReachable": false,
+            },
+            "failureCause": cls.reason.unwrap_or_else(|| "Network device poll is stale.".to_string()),
+            "monitoredAt": now.to_rfc3339(),
+            "ingestedAt": now.to_rfc3339(),
+        });
+        if let (Some(pid), Some(obj)) = (device.probe_id, payload.as_object_mut()) {
+            obj.insert("probeId".to_string(), Value::String(pid.to_string()));
+        }
+
+        match evaluator.evaluate_network_device(&payload, now).await {
+            Ok(_) => {
+                summary.monitors_evaluated += 1;
+                if let Some(c) = cache {
+                    let _ = c
+                        .set(
+                            &dedupe_key,
+                            spell.clone(),
+                            Duration::from_secs(STALE_POLL_REPORT_TTL_SECONDS),
+                        )
+                        .await;
+                }
+            }
+            Err(EvaluationError::Refused(_) | EvaluationError::NotJudged(_)) => {}
+            Err(err) => {
+                tracing::warn!(
+                    monitor_id = %monitor_id,
+                    device_id = %device.id,
+                    error = %err,
+                    "stale poll evaluation failed"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn evaluate_gone_devices(
+    pool: &PgPool,
+    evaluator: &PgMonitorEvaluator,
+    cache: Option<&dyn CacheBackend>,
+    now: DateTime<Utc>,
+    summary: &mut StalePollSweepSummary,
+) -> Result<(), EvaluationError> {
+    let gone_rows = sqlx::query(
+        r#"SELECT mnd."monitorId", mnd."networkDeviceId", m."projectId", m."monitorSteps"
+           FROM "MonitorNetworkDevice" mnd
+           INNER JOIN "Monitor" m ON m."_id" = mnd."monitorId"
+           INNER JOIN "Project" p ON p."_id" = m."projectId"
+           LEFT JOIN "NetworkDevice" d ON d."_id" = mnd."networkDeviceId" AND d."deletedAt" IS NULL
+           WHERE d."_id" IS NULL
+             AND m."monitorType" = 'Network Device'
+             AND m."deletedAt" IS NULL
+             AND m."isArchived" = FALSE
+             AND m."disableActiveMonitoring" = FALSE
+             AND p."deletedAt" IS NULL
+             AND p."isBlocked" = FALSE
+           LIMIT 500"#,
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+
+    let spell = spell_of(None);
+    for row in gone_rows {
+        let monitor_id: Uuid = row.try_get("monitorId")?;
+        let device_id: Uuid = row.try_get("networkDeviceId")?;
+        let project_id: Uuid = row.try_get("projectId")?;
+        let steps: Value = row
+            .try_get::<Option<Value>, _>("monitorSteps")?
+            .unwrap_or(Value::Null);
+        let Some(step_val) = first_unreachable_step(&steps) else {
+            continue;
+        };
+        let step_id = step_val
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("default");
+
+        let dedupe_key = stale_dedupe_key(monitor_id, device_id);
+        if let Some(c) = cache {
+            if c.get(&dedupe_key).await.ok().flatten().as_deref() == Some(spell.as_str()) {
+                summary.deduplicated += 1;
+                continue;
+            }
+        }
+        let payload = json!({
+            "projectId": project_id.to_string(),
+            "monitorId": monitor_id.to_string(),
+            "monitorStepId": step_id,
+            "networkDeviceId": device_id.to_string(),
+            "isOnline": false,
+            "isStalePoll": true,
+            "pingResponse": {
+                "packetsSent": 0,
+                "packetsReceived": 0,
+                "packetLossPercent": 100.0,
+                "isReachable": false,
+            },
+            "failureCause": "The network device watched by this monitor no longer exists or has been deleted.",
+            "monitoredAt": now.to_rfc3339(),
+            "ingestedAt": now.to_rfc3339(),
+        });
+        if evaluator
+            .evaluate_network_device(&payload, now)
+            .await
+            .is_ok()
+        {
+            summary.monitors_evaluated += 1;
+            if let Some(c) = cache {
+                let _ = c
+                    .set(
+                        &dedupe_key,
+                        spell.clone(),
+                        Duration::from_secs(STALE_POLL_REPORT_TTL_SECONDS),
+                    )
+                    .await;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Runs the full `NetworkDeviceMonitor:CheckStalePolls` sweep (`#14428` Finding 7).
 ///
 /// Uses `receiving_coverage.get_silence_cutoff`, keyset pagination (`LIMIT 200`),
@@ -336,34 +575,7 @@ pub async fn run_stale_poll_sweep(
             });
         }
 
-        if !needed_probes.is_empty() {
-            let prows = sqlx::query(
-                r#"SELECT "_id", "name", "connectionStatus", "lastAlive",
-                          "devicePollsLateSince", "devicePollsLastLateAt", "devicePollsLastLateDueAt"
-                   FROM "Probe"
-                   WHERE "_id" = ANY($1::uuid[]) AND "deletedAt" IS NULL"#,
-            )
-            .bind(&needed_probes)
-            .fetch_all(pool)
-            .await?;
-            for prow in prows {
-                let pid: Uuid = prow.try_get("_id")?;
-                probe_cache.insert(
-                    pid,
-                    StalePollProbe {
-                        id: pid,
-                        name: prow
-                            .try_get::<Option<String>, _>("name")?
-                            .unwrap_or_default(),
-                        connection_status: prow.try_get("connectionStatus")?,
-                        last_alive: prow.try_get("lastAlive")?,
-                        device_polls_late_since: prow.try_get("devicePollsLateSince")?,
-                        device_polls_last_late_at: prow.try_get("devicePollsLastLateAt")?,
-                        device_polls_last_late_due_at: prow.try_get("devicePollsLastLateDueAt")?,
-                    },
-                );
-            }
-        }
+        load_missing_probes(pool, &needed_probes, &mut probe_cache).await?;
 
         for device in devices {
             if started.elapsed().as_secs() >= deadline_secs {
@@ -395,107 +607,18 @@ pub async fn run_stale_poll_sweep(
                 None
             };
 
-            let monitors = sqlx::query(
-                r#"SELECT m."_id", m."monitorSteps", m."createdAt"
-                   FROM "MonitorNetworkDevice" mnd
-                   INNER JOIN "Monitor" m ON m."_id" = mnd."monitorId"
-                   WHERE mnd."networkDeviceId" = $1
-                     AND m."projectId" = $2
-                     AND m."monitorType" = 'Network Device'
-                     AND m."deletedAt" IS NULL
-                     AND m."isArchived" = FALSE
-                     AND m."disableActiveMonitoring" = FALSE"#,
+            evaluate_device_stale_monitors(
+                pool,
+                evaluator,
+                cache,
+                &device,
+                probe,
+                base_cutoff,
+                backlog_cutoff,
+                now,
+                &mut summary,
             )
-            .bind(device.id)
-            .bind(device.project_id)
-            .fetch_all(pool)
             .await?;
-
-            let spell = spell_of(Some(&device));
-            for mrow in monitors {
-                let monitor_id: Uuid = mrow.try_get("_id")?;
-                let monitor_created_at: DateTime<Utc> = mrow.try_get("createdAt")?;
-                let steps: Value = mrow
-                    .try_get::<Option<Value>, _>("monitorSteps")?
-                    .unwrap_or(Value::Null);
-
-                let cls = classify_stale_poll(
-                    &device,
-                    probe,
-                    monitor_created_at,
-                    base_cutoff,
-                    backlog_cutoff,
-                );
-                match cls.state {
-                    StalePollState::OnTime => continue,
-                    StalePollState::WaitingForProbe => {
-                        summary.waiting_for_probe += 1;
-                        continue;
-                    }
-                    StalePollState::Stale => {}
-                }
-
-                let Some(step_val) = first_unreachable_step(&steps) else {
-                    continue;
-                };
-                let step_id = step_val
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .unwrap_or("default");
-
-                let dedupe_key = stale_dedupe_key(monitor_id, device.id);
-                if let Some(c) = cache {
-                    if c.get(&dedupe_key).await.ok().flatten().as_deref() == Some(spell.as_str()) {
-                        summary.deduplicated += 1;
-                        continue;
-                    }
-                }
-
-                let mut payload = json!({
-                    "projectId": device.project_id.to_string(),
-                    "monitorId": monitor_id.to_string(),
-                    "monitorStepId": step_id,
-                    "networkDeviceId": device.id.to_string(),
-                    "isOnline": false,
-                    "isStalePoll": true,
-                    "pingResponse": {
-                        "packetsSent": 0,
-                        "packetsReceived": 0,
-                        "packetLossPercent": 100.0,
-                        "isReachable": false,
-                    },
-                    "failureCause": cls.reason.unwrap_or_else(|| "Network device poll is stale.".to_string()),
-                    "monitoredAt": now.to_rfc3339(),
-                    "ingestedAt": now.to_rfc3339(),
-                });
-                if let (Some(pid), Some(obj)) = (device.probe_id, payload.as_object_mut()) {
-                    obj.insert("probeId".to_string(), Value::String(pid.to_string()));
-                }
-
-                match evaluator.evaluate_network_device(&payload, now).await {
-                    Ok(_) => {
-                        summary.monitors_evaluated += 1;
-                        if let Some(c) = cache {
-                            let _ = c
-                                .set(
-                                    &dedupe_key,
-                                    spell.clone(),
-                                    Duration::from_secs(STALE_POLL_REPORT_TTL_SECONDS),
-                                )
-                                .await;
-                        }
-                    }
-                    Err(EvaluationError::Refused(_) | EvaluationError::NotJudged(_)) => {}
-                    Err(err) => {
-                        tracing::warn!(
-                            monitor_id = %monitor_id,
-                            device_id = %device.id,
-                            error = %err,
-                            "stale poll evaluation failed"
-                        );
-                    }
-                }
-            }
         }
 
         if page_len < STALE_DEVICE_PAGE_SIZE {
@@ -505,82 +628,7 @@ pub async fn run_stale_poll_sweep(
 
     // 2. Gone devices: MonitorNetworkDevice rows whose device was deleted/removed.
     if started.elapsed().as_secs() < deadline_secs {
-        let gone_rows = sqlx::query(
-            r#"SELECT mnd."monitorId", mnd."networkDeviceId", m."projectId", m."monitorSteps"
-               FROM "MonitorNetworkDevice" mnd
-               INNER JOIN "Monitor" m ON m."_id" = mnd."monitorId"
-               INNER JOIN "Project" p ON p."_id" = m."projectId"
-               LEFT JOIN "NetworkDevice" d ON d."_id" = mnd."networkDeviceId" AND d."deletedAt" IS NULL
-               WHERE d."_id" IS NULL
-                 AND m."monitorType" = 'Network Device'
-                 AND m."deletedAt" IS NULL
-                 AND m."isArchived" = FALSE
-                 AND m."disableActiveMonitoring" = FALSE
-                 AND p."deletedAt" IS NULL
-                 AND p."isBlocked" = FALSE
-               LIMIT 500"#,
-        )
-        .fetch_all(pool)
-        .await
-        .unwrap_or_default();
-
-        let spell = spell_of(None);
-        for row in gone_rows {
-            let monitor_id: Uuid = row.try_get("monitorId")?;
-            let device_id: Uuid = row.try_get("networkDeviceId")?;
-            let project_id: Uuid = row.try_get("projectId")?;
-            let steps: Value = row
-                .try_get::<Option<Value>, _>("monitorSteps")?
-                .unwrap_or(Value::Null);
-            let Some(step_val) = first_unreachable_step(&steps) else {
-                continue;
-            };
-            let step_id = step_val
-                .get("id")
-                .and_then(Value::as_str)
-                .unwrap_or("default");
-
-            let dedupe_key = stale_dedupe_key(monitor_id, device_id);
-            if let Some(c) = cache {
-                if c.get(&dedupe_key).await.ok().flatten().as_deref() == Some(spell.as_str()) {
-                    summary.deduplicated += 1;
-                    continue;
-                }
-            }
-            let payload = json!({
-                "projectId": project_id.to_string(),
-                "monitorId": monitor_id.to_string(),
-                "monitorStepId": step_id,
-                "networkDeviceId": device_id.to_string(),
-                "isOnline": false,
-                "isStalePoll": true,
-                "pingResponse": {
-                    "packetsSent": 0,
-                    "packetsReceived": 0,
-                    "packetLossPercent": 100.0,
-                    "isReachable": false,
-                },
-                "failureCause": "The network device watched by this monitor no longer exists or has been deleted.",
-                "monitoredAt": now.to_rfc3339(),
-                "ingestedAt": now.to_rfc3339(),
-            });
-            if evaluator
-                .evaluate_network_device(&payload, now)
-                .await
-                .is_ok()
-            {
-                summary.monitors_evaluated += 1;
-                if let Some(c) = cache {
-                    let _ = c
-                        .set(
-                            &dedupe_key,
-                            spell.clone(),
-                            Duration::from_secs(STALE_POLL_REPORT_TTL_SECONDS),
-                        )
-                        .await;
-                }
-            }
-        }
+        evaluate_gone_devices(pool, evaluator, cache, now, &mut summary).await?;
     }
 
     let _ = ChronoDuration::seconds(0);

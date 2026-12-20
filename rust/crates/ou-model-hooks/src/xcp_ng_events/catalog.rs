@@ -164,307 +164,507 @@ const fn entry_alert(
     }
 }
 
-fn look_up(name: &str) -> Option<CatalogEntry> {
-    use XcpNgMessageAlert as Alert;
-    use XcpNgMessageObjectType::{Host, Other, Pool, StorageRepository as Sr, Unknown, Vdi, Vm};
-
-    let exact = match name {
+fn look_up_core(name: &str) -> Option<CatalogEntry> {
+    match name {
         // --- High availability ---
         "HA_STATEFILE_LOST" => Some(entry_alert(
             2,
-            Host,
+            XcpNgMessageObjectType::Host,
             "HA lost its state file",
-            Alert::HaStatefileLost,
+            XcpNgMessageAlert::HaStatefileLost,
         )),
-        "HA_HEARTBEAT_APPROACHING_TIMEOUT" => {
-            Some(entry(5, Host, "HA heartbeat is close to timing out"))
-        }
-        "HA_STATEFILE_APPROACHING_TIMEOUT" => {
-            Some(entry(5, Host, "HA state file is close to timing out"))
-        }
+        "HA_HEARTBEAT_APPROACHING_TIMEOUT" => Some(entry(
+            5,
+            XcpNgMessageObjectType::Host,
+            "HA heartbeat is close to timing out",
+        )),
+        "HA_STATEFILE_APPROACHING_TIMEOUT" => Some(entry(
+            5,
+            XcpNgMessageObjectType::Host,
+            "HA state file is close to timing out",
+        )),
         "HA_XAPI_HEALTHCHECK_APPROACHING_TIMEOUT" => Some(entry(
             5,
-            Host,
+            XcpNgMessageObjectType::Host,
             "HA's XAPI health check is close to timing out",
         )),
-        "HA_NETWORK_BONDING_ERROR" => Some(entry(3, Host, "HA network bond error")),
-        "HA_POOL_OVERCOMMITTED" => Some(entry(3, Pool, "HA is overcommitted")),
-        "HA_POOL_DROP_IN_PLAN_EXISTS_FOR" => {
-            Some(entry(3, Pool, "HA can tolerate fewer host failures"))
-        }
+        "HA_NETWORK_BONDING_ERROR" => Some(entry(
+            3,
+            XcpNgMessageObjectType::Host,
+            "HA network bond error",
+        )),
+        "HA_POOL_OVERCOMMITTED" => Some(entry(
+            3,
+            XcpNgMessageObjectType::Pool,
+            "HA is overcommitted",
+        )),
+        "HA_POOL_DROP_IN_PLAN_EXISTS_FOR" => Some(entry(
+            3,
+            XcpNgMessageObjectType::Pool,
+            "HA can tolerate fewer host failures",
+        )),
         "HA_PROTECTED_VM_RESTART_FAILED" => Some(entry_alert(
             2,
-            Vm,
+            XcpNgMessageObjectType::Vm,
             "HA could not restart a protected VM",
-            Alert::HaProtectedVmRestartFailed,
+            XcpNgMessageAlert::HaProtectedVmRestartFailed,
         )),
-        "HA_HOST_FAILED" => Some(entry_alert(3, Host, "HA lost a host", Alert::HaHostFailed)),
-        "HA_HOST_WAS_FENCED" => Some(entry(4, Host, "HA fenced a host")),
+        "HA_HOST_FAILED" => Some(entry_alert(
+            3,
+            XcpNgMessageObjectType::Host,
+            "HA lost a host",
+            XcpNgMessageAlert::HaHostFailed,
+        )),
+        "HA_HOST_WAS_FENCED" => Some(entry(4, XcpNgMessageObjectType::Host, "HA fenced a host")),
 
         // --- Pool metadata, networking, QoS ---
-        "METADATA_LUN_HEALTHY" => Some(entry(4, Pool, "The metadata LUN is healthy again")),
-        "METADATA_LUN_BROKEN" => Some(entry(3, Pool, "The metadata LUN is broken")),
+        "METADATA_LUN_HEALTHY" => Some(entry(
+            4,
+            XcpNgMessageObjectType::Pool,
+            "The metadata LUN is healthy again",
+        )),
+        "METADATA_LUN_BROKEN" => Some(entry(
+            3,
+            XcpNgMessageObjectType::Pool,
+            "The metadata LUN is broken",
+        )),
         "IP_CONFIGURED_PIF_CAN_UNPLUG" => Some(entry(
             3,
-            Host,
+            XcpNgMessageObjectType::Host,
             "A network interface with an IP address can be unplugged",
         )),
-        "VIF_QOS_FAILED" => Some(entry(3, Vm, "A VM's network QoS could not be applied")),
-        "VBD_QOS_FAILED" => Some(entry(3, Vm, "A VM's disk QoS could not be applied")),
-        "VCPU_QOS_FAILED" => Some(entry(3, Vm, "A VM's CPU QoS could not be applied")),
-        "BOND_STATUS_CHANGED" => Some(entry(3, Host, "A network bond changed status")),
-        "MULTIPATH_PERIODIC_ALERT" => Some(entry(3, Host, "Storage paths are down")),
+        "VIF_QOS_FAILED" => Some(entry(
+            3,
+            XcpNgMessageObjectType::Vm,
+            "A VM's network QoS could not be applied",
+        )),
+        "VBD_QOS_FAILED" => Some(entry(
+            3,
+            XcpNgMessageObjectType::Vm,
+            "A VM's disk QoS could not be applied",
+        )),
+        "VCPU_QOS_FAILED" => Some(entry(
+            3,
+            XcpNgMessageObjectType::Vm,
+            "A VM's CPU QoS could not be applied",
+        )),
+        "BOND_STATUS_CHANGED" => Some(entry(
+            3,
+            XcpNgMessageObjectType::Host,
+            "A network bond changed status",
+        )),
+        "MULTIPATH_PERIODIC_ALERT" => Some(entry(
+            3,
+            XcpNgMessageObjectType::Host,
+            "Storage paths are down",
+        )),
 
         // --- VM lifecycle ---
-        "VM_STARTED" => Some(entry(5, Vm, "VM started")),
-        "VM_SHUTDOWN" => Some(entry(5, Vm, "VM shut down")),
-        "VM_REBOOTED" => Some(entry(5, Vm, "VM rebooted")),
-        "VM_MIGRATED" => Some(entry(5, Vm, "VM migrated")),
-        "VM_SNAPSHOTTED" => Some(entry(5, Vm, "VM snapshotted")),
-        "VM_SNAPSHOT_REVERTED" => Some(entry(5, Vm, "VM reverted to a snapshot")),
-        "VM_CHECKPOINTED" => Some(entry(5, Vm, "VM checkpointed")),
-        "VM_SUSPENDED" => Some(entry(5, Vm, "VM suspended")),
-        "VM_RESUMED" => Some(entry(5, Vm, "VM resumed")),
-        "VM_PAUSED" => Some(entry(5, Vm, "VM paused")),
-        "VM_UNPAUSED" => Some(entry(5, Vm, "VM unpaused")),
-        "VM_CLONED" => Some(entry(5, Vm, "VM cloned")),
-        "VM_SECURE_BOOT_FAILED" => Some(entry(5, Vm, "VM failed Secure Boot")),
-        "VM_CRASHED" => Some(entry_alert(2, Vm, "VM crashed", Alert::VmCrashed)),
+        "VM_STARTED" => Some(entry(5, XcpNgMessageObjectType::Vm, "VM started")),
+        "VM_SHUTDOWN" => Some(entry(5, XcpNgMessageObjectType::Vm, "VM shut down")),
+        "VM_REBOOTED" => Some(entry(5, XcpNgMessageObjectType::Vm, "VM rebooted")),
+        "VM_MIGRATED" => Some(entry(5, XcpNgMessageObjectType::Vm, "VM migrated")),
+        "VM_SNAPSHOTTED" => Some(entry(5, XcpNgMessageObjectType::Vm, "VM snapshotted")),
+        "VM_SNAPSHOT_REVERTED" => Some(entry(
+            5,
+            XcpNgMessageObjectType::Vm,
+            "VM reverted to a snapshot",
+        )),
+        "VM_CHECKPOINTED" => Some(entry(5, XcpNgMessageObjectType::Vm, "VM checkpointed")),
+        "VM_SUSPENDED" => Some(entry(5, XcpNgMessageObjectType::Vm, "VM suspended")),
+        "VM_RESUMED" => Some(entry(5, XcpNgMessageObjectType::Vm, "VM resumed")),
+        "VM_PAUSED" => Some(entry(5, XcpNgMessageObjectType::Vm, "VM paused")),
+        "VM_UNPAUSED" => Some(entry(5, XcpNgMessageObjectType::Vm, "VM unpaused")),
+        "VM_CLONED" => Some(entry(5, XcpNgMessageObjectType::Vm, "VM cloned")),
+        "VM_SECURE_BOOT_FAILED" => Some(entry(
+            5,
+            XcpNgMessageObjectType::Vm,
+            "VM failed Secure Boot",
+        )),
+        "VM_CRASHED" => Some(entry_alert(
+            2,
+            XcpNgMessageObjectType::Vm,
+            "VM crashed",
+            XcpNgMessageAlert::VmCrashed,
+        )),
 
         // --- Hosts ---
-        "HOST_SYNC_DATA_FAILED" => Some(entry(3, Host, "A host could not sync its data")),
+        "HOST_SYNC_DATA_FAILED" => Some(entry(
+            3,
+            XcpNgMessageObjectType::Host,
+            "A host could not sync its data",
+        )),
         "HOST_CLOCK_SKEW_DETECTED" => Some(entry(
             3,
-            Host,
+            XcpNgMessageObjectType::Host,
             "A host's clock is out of step with the pool master",
         )),
-        "HOST_CLOCK_WENT_BACKWARDS" => Some(entry(1, Host, "A host's clock went backwards")),
+        "HOST_CLOCK_WENT_BACKWARDS" => Some(entry(
+            1,
+            XcpNgMessageObjectType::Host,
+            "A host's clock went backwards",
+        )),
         "POOL_MASTER_TRANSITION" => Some(entry_alert(
             4,
-            Host,
+            XcpNgMessageObjectType::Host,
             "The pool master changed",
-            Alert::PoolMasterChanged,
+            XcpNgMessageAlert::PoolMasterChanged,
         )),
-        "HOST_CPU_FEATURES_DOWN" => Some(entry(3, Host, "A host lost CPU features")),
-        "HOST_CPU_FEATURES_UP" => Some(entry(5, Host, "A host gained CPU features")),
-        "POOL_CPU_FEATURES_DOWN" => Some(entry(5, Pool, "The pool's CPU features dropped")),
-        "POOL_CPU_FEATURES_UP" => Some(entry(5, Pool, "The pool's CPU features rose")),
+        "HOST_CPU_FEATURES_DOWN" => Some(entry(
+            3,
+            XcpNgMessageObjectType::Host,
+            "A host lost CPU features",
+        )),
+        "HOST_CPU_FEATURES_UP" => Some(entry(
+            5,
+            XcpNgMessageObjectType::Host,
+            "A host gained CPU features",
+        )),
+        "POOL_CPU_FEATURES_DOWN" => Some(entry(
+            5,
+            XcpNgMessageObjectType::Pool,
+            "The pool's CPU features dropped",
+        )),
+        "POOL_CPU_FEATURES_UP" => Some(entry(
+            5,
+            XcpNgMessageObjectType::Pool,
+            "The pool's CPU features rose",
+        )),
         "XAPI_STARTUP_BLOCKED_AS_VERSION_HIGHER_THAN_COORDINATOR" => Some(entry(
             2,
-            Host,
+            XcpNgMessageObjectType::Host,
             "XAPI did not start: the host is newer than the pool master",
         )),
-        "FAILED_LOGIN_ATTEMPTS" => Some(entry(3, Host, "Failed sign-in attempts to XAPI")),
+        "FAILED_LOGIN_ATTEMPTS" => Some(entry(
+            3,
+            XcpNgMessageObjectType::Host,
+            "Failed sign-in attempts to XAPI",
+        )),
         "TLS_VERIFICATION_EMERGENCY_DISABLED" => Some(entry(
             3,
-            Host,
+            XcpNgMessageObjectType::Host,
             "TLS verification was switched off in an emergency",
         )),
-        "PERIODIC_UPDATE_SYNC_FAILED" => Some(entry(3, Pool, "The update sync failed")),
+        "PERIODIC_UPDATE_SYNC_FAILED" => Some(entry(
+            3,
+            XcpNgMessageObjectType::Pool,
+            "The update sync failed",
+        )),
 
         // --- Storage ---
         "PBD_PLUG_FAILED_ON_SERVER_START" => Some(entry_alert(
             3,
-            Host,
+            XcpNgMessageObjectType::Host,
             "Storage failed to plug when a host started",
-            Alert::PbdPlugFailed,
+            XcpNgMessageAlert::PbdPlugFailed,
         )),
         "SM_GC_NO_SPACE" => Some(entry_alert(
             3,
-            Sr,
+            XcpNgMessageObjectType::StorageRepository,
             "Storage garbage collection has no space",
-            Alert::StorageGcNoSpace,
+            XcpNgMessageAlert::StorageGcNoSpace,
         )),
         "VDI_CBT_METADATA_INCONSISTENT" => Some(entry(
             3,
-            Vdi,
+            XcpNgMessageObjectType::Vdi,
             "A disk's change tracking metadata is inconsistent",
         )),
-        "VDI_CBT_SNAPSHOT_FAILED" => {
-            Some(entry(3, Vdi, "A disk's change tracking snapshot failed"))
-        }
-        "VDI_CBT_RESIZE_FAILED" => Some(entry(3, Vdi, "A disk's change tracking resize failed")),
+        "VDI_CBT_SNAPSHOT_FAILED" => Some(entry(
+            3,
+            XcpNgMessageObjectType::Vdi,
+            "A disk's change tracking snapshot failed",
+        )),
+        "VDI_CBT_RESIZE_FAILED" => Some(entry(
+            3,
+            XcpNgMessageObjectType::Vdi,
+            "A disk's change tracking resize failed",
+        )),
 
         // --- Threshold alarms ---
         "ALARM" => Some(entry(
             XCP_NG_PERFMON_ALARM_PRIORITY,
-            Unknown,
+            XcpNgMessageObjectType::Unknown,
             "Threshold alarm",
         )),
 
         // --- Workload balancing ---
-        "WLB_CONSULTATION_FAILED" => {
-            Some(entry(3, Pool, "Workload balancing could not be consulted"))
-        }
-        "WLB_OPTIMIZATION_ALERT" => Some(entry(3, Pool, "Workload balancing has a recommendation")),
+        "WLB_CONSULTATION_FAILED" => Some(entry(
+            3,
+            XcpNgMessageObjectType::Pool,
+            "Workload balancing could not be consulted",
+        )),
+        "WLB_OPTIMIZATION_ALERT" => Some(entry(
+            3,
+            XcpNgMessageObjectType::Pool,
+            "Workload balancing has a recommendation",
+        )),
+        _ => None,
+    }
+}
 
+fn look_up_operations(name: &str) -> Option<CatalogEntry> {
+    match name {
         // --- External authentication ---
         "EXTAUTH_INIT_IN_HOST_FAILED" => Some(entry(
             2,
-            Host,
+            XcpNgMessageObjectType::Host,
             "External authentication did not start on a host",
         )),
         "EXTAUTH_IN_POOL_IS_NON_HOMOGENEOUS" => Some(entry(
             2,
-            Pool,
+            XcpNgMessageObjectType::Pool,
             "External authentication differs across the pool",
         )),
 
         // --- Licences ---
-        "LICENSE_DOES_NOT_SUPPORT_POOLING" => {
-            Some(entry(2, Host, "The licence does not support pooling"))
-        }
-        "LICENSE_EXPIRES_SOON" => Some(entry(2, Host, "The licence expires soon")),
-        "LICENSE_EXPIRED" => Some(entry(2, Host, "The licence expired")),
-        "LICENSE_SERVER_CONNECTED" => Some(entry(4, Host, "The licence server is reachable again")),
-        "LICENSE_SERVER_UNAVAILABLE" => Some(entry(3, Host, "The licence server is unavailable")),
-        "GRACE_LICENSE" => Some(entry(3, Host, "The host runs on a grace licence")),
-        "LICENSE_NOT_AVAILABLE" => Some(entry(2, Host, "No licence is available")),
-        "LICENSE_SERVER_UNREACHABLE" => Some(entry(2, Host, "The licence server is unreachable")),
-        "LICENSE_SERVER_VERSION_OBSOLETE" => {
-            Some(entry(2, Host, "The licence server's version is obsolete"))
-        }
+        "LICENSE_DOES_NOT_SUPPORT_POOLING" => Some(entry(
+            2,
+            XcpNgMessageObjectType::Host,
+            "The licence does not support pooling",
+        )),
+        "LICENSE_EXPIRES_SOON" => Some(entry(
+            2,
+            XcpNgMessageObjectType::Host,
+            "The licence expires soon",
+        )),
+        "LICENSE_EXPIRED" => Some(entry(
+            2,
+            XcpNgMessageObjectType::Host,
+            "The licence expired",
+        )),
+        "LICENSE_SERVER_CONNECTED" => Some(entry(
+            4,
+            XcpNgMessageObjectType::Host,
+            "The licence server is reachable again",
+        )),
+        "LICENSE_SERVER_UNAVAILABLE" => Some(entry(
+            3,
+            XcpNgMessageObjectType::Host,
+            "The licence server is unavailable",
+        )),
+        "GRACE_LICENSE" => Some(entry(
+            3,
+            XcpNgMessageObjectType::Host,
+            "The host runs on a grace licence",
+        )),
+        "LICENSE_NOT_AVAILABLE" => Some(entry(
+            2,
+            XcpNgMessageObjectType::Host,
+            "No licence is available",
+        )),
+        "LICENSE_SERVER_UNREACHABLE" => Some(entry(
+            2,
+            XcpNgMessageObjectType::Host,
+            "The licence server is unreachable",
+        )),
+        "LICENSE_SERVER_VERSION_OBSOLETE" => Some(entry(
+            2,
+            XcpNgMessageObjectType::Host,
+            "The licence server's version is obsolete",
+        )),
 
         // --- PVS proxy ---
-        "PVS_PROXY_NO_CACHE_SR_AVAILABLE" => {
-            Some(entry(3, Other, "A PVS proxy has no cache storage"))
-        }
-        "PVS_PROXY_SETUP_FAILED" => Some(entry(3, Other, "A PVS proxy could not be set up")),
-        "PVS_PROXY_NO_SERVER_AVAILABLE" => Some(entry(3, Other, "A PVS proxy has no server")),
-        "PVS_PROXY_SR_OUT_OF_SPACE" => {
-            Some(entry(3, Other, "A PVS proxy's storage is out of space"))
-        }
+        "PVS_PROXY_NO_CACHE_SR_AVAILABLE" => Some(entry(
+            3,
+            XcpNgMessageObjectType::Other,
+            "A PVS proxy has no cache storage",
+        )),
+        "PVS_PROXY_SETUP_FAILED" => Some(entry(
+            3,
+            XcpNgMessageObjectType::Other,
+            "A PVS proxy could not be set up",
+        )),
+        "PVS_PROXY_NO_SERVER_AVAILABLE" => Some(entry(
+            3,
+            XcpNgMessageObjectType::Other,
+            "A PVS proxy has no server",
+        )),
+        "PVS_PROXY_SR_OUT_OF_SPACE" => Some(entry(
+            3,
+            XcpNgMessageObjectType::Other,
+            "A PVS proxy's storage is out of space",
+        )),
 
         // --- Snapshot schedules (VMSS) & VMPP ---
         "VMPP_SNAPSHOT_LOCK_FAILED" => Some(entry(
             3,
-            Other,
+            XcpNgMessageObjectType::Other,
             "A protection policy could not take its snapshot lock",
         )),
-        "VMPP_SNAPSHOT_SUCCEEDED" => {
-            Some(entry(5, Other, "A protection policy took its snapshots"))
-        }
-        "VMPP_SNAPSHOT_FAILED" => Some(entry(3, Other, "A protection policy's snapshot failed")),
+        "VMPP_SNAPSHOT_SUCCEEDED" => Some(entry(
+            5,
+            XcpNgMessageObjectType::Other,
+            "A protection policy took its snapshots",
+        )),
+        "VMPP_SNAPSHOT_FAILED" => Some(entry(
+            3,
+            XcpNgMessageObjectType::Other,
+            "A protection policy's snapshot failed",
+        )),
         "VMPP_ARCHIVE_LOCK_FAILED" => Some(entry(
             3,
-            Other,
+            XcpNgMessageObjectType::Other,
             "A protection policy could not take its archive lock",
         )),
-        "VMPP_ARCHIVE_FAILED_0" => Some(entry(3, Other, "A protection policy's archive failed")),
+        "VMPP_ARCHIVE_FAILED_0" => Some(entry(
+            3,
+            XcpNgMessageObjectType::Other,
+            "A protection policy's archive failed",
+        )),
         "VMPP_ARCHIVE_SUCCEEDED" => Some(entry(
             5,
-            Other,
+            XcpNgMessageObjectType::Other,
             "A protection policy archived its snapshots",
         )),
         "VMPP_ARCHIVE_TARGET_MOUNT_FAILED" => Some(entry(
             3,
-            Other,
+            XcpNgMessageObjectType::Other,
             "A protection policy could not mount its archive target",
         )),
         "VMPP_ARCHIVE_TARGET_UNMOUNT_FAILED" => Some(entry(
             3,
-            Other,
+            XcpNgMessageObjectType::Other,
             "A protection policy could not unmount its archive target",
         )),
         "VMPP_LICENSE_ERROR" => Some(entry(
             3,
-            Other,
+            XcpNgMessageObjectType::Other,
             "A protection policy's licence does not allow it",
         )),
         "VMPP_XAPI_LOGON_FAILURE" => Some(entry(
             3,
-            Other,
+            XcpNgMessageObjectType::Other,
             "A protection policy could not sign in to XAPI",
         )),
-        "VMPP_SNAPSHOT_MISSED_EVENT" => {
-            Some(entry(3, Other, "A protection policy missed a snapshot"))
-        }
-        "VMPP_ARCHIVE_MISSED_EVENT" => {
-            Some(entry(3, Other, "A protection policy missed an archive"))
-        }
+        "VMPP_SNAPSHOT_MISSED_EVENT" => Some(entry(
+            3,
+            XcpNgMessageObjectType::Other,
+            "A protection policy missed a snapshot",
+        )),
+        "VMPP_ARCHIVE_MISSED_EVENT" => Some(entry(
+            3,
+            XcpNgMessageObjectType::Other,
+            "A protection policy missed an archive",
+        )),
         "VMPP_SNAPSHOT_ARCHIVE_ALREADY_EXISTS" => Some(entry(
             3,
-            Other,
+            XcpNgMessageObjectType::Other,
             "A protection policy's archive already exists",
         )),
         "VMSS_SNAPSHOT_LOCK_FAILED" => Some(entry(
             3,
-            Other,
+            XcpNgMessageObjectType::Other,
             "A snapshot schedule could not take its lock",
         )),
-        "VMSS_SNAPSHOT_SUCCEEDED" => {
-            Some(entry(5, Other, "A snapshot schedule took its snapshots"))
-        }
-        "VMSS_SNAPSHOT_FAILED" => Some(entry(3, Other, "A snapshot schedule's snapshot failed")),
+        "VMSS_SNAPSHOT_SUCCEEDED" => Some(entry(
+            5,
+            XcpNgMessageObjectType::Other,
+            "A snapshot schedule took its snapshots",
+        )),
+        "VMSS_SNAPSHOT_FAILED" => Some(entry(
+            3,
+            XcpNgMessageObjectType::Other,
+            "A snapshot schedule's snapshot failed",
+        )),
         "VMSS_LICENSE_ERROR" => Some(entry(
             3,
-            Other,
+            XcpNgMessageObjectType::Other,
             "A snapshot schedule's licence does not allow it",
         )),
         "VMSS_XAPI_LOGON_FAILURE" => Some(entry(
             3,
-            Other,
+            XcpNgMessageObjectType::Other,
             "A snapshot schedule could not sign in to XAPI",
         )),
-        "VMSS_SNAPSHOT_MISSED_EVENT" => {
-            Some(entry(3, Other, "A snapshot schedule missed a snapshot"))
-        }
+        "VMSS_SNAPSHOT_MISSED_EVENT" => Some(entry(
+            3,
+            XcpNgMessageObjectType::Other,
+            "A snapshot schedule missed a snapshot",
+        )),
 
         // --- Clustering ---
-        "CLUSTER_QUORUM_APPROACHING_LOST" => {
-            Some(entry(2, Pool, "The cluster is close to losing quorum"))
-        }
-        "CLUSTER_HOST_ENABLE_FAILED" => Some(entry(3, Host, "A host could not join the cluster")),
-        "CLUSTER_HOST_FENCING" => Some(entry(2, Host, "The cluster is fencing a host")),
-        "CLUSTER_HOST_LEAVING" => Some(entry(3, Host, "A host is leaving the cluster")),
-        "CLUSTER_HOST_JOINING" => Some(entry(4, Host, "A host is joining the cluster")),
+        "CLUSTER_QUORUM_APPROACHING_LOST" => Some(entry(
+            2,
+            XcpNgMessageObjectType::Pool,
+            "The cluster is close to losing quorum",
+        )),
+        "CLUSTER_HOST_ENABLE_FAILED" => Some(entry(
+            3,
+            XcpNgMessageObjectType::Host,
+            "A host could not join the cluster",
+        )),
+        "CLUSTER_HOST_FENCING" => Some(entry(
+            2,
+            XcpNgMessageObjectType::Host,
+            "The cluster is fencing a host",
+        )),
+        "CLUSTER_HOST_LEAVING" => Some(entry(
+            3,
+            XcpNgMessageObjectType::Host,
+            "A host is leaving the cluster",
+        )),
+        "CLUSTER_HOST_JOINING" => Some(entry(
+            4,
+            XcpNgMessageObjectType::Host,
+            "A host is joining the cluster",
+        )),
 
         // --- Certificates ---
-        "HOST_SERVER_CERTIFICATE_EXPIRED" => {
-            Some(entry(1, Host, "A host's TLS certificate expired"))
-        }
-        "HOST_INTERNAL_CERTIFICATE_EXPIRED" => {
-            Some(entry(1, Host, "A host's internal certificate expired"))
-        }
-        "POOL_CA_CERTIFICATE_EXPIRED" => {
-            Some(entry(1, Pool, "A CA certificate of the pool expired"))
-        }
-        "POOL_PINNED_CERTIFICATE_EXPIRED" => {
-            Some(entry(1, Pool, "A pinned certificate of the pool expired"))
-        }
+        "HOST_SERVER_CERTIFICATE_EXPIRED" => Some(entry(
+            1,
+            XcpNgMessageObjectType::Host,
+            "A host's TLS certificate expired",
+        )),
+        "HOST_INTERNAL_CERTIFICATE_EXPIRED" => Some(entry(
+            1,
+            XcpNgMessageObjectType::Host,
+            "A host's internal certificate expired",
+        )),
+        "POOL_CA_CERTIFICATE_EXPIRED" => Some(entry(
+            1,
+            XcpNgMessageObjectType::Pool,
+            "A CA certificate of the pool expired",
+        )),
+        "POOL_PINNED_CERTIFICATE_EXPIRED" => Some(entry(
+            1,
+            XcpNgMessageObjectType::Pool,
+            "A pinned certificate of the pool expired",
+        )),
 
         // --- Anti-affinity ---
         "ALL_RUNNING_VMS_IN_ANTI_AFFINITY_GRP_ON_SINGLE_HOST" => Some(entry(
             3,
-            Other,
+            XcpNgMessageObjectType::Other,
             "An anti-affinity group's VMs all run on one host",
         )),
         _ => None,
-    };
+    }
+}
 
-    if exact.is_some() {
-        return exact;
+fn look_up(name: &str) -> Option<CatalogEntry> {
+    if let Some(found) = look_up_core(name).or_else(|| look_up_operations(name)) {
+        return Some(found);
     }
 
     const CERTIFICATE_EXPIRING: [(&str, XcpNgMessageObjectType, &str); 4] = [
         (
             "HOST_SERVER_CERTIFICATE_EXPIRING_",
-            Host,
+            XcpNgMessageObjectType::Host,
             "A host's TLS certificate expires soon",
         ),
         (
             "HOST_INTERNAL_CERTIFICATE_EXPIRING_",
-            Host,
+            XcpNgMessageObjectType::Host,
             "A host's internal certificate expires soon",
         ),
         (
             "POOL_CA_CERTIFICATE_EXPIRING_",
-            Pool,
+            XcpNgMessageObjectType::Pool,
             "A CA certificate of the pool expires soon",
         ),
         (
             "POOL_PINNED_CERTIFICATE_EXPIRING_",
-            Pool,
+            XcpNgMessageObjectType::Pool,
             "A pinned certificate of the pool expires soon",
         ),
     ];
@@ -484,10 +684,18 @@ fn look_up(name: &str) -> Option<CatalogEntry> {
     }
 
     if name.starts_with("HOST_KERNEL_ENCOUNTERED_ERROR_") {
-        return Some(entry(2, Host, "A host's kernel hit an error"));
+        return Some(entry(
+            2,
+            XcpNgMessageObjectType::Host,
+            "A host's kernel hit an error",
+        ));
     }
     if name.starts_with("HOST_KERNEL_ENCOUNTERED_WARNING_") {
-        return Some(entry(3, Host, "A host's kernel raised a warning"));
+        return Some(entry(
+            3,
+            XcpNgMessageObjectType::Host,
+            "A host's kernel raised a warning",
+        ));
     }
 
     None

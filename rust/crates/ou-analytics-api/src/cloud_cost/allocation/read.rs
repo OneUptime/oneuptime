@@ -1027,6 +1027,78 @@ impl<'a> AllocationReader<'a> {
             .collect())
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn build_group_allocations(
+        groups: &[LoadedGroup],
+        asked: Option<usize>,
+        buckets: &[NaiveDate],
+        now_figures: &Figures,
+        previous_figures: Option<&Figures>,
+        would_match: Option<&[f64]>,
+        mut group_services: Option<Vec<AllocationShare>>,
+        mut group_resources: Option<Vec<AllocationShare>>,
+        mut group_accounts: Option<Vec<AllocationShare>>,
+    ) -> Vec<GroupAllocation> {
+        let count = groups.len();
+        let covered_by = groups_that_never_match(&rules_of(groups));
+        let id_of = |place: usize| groups.get(place).map(|group| group.id.clone());
+        groups
+            .iter()
+            .enumerate()
+            .map(|(place, group)| {
+                let shared_to = group.is_shared.then(|| {
+                    top_shares(
+                        now_figures
+                            .shared_to(place)
+                            .into_iter()
+                            .filter_map(|(target, amount)| Some((id_of(target)?, amount))),
+                        MAX_GROUPS_PER_VIEW,
+                    )
+                });
+                let shared_from = if group.is_shared {
+                    None
+                } else {
+                    let from = top_shares(
+                        (0..count).filter_map(|shared| {
+                            let amount = now_figures.shared_to(shared).get(&place).copied()?;
+                            Some((id_of(shared)?, amount))
+                        }),
+                        MAX_GROUPS_PER_VIEW,
+                    );
+                    (!from.is_empty()).then_some(from)
+                };
+                let is_asked = asked == Some(place);
+                GroupAllocation {
+                    id: group.id.clone(),
+                    name: group.name.clone(),
+                    order: group.order,
+                    is_shared: group.is_shared,
+                    split: group.is_shared.then_some(group.split),
+                    team_id: group.team_id.clone(),
+                    cloud: round_cost(total_of(now_figures.cloud.get(place + 1))),
+                    line_items: round_cost(total_of(now_figures.items.get(place + 1))),
+                    shared_in: round_cost(now_figures.shared_in(place)),
+                    shared_out: round_cost(now_figures.shared_out(place)),
+                    total: round_cost(now_figures.charge(place)),
+                    previous_total: previous_figures
+                        .map(|figures| round_cost(figures.charge(place))),
+                    series: buckets
+                        .iter()
+                        .map(|bucket| round_cost(now_figures.charge_in(place, *bucket)))
+                        .collect(),
+                    would_match: would_match
+                        .map(|sums| round_cost(sums.get(place).copied().unwrap_or(0.0))),
+                    covered_by_group_id: covered_by.get(&place).and_then(|by| id_of(*by)),
+                    shared_to,
+                    shared_from,
+                    top_services: is_asked.then(|| group_services.take()).flatten(),
+                    top_resources: is_asked.then(|| group_resources.take()).flatten(),
+                    top_accounts: is_asked.then(|| group_accounts.take()).flatten(),
+                }
+            })
+            .collect()
+    }
+
     /// What a view allocates in a window (`CloudCostAllocation.read`).
     pub async fn read(
         &self,
@@ -1170,7 +1242,7 @@ impl<'a> AllocationReader<'a> {
             },
             unallocated_top(TopDimension::OwnerTeam, splits_by_owner),
         )?;
-        let (mut group_services, mut group_resources, mut group_accounts) = tokio::try_join!(
+        let (group_services, group_resources, group_accounts) = tokio::try_join!(
             group_top(GroupTop::Service, TopDimension::Service),
             group_top(GroupTop::Resource, TopDimension::Resource),
             group_top(GroupTop::Account, TopDimension::Account),
@@ -1229,65 +1301,17 @@ impl<'a> AllocationReader<'a> {
         });
 
         let buckets = interval.buckets(window);
-        let covered_by = groups_that_never_match(&rules_of(&groups));
-        let id_of = |place: usize| groups.get(place).map(|group| group.id.clone());
-        let results = groups
-            .iter()
-            .enumerate()
-            .map(|(place, group)| {
-                let shared_to = group.is_shared.then(|| {
-                    top_shares(
-                        now_figures
-                            .shared_to(place)
-                            .into_iter()
-                            .filter_map(|(target, amount)| Some((id_of(target)?, amount))),
-                        MAX_GROUPS_PER_VIEW,
-                    )
-                });
-                let shared_from = if group.is_shared {
-                    None
-                } else {
-                    let from = top_shares(
-                        (0..count).filter_map(|shared| {
-                            let amount = now_figures.shared_to(shared).get(&place).copied()?;
-                            Some((id_of(shared)?, amount))
-                        }),
-                        MAX_GROUPS_PER_VIEW,
-                    );
-                    (!from.is_empty()).then_some(from)
-                };
-                let is_asked = asked == Some(place);
-                GroupAllocation {
-                    id: group.id.clone(),
-                    name: group.name.clone(),
-                    order: group.order,
-                    is_shared: group.is_shared,
-                    split: group.is_shared.then_some(group.split),
-                    team_id: group.team_id.clone(),
-                    cloud: round_cost(total_of(now_figures.cloud.get(place + 1))),
-                    line_items: round_cost(total_of(now_figures.items.get(place + 1))),
-                    shared_in: round_cost(now_figures.shared_in(place)),
-                    shared_out: round_cost(now_figures.shared_out(place)),
-                    total: round_cost(now_figures.charge(place)),
-                    previous_total: previous_figures
-                        .as_ref()
-                        .map(|figures| round_cost(figures.charge(place))),
-                    series: buckets
-                        .iter()
-                        .map(|bucket| round_cost(now_figures.charge_in(place, *bucket)))
-                        .collect(),
-                    would_match: would_match
-                        .as_ref()
-                        .map(|sums| round_cost(sums.get(place).copied().unwrap_or(0.0))),
-                    covered_by_group_id: covered_by.get(&place).and_then(|by| id_of(*by)),
-                    shared_to,
-                    shared_from,
-                    top_services: is_asked.then(|| group_services.take()).flatten(),
-                    top_resources: is_asked.then(|| group_resources.take()).flatten(),
-                    top_accounts: is_asked.then(|| group_accounts.take()).flatten(),
-                }
-            })
-            .collect();
+        let results = Self::build_group_allocations(
+            &groups,
+            asked,
+            &buckets,
+            &now_figures,
+            previous_figures.as_ref(),
+            would_match.as_deref(),
+            group_services,
+            group_resources,
+            group_accounts,
+        );
 
         let cloud = Figures::whole(&now_figures.cloud);
         let line_items = Figures::whole(&now_figures.items);

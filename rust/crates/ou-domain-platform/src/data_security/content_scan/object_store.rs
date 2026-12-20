@@ -2,7 +2,7 @@
 //! `DataSecurityRunner.sampleStorageAccount`, and the S3, Azure Blob, and GCS readers).
 
 use super::sampler::ContentScanResult;
-use super::setup::ScanSetup;
+use super::setup::{ScanLimits, ScanSetup};
 use crate::data_security::response::aws::{is_aws_region, is_s3_bucket_name};
 use crate::data_security::response::gcp::assert_gcs_bucket_name;
 use async_trait::async_trait;
@@ -337,44 +337,28 @@ fn by_recency(a: &ObjectStoreObject, b: &ObjectStoreObject) -> std::cmp::Orderin
     second.cmp(&first).then_with(|| b.key.cmp(&a.key))
 }
 
-/// Samples an object store bucket or container by path pattern (`sampleObjectStore`).
-pub async fn sample_object_store(
+struct PatternGroup {
+    pattern: String,
+    objects: Vec<ObjectStoreObject>,
+    cursor: usize,
+    picked: usize,
+    unread_formats: Vec<String>,
+}
+
+struct ListedObjectGroups {
+    ordered: Vec<PatternGroup>,
+    listed_keys: HashSet<String>,
+    listing_finished: bool,
+    is_complete: bool,
+}
+
+async fn list_and_group_objects(
     reader: &dyn ObjectStoreReader,
-    exclusions: &[String],
-    previous_state: Option<&Map<String, Value>>,
-    setup: &ScanSetup,
-) -> ContentScanResult {
-    let mut result = ContentScanResult {
-        is_complete: true,
-        ..ContentScanResult::default()
-    };
-    let limits = setup.limits;
+    normalized_exclusions: &[String],
+    limits: ScanLimits,
+    warn: &mut (dyn FnMut(String) + Send),
+) -> ListedObjectGroups {
     let deadline = limits.deadline;
-    let mut warnings: Vec<String> = Vec::new();
-    let mut warned: HashSet<String> = HashSet::new();
-    let mut warn = |msg: String| {
-        if warnings.len() < MAX_WARNINGS && warned.insert(msg.clone()) {
-            warnings.push(msg);
-        }
-    };
-
-    let normalized_exclusions: Vec<String> = exclusions
-        .iter()
-        .map(|e| e.trim().trim_start_matches('/').to_string())
-        .filter(|e| !e.is_empty())
-        .collect();
-    let previous = read_previous_etags(previous_state);
-    let now_ms = Utc::now().timestamp_millis();
-    let reread_ms = Duration::days(REREAD_AFTER_DAYS).num_milliseconds();
-
-    struct PatternGroup {
-        pattern: String,
-        objects: Vec<ObjectStoreObject>,
-        cursor: usize,
-        picked: usize,
-        unread_formats: Vec<String>,
-    }
-
     let max_listed =
         MAX_LISTED_OBJECTS.min(limits.max_objects.max(1).saturating_mul(LISTING_FACTOR));
     let mut group_order: Vec<String> = Vec::new();
@@ -383,11 +367,12 @@ pub async fn sample_object_store(
     let mut listed: usize = 0;
     let mut next_token: Option<String> = None;
     let mut listing_finished = false;
+    let mut is_complete = true;
     let max_pages = max_listed.div_ceil(LIST_PAGE_SIZE) + 10;
 
     for _ in 0..max_pages {
         if Utc::now() >= deadline {
-            result.is_complete = false;
+            is_complete = false;
             warn(format!(
                 "The scan reached its time limit while listing {}, after {listed} objects.",
                 reader.description()
@@ -402,7 +387,7 @@ pub async fn sample_object_store(
             {
                 Ok(Ok(page)) => page,
                 Ok(Err(err)) => {
-                    result.is_complete = false;
+                    is_complete = false;
                     warn(format!(
                         "Could not list the objects of {}: {}",
                         reader.description(),
@@ -411,7 +396,7 @@ pub async fn sample_object_store(
                     break;
                 }
                 Err(_) => {
-                    result.is_complete = false;
+                    is_complete = false;
                     warn(format!(
                         "The scan reached its time limit while listing {}, after {listed} objects.",
                         reader.description()
@@ -495,10 +480,23 @@ pub async fn sample_object_store(
         by_recency(&a.objects[0], &b.objects[0]).then_with(|| a.pattern.cmp(&b.pattern))
     });
 
-    // 2. Round-robin picks across patterns (SAMPLES_PER_PATTERN rounds).
+    ListedObjectGroups {
+        ordered,
+        listed_keys,
+        listing_finished,
+        is_complete,
+    }
+}
+
+fn pick_round_robin_samples(
+    ordered: &mut [PatternGroup],
+    previous: &HashMap<String, StateEntry>,
+    max_objects: usize,
+    now_ms: i64,
+    reread_ms: i64,
+) -> (Vec<(usize, ObjectStoreObject)>, HashSet<String>) {
     let mut picks: Vec<(usize, ObjectStoreObject)> = Vec::new();
     let mut unchanged_keys: HashSet<String> = HashSet::new();
-    let max_objects = limits.max_objects;
     for _ in 0..SAMPLES_PER_PATTERN {
         let mut picked_this_round = false;
         for (group_idx, group) in ordered.iter_mut().enumerate() {
@@ -527,6 +525,53 @@ pub async fn sample_object_store(
             break;
         }
     }
+    (picks, unchanged_keys)
+}
+
+/// Samples an object store bucket or container by path pattern (`sampleObjectStore`).
+pub async fn sample_object_store(
+    reader: &dyn ObjectStoreReader,
+    exclusions: &[String],
+    previous_state: Option<&Map<String, Value>>,
+    setup: &ScanSetup,
+) -> ContentScanResult {
+    let mut result = ContentScanResult {
+        is_complete: true,
+        ..ContentScanResult::default()
+    };
+    let limits = setup.limits;
+    let deadline = limits.deadline;
+    let mut warnings: Vec<String> = Vec::new();
+    let mut warned: HashSet<String> = HashSet::new();
+    let mut warn = |msg: String| {
+        if warnings.len() < MAX_WARNINGS && warned.insert(msg.clone()) {
+            warnings.push(msg);
+        }
+    };
+
+    let normalized_exclusions: Vec<String> = exclusions
+        .iter()
+        .map(|e| e.trim().trim_start_matches('/').to_string())
+        .filter(|e| !e.is_empty())
+        .collect();
+    let previous = read_previous_etags(previous_state);
+    let now_ms = Utc::now().timestamp_millis();
+    let reread_ms = Duration::days(REREAD_AFTER_DAYS).num_milliseconds();
+
+    let ListedObjectGroups {
+        mut ordered,
+        listed_keys,
+        listing_finished,
+        is_complete: listing_complete,
+    } = list_and_group_objects(reader, &normalized_exclusions, limits, &mut warn).await;
+    if !listing_complete {
+        result.is_complete = false;
+    }
+
+    // 2. Round-robin picks across patterns (SAMPLES_PER_PATTERN rounds).
+    let max_objects = limits.max_objects;
+    let (picks, unchanged_keys) =
+        pick_round_robin_samples(&mut ordered, &previous, max_objects, now_ms, reread_ms);
 
     let unsampled = ordered
         .iter()

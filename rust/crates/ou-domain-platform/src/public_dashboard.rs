@@ -105,112 +105,8 @@ const UNDRAWN_DECISION: WidgetSettingsDecision = WidgetSettingsDecision {
     served_without_query_text: &[],
 };
 
-fn widget_settings_decision(component_type: &str) -> Option<WidgetSettingsDecision> {
-    let served: &'static [&'static str] = match component_type {
-        "Chart" => &[
-            "metricQueryConfig",
-            "metricQueryConfigs",
-            "metricFormulaConfigs",
-            "chartTitle",
-            "chartDescription",
-            "chartType",
-        ],
-        "Value" => &[
-            "metricQueryConfig",
-            "title",
-            "warningThreshold",
-            "criticalThreshold",
-            "trendDirection",
-            "hideUnit",
-        ],
-        "Text" => &["text", "isBold", "isItalic", "isUnderline", "isMarkdown"],
-        "Clock" => &[
-            "timezone",
-            "label",
-            "clockFace",
-            "hourFormat",
-            "showSeconds",
-            "showDate",
-            "showTimezoneAbbreviation",
-        ],
-        "Table" => &[
-            "columns",
-            "groupByAttributes",
-            "groupByAttributeKeys",
-            "tableTitle",
-            "tableDescription",
-            "maxRows",
-            "reduce",
-            "decimals",
-            "thresholdStyle",
-            "attributeFilters",
-            "metricQueryConfig",
-            "metricQueryConfigs",
-            "metricFormulaConfigs",
-            "sort",
-        ],
-        "Gauge" => &[
-            "metricQueryConfig",
-            "gaugeTitle",
-            "minValue",
-            "maxValue",
-            "warningThreshold",
-            "criticalThreshold",
-        ],
-        "LogStream" => &[
-            "title",
-            "severityFilter",
-            "bodyContains",
-            "attributeFilterQuery",
-            "maxRows",
-        ],
-        "LogChart"
-        | "SecurityEventsList"
-        | "SecurityEventsFlow"
-        | "ProductAnalyticsFunnel"
-        | "ProductAnalyticsRetention"
-        | "CloudCost"
-        | "TraceChart"
-        | "TraceTable" => return Some(UNDRAWN_DECISION),
-        "TraceList" => &["title", "statusFilter", "maxRows", "viewMode", "sort"],
-        "IncidentList" | "AlertList" => &[
-            "title",
-            "maxRows",
-            "viewMode",
-            "sort",
-            "stateFilter",
-            "severityIds",
-            "stateIds",
-            "monitorIds",
-            "labelIds",
-        ],
-        "MonitorList" => &[
-            "title",
-            "maxRows",
-            "viewMode",
-            "sort",
-            "statusFilter",
-            "monitorStatusIds",
-            "monitorTypes",
-            "labelIds",
-            "labelVariableId",
-        ],
-        "Slo" => &[
-            "serviceLevelObjectiveId",
-            "serviceLevelObjectiveVariableId",
-            "sloMetric",
-            "displayType",
-            "widgetTitle",
-        ],
-        "SloList" => &[
-            "title",
-            "maxRows",
-            "viewMode",
-            "sort",
-            "sloStatuses",
-            "labelIds",
-            "labelVariableId",
-        ],
+fn infra_list_widget_served_fields(component_type: &str) -> Option<&'static [&'static str]> {
+    Some(match component_type {
         "KubernetesPodList" => &[
             "title",
             "maxRows",
@@ -376,6 +272,116 @@ fn widget_settings_decision(component_type: &str) -> Option<WidgetSettingsDecisi
             "viewMode",
             "showLabels",
         ],
+        _ => return None,
+    })
+}
+
+fn widget_settings_decision(component_type: &str) -> Option<WidgetSettingsDecision> {
+    let served: &'static [&'static str] = match component_type {
+        "Chart" => &[
+            "metricQueryConfig",
+            "metricQueryConfigs",
+            "metricFormulaConfigs",
+            "chartTitle",
+            "chartDescription",
+            "chartType",
+        ],
+        "Value" => &[
+            "metricQueryConfig",
+            "title",
+            "warningThreshold",
+            "criticalThreshold",
+            "trendDirection",
+            "hideUnit",
+        ],
+        "Text" => &["text", "isBold", "isItalic", "isUnderline", "isMarkdown"],
+        "Clock" => &[
+            "timezone",
+            "label",
+            "clockFace",
+            "hourFormat",
+            "showSeconds",
+            "showDate",
+            "showTimezoneAbbreviation",
+        ],
+        "Table" => &[
+            "columns",
+            "groupByAttributes",
+            "groupByAttributeKeys",
+            "tableTitle",
+            "tableDescription",
+            "maxRows",
+            "reduce",
+            "decimals",
+            "thresholdStyle",
+            "attributeFilters",
+            "metricQueryConfig",
+            "metricQueryConfigs",
+            "metricFormulaConfigs",
+            "sort",
+        ],
+        "Gauge" => &[
+            "metricQueryConfig",
+            "gaugeTitle",
+            "minValue",
+            "maxValue",
+            "warningThreshold",
+            "criticalThreshold",
+        ],
+        "LogStream" => &[
+            "title",
+            "severityFilter",
+            "bodyContains",
+            "attributeFilterQuery",
+            "maxRows",
+        ],
+        "LogChart"
+        | "SecurityEventsList"
+        | "SecurityEventsFlow"
+        | "ProductAnalyticsFunnel"
+        | "ProductAnalyticsRetention"
+        | "CloudCost"
+        | "TraceChart"
+        | "TraceTable" => return Some(UNDRAWN_DECISION),
+        "TraceList" => &["title", "statusFilter", "maxRows", "viewMode", "sort"],
+        "IncidentList" | "AlertList" => &[
+            "title",
+            "maxRows",
+            "viewMode",
+            "sort",
+            "stateFilter",
+            "severityIds",
+            "stateIds",
+            "monitorIds",
+            "labelIds",
+        ],
+        "MonitorList" => &[
+            "title",
+            "maxRows",
+            "viewMode",
+            "sort",
+            "statusFilter",
+            "monitorStatusIds",
+            "monitorTypes",
+            "labelIds",
+            "labelVariableId",
+        ],
+        "Slo" => &[
+            "serviceLevelObjectiveId",
+            "serviceLevelObjectiveVariableId",
+            "sloMetric",
+            "displayType",
+            "widgetTitle",
+        ],
+        "SloList" => &[
+            "title",
+            "maxRows",
+            "viewMode",
+            "sort",
+            "sloStatuses",
+            "labelIds",
+            "labelVariableId",
+        ],
         "Html" => {
             return Some(WidgetSettingsDecision {
                 served: &["html", "css", "allowScripts", "allowForms", "allowPopups"],
@@ -426,7 +432,7 @@ fn widget_settings_decision(component_type: &str) -> Option<WidgetSettingsDecisi
                 served_without_query_text: &["query"],
             });
         }
-        _ => return None,
+        other => infra_list_widget_served_fields(other)?,
     };
 
     Some(WidgetSettingsDecision {

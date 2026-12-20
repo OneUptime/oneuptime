@@ -13,7 +13,9 @@ use crate::blast_radius::{
 use crate::check_findings::{check_findings_to_markdown, CheckFindings};
 use crate::control_plane::{describe_probable_cause, ProbableCause};
 use crate::instance_metrics::BusyInstance;
-use crate::links::{describe_reach_across_products, is_reach_across_products_empty};
+use crate::links::{
+    describe_reach_across_products, is_reach_across_products_empty, ReachAcrossProducts,
+};
 use ou_kubernetes::js_builtins::number_to_string;
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use serde::{Deserialize, Serialize};
@@ -302,6 +304,309 @@ pub struct AlertContextMarkdown<'a> {
     pub probable_causes: &'a [ProbableCause],
 }
 
+fn push_reach_across_products_sections(
+    sections: &mut Vec<MarkdownText>,
+    reach: &ReachAcrossProducts,
+) {
+    if let Some(instances) = reach.instances.as_deref().filter(|list| !list.is_empty()) {
+        let shown = &instances[..instances.len().min(INSTANCES_NAMED_IN_AN_ALERT)];
+        let more = reach
+            .instance_count
+            .unwrap_or(0)
+            .saturating_sub(shown.len());
+        let name_args: Vec<MarkdownArg<'_>> = shown
+            .iter()
+            .map(|instance| {
+                let label = instance
+                    .name
+                    .as_deref()
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or(&instance.id);
+                MarkdownArg::Text(label)
+            })
+            .collect();
+        let joined = FeedMarkdown::join(&name_args, ", ");
+        let line = if more > 0 {
+            let more_text = number_to_string(more as f64);
+            FeedMarkdown::builder()
+                .lit("**Instances:** ")
+                .markdown(&joined)
+                .lit(", and ")
+                .text(&more_text)
+                .lit(" more.")
+                .build()
+        } else {
+            FeedMarkdown::builder()
+                .lit("**Instances:** ")
+                .markdown(&joined)
+                .lit(".")
+                .build()
+        };
+        sections.push(line);
+    }
+
+    if !is_reach_across_products_empty(reach) {
+        let mut lines: Vec<MarkdownText> = Vec::new();
+        for host in &reach.hosts {
+            if host.is_hypervisor {
+                lines.push(
+                    FeedMarkdown::builder()
+                        .lit("Host ")
+                        .text(&host.name)
+                        .lit(": this machine")
+                        .build(),
+                );
+            } else {
+                lines.push(
+                    FeedMarkdown::builder()
+                        .lit("Host ")
+                        .text(&host.name)
+                        .build(),
+                );
+            }
+        }
+        for cluster in &reach.kubernetes_clusters {
+            let count_str = number_to_string(cluster.node_count as f64);
+            let noun = if cluster.node_count == 1 {
+                "node"
+            } else {
+                "nodes"
+            };
+            lines.push(
+                FeedMarkdown::builder()
+                    .lit("Kubernetes cluster ")
+                    .text(&cluster.name)
+                    .lit(": ")
+                    .text(&count_str)
+                    .lit(" ")
+                    .lit(noun)
+                    .build(),
+            );
+        }
+        for node in reach
+            .kubernetes_nodes
+            .iter()
+            .take(KUBERNETES_NODES_NAMED_IN_AN_ALERT)
+        {
+            lines.push(
+                FeedMarkdown::builder()
+                    .lit("Kubernetes node ")
+                    .text(&node.node_name)
+                    .lit(" in ")
+                    .text(&node.cluster_name)
+                    .build(),
+            );
+        }
+        for service in &reach.services {
+            lines.push(
+                FeedMarkdown::builder()
+                    .lit("Service ")
+                    .text(&service.name)
+                    .build(),
+            );
+        }
+        let beyond = describe_reach_across_products(reach);
+        sections.push(
+            FeedMarkdown::builder()
+                .lit("**Beyond the cloud:** ")
+                .text(&beyond)
+                .lit(".")
+                .build(),
+        );
+        if !lines.is_empty() {
+            let args: Vec<MarkdownArg<'_>> = lines.iter().map(MarkdownArg::Markdown).collect();
+            sections.push(FeedMarkdown::bullet_list(&args, None));
+        }
+    }
+}
+
+fn push_blast_radius_sections(
+    sections: &mut Vec<MarkdownText>,
+    radius: &BlastRadius,
+    region_wide: Option<&RegionWide>,
+    part_kind: Option<&str>,
+) {
+    if radius.is_known && !is_blast_radius_empty(radius) {
+        let mut project_lines: Vec<MarkdownText> = radius
+            .projects
+            .iter()
+            .map(|project| {
+                let label = project
+                    .name
+                    .as_deref()
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or(&project.project_id);
+                let counts = describe_holdings(&project.holdings);
+                let project_code = FeedMarkdown::code(&project.project_id);
+                if let Some(domain_id) = project.domain_id.as_deref().filter(|d| !d.is_empty()) {
+                    let domain_code = FeedMarkdown::code(domain_id);
+                    FeedMarkdown::builder()
+                        .text(label)
+                        .lit(": ")
+                        .text(&counts)
+                        .lit(" (OpenStack project ")
+                        .markdown(&project_code)
+                        .lit(", OpenStack domain ")
+                        .markdown(&domain_code)
+                        .lit(")")
+                        .build()
+                } else {
+                    FeedMarkdown::builder()
+                        .text(label)
+                        .lit(": ")
+                        .text(&counts)
+                        .lit(" (OpenStack project ")
+                        .markdown(&project_code)
+                        .lit(")")
+                        .build()
+                }
+            })
+            .collect();
+
+        if radius.project_count > radius.projects.len() as f64 {
+            let remaining = number_to_string(radius.project_count - radius.projects.len() as f64);
+            let cap = number_to_string(BLAST_RADIUS_PROJECT_LIMIT as f64);
+            project_lines.push(
+                FeedMarkdown::builder()
+                    .lit("and ")
+                    .text(&remaining)
+                    .lit(" more, past the ")
+                    .text(&cap)
+                    .lit(" named here")
+                    .build(),
+            );
+        }
+
+        let summary = describe_blast_radius(radius);
+        let heading = match region_wide {
+            Some(rw) if rw.is_whole_cloud => FeedMarkdown::builder()
+                .lit("**What this affects across the whole cloud:** ")
+                .text(&summary)
+                .lit(".")
+                .build(),
+            Some(rw) if rw.region_name.as_deref().is_some_and(|r| !r.is_empty()) => {
+                let region = rw.region_name.as_deref().unwrap_or("");
+                FeedMarkdown::builder()
+                    .lit("**What this affects across region ")
+                    .text(region)
+                    .lit(":** ")
+                    .text(&summary)
+                    .lit(".")
+                    .build()
+            }
+            _ => FeedMarkdown::builder()
+                .lit("**What this affects:** ")
+                .text(&summary)
+                .lit(".")
+                .build(),
+        };
+        sections.push(heading);
+
+        if !project_lines.is_empty() {
+            let args: Vec<MarkdownArg<'_>> =
+                project_lines.iter().map(MarkdownArg::Markdown).collect();
+            sections.push(FeedMarkdown::bullet_list(&args, None));
+        }
+    }
+
+    for owner in radius.belongs_to.as_deref().unwrap_or(&[]) {
+        let name = owner
+            .name
+            .as_deref()
+            .filter(|n| !n.is_empty())
+            .unwrap_or(&owner.external_id);
+        let line = if owner.kind == "ContainerCluster" {
+            FeedMarkdown::builder()
+                .lit("**Part of Kubernetes cluster:** ")
+                .text(name)
+                .lit(". A failure here is a failure of that cluster, and openstack coe cluster show says which node group failed.")
+                .build()
+        } else if part_kind == Some("ContainerCluster") {
+            FeedMarkdown::builder()
+                .lit("**Built with Heat stack:** ")
+                .text(name)
+                .lit(". openstack stack failures list on it says what failed.")
+                .build()
+        } else {
+            FeedMarkdown::builder()
+                .lit("**Part of Heat stack:** ")
+                .text(name)
+                .lit(". What happens to this happens to that stack.")
+                .build()
+        };
+        sections.push(line);
+    }
+
+    if let Some(clusters) = radius.magnum_clusters.as_deref().filter(|c| !c.is_empty()) {
+        let names: String = clusters
+            .iter()
+            .map(|owner| {
+                owner
+                    .name
+                    .as_deref()
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or(&owner.external_id)
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        sections.push(
+            FeedMarkdown::builder()
+                .lit("**Kubernetes clusters with a server on it:** ")
+                .text(&names)
+                .lit(".")
+                .build(),
+        );
+    }
+
+    if let Some(reach) = radius.across_products.as_ref() {
+        push_reach_across_products_sections(sections, reach);
+    }
+}
+
+fn push_busiest_instances_section(
+    sections: &mut Vec<MarkdownText>,
+    busiest_instances: &[BusyInstance],
+) {
+    if busiest_instances.is_empty() {
+        return;
+    }
+    sections.push(
+        FeedMarkdown::builder()
+            .lit("**Using the most of it:**")
+            .build(),
+    );
+    let lines: Vec<MarkdownText> = busiest_instances
+        .iter()
+        .map(|instance| {
+            let label = instance
+                .name
+                .as_deref()
+                .filter(|n| !n.is_empty())
+                .unwrap_or(&instance.reading.instance_id);
+            let cores = match instance.reading.cpu_cores {
+                None => "no CPU reading".to_string(),
+                Some(v) => format!("{v:.1} CPU threads"),
+            };
+            let waiting = match instance.reading.contention_percent {
+                None => String::new(),
+                Some(v) => format!(", waiting {}% of its time", number_to_string(v.round())),
+            };
+            let code = FeedMarkdown::code(&instance.reading.instance_id);
+            FeedMarkdown::builder()
+                .text(label)
+                .lit(": ")
+                .text(&cores)
+                .text(&waiting)
+                .lit(" (OpenStack instance ")
+                .markdown(&code)
+                .lit(")")
+                .build()
+        })
+        .collect();
+    let args: Vec<MarkdownArg<'_>> = lines.iter().map(MarkdownArg::Markdown).collect();
+    sections.push(FeedMarkdown::bullet_list(&args, None));
+}
+
 /// `OpenStackAlertContext.toMarkdown`: safe Markdown lines for an alert/incident description or a
 /// scheduled maintenance feed item. Returns `""` when there is nothing to say.
 pub fn alert_context_to_markdown(context: &AlertContextMarkdown<'_>) -> String {
@@ -360,293 +665,15 @@ pub fn alert_context_to_markdown(context: &AlertContextMarkdown<'_>) -> String {
     }
 
     if let Some(radius) = context.radius {
-        if radius.is_known && !is_blast_radius_empty(radius) {
-            let mut project_lines: Vec<MarkdownText> = radius
-                .projects
-                .iter()
-                .map(|project| {
-                    let label = project
-                        .name
-                        .as_deref()
-                        .filter(|name| !name.is_empty())
-                        .unwrap_or(&project.project_id);
-                    let counts = describe_holdings(&project.holdings);
-                    let project_code = FeedMarkdown::code(&project.project_id);
-                    if let Some(domain_id) = project.domain_id.as_deref().filter(|d| !d.is_empty())
-                    {
-                        let domain_code = FeedMarkdown::code(domain_id);
-                        FeedMarkdown::builder()
-                            .text(label)
-                            .lit(": ")
-                            .text(&counts)
-                            .lit(" (OpenStack project ")
-                            .markdown(&project_code)
-                            .lit(", OpenStack domain ")
-                            .markdown(&domain_code)
-                            .lit(")")
-                            .build()
-                    } else {
-                        FeedMarkdown::builder()
-                            .text(label)
-                            .lit(": ")
-                            .text(&counts)
-                            .lit(" (OpenStack project ")
-                            .markdown(&project_code)
-                            .lit(")")
-                            .build()
-                    }
-                })
-                .collect();
-
-            if radius.project_count > radius.projects.len() as f64 {
-                let remaining =
-                    number_to_string(radius.project_count - radius.projects.len() as f64);
-                let cap = number_to_string(BLAST_RADIUS_PROJECT_LIMIT as f64);
-                project_lines.push(
-                    FeedMarkdown::builder()
-                        .lit("and ")
-                        .text(&remaining)
-                        .lit(" more, past the ")
-                        .text(&cap)
-                        .lit(" named here")
-                        .build(),
-                );
-            }
-
-            let summary = describe_blast_radius(radius);
-            let heading = match context.region_wide {
-                Some(rw) if rw.is_whole_cloud => FeedMarkdown::builder()
-                    .lit("**What this affects across the whole cloud:** ")
-                    .text(&summary)
-                    .lit(".")
-                    .build(),
-                Some(rw) if rw.region_name.as_deref().is_some_and(|r| !r.is_empty()) => {
-                    let region = rw.region_name.as_deref().unwrap_or("");
-                    FeedMarkdown::builder()
-                        .lit("**What this affects across region ")
-                        .text(region)
-                        .lit(":** ")
-                        .text(&summary)
-                        .lit(".")
-                        .build()
-                }
-                _ => FeedMarkdown::builder()
-                    .lit("**What this affects:** ")
-                    .text(&summary)
-                    .lit(".")
-                    .build(),
-            };
-            sections.push(heading);
-
-            if !project_lines.is_empty() {
-                let args: Vec<MarkdownArg<'_>> =
-                    project_lines.iter().map(MarkdownArg::Markdown).collect();
-                sections.push(FeedMarkdown::bullet_list(&args, None));
-            }
-        }
-
-        for owner in radius.belongs_to.as_deref().unwrap_or(&[]) {
-            let name = owner
-                .name
-                .as_deref()
-                .filter(|n| !n.is_empty())
-                .unwrap_or(&owner.external_id);
-            let line = if owner.kind == "ContainerCluster" {
-                FeedMarkdown::builder()
-                    .lit("**Part of Kubernetes cluster:** ")
-                    .text(name)
-                    .lit(". A failure here is a failure of that cluster, and openstack coe cluster show says which node group failed.")
-                    .build()
-            } else if context.part_kind == Some("ContainerCluster") {
-                FeedMarkdown::builder()
-                    .lit("**Built with Heat stack:** ")
-                    .text(name)
-                    .lit(". openstack stack failures list on it says what failed.")
-                    .build()
-            } else {
-                FeedMarkdown::builder()
-                    .lit("**Part of Heat stack:** ")
-                    .text(name)
-                    .lit(". What happens to this happens to that stack.")
-                    .build()
-            };
-            sections.push(line);
-        }
-
-        if let Some(clusters) = radius.magnum_clusters.as_deref().filter(|c| !c.is_empty()) {
-            let names: String = clusters
-                .iter()
-                .map(|owner| {
-                    owner
-                        .name
-                        .as_deref()
-                        .filter(|n| !n.is_empty())
-                        .unwrap_or(&owner.external_id)
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
-            sections.push(
-                FeedMarkdown::builder()
-                    .lit("**Kubernetes clusters with a server on it:** ")
-                    .text(&names)
-                    .lit(".")
-                    .build(),
-            );
-        }
-
-        if let Some(reach) = radius.across_products.as_ref() {
-            if let Some(instances) = reach.instances.as_deref().filter(|list| !list.is_empty()) {
-                let shown = &instances[..instances.len().min(INSTANCES_NAMED_IN_AN_ALERT)];
-                let more = reach
-                    .instance_count
-                    .unwrap_or(0)
-                    .saturating_sub(shown.len());
-                let name_args: Vec<MarkdownArg<'_>> = shown
-                    .iter()
-                    .map(|instance| {
-                        let label = instance
-                            .name
-                            .as_deref()
-                            .filter(|n| !n.is_empty())
-                            .unwrap_or(&instance.id);
-                        MarkdownArg::Text(label)
-                    })
-                    .collect();
-                let joined = FeedMarkdown::join(&name_args, ", ");
-                let line = if more > 0 {
-                    let more_text = number_to_string(more as f64);
-                    FeedMarkdown::builder()
-                        .lit("**Instances:** ")
-                        .markdown(&joined)
-                        .lit(", and ")
-                        .text(&more_text)
-                        .lit(" more.")
-                        .build()
-                } else {
-                    FeedMarkdown::builder()
-                        .lit("**Instances:** ")
-                        .markdown(&joined)
-                        .lit(".")
-                        .build()
-                };
-                sections.push(line);
-            }
-
-            if !is_reach_across_products_empty(reach) {
-                let mut lines: Vec<MarkdownText> = Vec::new();
-                for host in &reach.hosts {
-                    if host.is_hypervisor {
-                        lines.push(
-                            FeedMarkdown::builder()
-                                .lit("Host ")
-                                .text(&host.name)
-                                .lit(": this machine")
-                                .build(),
-                        );
-                    } else {
-                        lines.push(
-                            FeedMarkdown::builder()
-                                .lit("Host ")
-                                .text(&host.name)
-                                .build(),
-                        );
-                    }
-                }
-                for cluster in &reach.kubernetes_clusters {
-                    let count_str = number_to_string(cluster.node_count as f64);
-                    let noun = if cluster.node_count == 1 {
-                        "node"
-                    } else {
-                        "nodes"
-                    };
-                    lines.push(
-                        FeedMarkdown::builder()
-                            .lit("Kubernetes cluster ")
-                            .text(&cluster.name)
-                            .lit(": ")
-                            .text(&count_str)
-                            .lit(" ")
-                            .lit(noun)
-                            .build(),
-                    );
-                }
-                for node in reach
-                    .kubernetes_nodes
-                    .iter()
-                    .take(KUBERNETES_NODES_NAMED_IN_AN_ALERT)
-                {
-                    lines.push(
-                        FeedMarkdown::builder()
-                            .lit("Kubernetes node ")
-                            .text(&node.node_name)
-                            .lit(" in ")
-                            .text(&node.cluster_name)
-                            .build(),
-                    );
-                }
-                for service in &reach.services {
-                    lines.push(
-                        FeedMarkdown::builder()
-                            .lit("Service ")
-                            .text(&service.name)
-                            .build(),
-                    );
-                }
-                let beyond = describe_reach_across_products(reach);
-                sections.push(
-                    FeedMarkdown::builder()
-                        .lit("**Beyond the cloud:** ")
-                        .text(&beyond)
-                        .lit(".")
-                        .build(),
-                );
-                if !lines.is_empty() {
-                    let args: Vec<MarkdownArg<'_>> =
-                        lines.iter().map(MarkdownArg::Markdown).collect();
-                    sections.push(FeedMarkdown::bullet_list(&args, None));
-                }
-            }
-        }
-    }
-
-    if !context.busiest_instances.is_empty() {
-        sections.push(
-            FeedMarkdown::builder()
-                .lit("**Using the most of it:**")
-                .build(),
+        push_blast_radius_sections(
+            &mut sections,
+            radius,
+            context.region_wide,
+            context.part_kind,
         );
-        let lines: Vec<MarkdownText> = context
-            .busiest_instances
-            .iter()
-            .map(|instance| {
-                let label = instance
-                    .name
-                    .as_deref()
-                    .filter(|n| !n.is_empty())
-                    .unwrap_or(&instance.reading.instance_id);
-                let cores = match instance.reading.cpu_cores {
-                    None => "no CPU reading".to_string(),
-                    Some(v) => format!("{v:.1} CPU threads"),
-                };
-                let waiting = match instance.reading.contention_percent {
-                    None => String::new(),
-                    Some(v) => format!(", waiting {}% of its time", number_to_string(v.round())),
-                };
-                let code = FeedMarkdown::code(&instance.reading.instance_id);
-                FeedMarkdown::builder()
-                    .text(label)
-                    .lit(": ")
-                    .text(&cores)
-                    .text(&waiting)
-                    .lit(" (OpenStack instance ")
-                    .markdown(&code)
-                    .lit(")")
-                    .build()
-            })
-            .collect();
-        let args: Vec<MarkdownArg<'_>> = lines.iter().map(MarkdownArg::Markdown).collect();
-        sections.push(FeedMarkdown::bullet_list(&args, None));
     }
+
+    push_busiest_instances_section(&mut sections, context.busiest_instances);
 
     if sections.is_empty() {
         String::new()

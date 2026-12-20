@@ -532,6 +532,306 @@ fn records_of(value: &[u8]) -> Option<Vec<(String, Value)>> {
     )
 }
 
+struct DiagnosticAccumulator<'a> {
+    context: &'a AzureStreamContext,
+    namespace_region: &'a str,
+    observed: String,
+    decoded: AzureDiagnosticDecoded,
+    // Subscription -> metric name -> its datapoints, as the read groups them.
+    metric_groups: Ordered<Ordered<MetricSeries>>,
+    // Resource id -> its log resource.
+    log_groups: Ordered<LogGroup>,
+    metric_places: Ordered<Place>,
+    log_places: Ordered<Place>,
+}
+
+impl DiagnosticAccumulator<'_> {
+    fn decode_metric_record(
+        &mut self,
+        record: &Map<String, Value>,
+        parsed: Option<&AzureResourceId>,
+        known: Option<&AzureStreamResource>,
+        resource_type: &str,
+        subscription_id: &str,
+        metric_name: &str,
+    ) {
+        // A metric is always a resource's: a security record is a log.
+        let Some(parsed) = parsed else {
+            self.decoded.unrecognized += 1;
+            return;
+        };
+        let definition = self
+            .context
+            .definitions
+            .get(&resource_type.to_lowercase())
+            .and_then(|metrics| metrics.get(&metric_name.to_lowercase()));
+        let time_ms = read_time_ms(field(record, "time"));
+        let grain = read_text(field(record, "timeGrain"), MAX_VALUE_LENGTH).to_uppercase();
+        // Not a key metric, not read a minute at a time, one the read keeps writing
+        // while it streams, or a resource the reads do not hold yet.
+        let (Some(definition), Some(known), Some(time_ms)) = (definition, known, time_ms) else {
+            self.decoded.left_to_read += 1;
+            return;
+        };
+        if definition.grain != STREAMED_TIME_GRAIN
+            || (!grain.is_empty() && grain != STREAMED_TIME_GRAIN)
+            || !is_azure_streamed_key_metric(resource_type, &definition.name)
+        {
+            self.decoded.left_to_read += 1;
+            return;
+        }
+        let Some(value) = read_aggregation_value(record, &definition.aggregation) else {
+            return;
+        };
+        let name = azure_stored_metric_name(&definition.name, &definition.aggregation);
+        let shown_type = if known.resource_type.is_empty() {
+            resource_type.to_string()
+        } else {
+            known.resource_type.clone()
+        };
+        let mut attributes = vec![
+            string_attribute("azuremonitor.resource_id", &known.resource_id),
+            string_attribute("name", &known.name),
+            string_attribute("type", &shown_type),
+            string_attribute(
+                "resource_group",
+                if known.resource_group.is_empty() {
+                    &parsed.resource_group
+                } else {
+                    &known.resource_group
+                },
+            ),
+        ];
+        if !known.region.is_empty() {
+            attributes.push(string_attribute("location", &known.region));
+        }
+        attributes.push(string_attribute("timegrain", STREAMED_TIME_GRAIN));
+        self.metric_groups
+            .get_or_insert_with(subscription_id, Ordered::new)
+            .get_or_insert_with(&name, || MetricSeries {
+                unit: definition.unit.clone(),
+                data_points: Vec::new(),
+            })
+            .data_points
+            .push(json!({
+                "startTimeUnixNano": to_unix_nano(time_ms),
+                "timeUnixNano": to_unix_nano(time_ms),
+                "asDouble": value,
+                "attributes": attributes_json(&attributes),
+            }));
+        self.decoded.datapoints += 1;
+        // The resource's own region, as the read writes it on each datapoint.
+        let place = self.metric_places.get_or_insert_with(
+            &format!("{subscription_id}|{}", known.region),
+            || Place {
+                subscription_id: subscription_id.to_string(),
+                region: known.region.clone(),
+                seen: Vec::new(),
+            },
+        );
+        if !place.seen.contains(&shown_type) {
+            place.seen.push(shown_type);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn decode_log_record(
+        &mut self,
+        raw: &str,
+        record: &Map<String, Value>,
+        resource_id: &str,
+        exact: Option<&AzureStreamResource>,
+        known: Option<&AzureStreamResource>,
+        subscription_id: &str,
+        keeps_record_whole: bool,
+    ) {
+        let category = read_text(field(record, "category"), 256);
+        let time_ms = read_time_ms(field(record, "time"))
+            .or_else(|| read_time_ms(field(record, "timeStamp")))
+            .or_else(|| read_time_ms(field(record, "TimeGenerated")));
+        let region = known
+            .map(|known| known.region.clone())
+            .filter(|region| !region.is_empty())
+            .or_else(|| Some(read_region(field(record, "location"))).filter(|r| !r.is_empty()))
+            .unwrap_or_else(|| self.namespace_region.to_string());
+        let group = self
+            .log_groups
+            .get_or_insert_with(&resource_id.to_lowercase(), || {
+                let mut attributes = connection_resource_attributes(
+                    &self.context.service_name,
+                    &self.context.connection_id,
+                    "azure",
+                );
+                // The tenant's own records (Entra ID's) are in no subscription.
+                if !subscription_id.is_empty() {
+                    attributes.push(string_attribute("cloud.account.id", subscription_id));
+                }
+                if !region.is_empty() {
+                    attributes.push(string_attribute("cloud.region", &region));
+                }
+                // The resource the log is of: a storage service's own, not its account's.
+                let own = exact
+                    .map(|exact| exact.resource_id.as_str())
+                    .filter(|id| !id.is_empty())
+                    .unwrap_or(resource_id);
+                if !own.is_empty() {
+                    attributes.push(string_attribute(AZURE_RESOURCE_ID_ATTRIBUTE, own));
+                }
+                if let Some(known) = known {
+                    attributes.push(string_attribute(
+                        CLOUD_RESOURCE_ID_ATTRIBUTE,
+                        &known.provider_resource_id,
+                    ));
+                }
+                LogGroup {
+                    attributes,
+                    records: Vec::new(),
+                }
+            });
+        let level = read_text(field(record, "level"), 32).to_lowercase();
+        let properties = field(record, "properties").and_then(Value::as_object);
+        let property_level = properties
+            .map(|properties| read_text(field(properties, "level"), 32).to_lowercase())
+            .unwrap_or_default();
+        // The log's own level, where its properties say it (a function's), else the
+        // record's.
+        let severity = azure_log_level(&property_level).or_else(|| azure_log_level(&level));
+        let mut attributes: Vec<OtlpAttribute> = Vec::new();
+        let mut add = |key: &str, value: Option<&Value>| {
+            if let Some(attribute) = value.and_then(|value| scalar_attribute(key, value)) {
+                attributes.push(attribute);
+            }
+        };
+        add(
+            AZURE_CATEGORY_ATTRIBUTE,
+            Some(&Value::String(category.clone())),
+        );
+        add(AZURE_OPERATION_ATTRIBUTE, field(record, "operationName"));
+        add(AZURE_RESULT_TYPE_ATTRIBUTE, field(record, "resultType"));
+        add(
+            AZURE_RESULT_SIGNATURE_ATTRIBUTE,
+            field(record, "resultSignature"),
+        );
+        add(AZURE_CORRELATION_ATTRIBUTE, field(record, "correlationId"));
+        add("client.address", field(record, "callerIpAddress"));
+        let duration = read_number(field(record, "durationMs")).map(Value::from);
+        add(AZURE_DURATION_ATTRIBUTE, duration.as_ref());
+        if let Some(properties) = properties {
+            for (key, value) in properties.iter().take(MAX_PROPERTIES) {
+                if key != "__proto__" {
+                    add(&format!("{AZURE_PROPERTIES_PREFIX}{key}"), Some(value));
+                }
+            }
+        }
+        let body = if keeps_record_whole {
+            read_azure_security_record_body(raw, record)
+        } else {
+            read_azure_log_body(record)
+        };
+        group.records.push(json!({
+            "timeUnixNano": time_ms.map_or_else(|| self.observed.clone(), to_unix_nano),
+            "observedTimeUnixNano": self.observed,
+            "severityNumber": severity.map_or(0, |(number, _)| number),
+            "severityText": severity.map_or("", |(_, text)| text),
+            "body": { "stringValue": body },
+            "attributes": attributes_json(&attributes),
+        }));
+        self.decoded.log_records += 1;
+        // A sighting is a subscription's: the tenant's own records are seen in none.
+        if subscription_id.is_empty() {
+            return;
+        }
+        let place =
+            self.log_places
+                .get_or_insert_with(&format!("{subscription_id}|{region}"), || Place {
+                    subscription_id: subscription_id.to_string(),
+                    region: region.clone(),
+                    seen: Vec::new(),
+                });
+        if !category.is_empty() && !place.seen.contains(&category) {
+            place.seen.push(category);
+        }
+    }
+
+    fn finish(mut self) -> AzureDiagnosticDecoded {
+        for (subscription_id, by_name) in &self.metric_groups.items {
+            let mut count = 0;
+            let metrics: Vec<Value> = by_name
+                .items
+                .iter()
+                .map(|(name, series)| {
+                    count += series.data_points.len();
+                    json!({
+                        "name": name,
+                        "unit": series.unit,
+                        "gauge": { "dataPoints": series.data_points },
+                    })
+                })
+                .collect();
+            let mut attributes = connection_resource_attributes(
+                &self.context.service_name,
+                &self.context.connection_id,
+                "azure",
+            );
+            attributes.push(string_attribute(
+                "azuremonitor.subscription_id",
+                subscription_id,
+            ));
+            self.decoded.resource_metrics.push(DeliveredResource {
+                resource: json!({
+                    "resource": { "attributes": attributes_json(&attributes) },
+                    "scopeMetrics": [{
+                        "scope": { "name": AZURE_STREAM_SCOPE_NAME },
+                        "metrics": metrics,
+                    }],
+                }),
+                count,
+            });
+        }
+        for (_, group) in self.log_groups.items {
+            self.decoded.resource_logs.push(DeliveredResource {
+                count: group.records.len(),
+                resource: json!({
+                    "resource": { "attributes": attributes_json(&group.attributes) },
+                    "scopeLogs": [{
+                        "scope": { "name": AZURE_STREAM_SCOPE_NAME },
+                        "logRecords": group.records,
+                    }],
+                }),
+            });
+        }
+
+        let mut sightings: Ordered<StreamSighting> = Ordered::new();
+        for (key, place) in &self.metric_places.items {
+            let sighting = sightings.get_or_insert_with(key, StreamSighting::default);
+            *sighting = StreamSighting {
+                account_id: place.subscription_id.clone(),
+                region: place.region.clone(),
+                namespaces: Some(place.seen.clone()),
+                log_groups: None,
+            };
+        }
+        for (key, place) in &self.log_places.items {
+            let namespaces = sightings
+                .get(key)
+                .and_then(|existing| existing.namespaces.clone());
+            let sighting = sightings.get_or_insert_with(key, StreamSighting::default);
+            *sighting = StreamSighting {
+                account_id: place.subscription_id.clone(),
+                region: place.region.clone(),
+                namespaces,
+                log_groups: Some(place.seen.clone()),
+            };
+        }
+        self.decoded.sightings = sightings
+            .items
+            .into_iter()
+            .map(|(_, sighting)| sighting)
+            .collect();
+        self.decoded
+    }
+}
+
 /// One fetch's events as OTLP, and where they came from (`decodeAzureDiagnosticEvents`). A
 /// record that is neither kind, or names no resource, is counted and left out.
 pub fn decode_azure_diagnostic_events(
@@ -540,23 +840,25 @@ pub fn decode_azure_diagnostic_events(
     namespace_region: &str,
     observed_at_ms: i64,
 ) -> AzureDiagnosticDecoded {
-    let mut decoded = AzureDiagnosticDecoded::default();
-    // Subscription -> metric name -> its datapoints, as the read groups them.
-    let mut metric_groups: Ordered<Ordered<MetricSeries>> = Ordered::new();
-    // Resource id -> its log resource.
-    let mut log_groups: Ordered<LogGroup> = Ordered::new();
-    let mut metric_places: Ordered<Place> = Ordered::new();
-    let mut log_places: Ordered<Place> = Ordered::new();
-    let observed = to_unix_nano(observed_at_ms);
+    let mut acc = DiagnosticAccumulator {
+        context,
+        namespace_region,
+        observed: to_unix_nano(observed_at_ms),
+        decoded: AzureDiagnosticDecoded::default(),
+        metric_groups: Ordered::new(),
+        log_groups: Ordered::new(),
+        metric_places: Ordered::new(),
+        log_places: Ordered::new(),
+    };
 
     for kafka_record in records {
         let Some(document) = kafka_record.value.as_deref().and_then(records_of) else {
-            decoded.unrecognized += 1;
+            acc.decoded.unrecognized += 1;
             continue;
         };
         for (raw, value) in document {
             let Some(record) = value.as_object() else {
-                decoded.unrecognized += 1;
+                acc.decoded.unrecognized += 1;
                 continue;
             };
             let resource_id = read_text(field(record, "resourceId"), MAX_VALUE_LENGTH);
@@ -574,7 +876,7 @@ pub fn decode_azure_diagnostic_events(
             let keeps_record_whole = is_security_record
                 || (metric_name.is_empty() && is_azure_resource_log_record(record));
             if parsed.is_none() && !is_security_record {
-                decoded.unrecognized += 1;
+                acc.decoded.unrecognized += 1;
                 continue;
             }
             let exact = context.resources.get(&resource_id.to_lowercase());
@@ -610,265 +912,29 @@ pub fn decode_azure_diagnostic_events(
                 .to_lowercase();
 
             if !metric_name.is_empty() {
-                // A metric is always a resource's: a security record is a log.
-                let Some(parsed) = parsed.as_ref() else {
-                    decoded.unrecognized += 1;
-                    continue;
-                };
-                let definition = context
-                    .definitions
-                    .get(&resource_type.to_lowercase())
-                    .and_then(|metrics| metrics.get(&metric_name.to_lowercase()));
-                let time_ms = read_time_ms(field(record, "time"));
-                let grain = read_text(field(record, "timeGrain"), MAX_VALUE_LENGTH).to_uppercase();
-                // Not a key metric, not read a minute at a time, one the read keeps writing
-                // while it streams, or a resource the reads do not hold yet.
-                let (Some(definition), Some(known), Some(time_ms)) = (definition, known, time_ms)
-                else {
-                    decoded.left_to_read += 1;
-                    continue;
-                };
-                if definition.grain != STREAMED_TIME_GRAIN
-                    || (!grain.is_empty() && grain != STREAMED_TIME_GRAIN)
-                    || !is_azure_streamed_key_metric(&resource_type, &definition.name)
-                {
-                    decoded.left_to_read += 1;
-                    continue;
-                }
-                let Some(value) = read_aggregation_value(record, &definition.aggregation) else {
-                    continue;
-                };
-                let name = azure_stored_metric_name(&definition.name, &definition.aggregation);
-                let shown_type = if known.resource_type.is_empty() {
-                    resource_type.clone()
-                } else {
-                    known.resource_type.clone()
-                };
-                let mut attributes = vec![
-                    string_attribute("azuremonitor.resource_id", &known.resource_id),
-                    string_attribute("name", &known.name),
-                    string_attribute("type", &shown_type),
-                    string_attribute(
-                        "resource_group",
-                        if known.resource_group.is_empty() {
-                            &parsed.resource_group
-                        } else {
-                            &known.resource_group
-                        },
-                    ),
-                ];
-                if !known.region.is_empty() {
-                    attributes.push(string_attribute("location", &known.region));
-                }
-                attributes.push(string_attribute("timegrain", STREAMED_TIME_GRAIN));
-                metric_groups
-                    .get_or_insert_with(&subscription_id, Ordered::new)
-                    .get_or_insert_with(&name, || MetricSeries {
-                        unit: definition.unit.clone(),
-                        data_points: Vec::new(),
-                    })
-                    .data_points
-                    .push(json!({
-                        "startTimeUnixNano": to_unix_nano(time_ms),
-                        "timeUnixNano": to_unix_nano(time_ms),
-                        "asDouble": value,
-                        "attributes": attributes_json(&attributes),
-                    }));
-                decoded.datapoints += 1;
-                // The resource's own region, as the read writes it on each datapoint.
-                let place = metric_places.get_or_insert_with(
-                    &format!("{subscription_id}|{}", known.region),
-                    || Place {
-                        subscription_id: subscription_id.clone(),
-                        region: known.region.clone(),
-                        seen: Vec::new(),
-                    },
+                acc.decode_metric_record(
+                    record,
+                    parsed.as_ref(),
+                    known,
+                    &resource_type,
+                    &subscription_id,
+                    &metric_name,
                 );
-                if !place.seen.contains(&shown_type) {
-                    place.seen.push(shown_type);
-                }
-                continue;
-            }
-
-            // A resource log.
-            let category = read_text(field(record, "category"), 256);
-            let time_ms = read_time_ms(field(record, "time"))
-                .or_else(|| read_time_ms(field(record, "timeStamp")))
-                .or_else(|| read_time_ms(field(record, "TimeGenerated")));
-            let region = known
-                .map(|known| known.region.clone())
-                .filter(|region| !region.is_empty())
-                .or_else(|| Some(read_region(field(record, "location"))).filter(|r| !r.is_empty()))
-                .unwrap_or_else(|| namespace_region.to_string());
-            let group = log_groups.get_or_insert_with(&resource_id.to_lowercase(), || {
-                let mut attributes = connection_resource_attributes(
-                    &context.service_name,
-                    &context.connection_id,
-                    "azure",
-                );
-                // The tenant's own records (Entra ID's) are in no subscription.
-                if !subscription_id.is_empty() {
-                    attributes.push(string_attribute("cloud.account.id", &subscription_id));
-                }
-                if !region.is_empty() {
-                    attributes.push(string_attribute("cloud.region", &region));
-                }
-                // The resource the log is of: a storage service's own, not its account's.
-                let own = exact
-                    .map(|exact| exact.resource_id.as_str())
-                    .filter(|id| !id.is_empty())
-                    .unwrap_or(&resource_id);
-                if !own.is_empty() {
-                    attributes.push(string_attribute(AZURE_RESOURCE_ID_ATTRIBUTE, own));
-                }
-                if let Some(known) = known {
-                    attributes.push(string_attribute(
-                        CLOUD_RESOURCE_ID_ATTRIBUTE,
-                        &known.provider_resource_id,
-                    ));
-                }
-                LogGroup {
-                    attributes,
-                    records: Vec::new(),
-                }
-            });
-            let level = read_text(field(record, "level"), 32).to_lowercase();
-            let properties = field(record, "properties").and_then(Value::as_object);
-            let property_level = properties
-                .map(|properties| read_text(field(properties, "level"), 32).to_lowercase())
-                .unwrap_or_default();
-            // The log's own level, where its properties say it (a function's), else the
-            // record's.
-            let severity = azure_log_level(&property_level).or_else(|| azure_log_level(&level));
-            let mut attributes: Vec<OtlpAttribute> = Vec::new();
-            let mut add = |key: &str, value: Option<&Value>| {
-                if let Some(attribute) = value.and_then(|value| scalar_attribute(key, value)) {
-                    attributes.push(attribute);
-                }
-            };
-            add(
-                AZURE_CATEGORY_ATTRIBUTE,
-                Some(&Value::String(category.clone())),
-            );
-            add(AZURE_OPERATION_ATTRIBUTE, field(record, "operationName"));
-            add(AZURE_RESULT_TYPE_ATTRIBUTE, field(record, "resultType"));
-            add(
-                AZURE_RESULT_SIGNATURE_ATTRIBUTE,
-                field(record, "resultSignature"),
-            );
-            add(AZURE_CORRELATION_ATTRIBUTE, field(record, "correlationId"));
-            add("client.address", field(record, "callerIpAddress"));
-            let duration = read_number(field(record, "durationMs")).map(Value::from);
-            add(AZURE_DURATION_ATTRIBUTE, duration.as_ref());
-            if let Some(properties) = properties {
-                for (key, value) in properties.iter().take(MAX_PROPERTIES) {
-                    if key != "__proto__" {
-                        add(&format!("{AZURE_PROPERTIES_PREFIX}{key}"), Some(value));
-                    }
-                }
-            }
-            let body = if keeps_record_whole {
-                read_azure_security_record_body(&raw, record)
             } else {
-                read_azure_log_body(record)
-            };
-            group.records.push(json!({
-                "timeUnixNano": time_ms.map_or_else(|| observed.clone(), to_unix_nano),
-                "observedTimeUnixNano": observed,
-                "severityNumber": severity.map_or(0, |(number, _)| number),
-                "severityText": severity.map_or("", |(_, text)| text),
-                "body": { "stringValue": body },
-                "attributes": attributes_json(&attributes),
-            }));
-            decoded.log_records += 1;
-            // A sighting is a subscription's: the tenant's own records are seen in none.
-            if subscription_id.is_empty() {
-                continue;
-            }
-            let place =
-                log_places.get_or_insert_with(&format!("{subscription_id}|{region}"), || Place {
-                    subscription_id: subscription_id.clone(),
-                    region: region.clone(),
-                    seen: Vec::new(),
-                });
-            if !category.is_empty() && !place.seen.contains(&category) {
-                place.seen.push(category);
+                acc.decode_log_record(
+                    &raw,
+                    record,
+                    &resource_id,
+                    exact,
+                    known,
+                    &subscription_id,
+                    keeps_record_whole,
+                );
             }
         }
     }
 
-    for (subscription_id, by_name) in &metric_groups.items {
-        let mut count = 0;
-        let metrics: Vec<Value> = by_name
-            .items
-            .iter()
-            .map(|(name, series)| {
-                count += series.data_points.len();
-                json!({
-                    "name": name,
-                    "unit": series.unit,
-                    "gauge": { "dataPoints": series.data_points },
-                })
-            })
-            .collect();
-        let mut attributes =
-            connection_resource_attributes(&context.service_name, &context.connection_id, "azure");
-        attributes.push(string_attribute(
-            "azuremonitor.subscription_id",
-            subscription_id,
-        ));
-        decoded.resource_metrics.push(DeliveredResource {
-            resource: json!({
-                "resource": { "attributes": attributes_json(&attributes) },
-                "scopeMetrics": [{
-                    "scope": { "name": AZURE_STREAM_SCOPE_NAME },
-                    "metrics": metrics,
-                }],
-            }),
-            count,
-        });
-    }
-    for (_, group) in log_groups.items {
-        decoded.resource_logs.push(DeliveredResource {
-            count: group.records.len(),
-            resource: json!({
-                "resource": { "attributes": attributes_json(&group.attributes) },
-                "scopeLogs": [{
-                    "scope": { "name": AZURE_STREAM_SCOPE_NAME },
-                    "logRecords": group.records,
-                }],
-            }),
-        });
-    }
-
-    let mut sightings: Ordered<StreamSighting> = Ordered::new();
-    for (key, place) in &metric_places.items {
-        let sighting = sightings.get_or_insert_with(key, StreamSighting::default);
-        *sighting = StreamSighting {
-            account_id: place.subscription_id.clone(),
-            region: place.region.clone(),
-            namespaces: Some(place.seen.clone()),
-            log_groups: None,
-        };
-    }
-    for (key, place) in &log_places.items {
-        let namespaces = sightings
-            .get(key)
-            .and_then(|existing| existing.namespaces.clone());
-        let sighting = sightings.get_or_insert_with(key, StreamSighting::default);
-        *sighting = StreamSighting {
-            account_id: place.subscription_id.clone(),
-            region: place.region.clone(),
-            namespaces,
-            log_groups: Some(place.seen.clone()),
-        };
-    }
-    decoded.sightings = sightings
-        .items
-        .into_iter()
-        .map(|(_, sighting)| sighting)
-        .collect();
-    decoded
+    acc.finish()
 }
 
 #[cfg(test)]

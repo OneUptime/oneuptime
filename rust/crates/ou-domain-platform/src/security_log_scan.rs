@@ -594,6 +594,98 @@ pub struct SourceScanCounts {
     pub cases_opened: u64,
 }
 
+/// Enriches parsed security log events, stores both direct and shared-product records in
+/// ClickHouse, and screens them against real-time rules.
+async fn enrich_and_store_log_events(
+    deps: &ExecutorDeps,
+    clickhouse: &ClickHouseClient,
+    cluster: &str,
+    project_id: Uuid,
+    service: &TelemetryServiceMetadata,
+    mut events: Vec<NormalizedEvent>,
+    now: DateTime<Utc>,
+) -> Result<(Vec<NormalizedEvent>, Vec<Value>), String> {
+    // 1. Mark OneUptime's own AWS CloudTrail sessions (#10427).
+    let _ = oneuptime_aws_sessions::mark_security_events(
+        Some(deps.cache.as_ref()),
+        &project_id.to_string(),
+        &mut events,
+    )
+    .await;
+
+    // 2. Enrich OpenStack audit events with same-request context, inventory names,
+    //    and cached user names (`OpenStackAuditJoin`).
+    openstack_audit_join::enrich_events(&deps.pool, deps.cache.as_ref(), project_id, &mut events)
+        .await;
+
+    // 3. Follow lines written inside a traced request into that trace (`SecurityRequestTrace`).
+    security_request_trace::follow_events(deps, clickhouse, project_id, &mut events).await;
+
+    // 4. Keep sensitive-file outcomes decided by the site's own page (#10912).
+    keep_sensitive_file_outcomes(&mut events);
+
+    // 5. Name Hash-rule addresses and users from the vaults (#10395, #10632, #10908),
+    //    then name the IP scrub rule behind any address that stays hidden (#10397).
+    let _ =
+        security_vault_lookups::name_hashed_addresses(deps, clickhouse, project_id, &mut events)
+            .await;
+    let _ =
+        security_vault_lookups::name_hashed_users(&deps.pool, clickhouse, project_id, &mut events)
+            .await;
+    security_vault_lookups::name_scrub_rules(&deps.pool, project_id, &mut events).await;
+
+    // 6. Stamp Threat Intel indicator matches before rows are built.
+    crate::threat_intel::enricher::enrich_normalized_events(clickhouse, project_id, &mut events)
+        .await;
+
+    // 7. Store shared-product records once under per-product locks (`SecurityEventStoreOnce`);
+    //    all other log events insert directly.
+    let SplitEvents { shared, rest } = split(events);
+    let mut stored_events: Vec<NormalizedEvent> = Vec::new();
+    let mut stored_rows: Vec<Value> = Vec::new();
+
+    if !rest.is_empty() {
+        let rest_rows: Vec<Value> = rest
+            .iter()
+            .map(|event| build_security_event_row(event, project_id, service, now))
+            .collect();
+        insert_security_event_rows(clickhouse, &rest_rows).await?;
+        stored_rows.extend(rest_rows);
+        stored_events.extend(rest);
+    }
+
+    for group in shared {
+        let mut group_rows_out: Vec<Value> = Vec::new();
+        let kept = store_new(
+            clickhouse,
+            cluster,
+            deps.valkey.as_deref(),
+            project_id,
+            group,
+            |fresh| {
+                let service = service.clone();
+                let group_rows: Vec<Value> = fresh
+                    .iter()
+                    .map(|event| build_security_event_row(event, project_id, &service, now))
+                    .collect();
+                group_rows_out = group_rows.clone();
+                async move { insert_security_event_rows_sync(clickhouse, &group_rows).await }
+            },
+        )
+        .await?;
+        if !kept.is_empty() {
+            stored_rows.extend(group_rows_out);
+            stored_events.extend(kept);
+        }
+    }
+
+    if !stored_rows.is_empty() {
+        real_time::screen(&deps.pool, project_id, &stored_rows).await;
+    }
+
+    Ok((stored_events, stored_rows))
+}
+
 /// One source's scan: the windows since its cursor read, what they hold stored, its cursor and
 /// result written (`scanSource`).
 async fn scan_source(
@@ -689,10 +781,7 @@ async fn scan_source(
                 .iter()
                 .flat_map(|row| parse_security_log_line(&log_line_of(row, now, &proxies)))
                 .collect();
-            // A request for a file that holds secrets that the site answered with what no record
-            // says is decided by what the same site answered the scan's other requests, or is no
-            // event; one answered with the site's own page found nothing (#10912, #11036).
-            let mut events = sites.judge(parsed).await;
+            let events = sites.judge(parsed).await;
             if !events.is_empty() {
                 if service.is_none() {
                     service = Some(
@@ -707,125 +796,16 @@ async fn scan_source(
                 let Some(service) = service.as_ref() else {
                     break 'windows;
                 };
-
-                // 1. Mark OneUptime's own AWS CloudTrail sessions (#10427).
-                let _ = oneuptime_aws_sessions::mark_security_events(
-                    Some(deps.cache.as_ref()),
-                    &source.project_id.to_string(),
-                    &mut events,
-                )
-                .await;
-
-                // 2. Enrich OpenStack audit events with same-request context, inventory names,
-                //    and cached user names (`OpenStackAuditJoin`).
-                openstack_audit_join::enrich_events(
-                    &deps.pool,
-                    deps.cache.as_ref(),
-                    source.project_id,
-                    &mut events,
-                )
-                .await;
-
-                // 3. Follow lines written inside a traced request into that trace (`SecurityRequestTrace`).
-                security_request_trace::follow_events(
+                let (stored_events, stored_rows) = enrich_and_store_log_events(
                     deps,
                     clickhouse,
+                    &cluster,
                     source.project_id,
-                    &mut events,
+                    service,
+                    events,
+                    now,
                 )
-                .await;
-
-                // 4. Keep sensitive-file outcomes decided by the site's own page (#10912).
-                keep_sensitive_file_outcomes(&mut events);
-
-                // 5. Name Hash-rule addresses and users from the vaults (#10395, #10632, #10908),
-                //    then name the IP scrub rule behind any address that stays hidden (#10397).
-                let _ = security_vault_lookups::name_hashed_addresses(
-                    deps,
-                    clickhouse,
-                    source.project_id,
-                    &mut events,
-                )
-                .await;
-                let _ = security_vault_lookups::name_hashed_users(
-                    &deps.pool,
-                    clickhouse,
-                    source.project_id,
-                    &mut events,
-                )
-                .await;
-                security_vault_lookups::name_scrub_rules(
-                    &deps.pool,
-                    source.project_id,
-                    &mut events,
-                )
-                .await;
-
-                // 6. Stamp Threat Intel indicator matches before rows are built.
-                crate::threat_intel::enricher::enrich_normalized_events(
-                    clickhouse,
-                    source.project_id,
-                    &mut events,
-                )
-                .await;
-
-                // 7. Store shared-product records (Entra ID, CloudTrail, GCP Audit, Azure Activity,
-                //    Azure Key Vault/Storage/SQL) once under per-product locks (`SecurityEventStoreOnce`);
-                //    all other log events insert directly.
-                let SplitEvents { shared, rest } = split(events);
-                let mut stored_events: Vec<NormalizedEvent> = Vec::new();
-                let mut stored_rows: Vec<Value> = Vec::new();
-
-                if !rest.is_empty() {
-                    let rest_rows: Vec<Value> = rest
-                        .iter()
-                        .map(|event| {
-                            build_security_event_row(event, source.project_id, service, now)
-                        })
-                        .collect();
-                    insert_security_event_rows(clickhouse, &rest_rows).await?;
-                    stored_rows.extend(rest_rows);
-                    stored_events.extend(rest);
-                }
-
-                for group in shared {
-                    let mut group_rows_out: Vec<Value> = Vec::new();
-                    let kept =
-                        store_new(
-                            clickhouse,
-                            &cluster,
-                            deps.valkey.as_deref(),
-                            source.project_id,
-                            group,
-                            |fresh| {
-                                let service = service.clone();
-                                let group_rows: Vec<Value> = fresh
-                                    .iter()
-                                    .map(|event| {
-                                        build_security_event_row(
-                                            event,
-                                            source.project_id,
-                                            &service,
-                                            now,
-                                        )
-                                    })
-                                    .collect();
-                                group_rows_out = group_rows.clone();
-                                async move {
-                                    insert_security_event_rows_sync(clickhouse, &group_rows).await
-                                }
-                            },
-                        )
-                        .await?;
-                    if !kept.is_empty() {
-                        stored_rows.extend(group_rows_out);
-                        stored_events.extend(kept);
-                    }
-                }
-
-                if !stored_rows.is_empty() {
-                    real_time::screen(&deps.pool, source.project_id, &stored_rows).await;
-                }
+                .await?;
                 for event in &stored_events {
                     let format = format_of(event);
                     *by_format.entry(format.clone()).or_insert(0) += 1;

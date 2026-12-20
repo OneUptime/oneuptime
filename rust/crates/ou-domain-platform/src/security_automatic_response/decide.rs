@@ -1183,6 +1183,207 @@ impl Deciding<'_> {
     }
 }
 
+enum GuardrailVerdict {
+    Proceed,
+    Skip,
+    Spared(Decision),
+}
+
+async fn check_automatic_response_guardrails(
+    deciding: &Deciding<'_>,
+    detection_matched: Option<&MatchedEvents>,
+    now: DateTime<Utc>,
+) -> Result<GuardrailVerdict, String> {
+    let with = deciding.with;
+    let deps = with.deps;
+    let job = deciding.job;
+    let address = &deciding.address;
+
+    // Never a protected or own address, nor one blocked already.
+    let check = check_block(deps, with.protected, job.project_id, address, now).await?;
+    let Some(value) = check.value.as_ref().filter(|_| check.problem.is_none()) else {
+        tracing::warn!(policy = %deciding.policy.id, %address, problem = ?check.problem, "SecurityAutomaticResponse: the policy found the address unblockable");
+        return Ok(GuardrailVerdict::Skip);
+    };
+    if check.is_covered {
+        return Ok(GuardrailVerdict::Skip);
+    }
+    // Nor one whose block is on its way on the case already.
+    if is_block_on_its_way(&deps.pool, job.project_id, deciding.case_id, &value.value).await? {
+        return Ok(GuardrailVerdict::Skip);
+    }
+    if let Some(protection) = check
+        .protection
+        .as_ref()
+        .and_then(|found| found.protection.as_ref())
+    {
+        let detail = describe_policy_protection(address, protection);
+        return Ok(GuardrailVerdict::Spared(
+            deciding.spare(Outcome::SparedProtected, detail).await?,
+        ));
+    }
+    if check
+        .protection
+        .as_ref()
+        .is_some_and(|found| !found.unread_sources.is_empty())
+    {
+        return Ok(GuardrailVerdict::Spared(
+            deciding
+                .spare(Outcome::SparedCannotTell, check_failed_message(address))
+                .await?,
+        ));
+    }
+
+    // Never an address a proxy nothing vouches for forwarded: left for a person.
+    if let Some(unvouched) =
+        find_unvouched_forwarding(deps, job.project_id, address, detection_matched).await
+    {
+        return Ok(GuardrailVerdict::Spared(
+            deciding
+                .spare(
+                    Outcome::SparedUnvouchedProxy,
+                    describe_unvouched(address, &unvouched),
+                )
+                .await?,
+        ));
+    }
+
+    // Never an address a signed-in user used in the last 30 days.
+    let signed_in = match deps.clickhouse.as_ref() {
+        Some(clickhouse) => {
+            SignedInReader {
+                pool: &deps.pool,
+                clickhouse,
+                encryption_secret: deps.service.encryption_secret(),
+            }
+            .check(
+                job.project_id,
+                address,
+                now,
+                now - Duration::milliseconds(SIGNED_IN_ADDRESS_LOOKBACK_IN_MS),
+            )
+            .await
+        }
+        None => SignedInCheck::CannotTell(super::signed_in::read_failed_message(address)),
+    };
+    match signed_in {
+        SignedInCheck::SignedIn(users) => Ok(GuardrailVerdict::Spared(
+            deciding
+                .spare(Outcome::SparedSignedIn, describe_signed_in(address, &users))
+                .await?,
+        )),
+        SignedInCheck::CannotTell(reason) => Ok(GuardrailVerdict::Spared(
+            deciding.spare(Outcome::SparedCannotTell, reason).await?,
+        )),
+        SignedInCheck::None => Ok(GuardrailVerdict::Proceed),
+    }
+}
+
+async fn execute_automatic_block(
+    deciding: &Deciding<'_>,
+    outcome: Outcome,
+    duration: BlockDuration,
+    prior: i64,
+    now: DateTime<Utc>,
+) -> Result<Decision, String> {
+    let with = deciding.with;
+    let deps = with.deps;
+    let job = deciding.job;
+    let policy = deciding.policy;
+    let definition = &policy.definition;
+
+    // A trial run records what it would have done, and does nothing else.
+    if deciding.is_trial_run {
+        let action_id = deciding
+            .record(ActionRecord {
+                outcome,
+                duration: Some(duration),
+                prior_block_count: Some(prior),
+                detail: None,
+                paged_at: None,
+            })
+            .await?;
+        let line = trial_markdown(
+            definition.block_action,
+            &deciding.address,
+            duration,
+            &deciding.policy_name,
+            prior,
+        );
+        write_timeline(deps, job.project_id, deciding.case_id, &line, INDIGO_500).await;
+        return Ok(Decision {
+            action_id: Some(action_id),
+            ..deciding.decision(outcome, Some(duration))
+        });
+    }
+
+    // On: the block, through the engine, as a person's block from a case is.
+    let action_id = deciding
+        .record(ActionRecord {
+            outcome,
+            duration: Some(duration),
+            prior_block_count: Some(prior),
+            detail: None,
+            paged_at: None,
+        })
+        .await?;
+    let started = with
+        .starter
+        .start(OneStepBlock {
+            project_id: job.project_id,
+            security_case_id: deciding.case_id,
+            policy_id: policy.id,
+            policy_name: deciding.policy_name.clone(),
+            step: automatic_response_step(
+                definition.block_action,
+                duration,
+                policy.turned_on_by_user_id,
+                policy.turned_on_at,
+                now,
+            ),
+            targets: vec![json!({
+                "type": "IP Address",
+                "value": deciding.address,
+                "reason": "Grouped On",
+                "state": "Proposed",
+            })],
+        })
+        .await;
+    match started {
+        Ok(run_id) => {
+            let mut data = PgRow::new();
+            data.insert(
+                "securityPlaybookRunId".to_string(),
+                json!(run_id.to_string()),
+            );
+            deciding.update_action(action_id, data).await?;
+            Ok(Decision {
+                action_id: Some(action_id),
+                run_id: Some(run_id),
+                ..deciding.decision(outcome, Some(duration))
+            })
+        }
+        Err(error) => {
+            let detail = if error.trim().is_empty() {
+                "The block could not be started.".to_string()
+            } else {
+                error
+            };
+            let mut data = PgRow::new();
+            data.insert("outcome".to_string(), json!(Outcome::Failed.as_str()));
+            data.insert("detail".to_string(), json!(detail));
+            deciding.update_action(action_id, data).await?;
+            let line = spared_markdown(&deciding.address, &deciding.policy_name, &detail, false);
+            write_timeline(deps, job.project_id, deciding.case_id, &line, RED_500).await;
+            Ok(Decision {
+                detail: Some(detail),
+                action_id: Some(action_id),
+                ..deciding.decision(Outcome::Failed, Some(duration))
+            })
+        }
+    }
+}
+
 async fn decide_locked(with: &DecideDeps<'_>, job: &DecideJob) -> Result<Option<Decision>, String> {
     let deps = with.deps;
     let now = Utc::now();
@@ -1256,89 +1457,10 @@ async fn decide_locked(with: &DecideDeps<'_>, job: &DecideJob) -> Result<Option<
         address: address.clone(),
     };
 
-    // Never a protected or own address, nor one blocked already.
-    let check = check_block(deps, with.protected, job.project_id, &address, now).await?;
-    let Some(value) = check.value.as_ref().filter(|_| check.problem.is_none()) else {
-        tracing::warn!(policy = %policy.id, %address, problem = ?check.problem, "SecurityAutomaticResponse: the policy found the address unblockable");
-        return Ok(None);
-    };
-    if check.is_covered {
-        return Ok(None);
-    }
-    // Nor one whose block is on its way on the case already.
-    if is_block_on_its_way(&deps.pool, job.project_id, case_id, &value.value).await? {
-        return Ok(None);
-    }
-    if let Some(protection) = check
-        .protection
-        .as_ref()
-        .and_then(|found| found.protection.as_ref())
-    {
-        let detail = describe_policy_protection(&address, protection);
-        return deciding
-            .spare(Outcome::SparedProtected, detail)
-            .await
-            .map(Some);
-    }
-    if check
-        .protection
-        .as_ref()
-        .is_some_and(|found| !found.unread_sources.is_empty())
-    {
-        return deciding
-            .spare(Outcome::SparedCannotTell, check_failed_message(&address))
-            .await
-            .map(Some);
-    }
-
-    // Never an address a proxy nothing vouches for forwarded: left for a person.
-    if let Some(unvouched) =
-        find_unvouched_forwarding(deps, job.project_id, &address, detection.matched.as_ref()).await
-    {
-        return deciding
-            .spare(
-                Outcome::SparedUnvouchedProxy,
-                describe_unvouched(&address, &unvouched),
-            )
-            .await
-            .map(Some);
-    }
-
-    // Never an address a signed-in user used in the last 30 days.
-    let signed_in = match deps.clickhouse.as_ref() {
-        Some(clickhouse) => {
-            SignedInReader {
-                pool: &deps.pool,
-                clickhouse,
-                encryption_secret: deps.service.encryption_secret(),
-            }
-            .check(
-                job.project_id,
-                &address,
-                now,
-                now - Duration::milliseconds(SIGNED_IN_ADDRESS_LOOKBACK_IN_MS),
-            )
-            .await
-        }
-        None => SignedInCheck::CannotTell(super::signed_in::read_failed_message(&address)),
-    };
-    match signed_in {
-        SignedInCheck::SignedIn(users) => {
-            return deciding
-                .spare(
-                    Outcome::SparedSignedIn,
-                    describe_signed_in(&address, &users),
-                )
-                .await
-                .map(Some)
-        }
-        SignedInCheck::CannotTell(reason) => {
-            return deciding
-                .spare(Outcome::SparedCannotTell, reason)
-                .await
-                .map(Some)
-        }
-        SignedInCheck::None => {}
+    match check_automatic_response_guardrails(&deciding, detection.matched.as_ref(), now).await? {
+        GuardrailVerdict::Proceed => {}
+        GuardrailVerdict::Skip => return Ok(None),
+        GuardrailVerdict::Spared(decision) => return Ok(Some(decision)),
     }
 
     // Repeat offenders get longer blocks; the shortest length is the safe one.
@@ -1400,96 +1522,9 @@ async fn decide_locked(with: &DecideDeps<'_>, job: &DecideJob) -> Result<Option<
         Outcome::Blocked
     };
 
-    // A trial run records what it would have done, and does nothing else.
-    if is_trial_run {
-        let action_id = deciding
-            .record(ActionRecord {
-                outcome,
-                duration: Some(duration),
-                prior_block_count: Some(prior),
-                detail: None,
-                paged_at: None,
-            })
-            .await?;
-        let line = trial_markdown(
-            definition.block_action,
-            &address,
-            duration,
-            &deciding.policy_name,
-            prior,
-        );
-        write_timeline(deps, job.project_id, case_id, &line, INDIGO_500).await;
-        return Ok(Some(Decision {
-            action_id: Some(action_id),
-            ..deciding.decision(outcome, Some(duration))
-        }));
-    }
-
-    // On: the block, through the engine, as a person's block from a case is.
-    let action_id = deciding
-        .record(ActionRecord {
-            outcome,
-            duration: Some(duration),
-            prior_block_count: Some(prior),
-            detail: None,
-            paged_at: None,
-        })
-        .await?;
-    let started = with
-        .starter
-        .start(OneStepBlock {
-            project_id: job.project_id,
-            security_case_id: case_id,
-            policy_id: policy.id,
-            policy_name: deciding.policy_name.clone(),
-            step: automatic_response_step(
-                definition.block_action,
-                duration,
-                policy.turned_on_by_user_id,
-                policy.turned_on_at,
-                now,
-            ),
-            targets: vec![json!({
-                "type": "IP Address",
-                "value": address,
-                "reason": "Grouped On",
-                "state": "Proposed",
-            })],
-        })
-        .await;
-    match started {
-        Ok(run_id) => {
-            let mut data = PgRow::new();
-            data.insert(
-                "securityPlaybookRunId".to_string(),
-                json!(run_id.to_string()),
-            );
-            deciding.update_action(action_id, data).await?;
-            Ok(Some(Decision {
-                action_id: Some(action_id),
-                run_id: Some(run_id),
-                ..deciding.decision(outcome, Some(duration))
-            }))
-        }
-        Err(error) => {
-            let detail = if error.trim().is_empty() {
-                "The block could not be started.".to_string()
-            } else {
-                error
-            };
-            let mut data = PgRow::new();
-            data.insert("outcome".to_string(), json!(Outcome::Failed.as_str()));
-            data.insert("detail".to_string(), json!(detail));
-            deciding.update_action(action_id, data).await?;
-            let line = spared_markdown(&address, &deciding.policy_name, &detail, false);
-            write_timeline(deps, job.project_id, case_id, &line, RED_500).await;
-            Ok(Some(Decision {
-                detail: Some(detail),
-                action_id: Some(action_id),
-                ..deciding.decision(Outcome::Failed, Some(duration))
-            }))
-        }
-    }
+    execute_automatic_block(&deciding, outcome, duration, prior, now)
+        .await
+        .map(Some)
 }
 
 #[cfg(test)]

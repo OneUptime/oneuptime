@@ -130,9 +130,9 @@ pub use private_user_invitations::{
 use std::sync::Arc;
 pub use subscriber_messages::{StatusPageSubscriberMessages, StatusPageSubscriberMessagesRelay};
 
-/// The tables whose own hooks this crate registers directly (beside state lists, notification logs,
-/// and base-class hooks).
-fn model_hooks(deps: &ModelHookDeps) -> Vec<(&'static str, Arc<dyn ModelHooks>)> {
+fn cloud_account_and_platform_hooks(
+    deps: &ModelHookDeps,
+) -> Vec<(&'static str, Arc<dyn ModelHooks>)> {
     vec![
         (
             "CloudAccount",
@@ -309,6 +309,13 @@ fn model_hooks(deps: &ModelHookDeps) -> Vec<(&'static str, Arc<dyn ModelHooks>)>
             "Runbook",
             Arc::new(runbook::RunbookHooks::new(deps.postgres.clone())),
         ),
+    ]
+}
+
+fn telemetry_and_resource_default_hooks(
+    deps: &ModelHookDeps,
+) -> Vec<(&'static str, Arc<dyn ModelHooks>)> {
+    vec![
         (
             "CodeRepository",
             Arc::new(code_repository::CodeRepositoryHooks),
@@ -475,6 +482,14 @@ fn model_hooks(deps: &ModelHookDeps) -> Vec<(&'static str, Arc<dyn ModelHooks>)>
             )),
         ),
     ]
+}
+
+/// The tables whose own hooks this crate registers directly (beside state lists, notification logs,
+/// and base-class hooks).
+fn model_hooks(deps: &ModelHookDeps) -> Vec<(&'static str, Arc<dyn ModelHooks>)> {
+    let mut hooks = cloud_account_and_platform_hooks(deps);
+    hooks.extend(telemetry_and_resource_default_hooks(deps));
+    hooks
 }
 
 /// Registers the hooks of every model this crate owns into `registry`, and those of Node's

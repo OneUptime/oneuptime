@@ -658,14 +658,21 @@ impl ProjectTable {
     }
 }
 
-#[async_trait]
-impl OnCallPageBackend for PgWorkflowOnCallPageBackend {
-    async fn page(&self, request: OnCallPageRequest) -> Result<OnCallPageResult, WorkflowError> {
-        let project_uuid = Uuid::parse_str(request.project_id.trim()).map_err(|_| {
-            WorkflowError::BadData(format!("Invalid projectId: {}", request.project_id))
-        })?;
+struct PageSubject {
+    alert_uuid: Option<Uuid>,
+    incident_uuid: Option<Uuid>,
+    event_type: &'static str,
+    record_title: String,
+    record_label: String,
+}
 
-        let (alert_uuid, incident_uuid, event_type, record_title) = match &request.about {
+impl PgWorkflowOnCallPageBackend {
+    async fn resolve_page_subject(
+        &self,
+        project_uuid: Uuid,
+        about: &OnCallPageAbout,
+    ) -> Result<Result<PageSubject, OnCallPageResult>, WorkflowError> {
+        let (alert_uuid, incident_uuid, event_type, record_title) = match about {
             OnCallPageAbout::NewAlert {
                 title,
                 message,
@@ -725,7 +732,7 @@ impl OnCallPageBackend for PgWorkflowOnCallPageBackend {
                 .map_err(|e| WorkflowError::Internal(format!("Incident lookup failed: {e}")))?;
                 let Some((title,)) = exists else {
                     let msg = format!("Incident {incident_id} was not found in this project.");
-                    return Ok(OnCallPageResult {
+                    return Ok(Err(OnCallPageResult {
                         succeeded: false,
                         summary: msg.clone(),
                         paged_users: Vec::new(),
@@ -733,7 +740,7 @@ impl OnCallPageBackend for PgWorkflowOnCallPageBackend {
                         alert_id: None,
                         incident_id: None,
                         error: Some(msg),
-                    });
+                    }));
                 };
                 (None, Some(iid), "IncidentCreated", title)
             }
@@ -751,7 +758,7 @@ impl OnCallPageBackend for PgWorkflowOnCallPageBackend {
                 .map_err(|e| WorkflowError::Internal(format!("Alert lookup failed: {e}")))?;
                 let Some((title,)) = exists else {
                     let msg = format!("Alert {alert_id} was not found in this project.");
-                    return Ok(OnCallPageResult {
+                    return Ok(Err(OnCallPageResult {
                         succeeded: false,
                         summary: msg.clone(),
                         paged_users: Vec::new(),
@@ -759,7 +766,7 @@ impl OnCallPageBackend for PgWorkflowOnCallPageBackend {
                         alert_id: None,
                         incident_id: None,
                         error: Some(msg),
-                    });
+                    }));
                 };
                 (Some(aid), None, "AlertCreated", title)
             }
@@ -770,107 +777,150 @@ impl OnCallPageBackend for PgWorkflowOnCallPageBackend {
         } else {
             format!("alert \"{record_title}\"")
         };
+        Ok(Ok(PageSubject {
+            alert_uuid,
+            incident_uuid,
+            event_type,
+            record_title,
+            record_label,
+        }))
+    }
+
+    async fn page_on_call_policies(
+        &self,
+        project_uuid: Uuid,
+        subject: &PageSubject,
+        target_ids: &[String],
+        is_observer: bool,
+        observer_note: &str,
+    ) -> Result<OnCallPageResult, WorkflowError> {
+        let policy_uuids: Vec<Uuid> = target_ids
+            .iter()
+            .filter_map(|s| Uuid::parse_str(s.trim()).ok())
+            .collect();
+        let valid_policies: Vec<(Uuid, String)> = if policy_uuids.is_empty() {
+            Vec::new()
+        } else {
+            sqlx::query_as(
+                "SELECT \"_id\", \"name\" FROM \"OnCallDutyPolicy\" \
+                 WHERE \"projectId\" = $1 AND \"_id\" = ANY($2) AND \"deletedAt\" IS NULL",
+            )
+            .bind(project_uuid)
+            .bind(&policy_uuids)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| WorkflowError::Internal(format!("On-call policy lookup failed: {e}")))?
+        };
+
+        let exec_table = find_table("OnCallDutyPolicyExecutionLog").ok_or_else(|| {
+            WorkflowError::Internal(
+                "OnCallDutyPolicyExecutionLog table missing from schema".to_string(),
+            )
+        })?;
+        let mut started_ids = Vec::new();
+        let mut started_names = Vec::new();
+        for (policy_id, name) in valid_policies {
+            let mut data = Map::new();
+            data.insert(
+                "projectId".to_string(),
+                Value::String(project_uuid.to_string()),
+            );
+            data.insert(
+                "onCallDutyPolicyId".to_string(),
+                Value::String(policy_id.to_string()),
+            );
+            data.insert("status".to_string(), Value::String("Scheduled".to_string()));
+            data.insert(
+                "statusMessage".to_string(),
+                Value::String("Scheduled by workflow step.".to_string()),
+            );
+            data.insert(
+                "userNotificationEventType".to_string(),
+                Value::String(subject.event_type.to_string()),
+            );
+            data.insert("isObserverPage".to_string(), Value::Bool(is_observer));
+            if let Some(aid) = subject.alert_uuid {
+                data.insert(
+                    "triggeredByAlertId".to_string(),
+                    Value::String(aid.to_string()),
+                );
+            }
+            if let Some(iid) = subject.incident_uuid {
+                data.insert(
+                    "triggeredByIncidentId".to_string(),
+                    Value::String(iid.to_string()),
+                );
+            }
+            self.service
+                .create(exec_table, data, &InteractionProps::root(), Vec::new())
+                .await
+                .map_err(|e| {
+                    WorkflowError::Internal(format!(
+                        "Could not schedule on-call policy {policy_id}: {e}"
+                    ))
+                })?;
+            started_ids.push(policy_id.to_string());
+            started_names.push(name);
+        }
+
+        let succeeded = !started_ids.is_empty();
+        let summary = if succeeded {
+            format!(
+                "Started on-call {} {}{observer_note} for {}.",
+                if started_names.len() == 1 {
+                    "policy"
+                } else {
+                    "policies"
+                },
+                started_names.join(", "),
+                subject.record_label
+            )
+        } else {
+            format!(
+                "Nobody was paged about {}: no matching on-call policy was found.",
+                subject.record_label
+            )
+        };
+        Ok(OnCallPageResult {
+            succeeded,
+            error: (!succeeded).then(|| summary.clone()),
+            summary,
+            paged_users: Vec::new(),
+            started_policy_ids: started_ids,
+            alert_id: subject.alert_uuid.map(|u| u.to_string()),
+            incident_id: subject.incident_uuid.map(|u| u.to_string()),
+        })
+    }
+}
+
+#[async_trait]
+impl OnCallPageBackend for PgWorkflowOnCallPageBackend {
+    async fn page(&self, request: OnCallPageRequest) -> Result<OnCallPageResult, WorkflowError> {
+        let project_uuid = Uuid::parse_str(request.project_id.trim()).map_err(|_| {
+            WorkflowError::BadData(format!("Invalid projectId: {}", request.project_id))
+        })?;
+
+        let subject = match self
+            .resolve_page_subject(project_uuid, &request.about)
+            .await?
+        {
+            Ok(subject) => subject,
+            Err(not_found) => return Ok(not_found),
+        };
+
         let is_observer = request.page_as == OnCallPageAs::Observers;
         let observer_note = if is_observer { " as observers" } else { "" };
 
         if request.target_kind == PageTargetKind::OnCallPolicies {
-            let policy_uuids: Vec<Uuid> = request
-                .target_ids
-                .iter()
-                .filter_map(|s| Uuid::parse_str(s.trim()).ok())
-                .collect();
-            let valid_policies: Vec<(Uuid, String)> = if policy_uuids.is_empty() {
-                Vec::new()
-            } else {
-                sqlx::query_as(
-                    "SELECT \"_id\", \"name\" FROM \"OnCallDutyPolicy\" \
-                     WHERE \"projectId\" = $1 AND \"_id\" = ANY($2) AND \"deletedAt\" IS NULL",
+            return self
+                .page_on_call_policies(
+                    project_uuid,
+                    &subject,
+                    &request.target_ids,
+                    is_observer,
+                    observer_note,
                 )
-                .bind(project_uuid)
-                .bind(&policy_uuids)
-                .fetch_all(&self.pool)
-                .await
-                .map_err(|e| {
-                    WorkflowError::Internal(format!("On-call policy lookup failed: {e}"))
-                })?
-            };
-
-            let exec_table = find_table("OnCallDutyPolicyExecutionLog").ok_or_else(|| {
-                WorkflowError::Internal(
-                    "OnCallDutyPolicyExecutionLog table missing from schema".to_string(),
-                )
-            })?;
-            let mut started_ids = Vec::new();
-            let mut started_names = Vec::new();
-            for (policy_id, name) in valid_policies {
-                let mut data = Map::new();
-                data.insert(
-                    "projectId".to_string(),
-                    Value::String(project_uuid.to_string()),
-                );
-                data.insert(
-                    "onCallDutyPolicyId".to_string(),
-                    Value::String(policy_id.to_string()),
-                );
-                data.insert("status".to_string(), Value::String("Scheduled".to_string()));
-                data.insert(
-                    "statusMessage".to_string(),
-                    Value::String("Scheduled by workflow step.".to_string()),
-                );
-                data.insert(
-                    "userNotificationEventType".to_string(),
-                    Value::String(event_type.to_string()),
-                );
-                data.insert("isObserverPage".to_string(), Value::Bool(is_observer));
-                if let Some(aid) = alert_uuid {
-                    data.insert(
-                        "triggeredByAlertId".to_string(),
-                        Value::String(aid.to_string()),
-                    );
-                }
-                if let Some(iid) = incident_uuid {
-                    data.insert(
-                        "triggeredByIncidentId".to_string(),
-                        Value::String(iid.to_string()),
-                    );
-                }
-                self.service
-                    .create(exec_table, data, &InteractionProps::root(), Vec::new())
-                    .await
-                    .map_err(|e| {
-                        WorkflowError::Internal(format!(
-                            "Could not schedule on-call policy {policy_id}: {e}"
-                        ))
-                    })?;
-                started_ids.push(policy_id.to_string());
-                started_names.push(name);
-            }
-
-            let succeeded = !started_ids.is_empty();
-            let summary = if succeeded {
-                format!(
-                    "Started on-call {} {}{observer_note} for {record_label}.",
-                    if started_names.len() == 1 {
-                        "policy"
-                    } else {
-                        "policies"
-                    },
-                    started_names.join(", ")
-                )
-            } else {
-                format!(
-                    "Nobody was paged about {record_label}: no matching on-call policy was found."
-                )
-            };
-            return Ok(OnCallPageResult {
-                succeeded,
-                error: (!succeeded).then(|| summary.clone()),
-                summary,
-                paged_users: Vec::new(),
-                started_policy_ids: started_ids,
-                alert_id: alert_uuid.map(|u| u.to_string()),
-                incident_id: incident_uuid.map(|u| u.to_string()),
-            });
+                .await;
         }
 
         // People, teams and schedules are paged directly, with no policy behind the page
@@ -909,7 +959,7 @@ impl OnCallPageBackend for PgWorkflowOnCallPageBackend {
         let paged_users = if targets.count() == 0 {
             Vec::new()
         } else {
-            let about = match (incident_uuid, alert_uuid) {
+            let about = match (subject.incident_uuid, subject.alert_uuid) {
                 (Some(iid), _) => DirectPageAbout::Incident {
                     id: iid.to_string(),
                 },
@@ -927,7 +977,7 @@ impl OnCallPageBackend for PgWorkflowOnCallPageBackend {
                 .start_direct_page(DirectPageRequest {
                     project_id: project_uuid.to_string(),
                     about,
-                    title: record_title,
+                    title: subject.record_title,
                     targets,
                     workflow: self.workflow_of(&request.workflow_id).await,
                     is_observer_page: is_observer,
@@ -943,7 +993,8 @@ impl OnCallPageBackend for PgWorkflowOnCallPageBackend {
                             "A workflow's page could not be sent"
                         );
                         WorkflowError::Internal(format!(
-                            "Nobody was paged about {record_label}: the page could not be sent."
+                            "Nobody was paged about {}: the page could not be sent.",
+                            subject.record_label
                         ))
                     }
                 })?;
@@ -960,11 +1011,12 @@ impl OnCallPageBackend for PgWorkflowOnCallPageBackend {
         let names: Vec<&str> = paged_users.iter().map(|p| p.name.as_str()).collect();
         let summary = if succeeded {
             format!(
-                "Paged {}{observer_note} about {record_label}.",
-                names.join(", ")
+                "Paged {}{observer_note} about {}.",
+                names.join(", "),
+                subject.record_label
             )
         } else {
-            format!("Nobody was paged about {record_label}.")
+            format!("Nobody was paged about {}.", subject.record_label)
         };
         Ok(OnCallPageResult {
             succeeded,
@@ -972,8 +1024,8 @@ impl OnCallPageBackend for PgWorkflowOnCallPageBackend {
             summary,
             paged_users,
             started_policy_ids: Vec::new(),
-            alert_id: alert_uuid.map(|u| u.to_string()),
-            incident_id: incident_uuid.map(|u| u.to_string()),
+            alert_id: subject.alert_uuid.map(|u| u.to_string()),
+            incident_id: subject.incident_uuid.map(|u| u.to_string()),
         })
     }
 }

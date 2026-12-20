@@ -18,8 +18,9 @@ use super::proposals::{
 };
 use crate::data_security::checks::check_of;
 use crate::data_security::group_fix::{
-    get_issue_group_cloud_action_list, GroupCloudAction, GroupFixDesk, GroupFixMember,
-    GroupFixPart, GroupFixStore, LeftOutReason, LeftOutStore, StoredIssueGroup,
+    get_issue_group_cloud_action_list, GroupCloudAction, GroupCloudPlan, GroupFixDesk,
+    GroupFixMember, GroupFixPart, GroupFixStore, GroupPullRequestLocation, GroupPullRequestPlan,
+    LeftOutReason, LeftOutStore, StoredIssueGroup,
 };
 use crate::data_security::grouping::GroupFacts;
 use crate::data_security::response::actions::{
@@ -281,6 +282,234 @@ async fn propose_and_tell(
     Ok(entry)
 }
 
+fn build_pull_request_group_change(
+    gid: &str,
+    pr: &GroupPullRequestPlan,
+    loc: &GroupPullRequestLocation,
+    check_title: &str,
+    cause: &str,
+) -> PlannedChange {
+    let store_ids: Vec<String> = pr.stores.iter().map(|s| s.data_store_id.clone()).collect();
+    let issue_ids: Vec<String> = pr.stores.iter().map(|s| s.issue_id.clone()).collect();
+    let count_s = pr.stores.len().to_string();
+    let code_kind = pr.code_kind.as_deref().unwrap_or("infrastructure");
+    let header = if loc.paths.is_empty() {
+        FeedMarkdown::template(
+            &[
+                "One pull request to the ",
+                " code in **",
+                "**, changing the setting every store below takes, rather than each store's resource:",
+            ],
+            &[
+                MarkdownArg::Text(code_kind),
+                MarkdownArg::Text(&loc.repository_name),
+            ],
+        )
+    } else {
+        let path_args: Vec<MarkdownArg<'_>> = loc
+            .paths
+            .iter()
+            .map(|p| MarkdownArg::Text(p.as_str()))
+            .collect();
+        let paths_joined = FeedMarkdown::join(&path_args, ", ");
+        FeedMarkdown::template(
+            &[
+                "One pull request to the ",
+                " code in **",
+                "** (",
+                "), changing the setting every store below takes, rather than each store's resource:",
+            ],
+            &[
+                MarkdownArg::Text(code_kind),
+                MarkdownArg::Text(&loc.repository_name),
+                MarkdownArg::Markdown(&paths_joined),
+            ],
+        )
+    };
+    let title_raw = format!(
+        "Fix the cause of {} issues in one pull request: {cause}",
+        pr.stores.len()
+    );
+    PlannedChange {
+        title: utf16_prefix(&title_raw, 500).to_string(),
+        change_markdown: [
+            header.as_str().to_string(),
+            String::new(),
+            preview_stores(&pr.stores),
+        ]
+        .join("\n"),
+        reason_markdown: FeedMarkdown::template(
+            &[
+                "These ",
+                " stores fail the same check, **",
+                "**, and share one cause: ",
+                ". One change to the code that declares them fixes every one.",
+            ],
+            &[
+                MarkdownArg::Text(&count_s),
+                MarkdownArg::Text(check_title),
+                MarkdownArg::Text(cause),
+            ],
+        )
+        .as_str()
+        .to_string(),
+        proof_markdown: "Each issue resolves on its own once its check passes, after the pull request is merged and applied.".to_string(),
+        undo_markdown: "A pull request merges nothing by itself: close it in Code, or on its repository, to undo this.".to_string(),
+        plan: json!({
+            "groupId": gid,
+            "repositoryId": loc.repository_id,
+            "storeIds": store_ids,
+            "issueIds": issue_ids,
+        }),
+        plan_key: issue_group_plan_key(
+            ProposalKind::FixIssueGroupInCode,
+            gid,
+            &store_ids,
+            Some(&loc.repository_id),
+        ),
+        safety: Some(ChangeSafety::OpensPullRequest),
+        meets_default_conditions: false,
+        can_run_without_asking: None,
+        is_named_by_rule: false,
+    }
+}
+
+fn build_cloud_group_change(
+    gid: &str,
+    cloud: &GroupCloudPlan,
+    left_out_all: &[LeftOutStore],
+    check_title: &str,
+    cause: &str,
+) -> (PlannedChange, ChangeSafety) {
+    let action_list = get_issue_group_cloud_action_list(cloud);
+    let safety = if action_list
+        .iter()
+        .any(|a| EXPOSURE_RESPONSE_ACTIONS.contains(a))
+    {
+        ChangeSafety::ChangesAccess
+    } else {
+        ChangeSafety::ChangesCloudSettings
+    };
+    let left_out: Vec<&LeftOutStore> = left_out_all
+        .iter()
+        .filter(|s| s.part == GroupFixPart::Cloud)
+        .collect();
+    let action_names: Vec<&str> = action_list.iter().map(|a| a.as_str()).collect();
+    let title_raw = format!(
+        "{} on {} stores made in the console, one cause: {cause}",
+        action_names.join(" and "),
+        cloud.stores.len()
+    );
+    let mut change_lines = describe_cloud_actions(&cloud.actions);
+    if !left_out.is_empty() {
+        change_lines.push(String::new());
+        change_lines.push("Left out:".to_string());
+        for s in left_out.iter().take(MAX_PREVIEW_STORES) {
+            change_lines.push(
+                FeedMarkdown::template(
+                    &["- **", "**: ", ""],
+                    &[
+                        MarkdownArg::Text(&s.name),
+                        MarkdownArg::Text(left_out_words(s.reason)),
+                    ],
+                )
+                .as_str()
+                .to_string(),
+            );
+        }
+    }
+    let count_s = cloud.stores.len().to_string();
+    let reason_markdown = if action_list.len() > 1 {
+        FeedMarkdown::template(
+            &[
+                "These ",
+                " stores fail the same check, **",
+                "**, and share one cause: ",
+                ". They were made in the console, so one approval changes each of them, each kind of store with its own change.",
+            ],
+            &[
+                MarkdownArg::Text(&count_s),
+                MarkdownArg::Text(check_title),
+                MarkdownArg::Text(cause),
+            ],
+        )
+    } else {
+        FeedMarkdown::template(
+            &[
+                "These ",
+                " stores fail the same check, **",
+                "**, and share one cause: ",
+                ". They were made in the console, so one approval changes each of them.",
+            ],
+            &[
+                MarkdownArg::Text(&count_s),
+                MarkdownArg::Text(check_title),
+                MarkdownArg::Text(cause),
+            ],
+        )
+    }
+    .as_str()
+    .to_string();
+
+    let store_ids: Vec<String> = cloud
+        .stores
+        .iter()
+        .map(|s| s.data_store_id.clone())
+        .collect();
+    let issue_ids: Vec<String> = cloud.stores.iter().map(|s| s.issue_id.clone()).collect();
+    let left_out_ids: Vec<String> = left_out.iter().map(|s| s.data_store_id.clone()).collect();
+    let actions_json: Vec<Value> = cloud
+        .actions
+        .iter()
+        .map(|entry| {
+            json!({
+                "action": entry.action.as_str(),
+                "kind": entry.kind,
+                "storeIds": entry.stores.iter().map(|s| s.data_store_id.clone()).collect::<Vec<_>>(),
+                "issueIds": entry.stores.iter().map(|s| s.issue_id.clone()).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    let extra = if action_names.len() > 1 {
+        let mut sorted = action_names.clone();
+        sorted.sort_unstable();
+        sorted.join(",")
+    } else {
+        action_names
+            .first()
+            .copied()
+            .unwrap_or_default()
+            .to_string()
+    };
+
+    let change = PlannedChange {
+        title: utf16_prefix(&title_raw, 500).to_string(),
+        change_markdown: change_lines.join("\n"),
+        reason_markdown,
+        proof_markdown: "Each store is checked again right after, and its issue resolves on its own once its check passes.".to_string(),
+        undo_markdown: "Data Security does not set a cloud setting back by itself: each store's timeline says what was changed, to set it back in its console.".to_string(),
+        plan: json!({
+            "groupId": gid,
+            "action": cloud.action.as_str(),
+            "actions": actions_json,
+            "storeIds": store_ids,
+            "issueIds": issue_ids,
+            "leftOutStoreIds": left_out_ids,
+        }),
+        plan_key: issue_group_plan_key(
+            ProposalKind::FixIssueGroupInCloud,
+            gid,
+            &store_ids,
+            Some(&extra),
+        ),
+        safety: Some(safety),
+        meets_default_conditions: false,
+        can_run_without_asking: None,
+        is_named_by_rule: false,
+    };
+    (change, safety)
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn propose_for_group(
     deps: &ExecutorDeps,
@@ -352,90 +581,7 @@ async fn propose_for_group(
             .and_then(Value::as_str)
             .is_some_and(|s| matches!(s, "writing" | "opened" | "waiting"));
         if let (Some(loc), false, false) = (&pr.location, pr.stores.is_empty(), is_on_its_way) {
-            let store_ids: Vec<String> =
-                pr.stores.iter().map(|s| s.data_store_id.clone()).collect();
-            let issue_ids: Vec<String> = pr.stores.iter().map(|s| s.issue_id.clone()).collect();
-            let count_s = pr.stores.len().to_string();
-            let code_kind = pr.code_kind.as_deref().unwrap_or("infrastructure");
-            let header = if loc.paths.is_empty() {
-                FeedMarkdown::template(
-                    &[
-                        "One pull request to the ",
-                        " code in **",
-                        "**, changing the setting every store below takes, rather than each store's resource:",
-                    ],
-                    &[
-                        MarkdownArg::Text(code_kind),
-                        MarkdownArg::Text(&loc.repository_name),
-                    ],
-                )
-            } else {
-                let path_args: Vec<MarkdownArg<'_>> = loc
-                    .paths
-                    .iter()
-                    .map(|p| MarkdownArg::Text(p.as_str()))
-                    .collect();
-                let paths_joined = FeedMarkdown::join(&path_args, ", ");
-                FeedMarkdown::template(
-                    &[
-                        "One pull request to the ",
-                        " code in **",
-                        "** (",
-                        "), changing the setting every store below takes, rather than each store's resource:",
-                    ],
-                    &[
-                        MarkdownArg::Text(code_kind),
-                        MarkdownArg::Text(&loc.repository_name),
-                        MarkdownArg::Markdown(&paths_joined),
-                    ],
-                )
-            };
-            let title_raw = format!(
-                "Fix the cause of {} issues in one pull request: {cause}",
-                pr.stores.len()
-            );
-            let change = PlannedChange {
-                title: utf16_prefix(&title_raw, 500).to_string(),
-                change_markdown: [
-                    header.as_str().to_string(),
-                    String::new(),
-                    preview_stores(&pr.stores),
-                ]
-                .join("\n"),
-                reason_markdown: FeedMarkdown::template(
-                    &[
-                        "These ",
-                        " stores fail the same check, **",
-                        "**, and share one cause: ",
-                        ". One change to the code that declares them fixes every one.",
-                    ],
-                    &[
-                        MarkdownArg::Text(&count_s),
-                        MarkdownArg::Text(check_title),
-                        MarkdownArg::Text(&cause),
-                    ],
-                )
-                .as_str()
-                .to_string(),
-                proof_markdown: "Each issue resolves on its own once its check passes, after the pull request is merged and applied.".to_string(),
-                undo_markdown: "A pull request merges nothing by itself: close it in Code, or on its repository, to undo this.".to_string(),
-                plan: json!({
-                    "groupId": gid,
-                    "repositoryId": loc.repository_id,
-                    "storeIds": store_ids,
-                    "issueIds": issue_ids,
-                }),
-                plan_key: issue_group_plan_key(
-                    ProposalKind::FixIssueGroupInCode,
-                    &gid,
-                    &store_ids,
-                    Some(&loc.repository_id),
-                ),
-                safety: Some(ChangeSafety::OpensPullRequest),
-                meets_default_conditions: false,
-                can_run_without_asking: None,
-                is_named_by_rule: false,
-            };
+            let change = build_pull_request_group_change(&gid, pr, loc, check_title, &cause);
             let verdict = without_asking_verdict(&ChangeFacts {
                 work: &work,
                 safety: ChangeSafety::OpensPullRequest,
@@ -467,134 +613,8 @@ async fn propose_for_group(
     // 2. One approval for console stores: always asks.
     if let Some(cloud) = &plan.cloud {
         if !cloud.stores.is_empty() {
-            let action_list = get_issue_group_cloud_action_list(cloud);
-            let safety = if action_list
-                .iter()
-                .any(|a| EXPOSURE_RESPONSE_ACTIONS.contains(a))
-            {
-                ChangeSafety::ChangesAccess
-            } else {
-                ChangeSafety::ChangesCloudSettings
-            };
-            let left_out: Vec<&LeftOutStore> = plan
-                .left_out
-                .iter()
-                .filter(|s| s.part == GroupFixPart::Cloud)
-                .collect();
-            let action_names: Vec<&str> = action_list.iter().map(|a| a.as_str()).collect();
-            let title_raw = format!(
-                "{} on {} stores made in the console, one cause: {cause}",
-                action_names.join(" and "),
-                cloud.stores.len()
-            );
-            let mut change_lines = describe_cloud_actions(&cloud.actions);
-            if !left_out.is_empty() {
-                change_lines.push(String::new());
-                change_lines.push("Left out:".to_string());
-                for s in left_out.iter().take(MAX_PREVIEW_STORES) {
-                    change_lines.push(
-                        FeedMarkdown::template(
-                            &["- **", "**: ", ""],
-                            &[
-                                MarkdownArg::Text(&s.name),
-                                MarkdownArg::Text(left_out_words(s.reason)),
-                            ],
-                        )
-                        .as_str()
-                        .to_string(),
-                    );
-                }
-            }
-            let count_s = cloud.stores.len().to_string();
-            let reason_markdown = if action_list.len() > 1 {
-                FeedMarkdown::template(
-                    &[
-                        "These ",
-                        " stores fail the same check, **",
-                        "**, and share one cause: ",
-                        ". They were made in the console, so one approval changes each of them, each kind of store with its own change.",
-                    ],
-                    &[
-                        MarkdownArg::Text(&count_s),
-                        MarkdownArg::Text(check_title),
-                        MarkdownArg::Text(&cause),
-                    ],
-                )
-            } else {
-                FeedMarkdown::template(
-                    &[
-                        "These ",
-                        " stores fail the same check, **",
-                        "**, and share one cause: ",
-                        ". They were made in the console, so one approval changes each of them.",
-                    ],
-                    &[
-                        MarkdownArg::Text(&count_s),
-                        MarkdownArg::Text(check_title),
-                        MarkdownArg::Text(&cause),
-                    ],
-                )
-            }
-            .as_str()
-            .to_string();
-
-            let store_ids: Vec<String> = cloud
-                .stores
-                .iter()
-                .map(|s| s.data_store_id.clone())
-                .collect();
-            let issue_ids: Vec<String> = cloud.stores.iter().map(|s| s.issue_id.clone()).collect();
-            let left_out_ids: Vec<String> =
-                left_out.iter().map(|s| s.data_store_id.clone()).collect();
-            let actions_json: Vec<Value> = cloud
-                .actions
-                .iter()
-                .map(|entry| {
-                    json!({
-                        "action": entry.action.as_str(),
-                        "kind": entry.kind,
-                        "storeIds": entry.stores.iter().map(|s| s.data_store_id.clone()).collect::<Vec<_>>(),
-                        "issueIds": entry.stores.iter().map(|s| s.issue_id.clone()).collect::<Vec<_>>(),
-                    })
-                })
-                .collect();
-            let extra = if action_names.len() > 1 {
-                let mut sorted = action_names.clone();
-                sorted.sort_unstable();
-                sorted.join(",")
-            } else {
-                action_names
-                    .first()
-                    .copied()
-                    .unwrap_or_default()
-                    .to_string()
-            };
-
-            let change = PlannedChange {
-                title: utf16_prefix(&title_raw, 500).to_string(),
-                change_markdown: change_lines.join("\n"),
-                reason_markdown,
-                proof_markdown: "Each store is checked again right after, and its issue resolves on its own once its check passes.".to_string(),
-                undo_markdown: "Data Security does not set a cloud setting back by itself: each store's timeline says what was changed, to set it back in its console.".to_string(),
-                plan: json!({
-                    "groupId": gid,
-                    "action": cloud.action.as_str(),
-                    "actions": actions_json,
-                    "storeIds": store_ids,
-                    "issueIds": issue_ids,
-                    "leftOutStoreIds": left_out_ids,
-                }),
-                plan_key: issue_group_plan_key(
-                    ProposalKind::FixIssueGroupInCloud,
-                    &gid,
-                    &store_ids,
-                    Some(&extra),
-                ),
-                safety: Some(safety),
-                meets_default_conditions: false,
-                can_run_without_asking: None,
-                is_named_by_rule: false,
-            };
+            let (change, safety) =
+                build_cloud_group_change(&gid, cloud, &plan.left_out, check_title, &cause);
             let verdict = without_asking_verdict(&ChangeFacts {
                 work: &work,
                 safety,

@@ -39,7 +39,7 @@ use crate::data_observability::bi::power_bi_refreshes::{
 use crate::data_observability::bi::power_bi_scan::{
     compose_power_bi_scan, get_charted_dataflow_entities, get_power_bi_dataset_facts,
     get_power_bi_tables, get_power_bi_upstream, index_workspace_dataflows,
-    read_power_bi_workspaces, PowerBiDataset, PowerBiWorkspaceRead,
+    read_power_bi_workspaces, PowerBiDataset, PowerBiScanRead, PowerBiWorkspaceRead,
 };
 use crate::data_observability::bi::power_bi_scanner::{
     describe_running_scans, describe_unscanned_workspaces, list_power_bi_workspaces,
@@ -1168,10 +1168,10 @@ impl DataflowExporter for PowerBiApiClient<'_> {
     }
 }
 
-/// `PowerBiConnector.read`: OAuth client credentials, incremental/daily workspace scan with up to
-/// 16 simultaneous scans, dataflow definition exports, dataset refresh history, and activity log
-/// views.
-pub async fn read_power_bi(input: &BiReadInput<'_>) -> Result<BiToolRead, BiToolReadError> {
+async fn fetch_power_bi_access_token(
+    input: &BiReadInput<'_>,
+    timing: &dyn PowerBiScanTiming,
+) -> Result<String, BiToolReadError> {
     let tool = "Power BI";
     let tenant_id =
         require_text(input.credentials, "tenantId", tool).map_err(BiToolReadError::Message)?;
@@ -1179,8 +1179,6 @@ pub async fn read_power_bi(input: &BiReadInput<'_>) -> Result<BiToolRead, BiTool
         require_text(input.credentials, "clientId", tool).map_err(BiToolReadError::Message)?;
     let client_secret =
         require_text(input.credentials, "clientSecret", tool).map_err(BiToolReadError::Message)?;
-    let default_timing = RealScanTiming;
-    let timing: &dyn PowerBiScanTiming = input.timing.unwrap_or(&default_timing);
     let token_body = request_json_bi(
         input.transport,
         tool,
@@ -1204,61 +1202,11 @@ pub async fn read_power_bi(input: &BiReadInput<'_>) -> Result<BiToolRead, BiTool
     .await
     .map_err(|error| BiToolReadError::Message(error.message))?;
     let token = object(Some(&token_body));
-    let access_token = read_text(token.get("access_token"), 8_192);
-    let api = PowerBiApiClient {
-        transport: input.transport,
-        authorization: format!("Bearer {access_token}"),
-        timing,
-    };
-    let now = input.now;
+    Ok(read_text(token.get("access_token"), 8_192))
+}
 
-    // Only the workspaces that changed since the last read, and those it could not scan (#9552).
-    // The whole tenant is listed when nothing is kept, and once a day for the hourly read, which
-    // drops what is gone; that read asks for the changes too, and scans again only those, what is
-    // new, and what is a week old (#9901). Scans earlier reads stopped waiting for are picked up
-    // first, while Power BI keeps their results (#9697).
-    let kept = read_power_bi_read_state(input.read_state);
-    let plan = plan_power_bi_scan(kept.as_ref(), now, input.is_scheduled);
-    let listed = list_power_bi_workspaces(
-        &api,
-        if plan.is_full {
-            None
-        } else {
-            plan.modified_since
-        },
-        timing,
-    )
-    .await
-    .map_err(|error| BiToolReadError::Message(error.reason()))?;
-
-    // A whole read's changes, one more of Power BI's 30 listings an hour: what it scans again.
-    // Without them it scans every workspace, as it did before #9901.
-    let changed: Option<Vec<String>> = if plan.is_full && plan.modified_since.is_some() {
-        list_power_bi_workspaces(&api, plan.modified_since, timing)
-            .await
-            .ok()
-    } else {
-        None
-    };
-
-    let pick_ups = get_power_bi_pick_ups(kept.as_ref(), now);
-    let requested_ids = get_power_bi_workspaces_to_scan(&WorkspacesToScanInput {
-        state: kept.as_ref(),
-        plan: &plan,
-        listed_ids: &listed,
-        changed_ids: changed.as_deref(),
-        pick_up: &pick_ups.pick_up,
-        expired_workspace_ids: &pick_ups.expired_workspace_ids,
-        now,
-    });
-    let wait_in_ms = if input.is_scheduled {
-        POWER_BI_SCHEDULED_SCAN_WAIT_IN_MS
-    } else {
-        POWER_BI_ASKED_SCAN_WAIT_IN_MS
-    };
-    let run = run_power_bi_scans(&api, &requested_ids, &pick_ups.pick_up, timing, wait_in_ms).await;
-    let scan_merges: Vec<PowerBiScanMerge> = run
-        .outcomes
+fn build_power_bi_scan_merges(outcomes: &[PowerBiScanOutcome]) -> Vec<PowerBiScanMerge> {
+    outcomes
         .iter()
         .map(|outcome| match outcome {
             PowerBiScanOutcome::Scanned(chunk) => {
@@ -1288,113 +1236,17 @@ pub async fn read_power_bi(input: &BiReadInput<'_>) -> Result<BiToolRead, BiTool
                 pending: None,
             },
         })
-        .collect();
-    let merged = merge_power_bi_workspaces(
-        kept.as_ref()
-            .map(|state| state.workspaces.as_slice())
-            .unwrap_or(&[]),
-        plan.is_full,
-        &listed,
-        &scan_merges,
-    );
+        .collect()
+}
 
-    // What the next read starts from, kept even when this one shows nothing yet.
-    let now_iso = now.to_rfc3339_opts(SecondsFormat::Millis, true);
-    let full_scan_at = match &kept {
-        Some(state) if !plan.is_full => state.full_scan_at.clone(),
-        _ => now_iso.clone(),
-    };
-    let next_state = |dataflows: Vec<(String, PowerBiDataflowDefinition)>,
-                      dataflow_exports: Vec<String>|
-     -> Option<Value> {
-        write_power_bi_read_state(
-            &PowerBiReadState {
-                version: POWER_BI_READ_STATE_VERSION,
-                scanned_from: now_iso.clone(),
-                full_scan_at: full_scan_at.clone(),
-                pending_workspace_ids: merged.pending_workspace_ids.clone(),
-                pending_scans: merged.pending_scans.clone(),
-                workspaces: merged.workspaces.clone(),
-                has_every_workspace: true,
-                dataflows,
-                dataflow_exports,
-            },
-            MAX_BI_DASHBOARDS,
-        )
-    };
-    let settled = settle_power_bi_scans(&run.outcomes);
-
-    // Nothing read, and nothing kept to stand in for it - a first read, or one of a tenant too
-    // big to keep any workspace of (#9901): the read fails, with Power BI's reason, and changes
-    // no dashboard. Scans still running are kept all the same, so the next read picks them up
-    // rather than starting over.
-    if kept.as_ref().is_none_or(|state| !state.has_every_workspace)
-        && run.scanned.is_empty()
-        && merged.workspaces.is_empty()
-        && (!settled.unscanned.is_empty() || !settled.running.is_empty())
-    {
-        if !settled.running.is_empty() {
-            let message = describe_running_scans(&settled.running, wait_in_ms, kept.is_none())
-                .unwrap_or_default();
-            return Err(BiToolReadError::KeptState {
-                message,
-                read_state: next_state(
-                    kept.as_ref()
-                        .map(|state| state.dataflows.clone())
-                        .unwrap_or_default(),
-                    kept.as_ref()
-                        .map(|state| state.dataflow_exports.clone())
-                        .unwrap_or_default(),
-                ),
-            });
-        }
-        return Err(BiToolReadError::Message(
-            settled
-                .unscanned
-                .first()
-                .map(|entry| entry.reason.clone())
-                .unwrap_or_default(),
-        ));
-    }
-
-    // The dataflows the charted datasets read: each one's definition, kept or exported now within
-    // Power BI's hourly limit, says which tables its entities read (PowerBiDataflows, #9551).
-    let kept_dataflows_map = kept
-        .as_ref()
-        .map(PowerBiReadState::dataflows_map)
-        .unwrap_or_default();
-    let kept_exports = kept
-        .as_ref()
-        .map(|state| state.dataflow_exports.as_slice())
-        .unwrap_or(&[]);
-    let initial_scan =
-        compose_power_bi_scan(&merged.workspaces, MAX_BI_DASHBOARDS, &kept_dataflows_map);
-    let charted_entities = get_charted_dataflow_entities(&initial_scan);
-    let dataflow_index = index_workspace_dataflows(&merged.workspaces);
-    let dataflow_read = read_power_bi_dataflows(
-        &DataflowsToRead {
-            entities: &charted_entities,
-            index: &dataflow_index,
-            kept: &kept_dataflows_map,
-            exported_at: kept_exports,
-            now,
-        },
-        &api,
-    )
-    .await;
-    let scanned = compose_power_bi_scan(
-        &merged.workspaces,
-        MAX_BI_DASHBOARDS,
-        &dataflow_read.definitions,
-    );
-    let mut warnings: Vec<String> = Vec::new();
-    if let Some(warning) = describe_unscanned_workspaces(&settled.unscanned) {
-        warnings.push(warning);
-    }
-    if let Some(warning) = describe_running_scans(&settled.running, wait_in_ms, false) {
-        warnings.push(warning);
-    }
-
+async fn finish_power_bi_read(
+    api: &PowerBiApiClient<'_>,
+    input: &BiReadInput<'_>,
+    scanned: PowerBiScanRead,
+    mut warnings: Vec<String>,
+    read_state: Option<Value>,
+) -> BiToolRead {
+    let now = input.now;
     let datasets = scanned.datasets;
     let mut items: Vec<(BiDashboardRead, Vec<String>)> = scanned
         .items
@@ -1438,7 +1290,7 @@ pub async fn read_power_bi(input: &BiReadInput<'_>) -> Result<BiToolRead, BiTool
             })
         })
         .collect();
-    let refresh_read = read_power_bi_refreshes(&api, &refresh_targets, now).await;
+    let refresh_read = read_power_bi_refreshes(api, &refresh_targets, now).await;
 
     for (read, dataset_ids) in &mut items {
         let histories: Vec<Option<Option<DataDashboardRefreshHistory>>> = dataset_ids
@@ -1477,7 +1329,7 @@ pub async fn read_power_bi(input: &BiReadInput<'_>) -> Result<BiToolRead, BiTool
             )
         })
         .collect();
-    let usage_read = read_power_bi_usage(&api, &input.usage_cursor, now, &items_map, None).await;
+    let usage_read = read_power_bi_usage(api, &input.usage_cursor, now, &items_map, None).await;
     warnings.extend(refresh_read.warnings);
     if let Some(warning) = usage_read.warning {
         warnings.push(warning);
@@ -1490,17 +1342,172 @@ pub async fn read_power_bi(input: &BiReadInput<'_>) -> Result<BiToolRead, BiTool
             .map(|ds| (ds.sources.clone(), ds.tables.clone()))
             .collect(),
     ));
-    let read_state = Some(next_state(dataflow_read.kept, dataflow_read.exported_at));
 
-    Ok(BiToolRead {
+    BiToolRead {
         dashboards,
         usage: Some(usage_read.usage),
         warnings,
         datasets: Some(dataset_reads),
         dataset_facts,
         sources,
-        read_state,
-    })
+        read_state: Some(read_state),
+    }
+}
+
+/// `PowerBiConnector.read`: OAuth client credentials, incremental/daily workspace scan with up to
+/// 16 simultaneous scans, dataflow definition exports, dataset refresh history, and activity log
+/// views.
+pub async fn read_power_bi(input: &BiReadInput<'_>) -> Result<BiToolRead, BiToolReadError> {
+    let default_timing = RealScanTiming;
+    let timing: &dyn PowerBiScanTiming = input.timing.unwrap_or(&default_timing);
+    let access_token = fetch_power_bi_access_token(input, timing).await?;
+    let api = PowerBiApiClient {
+        transport: input.transport,
+        authorization: format!("Bearer {access_token}"),
+        timing,
+    };
+    let now = input.now;
+
+    let kept = read_power_bi_read_state(input.read_state);
+    let plan = plan_power_bi_scan(kept.as_ref(), now, input.is_scheduled);
+    let listed = list_power_bi_workspaces(
+        &api,
+        if plan.is_full {
+            None
+        } else {
+            plan.modified_since
+        },
+        timing,
+    )
+    .await
+    .map_err(|error| BiToolReadError::Message(error.reason()))?;
+
+    let changed: Option<Vec<String>> = if plan.is_full && plan.modified_since.is_some() {
+        list_power_bi_workspaces(&api, plan.modified_since, timing)
+            .await
+            .ok()
+    } else {
+        None
+    };
+
+    let pick_ups = get_power_bi_pick_ups(kept.as_ref(), now);
+    let requested_ids = get_power_bi_workspaces_to_scan(&WorkspacesToScanInput {
+        state: kept.as_ref(),
+        plan: &plan,
+        listed_ids: &listed,
+        changed_ids: changed.as_deref(),
+        pick_up: &pick_ups.pick_up,
+        expired_workspace_ids: &pick_ups.expired_workspace_ids,
+        now,
+    });
+    let wait_in_ms = if input.is_scheduled {
+        POWER_BI_SCHEDULED_SCAN_WAIT_IN_MS
+    } else {
+        POWER_BI_ASKED_SCAN_WAIT_IN_MS
+    };
+    let run = run_power_bi_scans(&api, &requested_ids, &pick_ups.pick_up, timing, wait_in_ms).await;
+    let scan_merges = build_power_bi_scan_merges(&run.outcomes);
+    let merged = merge_power_bi_workspaces(
+        kept.as_ref()
+            .map(|state| state.workspaces.as_slice())
+            .unwrap_or(&[]),
+        plan.is_full,
+        &listed,
+        &scan_merges,
+    );
+
+    let now_iso = now.to_rfc3339_opts(SecondsFormat::Millis, true);
+    let full_scan_at = match &kept {
+        Some(state) if !plan.is_full => state.full_scan_at.clone(),
+        _ => now_iso.clone(),
+    };
+    let next_state = |dataflows: Vec<(String, PowerBiDataflowDefinition)>,
+                      dataflow_exports: Vec<String>|
+     -> Option<Value> {
+        write_power_bi_read_state(
+            &PowerBiReadState {
+                version: POWER_BI_READ_STATE_VERSION,
+                scanned_from: now_iso.clone(),
+                full_scan_at: full_scan_at.clone(),
+                pending_workspace_ids: merged.pending_workspace_ids.clone(),
+                pending_scans: merged.pending_scans.clone(),
+                workspaces: merged.workspaces.clone(),
+                has_every_workspace: true,
+                dataflows,
+                dataflow_exports,
+            },
+            MAX_BI_DASHBOARDS,
+        )
+    };
+    let settled = settle_power_bi_scans(&run.outcomes);
+
+    if kept.as_ref().is_none_or(|state| !state.has_every_workspace)
+        && run.scanned.is_empty()
+        && merged.workspaces.is_empty()
+        && (!settled.unscanned.is_empty() || !settled.running.is_empty())
+    {
+        if !settled.running.is_empty() {
+            let message = describe_running_scans(&settled.running, wait_in_ms, kept.is_none())
+                .unwrap_or_default();
+            return Err(BiToolReadError::KeptState {
+                message,
+                read_state: next_state(
+                    kept.as_ref()
+                        .map(|state| state.dataflows.clone())
+                        .unwrap_or_default(),
+                    kept.as_ref()
+                        .map(|state| state.dataflow_exports.clone())
+                        .unwrap_or_default(),
+                ),
+            });
+        }
+        return Err(BiToolReadError::Message(
+            settled
+                .unscanned
+                .first()
+                .map(|entry| entry.reason.clone())
+                .unwrap_or_default(),
+        ));
+    }
+
+    let kept_dataflows_map = kept
+        .as_ref()
+        .map(PowerBiReadState::dataflows_map)
+        .unwrap_or_default();
+    let kept_exports = kept
+        .as_ref()
+        .map(|state| state.dataflow_exports.as_slice())
+        .unwrap_or(&[]);
+    let initial_scan =
+        compose_power_bi_scan(&merged.workspaces, MAX_BI_DASHBOARDS, &kept_dataflows_map);
+    let charted_entities = get_charted_dataflow_entities(&initial_scan);
+    let dataflow_index = index_workspace_dataflows(&merged.workspaces);
+    let dataflow_read = read_power_bi_dataflows(
+        &DataflowsToRead {
+            entities: &charted_entities,
+            index: &dataflow_index,
+            kept: &kept_dataflows_map,
+            exported_at: kept_exports,
+            now,
+        },
+        &api,
+    )
+    .await;
+    let scanned = compose_power_bi_scan(
+        &merged.workspaces,
+        MAX_BI_DASHBOARDS,
+        &dataflow_read.definitions,
+    );
+    let mut warnings: Vec<String> = Vec::new();
+    if let Some(warning) = describe_unscanned_workspaces(&settled.unscanned) {
+        warnings.push(warning);
+    }
+    if let Some(warning) = describe_running_scans(&settled.running, wait_in_ms, false) {
+        warnings.push(warning);
+    }
+
+    let read_state = next_state(dataflow_read.kept, dataflow_read.exported_at);
+    Ok(finish_power_bi_read(&api, input, scanned, warnings, read_state).await)
 }
 
 /// A tool's dashboards, read by the tool's own reader (`readBiTool`).

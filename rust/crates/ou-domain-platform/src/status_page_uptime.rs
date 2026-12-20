@@ -170,150 +170,128 @@ fn round_secs(secs: f64) -> f64 {
     (secs * 1000.0).round() / 1000.0
 }
 
-/// Computes `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, and
-/// `monitorGroupMergedDowntime` directly from PostgreSQL `MonitorStatusTimeline` rows.
-#[allow(clippy::too_many_arguments)]
-pub async fn compute_uptime_history(
+async fn fetch_monitor_timeline_spans(
     pool: &PgPool,
-    monitor_ids: &[Uuid],
-    monitor_groups: &[(Uuid, Vec<Uuid>)],
-    merged_downtime_group_ids: &HashSet<Uuid>,
-    ranked_status_ids: &[Uuid],
-    downtime_status_ids: &HashSet<Uuid>,
+    all_monitors: &[Uuid],
     start: DateTime<Utc>,
     end: DateTime<Utc>,
-    requested_timezone: Option<&str>,
-) -> StoreResult<UptimeHistoryJson> {
-    let (tz, tz_name) = resolve_timezone(requested_timezone);
-    let buckets = build_day_buckets(start, end, tz);
-
-    let mut all_monitors: Vec<Uuid> = Vec::new();
-    let mut seen_monitors: HashSet<Uuid> = HashSet::new();
-    for mid in monitor_ids {
-        if seen_monitors.insert(*mid) {
-            all_monitors.push(*mid);
-        }
-    }
-    for (_, members) in monitor_groups {
-        for mid in members {
-            if seen_monitors.insert(*mid) {
-                all_monitors.push(*mid);
-            }
-        }
-    }
-
+) -> StoreResult<HashMap<Uuid, Vec<TimelineSpan>>> {
     let mut spans_by_monitor: HashMap<Uuid, Vec<TimelineSpan>> = HashMap::new();
-    if !all_monitors.is_empty() && !buckets.is_empty() {
-        // Matches Node's `MonitorStatusTimelineService.getTimelineSourceCtes`:
-        // 1. Clamps starting operational periods to `Monitor.firstMeasuredAt` once
-        //    `BackfillMonitorFirstMeasuredAtForUptimeHistory` has run (leaving Manual monitors
-        //    and monitoring-off spans untouched).
-        // 2. Ends open `endsAt IS NULL` rows where the next timeline row for the same monitor
-        //    begins (`LEAD(...)`), preventing overlapping rows from being double-counted.
-        let rows = sqlx::query(
-            r#"WITH measured AS (
-                 SELECT m."_id" AS monitor_id,
-                        CASE
-                          WHEN m."monitorType" IS NULL
-                            OR m."monitorType" = 'Manual'
-                            OR NOT EXISTS (
-                              SELECT 1
-                              FROM "DataMigrations" dm
-                              WHERE dm."name" = 'BackfillMonitorFirstMeasuredAtForUptimeHistory'
-                                AND dm."executed" = true
-                                AND dm."deletedAt" IS NULL
-                            )
-                            THEN '-infinity'::timestamptz
-                          ELSE COALESCE(m."firstMeasuredAt", 'infinity'::timestamptz)
-                        END AS measured_from
-                 FROM "Monitor" m
-                 WHERE m."_id" = ANY($1)
-               ),
-               src AS (
-                 SELECT t."monitorId" AS "monitorId",
-                        t."monitorStatusId" AS "monitorStatusId",
-                        GREATEST(
-                          COALESCE(t."startsAt", t."createdAt"),
-                          $3,
-                          CASE
-                            WHEN COALESCE(t."isMonitoringOff", false)
-                              OR COALESCE(t."startsAt", t."createdAt")
-                                 >= COALESCE(mf.measured_from, '-infinity'::timestamptz)
-                              THEN '-infinity'::timestamptz
-                            WHEN EXISTS (
-                              SELECT 1
-                              FROM "MonitorStatus" ms
-                              WHERE ms."_id" = t."monitorStatusId"
-                                AND ms."isOperationalState" IS TRUE
-                                AND ms."isOfflineState" IS NOT TRUE
-                            ) THEN mf.measured_from
-                            ELSE '-infinity'::timestamptz
-                          END
-                        ) AS "clampedStart",
-                        LEAST(
-                          COALESCE(
-                            t."endsAt",
-                            LEAD(COALESCE(t."startsAt", t."createdAt")) OVER (
-                              PARTITION BY t."monitorId"
-                              ORDER BY COALESCE(t."startsAt", t."createdAt") ASC,
-                                       t."endsAt" ASC NULLS LAST,
-                                       t."_id" ASC
-                            ),
-                            $2
-                          ),
-                          $2
-                        ) AS "clampedEnd",
-                        COALESCE(t."isMonitoringOff", false) AS "isMonitoringOff",
-                        t."pausedBy" AS "pausedBy"
-                 FROM "MonitorStatusTimeline" t
-                 LEFT JOIN measured mf ON mf.monitor_id = t."monitorId"
-                 WHERE t."deletedAt" IS NULL
-                   AND t."monitorId" = ANY($1)
-                   AND COALESCE(t."startsAt", t."createdAt") < $2
-                   AND (t."endsAt" IS NULL OR t."endsAt" > $3)
-               )
-               SELECT "monitorId",
-                      "monitorStatusId",
-                      "clampedStart",
-                      "clampedEnd",
-                      "isMonitoringOff",
-                      "pausedBy"
-               FROM src
-               WHERE "clampedEnd" > "clampedStart"
-               ORDER BY "monitorId" ASC, "clampedStart" ASC"#,
-        )
-        .bind(&all_monitors)
-        .bind(end)
-        .bind(start)
-        .fetch_all(pool)
-        .await
-        .map_err(failed)?;
+    // Matches Node's `MonitorStatusTimelineService.getTimelineSourceCtes`:
+    // 1. Clamps starting operational periods to `Monitor.firstMeasuredAt` once
+    //    `BackfillMonitorFirstMeasuredAtForUptimeHistory` has run (leaving Manual monitors
+    //    and monitoring-off spans untouched).
+    // 2. Ends open `endsAt IS NULL` rows where the next timeline row for the same monitor
+    //    begins (`LEAD(...)`), preventing overlapping rows from being double-counted.
+    let rows = sqlx::query(
+        r#"WITH measured AS (
+             SELECT m."_id" AS monitor_id,
+                    CASE
+                      WHEN m."monitorType" IS NULL
+                        OR m."monitorType" = 'Manual'
+                        OR NOT EXISTS (
+                          SELECT 1
+                          FROM "DataMigrations" dm
+                          WHERE dm."name" = 'BackfillMonitorFirstMeasuredAtForUptimeHistory'
+                            AND dm."executed" = true
+                            AND dm."deletedAt" IS NULL
+                        )
+                        THEN '-infinity'::timestamptz
+                      ELSE COALESCE(m."firstMeasuredAt", 'infinity'::timestamptz)
+                    END AS measured_from
+             FROM "Monitor" m
+             WHERE m."_id" = ANY($1)
+           ),
+           src AS (
+             SELECT t."monitorId" AS "monitorId",
+                    t."monitorStatusId" AS "monitorStatusId",
+                    GREATEST(
+                      COALESCE(t."startsAt", t."createdAt"),
+                      $3,
+                      CASE
+                        WHEN COALESCE(t."isMonitoringOff", false)
+                          OR COALESCE(t."startsAt", t."createdAt")
+                             >= COALESCE(mf.measured_from, '-infinity'::timestamptz)
+                          THEN '-infinity'::timestamptz
+                        WHEN EXISTS (
+                          SELECT 1
+                          FROM "MonitorStatus" ms
+                          WHERE ms."_id" = t."monitorStatusId"
+                            AND ms."isOperationalState" IS TRUE
+                            AND ms."isOfflineState" IS NOT TRUE
+                        ) THEN mf.measured_from
+                        ELSE '-infinity'::timestamptz
+                      END
+                    ) AS "clampedStart",
+                    LEAST(
+                      COALESCE(
+                        t."endsAt",
+                        LEAD(COALESCE(t."startsAt", t."createdAt")) OVER (
+                          PARTITION BY t."monitorId"
+                          ORDER BY COALESCE(t."startsAt", t."createdAt") ASC,
+                                   t."endsAt" ASC NULLS LAST,
+                                   t."_id" ASC
+                        ),
+                        $2
+                      ),
+                      $2
+                    ) AS "clampedEnd",
+                    COALESCE(t."isMonitoringOff", false) AS "isMonitoringOff",
+                    t."pausedBy" AS "pausedBy"
+             FROM "MonitorStatusTimeline" t
+             LEFT JOIN measured mf ON mf.monitor_id = t."monitorId"
+             WHERE t."deletedAt" IS NULL
+               AND t."monitorId" = ANY($1)
+               AND COALESCE(t."startsAt", t."createdAt") < $2
+               AND (t."endsAt" IS NULL OR t."endsAt" > $3)
+           )
+           SELECT "monitorId",
+                  "monitorStatusId",
+                  "clampedStart",
+                  "clampedEnd",
+                  "isMonitoringOff",
+                  "pausedBy"
+           FROM src
+           WHERE "clampedEnd" > "clampedStart"
+           ORDER BY "monitorId" ASC, "clampedStart" ASC"#,
+    )
+    .bind(all_monitors)
+    .bind(end)
+    .bind(start)
+    .fetch_all(pool)
+    .await
+    .map_err(failed)?;
 
-        for row in rows {
-            let monitor_id: Uuid = row.try_get("monitorId").map_err(failed)?;
-            let status_id: Uuid = row.try_get("monitorStatusId").map_err(failed)?;
-            let clamped_start: DateTime<Utc> = row.try_get("clampedStart").map_err(failed)?;
-            let clamped_end: DateTime<Utc> = row.try_get("clampedEnd").map_err(failed)?;
-            let is_monitoring_off: bool = row.try_get("isMonitoringOff").map_err(failed)?;
-            let paused_by: Option<String> = row.try_get("pausedBy").map_err(failed)?;
+    for row in rows {
+        let monitor_id: Uuid = row.try_get("monitorId").map_err(failed)?;
+        let status_id: Uuid = row.try_get("monitorStatusId").map_err(failed)?;
+        let clamped_start: DateTime<Utc> = row.try_get("clampedStart").map_err(failed)?;
+        let clamped_end: DateTime<Utc> = row.try_get("clampedEnd").map_err(failed)?;
+        let is_monitoring_off: bool = row.try_get("isMonitoringOff").map_err(failed)?;
+        let paused_by: Option<String> = row.try_get("pausedBy").map_err(failed)?;
 
-            if clamped_end <= clamped_start {
-                continue;
-            }
-            spans_by_monitor
-                .entry(monitor_id)
-                .or_default()
-                .push(TimelineSpan {
-                    status_id,
-                    starts_at: clamped_start,
-                    ends_at: clamped_end,
-                    is_monitoring_off,
-                    paused_by,
-                });
+        if clamped_end <= clamped_start {
+            continue;
         }
+        spans_by_monitor
+            .entry(monitor_id)
+            .or_default()
+            .push(TimelineSpan {
+                status_id,
+                starts_at: clamped_start,
+                ends_at: clamped_end,
+                is_monitoring_off,
+                paused_by,
+            });
     }
+    Ok(spans_by_monitor)
+}
 
-    // 1. Per-monitor daily buckets (`uptimeDailyAggregate`).
+fn build_monitor_daily_buckets(
+    monitor_ids: &[Uuid],
+    spans_by_monitor: &HashMap<Uuid, Vec<TimelineSpan>>,
+    buckets: &[DayBucketBounds],
+) -> Vec<Value> {
     let mut monitors_json = Vec::with_capacity(monitor_ids.len());
     for monitor_id in monitor_ids {
         let spans = spans_by_monitor
@@ -321,7 +299,7 @@ pub async fn compute_uptime_history(
             .map(Vec::as_slice)
             .unwrap_or(&[]);
         let mut monitor_buckets = Vec::with_capacity(buckets.len());
-        for bounds in &buckets {
+        for bounds in buckets {
             let mut covered = 0.0_f64;
             let mut off_secs = 0.0_f64;
             let mut paused_secs = 0.0_f64;
@@ -360,22 +338,17 @@ pub async fn compute_uptime_history(
             "buckets": monitor_buckets,
         }));
     }
+    monitors_json
+}
 
-    let uptime_daily_aggregate = json!({
-        "monitors": monitors_json,
-        "isComplete": true,
-        "completeFrom": Value::Null,
-        "timezone": tz_name,
-    });
-
-    // Rank map: higher rank = worse status (downtime statuses ranked highest).
-    let rank_by_status: HashMap<Uuid, usize> = ranked_status_ids
-        .iter()
-        .enumerate()
-        .map(|(idx, id)| (*id, idx))
-        .collect();
-
-    // 2. Per-monitor-group sweep-line daily buckets & merged downtime.
+fn build_group_uptime_buckets(
+    monitor_groups: &[(Uuid, Vec<Uuid>)],
+    merged_downtime_group_ids: &HashSet<Uuid>,
+    spans_by_monitor: &HashMap<Uuid, Vec<TimelineSpan>>,
+    buckets: &[DayBucketBounds],
+    rank_by_status: &HashMap<Uuid, usize>,
+    downtime_status_ids: &HashSet<Uuid>,
+) -> (Vec<Value>, Map<String, Value>) {
     let mut groups_json = Vec::with_capacity(monitor_groups.len());
     let mut merged_downtime_map = Map::new();
 
@@ -391,7 +364,7 @@ pub async fn compute_uptime_history(
         let mut total_downtime = 0.0_f64;
         let mut group_buckets = Vec::with_capacity(buckets.len());
 
-        for bounds in &buckets {
+        for bounds in buckets {
             let mut cuts: Vec<DateTime<Utc>> = vec![bounds.start, bounds.end];
             let mut active_in_bucket: Vec<&TimelineSpan> = Vec::new();
             for span in &group_spans {
@@ -480,6 +453,74 @@ pub async fn compute_uptime_history(
             );
         }
     }
+
+    (groups_json, merged_downtime_map)
+}
+
+/// Computes `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, and
+/// `monitorGroupMergedDowntime` directly from PostgreSQL `MonitorStatusTimeline` rows.
+#[allow(clippy::too_many_arguments)]
+pub async fn compute_uptime_history(
+    pool: &PgPool,
+    monitor_ids: &[Uuid],
+    monitor_groups: &[(Uuid, Vec<Uuid>)],
+    merged_downtime_group_ids: &HashSet<Uuid>,
+    ranked_status_ids: &[Uuid],
+    downtime_status_ids: &HashSet<Uuid>,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+    requested_timezone: Option<&str>,
+) -> StoreResult<UptimeHistoryJson> {
+    let (tz, tz_name) = resolve_timezone(requested_timezone);
+    let buckets = build_day_buckets(start, end, tz);
+
+    let mut all_monitors: Vec<Uuid> = Vec::new();
+    let mut seen_monitors: HashSet<Uuid> = HashSet::new();
+    for mid in monitor_ids {
+        if seen_monitors.insert(*mid) {
+            all_monitors.push(*mid);
+        }
+    }
+    for (_, members) in monitor_groups {
+        for mid in members {
+            if seen_monitors.insert(*mid) {
+                all_monitors.push(*mid);
+            }
+        }
+    }
+
+    let spans_by_monitor = if !all_monitors.is_empty() && !buckets.is_empty() {
+        fetch_monitor_timeline_spans(pool, &all_monitors, start, end).await?
+    } else {
+        HashMap::new()
+    };
+
+    // 1. Per-monitor daily buckets (`uptimeDailyAggregate`).
+    let monitors_json = build_monitor_daily_buckets(monitor_ids, &spans_by_monitor, &buckets);
+
+    let uptime_daily_aggregate = json!({
+        "monitors": monitors_json,
+        "isComplete": true,
+        "completeFrom": Value::Null,
+        "timezone": tz_name,
+    });
+
+    // Rank map: higher rank = worse status (downtime statuses ranked highest).
+    let rank_by_status: HashMap<Uuid, usize> = ranked_status_ids
+        .iter()
+        .enumerate()
+        .map(|(idx, id)| (*id, idx))
+        .collect();
+
+    // 2. Per-monitor-group sweep-line daily buckets & merged downtime.
+    let (groups_json, merged_downtime_map) = build_group_uptime_buckets(
+        monitor_groups,
+        merged_downtime_group_ids,
+        &spans_by_monitor,
+        &buckets,
+        &rank_by_status,
+        downtime_status_ids,
+    );
 
     let monitor_group_uptime_daily_aggregate = json!({
         "monitorGroups": groups_json,

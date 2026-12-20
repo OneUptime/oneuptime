@@ -754,6 +754,132 @@ fn otlp_grpc_max_concurrent_streams(env: &EnvSource) -> u32 {
     streams
 }
 
+fn spawn_otlp_grpc_task(
+    grpc_addr: std::net::SocketAddr,
+    grpc_streams: u32,
+    mut routes_wait: watch::Receiver<Option<ou_app::Routes>>,
+    internal_shutdown: &ShutdownController,
+) -> tokio::task::JoinHandle<Result<(), String>> {
+    let wait_routes_shutdown = internal_shutdown.subscribe();
+    let wait_otlp_shutdown = internal_shutdown.subscribe();
+    let run_shutdown = internal_shutdown.subscribe();
+    tokio::spawn(async move {
+        let routes = tokio::select! {
+            res = routes_wait.wait_for(Option::is_some) => match res {
+                Ok(guard) => guard.clone(),
+                Err(_) => None,
+            },
+            () = wait_routes_shutdown.wait() => None,
+        };
+        let Some(routes) = routes else {
+            return Ok::<(), String>(());
+        };
+        let mut otlp_rx = routes.subscribe_otlp_service();
+        let service = tokio::select! {
+            res = otlp_rx.wait_for(Option::is_some) => match res {
+                Ok(guard) => guard.clone(),
+                Err(_) => None,
+            },
+            () = wait_otlp_shutdown.wait() => None,
+        };
+        let Some(service) = service else {
+            return Ok::<(), String>(());
+        };
+        let handle =
+            ou_telemetry::spawn_production_otlp_grpc_server(grpc_addr, service, grpc_streams)
+                .await
+                .map_err(|e| {
+                    let msg = format!("failed to bind OTLP gRPC listener {grpc_addr}: {e}");
+                    tracing::error!("{msg}");
+                    msg
+                })?;
+        let bound = handle.local_addr;
+        tracing::info!(%bound, "OTLP gRPC server listening");
+        run_shutdown.wait().await;
+        handle.shutdown().await;
+        tracing::info!(%bound, "OTLP gRPC server stopped");
+        Ok(())
+    })
+}
+
+fn spawn_mqtt_tcp_task(
+    mqtt_cfg: ou_app::ingest::MqttTcpConfig,
+    mut routes_wait: watch::Receiver<Option<ou_app::Routes>>,
+    internal_shutdown: &ShutdownController,
+) -> tokio::task::JoinHandle<Result<(), String>> {
+    let wait_routes_shutdown = internal_shutdown.subscribe();
+    let wait_mqtt_shutdown = internal_shutdown.subscribe();
+    let run_shutdown = internal_shutdown.subscribe();
+    tokio::spawn(async move {
+        let routes = tokio::select! {
+            res = routes_wait.wait_for(Option::is_some) => match res {
+                Ok(guard) => guard.clone(),
+                Err(_) => None,
+            },
+            () = wait_routes_shutdown.wait() => None,
+        };
+        let Some(routes) = routes else {
+            return Ok::<(), String>(());
+        };
+        let mut mqtt_rx = routes.subscribe_mqtt_broker();
+        let broker = tokio::select! {
+            res = mqtt_rx.wait_for(Option::is_some) => match res {
+                Ok(guard) => guard.clone(),
+                Err(_) => None,
+            },
+            () = wait_mqtt_shutdown.wait() => None,
+        };
+        let Some(broker) = broker else {
+            return Ok::<(), String>(());
+        };
+        let handle = broker.spawn_tcp_server(&mqtt_cfg).await.map_err(|e| {
+            let msg = format!(
+                "failed to bind MQTT TCP listener {}:{}: {e}",
+                mqtt_cfg.bind_host, mqtt_cfg.port
+            );
+            tracing::error!("{msg}");
+            msg
+        })?;
+        let Some(handle) = handle else {
+            return Ok::<(), String>(());
+        };
+        let bound = handle.local_addr();
+        tracing::info!(%bound, "MQTT v3.1.1 TCP ingest server listening");
+        run_shutdown.wait().await;
+        if let Err(err) = handle.shutdown().await {
+            tracing::warn!(%bound, error = %err, "MQTT v3.1.1 TCP ingest server shutdown error");
+        }
+        tracing::info!(%bound, "MQTT v3.1.1 TCP ingest server stopped");
+        Ok(())
+    })
+}
+
+async fn drain_auxiliary_listener(
+    task: Option<tokio::task::JoinHandle<Result<(), String>>>,
+    label: &str,
+    budget: &GracefulShutdownBudget,
+    drain_timeout: Duration,
+) -> Option<String> {
+    let mut task = task?;
+    let task_budget = budget
+        .tier_budget(Duration::ZERO, Some(drain_timeout))
+        .max(Duration::from_millis(50));
+    match tokio::time::timeout(task_budget, &mut task).await {
+        Ok(Ok(Ok(()))) => None,
+        Ok(Ok(Err(err))) => Some(err),
+        Ok(Err(err)) => Some(format!("{label} task failed: {err}")),
+        Err(_) => {
+            tracing::warn!(
+                drain_ms = u64::try_from(task_budget.as_millis()).unwrap_or(u64::MAX),
+                "{label} did not finish draining within timeout; aborting task"
+            );
+            task.abort();
+            let _ = task.await;
+            None
+        }
+    }
+}
+
 /// [`serve_with_shutdown`] with a caller-chosen bounded drain window.
 ///
 /// Binds the HTTP listener immediately so `/status/live` answers `200 OK` and
@@ -876,103 +1002,11 @@ pub async fn serve_with_shutdown_and_drain(
         }
     });
 
-    let grpc_task = grpc_addr
-        .zip(grpc_streams)
-        .map(|(grpc_addr, grpc_streams)| {
-            let mut routes_wait = routes_rx.clone();
-            let wait_routes_shutdown = internal_shutdown.subscribe();
-            let wait_otlp_shutdown = internal_shutdown.subscribe();
-            let run_shutdown = internal_shutdown.subscribe();
-            tokio::spawn(async move {
-                let routes = tokio::select! {
-                    res = routes_wait.wait_for(Option::is_some) => match res {
-                        Ok(guard) => guard.clone(),
-                        Err(_) => None,
-                    },
-                    () = wait_routes_shutdown.wait() => None,
-                };
-                let Some(routes) = routes else {
-                    return Ok::<(), String>(());
-                };
-                let mut otlp_rx = routes.subscribe_otlp_service();
-                let service = tokio::select! {
-                    res = otlp_rx.wait_for(Option::is_some) => match res {
-                        Ok(guard) => guard.clone(),
-                        Err(_) => None,
-                    },
-                    () = wait_otlp_shutdown.wait() => None,
-                };
-                let Some(service) = service else {
-                    return Ok::<(), String>(());
-                };
-                let handle = ou_telemetry::spawn_production_otlp_grpc_server(
-                    grpc_addr,
-                    service,
-                    grpc_streams,
-                )
-                .await
-                .map_err(|e| {
-                    let msg = format!("failed to bind OTLP gRPC listener {grpc_addr}: {e}");
-                    tracing::error!("{msg}");
-                    msg
-                })?;
-                let bound = handle.local_addr;
-                tracing::info!(%bound, "OTLP gRPC server listening");
-                run_shutdown.wait().await;
-                handle.shutdown().await;
-                tracing::info!(%bound, "OTLP gRPC server stopped");
-                Ok(())
-            })
-        });
-
-    let mqtt_task = mqtt_cfg.map(|mqtt_cfg| {
-        let mut routes_wait = routes_rx.clone();
-        let wait_routes_shutdown = internal_shutdown.subscribe();
-        let wait_mqtt_shutdown = internal_shutdown.subscribe();
-        let run_shutdown = internal_shutdown.subscribe();
-        tokio::spawn(async move {
-            let routes = tokio::select! {
-                res = routes_wait.wait_for(Option::is_some) => match res {
-                    Ok(guard) => guard.clone(),
-                    Err(_) => None,
-                },
-                () = wait_routes_shutdown.wait() => None,
-            };
-            let Some(routes) = routes else {
-                return Ok::<(), String>(());
-            };
-            let mut mqtt_rx = routes.subscribe_mqtt_broker();
-            let broker = tokio::select! {
-                res = mqtt_rx.wait_for(Option::is_some) => match res {
-                    Ok(guard) => guard.clone(),
-                    Err(_) => None,
-                },
-                () = wait_mqtt_shutdown.wait() => None,
-            };
-            let Some(broker) = broker else {
-                return Ok::<(), String>(());
-            };
-            let handle = broker.spawn_tcp_server(&mqtt_cfg).await.map_err(|e| {
-                let msg = format!(
-                    "failed to bind MQTT TCP listener {}:{}: {e}",
-                    mqtt_cfg.bind_host, mqtt_cfg.port
-                );
-                tracing::error!("{msg}");
-                msg
-            })?;
-            let Some(handle) = handle else {
-                return Ok::<(), String>(());
-            };
-            let bound = handle.local_addr();
-            tracing::info!(%bound, "MQTT v3.1.1 TCP ingest server listening");
-            run_shutdown.wait().await;
-            if let Err(err) = handle.shutdown().await {
-                tracing::warn!(%bound, error = %err, "MQTT v3.1.1 TCP ingest server shutdown error");
-            }
-            tracing::info!(%bound, "MQTT v3.1.1 TCP ingest server stopped");
-            Ok(())
-        })
+    let grpc_task = grpc_addr.zip(grpc_streams).map(|(addr, streams)| {
+        spawn_otlp_grpc_task(addr, streams, routes_rx.clone(), &internal_shutdown)
     });
+    let mqtt_task =
+        mqtt_cfg.map(|cfg| spawn_mqtt_tcp_task(cfg, routes_rx.clone(), &internal_shutdown));
 
     serve_router_with_bounded_drain(
         listener,
@@ -990,45 +1024,10 @@ pub async fn serve_with_shutdown_and_drain(
         .await
         .unwrap_or_else(|| GracefulShutdownBudget::start(overall_timeout));
 
-    let mut grpc_error = None;
-    if let Some(mut task) = grpc_task {
-        let grpc_budget = budget
-            .tier_budget(Duration::ZERO, Some(drain_timeout))
-            .max(Duration::from_millis(50));
-        match tokio::time::timeout(grpc_budget, &mut task).await {
-            Ok(Ok(Ok(()))) => {}
-            Ok(Ok(Err(err))) => grpc_error = Some(err),
-            Ok(Err(err)) => grpc_error = Some(format!("OTLP gRPC server task failed: {err}")),
-            Err(_) => {
-                tracing::warn!(
-                    drain_ms = u64::try_from(grpc_budget.as_millis()).unwrap_or(u64::MAX),
-                    "OTLP gRPC server did not finish draining within timeout; aborting task"
-                );
-                task.abort();
-                let _ = task.await;
-            }
-        }
-    }
-
-    let mut mqtt_error = None;
-    if let Some(mut task) = mqtt_task {
-        let mqtt_budget = budget
-            .tier_budget(Duration::ZERO, Some(drain_timeout))
-            .max(Duration::from_millis(50));
-        match tokio::time::timeout(mqtt_budget, &mut task).await {
-            Ok(Ok(Ok(()))) => {}
-            Ok(Ok(Err(err))) => mqtt_error = Some(err),
-            Ok(Err(err)) => mqtt_error = Some(format!("MQTT TCP server task failed: {err}")),
-            Err(_) => {
-                tracing::warn!(
-                    drain_ms = u64::try_from(mqtt_budget.as_millis()).unwrap_or(u64::MAX),
-                    "MQTT TCP server did not finish draining within timeout; aborting task"
-                );
-                task.abort();
-                let _ = task.await;
-            }
-        }
-    }
+    let grpc_error =
+        drain_auxiliary_listener(grpc_task, "OTLP gRPC server", &budget, drain_timeout).await;
+    let mqtt_error =
+        drain_auxiliary_listener(mqtt_task, "MQTT TCP server", &budget, drain_timeout).await;
 
     // A boot that failed, or a server that ends on an error, says how with
     // the error's first line before it stops (Node's `recordFailedStart` and

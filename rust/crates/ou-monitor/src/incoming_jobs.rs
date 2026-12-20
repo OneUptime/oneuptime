@@ -1246,28 +1246,12 @@ impl CheckHeartbeat {
         known_keys.remember(&keys).await;
     }
 
-    /// `checkHeartbeatPage`: exact Node order —
-    /// 1. batched check-stamp write fencing (`getWritesDueBatch` -> bounded concurrent PG writes -> `markWrittenBatch`),
-    /// 2. filter to monitors whose criteria check `Incoming Request`,
-    /// 3. pipelined `IncomingRequestReceivedAtStore::track_batch` + `get_keeping_since`,
-    /// 4. pipelined `MonitorHeartbeatState::can_skip_evaluation_batch`,
-    /// 5. arrival-store restart grace & `ReceivingCoverage` outage grace,
-    /// 6. bulk-dispatch to `MonitorIngest` (or bounded concurrent inline fallback).
-    async fn check_page(
+    async fn stamp_heartbeat_checks(
         &self,
         ctx: &WorkerJobContext,
-        page: &[SweptMonitor],
+        with_steps: &[&SweptMonitor],
         clock: &SweepClock<'_>,
-    ) -> (u64, u64) {
-        let with_steps: Vec<&SweptMonitor> = page
-            .iter()
-            .filter(|monitor| truthy(Some(&monitor.steps)))
-            .collect();
-        if with_steps.is_empty() || !clock.is_acquired() {
-            return (0, 0);
-        }
-
-        // 1. Batched check-stamp write fence check (single MGET).
+    ) -> HashSet<Uuid> {
         let all_ids: Vec<Uuid> = with_steps.iter().map(|m| m.monitor_id).collect();
         let writes_due = self
             .heartbeat_state
@@ -1341,6 +1325,154 @@ impl CheckHeartbeat {
                     .await;
             }
         }
+        failed_stamps
+    }
+
+    async fn dispatch_or_evaluate_candidates(
+        &self,
+        ctx: &WorkerJobContext,
+        due_candidates: Vec<(&SweptMonitor, Value)>,
+        checked_at: DateTime<Utc>,
+        clock: &SweepClock<'_>,
+    ) -> (u64, u64) {
+        // Horizontal bulk fan-out to MonitorIngest (unless MONITOR_SWEEP_INLINE_ONLY=true).
+        if self.should_dispatch_to_queue() {
+            if let Some(queue) = &self.sweep_queue {
+                let jobs: Vec<EnqueueJob> = due_candidates
+                    .iter()
+                    .map(|(monitor, request)| {
+                        monitor_sweep_evaluation_job(
+                            "incoming-request",
+                            monitor.monitor_id,
+                            monitor.project_id,
+                            request.clone(),
+                        )
+                    })
+                    .collect();
+                let mut ok = true;
+                for chunk in jobs.chunks(SWEEP_BULK_CHUNK_SIZE) {
+                    if let Err(err) = queue.enqueue_many(chunk).await {
+                        tracing::error!(
+                            error = %err,
+                            count = due_candidates.len(),
+                            "IncomingRequestMonitor:CheckHeartbeat failed to bulk-enqueue {} monitor evaluations; falling back to inline evaluation.",
+                            due_candidates.len()
+                        );
+                        ok = false;
+                        break;
+                    }
+                }
+                if ok {
+                    let count = due_candidates.len() as u64;
+                    return (count, count);
+                }
+            }
+        }
+
+        // Inline bounded-concurrency fallback (MONITOR_SWEEP_CONCURRENCY = 10).
+        if self.inline_concurrency <= 1 {
+            let mut judgements = BatchCount::default();
+            for (monitor, request) in due_candidates {
+                if !clock.is_acquired() {
+                    break;
+                }
+                match self
+                    .evaluator
+                    .evaluate_incoming_request(&request, None, checked_at)
+                    .await
+                    .map_err(IngestError::from)
+                {
+                    Ok(_) => judgements.done += 1,
+                    Err(IngestError::Retry(error)) => {
+                        tracing::error!(
+                            "Error while processing incoming request monitor: {}: {error}",
+                            monitor.monitor_id
+                        );
+                        judgements.fail(error);
+                    }
+                    Err(IngestError::Dropped(reason)) => {
+                        tracing::debug!(
+                            "Incoming request monitor {} was not judged: {reason}",
+                            monitor.monitor_id
+                        );
+                        judgements.done += 1;
+                    }
+                }
+            }
+            let judged = judgements.done;
+            judgements.report(ctx, "monitors");
+            return (judged, 0);
+        }
+
+        let sem = Arc::new(Semaphore::new(self.inline_concurrency));
+        let mut handles = Vec::with_capacity(due_candidates.len());
+        for (monitor, request) in due_candidates {
+            if !clock.is_acquired() {
+                break;
+            }
+            let Ok(permit) = Arc::clone(&sem).acquire_owned().await else {
+                break;
+            };
+            let evaluator = self.evaluator.clone();
+            let monitor_id = monitor.monitor_id;
+            handles.push(tokio::spawn(async move {
+                let _permit = permit;
+                let res = evaluator
+                    .evaluate_incoming_request(&request, None, checked_at)
+                    .await;
+                (monitor_id, res)
+            }));
+        }
+
+        let mut judgements = BatchCount::default();
+        for handle in handles {
+            match handle.await {
+                Ok((monitor_id, judged)) => match judged.map_err(IngestError::from) {
+                    Ok(_) => judgements.done += 1,
+                    Err(IngestError::Retry(error)) => {
+                        tracing::error!(
+                            "Error while processing incoming request monitor: {monitor_id}: {error}"
+                        );
+                        judgements.fail(error);
+                    }
+                    Err(IngestError::Dropped(reason)) => {
+                        tracing::debug!(
+                            "Incoming request monitor {monitor_id} was not judged: {reason}"
+                        );
+                        judgements.done += 1;
+                    }
+                },
+                Err(join_err) => judgements.fail(join_err.to_string()),
+            }
+        }
+        let judged = judgements.done;
+        judgements.report(ctx, "monitors");
+        (judged, 0)
+    }
+
+    /// `checkHeartbeatPage`: exact Node order —
+    /// 1. batched check-stamp write fencing (`getWritesDueBatch` -> bounded concurrent PG writes -> `markWrittenBatch`),
+    /// 2. filter to monitors whose criteria check `Incoming Request`,
+    /// 3. pipelined `IncomingRequestReceivedAtStore::track_batch` + `get_keeping_since`,
+    /// 4. pipelined `MonitorHeartbeatState::can_skip_evaluation_batch`,
+    /// 5. arrival-store restart grace & `ReceivingCoverage` outage grace,
+    /// 6. bulk-dispatch to `MonitorIngest` (or bounded concurrent inline fallback).
+    async fn check_page(
+        &self,
+        ctx: &WorkerJobContext,
+        page: &[SweptMonitor],
+        clock: &SweepClock<'_>,
+    ) -> (u64, u64) {
+        let with_steps: Vec<&SweptMonitor> = page
+            .iter()
+            .filter(|monitor| truthy(Some(&monitor.steps)))
+            .collect();
+        if with_steps.is_empty() || !clock.is_acquired() {
+            return (0, 0);
+        }
+
+        // 1. Batched check-stamp write fence check (single MGET).
+        let failed_stamps = self.stamp_heartbeat_checks(ctx, &with_steps, clock).await;
 
         if !clock.is_acquired() {
             return (0, 0);
@@ -1478,118 +1610,8 @@ impl CheckHeartbeat {
         }
 
         // 6. Horizontal bulk fan-out to MonitorIngest (unless MONITOR_SWEEP_INLINE_ONLY=true).
-        if self.should_dispatch_to_queue() {
-            if let Some(queue) = &self.sweep_queue {
-                let jobs: Vec<EnqueueJob> = due_candidates
-                    .iter()
-                    .map(|(monitor, request)| {
-                        monitor_sweep_evaluation_job(
-                            "incoming-request",
-                            monitor.monitor_id,
-                            monitor.project_id,
-                            request.clone(),
-                        )
-                    })
-                    .collect();
-                let mut ok = true;
-                for chunk in jobs.chunks(SWEEP_BULK_CHUNK_SIZE) {
-                    if let Err(err) = queue.enqueue_many(chunk).await {
-                        tracing::error!(
-                            error = %err,
-                            count = due_candidates.len(),
-                            "IncomingRequestMonitor:CheckHeartbeat failed to bulk-enqueue {} monitor evaluations; falling back to inline evaluation.",
-                            due_candidates.len()
-                        );
-                        ok = false;
-                        break;
-                    }
-                }
-                if ok {
-                    let count = due_candidates.len() as u64;
-                    return (count, count);
-                }
-            }
-        }
-
-        // Inline bounded-concurrency fallback (MONITOR_SWEEP_CONCURRENCY = 10).
-        if self.inline_concurrency <= 1 {
-            let mut judgements = BatchCount::default();
-            for (monitor, request) in due_candidates {
-                if !clock.is_acquired() {
-                    break;
-                }
-                match self
-                    .evaluator
-                    .evaluate_incoming_request(&request, None, checked_at)
-                    .await
-                    .map_err(IngestError::from)
-                {
-                    Ok(_) => judgements.done += 1,
-                    Err(IngestError::Retry(error)) => {
-                        tracing::error!(
-                            "Error while processing incoming request monitor: {}: {error}",
-                            monitor.monitor_id
-                        );
-                        judgements.fail(error);
-                    }
-                    Err(IngestError::Dropped(reason)) => {
-                        tracing::debug!(
-                            "Incoming request monitor {} was not judged: {reason}",
-                            monitor.monitor_id
-                        );
-                        judgements.done += 1;
-                    }
-                }
-            }
-            let judged = judgements.done;
-            judgements.report(ctx, "monitors");
-            return (judged, 0);
-        }
-
-        let sem = Arc::new(Semaphore::new(self.inline_concurrency));
-        let mut handles = Vec::with_capacity(due_candidates.len());
-        for (monitor, request) in due_candidates {
-            if !clock.is_acquired() {
-                break;
-            }
-            let Ok(permit) = Arc::clone(&sem).acquire_owned().await else {
-                break;
-            };
-            let evaluator = self.evaluator.clone();
-            let monitor_id = monitor.monitor_id;
-            handles.push(tokio::spawn(async move {
-                let _permit = permit;
-                let res = evaluator
-                    .evaluate_incoming_request(&request, None, checked_at)
-                    .await;
-                (monitor_id, res)
-            }));
-        }
-
-        let mut judgements = BatchCount::default();
-        for handle in handles {
-            match handle.await {
-                Ok((monitor_id, judged)) => match judged.map_err(IngestError::from) {
-                    Ok(_) => judgements.done += 1,
-                    Err(IngestError::Retry(error)) => {
-                        tracing::error!(
-                            "Error while processing incoming request monitor: {monitor_id}: {error}"
-                        );
-                        judgements.fail(error);
-                    }
-                    Err(IngestError::Dropped(reason)) => {
-                        tracing::debug!(
-                            "Incoming request monitor {monitor_id} was not judged: {reason}"
-                        );
-                        judgements.done += 1;
-                    }
-                },
-                Err(join_err) => judgements.fail(join_err.to_string()),
-            }
-        }
-        let judged = judgements.done;
-        judgements.report(ctx, "monitors");
-        (judged, 0)
+        self.dispatch_or_evaluate_candidates(ctx, due_candidates, checked_at, clock)
+            .await
     }
 }
 

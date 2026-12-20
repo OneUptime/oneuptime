@@ -158,6 +158,152 @@ where
     queued
 }
 
+impl DataSecurityExecutor {
+    async fn execute_read_due_connections(
+        &self,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        if self.are_data_stores_off().await {
+            return Ok(done(
+                0,
+                "Data Security and Data Observability are off".into(),
+            ));
+        }
+        let pool = &self.deps.pool;
+        let due = due_connections(pool, self.deps.clickhouse.as_ref(), Utc::now())
+            .await
+            .map_err(|error| HandlerError::Failed(error.to_string()))?;
+        let mut queued = 0usize;
+        for item in &due {
+            if ctx.deadline.has_passed() {
+                break;
+            }
+            if queue_connection_read(
+                pool,
+                item.project_id,
+                item.cloud_connection_id,
+                item.account_ids.as_deref(),
+            )
+            .await
+            {
+                queued += 1;
+            }
+        }
+        Ok(done(
+            queued,
+            format!("Queued configuration reads for {queued} cloud connections"),
+        ))
+    }
+
+    async fn execute_read_connection(
+        &self,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        let (Some(project_id), Some(cloud_connection_id)) = (
+            id_in(&ctx.payload, "projectId"),
+            id_in(&ctx.payload, "cloudConnectionId"),
+        ) else {
+            return Ok(done(0, "The job names no cloud connection".into()));
+        };
+        let payload = ctx.payload.get("data").unwrap_or(&ctx.payload);
+        let account_ids = read_connection_read_account_ids(payload);
+        let fallback_clouds;
+        let clouds = match self.clouds.as_deref() {
+            Some(c) => c,
+            None => {
+                fallback_clouds =
+                    Clouds::new(Arc::clone(&self.deps.env)).map_err(HandlerError::Failed)?;
+                &fallback_clouds
+            }
+        };
+        let scope = (!account_ids.is_empty()).then_some(account_ids.as_slice());
+        let outcome = read_connection(
+            &self.deps,
+            clouds,
+            project_id,
+            cloud_connection_id,
+            scope,
+            Utc::now(),
+        )
+        .await
+        .map_err(HandlerError::Failed)?;
+        Ok(match outcome {
+            ConnectionReadOutcome::Skipped => done(
+                0,
+                format!("Connection {cloud_connection_id} skipped (disabled or Data Security off)"),
+            ),
+            ConnectionReadOutcome::Recorded {
+                stores_recorded,
+                requests_made,
+                complete,
+            } => done(
+                stores_recorded,
+                format!(
+                    "Connection {cloud_connection_id}: {stores_recorded} stores read ({requests_made} requests, complete={complete})"
+                ),
+            ),
+            ConnectionReadOutcome::Failed {
+                error,
+                requests_made,
+            } => done(
+                0,
+                format!(
+                    "Connection {cloud_connection_id} failed after {requests_made} requests: {error}"
+                ),
+            ),
+        })
+    }
+
+    async fn execute_scan_store(
+        &self,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        let (Some(project_id), Some(data_store_id)) = (
+            id_in(&ctx.payload, "projectId"),
+            id_in(&ctx.payload, "dataStoreId"),
+        ) else {
+            return Ok(done(0, "The job names no store".into()));
+        };
+        let default_guard = server_database_host_guard(&self.deps);
+        let guard: &dyn DatabaseHostGuard = match self.host_guard.as_deref() {
+            Some(custom) => custom,
+            None => &default_guard,
+        };
+        let previous = self.deps.env.previous_encryption_secret();
+        let is_billing_enabled =
+            self.deps
+                .env
+                .parse_switch("BILLING_ENABLED", false, true, &mut Vec::new());
+        let scan = ScanContext {
+            pool: &self.deps.pool,
+            service: &self.deps.service,
+            guard,
+            secrets: (self.deps.service.encryption_secret(), previous.as_deref()),
+            trial_gate: self.deps.trial_gate.as_ref(),
+            clouds: self.clouds.as_deref(),
+            is_billing_enabled,
+            env: Some(&self.deps.env),
+        };
+        Ok(
+            match scan_store(&scan, project_id, data_store_id)
+                .await
+                .map_err(HandlerError::Failed)?
+            {
+                ScanOutcome::Read { tables, findings } => done(
+                    usize::try_from(findings).unwrap_or(usize::MAX),
+                    format!("Store {data_store_id}: {tables} tables read, {findings} findings"),
+                ),
+                ScanOutcome::NotRead(why) => {
+                    done(0, format!("Store {data_store_id} was not read: {why}"))
+                }
+                ScanOutcome::NotScanned => {
+                    done(0, format!("Store {data_store_id} is not one to scan now"))
+                }
+            },
+        )
+    }
+}
+
 #[async_trait]
 impl DomainJobExecutor for DataSecurityExecutor {
     async fn execute(
@@ -283,92 +429,8 @@ impl DomainJobExecutor for DataSecurityExecutor {
                     ),
                 })
             }
-            READ_DUE_CONNECTIONS_JOB => {
-                if self.are_data_stores_off().await {
-                    return Ok(done(
-                        0,
-                        "Data Security and Data Observability are off".into(),
-                    ));
-                }
-                let due = due_connections(pool, self.deps.clickhouse.as_ref(), Utc::now())
-                    .await
-                    .map_err(|error| failed(error.to_string()))?;
-                let mut queued = 0usize;
-                for item in &due {
-                    if ctx.deadline.has_passed() {
-                        break;
-                    }
-                    if queue_connection_read(
-                        pool,
-                        item.project_id,
-                        item.cloud_connection_id,
-                        item.account_ids.as_deref(),
-                    )
-                    .await
-                    {
-                        queued += 1;
-                    }
-                }
-                Ok(done(
-                    queued,
-                    format!("Queued configuration reads for {queued} cloud connections"),
-                ))
-            }
-            READ_CONNECTION_JOB => {
-                let (Some(project_id), Some(cloud_connection_id)) = (
-                    id_in(&ctx.payload, "projectId"),
-                    id_in(&ctx.payload, "cloudConnectionId"),
-                ) else {
-                    return Ok(done(0, "The job names no cloud connection".into()));
-                };
-                let payload = ctx.payload.get("data").unwrap_or(&ctx.payload);
-                let account_ids = read_connection_read_account_ids(payload);
-                let fallback_clouds;
-                let clouds = match self.clouds.as_deref() {
-                    Some(c) => c,
-                    None => {
-                        fallback_clouds =
-                            Clouds::new(Arc::clone(&self.deps.env)).map_err(failed)?;
-                        &fallback_clouds
-                    }
-                };
-                let scope = (!account_ids.is_empty()).then_some(account_ids.as_slice());
-                let outcome = read_connection(
-                    &self.deps,
-                    clouds,
-                    project_id,
-                    cloud_connection_id,
-                    scope,
-                    Utc::now(),
-                )
-                .await
-                .map_err(failed)?;
-                Ok(match outcome {
-                    ConnectionReadOutcome::Skipped => done(
-                        0,
-                        format!("Connection {cloud_connection_id} skipped (disabled or Data Security off)"),
-                    ),
-                    ConnectionReadOutcome::Recorded {
-                        stores_recorded,
-                        requests_made,
-                        complete,
-                    } => done(
-                        stores_recorded,
-                        format!(
-                            "Connection {cloud_connection_id}: {stores_recorded} stores read ({requests_made} requests, complete={complete})"
-                        ),
-                    ),
-                    ConnectionReadOutcome::Failed {
-                        error,
-                        requests_made,
-                    } => done(
-                        0,
-                        format!(
-                            "Connection {cloud_connection_id} failed after {requests_made} requests: {error}"
-                        ),
-                    ),
-                })
-            }
+            READ_DUE_CONNECTIONS_JOB => self.execute_read_due_connections(ctx).await,
+            READ_CONNECTION_JOB => self.execute_read_connection(ctx).await,
             SCAN_DUE_STORES_JOB => {
                 if self.is_data_security_off().await {
                     return Ok(done(0, "Data Security is off".into()));
@@ -381,53 +443,7 @@ impl DomainJobExecutor for DataSecurityExecutor {
                     format!("Queued the scan of {queued} stores"),
                 ))
             }
-            SCAN_STORE_JOB => {
-                let (Some(project_id), Some(data_store_id)) = (
-                    id_in(&ctx.payload, "projectId"),
-                    id_in(&ctx.payload, "dataStoreId"),
-                ) else {
-                    return Ok(done(0, "The job names no store".into()));
-                };
-                let default_guard = server_database_host_guard(&self.deps);
-                let guard: &dyn DatabaseHostGuard = match self.host_guard.as_deref() {
-                    Some(custom) => custom,
-                    None => &default_guard,
-                };
-                let previous = self.deps.env.previous_encryption_secret();
-                let is_billing_enabled =
-                    self.deps
-                        .env
-                        .parse_switch("BILLING_ENABLED", false, true, &mut Vec::new());
-                let scan = ScanContext {
-                    pool,
-                    service: &self.deps.service,
-                    guard,
-                    secrets: (self.deps.service.encryption_secret(), previous.as_deref()),
-                    trial_gate: self.deps.trial_gate.as_ref(),
-                    clouds: self.clouds.as_deref(),
-                    is_billing_enabled,
-                    env: Some(&self.deps.env),
-                };
-                Ok(
-                    match scan_store(&scan, project_id, data_store_id)
-                        .await
-                        .map_err(failed)?
-                    {
-                        ScanOutcome::Read { tables, findings } => done(
-                            usize::try_from(findings).unwrap_or(usize::MAX),
-                            format!(
-                                "Store {data_store_id}: {tables} tables read, {findings} findings"
-                            ),
-                        ),
-                        ScanOutcome::NotRead(why) => {
-                            done(0, format!("Store {data_store_id} was not read: {why}"))
-                        }
-                        ScanOutcome::NotScanned => {
-                            done(0, format!("Store {data_store_id} is not one to scan now"))
-                        }
-                    },
-                )
-            }
+            SCAN_STORE_JOB => self.execute_scan_store(ctx).await,
             SCAN_TELEMETRY_JOB => {
                 if self.is_data_security_off().await {
                     return Ok(done(0, "Data Security is off".into()));

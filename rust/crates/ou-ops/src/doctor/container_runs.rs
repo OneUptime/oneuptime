@@ -1527,6 +1527,105 @@ fn own_image_filter_args(settings: &Settings) -> Vec<String> {
     args
 }
 
+fn unused_old_images_fix(
+    ctx: &FixContext<'_>,
+    run_docker: &dyn Fn(Vec<String>) -> Finished,
+) -> Option<DoctorFix> {
+    let mut ls_args = vec!["image".to_string(), "ls".to_string()];
+    ls_args.extend(own_image_filter_args(ctx.env.config()));
+    ls_args.extend([
+        "--format".to_string(),
+        "{{.ID}} {{.Repository}}:{{.Tag}}".to_string(),
+    ]);
+    let images = run_docker(ls_args);
+    let used = run_docker(vec![
+        "ps".to_string(),
+        "--all".to_string(),
+        "--format".to_string(),
+        "{{.Image}}".to_string(),
+    ]);
+    if !images.succeeded() || !used.succeeded() {
+        return None;
+    }
+    let app_tag = {
+        let t = ctx.env.config().trimmed("APP_TAG");
+        if t.is_empty() {
+            "release".to_string()
+        } else {
+            t
+        }
+    };
+    let in_use: Vec<String> = used
+        .stdout
+        .split('\n')
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(|img| img.strip_prefix("sha256:").unwrap_or(img).to_string())
+        .collect();
+    let listed_images: Vec<(String, String, String)> = images
+        .stdout
+        .split('\n')
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(|line| {
+            let mut parts = line.split_whitespace();
+            let id = parts
+                .next()
+                .unwrap_or_default()
+                .strip_prefix("sha256:")
+                .unwrap_or_default()
+                .to_string();
+            let reference = parts.next().unwrap_or_default().to_string();
+            let tag = reference
+                .rsplit_once(':')
+                .map_or("", |(_, t)| t)
+                .to_string();
+            (id, reference, tag)
+        })
+        .collect();
+    let used_ids: Vec<String> = listed_images
+        .iter()
+        .filter(|(id, reference, tag)| {
+            tag == &app_tag
+                || in_use.iter().any(|name| {
+                    name == reference
+                        || (name.len() >= 12
+                            && (id.starts_with(name.as_str()) || name.starts_with(id.as_str())))
+                })
+        })
+        .map(|(id, _, _)| id.clone())
+        .collect();
+    let mut old: Vec<String> = Vec::new();
+    for (id, reference, tag) in &listed_images {
+        let name = if tag == "<none>" { id } else { reference };
+        if !id.is_empty() && !used_ids.contains(id) && !old.contains(name) {
+            old.push(name.clone());
+        }
+    }
+    if old.is_empty() {
+        return None;
+    }
+    let one = old.len() == 1;
+    let mut rm_args = vec!["image".to_string(), "rm".to_string()];
+    rm_args.extend(old.iter().cloned());
+    let shown = command_line_of("docker", &rm_args);
+    let count_words = if one {
+        "image".to_string()
+    } else {
+        format!("{} images", old.len())
+    };
+    Some(DoctorFix {
+        words: format!(
+            "Remove the {count_words} of earlier OneUptime versions that no container uses, to free up disk"
+        ),
+        shown,
+        question: if one { "Remove it?" } else { "Remove them?" }.to_string(),
+        done: format!("Removed the {count_words} of earlier OneUptime versions."),
+        failed: "Not every image was removed".to_string(),
+        kind: DoctorFixKind::DockerCommand { args: rm_args },
+    })
+}
+
 /// Computes the ordered list of follow-up fixes `--fix` can offer (`DoctorFixes.js::fixesOf`).
 pub fn fixes_of(ctx: &FixContext<'_>) -> Vec<DoctorFix> {
     let file_args = compose_file_args_of(ctx.containers, ctx.folder, ctx.env);
@@ -1741,97 +1840,8 @@ pub fn fixes_of(ctx: &FixContext<'_>) -> Vec<DoctorFix> {
 
     // 4. Remove unused old OneUptime images when disk is low.
     if ctx.disk_is_low {
-        let mut ls_args = vec!["image".to_string(), "ls".to_string()];
-        ls_args.extend(own_image_filter_args(ctx.env.config()));
-        ls_args.extend([
-            "--format".to_string(),
-            "{{.ID}} {{.Repository}}:{{.Tag}}".to_string(),
-        ]);
-        let images = run_docker(ls_args);
-        let used = run_docker(vec![
-            "ps".to_string(),
-            "--all".to_string(),
-            "--format".to_string(),
-            "{{.Image}}".to_string(),
-        ]);
-        if images.succeeded() && used.succeeded() {
-            let app_tag = {
-                let t = ctx.env.config().trimmed("APP_TAG");
-                if t.is_empty() {
-                    "release".to_string()
-                } else {
-                    t
-                }
-            };
-            let in_use: Vec<String> = used
-                .stdout
-                .split('\n')
-                .map(str::trim)
-                .filter(|l| !l.is_empty())
-                .map(|img| img.strip_prefix("sha256:").unwrap_or(img).to_string())
-                .collect();
-            let listed_images: Vec<(String, String, String)> = images
-                .stdout
-                .split('\n')
-                .map(str::trim)
-                .filter(|l| !l.is_empty())
-                .map(|line| {
-                    let mut parts = line.split_whitespace();
-                    let id = parts
-                        .next()
-                        .unwrap_or_default()
-                        .strip_prefix("sha256:")
-                        .unwrap_or_default()
-                        .to_string();
-                    let reference = parts.next().unwrap_or_default().to_string();
-                    let tag = reference
-                        .rsplit_once(':')
-                        .map_or("", |(_, t)| t)
-                        .to_string();
-                    (id, reference, tag)
-                })
-                .collect();
-            let used_ids: Vec<String> = listed_images
-                .iter()
-                .filter(|(id, reference, tag)| {
-                    tag == &app_tag
-                        || in_use.iter().any(|name| {
-                            name == reference
-                                || (name.len() >= 12
-                                    && (id.starts_with(name.as_str())
-                                        || name.starts_with(id.as_str())))
-                        })
-                })
-                .map(|(id, _, _)| id.clone())
-                .collect();
-            let mut old: Vec<String> = Vec::new();
-            for (id, reference, tag) in &listed_images {
-                let name = if tag == "<none>" { id } else { reference };
-                if !id.is_empty() && !used_ids.contains(id) && !old.contains(name) {
-                    old.push(name.clone());
-                }
-            }
-            if !old.is_empty() {
-                let one = old.len() == 1;
-                let mut rm_args = vec!["image".to_string(), "rm".to_string()];
-                rm_args.extend(old.iter().cloned());
-                let shown = command_line_of("docker", &rm_args);
-                let count_words = if one {
-                    "image".to_string()
-                } else {
-                    format!("{} images", old.len())
-                };
-                fixes.push(DoctorFix {
-                    words: format!(
-                        "Remove the {count_words} of earlier OneUptime versions that no container uses, to free up disk"
-                    ),
-                    shown,
-                    question: if one { "Remove it?" } else { "Remove them?" }.to_string(),
-                    done: format!("Removed the {count_words} of earlier OneUptime versions."),
-                    failed: "Not every image was removed".to_string(),
-                    kind: DoctorFixKind::DockerCommand { args: rm_args },
-                });
-            }
+        if let Some(fix) = unused_old_images_fix(ctx, &run_docker) {
+            fixes.push(fix);
         }
     }
 

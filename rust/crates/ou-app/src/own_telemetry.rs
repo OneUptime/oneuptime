@@ -704,6 +704,48 @@ impl OwnTelemetry {
         .await;
     }
 
+    async fn flush_logs_and_traces_once(
+        &self,
+        client: &reqwest::Client,
+        collector: &OwnTelemetryCollector,
+        active_self_monitoring: Option<&SelfMonitoringTarget>,
+        failure_reporter: &SelfMonitoringFailureReporter,
+    ) {
+        let _ = self
+            .flush_logs_once(client, collector, active_self_monitoring, failure_reporter)
+            .await;
+        let _ = self
+            .flush_traces_once(client, collector, active_self_monitoring, failure_reporter)
+            .await;
+    }
+
+    async fn poll_self_monitoring_source(
+        &self,
+        db_source: Option<&SelfMonitoringDbSource>,
+        active_self_monitoring: &mut Option<SelfMonitoringTarget>,
+        read_failing: &mut bool,
+        collector: &OwnTelemetryCollector,
+        initial_self_metrics_delay: Duration,
+        pending_initial_metrics: &mut Option<tokio::time::Instant>,
+    ) {
+        let Some(db) = db_source else {
+            return;
+        };
+        if apply_self_monitoring_poll(
+            db,
+            active_self_monitoring,
+            read_failing,
+            collector,
+            self.trace_sample_ratio,
+            self.ingest_trace_sample_ratio,
+        )
+        .await
+        {
+            *pending_initial_metrics =
+                Some(tokio::time::Instant::now() + initial_self_metrics_delay);
+        }
+    }
+
     /// Internal runner parameterized by collector and watcher intervals (used by production `run`
     /// and deterministic integration tests).
     async fn run_with_collector(
@@ -793,21 +835,15 @@ impl OwnTelemetry {
 
         // Immediate initial read if DB source is already available at start.
         if self.self_monitoring_available {
-            if let Some(ref db) = db_source {
-                if apply_self_monitoring_poll(
-                    db,
-                    &mut active_self_monitoring,
-                    &mut read_failing,
-                    &collector,
-                    self.trace_sample_ratio,
-                    self.ingest_trace_sample_ratio,
-                )
-                .await
-                {
-                    pending_initial_metrics =
-                        Some(tokio::time::Instant::now() + initial_self_metrics_delay);
-                }
-            }
+            self.poll_self_monitoring_source(
+                db_source.as_ref(),
+                &mut active_self_monitoring,
+                &mut read_failing,
+                &collector,
+                initial_self_metrics_delay,
+                &mut pending_initial_metrics,
+            )
+            .await;
         }
 
         let mut stop = Box::pin(shutdown.wait());
@@ -894,40 +930,22 @@ impl OwnTelemetry {
                     .await;
                 }
                 _ = flush_tick.tick() => {
-                    let _ = self
-                        .flush_logs_once(
-                            &client,
-                            &collector,
-                            active_self_monitoring.as_ref(),
-                            &failure_reporter,
-                        )
-                        .await;
-                    let _ = self
-                        .flush_traces_once(
-                            &client,
-                            &collector,
-                            active_self_monitoring.as_ref(),
-                            &failure_reporter,
-                        )
-                        .await;
+                    self.flush_logs_and_traces_once(
+                        &client,
+                        &collector,
+                        active_self_monitoring.as_ref(),
+                        &failure_reporter,
+                    )
+                    .await;
                 }
                 () = collector_notify.notified() => {
-                    let _ = self
-                        .flush_logs_once(
-                            &client,
-                            &collector,
-                            active_self_monitoring.as_ref(),
-                            &failure_reporter,
-                        )
-                        .await;
-                    let _ = self
-                        .flush_traces_once(
-                            &client,
-                            &collector,
-                            active_self_monitoring.as_ref(),
-                            &failure_reporter,
-                        )
-                        .await;
+                    self.flush_logs_and_traces_once(
+                        &client,
+                        &collector,
+                        active_self_monitoring.as_ref(),
+                        &failure_reporter,
+                    )
+                    .await;
                 }
                 () = wait_routes => {
                     let next_rx = routes
@@ -937,76 +955,52 @@ impl OwnTelemetry {
                     if let Some(rx) = next_rx {
                         db_source = rx.borrow().clone();
                         db_rx = Some(rx);
-                        if let Some(ref db) = db_source {
-                            if apply_self_monitoring_poll(
-                                db,
-                                &mut active_self_monitoring,
-                                &mut read_failing,
-                                &collector,
-                                self.trace_sample_ratio,
-                                self.ingest_trace_sample_ratio,
-                            )
-                            .await
-                            {
-                                pending_initial_metrics =
-                                    Some(tokio::time::Instant::now() + initial_self_metrics_delay);
-                            }
-                        }
+                        self.poll_self_monitoring_source(
+                            db_source.as_ref(),
+                            &mut active_self_monitoring,
+                            &mut read_failing,
+                            &collector,
+                            initial_self_metrics_delay,
+                            &mut pending_initial_metrics,
+                        )
+                        .await;
                     }
                 }
                 () = wait_db => {
                     if let Some(ref rx) = db_rx {
                         db_source = rx.borrow().clone();
-                        if let Some(ref db) = db_source {
-                            if apply_self_monitoring_poll(
-                                db,
-                                &mut active_self_monitoring,
-                                &mut read_failing,
-                                &collector,
-                                self.trace_sample_ratio,
-                                self.ingest_trace_sample_ratio,
-                            )
-                            .await
-                            {
-                                pending_initial_metrics =
-                                    Some(tokio::time::Instant::now() + initial_self_metrics_delay);
-                            }
-                        }
+                        self.poll_self_monitoring_source(
+                            db_source.as_ref(),
+                            &mut active_self_monitoring,
+                            &mut read_failing,
+                            &collector,
+                            initial_self_metrics_delay,
+                            &mut pending_initial_metrics,
+                        )
+                        .await;
                     }
                 }
                 () = wait_poll => {
-                    if let Some(ref db) = db_source {
-                        if apply_self_monitoring_poll(
-                            db,
-                            &mut active_self_monitoring,
-                            &mut read_failing,
-                            &collector,
-                            self.trace_sample_ratio,
-                            self.ingest_trace_sample_ratio,
-                        )
-                        .await
-                        {
-                            pending_initial_metrics =
-                                Some(tokio::time::Instant::now() + initial_self_metrics_delay);
-                        }
-                    }
+                    self.poll_self_monitoring_source(
+                        db_source.as_ref(),
+                        &mut active_self_monitoring,
+                        &mut read_failing,
+                        &collector,
+                        initial_self_metrics_delay,
+                        &mut pending_initial_metrics,
+                    )
+                    .await;
                 }
                 () = wait_change => {
-                    if let Some(ref db) = db_source {
-                        if apply_self_monitoring_poll(
-                            db,
-                            &mut active_self_monitoring,
-                            &mut read_failing,
-                            &collector,
-                            self.trace_sample_ratio,
-                            self.ingest_trace_sample_ratio,
-                        )
-                        .await
-                        {
-                            pending_initial_metrics =
-                                Some(tokio::time::Instant::now() + initial_self_metrics_delay);
-                        }
-                    }
+                    self.poll_self_monitoring_source(
+                        db_source.as_ref(),
+                        &mut active_self_monitoring,
+                        &mut read_failing,
+                        &collector,
+                        initial_self_metrics_delay,
+                        &mut pending_initial_metrics,
+                    )
+                    .await;
                 }
             }
         }
