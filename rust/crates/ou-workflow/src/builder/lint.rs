@@ -291,7 +291,6 @@ pub fn lint_graph(graph: &Value) -> Vec<WorkflowLintIssue> {
     lint(&read_nodes(graph), &read_edges(graph))
 }
 
-#[allow(clippy::too_many_lines)]
 fn lint(nodes: &[LintNode<'_>], edges: &[LintEdge]) -> Vec<WorkflowLintIssue> {
     let mut issues: Vec<WorkflowLintIssue> = Vec::new();
 
@@ -525,233 +524,264 @@ fn lint(nodes: &[LintNode<'_>], edges: &[LintEdge]) -> Vec<WorkflowLintIssue> {
             }
 
             // -- references
-            for text in collect_argument_strings(value) {
-                for expression in parse_template_expressions(text) {
-                    if expression.kind != TemplateExpressionKind::Reference
-                        || expression.is_inside_each_block
-                        || !looks_like_reference_path(&expression.inner_raw)
-                    {
-                        continue;
-                    }
-                    if expression.inner_raw != expression.inner {
-                        let fixed = format!("{{{{{}}}}}", expression.inner);
-                        add(
-                            WorkflowLintRule::ReferenceHasWhitespace,
-                            WorkflowLintSeverity::Warning,
-                            Some(&argument.id),
-                            fill(
-                                "\"{{argument}}\" contains {{expression}}, which has extra spaces inside the braces. Write it as {{fixed}} for consistency.",
-                                &[
-                                    ("argument", name),
-                                    ("expression", &expression.raw),
-                                    ("fixed", &fixed),
-                                ],
-                            ),
-                        );
-                    }
-                    let parsed = parse_reference_path(&expression.inner);
-                    if parsed.root_type == ReferenceRootType::Unknown {
-                        add(
-                            WorkflowLintRule::UnknownReferenceRoot,
-                            WorkflowLintSeverity::Error,
-                            Some(&argument.id),
-                            fill(
-                                "\"{{argument}}\" refers to {{expression}}, but {{reason}}. Nothing will be substituted and the text will be sent as-is.",
-                                &[
-                                    ("argument", name),
-                                    ("expression", &expression.raw),
-                                    ("reason", parsed.reason.as_deref().unwrap_or_default()),
-                                ],
-                            ),
-                        );
-                        continue;
-                    }
-                    if parsed.root_type != ReferenceRootType::ComponentReturnValue {
-                        // A variable: well formed. Whether it exists needs the database.
-                        continue;
-                    }
-                    let referenced_id = parsed.component_id.as_deref().unwrap_or_default();
-                    let Some(referenced) = nodes_by_step_id.get(referenced_id) else {
-                        add(
-                            WorkflowLintRule::UnknownReferencedComponent,
-                            WorkflowLintSeverity::Error,
-                            Some(&argument.id),
-                            fill(
-                                "\"{{argument}}\" refers to a step called \"{{step}}\", but no step in this workflow has that id.",
-                                &[("argument", name), ("step", referenced_id)],
-                            ),
-                        );
-                        continue;
-                    };
-                    let return_value_id = parsed.return_value_id.as_deref().unwrap_or_default();
-                    let Some(return_value) = referenced
-                        .component
-                        .return_values
-                        .iter()
-                        .find(|value| value.id == return_value_id)
-                    else {
-                        add(
-                            WorkflowLintRule::UnknownReferencedReturnValue,
-                            WorkflowLintSeverity::Error,
-                            Some(&argument.id),
-                            fill(
-                                "\"{{argument}}\" reads \"{{value}}\" from step \"{{step}}\", but that step does not return anything by that name.",
-                                &[
-                                    ("argument", name),
-                                    ("value", return_value_id),
-                                    ("step", referenced_id),
-                                ],
-                            ),
-                        );
-                        continue;
-                    };
-                    if referenced.id == node.id {
-                        add(
-                            WorkflowLintRule::SelfReference,
-                            WorkflowLintSeverity::Error,
-                            Some(&argument.id),
-                            fill(
-                                "\"{{argument}}\" refers to this step's own results, which do not exist yet while its settings are being read.",
-                                &[("argument", name)],
-                            ),
-                        );
-                        continue;
-                    }
-                    // A step after this one has not run when this one's settings are read.
-                    let after_this = descendants.entry(node.id.as_str()).or_insert_with(|| {
-                        reachable_from(
-                            adjacency
-                                .get(node.id.as_str())
-                                .into_iter()
-                                .flatten()
-                                .copied(),
-                            &adjacency,
-                        )
-                    });
-                    if after_this.contains(referenced.id.as_str()) {
-                        add(
-                            WorkflowLintRule::ForwardReference,
-                            WorkflowLintSeverity::Error,
-                            Some(&argument.id),
-                            fill(
-                                "\"{{argument}}\" reads results from \"{{step}}\", but that step runs after this one, so it has no results yet.",
-                                &[("argument", name), ("step", referenced_id)],
-                            ),
-                        );
-                        continue;
-                    }
-                    let path_past_value = path_past_return_value(&expression.inner);
-                    if reads_field_not_passed_on(
-                        &referenced.metadata_id,
-                        referenced.component,
-                        &referenced.arguments,
-                        Some(return_value),
-                        &path_past_value,
-                    ) {
-                        let field = field_path_in_record(Some(return_value), &path_past_value)
-                            .unwrap_or_default();
-                        add(
-                            WorkflowLintRule::ReferenceToFieldNotPassedOn,
-                            WorkflowLintSeverity::Warning,
-                            Some(&argument.id),
-                            fill(
-                                "\"{{argument}}\" reads {{field}} from \"{{step}}\", but that step does not pass it on, so it is empty here. Add it to the {{setting}} of that step.",
-                                &[
-                                    ("argument", name),
-                                    ("field", &field),
-                                    ("step", referenced_id),
-                                    ("setting", SELECT_FIELDS_NAME),
-                                ],
-                            ),
-                        );
-                    }
-                    if !triggers.is_empty()
-                        && !reachable_from_trigger.contains(referenced.id.as_str())
-                    {
-                        add(
-                            WorkflowLintRule::ReferenceToUnreachableComponent,
-                            WorkflowLintSeverity::Warning,
-                            Some(&argument.id),
-                            fill(
-                                "\"{{argument}}\" reads results from \"{{step}}\", which is not connected to the trigger and so never runs.",
-                                &[("argument", name), ("step", referenced_id)],
-                            ),
-                        );
-                    }
-                }
-            }
+            lint_argument_references(
+                node,
+                &argument.id,
+                name,
+                value,
+                &nodes_by_step_id,
+                &adjacency,
+                &triggers,
+                &reachable_from_trigger,
+                &mut descendants,
+                &mut add,
+            );
         }
 
         // -- Switch / Case, after the settings' own checks
         if node.component.id == SWITCH_COMPONENT_ID {
-            let cases = read_switch_cases(values);
-            if cases.is_none() {
-                add(
-                    WorkflowLintRule::SwitchCasesUnreadable,
-                    WorkflowLintSeverity::Error,
-                    Some(SWITCH_CASES_ARGUMENT_ID),
-                    "This step's cases could not be read, so every run stops here. Open the step and add its cases again.".to_string(),
-                );
-            }
-            let cases = cases.unwrap_or_default();
-            let connected = connected_outputs.get(node.id.as_str());
-            let repeated: HashMap<usize, usize> =
-                find_shadowed_switch_cases(&cases).into_iter().collect();
-            for (index, switch_case) in cases.iter().enumerate() {
-                let number = (index + 1).to_string();
-                if switch_case_comparison(switch_case).is_none() {
-                    add(
-                        WorkflowLintRule::SwitchCaseUnknownComparison,
-                        WorkflowLintSeverity::Error,
-                        Some(SWITCH_CASES_ARGUMENT_ID),
-                        fill(
-                            "Case {{number}} has a comparison this step does not know, so every run stops here. Choose one, such as is equal to.",
-                            &[("number", &number)],
-                        ),
-                    );
-                    continue;
-                }
-                if !is_switch_case_set_up(switch_case) {
-                    add(
-                        WorkflowLintRule::MissingRequiredArgument,
-                        WorkflowLintSeverity::Error,
-                        Some(SWITCH_CASES_ARGUMENT_ID),
-                        fill(
-                            "Case {{number}} needs a value to compare with.",
-                            &[("number", &number)],
-                        ),
-                    );
-                    continue;
-                }
-                if let Some(same_as) = repeated.get(&index) {
-                    let earlier = (same_as + 1).to_string();
-                    add(
-                        WorkflowLintRule::SwitchCaseNeverTaken,
-                        WorkflowLintSeverity::Warning,
-                        Some(SWITCH_CASES_ARGUMENT_ID),
-                        fill(
-                            "Case {{number}} asks the same as case {{earlier}}, which is checked first, so case {{number}} is never taken. Change it or remove it.",
-                            &[("number", &number), ("earlier", &earlier)],
-                        ),
-                    );
-                    continue;
-                }
-                if !connected.is_some_and(|connected| connected.contains(switch_case.id.as_str())) {
-                    let label = switch_case_label(switch_case, index);
-                    add(
-                        WorkflowLintRule::SwitchCaseNotConnected,
-                        WorkflowLintSeverity::Warning,
-                        Some(SWITCH_CASES_ARGUMENT_ID),
-                        fill(
-                            "Nothing is connected to case {{number}}, \"{{case}}\", so a run that matches it stops at this step.",
-                            &[("number", &number), ("case", &label)],
-                        ),
-                    );
-                }
-            }
+            lint_switch_cases(node, values, &connected_outputs, &mut add);
         }
     }
     issues
+}
+
+#[allow(clippy::too_many_arguments)]
+fn lint_argument_references<'a>(
+    node: &'a LintNode<'a>,
+    argument_id: &str,
+    name: &str,
+    value: &Value,
+    nodes_by_step_id: &HashMap<&'a str, &'a LintNode<'a>>,
+    adjacency: &HashMap<&'a str, Vec<&'a str>>,
+    triggers: &[&'a LintNode<'a>],
+    reachable_from_trigger: &HashSet<&'a str>,
+    descendants: &mut HashMap<&'a str, HashSet<&'a str>>,
+    add: &mut impl FnMut(WorkflowLintRule, WorkflowLintSeverity, Option<&str>, String),
+) {
+    for text in collect_argument_strings(value) {
+        for expression in parse_template_expressions(text) {
+            if expression.kind != TemplateExpressionKind::Reference
+                || expression.is_inside_each_block
+                || !looks_like_reference_path(&expression.inner_raw)
+            {
+                continue;
+            }
+            if expression.inner_raw != expression.inner {
+                let fixed = format!("{{{{{}}}}}", expression.inner);
+                add(
+                    WorkflowLintRule::ReferenceHasWhitespace,
+                    WorkflowLintSeverity::Warning,
+                    Some(argument_id),
+                    fill(
+                        "\"{{argument}}\" contains {{expression}}, which has extra spaces inside the braces. Write it as {{fixed}} for consistency.",
+                        &[
+                            ("argument", name),
+                            ("expression", &expression.raw),
+                            ("fixed", &fixed),
+                        ],
+                    ),
+                );
+            }
+            let parsed = parse_reference_path(&expression.inner);
+            if parsed.root_type == ReferenceRootType::Unknown {
+                add(
+                    WorkflowLintRule::UnknownReferenceRoot,
+                    WorkflowLintSeverity::Error,
+                    Some(argument_id),
+                    fill(
+                        "\"{{argument}}\" refers to {{expression}}, but {{reason}}. Nothing will be substituted and the text will be sent as-is.",
+                        &[
+                            ("argument", name),
+                            ("expression", &expression.raw),
+                            ("reason", parsed.reason.as_deref().unwrap_or_default()),
+                        ],
+                    ),
+                );
+                continue;
+            }
+            if parsed.root_type != ReferenceRootType::ComponentReturnValue {
+                continue;
+            }
+            let referenced_id = parsed.component_id.as_deref().unwrap_or_default();
+            let Some(referenced) = nodes_by_step_id.get(referenced_id) else {
+                add(
+                    WorkflowLintRule::UnknownReferencedComponent,
+                    WorkflowLintSeverity::Error,
+                    Some(argument_id),
+                    fill(
+                        "\"{{argument}}\" refers to a step called \"{{step}}\", but no step in this workflow has that id.",
+                        &[("argument", name), ("step", referenced_id)],
+                    ),
+                );
+                continue;
+            };
+            let return_value_id = parsed.return_value_id.as_deref().unwrap_or_default();
+            let Some(return_value) = referenced
+                .component
+                .return_values
+                .iter()
+                .find(|value| value.id == return_value_id)
+            else {
+                add(
+                    WorkflowLintRule::UnknownReferencedReturnValue,
+                    WorkflowLintSeverity::Error,
+                    Some(argument_id),
+                    fill(
+                        "\"{{argument}}\" reads \"{{value}}\" from step \"{{step}}\", but that step does not return anything by that name.",
+                        &[
+                            ("argument", name),
+                            ("value", return_value_id),
+                            ("step", referenced_id),
+                        ],
+                    ),
+                );
+                continue;
+            };
+            if referenced.id == node.id {
+                add(
+                    WorkflowLintRule::SelfReference,
+                    WorkflowLintSeverity::Error,
+                    Some(argument_id),
+                    fill(
+                        "\"{{argument}}\" refers to this step's own results, which do not exist yet while its settings are being read.",
+                        &[("argument", name)],
+                    ),
+                );
+                continue;
+            }
+            let after_this = descendants.entry(node.id.as_str()).or_insert_with(|| {
+                reachable_from(
+                    adjacency
+                        .get(node.id.as_str())
+                        .into_iter()
+                        .flatten()
+                        .copied(),
+                    adjacency,
+                )
+            });
+            if after_this.contains(referenced.id.as_str()) {
+                add(
+                    WorkflowLintRule::ForwardReference,
+                    WorkflowLintSeverity::Error,
+                    Some(argument_id),
+                    fill(
+                        "\"{{argument}}\" reads results from \"{{step}}\", but that step runs after this one, so it has no results yet.",
+                        &[("argument", name), ("step", referenced_id)],
+                    ),
+                );
+                continue;
+            }
+            let path_past_value = path_past_return_value(&expression.inner);
+            if reads_field_not_passed_on(
+                &referenced.metadata_id,
+                referenced.component,
+                &referenced.arguments,
+                Some(return_value),
+                &path_past_value,
+            ) {
+                let field =
+                    field_path_in_record(Some(return_value), &path_past_value).unwrap_or_default();
+                add(
+                    WorkflowLintRule::ReferenceToFieldNotPassedOn,
+                    WorkflowLintSeverity::Warning,
+                    Some(argument_id),
+                    fill(
+                        "\"{{argument}}\" reads {{field}} from \"{{step}}\", but that step does not pass it on, so it is empty here. Add it to the {{setting}} of that step.",
+                        &[
+                            ("argument", name),
+                            ("field", &field),
+                            ("step", referenced_id),
+                            ("setting", SELECT_FIELDS_NAME),
+                        ],
+                    ),
+                );
+            }
+            if !triggers.is_empty() && !reachable_from_trigger.contains(referenced.id.as_str()) {
+                add(
+                    WorkflowLintRule::ReferenceToUnreachableComponent,
+                    WorkflowLintSeverity::Warning,
+                    Some(argument_id),
+                    fill(
+                        "\"{{argument}}\" reads results from \"{{step}}\", which is not connected to the trigger and so never runs.",
+                        &[("argument", name), ("step", referenced_id)],
+                    ),
+                );
+            }
+        }
+    }
+}
+
+fn lint_switch_cases(
+    node: &LintNode<'_>,
+    values: &Map<String, Value>,
+    connected_outputs: &HashMap<&str, HashSet<&str>>,
+    add: &mut impl FnMut(WorkflowLintRule, WorkflowLintSeverity, Option<&str>, String),
+) {
+    let cases = read_switch_cases(values);
+    if cases.is_none() {
+        add(
+            WorkflowLintRule::SwitchCasesUnreadable,
+            WorkflowLintSeverity::Error,
+            Some(SWITCH_CASES_ARGUMENT_ID),
+            "This step's cases could not be read, so every run stops here. Open the step and add its cases again.".to_string(),
+        );
+    }
+    let cases = cases.unwrap_or_default();
+    let connected = connected_outputs.get(node.id.as_str());
+    let repeated: HashMap<usize, usize> = find_shadowed_switch_cases(&cases).into_iter().collect();
+    for (index, switch_case) in cases.iter().enumerate() {
+        let number = (index + 1).to_string();
+        if switch_case_comparison(switch_case).is_none() {
+            add(
+                WorkflowLintRule::SwitchCaseUnknownComparison,
+                WorkflowLintSeverity::Error,
+                Some(SWITCH_CASES_ARGUMENT_ID),
+                fill(
+                    "Case {{number}} has a comparison this step does not know, so every run stops here. Choose one, such as is equal to.",
+                    &[("number", &number)],
+                ),
+            );
+            continue;
+        }
+        if !is_switch_case_set_up(switch_case) {
+            add(
+                WorkflowLintRule::MissingRequiredArgument,
+                WorkflowLintSeverity::Error,
+                Some(SWITCH_CASES_ARGUMENT_ID),
+                fill(
+                    "Case {{number}} needs a value to compare with.",
+                    &[("number", &number)],
+                ),
+            );
+            continue;
+        }
+        if let Some(same_as) = repeated.get(&index) {
+            let earlier = (same_as + 1).to_string();
+            add(
+                WorkflowLintRule::SwitchCaseNeverTaken,
+                WorkflowLintSeverity::Warning,
+                Some(SWITCH_CASES_ARGUMENT_ID),
+                fill(
+                    "Case {{number}} asks the same as case {{earlier}}, which is checked first, so case {{number}} is never taken. Change it or remove it.",
+                    &[("number", &number), ("earlier", &earlier)],
+                ),
+            );
+            continue;
+        }
+        if !connected.is_some_and(|connected| connected.contains(switch_case.id.as_str())) {
+            let label = switch_case_label(switch_case, index);
+            add(
+                WorkflowLintRule::SwitchCaseNotConnected,
+                WorkflowLintSeverity::Warning,
+                Some(SWITCH_CASES_ARGUMENT_ID),
+                fill(
+                    "Nothing is connected to case {{number}}, \"{{case}}\", so a run that matches it stops at this step.",
+                    &[("number", &number), ("case", &label)],
+                ),
+            );
+        }
+    }
 }
 
 #[cfg(test)]

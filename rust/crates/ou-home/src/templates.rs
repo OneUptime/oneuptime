@@ -167,6 +167,16 @@ fn register_helpers(
     static_url_resolver: StaticUrlResolver,
     blog_tag_path_resolver: BlogTagPathResolver,
 ) {
+    register_include_and_routing_helpers(env, static_url_resolver, blog_tag_path_resolver);
+    register_js_compat_helpers(env);
+    register_home_formatting_helpers(env);
+}
+
+fn register_include_and_routing_helpers(
+    env: &mut Environment<'static>,
+    static_url_resolver: StaticUrlResolver,
+    blog_tag_path_resolver: BlogTagPathResolver,
+) {
     // Scoped & dynamic EJS include() emulation: merges outer state globals + extra locals.
     env.add_function(
         "include_partial",
@@ -292,7 +302,9 @@ fn register_helpers(
             base
         }
     });
+}
 
+fn register_js_compat_helpers(env: &mut Environment<'static>) {
     env.add_function("js_add", |a: Value, b: Value| -> Value {
         if a.as_str().is_some() || b.as_str().is_some() {
             return Value::from(format!(
@@ -489,7 +501,9 @@ fn register_helpers(
     env.add_function("encode_uri_component", |s: Value| -> String {
         encode_uri_component(&value_to_js_string(&s))
     });
+}
 
+fn register_home_formatting_helpers(env: &mut Environment<'static>) {
     // --- Pure Home template helpers ---
 
     env.add_function("hash_tag", |tag: Value| -> i64 {

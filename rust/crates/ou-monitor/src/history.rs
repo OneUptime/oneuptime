@@ -824,231 +824,292 @@ pub async fn evaluate_over_time_filter_detailed(
             }
         }
         "Count" | "Percentage" | "Status Changes" => {
-            let samples = match reader
-                .read_window_samples(
-                    project_id,
-                    monitor_id,
-                    &metric_name,
-                    window_start,
-                    now,
-                    step_scope,
-                    extra_attributes,
-                )
-                .await
-            {
-                Ok(s) => s,
-                Err(err) => {
-                    tracing::debug!(error = %err, "counted window read failed");
-                    return OverTimeOutcome::NoData(None);
-                }
-            };
-            if samples.is_empty() {
-                return OverTimeOutcome::NoData(apply_no_data_policy(
-                    no_data_policy,
-                    check_on_str,
-                    filter_type_str,
-                    threshold,
-                    is_bool,
-                    window_minutes,
-                    "No samples in window.",
-                ));
-            }
-            let count_ft = opts
-                .get("countFilterType")
-                .and_then(Value::as_str)
-                .unwrap_or(filter_type::GREATER_THAN);
-            let count_threshold = convert_to_number(opts.get("countValue")).unwrap_or(0.0);
-
-            let measured: f64 = match effective_type {
-                "Count" => samples
-                    .iter()
-                    .filter(|s| {
-                        sample_matches_condition(
-                            s.value * scale,
-                            is_bool,
-                            filter_type_str,
-                            threshold,
-                        )
-                    })
-                    .count() as f64,
-                "Percentage" => {
-                    let matching = samples
-                        .iter()
-                        .filter(|s| {
-                            sample_matches_condition(
-                                s.value * scale,
-                                is_bool,
-                                filter_type_str,
-                                threshold,
-                            )
-                        })
-                        .count() as f64;
-                    (matching / samples.len() as f64) * 100.0
-                }
-                _ => {
-                    let mut transitions = 0u64;
-                    let mut prev: Option<bool> = None;
-                    for s in &samples {
-                        let cur = sample_matches_condition(
-                            s.value * scale,
-                            is_bool,
-                            filter_type_str,
-                            threshold,
-                        );
-                        if let Some(p) = prev {
-                            if p != cur {
-                                transitions += 1;
-                            }
-                        }
-                        prev = Some(cur);
-                    }
-                    transitions as f64
-                }
-            };
-
-            OverTimeOutcome::Data(compare_numeric_op(measured, count_threshold, count_ft).then(|| {
-                format!(
-                    "{effective_type} of {check_on_str} over the last {window_minutes} minutes was {} (threshold: {}).",
-                    format_value(measured),
-                    format_value(count_threshold)
-                )
-            }))
+            evaluate_over_time_counted(
+                reader,
+                project_id,
+                monitor_id,
+                &metric_name,
+                window_start,
+                now,
+                step_scope,
+                extra_attributes,
+                opts,
+                effective_type,
+                check_on_str,
+                filter_type_str,
+                threshold,
+                is_bool,
+                scale,
+                no_data_policy,
+                window_minutes,
+            )
+            .await
         }
         "Previous Check" => {
-            let samples = match reader
-                .read_window_samples(
-                    project_id,
-                    monitor_id,
-                    &metric_name,
-                    window_start,
-                    now,
-                    step_scope,
-                    extra_attributes,
-                )
-                .await
-            {
-                Ok(s) => s,
-                Err(_) => return OverTimeOutcome::NoData(None),
-            };
-            // Support Dashboard's `changeType` ("Amount" | "Percentage") + `changeValue`
-            // (`CriteriaFilterUtil.getPreviousCheckChange`), with fallback to legacy
-            // `compareAsPercent` + `filter.value` when neither new field is present.
-            let has_node_change =
-                opts.contains_key("changeType") || opts.contains_key("changeValue");
-            let is_percentage = if has_node_change {
-                opts.get("changeType")
-                    .and_then(Value::as_str)
-                    .is_some_and(|s| s.eq_ignore_ascii_case("Percentage"))
-            } else {
-                opts.get("compareAsPercent") == Some(&Value::Bool(true))
-            };
-            let change_value = if has_node_change {
-                convert_to_number(opts.get("changeValue"))
-                    .filter(|v| v.is_finite() && *v >= 0.0)
-                    .unwrap_or(0.0)
-            } else {
-                threshold.unwrap_or(0.0).abs()
-            };
-
-            let (prev, curr) = if samples.len() >= 2 {
-                (
-                    samples[samples.len() - 2].value * scale,
-                    samples[samples.len() - 1].value * scale,
-                )
-            } else if samples.len() == 1 && no_data_policy == "Treat As Zero" {
-                (0.0, samples[0].value * scale)
-            } else {
-                return OverTimeOutcome::NoData(apply_no_data_policy(
-                    no_data_policy,
-                    check_on_str,
-                    filter_type_str,
-                    threshold,
-                    is_bool,
-                    window_minutes,
-                    "Fewer than two checks in window.",
-                ));
-            };
-
-            if is_bool {
-                let cur_m = sample_matches_condition(curr, true, filter_type_str, None);
-                let prev_m = sample_matches_condition(prev, true, filter_type_str, None);
-                return OverTimeOutcome::Data((cur_m && !prev_m).then(|| {
-                    format!("{check_on_str} changed to {filter_type_str} compared to the previous check.")
-                }));
-            }
-
-            if !has_node_change && threshold.is_some() {
-                // Legacy test payload form: compare delta (or % delta) directly against filter.value.
-                let delta = curr - prev;
-                let cmp_val = if is_percentage && prev != 0.0 {
-                    (delta / prev.abs()) * 100.0
-                } else {
-                    delta
-                };
-                let Some(th) = threshold else {
-                    return OverTimeOutcome::Data(None);
-                };
-                return OverTimeOutcome::Data(compare_numeric_op(cmp_val, th, filter_type_str).then(
-                    || {
-                        format!(
-                            "{check_on_str} changed by {} compared to the previous check (threshold: {}).",
-                            format_value(cmp_val),
-                            format_value(th)
-                        )
-                    },
-                ));
-            }
-
-            let matched = match filter_type_str {
-                filter_type::EQUAL_TO => (curr - prev).abs() < 1e-9,
-                filter_type::NOT_EQUAL_TO => (curr - prev).abs() >= 1e-9,
-                filter_type::GREATER_THAN
-                | filter_type::GREATER_THAN_OR_EQUAL_TO
-                | filter_type::LESS_THAN
-                | filter_type::LESS_THAN_OR_EQUAL_TO => {
-                    let amount = if is_percentage {
-                        prev.abs() * change_value / 100.0
-                    } else {
-                        change_value
-                    };
-                    let is_above = matches!(
-                        filter_type_str,
-                        filter_type::GREATER_THAN | filter_type::GREATER_THAN_OR_EQUAL_TO
-                    );
-                    let eff_threshold = ((if is_above {
-                        prev + amount
-                    } else {
-                        prev - amount
-                    }) * 1e10)
-                        .round()
-                        / 1e10;
-                    // Zero-base edge case (`CriteriaFilter.ts:1336`): percentage change > 0 from 0
-                    // upgrades >= to > and <= to <.
-                    let eff_ft = if is_percentage && change_value > 0.0 && prev == 0.0 {
-                        match filter_type_str {
-                            filter_type::GREATER_THAN_OR_EQUAL_TO => filter_type::GREATER_THAN,
-                            filter_type::LESS_THAN_OR_EQUAL_TO => filter_type::LESS_THAN,
-                            other => other,
-                        }
-                    } else {
-                        filter_type_str
-                    };
-                    compare_numeric_op(curr, eff_threshold, eff_ft)
-                }
-                _ => false,
-            };
-            OverTimeOutcome::Data(matched.then(|| {
-                let unit = if is_percentage { "%" } else { "" };
-                format!(
-                    "{check_on_str} is {} vs previous check {} ({filter_type_str} by {}{unit}).",
-                    format_value(curr),
-                    format_value(prev),
-                    format_value(change_value)
-                )
-            }))
+            evaluate_over_time_previous_check(
+                reader,
+                project_id,
+                monitor_id,
+                &metric_name,
+                window_start,
+                now,
+                step_scope,
+                extra_attributes,
+                opts,
+                check_on_str,
+                filter_type_str,
+                threshold,
+                is_bool,
+                scale,
+                no_data_policy,
+                window_minutes,
+            )
+            .await
         }
         _ => OverTimeOutcome::NoData(None),
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn evaluate_over_time_counted(
+    reader: &dyn MonitorSeriesReader,
+    project_id: Uuid,
+    monitor_id: Uuid,
+    metric_name: &str,
+    window_start: DateTime<Utc>,
+    now: DateTime<Utc>,
+    step_scope: Option<&MonitorStepSeriesScope>,
+    extra_attributes: &[(String, String)],
+    opts: &Map<String, Value>,
+    effective_type: &str,
+    check_on_str: &str,
+    filter_type_str: &str,
+    threshold: Option<f64>,
+    is_bool: bool,
+    scale: f64,
+    no_data_policy: &str,
+    window_minutes: i64,
+) -> OverTimeOutcome {
+    let samples = match reader
+        .read_window_samples(
+            project_id,
+            monitor_id,
+            metric_name,
+            window_start,
+            now,
+            step_scope,
+            extra_attributes,
+        )
+        .await
+    {
+        Ok(s) => s,
+        Err(err) => {
+            tracing::debug!(error = %err, "counted window read failed");
+            return OverTimeOutcome::NoData(None);
+        }
+    };
+    if samples.is_empty() {
+        return OverTimeOutcome::NoData(apply_no_data_policy(
+            no_data_policy,
+            check_on_str,
+            filter_type_str,
+            threshold,
+            is_bool,
+            window_minutes,
+            "No samples in window.",
+        ));
+    }
+    let count_ft = opts
+        .get("countFilterType")
+        .and_then(Value::as_str)
+        .unwrap_or(filter_type::GREATER_THAN);
+    let count_threshold = convert_to_number(opts.get("countValue")).unwrap_or(0.0);
+
+    let measured: f64 = match effective_type {
+        "Count" => samples
+            .iter()
+            .filter(|s| {
+                sample_matches_condition(s.value * scale, is_bool, filter_type_str, threshold)
+            })
+            .count() as f64,
+        "Percentage" => {
+            let matching = samples
+                .iter()
+                .filter(|s| {
+                    sample_matches_condition(s.value * scale, is_bool, filter_type_str, threshold)
+                })
+                .count() as f64;
+            (matching / samples.len() as f64) * 100.0
+        }
+        _ => {
+            let mut transitions = 0u64;
+            let mut prev: Option<bool> = None;
+            for s in &samples {
+                let cur =
+                    sample_matches_condition(s.value * scale, is_bool, filter_type_str, threshold);
+                if let Some(p) = prev {
+                    if p != cur {
+                        transitions += 1;
+                    }
+                }
+                prev = Some(cur);
+            }
+            transitions as f64
+        }
+    };
+
+    OverTimeOutcome::Data(compare_numeric_op(measured, count_threshold, count_ft).then(|| {
+        format!(
+            "{effective_type} of {check_on_str} over the last {window_minutes} minutes was {} (threshold: {}).",
+            format_value(measured),
+            format_value(count_threshold)
+        )
+    }))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn evaluate_over_time_previous_check(
+    reader: &dyn MonitorSeriesReader,
+    project_id: Uuid,
+    monitor_id: Uuid,
+    metric_name: &str,
+    window_start: DateTime<Utc>,
+    now: DateTime<Utc>,
+    step_scope: Option<&MonitorStepSeriesScope>,
+    extra_attributes: &[(String, String)],
+    opts: &Map<String, Value>,
+    check_on_str: &str,
+    filter_type_str: &str,
+    threshold: Option<f64>,
+    is_bool: bool,
+    scale: f64,
+    no_data_policy: &str,
+    window_minutes: i64,
+) -> OverTimeOutcome {
+    let samples = match reader
+        .read_window_samples(
+            project_id,
+            monitor_id,
+            metric_name,
+            window_start,
+            now,
+            step_scope,
+            extra_attributes,
+        )
+        .await
+    {
+        Ok(s) => s,
+        Err(_) => return OverTimeOutcome::NoData(None),
+    };
+    let has_node_change = opts.contains_key("changeType") || opts.contains_key("changeValue");
+    let is_percentage = if has_node_change {
+        opts.get("changeType")
+            .and_then(Value::as_str)
+            .is_some_and(|s| s.eq_ignore_ascii_case("Percentage"))
+    } else {
+        opts.get("compareAsPercent") == Some(&Value::Bool(true))
+    };
+    let change_value = if has_node_change {
+        convert_to_number(opts.get("changeValue"))
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .unwrap_or(0.0)
+    } else {
+        threshold.unwrap_or(0.0).abs()
+    };
+
+    let (prev, curr) = if samples.len() >= 2 {
+        (
+            samples[samples.len() - 2].value * scale,
+            samples[samples.len() - 1].value * scale,
+        )
+    } else if samples.len() == 1 && no_data_policy == "Treat As Zero" {
+        (0.0, samples[0].value * scale)
+    } else {
+        return OverTimeOutcome::NoData(apply_no_data_policy(
+            no_data_policy,
+            check_on_str,
+            filter_type_str,
+            threshold,
+            is_bool,
+            window_minutes,
+            "Fewer than two checks in window.",
+        ));
+    };
+
+    if is_bool {
+        let cur_m = sample_matches_condition(curr, true, filter_type_str, None);
+        let prev_m = sample_matches_condition(prev, true, filter_type_str, None);
+        return OverTimeOutcome::Data((cur_m && !prev_m).then(|| {
+            format!("{check_on_str} changed to {filter_type_str} compared to the previous check.")
+        }));
+    }
+
+    if !has_node_change && threshold.is_some() {
+        let delta = curr - prev;
+        let cmp_val = if is_percentage && prev != 0.0 {
+            (delta / prev.abs()) * 100.0
+        } else {
+            delta
+        };
+        let Some(th) = threshold else {
+            return OverTimeOutcome::Data(None);
+        };
+        return OverTimeOutcome::Data(compare_numeric_op(cmp_val, th, filter_type_str).then(
+            || {
+                format!(
+                    "{check_on_str} changed by {} compared to the previous check (threshold: {}).",
+                    format_value(cmp_val),
+                    format_value(th)
+                )
+            },
+        ));
+    }
+
+    let matched = match filter_type_str {
+        filter_type::EQUAL_TO => (curr - prev).abs() < 1e-9,
+        filter_type::NOT_EQUAL_TO => (curr - prev).abs() >= 1e-9,
+        filter_type::GREATER_THAN
+        | filter_type::GREATER_THAN_OR_EQUAL_TO
+        | filter_type::LESS_THAN
+        | filter_type::LESS_THAN_OR_EQUAL_TO => {
+            let amount = if is_percentage {
+                prev.abs() * change_value / 100.0
+            } else {
+                change_value
+            };
+            let is_above = matches!(
+                filter_type_str,
+                filter_type::GREATER_THAN | filter_type::GREATER_THAN_OR_EQUAL_TO
+            );
+            let eff_threshold = ((if is_above {
+                prev + amount
+            } else {
+                prev - amount
+            }) * 1e10)
+                .round()
+                / 1e10;
+            let eff_ft = if is_percentage && change_value > 0.0 && prev == 0.0 {
+                match filter_type_str {
+                    filter_type::GREATER_THAN_OR_EQUAL_TO => filter_type::GREATER_THAN,
+                    filter_type::LESS_THAN_OR_EQUAL_TO => filter_type::LESS_THAN,
+                    other => other,
+                }
+            } else {
+                filter_type_str
+            };
+            compare_numeric_op(curr, eff_threshold, eff_ft)
+        }
+        _ => false,
+    };
+    OverTimeOutcome::Data(matched.then(|| {
+        let unit = if is_percentage { "%" } else { "" };
+        format!(
+            "{check_on_str} is {} vs previous check {} ({filter_type_str} by {}{unit}).",
+            format_value(curr),
+            format_value(prev),
+            format_value(change_value)
+        )
+    }))
 }
 
 fn apply_no_data_policy(

@@ -1112,6 +1112,32 @@ pub async fn kubernetes_cost_retention(
     }
 }
 
+struct K8sCostWindowAcc {
+    window_start: DateTime<Utc>,
+    total: f64,
+    idle: f64,
+    workloads: BTreeMap<Vec<(String, String)>, (f64, f64, f64)>, // (cost, weighted_eff, weight)
+}
+
+struct K8sCostBatchContext<'a> {
+    project_id: &'a str,
+    kubernetes_cluster_id: &'a str,
+    cluster_name: &'a str,
+    k8s_cluster_entity_key: String,
+    currency: String,
+    shipment_id: String,
+    shipment_chunk: i32,
+    cost_engine: String,
+    cost_engine_service: String,
+    bundled_engine_unused: bool,
+    pricing_source: String,
+    pricing_provider: String,
+    memory_peaks_from: String,
+    is_cost_adjustment: bool,
+    now: DateTime<Utc>,
+    retention_days: i64,
+}
+
 /// Translates a `/kubernetes-cost/ingest` JSON payload into:
 /// 1. Complete schema-valid `KubernetesCostAllocationV1` ClickHouse rows
 /// 2. The 4 canonical `oneuptime.kubernetes.cost.{total,idle,workload,efficiency}` OTLP metrics
@@ -1124,275 +1150,305 @@ pub fn build_kubernetes_cost_rows_and_metrics(
     now: DateTime<Utc>,
     retention_days: i64,
 ) -> (Vec<Value>, OtlpMetricsRequest) {
-    let k8s_cluster_entity_key = format!(
-        "k8s-cluster:{project_id}:{}",
-        cluster_name.to_ascii_lowercase()
-    );
-    let currency = payload
-        .get("currency")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| s.len() == 3 && s.bytes().all(|b| b.is_ascii_uppercase()))
-        .unwrap_or("USD")
-        .to_string();
-    let shipment_id = sanitize_k8s_str(payload.get("shipmentId"));
-    let shipment_chunk = payload
-        .get("shipmentChunk")
-        .and_then(Value::as_i64)
-        .unwrap_or(0) as i32;
     let cost_engine_obj = payload.get("costEngine").and_then(Value::as_object);
-    let cost_engine = sanitize_k8s_str(cost_engine_obj.and_then(|o| o.get("engine")));
-    let cost_engine_service = sanitize_k8s_str(cost_engine_obj.and_then(|o| o.get("service")));
-    let bundled_engine_unused = cost_engine_obj
-        .and_then(|o| o.get("bundledEngineUnused"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let pricing_source = sanitize_k8s_str(cost_engine_obj.and_then(|o| o.get("pricingSource")));
-    let pricing_provider = sanitize_k8s_str(cost_engine_obj.and_then(|o| o.get("pricingProvider")));
-    let memory_peaks_from =
-        sanitize_k8s_str(cost_engine_obj.and_then(|o| o.get("memoryPeaksFrom")));
-    let is_cost_adjustment = payload
-        .get("isCostAdjustment")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    let ctx = K8sCostBatchContext {
+        project_id,
+        kubernetes_cluster_id,
+        cluster_name,
+        k8s_cluster_entity_key: format!(
+            "k8s-cluster:{project_id}:{}",
+            cluster_name.to_ascii_lowercase()
+        ),
+        currency: payload
+            .get("currency")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| s.len() == 3 && s.bytes().all(|b| b.is_ascii_uppercase()))
+            .unwrap_or("USD")
+            .to_string(),
+        shipment_id: sanitize_k8s_str(payload.get("shipmentId")),
+        shipment_chunk: payload
+            .get("shipmentChunk")
+            .and_then(Value::as_i64)
+            .unwrap_or(0) as i32,
+        cost_engine: sanitize_k8s_str(cost_engine_obj.and_then(|o| o.get("engine"))),
+        cost_engine_service: sanitize_k8s_str(cost_engine_obj.and_then(|o| o.get("service"))),
+        bundled_engine_unused: cost_engine_obj
+            .and_then(|o| o.get("bundledEngineUnused"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        pricing_source: sanitize_k8s_str(cost_engine_obj.and_then(|o| o.get("pricingSource"))),
+        pricing_provider: sanitize_k8s_str(cost_engine_obj.and_then(|o| o.get("pricingProvider"))),
+        memory_peaks_from: sanitize_k8s_str(cost_engine_obj.and_then(|o| o.get("memoryPeaksFrom"))),
+        is_cost_adjustment: payload
+            .get("isCostAdjustment")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        now,
+        retention_days,
+    };
 
-    struct WindowAcc {
-        window_start: DateTime<Utc>,
-        total: f64,
-        idle: f64,
-        workloads: BTreeMap<Vec<(String, String)>, (f64, f64, f64)>, // (cost, weighted_eff, weight)
-    }
-
-    let mut windows: BTreeMap<(i64, i64), WindowAcc> = BTreeMap::new();
+    let mut windows: BTreeMap<(i64, i64), K8sCostWindowAcc> = BTreeMap::new();
     let mut cost_rows = Vec::with_capacity(allocations.len());
 
     for alloc in allocations {
         let Some(obj) = alloc.as_object() else {
             continue;
         };
-        let window_start = parse_event_time(obj.get("windowStart"), now);
-        let window_end = parse_event_time(obj.get("windowEnd"), window_start);
-        let namespace = {
-            let ns = sanitize_k8s_str(obj.get("namespace"));
-            if ns.is_empty() {
-                "default".to_string()
-            } else {
-                ns
-            }
-        };
-        let controller_kind = sanitize_k8s_str(obj.get("controllerKind")).to_ascii_lowercase();
-        let controller_name = sanitize_k8s_str(obj.get("controllerName"));
-        let pod_name = sanitize_k8s_str(obj.get("podName"));
-        let container_name = sanitize_k8s_str(obj.get("containerName"));
-        let node_name = sanitize_k8s_str(obj.get("nodeName"));
-        let provider_id = sanitize_k8s_str(obj.get("providerId"));
-
-        let mut labels = BTreeMap::new();
-        if let Some(lmap) = obj.get("labels").and_then(Value::as_object) {
-            for (k, v) in lmap.iter().take(MAX_K8S_LABELS) {
-                if let Some(s) = v.as_str() {
-                    labels.insert(
-                        k.chars().take(MAX_K8S_STRING_LEN).collect::<String>(),
-                        s.chars().take(MAX_K8S_STRING_LEN).collect::<String>(),
-                    );
-                }
-            }
-        }
-        let label_keys: Vec<String> = labels.keys().cloned().collect();
-
-        let cpu_cost = sanitize_k8s_f64(obj.get("cpuCost"));
-        let ram_cost = sanitize_k8s_f64(obj.get("ramCost"));
-        let gpu_cost = sanitize_k8s_f64(obj.get("gpuCost"));
-        let pv_cost = sanitize_k8s_f64(obj.get("pvCost"));
-        let network_cost = sanitize_k8s_f64(obj.get("networkCost"));
-        let lb_cost = sanitize_k8s_f64(obj.get("loadBalancerCost"));
-        let shared_cost = sanitize_k8s_f64(obj.get("sharedCost"));
-        let external_cost = sanitize_k8s_f64(obj.get("externalCost"));
-        let total_cost = obj.get("totalCost").and_then(json_to_finite_f64).unwrap_or(
-            cpu_cost
-                + ram_cost
-                + gpu_cost
-                + pv_cost
-                + network_cost
-                + lb_cost
-                + shared_cost
-                + external_cost,
-        );
-        let cpu_eff = sanitize_k8s_f64(obj.get("cpuEfficiency"));
-        let ram_eff = sanitize_k8s_f64(obj.get("ramEfficiency"));
-        let total_eff = sanitize_k8s_f64(obj.get("totalEfficiency"));
-
-        let eff_weight = if is_sentinel_k8s_namespace(&namespace) {
-            0.0
-        } else {
-            cpu_cost.max(0.0) + ram_cost.max(0.0)
-        };
-        let weighted_eff = if eff_weight > 0.0 {
-            total_eff * eff_weight
-        } else {
-            0.0
-        };
-
-        let mut m = Map::with_capacity(56);
-        m.insert("_id".into(), Value::String(generate_time_ordered_id(now)));
-        m.insert("createdAt".into(), Value::String(format_ch_datetime(now)));
-        m.insert("projectId".into(), Value::String(project_id.to_string()));
-        m.insert(
-            "kubernetesClusterId".into(),
-            Value::String(kubernetes_cluster_id.to_string()),
-        );
-        m.insert(
-            "clusterName".into(),
-            Value::String(cluster_name.to_string()),
-        );
-        m.insert(
-            "k8sClusterEntityKey".into(),
-            Value::String(k8s_cluster_entity_key.to_string()),
-        );
-        m.insert(
-            "windowStart".into(),
-            Value::String(format_ch_datetime64(window_start)),
-        );
-        m.insert(
-            "windowEnd".into(),
-            Value::String(format_ch_datetime64(window_end)),
-        );
-        m.insert("namespace".into(), Value::String(namespace.clone()));
-        m.insert(
-            "controllerKind".into(),
-            Value::String(controller_kind.clone()),
-        );
-        m.insert(
-            "controllerName".into(),
-            Value::String(controller_name.clone()),
-        );
-        m.insert("podName".into(), Value::String(pod_name.clone()));
-        m.insert("containerName".into(), Value::String(container_name));
-        m.insert("nodeName".into(), Value::String(node_name));
-        m.insert("providerId".into(), Value::String(provider_id));
-        m.insert("labels".into(), json!(labels));
-        m.insert("labelKeys".into(), json!(label_keys));
-        m.insert(
-            "cpuCoreHours".into(),
-            json!(sanitize_k8s_f64(obj.get("cpuCoreHours"))),
-        );
-        m.insert(
-            "cpuCoreRequestAverage".into(),
-            json!(sanitize_k8s_f64(obj.get("cpuCoreRequestAverage"))),
-        );
-        m.insert(
-            "cpuCoreUsageAverage".into(),
-            json!(sanitize_k8s_f64(obj.get("cpuCoreUsageAverage"))),
-        );
-        m.insert(
-            "cpuCoreLimitAverage".into(),
-            json!(sanitize_k8s_f64(obj.get("cpuCoreLimitAverage"))),
-        );
-        m.insert("cpuCost".into(), json!(cpu_cost));
-        m.insert(
-            "gpuHours".into(),
-            json!(sanitize_k8s_f64(obj.get("gpuHours"))),
-        );
-        m.insert("gpuCost".into(), json!(gpu_cost));
-        m.insert(
-            "ramByteHours".into(),
-            json!(sanitize_k8s_f64(obj.get("ramByteHours"))),
-        );
-        m.insert(
-            "ramBytesRequestAverage".into(),
-            json!(sanitize_k8s_f64(obj.get("ramBytesRequestAverage"))),
-        );
-        m.insert(
-            "ramBytesUsageAverage".into(),
-            json!(sanitize_k8s_f64(obj.get("ramBytesUsageAverage"))),
-        );
-        m.insert(
-            "ramBytesLimitAverage".into(),
-            json!(sanitize_k8s_f64(obj.get("ramBytesLimitAverage"))),
-        );
-        m.insert(
-            "ramBytesUsageMax".into(),
-            json!(sanitize_k8s_f64(obj.get("ramBytesUsageMax"))),
-        );
-        m.insert("ramCost".into(), json!(ram_cost));
-        m.insert(
-            "pvByteHours".into(),
-            json!(sanitize_k8s_f64(obj.get("pvByteHours"))),
-        );
-        m.insert("pvCost".into(), json!(pv_cost));
-        m.insert("networkCost".into(), json!(network_cost));
-        m.insert("loadBalancerCost".into(), json!(lb_cost));
-        m.insert("sharedCost".into(), json!(shared_cost));
-        m.insert("externalCost".into(), json!(external_cost));
-        m.insert("totalCost".into(), json!(total_cost));
-        m.insert("cpuEfficiency".into(), json!(cpu_eff));
-        m.insert("ramEfficiency".into(), json!(ram_eff));
-        m.insert("totalEfficiency".into(), json!(total_eff));
-        m.insert("efficiencyWeight".into(), json!(eff_weight));
-        m.insert("weightedEfficiency".into(), json!(weighted_eff));
-        m.insert("currency".into(), Value::String(currency.clone()));
-        m.insert("shipmentId".into(), Value::String(shipment_id.clone()));
-        m.insert("shipmentChunk".into(), json!(shipment_chunk));
-        m.insert("costEngine".into(), Value::String(cost_engine.clone()));
-        m.insert(
-            "costEngineService".into(),
-            Value::String(cost_engine_service.clone()),
-        );
-        m.insert("bundledEngineUnused".into(), json!(bundled_engine_unused));
-        m.insert(
-            "pricingSource".into(),
-            Value::String(pricing_source.clone()),
-        );
-        m.insert(
-            "pricingProvider".into(),
-            Value::String(pricing_provider.clone()),
-        );
-        m.insert(
-            "memoryPeaksFrom".into(),
-            Value::String(memory_peaks_from.clone()),
-        );
-        m.insert("isCostAdjustment".into(), json!(is_cost_adjustment));
-        m.insert(
-            "retentionDate".into(),
-            Value::String(format_ch_retention_date(window_start, retention_days)),
-        );
-        cost_rows.push(Value::Object(m));
-
-        let win_key = (
-            window_start.timestamp_millis(),
-            window_end.timestamp_millis(),
-        );
-        let acc = windows.entry(win_key).or_insert_with(|| WindowAcc {
-            window_start,
-            total: 0.0,
-            idle: 0.0,
-            workloads: BTreeMap::new(),
-        });
-        acc.total += total_cost;
-        if is_sentinel_k8s_namespace(&namespace) {
-            acc.idle += total_cost;
-        } else {
-            let mut w_attrs = vec![
-                (
-                    "resource.k8s.cluster.name".to_string(),
-                    cluster_name.to_string(),
-                ),
-                ("resource.k8s.namespace.name".to_string(), namespace.clone()),
-            ];
-            if !controller_name.is_empty() {
-                if let Some(kind_attr) = k8s_workload_attr(&controller_kind) {
-                    w_attrs.push((kind_attr.to_string(), controller_name.clone()));
-                }
-            } else if !pod_name.is_empty() {
-                w_attrs.push(("resource.k8s.pod.name".to_string(), pod_name.clone()));
-            }
-            let entry = acc.workloads.entry(w_attrs).or_insert((0.0, 0.0, 0.0));
-            entry.0 += total_cost;
-            entry.1 += weighted_eff;
-            entry.2 += eff_weight;
-        }
+        let row = build_k8s_cost_row(&ctx, obj, &mut windows);
+        cost_rows.push(row);
     }
 
+    let metrics_req = build_k8s_cost_otlp_metrics(cluster_name, &ctx.currency, &windows);
+    (cost_rows, metrics_req)
+}
+
+fn build_k8s_cost_row(
+    ctx: &K8sCostBatchContext<'_>,
+    obj: &Map<String, Value>,
+    windows: &mut BTreeMap<(i64, i64), K8sCostWindowAcc>,
+) -> Value {
+    let window_start = parse_event_time(obj.get("windowStart"), ctx.now);
+    let window_end = parse_event_time(obj.get("windowEnd"), window_start);
+    let namespace = {
+        let ns = sanitize_k8s_str(obj.get("namespace"));
+        if ns.is_empty() {
+            "default".to_string()
+        } else {
+            ns
+        }
+    };
+    let controller_kind = sanitize_k8s_str(obj.get("controllerKind")).to_ascii_lowercase();
+    let controller_name = sanitize_k8s_str(obj.get("controllerName"));
+    let pod_name = sanitize_k8s_str(obj.get("podName"));
+    let container_name = sanitize_k8s_str(obj.get("containerName"));
+    let node_name = sanitize_k8s_str(obj.get("nodeName"));
+    let provider_id = sanitize_k8s_str(obj.get("providerId"));
+
+    let mut labels = BTreeMap::new();
+    if let Some(lmap) = obj.get("labels").and_then(Value::as_object) {
+        for (k, v) in lmap.iter().take(MAX_K8S_LABELS) {
+            if let Some(s) = v.as_str() {
+                labels.insert(
+                    k.chars().take(MAX_K8S_STRING_LEN).collect::<String>(),
+                    s.chars().take(MAX_K8S_STRING_LEN).collect::<String>(),
+                );
+            }
+        }
+    }
+    let label_keys: Vec<String> = labels.keys().cloned().collect();
+
+    let cpu_cost = sanitize_k8s_f64(obj.get("cpuCost"));
+    let ram_cost = sanitize_k8s_f64(obj.get("ramCost"));
+    let gpu_cost = sanitize_k8s_f64(obj.get("gpuCost"));
+    let pv_cost = sanitize_k8s_f64(obj.get("pvCost"));
+    let network_cost = sanitize_k8s_f64(obj.get("networkCost"));
+    let lb_cost = sanitize_k8s_f64(obj.get("loadBalancerCost"));
+    let shared_cost = sanitize_k8s_f64(obj.get("sharedCost"));
+    let external_cost = sanitize_k8s_f64(obj.get("externalCost"));
+    let total_cost = obj.get("totalCost").and_then(json_to_finite_f64).unwrap_or(
+        cpu_cost
+            + ram_cost
+            + gpu_cost
+            + pv_cost
+            + network_cost
+            + lb_cost
+            + shared_cost
+            + external_cost,
+    );
+    let cpu_eff = sanitize_k8s_f64(obj.get("cpuEfficiency"));
+    let ram_eff = sanitize_k8s_f64(obj.get("ramEfficiency"));
+    let total_eff = sanitize_k8s_f64(obj.get("totalEfficiency"));
+
+    let eff_weight = if is_sentinel_k8s_namespace(&namespace) {
+        0.0
+    } else {
+        cpu_cost.max(0.0) + ram_cost.max(0.0)
+    };
+    let weighted_eff = if eff_weight > 0.0 {
+        total_eff * eff_weight
+    } else {
+        0.0
+    };
+
+    let mut m = Map::with_capacity(56);
+    m.insert(
+        "_id".into(),
+        Value::String(generate_time_ordered_id(ctx.now)),
+    );
+    m.insert(
+        "createdAt".into(),
+        Value::String(format_ch_datetime(ctx.now)),
+    );
+    m.insert(
+        "projectId".into(),
+        Value::String(ctx.project_id.to_string()),
+    );
+    m.insert(
+        "kubernetesClusterId".into(),
+        Value::String(ctx.kubernetes_cluster_id.to_string()),
+    );
+    m.insert(
+        "clusterName".into(),
+        Value::String(ctx.cluster_name.to_string()),
+    );
+    m.insert(
+        "k8sClusterEntityKey".into(),
+        Value::String(ctx.k8s_cluster_entity_key.clone()),
+    );
+    m.insert(
+        "windowStart".into(),
+        Value::String(format_ch_datetime64(window_start)),
+    );
+    m.insert(
+        "windowEnd".into(),
+        Value::String(format_ch_datetime64(window_end)),
+    );
+    m.insert("namespace".into(), Value::String(namespace.clone()));
+    m.insert(
+        "controllerKind".into(),
+        Value::String(controller_kind.clone()),
+    );
+    m.insert(
+        "controllerName".into(),
+        Value::String(controller_name.clone()),
+    );
+    m.insert("podName".into(), Value::String(pod_name.clone()));
+    m.insert("containerName".into(), Value::String(container_name));
+    m.insert("nodeName".into(), Value::String(node_name));
+    m.insert("providerId".into(), Value::String(provider_id));
+    m.insert("labels".into(), json!(labels));
+    m.insert("labelKeys".into(), json!(label_keys));
+    m.insert(
+        "cpuCoreHours".into(),
+        json!(sanitize_k8s_f64(obj.get("cpuCoreHours"))),
+    );
+    m.insert(
+        "cpuCoreRequestAverage".into(),
+        json!(sanitize_k8s_f64(obj.get("cpuCoreRequestAverage"))),
+    );
+    m.insert(
+        "cpuCoreUsageAverage".into(),
+        json!(sanitize_k8s_f64(obj.get("cpuCoreUsageAverage"))),
+    );
+    m.insert(
+        "cpuCoreLimitAverage".into(),
+        json!(sanitize_k8s_f64(obj.get("cpuCoreLimitAverage"))),
+    );
+    m.insert("cpuCost".into(), json!(cpu_cost));
+    m.insert(
+        "gpuHours".into(),
+        json!(sanitize_k8s_f64(obj.get("gpuHours"))),
+    );
+    m.insert("gpuCost".into(), json!(gpu_cost));
+    m.insert(
+        "ramByteHours".into(),
+        json!(sanitize_k8s_f64(obj.get("ramByteHours"))),
+    );
+    m.insert(
+        "ramBytesRequestAverage".into(),
+        json!(sanitize_k8s_f64(obj.get("ramBytesRequestAverage"))),
+    );
+    m.insert(
+        "ramBytesUsageAverage".into(),
+        json!(sanitize_k8s_f64(obj.get("ramBytesUsageAverage"))),
+    );
+    m.insert(
+        "ramBytesLimitAverage".into(),
+        json!(sanitize_k8s_f64(obj.get("ramBytesLimitAverage"))),
+    );
+    m.insert(
+        "ramBytesUsageMax".into(),
+        json!(sanitize_k8s_f64(obj.get("ramBytesUsageMax"))),
+    );
+    m.insert("ramCost".into(), json!(ram_cost));
+    m.insert(
+        "pvByteHours".into(),
+        json!(sanitize_k8s_f64(obj.get("pvByteHours"))),
+    );
+    m.insert("pvCost".into(), json!(pv_cost));
+    m.insert("networkCost".into(), json!(network_cost));
+    m.insert("loadBalancerCost".into(), json!(lb_cost));
+    m.insert("sharedCost".into(), json!(shared_cost));
+    m.insert("externalCost".into(), json!(external_cost));
+    m.insert("totalCost".into(), json!(total_cost));
+    m.insert("cpuEfficiency".into(), json!(cpu_eff));
+    m.insert("ramEfficiency".into(), json!(ram_eff));
+    m.insert("totalEfficiency".into(), json!(total_eff));
+    m.insert("efficiencyWeight".into(), json!(eff_weight));
+    m.insert("weightedEfficiency".into(), json!(weighted_eff));
+    m.insert("currency".into(), Value::String(ctx.currency.clone()));
+    m.insert("shipmentId".into(), Value::String(ctx.shipment_id.clone()));
+    m.insert("shipmentChunk".into(), json!(ctx.shipment_chunk));
+    m.insert("costEngine".into(), Value::String(ctx.cost_engine.clone()));
+    m.insert(
+        "costEngineService".into(),
+        Value::String(ctx.cost_engine_service.clone()),
+    );
+    m.insert(
+        "bundledEngineUnused".into(),
+        json!(ctx.bundled_engine_unused),
+    );
+    m.insert(
+        "pricingSource".into(),
+        Value::String(ctx.pricing_source.clone()),
+    );
+    m.insert(
+        "pricingProvider".into(),
+        Value::String(ctx.pricing_provider.clone()),
+    );
+    m.insert(
+        "memoryPeaksFrom".into(),
+        Value::String(ctx.memory_peaks_from.clone()),
+    );
+    m.insert("isCostAdjustment".into(), json!(ctx.is_cost_adjustment));
+    m.insert(
+        "retentionDate".into(),
+        Value::String(format_ch_retention_date(window_start, ctx.retention_days)),
+    );
+
+    let win_key = (
+        window_start.timestamp_millis(),
+        window_end.timestamp_millis(),
+    );
+    let acc = windows.entry(win_key).or_insert_with(|| K8sCostWindowAcc {
+        window_start,
+        total: 0.0,
+        idle: 0.0,
+        workloads: BTreeMap::new(),
+    });
+    acc.total += total_cost;
+    if is_sentinel_k8s_namespace(&namespace) {
+        acc.idle += total_cost;
+    } else {
+        let mut w_attrs = vec![
+            (
+                "resource.k8s.cluster.name".to_string(),
+                ctx.cluster_name.to_string(),
+            ),
+            ("resource.k8s.namespace.name".to_string(), namespace),
+        ];
+        if !controller_name.is_empty() {
+            if let Some(kind_attr) = k8s_workload_attr(&controller_kind) {
+                w_attrs.push((kind_attr.to_string(), controller_name));
+            }
+        } else if !pod_name.is_empty() {
+            w_attrs.push(("resource.k8s.pod.name".to_string(), pod_name));
+        }
+        let entry = acc.workloads.entry(w_attrs).or_insert((0.0, 0.0, 0.0));
+        entry.0 += total_cost;
+        entry.1 += weighted_eff;
+        entry.2 += eff_weight;
+    }
+
+    Value::Object(m)
+}
+
+fn build_k8s_cost_otlp_metrics(
+    cluster_name: &str,
+    currency: &str,
+    windows: &BTreeMap<(i64, i64), K8sCostWindowAcc>,
+) -> OtlpMetricsRequest {
     // Build the 4 canonical `oneuptime.kubernetes.cost.*` metrics
     let mut total_pts = Vec::new();
     let mut idle_pts = Vec::new();
@@ -1449,7 +1505,7 @@ pub fn build_kubernetes_cost_rows_and_metrics(
         metrics.push(OtlpMetric {
             name: "oneuptime.kubernetes.cost.total".to_string(),
             description: "Total Kubernetes cluster cost for the window".to_string(),
-            unit: currency.clone(),
+            unit: currency.to_string(),
             data: OtlpMetricData::Sum {
                 data_points: total_pts,
                 aggregation_temporality: 1, // Delta
@@ -1461,7 +1517,7 @@ pub fn build_kubernetes_cost_rows_and_metrics(
         metrics.push(OtlpMetric {
             name: "oneuptime.kubernetes.cost.idle".to_string(),
             description: "Idle and unallocated Kubernetes cluster cost".to_string(),
-            unit: currency.clone(),
+            unit: currency.to_string(),
             data: OtlpMetricData::Sum {
                 data_points: idle_pts,
                 aggregation_temporality: 1,
@@ -1473,7 +1529,7 @@ pub fn build_kubernetes_cost_rows_and_metrics(
         metrics.push(OtlpMetric {
             name: "oneuptime.kubernetes.cost.workload".to_string(),
             description: "Kubernetes workload cost".to_string(),
-            unit: currency,
+            unit: currency.to_string(),
             data: OtlpMetricData::Sum {
                 data_points: workload_pts,
                 aggregation_temporality: 1,
@@ -1490,7 +1546,7 @@ pub fn build_kubernetes_cost_rows_and_metrics(
         });
     }
 
-    let metrics_req = if metrics.is_empty() {
+    if metrics.is_empty() {
         OtlpMetricsRequest::default()
     } else {
         OtlpMetricsRequest {
@@ -1510,9 +1566,7 @@ pub fn build_kubernetes_cost_rows_and_metrics(
                 schema_url: String::new(),
             }],
         }
-    };
-
-    (cost_rows, metrics_req)
+    }
 }
 
 // ============================================================================
