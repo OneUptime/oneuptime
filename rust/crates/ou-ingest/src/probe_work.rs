@@ -1434,7 +1434,8 @@ impl PgProbeWorkStore {
                      WHERE v."_id" = "due"."_id"
                      RETURNING v."_id", v."projectId", v."name", v."vcenterUrl",
                                v."vcenterUsername", v."vcenterPassword",
-                               v."trustedCertificateFingerprint", v."collectionSettingsVersion"
+                               v."trustedCertificateFingerprint", v."collectionSettingsVersion",
+                               "due"."intervalMins" AS "collectionIntervalInMinutes"
                    )
                    SELECT * FROM "claimed""#,
             )
@@ -1449,15 +1450,23 @@ impl PgProbeWorkStore {
             for row in rows {
                 let id: Uuid = row.try_get("_id")?;
                 let project_id: Uuid = row.try_get("projectId")?;
+                let name: Option<String> = row.try_get("name")?;
+                let username: Option<String> = row.try_get("vcenterUsername")?;
+                let password: Option<String> = self.reveal_opt(row.try_get("vcenterPassword")?);
+                let interval_mins: i32 = row.try_get("collectionIntervalInMinutes")?;
                 collections.push(json!({
                     "id": id.to_string(),
                     "vmwareVCenterId": id.to_string(),
                     "projectId": project_id.to_string(),
-                    "name": row.try_get::<Option<String>, _>("name")?,
+                    "name": name,
+                    "vcenterName": name,
                     "vcenterUrl": row.try_get::<Option<String>, _>("vcenterUrl")?,
-                    "vcenterUsername": row.try_get::<Option<String>, _>("vcenterUsername")?,
-                    "vcenterPassword": self.reveal_opt(row.try_get("vcenterPassword")?),
+                    "username": username,
+                    "vcenterUsername": username,
+                    "password": password,
+                    "vcenterPassword": password,
                     "trustedCertificateFingerprint": row.try_get::<Option<String>, _>("trustedCertificateFingerprint")?,
+                    "collectionIntervalInMinutes": interval_mins,
                     "settingsVersion": row.try_get::<Option<i32>, _>("collectionSettingsVersion")?,
                 }));
             }
@@ -1501,14 +1510,19 @@ impl PgProbeWorkStore {
             let id: Uuid = row.try_get("_id")?;
             let project_id: Uuid = row.try_get("projectId")?;
             let vc_id: Option<Uuid> = row.try_get("vmwareVCenterId")?;
+            let username: Option<String> = row.try_get("vcenterUsername")?;
+            let password: Option<String> = self.reveal_opt(row.try_get("vcenterPassword")?);
             tests.push(json!({
                 "id": id.to_string(),
+                "vmwareVCenterConnectionTestId": id.to_string(),
                 "vmwareConnectionTestId": id.to_string(),
                 "projectId": project_id.to_string(),
                 "vmwareVCenterId": vc_id.map(|u| u.to_string()),
                 "vcenterUrl": row.try_get::<Option<String>, _>("vcenterUrl")?,
-                "vcenterUsername": row.try_get::<Option<String>, _>("vcenterUsername")?,
-                "vcenterPassword": self.reveal_opt(row.try_get("vcenterPassword")?),
+                "username": username,
+                "vcenterUsername": username,
+                "password": password,
+                "vcenterPassword": password,
                 "trustedCertificateFingerprint": row.try_get::<Option<String>, _>("trustedCertificateFingerprint")?,
             }));
         }
