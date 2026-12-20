@@ -52,6 +52,7 @@ use crate::catalog::{
 };
 use crate::closed_loop_tools::ClosedLoopTools;
 use crate::consent::ProjectDirectory;
+use crate::data_security_tools::run_data_security_tool;
 use crate::data_table_tools::run_data_table_tool;
 use crate::docs_tools::{run_docs_tool, McpDocsReader};
 use crate::oauth::{
@@ -645,6 +646,12 @@ impl McpToolBackend for PgMcpBackend {
         {
             return result;
         }
+        // So does a Data Security action's.
+        if let Some(result) =
+            run_data_security_tool(self.api_client.as_deref(), ctx, &tool.name, arguments).await
+        {
+            return result;
+        }
         // Every other tool: a record tool's and a workflow tool's refusals keep the status code
         // and the answer of the route that makes their read or write (#14640).
         self.run_tool(catalog, tool, arguments, ctx).await
@@ -831,6 +838,14 @@ impl PgMcpBackend {
         // (SetupTools).
         if let Some(result) =
             run_setup_tool(self.api_client.as_deref(), ctx, &tool.name, arguments).await
+        {
+            return result;
+        }
+
+        // Ask AI's Data Security actions and their two reads, one call each, from their route
+        // (DataSecurityTools).
+        if let Some(result) =
+            run_data_security_tool(self.api_client.as_deref(), ctx, &tool.name, arguments).await
         {
             return result;
         }
