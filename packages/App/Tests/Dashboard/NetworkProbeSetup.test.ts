@@ -2,6 +2,7 @@ import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
 import { ProbeConnectionStatus } from "Common/Models/DatabaseModels/Probe";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 import {
   ALERTS_STEP_DESCRIPTION,
   ALERTS_STEP_DONE,
@@ -135,7 +136,7 @@ describe("isProbeConnected", () => {
 describe("the check-in window and the Rust probe connection-status worker", () => {
   test("the dashboard check-in window is three minutes and Rust registers Probe:UpdateConnectionStatus", () => {
     const repoRoot: string = path.join(__dirname, "..", "..", "..", "..");
-    const worker: string = fs.readFileSync(
+    const worker: string = readRustModuleSource(
       path.join(
         repoRoot,
         "rust",
@@ -145,7 +146,6 @@ describe("the check-in window and the Rust probe connection-status worker", () =
         "executors",
         "monitors.rs",
       ),
-      "utf8",
     );
 
     expect(worker).toContain('"Probe:UpdateConnectionStatus"');

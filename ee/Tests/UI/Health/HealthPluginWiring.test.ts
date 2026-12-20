@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 import { escapeRegExp } from "Common/Utils/RegExpEscape";
 
 /*
@@ -180,7 +181,7 @@ describe("the Health screens render content only", () => {
 
 describe("every health API path a screen calls is served", () => {
   const pgGovernanceApi: string = stripComments(
-    fs.readFileSync(EE_RUST_PG_GOVERNANCE_API, "utf8"),
+    readRustModuleSource(EE_RUST_PG_GOVERNANCE_API),
   );
 
   const calledPaths: Array<{ file: string; apiPath: string }> = [];
