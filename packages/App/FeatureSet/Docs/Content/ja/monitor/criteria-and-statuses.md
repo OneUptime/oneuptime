@@ -167,6 +167,16 @@ flowchart TB
 
 チェックがどう判定されたかを見るには、モニターの **概要** を開きます。**モニターの概要** カードに、どの条件が一致し、それぞれが何をしたかが表示されます。すでにひとつ開いていたためにスキップしたインシデントも含まれます。
 
+### Keep one incident as severity changes
+
+Link incident actions when a service can go from degraded to offline and back during one problem. In the Offline incident action, open **More fields → Link to incident action** and choose the Degraded action in the same check step. The first matching criterion sets the shared incident severity: Minor while degraded, Major while offline, then Minor again if it returns to degraded. A direct outage opens at Major.
+
+The incident keeps the title, ownership and **Auto Resolve Incident** setting of the action that opened it. With auto-resolve on, it resolves when none of the linked criteria match. Other incident actions remain independent. Links use action IDs, so renaming or reordering criteria preserves them. Links apply to whole-monitor checks; per-series, grouped incoming requests and Incoming Email checks keep separate incidents.
+
+For an unlinked action, **Severity escalation** can raise severity after the monitor stays offline for the configured number of minutes. Both the incident and the current offline period must be at least that old, and the criterion must still match. A recovery restarts the offline clock. The change happens on a matching check, not on a separate timer.
+
+Actual severity changes appear on the public incident timeline when the incident is visible on that status page. Existing on-call rules can react to the change. To notify status-page subscribers about it, publish a public note.
+
 ## ダウンしたときに誰に通知されるか
 
 **ダウンしたとき** は、モニターが失敗したときに何が起き、誰に通知されるかを、いくつかの文で示します。設定されるステータス、作成されるインシデントまたはアラート、メールの送信先、呼び出される人を名前で示します。誰かに通知が届かなくなる原因はそれぞれ 1 行で示され、修正するページへのリンクが付きます。モニターの **概要**、**条件** ページの条件の下、設定中のモニターについては **モニターを作成** の条件ステップ、そして Web サイトのガイド付きセットアップに表示されます。

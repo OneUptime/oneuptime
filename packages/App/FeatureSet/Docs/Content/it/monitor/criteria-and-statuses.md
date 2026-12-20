@@ -167,6 +167,16 @@ flowchart TB
 
 Per vedere come è stato giudicato un controllo, aprite la **Panoramica** del monitor: la scheda **Riepilogo del monitor** mostra quale criterio ha corrisposto e cosa ha fatto ciascuno, compreso un incidente saltato perché ce n'era già uno aperto.
 
+### Keep one incident as severity changes
+
+Link incident actions when a service can go from degraded to offline and back during one problem. In the Offline incident action, open **More fields → Link to incident action** and choose the Degraded action in the same check step. The first matching criterion sets the shared incident severity: Minor while degraded, Major while offline, then Minor again if it returns to degraded. A direct outage opens at Major.
+
+The incident keeps the title, ownership and **Auto Resolve Incident** setting of the action that opened it. With auto-resolve on, it resolves when none of the linked criteria match. Other incident actions remain independent. Links use action IDs, so renaming or reordering criteria preserves them. Links apply to whole-monitor checks; per-series, grouped incoming requests and Incoming Email checks keep separate incidents.
+
+For an unlinked action, **Severity escalation** can raise severity after the monitor stays offline for the configured number of minutes. Both the incident and the current offline period must be at least that old, and the criterion must still match. A recovery restarts the offline clock. The change happens on a matching check, not on a separate timer.
+
+Actual severity changes appear on the public incident timeline when the incident is visible on that status page. Existing on-call rules can react to the change. To notify status-page subscribers about it, publish a public note.
+
 ## Chi viene avvisato quando va giù
 
 **Quando va giù** dice in poche frasi cosa succede quando il monitor si guasta e chi viene avvisato: lo stato che imposta, l'incidente o l'avviso che apre, chi riceve un'email e chi avvisa, per nome. Ogni cosa che impedirebbe di avvisare qualcuno è su una riga a sé, con un link alla pagina che la risolve. Si trova nella **Panoramica** di un monitor, sotto i suoi criteri nella pagina **Criteri**, nel passaggio dei criteri di **Crea monitor** per il monitor che stai configurando, e nella configurazione guidata dei siti web.

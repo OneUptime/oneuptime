@@ -1355,7 +1355,9 @@ a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
 code,pre{font-family:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace}
 .ref-header{position:sticky;top:0;z-index:20;display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 24px;background:var(--bg);border-bottom:1px solid var(--border)}
 .ref-brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:15px;color:var(--fg)}
-.ref-header-actions{display:flex;align-items:center;gap:12px;font-size:13px}
+.ref-header-actions,.ref-header-actions nav{display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px;font-size:13px}
+.ref-header-actions a{display:inline-flex;align-items:center;min-height:24px;min-width:24px}
+@media(pointer:coarse){.ref-header-actions a{min-height:44px;min-width:44px}}
 .ref-search{padding:6px 10px;border:1px solid var(--border);border-radius:6px;background:var(--bg-subtle);color:var(--fg);font-size:13px;min-width:210px}
 .ref-select,.ref-btn{padding:6px 10px;border:1px solid var(--border);border-radius:6px;background:var(--bg-subtle);color:var(--fg);font-size:13px;cursor:pointer}
 .ref-layout{display:grid;grid-template-columns:280px minmax(0,1fr);max-width:1440px;margin:0 auto;min-height:calc(100vh - 53px)}
@@ -1391,7 +1393,7 @@ code,pre{font-family:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospac
 .ref-card strong{display:block;margin-bottom:4px;font-size:14px}
 .ref-card span{font-size:12.5px;color:var(--fg-muted)}
 .ref-pager{display:flex;justify-content:space-between;gap:16px;margin-top:40px;padding-top:20px;border-top:1px solid var(--border);font-size:13px}
-@media(max-width:900px){.ref-layout{grid-template-columns:1fr}.ref-sidebar{position:static;max-height:none;border-inline-end:none;border-bottom:1px solid var(--border)}.ref-main{padding:20px}}
+@media(max-width:900px){.ref-header{position:static;flex-wrap:wrap;padding:12px 16px;gap:8px}.ref-search{min-width:0;flex:1 1 150px}.ref-layout{grid-template-columns:1fr}.ref-sidebar{position:static;max-height:none;border-inline-end:none;border-bottom:1px solid var(--border)}.ref-main{padding:20px}}
 </style>
 </head>
 <body data-page="{{ page }}" data-billing="{{ is_billing_enabled }}">

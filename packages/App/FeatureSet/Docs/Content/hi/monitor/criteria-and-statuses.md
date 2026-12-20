@@ -167,6 +167,16 @@ flowchart TB
 
 कोई जांच कैसे परखी गई, यह देखने के लिए मॉनिटर का **अवलोकन** खोलें: **मॉनिटर सारांश** कार्ड दिखाता है कि कौन सा मानदंड मेल खाया और हर एक ने क्या किया, उस घटना समेत जिसे इसलिए छोड़ा गया क्योंकि एक पहले से खुली थी।
 
+### Keep one incident as severity changes
+
+Link incident actions when a service can go from degraded to offline and back during one problem. In the Offline incident action, open **More fields → Link to incident action** and choose the Degraded action in the same check step. The first matching criterion sets the shared incident severity: Minor while degraded, Major while offline, then Minor again if it returns to degraded. A direct outage opens at Major.
+
+The incident keeps the title, ownership and **Auto Resolve Incident** setting of the action that opened it. With auto-resolve on, it resolves when none of the linked criteria match. Other incident actions remain independent. Links use action IDs, so renaming or reordering criteria preserves them. Links apply to whole-monitor checks; per-series, grouped incoming requests and Incoming Email checks keep separate incidents.
+
+For an unlinked action, **Severity escalation** can raise severity after the monitor stays offline for the configured number of minutes. Both the incident and the current offline period must be at least that old, and the criterion must still match. A recovery restarts the offline clock. The change happens on a matching check, not on a separate timer.
+
+Actual severity changes appear on the public incident timeline when the incident is visible on that status page. Existing on-call rules can react to the change. To notify status-page subscribers about it, publish a public note.
+
 ## बंद होने पर किसे बताया जाता है
 
 **जब यह बंद हो** कुछ वाक्यों में बताता है कि मॉनिटर विफल होने पर क्या होता है और किसे बताया जाता है: वह कौन-सी स्थिति सेट करता है, कौन-सी घटना या अलर्ट खोलता है, किसे ईमेल जाता है और वह किसे पेज करता है, नाम के साथ। जो भी चीज़ किसी को बताए जाने से रोकेगी, वह अपनी अलग पंक्ति में होती है, उस पृष्ठ के लिंक के साथ जहाँ उसे ठीक किया जाता है। यह मॉनिटर के **अवलोकन** में, उसके **मानदंड** पृष्ठ पर मानदंड के नीचे, आप जो मॉनिटर सेट अप कर रहे हैं उसके लिए **मॉनिटर बनाएं** के मानदंड चरण में, और वेबसाइट के निर्देशित सेटअप में दिखता है।

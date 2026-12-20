@@ -167,6 +167,16 @@ flowchart TB
 
 若要查看一次檢查是如何判斷的，請開啟監測器的 **概覽**：**監測器摘要** 卡片會顯示哪個條件相符、每個條件做了什麼，包括因已有一個開啟而略過的事件。
 
+### Keep one incident as severity changes
+
+Link incident actions when a service can go from degraded to offline and back during one problem. In the Offline incident action, open **More fields → Link to incident action** and choose the Degraded action in the same check step. The first matching criterion sets the shared incident severity: Minor while degraded, Major while offline, then Minor again if it returns to degraded. A direct outage opens at Major.
+
+The incident keeps the title, ownership and **Auto Resolve Incident** setting of the action that opened it. With auto-resolve on, it resolves when none of the linked criteria match. Other incident actions remain independent. Links use action IDs, so renaming or reordering criteria preserves them. Links apply to whole-monitor checks; per-series, grouped incoming requests and Incoming Email checks keep separate incidents.
+
+For an unlinked action, **Severity escalation** can raise severity after the monitor stays offline for the configured number of minutes. Both the incident and the current offline period must be at least that old, and the criterion must still match. A recovery restarts the offline clock. The change happens on a matching check, not on a separate timer.
+
+Actual severity changes appear on the public incident timeline when the incident is visible on that status page. Existing on-call rules can react to the change. To notify status-page subscribers about it, publish a public note.
+
 ## 停機時會通知誰
 
 **停機時** 用幾句話說明監測器失敗時會發生什麼、會通知誰：它設定的狀態、它建立的事件或警示、誰會收到電子郵件、它會呼叫誰，並寫出名字。任何會讓某人收不到通知的問題都獨立一行，並附上修正它的頁面連結。它顯示在監測器的 **概覽** 中、**條件** 頁面的條件下方、**建立監測器** 的條件步驟中（針對您正在設定的監測器），以及網站引導式設定中。

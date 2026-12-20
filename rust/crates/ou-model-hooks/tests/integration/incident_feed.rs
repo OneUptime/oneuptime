@@ -24,6 +24,43 @@ const NO_INCIDENT: &str = "a3000000-0000-4000-8000-000000000009";
 const KEY: &str = "a4000000-0000-4000-8000-000000000001";
 const RUN: &str = "a5000000-0000-4000-8000-000000000001";
 
+#[tokio::test]
+async fn severity_history_migration_preserves_existing_incidents_and_is_repeatable() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_baseline_pool().await?);
+    let service = seeded(&pool).await?;
+    for _ in 0..2 {
+        for statement in
+            include_str!("../../ou-db-pg/migrations/1809354500301-AddIncidentSeverityHistory.sql")
+                .split(';')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        {
+            sqlx::query(sqlx::AssertSqlSafe(statement))
+                .execute(&pool)
+                .await?;
+        }
+    }
+    let title: String =
+        sqlx::query_scalar(r#"SELECT "title" FROM "Incident" WHERE "_id" = $1::uuid"#)
+            .bind(INCIDENT)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(title, "Checkout is down");
+    let mut entry = IncidentFeedItem::new(
+        INCIDENT,
+        PROJECT,
+        IncidentFeedEventType::INCIDENT_UPDATED,
+        "Severity changed.",
+    );
+    entry.incident_severity_changed_from_name = Some("Minor".into());
+    entry.incident_severity_changed_to_name = Some("Critical".into());
+    create_incident_feed_item(&service, entry).await?;
+    let names: (String, String) = sqlx::query_as(r#"SELECT "incidentSeverityChangedFromName", "incidentSeverityChangedToName" FROM "IncidentFeed" WHERE "incidentId" = $1::uuid"#)
+        .bind(INCIDENT).fetch_one(&pool).await?;
+    assert_eq!(names, ("Minor".into(), "Critical".into()));
+    Ok(())
+}
+
 /// A database holding a project with one incident and one person, and a `PgService` over it.
 async fn seeded(pool: &PgPool) -> Result<PgService, Box<dyn std::error::Error>> {
     let statements = [

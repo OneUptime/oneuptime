@@ -245,6 +245,40 @@ pub fn select_to_tell(record: WorkspaceEventType, written: &PgRow) -> Option<Map
     Some(select)
 }
 
+/// Public snapshots use the names captured by the same edit, only when identity changed.
+fn incident_severity_change(
+    project_id: &str,
+    before: &PgRow,
+    after: &PgRow,
+) -> Option<(Option<String>, String)> {
+    let in_project = |row: &PgRow| {
+        row.get("incidentSeverity")
+            .and_then(|severity| severity.get("projectId"))
+            .and_then(Value::as_str)
+            .is_some_and(|id| id.eq_ignore_ascii_case(project_id))
+    };
+    if !in_project(after) {
+        return None;
+    }
+    let was = related(before, "incidentSeverity");
+    let is = related(after, "incidentSeverity");
+    let &(after_id, after_name) = is.first()?;
+    if after_name.is_empty()
+        || was
+            .first()
+            .is_some_and(|(id, _)| id.eq_ignore_ascii_case(after_id))
+    {
+        return None;
+    }
+    Some((
+        was.first()
+            .filter(|_| in_project(before))
+            .map(|(_, name)| name.to_string())
+            .filter(|name| !name.is_empty()),
+        after_name.to_string(),
+    ))
+}
+
 /// A related record's id and name.
 type Related<'a> = (&'a str, &'a str);
 
@@ -650,6 +684,10 @@ impl RecordFeeds {
             .color(GRAY_500)
             .made_by_actor(user_id, api_key)
             .posted_with_author();
+        if record.event_type == WorkspaceEventType::Incident {
+            entry.incident_severity_change =
+                incident_severity_change(&record.project_id, before, after);
+        }
         // A monitor's rules choose no updates: its entries go wherever its messages go.
         if !is_monitor {
             entry = entry.as_updates(said.kinds);
@@ -751,6 +789,39 @@ async fn custom_fields(
 mod tests {
     use super::*;
     use crate::DashboardUrl;
+
+    #[test]
+    fn severity_snapshots_only_record_an_actual_change_within_the_project() {
+        let severity = |id: &str, name: &str, project: &str| {
+            row(json!({
+                "incidentSeverity": {"_id": id, "name": name, "projectId": project}
+            }))
+        };
+        let before = severity("s1", "Minor", "p");
+        let after = severity("s2", "Critical", "p");
+        assert_eq!(
+            incident_severity_change("p", &before, &after),
+            Some((Some("Minor".into()), "Critical".into()))
+        );
+        assert_eq!(
+            incident_severity_change("p", &before, &severity("S1", "Renamed", "p")),
+            None
+        );
+        assert_eq!(
+            incident_severity_change("p", &before, &row(json!({}))),
+            None
+        );
+        assert_eq!(
+            incident_severity_change("p", &row(json!({})), &after),
+            Some((None, "Critical".into()))
+        );
+        let foreign = severity("s3", "Private severity", "q");
+        assert_eq!(incident_severity_change("p", &before, &foreign), None);
+        assert_eq!(
+            incident_severity_change("p", &foreign, &after),
+            Some((None, "Critical".into()))
+        );
+    }
 
     fn row(row: Value) -> PgRow {
         row.as_object().cloned().unwrap_or_default()

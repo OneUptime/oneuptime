@@ -150,6 +150,40 @@ impl ModelHooks for RecordHooks {
                         .and_then(|s: String| Uuid::parse_str(&s).ok())
                     {
                         if affects_on_call_or_owner_rules {
+                            let previous_severity = before
+                                .iter()
+                                .find(|row| {
+                                    id_of(row, "_id").eq_ignore_ascii_case(&rec_id.to_string())
+                                })
+                                .and_then(|row| row.get("incidentSeverity"))
+                                .and_then(read_id);
+                            if self.record == Record::Incident
+                                && data
+                                    .get("incidentSeverityId")
+                                    .and_then(read_id)
+                                    .is_some_and(|id| {
+                                        previous_severity
+                                            .as_deref()
+                                            .is_none_or(|old| !old.eq_ignore_ascii_case(&id))
+                                    })
+                            {
+                                let scheduled = schedule_on_call_policies_for_record(
+                                    pool, kind, proj_uuid, rec_id,
+                                )
+                                .await;
+                                if let Ok(scheduled) = &scheduled {
+                                    tell_runs_created(
+                                        run_feed(pool, ctx, &self.feeds, self.cache.as_deref()),
+                                        &scheduled.execution_log_ids,
+                                    )
+                                    .await;
+                                }
+                                or_logged(
+                                    scheduled.map(|_| ()),
+                                    (),
+                                    "On-call policy scheduling failed after incident severity changed",
+                                );
+                            }
                             if let Err(err) = reevaluate_waiting_runs_on_record_change_with_feed(
                                 pool,
                                 Some(run_feed(pool, ctx, &self.feeds, self.cache.as_deref())),

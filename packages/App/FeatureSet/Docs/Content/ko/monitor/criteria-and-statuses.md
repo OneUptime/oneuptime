@@ -167,6 +167,16 @@ flowchart TB
 
 확인이 어떻게 판단되었는지 보려면 모니터의 **개요**를 엽니다. **모니터 요약** 카드에 어떤 기준이 일치했고 각각 무엇을 했는지가 표시되며, 이미 하나가 열려 있어서 건너뛴 인시던트도 포함됩니다.
 
+### Keep one incident as severity changes
+
+Link incident actions when a service can go from degraded to offline and back during one problem. In the Offline incident action, open **More fields → Link to incident action** and choose the Degraded action in the same check step. The first matching criterion sets the shared incident severity: Minor while degraded, Major while offline, then Minor again if it returns to degraded. A direct outage opens at Major.
+
+The incident keeps the title, ownership and **Auto Resolve Incident** setting of the action that opened it. With auto-resolve on, it resolves when none of the linked criteria match. Other incident actions remain independent. Links use action IDs, so renaming or reordering criteria preserves them. Links apply to whole-monitor checks; per-series, grouped incoming requests and Incoming Email checks keep separate incidents.
+
+For an unlinked action, **Severity escalation** can raise severity after the monitor stays offline for the configured number of minutes. Both the incident and the current offline period must be at least that old, and the criterion must still match. A recovery restarts the offline clock. The change happens on a matching check, not on a separate timer.
+
+Actual severity changes appear on the public incident timeline when the incident is visible on that status page. Existing on-call rules can react to the change. To notify status-page subscribers about it, publish a public note.
+
 ## 다운되면 누구에게 알리는지
 
 **다운되면** 카드는 모니터가 실패할 때 무슨 일이 일어나고 누구에게 알리는지 몇 문장으로 알려 줍니다. 설정하는 상태, 여는 인시던트나 경고, 이메일을 받는 사람, 호출하는 사람을 이름으로 알려 줍니다. 누군가가 연락을 받지 못하게 만드는 것은 각각 한 줄로 표시되며, 이를 바로잡는 페이지로 가는 링크가 붙습니다. 모니터의 **개요**, **기준** 페이지의 기준 아래, 설정 중인 모니터의 경우 **모니터 생성**의 기준 단계, 그리고 웹사이트 가이드 설정에 표시됩니다.

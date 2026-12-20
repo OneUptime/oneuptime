@@ -2317,6 +2317,15 @@ impl PgMonitorEvaluator {
                 .get("snmpTrapResponse")
                 .is_some_and(|v| !v.is_null());
         let (step_number, step_count) = step_position(&monitor.steps, step);
+        let mut templates = AutoResolveTemplates::of_steps(&monitor.steps);
+        if verdict.per_series_mode
+            || is_event
+            || (monitor.identity.monitor_type == INCOMING_REQUEST
+                && groups_incidents(&monitor.steps))
+            || monitor.identity.monitor_type == monitor_type::INCOMING_EMAIL
+        {
+            templates.lifecycles = Default::default();
+        }
         let judged = Judged {
             monitor,
             monitor_id,
@@ -2324,7 +2333,7 @@ impl PgMonitorEvaluator {
             now,
             criteria: criteria_map,
             criteria_list,
-            templates: AutoResolveTemplates::of_steps(&monitor.steps),
+            templates,
             current,
             default_status: stored_id(monitor.steps.pointer("/value/defaultMonitorStatusId")),
             hold_status,
@@ -2904,7 +2913,13 @@ impl PgMonitorEvaluator {
         }
 
         ensure_lock_held(guard)?;
-        let evidence = build_record_evidence(judged, criteria, summary, None);
+        let mut evidence = build_record_evidence(judged, criteria, summary, None);
+        if !judged.is_event
+            && judged.monitor.identity.monitor_type != monitor_type::INCOMING_EMAIL
+            && !groups_incidents(&judged.monitor.steps)
+        {
+            evidence.incident_lifecycles = Some(&judged.templates.lifecycles);
+        }
         let is_open_for_every_email = judged.monitor.identity.monitor_type
             == monitor_type::INCOMING_EMAIL
             && judged.check.get("onlyCheckForIncomingEmailReceivedAt") != Some(&Value::Bool(true))
@@ -3829,6 +3844,7 @@ fn build_record_evidence<'a>(
     let evaluation_details = build_evaluation_details(judged, criteria, summary);
     let telemetry_query = extract_telemetry_query(judged.step);
     RecordEvidence {
+        incident_lifecycles: None,
         keep_response_content: judged.monitor.keep_response_content,
         configured_destination: judged.configured_destination.as_deref(),
         monitor_summary,

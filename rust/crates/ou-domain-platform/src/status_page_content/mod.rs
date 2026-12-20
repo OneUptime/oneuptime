@@ -52,6 +52,17 @@ pub(super) const DECLARED_DESC: &[(&str, Order)] = &[
     ("createdAt", Order::Descending),
 ];
 
+static INCIDENT_SEVERITY_CHANGE: Selection = Selection {
+    table: "IncidentFeed",
+    columns: &[
+        "incidentId",
+        "postedAt",
+        "incidentSeverityChangedFromName",
+        "incidentSeverityChangedToName",
+    ],
+    related: &[],
+};
+
 // ============================================================================
 // Selections mirroring Node's StatusPageAPI findBy selects
 // ============================================================================

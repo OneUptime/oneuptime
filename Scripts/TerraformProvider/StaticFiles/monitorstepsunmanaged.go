@@ -66,7 +66,11 @@ var monitorStepsKeysWithoutAttribute = map[string]map[string]string{
 		"id": "The server's: it matches each criteria by name, then position.",
 	},
 	"incident": {
-		"id": "The server's: it matches each template by title, then position.",
+		"id":                     "The server's: it matches each template by title, then position.",
+		"escalationAfterMinutes": "Configured in the Dashboard; this provider has no timed escalation attributes. Kept on the matched incident action.",
+		"escalationSeverityId":   "Configured in the Dashboard with the timed escalation delay. Kept on the matched incident action.",
+		"incidentLifecycleKey":   "Legacy Dashboard lifecycle grouping. Kept on the matched incident action until the Dashboard replaces it.",
+		"linkedIncidentActionId": "Links Dashboard incident actions by server-assigned IDs, which this provider does not expose. Kept on the matched incident action.",
 	},
 	"alert": {
 		"id": "The server's: it matches each template by title, then position.",
