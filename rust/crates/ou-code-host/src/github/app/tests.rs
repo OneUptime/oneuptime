@@ -1236,3 +1236,55 @@ async fn suggested_changes_are_one_review_on_their_lines_never_posted_without_th
     assert_eq!(reviews, 1);
     Ok(())
 }
+
+#[tokio::test]
+async fn installation_access_token_mints_for_whole_installation_with_or_without_permissions(
+) -> TestResult {
+    let mock = MockGitHub::new(Behavior::default());
+    let (app, _) = app_of(&mock.serve().await?)?;
+
+    let full = app.installation_access_token("4242", None).await?;
+    assert_eq!(full.token, "token-metadata");
+
+    let narrowed = app
+        .installation_access_token("4242", Some(&[("metadata", "read")]))
+        .await?;
+    assert_eq!(narrowed.token, "token-metadata");
+
+    let seen = mock.seen();
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen[0].method, "POST");
+    assert_eq!(seen[0].path, "/app/installations/4242/access_tokens");
+    assert_eq!(seen[0].body, json!({}));
+    assert_eq!(
+        seen[1].body,
+        json!({ "permissions": { "metadata": "read" } })
+    );
+
+    let uninstalled = MockGitHub::new(Behavior {
+        uninstalled: true,
+        ..Behavior::default()
+    });
+    let (app, _) = app_of(&uninstalled.serve().await?)?;
+    assert_eq!(
+        app.installation_access_token("gone", None).await,
+        Err(GitHubAppError::InstallationNotFound)
+    );
+
+    let refused_checks = MockGitHub::new(Behavior {
+        refuses_checks: true,
+        ..Behavior::default()
+    });
+    let (app, _) = app_of(&refused_checks.serve().await?)?;
+    let Err(GitHubAppError::Failed(message)) = app
+        .installation_access_token("4242", Some(&[("checks", "read")]))
+        .await
+    else {
+        return Err("expected Failed on HTTP 422".into());
+    };
+    assert!(
+        message.contains("installation 4242") && message.contains("not granted"),
+        "{message}"
+    );
+    Ok(())
+}

@@ -14,8 +14,8 @@ use crate::pprof::hydrate_profile_sample_rows;
 use crate::query_rewrites::{bind_security_watchlists, rewrite_resource_entity_filters};
 use crate::scope::{
     authorize_and_scope_query, authorize_and_scope_query_with_columns, check_create_row_scope,
-    denied_columns_for_table, held_permissions_for_caller, CallerContext, CheckedColumns,
-    OperationKind, SnappedWindowBucket, SnappedWindowCache,
+    denied_columns_for_table, held_permissions_for_caller, owned_through_for_table, CallerContext,
+    CheckedColumns, OperationKind, SnappedWindowBucket, SnappedWindowCache,
 };
 use crate::{AnalyticsApiError, AnalyticsApiState, RouteError};
 use axum::extract::{Path, Query as AxumQuery, State};
@@ -931,6 +931,17 @@ async fn handle_create_item(
         .client
         .insert_json_each_row_bytes(table.table_name, payload.as_bytes())
         .await?;
+
+    if let Some(emitter) = state.realtime_emitter() {
+        let tenant_id = row_val.get("projectId").and_then(Value::as_str);
+        let record_id = row_val.get("_id").and_then(Value::as_str);
+        if let (Some(tenant_id), Some(record_id)) = (tenant_id, record_id) {
+            let owner_id = owned_through_for_table(table.table_name)
+                .and_then(|owned| row_val.get(owned.fk_column))
+                .and_then(Value::as_str);
+            emitter.emit_create(table.table_name, tenant_id, record_id, owner_id);
+        }
+    }
 
     serialize_analytics_row_for_wire(table, &mut row_val);
     Ok((StatusCode::OK, Json(row_val)).into_response())

@@ -80,8 +80,14 @@ use ou_ingest::telemetry_writer::{
     WriterSheds, DEFAULT_WRITER_CONCURRENT_INSERTS, DEFAULT_WRITER_MAX_INFLIGHT_BYTES,
     DEFAULT_WRITER_MAX_INFLIGHT_REQUESTS,
 };
+use ou_monitor::incoming_request_stores::{
+    incoming_request_ingest_coalesce_enabled, pending_request_limits_from_env,
+    IncomingRequestLatestPayloadStore, IncomingRequestPendingStore, IncomingRequestReceivedAtStore,
+    PendingRequestLimits,
+};
 use ou_monitor::ingest_loss::{self, IngestLossLedger, STORAGE_REFUSED};
 use ou_monitor::monitor_keys::KeySecrets as MonitorKeySecrets;
+use ou_realtime::RealtimeModelEventEmitter;
 use ou_security::event_normalizer::{normalize_connection_event, SecurityEventFormat};
 use ou_security::{
     CacheRateLimitStore, ClientIpResolver, ClusterKeyAuthorization, WrongClusterKeyLimit,
@@ -90,7 +96,7 @@ use ou_telemetry::drop_filter_drops::{self, DropFilterDropRecorder, PgDropCountW
 use ou_telemetry::key_refusals::{self, KeyRefusalRecorder, PgKeyRefusalWriter};
 use ou_telemetry::scrub_rules::PgScrubRuleStore;
 use ou_telemetry::telemetry_config::TelemetryConfigVersions;
-use ou_telemetry::wal_writer::{IngestLossSink, WalHandoff};
+use ou_telemetry::wal_writer::{IngestLossSink, WalFlushObserver, WalHandoff};
 use ou_telemetry::{
     build_production_otlp_router, CacheClock, KeySecrets, PgBillingProjectAdmission,
     PgIngestionKeys, ProductionOtlpConfig, ProductionOtlpRuntime, QueueShedder,
@@ -295,6 +301,12 @@ fn build_otlp_runtime_parts(
         .service
         .wal_writer
         .set_loss_sink(Arc::new(LostToTheLedger(ledger)));
+    if let Some(emitter) = database.realtime_model_emitter() {
+        runtime
+            .service
+            .wal_writer
+            .set_flush_observer(Arc::new(RealtimeWalFlushObserver(emitter)));
+    }
     // What the projects' drop filters discard is added to each filter's row, for its page
     // (`DropFilterDropRecorder`): one recorder for the process.
     if drop_filter_drops::installed().is_none() {
@@ -311,6 +323,17 @@ struct LostToTheLedger(Arc<IngestLossLedger>);
 impl IngestLossSink for LostToTheLedger {
     fn record_storage_refused(&self, received_at: DateTime<Utc>, batches: usize) {
         self.0.record(received_at, STORAGE_REFUSED, batches);
+    }
+}
+
+/// Announces flushed analytics batches (such as `ExceptionItemV3`) on the realtime bus once
+/// ClickHouse accepts them (#14120).
+struct RealtimeWalFlushObserver(Arc<RealtimeModelEventEmitter>);
+
+impl WalFlushObserver for RealtimeWalFlushObserver {
+    fn on_flushed(&self, table: &str, ndjson_chunk: &[u8]) {
+        self.0
+            .emit_analytics_creates_from_ndjson(table, ndjson_chunk);
     }
 }
 
@@ -955,11 +978,11 @@ impl DataPipelineOwnerRules {
 #[async_trait::async_trait]
 impl DataPipelineFirstSeen for DataPipelineOwnerRules {
     async fn first_seen(&self, project_id: &str, pipeline_id: &str) {
-        ou_model_hooks::data_pipeline_owner_rules::apply_rules_to_data_pipeline(
-            &self.service,
-            project_id,
-            pipeline_id,
+        ou_model_hooks::resource_rules::NewResourceRules::new(
+            Arc::clone(&self.service),
+            ou_model_hooks::DashboardUrl::default(),
         )
+        .apply("DataPipeline", project_id, pipeline_id)
         .await;
     }
 }
@@ -1073,9 +1096,10 @@ fn production_telemetry_state(context: &Context<'_>) -> TelemetryState {
     shedding.set_queue_shedder(Some(queue_shedder));
     let mut state = TelemetryState::postgres(
         key_store,
-        Arc::new(ClickHouseInserts::new(
-            context.datastores.clickhouse.clone(),
-        )),
+        Arc::new(
+            ClickHouseInserts::new(context.datastores.clickhouse.clone())
+                .with_realtime(context.database.realtime_model_emitter()),
+        ),
         context.datastores.postgres.clone(),
         context
             .datastores
@@ -1238,9 +1262,10 @@ impl WalHandoff for HandOffToReplicas {
 pub fn build_mqtt_broker(context: &Context<'_>) -> Arc<MqttBroker> {
     let mqtt_cfg = MqttTcpConfig::from_env(context.env);
     let key_store = telemetry_key_store(context);
-    let ingest_buffer = Arc::new(ClickHouseInserts::new(
-        context.datastores.clickhouse.clone(),
-    ));
+    let ingest_buffer = Arc::new(
+        ClickHouseInserts::new(context.datastores.clickhouse.clone())
+            .with_realtime(context.database.realtime_model_emitter()),
+    );
     let broker = MqttBroker::new(key_store, ingest_buffer, mqtt_cfg.max_connections);
     // Each publish is dropped while telemetry ingestion is switched off, as every route's is:
     // the OTLP service's switch, or the setting's.
@@ -1412,10 +1437,55 @@ pub fn rum_metrics(datastores: &Datastores, runtime: &ProductionOtlpRuntime) -> 
     )))
 }
 
+/// Shared incoming-request Valkey/in-memory stores used by both the ingest
+/// endpoint (`ou-ingest`) and the monitor workers (`ou-monitor`) so single-node
+/// zero-Valkey processes share the exact same in-process maps (#14207).
+#[derive(Debug, Clone)]
+pub struct IncomingRequestStores {
+    /// Per-monitor waiting-request list (`IncomingRequestPendingStore`).
+    pub pending: IncomingRequestPendingStore,
+    /// Per-monitor edge arrival-time tracker (`IncomingRequestReceivedAtStore`).
+    pub received_at: IncomingRequestReceivedAtStore,
+    /// Legacy coalesced payload store (`IncomingRequestLatestPayloadStore`).
+    pub latest_payload: IncomingRequestLatestPayloadStore,
+}
+
+impl IncomingRequestStores {
+    /// Builds Valkey-backed stores when Valkey is configured, or shared
+    /// in-memory stores for single-node zero-Valkey mode.
+    pub fn for_datastores(datastores: &Datastores) -> Self {
+        match &datastores.cache {
+            Some(valkey) => Self {
+                pending: IncomingRequestPendingStore::valkey(
+                    valkey.client().clone(),
+                    PendingRequestLimits::default(),
+                ),
+                received_at: IncomingRequestReceivedAtStore::valkey(valkey.client().clone()),
+                latest_payload: IncomingRequestLatestPayloadStore::valkey(valkey.client().clone()),
+            },
+            None => Self {
+                pending: IncomingRequestPendingStore::in_memory(PendingRequestLimits::default()),
+                received_at: IncomingRequestReceivedAtStore::in_memory(),
+                latest_payload: IncomingRequestLatestPayloadStore::in_memory(),
+            },
+        }
+    }
+}
+
 /// The `ServerMonitorIngest` and `IncomingRequestIngest` routes backed by
 /// PostgreSQL `Monitor` rows, `AppCache` edge cache & wrong-secret rate
-/// limiting, and `PgJobEnqueuer`.
+/// limiting, `IncomingRequestPendingStore` + `IncomingRequestReceivedAtStore`
+/// coalescing & arrival tracking (#14207), and `PgJobEnqueuer`.
 pub fn monitor_ingest_router(context: &Context<'_>) -> Router {
+    let mut warnings = Vec::new();
+    let coalesce_enabled = incoming_request_ingest_coalesce_enabled(context.env, &mut warnings);
+    let pending_limits = pending_request_limits_from_env(context.env, &mut warnings);
+    log_setting_warnings(&warnings);
+
+    let stores = context
+        .incoming_request_stores
+        .cloned()
+        .unwrap_or_else(|| IncomingRequestStores::for_datastores(context.datastores));
     let db_config = context.database.config();
     let key_secrets = MonitorKeySecrets::new(
         db_config.encryption_secret,
@@ -1427,7 +1497,9 @@ pub fn monitor_ingest_router(context: &Context<'_>) -> Router {
         Some(context.datastores.app_cache()),
         context.signing_key.active_key(),
         ClientIpResolver::from_env(context.env),
-    );
+    )
+    .with_pending_store(stores.pending, coalesce_enabled, pending_limits)
+    .with_received_at_store(stores.received_at);
     monitor_ingest::router(state)
 }
 

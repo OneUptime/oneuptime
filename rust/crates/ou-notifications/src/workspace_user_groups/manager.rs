@@ -30,6 +30,7 @@ use super::{
     MICROSOFT_TEAMS_TAG_NAME_MAX_LENGTH, SLACK_USER_GROUP_NAME_MAX_LENGTH,
     WORKSPACE_USER_GROUP_TABLE,
 };
+use crate::slack::SlackClient;
 
 /// What a person is told for a schedule they may not read, or that is not
 /// there (`NOT_FOUND_SCHEDULE_MESSAGE`).
@@ -543,7 +544,7 @@ impl<'a> WorkspaceUserGroupManager<'a> {
 
         if workspace == GroupWorkspace::Slack {
             let slack_workspace = self
-                .slack_workspace(&project_auth, team_id.unwrap_or_default())
+                .slack_workspace(project_id, &project_auth, team_id.unwrap_or_default())
                 .await?;
             let groups = self
                 .ask(
@@ -637,7 +638,10 @@ impl<'a> WorkspaceUserGroupManager<'a> {
             .await?;
         let project_auth = self.connection(project_id, workspace).await?;
         let picked = match workspace {
-            GroupWorkspace::Slack => self.pick_slack_group(request, &project_auth).await?,
+            GroupWorkspace::Slack => {
+                self.pick_slack_group(project_id, request, &project_auth)
+                    .await?
+            }
             GroupWorkspace::MicrosoftTeams => {
                 self.pick_teams_tag(request, &project_auth, project_id, &schedule)
                     .await?
@@ -871,6 +875,7 @@ impl<'a> WorkspaceUserGroupManager<'a> {
     /// (`pickSlackGroup`).
     async fn pick_slack_group(
         &self,
+        project_id: Uuid,
         request: &ConnectRequest,
         project_auth: &ProjectAuth,
     ) -> Result<Picked, ManagerError> {
@@ -880,6 +885,7 @@ impl<'a> WorkspaceUserGroupManager<'a> {
         // else the default one, which the group keeps.
         let slack_workspace = self
             .slack_workspace(
+                project_id,
                 project_auth,
                 request.workspace_team_id.as_deref().unwrap_or_default(),
             )
@@ -1280,16 +1286,27 @@ impl<'a> WorkspaceUserGroupManager<'a> {
     /// (`getSlackWorkspace`): the project's own - or, for Slack installed
     /// for a whole Enterprise organization, the one `team_id` picks, else
     /// the default one - with the organization's workspaces, to pick from.
+    /// Stale workspaces (>10 min) are refreshed from Slack (`auth.teams.list`).
     /// A workspace picked that OneUptime is not added to is refused.
     async fn slack_workspace(
         &self,
+        project_id: Uuid,
         project_auth: &ProjectAuth,
         team_id: &str,
     ) -> Result<SlackWorkspace, ManagerError> {
-        let Some(organization) = organization::read_connection(
-            &project_auth.misc_data,
+        let base_url = self.engine.slack().api_base_url();
+        let slack_client = SlackClient::new(base_url, base_url.starts_with("https://slack.com/"));
+        let Some(organization) = organization::get_of_connection(
+            self.engine.pool(),
+            &slack_client,
+            project_id,
             &project_auth.workspace_project_id,
-        ) else {
+            &project_auth.auth_token,
+            &project_auth.misc_data,
+            false,
+        )
+        .await
+        else {
             return Ok(SlackWorkspace {
                 team_id: organization::workspace_id_for_calls(
                     &project_auth.misc_data,

@@ -62,16 +62,16 @@ tests:
       - templates/chart-findings.yaml
       - templates/app.yaml
     set:
-      incomingRequests:
-        maxRequestsPerJob: 500
+      sessionReplay:
+        workerConcurrency: 50
     asserts:
       - template: templates/NOTES.txt
         matchRegexRaw:
-          pattern: '\nWARNING -- the values set what OneUptime no longer reads, so each does nothing:\n  incomingRequests\.maxRequestsPerJob: OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so there is no job of many requests to bound \(#14207\)\.\n'
+          pattern: '\nWARNING -- the values set what OneUptime no longer reads, so each does nothing:\n  sessionReplay\.workerConcurrency: OneUptime stores each session replay chunk while it answers the request, and its replay worker only drains the chunks a Node\.js release left queued, so there is no replay worker to size\.\n'
       - template: templates/chart-findings.yaml
         matchRegex:
           path: data["findings.txt"]
-          pattern: '(^|\n)warn\|setting-no-longer-read\|The values set what OneUptime no longer reads, so each does nothing: incomingRequests\.maxRequestsPerJob: OneUptime evaluates'
+          pattern: '(^|\n)warn\|setting-no-longer-read\|The values set what OneUptime no longer reads, so each does nothing: sessionReplay\.workerConcurrency: OneUptime stores'
       - template: templates/app.yaml
         documentSelector:
           path: kind
@@ -79,7 +79,7 @@ tests:
         notContains:
           path: spec.template.spec.containers[0].env
           content:
-            name: INCOMING_REQUEST_MAX_REQUESTS_PER_JOB
+            name: SESSION_REPLAY_WORKER_CONCURRENCY
           any: true
 
   # A value at what a release shipped was copied from that release's values.yaml, so it is not the install's own (#14400).

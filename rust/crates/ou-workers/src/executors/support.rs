@@ -410,7 +410,10 @@ impl ExecutorDeps {
             .filter_map(|&name| Some((name.to_string(), self.env.get(name)?.to_string())))
             .collect();
         let server_env = read_server_email_environment(&values);
-        let store = Arc::new(PgEmailStore::new(Arc::clone(&self.service)));
+        let store = Arc::new(
+            PgEmailStore::new(Arc::clone(&self.service))
+                .with_enterprise_features(Arc::clone(&self.enterprise_features)),
+        );
         let transports = Arc::new(ProviderMailTransports::new(
             Arc::clone(&self.cache),
             EgressPolicy::new(block_private),

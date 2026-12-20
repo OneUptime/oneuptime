@@ -480,6 +480,10 @@ fn the_limits_are_read_as_node_reads_them() -> TestResult {
         ("SSO_SIGN_IN_LINKS_PER_CONTACT", "99999999999999999999"),
         ("SIGN_UP_EMAILS_PER_IP", "\t12"),
         ("SIGN_UP_EMAILS_PER_CONTACT", "\u{663}"),
+        ("FORM_FOLLOW_UP_INVITES_PER_IP", "15"),
+        ("FORM_FOLLOW_UP_INVITES_PER_CONTACT", "3"),
+        ("ENTERPRISE_LICENSE_PAGE_LINKS_PER_IP", "8"),
+        ("ENTERPRISE_LICENSE_PAGE_LINKS_PER_CONTACT", "2"),
         ("INVITATIONS_PER_CONTACT_IN_PROJECT", "4"),
         ("INVITATIONS_PER_CONTACT", "0"),
     ];
@@ -494,6 +498,8 @@ fn the_limits_are_read_as_node_reads_them() -> TestResult {
         (MessageKind::MagicLink, (30, 2)),
         (MessageKind::SsoSignInLinks, (30, 5)),
         (MessageKind::SignUpEmail, (12, 5)),
+        (MessageKind::FormFollowUpInvite, (15, 3)),
+        (MessageKind::EnterpriseLicensePageLink, (8, 2)),
     ];
     let expected = MessageLimitConfig {
         client_window_seconds: 7,
@@ -518,6 +524,8 @@ fn the_limits_are_read_as_node_reads_them() -> TestResult {
         (MessageKind::MagicLink, (30, 10)),
         (MessageKind::SsoSignInLinks, (30, 5)),
         (MessageKind::SignUpEmail, (60, 5)),
+        (MessageKind::FormFollowUpInvite, (60, 10)),
+        (MessageKind::EnterpriseLicensePageLink, (20, 5)),
     ];
     let defaults = MessageLimitConfig {
         client_window_seconds: 900,
@@ -577,6 +585,14 @@ fn each_kind_is_refused_in_nodes_words() {
         "Too many sign-ups from your network. Please wait a few minutes and try again.",
         "Too many sign-up emails asked for this email address in the last hour. Please use the link in the latest one, or try again later.",
     );
+    let form_follow_ups = (
+        "Too many people added from your network. Please wait a few minutes and try again.",
+        "Too many requests added this email address in the last hour. Please try again later.",
+    );
+    let license_page_links = (
+        "Too many license page links asked for from your network. Please wait a few minutes and try again.",
+        "Too many license page links asked for this email address in the last hour. Please use the link in the latest email, or try again later.",
+    );
     let words = [
         (MessageKind::StatusPagePasswordReset, password_resets),
         (MessageKind::StatusPageMagicLink, links),
@@ -585,6 +601,8 @@ fn each_kind_is_refused_in_nodes_words() {
         (MessageKind::MagicLink, links),
         (MessageKind::SsoSignInLinks, sso_links),
         (MessageKind::SignUpEmail, sign_ups),
+        (MessageKind::FormFollowUpInvite, form_follow_ups),
+        (MessageKind::EnterpriseLicensePageLink, license_page_links),
     ];
     for (kind, (client, address)) in words {
         assert_eq!(

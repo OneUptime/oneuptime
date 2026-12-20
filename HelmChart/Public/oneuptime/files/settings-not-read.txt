@@ -4,7 +4,6 @@
 # value, then each value a release shipped for it, a tab before each.
 AIRTABLE_API_KEY	Nothing in OneUptime uses Airtable.
 AIRTABLE_BASE_ID	Nothing in OneUptime uses Airtable.
-AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT	OneUptime keeps no recordings of AI investigations, so there is nothing to sample.
 APP_NODE_MAX_HEAP_MB	OneUptime's services run no Node.js any more, so there is no heap to size.
 AUDIT_LOG_WRITE_IN_QUEUE	OneUptime writes each audit log entry to ClickHouse as the change is made, and queues it only when ClickHouse refuses it, so there is nothing to switch.
 AVERAGE_EXCEPTION_ROW_SIZE_IN_BYTES	OneUptime meters exception usage from ClickHouse's own size of each exception, so there is no average to set.
@@ -32,21 +31,11 @@ GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_DISK_BYTES	Docker Compose's probe-2 has no 
 GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES	Docker Compose's probe-2 has no browser runner, so it runs no browsers to cap.
 GLOBAL_RUNNER_NODE_MAX_HEAP_MB	OneUptime's services run no Node.js any more, so there is no heap to size.
 INBOUND_EMAIL_PROVIDER	SendGrid is the only inbound email provider OneUptime supports, so there is nothing to choose.
-INCOMING_REQUEST_INGEST_COALESCE_ENABLED	OneUptime queues each request an Incoming Request monitor receives as a job of its own, and does not coalesce a monitor's requests yet (#14207).
-INCOMING_REQUEST_MAX_PENDING_MEGABYTES_PER_MONITOR	OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so no requests wait per monitor to be bounded (#14207).
-INCOMING_REQUEST_MAX_PENDING_REQUESTS_PER_MONITOR	OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so no requests wait per monitor to be bounded (#14207).
-INCOMING_REQUEST_MAX_REQUESTS_PER_JOB	OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so there is no job of many requests to bound (#14207).
 INGRESS_NODE_MAX_HEAP_MB	OneUptime's services run no Node.js any more, so there is no heap to size.
-MONITOR_SWEEP_INLINE_ONLY	OneUptime checks the monitors a sweep finds inside the sweep job itself, so there is no fan-out to turn off.
 MQTT_BATCH_MAX_PENDING_MIB	OneUptime hands each MQTT publish to its telemetry writer as it arrives, so no publishes wait in a batch (#14688).
 MQTT_BATCH_MAX_WAIT_MS	OneUptime hands each MQTT publish to its telemetry writer as it arrives, so no publishes wait in a batch (#14688).
 NOTIFICATION_GLOBAL_CONFIG_CACHE_TTL_MS	OneUptime reads the server's notification settings for each message it sends, and its email event webhook secrets once at start, so there is no cache to size.
 OPENTELEMETRY_TRACE_PROPAGATION_HOSTS	OneUptime's server sends no traces of its own, so there are no trace headers to propagate.
-PUBLIC_MESSAGE_RATE_LIMIT_ENTERPRISE_LICENSE_PAGE_LINKS_PER_CONTACT	OneUptime limits the requests to the license page per license key and per IP address, and does not count the links it emails yet (#14689).
-PUBLIC_MESSAGE_RATE_LIMIT_ENTERPRISE_LICENSE_PAGE_LINKS_PER_IP	OneUptime limits the requests to the license page per license key and per IP address, and does not count the links it emails yet (#14689).
-PUBLIC_MESSAGE_RATE_LIMIT_FORM_FOLLOW_UP_INVITES_PER_CONTACT	OneUptime lets at most 20 people follow a form request, and does not count the invites a follow-up emails to one address or from one IP address yet (#14689).
-PUBLIC_MESSAGE_RATE_LIMIT_FORM_FOLLOW_UP_INVITES_PER_IP	OneUptime lets at most 20 people follow a form request, and does not count the invites a follow-up emails to one address or from one IP address yet (#14689).
-PUBLIC_MESSAGE_RATE_LIMIT_TEXT_MESSAGES_PER_IP	OneUptime limits the text messages status page sign-ups and management links send with the limits of the sign-ups and management links, and has no separate limit for text messages yet (#14689).
 PUBSUB_BATCH_MAX_PENDING_MIB	OneUptime writes each Pub/Sub push to its telemetry writer as it arrives, and answers 503 when the writer is full, so no pushes wait in a batch.
 RECORD_CREATED_FOLLOW_UP_IN_QUEUE	OneUptime always queues a new record's follow-up steps in PostgreSQL, so there is nothing to switch.
 REDIS_IP_FAMILY	OneUptime connects to each address Valkey's host name resolves to, IPv4 and IPv6, in turn, so there is no address family to choose.
@@ -122,9 +111,6 @@ externalValkey.queue.username	OneUptime keeps its queues in PostgreSQL, so it co
 globalRunner.nodeMaxHeapMb	OneUptime's services run no Node.js any more, so there is no heap to size.
 home.nodeMaxHeapMb	OneUptime's services run no Node.js any more, so there is no heap to size.
 inboundEmail.provider	SendGrid is the only inbound email provider OneUptime supports, so there is nothing to choose.	SendGrid
-incomingRequests.maxPendingMegabytesPerMonitor	OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so no requests wait per monitor to be bounded (#14207).
-incomingRequests.maxPendingRequestsPerMonitor	OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so no requests wait per monitor to be bounded (#14207).
-incomingRequests.maxRequestsPerJob	OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so there is no job of many requests to bound (#14207).
 ingest.nodeMaxHeapMb	OneUptime's services run no Node.js any more, so there is no heap to size.
 nginx.nodeMaxHeapMb	OneUptime's services run no Node.js any more, so there is no heap to size.
 probes.*.nodeMaxHeapMb	OneUptime's services run no Node.js any more, so there is no heap to size.

@@ -27,6 +27,52 @@ const PerformanceSettings: SettingGroupDefinition = {
       },
     },
     {
+      name: "INCOMING_REQUEST_MAX_PENDING_REQUESTS_PER_MONITOR",
+      type: SettingType.Integer,
+      defaultValue: "1000",
+      min: 10,
+      max: 100000,
+      helm: "incomingRequests.maxPendingRequestsPerMonitor",
+      template: {
+        value: "",
+        isNewBlock: true,
+        comment: [
+          "Incoming Request monitors whose criteria group by a payload field evaluate",
+          "every request they receive, in order: each waits in Valkey until its turn.",
+          "How many requests one monitor keeps waiting (10 to 100000, default 1000),",
+          "how many megabytes of them (1 to 512, default 16) - past either, the oldest",
+          "waiting are skipped, and the monitor's next evaluation says how many and",
+          "which limit skipped them - and how many one job evaluates before the",
+          "monitor's job is queued again behind the others (1 to 1000, default 100).",
+          "Raise the first two for senders that burst harder; lower the second for a",
+          "small Valkey. Empty uses the default; a value that is not a whole number in",
+          "its range is not used: the default is, and the app logs a warning.",
+        ],
+      },
+    },
+    {
+      name: "INCOMING_REQUEST_MAX_PENDING_MEGABYTES_PER_MONITOR",
+      type: SettingType.Integer,
+      defaultValue: "16",
+      min: 1,
+      max: 512,
+      helm: "incomingRequests.maxPendingMegabytesPerMonitor",
+      template: {
+        value: "",
+      },
+    },
+    {
+      name: "INCOMING_REQUEST_MAX_REQUESTS_PER_JOB",
+      type: SettingType.Integer,
+      defaultValue: "100",
+      min: 1,
+      max: 1000,
+      helm: "incomingRequests.maxRequestsPerJob",
+      template: {
+        value: "",
+      },
+    },
+    {
       name: "NETWORK_DEVICE_POLL_FETCH_LIMIT",
       type: SettingType.Integer,
       defaultValue: "250",
@@ -435,6 +481,26 @@ const PerformanceSettings: SettingGroupDefinition = {
       },
     },
     {
+      name: "AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT",
+      type: SettingType.Integer,
+      defaultValue: "0",
+      min: 0,
+      max: 100,
+      helm: null,
+      template: {
+        value: "0",
+        isNewBlock: true,
+        comment: [
+          "Percent of completed incident and alert investigations that keep a",
+          "recording of what they saw (the context they started from, and every tool",
+          "result), so contributors can replay them after a prompt or model change:",
+          "npm run ai-eval -- --replay, see Docs/ai/evals.md. A whole number from 0 to",
+          "100. 0 keeps none: a recording is up to a megabyte of telemetry text that no",
+          "page or API reads. Kept compressed, for 30 days.",
+        ],
+      },
+    },
+    {
       name: "DISABLE_QUEUE_WORKERS",
       type: SettingType.Boolean,
       defaultValue: "false",
@@ -622,6 +688,11 @@ const PerformanceSettings: SettingGroupDefinition = {
       min: 1,
     },
     {
+      name: "INCOMING_REQUEST_INGEST_COALESCE_ENABLED",
+      type: SettingType.Boolean,
+      defaultValue: "true",
+    },
+    {
       name: "INGEST_SNAPSHOT_THROTTLE_MS",
       type: SettingType.String,
     },
@@ -638,6 +709,11 @@ const PerformanceSettings: SettingGroupDefinition = {
         "How often identical steady-state probe responses rewrite MonitorProbe.lastMonitoringLog in PostgreSQL while compact verdict caching is active; 0 writes every check.",
       defaultValue: "180",
       min: 0,
+    },
+    {
+      name: "MONITOR_SWEEP_INLINE_ONLY",
+      type: SettingType.Boolean,
+      defaultValue: "false",
     },
     {
       name: "MQTT_MAX_CONNECTIONS",

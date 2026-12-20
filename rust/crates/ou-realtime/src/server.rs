@@ -948,7 +948,7 @@ impl RealtimeServer {
 
     async fn flush_model_events(&self, key: &BatchKey) {
         loop {
-            let batch = self.batcher.drain_next(key);
+            let (batch, owner_ids) = self.batcher.drain_next_with_owners(key);
             if batch.is_empty() {
                 break;
             }
@@ -956,7 +956,7 @@ impl RealtimeServer {
                 &key.tenant_id,
                 &key.model_name,
                 key.event_type,
-                (&batch, key.readers_before.as_deref()),
+                (&batch, &owner_ids, key.readers_before.as_deref()),
             )
             .await;
             let cluster_msg = ClusterMessage::ModelEvents {
@@ -965,6 +965,7 @@ impl RealtimeServer {
                 model_name: key.model_name.clone(),
                 event_type: key.event_type,
                 model_ids: batch,
+                owner_ids,
                 readers_before: key.readers_before.clone(),
             };
             let _ = self.bus.publish_cluster(&cluster_msg).await;
@@ -980,6 +981,7 @@ impl RealtimeServer {
         model_name: &str,
         event_type: ModelEventType,
         model_ids: &[String],
+        owner_ids: &HashMap<String, String>,
     ) -> Option<Listeners> {
         let model_room = model_room_id(tenant_id, model_name, event_type);
         let mut target_rooms = vec![model_room];
@@ -1013,7 +1015,7 @@ impl RealtimeServer {
 
         let readable = self
             .audience
-            .get_readable_ids(
+            .get_readable_ids_with_owners(
                 self.provider.clone(),
                 self.readers.clone(),
                 AudienceQuery {
@@ -1025,6 +1027,7 @@ impl RealtimeServer {
                     // A delete is told once its records are gone: they are read as they were.
                     include_deleted: event_type == ModelEventType::Delete,
                 },
+                owner_ids,
             )
             .await;
         Some(Listeners {
@@ -1044,8 +1047,9 @@ impl RealtimeServer {
         (tenant_id, model_name, event_type): (&str, &str, ModelEventType),
         model_ids: &[String],
     ) {
+        let empty_owners = HashMap::new();
         let readable: HashMap<String, HashSet<String>> = self
-            .listeners_of(tenant_id, model_name, event_type, model_ids)
+            .listeners_of(tenant_id, model_name, event_type, model_ids, &empty_owners)
             .await
             .map(|listeners| listeners.readable)
             .unwrap_or_default()
@@ -1078,7 +1082,7 @@ impl RealtimeServer {
         tenant_id: &str,
         model_name: &str,
         event_type: ModelEventType,
-        (model_ids, readers_before): (&[String], Option<&str>),
+        (model_ids, owner_ids, readers_before): (&[String], &HashMap<String, String>, Option<&str>),
     ) {
         let model_room = model_room_id(tenant_id, model_name, event_type);
         let Some(Listeners {
@@ -1086,7 +1090,7 @@ impl RealtimeServer {
             identities: socket_identities,
             readable: mut readable_by_reader,
         }) = self
-            .listeners_of(tenant_id, model_name, event_type, model_ids)
+            .listeners_of(tenant_id, model_name, event_type, model_ids, owner_ids)
             .await
         else {
             return;
@@ -1348,6 +1352,7 @@ impl RealtimeServer {
                 model_name,
                 event_type,
                 model_ids,
+                owner_ids,
                 readers_before,
                 ..
             } => {
@@ -1355,7 +1360,7 @@ impl RealtimeServer {
                     &tenant_id,
                     &model_name,
                     event_type,
-                    (&model_ids, readers_before.as_deref()),
+                    (&model_ids, &owner_ids, readers_before.as_deref()),
                 )
                 .await;
             }

@@ -3,11 +3,13 @@
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
+const zlib = require("zlib");
 const { spawnSync } = require("child_process");
 
 const {
   archiveFileName,
   downloadUrl,
+  findPlatformPackageBinary,
   resolvePlatform,
 } = require("./platform.cjs");
 const { describeProxy, getVia, proxyFor } = require("./proxy.cjs");
@@ -293,12 +295,176 @@ function findExtractedRegularFile(rootDir, expectedName) {
   throw new Error(`Archive did not contain expected binary "${expectedName}".`);
 }
 
+/*
+ * Extracts a standard ZIP archive using only Node's built-in zlib so Windows
+ * release archives can be unpacked on any host (Linux, macOS or Windows)
+ * without requiring `unzip` or PowerShell. Rejects symlinks, encrypted
+ * entries, unsupported compression methods, and path traversal.
+ */
+const CRC32_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) {
+      c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32Buffer(buf) {
+  if (typeof zlib.crc32 === "function") {
+    return zlib.crc32(buf) >>> 0;
+  }
+  let crc = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) {
+    crc = CRC32_TABLE[(crc ^ buf[i]) & 0xff] ^ (crc >>> 8);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function extractZipArchive(archivePath, stageDir) {
+  const data = fs.readFileSync(archivePath);
+  // Locate End of Central Directory (signature 0x06054b50), allowing up to 65535-byte comment.
+  const minEocd = Math.max(0, data.length - 65557);
+  let eocdOffset = -1;
+  for (let offset = data.length - 22; offset >= minEocd; offset--) {
+    if (data.readUInt32LE(offset) === 0x06054b50) {
+      const commentLen = data.readUInt16LE(offset + 20);
+      if (offset + 22 + commentLen === data.length) {
+        eocdOffset = offset;
+        break;
+      }
+    }
+  }
+  if (eocdOffset < 0) {
+    throw new Error(
+      `Invalid zip archive: missing central directory (${archivePath})`,
+    );
+  }
+
+  const totalEntries = data.readUInt16LE(eocdOffset + 10);
+  const cdSize = data.readUInt32LE(eocdOffset + 12);
+  const cdOffset = data.readUInt32LE(eocdOffset + 16);
+  if (cdOffset + cdSize > eocdOffset) {
+    throw new Error(
+      `Invalid zip archive: central directory out of bounds (${archivePath})`,
+    );
+  }
+
+  const resolvedStage = path.resolve(stageDir);
+  let cursor = cdOffset;
+  for (let i = 0; i < totalEntries; i++) {
+    if (cursor + 46 > data.length || data.readUInt32LE(cursor) !== 0x02014b50) {
+      throw new Error(
+        `Invalid zip archive: malformed central directory entry (${archivePath})`,
+      );
+    }
+    const versionMadeBy = data.readUInt16LE(cursor + 4);
+    const flags = data.readUInt16LE(cursor + 8);
+    const method = data.readUInt16LE(cursor + 10);
+    const expectedCrc = data.readUInt32LE(cursor + 16);
+    const compressedSize = data.readUInt32LE(cursor + 20);
+    const uncompressedSize = data.readUInt32LE(cursor + 24);
+    const nameLen = data.readUInt16LE(cursor + 28);
+    const extraLen = data.readUInt16LE(cursor + 30);
+    const commentLen = data.readUInt16LE(cursor + 32);
+    const externalAttr = data.readUInt32LE(cursor + 38);
+    const localHeaderOffset = data.readUInt32LE(cursor + 42);
+
+    const rawName = data
+      .subarray(cursor + 46, cursor + 46 + nameLen)
+      .toString("utf8");
+    cursor += 46 + nameLen + extraLen + commentLen;
+
+    const normalizedName = rawName.replace(/\\/g, "/");
+    if (
+      normalizedName.startsWith("/") ||
+      /^[A-Za-z]:/.test(normalizedName) ||
+      normalizedName.split("/").includes("..")
+    ) {
+      throw new Error(`Refusing zip entry with unsafe path: ${rawName}`);
+    }
+
+    const hostSystem = versionMadeBy >>> 8;
+    const unixMode = (externalAttr >>> 16) & 0o170000;
+    if (hostSystem === 3 && unixMode === 0o120000) {
+      throw new Error(
+        `Refusing extracted entry ${rawName}: expected a regular file, not a symlink or directory.`,
+      );
+    }
+
+    const destPath = path.resolve(resolvedStage, normalizedName);
+    if (
+      destPath !== resolvedStage &&
+      !destPath.startsWith(`${resolvedStage}${path.sep}`)
+    ) {
+      throw new Error(
+        `Refusing zip entry escaping extraction directory: ${rawName}`,
+      );
+    }
+
+    if (normalizedName.endsWith("/")) {
+      fs.mkdirSync(destPath, { recursive: true });
+      continue;
+    }
+
+    if ((flags & 1) !== 0) {
+      throw new Error(`Refusing encrypted zip entry: ${rawName}`);
+    }
+
+    if (
+      localHeaderOffset + 30 > data.length ||
+      data.readUInt32LE(localHeaderOffset) !== 0x04034b50
+    ) {
+      throw new Error(
+        `Invalid zip archive: malformed local header for ${rawName}`,
+      );
+    }
+    const localNameLen = data.readUInt16LE(localHeaderOffset + 26);
+    const localExtraLen = data.readUInt16LE(localHeaderOffset + 28);
+    const payloadStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
+    const payloadEnd = payloadStart + compressedSize;
+    if (payloadEnd > data.length) {
+      throw new Error(`Invalid zip archive: truncated payload for ${rawName}`);
+    }
+
+    const compressed = data.subarray(payloadStart, payloadEnd);
+    let content;
+    if (method === 0) {
+      content = compressed;
+    } else if (method === 8) {
+      content = zlib.inflateRawSync(compressed);
+    } else {
+      throw new Error(
+        `Unsupported zip compression method ${method} for ${rawName}`,
+      );
+    }
+
+    if (content.length !== uncompressedSize) {
+      throw new Error(
+        `Zip entry size mismatch for ${rawName}: expected ${uncompressedSize}, got ${content.length}`,
+      );
+    }
+    const actualCrc = crc32Buffer(content);
+    if (actualCrc !== expectedCrc) {
+      throw new Error(
+        `Zip entry CRC-32 mismatch for ${rawName}: expected ${expectedCrc.toString(16)}, got ${actualCrc.toString(16)}`,
+      );
+    }
+
+    fs.mkdirSync(path.dirname(destPath), { recursive: true });
+    fs.writeFileSync(destPath, content);
+  }
+}
+
 function extractBinary(
   archivePath,
   archiveExt,
   binaryName,
   destBinaryPath,
-  platform = process.platform,
+  targetPlatform = process.platform,
 ) {
   const vendorDir = path.dirname(destBinaryPath);
   fs.mkdirSync(vendorDir, { recursive: true });
@@ -312,33 +478,7 @@ function extractBinary(
         "Extracting tar.gz archive",
       );
     } else if (archiveExt === "zip") {
-      if (platform === "win32") {
-        const tarResult = spawnSync(
-          "tar",
-          ["-xf", archivePath, "-C", stageDir],
-          {
-            encoding: "utf8",
-          },
-        );
-        if (tarResult.error || tarResult.status !== 0) {
-          runCommandOrThrow(
-            "powershell",
-            [
-              "-NoProfile",
-              "-NonInteractive",
-              "-Command",
-              `Expand-Archive -LiteralPath '${archivePath.replace(/'/g, "''")}' -DestinationPath '${stageDir.replace(/'/g, "''")}' -Force`,
-            ],
-            "Extracting zip archive",
-          );
-        }
-      } else {
-        runCommandOrThrow(
-          "unzip",
-          ["-q", "-o", archivePath, "-d", stageDir],
-          "Extracting zip archive",
-        );
-      }
+      extractZipArchive(archivePath, stageDir);
     } else {
       throw new Error(`Unsupported archive extension: ${archiveExt}`);
     }
@@ -349,7 +489,7 @@ function extractBinary(
       `.${binaryName}.${process.pid}.${crypto.randomBytes(6).toString("hex")}`,
     );
     fs.copyFileSync(extracted, tempTarget);
-    if (platform !== "win32") {
+    if (targetPlatform !== "win32" && process.platform !== "win32") {
       fs.chmodSync(tempTarget, 0o755);
     }
     fs.renameSync(tempTarget, destBinaryPath);
@@ -419,6 +559,22 @@ async function installBinary(options = {}) {
   const platform = options.platform || process.platform;
   const arch = options.arch || process.arch;
   const targetInfo = resolvePlatform(platform, arch);
+
+  if (!options.force) {
+    const packaged = findPlatformPackageBinary({
+      packageDir,
+      version,
+      platform,
+      arch,
+    });
+    if (packaged) {
+      return {
+        binaryPath: packaged.binaryPath,
+        source: "optional-package",
+        packageName: packaged.packageName,
+      };
+    }
+  }
 
   const vendorDir = path.join(packageDir, "vendor");
   const destBinaryPath = path.join(vendorDir, targetInfo.binaryName);

@@ -234,6 +234,7 @@ async fn user_and_project_lifecycle_hooks_post_to_operator_slack_webhooks() -> T
         billing_provider: Some(Arc::clone(&billing) as Arc<dyn BillingProvider>),
         cache: Some(Arc::new(LocalCacheBackend::new(64))),
         operator_slack: webhooks,
+        ..ProjectBillingConfig::default()
     };
 
     let mut hooks = PgHookRegistry::new();
