@@ -1,0 +1,1107 @@
+//! DomainHooks, MonitorHooks, and ScheduledMaintenanceHooks.
+
+use super::*;
+
+// ============================================================================
+// DomainHooks
+// ============================================================================
+
+/// Returns `true` for RFC 2606 / RFC 6761 reserved test domains (`Domain.isTestDomain`).
+pub fn is_test_domain(domain: &str) -> bool {
+    let d = domain.trim().trim_end_matches('.').to_ascii_lowercase();
+    if d.is_empty() {
+        return false;
+    }
+    const RESERVED_TLDS: [&str; 4] = [".test", ".example", ".invalid", ".localhost"];
+    if d == "localhost" || RESERVED_TLDS.iter().any(|tld| d.ends_with(tld)) {
+        return true;
+    }
+    const RESERVED_SECOND_LEVEL: [&str; 3] = ["example.com", "example.net", "example.org"];
+    RESERVED_SECOND_LEVEL
+        .iter()
+        .any(|reserved| d == *reserved || d.ends_with(&format!(".{reserved}")))
+}
+
+/// What a create or a rename is told when its domain holds no name
+/// (`DOMAIN_NAME_REFUSAL_MESSAGE`).
+pub const DOMAIN_NAME_REFUSAL_MESSAGE: &str = "Domain must be a domain name such as example.com, sent as text or as {\"_type\": \"Domain\", \"value\": \"example.com\"}.";
+
+/// What an update that marks a domain verified by hand is told: the mark says that its TXT
+/// record was found, which Verify looks up.
+pub const DOMAIN_VERIFIED_BY_ITS_TXT_RECORD_MESSAGE: &str = "A domain is verified by its TXT record. Add the record, then choose Verify in Project Settings > Advanced > Domains.";
+
+/// A domain's name as it is saved and compared (`DomainService.normalizeName`).
+pub(super) fn domain_name(value: Option<&Value>) -> Option<String> {
+    extract_str(value).map(|name| name.trim_end_matches('.').to_ascii_lowercase())
+}
+
+/// Whether `name` reads as a domain name (`Domain.isValidDomain`): at most 253 characters,
+/// labels of letters, digits and inner hyphens, and a last one of 2 to 63 letters.
+pub(super) fn is_domain_name(name: &str) -> bool {
+    name.len() <= 253
+        && name.rsplit_once('.').is_some_and(|(labels, top)| {
+            is_valid_dns_subdomain(labels)
+                && (2..=63).contains(&top.len())
+                && top.bytes().all(|b| b.is_ascii_alphabetic())
+        })
+}
+
+/// The name a create or a rename stores (`DomainService.toStoredDomain`): a value that holds
+/// no name is refused, and so is a name no domain has.
+pub(super) fn stored_domain(value: &Value) -> Result<String, DbError> {
+    let name = domain_name(Some(value))
+        .ok_or_else(|| DbError::BadData(DOMAIN_NAME_REFUSAL_MESSAGE.to_string()))?;
+    if !is_domain_name(&name) {
+        return Err(DbError::BadData(format!(
+            "Domain {} is not in valid format.",
+            js::refused_value(&name)
+        )));
+    }
+    Ok(name)
+}
+
+/// `Domain` hooks (`DomainService.onBeforeCreate`, `onBeforeUpdate`).
+///
+/// A domain is verified by its name. A verified one offers its project's single sign-on to
+/// every address on it, and lets the project serve status pages, dashboards and forms under it:
+/// renamed, it is a domain nobody has proved, so the rename takes its verification away and
+/// its TXT record is looked up again, under the new name. Saving the same name back changes
+/// nothing.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DomainHooks;
+
+#[async_trait]
+impl ModelHooks for DomainHooks {
+    async fn on_before_create(
+        &self,
+        _ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        let name = match create_by.data.get("domain") {
+            None | Some(Value::Null) => None,
+            Some(sent) => Some(stored_domain(sent)?),
+        };
+        if !create_by.props.is_root
+            && create_by.data.get("isVerified") == Some(&Value::Bool(true))
+            && !name.as_deref().is_some_and(is_test_domain)
+        {
+            return Err(DbError::BadData(
+                "Domain cannot be verified during creation. Please verify the domain after creation. Please set isVerified to false.".to_string(),
+            ));
+        }
+        if let Some(name) = name {
+            create_by
+                .data
+                .insert("domain".to_string(), Value::String(name));
+        }
+
+        let random_token = Uuid::new_v4().simple().to_string();
+        let verification_text = format!("oneuptime-verification-{}", &random_token[..20]);
+        create_by.data.insert(
+            "domainVerificationText".to_string(),
+            Value::String(verification_text),
+        );
+
+        Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        if update_by.props.is_root {
+            return Ok(OnUpdate::new(update_by));
+        }
+        if let Some(sent) = update_by.data.get("domain") {
+            let name = stored_domain(sent)?;
+            update_by
+                .data
+                .insert("domain".to_string(), Value::String(name));
+        }
+        // Whoever may update the domain may write the mark, as Node's API took it, but only
+        // its TXT record verifies it: Verify looks the record up (`/domain/check-txt/:id`), so
+        // a write that sets the mark is refused, pointing there. A name reserved for tests has
+        // no record to find, and is verified as written, as Node's `onBeforeUpdate` did.
+        if update_by.data.get("isVerified") == Some(&Value::Bool(true)) {
+            let select = Map::from_iter([("domain".to_string(), Value::Bool(true))]);
+            let rows = ctx
+                .service
+                .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
+                .await?;
+            let is_proved_by_hand = rows.iter().any(|row| {
+                !domain_name(row.get("domain")).is_some_and(|name| is_test_domain(&name))
+            });
+            if is_proved_by_hand {
+                return Err(DbError::BadData(
+                    DOMAIN_VERIFIED_BY_ITS_TXT_RECORD_MESSAGE.to_string(),
+                ));
+            }
+        }
+        Ok(OnUpdate::new(update_by))
+    }
+
+    /// The verified mark is OneUptime's to write, so it is taken off once the caller's own
+    /// columns have passed their check.
+    async fn on_update_permitted(
+        &self,
+        ctx: HookContext<'_>,
+        update_by: &mut UpdateBy,
+    ) -> Result<(), DbError> {
+        if update_by.props.is_root {
+            return Ok(());
+        }
+        let Some(name) = domain_name(update_by.data.get("domain")) else {
+            return Ok(());
+        };
+        let select = Map::from_iter([("domain".to_string(), Value::Bool(true))]);
+        let rows = ctx
+            .service
+            .find_rows_and_hold_update_to_them(ctx.table, update_by, &select)
+            .await?;
+        if rows
+            .iter()
+            .any(|row| domain_name(row.get("domain")).as_deref() != Some(name.as_str()))
+        {
+            update_by
+                .data
+                .insert("isVerified".to_string(), Value::Bool(false));
+        }
+        Ok(())
+    }
+}
+
+// ============================================================================
+// MonitorHooks
+// ============================================================================
+
+/// `Monitor` hooks (`MonitorService.onBeforeCreate` and `MonitorService.onBeforeUpdate`):
+/// - Stamps the project's canonical operational `MonitorStatus` onto `currentMonitorStatusId`.
+/// - Generates secret keys for `Server`, `Incoming Request`, and `Incoming Email` monitors.
+/// - Assigns and preserves stable UUIDs and `defaultMonitorStatusId` inside `monitorSteps`.
+/// - Writes a new monitor's "Monitor Created" entry, and holds its follow-up job while its create
+///   runs (`WorkspaceCreatedMessageFirst`): the job opens its Slack, Microsoft Teams, Mattermost
+///   and Matrix channels, posts "Monitor Created" there, and then what the create said meanwhile
+///   (`MonitorService.handleWorkspaceOperationsAsync`).
+/// - Writes what an edit changed of a monitor's name, description and labels in its feed, posted
+///   in its channels (`MonitorService.onUpdateSuccess`'s "Monitor Updated").
+/// - Archives a deleted monitor's channels where its rules say so, telling them first
+///   (`MonitorService.onBeforeDelete`).
+#[derive(Debug, Clone, Default)]
+pub struct MonitorHooks {
+    pub(super) postgres: Option<PgPool>,
+    /// What the monitor's feed is written, and its channels told, with.
+    pub(super) feeds: RecordFeeds,
+}
+
+impl MonitorHooks {
+    /// The hooks, queueing a new monitor's follow-up job on `postgres` and writing its feed with
+    /// `feeds`.
+    pub fn new(postgres: Option<PgPool>, feeds: RecordFeeds) -> Self {
+        Self { postgres, feeds }
+    }
+
+    /// Its project's enabled label rules, then its owner rules, applied to the monitor just
+    /// created (`MonitorLabelRuleEngineService.applyRulesToMonitor` and its owner twin, run by
+    /// `MonitorService.onCreateSuccess`). Never fails the create: what goes wrong is logged.
+    pub(super) async fn apply_label_and_owner_rules(
+        &self,
+        ctx: HookContext<'_>,
+        project_id: &str,
+        monitor_id: &str,
+    ) {
+        let (Some(kind), Ok(project), Ok(monitor)) = (
+            ruled_resource("Monitor"),
+            Uuid::try_parse(project_id),
+            Uuid::try_parse(monitor_id),
+        ) else {
+            return;
+        };
+        match self
+            .postgres
+            .as_ref()
+            .or_else(|| ctx.service.primary_pool())
+        {
+            Some(pool) => {
+                apply_rules_to_new_resource(
+                    pool,
+                    ctx.service,
+                    &self.feeds.dashboard_url,
+                    kind,
+                    project,
+                    monitor,
+                )
+                .await;
+            }
+            None => tracing::error!(
+                project_id,
+                monitor_id,
+                "Error applying monitor rules: the database is not reachable from this process"
+            ),
+        }
+    }
+
+    /// What a new monitor's create does once the monitor is written, but for its feed and its
+    /// follow-up job: its probes, its first status, and the owners picked on its create form.
+    pub(super) async fn after_create(
+        &self,
+        ctx: HookContext<'_>,
+        on_create: &OnCreate,
+        created: &PgRow,
+        (project_id, monitor_id): (&str, &str),
+    ) {
+        let (project_id, monitor_id) = (project_id.to_string(), monitor_id.to_string());
+        // 1. Attach picked or default auto-enabled probes for probable monitors.
+        if let Some(monitor_type) = extract_str(created.get("monitorType")) {
+            if is_probable_monitor(&monitor_type) {
+                if let Some(monitor_probe_table) = find_table("MonitorProbe") {
+                    let selected =
+                        selected_probe_ids_from_misc_data(&on_create.create_by.misc_data_props);
+                    match resolve_probe_ids_for_new_monitor(ctx, &project_id, selected).await {
+                        Ok(probe_ids) => {
+                            for probe_id in probe_ids {
+                                let mut mp_data = PgRow::new();
+                                mp_data.insert(
+                                    "projectId".to_string(),
+                                    Value::String(project_id.clone()),
+                                );
+                                mp_data.insert(
+                                    "monitorId".to_string(),
+                                    Value::String(monitor_id.clone()),
+                                );
+                                mp_data
+                                    .insert("probeId".to_string(), Value::String(probe_id.clone()));
+                                mp_data.insert("isEnabled".to_string(), Value::Bool(true));
+
+                                let mut mp_create = CreateBy::new(mp_data, root_props());
+                                mp_create
+                                    .misc_data_props
+                                    .insert("createdWithItsMonitor".to_string(), Value::Bool(true));
+
+                                if let Err(err) = ctx
+                                    .service
+                                    .create_with(monitor_probe_table, mp_create)
+                                    .await
+                                {
+                                    tracing::error!(
+                                        project_id = %project_id,
+                                        monitor_id = %monitor_id,
+                                        probe_id = %probe_id,
+                                        error = %err,
+                                        "Failed to attach probe in MonitorHooks::on_create_success"
+                                    );
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            tracing::error!(
+                                project_id = %project_id,
+                                monitor_id = %monitor_id,
+                                error = %err,
+                                "Add probes failed in MonitorHooks::on_create_success"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Write the initial MonitorStatusTimeline row matching Node's MonitorService.onCreateSuccess.
+        if let Some(status_id) = created
+            .get("currentMonitorStatusId")
+            .and_then(ou_db_pg::relation_id::read)
+        {
+            if let Some(timeline_table) = find_table("MonitorStatusTimeline") {
+                let starts_at = parse_timestamp(created.get("createdAt"))
+                    .unwrap_or_else(Utc::now)
+                    .to_rfc3339_opts(SecondsFormat::Millis, true);
+                let mut tl_data = PgRow::new();
+                tl_data.insert("projectId".to_string(), Value::String(project_id.clone()));
+                tl_data.insert("monitorId".to_string(), Value::String(monitor_id.clone()));
+                tl_data.insert("monitorStatusId".to_string(), Value::String(status_id));
+                tl_data.insert("startsAt".to_string(), Value::String(starts_at));
+                tl_data.insert("isOwnerNotified".to_string(), Value::Bool(true));
+                tl_data.insert(
+                    "rootCause".to_string(),
+                    Value::String(
+                        "This status was created when the monitor was created.".to_string(),
+                    ),
+                );
+                if let Some(user_id) = on_create.create_by.props.user_id.clone().or_else(|| {
+                    created
+                        .get("createdByUserId")
+                        .and_then(ou_db_pg::relation_id::read)
+                }) {
+                    tl_data.insert("createdByUserId".to_string(), Value::String(user_id));
+                }
+                // Written by OneUptime, for the person who created the monitor, through the
+                // status timeline's hooks, as Node's `changeMonitorStatus` wrote it: its follow-up
+                // job files "Changed Monitor … State to …" right under "Monitor Created" in its
+                // feed, and posts it right after it in its channels.
+                let mut as_oneuptime = root_props();
+                as_oneuptime
+                    .user_id
+                    .clone_from(&on_create.create_by.props.user_id);
+                if let Err(err) = ctx
+                    .service
+                    .create_with(timeline_table, CreateBy::new(tl_data, as_oneuptime))
+                    .await
+                {
+                    tracing::error!(
+                        project_id = %project_id,
+                        monitor_id = %monitor_id,
+                        error = %err,
+                        "Initial MonitorStatusTimeline insert failed in MonitorHooks::on_create_success"
+                    );
+                }
+            }
+        }
+
+        // 3. Attach owners picked on the create form (`miscDataProps.ownerUsers` / `ownerTeams`).
+        attach_picked_owners(
+            ctx,
+            &project_id,
+            &monitor_id,
+            MONITOR_OWNER_PICKS,
+            &on_create.create_by.misc_data_props,
+        )
+        .await;
+    }
+}
+
+/// The monitors an update writes the name, the description or the labels of, as they were
+/// before it: what their "Monitor Updated" entries compare them with.
+#[derive(Debug, Clone)]
+pub(super) struct EditedMonitors {
+    pub(super) before: Vec<PgRow>,
+}
+
+/// What a deleted monitor's channels hear before those its rules archive are archived
+/// (`MonitorService.onBeforeDelete`).
+pub const MONITOR_DELETED_IN_ITS_CHANNELS: &str =
+    "🗑️ This monitor is deleted. The channel is being archived.";
+
+pub(super) async fn find_default_operational_status_id(
+    ctx: HookContext<'_>,
+    project_id: &str,
+) -> Result<Option<String>, DbError> {
+    let Some(status_table) = find_table("MonitorStatus") else {
+        return Ok(None);
+    };
+    let mut query = Map::new();
+    query.insert(
+        "projectId".to_string(),
+        Value::String(project_id.to_string()),
+    );
+    query.insert("isOperationalState".to_string(), Value::Bool(true));
+    let mut select = Map::new();
+    select.insert("_id".to_string(), Value::Bool(true));
+    let mut sort = Map::new();
+    sort.insert("priority".to_string(), Value::String("ASC".to_string()));
+    sort.insert("createdAt".to_string(), Value::String("ASC".to_string()));
+    let found = ctx
+        .service
+        .find_by(
+            status_table,
+            query,
+            Some(&select),
+            Some(&sort),
+            0,
+            1,
+            &root_props(),
+            false,
+        )
+        .await?;
+    Ok(found
+        .rows
+        .into_iter()
+        .next()
+        .and_then(|row| row.get("_id").and_then(ou_db_pg::relation_id::read)))
+}
+
+/// Extracts explicit probe IDs from `create_by.misc_data_props["probes"]`
+/// (`MonitorService.getSelectedProbeIdsFromMiscDataProps`).
+///
+/// Returns `None` when `"probes"` is absent or not a JSON array (fall back to
+/// project/global defaults), and `Some(vec)` (including `Some(vec![])`) when an
+/// explicit selection array was passed.
+pub fn selected_probe_ids_from_misc_data(
+    misc_data_props: &Map<String, Value>,
+) -> Option<Vec<String>> {
+    let Value::Array(raw_ids) = misc_data_props.get("probes")? else {
+        return None;
+    };
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for item in raw_ids {
+        let extracted = ou_db_pg::relation_id::read(item).or_else(|| {
+            item.as_object()
+                .and_then(|obj| obj.get("value"))
+                .and_then(Value::as_str)
+                .map(ToString::to_string)
+        });
+        let Some(id) = extracted else {
+            continue;
+        };
+        let trimmed = id.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if seen.insert(trimmed.to_ascii_lowercase()) {
+            out.push(trimmed.to_string());
+        }
+    }
+    Some(out)
+}
+
+/// Returns `true` for a global probe that is disconnected (`"disconnected"` in
+/// Postgres, matching `ProbeConnectionStatus.Disconnected`) and whose `lastAlive`
+/// is older than 24 hours (`MonitorProbeSelectionUtil.isGoneGlobalProbe`).
+pub fn is_gone_global_probe(row: &PgRow, now: DateTime<Utc>) -> bool {
+    if !row
+        .get("connectionStatus")
+        .and_then(Value::as_str)
+        .is_some_and(|s| s.eq_ignore_ascii_case("disconnected"))
+    {
+        return false;
+    }
+    let Some(last_alive) = parse_timestamp(row.get("lastAlive")) else {
+        return false;
+    };
+    now.signed_duration_since(last_alive) > ChronoDuration::hours(24)
+}
+
+pub(super) async fn resolve_probe_ids_for_new_monitor(
+    ctx: HookContext<'_>,
+    project_id: &str,
+    selected_probe_ids: Option<Vec<String>>,
+) -> Result<Vec<String>, DbError> {
+    let Some(probe_table) = find_table("Probe") else {
+        return Ok(Vec::new());
+    };
+    let no_hooks = root_no_hooks();
+
+    if let Some(selected) = selected_probe_ids {
+        if selected.is_empty() {
+            return Ok(Vec::new());
+        }
+        let valid_uuids: Vec<String> = selected
+            .iter()
+            .filter(|id| Uuid::parse_str(id).is_ok())
+            .cloned()
+            .collect();
+        if valid_uuids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut query = Map::new();
+        query.insert(
+            "_id".to_string(),
+            json!({ "_type": "Includes", "value": valid_uuids }),
+        );
+        let mut select = Map::new();
+        select.insert("_id".to_string(), Value::Bool(true));
+        select.insert("isGlobalProbe".to_string(), Value::Bool(true));
+        select.insert("projectId".to_string(), Value::Bool(true));
+
+        let rows = ctx
+            .service
+            .find_by(
+                probe_table,
+                query,
+                Some(&select),
+                None,
+                0,
+                LIMIT_PER_PROJECT,
+                &no_hooks,
+                false,
+            )
+            .await?
+            .rows;
+
+        let mut allowed = HashSet::new();
+        for row in rows {
+            let Some(id) = row.get("_id").and_then(ou_db_pg::relation_id::read) else {
+                continue;
+            };
+            let is_global = row
+                .get("isGlobalProbe")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let same_project = row
+                .get("projectId")
+                .and_then(ou_db_pg::relation_id::read)
+                .is_some_and(|pid| pid.eq_ignore_ascii_case(project_id));
+            if is_global || same_project {
+                allowed.insert(id.to_ascii_lowercase());
+            }
+        }
+
+        return Ok(selected
+            .into_iter()
+            .filter(|id| allowed.contains(&id.to_ascii_lowercase()))
+            .collect());
+    }
+
+    let skip_global = if let Some(project_table) = find_table("Project") {
+        let mut pq = Map::new();
+        pq.insert("_id".to_string(), Value::String(project_id.to_string()));
+        let mut psel = Map::new();
+        psel.insert("_id".to_string(), Value::Bool(true));
+        psel.insert(
+            "doNotAddGlobalProbesByDefaultOnNewMonitors".to_string(),
+            Value::Bool(true),
+        );
+        ctx.service
+            .find_by(project_table, pq, Some(&psel), None, 0, 1, &no_hooks, false)
+            .await?
+            .rows
+            .first()
+            .and_then(|row| row.get("doNotAddGlobalProbesByDefaultOnNewMonitors"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    } else {
+        false
+    };
+
+    let mut probe_ids = Vec::new();
+    let mut seen = HashSet::new();
+
+    if !skip_global {
+        let mut gq = Map::new();
+        gq.insert("isGlobalProbe".to_string(), Value::Bool(true));
+        gq.insert(
+            "shouldAutoEnableProbeOnNewMonitors".to_string(),
+            Value::Bool(true),
+        );
+        let mut gsel = Map::new();
+        gsel.insert("_id".to_string(), Value::Bool(true));
+        gsel.insert("connectionStatus".to_string(), Value::Bool(true));
+        gsel.insert("lastAlive".to_string(), Value::Bool(true));
+
+        let global_rows = ctx
+            .service
+            .find_by(
+                probe_table,
+                gq,
+                Some(&gsel),
+                None,
+                0,
+                LIMIT_PER_PROJECT,
+                &no_hooks,
+                false,
+            )
+            .await?
+            .rows;
+        let now = Utc::now();
+        for row in global_rows {
+            if is_gone_global_probe(&row, now) {
+                continue;
+            }
+            if let Some(id) = row.get("_id").and_then(ou_db_pg::relation_id::read) {
+                if seen.insert(id.to_ascii_lowercase()) {
+                    probe_ids.push(id);
+                }
+            }
+        }
+    }
+
+    let mut pq = Map::new();
+    pq.insert("isGlobalProbe".to_string(), Value::Bool(false));
+    pq.insert(
+        "shouldAutoEnableProbeOnNewMonitors".to_string(),
+        Value::Bool(true),
+    );
+    pq.insert(
+        "projectId".to_string(),
+        Value::String(project_id.to_string()),
+    );
+    let mut psel = Map::new();
+    psel.insert("_id".to_string(), Value::Bool(true));
+
+    let project_rows = ctx
+        .service
+        .find_by(
+            probe_table,
+            pq,
+            Some(&psel),
+            None,
+            0,
+            LIMIT_PER_PROJECT,
+            &no_hooks,
+            false,
+        )
+        .await?
+        .rows;
+    for row in project_rows {
+        if let Some(id) = row.get("_id").and_then(ou_db_pg::relation_id::read) {
+            if seen.insert(id.to_ascii_lowercase()) {
+                probe_ids.push(id);
+            }
+        }
+    }
+
+    Ok(probe_ids)
+}
+
+#[async_trait]
+impl ModelHooks for MonitorHooks {
+    async fn on_before_create(
+        &self,
+        ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        let Some(monitor_type) = extract_str(create_by.data.get("monitorType")) else {
+            return Err(DbError::BadData(
+                "Monitor type required to create monitor.".to_string(),
+            ));
+        };
+
+        let Some(project_id) = project_id_of(&create_by.data, &create_by.props) else {
+            return Err(DbError::BadData(
+                "ProjectId required to create monitor.".to_string(),
+            ));
+        };
+
+        if monitor_type == "Server" && is_missing_str(create_by.data.get("serverMonitorSecretKey"))
+        {
+            create_by.data.insert(
+                "serverMonitorSecretKey".to_string(),
+                Value::String(Uuid::new_v4().to_string()),
+            );
+        }
+        if monitor_type == "Incoming Request"
+            && is_missing_str(create_by.data.get("incomingRequestSecretKey"))
+        {
+            create_by.data.insert(
+                "incomingRequestSecretKey".to_string(),
+                Value::String(Uuid::new_v4().to_string()),
+            );
+        }
+        if monitor_type == "Incoming Email"
+            && is_missing_str(create_by.data.get("incomingEmailSecretKey"))
+        {
+            create_by.data.insert(
+                "incomingEmailSecretKey".to_string(),
+                Value::String(Uuid::new_v4().to_string()),
+            );
+        }
+
+        let operational_status_id = find_default_operational_status_id(ctx, &project_id)
+            .await?
+            .ok_or_else(|| {
+                DbError::BadData(
+                    "This project has no monitor status marked as operational, so a new monitor has no status to start in. Add one under Monitors > Settings > Monitor Status, then create the monitor again.".to_string(),
+                )
+            })?;
+
+        create_by.data.insert(
+            "currentMonitorStatusId".to_string(),
+            Value::String(operational_status_id.clone()),
+        );
+        create_by.data.remove("currentMonitorStatus");
+
+        if let Some(steps) = create_by.data.get_mut("monitorSteps") {
+            if !steps.is_null() {
+                assign_monitor_steps_ids(steps, None, Some(&operational_status_id));
+            }
+        }
+
+        // Manual monitors are measured immediately upon creation (`MonitorFirstMeasured`).
+        if monitor_type == "Manual"
+            && create_by
+                .data
+                .get("firstMeasuredAt")
+                .is_none_or(Value::is_null)
+        {
+            create_by.data.insert(
+                "firstMeasuredAt".to_string(),
+                Value::String(Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)),
+            );
+        }
+
+        check_owners_picked_on_create(
+            ctx,
+            MONITOR_OWNER_PICKS,
+            &create_by.data,
+            &create_by.misc_data_props,
+            &create_by.props,
+        )
+        .await?;
+
+        Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_create_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+        created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        let Some(project_id) = created
+            .get("projectId")
+            .and_then(ou_db_pg::relation_id::read)
+            .or_else(|| on_create.create_by.props.normalized_tenant_id())
+        else {
+            return Ok(created);
+        };
+        let Some(monitor_id) = created.get("_id").and_then(ou_db_pg::relation_id::read) else {
+            return Ok(created);
+        };
+
+        // What the create says of the monitor - its owners - waits for its "Monitor Created"
+        // message in its channels, which its follow-up job opens once the create is done
+        // (`WorkspaceCreatedMessageFirst.hold`, `handleWorkspaceOperationsAsync`).
+        let record = WorkspaceRecord::new(&project_id, WorkspaceEventType::Monitor, &monitor_id);
+        record_follow_up::hold(self.postgres.as_ref(), &record).await;
+        self.after_create(ctx, on_create, &created, (&project_id, &monitor_id))
+            .await;
+        // Its project's label rules, then its owner rules, once the owners its form picked are
+        // in and before it is announced: "Monitor Created" names the labels they add, its
+        // notification rules match on them, and the owners they add wait for it.
+        self.apply_label_and_owner_rules(ctx, &project_id, &monitor_id)
+            .await;
+        // Its "Monitor Created" entry, filed when it was created, in Node's words: its name,
+        // description, status, type and labels. Its channels hear it from the follow-up job.
+        self.feeds
+            .write_created(ctx.service, &record, &on_create.create_by.props)
+            .await;
+        record_follow_up::let_go(self.postgres.as_ref(), &record, false).await;
+        Ok(created)
+    }
+
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        let writes_steps = update_by
+            .data
+            .get("monitorSteps")
+            .is_some_and(|v| !v.is_null());
+        // A monitor's "Monitor Updated" entry is written for an update a project's member or key
+        // makes: OneUptime's own updates write none (`MonitorService.onUpdateSuccess`).
+        let told = update_by
+            .props
+            .tenant_id
+            .as_ref()
+            .and_then(|_| select_to_tell(WorkspaceEventType::Monitor, &update_by.data));
+        let tells = told.is_some();
+        if !writes_steps && !tells {
+            return Ok(OnUpdate::new(update_by));
+        }
+        let mut select = told.unwrap_or_default();
+        select.insert("_id".to_string(), Value::Bool(true));
+        select.insert("projectId".to_string(), Value::Bool(true));
+        if writes_steps {
+            select.insert("monitorSteps".to_string(), Value::Bool(true));
+        }
+        let matched = ctx
+            .service
+            .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
+            .await?;
+        if writes_steps {
+            let stored_steps = if matched.len() == 1 {
+                matched[0].get("monitorSteps").cloned()
+            } else {
+                None
+            };
+            let project_ids: HashSet<String> = matched
+                .iter()
+                .filter_map(|row| row.get("projectId").and_then(ou_db_pg::relation_id::read))
+                .collect();
+            let single_project_id = if project_ids.len() == 1 {
+                project_ids.into_iter().next()
+            } else if project_ids.is_empty() {
+                update_by.props.normalized_tenant_id()
+            } else {
+                None
+            };
+            let fallback_status = match single_project_id.as_deref() {
+                Some(pid) => find_default_operational_status_id(ctx, pid).await?,
+                None => None,
+            };
+            if let Some(steps) = update_by.data.get_mut("monitorSteps") {
+                assign_monitor_steps_ids(steps, stored_steps.as_ref(), fallback_status.as_deref());
+            }
+        }
+        if tells {
+            return Ok(OnUpdate::with_carry_forward(
+                update_by,
+                CarryForward::new(EditedMonitors { before: matched }),
+            ));
+        }
+        Ok(OnUpdate::new(update_by))
+    }
+
+    /// The channels of the monitors a delete removes are told so, and archived where their rules
+    /// say: a monitor that posts to no channel is not read again for them.
+    async fn on_before_delete(
+        &self,
+        ctx: HookContext<'_>,
+        mut delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        let mut select = Map::new();
+        for column in ["_id", "projectId", "postUpdatesToWorkspaceChannels"] {
+            select.insert(column.to_string(), Value::Bool(true));
+        }
+        let monitors = ctx
+            .service
+            .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
+            .await?;
+        for monitor in &monitors {
+            let posts_to_channels = monitor
+                .get("postUpdatesToWorkspaceChannels")
+                .and_then(Value::as_array)
+                .is_some_and(|channels| !channels.is_empty());
+            let (Some(id), Some(project_id)) = (
+                monitor.get("_id").and_then(ou_db_pg::relation_id::read),
+                monitor
+                    .get("projectId")
+                    .and_then(ou_db_pg::relation_id::read),
+            ) else {
+                continue;
+            };
+            if posts_to_channels {
+                let record = WorkspaceRecord::new(&project_id, WorkspaceEventType::Monitor, &id);
+                self.feeds
+                    .workspace_messaging
+                    .archive_record_channels(&record, MONITOR_DELETED_IN_ITS_CHANNELS)
+                    .await;
+            }
+        }
+        Ok(OnDelete::new(delete_by))
+    }
+
+    async fn on_update_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_update: &mut OnUpdate,
+        updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        let Some(edited) = on_update.carry_forward.take::<EditedMonitors>() else {
+            return Ok(());
+        };
+        let (data, props) = (&on_update.update_by.data, &on_update.update_by.props);
+        for row in &edited.before {
+            let (Some(id), Some(project_id)) = (
+                row.get("_id").and_then(ou_db_pg::relation_id::read),
+                row.get("projectId").and_then(ou_db_pg::relation_id::read),
+            ) else {
+                continue;
+            };
+            if !updated_ids
+                .iter()
+                .any(|updated| updated.to_string().eq_ignore_ascii_case(&id))
+            {
+                continue;
+            }
+            let record = WorkspaceRecord::new(&project_id, WorkspaceEventType::Monitor, &id);
+            self.feeds
+                .tell_edited(ctx.service, &record, data, row, props)
+                .await;
+        }
+        Ok(())
+    }
+}
+
+// ============================================================================
+// ScheduledMaintenanceHooks
+// ============================================================================
+
+/// `ScheduledMaintenance` hooks (`ScheduledMaintenanceService.onBeforeCreate`):
+/// - Stamps the project's scheduled state onto `currentScheduledMaintenanceStateId`.
+/// - Atomically increments `Project.scheduledMaintenanceCounter` and populates
+///   `scheduledMaintenanceNumber` and `scheduledMaintenanceNumberWithPrefix`.
+/// - Sets `subscriberNotificationStatusOnEventScheduled = "Skipped"` when
+///   `shouldStatusPageSubscribersBeNotifiedOnEventCreated` is explicitly `false`.
+#[derive(Debug, Clone, Default)]
+pub struct ScheduledMaintenanceHooks {
+    pub(super) postgres: Option<PgPool>,
+}
+
+impl ScheduledMaintenanceHooks {
+    /// Builds `ScheduledMaintenanceHooks` backed by `postgres` for atomic counter increments.
+    pub fn new(postgres: Option<PgPool>) -> Self {
+        Self { postgres }
+    }
+}
+
+pub(super) fn format_number_with_prefix(prefix: Option<&str>, number: i64) -> String {
+    match prefix.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(p) => format!("{p}{number}"),
+        None => format!("#{number}"),
+    }
+}
+
+#[async_trait]
+impl ModelHooks for ScheduledMaintenanceHooks {
+    async fn on_before_create(
+        &self,
+        ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        let Some(project_id) = project_id_of(&create_by.data, &create_by.props) else {
+            return Err(DbError::BadData(
+                "ProjectId required to create scheduled maintenance event.".to_string(),
+            ));
+        };
+
+        let Some(state_table) = find_table("ScheduledMaintenanceState") else {
+            return Err(DbError::Database(
+                "No table is named ScheduledMaintenanceState.".to_string(),
+            ));
+        };
+
+        let mut query = Map::new();
+        query.insert("projectId".to_string(), Value::String(project_id.clone()));
+        query.insert("isScheduledState".to_string(), Value::Bool(true));
+        let mut select = Map::new();
+        select.insert("_id".to_string(), Value::Bool(true));
+        let mut sort = Map::new();
+        sort.insert("order".to_string(), Value::String("ASC".to_string()));
+        sort.insert("createdAt".to_string(), Value::String("ASC".to_string()));
+        let state_id = ctx
+            .service
+            .find_by(
+                state_table,
+                query,
+                Some(&select),
+                Some(&sort),
+                0,
+                1,
+                &root_props(),
+                false,
+            )
+            .await?
+            .rows
+            .into_iter()
+            .next()
+            .and_then(|row| row.get("_id").and_then(ou_db_pg::relation_id::read))
+            .ok_or_else(|| {
+                DbError::BadData(
+                    "This project has no scheduled state, so a new maintenance event has no state to start in. See Scheduled Maintenance > Settings > Maintenance State.".to_string(),
+                )
+            })?;
+
+        create_by.data.insert(
+            "currentScheduledMaintenanceStateId".to_string(),
+            Value::String(state_id),
+        );
+        create_by.data.remove("currentScheduledMaintenanceState");
+
+        // Atomically take next scheduled maintenance number.
+        let (counter, prefix) =
+            if let (Some(pool), Ok(pid)) = (self.postgres.as_ref(), Uuid::parse_str(&project_id)) {
+                let row: Option<(i32, Option<String>)> = sqlx::query_as(
+                    r#"UPDATE "Project"
+                   SET "scheduledMaintenanceCounter" = GREATEST(
+                       COALESCE("scheduledMaintenanceCounter", 0) + 1,
+                       COALESCE("scheduledMaintenanceNumbersStartAt", 0)
+                   )
+                   WHERE "_id" = $1 AND "deletedAt" IS NULL
+                   RETURNING "scheduledMaintenanceCounter", "scheduledMaintenanceNumberPrefix""#,
+                )
+                .bind(pid)
+                .fetch_optional(pool)
+                .await
+                .map_err(|e| DbError::Database(e.to_string()))?;
+                match row {
+                    Some((c, p)) => (i64::from(c), p),
+                    None => (1, None),
+                }
+            } else {
+                (1, None)
+            };
+
+        create_by
+            .data
+            .insert("scheduledMaintenanceNumber".to_string(), json!(counter));
+        create_by.data.insert(
+            "scheduledMaintenanceNumberWithPrefix".to_string(),
+            Value::String(format_number_with_prefix(prefix.as_deref(), counter)),
+        );
+
+        if create_by
+            .data
+            .get("shouldStatusPageSubscribersBeNotifiedOnEventCreated")
+            == Some(&Value::Bool(false))
+        {
+            create_by.data.insert(
+                "subscriberNotificationStatusOnEventScheduled".to_string(),
+                Value::String("Skipped".to_string()),
+            );
+        }
+
+        Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_create_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+        created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        let Some(timeline_table) = find_table("ScheduledMaintenanceStateTimeline") else {
+            return Ok(created);
+        };
+        let Some(project_id) = created
+            .get("projectId")
+            .and_then(ou_db_pg::relation_id::read)
+            .or_else(|| on_create.create_by.props.normalized_tenant_id())
+        else {
+            return Ok(created);
+        };
+        let Some(sm_id) = created.get("_id").and_then(ou_db_pg::relation_id::read) else {
+            return Ok(created);
+        };
+        let Some(state_id) = created
+            .get("currentScheduledMaintenanceStateId")
+            .and_then(ou_db_pg::relation_id::read)
+        else {
+            return Ok(created);
+        };
+
+        let notify =
+            !js::is_falsy(created.get("shouldStatusPageSubscribersBeNotifiedOnEventCreated"));
+        let status = if notify { "Success" } else { "Pending" };
+
+        let mut timeline_data = PgRow::new();
+        timeline_data.insert("projectId".to_string(), Value::String(project_id.clone()));
+        timeline_data.insert(
+            "scheduledMaintenanceId".to_string(),
+            Value::String(sm_id.clone()),
+        );
+        timeline_data.insert(
+            "scheduledMaintenanceStateId".to_string(),
+            Value::String(state_id),
+        );
+        timeline_data.insert("isOwnerNotified".to_string(), Value::Bool(true));
+        timeline_data.insert(
+            "shouldStatusPageSubscribersBeNotified".to_string(),
+            Value::Bool(notify),
+        );
+        timeline_data.insert(
+            "subscriberNotificationStatus".to_string(),
+            Value::String(status.to_string()),
+        );
+        timeline_data.insert(
+            "startsAt".to_string(),
+            Value::String(Utc::now().to_rfc3339()),
+        );
+
+        if let Err(err) = ctx
+            .service
+            .create(timeline_table, timeline_data, &root_props(), Vec::new())
+            .await
+        {
+            tracing::error!(
+                project_id = %project_id,
+                scheduled_maintenance_id = %sm_id,
+                error = %err,
+                "Create scheduled maintenance state timeline failed in ScheduledMaintenanceHooks::on_create_success"
+            );
+        }
+
+        Ok(created)
+    }
+}
