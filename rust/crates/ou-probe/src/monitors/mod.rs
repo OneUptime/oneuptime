@@ -491,14 +491,6 @@ impl MonitorExecutor {
         self
     }
 
-    /// Points the Domain monitor's IANA RDAP bootstrap fetch at a local test server.
-    #[cfg(test)]
-    #[allow(dead_code)]
-    pub(crate) fn with_rdap_bootstrap_url(mut self, bootstrap_url: impl Into<String>) -> Self {
-        self.rdap_bootstrap_url = Some(bootstrap_url.into());
-        self
-    }
-
     /// Points the Domain monitor's WHOIS fallback at a local test server (or `None` to disable).
     #[cfg(test)]
     pub(crate) fn with_whois_server(mut self, server: Option<String>) -> Self {

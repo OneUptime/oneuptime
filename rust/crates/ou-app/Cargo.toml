@@ -3,7 +3,7 @@ name = "ou-app"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "The oneuptime binary's server roles, composed as packages/App composes the Node app: datastores, Node's middleware, and each feature set's routers on real stores"
+description = "The oneuptime binary's server roles, composed as packages/App composes the Node app: datastores, Node's middleware, and each feature set's routers on PostgreSQL, ClickHouse, and Valkey (or local cache in single-node mode)"
 
 [lints]
 workspace = true

@@ -672,7 +672,8 @@ pub struct InMemoryJobRow {
     pub last_error: Option<String>,
 }
 
-/// Complete in-memory [`WorkerQueueBackend`] mirroring Postgres `ou_jobs` semantics:
+/// In-memory test [`WorkerQueueBackend`] mirroring Postgres `ou_jobs` semantics for unit
+/// and integration tests (production workers run on [`ou_jobs::PgJobQueue`]):
 /// priority ordering, active `idempotency_key` partial unique constraint, lease expiry,
 /// exponential retry backoff, dead-letter queue, `move_to_delayed`, startup failed-job
 /// retention (`AuditLogWrite`), and KEDA backlog accounting.

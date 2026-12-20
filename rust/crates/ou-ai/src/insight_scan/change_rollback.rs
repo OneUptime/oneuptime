@@ -17,7 +17,7 @@ use ou_kubectl_policy::kubectl_write_scope::{
     KubectlWriteScopeNamespaceSource, KubectlWriteScopeRefusal, KubectlWriteScopeRefusalCode,
 };
 use ou_kubectl_policy::{evaluate_command, KubectlCommandTier};
-use serde_json::{json, Value};
+use serde_json::Value;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
@@ -1358,12 +1358,6 @@ async fn has_project_or_global_llm_provider(pool: &PgPool, project_id: Uuid) -> 
     .fetch_one(pool)
     .await
     .unwrap_or(false)
-}
-
-/// Ensure JSON shape matches `ChangeRollback` tests (`toJSON`).
-#[allow(dead_code)]
-pub(crate) fn serialize_plan(plan: &CommandPlan) -> Value {
-    serde_json::to_value(plan).unwrap_or_else(|_| json!({}))
 }
 
 #[cfg(test)]

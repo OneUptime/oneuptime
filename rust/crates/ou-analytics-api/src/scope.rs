@@ -1,4 +1,4 @@
-//! Tenant scoping, RBAC, `@OwnedThrough` scope registry (all 17 owned-through
+//! Tenant scoping, RBAC, `@OwnedThrough` scope registry (all 19 owned-through
 //! analytics models), `LlmConversationPrivacy` enforcement on `SpanItemV3`,
 //! and `SnappedWindowCache` backed by `ou-cache`.
 

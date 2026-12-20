@@ -1,14 +1,14 @@
 //! Production OTLP HTTP router & gRPC server builder (`production.rs`).
 //!
-//! Assembles the complete PostgreSQL + Valkey + ClickHouse + local-disk WAL
-//! OTLP ingestion stack (zero in-memory-only production gates) ready for
-//! `ou-app` / `bins/oneuptime`:
+//! Assembles the PostgreSQL + Valkey + ClickHouse + local-disk WAL OTLP ingestion
+//! stack ready for `ou-app` / `bins/oneuptime`:
 //! - [`PgBillingProjectAdmission`] + [`ProjectAdmission`] + [`PgIngestionKeys`]
-//! - [`ValkeyRpmLimiter`] (or fail-open fallback without Valkey)
+//! - [`ValkeyRpmLimiter`] (or [`InMemoryRpmLimiter`] in single-node deployments without Valkey)
 //! - [`ValkeyQueueShedder`] reading `ou_jobs` + Valkey memory & backpressure state
 //! - [`PgValkeyBudgetGate`] reading `GlobalConfig`/`Project`/`TelemetryIngestionKey`
 //!   and accounting atomically in Valkey
 //! - [`PgScrubRuleStore`] + [`PgPipelineConfigProvider`] + [`TelemetryServiceResolver`]
+//!   (using Valkey cache when configured, or [`LocalCacheBackend`] in single-node mode)
 //! - [`WalBatchWriter`] wired with [`TelemetryInsertBackpressure`] so ClickHouse
 //!   insert failures/backpressure mark [`ou_workers::TELEMETRY_INSERT_BACKPRESSURE_KEY`]
 

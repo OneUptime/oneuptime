@@ -1,4 +1,4 @@
-//! Pluggable `IdentityStore` async trait and full in-memory reference implementation
+//! Pluggable `IdentityStore` async trait and in-memory test implementation
 //! (`InMemoryIdentityStore`) for end-to-end Identity, Session, SSO/OIDC, Passkey,
 //! and StatusPage/Dashboard/Form Private User routes.
 

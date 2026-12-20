@@ -7,7 +7,6 @@
 //! - `OnCallDutyPolicyExecutionLog` create (non-archived, non-direct, non-test) -> `first_on_call_policy_executed`
 //! - `IncidentStateTimeline` / `AlertStateTimeline` create (by a person, acknowledged/resolved state) -> `first_incident_or_alert_acknowledged`
 
-use std::collections::HashSet;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -532,17 +531,4 @@ impl ModelHooks for StateTimelineAckMilestoneHook {
         });
         Ok(created)
     }
-}
-
-/// Helper for callers that update multiple `projectId`s in a batch to deduplicate before reaching.
-#[allow(dead_code)]
-fn dedup_project_ids(ids: impl IntoIterator<Item = Uuid>) -> Vec<String> {
-    let mut seen = HashSet::new();
-    let mut out = Vec::new();
-    for id in ids {
-        if seen.insert(id) {
-            out.push(id.to_string());
-        }
-    }
-    out
 }

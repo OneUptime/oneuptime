@@ -45,7 +45,7 @@ pub mod reviewers;
 pub const GITHUB_API_BASE: &str = "https://api.github.com";
 
 /// The REST API version every request asks for, as Node's `GitHubUtil` does.
-const GITHUB_API_VERSION: &str = "2022-11-28";
+pub const GITHUB_API_VERSION: &str = "2022-11-28";
 
 /// How long one request to GitHub may take.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);

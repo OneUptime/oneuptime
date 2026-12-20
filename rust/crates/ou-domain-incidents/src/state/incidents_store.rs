@@ -238,7 +238,8 @@ pub trait IncidentsStore: Send + Sync + fmt::Debug {
     }
 }
 
-/// Complete thread-safe in-memory reference implementation of `IncidentsStore`.
+/// Thread-safe in-memory test implementation of `IncidentsStore` (production servers use
+/// PostgreSQL stores).
 #[derive(Debug, Default)]
 pub struct InMemoryIncidentsStore {
     projects: RwLock<HashMap<String, ProjectRecord>>,

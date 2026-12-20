@@ -1,7 +1,7 @@
 //! ClickHouse Analytics HTTP API crate (`ou-analytics-api`):
 //! - `caller`: Who is calling, resolved from the request's credentials
 //!   (`UserMiddleware.getUserMiddleware`), never from headers a client writes.
-//! - `scope`: Tenant scoping, RBAC, `@OwnedThrough` scope registry (all 17 models),
+//! - `scope`: Tenant scoping, RBAC, `@OwnedThrough` scope registry (all 19 models),
 //!   `LlmConversationPrivacy` enforcement, and `SnappedWindowCache` backed by `ou-cache`.
 //! - `base_api`: Generic `BaseAnalyticsAPI` Axum router factory for all 15 CRUD
 //!   ClickHouse models plus `AuditLog` and `CloudCost` subclass extensions.

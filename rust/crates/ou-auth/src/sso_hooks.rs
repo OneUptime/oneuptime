@@ -853,7 +853,15 @@ async fn validate_attachment_teams_belong_to_project(
 
 /// Shared lock held in `CarryForward` across `on_before_*` → `on_*_success` for serialized SSO checks.
 #[derive(Debug)]
-struct SsoChangeGuard(#[allow(dead_code)] OwnedMutexGuard<()>);
+struct SsoChangeGuard {
+    _guard: OwnedMutexGuard<()>,
+}
+
+impl SsoChangeGuard {
+    fn new(guard: OwnedMutexGuard<()>) -> Self {
+        Self { _guard: guard }
+    }
+}
 
 fn parse_matching_ids(rows: &[PgRow]) -> Vec<Uuid> {
     rows.iter()
@@ -943,7 +951,7 @@ impl ModelHooks for ProjectSsoLockoutHooks {
         }
         Ok(OnCreate::with_carry_forward(
             create_by,
-            CarryForward::new(SsoChangeGuard(guard)),
+            CarryForward::new(SsoChangeGuard::new(guard)),
         ))
     }
 
@@ -966,7 +974,7 @@ impl ModelHooks for ProjectSsoLockoutHooks {
         if ids.is_empty() {
             return Ok(OnUpdate::with_carry_forward(
                 update_by,
-                CarryForward::new(SsoChangeGuard(guard)),
+                CarryForward::new(SsoChangeGuard::new(guard)),
             ));
         }
         let world = SsoWorld::load(pool).await?;
@@ -1011,7 +1019,7 @@ impl ModelHooks for ProjectSsoLockoutHooks {
         }
         Ok(OnUpdate::with_carry_forward(
             update_by,
-            CarryForward::new(SsoChangeGuard(guard)),
+            CarryForward::new(SsoChangeGuard::new(guard)),
         ))
     }
 }
@@ -1058,7 +1066,7 @@ impl ModelHooks for GlobalConfigSsoLockoutHooks {
         assert_server_require_sso_valid(pool).await?;
         Ok(OnUpdate::with_carry_forward(
             update_by,
-            CarryForward::new(SsoChangeGuard(guard)),
+            CarryForward::new(SsoChangeGuard::new(guard)),
         ))
     }
 }
@@ -1207,7 +1215,7 @@ impl ModelHooks for ProjectSsoProviderHooks {
 
         Ok(OnUpdate::with_carry_forward(
             update_by,
-            CarryForward::new(SsoChangeGuard(guard)),
+            CarryForward::new(SsoChangeGuard::new(guard)),
         ))
     }
 
@@ -1228,7 +1236,7 @@ impl ModelHooks for ProjectSsoProviderHooks {
         self.check_removing_providers(pool, &ids).await?;
         Ok(OnDelete::with_carry_forward(
             delete_by,
-            CarryForward::new(SsoChangeGuard(guard)),
+            CarryForward::new(SsoChangeGuard::new(guard)),
         ))
     }
 }
@@ -1352,7 +1360,7 @@ impl ModelHooks for GlobalSsoProviderHooks {
 
         Ok(OnUpdate::with_carry_forward(
             update_by,
-            CarryForward::new(SsoChangeGuard(guard)),
+            CarryForward::new(SsoChangeGuard::new(guard)),
         ))
     }
 
@@ -1385,7 +1393,7 @@ impl ModelHooks for GlobalSsoProviderHooks {
         }
         Ok(OnDelete::with_carry_forward(
             delete_by,
-            CarryForward::new(SsoChangeGuard(guard)),
+            CarryForward::new(SsoChangeGuard::new(guard)),
         ))
     }
 }
@@ -1450,7 +1458,7 @@ impl ModelHooks for GlobalSsoAttachmentHooks {
         }
         Ok(OnCreate::with_carry_forward(
             create_by,
-            CarryForward::new(SsoChangeGuard(guard)),
+            CarryForward::new(SsoChangeGuard::new(guard)),
         ))
     }
 
@@ -1479,7 +1487,7 @@ impl ModelHooks for GlobalSsoAttachmentHooks {
         if ids.is_empty() {
             return Ok(OnUpdate::with_carry_forward(
                 update_by,
-                CarryForward::new(SsoChangeGuard(guard)),
+                CarryForward::new(SsoChangeGuard::new(guard)),
             ));
         }
 
@@ -1530,7 +1538,7 @@ impl ModelHooks for GlobalSsoAttachmentHooks {
 
         Ok(OnUpdate::with_carry_forward(
             update_by,
-            CarryForward::new(SsoChangeGuard(guard)),
+            CarryForward::new(SsoChangeGuard::new(guard)),
         ))
     }
 
@@ -1563,7 +1571,7 @@ impl ModelHooks for GlobalSsoAttachmentHooks {
         }
         Ok(OnDelete::with_carry_forward(
             delete_by,
-            CarryForward::new(SsoChangeGuard(guard)),
+            CarryForward::new(SsoChangeGuard::new(guard)),
         ))
     }
 }
