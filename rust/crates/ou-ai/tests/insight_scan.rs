@@ -3916,3 +3916,135 @@ async fn the_scan_runs_each_detector_as_peoples_verdicts_tuned_it() -> TestResul
     assert!(insights(&pool, project_id).await?.is_empty());
     Ok(())
 }
+
+/// Issue #14348: benign Docker Compose stderr chatter (Postgres/Redis/Nginx/startup lines at
+/// non-Error severities) and stream-inferred stderr fallback records carrying
+/// `oneuptime.severity.inferred = "true"` must NEVER trigger `ErrorLogSpike` or `LogErrorPattern`
+/// insights, while explicitly parsed `Error`/`Fatal` lines on stderr still fire both.
+#[tokio::test]
+async fn inferred_stderr_chatter_does_not_trigger_error_log_spike_or_log_error_pattern(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, clickhouse) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    let project_id = seed_project(&pool, true, false).await?;
+    sqlx::query(r#"UPDATE "Project" SET "enableLogInsights" = TRUE WHERE "_id" = $1"#)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+    let compose_db = seed_service(&pool, project_id, "compose-postgres").await?;
+    let real_api = seed_service(&pool, project_id, "orders-api").await?;
+    let now = Utc::now();
+    let mut logs = Vec::new();
+
+    // 1. Flood `compose-postgres` with 180 benign Docker Compose stderr lines (Unspecified /
+    //    Information / Warning) PLUS 180 legacy stream-inferred stderr ERROR lines tagged with
+    //    `oneuptime.severity.inferred = "true"`. Neither may trigger ErrorLogSpike or
+    //    LogErrorPattern.
+    for index in 0..180 {
+        let at = now - Duration::minutes(40) + Duration::seconds(index * 10);
+        logs.push(log_row(
+            project_id,
+            compose_db,
+            "Unspecified",
+            "2026-11-26 03:59:26.552 UTC [77] DETAIL:  Key (email)=(a@b.com) already exists.",
+            "",
+            json!({
+                "log.iostream": "stderr",
+                "oneuptime.severity.inferred": "true",
+            }),
+            at,
+        ));
+        logs.push(log_row(
+            project_id,
+            compose_db,
+            "Error",
+            "2026-11-26 03:59:26.552 UTC [77] HINT:  Future log output will appear in directory \"log\".",
+            "",
+            json!({
+                "log.iostream": "stderr",
+                "oneuptime.severity.inferred": "true",
+            }),
+            at + Duration::seconds(1),
+        ));
+    }
+    clickhouse
+        .insert_json_each_row_bytes("LogItemV3", ndjson(&logs).as_bytes())
+        .await?;
+
+    let scanner_before = InsightScanner::new(
+        pool.clone(),
+        Some(clickhouse.clone()),
+        products(&pool, ""),
+        None,
+    )
+    .with_look_claims(Arc::new(LocalCacheBackend::new(1000)));
+    let first = scanner_before.scan_all_projects(&never_out_of_time).await;
+    assert_eq!(first.created, 0, "{first:?}");
+    let first_rows = insights(&pool, project_id).await?;
+    assert!(
+        first_rows.is_empty(),
+        "benign & inferred stderr logs must not file ErrorLogSpike or LogErrorPattern: {first_rows:?}"
+    );
+
+    // 2. Now ingest 150 real explicitly parsed Error lines on stderr for `orders-api`
+    //    (without `oneuptime.severity.inferred = "true"`). Both ErrorLogSpike and
+    //    LogErrorPattern MUST fire for `orders-api` and NOT attribute `compose-postgres`.
+    let mut real_logs = Vec::new();
+    for index in 0..150 {
+        let at = now - Duration::minutes(35) + Duration::seconds(index * 10);
+        real_logs.push(log_row(
+            project_id,
+            real_api,
+            "Error",
+            &format!("database connection refused while charging order {index}"),
+            "",
+            json!({ "log.iostream": "stderr" }),
+            at,
+        ));
+    }
+    clickhouse
+        .insert_json_each_row_bytes("LogItemV3", ndjson(&real_logs).as_bytes())
+        .await?;
+
+    let scanner_after = InsightScanner::new(
+        pool.clone(),
+        Some(clickhouse.clone()),
+        products(&pool, ""),
+        None,
+    )
+    .with_look_claims(Arc::new(LocalCacheBackend::new(1000)));
+    let second = scanner_after.scan_all_projects(&never_out_of_time).await;
+    assert_eq!(second.created, 2, "{second:?}");
+    let second_rows = insights(&pool, project_id).await?;
+    let spike = second_rows
+        .iter()
+        .find(|row| {
+            row.try_get::<String, _>("insightType").ok().as_deref() == Some("ErrorLogSpike")
+        })
+        .ok_or("expected ErrorLogSpike for explicit stderr errors")?;
+    assert_eq!(
+        spike.try_get::<String, _>("fingerprint")?,
+        format!("error-log-spike:{real_api}")
+    );
+    assert_eq!(spike.try_get::<String, _>("serviceName")?, "orders-api");
+    let spike_evidence: Value = spike.try_get("evidence")?;
+    assert_eq!(spike_evidence["logSpike"]["recentErrorCount"], 150);
+
+    let error_pattern = second_rows
+        .iter()
+        .find(|row| {
+            row.try_get::<String, _>("insightType").ok().as_deref() == Some("LogErrorPattern")
+        })
+        .ok_or("expected LogErrorPattern for explicit stderr errors")?;
+    assert_eq!(
+        error_pattern.try_get::<String, _>("serviceName")?,
+        "orders-api"
+    );
+    assert_eq!(
+        error_pattern.try_get::<Option<Uuid>, _>("telemetryServiceId")?,
+        Some(real_api)
+    );
+    let pattern_evidence: Value = error_pattern.try_get("evidence")?;
+    assert_eq!(pattern_evidence["log"]["errorLogCount"], 150);
+    Ok(())
+}

@@ -10,6 +10,12 @@ use regex_automata::meta::Regex;
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
+/// Attribute attached to a log record when no severity reader matched and
+/// severity fell back to the stream (`stdout -> INFO`, `stderr -> Unspecified`).
+/// Downstream exception extraction and AI insight detectors use this to ensure
+/// stream-inferred stderr fallback chatter is never mistaken for real errors.
+pub const SEVERITY_INFERRED_ATTR: &str = "oneuptime.severity.inferred";
+
 /// Log output stream (`stdout` or `stderr`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LogStreamKind {
@@ -622,5 +628,158 @@ mod tests {
         );
         assert_eq!(rec.flush(), Some(("next".to_string(), 2)));
         assert!(!rec.has_pending());
+    }
+
+    #[test]
+    fn docker_compose_stderr_corpus_separates_benign_logs_from_real_crashes() {
+        // Real-world Docker Compose stderr lines that must NEVER be classified as ERROR/FATAL.
+        let benign_stderr: &[(&str, u8, bool)] = &[
+            (
+                "2026-11-26 03:59:26.495 UTC [73] LOG:  database system is ready to accept connections",
+                9,
+                true,
+            ),
+            (
+                "2026-11-26 03:59:26.552 UTC [77] DETAIL:  Key (email)=(alice@example.com) already exists.",
+                0,
+                false,
+            ),
+            (
+                "2026-11-26 03:59:26.552 UTC [77] HINT:  Future log output will appear in directory \"log\".",
+                0,
+                false,
+            ),
+            (
+                "2026-11-26 03:59:26.552 UTC [77] CONTEXT:  PL/pgSQL function sync_users() line 14 at SQL statement",
+                0,
+                false,
+            ),
+            (
+                "2026-11-26 03:59:26.552 UTC [77] STATEMENT:  select * from users",
+                0,
+                false,
+            ),
+            (
+                "1:M 26 Nov 2026 04:02:18.123 * Ready to accept connections tcp",
+                10,
+                true,
+            ),
+            (
+                "1:C 26 Nov 2026 04:02:18.120 # oO0OoO0OoO0Oo Redis is starting oO0OoO0OoO0Oo",
+                13,
+                true,
+            ),
+            ("                _._", 0, false),
+            (
+                "2026/11/26 04:02:14 [notice] 1#1: start worker processes",
+                10,
+                true,
+            ),
+            (
+                r#"172.18.0.1 - - [26/Nov/2026:04:02:18 +0000] "GET /healthz HTTP/1.1" 200 2 "-" "curl/8.5.0""#,
+                0,
+                false,
+            ),
+            (
+                "INFO  [alembic.runtime.migration] Context impl PostgresqlImpl.",
+                9,
+                true,
+            ),
+            (
+                "Prisma schema loaded from prisma/schema.prisma",
+                0,
+                false,
+            ),
+            (
+                "All migrations have been successfully applied.",
+                0,
+                false,
+            ),
+            (
+                "  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current",
+                0,
+                false,
+            ),
+            (
+                "100    42  100    42    0     0   8400      0 --:--:-- --:--:-- --:--:--  8400",
+                0,
+                false,
+            ),
+            ("* Trying 127.0.0.1:8080...", 0, false),
+            (
+                "2026-11-26T04:02:18.123Z  INFO 1 --- [           main] o.s.b.w.embedded.tomcat.TomcatWebServer  : Tomcat started on port 8080 (http)",
+                9,
+                true,
+            ),
+            ("INFO:     Application startup complete.", 9, true),
+            (
+                "[2026-11-26 04:02:18 +0000] [1] [INFO] Listening at: http://0.0.0.0:8000 (1)",
+                9,
+                true,
+            ),
+            ("Debugger listening on ws://127.0.0.1:9229/1234", 0, false),
+            (
+                "2026-11-26T04:02:18.123Z\tinfo\tservice@v0.166.0/service.go:240\tEverything is ready. Begin running and processing data.",
+                9,
+                true,
+            ),
+        ];
+
+        for &(line, expected_num, expected_parsed) in benign_stderr {
+            let sev = derive_severity(line, LogStreamKind::Stderr);
+            assert!(
+                sev.number < 17,
+                "benign stderr line escalated to ERROR/FATAL ({sev:?}): {line}"
+            );
+            assert_eq!(sev.number, expected_num, "number mismatch for: {line}");
+            assert_eq!(sev.parsed, expected_parsed, "parsed mismatch for: {line}");
+        }
+
+        // Real errors and uncaught stack traces on stderr MUST map to ERROR (17) or FATAL (21)
+        // with parsed = true (not stream-inferred).
+        let real_errors_stderr: &[(&str, u8)] = &[
+            (
+                r#"2026-11-26 03:59:26.552 UTC [77] ERROR:  relation "users" does not exist at character 15"#,
+                17,
+            ),
+            (
+                r#"2026-11-26 03:59:26.699 UTC [83] FATAL:  password authentication failed for user "app""#,
+                21,
+            ),
+            (
+                "2026/11/26 04:02:18 [error] 31#31: *2 connect() failed (111: Connection refused) while connecting to upstream",
+                17,
+            ),
+            (
+                "Traceback (most recent call last):\n  File \"/app/main.py\", line 10, in <module>\n    run()\nZeroDivisionError: division by zero",
+                17,
+            ),
+            (
+                "TypeError: Cannot read properties of undefined (reading 'id')\n    at handler (/app/server.js:42:11)",
+                17,
+            ),
+            (
+                "Exception in thread \"main\" java.lang.NullPointerException: missing config\n\tat com.example.App.main(App.java:18)",
+                17,
+            ),
+            (
+                "panic: runtime error: invalid memory address or nil pointer dereference\n\ngoroutine 1 [running]:\nmain.main()\n\t/app/main.go:12 +0x25",
+                21,
+            ),
+            (
+                "thread 'main' panicked at src/main.rs:42:9:\ncalled Option::unwrap() on a None value",
+                17,
+            ),
+            (
+                "Unhandled exception. System.InvalidOperationException: Pool exhausted\n   at App.Program.Main() in /app/Program.cs:line 19",
+                17,
+            ),
+        ];
+
+        for &(line, expected_num) in real_errors_stderr {
+            let sev = derive_severity(line, LogStreamKind::Stderr);
+            assert!(sev.parsed, "expected parsed severity for crash: {line}");
+            assert_eq!(sev.number, expected_num, "crash severity mismatch: {line}");
+        }
     }
 }
