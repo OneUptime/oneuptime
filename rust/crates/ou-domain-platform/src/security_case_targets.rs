@@ -416,6 +416,27 @@ impl TargetWrite {
             && self.next_due_at.is_none()
             && self.next_target_check_at.is_none()
     }
+
+    /// Applies these writes onto `moments`, returning the updated moments.
+    pub fn apply_to(&self, moments: &TargetMoments) -> TargetMoments {
+        let mut next = *moments;
+        if let Some(due) = self.acknowledge_due_at {
+            next.acknowledge_due_at = due;
+        }
+        if let Some(warned) = self.acknowledge_warned_at {
+            next.acknowledge_warned_at = warned;
+        }
+        if let Some(due) = self.contain_due_at {
+            next.contain_due_at = due;
+        }
+        if let Some(warned) = self.contain_warned_at {
+            next.contain_warned_at = warned;
+        }
+        if let Some(missed) = self.contain_missed_at {
+            next.contain_missed_at = missed;
+        }
+        next
+    }
 }
 
 /// Whether two optional timestamps represent the same millisecond (`sameMoment`).
@@ -671,112 +692,6 @@ pub fn next_due_at(moments: &TargetMoments) -> Option<DateTime<Utc>> {
         .filter(|target| moments.met_at(*target).is_none())
         .filter_map(|target| moments.due_at(target))
         .min()
-}
-
-/// Target due/warned updates produced by a priority change (`SecurityCaseTargetWrite`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct PriorityChangeTargetWrite {
-    /// New `acknowledgeDueAt`, if changed (`Some(None)` clears it).
-    pub acknowledge_due_at: Option<Option<DateTime<Utc>>>,
-    /// New `acknowledgeWarnedAt`, if changed (`Some(None)` clears it).
-    pub acknowledge_warned_at: Option<Option<DateTime<Utc>>>,
-    /// New `containDueAt`, if changed (`Some(None)` clears it).
-    pub contain_due_at: Option<Option<DateTime<Utc>>>,
-    /// New `containWarnedAt`, if changed (`Some(None)` clears it).
-    pub contain_warned_at: Option<Option<DateTime<Utc>>>,
-}
-
-impl PriorityChangeTargetWrite {
-    /// Applies these writes onto `moments`, returning the updated moments.
-    pub fn apply_to(&self, moments: &TargetMoments) -> TargetMoments {
-        let mut next = *moments;
-        if let Some(due) = self.acknowledge_due_at {
-            next.acknowledge_due_at = due;
-        }
-        if let Some(warned) = self.acknowledge_warned_at {
-            next.acknowledge_warned_at = warned;
-        }
-        if let Some(due) = self.contain_due_at {
-            next.contain_due_at = due;
-        }
-        if let Some(warned) = self.contain_warned_at {
-            next.contain_warned_at = warned;
-        }
-        next
-    }
-}
-
-/// One target's due time after the case's priority changed (`getDueTimeAfterPriorityChange`):
-/// `None` when it stays as it is, `Some(None)` when taken away, `Some(Some(at))` when moved.
-pub fn due_time_after_priority_change(
-    due_at: Option<DateTime<Utc>>,
-    is_settled: bool,
-    is_rising: bool,
-    new_target_in_minutes: Option<i64>,
-    opened_at: DateTime<Utc>,
-    now: DateTime<Utc>,
-) -> Option<Option<DateTime<Utc>>> {
-    if is_settled {
-        return None;
-    }
-    let Some(due_at) = due_at else {
-        return new_target_in_minutes.map(|mins| Some(now + Duration::minutes(mins)));
-    };
-    let Some(new_mins) = new_target_in_minutes else {
-        return if is_rising { None } else { Some(None) };
-    };
-    if is_rising {
-        let from_now = now + Duration::minutes(new_mins);
-        if from_now < due_at {
-            Some(Some(from_now))
-        } else {
-            None
-        }
-    } else {
-        let from_opening = opened_at + Duration::minutes(new_mins);
-        if from_opening > due_at {
-            Some(Some(from_opening))
-        } else {
-            None
-        }
-    }
-}
-
-/// Both targets' due times after a priority change (`getDueTimesAfterPriorityChange`); only what
-/// changes, clearing the warned stamp for any due time that moved.
-pub fn due_times_after_priority_change(
-    moments: &TargetMoments,
-    new_priority: &PriorityTargets,
-    is_rising: bool,
-    now: DateTime<Utc>,
-) -> PriorityChangeTargetWrite {
-    let mut write = PriorityChangeTargetWrite::default();
-    let opened_at = moments.created_at.unwrap_or(now);
-    for target in CaseTarget::ALL {
-        let is_settled = moments.met_at(target).is_some() || moments.missed_at(target).is_some();
-        let next = due_time_after_priority_change(
-            moments.due_at(target),
-            is_settled,
-            is_rising,
-            new_priority.minutes(target),
-            opened_at,
-            now,
-        );
-        let Some(next) = next else {
-            continue;
-        };
-        match target {
-            CaseTarget::Acknowledge => {
-                write.acknowledge_due_at = Some(next);
-                write.acknowledge_warned_at = Some(None);
-            }
-            CaseTarget::Contain => {
-                write.contain_due_at = Some(next);
-                write.contain_warned_at = Some(None);
-            }
-        }
-    }
-    write
 }
 
 /// When the check must next look at the case: for each target not met and not missed, its
