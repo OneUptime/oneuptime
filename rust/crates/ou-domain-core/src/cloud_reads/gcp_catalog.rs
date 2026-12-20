@@ -73,6 +73,32 @@ impl GcpReadMetric {
     }
 }
 
+/// One key metric of a Google Cloud resource type (`GcpKeyMetric`), as its type lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GcpTypeKeyMetric {
+    /// What it is stored under (`getGcpStoredMetricName`).
+    pub stored_name: String,
+    /// What it is about (`CloudKeyMetricGroup`).
+    pub group: String,
+    /// Only some resources of the type report it (`CloudKeyMetricCondition`).
+    #[serde(default)]
+    pub only_when: Option<String>,
+    /// Who reports it, when Google Cloud does not: the Ops Agent on a VM.
+    #[serde(default)]
+    pub reported_by: Option<String>,
+}
+
+/// A Google Cloud resource type's key metrics, in catalog order (`GcpTypeKeyMetrics`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GcpTypeKeyMetrics {
+    /// The monitored resource type.
+    pub resource_type: String,
+    /// Its key metrics, in order (excluding retired metrics).
+    pub metrics: Vec<GcpTypeKeyMetric>,
+}
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Catalog {
@@ -80,6 +106,8 @@ struct Catalog {
     ops_agent: String,
     resource_types: Vec<String>,
     probe_metrics: Vec<String>,
+    #[serde(default)]
+    types: Vec<GcpTypeKeyMetrics>,
     read_metrics: Vec<GcpReadMetric>,
 }
 
@@ -89,6 +117,20 @@ static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
         Catalog::default()
     })
 });
+
+/// Every Google Cloud resource type's key metrics, in catalog order (`GCP_KEY_METRICS`).
+pub fn all_type_key_metrics() -> &'static [GcpTypeKeyMetrics] {
+    &CATALOG.types
+}
+
+/// A resource type's key metrics, whatever case it is spelled in (`getGcpKeyMetricsOfResource`).
+pub fn type_key_metrics(resource_type: &str) -> Option<&'static GcpTypeKeyMetrics> {
+    let wanted = resource_type.trim().to_lowercase();
+    CATALOG
+        .types
+        .iter()
+        .find(|entry| entry.resource_type.to_lowercase() == wanted)
+}
 
 /// Every metric a read may ask a project for, the key metrics in the catalog's order, then the
 /// deprecated ones still read (`getGcpReadMetrics`).

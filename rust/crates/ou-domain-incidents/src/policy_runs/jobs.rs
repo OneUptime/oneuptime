@@ -456,7 +456,6 @@ impl DomainJobExecutor for ReviewAiFirstResponderHolds {
         let deps = ReviewAiHoldsDeps {
             pool: &self.deps.pool,
             service: &self.deps.service,
-            cache: self.deps.cache.as_ref(),
             oncall_store,
             dispatcher,
             run_message_config: &run_message_config,

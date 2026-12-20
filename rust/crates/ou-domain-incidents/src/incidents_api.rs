@@ -4510,6 +4510,28 @@ async fn who_is_told_monitor(
     Ok(json_no_cache(&result))
 }
 
+/// Who the monitor `monitor_id` tells when it goes down, as `props` may see it - the answer the
+/// monitor's page is handed (`WhoIsToldService.getForMonitor`): refused without a permission
+/// to read monitors, and bad data when it is none of the project's. OneUptime AI's
+/// `who_is_told` reads it ([`crate::ai_tool_reads`]).
+pub(crate) async fn monitor_who_is_told(
+    state: &IncidentsDomainState,
+    props: &InteractionProps,
+    project_id: &str,
+    monitor_id: &str,
+) -> Result<Value, DomainError> {
+    MONITOR_READ.assert_held(props, project_id, "read")?;
+    let monitor = state
+        .incidents_store
+        .get_monitor(monitor_id)
+        .await?
+        .filter(|m| m.project_id.eq_ignore_ascii_case(project_id))
+        .ok_or_else(|| DomainError::BadData("Monitor not found.".to_string()))?;
+    let (result, _, _, _, _) =
+        build_full_who_is_told_json(state, props, project_id, &monitor, false, None).await?;
+    Ok(result)
+}
+
 async fn who_is_told_monitor_group(
     State(state): State<Arc<IncidentsDomainState>>,
     headers: HeaderMap,

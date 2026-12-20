@@ -298,12 +298,12 @@ fn run_only_tool(
 pub fn build_all_tool_metadata() -> Vec<AiToolMetadata> {
     vec![
         // --- 66 Read Tools ---
-        read_tool("lookup_context", "Resolve service names to IDs, discover available metric names, or list telemetry attribute keys in this project.", json!({
-            "type": {"type": "string", "enum": ["services", "metricNames", "attributeKeys"]},
-            "nameSearch": {"type": "string"},
-            "telemetryType": {"type": "string"},
-            "metricName": {"type": "string"}
-        }), &[]),
+        read_tool("lookup_context", "Discover what exists in this project so other tools can be called with exact identifiers: telemetry services (name \u{2192} ID), metric names, and attribute keys for logs/traces/metrics \u{2014} for one metric too, to know what query_metrics can filter or group it by. ALWAYS resolve a service name to its ID here before filtering other tools by service.", json!({
+            "type": {"type": "string", "enum": ["services", "metricNames", "attributeKeys"], "description": "What to look up (required)."},
+            "nameSearch": {"type": "string", "description": "Filter results whose name contains this text."},
+            "telemetryType": {"type": "string", "enum": ["Log", "Trace", "Metric", "Exception"], "description": "For attributeKeys lookups: which signal's attribute keys to list."},
+            "metricName": {"type": "string", "description": "For attributeKeys lookups of telemetryType Metric: only the keys of this metric (e.g. state and cpu for system.cpu.utilization)."}
+        }), &["type"]),
         read_tool("query_incidents", "List or inspect incidents in this project with current state, severity, affected monitors, and owners.", json!({
             "incidentId": {"type": "string"},
             "state": {"type": "string"},
@@ -467,11 +467,11 @@ pub fn build_all_tool_metadata() -> Vec<AiToolMetadata> {
             "limit": {"type": "integer"},
             "skip": {"type": "integer"}
         }), &[]),
-        read_tool("who_is_told", "Trace which on-call policies, schedules, and people are paged when a monitor goes down.", json!({
-            "monitor": {"type": "string"}
+        read_tool("who_is_told", "Who is told when a monitor goes down, and where that breaks: for each of the monitor's criteria, what it opens and the title it opens it with, who it emails, the on-call rules that match it, which on-call policies it pages and what runs each, who their first level reaches right now and by what (SMS, call, email, push) or why someone can't be paged, and each break in the chain (a policy no rule runs, a person a page can't reach, SMS switched off, ...). The same answer as the monitor's 'When this goes down'. Use it for 'who is told when example.com goes down?', 'will anyone get paged?', and after setting a monitor up. Name the monitor by its name, its address or its id.", json!({
+            "monitor": {"type": "string", "description": "The monitor, by its name ('example.com'), its address ('https://example.com') or its id."}
         }), &["monitor"]),
-        read_tool("get_setup_health", "Audit project setup health across monitors, on-call routing, and notification channels.", json!({
-            "includeDismissed": {"type": "boolean"}
+        read_tool("get_setup_health", "This project's Setup health: what in its setup would stop the right people from being told when something breaks - a monitor that pages nobody, alerts while only incidents have on-call rules, an on-call policy nothing runs or that reaches nobody, a responder who cannot be paged, SMS or calls switched off, an empty balance, a server that cannot send email, the project's own Twilio config or mail server failing, a Slack or Microsoft Teams connection or a notification rule's channel that refuses OneUptime's posts, a schedule with nobody on call, an owner the Created email of an incident or alert cannot reach (someone who left the project, a team with nobody in it, a team of another project), a status page that shows no monitor, a custom domain whose CNAME or SSL certificate keeps its status page, dashboard, or form from opening, an ingestion key no data has arrived with - worst first, each with the page that fixes it. Answers \"is my setup OK?\" and \"why was nobody paged?\". Levels: pages_will_not_arrive, worth_fixing, suggestion. Findings the team dismissed on purpose are left out unless includeDismissed is true. The citation of this result opens the Setup Health page: cite it when you answer from it.", json!({
+            "includeDismissed": {"type": "boolean", "description": "Also list the findings the team dismissed on purpose, with their reasons."}
         }), &[]),
         read_tool("search_docs", "Search OneUptime product documentation pages.", json!({
             "query": {"type": "string"},
@@ -908,6 +908,17 @@ pub fn build_full_toolbox_definitions(
 pub trait ClickHouseQueryClient: Send + Sync + std::fmt::Debug {
     /// Executes a read-only ClickHouse SQL query and returns parsed JSON rows.
     async fn query_json_rows(&self, sql: &str) -> Result<Vec<Value>, String>;
+
+    /// The same, with `settings` for this read alone - a budget of rows read, say. A client that
+    /// cannot send them runs the read without them.
+    async fn query_json_rows_with_settings(
+        &self,
+        sql: &str,
+        settings: &[(&'static str, String)],
+    ) -> Result<Vec<Value>, String> {
+        let _ = settings;
+        self.query_json_rows(sql).await
+    }
 }
 
 /// HTTP ClickHouse client backed by `ou_http_kit` with `readonly=1` and
@@ -981,8 +992,27 @@ impl HttpClickHouseQueryClient {
 #[async_trait]
 impl ClickHouseQueryClient for HttpClickHouseQueryClient {
     async fn query_json_rows(&self, sql: &str) -> Result<Vec<Value>, String> {
+        self.query_json_rows_with_settings(sql, &[]).await
+    }
+
+    /// The settings go with the request, beside `readonly=1`: ClickHouse refuses a query's own
+    /// `SETTINGS` in read-only mode, and takes the request's.
+    async fn query_json_rows_with_settings(
+        &self,
+        sql: &str,
+        settings: &[(&'static str, String)],
+    ) -> Result<Vec<Value>, String> {
+        let extra: String = settings
+            .iter()
+            .map(|(name, value)| {
+                format!(
+                    "&{name}={}",
+                    url::form_urlencoded::byte_serialize(value.as_bytes()).collect::<String>()
+                )
+            })
+            .collect();
         let url = format!(
-            "{}/?default_format=JSONEachRow&readonly=1&max_execution_time=30",
+            "{}/?default_format=JSONEachRow&readonly=1&max_execution_time=30{extra}",
             self.base_url
         );
         let resolved_ips: Vec<IpAddr> = if let Ok(ip) = self.host.parse::<IpAddr>() {
@@ -1682,6 +1712,8 @@ pub struct PgClickHouseToolExecutor {
     telemetry_scopes: Option<BTreeMap<String, TelemetryScope>>,
     /// What reads a cloud account live, when not the one the server installed.
     cloud_live_reader: Option<Arc<dyn crate::cloud_live_read::CloudLiveReader>>,
+    /// What reads the incidents domain (Setup Health), when not the one the server installed.
+    incidents_tool_reader: Option<Arc<dyn crate::incidents_tool_reads::IncidentsToolReader>>,
     /// The live reads this run made: commands of its own, counted against its quota.
     live_reads: Arc<std::sync::atomic::AtomicI64>,
     /// Whether the spans of the company AI tools' services (their people's chats with Claude
@@ -1719,6 +1751,7 @@ impl PgClickHouseToolExecutor {
             writer: None,
             telemetry_scopes: None,
             cloud_live_reader: None,
+            incidents_tool_reader: None,
             live_reads: Arc::default(),
             reads_company_ai_chats: false,
         }
@@ -1809,6 +1842,16 @@ impl PgClickHouseToolExecutor {
         reader: Arc<dyn crate::cloud_live_read::CloudLiveReader>,
     ) -> Self {
         self.cloud_live_reader = Some(reader);
+        self
+    }
+
+    /// Reads the incidents domain (Setup Health) through `reader` rather than the server's.
+    #[must_use]
+    pub fn with_incidents_tool_reader(
+        mut self,
+        reader: Arc<dyn crate::incidents_tool_reads::IncidentsToolReader>,
+    ) -> Self {
+        self.incidents_tool_reader = Some(reader);
         self
     }
 
@@ -1954,8 +1997,7 @@ impl PgClickHouseToolExecutor {
                 self.tool_simple_table_query("Team", &["_id", "name", "description"], args)
                     .await
             }
-            "who_is_told" => self.tool_who_is_told(args).await,
-            "get_setup_health" => self.tool_get_setup_health().await,
+            "who_is_told" | "get_setup_health" => self.tool_incidents_read(tool_name, args).await,
             "query_security_cases" => {
                 self.tool_simple_table_query(
                     "SecurityCase",
@@ -2120,73 +2162,16 @@ impl PgClickHouseToolExecutor {
         }
     }
 
+    /// `lookup_context`: the project's services, its metrics' names or a signal's attribute keys,
+    /// as `type` asks ([`crate::lookup_context`]).
     async fn tool_lookup_context(&self, args: &Value) -> Result<ToolExecutionOutcome, String> {
-        let search = arg_str(args, "nameSearch").or_else(|| arg_str(args, "query"));
-        let pattern = search.map(|s| format!("%{s}%"));
-        let services = sqlx::query(
-            r#"SELECT "_id", "name", "slug", "description"
-               FROM "Service"
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL
-                 AND ($2::text IS NULL OR "name" ILIKE $2)
-               ORDER BY "name" ASC
-               LIMIT 50"#,
+        crate::lookup_context::lookup_context(
+            &self.pool,
+            self.clickhouse.as_deref(),
+            self.caller.project_id,
+            args,
         )
-        .bind(self.caller.project_id)
-        .bind(&pattern)
-        .fetch_all(&self.pool)
         .await
-        .map_err(|e| format!("lookup_context services failed: {e}"))?;
-
-        let service_rows: Vec<Value> = services
-            .iter()
-            .map(|r| {
-                json!({
-                    "id": r.try_get::<Uuid, _>("_id").map(|u| u.to_string()).unwrap_or_default(),
-                    "name": r.try_get::<Option<String>, _>("name").ok().flatten(),
-                    "slug": r.try_get::<Option<String>, _>("slug").ok().flatten(),
-                    "description": r.try_get::<Option<String>, _>("description").ok().flatten(),
-                })
-            })
-            .collect();
-
-        let monitors = sqlx::query(
-            r#"SELECT m."_id", m."name", m."monitorType", ms."name" AS "statusName",
-                      COALESCE(ms."isOperationalState", TRUE) AS "isOperational"
-               FROM "Monitor" m
-               LEFT JOIN "MonitorStatus" ms ON ms."_id" = m."currentMonitorStatusId" AND ms."deletedAt" IS NULL
-               WHERE m."projectId" = $1 AND m."deletedAt" IS NULL
-                 AND ($2::text IS NULL OR m."name" ILIKE $2)
-               ORDER BY m."name" ASC
-               LIMIT 50"#,
-        )
-        .bind(self.caller.project_id)
-        .bind(&pattern)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|e| format!("lookup_context monitors failed: {e}"))?;
-
-        let monitor_rows: Vec<Value> = monitors
-            .iter()
-            .map(|r| {
-                json!({
-                    "id": r.try_get::<Uuid, _>("_id").map(|u| u.to_string()).unwrap_or_default(),
-                    "name": r.try_get::<Option<String>, _>("name").ok().flatten(),
-                    "monitorType": r.try_get::<Option<String>, _>("monitorType").ok().flatten(),
-                    "status": r.try_get::<Option<String>, _>("statusName").ok().flatten(),
-                    "isOperational": r.try_get::<bool, _>("isOperational").unwrap_or(true),
-                })
-            })
-            .collect();
-
-        let count = service_rows.len() + monitor_rows.len();
-        Ok(json_outcome(
-            json!({
-                "projectId": self.caller.project_id.to_string(),
-                "services": service_rows,
-                "monitors": monitor_rows,
-            }),
-            count,
-        ))
     }
 
     async fn tool_query_incidents(&self, args: &Value) -> Result<ToolExecutionOutcome, String> {
@@ -2794,79 +2779,24 @@ impl PgClickHouseToolExecutor {
         Ok(json_outcome(json!({ "probes": items, "count": n }), n))
     }
 
-    async fn tool_who_is_told(&self, args: &Value) -> Result<ToolExecutionOutcome, String> {
-        let monitor_ref = arg_str(args, "monitor").unwrap_or("");
-        let mon_uuid = Uuid::parse_str(monitor_ref).ok();
-        let pattern = format!("%{monitor_ref}%");
-        let policies = sqlx::query(
-            r#"SELECT DISTINCT p."_id", p."name"
-               FROM "OnCallDutyPolicy" p
-               WHERE p."projectId" = $1 AND p."deletedAt" IS NULL
-               LIMIT 20"#,
+    /// `who_is_told` and `get_setup_health`: who a monitor tells when it goes down, and the
+    /// project's Setup Health, as OneUptime reads them for the run
+    /// ([`crate::incidents_tool_reads`]).
+    async fn tool_incidents_read(
+        &self,
+        tool_name: &str,
+        args: &Value,
+    ) -> Result<ToolExecutionOutcome, String> {
+        let props = crate::incidents_tool_reads::props_of_oneuptime(self.caller.project_id);
+        crate::incidents_tool_reads::run(
+            self.incidents_tool_reader.clone(),
+            self.caller.project_id,
+            &props,
+            tool_name,
+            args,
         )
-        .bind(self.caller.project_id)
-        .fetch_all(&self.pool)
         .await
-        .map_err(|e| format!("who_is_told failed: {e}"))?;
-        let monitor: Option<(Uuid, Option<String>)> = sqlx::query_as(
-            r#"SELECT "_id", "name" FROM "Monitor"
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL
-                 AND (($2::uuid IS NOT NULL AND "_id" = $2) OR "name" ILIKE $3)
-               LIMIT 1"#,
-        )
-        .bind(self.caller.project_id)
-        .bind(mon_uuid)
-        .bind(&pattern)
-        .fetch_optional(&self.pool)
-        .await
-        .ok()
-        .flatten();
-        let list: Vec<Value> = policies
-            .iter()
-            .map(|r| {
-                json!({
-                    "id": r.try_get::<Uuid, _>("_id").map(|u| u.to_string()).unwrap_or_default(),
-                    "name": r.try_get::<Option<String>, _>("name").ok().flatten(),
-                })
-            })
-            .collect();
-        let n = list.len();
-        let (monitor_id, monitor_name) =
-            monitor.map_or((None, None), |(id, name)| (Some(id), name));
-        Ok(json_outcome(
-            json!({
-                "monitor": monitor_name.unwrap_or_else(|| monitor_ref.to_string()),
-                "monitorId": monitor_id.map(|id| id.to_string()),
-                "onCallPolicies": list,
-                "count": n,
-            }),
-            n,
-        ))
-    }
-
-    async fn tool_get_setup_health(&self) -> Result<ToolExecutionOutcome, String> {
-        let monitors: i64 = sqlx::query_scalar(
-            r#"SELECT COUNT(*) FROM "Monitor" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(self.caller.project_id)
-        .fetch_one(&self.pool)
-        .await
-        .unwrap_or(0);
-        let policies: i64 = sqlx::query_scalar(
-            r#"SELECT COUNT(*) FROM "OnCallDutyPolicy" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(self.caller.project_id)
-        .fetch_one(&self.pool)
-        .await
-        .unwrap_or(0);
-        let status_pages: i64 = sqlx::query_scalar(
-            r#"SELECT COUNT(*) FROM "StatusPage" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(self.caller.project_id)
-        .fetch_one(&self.pool)
-        .await
-        .unwrap_or(0);
-        Ok(setup_health_answer(monitors, policies, status_pages))
+        .unwrap_or_else(|| Err(crate::incidents_tool_reads::NOT_READ_HERE.to_string()))
     }
 
     async fn tool_data_observability(
@@ -4226,34 +4156,6 @@ impl ObservabilityToolExecutor for PgClickHouseToolExecutor {
             )),
         }
     }
-}
-
-/// What `get_setup_health` answers for a project with `monitors` monitors, `policies` on-call
-/// policies and `status_pages` status pages.
-pub(crate) fn setup_health_answer(
-    monitors: i64,
-    policies: i64,
-    status_pages: i64,
-) -> ToolExecutionOutcome {
-    let mut findings = Vec::new();
-    if monitors == 0 {
-        findings.push(json!({"id": "no-monitors", "message": "No monitors configured yet."}));
-    }
-    if policies == 0 {
-        findings.push(
-            json!({"id": "no-on-call", "message": "No on-call duty policies configured yet."}),
-        );
-    }
-    let n = findings.len();
-    json_outcome(
-        json!({
-            "monitors": monitors,
-            "onCallPolicies": policies,
-            "statusPages": status_pages,
-            "findings": findings,
-        }),
-        n,
-    )
 }
 
 /// The one table a telemetry query reads: what follows its only ` FROM `; none for a query that

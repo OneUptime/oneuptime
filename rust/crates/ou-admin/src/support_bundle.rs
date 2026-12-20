@@ -85,7 +85,10 @@ fn js_number(value: f64) -> Value {
 /// Operationally relevant settings whose values `config` holds
 /// (`SUPPORT_CONFIG_ALLOW_LIST`): pool sizes, timeouts, switches and the
 /// datastores' hosts and ports, never a user name, a password, a secret, a
-/// token, an OTLP header or TLS material. Each only when it is set.
+/// token, an OTLP header or TLS material. Each only when it is set. Of
+/// Node's, those this release no longer reads
+/// (`Scripts/Settings/Config/NoLongerRead.ts`) are left out: they change
+/// nothing on this server.
 pub const SUPPORT_CONFIG_ALLOW_LIST: &[&str] = &[
     "NODE_ENV",
     "HOST",

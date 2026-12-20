@@ -26,6 +26,7 @@ Docker Compose gemmer hvert datalager i et Docker-volume, der er opkaldt efter p
 | `oneuptime_valkey` | Intet, medmindre `VALKEY_APPEND_ONLY=yes`: så OneUptimes cache. | Intet, der skal bevares: de job, der venter på at køre, er i PostgreSQL. | Intet at gendanne. OneUptime fylder sin cache igen. | Nej. Så længe Valkey ikke svarer: **Valkey** (`valkey`). Når den ikke kan skrive til volumet: **Valkey-persistens** (`valkey-persistence-failed`). |
 | `oneuptime_clamav` | ClamAVs malwaresignaturer, når `COMPOSE_PROFILES=clamav` kører den. | En ny download af signaturerne. Uploads afvises, indtil ClamAV svarer. | Intet at gendanne: ClamAV downloader dem, når den starter. | Nej. |
 | `oneuptime_sip-voice-gateway-voices` | De Piper-stemmer, der er lagt i den til SIP Voice Gateway, når `COMPOSE_PROFILES=sip-voice-gateway` kører den. | Disse stemmer. Gatewayen taler sine opkald med eSpeak-NG, som dens image indeholder, indtil de lægges i den igen. | Læg Piper-filerne `.onnx` og deres `.onnx.json`-filer i den igen (se [Air-gapped SMS og opkald](/docs/self-hosted/air-gapped-sms-and-calls)). | Nej. |
+| `oneuptime_telemetry-wal` | The logs, metrics and traces the app accepted and has not yet written to ClickHouse, each app container's in a folder of its own. It is empty but for the time ClickHouse is away or busy. | That telemetry, though its senders were told it was received. While ClickHouse answers, nothing: the app writes what it accepts to ClickHouse within seconds. | Nothing to restore: Docker makes the volume again at the next `npm start`. A container that starts writes to ClickHouse what the containers that stopped left in it. | No. While ClickHouse does not answer: **ClickHouse** (`clickhouse`). |
 
 To ting i mappen `oneuptime` er lige så vigtige:
 
@@ -46,6 +47,8 @@ Chartet gemmer hvert datalager på en PersistentVolumeClaim, hvor `<release>` er
 | `data-<release>-clickhouse-keeper-0`, `-1`, `-2` | Med Altinity-operatoren: ClickHouse Keeper, som holder registreringerne af de replikerede tabeller. | Ét: intet, da de to andre stadig er enige. Mere end ét: ClickHouses tabeller kan blive skrivebeskyttede, og ny telemetri gemmes ikke. | Ét: det nye indhenter de to andre. Mere end ét: når Keeper kører, så kør [`SYSTEM RESTORE REPLICA`](https://clickhouse.com/docs/sql-reference/statements/system#restore-replica) på hver tabel, der er skrivebeskyttet. | **OneUptime-tilstand > ClickHouse** viser de skrivebeskyttede replikaer og forbindelsen til Keeper (Enterprise Edition). |
 
 Nøglerne ligger ikke på et volume: chartet gemmer dem i Secret'en `<release>-secrets`, medmindre du sætter dem i dine værdier. `helm uninstall` lader den Secret og volumes blive, og sletning af namespacet sletter begge. Opbevar en kopi af nøglerne uden for klyngen: se [Gem dine nøgler](/docs/installation/kubernetes#gem-dine-nøgler).
+
+The telemetry the app's and the ingest's pods accepted and have not yet written to ClickHouse is on no volume either: a Deployment's pods keep no disk. As a pod stops while ClickHouse is away, it hands those rows to another pod of its Deployment, which keeps them in its own log and writes them to ClickHouse once it can. A pod that stops with no other running, or that is stopped before it is done, loses them.
 
 ## Hvor meget en backup kan miste
 

@@ -16,6 +16,7 @@ use ou_domain_incidents::hooks::{
     register_model_hooks, unreadable_status_pages_message, IncidentsHookDeps,
     MISSING_ON_CALL_POLICY_MESSAGE, NO_POSTGRES_MESSAGE,
 };
+use ou_domain_incidents::paging_feed::PagingFeed;
 use ou_domain_incidents::pg::PgOnCallStore;
 use ou_domain_incidents::policy_runs::execute_pending::{execute_pending_runs, ExecutePendingDeps};
 use ou_domain_incidents::policy_runs::run_message::RunMessageConfig;
@@ -24,6 +25,7 @@ use ou_domain_incidents::state::{
 };
 use ou_domain_incidents::state_timeline::only_state_delete_message;
 use ou_model_hooks::service_references::register_service_reference_hooks;
+use ou_model_hooks::DashboardUrl;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -2836,5 +2838,185 @@ async fn incident_update_recomputes_status_page_scope_and_enforces_read_access()
         Some("false")
     );
 
+    Ok(())
+}
+
+/// The on-call entries of the feed `table` keeps for its record `record_id`, oldest first:
+/// what each says, and its colour.
+async fn on_call_feed(
+    pool: &PgPool,
+    table: &str,
+    record_column: &str,
+    record_id: &str,
+) -> Result<Vec<(String, String)>, sqlx::Error> {
+    let event_column = format!("{}FeedEventType", &record_column[..record_column.len() - 2]);
+    let sql = format!(
+        r#"SELECT "feedInfoInMarkdown", "displayColor" FROM "{table}"
+           WHERE "{record_column}" = $1::uuid AND "{event_column}" = 'OnCallPolicy'
+           ORDER BY "postedAt", "createdAt", "_id""#
+    );
+    sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(record_id)
+        .fetch_all(pool)
+        .await
+}
+
+/// `#15908`, Node's `OnCallDutyPolicyExecutionLogService.onCreateSuccess` and
+/// `onUpdateSuccess`: an incident's and an alert's policy run says in the record's feed that it
+/// started paging as it is created, and how it ended once its record is handled - once each, in
+/// Node's words and colours - while paging in between is no news of its own.
+#[test]
+fn an_on_call_runs_start_and_ending_are_told_once_each_in_its_records_feed() -> TestResult {
+    crate::common::on_a_deep_stack(runs_tell_their_records_feed)
+}
+
+async fn runs_tell_their_records_feed() -> TestResult {
+    const YELLOW: &str = "#ffbf53";
+    const GREEN: &str = "#22c55e";
+    let (_db, pool) = ou_testkit::or_skip!(crate::common::database().await?);
+    seed(&pool).await?;
+    let (level, level_user) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO "OnCallDutyPolicyEscalationRule" ("_id", "version", "projectId", "onCallDutyPolicyId", "name", "order", "escalateAfterInMinutes")
+           VALUES ('{level}', 1, '{PROJECT}', '{POLICY}', 'Level 1', 1, 15);
+           INSERT INTO "OnCallDutyPolicyEscalationRuleUser" ("_id", "version", "projectId", "onCallDutyPolicyId", "onCallDutyPolicyEscalationRuleId", "userId")
+           VALUES ('{level_user}', 1, '{PROJECT}', '{POLICY}', '{level}', '{USER_A}');"#
+    )))
+    .execute(&pool)
+    .await?;
+    let svc = records(&pool)?;
+    let root = root_in_project();
+    let policy =
+        format!("[Primary](http://localhost/dashboard/{PROJECT}/on-call-duty/policies/{POLICY})");
+    let started = (
+        format!("On-call policy **{policy}** started paging."),
+        YELLOW.to_string(),
+    );
+
+    // Each record starts its policy as it is created: the run says it started paging.
+    let incident = id(&create(
+        &svc,
+        "Incident",
+        json!({
+            "projectId": PROJECT,
+            "title": "Checkout down",
+            "incidentSeverityId": SEVERITY,
+            "onCallDutyPolicies": [{"_id": POLICY}],
+        }),
+        &root,
+    )
+    .await?);
+    let alert = id(&create(
+        &svc,
+        "Alert",
+        json!({
+            "projectId": PROJECT,
+            "title": "High CPU",
+            "alertSeverityId": ALERT_SEVERITY,
+            "onCallDutyPolicies": [{"_id": POLICY}],
+        }),
+        &root,
+    )
+    .await?);
+    assert_eq!(
+        on_call_feed(&pool, "IncidentFeed", "incidentId", &incident).await?,
+        vec![started.clone()]
+    );
+    assert_eq!(
+        on_call_feed(&pool, "AlertFeed", "alertId", &alert).await?,
+        vec![started.clone()]
+    );
+
+    // The worker pages both runs, through a store that tells the record's feed of each run it
+    // writes: paging says nothing more of the run itself.
+    let cache = LocalCacheBackend::new(128);
+    let oncall_store: Arc<dyn OnCallStore> = Arc::new(
+        PgOnCallStore::new(pool.clone(), String::new(), None).with_paging_feed(PagingFeed::new(
+            pool.clone(),
+            Arc::new(records(&pool)?),
+            DashboardUrl::default(),
+        )),
+    );
+    let dispatcher = Arc::new(RecordingNotificationDispatcher::paging_through(Arc::clone(
+        &oncall_store,
+    )));
+    let msg_cfg = RunMessageConfig::default();
+    let tick = || async {
+        execute_pending_runs(
+            ExecutePendingDeps {
+                pool: &pool,
+                cache: &cache,
+                oncall_store: Arc::clone(&oncall_store),
+                dispatcher: dispatcher.clone(),
+                run_message_config: &msg_cfg,
+            },
+            Utc::now() + chrono::Duration::seconds(5),
+            &|| false,
+        )
+        .await
+    };
+    assert_eq!(tick().await?.advanced, 2);
+    let runs: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "status" FROM "OnCallDutyPolicyExecutionLog"
+           WHERE "triggeredByIncidentId" = $1::uuid OR "triggeredByAlertId" = $2::uuid"#,
+    )
+    .bind(&incident)
+    .bind(&alert)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(runs, vec!["Executing".to_string(), "Executing".to_string()]);
+    let paging_entries = |feed: Vec<(String, String)>| {
+        feed.into_iter()
+            .filter(|(markdown, _)| !markdown.contains(" is paging "))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        paging_entries(on_call_feed(&pool, "IncidentFeed", "incidentId", &incident).await?),
+        vec![started.clone()]
+    );
+
+    // The incident is resolved and the alert acknowledged, through their timelines: each run
+    // stops, and says why.
+    create(
+        &svc,
+        "IncidentStateTimeline",
+        json!({"projectId": PROJECT, "incidentId": incident, "incidentStateId": RESOLVED}),
+        &root,
+    )
+    .await?;
+    create(
+        &svc,
+        "AlertStateTimeline",
+        json!({"projectId": PROJECT, "alertId": alert, "alertStateId": ALERT_ACKNOWLEDGED}),
+        &root,
+    )
+    .await?;
+    let stopped = |noun: &str| {
+        (
+            format!(
+                "On-call policy **{policy}** stopped paging because the {noun} is acknowledged or resolved."
+            ),
+            GREEN.to_string(),
+        )
+    };
+    assert_eq!(
+        paging_entries(on_call_feed(&pool, "IncidentFeed", "incidentId", &incident).await?),
+        vec![started.clone(), stopped("incident")]
+    );
+    assert_eq!(
+        paging_entries(on_call_feed(&pool, "AlertFeed", "alertId", &alert).await?),
+        vec![started.clone(), stopped("alert")]
+    );
+
+    // The worker's next minute finds nothing left to end: each was told once.
+    assert_eq!(tick().await?.ended, 0);
+    assert_eq!(
+        paging_entries(on_call_feed(&pool, "IncidentFeed", "incidentId", &incident).await?),
+        vec![started.clone(), stopped("incident")]
+    );
+    assert_eq!(
+        paging_entries(on_call_feed(&pool, "AlertFeed", "alertId", &alert).await?),
+        vec![started, stopped("alert")]
+    );
     Ok(())
 }

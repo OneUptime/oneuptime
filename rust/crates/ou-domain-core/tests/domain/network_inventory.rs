@@ -6,8 +6,7 @@ use crate::support::*;
 use axum::http::StatusCode;
 use ou_db_pg::UserPermission;
 use ou_domain_core::network_inventory::{
-    ADDED_METRIC_READERS_NOT_SERVED_MESSAGE, OPENSTACK_CLOUD_ACTIONS,
-    OPENSTACK_NOTICE_CLOUD_ACTIONS, OPENSTACK_RESOURCE_ACTIONS,
+    OPENSTACK_CLOUD_ACTIONS, OPENSTACK_NOTICE_CLOUD_ACTIONS, OPENSTACK_RESOURCE_ACTIONS,
 };
 use ou_domain_core::not_served::{
     AI_ACCESS_TEST_NOT_SERVED_MESSAGE, CLOUD_READ_NOT_SERVED_MESSAGE,
@@ -399,13 +398,6 @@ fn is_for_admins(uri: &str) -> bool {
             && !uri.ends_with("/collection")
 }
 
-/// Whether a route refuses, once Node's checks let its caller through, as what it answers is
-/// not served yet (#15682).
-fn is_not_served(uri: &str) -> bool {
-    uri.starts_with("/api/cloud-connection/resource-metrics/")
-        && (uri.ends_with("/readers") || uri.ends_with("/unreported"))
-}
-
 /// Every route of the module, each with a body that it answers for
 /// `seed_everything`'s records.
 fn every_route() -> Vec<Route> {
@@ -710,18 +702,30 @@ fn every_route() -> Vec<Route> {
             writes,
         ));
     }
-    for (action, writes) in [
-        ("published", false),
-        ("add", true),
-        ("remove", true),
-        ("keep-for", true),
-        ("readers", false),
-        ("unreported", false),
-        ("collection", false),
+    for (action, body, writes) in [
+        (
+            "published",
+            json!({ "metricName": "CPUUtilization" }),
+            false,
+        ),
+        ("add", json!({ "metricName": "CPUUtilization" }), true),
+        ("remove", json!({ "metricName": "CPUUtilization" }), true),
+        ("keep-for", json!({ "metricName": "CPUUtilization" }), true),
+        (
+            "readers",
+            json!({ "key": "resource|aws::ec2::instance|x|aws/ec2|cpuutilization" }),
+            false,
+        ),
+        (
+            "unreported",
+            json!({ "keys": ["aws/ec2|cpuutilization"] }),
+            false,
+        ),
+        ("collection", json!({}), false),
     ] {
         routes.push(post_route(
             format!("/api/cloud-connection/resource-metrics/{VM}/{action}"),
-            json!({ "metricName": "CPUUtilization" }),
+            body,
             writes,
         ));
     }
@@ -764,6 +768,7 @@ fn reads_postgres_inventory(uri: &str) -> bool {
             && (uri.ends_with("/try-collector-config-again")
                 || uri.ends_with("/retry-probe-collection")))
         || uri.starts_with("/api/cloud-connection/app-service-site/")
+        || (uri.starts_with("/api/cloud-connection/resource-metrics/") && uri.ends_with("/readers"))
         || INVENTORY_SUMMARIES.iter().any(|(prefix, _)| {
             *prefix != "storage-array-resource"
                 && uri.starts_with(&format!("/api/{prefix}/inventory-summary/"))
@@ -870,9 +875,10 @@ async fn a_route_that_changes_anything_refuses_a_read_only_credential() -> TestR
 async fn a_route_that_only_reads_answers_any_principal_of_the_project() -> TestResult {
     let fx = Fixture::new()?;
     seed_everything(&fx).await?;
-    for route in every_route().into_iter().filter(|route| {
-        !route.writes && !reads_postgres_inventory(&route.uri) && !is_not_served(&route.uri)
-    }) {
+    for route in every_route()
+        .into_iter()
+        .filter(|route| !route.writes && !reads_postgres_inventory(&route.uri))
+    {
         let mut calls = vec![route.call(&fx).through_read_only_mcp()];
         calls.push(if is_for_admins(&route.uri) {
             route.call(&fx).by_owner()
@@ -4290,11 +4296,10 @@ async fn the_cloud_and_controller_routes_take_a_project_owner_or_admin() -> Test
     Ok(())
 }
 
-/// What reads an added metric, and why a key metric did not report, are not served yet
-/// (#15682): each route reads its request as Node's did, and then says so - never an answer
-/// the Dashboard would read as one.
+/// What reads an added metric, and why a key metric did not report (#15682): each route validates
+/// its request as Node's did, and answers with real reader lists and unreported explanations.
 #[tokio::test]
-async fn what_reads_an_added_metric_and_why_a_key_metric_did_not_report_are_refused_as_not_served(
+async fn what_reads_an_added_metric_and_why_a_key_metric_did_not_report_work_as_node_did(
 ) -> TestResult {
     let fx = Fixture::new()?;
     seed_everything(&fx).await?;
@@ -4320,7 +4325,7 @@ async fn what_reads_an_added_metric_and_why_a_key_metric_did_not_report_are_refu
     if crate::ON_POSTGRES {
         // On PostgreSQL the resource is read by its project's AWS connection
         // (`ensure_cloud_resource_and_connection` in `twin_network.rs`), which reads no metric
-        // of it yet: Node's next refusal. Once one is added, what reads it is not served.
+        // of it yet: Node's next refusal. Once one is added, `/readers` answers with its readers.
         assert_refused(
             &reply,
             "readers of a metric not added",
@@ -4348,11 +4353,15 @@ async fn what_reads_an_added_metric_and_why_a_key_metric_did_not_report_are_refu
             .json(json!({ "key": key }))
             .send()
             .await?;
-        assert_refused(
-            &reply,
-            "readers of an added metric",
-            StatusCode::BAD_REQUEST,
-            ADDED_METRIC_READERS_NOT_SERVED_MESSAGE,
+        reply.assert_ok();
+        assert_eq!(
+            reply.json,
+            json!({
+                "readers": [],
+                "hidden": 0,
+                "uncheckedKinds": [],
+                "hiddenByKind": {},
+            })
         );
     } else {
         // The in-memory store keeps no connection of a resource: Node's refusal for one no
@@ -4379,14 +4388,12 @@ async fn what_reads_an_added_metric_and_why_a_key_metric_did_not_report_are_refu
     let reply = fx
         .post(&uri("unreported"))
         .by_member()
-        .json(json!({ "keys": ["cpuutilization"] }))
+        .json(json!({ "keys": ["aws/ec2|cpuutilization"] }))
         .send()
         .await?;
-    assert_refused(
-        &reply,
-        "unreported",
-        StatusCode::BAD_REQUEST,
-        "Why a key metric did not report is not served by this OneUptime server yet.",
-    );
+    reply.assert_ok();
+    assert_eq!(reply.json["metrics"].as_array().map(Vec::len), Some(1));
+    assert_eq!(reply.json["metrics"][0]["key"], "aws/ec2|cpuutilization");
+    assert_eq!(reply.json["metrics"][0]["name"], "CPUUtilization");
     Ok(())
 }

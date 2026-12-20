@@ -249,6 +249,11 @@ pub fn router(
         // Who is told names a custom channel only while a page would reach it.
         enterprise_features: Some(setup_health_features),
     });
+    // OneUptime AI's get_setup_health and who_is_told read Setup Health and a monitor's chain
+    // as this domain answers them (the first state built installs them).
+    ou_ai::incidents_tool_reads::install_incidents_tool_reader(Arc::new(
+        ou_domain_incidents::ai_tool_reads::IncidentsAiToolReader::new(Arc::clone(&state)),
+    ));
     let wiring = state.wiring();
     // The MCP server's get_ai_outcomes reads AI Results through the readers of its routes.
     let ai_outcomes: Arc<dyn McpAiOutcomes> = Arc::new(DomainAiOutcomes(Arc::clone(&state)));

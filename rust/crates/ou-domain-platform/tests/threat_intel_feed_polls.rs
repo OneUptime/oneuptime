@@ -6,6 +6,11 @@
 //! their hooks.
 
 use async_trait::async_trait;
+use aws_lc_rs::encoding::{AsDer as _, Pkcs8V1Der};
+use aws_lc_rs::rsa::KeySize;
+use aws_lc_rs::signature::RsaKeyPair;
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
 use chrono::{DateTime, Duration, Utc};
 use ou_cache::LocalCacheBackend;
 use ou_db_ch::testing::fresh_clickhouse_tables;
@@ -504,11 +509,11 @@ async fn a_poll_that_fails_says_why_on_the_feed() -> TestResult {
             .is_some());
         assert!(identities(&ch, feed).await?.is_empty());
     }
-    // A Google SecOps feed's page says it is not read; nothing is asked.
+    // A CrowdSec feed's page says it is not read yet; nothing is asked.
     sqlx::query(
         r#"INSERT INTO "ThreatIntelFeed" ("_id", "version", "projectId", "name", "feedType", "isEnabled",
                "minimumConfidence", "pollIntervalInMinutes", "createdAt", "updatedAt")
-           VALUES ($1, 1, $2, 'SecOps', 'google-secops', true, 0, 60, NOW(), NOW())"#,
+           VALUES ($1, 1, $2, 'CrowdSec', 'crowdsec', true, 0, 60, NOW(), NOW())"#,
     )
     .bind(Uuid::new_v4())
     .bind(project)
@@ -519,12 +524,336 @@ async fn a_poll_that_fails_says_why_on_the_feed() -> TestResult {
         .poll_due_feeds(Utc::now(), StdDuration::from_secs(120))
         .await?;
     let error: Option<String> = sqlx::query_scalar(
-        r#"SELECT "lastError" FROM "ThreatIntelFeed" WHERE "projectId" = $1 AND "feedType" = 'google-secops'"#,
+        r#"SELECT "lastError" FROM "ThreatIntelFeed" WHERE "projectId" = $1 AND "feedType" = 'crowdsec'"#,
     )
     .bind(project)
     .fetch_one(&pool)
     .await?;
     assert_eq!(error.as_deref(), Some(SOURCE_NOT_READ));
     assert_eq!(api.requests().len(), before);
+    Ok(())
+}
+
+fn google_service_account_json() -> TestResult<String> {
+    let pair = RsaKeyPair::generate(KeySize::Rsa2048)?;
+    let der: Pkcs8V1Der<'_> = pair.as_der()?;
+    let pem = format!(
+        "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+        STANDARD.encode(der.as_ref())
+    );
+    Ok(json!({
+        "type": "service_account",
+        "client_email": "ioc-reader@acme.iam.gserviceaccount.com",
+        "private_key": pem,
+        "token_uri": "https://oauth2.googleapis.com/token",
+    })
+    .to_string())
+}
+
+async fn create_connection(
+    service: &PgService,
+    project: Uuid,
+    provider: &str,
+    config: Value,
+    secrets: Value,
+) -> TestResult<Uuid> {
+    let mut data = Map::new();
+    data.insert("projectId".to_string(), json!(project.to_string()));
+    data.insert("name".to_string(), json!("Google SecOps"));
+    data.insert("provider".to_string(), json!(provider));
+    data.insert("config".to_string(), config);
+    data.insert("secrets".to_string(), json!(secrets.to_string()));
+    let created = service
+        .create(
+            ou_db_pg::metadata::find_table("SecurityEventConnection")
+                .ok_or("no SecurityEventConnection table")?,
+            data,
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?;
+    Ok(Uuid::parse_str(
+        created
+            .record
+            .get("_id")
+            .and_then(Value::as_str)
+            .ok_or("no connection id")?,
+    )?)
+}
+
+#[tokio::test]
+async fn a_google_secops_feed_exchanges_tokens_and_ingests_ioc_matches_into_clickhouse(
+) -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch) =
+        ou_testkit::or_skip!(fresh_clickhouse_tables(&["ThreatIntelIndicatorItemV1"]).await?);
+    let service = service(&pool)?;
+    let project = seed_project(&pool).await?;
+    let key = google_service_account_json()?;
+    let connection = create_connection(
+        &service,
+        project,
+        "google-secops",
+        json!({
+            "region": "us",
+            "instanceResourceName": "projects/acme/locations/us/instances/inst-1",
+        }),
+        json!({ "serviceAccountJson": key }),
+    )
+    .await?;
+
+    let feed = create_feed(
+        &service,
+        project,
+        json!({
+            "name": "Google SecOps IOCs",
+            "feedType": "google-secops",
+            "securityEventConnectionId": connection.to_string(),
+            "minimumConfidence": 50,
+            "pollIntervalInMinutes": 60,
+        }),
+    )
+    .await?;
+
+    let ipv4_b64 = STANDARD.encode([203u8, 0, 113, 42]);
+    let search_calls = parking_lot::Mutex::new(0usize);
+    let token_calls = parking_lot::Mutex::new(0usize);
+    let api = FakeApi::new(move |request, _| {
+        if request.url == "https://oauth2.googleapis.com/token" {
+            let mut n = token_calls.lock();
+            *n += 1;
+            return Ok(answer(
+                200,
+                &json!({ "access_token": format!("secops-tok-{}", *n), "expires_in": 3600 })
+                    .to_string(),
+                &[],
+            ));
+        }
+        assert_eq!(
+            path_of(request),
+            "/v1alpha/projects/acme/locations/us/instances/inst-1/legacy:legacySearchEnterpriseWideIoCs"
+        );
+        assert_eq!(
+            query_of(request, "maxMatchesToReturn").as_deref(),
+            Some("10000")
+        );
+        assert_eq!(
+            query_of(request, "addMandiantAttributes").as_deref(),
+            Some("true")
+        );
+        assert!(query_of(request, "timestampRange.startTime").is_some());
+        assert!(query_of(request, "timestampRange.endTime").is_some());
+
+        // First call returns 401 to exercise one-shot token refresh.
+        let mut calls = search_calls.lock();
+        *calls += 1;
+        if *calls == 1 {
+            assert_eq!(
+                request.header_value("Authorization"),
+                Some("Bearer secops-tok-1")
+            );
+            return Ok(answer(
+                401,
+                &json!({ "error": { "code": 401, "message": "Invalid credentials" } }).to_string(),
+                &[],
+            ));
+        }
+        assert_eq!(
+            request.header_value("Authorization"),
+            Some("Bearer secops-tok-2")
+        );
+        Ok(answer(
+            200,
+            &json!({
+                "matches": [
+                    {
+                        "artifactIndicator": { "domain": "C2.Evil.Example" },
+                        "categories": ["Malware Command and Control Server"],
+                        "confidenceScore": 95,
+                        "associationIdentifier": [{ "name": "APT29" }],
+                        "firstSeenTimestamp": "2026-10-18T10:00:00Z",
+                        "lastSeenTimestamp": "2026-10-20T12:00:00Z",
+                    },
+                    {
+                        "artifactIndicator": { "domain": "c2.evil.example" },
+                        "confidenceScore": 40,
+                    },
+                    {
+                        "ipAndPorts": { "ipAddress": ipv4_b64 },
+                        "confidenceBucket": "high",
+                    },
+                    {
+                        "artifactIndicator": { "domain": "muted.example" },
+                        "confidenceScore": 90,
+                        "iocState": "STATUS_MUTED",
+                    },
+                    {
+                        "artifactIndicator": { "domain": "low.example" },
+                        "confidenceScore": 25,
+                    },
+                    {
+                        "artifactIndicator": { "domain": "unscored.example" },
+                    },
+                    {
+                        "assetIndicators": [{ "hostname": "laptop-7" }],
+                    }
+                ],
+                "moreDataAvailable": false,
+            })
+            .to_string(),
+            &[],
+        ))
+    });
+
+    let pass = polls(&pool, &service, &ch, &api)
+        .poll_due_feeds(Utc::now(), StdDuration::from_secs(120))
+        .await?;
+    assert_eq!((pass.polled, pass.failed), (1, 0));
+
+    let row = feed_of(&pool, feed).await?;
+    assert_eq!(row.try_get::<Option<String>, _>("lastError")?, None);
+    assert!(row.try_get::<Option<String>, _>("cursor")?.is_some());
+    assert_eq!(
+        row.try_get::<Option<String>, _>("lastPollSummary")?.as_deref(),
+        Some("Read 3 indicators Google SecOps found in your events (7 matches), revoked 1 indicator muted in Google SecOps, 1 below the minimum confidence, skipped 1 match OneUptime cannot read.")
+    );
+
+    let stored = identities(&ch, feed).await?;
+    assert_eq!(stored.len(), 4);
+    assert_eq!(
+        stored.get(&("google-secops".to_string(), "c2.evil.example".to_string())),
+        Some(&("domain-name".to_string(), false))
+    );
+    assert_eq!(
+        stored.get(&("google-secops".to_string(), "203.0.113.42".to_string())),
+        Some(&("ipv4-addr".to_string(), false))
+    );
+    assert_eq!(
+        stored.get(&("google-secops".to_string(), "unscored.example".to_string())),
+        Some(&("domain-name".to_string(), false))
+    );
+    assert_eq!(
+        stored.get(&("google-secops".to_string(), "muted.example".to_string())),
+        Some(&("domain-name".to_string(), true))
+    );
+    assert!(!stored.contains_key(&("google-secops".to_string(), "low.example".to_string())));
+
+    // A Chronicle 403 error records the failure on the feed without dropping prior state.
+    make_due(&pool, feed).await?;
+    let denied_api = FakeApi::new(|request, _| {
+        if request.url == "https://oauth2.googleapis.com/token" {
+            return Ok(answer(
+                200,
+                &json!({ "access_token": "secops-tok-3", "expires_in": 3600 }).to_string(),
+                &[],
+            ));
+        }
+        Ok(answer(
+            403,
+            &json!({
+                "error": {
+                    "code": 403,
+                    "message": "Permission 'chronicle.legacies.legacySearchEnterpriseWideIoCs' denied",
+                }
+            })
+            .to_string(),
+            &[],
+        ))
+    });
+    let pass = polls(&pool, &service, &ch, &denied_api)
+        .poll_due_feeds(Utc::now(), StdDuration::from_secs(120))
+        .await?;
+    assert_eq!((pass.polled, pass.failed), (1, 1));
+    let failed_row = feed_of(&pool, feed).await?;
+    let last_err = failed_row
+        .try_get::<Option<String>, _>("lastError")?
+        .unwrap_or_default();
+    assert!(
+        last_err.contains("HTTP 403") && last_err.contains("legacySearchEnterpriseWideIoCs"),
+        "{last_err}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_google_secops_feed_records_missing_deleted_and_wrong_provider_connection_errors(
+) -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch) =
+        ou_testkit::or_skip!(fresh_clickhouse_tables(&["ThreatIntelIndicatorItemV1"]).await?);
+    let service = service(&pool)?;
+    let project = seed_project(&pool).await?;
+    let okta_conn = create_connection(
+        &service,
+        project,
+        "okta-system-log",
+        json!({ "domain": "acme.okta.com" }),
+        json!({ "apiToken": "tok" }),
+    )
+    .await?;
+
+    let deleted_conn = create_connection(
+        &service,
+        project,
+        "google-secops",
+        json!({ "region": "us", "instanceResourceName": "projects/p/locations/us/instances/i" }),
+        json!({ "serviceAccountJson": google_service_account_json()? }),
+    )
+    .await?;
+    sqlx::query(r#"UPDATE "SecurityEventConnection" SET "deletedAt" = NOW() WHERE "_id" = $1"#)
+        .bind(deleted_conn)
+        .execute(&pool)
+        .await?;
+
+    let no_conn_feed = Uuid::new_v4();
+    let deleted_conn_feed = Uuid::new_v4();
+    let wrong_provider_feed = Uuid::new_v4();
+    for (id, name, conn_id) in [
+        (no_conn_feed, "NoConn", None),
+        (deleted_conn_feed, "DeletedConn", Some(deleted_conn)),
+        (wrong_provider_feed, "WrongProv", Some(okta_conn)),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "ThreatIntelFeed" ("_id", "version", "projectId", "name", "feedType",
+                   "securityEventConnectionId", "isEnabled", "minimumConfidence",
+                   "pollIntervalInMinutes", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, 'google-secops', $4, true, 0, 60, NOW(), NOW())"#,
+        )
+        .bind(id)
+        .bind(project)
+        .bind(name)
+        .bind(conn_id)
+        .execute(&pool)
+        .await?;
+    }
+
+    let api = FakeApi::new(|_, _| Ok(answer(500, "should not be called", &[])));
+    let pass = polls(&pool, &service, &ch, &api)
+        .poll_due_feeds(Utc::now(), StdDuration::from_secs(120))
+        .await?;
+    assert_eq!((pass.polled, pass.failed), (3, 3));
+    assert!(api.requests().is_empty());
+
+    assert_eq!(
+        feed_of(&pool, no_conn_feed)
+            .await?
+            .try_get::<Option<String>, _>("lastError")?
+            .as_deref(),
+        Some("This Google SecOps feed has no connection. Edit the feed and choose the Google SecOps connection it reads through.")
+    );
+    assert_eq!(
+        feed_of(&pool, deleted_conn_feed)
+            .await?
+            .try_get::<Option<String>, _>("lastError")?
+            .as_deref(),
+        Some("The Google SecOps connection this feed read through was deleted. Edit the feed and choose another connection.")
+    );
+    assert_eq!(
+        feed_of(&pool, wrong_provider_feed)
+            .await?
+            .try_get::<Option<String>, _>("lastError")?
+            .as_deref(),
+        Some("The connection this feed reads through is not a Google SecOps connection. Edit the feed and choose a Google SecOps connection.")
+    );
     Ok(())
 }

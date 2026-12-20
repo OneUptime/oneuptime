@@ -224,7 +224,10 @@ impl RecordChannels {
             mentions: &mentions,
             ..BotPost::new(connection.workspace_type, &blocks)
         };
-        self.send(record, connection, &post, None).await;
+        // Posted straight to the channel (`sendAdaptiveCardToChannel`): how it went is written
+        // down nowhere.
+        self.send_part(record, connection, &post, None, &mut Vec::new())
+            .await;
     }
 }
 

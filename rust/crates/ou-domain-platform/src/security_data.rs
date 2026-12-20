@@ -753,17 +753,24 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         // -- Security Block / Policy / Connections --
         .route(
             "/security-automatic-response-policy/overview",
-            refusing(MethodFilter::POST, &AUTOMATIC_RESPONSE_OVERVIEW),
+            post(crate::security_automatic_response::overview::post_overview),
         )
         .route(
             "/security-block/check",
             post(crate::security_block_check::post_check),
         )
-        .merge(refusing_each(
-            "/security-block",
-            MethodFilter::POST,
-            &SECURITY_BLOCK_ACTIONS,
-        ))
+        .route(
+            "/security-block/destinations",
+            post(crate::security_block_reads::post_destinations),
+        )
+        .route(
+            "/security-block/for-values",
+            post(crate::security_block_reads::post_for_values),
+        )
+        .route(
+            "/security-block/repeat-offenders",
+            post(crate::security_repeat_offenders_route::post_repeat_offenders),
+        )
         .route(
             "/security-block-cloud-waf/candidates",
             refusing(MethodFilter::POST, &CLOUD_WAF),
@@ -3783,42 +3790,6 @@ static ATTACK_CAMPAIGN_ACTIONS: [(&str, Unserved); 5] = [
     ("network-check", CAMPAIGN_BLOCKER),
     ("network-challenge", CAMPAIGN_BLOCKER),
     ("of-case-address", CAMPAIGN_BLOCKER),
-];
-
-/// `SecurityAutomaticResponsePolicyAPI`'s `/overview`.
-static AUTOMATIC_RESPONSE_OVERVIEW: Unserved = Unserved::thrown(
-    &[
-        Check::SignedIn,
-        Check::ProductOn(ProductKey::SecurityEvents),
-        Check::Principal,
-        Check::CanRead(
-            "SecurityAutomaticResponsePolicy",
-            "Reading automatic response policies takes a role that can read playbooks.",
-        ),
-    ],
-    "Reading automatic response policies is not served by this OneUptime server yet.",
-);
-
-/// `SecurityBlockAPI`'s reads of where the blocklist is enforced.
-const BLOCKLIST_READ: Unserved = Unserved::thrown(
-    &[
-        Check::SignedIn,
-        Check::ProductOn(ProductKey::SecurityEvents),
-        Check::Principal,
-        Check::CanRead(
-            "SecurityBlock",
-            "Reading where the blocklist is enforced takes a role that can read the blocklist.",
-        ),
-    ],
-    "Reading where the blocklist is enforced is not served by this OneUptime server yet.",
-);
-
-/// `SecurityBlockAPI`'s routes this server does not serve yet (`/security-block/check` is
-/// [`crate::security_block_check`]).
-static SECURITY_BLOCK_ACTIONS: [(&str, Unserved); 3] = [
-    ("destinations", BLOCKLIST_READ),
-    ("for-values", BLOCKLIST_READ),
-    ("repeat-offenders", BLOCKLIST_READ),
 ];
 
 /// `SecurityBlockCloudWafAPI`'s routes, each of which may change where the

@@ -23,6 +23,11 @@ use crate::escalation::{
     TriggeredRecordKind,
 };
 use crate::hooks::ON_CALL_POLICY_ARCHIVED_NOT_EXECUTED_MESSAGE;
+use crate::paging_feed::run_text::{
+    run_ended_while_waiting_message, run_record_handled_message, run_record_resolved_message,
+};
+use crate::paging_feed::runs::tell_run;
+use crate::paging_feed::{PagingFeedDeps, RunFeedNews};
 use crate::pg::PgOnCallStore;
 use crate::policy_runs::execute_pending::{
     read_record_lifecycle_state, PendingRecordKind, RecordLifecycleState,
@@ -1352,8 +1357,13 @@ async fn load_already_started_policy_ids(
 
 /// Updates on-call acknowledgement timeout clocks and answers open person pages when an
 /// Incident, Alert, IncidentEpisode, or AlertEpisode changes state (`#14414` Finding 6).
+///
+/// The runs it ends say why in the words Node's worker gives them, and each tells its record's
+/// feed how it ended through `feed`, when given ([`crate::paging_feed::runs`]).
+#[allow(clippy::too_many_arguments)]
 pub async fn on_record_state_changed(
     pool: &PgPool,
+    feed: Option<PagingFeedDeps<'_>>,
     kind: TriggeredRecordKind,
     project_id: Uuid,
     record_id: Uuid,
@@ -1391,24 +1401,38 @@ pub async fn on_record_state_changed(
         .await
         .map_err(pg_failed)?;
 
-        sqlx::query(sqlx::AssertSqlSafe(format!(
+        // A run that waited never paged; one only its answer ends (a page again, an observer's
+        // page, a page started by hand) ended because its record is resolved
+        // (`ExecutePendingExecutions`).
+        let ended: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             r#"UPDATE "OnCallDutyPolicyExecutionLog"
                SET "status" = 'Execution Completed',
-                   "statusMessage" = 'Execution completed because the record was resolved.',
+                   "statusMessage" = CASE
+                       WHEN "status" = 'Waiting' THEN $3
+                       WHEN COALESCE("pageAgainNumber", 0) > 0
+                           OR COALESCE("isObserverPage", FALSE)
+                           OR "triggeredByUserId" IS NOT NULL THEN $4
+                       ELSE $5
+                   END,
                    "updatedAt" = NOW()
                WHERE "projectId" = $1
                  AND "{col}" = $2
                  AND "status" IN ('Waiting', 'Scheduled', 'Started', 'Executing')
-                 AND COALESCE("isTestPage", FALSE) = FALSE
+                 AND COALESCE("userNotificationEventType", '') <> 'Test Page'
                  AND COALESCE("aiHoldOutcome", '') <> 'Holding'
-                 AND "deletedAt" IS NULL"#,
+                 AND "deletedAt" IS NULL
+               RETURNING "_id""#,
             col = spec.triggered_by_col
         )))
         .bind(project_id)
         .bind(record_id)
-        .execute(pool)
+        .bind(run_ended_while_waiting_message(spec.pending_kind.noun()))
+        .bind(run_record_resolved_message(spec.pending_kind.noun()))
+        .bind(run_record_handled_message(spec.pending_kind.noun()))
+        .fetch_all(pool)
         .await
         .map_err(pg_failed)?;
+        tell_runs_ended(feed, &ended).await;
 
         sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"UPDATE "UserOnCallLog"
@@ -1453,27 +1477,31 @@ pub async fn on_record_state_changed(
         .await
         .map_err(pg_failed)?;
 
-        sqlx::query(sqlx::AssertSqlSafe(format!(
+        let ended: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             r#"UPDATE "OnCallDutyPolicyExecutionLog"
                SET "status" = 'Execution Completed',
-                   "statusMessage" = 'Execution completed because the record was acknowledged.',
+                   "statusMessage" = CASE WHEN "status" = 'Waiting' THEN $3 ELSE $4 END,
                    "updatedAt" = NOW()
                WHERE "projectId" = $1
                  AND "{col}" = $2
                  AND "status" IN ('Waiting', 'Scheduled', 'Started', 'Executing')
-                 AND COALESCE("isTestPage", FALSE) = FALSE
+                 AND COALESCE("userNotificationEventType", '') <> 'Test Page'
                  AND COALESCE("isObserverPage", FALSE) = FALSE
                  AND COALESCE("pageAgainNumber", 0) = 0
                  AND "triggeredByUserId" IS NULL
                  AND COALESCE("aiHoldOutcome", '') <> 'Holding'
-                 AND "deletedAt" IS NULL"#,
+                 AND "deletedAt" IS NULL
+               RETURNING "_id""#,
             col = spec.triggered_by_col
         )))
         .bind(project_id)
         .bind(record_id)
-        .execute(pool)
+        .bind(run_ended_while_waiting_message(spec.pending_kind.noun()))
+        .bind(run_record_handled_message(spec.pending_kind.noun()))
+        .fetch_all(pool)
         .await
         .map_err(pg_failed)?;
+        tell_runs_ended(feed, &ended).await;
 
         sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"UPDATE "UserOnCallLog"
@@ -1649,6 +1677,15 @@ pub async fn reevaluate_waiting_runs_on_record_change(
         );
     }
     Ok(released)
+}
+
+/// Each of the runs `ended` tells its record's feed how it ended (`addRunStatusToFeed`).
+async fn tell_runs_ended(feed: Option<PagingFeedDeps<'_>>, ended: &[Uuid]) {
+    if let Some(feed) = feed {
+        for run_id in ended {
+            tell_run(feed, *run_id, RunFeedNews::StatusWritten).await;
+        }
+    }
 }
 
 fn pg_failed(err: sqlx::Error) -> DomainError {
