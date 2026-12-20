@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use ou_analytics_api::read_scope::{
-    AiConnection, PgResourceScopeStore, ReadScopes, ResourceScopeStore,
+    AiConnection, LabelledTable, PgResourceScopeStore, ReadScopes, ResourceScopeStore,
 };
 use ou_analytics_api::scope::{
     authorize_and_scope_query, CallerContext, OperationKind, TelemetryServiceFilter,
@@ -100,7 +100,7 @@ impl ResourceScopeStore for NoResources {
 
     async fn labelled_ids(
         &self,
-        _kind: &OwnerTableEntry,
+        _kind: &LabelledTable,
         _project_id: &str,
         _label_ids: &[String],
     ) -> Result<Vec<String>, String> {
