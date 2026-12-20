@@ -3,46 +3,15 @@
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
-use sha2::{Digest as _, Sha256};
-use subtle::ConstantTimeEq;
+use ou_crypto::{constant_time_eq_bytes, constant_time_eq_hex_digest, hmac_sha256_bytes};
 
 /// Default replay-window tolerance (`±300s`, 5 minutes).
 pub const DEFAULT_TIMESTAMP_TOLERANCE_SECS: i64 = 300;
 /// Maximum signature digests checked per inbound header (`MAX_DIGESTS_PER_SIGNATURE`).
 pub const MAX_DIGESTS_PER_SIGNATURE: usize = 5;
 
-fn hmac_sha256_bytes(secret: &[u8], payload: &[u8]) -> [u8; 32] {
-    let mut block = [0u8; 64];
-    if secret.len() > 64 {
-        let hashed = Sha256::digest(secret);
-        block[..32].copy_from_slice(&hashed);
-    } else {
-        block[..secret.len()].copy_from_slice(secret);
-    }
-    let mut ipad = [0x36u8; 64];
-    let mut opad = [0x5cu8; 64];
-    for i in 0..64 {
-        ipad[i] ^= block[i];
-        opad[i] ^= block[i];
-    }
-    let mut inner = Sha256::new();
-    inner.update(ipad);
-    inner.update(payload);
-    let inner_digest = inner.finalize();
-
-    let mut outer = Sha256::new();
-    outer.update(opad);
-    outer.update(inner_digest);
-    let mut out = [0u8; 32];
-    out.copy_from_slice(&outer.finalize());
-    out
-}
-
 fn ct_eq_hex(presented_hex: &str, expected_bytes: &[u8; 32]) -> bool {
-    let Ok(presented) = hex::decode(presented_hex.trim()) else {
-        return false;
-    };
-    presented.len() == expected_bytes.len() && bool::from(presented.ct_eq(expected_bytes))
+    constant_time_eq_hex_digest(presented_hex, expected_bytes)
 }
 
 /// Signs an outbound OneUptime webhook payload as `sha256=<hex>` (`X-OneUptime-Signature`).
@@ -161,7 +130,7 @@ pub fn verify_standard_webhook(
     {
         if let Some(b64_sig) = token.strip_prefix("v1,") {
             if let Ok(decoded) = STANDARD.decode(b64_sig) {
-                if decoded.len() == expected.len() && bool::from(decoded.ct_eq(&expected)) {
+                if constant_time_eq_bytes(&decoded, &expected) {
                     return true;
                 }
             }

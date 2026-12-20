@@ -1,57 +1,263 @@
-//! OneUptime's own metrics, sent and served by every server role, as each Node App process's
-//! `Telemetry.init` sent and served them (`packages/Common/Server/Utils/Telemetry.ts`, at
-//! 9d77202ce4e):
+//! OneUptime's own metrics, traces and logs, sent and served by every server role, as each Node
+//! App process's `Telemetry.init` and `SelfMonitoringWatcher` sent and served them
+//! (`packages/Common/Server/Utils/Telemetry.ts`, `Telemetry/SelfMonitoringExport.ts`,
+//! `SelfMonitoring/SelfMonitoringWatcher.ts`, at 9d77202ce4e):
 //!
-//! - over OTLP/HTTP to `OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT` (`/v1/metrics` added), with the
-//!   headers of `OPENTELEMETRY_EXPORTER_OTLP_HEADERS` - or none, when it is `none` - every
-//!   `OTEL_METRIC_EXPORT_INTERVAL` (a minute), as running totals or, with
-//!   `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta`, as what happened since the
-//!   last send; once more as the process stops;
+//! - over OTLP/HTTP to `OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT` (`/v1/metrics`, `/v1/traces` and
+//!   `/v1/logs` added), with per-signal headers (`OPENTELEMETRY_EXPORTER_OTLP_HEADERS` over
+//!   `OTEL_EXPORTER_OTLP_<SIGNAL>_HEADERS` over `OTEL_EXPORTER_OTLP_HEADERS`, or none when it is
+//!   `none`), metrics every `OTEL_METRIC_EXPORT_INTERVAL` (a minute) as running totals or deltas,
+//!   logs and traces batched on `OTEL_BLRP_SCHEDULE_DELAY`, and a final flush on shutdown;
+//! - dynamically to the installation's own Monitor This OneUptime project (`#12833`) when
+//!   `OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT` is unset (even when `DISABLE_TELEMETRY=true`):
+//!   watches `"GlobalConfig"."selfMonitoring"` and `"TelemetryIngestionKey"` in PostgreSQL every
+//!   minute (and immediately on local toggle), sends delta metrics, traces, and `INFO`+ logs with
+//!   `oneuptime.self = true` and `x-oneuptime-self-telemetry: true`, and stops without a restart;
 //! - at `/metrics` on `OPENTELEMETRY_PROMETHEUS_PORT`, in Prometheus's text format, as the
 //!   server's own port serves it.
-//!
-//! `DISABLE_TELEMETRY` turns both off. What is sent is what [`ou_runtime::app_metrics`]
-//! records; the Monitor OneUptime page lists which of its tables this release records.
 
 use crate::Routes;
-use axum::http::{header, HeaderValue};
+use axum::http::{header, HeaderMap, HeaderName, HeaderValue};
 use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::Router;
+use chrono::{DateTime, Utc};
 use ou_config::EnvSource;
 use ou_http_kit::MeasuredRequestExt;
+use ou_runtime::app_metrics::health as health_metrics;
 use ou_runtime::own_telemetry::{
-    describe_serve_failure, describe_unreadable_otlp_headers, otlp_metrics_request,
-    read_bounded_ms, read_otlp_headers, read_prometheus_port, read_standard_otlp_headers,
-    DeltaTemporality, NOTHING_EXPORTED_WITHOUT_A_HEADER, NOT_SERVED_WITH_TELEMETRY_OFF,
-    OTLP_ENDPOINT_SETTING, OTLP_HEADERS_SETTING, PROMETHEUS_PORT_SETTING,
+    configure_trace_propagation_hosts, describe_serve_failure,
+    describe_signals_exported_without_a_header, describe_unreadable_otlp_headers,
+    exports_otlp_signal, mark_as_self_telemetry, otlp_logs_request, otlp_metrics_request,
+    otlp_metrics_request_with_attributes, otlp_spans_request, own_telemetry_collector,
+    read_bounded_ms, read_otlp_headers, read_prometheus_port, read_trace_sample_ratio,
+    resolve_otlp_signal_headers, resolve_trace_propagation_hosts, self_monitoring_change_notify,
+    DeltaTemporality, LogExportLimits, OtlpResourceAttribute, OtlpSignal, OwnTelemetryCollector,
+    SelfMonitoringFailureReporter, SelfMonitoringTarget, DEFAULT_INGEST_TRACES_SAMPLE_RATIO,
+    INGEST_TRACES_SAMPLE_RATIO_SETTING, NOTHING_EXPORTED_WITHOUT_A_HEADER,
+    NOT_SERVED_WITH_TELEMETRY_OFF, OTLP_ENDPOINT_SETTING, OTLP_HEADERS_SETTING,
+    OWN_TELEMETRY_INTERNAL_TARGET, PROMETHEUS_PORT_SETTING, TRACES_SAMPLE_RATIO_SETTING,
 };
 use ou_runtime::{RuntimeState, ShutdownSignal};
+use ou_telemetry::ingestion_keys::KeySecrets;
+use sqlx::{PgPool, Row as _};
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
+use uuid::Uuid;
 
-/// The instrumentation scope OneUptime's own metrics are sent under.
+/// The instrumentation scope OneUptime's own telemetry is sent under.
 const SCOPE: &str = "oneuptime";
 
-/// What this process sends and serves of its own metrics, read from its environment.
+/// How often each App process checks `"GlobalConfig"."selfMonitoring"` (`SELF_MONITORING_READ_INTERVAL_IN_MS`).
+const SELF_MONITORING_POLL_INTERVAL: Duration = Duration::from_secs(60);
+
+/// Short delay before the first metrics snapshot goes out after Monitor This OneUptime turns on
+/// (commit `2d3ed09e9ab`: seconds after a process takes the switch up, not a whole minute later).
+const INITIAL_SELF_MONITORING_METRICS_DELAY: Duration = Duration::from_secs(2);
+
+/// Maximum time spent draining pending OTLP logs and spans on shutdown.
+const SHUTDOWN_DRAIN_BUDGET: Duration = Duration::from_secs(5);
+
+/// PostgreSQL source polled by [`OwnTelemetry::run`] for Admin Dashboard > Settings > Monitor
+/// This OneUptime (`#12833`, matching Node's `SelfMonitoringWatcher`).
+#[derive(Clone)]
+pub struct SelfMonitoringDbSource {
+    pool: PgPool,
+    secrets: KeySecrets,
+    endpoint: String,
+}
+
+impl std::fmt::Debug for SelfMonitoringDbSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SelfMonitoringDbSource")
+            .field("endpoint", &self.endpoint)
+            .finish_non_exhaustive()
+    }
+}
+
+impl SelfMonitoringDbSource {
+    /// Creates a self-monitoring DB source pointing at `endpoint` (e.g. `http://127.0.0.1:3002/otlp`).
+    pub fn new(pool: PgPool, secrets: KeySecrets, endpoint: impl Into<String>) -> Self {
+        Self {
+            pool,
+            secrets,
+            endpoint: endpoint.into().trim().trim_end_matches('/').to_string(),
+        }
+    }
+
+    /// Creates a self-monitoring DB source using `env`'s encryption secret and internal App OTLP
+    /// endpoint (`SERVER_APP_HOSTNAME` + `APP_PORT`, falling back to `127.0.0.1:<listen_port>`).
+    pub fn from_env(pool: PgPool, env: &EnvSource, listen_port: u16) -> Self {
+        let secrets = KeySecrets::new(
+            crate::keys::encryption_secret(env),
+            env.previous_encryption_secret(),
+        );
+        let endpoint = self_monitoring_app_endpoint(env, listen_port);
+        Self::new(pool, secrets, endpoint)
+    }
+
+    /// Returns the internal OTLP base endpoint (`.../otlp`) this process sends self-monitoring to.
+    pub fn endpoint(&self) -> &str {
+        &self.endpoint
+    }
+
+    /// Reads `"GlobalConfig"."selfMonitoring"` and decrypts its active `"TelemetryIngestionKey"`
+    /// (`SelfMonitoringSettingsReader.readSendingKey`). Returns `Err` only on a PostgreSQL read
+    /// failure so the watcher keeps its previous target and warns once.
+    pub async fn load_target(&self) -> Result<Option<SelfMonitoringTarget>, String> {
+        let raw_settings: Option<Option<serde_json::Value>> = sqlx::query_scalar(
+            r#"SELECT "selfMonitoring"
+               FROM "GlobalConfig"
+               WHERE "deletedAt" IS NULL
+               ORDER BY "createdAt" ASC
+               LIMIT 1"#,
+        )
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|err| format!("failed to read GlobalConfig.selfMonitoring: {err}"))?;
+
+        let Some(Some(serde_json::Value::Object(obj))) = raw_settings else {
+            return Ok(None);
+        };
+        if obj.get("enabled").and_then(serde_json::Value::as_bool) != Some(true) {
+            return Ok(None);
+        }
+        let Some(key_id) = obj
+            .get("telemetryIngestionKeyId")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|s| Uuid::parse_str(s.trim()).ok())
+        else {
+            return Ok(None);
+        };
+        let Some(project_id) = obj
+            .get("projectId")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|s| Uuid::parse_str(s.trim()).ok())
+        else {
+            return Ok(None);
+        };
+
+        let row = sqlx::query(
+            r#"SELECT "secretKey", "isEnabled", "expiresAt"
+               FROM "TelemetryIngestionKey"
+               WHERE "_id" = $1
+                 AND "projectId" = $2
+                 AND "deletedAt" IS NULL
+               LIMIT 1"#,
+        )
+        .bind(key_id)
+        .bind(project_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|err| format!("failed to read self-monitoring TelemetryIngestionKey: {err}"))?;
+
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let is_enabled: bool = row
+            .try_get::<Option<bool>, _>("isEnabled")
+            .ok()
+            .flatten()
+            .unwrap_or(true);
+        if !is_enabled {
+            return Ok(None);
+        }
+        let expires_at: Option<DateTime<Utc>> = row.try_get("expiresAt").ok().flatten();
+        if expires_at.is_some_and(|exp| exp <= Utc::now()) {
+            return Ok(None);
+        }
+        let Some(raw_secret) = row.try_get::<Option<String>, _>("secretKey").ok().flatten() else {
+            return Ok(None);
+        };
+        let Some(ingestion_key) = self
+            .secrets
+            .reveal(&raw_secret)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        else {
+            return Ok(None);
+        };
+        Ok(Some(SelfMonitoringTarget {
+            endpoint: self.endpoint.clone(),
+            ingestion_key,
+        }))
+    }
+}
+
+/// Resolves the internal OTLP endpoint used by App processes when Monitor This OneUptime is on
+/// (`SelfMonitoringWatcher.getAppEndpoint`: `http://${SERVER_APP_HOSTNAME}:${APP_PORT}/otlp`).
+pub fn self_monitoring_app_endpoint(env: &EnvSource, listen_port: u16) -> String {
+    let port = env
+        .get_non_empty("APP_PORT")
+        .and_then(|v| v.parse::<u16>().ok())
+        .filter(|&p| p > 0)
+        .unwrap_or(listen_port);
+    let raw_host = env
+        .get_non_empty("SERVER_APP_HOSTNAME")
+        .unwrap_or_else(|| "127.0.0.1".to_string());
+    let trimmed = raw_host
+        .trim()
+        .trim_start_matches("http://")
+        .trim_start_matches("https://")
+        .trim_end_matches('/');
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("localhost") {
+        format!("http://127.0.0.1:{port}/otlp")
+    } else if trimmed.contains(':') {
+        format!("http://{trimmed}/otlp")
+    } else {
+        format!("http://{trimmed}:{port}/otlp")
+    }
+}
+
+/// Resolved destination for one OTLP signal export.
+#[derive(Clone)]
+struct SignalDestination {
+    url: String,
+    headers: BTreeMap<String, String>,
+    resource: Vec<OtlpResourceAttribute>,
+    is_self_monitoring: bool,
+    use_delta_metrics: bool,
+}
+
+/// What this process sends and serves of its own telemetry, read from its environment.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OwnTelemetry {
-    /// `DISABLE_TELEMETRY`: nothing is sent or served.
+    /// `DISABLE_TELEMETRY`: static OTLP export and Prometheus serving are off.
+    /// Dynamic Monitor This OneUptime remains available when no env OTLP endpoint is set.
     pub disabled: bool,
-    /// Where the metrics are sent (`<endpoint>/v1/metrics`); none when nothing is.
+    /// Where metrics are sent (`<endpoint>/v1/metrics`); none when static metrics export is off.
     pub metrics_url: Option<String>,
-    /// The headers they are sent with.
+    /// Where traces are sent (`<endpoint>/v1/traces`); none when static trace export is off.
+    pub traces_url: Option<String>,
+    /// Where logs are sent (`<endpoint>/v1/logs`); none when static log export is off.
+    pub logs_url: Option<String>,
+    /// Headers metrics are sent with (kept as `headers` for compatibility).
     pub headers: Vec<(String, String)>,
-    /// How often they are sent.
+    /// Headers traces are sent with.
+    pub traces_headers: Vec<(String, String)>,
+    /// Headers logs are sent with.
+    pub logs_headers: Vec<(String, String)>,
+    /// How often metrics are sent.
     pub interval: Duration,
-    /// The longest one send may take.
+    /// The longest one metric/trace send may take.
     pub timeout: Duration,
-    /// Whether they are sent as deltas rather than running totals.
+    /// Whether static metrics are sent as deltas rather than running totals.
     pub delta: bool,
-    /// Where they are served for Prometheus: the host and the port.
+    /// Trace sampling ratio for non-ingest requests (`OPENTELEMETRY_TRACES_SAMPLE_RATIO`).
+    pub trace_sample_ratio: f64,
+    /// Trace sampling ratio for telemetry-ingest requests (`OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO`).
+    pub ingest_trace_sample_ratio: f64,
+    /// Bounded OTLP log export queue limits (`OTEL_BLRP_*`).
+    pub log_limits: LogExportLimits,
+    /// Whether dynamic Monitor This OneUptime (`#12833`) is available (true iff no env endpoint).
+    pub self_monitoring_available: bool,
+    /// Internal hostnames allowed to receive W3C `traceparent` headers.
+    pub propagation_hosts: BTreeSet<String>,
+    /// Where metrics are served for Prometheus: the host and the port.
     pub prometheus: Option<(String, u16)>,
-    /// The resource they are sent as: the service, its version, where it runs.
+    /// The resource telemetry is sent as: the service, its version, where it runs.
     pub resource: Vec<(String, String)>,
     /// What to tell the operator at start: a setting that cannot be used, and why.
     pub problems: Vec<String>,
@@ -85,26 +291,58 @@ impl OwnTelemetry {
         // OneUptime's own headers win by name over the standard's, and a signal's own over
         // the standard's for every signal (#8884).
         let read = read_otlp_headers(env.get(OTLP_HEADERS_SETTING));
-        let mut headers = read_standard_otlp_headers(env.get("OTEL_EXPORTER_OTLP_HEADERS"));
-        headers.extend(read_standard_otlp_headers(
-            env.get("OTEL_EXPORTER_OTLP_METRICS_HEADERS"),
-        ));
-        let sends_without_headers = read.without_headers;
         if let Some(problem) = describe_unreadable_otlp_headers(&read) {
             problems.push(problem);
         }
-        headers.extend(read.headers);
-        let metrics_url = match env.get_non_empty(OTLP_ENDPOINT_SETTING) {
-            Some(_) if disabled => None,
-            Some(endpoint) if sends_without_headers || !headers.is_empty() => Some(format!(
-                "{}/v1/metrics",
-                endpoint.trim().trim_end_matches('/')
-            )),
-            Some(_) => {
-                problems.push(NOTHING_EXPORTED_WITHOUT_A_HEADER.to_string());
-                None
+        let standard_all = env.get("OTEL_EXPORTER_OTLP_HEADERS");
+        let traces_map = resolve_otlp_signal_headers(
+            &read,
+            standard_all,
+            env.get("OTEL_EXPORTER_OTLP_TRACES_HEADERS"),
+        );
+        let metrics_map = resolve_otlp_signal_headers(
+            &read,
+            standard_all,
+            env.get("OTEL_EXPORTER_OTLP_METRICS_HEADERS"),
+        );
+        let logs_map = resolve_otlp_signal_headers(
+            &read,
+            standard_all,
+            env.get("OTEL_EXPORTER_OTLP_LOGS_HEADERS"),
+        );
+
+        let raw_endpoint = env.get_non_empty(OTLP_ENDPOINT_SETTING);
+        let self_monitoring_available = raw_endpoint.is_none();
+
+        let (traces_url, metrics_url, logs_url) = match raw_endpoint {
+            Some(_) if disabled => (None, None, None),
+            Some(endpoint) => {
+                let base = endpoint.trim().trim_end_matches('/');
+                let has_traces = exports_otlp_signal(&read, &traces_map);
+                let has_metrics = exports_otlp_signal(&read, &metrics_map);
+                let has_logs = exports_otlp_signal(&read, &logs_map);
+                let mut unexported = Vec::new();
+                if !has_traces {
+                    unexported.push(OtlpSignal::Traces);
+                }
+                if !has_metrics {
+                    unexported.push(OtlpSignal::Metrics);
+                }
+                if !has_logs {
+                    unexported.push(OtlpSignal::Logs);
+                }
+                if unexported.len() == 3 {
+                    problems.push(NOTHING_EXPORTED_WITHOUT_A_HEADER.to_string());
+                } else if let Some(msg) = describe_signals_exported_without_a_header(&unexported) {
+                    problems.push(msg);
+                }
+                (
+                    has_traces.then(|| format!("{base}/v1/traces")),
+                    has_metrics.then(|| format!("{base}/v1/metrics")),
+                    has_logs.then(|| format!("{base}/v1/logs")),
+                )
             }
-            None => None,
+            None => (None, None, None),
         };
 
         let interval = read_bounded_ms(
@@ -122,15 +360,34 @@ impl OwnTelemetry {
         .min(interval);
         let delta = env
             .get("OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE")
+            .or_else(|| env.get("OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY"))
             .is_some_and(|preference| preference.trim().eq_ignore_ascii_case("delta"));
+
+        let trace_sample_ratio = read_trace_sample_ratio(env.get(TRACES_SAMPLE_RATIO_SETTING), 1.0);
+        let ingest_trace_sample_ratio = read_trace_sample_ratio(
+            env.get(INGEST_TRACES_SAMPLE_RATIO_SETTING),
+            DEFAULT_INGEST_TRACES_SAMPLE_RATIO,
+        );
+        let log_limits = LogExportLimits::from_env(&|k| env.get(k).map(str::to_string));
+        let propagation_hosts =
+            resolve_trace_propagation_hosts(&|k| env.get(k).map(str::to_string));
 
         Self {
             disabled,
             metrics_url,
-            headers: headers.into_iter().collect(),
+            traces_url,
+            logs_url,
+            headers: metrics_map.into_iter().collect(),
+            traces_headers: traces_map.into_iter().collect(),
+            logs_headers: logs_map.into_iter().collect(),
             interval,
             timeout,
             delta,
+            trace_sample_ratio,
+            ingest_trace_sample_ratio,
+            log_limits,
+            self_monitoring_available,
+            propagation_hosts,
             prometheus,
             resource: resource_of(env, service_name),
             problems,
@@ -140,12 +397,64 @@ impl OwnTelemetry {
     /// Says at warn each setting that cannot be used, and why.
     pub fn say_problems(&self) {
         for problem in &self.problems {
-            tracing::warn!("{problem}");
+            tracing::warn!(target: OWN_TELEMETRY_INTERNAL_TARGET, "{problem}");
         }
     }
 
-    /// The body of one send: every metric recorded so far, as deltas through `delta` when
-    /// the process sends deltas.
+    fn resource_attributes(&self) -> Vec<OtlpResourceAttribute> {
+        self.resource
+            .iter()
+            .map(|(k, v)| OtlpResourceAttribute::string(k.clone(), v.clone()))
+            .collect()
+    }
+
+    fn service_version(&self) -> Option<&str> {
+        self.resource
+            .iter()
+            .find(|(k, _)| k == "service.version")
+            .map(|(_, v)| v.as_str())
+    }
+
+    fn destination_for(
+        &self,
+        signal: OtlpSignal,
+        self_monitoring: Option<&SelfMonitoringTarget>,
+    ) -> Option<SignalDestination> {
+        if let Some(target) = self_monitoring {
+            return Some(SignalDestination {
+                url: target.signal_url(signal),
+                headers: target.headers(),
+                resource: mark_as_self_telemetry(&self.resource_attributes()),
+                is_self_monitoring: true,
+                // Self-monitoring always uses delta temporality for monotonic sums/histograms.
+                use_delta_metrics: true,
+            });
+        }
+        let (url, headers) = match signal {
+            OtlpSignal::Traces => (
+                self.traces_url.as_ref()?,
+                self.traces_headers.iter().cloned().collect(),
+            ),
+            OtlpSignal::Metrics => (
+                self.metrics_url.as_ref()?,
+                self.headers.iter().cloned().collect(),
+            ),
+            OtlpSignal::Logs => (
+                self.logs_url.as_ref()?,
+                self.logs_headers.iter().cloned().collect(),
+            ),
+        };
+        Some(SignalDestination {
+            url: url.clone(),
+            headers,
+            resource: self.resource_attributes(),
+            is_self_monitoring: false,
+            use_delta_metrics: self.delta,
+        })
+    }
+
+    /// The body of one static metrics send: every metric recorded so far, as deltas through
+    /// `delta` when the process sends deltas.
     fn request(&self, delta: &mut DeltaTemporality, now: SystemTime) -> serde_json::Value {
         let resource: Vec<(&str, &str)> = self
             .resource
@@ -169,7 +478,8 @@ impl OwnTelemetry {
         request
     }
 
-    /// Sends what is recorded once (`PeriodicExportingMetricReader`'s export).
+    /// Sends what is recorded once (`PeriodicExportingMetricReader`'s export) to the static env
+    /// metrics endpoint.
     pub async fn send_once(
         &self,
         client: &reqwest::Client,
@@ -200,59 +510,597 @@ impl OwnTelemetry {
         Ok(())
     }
 
-    /// Sends the metrics every interval, and once more as the process stops, until
-    /// `shutdown`; and serves them for Prometheus meanwhile. What `runtime` and the routes
-    /// `routes` hold once composed are what is served.
+    async fn post_otlp_json(
+        client: &reqwest::Client,
+        dest: &SignalDestination,
+        signal: OtlpSignal,
+        timeout: Duration,
+        payload: &serde_json::Value,
+    ) -> Result<(), String> {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        );
+        for (name, value) in &dest.headers {
+            if let (Ok(hname), Ok(hval)) = (
+                HeaderName::from_bytes(name.as_bytes()),
+                HeaderValue::from_str(value),
+            ) {
+                headers.insert(hname, hval);
+            }
+        }
+        let answer = client
+            .post(&dest.url)
+            .timeout(timeout)
+            .headers(headers)
+            .json(payload)
+            .send()
+            .await
+            .map_err(|err| {
+                format!(
+                    "OneUptime's own {} could not be sent: {err}",
+                    signal.as_str()
+                )
+            })?;
+        if !answer.status().is_success() {
+            return Err(format!(
+                "OneUptime's own {} were refused: HTTP {}",
+                signal.as_str(),
+                answer.status().as_u16()
+            ));
+        }
+        Ok(())
+    }
+
+    async fn export_metrics(
+        &self,
+        client: &reqwest::Client,
+        delta: &mut DeltaTemporality,
+        self_monitoring: Option<&SelfMonitoringTarget>,
+        failure_reporter: &SelfMonitoringFailureReporter,
+    ) {
+        let Some(dest) = self.destination_for(OtlpSignal::Metrics, self_monitoring) else {
+            return;
+        };
+        let now = SystemTime::now();
+        let payload = if dest.use_delta_metrics {
+            otlp_metrics_request_with_attributes(
+                &dest.resource,
+                SCOPE,
+                self.service_version(),
+                Vec::new(),
+                Some(delta),
+                now,
+            )
+        } else {
+            otlp_metrics_request_with_attributes(
+                &dest.resource,
+                SCOPE,
+                self.service_version(),
+                Vec::new(),
+                None,
+                now,
+            )
+        };
+        if let Err(err) =
+            Self::post_otlp_json(client, &dest, OtlpSignal::Metrics, self.timeout, &payload).await
+        {
+            report_export_error(&dest, OtlpSignal::Metrics, &err, failure_reporter);
+        }
+    }
+
+    /// Flushes up to `self.log_limits.max_export_batch_size` queued log records to `/v1/logs`,
+    /// recording `otel.sdk.processor.log.processed` (with `error.type="export_failed"` on error).
+    pub async fn flush_logs_once(
+        &self,
+        client: &reqwest::Client,
+        collector: &OwnTelemetryCollector,
+        self_monitoring: Option<&SelfMonitoringTarget>,
+        failure_reporter: &SelfMonitoringFailureReporter,
+    ) -> Result<usize, String> {
+        let Some(dest) = self.destination_for(OtlpSignal::Logs, self_monitoring) else {
+            return Ok(0);
+        };
+        let records = collector.drain_logs(self.log_limits.max_export_batch_size);
+        if records.is_empty() {
+            return Ok(0);
+        }
+        let count = records.len();
+        let payload = otlp_logs_request(&dest.resource, SCOPE, self.service_version(), &records);
+        match Self::post_otlp_json(
+            client,
+            &dest,
+            OtlpSignal::Logs,
+            self.log_limits.export_timeout,
+            &payload,
+        )
+        .await
+        {
+            Ok(()) => {
+                health_metrics::record_log_processed(count, None);
+                Ok(count)
+            }
+            Err(err) => {
+                health_metrics::record_log_processed(count, Some("export_failed"));
+                report_export_error(&dest, OtlpSignal::Logs, &err, failure_reporter);
+                Err(err)
+            }
+        }
+    }
+
+    /// Flushes up to `self.log_limits.max_export_batch_size` queued trace spans to `/v1/traces`.
+    pub async fn flush_traces_once(
+        &self,
+        client: &reqwest::Client,
+        collector: &OwnTelemetryCollector,
+        self_monitoring: Option<&SelfMonitoringTarget>,
+        failure_reporter: &SelfMonitoringFailureReporter,
+    ) -> Result<usize, String> {
+        let Some(dest) = self.destination_for(OtlpSignal::Traces, self_monitoring) else {
+            return Ok(0);
+        };
+        let spans = collector.drain_spans(self.log_limits.max_export_batch_size);
+        if spans.is_empty() {
+            return Ok(0);
+        }
+        let count = spans.len();
+        let payload = otlp_spans_request(&dest.resource, SCOPE, self.service_version(), &spans);
+        match Self::post_otlp_json(client, &dest, OtlpSignal::Traces, self.timeout, &payload).await
+        {
+            Ok(()) => Ok(count),
+            Err(err) => {
+                report_export_error(&dest, OtlpSignal::Traces, &err, failure_reporter);
+                Err(err)
+            }
+        }
+    }
+
+    async fn flush_all_pending(
+        &self,
+        client: &reqwest::Client,
+        collector: &OwnTelemetryCollector,
+        self_monitoring: Option<&SelfMonitoringTarget>,
+        failure_reporter: &SelfMonitoringFailureReporter,
+    ) {
+        let deadline = tokio::time::Instant::now() + SHUTDOWN_DRAIN_BUDGET;
+        while collector.pending_logs() > 0 && tokio::time::Instant::now() < deadline {
+            match self
+                .flush_logs_once(client, collector, self_monitoring, failure_reporter)
+                .await
+            {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+        }
+        while collector.pending_spans() > 0 && tokio::time::Instant::now() < deadline {
+            match self
+                .flush_traces_once(client, collector, self_monitoring, failure_reporter)
+                .await
+            {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+        }
+    }
+
+    /// Sends metrics, traces and logs over OTLP (from static env settings or dynamically via
+    /// Monitor This OneUptime once `routes` mounts PostgreSQL) and serves Prometheus `/metrics`
+    /// until `shutdown`, performing a final flush on exit.
     pub async fn run(
         self,
         runtime: RuntimeState,
         routes: watch::Receiver<Option<Routes>>,
         shutdown: ShutdownSignal,
     ) {
+        self.run_with_collector(
+            runtime,
+            routes,
+            shutdown,
+            own_telemetry_collector().clone(),
+            SELF_MONITORING_POLL_INTERVAL,
+            INITIAL_SELF_MONITORING_METRICS_DELAY,
+        )
+        .await;
+    }
+
+    /// Internal runner parameterized by collector and watcher intervals (used by production `run`
+    /// and deterministic integration tests).
+    async fn run_with_collector(
+        self,
+        runtime: RuntimeState,
+        mut routes: watch::Receiver<Option<Routes>>,
+        shutdown: ShutdownSignal,
+        collector: OwnTelemetryCollector,
+        poll_interval: Duration,
+        initial_self_metrics_delay: Duration,
+    ) {
         self.say_problems();
+        configure_trace_propagation_hosts(self.propagation_hosts.clone());
+        collector.set_log_queue_capacity(self.log_limits.max_queue_size);
+
+        let has_static_otlp =
+            self.metrics_url.is_some() || self.traces_url.is_some() || self.logs_url.is_some();
+        if self.logs_url.is_some() || self.traces_url.is_some() {
+            collector.configure_with_ingest_ratio(
+                self.logs_url.is_some(),
+                self.traces_url.is_some(),
+                false,
+                self.trace_sample_ratio,
+                self.ingest_trace_sample_ratio,
+            );
+        }
+
         let serving = match &self.prometheus {
             Some((host, port)) => {
-                serve_prometheus(host, *port, runtime, routes, shutdown.clone()).await
+                serve_prometheus(host, *port, runtime, routes.clone(), shutdown.clone()).await
             }
             None => None,
         };
+
+        if !has_static_otlp && !self.self_monitoring_available {
+            if serving.is_some() {
+                shutdown.wait().await;
+            }
+            if let Some(serving) = serving {
+                let _ = serving.await;
+            }
+            return;
+        }
+
         if let Some(url) = &self.metrics_url {
-            tracing::info!(%url, "sending OneUptime's own metrics over OTLP");
-            // Trusting what this process trusts, and through no proxy, as Node's OTLP
-            // exporter sent.
-            let client = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
-                .no_proxy()
-                .build()
-                .unwrap_or_default();
-            let mut delta = DeltaTemporality::default();
-            let mut tick = tokio::time::interval_at(
-                tokio::time::Instant::now() + self.interval,
-                self.interval,
-            );
-            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            let mut stop = Box::pin(shutdown.wait());
-            loop {
-                tokio::select! {
-                    () = &mut stop => {
-                        // The last of it, as Node's shutdown flushed its metrics.
-                        if let Err(err) = self.send_once(&client, &mut delta).await {
-                            tracing::warn!("{err}");
-                        }
-                        break;
+            tracing::info!(target: OWN_TELEMETRY_INTERNAL_TARGET, %url, "sending OneUptime's own metrics over OTLP");
+        }
+        if let Some(url) = &self.traces_url {
+            tracing::info!(target: OWN_TELEMETRY_INTERNAL_TARGET, %url, "sending OneUptime's own traces over OTLP");
+        }
+        if let Some(url) = &self.logs_url {
+            tracing::info!(target: OWN_TELEMETRY_INTERNAL_TARGET, %url, "sending OneUptime's own logs over OTLP");
+        }
+
+        // Trusting what this process trusts, and through no proxy, as Node's OTLP exporter sent.
+        let client = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
+            .no_proxy()
+            .build()
+            .unwrap_or_default();
+        let mut delta = DeltaTemporality::default();
+        let failure_reporter = SelfMonitoringFailureReporter::default();
+
+        let mut metric_tick =
+            tokio::time::interval_at(tokio::time::Instant::now() + self.interval, self.interval);
+        metric_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+        let mut flush_tick = tokio::time::interval(self.log_limits.scheduled_delay);
+        flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        flush_tick.tick().await;
+
+        let mut poll_tick = tokio::time::interval(poll_interval);
+        poll_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        poll_tick.tick().await;
+
+        let collector_notify = collector.notify_handle();
+        let change_notify = self_monitoring_change_notify();
+
+        let mut db_rx: Option<watch::Receiver<Option<SelfMonitoringDbSource>>> = routes
+            .borrow()
+            .as_ref()
+            .map(Routes::subscribe_self_monitoring_db);
+        let mut db_source: Option<SelfMonitoringDbSource> =
+            db_rx.as_ref().and_then(|rx| rx.borrow().clone());
+        let mut active_self_monitoring: Option<SelfMonitoringTarget> = None;
+        let mut read_failing = false;
+        let mut pending_initial_metrics: Option<tokio::time::Instant> = None;
+
+        // Immediate initial read if DB source is already available at start.
+        if self.self_monitoring_available {
+            if let Some(ref db) = db_source {
+                if apply_self_monitoring_poll(
+                    db,
+                    &mut active_self_monitoring,
+                    &mut read_failing,
+                    &collector,
+                    self.trace_sample_ratio,
+                    self.ingest_trace_sample_ratio,
+                )
+                .await
+                {
+                    pending_initial_metrics =
+                        Some(tokio::time::Instant::now() + initial_self_metrics_delay);
+                }
+            }
+        }
+
+        let mut stop = Box::pin(shutdown.wait());
+        loop {
+            let initial_metrics_sleep = async {
+                match pending_initial_metrics {
+                    Some(deadline) => tokio::time::sleep_until(deadline).await,
+                    None => std::future::pending::<()>().await,
+                }
+            };
+            let waiting_for_routes = self.self_monitoring_available && db_rx.is_none();
+            let waiting_for_db = self.self_monitoring_available && db_source.is_none();
+            let wait_routes = async {
+                if waiting_for_routes {
+                    let _ = routes.changed().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            };
+            let wait_db = async {
+                if waiting_for_db {
+                    if let Some(ref mut rx) = db_rx {
+                        let _ = rx.changed().await;
+                    } else {
+                        std::future::pending::<()>().await;
                     }
-                    _ = tick.tick() => {
-                        if let Err(err) = self.send_once(&client, &mut delta).await {
-                            tracing::warn!("{err}");
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            };
+            let wait_poll = async {
+                if self.self_monitoring_available && db_source.is_some() {
+                    poll_tick.tick().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            };
+            let wait_change = async {
+                if self.self_monitoring_available && db_source.is_some() {
+                    change_notify.notified().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            };
+
+            tokio::select! {
+                () = &mut stop => {
+                    // Final metrics + remaining buffered logs and spans on graceful shutdown.
+                    self.export_metrics(
+                        &client,
+                        &mut delta,
+                        active_self_monitoring.as_ref(),
+                        &failure_reporter,
+                    )
+                    .await;
+                    self.flush_all_pending(
+                        &client,
+                        &collector,
+                        active_self_monitoring.as_ref(),
+                        &failure_reporter,
+                    )
+                    .await;
+                    collector.configure(false, false, false, 1.0);
+                    break;
+                }
+                _ = metric_tick.tick() => {
+                    pending_initial_metrics = None;
+                    self.export_metrics(
+                        &client,
+                        &mut delta,
+                        active_self_monitoring.as_ref(),
+                        &failure_reporter,
+                    )
+                    .await;
+                }
+                () = initial_metrics_sleep => {
+                    pending_initial_metrics = None;
+                    self.export_metrics(
+                        &client,
+                        &mut delta,
+                        active_self_monitoring.as_ref(),
+                        &failure_reporter,
+                    )
+                    .await;
+                }
+                _ = flush_tick.tick() => {
+                    let _ = self
+                        .flush_logs_once(
+                            &client,
+                            &collector,
+                            active_self_monitoring.as_ref(),
+                            &failure_reporter,
+                        )
+                        .await;
+                    let _ = self
+                        .flush_traces_once(
+                            &client,
+                            &collector,
+                            active_self_monitoring.as_ref(),
+                            &failure_reporter,
+                        )
+                        .await;
+                }
+                () = collector_notify.notified() => {
+                    let _ = self
+                        .flush_logs_once(
+                            &client,
+                            &collector,
+                            active_self_monitoring.as_ref(),
+                            &failure_reporter,
+                        )
+                        .await;
+                    let _ = self
+                        .flush_traces_once(
+                            &client,
+                            &collector,
+                            active_self_monitoring.as_ref(),
+                            &failure_reporter,
+                        )
+                        .await;
+                }
+                () = wait_routes => {
+                    let next_rx = routes
+                        .borrow()
+                        .as_ref()
+                        .map(Routes::subscribe_self_monitoring_db);
+                    if let Some(rx) = next_rx {
+                        db_source = rx.borrow().clone();
+                        db_rx = Some(rx);
+                        if let Some(ref db) = db_source {
+                            if apply_self_monitoring_poll(
+                                db,
+                                &mut active_self_monitoring,
+                                &mut read_failing,
+                                &collector,
+                                self.trace_sample_ratio,
+                                self.ingest_trace_sample_ratio,
+                            )
+                            .await
+                            {
+                                pending_initial_metrics =
+                                    Some(tokio::time::Instant::now() + initial_self_metrics_delay);
+                            }
+                        }
+                    }
+                }
+                () = wait_db => {
+                    if let Some(ref rx) = db_rx {
+                        db_source = rx.borrow().clone();
+                        if let Some(ref db) = db_source {
+                            if apply_self_monitoring_poll(
+                                db,
+                                &mut active_self_monitoring,
+                                &mut read_failing,
+                                &collector,
+                                self.trace_sample_ratio,
+                                self.ingest_trace_sample_ratio,
+                            )
+                            .await
+                            {
+                                pending_initial_metrics =
+                                    Some(tokio::time::Instant::now() + initial_self_metrics_delay);
+                            }
+                        }
+                    }
+                }
+                () = wait_poll => {
+                    if let Some(ref db) = db_source {
+                        if apply_self_monitoring_poll(
+                            db,
+                            &mut active_self_monitoring,
+                            &mut read_failing,
+                            &collector,
+                            self.trace_sample_ratio,
+                            self.ingest_trace_sample_ratio,
+                        )
+                        .await
+                        {
+                            pending_initial_metrics =
+                                Some(tokio::time::Instant::now() + initial_self_metrics_delay);
+                        }
+                    }
+                }
+                () = wait_change => {
+                    if let Some(ref db) = db_source {
+                        if apply_self_monitoring_poll(
+                            db,
+                            &mut active_self_monitoring,
+                            &mut read_failing,
+                            &collector,
+                            self.trace_sample_ratio,
+                            self.ingest_trace_sample_ratio,
+                        )
+                        .await
+                        {
+                            pending_initial_metrics =
+                                Some(tokio::time::Instant::now() + initial_self_metrics_delay);
                         }
                     }
                 }
             }
-        } else if serving.is_some() {
-            shutdown.wait().await;
         }
         if let Some(serving) = serving {
             let _ = serving.await;
         }
+    }
+}
+
+/// Polls `db` and updates `active` + `collector`. Returns `true` when self-monitoring was just
+/// turned on or rotated to a new key/endpoint (so an initial metrics push should run shortly).
+async fn apply_self_monitoring_poll(
+    db: &SelfMonitoringDbSource,
+    active: &mut Option<SelfMonitoringTarget>,
+    read_failing: &mut bool,
+    collector: &OwnTelemetryCollector,
+    trace_sample_ratio: f64,
+    ingest_trace_sample_ratio: f64,
+) -> bool {
+    let next = match db.load_target().await {
+        Ok(target) => {
+            *read_failing = false;
+            target
+        }
+        Err(err) => {
+            if !*read_failing {
+                tracing::warn!(
+                    target: OWN_TELEMETRY_INTERNAL_TARGET,
+                    error = %err,
+                    "Could not read whether OneUptime monitors itself (Admin Dashboard > Settings > Monitor This OneUptime): this process goes on as it was, and reads it again every minute."
+                );
+                *read_failing = true;
+            }
+            return false;
+        }
+    };
+
+    if *active == next {
+        return false;
+    }
+
+    let previous = std::mem::replace(active, next.clone());
+    // Self-monitoring always caps logs to INFO+ to prevent DEBUG ingest feedback loops.
+    collector.configure_with_ingest_ratio(
+        next.is_some(),
+        next.is_some(),
+        true,
+        trace_sample_ratio,
+        ingest_trace_sample_ratio,
+    );
+
+    match (previous, next) {
+        (Some(_), None) => {
+            tracing::info!(
+                target: OWN_TELEMETRY_INTERNAL_TARGET,
+                "OneUptime stopped sending its own metrics, traces and logs to the project \
+                 that watches it (Admin Dashboard > Settings > Monitor This OneUptime)."
+            );
+            false
+        }
+        (None, Some(target)) => {
+            tracing::info!(
+                target: OWN_TELEMETRY_INTERNAL_TARGET,
+                "OneUptime now sends its own metrics, traces and logs (INFO and above) to the \
+                 project that watches it, at {} (Admin Dashboard > Settings > Monitor This OneUptime).",
+                target.endpoint
+            );
+            true
+        }
+        (Some(_), Some(target)) => {
+            tracing::info!(
+                target: OWN_TELEMETRY_INTERNAL_TARGET,
+                "OneUptime now sends its own metrics, traces and logs to {}, with the \
+                 project's current ingestion key.",
+                target.endpoint
+            );
+            true
+        }
+        (None, None) => false,
+    }
+}
+
+fn report_export_error(
+    dest: &SignalDestination,
+    signal: OtlpSignal,
+    err: &str,
+    failure_reporter: &SelfMonitoringFailureReporter,
+) {
+    if dest.is_self_monitoring {
+        if let Some(line) = failure_reporter.record(signal, err) {
+            tracing::warn!(target: OWN_TELEMETRY_INTERNAL_TARGET, "{line}");
+        }
+    } else {
+        tracing::warn!(target: OWN_TELEMETRY_INTERNAL_TARGET, "{err}");
     }
 }
 
@@ -268,7 +1116,11 @@ async fn serve_prometheus(
     let listener = match TcpListener::bind((host, port)).await {
         Ok(listener) => listener,
         Err(err) => {
-            tracing::warn!("{}", describe_serve_failure(port, &err));
+            tracing::warn!(
+                target: OWN_TELEMETRY_INTERNAL_TARGET,
+                "{}",
+                describe_serve_failure(port, &err)
+            );
             return None;
         }
     };
@@ -293,7 +1145,12 @@ async fn serve_prometheus(
             }
         }),
     );
-    tracing::info!(%host, port, "serving OneUptime's own metrics for Prometheus at /metrics");
+    tracing::info!(
+        target: OWN_TELEMETRY_INTERNAL_TARGET,
+        %host,
+        port,
+        "serving OneUptime's own metrics for Prometheus at /metrics"
+    );
     Some(tokio::spawn(async move {
         let _ = axum::serve(listener, app)
             .with_graceful_shutdown(shutdown.wait())
@@ -301,7 +1158,7 @@ async fn serve_prometheus(
     }))
 }
 
-/// The resource OneUptime's own metrics are sent as: the service and its version, and the
+/// The resource OneUptime's own telemetry is sent as: the service and its version, and the
 /// pod it runs in on Kubernetes, else the host (`Telemetry.getResource`,
 /// `KubernetesResourceAttributes`: a pod must not look like a host).
 fn resource_of(env: &EnvSource, service_name: &str) -> Vec<(String, String)> {
@@ -330,13 +1187,14 @@ fn resource_of(env: &EnvSource, service_name: &str) -> Vec<(String, String)> {
 mod tests {
     use super::*;
     use axum::extract::State;
-    use axum::http::HeaderMap;
+    use axum::http::StatusCode;
     use axum::routing::post;
     use axum::Json;
-    use ou_runtime::app_metrics::probe;
+    use ou_runtime::app_metrics::{health, probe};
+    use ou_runtime::own_telemetry::{OtlpLogRecord, OtlpSpanRecord, OtlpSpanStatus};
     use ou_runtime::ShutdownController;
     use parking_lot::Mutex;
-    use serde_json::Value;
+    use serde_json::{json, Value};
     use std::sync::Arc;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -355,10 +1213,13 @@ mod tests {
         OwnTelemetry::from_env(&env(pairs), "127.0.0.1", "api")
     }
 
-    /// An OTLP collector that keeps each request's headers and body.
+    /// An OTLP collector that keeps each signal's headers and body.
     #[derive(Clone, Default)]
     struct Collector {
-        received: Arc<Mutex<Vec<(HeaderMap, Value)>>>,
+        metrics: Arc<Mutex<Vec<(HeaderMap, Value)>>>,
+        logs: Arc<Mutex<Vec<(HeaderMap, Value)>>>,
+        traces: Arc<Mutex<Vec<(HeaderMap, Value)>>>,
+        fail_logs: Arc<std::sync::atomic::AtomicBool>,
     }
 
     impl Collector {
@@ -370,8 +1231,36 @@ mod tests {
                         |State(collector): State<Collector>,
                          headers: HeaderMap,
                          Json(body): Json<Value>| async move {
-                            collector.received.lock().push((headers, body));
-                            Json(serde_json::json!({}))
+                            collector.metrics.lock().push((headers, body));
+                            (StatusCode::OK, Json(json!({})))
+                        },
+                    ),
+                )
+                .route(
+                    "/otlp/v1/logs",
+                    post(
+                        |State(collector): State<Collector>,
+                         headers: HeaderMap,
+                         Json(body): Json<Value>| async move {
+                            if collector
+                                .fail_logs
+                                .load(std::sync::atomic::Ordering::Acquire)
+                            {
+                                return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({})));
+                            }
+                            collector.logs.lock().push((headers, body));
+                            (StatusCode::OK, Json(json!({})))
+                        },
+                    ),
+                )
+                .route(
+                    "/otlp/v1/traces",
+                    post(
+                        |State(collector): State<Collector>,
+                         headers: HeaderMap,
+                         Json(body): Json<Value>| async move {
+                            collector.traces.lock().push((headers, body));
+                            (StatusCode::OK, Json(json!({})))
                         },
                     ),
                 )
@@ -385,7 +1274,15 @@ mod tests {
         }
 
         fn requests(&self) -> Vec<(HeaderMap, Value)> {
-            self.received.lock().clone()
+            self.metrics.lock().clone()
+        }
+
+        fn log_requests(&self) -> Vec<(HeaderMap, Value)> {
+            self.logs.lock().clone()
+        }
+
+        fn trace_requests(&self) -> Vec<(HeaderMap, Value)> {
+            self.traces.lock().clone()
         }
     }
 
@@ -432,6 +1329,15 @@ mod tests {
             sending.metrics_url.as_deref(),
             Some("https://oneuptime.example.com/otlp/v1/metrics")
         );
+        assert_eq!(
+            sending.traces_url.as_deref(),
+            Some("https://oneuptime.example.com/otlp/v1/traces")
+        );
+        assert_eq!(
+            sending.logs_url.as_deref(),
+            Some("https://oneuptime.example.com/otlp/v1/logs")
+        );
+        assert!(!sending.self_monitoring_available);
         // OneUptime's own headers win by name over the standard's.
         assert_eq!(
             sending.headers,
@@ -448,6 +1354,8 @@ mod tests {
             "http://collector:4318",
         )]);
         assert_eq!(silent.metrics_url, None);
+        assert_eq!(silent.traces_url, None);
+        assert_eq!(silent.logs_url, None);
         assert_eq!(silent.problems, [NOTHING_EXPORTED_WITHOUT_A_HEADER]);
         // none sends without one.
         let collector = read(&[
@@ -466,9 +1374,10 @@ mod tests {
         assert!(collector.headers.is_empty());
         assert_eq!(collector.interval, Duration::from_secs(15));
         assert!(collector.delta);
-        // Nothing set sends nothing, and says nothing.
+        // Nothing set sends nothing, and says nothing, while leaving self-monitoring available.
         let unset = read(&[]);
         assert_eq!((unset.metrics_url, unset.prometheus), (None, None));
+        assert!(unset.self_monitoring_available);
         assert!(unset.problems.is_empty());
     }
 
@@ -485,7 +1394,12 @@ mod tests {
         ]);
         assert!(off.disabled);
         assert_eq!((off.metrics_url, off.prometheus), (None, None));
+        assert!(!off.self_monitoring_available);
         assert_eq!(off.problems, [NOT_SERVED_WITH_TELEMETRY_OFF]);
+
+        // Without an env endpoint, DISABLE_TELEMETRY=true still allows Monitor This OneUptime.
+        let disabled_no_env_endpoint = read(&[("DISABLE_TELEMETRY", "true")]);
+        assert!(disabled_no_env_endpoint.self_monitoring_available);
 
         let served = read(&[("OPENTELEMETRY_PROMETHEUS_PORT", "9464")]);
         assert_eq!(served.prometheus, Some(("127.0.0.1".to_string(), 9464)));
@@ -604,6 +1518,286 @@ mod tests {
             "what happened since the last send"
         );
         assert!(sent[2].is_empty(), "nothing new: nothing sent");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn logs_and_traces_export_over_otlp_and_record_log_processor_metrics() -> TestResult {
+        let mock = Collector::default();
+        let endpoint = mock.serve().await?;
+        let telemetry = read(&[
+            ("OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT", endpoint.as_str()),
+            (
+                "OPENTELEMETRY_EXPORTER_OTLP_HEADERS",
+                "x-oneuptime-token=log-trace-key",
+            ),
+        ]);
+        let collector = OwnTelemetryCollector::new();
+        collector.configure(true, true, false, 1.0);
+        collector.push_log(OtlpLogRecord {
+            time_unix_nano: "1700000000000000000".to_string(),
+            severity_number: 9,
+            severity_text: "INFO",
+            body: "server booted".to_string(),
+            attributes: vec![("log.target".to_string(), "ou_app".to_string())],
+            trace_id: Some("abcdef0123456789abcdef0123456789".to_string()),
+            span_id: Some("0123456789abcdef".to_string()),
+        });
+        collector.push_span(OtlpSpanRecord {
+            trace_id: "abcdef0123456789abcdef0123456789".to_string(),
+            span_id: "0123456789abcdef".to_string(),
+            parent_span_id: None,
+            name: "GET /api/monitor/:id".to_string(),
+            kind: 2,
+            start_time_unix_nano: "1700000000000000000".to_string(),
+            end_time_unix_nano: "1700000000005000000".to_string(),
+            attributes: vec![("http.request.method".to_string(), "GET".to_string())],
+            status: OtlpSpanStatus::Unset,
+        });
+
+        let client = app_client()?;
+        let reporter = SelfMonitoringFailureReporter::default();
+        let ok_before = health::LOG_PROCESSED.sum_of(&[]);
+        let sent_logs = telemetry
+            .flush_logs_once(&client, &collector, None, &reporter)
+            .await?;
+        assert_eq!(sent_logs, 1);
+        assert_eq!(health::LOG_PROCESSED.sum_of(&[]), ok_before + 1.0);
+
+        let sent_traces = telemetry
+            .flush_traces_once(&client, &collector, None, &reporter)
+            .await?;
+        assert_eq!(sent_traces, 1);
+
+        let log_reqs = mock.log_requests();
+        assert_eq!(log_reqs.len(), 1);
+        assert_eq!(
+            log_reqs[0]
+                .0
+                .get("x-oneuptime-token")
+                .and_then(|v| v.to_str().ok()),
+            Some("log-trace-key")
+        );
+        assert_eq!(
+            log_reqs[0].1["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0]["body"]
+                ["stringValue"],
+            "server booted"
+        );
+
+        let trace_reqs = mock.trace_requests();
+        assert_eq!(trace_reqs.len(), 1);
+        assert_eq!(
+            trace_reqs[0].1["resourceSpans"][0]["scopeSpans"][0]["spans"][0]["name"],
+            "GET /api/monitor/:id"
+        );
+
+        // Failing OTLP /v1/logs export increments otel.sdk.processor.log.processed{error.type="export_failed"}.
+        mock.fail_logs
+            .store(true, std::sync::atomic::Ordering::Release);
+        collector.push_log(OtlpLogRecord {
+            time_unix_nano: "1700000001000000000".to_string(),
+            severity_number: 13,
+            severity_text: "WARN",
+            body: "transient outage".to_string(),
+            attributes: Vec::new(),
+            trace_id: None,
+            span_id: None,
+        });
+        let fail_before = health::LOG_PROCESSED.sum_of(&[("error.type", "export_failed")]);
+        assert!(telemetry
+            .flush_logs_once(&client, &collector, None, &reporter)
+            .await
+            .is_err());
+        assert_eq!(
+            health::LOG_PROCESSED.sum_of(&[("error.type", "export_failed")]),
+            fail_before + 1.0
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn monitor_this_oneuptime_switches_on_and_off_dynamically_from_postgres() -> TestResult {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let mock = Collector::default();
+        let endpoint = mock.serve().await?;
+        let endpoint_trimmed = endpoint.trim_end_matches('/').to_string();
+
+        // Seed GlobalConfig + Project + TelemetryIngestionKey (initially disabled).
+        let project_id = Uuid::new_v4();
+        let key_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" (_id, version, name, slug)
+               VALUES ($1, 1, 'OneUptime (this instance)', 'oneuptime-self')"#,
+        )
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "TelemetryIngestionKey" (_id, version, "projectId", name, "secretKey", "isEnabled")
+               VALUES ($1, 1, $2, 'Self Monitoring Key', 'self-secret-key-123', true)"#,
+        )
+        .bind(key_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "GlobalConfig" (_id, version, "selfMonitoring")
+               VALUES ('00000000-0000-0000-0000-000000000000', 1, $1)
+               ON CONFLICT (_id) DO UPDATE SET "selfMonitoring" = EXCLUDED."selfMonitoring""#,
+        )
+        .bind(json!({
+            "enabled": false,
+            "projectId": project_id.to_string(),
+            "telemetryIngestionKeyId": key_id.to_string(),
+        }))
+        .execute(&pool)
+        .await?;
+
+        let source = SelfMonitoringDbSource::new(
+            pool.clone(),
+            KeySecrets::new("test-secret", None),
+            &endpoint_trimmed,
+        );
+        assert_eq!(source.load_target().await?, None);
+
+        // Toggle Monitor This OneUptime ON in PostgreSQL.
+        sqlx::query(
+            r#"UPDATE "GlobalConfig" SET "selfMonitoring" = $1
+               WHERE _id = '00000000-0000-0000-0000-000000000000'"#,
+        )
+        .bind(json!({
+            "enabled": true,
+            "projectId": project_id.to_string(),
+            "telemetryIngestionKeyId": key_id.to_string(),
+        }))
+        .execute(&pool)
+        .await?;
+        let loaded = source
+            .load_target()
+            .await?
+            .ok_or("expected self-monitoring target when enabled")?;
+        assert_eq!(loaded.endpoint, endpoint_trimmed);
+        assert_eq!(loaded.ingestion_key, "self-secret-key-123");
+
+        // Even with DISABLE_TELEMETRY=true, an app without an env endpoint sends self-monitoring!
+        let telemetry = read(&[("DISABLE_TELEMETRY", "true")]);
+        assert!(telemetry.self_monitoring_available);
+        let collector = OwnTelemetryCollector::new();
+        let mut active: Option<SelfMonitoringTarget> = None;
+        let mut read_failing = false;
+        assert!(
+            apply_self_monitoring_poll(
+                &source,
+                &mut active,
+                &mut read_failing,
+                &collector,
+                1.0,
+                0.1
+            )
+            .await
+        );
+        assert!(collector.logs_enabled());
+        assert!(collector.traces_enabled());
+        assert!(
+            collector.logs_info_only(),
+            "self-monitoring must cap logs at INFO+"
+        );
+
+        // Push a log + span and export metrics/logs/traces to the self-monitoring target.
+        collector.push_log(OtlpLogRecord {
+            time_unix_nano: "1700000002000000000".to_string(),
+            severity_number: 9,
+            severity_text: "INFO",
+            body: "self-monitored log".to_string(),
+            attributes: Vec::new(),
+            trace_id: None,
+            span_id: None,
+        });
+        collector.push_span(OtlpSpanRecord {
+            trace_id: "11111111111111111111111111111111".to_string(),
+            span_id: "2222222222222222".to_string(),
+            parent_span_id: None,
+            name: "GET /api/incident".to_string(),
+            kind: 2,
+            start_time_unix_nano: "1700000002000000000".to_string(),
+            end_time_unix_nano: "1700000002001000000".to_string(),
+            attributes: Vec::new(),
+            status: OtlpSpanStatus::Unset,
+        });
+
+        let client = app_client()?;
+        let mut delta = DeltaTemporality::default();
+        let reporter = SelfMonitoringFailureReporter::default();
+        telemetry
+            .export_metrics(&client, &mut delta, active.as_ref(), &reporter)
+            .await;
+        assert_eq!(
+            telemetry
+                .flush_logs_once(&client, &collector, active.as_ref(), &reporter)
+                .await?,
+            1
+        );
+        assert_eq!(
+            telemetry
+                .flush_traces_once(&client, &collector, active.as_ref(), &reporter)
+                .await?,
+            1
+        );
+
+        // Verify x-oneuptime-token, x-oneuptime-self-telemetry: true, and oneuptime.self = true!
+        let m_reqs = mock.requests();
+        assert_eq!(m_reqs.len(), 1);
+        assert_eq!(
+            m_reqs[0]
+                .0
+                .get("x-oneuptime-token")
+                .and_then(|v| v.to_str().ok()),
+            Some("self-secret-key-123")
+        );
+        assert_eq!(
+            m_reqs[0]
+                .0
+                .get(ou_runtime::own_telemetry::SELF_TELEMETRY_HEADER)
+                .and_then(|v| v.to_str().ok()),
+            Some("true")
+        );
+        assert!(m_reqs[0].1["resourceMetrics"][0]["resource"]["attributes"]
+            .as_array()
+            .is_some_and(|attrs| attrs.iter().any(|a| {
+                a["key"] == ou_runtime::own_telemetry::SELF_TELEMETRY_RESOURCE_ATTRIBUTE
+                    && a["value"]["boolValue"] == true
+            })));
+        assert_eq!(mock.log_requests().len(), 1);
+        assert_eq!(mock.trace_requests().len(), 1);
+
+        // Toggle OFF -> stops without restart and disables collector.
+        sqlx::query(
+            r#"UPDATE "GlobalConfig" SET "selfMonitoring" = $1
+               WHERE _id = '00000000-0000-0000-0000-000000000000'"#,
+        )
+        .bind(json!({
+            "enabled": false,
+            "projectId": project_id.to_string(),
+            "telemetryIngestionKeyId": key_id.to_string(),
+        }))
+        .execute(&pool)
+        .await?;
+        assert!(
+            !apply_self_monitoring_poll(
+                &source,
+                &mut active,
+                &mut read_failing,
+                &collector,
+                1.0,
+                0.1
+            )
+            .await
+        );
+        assert!(active.is_none());
+        assert!(!collector.logs_enabled());
+        assert!(!collector.traces_enabled());
         Ok(())
     }
 

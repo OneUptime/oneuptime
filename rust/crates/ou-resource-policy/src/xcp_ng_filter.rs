@@ -787,99 +787,15 @@ fn read_term(
     term
 }
 
-/// JavaScript's `Number(text)` for a raw string (digits, `_ - . $` and cased letters): `None`
-/// where it is NaN.
+/// JavaScript's `Number(text)` for a raw string: `None` where it is NaN.
 pub fn js_string_to_number(text: &str) -> Option<f64> {
-    let trimmed = js_trim(text);
-    if trimmed.is_empty() {
-        return Some(0.0);
-    }
-    for (prefix, radix) in [
-        ("0x", 16),
-        ("0X", 16),
-        ("0o", 8),
-        ("0O", 8),
-        ("0b", 2),
-        ("0B", 2),
-    ] {
-        if let Some(digits) = trimmed.strip_prefix(prefix) {
-            if digits.is_empty() || !digits.chars().all(|c| c.is_digit(radix)) {
-                return None;
-            }
-            return Some(digits.chars().fold(0.0f64, |total, c| {
-                total * f64::from(radix) + f64::from(c.to_digit(radix).unwrap_or(0))
-            }));
-        }
-    }
-    let (sign, unsigned) = match trimmed.strip_prefix('-') {
-        Some(rest) => (-1.0, rest),
-        None => (1.0, trimmed.strip_prefix('+').unwrap_or(trimmed)),
-    };
-    if unsigned == "Infinity" {
-        return Some(sign * f64::INFINITY);
-    }
-    // DecimalDigits [. DecimalDigits] [e[+-]DecimalDigits], or . DecimalDigits [exponent].
-    let (mantissa, exponent) = match unsigned.find(['e', 'E']) {
-        Some(at) => (unsigned.get(..at)?, Some(unsigned.get(at + 1..)?)),
-        None => (unsigned, None),
-    };
-    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
-    let all_digits = |text: &str| text.chars().all(|c| c.is_ascii_digit());
-    if (whole.is_empty() && fraction.is_empty()) || !all_digits(whole) || !all_digits(fraction) {
-        return None;
-    }
-    if let Some(exponent) = exponent {
-        let digits = exponent.strip_prefix(['+', '-']).unwrap_or(exponent);
-        if digits.is_empty() || !all_digits(digits) {
-            return None;
-        }
-    }
-    unsigned.parse::<f64>().ok().map(|value| sign * value)
+    let parsed = ou_config::js::number(text);
+    (!parsed.is_nan()).then_some(parsed)
 }
 
-/// JavaScript's `String(number)`.
+/// JavaScript's `String(number)` (`ou_config::js::number_to_string`).
 pub fn js_number_to_string(value: f64) -> String {
-    if value.is_nan() {
-        return "NaN".to_string();
-    }
-    if value.is_infinite() {
-        return if value > 0.0 { "Infinity" } else { "-Infinity" }.to_string();
-    }
-    if value == 0.0 {
-        return "0".to_string();
-    }
-    let sign = if value < 0.0 { "-" } else { "" };
-    // The shortest digits that read back as this number, and its exponent.
-    let scientific = format!("{:e}", value.abs());
-    let (mantissa, exponent) = scientific
-        .split_once('e')
-        .unwrap_or((scientific.as_str(), "0"));
-    let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
-    let k = i64::try_from(digits.len()).unwrap_or(1);
-    let n = exponent.parse::<i64>().unwrap_or(0) + 1;
-    let body = if k <= n && n <= 21 {
-        format!(
-            "{digits}{}",
-            "0".repeat(usize::try_from(n - k).unwrap_or(0))
-        )
-    } else if 0 < n && n <= 21 {
-        let (head, tail) = digits.split_at(usize::try_from(n).unwrap_or(0));
-        format!("{head}.{tail}")
-    } else if -6 < n && n <= 0 {
-        format!("0.{}{digits}", "0".repeat(usize::try_from(-n).unwrap_or(0)))
-    } else {
-        let exponent = n - 1;
-        let shown = if exponent >= 0 {
-            format!("+{exponent}")
-        } else {
-            exponent.to_string()
-        };
-        match digits.split_at(1) {
-            (first, "") => format!("{first}e{shown}"),
-            (first, rest) => format!("{first}.{rest}e{shown}"),
-        }
-    };
-    format!("{sign}{body}")
+    ou_config::js::number_to_string(value)
 }
 
 fn read_term_alternatives(

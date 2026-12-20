@@ -96,7 +96,7 @@ fn text_argument<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
 
 /// `text` as ClickHouse reads a quoted string's inside.
 fn clickhouse_text(text: &str) -> String {
-    text.replace('\\', "\\\\").replace('\'', "\\'")
+    ou_db_ch::escape_clickhouse_string(text)
 }
 
 fn outcome(answer: Value, row_count: usize) -> ToolExecutionOutcome {

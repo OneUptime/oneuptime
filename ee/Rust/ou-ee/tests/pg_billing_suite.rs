@@ -562,6 +562,12 @@ async fn pg_billing_http_router_routes_and_error_paths() -> TestResult {
     .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(body["received"], true);
+    assert!(
+        ou_runtime::app_metrics::access::BILLING_WEBHOOK_COUNT.sum_of(&[
+            ("billing.event.type", "customer.subscription.updated"),
+            ("outcome", "processed"),
+        ]) >= 1.0
+    );
 
     // Pay-as-you-go status: unauth, missing project, non-member, bad UUID, valid project.
     assert_eq!(

@@ -13,6 +13,8 @@ workspace = true
 testing = ["dep:rcgen", "dep:tempfile"]
 
 [dependencies]
+ou-config.workspace = true
+ou-crypto.workspace = true
 # HMAC-SHA256 of AWS Signature Version 4, as ou-notifications signed with it.
 aws-lc-rs.workspace = true
 base64.workspace = true

@@ -10,7 +10,6 @@ use ou_sandbox::js::value::{number_to_js_string, string_to_number};
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
-use crate::llm::is_js_white_space;
 use crate::redaction::{RedactionOptions, ToolResultSerializer};
 
 /// The most rows shown: more are counted, so the agent narrows its question instead.
@@ -39,7 +38,7 @@ pub const HIDE_ALL: RedactionOptions = RedactionOptions {
 
 /// JavaScript's `String.prototype.trim`.
 pub fn js_trim(text: &str) -> &str {
-    text.trim_matches(is_js_white_space)
+    ou_config::js::trim(text)
 }
 
 /// A UUID as `ObjectID.isValidUUID` takes one: hyphenated, of either case.

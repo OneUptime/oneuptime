@@ -36,7 +36,6 @@ use ou_db_pg::{find_table, DatabaseRequestType};
 use ou_http_kit::client::{send_pinned_request_direct, RetryConfig};
 use ou_http_kit::ssrf::SsrfPolicy;
 use serde_json::{json, Map, Value};
-use sha2::{Digest as _, Sha256};
 use sqlx::Row;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -2614,32 +2613,7 @@ fn has_fresh_access_token(secrets: &Value, now: DateTime<Utc>, margin_secs: i64)
 
 /// Pure-Rust RFC 2104 HMAC-SHA256 returning lowercase hex.
 pub fn hmac_sha256_hex(secret: &str, message: &str) -> String {
-    const BLOCK_SIZE: usize = 64;
-    let key_bytes = secret.as_bytes();
-    let mut key_block = [0u8; BLOCK_SIZE];
-    if key_bytes.len() > BLOCK_SIZE {
-        let hashed = Sha256::digest(key_bytes);
-        key_block[..hashed.len()].copy_from_slice(&hashed);
-    } else {
-        key_block[..key_bytes.len()].copy_from_slice(key_bytes);
-    }
-
-    let mut ipad = [0x36u8; BLOCK_SIZE];
-    let mut opad = [0x5cu8; BLOCK_SIZE];
-    for i in 0..BLOCK_SIZE {
-        ipad[i] ^= key_block[i];
-        opad[i] ^= key_block[i];
-    }
-
-    let mut inner = Sha256::new();
-    inner.update(ipad);
-    inner.update(message.as_bytes());
-    let inner_digest = inner.finalize();
-
-    let mut outer = Sha256::new();
-    outer.update(opad);
-    outer.update(inner_digest);
-    hex::encode(outer.finalize())
+    ou_crypto::hmac_sha256_hex(secret.as_bytes(), message.as_bytes())
 }
 
 /// Computes Zoom's `x-zm-signature` header value (`v0=<hex>`).

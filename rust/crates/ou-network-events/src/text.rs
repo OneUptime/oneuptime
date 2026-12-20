@@ -5,12 +5,12 @@
 /// That is Unicode's White_Space with the byte order mark, which [`char::is_whitespace`]
 /// leaves, and without NEL (U+0085), which JavaScript keeps.
 pub fn is_js_whitespace(c: char) -> bool {
-    (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}'
+    ou_config::js::is_whitespace(c)
 }
 
 /// `text.trim()`, as JavaScript trims.
 pub fn js_trim(text: &str) -> &str {
-    text.trim_matches(is_js_whitespace)
+    ou_config::js::trim(text)
 }
 
 /// `text.length` in JavaScript: UTF-16 code units.

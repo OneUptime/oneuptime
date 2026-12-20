@@ -269,7 +269,7 @@ impl PgRunbookStore {
             .version
             .as_deref()
             .map(|v| v.chars().take(30).collect());
-        let stored_key = if runner.key.starts_with(SALTED_AES_PREFIX) {
+        let stored_key = if runner.key.starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX) {
             runner.key.clone()
         } else {
             self.encrypt_secret_column(&runner.key)

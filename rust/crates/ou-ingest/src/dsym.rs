@@ -29,7 +29,7 @@ pub use ou_telemetry::apple_symbols::{
     decode_apple_symbols, lookup_apple_symbol, normalize_apple_debug_id, AppleSymbolMatch,
     AppleSymbolTable, APPLE_SYMBOLS_HEADER, MAX_APPLE_SYMBOLS,
 };
-use ou_telemetry::apple_symbols::{is_js_space, parse_int_hex, MAX_SAFE_INTEGER};
+use ou_telemetry::apple_symbols::{parse_int_hex, MAX_SAFE_INTEGER};
 use parking_lot::RwLock;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
@@ -1133,7 +1133,7 @@ pub fn is_stored_apple_symbols(text: &str) -> bool {
 
 /// JavaScript's `trim`.
 fn js_trim(text: &str) -> &str {
-    text.trim_matches(is_js_space)
+    ou_config::js::trim(text)
 }
 
 /// JavaScript's `slice(0, units)`, which counts UTF-16 code units. Where it

@@ -31,6 +31,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::watch;
 use tracing::field::{Field, Visit};
 use tracing::level_filters::LevelFilter;
+use tracing::Instrument as _;
 use tracing_subscriber::filter::Targets;
 use tracing_subscriber::fmt::writer::BoxMakeWriter;
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
@@ -264,18 +265,7 @@ pub fn parse_vm_rss_bytes(status_text: &str) -> u64 {
 }
 
 fn escape_html(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for ch in input.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            other => out.push(other),
-        }
-    }
-    out
+    ou_config::escape::escape_html(input)
 }
 
 fn no_store_response(mut resp: Response) -> Response {
@@ -598,9 +588,68 @@ pub async fn http_metrics_middleware(mut request: Request, next: Next) -> Respon
     request.extensions_mut().insert(noted.clone());
     let method = request.method().as_str().to_ascii_uppercase();
     let request_bytes = body_bytes(request.headers(), request.body().size_hint().exact());
-    let mut answering = AnsweringRequest::start(method, noted, request_bytes);
-    let response = next.run(request).await;
+    let server_span = if own_telemetry::own_telemetry_collector().traces_enabled() {
+        let path = request.uri().path();
+        let is_self_telemetry = request
+            .headers()
+            .get(own_telemetry::SELF_TELEMETRY_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"));
+        if !is_self_telemetry && own_telemetry::should_trace_incoming_request(&method, path) {
+            let parent = request
+                .headers()
+                .get("traceparent")
+                .and_then(|v| v.to_str().ok())
+                .and_then(own_telemetry::parse_traceparent);
+            let is_ingest = own_telemetry::is_ingest_request_path(path);
+            let parent_trace = parent
+                .as_ref()
+                .map(|p| p.trace_id.as_str())
+                .unwrap_or_default();
+            let parent_span = parent
+                .as_ref()
+                .map(|p| p.parent_span_id.as_str())
+                .unwrap_or_default();
+            let parent_sampled = parent.as_ref().is_none_or(|p| p.sampled);
+            Some(tracing::info_span!(
+                target: "ou_runtime::http",
+                "http.server.request",
+                "otel.span_kind" = "server",
+                "otel.name" = method.as_str(),
+                "otel.is_ingest" = is_ingest,
+                "otel.parent_trace_id" = parent_trace,
+                "otel.parent_span_id" = parent_span,
+                "otel.parent_sampled" = parent_sampled,
+                "http.request.method" = method.as_str(),
+                "http.route" = tracing::field::Empty,
+                "http.response.status_code" = tracing::field::Empty,
+                "otel.status_error" = tracing::field::Empty,
+            ))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let mut answering = AnsweringRequest::start(method.clone(), noted.clone(), request_bytes);
+    let response = match server_span.as_ref() {
+        Some(span) => next.run(request).instrument(span.clone()).await,
+        None => next.run(request).await,
+    };
     let status = response.status().as_u16();
+    if let Some(span) = server_span {
+        let route = noted.route();
+        if route != http::UNMATCHED_ROUTE {
+            let full_name = format!("{method} {route}");
+            span.record("otel.name", full_name.as_str());
+            span.record("http.route", route.as_str());
+        }
+        span.record("http.response.status_code", i64::from(status));
+        if status >= 500 {
+            let msg = format!("HTTP {status}");
+            span.record("otel.status_error", msg.as_str());
+        }
+    }
     if status >= 400
         && response
             .extensions()
@@ -808,35 +857,25 @@ pub fn init_tracing_with_collector(
     };
     let (switch, filter) = log_level::LogLevelSwitch::new(directives);
     let logs = tracing_subscriber::fmt::layer().with_writer(writer);
-    let installed = match (json_logs, collector) {
-        (true, Some(collector)) => {
-            let inner = tracing::Dispatch::new(
-                Registry::default()
-                    .with(LogLineCounter.and_then(logs.json()).with_filter(filter))
-                    .with(sqlx_slow_query_layer()),
-            );
-            tracing::subscriber::set_global_default(collector.tee_subscriber(inner)).is_ok()
-        }
-        (false, Some(collector)) => {
-            let inner = tracing::Dispatch::new(
-                Registry::default()
-                    .with(LogLineCounter.and_then(logs).with_filter(filter))
-                    .with(sqlx_slow_query_layer()),
-            );
-            tracing::subscriber::set_global_default(collector.tee_subscriber(inner)).is_ok()
-        }
-        (true, None) => Registry::default()
-            .with(LogLineCounter.and_then(logs.json()).with_filter(filter))
-            .with(sqlx_slow_query_layer())
-            .try_init()
-            .is_ok(),
-        (false, None) => Registry::default()
-            .with(LogLineCounter.and_then(logs).with_filter(filter))
-            .with(sqlx_slow_query_layer())
-            .try_init()
-            .is_ok(),
+    let inner_dispatch = if json_logs {
+        tracing::Dispatch::new(
+            Registry::default()
+                .with(LogLineCounter.and_then(logs.json()).with_filter(filter))
+                .with(sqlx_slow_query_layer()),
+        )
+    } else {
+        tracing::Dispatch::new(
+            Registry::default()
+                .with(LogLineCounter.and_then(logs).with_filter(filter))
+                .with(sqlx_slow_query_layer()),
+        )
     };
-    if installed {
+    let tee = match collector {
+        Some(collector) => collector.tee_subscriber(inner_dispatch),
+        None => own_telemetry::own_telemetry_collector()
+            .tee_subscriber_filtering_events_by_inner(inner_dispatch),
+    };
+    if tee.try_init().is_ok() {
         log_level::install_log_level_switch(switch);
     }
 }
@@ -1704,6 +1743,66 @@ mod tests {
         let body = state.render_prometheus_metrics_async().await;
         assert!(body.contains("oneuptime_ready{app=\"api\"} 1"));
         assert!(body.contains("oneuptime_process_rss_bytes{app=\"api\"} "));
+    }
+
+    #[tokio::test]
+    async fn http_metrics_middleware_creates_server_spans_and_skips_self_telemetry(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let collector = own_telemetry::own_telemetry_collector();
+        collector.configure(false, true, false, 1.0);
+        let sub = collector.tee_subscriber(tracing::Dispatch::none());
+        let _guard = tracing::subscriber::set_default(sub);
+        let _ = collector.drain_spans(100);
+
+        let state = RuntimeState::new("api", "OneUptime", "18.8.0", "sha");
+        state.gate().open();
+        let app = build_runtime_router(
+            state,
+            Router::new().route("/api/traced/{id}", get(|| async { StatusCode::OK })),
+        );
+
+        // Regular request with incoming traceparent continues the caller's trace.
+        let req = Request::builder()
+            .method(Method::GET)
+            .uri("/api/traced/42")
+            .header(
+                "traceparent",
+                "00-abcdef0123456789abcdef0123456789-0123456789abcdef-01",
+            )
+            .body(Body::empty())?;
+        let resp = app.clone().oneshot(req).await?;
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        // Self-telemetry request is never traced (loop guard).
+        let self_req = Request::builder()
+            .method(Method::GET)
+            .uri("/api/traced/99")
+            .header(own_telemetry::SELF_TELEMETRY_HEADER, "true")
+            .body(Body::empty())?;
+        let resp = app.clone().oneshot(self_req).await?;
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        // /status health probe is never traced.
+        let status_req = Request::builder()
+            .method(Method::GET)
+            .uri("/status")
+            .body(Body::empty())?;
+        let resp = app.oneshot(status_req).await?;
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let spans = collector.drain_spans(100);
+        assert_eq!(
+            spans.len(),
+            1,
+            "expected only the non-self API span: {spans:?}"
+        );
+        assert_eq!(spans[0].kind, 2);
+        assert_eq!(spans[0].name, "GET /api/traced/:id");
+        assert_eq!(spans[0].trace_id, "abcdef0123456789abcdef0123456789");
+        assert_eq!(spans[0].parent_span_id.as_deref(), Some("0123456789abcdef"));
+
+        collector.configure(false, false, false, 1.0);
+        Ok(())
     }
 
     #[test]

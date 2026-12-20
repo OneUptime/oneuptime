@@ -87,10 +87,6 @@ const MAX_PRIVATE_USER_SESSION_LENGTH_IN_HOURS: i64 = 24 * 365;
 pub const SIGN_IN_NO_LONGER_ACCEPTED_REASON: &str =
     "Its sign-in is no longer accepted by the status page";
 
-/// Where an encrypted column's ciphertext starts (`ENCRYPTED_VALUE_PREFIX`):
-/// `Salted__`, as CryptoJS writes it, in base64.
-const ENCRYPTED_VALUE_PREFIX: &str = "U2FsdGVkX1";
-
 /// Why a session ended, as Node keeps it (`SESSION_END_CAUSE_REVOKED_REASONS`):
 /// a sign-out, here or at the identity provider, and a reset password.
 const SIGNED_OUT: &str = "User logout";
@@ -303,7 +299,7 @@ impl PgIdentityStore {
     /// `value` as Node reads an encrypted column: decrypted when it is
     /// ciphertext, as written when it was kept before its column was.
     fn decrypt(&self, value: String) -> String {
-        if !value.starts_with(ENCRYPTED_VALUE_PREFIX) {
+        if !value.starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX) {
             return value;
         }
         ou_crypto::decrypt(&value, &self.encryption_secret).unwrap_or_default()

@@ -1,0 +1,1408 @@
+use super::*;
+
+// ============================================================================
+// Connection & Credential Model Hooks (`#14467` Findings 3, 4, 6, 7)
+// ============================================================================
+
+pub(super) const MERAKI_VALID_INTERVALS: &[i64] = &[5, 10, 15, 30, 60];
+pub(super) const PROJECT_SMTP_SENDING_COLUMNS: &[&str] = &[
+    "username",
+    "password",
+    "hostname",
+    "port",
+    "fromEmail",
+    "secure",
+    "transportType",
+    "authType",
+    "clientId",
+    "clientSecret",
+    "tokenUrl",
+    "scope",
+    "oauthProviderType",
+    "amazonSesAuthenticationType",
+    "amazonSesAccessKeyId",
+    "amazonSesSecretAccessKey",
+    "amazonSesRoleArn",
+    "amazonSesRegion",
+    "sendgridApiKey",
+    "mailgunApiKey",
+    "mailgunDomain",
+    "mailgunRegion",
+    "postmarkServerToken",
+    "resendApiKey",
+];
+pub(super) const PROJECT_CALL_SMS_SENDING_COLUMNS: &[&str] = &[
+    "providerType",
+    "usedFor",
+    "twilioAccountSID",
+    "twilioAuthToken",
+    "twilioPrimaryPhoneNumber",
+    "twilioSecondaryPhoneNumbers",
+    "twilioSmsPhoneNumbers",
+    "twilioCallVoice",
+    "providerConfig",
+    "providerSecrets",
+];
+
+/// Parses an optional JSON object (or JSON-encoded string) into a `Map`, rejecting
+/// non-object primitives or malformed JSON with `DbError::BadData`.
+pub fn parse_json_object(val: Option<&Value>, label: &str) -> Result<Map<String, Value>, DbError> {
+    match val {
+        None | Some(Value::Null) => Ok(Map::new()),
+        Some(Value::Object(map)) => Ok(map.clone()),
+        Some(Value::String(raw)) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Ok(Map::new());
+            }
+            let parsed: Value = serde_json::from_str(trimmed)
+                .map_err(|_| DbError::BadData(format!("{label} must be valid JSON.")))?;
+            match parsed {
+                Value::Object(map) => Ok(map),
+                Value::Null => Ok(Map::new()),
+                _ => Err(DbError::BadData(format!("{label} must be a JSON object."))),
+            }
+        }
+        _ => Err(DbError::BadData(format!("{label} must be a JSON object."))),
+    }
+}
+
+/// Shared secret-merging rule (`SecurityEventConnectionService.mergeSecrets`):
+/// - Omitted keys or blank strings (`""` / whitespace) preserve stored values.
+/// - `null` explicitly removes a key (rejecting unknown keys when `known_keys` is provided).
+/// - Non-empty values overwrite stored values.
+/// - Prototype-pollution keys (`__proto__`, `constructor`, `prototype`) are ignored.
+pub fn merge_secrets_json(
+    stored: &Map<String, Value>,
+    provided: &Map<String, Value>,
+    known_keys: Option<&[&str]>,
+    provider_title: &str,
+) -> Result<Map<String, Value>, DbError> {
+    let mut merged = stored.clone();
+    for (k, v) in provided {
+        if matches!(k.as_str(), "__proto__" | "constructor" | "prototype") {
+            continue;
+        }
+        match v {
+            Value::Null => {
+                if let Some(keys) = known_keys {
+                    if !keys.contains(&k.as_str()) && !stored.contains_key(k) {
+                        return Err(DbError::BadData(format!(
+                            "Credentials contains an unknown setting \"{k}\" for {provider_title}."
+                        )));
+                    }
+                }
+                merged.remove(k);
+            }
+            Value::String(s) if s.trim().is_empty() => {}
+            other => {
+                merged.insert(k.clone(), other.clone());
+            }
+        }
+    }
+    Ok(merged)
+}
+
+/// Merges flat provider secret maps for `ProjectCallSMSConfig.providerSecrets`.
+pub fn merge_flat_provider_secrets(
+    stored: &Map<String, Value>,
+    provided: &Map<String, Value>,
+) -> Result<Map<String, Value>, DbError> {
+    merge_secrets_json(stored, provided, None, "provider")
+}
+
+/// Merges incoming configuration keys over stored configuration (`{...stored, ...incoming}`).
+pub fn merge_settings_json(
+    stored: &Map<String, Value>,
+    incoming: &Map<String, Value>,
+) -> Map<String, Value> {
+    let mut merged = stored.clone();
+    for (k, v) in incoming {
+        if matches!(k.as_str(), "__proto__" | "constructor" | "prototype") {
+            continue;
+        }
+        merged.insert(k.clone(), v.clone());
+    }
+    merged
+}
+
+/// Validates an outbound HTTP/HTTPS URL against SSRF rules.
+pub fn validate_outbound_http_url(
+    raw: &str,
+    label: &str,
+    allow_private: bool,
+) -> Result<String, DbError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(DbError::BadData(format!("{label} is required.")));
+    }
+    let parsed = Url::parse(trimmed)
+        .map_err(|_| DbError::BadData(format!("{label} must be a valid HTTP or HTTPS URL.")))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(DbError::BadData(format!(
+            "{label} must use http:// or https://."
+        )));
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| DbError::BadData(format!("{label} must include a hostname.")))?;
+    if is_forbidden_hostname(host) {
+        return Err(DbError::BadData(format!(
+            "{label} cannot target an internal or loopback address."
+        )));
+    }
+    if !allow_private && is_private_hostname(host) {
+        return Err(DbError::BadData(format!(
+            "{label} cannot target an internal or private network host."
+        )));
+    }
+    if let Ok(ip) = host.trim_matches(['[', ']']).parse::<IpAddr>() {
+        match classify_ip(ip) {
+            AddressTier::Forbidden => {
+                return Err(DbError::BadData(format!(
+                    "{label} cannot target a loopback, link-local, or metadata address."
+                )));
+            }
+            AddressTier::Private if !allow_private => {
+                return Err(DbError::BadData(format!(
+                    "{label} cannot target a private network address."
+                )));
+            }
+            _ => {}
+        }
+    }
+    Ok(trimmed.to_string())
+}
+
+pub(super) fn validate_config_urls(
+    cfg: &Map<String, Value>,
+    allow_private: bool,
+) -> Result<(), DbError> {
+    for (key, val) in cfg {
+        let lower = key.to_ascii_lowercase();
+        let looks_like_url = lower == "url"
+            || lower.ends_with("url")
+            || lower == "endpoint"
+            || lower.ends_with("endpoint");
+        if looks_like_url {
+            if let Some(s) = val.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                validate_outbound_http_url(s, key, allow_private)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn single_query_uuid(
+    query: &Map<String, Value>,
+    kind_label: &str,
+) -> Result<Uuid, DbError> {
+    let raw = query
+        .get("_id")
+        .and_then(|v| match v {
+            Value::String(s) => Some(s.as_str()),
+            Value::Object(obj) => obj.get("value").and_then(Value::as_str),
+            _ => None,
+        })
+        .ok_or_else(|| {
+            DbError::BadData(format!(
+                "Settings and credentials can only be updated one {kind_label} at a time."
+            ))
+        })?;
+    Uuid::parse_str(raw.trim()).map_err(|_| DbError::BadData("Invalid _id.".to_string()))
+}
+
+pub(super) fn random_hex_secret_32() -> String {
+    let mut bytes = [0u8; 32];
+    rand::rngs::OsRng.fill_bytes(&mut bytes);
+    hex::encode(bytes)
+}
+
+pub(super) fn row_str<'a>(row: &'a Map<String, Value>, key: &str) -> &'a str {
+    row.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+}
+
+pub(super) fn is_valid_role_arn_str(role_arn: &str) -> bool {
+    let parts: Vec<&str> = role_arn.split(':').collect();
+    parts.len() >= 6
+        && parts[0] == "arn"
+        && matches!(parts[1], "aws" | "aws-us-gov" | "aws-cn")
+        && parts[2] == "iam"
+        && parts[3].is_empty()
+        && parts[4].len() == 12
+        && parts[4].bytes().all(|b| b.is_ascii_digit())
+        && parts[5].starts_with("role/")
+        && parts[5].len() > "role/".len()
+}
+
+pub(super) fn extract_uuid_value(val: Option<&Value>) -> Option<Uuid> {
+    match val {
+        Some(Value::String(s)) => Uuid::parse_str(s.trim()).ok(),
+        Some(Value::Object(obj)) => obj
+            .get("value")
+            .or_else(|| obj.get("_id"))
+            .and_then(Value::as_str)
+            .and_then(|s| Uuid::parse_str(s.trim()).ok()),
+        _ => None,
+    }
+}
+
+pub(super) fn row_to_json_string(map: &Map<String, Value>) -> Value {
+    Value::String(Value::Object(map.clone()).to_string())
+}
+
+// ---------- 1. CloudConnectionHooks ----------
+
+/// The connection's setting that lets it block addresses in its cloud's WAFs
+/// (`WAF_BLOCKLIST_FIELD_KEY`): "off", "rule" or "code".
+pub(super) const WAF_BLOCKLIST_FIELD_KEY: &str = "wafBlocklist";
+
+/// `isCloudConnectionWafBlocklistOn`: either way of turning it on.
+pub(super) fn is_waf_blocklist_on(value: Option<&Value>) -> bool {
+    matches!(value.and_then(Value::as_str), Some("rule" | "code"))
+}
+
+/// `doesCloudConnectionWafBlocklistAddRule`: only "rule", the one choice whose setup command lets
+/// OneUptime add its rule to each web ACL.
+pub(super) fn does_waf_blocklist_add_rule(value: Option<&Value>) -> bool {
+    value.and_then(Value::as_str) == Some("rule")
+}
+
+/// The setting as its cloud's form names it (`getWafBlocklistSettingTitle`).
+pub(super) fn waf_blocklist_setting_title(provider: &str) -> &'static str {
+    match provider {
+        "azure" => "Block addresses in Azure WAF",
+        "gcp" => "Block addresses in Cloud Armor",
+        _ => "Block addresses in AWS WAF",
+    }
+}
+
+pub(super) struct CloudConnectionHooks;
+
+pub(super) fn validate_and_derive_cloud(
+    provider: &str,
+    cfg: &mut Map<String, Value>,
+    sec: &Map<String, Value>,
+) -> Result<String, DbError> {
+    match provider {
+        "aws" => {
+            let role_arn = row_str(cfg, "roleArn").to_string();
+            let ak = {
+                let c = row_str(cfg, "accessKeyId");
+                if !c.is_empty() {
+                    c.to_string()
+                } else {
+                    row_str(sec, "accessKeyId").to_string()
+                }
+            };
+            let sk = row_str(sec, "secretAccessKey").to_string();
+            if !role_arn.is_empty() {
+                if !is_valid_role_arn_str(&role_arn) {
+                    return Err(DbError::BadData(
+                        "Enter a valid AWS IAM role ARN.".to_string(),
+                    ));
+                }
+                cfg.insert("authMethod".to_string(), json!("aws-role"));
+                let acct = role_arn.split(':').nth(4).unwrap_or("");
+                Ok(if acct.is_empty() {
+                    "AWS".to_string()
+                } else {
+                    format!("AWS {acct}")
+                })
+            } else if !ak.is_empty() && !sk.is_empty() {
+                cfg.insert("authMethod".to_string(), json!("aws-access-key"));
+                cfg.insert("accessKeyId".to_string(), json!(ak));
+                Ok("AWS".to_string())
+            } else {
+                Err(DbError::BadData(
+                    "Provide an AWS IAM role ARN or both an access key ID and secret access key."
+                        .to_string(),
+                ))
+            }
+        }
+        "azure" => {
+            let tenant_id = row_str(cfg, "tenantId").to_string();
+            let client_id = row_str(cfg, "clientId").to_string();
+            let client_secret = row_str(sec, "clientSecret").to_string();
+            if tenant_id.is_empty() {
+                return Err(DbError::BadData("Azure tenantId is required.".to_string()));
+            }
+            if Uuid::parse_str(&client_id).is_err() {
+                return Err(DbError::BadData(
+                    "Azure clientId must be a valid UUID.".to_string(),
+                ));
+            }
+            if client_secret.is_empty() {
+                return Err(DbError::BadData(
+                    "Azure clientSecret is required.".to_string(),
+                ));
+            }
+            Ok("Azure".to_string())
+        }
+        "gcp" => {
+            let sa_raw = {
+                let p = row_str(sec, "serviceAccountJson");
+                if !p.is_empty() {
+                    p.to_string()
+                } else {
+                    row_str(sec, "serviceAccountKey").to_string()
+                }
+            };
+            if sa_raw.is_empty() {
+                return Err(DbError::BadData(
+                    "Paste the Google Cloud service account JSON key.".to_string(),
+                ));
+            }
+            let parsed: Value = serde_json::from_str(&sa_raw).map_err(|_| {
+                DbError::BadData("Google Cloud service account key must be valid JSON.".to_string())
+            })?;
+            let email = parsed
+                .get("client_email")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            let pkey = parsed
+                .get("private_key")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            if email.is_empty() || pkey.is_empty() {
+                return Err(DbError::BadData(
+                    "Google Cloud service account JSON must include client_email and private_key."
+                        .to_string(),
+                ));
+            }
+            cfg.insert("clientEmail".to_string(), json!(email));
+            let key_proj = parsed
+                .get("project_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            if let Some(ref kp) = key_proj {
+                cfg.insert("keyProjectId".to_string(), json!(kp));
+            }
+            Ok(match key_proj {
+                Some(kp) => format!("Google Cloud {kp}"),
+                None => "Google Cloud".to_string(),
+            })
+        }
+        _ => Err(DbError::BadData(
+            "Choose a supported cloud provider: AWS, Azure, or Google Cloud.".to_string(),
+        )),
+    }
+}
+
+pub(super) struct CloudUpdateCarry {
+    pub(super) reset_pull: bool,
+    pub(super) strip_pull_state: bool,
+    pub(super) stored_pull_state: Option<Map<String, Value>>,
+}
+
+#[async_trait]
+impl ModelHooks for CloudConnectionHooks {
+    async fn on_before_create(
+        &self,
+        _ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        let raw_prov = row_str(&create_by.data, "provider").to_string();
+        let Some(provider) = normalize_cloud_provider(&raw_prov) else {
+            return Err(DbError::BadData(
+                "Choose a supported cloud provider: AWS, Azure, or Google Cloud.".to_string(),
+            ));
+        };
+        create_by
+            .data
+            .insert("provider".to_string(), json!(provider));
+        let mut cfg = parse_json_object(create_by.data.get("config"), "config")?;
+        let sec = parse_json_object(create_by.data.get("secrets"), "secrets")?;
+        let default_name = validate_and_derive_cloud(provider, &mut cfg, &sec)?;
+        if row_str(&create_by.data, "name").is_empty() {
+            create_by
+                .data
+                .insert("name".to_string(), json!(default_name));
+        }
+        create_by
+            .data
+            .insert("config".to_string(), Value::Object(cfg));
+        create_by
+            .data
+            .insert("secrets".to_string(), row_to_json_string(&sec));
+        Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        let touches_cfg = update_by.data.contains_key("config");
+        let touches_sec = update_by.data.contains_key("secrets");
+        let touches_prov = update_by.data.contains_key("provider");
+        let enabling = update_by.data.get("isEnabled") == Some(&Value::Bool(true));
+
+        if !touches_cfg && !touches_sec && !touches_prov && !enabling {
+            return Ok(OnUpdate::new(update_by));
+        }
+
+        let id = single_query_uuid(&update_by.query, "cloud connection")?;
+        let Some(current) = ctx
+            .service
+            .find_one_by_id(ctx.table, id, None, &InteractionProps::root())
+            .await?
+        else {
+            return Ok(OnUpdate::new(update_by));
+        };
+
+        let stored_prov = row_str(&current, "provider").to_string();
+        let norm_stored = normalize_cloud_provider(&stored_prov).unwrap_or(&stored_prov);
+        if touches_prov {
+            let incoming_prov = row_str(&update_by.data, "provider");
+            if normalize_cloud_provider(incoming_prov) != Some(norm_stored) {
+                return Err(DbError::BadData(
+                    "The cloud of a connection cannot be changed. Create a new connection instead."
+                        .to_string(),
+                ));
+            }
+            update_by
+                .data
+                .insert("provider".to_string(), json!(norm_stored));
+        }
+
+        let stored_cfg = parse_json_object(current.get("config"), "stored config")?;
+        let stored_sec = parse_json_object(current.get("secrets"), "stored secrets")?;
+        let waf_before = stored_cfg.get(WAF_BLOCKLIST_FIELD_KEY).cloned();
+        let mut merged_cfg = if touches_cfg {
+            let inc = parse_json_object(update_by.data.get("config"), "config")?;
+            merge_settings_json(&stored_cfg, &inc)
+        } else {
+            stored_cfg
+        };
+        let merged_sec = if touches_sec {
+            let inc = parse_json_object(update_by.data.get("secrets"), "secrets")?;
+            merge_secrets_json(&stored_sec, &inc, None, norm_stored)?
+        } else {
+            stored_sec
+        };
+
+        if touches_cfg || touches_sec {
+            validate_and_derive_cloud(norm_stored, &mut merged_cfg, &merged_sec)?;
+            // A connection that enforces the blocklist in a WAF keeps the setting that lets it
+            // (`CloudConnectionService.onBeforeUpdate`): turned off, or on AWS no longer adding the
+            // rule itself, OneUptime's rules would stay in its WAFs, kept by nobody.
+            let waf_after = merged_cfg.get(WAF_BLOCKLIST_FIELD_KEY);
+            let project_id = current
+                .get("projectId")
+                .and_then(ou_db_pg::relation_id::read)
+                .unwrap_or_default();
+            if is_waf_blocklist_on(waf_before.as_ref()) && !is_waf_blocklist_on(waf_after) {
+                crate::hooks::refuse_while_enforcing_blocklist(
+                    ctx.service,
+                    &project_id,
+                    &id.to_string(),
+                    Some(norm_stored),
+                    &format!("turn off {}", waf_blocklist_setting_title(norm_stored)),
+                )
+                .await?;
+            } else if norm_stored == "aws"
+                && does_waf_blocklist_add_rule(waf_before.as_ref())
+                && !does_waf_blocklist_add_rule(waf_after)
+            {
+                crate::hooks::refuse_while_enforcing_blocklist(
+                    ctx.service,
+                    &project_id,
+                    &id.to_string(),
+                    None,
+                    "pick \"On, and I add the rule in code\"",
+                )
+                .await?;
+            }
+            update_by
+                .data
+                .insert("config".to_string(), Value::Object(merged_cfg));
+            update_by
+                .data
+                .insert("secrets".to_string(), row_to_json_string(&merged_sec));
+        }
+
+        let stored_pull_state = current.get("pullState").and_then(Value::as_object).cloned();
+        let carry = CloudUpdateCarry {
+            reset_pull: touches_cfg || touches_sec || enabling,
+            strip_pull_state: touches_cfg || touches_sec,
+            stored_pull_state,
+        };
+        Ok(OnUpdate::with_carry_forward(
+            update_by,
+            CarryForward::new(carry),
+        ))
+    }
+
+    async fn on_update_permitted(
+        &self,
+        _ctx: HookContext<'_>,
+        update_by: &mut UpdateBy,
+    ) -> Result<(), DbError> {
+        if update_by.data.contains_key("config")
+            || update_by.data.contains_key("secrets")
+            || update_by.data.get("isEnabled") == Some(&Value::Bool(true))
+        {
+            update_by.data.insert("nextPullAt".to_string(), Value::Null);
+            update_by.data.insert("lastError".to_string(), Value::Null);
+        }
+        Ok(())
+    }
+
+    async fn on_update_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_update: &mut OnUpdate,
+        updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        let Some(carry) = on_update.carry_forward.take::<CloudUpdateCarry>() else {
+            return Ok(());
+        };
+        if !carry.reset_pull {
+            return Ok(());
+        }
+        if let Some(pool) = ctx.service.primary_pool() {
+            for &id in updated_ids {
+                if carry.strip_pull_state {
+                    if let Some(mut ps) = carry.stored_pull_state.clone() {
+                        for k in [
+                            "inventoryAt",
+                            "fullSweepAt",
+                            "activePairs",
+                            "disabledRegions",
+                            "azureMetricDefinitions",
+                            "accounts",
+                        ] {
+                            ps.remove(k);
+                        }
+                        let _ = sqlx::query(
+                            r#"UPDATE "CloudConnection"
+                               SET "pullState" = $2
+                               WHERE "_id" = $1"#,
+                        )
+                        .bind(id)
+                        .bind(Value::Object(ps))
+                        .execute(pool)
+                        .await;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+// ---------- 2. NetworkControllerConnectionHooks ----------
+
+pub(super) struct NetworkControllerConnectionHooks;
+
+pub(super) fn validate_meraki_config_and_secrets(
+    cfg: &mut Map<String, Value>,
+    sec: &Map<String, Value>,
+) -> Result<String, DbError> {
+    let region_raw = row_str(cfg, "region").to_string();
+    let Some(region) = meraki_region_spec(&region_raw) else {
+        return Err(DbError::BadData(format!(
+            "Unsupported Meraki dashboard region \"{region_raw}\"."
+        )));
+    };
+    cfg.insert("region".to_string(), json!(region.key));
+
+    let org_id = row_str(cfg, "organizationId").to_string();
+    if org_id.is_empty() {
+        return Err(DbError::BadData(
+            "Meraki organizationId is required.".to_string(),
+        ));
+    }
+
+    if let Some(iv) = cfg.get("readIntervalInMinutes").and_then(Value::as_i64) {
+        if !MERAKI_VALID_INTERVALS.contains(&iv) {
+            return Err(DbError::BadData(
+                "readIntervalInMinutes must be one of 5, 10, 15, 30, or 60.".to_string(),
+            ));
+        }
+    } else {
+        cfg.insert("readIntervalInMinutes".to_string(), json!(15));
+    }
+
+    let api_key = row_str(sec, "apiKey");
+    if api_key.len() < 10
+        || api_key.len() > 512
+        || !api_key.bytes().all(|b| (0x21..=0x7e).contains(&b))
+    {
+        return Err(DbError::BadData(
+            "Meraki API key must be between 10 and 512 visible ASCII characters.".to_string(),
+        ));
+    }
+
+    let org_name = row_str(cfg, "organizationName");
+    let default_name = if org_name.is_empty() {
+        "Cisco Meraki".to_string()
+    } else {
+        org_name.chars().take(50).collect()
+    };
+    Ok(default_name)
+}
+
+#[async_trait]
+impl ModelHooks for NetworkControllerConnectionHooks {
+    async fn on_before_create(
+        &self,
+        _ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        let raw_prov = row_str(&create_by.data, "provider").to_string();
+        if !raw_prov.is_empty() && !raw_prov.eq_ignore_ascii_case("meraki") {
+            return Err(DbError::BadData(
+                "Only Cisco Meraki network controller connections are supported.".to_string(),
+            ));
+        }
+        create_by
+            .data
+            .insert("provider".to_string(), json!("meraki"));
+
+        let mut cfg = parse_json_object(create_by.data.get("config"), "config")?;
+        let sec = parse_json_object(create_by.data.get("secrets"), "secrets")?;
+        let default_name = validate_meraki_config_and_secrets(&mut cfg, &sec)?;
+        if row_str(&create_by.data, "name").is_empty() {
+            create_by
+                .data
+                .insert("name".to_string(), json!(default_name));
+        }
+        create_by
+            .data
+            .insert("config".to_string(), Value::Object(cfg));
+        create_by
+            .data
+            .insert("secrets".to_string(), row_to_json_string(&sec));
+        Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        let touches_cfg = update_by.data.contains_key("config");
+        let touches_sec = update_by.data.contains_key("secrets");
+        let touches_prov = update_by.data.contains_key("provider");
+        if !touches_cfg && !touches_sec && !touches_prov {
+            return Ok(OnUpdate::new(update_by));
+        }
+
+        let id = single_query_uuid(&update_by.query, "network controller connection")?;
+        let Some(current) = ctx
+            .service
+            .find_one_by_id(ctx.table, id, None, &InteractionProps::root())
+            .await?
+        else {
+            return Ok(OnUpdate::new(update_by));
+        };
+
+        let stored_prov = row_str(&current, "provider").to_string();
+        if touches_prov {
+            let inc_prov = row_str(&update_by.data, "provider");
+            if !inc_prov.eq_ignore_ascii_case(&stored_prov) {
+                return Err(DbError::BadData(
+                    "The provider of a connection cannot be changed. Create a new connection instead."
+                        .to_string(),
+                ));
+            }
+        }
+
+        let stored_cfg = parse_json_object(current.get("config"), "stored config")?;
+        let stored_sec = parse_json_object(current.get("secrets"), "stored secrets")?;
+
+        let mut merged_cfg = if touches_cfg {
+            let inc = parse_json_object(update_by.data.get("config"), "config")?;
+            let stored_org = row_str(&stored_cfg, "organizationId");
+            let inc_org = row_str(&inc, "organizationId");
+            if !inc_org.is_empty() && !stored_org.is_empty() && inc_org != stored_org {
+                return Err(DbError::BadData(
+                    "A connection reads one Meraki organization. Create a new connection for another organization."
+                        .to_string(),
+                ));
+            }
+            let stored_reg = meraki_region_spec(row_str(&stored_cfg, "region"))
+                .map(|r| r.key)
+                .unwrap_or("global");
+            let inc_reg_raw = row_str(&inc, "region");
+            if !inc_reg_raw.is_empty() {
+                let inc_reg = meraki_region_spec(inc_reg_raw)
+                    .map(|r| r.key)
+                    .ok_or_else(|| {
+                        DbError::BadData(format!(
+                            "Unsupported Meraki dashboard region \"{inc_reg_raw}\"."
+                        ))
+                    })?;
+                if inc_reg != stored_reg {
+                    return Err(DbError::BadData(
+                        "A connection's dashboard region cannot be changed. Create a new connection instead."
+                            .to_string(),
+                    ));
+                }
+            }
+            merge_settings_json(&stored_cfg, &inc)
+        } else {
+            stored_cfg
+        };
+
+        let merged_sec = if touches_sec {
+            let inc = parse_json_object(update_by.data.get("secrets"), "secrets")?;
+            merge_secrets_json(&stored_sec, &inc, Some(&["apiKey"]), "Cisco Meraki")?
+        } else {
+            stored_sec
+        };
+
+        validate_meraki_config_and_secrets(&mut merged_cfg, &merged_sec)?;
+        update_by
+            .data
+            .insert("config".to_string(), Value::Object(merged_cfg));
+        update_by
+            .data
+            .insert("secrets".to_string(), row_to_json_string(&merged_sec));
+        Ok(OnUpdate::new(update_by))
+    }
+
+    async fn on_update_permitted(
+        &self,
+        _ctx: HookContext<'_>,
+        update_by: &mut UpdateBy,
+    ) -> Result<(), DbError> {
+        if update_by.data.contains_key("config")
+            || update_by.data.contains_key("secrets")
+            || update_by.data.get("isEnabled") == Some(&Value::Bool(true))
+        {
+            update_by.data.insert("nextPullAt".to_string(), Value::Null);
+            update_by.data.insert("lastError".to_string(), Value::Null);
+        }
+        Ok(())
+    }
+}
+
+// ---------- 3. DeviceManagementConnectionHooks ----------
+
+pub(super) struct DeviceManagementConnectionHooks;
+
+pub(super) fn validate_mdm_config_and_secrets(
+    provider: &str,
+    cfg: &mut Map<String, Value>,
+    sec: &Map<String, Value>,
+) -> Result<String, DbError> {
+    let tenant = row_str(cfg, "tenant").to_string();
+    if tenant.is_empty() {
+        return Err(DbError::BadData("Tenant is required.".to_string()));
+    }
+    if let Some(iv) = cfg.get("readIntervalInMinutes").and_then(Value::as_i64) {
+        if !MERAKI_VALID_INTERVALS.contains(&iv) {
+            return Err(DbError::BadData(
+                "readIntervalInMinutes must be one of 5, 10, 15, 30, or 60.".to_string(),
+            ));
+        }
+    } else {
+        cfg.insert("readIntervalInMinutes".to_string(), json!(15));
+    }
+
+    match provider {
+        "esper" => {
+            if row_str(sec, "apiKey").is_empty() {
+                return Err(DbError::BadData("Esper apiKey is required.".to_string()));
+            }
+        }
+        "intune" => {
+            if row_str(cfg, "clientId").is_empty() || row_str(sec, "clientSecret").is_empty() {
+                return Err(DbError::BadData(
+                    "Microsoft Intune requires clientId and clientSecret.".to_string(),
+                ));
+            }
+        }
+        "workspace-one" => {
+            let method = row_str(cfg, "authMethod");
+            if method == "basic" {
+                if row_str(cfg, "username").is_empty()
+                    || row_str(sec, "apiKey").is_empty()
+                    || row_str(sec, "password").is_empty()
+                {
+                    return Err(DbError::BadData(
+                        "Workspace ONE basic sign-in requires username, apiKey, and password."
+                            .to_string(),
+                    ));
+                }
+            } else if row_str(cfg, "clientId").is_empty() || row_str(sec, "clientSecret").is_empty()
+            {
+                return Err(DbError::BadData(
+                    "Workspace ONE OAuth requires clientId and clientSecret.".to_string(),
+                ));
+            }
+        }
+        "soti" => {
+            if row_str(cfg, "clientId").is_empty()
+                || row_str(cfg, "username").is_empty()
+                || row_str(sec, "clientSecret").is_empty()
+                || row_str(sec, "password").is_empty()
+            {
+                return Err(DbError::BadData(
+                    "SOTI MobiControl requires clientId, username, clientSecret, and password."
+                        .to_string(),
+                ));
+            }
+        }
+        _ => {
+            return Err(DbError::BadData(
+                "Choose a supported device management provider.".to_string(),
+            ));
+        }
+    }
+
+    Ok(tenant.chars().take(50).collect())
+}
+
+#[async_trait]
+impl ModelHooks for DeviceManagementConnectionHooks {
+    async fn on_before_create(
+        &self,
+        _ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        let raw_prov = row_str(&create_by.data, "provider").to_string();
+        let effective = if raw_prov.is_empty() {
+            "esper"
+        } else {
+            normalize_device_management_provider(&raw_prov).ok_or_else(|| {
+                DbError::BadData("Choose a supported device management provider.".to_string())
+            })?
+        };
+        create_by
+            .data
+            .insert("provider".to_string(), json!(effective));
+        let mut cfg = parse_json_object(create_by.data.get("config"), "config")?;
+        let sec = parse_json_object(create_by.data.get("secrets"), "secrets")?;
+        let default_name = validate_mdm_config_and_secrets(effective, &mut cfg, &sec)?;
+        let trimmed_name: String = row_str(&create_by.data, "name").chars().take(50).collect();
+        create_by.data.insert(
+            "name".to_string(),
+            json!(if trimmed_name.is_empty() {
+                default_name
+            } else {
+                trimmed_name
+            }),
+        );
+        create_by
+            .data
+            .insert("config".to_string(), Value::Object(cfg));
+        create_by
+            .data
+            .insert("secrets".to_string(), row_to_json_string(&sec));
+        Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        if let Some(n) = update_by.data.get("name").and_then(Value::as_str) {
+            let trimmed: String = n.trim().chars().take(50).collect();
+            if trimmed.is_empty() {
+                return Err(DbError::BadData("Connection name is required.".to_string()));
+            }
+            update_by.data.insert("name".to_string(), json!(trimmed));
+        }
+        let touches_cfg = update_by.data.contains_key("config");
+        let touches_sec = update_by.data.contains_key("secrets");
+        let touches_prov = update_by.data.contains_key("provider");
+        if !touches_cfg && !touches_sec && !touches_prov {
+            return Ok(OnUpdate::new(update_by));
+        }
+
+        let id = single_query_uuid(&update_by.query, "device management connection")?;
+        let Some(current) = ctx
+            .service
+            .find_one_by_id(ctx.table, id, None, &InteractionProps::root())
+            .await?
+        else {
+            return Ok(OnUpdate::new(update_by));
+        };
+
+        let stored_prov_raw = row_str(&current, "provider").to_string();
+        let stored_prov =
+            normalize_device_management_provider(&stored_prov_raw).unwrap_or(&stored_prov_raw);
+        if touches_prov {
+            let inc_prov = row_str(&update_by.data, "provider");
+            if normalize_device_management_provider(inc_prov) != Some(stored_prov) {
+                return Err(DbError::BadData(
+                    "The provider of a connection cannot be changed. Create a new connection instead."
+                        .to_string(),
+                ));
+            }
+        }
+
+        let stored_cfg = parse_json_object(current.get("config"), "stored config")?;
+        let stored_sec = parse_json_object(current.get("secrets"), "stored secrets")?;
+        let inc_cfg = if touches_cfg {
+            parse_json_object(update_by.data.get("config"), "config")?
+        } else {
+            Map::new()
+        };
+
+        let stored_tenant = row_str(&stored_cfg, "tenant");
+        let inc_tenant = row_str(&inc_cfg, "tenant");
+        if !inc_tenant.is_empty()
+            && !stored_tenant.is_empty()
+            && !inc_tenant.eq_ignore_ascii_case(stored_tenant)
+        {
+            return Err(DbError::BadData(
+                "The tenant of a connection cannot be changed. Create a new connection instead."
+                    .to_string(),
+            ));
+        }
+        let stored_cloud = row_str(&stored_cfg, "cloud");
+        let inc_cloud = row_str(&inc_cfg, "cloud");
+        if !inc_cloud.is_empty()
+            && !stored_cloud.is_empty()
+            && !inc_cloud.eq_ignore_ascii_case(stored_cloud)
+        {
+            return Err(DbError::BadData(
+                "The cloud of a connection cannot be changed. Create a new connection instead."
+                    .to_string(),
+            ));
+        }
+
+        let mut merged_cfg = merge_settings_json(&stored_cfg, &inc_cfg);
+        let auth_method_changed = !row_str(&inc_cfg, "authMethod").is_empty()
+            && row_str(&inc_cfg, "authMethod") != row_str(&stored_cfg, "authMethod");
+
+        let merged_sec = if touches_sec {
+            let inc_sec = parse_json_object(update_by.data.get("secrets"), "secrets")?;
+            if auth_method_changed {
+                inc_sec
+            } else {
+                merge_secrets_json(&stored_sec, &inc_sec, None, stored_prov)?
+            }
+        } else if auth_method_changed {
+            Map::new()
+        } else {
+            stored_sec
+        };
+
+        validate_mdm_config_and_secrets(stored_prov, &mut merged_cfg, &merged_sec)?;
+        update_by
+            .data
+            .insert("config".to_string(), Value::Object(merged_cfg));
+        update_by
+            .data
+            .insert("secrets".to_string(), row_to_json_string(&merged_sec));
+        Ok(OnUpdate::new(update_by))
+    }
+
+    async fn on_update_permitted(
+        &self,
+        _ctx: HookContext<'_>,
+        update_by: &mut UpdateBy,
+    ) -> Result<(), DbError> {
+        if update_by.data.contains_key("config")
+            || update_by.data.contains_key("secrets")
+            || update_by.data.get("isEnabled") == Some(&Value::Bool(true))
+        {
+            update_by.data.insert("nextPullAt".to_string(), Value::Null);
+            update_by.data.insert("lastError".to_string(), Value::Null);
+        }
+        Ok(())
+    }
+}
+
+// ---------- 5. LlmObservabilityConnectionHooks ----------
+
+pub(super) struct LlmObservabilityConnectionHooks;
+
+pub(super) struct LlmUpdateCarry {
+    pub(super) credentials_changed: bool,
+}
+
+#[async_trait]
+impl ModelHooks for LlmObservabilityConnectionHooks {
+    async fn on_before_create(
+        &self,
+        _ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        let provider = row_str(&create_by.data, "provider").to_string();
+        if provider.is_empty() {
+            return Err(DbError::BadData("provider is required.".to_string()));
+        }
+        let readers = row_str(&create_by.data, "conversationReaders");
+        if !readers.is_empty() && !matches!(readers, "admins" | "everyone") {
+            return Err(DbError::BadData(
+                "conversationReaders must be \"admins\" or \"everyone\".".to_string(),
+            ));
+        }
+        if row_str(&create_by.data, "name").is_empty() {
+            create_by.data.insert("name".to_string(), json!(provider));
+        }
+        let cfg = parse_json_object(create_by.data.get("config"), "config")?;
+        validate_config_urls(&cfg, true)?;
+        let sec = parse_json_object(create_by.data.get("secrets"), "secrets")?;
+        create_by
+            .data
+            .insert("config".to_string(), Value::Object(cfg));
+        create_by
+            .data
+            .insert("secrets".to_string(), row_to_json_string(&sec));
+        Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        let readers = row_str(&update_by.data, "conversationReaders");
+        if !readers.is_empty() && !matches!(readers, "admins" | "everyone") {
+            return Err(DbError::BadData(
+                "conversationReaders must be \"admins\" or \"everyone\".".to_string(),
+            ));
+        }
+        let touches_cfg = update_by.data.contains_key("config");
+        let touches_sec = update_by.data.contains_key("secrets");
+        let touches_prov = update_by.data.contains_key("provider");
+        if !touches_cfg && !touches_sec && !touches_prov {
+            return Ok(OnUpdate::new(update_by));
+        }
+        let id = single_query_uuid(&update_by.query, "LLM observability connection")?;
+        let Some(current) = ctx
+            .service
+            .find_one_by_id(ctx.table, id, None, &InteractionProps::root())
+            .await?
+        else {
+            return Ok(OnUpdate::new(update_by));
+        };
+        let stored_prov = row_str(&current, "provider").to_string();
+        if touches_prov {
+            let inc_prov = row_str(&update_by.data, "provider");
+            if !inc_prov.eq_ignore_ascii_case(&stored_prov) {
+                return Err(DbError::BadData(
+                    "The provider of a connection cannot be changed. Create a new connection instead."
+                        .to_string(),
+                ));
+            }
+        }
+        let stored_cfg = parse_json_object(current.get("config"), "stored config")?;
+        let stored_sec = parse_json_object(current.get("secrets"), "stored secrets")?;
+        let merged_cfg = if touches_cfg {
+            let inc = parse_json_object(update_by.data.get("config"), "config")?;
+            let merged = merge_settings_json(&stored_cfg, &inc);
+            validate_config_urls(&merged, true)?;
+            update_by
+                .data
+                .insert("config".to_string(), Value::Object(merged.clone()));
+            merged
+        } else {
+            stored_cfg.clone()
+        };
+        let merged_sec = if touches_sec {
+            let inc = parse_json_object(update_by.data.get("secrets"), "secrets")?;
+            let merged = merge_secrets_json(&stored_sec, &inc, None, &stored_prov)?;
+            update_by
+                .data
+                .insert("secrets".to_string(), row_to_json_string(&merged));
+            merged
+        } else {
+            stored_sec.clone()
+        };
+
+        let credentials_changed = merged_cfg != stored_cfg || merged_sec != stored_sec;
+        Ok(OnUpdate::with_carry_forward(
+            update_by,
+            CarryForward::new(LlmUpdateCarry {
+                credentials_changed,
+            }),
+        ))
+    }
+
+    async fn on_update_permitted(
+        &self,
+        _ctx: HookContext<'_>,
+        update_by: &mut UpdateBy,
+    ) -> Result<(), DbError> {
+        if update_by.data.contains_key("config")
+            || update_by.data.contains_key("secrets")
+            || update_by.data.get("isEnabled") == Some(&Value::Bool(true))
+        {
+            update_by.data.insert("nextPullAt".to_string(), Value::Null);
+            update_by.data.insert("lastError".to_string(), Value::Null);
+        }
+        Ok(())
+    }
+
+    async fn on_update_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_update: &mut OnUpdate,
+        updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        let Some(carry) = on_update.carry_forward.take::<LlmUpdateCarry>() else {
+            return Ok(());
+        };
+        if !carry.credentials_changed {
+            return Ok(());
+        }
+        if let Some(pool) = ctx.service.primary_pool() {
+            for &id in updated_ids {
+                let _ = sqlx::query(
+                    r#"UPDATE "LlmObservabilityConnection"
+                       SET "pullState" = NULL,
+                           "lastPullResult" = NULL,
+                           "lastPulledAt" = NULL,
+                           "lastSuccessfulPullAt" = NULL
+                       WHERE "_id" = $1"#,
+                )
+                .bind(id)
+                .execute(pool)
+                .await;
+            }
+        }
+        Ok(())
+    }
+}
+
+// ---------- 7. AuditLogExportHooks ----------
+
+pub(super) struct AuditLogExportHooks;
+
+#[async_trait]
+impl ModelHooks for AuditLogExportHooks {
+    async fn on_before_create(
+        &self,
+        _ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        let has_project = extract_uuid_value(create_by.data.get("projectId")).is_some();
+        if !has_project && !create_by.props.is_root && !create_by.props.is_master_admin {
+            return Err(DbError::NotAuthorized(
+                "Only a master admin can export the audit log of the whole instance.".to_string(),
+            ));
+        }
+        if row_str(&create_by.data, "destinationType").is_empty() {
+            return Err(DbError::BadData("destinationType is required.".to_string()));
+        }
+        if let Some(raw_starts) = create_by.data.get("startsAt").and_then(Value::as_str) {
+            let parsed = DateTime::parse_from_rfc3339(raw_starts)
+                .map_err(|_| DbError::BadData("startsAt must be a valid timestamp.".to_string()))?
+                .with_timezone(&Utc);
+            if parsed > Utc::now() + ChronoDuration::minutes(5) {
+                return Err(DbError::BadData(
+                    "startsAt cannot be more than 5 minutes in the future.".to_string(),
+                ));
+            }
+        }
+        let cfg = parse_json_object(create_by.data.get("config"), "config")?;
+        validate_config_urls(&cfg, true)?;
+        let sec = parse_json_object(create_by.data.get("secrets"), "secrets")?;
+        create_by
+            .data
+            .insert("config".to_string(), Value::Object(cfg));
+        if sec.is_empty() {
+            create_by.data.insert("secrets".to_string(), Value::Null);
+        } else {
+            create_by
+                .data
+                .insert("secrets".to_string(), row_to_json_string(&sec));
+        }
+        Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        let touches_cfg = update_by.data.contains_key("config");
+        let touches_sec = update_by.data.contains_key("secrets");
+        let touches_dest = update_by.data.contains_key("destinationType");
+        if let Some(v) = update_by.data.get("startsAt") {
+            if v.is_null() {
+                return Err(DbError::BadData("startsAt cannot be cleared.".to_string()));
+            }
+            if let Some(raw) = v.as_str() {
+                let parsed = DateTime::parse_from_rfc3339(raw).map_err(|_| {
+                    DbError::BadData("startsAt must be a valid timestamp.".to_string())
+                })?;
+                if parsed.with_timezone(&Utc) > Utc::now() + ChronoDuration::minutes(5) {
+                    return Err(DbError::BadData(
+                        "startsAt cannot be more than 5 minutes in the future.".to_string(),
+                    ));
+                }
+            }
+        }
+        if !touches_cfg && !touches_sec && !touches_dest {
+            return Ok(OnUpdate::new(update_by));
+        }
+        let id = single_query_uuid(&update_by.query, "audit log export")?;
+        let Some(current) = ctx
+            .service
+            .find_one_by_id(ctx.table, id, None, &InteractionProps::root())
+            .await?
+        else {
+            return Ok(OnUpdate::new(update_by));
+        };
+        let stored_dest = row_str(&current, "destinationType").to_string();
+        if touches_dest {
+            let inc_dest = row_str(&update_by.data, "destinationType");
+            if !inc_dest.eq_ignore_ascii_case(&stored_dest) {
+                return Err(DbError::BadData(
+                    "The destinationType of an audit log export cannot be changed. Create a new export instead."
+                        .to_string(),
+                ));
+            }
+        }
+        if touches_cfg {
+            let stored_cfg = parse_json_object(current.get("config"), "stored config")?;
+            let inc_cfg = parse_json_object(update_by.data.get("config"), "config")?;
+            let merged_cfg = merge_settings_json(&stored_cfg, &inc_cfg);
+            validate_config_urls(&merged_cfg, true)?;
+            update_by
+                .data
+                .insert("config".to_string(), Value::Object(merged_cfg));
+        }
+        if touches_sec {
+            let stored_sec = parse_json_object(current.get("secrets"), "stored secrets")?;
+            let inc_sec = parse_json_object(update_by.data.get("secrets"), "secrets")?;
+            let merged_sec = merge_secrets_json(&stored_sec, &inc_sec, None, &stored_dest)?;
+            if merged_sec.is_empty() {
+                update_by.data.insert("secrets".to_string(), Value::Null);
+            } else {
+                update_by
+                    .data
+                    .insert("secrets".to_string(), row_to_json_string(&merged_sec));
+            }
+        }
+        Ok(OnUpdate::new(update_by))
+    }
+
+    async fn on_update_permitted(
+        &self,
+        _ctx: HookContext<'_>,
+        update_by: &mut UpdateBy,
+    ) -> Result<(), DbError> {
+        if update_by.data.contains_key("startsAt") {
+            update_by
+                .data
+                .insert("cursorCreatedAt".to_string(), Value::Null);
+            update_by
+                .data
+                .insert("cursorEntryId".to_string(), Value::Null);
+        }
+        if update_by.data.contains_key("startsAt")
+            || update_by.data.contains_key("config")
+            || update_by.data.contains_key("secrets")
+            || update_by.data.get("isEnabled") == Some(&Value::Bool(true))
+        {
+            update_by
+                .data
+                .insert("nextAttemptAt".to_string(), Value::Null);
+            update_by
+                .data
+                .insert("consecutiveFailureCount".to_string(), json!(0));
+        }
+        Ok(())
+    }
+}
+
+// ---------- 8. VideoCallConnectionHooks ----------
+
+pub(super) struct VideoCallConnectionHooks;
+
+#[async_trait]
+impl ModelHooks for VideoCallConnectionHooks {
+    async fn on_before_create(
+        &self,
+        _ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        let auth_method = row_str(&create_by.data, "authMethod").to_string();
+        if auth_method.eq_ignore_ascii_case("oauth") && !create_by.props.is_root {
+            return Err(DbError::BadData(
+                "OAuth video call connections are created by signing in with the provider."
+                    .to_string(),
+            ));
+        }
+        if row_str(&create_by.data, "provider").is_empty() {
+            return Err(DbError::BadData("provider is required.".to_string()));
+        }
+        let cfg = parse_json_object(create_by.data.get("config"), "config")?;
+        validate_config_urls(&cfg, false)?;
+        let sec = parse_json_object(create_by.data.get("secrets"), "secrets")?;
+        create_by
+            .data
+            .insert("config".to_string(), Value::Object(cfg));
+        if !sec.is_empty() {
+            create_by
+                .data
+                .insert("secrets".to_string(), row_to_json_string(&sec));
+        }
+        Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        let touches_cfg = update_by.data.contains_key("config");
+        let touches_sec = update_by.data.contains_key("secrets");
+        let touches_prov = update_by.data.contains_key("provider");
+        if !touches_cfg && !touches_sec && !touches_prov {
+            return Ok(OnUpdate::new(update_by));
+        }
+        let id = single_query_uuid(&update_by.query, "video call connection")?;
+        let Some(current) = ctx
+            .service
+            .find_one_by_id(ctx.table, id, None, &InteractionProps::root())
+            .await?
+        else {
+            return Ok(OnUpdate::new(update_by));
+        };
+        let stored_prov = row_str(&current, "provider").to_string();
+        let stored_auth = row_str(&current, "authMethod").to_string();
+        if touches_prov {
+            let inc_prov = row_str(&update_by.data, "provider");
+            if !inc_prov.eq_ignore_ascii_case(&stored_prov) {
+                return Err(DbError::BadData(
+                    "The provider of a connection cannot be changed. Create a new connection instead."
+                        .to_string(),
+                ));
+            }
+        }
+        if touches_sec && stored_auth.eq_ignore_ascii_case("oauth") && !update_by.props.is_root {
+            return Err(DbError::BadData(
+                "The credentials of a connection made by signing in are kept by OneUptime."
+                    .to_string(),
+            ));
+        }
+        if touches_cfg {
+            let stored_cfg = parse_json_object(current.get("config"), "stored config")?;
+            let inc_cfg = parse_json_object(update_by.data.get("config"), "config")?;
+            let merged_cfg = merge_settings_json(&stored_cfg, &inc_cfg);
+            validate_config_urls(&merged_cfg, false)?;
+            update_by
+                .data
+                .insert("config".to_string(), Value::Object(merged_cfg));
+        }
+        if touches_sec {
+            let stored_sec = parse_json_object(current.get("secrets"), "stored secrets")?;
+            let inc_sec = parse_json_object(update_by.data.get("secrets"), "secrets")?;
+            let merged_sec = merge_secrets_json(&stored_sec, &inc_sec, None, &stored_prov)?;
+            update_by
+                .data
+                .insert("secrets".to_string(), row_to_json_string(&merged_sec));
+        }
+        Ok(OnUpdate::new(update_by))
+    }
+}

@@ -29,7 +29,6 @@ pub(super) use crate::scrub_built_in_patterns::{
 pub(super) use crate::scrub_json_keys::{hide_under_sensitive_keys, JsonKeysRule};
 pub(super) use async_trait::async_trait;
 pub(super) use chrono::{DateTime, Timelike, Utc};
-pub(super) use hmac::{Hmac, Mac};
 pub(super) use ou_cache::{CacheBackend, PubSubBackend};
 pub(super) use ou_data_classifier::data_type_catalog::built_in_data_type;
 pub(super) use ou_data_classifier::detector::digits_only;
@@ -54,15 +53,12 @@ pub(super) use ou_model_hooks::linear_pattern::{linear_regexp, JsRegExp};
 pub(super) use parking_lot::Mutex;
 pub(super) use regex_automata::meta::Regex;
 pub(super) use serde::{de::DeserializeOwned, Deserialize, Serialize};
-pub(super) use sha2::Sha256;
 pub(super) use std::collections::{BTreeMap, HashMap, HashSet};
 pub(super) use std::net::IpAddr;
 pub(super) use std::sync::atomic::{AtomicU32, Ordering};
 pub(super) use std::sync::{Arc, OnceLock};
 pub(super) use std::time::Duration;
 pub(super) use thiserror::Error;
-
-pub(super) type HmacSha256 = Hmac<Sha256>;
 
 /// Prefixes of OneUptime's own metric names: a metric that `RenameMetric`
 /// rules rename into one is dropped, as Node's `OtelMetricsIngestService`
@@ -175,17 +171,7 @@ pub(super) enum Tok {
 
 /// JavaScript's `\s`: its white space and line terminators.
 pub(super) fn is_js_space(c: char) -> bool {
-    matches!(
-        c,
-        '\t' | '\n' | '\u{0B}' | '\u{0C}' | '\r' | ' ' | '\u{A0}' | '\u{1680}' | '\u{2000}'
-            ..='\u{200A}'
-                | '\u{2028}'
-                | '\u{2029}'
-                | '\u{202F}'
-                | '\u{205F}'
-                | '\u{3000}'
-                | '\u{FEFF}'
-    )
+    ou_config::js::is_whitespace(c)
 }
 
 /// JavaScript's `\w`, whose edges `\b` matches.

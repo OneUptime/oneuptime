@@ -38,7 +38,6 @@ use axum::{
     Json, Router,
 };
 use chrono::{DateTime, Utc};
-use hmac::{Hmac, Mac};
 use ou_base_api::router::route_error_answer;
 use ou_base_api::{resolve_user_middleware, AuthRequestInput, AuthResolver};
 use ou_cache::DistributedLock;
@@ -50,7 +49,6 @@ use ou_security::ClusterKeyAuthorization;
 use parking_lot::Mutex;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
-use sha2::Sha256;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};

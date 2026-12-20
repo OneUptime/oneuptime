@@ -151,7 +151,7 @@ fn table_name(text: &str) -> Option<String> {
 }
 
 fn literal(text: &str) -> String {
-    text.replace('\\', "\\\\").replace('\'', "\\'")
+    ou_db_ch::escape_clickhouse_string(text)
 }
 
 #[derive(Deserialize)]

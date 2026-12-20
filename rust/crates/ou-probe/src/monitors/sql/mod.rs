@@ -213,20 +213,22 @@ fn clamp_ms(value: Option<f64>, default: f64, max: f64) -> f64 {
 
 /// JavaScript's truthiness of a JSON value.
 pub(crate) fn js_truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(flag)) => *flag,
-        Some(Value::Number(number)) => number.as_f64().is_some_and(|n| n != 0.0),
-        Some(Value::String(text)) => !text.is_empty(),
-        Some(Value::Array(_) | Value::Object(_)) => true,
-    }
+    value.is_some_and(ou_config::js::truthy)
 }
 
-/// A JSON value as the TS probe's arithmetic read it: a number, or a string holding one.
+/// A JSON value as the TS probe's arithmetic read it: a number, or a string holding a finite one.
 pub(crate) fn js_number(value: Option<&Value>) -> Option<f64> {
     match value? {
-        Value::Number(number) => number.as_f64(),
-        Value::String(text) => text.trim().parse().ok(),
+        Value::Number(number) => number.as_f64().filter(|n| n.is_finite()),
+        Value::String(text) => {
+            let trimmed = ou_config::js::trim(text);
+            if trimmed.is_empty() {
+                None
+            } else {
+                let parsed = ou_config::js::number(trimmed);
+                parsed.is_finite().then_some(parsed)
+            }
+        }
         _ => None,
     }
 }
@@ -254,46 +256,7 @@ pub(crate) fn js_template_string(value: Option<&Value>) -> String {
 
 /// `Number(text)`: a string read as JavaScript reads it as a number, NaN when it is none.
 pub(crate) fn js_string_to_number(text: &str) -> f64 {
-    let text = text.trim_matches(is_js_space);
-    if text.is_empty() {
-        return 0.0;
-    }
-    // Hexadecimal, octal and binary literals, unsigned.
-    for (prefix, radix) in [("0x", 16), ("0o", 8), ("0b", 2)] {
-        let literal = text
-            .get(..2)
-            .filter(|start| start.eq_ignore_ascii_case(prefix))
-            .map(|_| &text[2..]);
-        if let Some(digits) = literal {
-            return digits
-                .chars()
-                .try_fold(0.0, |value: f64, digit| {
-                    Some(value * f64::from(radix) + f64::from(digit.to_digit(radix)?))
-                })
-                .filter(|_| !digits.is_empty())
-                .unwrap_or(f64::NAN);
-        }
-    }
-    let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
-    if unsigned == "Infinity" {
-        return if text.starts_with('-') {
-            f64::NEG_INFINITY
-        } else {
-            f64::INFINITY
-        };
-    }
-    // Digits with at most one point, at least one digit, then an optional exponent: what
-    // Rust's parser takes besides its `inf` and `nan`.
-    let mantissa = unsigned.split(['e', 'E']).next().unwrap_or_default();
-    let is_decimal = mantissa.bytes().any(|b| b.is_ascii_digit())
-        && unsigned
-            .bytes()
-            .all(|b| b.is_ascii_digit() || b".eE+-".contains(&b));
-    if is_decimal {
-        text.parse().unwrap_or(f64::NAN)
-    } else {
-        f64::NAN
-    }
+    ou_config::js::number(text)
 }
 
 /// A text field as `(json[key] as string) || ""` left it, numbers and `true` written out.
@@ -470,9 +433,9 @@ pub(crate) fn is_timeout_message(message: &str) -> bool {
     .any(|needle| lower.contains(needle))
 }
 
-/// JavaScript's `\s`: Unicode white space and the byte-order mark.
+/// JavaScript's `\s`: ECMAScript white space, line terminators and BOM.
 pub(crate) fn is_js_space(c: char) -> bool {
-    c.is_whitespace() || c == '\u{feff}'
+    ou_config::js::is_whitespace(c)
 }
 
 /// `redactDsns`: each run of non-space characters holding `scheme://…@…` loses everything
@@ -689,11 +652,7 @@ fn json_string_len(text: &str) -> usize {
 /// A number as the TS probe's drivers gave it to JavaScript: a whole number stays whole,
 /// NaN and the infinities (which `JSON.stringify` writes as `null`) are `null`.
 pub(crate) fn js_number_value(number: f64) -> Value {
-    if number.fract() == 0.0 && number.abs() < 9_007_199_254_740_992.0 {
-        Value::from(number as i64)
-    } else {
-        serde_json::Number::from_f64(number).map_or(Value::Null, Value::Number)
-    }
+    ou_config::js::json_number(number)
 }
 
 #[cfg(test)]
@@ -840,7 +799,16 @@ mod tests {
         assert!(js_truthy(Some(&json!({}))));
         assert!(js_truthy(Some(&json!("false"))));
         assert_eq!(js_number(Some(&json!(" 12 "))), Some(12.0));
+        assert_eq!(js_number(Some(&json!("\u{feff}12\u{feff}"))), Some(12.0));
+        assert_eq!(js_number(Some(&json!("0x10"))), Some(16.0));
         assert_eq!(js_number(Some(&json!("twelve"))), None);
+        assert_eq!(js_number(Some(&json!("inf"))), None);
+        assert_eq!(js_number(Some(&json!("-inf"))), None);
+        assert_eq!(js_number(Some(&json!("Infinity"))), None);
+        assert_eq!(js_number(Some(&json!("NaN"))), None);
+        assert_eq!(js_number(Some(&json!("nan"))), None);
+        assert_eq!(js_number(Some(&json!("\u{85}12"))), None);
+        assert_eq!(js_number(Some(&json!(""))), None);
         assert_eq!(js_number(Some(&json!([]))), None);
         assert_eq!(js_number(None), None);
         assert_eq!(js_string(Some(&json!(0))), "");

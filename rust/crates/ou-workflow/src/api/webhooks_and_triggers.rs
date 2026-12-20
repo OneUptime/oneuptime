@@ -880,14 +880,9 @@ pub(super) fn decode_standard_webhook_secret(secret: &str) -> Option<Vec<u8>> {
     (16..=512).contains(&key.len()).then_some(key)
 }
 
-/// HMAC-SHA256 of `message` under `key` (any key length is one HMAC takes).
-pub(super) fn hmac_sha256(key: &[u8], message: &[u8]) -> Vec<u8> {
-    Hmac::<Sha256>::new_from_slice(key)
-        .map(|mut mac| {
-            mac.update(message);
-            mac.finalize().into_bytes().to_vec()
-        })
-        .unwrap_or_default()
+/// HMAC-SHA256 of `message` under `key`.
+pub(super) fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
+    ou_crypto::hmac_sha256_bytes(key, message)
 }
 
 // ============================================================================

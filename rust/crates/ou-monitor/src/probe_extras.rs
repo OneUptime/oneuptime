@@ -28,9 +28,7 @@ use ou_runtime::app_metrics::probe as metrics;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -120,12 +118,7 @@ impl CachedProbeAuth {
 
 /// Computes lowercase SHA-256 hex digest of `input`.
 pub fn sha256_hex(input: &str) -> String {
-    let digest = Sha256::digest(input.as_bytes());
-    let mut out = String::with_capacity(64);
-    for b in digest {
-        let _ = write!(out, "{b:02x}");
-    }
-    out
+    ou_crypto::sha256_hex(input.as_bytes())
 }
 
 /// Probe authentication cache with L1 in-process TTL cache + optional shared

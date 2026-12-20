@@ -59,13 +59,13 @@ const MAX_RULE_PATTERN_LENGTH: usize = 300;
 const MAX_RULE_LIST_ITEMS: usize = 20;
 const MAX_RULE_REGIONS: usize = 100;
 const MAX_RULE_DRAFT_REASON_LENGTH: usize = 300;
-const RULE_DRAFT_MAX_COMPLETION_TOKENS: u32 = 1_500;
+pub const RULE_DRAFT_MAX_COMPLETION_TOKENS: u32 = 1_500;
 const RULE_DRAFT_ATTEMPTS: usize = 2;
 const MIN_RULE_SENTENCE_LENGTH: usize = 6;
 const MAX_PREVIEW_STORES: u32 = 1_000;
 const MAX_STORES_NAMED_FOR_MODEL: usize = 20;
 
-const ALL_DATA_CATEGORIES: &[&str] = &[
+pub const ALL_DATA_CATEGORIES: &[&str] = &[
     "Contact and identity",
     "Government ID",
     "Financial",
@@ -82,7 +82,7 @@ const RULE_NO_ANSWER_MESSAGE: &str =
     "OneUptime AI did not answer with a rule. Try again, or say it differently.";
 const RULE_UNUSABLE_MESSAGE: &str = "OneUptime AI could not draft a rule OneUptime can save from that sentence. Say it differently, or write the rule in Data Security's Settings.";
 
-const RULE_FROM_SENTENCE_SYSTEM_PROMPT: &str = "\
+pub const RULE_FROM_SENTENCE_SYSTEM_PROMPT: &str = "\
 You draft one Data Security rule for OneUptime from a person's sentence. A rule is one of three kinds:
 - residency: which kinds of personal data, about people of which countries, may be kept only in which cloud regions. A data store that holds such data in any other region breaks it.
 - owner: who owns every data store whose name, description, cloud tags or labels match. Owners are emailed each new issue on their stores.
@@ -378,8 +378,8 @@ fn to_json_draft(draft: &RuleDraft) -> Value {
 // LLM Answer Parsing (`readRuleDraftAnswer`)
 // ============================================================================
 
-#[derive(Debug)]
-enum RuleDraftAnswer {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RuleDraftAnswer {
     Draft {
         draft: Box<RuleDraft>,
         reason: String,
@@ -408,7 +408,7 @@ fn read_strict_pattern(obj: &Map<String, Value>, key: &str) -> Result<Option<Str
     }
 }
 
-fn read_rule_draft_answer(content: &str) -> Option<RuleDraftAnswer> {
+pub fn read_rule_draft_answer(content: &str) -> Option<RuleDraftAnswer> {
     let json_text = answer_json_text(content)?;
     let parsed: Value = serde_json::from_str(json_text).ok()?;
     let root = parsed.as_object()?;

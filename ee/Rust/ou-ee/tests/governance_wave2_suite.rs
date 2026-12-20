@@ -28,11 +28,9 @@ use ou_db_pg::{
     PgServiceConfig, SqlxPgExecutor, UpdateBy,
 };
 use ou_ee::governance::{
-    build_governance_api_router, build_pg_session_length_router, build_redacted_audit_changes,
-    register_governance_model_hooks, resolve_audit_resource_metadata, AuditLogRecorder,
-    BrandingSettings, GovernanceApiState, HelpAndSupportSettings, PgAuditLogRecorder,
-    PgAuditRecorderCell, PgGovernanceApiState, PgGovernanceStore, AUDIT_LOG_REDACTED_VALUE,
-    PROJECT_TABLE, SESSION_EXPIRED_REVOKED_REASON,
+    build_pg_session_length_router, build_redacted_audit_changes, register_governance_model_hooks,
+    resolve_audit_resource_metadata, PgAuditLogRecorder, PgAuditRecorderCell, PgGovernanceApiState,
+    PgGovernanceStore, AUDIT_LOG_REDACTED_VALUE, PROJECT_TABLE, SESSION_EXPIRED_REVOKED_REASON,
 };
 use ou_ee::license::{
     compute_ed25519_jwk_thumbprint, issue_license_token, InMemoryLicenseInputsLoader,
@@ -43,9 +41,9 @@ use ou_ee::session_length::{
     get_session_length_setting_problem, parse_session_length_preview,
     SEPARATE_SSO_SESSION_LENGTHS_PROBLEM, SESSION_IDLE_TIMEOUT_PROBLEM, SESSION_LENGTH_PROBLEM,
 };
-use parking_lot::{Mutex, RwLock};
+use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::sync::Arc;
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -267,61 +265,7 @@ async fn session_length_preview_validation_idle_and_sso_rules() -> TestResult {
     assert_eq!(separate.sso.length_in_minutes, Some(480));
     assert_eq!(separate.sso.idle_timeout_in_minutes, Some(60));
 
-    // In-memory governance router exercises empty body, idle-only, both, and invalid body.
     let ids = Identities::new();
-    let admin_uid = Uuid::new_v4().to_string();
-    let admin = ids.session_of(&admin_uid, true)?;
-    let mem_state = Arc::new(GovernanceApiState {
-        is_billing_enabled: false,
-        license: make_license(true)?,
-        internal_service_secret: String::new(),
-        branding: RwLock::new(BrandingSettings::default()),
-        audit_recorder: Arc::new(AuditLogRecorder::default()),
-        teams: RwLock::new(HashMap::new()),
-        active_sessions: RwLock::new(BTreeMap::new()),
-        help_and_support: RwLock::new(HelpAndSupportSettings::default()),
-        backup_runs: RwLock::new(Vec::new()),
-        custom_channel_sends: RwLock::new(Vec::new()),
-    });
-    mem_state
-        .active_sessions
-        .write()
-        .insert(admin_uid.clone(), 45);
-    mem_state
-        .active_sessions
-        .write()
-        .insert("other-user".to_string(), 10);
-    let mem_router = build_governance_api_router(mem_state, ids.auth());
-    let (st, v) = send_raw(&mem_router, "/session-length/preview", &[admin], Vec::new()).await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(v, json!({ "peopleSignedOut": 0, "includesYou": false }));
-    let (st, v) = send_raw(
-        &mem_router,
-        "/session-length/preview",
-        &[admin],
-        br#"{"sessionIdleTimeoutInMinutes":30}"#.to_vec(),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(v, json!({ "peopleSignedOut": 1, "includesYou": true }));
-    let (st, v) = send_raw(
-        &mem_router,
-        "/session-length/preview",
-        &[admin],
-        br#"{"sessionLengthInMinutes":120,"sessionIdleTimeoutInMinutes":30}"#.to_vec(),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(v, json!({ "peopleSignedOut": 1, "includesYou": true }));
-    let (st, v) = send_raw(
-        &mem_router,
-        "/session-length/preview",
-        &[admin],
-        br#"{"sessionLengthInMinutes":5}"#.to_vec(),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::BAD_REQUEST);
-    assert_eq!(v["error"], SESSION_LENGTH_PROBLEM);
 
     // 2. Live PostgreSQL DB-clock preview with standard, SSO, idle, revoked, and expired sessions.
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {

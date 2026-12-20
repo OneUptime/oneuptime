@@ -78,7 +78,7 @@ pub struct ActiveRumApplication {
 
 /// JavaScript's `String.prototype.trim`.
 fn js_trim(text: &str) -> &str {
-    text.trim_matches(crate::llm::is_js_white_space)
+    ou_config::js::trim(text)
 }
 
 /// The adaptive tuning's multiplier, 1 when it would make a detector more sensitive than its

@@ -432,8 +432,6 @@ Elk proces van OneUptime legt deze vast. In het formaat van Prometheus heeft `pr
 
 ### Gezondheidscontroles, logs en fouten
 
-This release records the answers to the status checks, the lines OneUptime logs and the errors it met. It sends no log lines over OTLP yet, so it records none of `otel.sdk.processor.log.processed`, `otel.sdk.processor.log.queue.size` and `otel.sdk.processor.log.queue.capacity`.
-
 | Metric | Type | Eenheid | Attributen | Wat het meet |
 | --- | --- | --- | --- | --- |
 | `status.check.success` | Teller | `1` | — | Antwoorden op `/status` |
@@ -578,8 +576,6 @@ This release records the pages connected and what they follow, the requests to f
 
 ### Workflows, runbooks, de Runner en AI
 
-This release records the workflow runs and components, the runbook runs and steps, the calls to AI models and the tools OneUptime AI and its MCP server ran, and not yet the jobs a runner ran, which a runner records itself: `oneuptime.runner.job.count`, `oneuptime.runner.job.duration` and `oneuptime.runner.job.active`.
-
 | Metric | Type | Eenheid | Attributen | Wat het meet |
 | --- | --- | --- | --- | --- |
 | `oneuptime.workflow.run.count` | Teller | `1` | `outcome`, `mode` | Uitvoeringen van workflows, per `outcome` en `mode` |
@@ -602,8 +598,6 @@ This release records the workflow runs and components, the runbook runs and step
 | `oneuptime.mcp.tool.call.duration` | Histogram | `ms` | `mcp.tool.name`, `outcome` | Hoe lang elke aanroep duurde |
 
 ### Aanmeldingen, limieten, facturering en integraties
-
-This release records the sign-in attempts, the requests the rate limits refused and the integrations a minute's run left due for a read, and not yet `oneuptime.license.sync.count`, `oneuptime.billing.webhook.count`, `oneuptime.billing.metered_report.count`, `oneuptime.billing.metered_report.pass.count`, `oneuptime.billing.metered_report.pass.duration`, `oneuptime.billing.metered_report.pass.projects_left` and `oneuptime.marketplace.usage_report.count`.
 
 | Metric | Type | Eenheid | Attributen | Wat het meet |
 | --- | --- | --- | --- | --- |

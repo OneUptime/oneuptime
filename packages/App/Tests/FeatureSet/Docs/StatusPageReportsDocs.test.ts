@@ -166,7 +166,7 @@ describe("Subscribers & Announcements (English): Email reports", () => {
     const subscriberWorker: string = fs.readFileSync(
       path.resolve(
         __dirname,
-        "../../../../../rust/crates/ou-workers/src/executors/status_page_subscribers.rs",
+        "../../../../../rust/crates/ou-workers/src/executors/status_page_subscribers/reports.rs",
       ),
       "utf8",
     );

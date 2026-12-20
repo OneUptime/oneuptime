@@ -38,7 +38,7 @@ describe("the setting", () => {
     );
 
     const config: string = fs.readFileSync(
-      path.join(REPOSITORY, "rust/crates/ou-runbook/src/runner_runtime.rs"),
+      path.join(REPOSITORY, "rust/crates/ou-runbook/src/runner_runtime/mod.rs"),
       "utf8",
     );
 

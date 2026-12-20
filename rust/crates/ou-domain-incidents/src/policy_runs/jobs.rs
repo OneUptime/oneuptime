@@ -52,7 +52,6 @@ use uuid::Uuid;
 
 const EXPO_PUSH_SEND_URL: &str = "https://exp.host/--/api/v2/push/send";
 const EXPO_PUSH_RECEIPTS_URL: &str = "https://exp.host/--/api/v2/push/getReceipts";
-const ENCRYPTED_VALUE_PREFIX: &str = "U2FsdGVkX1";
 const HOLIDAY_CALENDAR_BATCH: i64 = 20;
 const HOLIDAY_CALENDAR_LEASE_MINUTES: i64 = 5;
 const HOLIDAY_CALENDAR_SUCCESS_HOURS: i64 = 24;
@@ -553,7 +552,10 @@ impl DomainJobExecutor for RefreshHolidayCalendars {
             let calendar_host: Option<String> = row.try_get("calendarHost").ok().flatten();
             let prev_digest: Option<String> = row.try_get("contentDigest").ok().flatten();
 
-            let decrypted_url = if raw_url.trim().starts_with(ENCRYPTED_VALUE_PREFIX) {
+            let decrypted_url = if raw_url
+                .trim()
+                .starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX)
+            {
                 decrypt_with_rotation(raw_url.trim(), &secret, previous.as_deref())
                     .unwrap_or_default()
             } else {

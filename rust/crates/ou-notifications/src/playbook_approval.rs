@@ -30,7 +30,6 @@ use uuid::Uuid;
 
 use crate::chat_members::ChatMember;
 use crate::email_templates::ONEUPTIME_PRODUCT_NAME;
-use crate::handlebars::is_js_space;
 
 /// Approve: decides at once.
 pub const APPROVE: &str = "ApproveSecurityPlaybookStep";
@@ -237,7 +236,7 @@ pub fn read_value(value: &str, token_signing_key: &str) -> Option<ApprovalRound>
 
 /// `text` as JavaScript's `trim` leaves it.
 fn js_trim(text: &str) -> &str {
-    text.trim_matches(is_js_space)
+    ou_config::js::trim(text)
 }
 
 /// What a step proposed to act on, as a press is held to it (`getTargetsDigest`): its action,

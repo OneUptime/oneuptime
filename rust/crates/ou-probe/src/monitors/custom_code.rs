@@ -88,41 +88,9 @@ impl TotpProvider for ProbeTotpProvider {
     }
 }
 
-/// Formats `x` as ECMAScript's `Number::toString` does: the shortest digits that read back
-/// as `x`, written out in full from `1e-6` up to `1e21` and in exponent form (`1e+21`,
-/// `1.5e-7`) beyond; `-0` prints as `0`.
+/// Formats `x` as ECMAScript's `Number::toString` does (`ou_config::js::number_to_string`).
 pub(crate) fn js_number_to_string(x: f64) -> String {
-    if x.is_nan() {
-        return "NaN".to_string();
-    }
-    if x == 0.0 {
-        return "0".to_string();
-    }
-    let sign = if x < 0.0 { "-" } else { "" };
-    if x.is_infinite() {
-        return format!("{sign}Infinity");
-    }
-    // Rust's `{:e}` prints the same shortest round-trip digits as `d.ddde<exponent>`.
-    let scientific = format!("{:e}", x.abs());
-    let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
-    let digits = mantissa.replace('.', "");
-    // The spec's k (digit count) and n (the decimal point's position).
-    let k = digits.len() as i32;
-    let n = exponent.parse::<i32>().unwrap_or_default() + 1;
-    let body = if k <= n && n <= 21 {
-        format!("{digits}{}", "0".repeat((n - k) as usize))
-    } else if 0 < n && n <= 21 {
-        let (whole, fraction) = digits.split_at(n as usize);
-        format!("{whole}.{fraction}")
-    } else if -6 < n && n <= 0 {
-        format!("0.{}{digits}", "0".repeat(n.unsigned_abs() as usize))
-    } else {
-        let (first, rest) = digits.split_at(1);
-        let point = if rest.is_empty() { "" } else { "." };
-        let exponent_sign = if n > 0 { "+" } else { "-" };
-        format!("{first}{point}{rest}e{exponent_sign}{}", (n - 1).abs())
-    };
-    format!("{sign}{body}")
+    ou_config::js::number_to_string(x)
 }
 
 /// Executes a `CustomCodeMonitor` script inside `ou-sandbox` (matching Node's

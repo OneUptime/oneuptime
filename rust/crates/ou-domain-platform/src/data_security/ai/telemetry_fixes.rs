@@ -17,11 +17,11 @@ use super::proposals::{
     ProposalIssue,
 };
 use crate::data_security::checks::{SECRETS_IN_TELEMETRY, SENSITIVE_DATA_IN_TELEMETRY};
-use crate::data_security::telemetry::service_leak_locator::{
-    find_fix_on_its_way, plan_service_telemetry_fixes, start_telemetry_leak_fix,
+use crate::data_security::telemetry::leak_fix::{
+    find_fix_on_its_way, plan_service, start_telemetry_leak_fix, TelemetryLeakFixDeps,
     TelemetryLeakFixPlan,
 };
-use crate::data_security::telemetry::service_leak_template::{
+use crate::data_security::telemetry::leak_types::{
     TelemetryLeakFixStrategy, TelemetryLeakHandling, TelemetryLeakPlace, MAX_CALL_SITE_PLACES,
     SERVICE_TELEMETRY_STORE_KINDS,
 };
@@ -31,6 +31,7 @@ use ou_database_agent::js::{is_js_uuid, utf16_prefix};
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::{find_table, DbError, InteractionProps, PgRow};
 use ou_markdown::{FeedMarkdown, MarkdownArg};
+use ou_model_hooks::DashboardUrl;
 use ou_workers::executors::support::ExecutorDeps;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
@@ -582,6 +583,16 @@ pub async fn propose_telemetry_fixes_for_project(
 
     let mut opened_this_run: HashMap<Uuid, i64> = HashMap::new();
     let mut proposed = 0usize;
+    let dashboard = DashboardUrl::from_env(&deps.env);
+    let fix_deps = TelemetryLeakFixDeps {
+        service: &deps.service,
+        pool,
+        clickhouse,
+        code_tasks,
+        dashboard: &dashboard,
+        encryption_secret: deps.service.encryption_secret(),
+        now,
+    };
 
     for service in services
         .into_iter()
@@ -593,17 +604,7 @@ pub async fn propose_telemetry_fixes_for_project(
             _ => continue,
         };
         let (work, llm_provider_id) = decided;
-        let plans = match plan_service_telemetry_fixes(
-            pool,
-            clickhouse,
-            code_tasks,
-            deps.service.encryption_secret(),
-            project_id,
-            service.service_id,
-            now,
-        )
-        .await
-        {
+        let plans = match plan_service(&fix_deps, project_id, service.service_id).await {
             Ok(plans) => plans,
             Err(error) => {
                 tracing::error!(
@@ -616,7 +617,7 @@ pub async fn propose_telemetry_fixes_for_project(
 
         for plan in plans {
             if let Some(repo) = plan.repository.as_ref() {
-                if find_fix_on_its_way(pool, project_id, &plan.service_id, repo.id)
+                if find_fix_on_its_way(pool, project_id, &plan.service_id, &repo.id.to_string())
                     .await
                     .is_some()
                 {
@@ -696,7 +697,7 @@ pub async fn propose_telemetry_fixes_for_project(
                     change: &change,
                     work: &work,
                     verdict,
-                    risk_score: Some(plan.risk_score),
+                    risk_score: Some(i64::from(plan.risk_score)),
                     now,
                     code_tasks,
                     clouds: None,
@@ -790,10 +791,12 @@ pub fn pick_proposed_plan(
 }
 
 /// `TelemetryLeakFixAction.apply`: replans the service's telemetry fixes and queues the Code task.
+#[allow(clippy::too_many_arguments)]
 pub async fn apply_telemetry_leak_fix(
     maker: &Maker<'_>,
     clickhouse: Option<&ClickHouseClient>,
     code_tasks: Option<&CodeTaskApiState>,
+    dashboard: &DashboardUrl,
     plan_value: Option<&Value>,
     picked_repository_id: Option<Uuid>,
     now: DateTime<Utc>,
@@ -804,17 +807,16 @@ pub async fn apply_telemetry_leak_fix(
         ));
     };
     let planned_repo_id = read_uuid_field(plan_value, "repositoryId");
-    let plans = plan_service_telemetry_fixes(
-        maker.pool,
+    let fix_deps = TelemetryLeakFixDeps {
+        service: maker.service,
+        pool: maker.pool,
         clickhouse,
         code_tasks,
-        maker.service.encryption_secret(),
-        maker.project_id,
-        service_id,
+        dashboard,
+        encryption_secret: maker.service.encryption_secret(),
         now,
-    )
-    .await
-    .map_err(DbError::BadData)?;
+    };
+    let plans = plan_service(&fix_deps, maker.project_id, service_id).await?;
     let Some(plan) = pick_proposed_plan(plans, planned_repo_id) else {
         return Err(DbError::BadData(
             TELEMETRY_FIX_NOTHING_LEFT_MESSAGE.to_string(),
@@ -826,27 +828,29 @@ pub async fn apply_telemetry_leak_fix(
         .ok_or_else(|| {
             DbError::BadData("Choose the repository the pull request goes to.".to_string())
         })?;
-    let Some(code_tasks) = code_tasks else {
+    if code_tasks.is_none() {
         return Err(DbError::BadData(
             "Code tasks are not enabled on this server, so no pull request was asked for."
                 .to_string(),
         ));
-    };
+    }
     let llm_provider_id = read_uuid_field(plan_value, "llmProviderId");
-    let started = start_telemetry_leak_fix(
-        maker.service,
-        maker.pool,
-        code_tasks,
-        maker.props,
+    let repo_id_str = repo_id.to_string();
+    let (started, was_already_asked) = start_telemetry_leak_fix(
+        &fix_deps,
         maker.project_id,
         &plan,
-        Some(repo_id),
+        maker.props,
+        Some(&repo_id_str),
         llm_provider_id,
-        now,
+        None,
     )
     .await?;
+    let Some(ai_run_id) = started.ai_run_id else {
+        return Err(DbError::BadData(started.message));
+    };
 
-    let summary_markdown = if started.was_already_asked {
+    let summary_markdown = if was_already_asked {
         "The service's pull request was already on its way.".to_string()
     } else {
         let who = if plan.service_name.is_empty() {
@@ -866,7 +870,7 @@ pub async fn apply_telemetry_leak_fix(
     };
 
     Ok(ChangeMade {
-        result: json!({ "aiRunId": started.ai_run_id.to_string() }),
+        result: json!({ "aiRunId": ai_run_id }),
         summary_markdown,
     })
 }

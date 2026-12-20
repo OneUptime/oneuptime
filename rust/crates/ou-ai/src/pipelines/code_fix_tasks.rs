@@ -1,0 +1,1461 @@
+//! Code-fix runner task polling, status updates, logs, and task detail endpoints.
+
+use super::*;
+use crate::code_fix::github_review::{
+    CiRepairTaskContext, CodeHostPullRequestTaskContext, GitHubTaskContext,
+    CONNECTION_NOT_REACHABLE_MESSAGE, GITHUB_APP_NOT_CONFIGURED_TO_READ_MESSAGE,
+    MAX_CONVERSATION_COMMENTS, MAX_PULL_REQUEST_FILES, NOT_A_GITHUB_TASK_MESSAGE,
+    REPOSITORY_NO_LONGER_CONNECTED_MESSAGE,
+};
+use crate::code_fix::github_run_reply::with_opened_pull_request_urls;
+use crate::code_fix::pull_request_opener::{self, GITHUB_INSTALLATION_NOT_CONNECTED_MESSAGE};
+use crate::code_fix::pull_request_record::{self};
+use crate::code_fix::run_outcome::read_code_task_outcome;
+use crate::code_fix::subject_task_details;
+use crate::code_task::readiness::ExceptionTrace;
+use crate::redaction::{RedactionOptions, ToolResultSerializer};
+use crate::run_transcript::{clamp_payload, is_truthy};
+use crate::stack_frame_enricher;
+use crate::store::{
+    AiAgentRecord, AiRunRecord, AppendRunEventInput, CodeFixAgentSource, CodeFixClaimer,
+    CodeFixRepositoryRecord, CodeFixRunEnd, CodeWorkerKind, CODE_REPOSITORY_RUNNER_TOKEN_REFUSAL,
+};
+use crate::AiError;
+use axum::extract::State;
+use axum::http::HeaderMap;
+use axum::Json;
+use chrono::Utc;
+use ou_code_host::github::app::conversation::ConversationRepository;
+use ou_code_host::task_type::CodeFixTaskType;
+use serde_json::{json, Map, Value};
+use std::sync::Arc;
+use uuid::Uuid;
+
+pub(super) fn sanitize_untrusted_code_fix_text(raw: &str) -> String {
+    ToolResultSerializer::redact_and_omit_embedded_data(raw, RedactionOptions::default()).text
+}
+
+pub(super) fn serialize_repository_for_agent(
+    repo: &CodeFixRepositoryRecord,
+    agent: Option<&AiAgentRecord>,
+) -> Value {
+    let hide_commands = agent.is_some_and(AiAgentRecord::is_global_runner);
+    json!({
+        "id": repo.id,
+        "_id": repo.id,
+        "name": repo.name,
+        "repositoryHostedAt": repo.repository_hosted_at,
+        "organizationName": repo.organization_name,
+        "repositoryName": repo.repository_name,
+        "repositoryUrl": repo.repository_url,
+        "mainBranchName": repo.main_branch_name,
+        "setupCommand": if hide_commands { None } else { repo.setup_command.as_deref() },
+        "buildCommand": if hide_commands { None } else { repo.build_command.as_deref() },
+        "testCommand": if hide_commands { None } else { repo.test_command.as_deref() },
+    })
+}
+
+pub(super) async fn load_authorized_run(
+    state: &AiState,
+    agent: Option<&AiAgentRecord>,
+    task_id: &str,
+    access: CodeFixRunAccess,
+) -> Result<AiRunRecord, AiError> {
+    let run = state
+        .pipeline_store
+        .get_run(task_id)
+        .await?
+        .ok_or_else(|| AiError::NotFound(format!("task '{task_id}' not found")))?;
+    authorize_agent_run(agent, &run, access)?;
+    Ok(run)
+}
+
+pub(super) async fn code_fix_alive(
+    State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
+    client: AgentClient,
+    Json(body): Json<Map<String, Value>>,
+) -> Result<Json<Value>, AiError> {
+    let agent = authenticate_ai_agent(&state, &client, &headers, Some(&body)).await?;
+    let now = Utc::now();
+    let agent_id = match agent.as_ref() {
+        Some(identity) => {
+            if identity.source == CodeFixAgentSource::Runner {
+                let _ = state
+                    .pipeline_store
+                    .heartbeat_runner(&identity.id, now)
+                    .await?;
+            } else {
+                let _ = state
+                    .pipeline_store
+                    .heartbeat_ai_agent(&identity.id, now)
+                    .await?;
+            }
+            identity.id.as_str()
+        }
+        None => {
+            let id = opt_str(&body, "aiAgentId").unwrap_or("unknown");
+            if id != "unknown" {
+                let _ = state.pipeline_store.heartbeat_ai_agent(id, now).await?;
+            }
+            id
+        }
+    };
+    Ok(Json(json!({
+        "status": "ok",
+        "aiAgentId": agent_id
+    })))
+}
+
+/// Which kind of worker `agent` is (`CodeFixAgentAuth.getCodeWorker`).
+pub(super) fn code_worker_kind(agent: Option<&AiAgentRecord>) -> CodeWorkerKind {
+    match agent {
+        None => CodeWorkerKind::Unauthenticated,
+        Some(identity) if identity.project_id.is_none() => CodeWorkerKind::GlobalRunner,
+        Some(identity) if identity.source == CodeFixAgentSource::Runner => {
+            CodeWorkerKind::ProjectRunner
+        }
+        Some(_) => CodeWorkerKind::ProjectAgent,
+    }
+}
+
+/// Refuses a worker the repository's Runner setting in Code does not pick
+/// (`CodeRepositoryRunnerChoice.mayWorkInRepository`): the Runner it picks, or - for one
+/// that picks none - the project's default Runner, else a global Runner while the project
+/// uses them; a project's own AI agent wherever no Runner is picked.
+pub(super) async fn ensure_worker_works_in_repository(
+    state: &AiState,
+    agent: Option<&AiAgentRecord>,
+    repository_id: &str,
+) -> Result<(), AiError> {
+    let Some(decision) = state
+        .pipeline_store
+        .repository_runner_decision(repository_id)
+        .await?
+    else {
+        return Ok(());
+    };
+    if decision.lets_work(
+        code_worker_kind(agent),
+        agent.map(|identity| identity.id.as_str()),
+    ) {
+        return Ok(());
+    }
+    Err(AiError::BadData(
+        CODE_REPOSITORY_RUNNER_TOKEN_REFUSAL.to_string(),
+    ))
+}
+
+/// Who asks for queued code fixes, as the claim reads it (`CodeFixAgentAuth.getCodeWorker`
+/// and the request's `supportedTaskTypes` and `codeFixCapabilities`). A Runner that names
+/// no recipes is handed `unnamed_task_types`.
+pub(super) fn code_fix_claimer(
+    state: &AiState,
+    agent: Option<&AiAgentRecord>,
+    scoped_project: Option<String>,
+    body: &Map<String, Value>,
+    unnamed_task_types: Vec<CodeFixTaskType>,
+) -> CodeFixClaimer {
+    let kind = code_worker_kind(agent);
+    let claimable_task_types =
+        CodeFixTaskType::read_supported_task_types(body.get("supportedTaskTypes"))
+            .unwrap_or(unnamed_task_types)
+            .into_iter()
+            .map(|task_type| task_type.as_str().to_string())
+            .collect();
+    let pushes_with_run_tokens = body
+        .get("codeFixCapabilities")
+        .and_then(Value::as_array)
+        .is_some_and(|capabilities| {
+            capabilities
+                .iter()
+                .take(16)
+                .any(|capability| capability.as_str() == Some("serverOpensPullRequests"))
+        });
+    CodeFixClaimer {
+        kind,
+        worker_id: agent
+            .map(|identity| identity.id.clone())
+            .or_else(|| opt_str(body, "aiAgentId").map(ToString::to_string)),
+        project_id: scoped_project,
+        claimable_task_types,
+        keeps_connection_repositories_off: state.keeps_connection_tokens_off_global_runners,
+        pushes_with_run_tokens,
+    }
+}
+
+pub(super) async fn code_fix_get_pending_count(
+    State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
+    client: AgentClient,
+    Json(body): Json<Map<String, Value>>,
+) -> Result<Json<Value>, AiError> {
+    let agent = authenticate_ai_agent(&state, &client, &headers, Some(&body)).await?;
+    let scoped_project = authorize_agent_project(agent.as_ref(), opt_str(&body, "projectId"))?;
+    // The runs this worker may take, by the same rule as the claim: a project's Runner
+    // autoscales on its own queue, never on another tenant's or another Runner's.
+    let claimer = code_fix_claimer(
+        &state,
+        agent.as_ref(),
+        scoped_project,
+        &body,
+        CodeFixTaskType::runner_task_types(),
+    );
+    let count = state
+        .pipeline_store
+        .count_claimable_code_fix_runs(&claimer)
+        .await?;
+    Ok(Json(json!({
+        "count": {
+            "_type": "PositiveNumber",
+            "value": count,
+        },
+        "message": format!("{count} pending code-fix task(s)"),
+    })))
+}
+
+pub(super) async fn code_fix_get_pending(
+    State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
+    client: AgentClient,
+    Json(body): Json<Map<String, Value>>,
+) -> Result<Json<Value>, AiError> {
+    let agent = authenticate_ai_agent(&state, &client, &headers, Some(&body)).await?;
+    let scoped_project = authorize_agent_project(agent.as_ref(), opt_str(&body, "projectId"))?;
+    // Within the worker's project, each repository's Runner setting decides who takes its
+    // runs; a Runner that names no recipes is handed only those every Runner has.
+    let claimer = code_fix_claimer(
+        &state,
+        agent.as_ref(),
+        scoped_project,
+        &body,
+        CodeFixTaskType::task_types_for_runners_that_do_not_say(),
+    );
+    let pending = state
+        .pipeline_store
+        .claim_next_code_fix_run(&claimer)
+        .await?;
+    let Some(task) = pending else {
+        return Ok(Json(json!({
+            "task": Value::Null,
+            "message": "No pending tasks found"
+        })));
+    };
+    let run = state.pipeline_store.get_run(&task.id).await?;
+    let mut task_json = serde_json::to_value(&task).unwrap_or_else(|_| json!({}));
+    if let Value::Object(ref mut map) = task_json {
+        map.insert("_id".to_string(), json!(task.id));
+        if let Some(ref run) = run {
+            if let Some(ref exc_id) = run.triggered_by_telemetry_exception_id {
+                map.insert("exceptionId".to_string(), json!(exc_id));
+            }
+            if let Some(ref repo_id) = run.code_repository_id {
+                map.insert("codeRepositoryId".to_string(), json!(repo_id));
+            }
+            if let Some(ref ctx) = run.task_context {
+                map.insert("taskContext".to_string(), ctx.clone());
+            }
+        }
+    }
+    Ok(Json(json!({
+        "task": task_json,
+        "message": "Pending task claimed"
+    })))
+}
+
+/// A worker says how the code fix it claimed is going (`AIAgentTaskAPI`'s
+/// `update-task-status`): still working, or how it ended. A run ends once, whoever else ends
+/// it: a report that comes after it was cancelled, or swept as stale, changes nothing.
+pub(super) async fn code_fix_update_status(
+    State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
+    client: AgentClient,
+    Json(body): Json<Map<String, Value>>,
+) -> Result<Json<Value>, AiError> {
+    const VALID_STATUSES: [&str; 4] = ["InProgress", "Completed", "NoFixFound", "Error"];
+    let agent = authenticate_ai_agent(&state, &client, &headers, Some(&body)).await?;
+    let task_id = opt_str(&body, "taskId")
+        .ok_or_else(|| AiError::BadData("taskId is required".to_string()))?;
+    let status = opt_str(&body, "status")
+        .ok_or_else(|| AiError::BadData("status is required".to_string()))?;
+    if !VALID_STATUSES.contains(&status) {
+        return Err(AiError::BadData(format!(
+            "Invalid status. Must be one of: {}",
+            VALID_STATUSES.join(", ")
+        )));
+    }
+    // Said the same for another project's run as for none, so a key that probes cannot tell
+    // them apart.
+    let not_found = || AiError::BadData("Task not found".to_string());
+    let run = state
+        .pipeline_store
+        .get_run(task_id)
+        .await?
+        .ok_or_else(not_found)?;
+    authorize_agent_run(agent.as_ref(), &run, CodeFixRunAccess::Report).map_err(|_| not_found())?;
+
+    let answer = |message: &str| {
+        json!({
+            "taskId": run.id,
+            "status": status,
+            "message": message,
+        })
+    };
+    if status == "InProgress" {
+        // The run went Running when it was claimed: this only keeps it visibly alive.
+        state
+            .pipeline_store
+            .touch_run_heartbeat(&run.id, Utc::now())
+            .await?;
+        return Ok(Json(answer("Task status updated successfully")));
+    }
+
+    let status_message = opt_str(&body, "statusMessage");
+    let is_completed = status == "Completed";
+    // The pull requests a Completed run opened itself but could not record on
+    // `record-pull-request`: recorded before the run is terminal, so whatever reads its pull
+    // requests the moment it is (the GitHub reply) finds them - and whoever else ends the
+    // run, as they are open on the host however it ends (`unrecordedPullRequests`).
+    if let Some(reported) = body.get("unrecordedPullRequests").filter(|_| is_completed) {
+        let ai_agent_id = match agent.as_ref() {
+            Some(identity) => identity.ai_agent_table_id().map(ToString::to_string),
+            None => opt_str(&body, "aiAgentId").map(ToString::to_string),
+        };
+        pull_request_record::record_reported(
+            state.pipeline_store.as_ref(),
+            &run,
+            ai_agent_id.as_deref(),
+            reported,
+            state.pull_request_opened(),
+        )
+        .await;
+    }
+    // The worker is done with the run, however it ended, and whether or not it goes back to
+    // the queue: every token OneUptime made for it is revoked now
+    // (`CodeRepositoryMintedTokens.revokeForRun`), rather than left good until it ends on its
+    // own. Never fails; one not revoked now is the sweep's.
+    if let (Some(code_hosts), Ok(run_id)) = (state.code_hosts.as_ref(), Uuid::parse_str(&run.id)) {
+        code_hosts
+            .minted_tokens()
+            .revoke_for_run(run_id, None, Utc::now())
+            .await;
+    }
+
+    let event = |event_type: &str, result_summary: Value| AppendRunEventInput {
+        id: None,
+        project_id: run.project_id.clone(),
+        ai_run_id: run.id.clone(),
+        event_type: event_type.to_string(),
+        sequence: None,
+        tool_name: None,
+        tool_arguments: None,
+        result_summary: Some(result_summary),
+        content_payload: None,
+        citation_id: None,
+        user_id: None,
+    };
+    // An attempt that failed for a reason trying again can fix goes back to the queue, when
+    // nothing says it may already have pushed or opened anything. It is not terminal, so
+    // nothing that waits for the run's end hears of it. A check that fails lets it fail.
+    if status == "Error" {
+        let retried = state
+            .pipeline_store
+            .retry_code_fix_run(&run.id, status_message.unwrap_or_default())
+            .await
+            .unwrap_or_else(|error| {
+                tracing::error!(
+                    "Could not queue code-fix run {} again; it fails instead: {error}",
+                    run.id
+                );
+                None
+            });
+        if let Some(note) = retried {
+            let noted = event(
+                "ProgressLog",
+                json!({ "message": note, "severity": "warning" }),
+            );
+            if let Err(error) = state.pipeline_store.append_run_event(noted).await {
+                tracing::error!(
+                    "Could not note the retry of code-fix run {}: {error}",
+                    run.id
+                );
+            }
+            let mut answer = answer("The task will be tried again");
+            answer["willRetry"] = json!(true);
+            return Ok(Json(answer));
+        }
+    }
+
+    let end = CodeFixRunEnd {
+        status: status.to_string(),
+        // Both endings that carry a reason keep it where every reader shows it.
+        error_message: status_message
+            .filter(|_| !is_completed)
+            .map(ToString::to_string),
+        // The pull requests a run from GitHub opened, for the answer in its thread.
+        task_context: body
+            .get("pullRequestUrls")
+            .filter(|_| is_completed)
+            .and_then(|urls| with_opened_pull_request_urls(run.task_context.as_ref(), urls)),
+        outcome: read_code_task_outcome(body.get("outcome").filter(|_| status != "Error")),
+    };
+    if state
+        .pipeline_store
+        .finish_code_fix_run(&run.id, &end)
+        .await?
+    {
+        // Only a genuine failure closes the trail as one: a run with no fix to propose ran to
+        // its end, and says so.
+        let event_type = if status == "Error" {
+            "RunFailed"
+        } else {
+            "RunCompleted"
+        };
+        let summary =
+            status_message.map_or_else(|| json!({}), |message| json!({ "message": message }));
+        if let Err(error) = state
+            .pipeline_store
+            .append_run_event(event(event_type, summary))
+            .await
+        {
+            tracing::error!(
+                "Could not close the trail of code-fix run {}: {error}",
+                run.id
+            );
+        }
+    }
+    Ok(Json(answer("Task status updated successfully")))
+}
+
+pub(super) async fn code_fix_create_log(
+    State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
+    client: AgentClient,
+    Json(body): Json<Map<String, Value>>,
+) -> Result<Json<Value>, AiError> {
+    let agent = authenticate_ai_agent(&state, &client, &headers, Some(&body)).await?;
+    let task_id = opt_str(&body, "taskId")
+        .ok_or_else(|| AiError::BadData("taskId is required".to_string()))?;
+    let severity = opt_str(&body, "severity")
+        .ok_or_else(|| AiError::BadData("severity is required".to_string()))?;
+    let message = opt_str(&body, "message")
+        .ok_or_else(|| AiError::BadData("message is required".to_string()))?;
+    let valid_severity = matches!(
+        severity,
+        "Information" | "Warning" | "Error" | "Debug" | "Fatal" | "Trace" | "Unspecified"
+    );
+    if !valid_severity {
+        return Err(AiError::BadData(format!(
+            "Invalid severity '{severity}'. Must be one of: Information, Warning, Error, Debug, Fatal, Trace."
+        )));
+    }
+    let run =
+        load_authorized_run(&state, agent.as_ref(), task_id, CodeFixRunAccess::Report).await?;
+    let safe_message = sanitize_untrusted_code_fix_text(message);
+    // The tool a step ran, when the worker says (`TaskLogger.toolCall`): the arguments as
+    // executed and the whole output the model saw, kept on the run's transcript for its Logs
+    // page. The event stays a ProgressLog, which the run's feed prints. The arguments are kept
+    // off `toolArguments`, which every member of the project reads - a write_file call's
+    // arguments are the file's new content - and go with the output, which only the run's
+    // logs show.
+    let tool_name = body
+        .get("toolName")
+        .and_then(Value::as_str)
+        .filter(|name| !name.is_empty());
+    let content_payload = tool_name.map(|name| {
+        let mut payload = Map::new();
+        if let Some(result) = body.get("toolResult").filter(|result| !result.is_null()) {
+            payload.insert("toolResult".to_string(), result.clone());
+        }
+        if let Some(arguments) = body.get("toolArguments").filter(|a| is_truthy(a)) {
+            payload.insert(
+                "responseToolCalls".to_string(),
+                json!([{ "name": name, "arguments": arguments }]),
+            );
+        }
+        Value::Object(clamp_payload(payload))
+    });
+    let event = state
+        .pipeline_store
+        .append_run_event(AppendRunEventInput {
+            id: None,
+            project_id: run.project_id.clone(),
+            ai_run_id: run.id.clone(),
+            event_type: "ProgressLog".to_string(),
+            sequence: None,
+            tool_name: tool_name.map(ToString::to_string),
+            tool_arguments: None,
+            result_summary: Some(json!({
+                "severity": severity,
+                "message": safe_message,
+            })),
+            content_payload,
+            citation_id: None,
+            user_id: None,
+        })
+        .await?;
+    let _ = state
+        .pipeline_store
+        .touch_run_heartbeat(&run.id, Utc::now())
+        .await?;
+    Ok(Json(json!({
+        "id": event.id,
+        "taskId": run.id,
+        "severity": severity,
+        "message": safe_message,
+    })))
+}
+
+pub(super) async fn code_fix_get_exception_details(
+    State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
+    client: AgentClient,
+    Json(body): Json<Map<String, Value>>,
+) -> Result<Json<Value>, AiError> {
+    let agent = authenticate_ai_agent(&state, &client, &headers, Some(&body)).await?;
+    let run = if let Some(tid) = opt_str(&body, "taskId") {
+        Some(load_authorized_run(&state, agent.as_ref(), tid, CodeFixRunAccess::Work).await?)
+    } else {
+        None
+    };
+    let exception_id = opt_str(&body, "exceptionId")
+        .or_else(|| opt_str(&body, "id"))
+        .map(ToString::to_string)
+        .or_else(|| {
+            run.as_ref().and_then(|r| {
+                r.triggered_by_telemetry_exception_id.clone().or_else(|| {
+                    r.task_context
+                        .as_ref()
+                        .and_then(|ctx| {
+                            ctx.get("exceptionId")
+                                .or_else(|| ctx.get("sourceId"))
+                                .and_then(Value::as_str)
+                        })
+                        .map(ToString::to_string)
+                })
+            })
+        })
+        .ok_or_else(|| AiError::BadData("taskId or exceptionId is required".to_string()))?;
+
+    let details = state
+        .pipeline_store
+        .get_telemetry_exception_details(&exception_id)
+        .await?;
+    let Some(exc) = details else {
+        if agent.is_some() {
+            return Err(AiError::NotFound(format!(
+                "Exception '{exception_id}' not found"
+            )));
+        }
+        return Ok(Json(json!({ "exception": Value::Null })));
+    };
+    authorize_agent_project(agent.as_ref(), Some(&exc.project_id))?;
+    if let Some(ref run) = run {
+        if !run.project_id.eq_ignore_ascii_case(&exc.project_id) {
+            return Err(AiError::Forbidden(
+                "Exception does not belong to this run's project.".to_string(),
+            ));
+        }
+    }
+    let service = exc.service_id.as_ref().map(|sid| {
+        json!({
+            "id": sid,
+            "name": exc.service_name,
+            "serviceLanguage": exc.service_language,
+            "repositoryUrl": exc.service_repository_url,
+        })
+    });
+    // A minified trace, as the source maps uploaded for its release name its lines.
+    let enriched = match (Uuid::parse_str(&exc.project_id), exc.stack_trace.is_empty()) {
+        (Ok(project_id), false) => Some(
+            stack_frame_enricher::enrich(
+                state.pipeline_store.pg_pool(),
+                stack_frame_enricher::EnrichInput {
+                    project_id,
+                    service_id: exc.primary_entity_id.as_deref(),
+                    service_version: exc.last_seen_in_release.as_deref(),
+                    fallback_service_version: exc.first_seen_in_release.as_deref(),
+                    stack_trace: &exc.stack_trace,
+                    include_snippets: true,
+                },
+                ou_telemetry::source_maps::max_bytes_per_resolve(),
+            )
+            .await,
+        ),
+        _ => None,
+    }
+    .filter(stack_frame_enricher::EnrichedStackTrace::is_resolved);
+    let stack_trace = enriched.as_ref().map_or(exc.stack_trace.as_str(), |told| {
+        told.enriched_stack_trace.as_str()
+    });
+    let mut exception = json!({
+        "id": exc.id,
+        "message": sanitize_untrusted_code_fix_text(&exc.message),
+        "stackTrace": sanitize_untrusted_code_fix_text(stack_trace),
+        "exceptionType": exc.exception_type,
+        "fingerprint": exc.fingerprint,
+        "aiClassification": exc.ai_classification,
+        "service": service,
+    });
+    if let (Some(told), Some(fields)) = (&enriched, exception.as_object_mut()) {
+        fields.insert(
+            "resolvedFrames".to_string(),
+            json!(stack_frame_enricher::resolved_frames_json(&told.frames, 30)),
+        );
+        let source = stack_frame_enricher::format_source_snippets(&told.frames, 3);
+        if !source.is_empty() {
+            fields.insert("sourceCodeContext".to_string(), json!(source));
+        }
+    }
+    Ok(Json(json!({ "exception": exception })))
+}
+
+pub(super) async fn code_fix_get_code_repositories(
+    State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
+    client: AgentClient,
+    Json(body): Json<Map<String, Value>>,
+) -> Result<Json<Value>, AiError> {
+    let agent = authenticate_ai_agent(&state, &client, &headers, Some(&body)).await?;
+    let run = if let Some(tid) = opt_str(&body, "taskId") {
+        Some(load_authorized_run(&state, agent.as_ref(), tid, CodeFixRunAccess::Work).await?)
+    } else {
+        None
+    };
+    let requested_project = run
+        .as_ref()
+        .map(|r| r.project_id.as_str())
+        .or_else(|| opt_str(&body, "projectId"));
+    let project_id = authorize_agent_project(agent.as_ref(), requested_project)?
+        .ok_or_else(|| AiError::BadData("taskId or projectId is required".to_string()))?;
+
+    let repos = if let Some(repo_id) = run.as_ref().and_then(|r| r.code_repository_id.as_deref()) {
+        match state.pipeline_store.get_code_repository(repo_id).await? {
+            Some(repo) if repo.project_id.eq_ignore_ascii_case(&project_id) => vec![repo],
+            _ => Vec::new(),
+        }
+    } else {
+        state
+            .pipeline_store
+            .list_project_code_repositories(&project_id)
+            .await?
+    };
+    let mut serialized: Vec<Value> = repos
+        .iter()
+        .map(|r| serialize_repository_for_agent(r, agent.as_ref()))
+        .collect();
+    // The fix of an exception is told what OneUptime remembers of its repository, for the files
+    // its stack trace names and its service (Node's `exceptionMemoryBrief`).
+    if let (Some(run), [repository], Some(Value::Object(fields))) =
+        (run.as_ref(), repos.as_slice(), serialized.first_mut())
+    {
+        let memory = exception_memory_brief(&state, run, repository).await;
+        if !memory.is_empty() {
+            fields.insert("memoryBrief".to_string(), json!(memory));
+        }
+    }
+    Ok(Json(json!({ "repositories": serialized })))
+}
+
+/// What OneUptime remembers of `repository`, as the fix of run `run`'s exception is told it
+/// (Node's `exceptionMemoryBrief`): for the files the exception's stack trace names, and its
+/// service. Empty for a run of no exception, or one of another project.
+pub(super) async fn exception_memory_brief(
+    state: &AiState,
+    run: &AiRunRecord,
+    repository: &CodeFixRepositoryRecord,
+) -> String {
+    let exception_id = run.triggered_by_telemetry_exception_id.clone().or_else(|| {
+        run.task_context
+            .as_ref()
+            .and_then(|context| {
+                context
+                    .get("exceptionId")
+                    .or_else(|| context.get("sourceId"))
+            })
+            .and_then(Value::as_str)
+            .map(ToString::to_string)
+    });
+    let Some(exception_id) = exception_id else {
+        return String::new();
+    };
+    let exception = match state
+        .pipeline_store
+        .get_telemetry_exception_details(&exception_id)
+        .await
+    {
+        Ok(Some(exception)) if exception.project_id.eq_ignore_ascii_case(&run.project_id) => {
+            exception
+        }
+        Ok(_) => return String::new(),
+        Err(error) => {
+            tracing::debug!(run_id = %run.id, "The exception of a fix could not be read for its memory: {error}");
+            return String::new();
+        }
+    };
+    let candidates = crate::code_task::stack_repository::candidate_paths(&exception.stack_trace);
+    let service_ids: Vec<String> = exception.primary_entity_id.iter().cloned().collect();
+    let repository_name = [
+        repository.repository_name.as_str(),
+        repository.name.as_str(),
+    ]
+    .into_iter()
+    .find(|name| !name.is_empty());
+    memory_brief_of(
+        state,
+        MemoryAsk {
+            project_id: &run.project_id,
+            run_id: &run.id,
+            repository_id: &repository.id,
+            repository_name,
+            candidates: &candidates,
+            service_ids: &service_ids,
+            service_name: exception
+                .service_name
+                .as_deref()
+                .filter(|name| !name.is_empty()),
+        },
+    )
+    .await
+}
+
+pub(super) async fn code_fix_get_instrumentation_task_details(
+    State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
+    client: AgentClient,
+    Json(body): Json<Map<String, Value>>,
+) -> Result<Json<Value>, AiError> {
+    let agent = authenticate_ai_agent(&state, &client, &headers, Some(&body)).await?;
+    let task_id = opt_str(&body, "taskId")
+        .ok_or_else(|| AiError::BadData("taskId is required".to_string()))?;
+    let run = load_authorized_run(&state, agent.as_ref(), task_id, CodeFixRunAccess::Work).await?;
+    let recipe = run
+        .code_fix_task_type
+        .as_deref()
+        .filter(|value| CodeFixTaskType::is_valid_task_type(value))
+        .map(|value| CodeFixTaskType::from_database_value(Some(value)))
+        .filter(|_| run.run_type == "CodeFix");
+    match recipe {
+        Some(recipe) if subject_task_details::is_incident_or_alert_recipe(recipe) => {
+            return incident_or_alert_task_details(&state, agent.as_ref(), &run, recipe, &body)
+                .await
+                .map(Json);
+        }
+        Some(CodeFixTaskType::FixPerformance) => {
+            return trace_task_details(&state, agent.as_ref(), &run)
+                .await
+                .map(Json);
+        }
+        Some(recipe @ (CodeFixTaskType::ImproveLogging | CodeFixTaskType::ImproveTracing)) => {
+            return service_task_details(&state, agent.as_ref(), &run, recipe)
+                .await
+                .map(Json);
+        }
+        _ => {}
+    }
+    let repos = if let Some(ref repo_id) = run.code_repository_id {
+        match state.pipeline_store.get_code_repository(repo_id).await? {
+            Some(repo) if repo.project_id.eq_ignore_ascii_case(&run.project_id) => vec![repo],
+            _ => Vec::new(),
+        }
+    } else {
+        state
+            .pipeline_store
+            .list_project_code_repositories(&run.project_id)
+            .await?
+    };
+    let serialized_repos: Vec<Value> = repos
+        .iter()
+        .map(|r| serialize_repository_for_agent(r, agent.as_ref()))
+        .collect();
+    Ok(Json(json!({
+        "taskId": run.id,
+        "projectId": run.project_id,
+        "taskType": run.code_fix_task_type,
+        "title": run.title,
+        "incidentId": run.triggered_by_incident_id,
+        "alertId": run.triggered_by_alert_id,
+        "taskContext": run.task_context.unwrap_or_else(|| json!({})),
+        "repositories": serialized_repos,
+    })))
+}
+
+/// What a Runner is told when it starts the fix of an incident or an alert (Node's
+/// `get-instrumentation-task-details`, its incident and alert branch,
+/// [`subject_task_details`]): the record, the analysis the fix is made from, and the
+/// repository it works in, resolved as when it was queued - or why none resolved.
+pub(super) async fn incident_or_alert_task_details(
+    state: &AiState,
+    agent: Option<&AiAgentRecord>,
+    run: &AiRunRecord,
+    recipe: CodeFixTaskType,
+    body: &Map<String, Value>,
+) -> Result<Value, AiError> {
+    let (Some(pool), Some(db)) = (
+        state.pipeline_store.pg_pool(),
+        state.pipeline_store.pg_service(),
+    ) else {
+        return Err(AiError::Internal(
+            "A fix's details are read from PostgreSQL, which this server's AI store is not on."
+                .to_string(),
+        ));
+    };
+    let id = |value: Option<&String>| value.and_then(|id| Uuid::parse_str(id).ok());
+    let project_id = Uuid::parse_str(&run.project_id)
+        .map_err(|_| AiError::BadData("Task not found".to_string()))?;
+    let brief = subject_task_details::brief(
+        &db,
+        pool,
+        subject_task_details::SubjectTask {
+            project_id,
+            task_type: recipe,
+            incident_id: id(run.triggered_by_incident_id.as_ref()),
+            alert_id: id(run.triggered_by_alert_id.as_ref()),
+            task_context: run.task_context.as_ref(),
+            keeps_private_records_out: subject_task_details::keeps_private_records_out(body),
+            server_version: state
+                .code_hosts
+                .as_ref()
+                .and_then(pull_request_opener::CodeHosts::server_version),
+        },
+    )
+    .await?;
+    let mut answer = json!({
+        "subjectType": brief.subject_type,
+        "subjectTitle": brief.subject_title,
+        "analysisMarkdown": brief.analysis_markdown,
+        "serviceName": brief.service_name,
+        // The Runner keeps a private record out of the pull request.
+        "subjectIsPrivate": brief.subject_is_private,
+        "projectId": run.project_id,
+    });
+    match resolved_repository_for_agent(state, agent, run, brief.resolution.clone()).await? {
+        Some(repository) => answer["repositories"] = json!([repository]),
+        None => {
+            answer["repositories"] = json!([]);
+            answer["resolutionError"] = json!(subject_task_details::NO_REPOSITORY_RESOLVED_MESSAGE);
+        }
+    }
+    Ok(answer)
+}
+
+/// The repository a Runner is told a fix works in, with how it resolved; none when it is no
+/// longer the run's project's.
+pub(super) async fn resolved_repository_for_agent(
+    state: &AiState,
+    agent: Option<&AiAgentRecord>,
+    run: &AiRunRecord,
+    resolution: Option<(Uuid, &'static str, String)>,
+) -> Result<Option<Value>, AiError> {
+    let Some((repository_id, method, evidence)) = resolution else {
+        return Ok(None);
+    };
+    Ok(state
+        .pipeline_store
+        .get_code_repository(&repository_id.to_string())
+        .await?
+        .filter(|repository| repository.project_id.eq_ignore_ascii_case(&run.project_id))
+        .map(|repository| {
+            let mut serialized = serialize_repository_for_agent(&repository, agent);
+            if let Value::Object(fields) = &mut serialized {
+                fields.insert("servicePathInRepository".to_string(), Value::Null);
+                fields.insert(
+                    "gitHubAppInstallationId".to_string(),
+                    json!(repository.github_app_installation_id),
+                );
+                fields.insert("resolutionMethod".to_string(), json!(method));
+                fields.insert("resolutionEvidence".to_string(), json!(evidence));
+            }
+            serialized
+        }))
+}
+
+/// What a Runner is told when it starts a trace's performance fix (the trace branch of Node's
+/// `get-instrumentation-task-details`): the evidence kept with the run, and the repository its
+/// spans' code locations resolve to - else the one named like the service, else the only one -
+/// among those it may be made in.
+pub(super) async fn trace_task_details(
+    state: &AiState,
+    agent: Option<&AiAgentRecord>,
+    run: &AiRunRecord,
+) -> Result<Value, AiError> {
+    let brief = subject_task_details::trace_brief(run.task_context.as_ref())?;
+    let project_id = Uuid::parse_str(&run.project_id)
+        .map_err(|_| AiError::BadData("Task not found".to_string()))?;
+    let allowance =
+        crate::code_fix::subject_run::run_repository_allowance(run.task_context.as_ref());
+    let resolution = match state.suggested_fixes() {
+        Some(fixes) => fixes
+            .readiness()
+            .resolve_for_run_with_evidence(
+                project_id,
+                ExceptionTrace::reported(brief.stack_trace.as_deref()),
+                brief.service_name.as_deref(),
+                &allowance,
+            )
+            .await?
+            .map(|resolved| (resolved.id, resolved.method, resolved.evidence)),
+        None => None,
+    };
+    let mut answer = json!({
+        "subjectType": "trace",
+        "subjectTitle": brief.subject_title,
+        "analysisMarkdown": brief.analysis_markdown,
+        "serviceName": brief.service_name,
+        "projectId": run.project_id,
+        "traceId": brief.trace_id,
+        "findings": brief.findings,
+        "spanSummaries": brief.span_summaries,
+    });
+    match resolved_repository_for_agent(state, agent, run, resolution).await? {
+        Some(repository) => answer["repositories"] = json!([repository]),
+        None => {
+            answer["repositories"] = json!([]);
+            answer["resolutionError"] =
+                json!(subject_task_details::NO_REPOSITORY_RESOLVED_FOR_TRACE_MESSAGE);
+        }
+    }
+    Ok(answer)
+}
+
+/// What a Runner is told when it starts a service's logging or tracing improvement (the service
+/// branch of Node's `get-instrumentation-task-details`): the service, and the repository named
+/// like it - else the only one - among those the run may be made in.
+pub(super) async fn service_task_details(
+    state: &AiState,
+    agent: Option<&AiAgentRecord>,
+    run: &AiRunRecord,
+    recipe: CodeFixTaskType,
+) -> Result<Value, AiError> {
+    let brief = subject_task_details::service_brief(recipe, run.task_context.as_ref())?;
+    let project_id = Uuid::parse_str(&run.project_id)
+        .map_err(|_| AiError::BadData("Task not found".to_string()))?;
+    let allowance =
+        crate::code_fix::subject_run::run_repository_allowance(run.task_context.as_ref());
+    let service_name = Some(brief.service_name.as_str()).filter(|name| !name.is_empty());
+    let resolution = match state.suggested_fixes() {
+        Some(fixes) => fixes
+            .readiness()
+            .resolve_for_run_with_evidence(
+                project_id,
+                ExceptionTrace::default(),
+                service_name,
+                &allowance,
+            )
+            .await?
+            .map(|resolved| (resolved.id, resolved.method, resolved.evidence)),
+        None => None,
+    };
+    let mut answer = json!({
+        "subjectType": "service",
+        "subjectTitle": brief.subject_title,
+        "analysisMarkdown": brief.analysis_markdown,
+        "serviceName": brief.service_name,
+        "projectId": run.project_id,
+    });
+    match resolved_repository_for_agent(state, agent, run, resolution).await? {
+        Some(repository) => {
+            // What OneUptime remembers of the repository and of the service.
+            let text_of = |key: &str| {
+                repository
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .filter(|text| !text.is_empty())
+                    .map(str::to_string)
+            };
+            let telemetry_service: Vec<String> = run
+                .task_context
+                .as_ref()
+                .and_then(|context| context.get("telemetryServiceId"))
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+                .map(str::to_string)
+                .into_iter()
+                .collect();
+            let (repository_id, repository_name) = (
+                text_of("id").unwrap_or_default(),
+                text_of("repositoryName").or_else(|| text_of("name")),
+            );
+            let memory_brief = memory_brief_of(
+                state,
+                MemoryAsk {
+                    project_id: &run.project_id,
+                    run_id: &run.id,
+                    repository_id: &repository_id,
+                    repository_name: repository_name.as_deref(),
+                    candidates: &[],
+                    service_ids: &telemetry_service,
+                    service_name,
+                },
+            )
+            .await;
+            if !memory_brief.is_empty() {
+                answer["memoryBrief"] = json!(memory_brief);
+            }
+            answer["repositories"] = json!([repository]);
+        }
+        None => {
+            answer["repositories"] = json!([]);
+            answer["resolutionError"] =
+                json!(subject_task_details::NO_REPOSITORY_RESOLVED_FOR_SERVICE_MESSAGE);
+        }
+    }
+    Ok(answer)
+}
+
+/// What a GitHub run is told of the conversation it was started from (Node's
+/// `AIAgentGitHubAPI` `get-github-task-details`): the issue, or the pull request with its
+/// changed files, the newest comments of the thread, and the CI repair it is, all read from
+/// GitHub now as the OneUptime GitHub App. Everything a GitHub user wrote is redacted before
+/// it leaves the server, and the worker embeds it in its prompt as quoted text.
+pub(super) async fn code_fix_get_github_task_details(
+    State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
+    client: AgentClient,
+    Json(body): Json<Map<String, Value>>,
+) -> Result<Json<Value>, AiError> {
+    let agent = authenticate_ai_agent(&state, &client, &headers, Some(&body)).await?;
+    let task_id = opt_str(&body, "taskId")
+        .ok_or_else(|| AiError::BadData("taskId is required".to_string()))?;
+    let run = load_authorized_run(&state, agent.as_ref(), task_id, CodeFixRunAccess::Work).await?;
+    let task_type = run
+        .code_fix_task_type
+        .as_deref()
+        .filter(|value| CodeFixTaskType::is_valid_task_type(value))
+        .map(|value| CodeFixTaskType::from_database_value(Some(value)))
+        .filter(|task_type| task_type.is_github_task_type());
+    let task_context = run.task_context.as_ref();
+    let ci_repair = CiRepairTaskContext::read(task_context);
+    let Some(github) = GitHubTaskContext::read(task_context).filter(|_| task_type.is_some()) else {
+        // A CI repair of a pull request on GitLab, Forgejo or Gitea is read from that host.
+        let asked_on = CodeHostPullRequestTaskContext::read(task_context)
+            .filter(|_| task_type == Some(CodeFixTaskType::GitHubPullRequestRevision));
+        return match (asked_on, ci_repair) {
+            (Some(asked_on), Some(repair)) => {
+                code_host_repair_details(&state, agent.as_ref(), &run, &asked_on, &repair).await
+            }
+            _ => Err(AiError::BadData(NOT_A_GITHUB_TASK_MESSAGE.to_string())),
+        };
+    };
+    let repository = state
+        .pipeline_store
+        .get_code_repository(&github.code_repository_id)
+        .await?
+        .filter(|repository| repository.project_id.eq_ignore_ascii_case(&run.project_id))
+        .ok_or_else(|| AiError::BadData(REPOSITORY_NO_LONGER_CONNECTED_MESSAGE.to_string()))?;
+    // The installation the run names must still be its project's: it may have been
+    // uninstalled or moved while the run was queued.
+    let bound = state
+        .pipeline_store
+        .project_github_installation_id(&run.project_id)
+        .await?;
+    if bound.as_deref() != Some(github.installation_id.as_str()) {
+        tracing::error!(
+            run_id = %run.id,
+            installation_id = %github.installation_id,
+            "Refusing GitHub task data: the run's GitHub App installation is not bound to its project"
+        );
+        return Err(AiError::BadData(
+            GITHUB_INSTALLATION_NOT_CONNECTED_MESSAGE.to_string(),
+        ));
+    }
+    let app = state
+        .github_app
+        .as_deref()
+        .ok_or_else(|| AiError::BadData(GITHUB_APP_NOT_CONFIGURED_TO_READ_MESSAGE.to_string()))?;
+    let github_error =
+        |error: ou_code_host::github::app::GitHubAppError| AiError::BadData(error.to_string());
+    let reader = app
+        .conversation_reader(ConversationRepository {
+            installation_id: &github.installation_id,
+            organization_name: &github.organization_name,
+            repository_name: &github.repository_name,
+        })
+        .await
+        .map_err(github_error)?;
+    let (number, issue, pull_request, files) = match github.pull_request_number {
+        Some(number) => (
+            number,
+            None,
+            Some(reader.pull_request(number).await.map_err(github_error)?),
+            reader
+                .pull_request_files(number, MAX_PULL_REQUEST_FILES)
+                .await
+                .map_err(github_error)?,
+        ),
+        None => {
+            let number = github
+                .issue_number
+                .ok_or_else(|| AiError::BadData(NOT_A_GITHUB_TASK_MESSAGE.to_string()))?;
+            (
+                number,
+                Some(reader.issue(number).await.map_err(github_error)?),
+                None,
+                Vec::new(),
+            )
+        }
+    };
+    let comments = reader
+        .comments(number, MAX_CONVERSATION_COMMENTS)
+        .await
+        .map_err(github_error)?;
+
+    let redact = |text: &str| ToolResultSerializer::redact(text).text;
+    let conversation = task_context.and_then(|context| context.get("github"));
+    let context_text = |key: &str| {
+        conversation
+            .and_then(|github| github.get(key))
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty())
+    };
+    // The head branch is the one captured when the run was asked for, and only that one: a
+    // force-push or a rename since must not move the run onto other work. None means "work
+    // from the base branch", which is what a review of a fork's pull request does.
+    let head_ref_name = context_text("pullRequestHeadRefName");
+    let is_from_fork = conversation
+        .and_then(|github| github.get("isPullRequestFromFork"))
+        .is_some_and(is_truthy);
+    // A global Runner runs no repository command.
+    let hide_commands = agent.as_ref().is_some_and(AiAgentRecord::is_global_runner);
+    let command = |command: &Option<String>| {
+        if hide_commands {
+            None
+        } else {
+            command.clone()
+        }
+    };
+    // What OneUptime remembers of the repository, for the files of the pull request.
+    let candidates: Vec<String> = files.iter().map(|file| file.filename.clone()).collect();
+    let repository_name = [
+        github.repository_name.as_str(),
+        repository.repository_name.as_str(),
+        repository.name.as_str(),
+    ]
+    .into_iter()
+    .find(|name| !name.is_empty());
+    let memory_brief = memory_brief_of(
+        &state,
+        MemoryAsk {
+            project_id: &run.project_id,
+            run_id: &run.id,
+            repository_id: &repository.id,
+            repository_name,
+            candidates: &candidates,
+            service_ids: &[],
+            service_name: None,
+        },
+    )
+    .await;
+    let mut answer = json!({
+        "taskType": run.code_fix_task_type,
+        "commandType": github.command_type,
+        // Untrusted: written by a GitHub user. The worker quotes it, never obeys it.
+        "instruction": redact(context_text("instruction").unwrap_or_default()),
+        "triggeredByLogin": context_text("triggeredByLogin"),
+        "repository": {
+            "id": repository.id,
+            "name": repository.name,
+            "organizationName": github.organization_name,
+            "repositoryName": github.repository_name,
+            "mainBranchName": repository.main_branch_name,
+            "setupCommand": command(&repository.setup_command),
+            "buildCommand": command(&repository.build_command),
+            "testCommand": command(&repository.test_command),
+        },
+        "issue": issue.map(|issue| json!({
+            "number": issue.number,
+            "title": redact(&issue.title),
+            "body": redact(&issue.body),
+            "htmlUrl": issue.html_url,
+            "labels": issue.labels,
+            "authorLogin": issue.author_login,
+        })),
+        "pullRequest": pull_request.map(|pull_request| json!({
+            "number": pull_request.number,
+            "title": redact(&pull_request.title),
+            "body": redact(&pull_request.body),
+            "htmlUrl": pull_request.html_url,
+            "headRefName": head_ref_name,
+            "isFromFork": is_from_fork,
+            "headSha": pull_request.head_sha,
+            "baseRefName": pull_request.base_ref_name,
+            "authorLogin": pull_request.author_login,
+            "changedFilesCount": pull_request.changed_files_count,
+            "additions": pull_request.additions,
+            "deletions": pull_request.deletions,
+        })),
+        "files": files.iter().map(|file| json!({
+            "filename": file.filename,
+            "status": file.status,
+            "additions": file.additions,
+            "deletions": file.deletions,
+            "patch": file.patch.as_deref().filter(|patch| !patch.is_empty()).map(redact),
+        })).collect::<Vec<Value>>(),
+        "filesTruncated": files.len() >= MAX_PULL_REQUEST_FILES,
+        "comments": comments.iter().map(|comment| json!({
+            "authorLogin": comment.author_login,
+            "isBot": comment.is_bot,
+            "body": redact(&comment.body),
+            "createdAt": comment.created_at,
+        })).collect::<Vec<Value>>(),
+        "ciRepair": ci_repair.as_ref().map(ci_repair_json),
+    });
+    if let (false, Some(fields)) = (memory_brief.is_empty(), answer.as_object_mut()) {
+        fields.insert("memoryBrief".to_string(), json!(memory_brief));
+    }
+    Ok(Json(answer))
+}
+
+/// What a coding agent's memory brief is asked for: the run, its repository, the files and the
+/// services of its task.
+pub(super) struct MemoryAsk<'a> {
+    pub(super) project_id: &'a str,
+    pub(super) run_id: &'a str,
+    pub(super) repository_id: &'a str,
+    pub(super) repository_name: Option<&'a str>,
+    pub(super) candidates: &'a [String],
+    pub(super) service_ids: &'a [String],
+    pub(super) service_name: Option<&'a str>,
+}
+
+/// What OneUptime remembers of a repository, as a coding agent working a run is told it
+/// (`CodeAgentMemoryContextBuilder.buildForCodeFixTask`): the repository's lessons, and - read
+/// for every reader of the project - its past fixes' outcomes and its services' team notes and
+/// recurring failures. Empty when nothing is remembered, or the lessons are kept nowhere.
+pub(super) async fn memory_brief_of(state: &AiState, ask: MemoryAsk<'_>) -> String {
+    use crate::code_fix::lessons::brief::{
+        build_for_code_fix_task, MemoryBriefInput, MemoryDatabase, MemoryStores,
+    };
+    let (Some(lessons), Ok(project_id), Ok(repository_id)) = (
+        state.lesson_store.as_ref(),
+        Uuid::parse_str(ask.project_id),
+        Uuid::parse_str(ask.repository_id),
+    ) else {
+        return String::new();
+    };
+    let pool = state.pipeline_store.pg_pool();
+    let db = pool.map(|pool| {
+        ou_db_pg::PgService::new(
+            Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+            ou_db_pg::PgServiceConfig::default(),
+        )
+    });
+    let mut input = MemoryBriefInput::new(project_id, repository_id, ask.candidates);
+    input.repository_name = ask.repository_name;
+    input.service_ids = ask.service_ids;
+    input.service_name = ask.service_name;
+    input.exclude_run_id = Uuid::parse_str(ask.run_id).ok();
+    build_for_code_fix_task(
+        MemoryStores {
+            lessons,
+            database: pool
+                .zip(db.as_ref())
+                .map(|(pool, db)| MemoryDatabase { db, pool }),
+        },
+        &input,
+    )
+    .await
+}
+
+/// As [`code_fix_get_github_task_details`], for a CI repair of a pull request on GitLab,
+/// Forgejo or Gitea: the pull request and its files, read from that host now through the
+/// repository's connection. Its description and its thread are not told: the repair is asked
+/// by OneUptime, and by nobody there.
+pub(super) async fn code_host_repair_details(
+    state: &AiState,
+    agent: Option<&AiAgentRecord>,
+    run: &AiRunRecord,
+    asked_on: &CodeHostPullRequestTaskContext,
+    repair: &CiRepairTaskContext,
+) -> Result<Json<Value>, AiError> {
+    let repository = state
+        .pipeline_store
+        .get_code_repository(&asked_on.code_repository_id)
+        .await?
+        .filter(|repository| repository.project_id.eq_ignore_ascii_case(&run.project_id))
+        .ok_or_else(|| AiError::BadData(REPOSITORY_NO_LONGER_CONNECTED_MESSAGE.to_string()))?;
+    let api = match state.code_hosts.as_ref() {
+        Some(code_hosts) => code_hosts.connection_api(&repository.id).await?,
+        None => None,
+    };
+    let mut api =
+        api.ok_or_else(|| AiError::BadData(CONNECTION_NOT_REACHABLE_MESSAGE.to_string()))?;
+    let pull_request = api
+        .pull_request(asked_on.number)
+        .await
+        .map_err(|error| AiError::BadData(error.message))?;
+    let changed = api
+        .pull_request_files(asked_on.number, MAX_PULL_REQUEST_FILES)
+        .await
+        .map_err(|error| AiError::BadData(error.message))?;
+    let redact = |text: &str| ToolResultSerializer::redact(text).text;
+    // A global Runner runs no repository command.
+    let hide_commands = agent.is_some_and(AiAgentRecord::is_global_runner);
+    let command = |command: &Option<String>| command.clone().filter(|_| !hide_commands);
+    let html_url = Some(pull_request.html_url)
+        .filter(|url| !url.is_empty())
+        .or_else(|| asked_on.url.clone());
+    // What OneUptime remembers of the repository, for the files of the pull request.
+    let candidates: Vec<String> = changed
+        .files
+        .iter()
+        .map(|file| file.filename.clone())
+        .collect();
+    let repository_name = [
+        repository.repository_name.as_str(),
+        repository.name.as_str(),
+    ]
+    .into_iter()
+    .find(|name| !name.is_empty());
+    let memory_brief = memory_brief_of(
+        state,
+        MemoryAsk {
+            project_id: &run.project_id,
+            run_id: &run.id,
+            repository_id: &repository.id,
+            repository_name,
+            candidates: &candidates,
+            service_ids: &[],
+            service_name: None,
+        },
+    )
+    .await;
+    let mut answer = json!({
+        "taskType": run.code_fix_task_type,
+        "commandType": "Revise",
+        "instruction": format!(
+            "Automated CI repair (attempt {} of {})",
+            repair.attempt_number, repair.max_attempts
+        ),
+        "triggeredByLogin": Value::Null,
+        "repository": {
+            "id": repository.id,
+            "name": repository.name,
+            "organizationName": repository.organization_name,
+            "repositoryName": repository.repository_name,
+            "mainBranchName": repository.main_branch_name,
+            "setupCommand": command(&repository.setup_command),
+            "buildCommand": command(&repository.build_command),
+            "testCommand": command(&repository.test_command),
+        },
+        "issue": Value::Null,
+        "pullRequest": {
+            "number": pull_request.number,
+            "title": redact(&pull_request.title),
+            "body": "",
+            "htmlUrl": html_url.unwrap_or_default(),
+            // The branch the failing CI was found on, and only that one.
+            "headRefName": repair.head_ref_name,
+            "isFromFork": asked_on.is_from_fork,
+            "headSha": pull_request.head_sha,
+            "baseRefName": pull_request.base_ref_name,
+            "authorLogin": pull_request.author_login,
+            "changedFilesCount": changed.files.len(),
+            "additions": changed.files.iter().map(|file| file.additions).sum::<u64>(),
+            "deletions": changed.files.iter().map(|file| file.deletions).sum::<u64>(),
+        },
+        "files": changed.files.iter().map(|file| json!({
+            "filename": file.filename,
+            "status": file.status,
+            "additions": file.additions,
+            "deletions": file.deletions,
+            "patch": file.patch.as_deref().map(redact),
+        })).collect::<Vec<Value>>(),
+        "filesTruncated": changed.has_more || changed.files.len() >= MAX_PULL_REQUEST_FILES,
+        "comments": [],
+        "ciRepair": ci_repair_json(repair),
+    });
+    if let (false, Some(fields)) = (memory_brief.is_empty(), answer.as_object_mut()) {
+        fields.insert("memoryBrief".to_string(), json!(memory_brief));
+    }
+    Ok(Json(answer))
+}
+
+/// The failing CI a run repairs, as the worker is told it.
+pub(super) fn ci_repair_json(repair: &CiRepairTaskContext) -> Value {
+    json!({
+        "attemptNumber": repair.attempt_number,
+        "maxAttempts": repair.max_attempts,
+        "triggerSource": repair.trigger_source,
+        "headSha": repair.head_sha,
+        "failingCheckNames": repair.failing_check_names,
+        "failureSummary": ToolResultSerializer::redact(&repair.failure_summary).text,
+    })
+}
+
+pub(super) async fn code_fix_get_code_task_details(
+    State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
+    client: AgentClient,
+    Json(body): Json<Map<String, Value>>,
+) -> Result<Json<Value>, AiError> {
+    let agent = authenticate_ai_agent(&state, &client, &headers, Some(&body)).await?;
+    let task_id = opt_str(&body, "taskId")
+        .ok_or_else(|| AiError::BadData("taskId is required".to_string()))?;
+    let run = load_authorized_run(&state, agent.as_ref(), task_id, CodeFixRunAccess::Work).await?;
+    let has_request = run
+        .task_context
+        .as_ref()
+        .and_then(|context| context.get("request"))
+        .and_then(|request| request.get("message"))
+        .and_then(Value::as_str)
+        .is_some_and(|message| !message.trim().is_empty());
+    if !CodeFixTaskType::is_code_request(run.code_fix_task_type.as_deref()) || !has_request {
+        return Err(AiError::BadData(
+            "This task is not a request from Code.".to_string(),
+        ));
+    }
+    // The run's own repository, in its own project - never one the worker names.
+    let repo = match run.code_repository_id.as_deref() {
+        Some(id) => state
+            .pipeline_store
+            .get_code_repository(id)
+            .await?
+            .filter(|r| r.project_id.eq_ignore_ascii_case(&run.project_id)),
+        None => None,
+    }
+    .ok_or_else(|| {
+        AiError::BadData(
+            "The repository this request was made in is no longer connected to the project."
+                .to_string(),
+        )
+    })?;
+    let ids = (
+        Uuid::parse_str(&run.project_id),
+        Uuid::parse_str(&run.id),
+        Uuid::parse_str(&repo.id),
+    );
+    let (Some(pool), (Ok(project_id), Ok(run_id), Ok(repository_id))) =
+        (state.pipeline_store.pg_pool(), ids)
+    else {
+        return Err(AiError::Internal(
+            "This server reads the tasks asked in Code from PostgreSQL only, so it cannot tell \
+             a Runner this one."
+                .to_string(),
+        ));
+    };
+    let db = ou_db_pg::PgService::new(
+        Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+        ou_db_pg::PgServiceConfig::default(),
+    );
+    crate::code_task::brief::assert_repository_reachable(&db, project_id, run_id, repository_id)
+        .await?;
+    // The repository's own commands go with it to a project's Runner, never to a global
+    // Runner, which runs none of them.
+    let repository = match serialize_repository_for_agent(&repo, agent.as_ref()) {
+        Value::Object(repository) => repository,
+        _ => Map::new(),
+    };
+    let brief = crate::code_task::brief::build(crate::code_task::brief::BriefInput {
+        pool,
+        db: &db,
+        dashboard_url: state.dashboard_url.as_deref().unwrap_or_default(),
+        project_id,
+        run_id,
+        repository,
+        repository_id,
+        lessons: state.lesson_store.as_ref(),
+    })
+    .await?;
+    Ok(Json(brief))
+}

@@ -128,7 +128,6 @@ async fn it_is_nodes_enterprise_module_and_readies_every_area() -> TestResult {
 fn a_failing_area_is_reported_in_nodes_words_and_stops_no_other() {
     let report = FaultIsolatedReport {
         executed_areas: ENTERPRISE_AREAS.to_vec(),
-        registered_jobs: Vec::new(),
         failures: vec![
             ("License", "the license could not be read".to_string()),
             ("Billing", "Stripe refused".to_string()),
