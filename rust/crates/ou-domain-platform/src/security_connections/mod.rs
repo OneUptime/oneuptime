@@ -98,6 +98,11 @@ impl SecurityConnections {
         self
     }
 
+    /// The way out to the security products.
+    pub fn transport(&self) -> Arc<dyn ConnectorTransport> {
+        Arc::clone(&self.transport)
+    }
+
     /// The way out to the SIEMs security events are sent to.
     pub(crate) fn destinations(&self) -> &dyn DestinationTransport {
         self.destinations.as_ref()
