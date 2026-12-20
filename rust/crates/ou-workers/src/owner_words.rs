@@ -14,6 +14,39 @@ use serde_json::{Map, Value};
 /// [`crate::user_notifications`], which sends it with the push.
 pub const PUSH_DATA_VAR: &str = "pushData";
 
+/// The email var that carries a browser push notification's replacement tag
+/// (`PushNotificationMessage.tag`).
+pub const PUSH_TAG_VAR: &str = "pushTag";
+
+/// The email var that carries a browser push notification's icon URL
+/// (`PushNotificationMessage.icon`).
+pub const PUSH_ICON_VAR: &str = "pushIcon";
+
+/// The email var that carries a browser push notification's badge URL
+/// (`PushNotificationMessage.badge`).
+pub const PUSH_BADGE_VAR: &str = "pushBadge";
+
+/// The email var that carries whether a browser push notification stays on screen until dismissed
+/// (`PushNotificationMessage.requireInteraction`).
+pub const PUSH_REQUIRE_INTERACTION_VAR: &str = "pushRequireInteraction";
+
+/// `getOwnerAddedPushTag(noun)` (`ResourceOwnersAdded.ts`): `"kubernetes-cluster-owner-added"`.
+pub fn owner_added_push_tag(noun: &str) -> String {
+    let mut words = String::with_capacity(noun.len());
+    let mut in_sep = true;
+    for ch in noun.to_ascii_lowercase().chars() {
+        if ch.is_ascii_alphanumeric() {
+            words.push(ch);
+            in_sep = false;
+        } else if !in_sep {
+            words.push('-');
+            in_sep = true;
+        }
+    }
+    let trimmed = words.trim_matches('-');
+    format!("{trimmed}-owner-added")
+}
+
 /// What a person with neither a name nor an address is called in a feed item
 /// (`OwnerNotificationFeedText.personName`).
 pub const UNKNOWN_USER: &str = "Unknown user";
@@ -248,7 +281,8 @@ pub fn feed_person_name(name: Option<&str>, email: Option<&str>) -> MarkdownText
 }
 
 /// A push, as Node's `PushNotificationUtil` makes it: its title, body, the page a tap opens,
-/// and the data the apps read to open the record.
+/// its browser replacement tag and `requireInteraction`, and the data the apps read to open the
+/// record.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct OwnerPush {
     /// The title.
@@ -257,12 +291,17 @@ pub struct OwnerPush {
     pub body: String,
     /// The page a tap opens (`clickAction`); none for a push that opens none.
     pub url: Option<String>,
+    /// Browser notification replacement tag (`PushNotificationMessage.tag`).
+    pub tag: Option<String>,
+    /// Whether the browser keeps the notification on screen until dismissed.
+    pub require_interaction: bool,
     /// The push's data (`PushNotificationMessage.data`).
     pub data: BTreeMap<String, String>,
 }
 
 impl OwnerPush {
-    /// `createGenericNotification`: data `{type: "generic", url}`.
+    /// `createGenericNotification`: data `{type: "generic", url}`, tag `"OneUptime"`,
+    /// `requireInteraction: false`.
     pub fn generic(title: impl Into<String>, body: impl Into<String>, url: Option<&str>) -> Self {
         let url = url.filter(|url| !url.is_empty()).map(str::to_string);
         let mut data = BTreeMap::from([("type".to_string(), "generic".to_string())]);
@@ -273,12 +312,29 @@ impl OwnerPush {
             title: title.into(),
             body: body.into(),
             url,
+            tag: Some("OneUptime".to_string()),
+            require_interaction: false,
             data,
         }
     }
 
-    /// Writes the push's data into the email vars, for the push to carry it
-    /// ([`PUSH_DATA_VAR`]).
+    /// Sets the browser notification replacement tag (`PushNotificationMessage.tag`).
+    pub fn with_tag(mut self, tag: impl Into<String>) -> Self {
+        let tag = tag.into();
+        if !tag.is_empty() {
+            self.tag = Some(tag);
+        }
+        self
+    }
+
+    /// Sets whether the browser keeps the notification visible until dismissed.
+    pub const fn with_require_interaction(mut self, require_interaction: bool) -> Self {
+        self.require_interaction = require_interaction;
+        self
+    }
+
+    /// Writes the push's data, tag, and `requireInteraction` into the email vars, for the push
+    /// sender to carry them ([`PUSH_DATA_VAR`], [`PUSH_TAG_VAR`], [`PUSH_REQUIRE_INTERACTION_VAR`]).
     pub fn carry_data_in(&self, vars: &mut Map<String, Value>) {
         let data: Map<String, Value> = self
             .data
@@ -286,6 +342,13 @@ impl OwnerPush {
             .map(|(key, value)| (key.clone(), Value::String(value.clone())))
             .collect();
         vars.insert(PUSH_DATA_VAR.to_string(), Value::Object(data));
+        if let Some(tag) = self.tag.as_deref().filter(|tag| !tag.is_empty()) {
+            vars.insert(PUSH_TAG_VAR.to_string(), Value::String(tag.to_string()));
+        }
+        vars.insert(
+            PUSH_REQUIRE_INTERACTION_VAR.to_string(),
+            Value::Bool(self.require_interaction),
+        );
     }
 }
 
@@ -339,6 +402,8 @@ pub fn push_record_created(
         title: push_title,
         body,
         url: Some(view_link.to_string()).filter(|url| !url.is_empty()),
+        tag: Some(push_type.clone()),
+        require_interaction: true,
         data: record_data(&[
             ("type", &push_type),
             ("entityType", kind_name),
@@ -380,6 +445,8 @@ pub fn push_incident_state_changed(
         title: format!("Incident{number} Updated: {title}"),
         body: format!("{change} in {project_name}. Click to view details."),
         url: Some(view_link.to_string()).filter(|url| !url.is_empty()),
+        tag: Some("incident-state-changed".to_string()),
+        require_interaction: true,
         data: record_data(&[
             ("type", "incident-state-changed"),
             ("entityType", "incident"),
@@ -418,6 +485,8 @@ pub fn push_incident_note_posted(
             identifier(number_label, title)
         ),
         url: Some(view_link.to_string()).filter(|url| !url.is_empty()),
+        tag: Some("incident-note-posted".to_string()),
+        require_interaction: true,
         data: record_data(&[
             ("type", "incident-note-posted"),
             ("entityType", "incident"),
@@ -452,6 +521,8 @@ pub fn push_monitor_status_changed(
         title: format!("Monitor {new_status}: {monitor_name}"),
         body: format!("{change} in {project_name}. Click to view details."),
         url: Some(view_link.to_string()).filter(|url| !url.is_empty()),
+        tag: Some("monitor-status-changed".to_string()),
+        require_interaction: true,
         data: record_data(&[
             ("type", "monitor-status-changed"),
             ("entityType", "monitor"),
@@ -472,6 +543,8 @@ pub fn push_monitor_created(monitor_name: &str, monitor_id: &str) -> OwnerPush {
         title: "OneUptime: New Monitor Created".to_string(),
         body: format!("New monitor was created: {monitor_name}"),
         url: None,
+        tag: Some("monitor-created".to_string()),
+        require_interaction: false,
         data: record_data(&[
             ("type", "monitor-created"),
             ("monitorId", monitor_id),
@@ -503,6 +576,8 @@ pub fn push_scheduled_maintenance(
             state.to_lowercase()
         ),
         url: Some(view_link.to_string()).filter(|url| !url.is_empty()),
+        tag: Some("scheduled-maintenance".to_string()),
+        require_interaction: false,
         data: record_data(&[
             ("type", "scheduled-maintenance"),
             ("entityType", "scheduled-maintenance"),
@@ -641,6 +716,21 @@ mod tests {
         let mut vars = Map::new();
         generic.carry_data_in(&mut vars);
         assert_eq!(vars[PUSH_DATA_VAR]["type"], "generic");
+        assert_eq!(vars[PUSH_TAG_VAR], "OneUptime");
+        assert_eq!(vars[PUSH_REQUIRE_INTERACTION_VAR], false);
+        assert_eq!(push.tag.as_deref(), Some("incident-created"));
+        assert!(push.require_interaction);
+        assert_eq!(alert.tag.as_deref(), Some("alert-created"));
+        assert!(alert.require_interaction);
+        assert_eq!(
+            owner_added_push_tag("Kubernetes cluster"),
+            "kubernetes-cluster-owner-added"
+        );
+        assert_eq!(
+            owner_added_push_tag("XCP-ng pool"),
+            "xcp-ng-pool-owner-added"
+        );
+        assert_eq!(owner_added_push_tag("on-call policy"), "on-call-policy-owner-added");
         let state = push_incident_state_changed(
             "#7",
             "DB down",
@@ -652,6 +742,8 @@ mod tests {
             "p",
         );
         assert_eq!(state.title, "Incident #7 Updated: DB down");
+        assert_eq!(state.tag.as_deref(), Some("incident-state-changed"));
+        assert!(state.require_interaction);
         assert_eq!(
             state.body,
             "Incident #7 (DB down) state changed from Acknowledged to Resolved in Acme. Click to view details."
@@ -662,20 +754,28 @@ mod tests {
             maintenance.title,
             "Scheduled Maintenance #3 Ongoing: Upgrade"
         );
+        assert_eq!(maintenance.tag.as_deref(), Some("scheduled-maintenance"));
+        assert!(!maintenance.require_interaction);
         assert_eq!(
             maintenance.body,
             "Scheduled maintenance #3 (Upgrade) ongoing in Acme. Click to view details."
         );
         let monitor = push_monitor_status_changed("API", "Acme", "Offline", None, "", "m", "p");
         assert_eq!(monitor.title, "Monitor Offline: API");
+        assert_eq!(monitor.tag.as_deref(), Some("monitor-status-changed"));
+        assert!(monitor.require_interaction);
         assert_eq!(
             monitor.body,
             "Monitor status changed to Offline in Acme. Click to view details."
         );
         let note = push_incident_note_posted("#7", "DB down", "Acme", true, "", "i", "p");
         assert_eq!(note.title, "Private Note Added: Incident #7 - DB down");
+        assert_eq!(note.tag.as_deref(), Some("incident-note-posted"));
+        assert!(note.require_interaction);
         let created = push_monitor_created("API", "m");
         assert_eq!(created.body, "New monitor was created: API");
         assert_eq!(created.url, None);
+        assert_eq!(created.tag.as_deref(), Some("monitor-created"));
+        assert!(!created.require_interaction);
     }
 }

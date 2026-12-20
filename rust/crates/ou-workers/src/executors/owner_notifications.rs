@@ -1050,6 +1050,14 @@ pub async fn build_incident_reminder_request_by_id(
         vars.insert("isOwner".to_string(), Value::String("true".to_string()));
     }
 
+    vars.insert(
+        crate::owner_words::PUSH_TAG_VAR.to_string(),
+        Value::String("incident-reminder".to_string()),
+    );
+    vars.insert(
+        crate::owner_words::PUSH_REQUIRE_INTERACTION_VAR.to_string(),
+        Value::Bool(true),
+    );
     let whatsapp = build_whatsapp_payload(
         WhatsAppTemplateId::IncidentReminderOwnerNotification,
         &[
@@ -1224,6 +1232,14 @@ pub async fn build_alert_reminder_request_by_id(
         vars.insert("isOwner".to_string(), Value::String("true".to_string()));
     }
 
+    vars.insert(
+        crate::owner_words::PUSH_TAG_VAR.to_string(),
+        Value::String("alert-reminder".to_string()),
+    );
+    vars.insert(
+        crate::owner_words::PUSH_REQUIRE_INTERACTION_VAR.to_string(),
+        Value::Bool(true),
+    );
     let whatsapp = build_whatsapp_payload(
         WhatsAppTemplateId::AlertReminderOwnerNotification,
         &[
@@ -1385,6 +1401,14 @@ pub async fn build_scheduled_maintenance_reminder_request_by_id(
         vars.insert("isOwner".to_string(), Value::String("true".to_string()));
     }
 
+    vars.insert(
+        crate::owner_words::PUSH_TAG_VAR.to_string(),
+        Value::String("scheduled-maintenance-reminder".to_string()),
+    );
+    vars.insert(
+        crate::owner_words::PUSH_REQUIRE_INTERACTION_VAR.to_string(),
+        Value::Bool(true),
+    );
     let whatsapp = build_whatsapp_payload(
         WhatsAppTemplateId::ScheduledMaintenanceReminderOwnerNotification,
         &[

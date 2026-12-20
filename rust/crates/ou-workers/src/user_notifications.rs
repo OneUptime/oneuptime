@@ -2467,7 +2467,46 @@ impl ChannelDispatcher {
         .await?;
         Ok(id)
     }
+}
 
+/// Browser Web Push / UnifiedPush presentation fields carried alongside [`ExpoPushTarget`]
+/// (`PushNotificationMessage.tag`, `icon`, `badge`, `requireInteraction`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PushPresentation {
+    /// Browser notification replacement tag (`PushNotificationMessage.tag`).
+    pub tag: Option<String>,
+    /// Optional icon URL (`PushNotificationMessage.icon`).
+    pub icon: Option<String>,
+    /// Optional badge URL (`PushNotificationMessage.badge`).
+    pub badge: Option<String>,
+    /// Whether the browser keeps the notification on screen until dismissed.
+    pub require_interaction: bool,
+}
+
+impl PushPresentation {
+    /// Reads optional push presentation vars (`PUSH_TAG_VAR`, `PUSH_ICON_VAR`, `PUSH_BADGE_VAR`,
+    /// `PUSH_REQUIRE_INTERACTION_VAR`) from `vars`.
+    pub fn from_email_vars(vars: &Map<String, Value>) -> Self {
+        let non_empty = |key: &str| {
+            vars.get(key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        };
+        Self {
+            tag: non_empty(crate::owner_words::PUSH_TAG_VAR),
+            icon: non_empty(crate::owner_words::PUSH_ICON_VAR),
+            badge: non_empty(crate::owner_words::PUSH_BADGE_VAR),
+            require_interaction: vars
+                .get(crate::owner_words::PUSH_REQUIRE_INTERACTION_VAR)
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        }
+    }
+}
+
+impl ChannelDispatcher {
     /// Sends a push notification dispatched by `device_type` (Browser Web Push with VAPID,
     /// UnifiedPush with RFC 8291, or Expo Push direct / OneUptime Push Relay), deactivates
     /// dead devices (`DeviceNotRegistered` / 404 / 410), enqueues pending Expo push receipts
@@ -2480,9 +2519,36 @@ impl ChannelDispatcher {
         device_name: Option<&str>,
         about: &NotificationAbout,
     ) -> ChannelDeliveryOutcome {
+        self.send_push_with_presentation(
+            target,
+            device_type,
+            device_name,
+            about,
+            &PushPresentation::default(),
+        )
+        .await
+    }
+
+    /// Sends a push notification with browser Web Push / UnifiedPush presentation fields
+    /// (`tag`, `icon`, `badge`, `requireInteraction`).
+    pub async fn send_push_with_presentation(
+        &self,
+        target: ExpoPushTarget,
+        device_type: Option<&str>,
+        device_name: Option<&str>,
+        about: &NotificationAbout,
+        presentation: &PushPresentation,
+    ) -> ChannelDeliveryOutcome {
         let mut delivery = self.start_delivery(DeliveryChannel::Push, about);
         let outcome = self
-            .send_push_measured(target, device_type, device_name, about, &mut delivery)
+            .send_push_measured(
+                target,
+                device_type,
+                device_name,
+                about,
+                presentation,
+                &mut delivery,
+            )
             .await;
         delivery.end_as_sent(outcome.sent);
         outcome
@@ -2495,6 +2561,7 @@ impl ChannelDispatcher {
         device_type: Option<&str>,
         device_name: Option<&str>,
         about: &NotificationAbout,
+        presentation: &PushPresentation,
         delivery: &mut DeliveryDispatch,
     ) -> ChannelDeliveryOutcome {
         let title = target.title.clone();
@@ -2520,6 +2587,10 @@ impl ChannelDispatcher {
             volume: target.volume,
             category_id: target.category_id.as_deref(),
             data: target.data,
+            tag: presentation.tag.as_deref(),
+            icon: presentation.icon.as_deref(),
+            badge: presentation.badge.as_deref(),
+            require_interaction: presentation.require_interaction,
         };
         let dispatch = send_push_to_device(
             &msg,
@@ -4452,6 +4523,7 @@ impl UserNotificationService {
             .await
             .unwrap_or_default();
             let push_data = derive_push_entity_data(req, &about);
+            let push_presentation = PushPresentation::from_email_vars(&req.email_envelope.vars);
             for (token, device_type, device_name) in devices {
                 let platform = if device_type.eq_ignore_ascii_case("ios") {
                     ExpoPlatform::Ios
@@ -4472,7 +4544,13 @@ impl UserNotificationService {
                 };
                 let out = self
                     .dispatcher
-                    .send_push(target, Some(&device_type), device_name.as_deref(), &about)
+                    .send_push_with_presentation(
+                        target,
+                        Some(&device_type),
+                        device_name.as_deref(),
+                        &about,
+                        &push_presentation,
+                    )
                     .await;
                 record_outcome(&out);
             }

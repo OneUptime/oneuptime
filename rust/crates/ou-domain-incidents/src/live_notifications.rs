@@ -2213,6 +2213,19 @@ impl LiveNotificationDispatcher {
                     .unwrap_or_else(|| DEFAULT_VAPID_SUBJECT.to_owned());
                 let webhook_ssrf_policy = self.effective_webhook_ssrf_policy(&env);
                 let enforce_web_push_allowlist = !webhook_ssrf_policy.allow_private_networks;
+                let push_tag = if page.is_test_page {
+                    "oneuptime-test-page"
+                } else if page.incident_id.is_some() {
+                    "incident-created"
+                } else if page.alert_id.is_some() {
+                    "alert-created"
+                } else if page.incident_episode_id.is_some() {
+                    "incident-episode-created"
+                } else if page.alert_episode_id.is_some() {
+                    "alert-episode-created"
+                } else {
+                    "oneuptime-notification"
+                };
                 let msg = DevicePushMessage {
                     device_token: &target.destination,
                     device_type: Some(device_type),
@@ -2234,6 +2247,10 @@ impl LiveNotificationDispatcher {
                     },
                     category_id: Some(category_id),
                     data,
+                    tag: Some(push_tag),
+                    icon: None,
+                    badge: None,
+                    require_interaction: !page.is_test_page,
                 };
                 // The page's push, sent here rather than by the channel dispatcher, counted for
                 // OneUptime Health > Delivery as the Node release's push sender counted it, and

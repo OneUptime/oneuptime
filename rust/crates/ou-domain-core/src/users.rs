@@ -4459,12 +4459,16 @@ async fn push_test_notification(
             device_type: Some(&device.platform),
             title: "OneUptime Test Notification",
             body: "If you can see this, push notifications are working on this device.",
-            url: None,
+            url: Some("/dashboard"),
             level,
             sound_name: sound.as_deref(),
             volume,
             category_id: None,
             data,
+            tag: Some("test-notification"),
+            icon: None,
+            badge: None,
+            require_interaction: false,
         };
         let ssrf_policy = SsrfPolicy::default();
         let outcome = send_push_to_device(
