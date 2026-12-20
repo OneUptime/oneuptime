@@ -4202,33 +4202,28 @@
                             "type": [
                                 "string",
                                 "null"
-                            ],
-                            "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
+                            ]
                         },
                         "existingSecret": {
                             "type": "object",
-                            "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400).",
                             "properties": {
                                 "name": {
                                     "type": [
                                         "string",
                                         "null"
-                                    ],
-                                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
+                                    ]
                                 },
                                 "measurementProtocolApiSecretKey": {
                                     "type": [
                                         "string",
                                         "null"
-                                    ],
-                                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
+                                    ]
                                 }
                             },
                             "additionalProperties": false
                         }
                     },
-                    "additionalProperties": false,
-                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
+                    "additionalProperties": false
                 }
             },
             "additionalProperties": false
@@ -11010,12 +11005,10 @@
                     "type": [
                         "string",
                         "null"
-                    ],
-                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
+                    ]
                 }
             },
-            "additionalProperties": false,
-            "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
+            "additionalProperties": false
         },
         "runner": {
             "type": [

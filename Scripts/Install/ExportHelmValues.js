@@ -1299,6 +1299,12 @@ const SETTINGS = {
     path: "analytics.googleTagManager.enabled",
     as: asBoolean,
   },
+  GOOGLE_ANALYTICS_MEASUREMENT_PROTOCOL_API_SECRET: {
+    path: "analytics.googleAnalytics.measurementProtocolApiSecret",
+  },
+  OPEN_SOURCE_DEPLOYMENT_WEBHOOK_URL: {
+    path: "openSourceDeployment.webhookUrl",
+  },
   NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_USER: {
     path: "notifications.webhooks.slack.onCreateUser",
   },

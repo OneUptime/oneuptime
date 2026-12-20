@@ -2273,6 +2273,18 @@ notes and OneUptime Health say so where it hides the level these values give
 {{- $googleTagManagerEnabled := ((($.Values.analytics).googleTagManager).enabled) }}
 - name: GOOGLE_TAG_MANAGER_ENABLED
   value: {{ if kindIs "invalid" $googleTagManagerEnabled }}"true"{{ else }}{{ ternary "true" "false" $googleTagManagerEnabled | quote }}{{ end }}
+{{- if not $.WithoutIntegrations }}
+- name: GOOGLE_ANALYTICS_MEASUREMENT_PROTOCOL_API_SECRET
+  {{- with include "oneuptime.integrations.existingSecretRef" (dict "Secret" (($.Values.analytics).googleAnalytics).existingSecret "KeyOf" "measurementProtocolApiSecretKey" "Key" "measurementProtocolApiSecret") }}
+  {{- . | nindent 2 }}
+  {{- else }}
+  {{- with include "oneuptime.integrations.valueFrom" (dict "Inline" $integrations "Release" $.Release "Name" "GOOGLE_ANALYTICS_MEASUREMENT_PROTOCOL_API_SECRET" "Optional" $.IntegrationsOptional) }}
+  {{- . | nindent 2 }}
+  {{- else }}
+  value: {{ default "" ((($.Values.analytics).googleAnalytics).measurementProtocolApiSecret) | quote }}
+  {{- end }}
+  {{- end }}
+{{- end }}
 - name: CAPTCHA_ENABLED
   value: {{ ternary "true" "false" (default false $.Values.captcha.enabled) | quote }}
 - name: CAPTCHA_SITE_KEY
@@ -3668,6 +3680,9 @@ values are set. Secrets can come from an existing Kubernetes secret.
   {{- end }}
   {{- end }}
 {{- end }}
+
+- name: OPEN_SOURCE_DEPLOYMENT_WEBHOOK_URL
+  value: {{ default "" $.Values.openSourceDeployment.webhookUrl | quote }}
 
 - name: NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_USER
   value: {{ include "oneuptime.envValue" $.Values.notifications.webhooks.slack.onCreateUser }}

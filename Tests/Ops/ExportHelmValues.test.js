@@ -1301,6 +1301,7 @@ const OWN_VALUES = {
   ANALYTICS_HOST: "https://analytics.example.com",
   E2E_TEST_STATUS_PAGE_URL: "https://status-e2e.example.com",
   E2E_TESTS_FAILED_WEBHOOK_URL: "https://hooks.example.com/e2e",
+  OPEN_SOURCE_DEPLOYMENT_WEBHOOK_URL: "https://hooks.example.com/deploy",
   MARKETING_WEBHOOK_URL: "https://hooks.example.com/marketing",
 };
 

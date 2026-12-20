@@ -17,6 +17,9 @@ use crate::monitors_probes::{
     KEPT_STATUS_HISTORY_DAYS, MONITOR_STATUS_OLDEST_WITHIN_90_DAYS_DELETE_MESSAGE,
     MONITOR_STATUS_ONLY_EVENT_DELETE_MESSAGE,
 };
+use crate::saas_analytics::{
+    register_product_analytics_hooks, AttributionRow, SaasAnalytics, SubscriptionStartedInput,
+};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_auth::crypto_tokens::TokenSigningKey;
@@ -183,6 +186,10 @@ pub struct ProjectBillingConfig {
     pub billing_provider: Option<Arc<dyn BillingProvider>>,
     /// Shared cache backend (Valkey or single-node local cache).
     pub cache: Option<Arc<dyn CacheBackend>>,
+    /// Optional PostgreSQL pool for background analytics / marketing event enqueueing.
+    pub pool: Option<PgPool>,
+    /// Server-side product analytics & outbound marketing event facade (`#14695`, `#15568`).
+    pub saas_analytics: Arc<SaasAnalytics>,
     /// Operator Slack incoming webhooks (`NOTIFICATION_SLACK_WEBHOOK_ON_*`, #14691).
     pub operator_slack: OperatorSlackWebhooks,
 }
@@ -195,6 +202,7 @@ impl std::fmt::Debug for ProjectBillingConfig {
             .field("plans_count", &self.subscription_plans.plans().len())
             .field("has_billing_provider", &self.billing_provider.is_some())
             .field("has_cache", &self.cache.is_some())
+            .field("has_pool", &self.pool.is_some())
             .field("operator_slack", &self.operator_slack)
             .finish()
     }
@@ -226,6 +234,8 @@ pub fn register_model_hooks_with_billing(
     access_changes: AccessChangeRelay,
     billing: ProjectBillingConfig,
 ) -> Result<(), HookRegistryError> {
+    let analytics_pool = billing.pool.clone();
+    let saas_analytics = Arc::clone(&billing.saas_analytics);
     let operator_slack = billing.operator_slack.clone();
     registry.register("File", Arc::new(FileHooks::from_process_env()))?;
     registry.register(
@@ -273,6 +283,7 @@ pub fn register_model_hooks_with_billing(
     // delete-guard, cascade, and icon-publishing hooks on top via `register_additional`.
     crate::cloud_parity::register_connection_and_credential_hooks(registry)?;
     register_delete_and_media_hooks(registry)?;
+    register_product_analytics_hooks(registry, analytics_pool, saas_analytics)?;
     Ok(())
 }
 
@@ -409,6 +420,8 @@ pub struct ProjectHooks {
     subscription_plans: SubscriptionPlans,
     billing_provider: Option<Arc<dyn BillingProvider>>,
     cache: Option<Arc<dyn CacheBackend>>,
+    pool: Option<PgPool>,
+    saas_analytics: Arc<SaasAnalytics>,
     permissions: PermissionRefreshRelay,
     access_changes: AccessChangeRelay,
     operator_slack: OperatorSlackWebhooks,
@@ -445,6 +458,8 @@ impl ProjectHooks {
             subscription_plans: SubscriptionPlans::default(),
             billing_provider,
             cache,
+            pool: None,
+            saas_analytics: Arc::new(SaasAnalytics::default()),
             operator_slack: OperatorSlackWebhooks::default(),
         })
     }
@@ -458,6 +473,8 @@ impl ProjectHooks {
             subscription_plans: config.subscription_plans,
             billing_provider: config.billing_provider,
             cache: config.cache,
+            pool: config.pool,
+            saas_analytics: config.saas_analytics,
             permissions: PermissionRefreshRelay::new(),
             access_changes: AccessChangeRelay::new(),
             operator_slack: config.operator_slack,
@@ -1512,11 +1529,32 @@ impl ModelHooks for ProjectHooks {
                     "planName".to_string(),
                     Value::String(plan.name().to_string()),
                 );
-                if let Some(email) = owner_email {
+                if let Some(email) = owner_email.clone() {
                     created.insert("createdOwnerEmail".to_string(), Value::String(email));
                 }
                 if let Some(name) = owner_name {
                     created.insert("createdOwnerName".to_string(), Value::String(name));
+                }
+
+                if let Some(email) = owner_email.as_deref() {
+                    let created_at = read_text_field(&created, "createdAt")
+                        .and_then(|s| DateTime::parse_from_rfc3339(&s).ok())
+                        .map(|dt| dt.with_timezone(&Utc))
+                        .unwrap_or_else(Utc::now);
+                    let attribution = AttributionRow::from_pg_row(&created);
+                    self.saas_analytics.on_subscription_started(
+                        self.pool.as_ref().or(ctx.service.primary_pool()),
+                        SubscriptionStartedInput {
+                            project_id: project_id_str,
+                            owner_email: email,
+                            plan,
+                            plan_id: plan_id_str,
+                            seats: 1,
+                            trial_ends_at: subscription.trial_ends_at,
+                            created_at,
+                            attribution: &attribution,
+                        },
+                    );
                 }
             }
         }
@@ -1558,6 +1596,19 @@ impl ModelHooks for ProjectHooks {
                     "failed to seed default notification settings on project creation"
                 );
             }
+        }
+        if let (Some(project_id_str), Some(owner_email)) = (
+            project_id.as_deref(),
+            read_text_field(&created, "createdOwnerEmail"),
+        ) {
+            let plan_name = read_text_field(&created, "planName").unwrap_or_default();
+            let attribution = AttributionRow::from_pg_row(&created);
+            self.saas_analytics.on_project_created(
+                project_id_str,
+                &owner_email,
+                &plan_name,
+                &attribution,
+            );
         }
         if self.operator_slack.on_created_project.is_some() {
             let mut owner_name = read_text_field(&created, "createdOwnerName");
