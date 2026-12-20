@@ -1,0 +1,149 @@
+//! THE BUSIEST INSTANCES ON A HYPERVISOR (pure ranking & merging from Node's
+//! `Types/OpenStack/OpenStackInstanceMetrics.ts`).
+
+use ou_kubernetes::js_builtins::locale_compare_default;
+use serde::{Deserialize, Serialize};
+use std::cmp::Ordering;
+use std::collections::{BTreeSet, HashMap};
+
+/// Hypervisor attribute on instance/hypervisor usage series (`OPENSTACK_HYPERVISOR_ATTRIBUTE`).
+pub const HYPERVISOR_ATTRIBUTE: &str = "hostname";
+
+/// Instance ID attribute on instance usage series (`OPENSTACK_INSTANCE_ID_ATTRIBUTE`).
+pub const INSTANCE_ID_ATTRIBUTE: &str = "openstack.instance.id";
+
+/// CPU threads in use (`OpenStackInstanceMetric.CpuUsage`).
+pub const INSTANCE_METRIC_CPU_USAGE: &str = "openstack.instance.cpu.usage";
+/// CPU share of own vCPUs (`OpenStackInstanceMetric.CpuUtilization`).
+pub const INSTANCE_METRIC_CPU_UTILIZATION: &str = "openstack.instance.cpu.utilization";
+/// CPU steal/contention percent (`OpenStackInstanceMetric.CpuContention`).
+pub const INSTANCE_METRIC_CPU_CONTENTION: &str = "openstack.instance.cpu.contention";
+/// Resident memory bytes (`OpenStackInstanceMetric.MemoryResident`).
+pub const INSTANCE_METRIC_MEMORY_RESIDENT: &str = "openstack.instance.memory.resident";
+
+/// Hypervisor usage metrics whose alerts name busiest instances (`OpenStackHypervisorMetric`).
+pub const HYPERVISOR_USAGE_METRICS: [&str; 5] = [
+    "openstack.hypervisor.instances.cpu.usage",
+    "openstack.hypervisor.instances.cpu.utilization",
+    "openstack.hypervisor.instances.memory.resident",
+    "openstack.hypervisor.instances.memory.utilization",
+    "openstack.hypervisor.instances.reporting",
+];
+
+/// How many busiest instances an alert names (`BUSIEST_INSTANCES_IN_AN_ALERT`).
+pub const BUSIEST_INSTANCES_IN_AN_ALERT: usize = 5;
+
+/// Window read for busiest instances in minutes (`BUSIEST_INSTANCES_WINDOW_MINUTES`).
+pub const BUSIEST_INSTANCES_WINDOW_MINUTES: i64 = 15;
+
+/// One instance's usage readings (`OpenStackInstanceUsageReading`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstanceUsageReading {
+    /// Instance UUID.
+    pub instance_id: String,
+    /// CPU threads in use.
+    pub cpu_cores: Option<f64>,
+    /// CPU utilization percent.
+    pub cpu_percent: Option<f64>,
+    /// CPU contention / steal percent.
+    pub contention_percent: Option<f64>,
+    /// Resident memory bytes.
+    pub memory_resident_bytes: Option<f64>,
+}
+
+/// One of a hypervisor's busiest instances with its inventory display name
+/// (`OpenStackBusyInstance`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BusyInstance {
+    /// Usage readings.
+    #[serde(flatten)]
+    pub reading: InstanceUsageReading,
+    /// Display name from `OpenStackResource`.
+    pub name: Option<String>,
+}
+
+/// `mergeOpenStackInstanceUsage`: combines per-metric maps into one reading per instance.
+pub fn merge_instance_usage(
+    cpu_cores: &HashMap<String, f64>,
+    cpu_percent: &HashMap<String, f64>,
+    contention_percent: &HashMap<String, f64>,
+    memory_resident_bytes: &HashMap<String, f64>,
+) -> Vec<InstanceUsageReading> {
+    let mut ids: BTreeSet<&str> = BTreeSet::new();
+    for map in [
+        cpu_cores,
+        cpu_percent,
+        contention_percent,
+        memory_resident_bytes,
+    ] {
+        for key in map.keys() {
+            ids.insert(key.as_str());
+        }
+    }
+    ids.into_iter()
+        .map(|id| InstanceUsageReading {
+            instance_id: id.to_string(),
+            cpu_cores: cpu_cores.get(id).copied(),
+            cpu_percent: cpu_percent.get(id).copied(),
+            contention_percent: contention_percent.get(id).copied(),
+            memory_resident_bytes: memory_resident_bytes.get(id).copied(),
+        })
+        .collect()
+}
+
+/// `rankOpenStackInstancesByCpu`: highest `cpuCores` first, then `memoryResidentBytes`, then
+/// `instanceId` locale order, truncated to `limit`.
+pub fn rank_instances_by_cpu(
+    readings: &[InstanceUsageReading],
+    limit: usize,
+) -> Vec<InstanceUsageReading> {
+    let mut sorted = readings.to_vec();
+    sorted.sort_by(|first, second| {
+        let cpu_diff = second.cpu_cores.unwrap_or(-1.0) - first.cpu_cores.unwrap_or(-1.0);
+        if cpu_diff < 0.0 {
+            return Ordering::Less;
+        }
+        if cpu_diff > 0.0 {
+            return Ordering::Greater;
+        }
+        let mem_diff = second.memory_resident_bytes.unwrap_or(-1.0)
+            - first.memory_resident_bytes.unwrap_or(-1.0);
+        if mem_diff < 0.0 {
+            return Ordering::Less;
+        }
+        if mem_diff > 0.0 {
+            return Ordering::Greater;
+        }
+        locale_compare_default(&first.instance_id, &second.instance_id)
+    });
+    sorted.truncate(limit);
+    sorted
+}
+
+/// Whether any of `metric_names` is a hypervisor real-load usage metric.
+pub fn is_hypervisor_usage_monitor(metric_names: &[String]) -> bool {
+    metric_names
+        .iter()
+        .any(|name| HYPERVISOR_USAGE_METRICS.contains(&name.as_str()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn merges_and_ranks_busiest_instances_by_cpu_then_memory() {
+        let cpu = HashMap::from([("a".to_string(), 1.2), ("b".to_string(), 3.8)]);
+        let pct = HashMap::new();
+        let steal = HashMap::from([("b".to_string(), 24.6)]);
+        let mem = HashMap::from([("c".to_string(), 1024.0)]);
+        let merged = merge_instance_usage(&cpu, &pct, &steal, &mem);
+        let ranked = rank_instances_by_cpu(&merged, 5);
+        assert_eq!(ranked.len(), 3);
+        assert_eq!(ranked[0].instance_id, "b");
+        assert_eq!(ranked[1].instance_id, "a");
+        assert_eq!(ranked[2].instance_id, "c");
+    }
+}
