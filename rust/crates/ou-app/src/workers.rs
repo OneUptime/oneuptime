@@ -450,8 +450,9 @@ pub async fn start_with_auth(
         &deps,
         Arc::clone(&ai_service) as Arc<dyn ProjectLlm>,
     );
-    // The pull requests people link to security cases, followed on their code hosts with the
-    // reader that checked them when they were linked; a change shows on the case's page at once.
+    // The pull requests people link to security cases and Data Security issues, followed on their
+    // code hosts with the reader that checked them when they were linked; changes show at once.
+    let worker_realtime = composition.database.emitters().realtime;
     executors.register_job(
         FOLLOW_LINKED_PULL_REQUESTS_JOB,
         Arc::new(
@@ -470,7 +471,16 @@ pub async fn start_with_auth(
                 &composition.datastores,
             )))
             .with_service(composition.database.service())
-            .with_realtime(composition.database.emitters().realtime),
+            .with_realtime(Arc::clone(&worker_realtime))
+            .with_data_security_linked_fixes(Arc::new(
+                crate::database::data_security_linked_fixes(
+                    env,
+                    &composition.database.service(),
+                    &composition.datastores,
+                    &worker_realtime,
+                    &composition.config.base_url(),
+                ),
+            )),
         ),
     );
     let transcripts_of_calls = crate::call_transcripts::call_transcripts(
@@ -1589,7 +1599,14 @@ fn fix_production_verifier(
     // comment is written once for every replica, linking into the Dashboard.
     .with_cache(composition.datastores.cache_backend())
     .with_atomic_cache(composition.datastores.atomic_cache())
-    .with_dashboard_url(format!("{}/dashboard", composition.config.base_url()));
+    .with_dashboard_url(format!("{}/dashboard", composition.config.base_url()))
+    .with_data_security(crate::database::data_security_fix_verifier(
+        &composition.env,
+        &composition.database.service(),
+        &composition.datastores,
+        &composition.database.emitters().realtime,
+        &composition.config.base_url(),
+    ));
     if let Some(github_app) = crate::features::github_app(&composition.env) {
         verifier = verifier.with_github_app(Arc::new(github_app));
     }
