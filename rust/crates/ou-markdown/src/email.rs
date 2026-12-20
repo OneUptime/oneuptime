@@ -9,6 +9,7 @@ pub(super) use crate::guards::{
 };
 pub(super) use base64::engine::general_purpose::STANDARD;
 pub(super) use base64::Engine as _;
+pub(super) use ou_config::js::{is_whitespace as is_js_whitespace, trim as js_trim};
 pub(super) use pulldown_cmark::{
     Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd,
 };

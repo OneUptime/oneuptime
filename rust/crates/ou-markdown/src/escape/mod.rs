@@ -3,6 +3,7 @@
 //! untrusted/AI-written Markdown neutralization.
 
 use crate::guards::ChatInlineImages;
+use ou_config::js::{is_whitespace as is_js_whitespace, trim as js_trim};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
@@ -23,15 +24,9 @@ const IMAGE_LINK_LABEL_MAX_LENGTH: usize = 80;
 const IMAGE_LINK_FALLBACK_LABEL: &str = "image";
 const IMAGE_ADDRESS_SCAN_MAX_LENGTH: usize = 2048;
 
-/// Whether JavaScript reads `ch` as white space (`ou_config::js::is_whitespace`).
-fn is_js_whitespace(ch: char) -> bool {
-    ou_config::js::is_whitespace(ch)
-}
-
-/// `text` without the white space around it, as JavaScript's `trim()` has it (`ou_config::js::trim`).
-fn js_trim(text: &str) -> &str {
-    ou_config::js::trim(text)
-}
+/// Longest text (in UTF-16 code units) lexed by [`neutralize_untrusted_markdown`]
+/// before falling back to line-only scanning, matching Node's `LEXED_TEXT_MAX_LENGTH`.
+pub const LEXED_TEXT_MAX_LENGTH: usize = 1000;
 
 /// Whether `text` holds a line terminator JavaScript's `.` does not match -
 /// `\r`, U+2028 or U+2029 (no line holds a `\n`) - so that a pattern ending
@@ -1040,6 +1035,7 @@ fn find_bare_web_addresses(text: &str) -> Vec<(usize, usize)> {
 
 mod template_render;
 mod untrusted;
+mod untrusted_lexer;
 
 pub use template_render::{
     encode_link_address, FeedMarkdown, FeedMarkdownBuilder, NumberedListItem,
