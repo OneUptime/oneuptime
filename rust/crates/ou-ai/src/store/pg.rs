@@ -18,9 +18,11 @@ use uuid::Uuid;
 use super::{
     provider_for_project, AiDayUsage, AiLogStore, LlmLogRecord, LlmProviderRecord,
     LlmProviderStore, ProjectAiRow, ProjectAiStore, ProjectBillingDetails, ProjectOwnerRecipient,
-    ProjectRunLimitSettings, RunCompletionUsage, TokensUsedQuery,
+    RunCompletionUsage, TokensUsedQuery,
 };
 use crate::daily_limits::{day_start, to_iso_string, ProjectAiDailyLimit};
+use crate::governance::AiRunLimitSettings;
+use crate::run_limits::PgAiRunLimitsReader;
 use crate::tokens::AiTokenUsageSum;
 
 /// Every AI store on PostgreSQL.
@@ -50,9 +52,6 @@ fn table(name: &str) -> Result<&'static PgTableDescriptor, DbError> {
 }
 
 const PROJECT_AI_ROW: &str = r#"SELECT "enableAi", "aiCurrentBalanceInUSDCents", "enableAutoRechargeAiBalance", "autoAiRechargeByBalanceInUSD", "autoRechargeAiWhenCurrentBalanceFallsInUSD", "lowAiBalanceNotificationSentToOwners", "aiDailyTokenLimit", "aiDailySpendLimitInUSD", "aiDailyTokenLimitReachedAt", "aiDailySpendLimitReachedAt", "incidentAiDailyAutonomousTokenLimit", "alertAiDailyAutonomousTokenLimit" FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#;
-
-/// What a project set for each of its AI runs (`AIRunLimitsReader.read`).
-const PROJECT_RUN_LIMIT_SETTINGS: &str = r#"SELECT "aiRunMaxModelCalls", "aiRunMaxToolCalls", "aiRunMaxTokens", "aiRunTimeLimitInMinutes", "aiRunCommandTimeLimitInMinutes" FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#;
 
 const PROJECT_BILLING_DETAILS: &str = r#"SELECT "name", "paymentProviderCustomerId", "billingMarketplace", "sendInvoicesByEmail", "financeAccountingEmail", "createdOwnerName", "createdOwnerEmail" FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#;
 
@@ -155,29 +154,11 @@ impl ProjectAiStore for PgAiStore {
     async fn project_run_limit_settings(
         &self,
         project_id: Uuid,
-    ) -> Result<Option<ProjectRunLimitSettings>, DbError> {
-        let row = sqlx::query(PROJECT_RUN_LIMIT_SETTINGS)
-            .bind(project_id)
-            .fetch_optional(&self.pool)
+    ) -> Result<Option<AiRunLimitSettings>, DbError> {
+        PgAiRunLimitsReader::new(self.pool.clone())
+            .settings(project_id)
             .await
-            .map_err(failed("Project"))?;
-        let Some(row) = row else {
-            return Ok(None);
-        };
-        let whole = |column: &str| {
-            row.try_get::<Option<i32>, _>(column)
-                .map(|value| value.map(i64::from))
-        };
-        let read = || -> Result<ProjectRunLimitSettings, sqlx::Error> {
-            Ok(ProjectRunLimitSettings {
-                max_model_calls: whole("aiRunMaxModelCalls")?,
-                max_tool_calls: whole("aiRunMaxToolCalls")?,
-                max_tokens: whole("aiRunMaxTokens")?,
-                time_limit_in_minutes: whole("aiRunTimeLimitInMinutes")?,
-                command_time_limit_in_minutes: whole("aiRunCommandTimeLimitInMinutes")?,
-            })
-        };
-        read().map(Some).map_err(failed("Project"))
+            .map_err(failed("Project"))
     }
 
     async fn project_billing_details(

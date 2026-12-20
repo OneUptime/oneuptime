@@ -34,6 +34,7 @@ use ou_data_classifier::plus_as_space_text::PlusAsSpaceText;
 use ou_data_classifier::text_readings::{merge_ranges, ReadingNeeds, TextReadings};
 use ou_data_classifier::text_scanner::{find_sensitive_values_with, TextScanOptions};
 use ou_data_classifier::{classify_field, FieldValue, Scanner};
+use ou_model_hooks::linear_pattern::{linear_regexp, JsRegExp};
 use parking_lot::Mutex;
 use regex_automata::meta::Regex;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -4390,17 +4391,23 @@ impl MetricPipelineRuleService {
             return true;
         }
         match rule.filter_condition {
-            MetricFilterCombinator::All => {
-                rule.filters.iter().all(|f| Self::eval_condition(row, f))
-            }
-            MetricFilterCombinator::Any => {
-                rule.filters.iter().any(|f| Self::eval_condition(row, f))
-            }
+            MetricFilterCombinator::All => rule
+                .filters
+                .iter()
+                .all(|f| Self::eval_condition(row, f, rule.rule_type)),
+            MetricFilterCombinator::Any => rule
+                .filters
+                .iter()
+                .any(|f| Self::eval_condition(row, f, rule.rule_type)),
         }
     }
 
     /// Whether a filter holds for a row, as Node's `evaluateFilter` asks it.
-    fn eval_condition(row: &MetricItemV3, filter: &MetricRuleFilter) -> bool {
+    fn eval_condition(
+        row: &MetricItemV3,
+        filter: &MetricRuleFilter,
+        rule_type: MetricPipelineRuleType,
+    ) -> bool {
         use MetricFilterConditionType as Condition;
         // The value asked of, and the key of the attribute holding it.
         let (val, key) = match filter.check_on {
@@ -4436,8 +4443,20 @@ impl MetricPipelineRuleService {
             Condition::NotContains => !val.contains(target),
             Condition::StartsWith => val.starts_with(target),
             Condition::EndsWith => val.ends_with(target),
-            Condition::MatchesRegex => Regex::new(target).is_ok_and(|re| re.is_match(val)),
-            Condition::DoesNotMatchRegex => Regex::new(target).is_ok_and(|re| !re.is_match(val)),
+            Condition::MatchesRegex | Condition::DoesNotMatchRegex => {
+                let Some(re) = compile_metric_filter_regex(target) else {
+                    return false;
+                };
+                let matched = re.test(val)
+                    || (filter.condition_type == Condition::MatchesRegex
+                        && is_hiding_metric_rule_type(rule_type)
+                        && matches_in_other_readings(&re, val));
+                if filter.condition_type == Condition::MatchesRegex {
+                    matched
+                } else {
+                    !matched
+                }
+            }
             Condition::MatchesPatternType => builtin_pattern_holds(target, val, key),
             // Asked of a metric's name, which is always there, Node compares
             // none of these.
@@ -4448,6 +4467,99 @@ impl MetricPipelineRuleService {
             | Condition::Never => false,
         }
     }
+}
+
+/// Maximum number of metric filter regex patterns memoized per process
+/// (matching Node's `MetricPipelineEngine` `REGEX_MEMO_MAX_ENTRIES`).
+const METRIC_REGEX_CACHE_MAX_ENTRIES: usize = 1000;
+
+/// Maximum length of an invalid pattern stored directly in the memo table
+/// (matching Node's `REGEX_MEMO_MAX_KEY_LENGTH`).
+const METRIC_REGEX_INVALID_CACHE_MAX_KEY_LEN: usize = 1000;
+
+/// Compiles and caches a `MetricPipelineRuleService` regex filter with Node's
+/// `getLinearRegExp` semantics (`ou_model_hooks::linear_pattern::linear_regexp`),
+/// supporting JS lookaheads, lookbehinds, and inline modifier groups while
+/// rejecting backreferences and oversized patterns.
+fn compile_metric_filter_regex(pattern: &str) -> Option<Arc<JsRegExp>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Option<Arc<JsRegExp>>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let invalid_key = |pat: &str| -> String {
+        if pat.len() <= METRIC_REGEX_INVALID_CACHE_MAX_KEY_LEN {
+            pat.to_string()
+        } else {
+            let prefix: String = pat
+                .chars()
+                .take(METRIC_REGEX_INVALID_CACHE_MAX_KEY_LEN)
+                .collect();
+            format!("{}\0{prefix}", pat.len())
+        }
+    };
+    {
+        let guard = cache.lock();
+        if let Some(entry) = guard.get(pattern) {
+            return entry.clone();
+        }
+        if pattern.len() > METRIC_REGEX_INVALID_CACHE_MAX_KEY_LEN {
+            let key = invalid_key(pattern);
+            if let Some(entry @ None) = guard.get(&key) {
+                return entry.clone();
+            }
+        }
+    }
+    let compiled = match linear_regexp(pattern, "") {
+        Ok(re) => Some(re),
+        Err(err) => {
+            tracing::warn!(
+                pattern_len = pattern.len(),
+                reason = ?err,
+                "MetricPipelineRuleService: invalid or non-linear regex filter pattern (treating as non-matching)"
+            );
+            None
+        }
+    };
+    let mut guard = cache.lock();
+    if guard.len() >= METRIC_REGEX_CACHE_MAX_ENTRIES {
+        guard.clear();
+    }
+    let key = if compiled.is_some() {
+        pattern.to_string()
+    } else {
+        invalid_key(pattern)
+    };
+    guard.insert(key, compiled.clone());
+    compiled
+}
+
+/// Rule types that hide matched telemetry (`HIDING_RULE_TYPES` in Node's
+/// `MetricPipelineEngine`): a `MatchesRegex` filter on these also tests
+/// alternate readings (`TextReadings`), matching Data Security scrub rules.
+fn is_hiding_metric_rule_type(rule_type: MetricPipelineRuleType) -> bool {
+    matches!(
+        rule_type,
+        MetricPipelineRuleType::Drop
+            | MetricPipelineRuleType::RedactAttribute
+            | MetricPipelineRuleType::RemoveAttribute
+    )
+}
+
+/// Whether `re` matches `value` in any alternate reading (`matchesInOtherReadings`
+/// in Node's `MetricPipelineEngine`: percent-decoded, `+`-as-space, non-ASCII
+/// digits, fullwidth forms and letters).
+fn matches_in_other_readings(re: &JsRegExp, value: &str) -> bool {
+    if !may_read_otherwise(value) {
+        return false;
+    }
+    let units = JsString::from(value);
+    let readings = TextReadings::new(units.as_js());
+    let every = readings.readings_for(ReadingNeeds::EVERY);
+    for reading in every.iter().skip(1) {
+        let text = reading.text().to_string();
+        if re.test(&text) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Whether a value holds what the built-in scrub pattern `pattern_type` names finds

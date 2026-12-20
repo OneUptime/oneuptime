@@ -273,6 +273,8 @@ npm start
 sh Scripts/Install/WithConfig.sh docker compose up --remove-orphans -d
 ```
 Før første start erstatter du plassholderhemmelighetene selv, som [Generer tilfeldige hemmeligheter](#generer-tilfeldige-hemmeligheter) viser: Bare `npm start` gjør det for deg.
+
+After `oneuptime init`, `.env` links to `config.env`, so a plain `docker compose up --remove-orphans -d` reads `config.env` directly. Keep in mind that plain `docker compose` does not add the low-RAM overlay (`ONEUPTIME_COMPOSE_OVERLAY=low-ram`) automatically and prefers variables already exported in your shell over `.env`, so use `npm start` or `sh Scripts/Install/WithConfig.sh docker compose ...` when you rely on either.
 :::
 
 `npm start` sjekker først serveren: Docker, minne, diskplass, portene OneUptime bruker, og `HOST`. Den stopper ved alt som ville hindret OneUptime i å virke, og sier hva du skal endre. Deretter gir den hver plassholderhemmelighet i `config.env` sin egen tilfeldige verdi, starter OneUptime og venter til hver del svarer. Første start tar flere minutter, mens Docker laster ned imagene og OneUptime oppretter databasene sine. Den avslutter med **OneUptime is up!** og adressen du skal åpne.

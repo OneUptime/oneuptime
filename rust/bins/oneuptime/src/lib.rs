@@ -243,6 +243,7 @@ async fn build_stateless_docs_server(
         email_event_secrets: Default::default(),
         log_levels: &log_levels,
         migrations: None,
+        incoming_request_stores: None,
     });
     for missing in &mounts.not_mounted {
         if missing

@@ -805,7 +805,17 @@ async fn settle_after_run(
         if !moved {
             return Ok(());
         }
-        // (Node also adds Approve and Dismiss buttons to the channels' message: #15545.)
+        let blocks = super::chat_message::get_proposal_blocks(
+            &services.pool,
+            fix,
+            None,
+            Some(&plan),
+            None,
+            None,
+            services.dashboard_url.as_deref(),
+            &services.product_name,
+        )
+        .await;
         let note = FixNote::told(said(
             &[
                 "⚡ **",
@@ -819,7 +829,8 @@ async fn settle_after_run(
                 MarkdownArg::Text(&change_count(proposed)),
             ],
         ))
-        .in_color(INDIGO_500);
+        .in_color(INDIGO_500)
+        .with_fix_message(fix.id, blocks);
         say(services, fix, note).await;
         return Ok(());
     }

@@ -20,6 +20,10 @@ use ou_data_classifier::fingerprint::FingerprintAccumulator;
 use ou_data_classifier::js::JsString;
 use ou_data_classifier::json::JsonValue;
 use ou_data_classifier::path_pattern::to_path_pattern;
+use ou_data_classifier::shadow_count::{merge_shadow_counts, ShadowCounts};
+use ou_data_classifier::unplaced_fields::{
+    UnplacedField, MAX_UNPLACED_FIELDS_PER_SCAN, MAX_UNPLACED_LOCATION_LENGTH,
+};
 use ou_domain_core::cloud_savings::cloud::URI_COMPONENT;
 use percent_encoding::utf8_percent_encode;
 use reqwest::{Certificate, Client};
@@ -995,6 +999,8 @@ pub async fn sample_search_store(
 
     let mut fingerprints = FingerprintAccumulator::new(&setup.fingerprint_key);
     let mut locations: Vec<LocationFindings> = Vec::new();
+    let mut unplaced_fields: Vec<UnplacedField> = Vec::new();
+    let mut shadow_counts = ShadowCounts::new();
     let mut plaintext_password_fields: Vec<String> = Vec::new();
     let mut consecutive_failures = 0usize;
     let mut estimated_records = 0.0f64;
@@ -1215,15 +1221,26 @@ pub async fn sample_search_store(
             .filter(|f| !is_field_excluded(group, &f.path.to_string()))
             .cloned()
             .collect();
-        let classified = classify_collected_fields(
-            &filtered,
-            &FieldsScan::new(&setup.scanner, DataStoreLocationKind::Field),
-            &mut fingerprints,
-        );
+        let mut fields_scan = FieldsScan::new(&setup.scanner, DataStoreLocationKind::Field);
+        fields_scan.shadow_detectors = &setup.shadow_detectors;
+        let classified = classify_collected_fields(&filtered, &fields_scan, &mut fingerprints);
+        let prefix = format!("{}{LOCATION_SEPARATOR}", group.name);
         for mut loc in classified.locations {
-            loc.location = format!("{}{LOCATION_SEPARATOR}{}", group.name, loc.location);
+            loc.location = format!("{prefix}{}", loc.location);
             locations.push(loc);
         }
+        for unplaced in classified.unplaced_fields {
+            let path = format!("{prefix}{}", unplaced.location);
+            if unplaced_fields.len() < MAX_UNPLACED_FIELDS_PER_SCAN
+                && path.encode_utf16().count() <= MAX_UNPLACED_LOCATION_LENGTH
+            {
+                unplaced_fields.push(UnplacedField {
+                    location: path,
+                    ..unplaced
+                });
+            }
+        }
+        merge_shadow_counts(&mut shadow_counts, &classified.shadow_counts, &prefix);
         for field in classified.plaintext_password_fields {
             let path = format!("{}{LOCATION_SEPARATOR}{field}", group.name);
             if plaintext_password_fields.len() < MAX_PLAINTEXT_PASSWORD_FIELDS
@@ -1236,6 +1253,10 @@ pub async fn sample_search_store(
     }
 
     result.locations = locations;
+    result.unplaced_fields = unplaced_fields;
+    if !setup.shadow_detectors.is_empty() {
+        result.shadow_counts = shadow_counts;
+    }
     result.fingerprints = fingerprints.fingerprints();
     result.plaintext_password_fields = plaintext_password_fields;
     result.warnings = warnings;

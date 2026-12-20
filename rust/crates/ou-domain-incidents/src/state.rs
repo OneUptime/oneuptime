@@ -4964,6 +4964,28 @@ impl OnCallStore for InMemoryOnCallStore {
 // Shared Domain State Container
 // ============================================================================
 
+/// Observer notified when an on-call test page is sent or acknowledged (`OnCallTestPageEvents`, `#15568`).
+pub trait OnCallTestPageEventsObserver: Send + Sync {
+    /// Emitted after a test page (self, member, policy, or fire drill) starts.
+    fn on_test_page_sent(
+        &self,
+        project_id: &str,
+        execution_log_id: &str,
+        sent_by_user_id: &str,
+        kind: &str,
+        record_kind: &str,
+    );
+
+    /// Emitted after a test page is acknowledged.
+    fn on_test_page_acknowledged(
+        &self,
+        project_id: &str,
+        execution_log_id: &str,
+        acknowledged_by_user_id: &str,
+        channel: &str,
+    );
+}
+
 /// Shared runtime state backing all Wave 3 and Wave 4 engines and HTTP routers.
 pub struct IncidentsDomainState {
     /// Auth & tenant resolver (`ou-base-api`).
@@ -5042,6 +5064,8 @@ pub struct IncidentsDomainState {
     /// for `OnCallDutySchedule:TellLayerChanges`.
     schedule_change_teller:
         RwLock<Option<Arc<crate::policy_runs::schedule_roster::ScheduleChangeTeller>>>,
+    /// Product analytics & activation milestone observer for on-call test pages (`#15568`).
+    test_page_events: RwLock<Option<Arc<dyn OnCallTestPageEventsObserver>>>,
 }
 
 impl fmt::Debug for IncidentsDomainState {
@@ -5182,6 +5206,7 @@ impl IncidentsDomainState {
             record_service: RwLock::new(None),
             call_transcripts: RwLock::new(None),
             schedule_change_teller: RwLock::new(None),
+            test_page_events: RwLock::new(None),
         })
     }
 
@@ -5232,6 +5257,50 @@ impl IncidentsDomainState {
                 "This server's token signing key is set once, as it starts.".to_string(),
             )
         })
+    }
+
+    /// Registers an [`OnCallTestPageEventsObserver`] for `test_page/sent`, `test_page/acknowledged`,
+    /// and the `first_test_page_acknowledged` activation milestone (`#15568`).
+    pub fn set_test_page_events(&self, observer: Arc<dyn OnCallTestPageEventsObserver>) {
+        *self.test_page_events.write() = Some(observer);
+    }
+
+    /// Emits `test_page/sent` when an [`OnCallTestPageEventsObserver`] is registered.
+    pub fn notify_test_page_sent(
+        &self,
+        project_id: &str,
+        execution_log_id: &str,
+        sent_by_user_id: &str,
+        kind: &str,
+        record_kind: &str,
+    ) {
+        if let Some(observer) = self.test_page_events.read().clone() {
+            observer.on_test_page_sent(
+                project_id,
+                execution_log_id,
+                sent_by_user_id,
+                kind,
+                record_kind,
+            );
+        }
+    }
+
+    /// Emits `test_page/acknowledged` when an [`OnCallTestPageEventsObserver`] is registered.
+    pub fn notify_test_page_acknowledged(
+        &self,
+        project_id: &str,
+        execution_log_id: &str,
+        acknowledged_by_user_id: &str,
+        channel: &str,
+    ) {
+        if let Some(observer) = self.test_page_events.read().clone() {
+            observer.on_test_page_acknowledged(
+                project_id,
+                execution_log_id,
+                acknowledged_by_user_id,
+                channel,
+            );
+        }
     }
 
     /// Replaces the shared cache / Valkey backend for cross-replica throttling and health

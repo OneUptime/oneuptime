@@ -5286,18 +5286,58 @@ async fn register_open_source_deployment(
     if !is_valid_install_url(&instance_url) || is_reserved_email(&email) {
         return Ok(no_cache_json(json!({})));
     }
+    let version = str_field("oneuptimeVersion").unwrap_or_else(|| "unknown".to_string());
+    let name = str_field("name");
+    let company_name = str_field("companyName");
+    let company_phone = str_field("companyPhoneNumber");
     if let Some(pool) = state.store.pg_pool() {
-        let version = str_field("oneuptimeVersion").unwrap_or_else(|| "unknown".to_string());
         record_open_source_deployment_pg(
             pool,
             &instance_url,
             &version,
             (!email.is_empty()).then_some(email.as_str()),
-            str_field("name").as_deref(),
-            str_field("companyName").as_deref(),
-            str_field("companyPhoneNumber").as_deref(),
+            name.as_deref(),
+            company_name.as_deref(),
+            company_phone.as_deref(),
         )
         .await?;
+    }
+    if let Some(webhook_url) = state.config.open_source_deployment_webhook_url.clone() {
+        let payload = json!({
+            "email": email,
+            "name": name.unwrap_or_default(),
+            "companyName": company_name.unwrap_or_default(),
+            "companyPhoneNumber": company_phone.unwrap_or_default(),
+            "oneuptimeVersion": version,
+            "instanceUrl": instance_url,
+        });
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                let http = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
+                    .timeout(std::time::Duration::from_secs(15))
+                    .build()
+                    .unwrap_or_else(|_| {
+                        ou_http_kit::trusting_process_roots(reqwest::Client::builder())
+                            .build()
+                            .unwrap_or_default()
+                    });
+                match http.post(&webhook_url).json(&payload).send().await {
+                    Ok(resp) if !resp.status().is_success() => {
+                        tracing::error!(
+                            status = resp.status().as_u16(),
+                            "OpenSourceDeployment webhook delivery returned non-2xx"
+                        );
+                    }
+                    Err(err) => {
+                        tracing::error!(
+                            error = %err.without_url(),
+                            "OpenSourceDeployment webhook delivery failed"
+                        );
+                    }
+                    Ok(_) => {}
+                }
+            });
+        }
     }
     Ok(no_cache_json(json!({})))
 }

@@ -12,6 +12,8 @@ use crate::ai_context::AiContextActivity;
 use crate::ai_rules::{ai_context_rules, mcp_server_allowance, RuleEntity};
 use crate::ask_ai::history::strip_fabricated_citation_markers;
 use crate::ask_ai::prompt::build_run_system_prompt;
+use crate::ask_ai::tools::all_tools;
+use crate::auto_remediation::read_audience::FixAudience;
 use crate::auto_remediation::{mcp_fix_runner, plan_runner, RemediationServices};
 use crate::code_fix::fix_from_incident::{auto_enqueue_from_recommended_investigation, FixSubject};
 use crate::code_fix::instrumentation_fix::enqueue_for_inconclusive_investigation;
@@ -30,6 +32,11 @@ use crate::investigation_engine::{
     INVESTIGATION_QUESTION,
 };
 use crate::investigation_impact::take_impact_numbers;
+use crate::investigation_recording::{
+    is_run_recorded, save_for_run as save_investigation_recording,
+    InvestigationRecordedToolDefinition, InvestigationRecorder, InvestigationRecordingInputs,
+    InvestigationRecordingRunLimits,
+};
 use crate::investigation_report::{build_branded_report, ReportCitation};
 use crate::llm::{LLMMessage, LLMProviderConfig, LlmType};
 use crate::pipelines::InvestigationTldr;
@@ -40,12 +47,16 @@ use crate::run_attempts::{fail_or_requeue, FailedAttemptOutcome};
 use crate::run_limits::AiRunLimitsSource;
 use crate::run_queue::hand_off_settled_investigation;
 use crate::service::ProjectLlm;
-use crate::toolbox::{ClickHouseQueryClient, PgClickHouseToolExecutor, ToolCallerContext};
+use crate::toolbox::{
+    build_full_toolbox_definitions, ClickHouseQueryClient, PgClickHouseToolExecutor,
+    ToolCallerContext,
+};
 use async_trait::async_trait;
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use ou_crypto::{decrypt_with_rotation, ENCRYPTED_VALUE_PREFIX};
 use ou_db_pg::on_call_run_feed::{OnCallRunFeedNews, OnCallRunFeedRelay};
 use ou_db_pg::PgService;
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
@@ -270,6 +281,9 @@ pub struct InvestigationServices {
     /// request an investigation that blames the code queues on its own. Without it none is
     /// queued, and a person opens it from the card.
     pub model_service: Option<Arc<PgService>>,
+    /// Percent of completed incident and alert investigations that keep an `AIRunRecording`
+    /// (`AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT`, `0..=100`, default `0`).
+    pub recording_sample_percent: u8,
 }
 
 /// A claimed run, and what it investigates.
@@ -443,7 +457,10 @@ impl CancellationProbe for RunTaken {
 struct Briefing {
     system: String,
     question: String,
+    context_text: String,
+    additional_instructions: Option<String>,
     offered_tools: Vec<String>,
+    extra_tools: Vec<InvestigationRecordedToolDefinition>,
 }
 
 /// The briefing of an incident's or alert's investigation, or of a security case's response,
@@ -454,6 +471,7 @@ async fn brief(
     run: &InvestigationToRun,
     activity: &RunActivity,
     mcp: Option<&McpRunToolkit>,
+    prompt_time: DateTime<Utc>,
 ) -> Result<Option<Briefing>, String> {
     let is_triage = run.subject_kind == "insight";
     let mut offered_tools = offered_tools(
@@ -465,6 +483,21 @@ async fn brief(
     if mcp.is_some() {
         offered_tools.extend([LIST_MCP_TOOLS.to_string(), CALL_MCP_TOOL.to_string()]);
     }
+    let standard_names: HashSet<&str> = all_tools().map(|tool| tool.name).collect();
+    let offered_set: HashSet<&str> = offered_tools.iter().map(String::as_str).collect();
+    let extra_tools: Vec<InvestigationRecordedToolDefinition> =
+        build_full_toolbox_definitions(false, true)
+            .into_iter()
+            .filter(|def| {
+                offered_set.contains(def.name.as_str())
+                    && !standard_names.contains(def.name.as_str())
+            })
+            .map(|def| InvestigationRecordedToolDefinition {
+                name: def.name,
+                description: def.description,
+                input_schema: def.input_schema,
+            })
+            .collect();
     let (persona, context) = if run.subject_kind == "security_case" {
         let context = load_security_case(&services.pool, run.project_id, run.subject_id)
             .await
@@ -510,21 +543,28 @@ async fn brief(
     };
     let mut system = format!(
         "{}\n\n{persona}",
-        build_run_system_prompt(Utc::now(), &offered_tools)
+        build_run_system_prompt(prompt_time, &offered_tools)
     );
+    let mut addenda: Vec<String> = Vec::new();
     if can_run_commands {
-        system.push_str("\n\n");
-        system.push_str(COMMAND_ACCESS_ADDENDUM);
+        addenda.push(COMMAND_ACCESS_ADDENDUM.to_string());
     }
     // The external MCP servers last: what the run may do with them.
     if let Some(mcp) = mcp {
+        addenda.push(mcp.addendum());
+    }
+    let additional_instructions = (!addenda.is_empty()).then(|| addenda.join("\n\n"));
+    if let Some(addendum) = &additional_instructions {
         system.push_str("\n\n");
-        system.push_str(&mcp.addendum());
+        system.push_str(addendum);
     }
     Ok(Some(Briefing {
         system,
         question: format!("{INVESTIGATION_QUESTION}\n\n{context}"),
+        context_text: context,
+        additional_instructions,
         offered_tools,
+        extra_tools,
     }))
 }
 
@@ -617,7 +657,8 @@ pub async fn run_agentic_investigation(
             .await;
     }
     let mcp = mcp_servers(services, &run).await;
-    let briefing = match brief(services, &run, &activity, mcp.as_ref()).await {
+    let prompt_time = Utc::now();
+    let briefing = match brief(services, &run, &activity, mcp.as_ref(), prompt_time).await {
         Ok(Some(briefing)) => briefing,
         Ok(None) => {
             let gone = format!("The {} no longer exists.", subject_kind.replace('_', " "));
@@ -630,29 +671,40 @@ pub async fn run_agentic_investigation(
         }
     };
 
+    // Incident and alert investigations sampled by `AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT`
+    // keep what they saw so a replay can run on the exact same data later (#14717).
+    let record_for_replay = matches!(subject_kind, "incident" | "alert");
+    let recorder = (record_for_replay
+        && is_run_recorded(run_id, services.recording_sample_percent))
+    .then(|| Arc::new(Mutex::new(InvestigationRecorder::new())));
+
     // The report is read by everyone who may see the incident or alert, so the project's other
     // private records are left out of what the run reads.
-    let tools = Arc::new(EngineTools::new(
-        Arc::clone(&activity),
-        Arc::new(PgClickHouseToolExecutor::new(
-            pool.clone(),
-            services.clickhouse.clone(),
-            ToolCallerContext {
-                project_id,
-                user_id: run.user_id,
-                ai_run_id: Some(run_id),
-                allow_mutations: false,
-                allowed_label_ids: Vec::new(),
-                shared_report_of: Some(subject_id),
-            },
-        )),
-        mcp,
-    ));
+    let tools = Arc::new(
+        EngineTools::new(
+            Arc::clone(&activity),
+            Arc::new(PgClickHouseToolExecutor::new(
+                pool.clone(),
+                services.clickhouse.clone(),
+                ToolCallerContext {
+                    project_id,
+                    user_id: run.user_id,
+                    ai_run_id: Some(run_id),
+                    allow_mutations: false,
+                    allowed_label_ids: Vec::new(),
+                    shared_report_of: Some(subject_id),
+                },
+            )),
+            mcp,
+        )
+        .with_recorder(recorder.clone()),
+    );
     let system = match &ai_context {
         Some(ai_context) => ai_context.with_prompt(&briefing.system),
         None => briefing.system,
     };
     let mut question = briefing.question;
+    let mut context_text = briefing.context_text;
     if subject_kind == "alert" {
         if let Some(covered_section) =
             crate::investigation_coverage::load_covered_alerts_prompt_section(
@@ -661,8 +713,14 @@ pub async fn run_agentic_investigation(
             .await
         {
             question = format!("{question}\n\n{covered_section}");
+            context_text = format!("{context_text}\n\n{covered_section}");
         }
     }
+    let run_lane = AIRunLane::of_subject(subject_kind);
+    let run_limits = services
+        .run_limits
+        .read(&project_id.to_string(), run_lane)
+        .await;
     let mut step = AgenticStepRunRequest::new(
         project_id.to_string(),
         investigation_feature(subject_kind),
@@ -679,7 +737,8 @@ pub async fn run_agentic_investigation(
     step.protect_request_parameters = true;
     // The lane's time limit comes first (Node's `lane: subjectType === "Alert" ? "Alert" :
     // "Incident"`); a security case has no lane of its own and keeps to the project's.
-    step.run_lane = AIRunLane::of_subject(subject_kind);
+    step.run_lane = run_lane;
+    step.run_limits = Some(run_limits.clone());
     step.is_cancelled = Some(Arc::new(RunTaken {
         pool: pool.clone(),
         attempt,
@@ -775,6 +834,55 @@ pub async fn run_agentic_investigation(
     .map_err(|error| format!("could not complete the run: {error}"))?;
     if completed.rows_affected() == 0 {
         return Err(ATTEMPT_SUPERSEDED.to_string());
+    }
+
+    // What the run saw, kept for a replay once this attempt has won the Running -> Completed
+    // transition (`AIInvestigationEngine.saveRecording`, #14717). Best-effort: a recording that
+    // cannot be saved never fails the investigation.
+    if let Some(recorder) = recorder {
+        // Mark `readForItsReaders: true` only when no team, custom role, or API key narrows
+        // reads by owner or label — in that case, leaving out other private incidents/alerts
+        // (`shared_report_of`) and company AI tool chats guarantees every tool result holds
+        // only what every reader of the subject may read. Fail closed otherwise.
+        let read_for_its_readers = FixAudience::read(pool, project_id, &[])
+            .await
+            .is_ok_and(|audience| audience.narrows_nobody())
+            .then_some(true);
+        let provider_name = services
+            .llm
+            .last_provider_name()
+            .map(|name| name.trim().to_string())
+            .filter(|name| !name.is_empty());
+        let model_name = {
+            let trimmed = result.model_name.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        };
+        let inputs = InvestigationRecordingInputs {
+            context_text,
+            additional_instructions: briefing.additional_instructions,
+            persona_override: None,
+            question_override: None,
+            ai_context: ai_context.as_ref().map(AiContextActivity::to_json),
+            prompt_time: prompt_time.to_rfc3339_opts(SecondsFormat::Millis, true),
+            run_limits: InvestigationRecordingRunLimits::from(&run_limits),
+            max_output_tokens: step.max_tokens,
+            excluded_tool_names: vec![
+                "get_ai_investigation".to_string(),
+                "start_investigation".to_string(),
+            ],
+            extra_tools: briefing.extra_tools,
+            provider_name,
+            model_name,
+            read_for_its_readers,
+        };
+        let recording = recorder.lock().get_recording(inputs);
+        if let Err(error) = save_investigation_recording(pool, project_id, run_id, &recording).await
+        {
+            tracing::error!(
+                %run_id,
+                "AI: failed to keep what run {run_id} saw for a replay: {error}"
+            );
+        }
     }
 
     // A run a limit stopped says so in its activity, as a warning: which limit, and where to
@@ -1013,6 +1121,9 @@ pub struct QueuedRunServices {
     /// channels of its incident or alert, the runbook it starts. Without them such a run ends
     /// at once, saying that fixes are not worked out here.
     pub remediation: Option<RemediationServices>,
+    /// Percent of completed incident and alert investigations that keep an `AIRunRecording`
+    /// (`AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT`, `0..=100`, default `0`).
+    pub recording_sample_percent: u8,
 }
 
 /// Entry point exposed for `ou-workers/src/consumers/ai_investigation.rs`:
@@ -1145,6 +1256,7 @@ pub async fn execute_queued_ai_run(
             run_limits: Arc::clone(&services.run_limits),
             external_mcp: services.external_mcp.clone(),
             model_service: services.model_service.clone(),
+            recording_sample_percent: services.recording_sample_percent,
         },
         InvestigationToRun {
             run_id: resolved_run_id,

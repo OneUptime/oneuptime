@@ -6,9 +6,13 @@
 //! tool reads to it when it runs a tool for someone who may read only some resources' telemetry
 //! (see `PgClickHouseToolExecutor::with_telemetry_scopes`).
 
+use std::collections::BTreeSet;
+
 use async_trait::async_trait;
 use ou_db_pg::{InteractionProps, RbacEngine};
 use uuid::Uuid;
+
+use crate::feature_flags::cohorts::ServiceFilter;
 
 /// A resource id no row carries, for "reads nothing" (`TelemetryReadScopeUtil.NO_RESOURCE_ID`):
 /// an empty list would read as no filter.
@@ -74,6 +78,79 @@ impl TelemetryScope {
             conditions.push(format!("{RESOURCE_COLUMN} NOT IN ({})", blocked.join(", ")));
         }
         conditions
+    }
+
+    /// Converts this scope plus optional `requested` and `excluded` service IDs into a
+    /// [`ServiceFilter`] for `cohorts::read` (`TelemetryReadScopeUtil.toServiceFilter`).
+    pub fn to_service_filter(
+        &self,
+        requested: Option<&[String]>,
+        excluded: Option<&[String]>,
+    ) -> ServiceFilter {
+        let norm = |id: &str| id.trim().to_lowercase();
+        let mut left_out: BTreeSet<String> = self
+            .blocked_ids
+            .iter()
+            .map(|id| norm(id))
+            .filter(|id| !id.is_empty())
+            .collect();
+        if let Some(excl) = excluded {
+            for id in excl {
+                let n = norm(id);
+                if !n.is_empty() {
+                    left_out.insert(n);
+                }
+            }
+        }
+        let excluded_service_ids = if left_out.is_empty() {
+            None
+        } else {
+            Some(left_out.iter().cloned().collect())
+        };
+
+        let mut service_ids: Option<Vec<String>> = match requested {
+            Some(req) if !req.is_empty() => {
+                let req_norm: Vec<String> = req
+                    .iter()
+                    .map(|id| norm(id))
+                    .filter(|id| !id.is_empty())
+                    .collect();
+                let filtered: Vec<String> = match &self.readable_ids {
+                    Some(readable) => {
+                        let readable_set: BTreeSet<String> = readable
+                            .iter()
+                            .map(|id| norm(id))
+                            .filter(|id| !id.is_empty())
+                            .collect();
+                        req_norm
+                            .into_iter()
+                            .filter(|id| readable_set.contains(id) && !left_out.contains(id))
+                            .collect()
+                    }
+                    None => req_norm
+                        .into_iter()
+                        .filter(|id| !left_out.contains(id))
+                        .collect(),
+                };
+                Some(filtered)
+            }
+            _ => self.readable_ids.as_ref().map(|readable| {
+                readable
+                    .iter()
+                    .map(|id| norm(id))
+                    .filter(|id| !id.is_empty() && !left_out.contains(id))
+                    .collect()
+            }),
+        };
+        if let Some(ref mut ids) = service_ids {
+            if ids.is_empty() {
+                ids.push(NO_RESOURCE_ID.to_string());
+            }
+        }
+        ServiceFilter {
+            service_ids,
+            excluded_service_ids,
+        }
     }
 }
 

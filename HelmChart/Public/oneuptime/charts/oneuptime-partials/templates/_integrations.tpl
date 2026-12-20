@@ -128,6 +128,9 @@ and the valueFrom below in its env entry.
 {{- $captcha := $values.captcha | default dict -}}
 {{- $credentials = append $credentials (list "CAPTCHA_SECRET_KEY" $captcha.secretKey false (include "oneuptime.integrations.named" $captcha.existingSecret)) -}}
 
+{{- $googleAnalytics := ($values.analytics | default dict).googleAnalytics | default dict -}}
+{{- $credentials = append $credentials (list "GOOGLE_ANALYTICS_MEASUREMENT_PROTOCOL_API_SECRET" $googleAnalytics.measurementProtocolApiSecret false (include "oneuptime.integrations.named" $googleAnalytics.existingSecret)) -}}
+
 {{- $marketingWebhook := ($values.marketing | default dict).webhook | default dict -}}
 {{- $credentials = append $credentials (list "MARKETING_WEBHOOK_SECRET" $marketingWebhook.secret false (include "oneuptime.integrations.named" $marketingWebhook.existingSecret)) -}}
 

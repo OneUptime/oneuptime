@@ -261,6 +261,76 @@ const CloudSettings: SettingGroupDefinition = {
       },
     },
     {
+      name: "GOOGLE_ANALYTICS_MEASUREMENT_PROTOCOL_API_SECRET",
+      type: SettingType.Secret,
+      helm: "analytics.googleAnalytics.measurementProtocolApiSecret",
+      template: {
+        value: "",
+        isNewBlock: true,
+        comment: [
+          "Google Analytics Measurement Protocol API secret (OneUptime Cloud only).",
+          "Created in Google Analytics under Admin > Data streams > the web stream >",
+          "Measurement Protocol API secrets. With it, a free trial that converts into a",
+          "payment reaches Google Analytics as a purchase, sent by the server because",
+          "no browser is present when Stripe charges the card. Empty sends nothing, and",
+          "so does GOOGLE_TAG_MANAGER_ENABLED=false.",
+          "See Docs/analytics/marketing-event-webhooks.md.",
+        ],
+      },
+    },
+    {
+      name: "OPEN_SOURCE_DEPLOYMENT_WEBHOOK_URL",
+      type: SettingType.String,
+      isSecret: true,
+      helm: "openSourceDeployment.webhookUrl",
+      template: {
+        value: "",
+        isNewBlock: true,
+        comment: [
+          "Open Source Deployment Webhook",
+          "This webhook is called when a new self-hosted open source deployment registers.",
+        ],
+      },
+    },
+    {
+      name: "NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_USER",
+      type: SettingType.String,
+      isSecret: true,
+      helm: "notifications.webhooks.slack.onCreateUser",
+      template: {
+        value: "",
+        isNewBlock: true,
+        comment: [
+          "Notifications Webhook (Slack)",
+          "This webhook notifies slack when the new user signs up or is created.",
+        ],
+      },
+    },
+    {
+      name: "NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_PROJECT",
+      type: SettingType.String,
+      isSecret: true,
+      helm: "notifications.webhooks.slack.onCreateProject",
+      template: {
+        value: "",
+        comment: [
+          "This webhook notifies slack when the new project is created.",
+        ],
+      },
+    },
+    {
+      name: "NOTIFICATION_SLACK_WEBHOOK_ON_DELETED_PROJECT",
+      type: SettingType.String,
+      isSecret: true,
+      helm: "notifications.webhooks.slack.onDeleteProject",
+      template: {
+        value: "",
+        comment: [
+          "This webhook notifies slack when the project is deleted, with the feedback the customer gave for deleting it.",
+        ],
+      },
+    },
+    {
       name: "NOTIFICATION_SLACK_WEBHOOK_ON_SUBSCRIPTION_UPDATE",
       type: SettingType.String,
       isSecret: true,
@@ -269,6 +339,18 @@ const CloudSettings: SettingGroupDefinition = {
         value: "",
         comment: [
           "This webhook notifies slack when the subscription is updated, and when a project's SMS and call balance or AI balance is refilled or adjusted by a master admin.",
+        ],
+      },
+    },
+    {
+      name: "NOTIFICATION_SLACK_WEBHOOK_ON_AI_FEEDBACK",
+      type: SettingType.String,
+      isSecret: true,
+      helm: "notifications.webhooks.slack.onAiFeedback",
+      template: {
+        value: "",
+        comment: [
+          "This webhook notifies slack of each thumbs up or thumbs down people give an answer from OneUptime AI in Microsoft Teams, with what they wrote - reports of wrong or inappropriate answers to act on.",
         ],
       },
     },

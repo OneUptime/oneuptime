@@ -18,3 +18,5 @@ pub mod scanner;
 pub mod scrub_it;
 pub mod scrub_proof;
 pub mod scrub_shapes;
+pub mod service_leak_locator;
+pub mod service_leak_template;

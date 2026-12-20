@@ -19,6 +19,7 @@ pub(crate) enum Action {
     SendMessage,
     CreateChannel,
     InviteUser,
+    StartVideoCall,
 }
 
 impl Action {
@@ -27,6 +28,7 @@ impl Action {
             Self::SendMessage => "SendMessage",
             Self::CreateChannel => "CreateChannel",
             Self::InviteUser => "InviteUser",
+            Self::StartVideoCall => "StartVideoCall",
         }
     }
 
@@ -36,6 +38,7 @@ impl Action {
             Self::SendMessage => "Message posted to workspace channel",
             Self::CreateChannel => "Channel created successfully",
             Self::InviteUser => "User invited to channel successfully",
+            Self::StartVideoCall => "Video call started",
         }
     }
 }
@@ -56,6 +59,8 @@ pub(crate) struct Entry<'a> {
     pub(crate) user_id: Option<&'a str>,
     /// Why it was refused; none when it worked.
     pub(crate) error: Option<&'a str>,
+    /// Custom status message when it worked (e.g. `"Video call started: https://..."`).
+    pub(crate) status_message: Option<&'a str>,
 }
 
 impl<'a> Entry<'a> {
@@ -77,6 +82,7 @@ impl<'a> Entry<'a> {
             message: None,
             user_id: None,
             error: None,
+            status_message: None,
         }
     }
 }
@@ -165,7 +171,10 @@ pub(crate) async fn write(pool: &PgPool, entry: Entry<'_>) {
         return;
     };
     let (status, status_message) = match entry.error {
-        None => ("Success", entry.action.done()),
+        None => (
+            "Success",
+            entry.status_message.unwrap_or_else(|| entry.action.done()),
+        ),
         Some(error) => ("Error", error),
     };
     let written = insert(

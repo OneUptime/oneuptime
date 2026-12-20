@@ -59,7 +59,19 @@ pub enum NoAnswer {
 
 /// Asks, and never fails: an error is said by its Node code.
 pub async fn ask(request: &Request) -> Asked {
-    exchange(request)
+    exchange_inner(request, false)
+        .await
+        .map_err(|no_answer| match no_answer {
+            NoAnswer::BadHeader(_) => "EINVAL".to_string(),
+            NoAnswer::Failed(error) => code_of(&error),
+        })
+}
+
+/// Asks while accepting any TLS certificate (for the public address proof
+/// request, where `Doctor.js::defaultRequest` uses `rejectUnauthorized: false`
+/// and the separate certificate check reports TLS problems).
+pub async fn ask_accepting_any_cert(request: &Request) -> Asked {
+    exchange_inner(request, true)
         .await
         .map_err(|no_answer| match no_answer {
             NoAnswer::BadHeader(_) => "EINVAL".to_string(),
@@ -69,6 +81,10 @@ pub async fn ask(request: &Request) -> Asked {
 
 /// Asks: the answer, or why there was none.
 pub async fn exchange(request: &Request) -> Result<Answer, NoAnswer> {
+    exchange_inner(request, false).await
+}
+
+async fn exchange_inner(request: &Request, accept_invalid_certs: bool) -> Result<Answer, NoAnswer> {
     // A CA of its own is trusted alone, as Node's `ca` is: neither the web
     // PKI's roots nor NODE_EXTRA_CA_CERTS's certificates. Without one, this
     // process's roots are.
@@ -78,6 +94,9 @@ pub async fn exchange(request: &Request) -> Result<Answer, NoAnswer> {
     }
     .redirect(Policy::none())
     .timeout(request.timeout);
+    if accept_invalid_certs {
+        client = client.danger_accept_invalid_certs(true);
+    }
     if let Some(ca) = &request.ca {
         for ca in reqwest::Certificate::from_pem_bundle(ca.as_bytes()).map_err(NoAnswer::Failed)? {
             client = client.add_root_certificate(ca);

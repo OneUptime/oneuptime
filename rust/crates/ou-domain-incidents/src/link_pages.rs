@@ -999,10 +999,19 @@ pub async fn handle_acknowledge_post(
         )
         .await?;
     let updated = if claimed {
-        state
+        let updated = state
             .escalation_engine
             .acknowledge_execution(&item.execution_log_id, &item.user_id)
-            .await?
+            .await?;
+        if ctx.is_test_page {
+            state.notify_test_page_acknowledged(
+                &item.project_id,
+                &item.execution_log_id,
+                &item.user_id,
+                &item.channel,
+            );
+        }
+        updated
     } else if let Some(existing) = state
         .oncall_store
         .get_execution_log(&item.execution_log_id)

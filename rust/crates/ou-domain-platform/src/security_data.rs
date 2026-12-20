@@ -14,10 +14,12 @@ use crate::security_data_hooks::network_address_block::{
 };
 use crate::security_data_hooks::security_blocklist_jobs::SECURITY_BLOCKLIST_RECONCILE_JOB;
 use crate::security_data_hooks::security_case::RUN_PLAYBOOK_JOB_NAME;
+use crate::security_data_hooks::security_case_step_checks::request_check as request_case_step_check;
 use crate::security_data_hooks::security_record_hooks::{
     blocklist_feed_secret_hint, generate_blocklist_feed_secret,
 };
-use crate::security_playbook_decision::{decide_step, StepDecision};
+use crate::security_playbook_containment::{undo_containment_target, ContainmentAction};
+use crate::security_playbook_decision::{decide_step, nudge_ai_look_now, StepDecision};
 use crate::security_protected_addresses::ProtectedAddressGroup;
 use crate::state::{
     BlocklistFeedEntry, CallerPrincipal, DataSourceQueryRequest, DataSourceRecord,
@@ -43,11 +45,13 @@ use chrono::{DateTime, Duration, Utc};
 use md5::{Digest as _, Md5};
 use ou_analytics_api::scope::TelemetryServiceFilter;
 use ou_analytics_api::AnalyticsApiError;
+use ou_config::EnvSource;
 use ou_crypto::{legacy_hash_bare, timing_safe_equal};
 use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::trial_features::{assert_may_use, TrialHeldBackFeature};
 use ou_db_pg::{find_table, DatabaseRequestType};
 use ou_jobs::{EnqueueJob, PgJobQueue};
+use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_security::{
     RateLimitDecision, SecurityBlocklistFeedRateLimit, SECURITY_BLOCKLIST_FEED_RATE_LIMITED_MESSAGE,
 };
@@ -853,22 +857,6 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         .merge(crate::data_security::routes::routes())
         .merge(crate::data_security::response::routes::router())
         .route(
-            "/data-security/audit-evidence/{action}",
-            refusing_actions(MethodFilter::POST, &AUDIT_EVIDENCE_ACTIONS),
-        )
-        .route(
-            "/data-security/{action}",
-            refusing_actions(MethodFilter::POST, &DATA_SECURITY_ACTIONS),
-        )
-        .route(
-            "/data-store/{id}/impact-assessment/{action}",
-            refusing_actions(MethodFilter::POST, &IMPACT_ASSESSMENT_ACTIONS),
-        )
-        .route(
-            "/data-store/{id}/{action}",
-            refusing_actions(MethodFilter::POST, &DATA_STORE_ACTIONS),
-        )
-        .route(
             "/data-store-finding/{id}/occurrences",
             post(crate::data_security::telemetry::routes::finding_occurrences),
         )
@@ -897,10 +885,6 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         .route(
             "/data-security-actions/run",
             post(crate::data_security::actions::route::post_run_data_security_action),
-        )
-        .route(
-            "/data-security-custom-data-type/draft-with-ai",
-            refusing(MethodFilter::POST, &DESCRIBE_DATA_TYPE),
         )
         // -- DataSourceAPI --
         .route("/data-source/test", post(data_source_test))
@@ -1746,8 +1730,79 @@ async fn security_case_ai_triage(
     })))
 }
 
-/// Refuses honestly rather than overwriting an existing `aiVerdict` with `"Running"` or
-/// rewriting the whole case (`#14475` Findings 2 & 4).
+/// Verifies the caller may change `case_uuid` inside `project_uuid`
+/// (`SecurityCaseAPI.readCaseToChange`):
+/// - Held to `PgService::find_one_updatable_by_id` (update permissions, team blocks, label scopes).
+/// - A case the caller cannot read is answered 404 (`"This case could not be found."`).
+/// - A case the caller can read but not change is answered 403 (`"You do not have permission to change this security case."`).
+async fn assert_case_updatable_by_caller(
+    service: &ou_db_pg::PgService,
+    headers: &RequestHeaders,
+    project_uuid: Uuid,
+    case_uuid: Uuid,
+) -> Result<(), PlatformError> {
+    let table = find_table("SecurityCase")
+        .ok_or_else(|| PlatformError::Internal("Unknown table: SecurityCase".to_string()))?;
+    let props = headers.props()?;
+    let select = Map::from_iter([
+        ("_id".to_string(), Value::Bool(true)),
+        ("projectId".to_string(), Value::Bool(true)),
+    ]);
+    let updatable = service
+        .find_one_updatable_by_id(table, case_uuid, &select, props)
+        .await
+        .map_err(crate::dashboards_integrations::map_db_error)?;
+    if let Some(row) = updatable {
+        let row_project = row
+            .get("projectId")
+            .and_then(Value::as_str)
+            .and_then(|s| Uuid::parse_str(s).ok());
+        if row_project != Some(project_uuid) {
+            return Err(PlatformError::NotFound(
+                "This case could not be found.".to_string(),
+            ));
+        }
+        return Ok(());
+    }
+    let readable = service
+        .find_one_by_id(table, case_uuid, Some(&select), props)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|row| {
+            row.get("projectId")
+                .and_then(Value::as_str)
+                .and_then(|s| Uuid::parse_str(s).ok())
+        })
+        == Some(project_uuid);
+    if readable {
+        return Err(PlatformError::NotAuthorized(
+            "You do not have permission to change this security case.".to_string(),
+        ));
+    }
+    Err(PlatformError::NotFound(
+        "This case could not be found.".to_string(),
+    ))
+}
+
+fn map_ai_action_error(err: crate::security_case_ai_response::AiActionError) -> PlatformError {
+    match err {
+        crate::security_case_ai_response::AiActionError::NotFound(msg) => {
+            PlatformError::NotFound(msg)
+        }
+        crate::security_case_ai_response::AiActionError::BadData(msg) => {
+            PlatformError::BadData(msg)
+        }
+        crate::security_case_ai_response::AiActionError::NotAuthorized(msg) => {
+            PlatformError::NotAuthorized(msg)
+        }
+        crate::security_case_ai_response::AiActionError::Internal(msg) => {
+            PlatformError::Internal(msg)
+        }
+    }
+}
+
+/// Starts OneUptime AI triage for a security case (`POST /api/security-case/:caseId/ai-triage/start`).
 async fn security_case_ai_triage_start(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
@@ -1764,13 +1819,43 @@ async fn security_case_ai_triage_start(
         DatabaseRequestType::Update,
         "Asking OneUptime AI to triage a case takes a role that can work security cases.",
     )?;
+
+    if let Some(pool) = state.store.pg_pool() {
+        let project_uuid = Uuid::parse_str(project_id.trim())
+            .map_err(|_| PlatformError::BadData("A valid project ID is required.".to_string()))?;
+        let case_uuid = Uuid::parse_str(case_id.trim())
+            .map_err(|_| PlatformError::BadData("A valid case ID is required.".to_string()))?;
+        let service = state
+            .hooked_service
+            .clone()
+            .unwrap_or_else(|| Arc::new(dashboard_pg_service(pool, &state)));
+        assert_case_updatable_by_caller(&service, &headers, project_uuid, case_uuid).await?;
+
+        return match crate::security_case_triage::start_triage(
+            pool,
+            state.project_llm.as_deref(),
+            project_uuid,
+            case_uuid,
+            false,
+        )
+        .await
+        {
+            crate::security_case_triage::TriageStartResult::Started { run_id } => {
+                Ok(Json(json!({ "runId": run_id.to_string() })))
+            }
+            crate::security_case_triage::TriageStartResult::NotStarted { code } => {
+                Err(PlatformError::BadData(code.message().to_string()))
+            }
+        };
+    }
+
     let _case = state
         .store
         .get_security_case(&project_id, &case_id)
         .await?
         .ok_or_else(|| PlatformError::NotFound("Security case not found.".to_string()))?;
     Err(PlatformError::BadData(
-        "Triaging a security case with OneUptime AI is not served by this OneUptime server yet."
+        "OneUptime AI could not start the triage right now. Try again in a few minutes."
             .to_string(),
     ))
 }
@@ -1823,7 +1908,7 @@ async fn security_case_ai_response(
     })))
 }
 
-/// Refuses honestly without overwriting `aiResponseState` or rewriting the case (`#14475` Finding 4).
+/// Starts OneUptime AI response on a security case (`POST /api/security-case/:caseId/ai-response/start`).
 async fn security_case_ai_response_start(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
@@ -1840,14 +1925,47 @@ async fn security_case_ai_response_start(
         DatabaseRequestType::Update,
         WORKING_CASE_WITH_AI_REFUSED,
     )?;
+
+    if let Some(pool) = state.store.pg_pool() {
+        let project_uuid = Uuid::parse_str(project_id.trim())
+            .map_err(|_| PlatformError::BadData("A valid project ID is required.".to_string()))?;
+        let case_uuid = Uuid::parse_str(case_id.trim())
+            .map_err(|_| PlatformError::BadData("A valid case ID is required.".to_string()))?;
+        let service = state
+            .hooked_service
+            .clone()
+            .unwrap_or_else(|| Arc::new(dashboard_pg_service(pool, &state)));
+        assert_case_updatable_by_caller(&service, &headers, project_uuid, case_uuid).await?;
+
+        let env = ou_config::EnvSource::from_process_env().unwrap_or_default();
+        return match crate::security_case_ai_response::start_for_person(
+            pool,
+            &service,
+            &env,
+            state.project_llm.as_deref(),
+            project_uuid,
+            case_uuid,
+            "OneUptime AI",
+            Utc::now(),
+        )
+        .await
+        {
+            crate::security_case_ai_response::ResponseStartResult::Started { run_id } => {
+                Ok(Json(json!({ "runId": run_id.to_string() })))
+            }
+            crate::security_case_ai_response::ResponseStartResult::NotStarted { code } => {
+                Err(PlatformError::BadData(code.message().to_string()))
+            }
+        };
+    }
+
     let _case = state
         .store
         .get_security_case(&project_id, &case_id)
         .await?
         .ok_or_else(|| PlatformError::NotFound("Security case not found.".to_string()))?;
     Err(PlatformError::BadData(
-        "Responding to a security case with OneUptime AI is not served by this OneUptime server yet."
-            .to_string(),
+        "OneUptime AI could not start right now. Try again in a few minutes.".to_string(),
     ))
 }
 
@@ -1963,9 +2081,9 @@ async fn security_case_ai_response_page_now(
         let updated = sqlx::query(
             r#"UPDATE "SecurityCase"
                SET "aiResponseState" = 'HandedToPeople',
-                   "aiHandOffReason" = 'PagedByPerson',
+                   "aiHandOffReason" = 'TakenOver',
                    "aiHoldEndedAt" = COALESCE("aiHoldEndedAt", NOW()),
-                   "aiHoldOutcome" = CASE WHEN "aiHoldOutcome" = 'Holding' THEN 'PagedByPerson' ELSE COALESCE("aiHoldOutcome", 'PagedByPerson') END,
+                   "aiHoldOutcome" = CASE WHEN "aiHoldOutcome" = 'Holding' THEN 'PageNow' ELSE COALESCE("aiHoldOutcome", 'PageNow') END,
                    "aiHoldEndedByUserId" = COALESCE("aiHoldEndedByUserId", $3),
                    "updatedAt" = NOW(),
                    "version" = "version" + 1
@@ -2010,15 +2128,20 @@ async fn security_case_ai_response_page_now(
             .await;
         }
 
-        // Enqueue security case notification so responsible team members are actually alerted.
+        // Enqueue security case notification so responsible team members are actually alerted
+        // (`SecurityCaseNotifications.aiHoldEnded` -> kind `PriorityReached`).
+        let mut notify_payload = json!({
+            "projectId": project_id,
+            "securityCaseId": case_id,
+            "kind": "PriorityReached",
+        });
+        if let Some(uid) = actor_user_id {
+            notify_payload["actorUserId"] = json!(uid.to_string());
+        }
         enqueue_platform_worker_job(
             pool,
             "SecurityCases:SendNotification",
-            json!({
-                "projectId": project_id,
-                "securityCaseId": case_id,
-                "kind": "PagedNow",
-            }),
+            notify_payload,
             Some(format!("security-case-page-now-{case_id}")),
         )
         .await;
@@ -2051,60 +2174,135 @@ async fn security_case_ai_response_page_now(
     ))
 }
 
-/// Refuses honestly without mutating `SecurityCaseAiAction` rows (`#14475` Finding 4).
-async fn security_case_ai_response_approve(
-    State(state): State<Arc<PlatformDomainState>>,
+/// Approves or declines a waiting AI action on a security case
+/// (`POST /api/security-case/:caseId/ai-response/actions/:actionId/{approve,decline}`).
+async fn security_case_ai_response_decide(
+    state: Arc<PlatformDomainState>,
     headers: RequestHeaders,
-    Path((case_id, _action_id)): Path<(String, String)>,
+    case_id: String,
+    action_id: String,
+    is_approve: bool,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
     state
         .assert_product_is_on(ProductKey::SecurityEvents)
         .await?;
     assert_can_write(&principal)?;
-    assert_table_permission(
-        &principal,
-        "SecurityCase",
-        DatabaseRequestType::Update,
-        WORKING_CASE_WITH_AI_REFUSED,
-    )?;
+    // A caller who can neither update SecurityCase nor create DetectionRuleException cannot decide
+    // any AI action on a case.
+    if !principal.may("SecurityCase", DatabaseRequestType::Update)
+        && !principal.may("DetectionRuleException", DatabaseRequestType::Create)
+    {
+        return Err(PlatformError::NotAuthorized(
+            WORKING_CASE_WITH_AI_REFUSED.to_string(),
+        ));
+    }
+
+    if let Some(pool) = state.store.pg_pool() {
+        let project_uuid = Uuid::parse_str(project_id.trim())
+            .map_err(|_| PlatformError::BadData("A valid project ID is required.".to_string()))?;
+        let action_uuid = Uuid::parse_str(action_id.trim())
+            .map_err(|_| PlatformError::BadData("A valid action ID is required.".to_string()))?;
+        let case_uuid = Uuid::parse_str(case_id.trim())
+            .map_err(|_| PlatformError::BadData("A valid case ID is required.".to_string()))?;
+
+        if !reads_security_case(&state, &headers, &project_id, case_uuid).await? {
+            return Err(PlatformError::NotFound(
+                "This case could not be found.".to_string(),
+            ));
+        }
+
+        let action = crate::security_case_ai_response::read_asked_action(
+            pool,
+            project_uuid,
+            case_uuid,
+            action_uuid,
+        )
+        .await
+        .map_err(map_ai_action_error)?;
+
+        let service = state
+            .hooked_service
+            .clone()
+            .unwrap_or_else(|| Arc::new(dashboard_pg_service(pool, &state)));
+        if action.kind == "OfferRuleException" {
+            assert_table_permission(
+                &principal,
+                "DetectionRuleException",
+                DatabaseRequestType::Create,
+                "Accepting or dismissing a rule's exception takes a role that can edit detection rules.",
+            )?;
+        } else {
+            assert_table_permission(
+                &principal,
+                "SecurityCase",
+                DatabaseRequestType::Update,
+                WORKING_CASE_WITH_AI_REFUSED,
+            )?;
+            assert_case_updatable_by_caller(&service, &headers, project_uuid, case_uuid).await?;
+        }
+
+        let decided_by = principal
+            .user_id
+            .as_deref()
+            .and_then(|s| Uuid::parse_str(s).ok());
+        let now = Utc::now();
+        if is_approve {
+            let props = headers.props()?;
+            crate::security_case_ai_response::approve_action(
+                pool,
+                &service,
+                project_uuid,
+                case_uuid,
+                &action,
+                props,
+                decided_by,
+                "OneUptime AI",
+                now,
+            )
+            .await
+            .map_err(map_ai_action_error)?;
+        } else {
+            crate::security_case_ai_response::decline_action(
+                pool,
+                &service,
+                project_uuid,
+                case_uuid,
+                &action,
+                decided_by,
+                "OneUptime AI",
+                now,
+            )
+            .await
+            .map_err(map_ai_action_error)?;
+        }
+        return Ok(Json(json!({})));
+    }
+
     let _case = state
         .store
         .get_security_case(&project_id, &case_id)
         .await?
         .ok_or_else(|| PlatformError::NotFound("Security case not found.".to_string()))?;
     Err(PlatformError::BadData(
-        "Approving OneUptime AI case actions is not served by this OneUptime server yet."
-            .to_string(),
+        crate::security_case_ai_response::ACTION_NOT_WAITING_MESSAGE.to_string(),
     ))
 }
 
-/// Refuses honestly without mutating `SecurityCaseAiAction` rows (`#14475` Finding 4).
+async fn security_case_ai_response_approve(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+    Path((case_id, action_id)): Path<(String, String)>,
+) -> Result<Json<Value>, PlatformError> {
+    security_case_ai_response_decide(state, headers, case_id, action_id, true).await
+}
+
 async fn security_case_ai_response_decline(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
-    Path((case_id, _action_id)): Path<(String, String)>,
+    Path((case_id, action_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, PlatformError> {
-    let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
-    state
-        .assert_product_is_on(ProductKey::SecurityEvents)
-        .await?;
-    assert_can_write(&principal)?;
-    assert_table_permission(
-        &principal,
-        "SecurityCase",
-        DatabaseRequestType::Update,
-        WORKING_CASE_WITH_AI_REFUSED,
-    )?;
-    let _case = state
-        .store
-        .get_security_case(&project_id, &case_id)
-        .await?
-        .ok_or_else(|| PlatformError::NotFound("Security case not found.".to_string()))?;
-    Err(PlatformError::BadData(
-        "Declining OneUptime AI case actions is not served by this OneUptime server yet."
-            .to_string(),
-    ))
+    security_case_ai_response_decide(state, headers, case_id, action_id, false).await
 }
 
 async fn security_case_evidence_file(
@@ -2556,64 +2754,168 @@ async fn playbook_run_undo(
         Uuid::parse_str(project_id.trim()),
         Uuid::parse_str(run_id.trim()),
     ) {
-        // Inspect raw JSONB step to determine the action and perform real release.
-        let raw_step_results: Option<Value> = sqlx::query_scalar(
-            r#"SELECT "stepResults" FROM "SecurityPlaybookRun"
+        // Read raw JSONB steps + stepResults + metadata so undo knows the exact action,
+        // connectionId, playbookName, and case.
+        let run_row = sqlx::query(
+            r#"SELECT "steps", "stepResults", "playbookName", "securityCaseId"
+               FROM "SecurityPlaybookRun"
                WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
         )
         .bind(run_uuid)
         .bind(project_uuid)
         .fetch_optional(pool)
         .await
-        .map_err(|e| PlatformError::Internal(e.to_string()))?
-        .flatten();
+        .map_err(|e| PlatformError::Internal(e.to_string()))?;
 
-        let step_action = raw_step_results
+        let raw_steps: Option<Value> = run_row
+            .as_ref()
+            .and_then(|r| r.try_get::<Option<Value>, _>("steps").ok().flatten());
+        let raw_step_results: Option<Value> = run_row
+            .as_ref()
+            .and_then(|r| r.try_get::<Option<Value>, _>("stepResults").ok().flatten());
+        let playbook_name: String = run_row
+            .as_ref()
+            .and_then(|r| {
+                r.try_get::<Option<String>, _>("playbookName")
+                    .ok()
+                    .flatten()
+            })
+            .unwrap_or_default();
+        let db_case_uuid: Option<Uuid> = run_row
+            .as_ref()
+            .and_then(|r| {
+                r.try_get::<Option<Uuid>, _>("securityCaseId")
+                    .ok()
+                    .flatten()
+            })
+            .or_else(|| {
+                run.security_case_id
+                    .as_deref()
+                    .and_then(|s| Uuid::parse_str(s).ok())
+            });
+
+        let step_def: Option<&Value> = raw_steps
             .as_ref()
             .and_then(|v| match v {
-                Value::Array(arr) => arr.get(step_index),
-                Value::Object(obj) => obj
-                    .get("stepResults")
-                    .and_then(Value::as_array)
-                    .and_then(|arr| arr.get(step_index)),
+                Value::Array(arr) => Some(arr),
+                Value::Object(obj) => obj.get("steps").and_then(Value::as_array),
                 _ => None,
             })
-            .and_then(|s| s.get("action"))
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_ascii_lowercase();
+            .and_then(|arr| {
+                arr.iter()
+                    .find(|s| s.get("id").and_then(Value::as_str) == Some(step_id))
+                    .or_else(|| arr.get(step_index))
+            });
+        let step_res_val: Option<&Value> = raw_step_results.as_ref().and_then(|v| match v {
+            Value::Array(arr) => arr.get(step_index),
+            Value::Object(obj) => obj
+                .get("stepResults")
+                .and_then(Value::as_array)
+                .and_then(|arr| arr.get(step_index)),
+            _ => None,
+        });
 
-        let is_block_action = step_action.is_empty()
-            || step_action.contains("block")
-            || target.kind.eq_ignore_ascii_case("ip")
-            || target.kind.eq_ignore_ascii_case("ip address")
-            || parse_address_block(&released).is_some();
+        let raw_action = step_def
+            .and_then(|s| s.get("action").and_then(Value::as_str))
+            .or_else(|| step_res_val.and_then(|s| s.get("action").and_then(Value::as_str)))
+            .unwrap_or("");
+        let step_connection_id: Option<Uuid> = step_def
+            .and_then(|s| s.get("config"))
+            .and_then(|c| c.get("connectionId"))
+            .and_then(Value::as_str)
+            .and_then(|id| Uuid::parse_str(id.trim()).ok());
 
         let actor_uuid = Uuid::parse_str(&user_id).ok();
 
-        if is_block_action {
+        let (undo_title, step_title, undo_detail): (String, String, String) = if let Some(
+            containment_action,
+        ) =
+            ContainmentAction::parse(raw_action)
+        {
+            let undo_action = containment_action.undo_action().ok_or_else(|| {
+                PlatformError::BadData(format!(
+                    "Nothing undoes \"{}\": what it did cannot be taken back.",
+                    containment_action.title()
+                ))
+            })?;
+            let case_number: String = match db_case_uuid {
+                Some(case_uuid) => sqlx::query_scalar::<_, Option<String>>(
+                    r#"SELECT "caseNumberWithPrefix" FROM "SecurityCase"
+                           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+                )
+                .bind(case_uuid)
+                .bind(project_uuid)
+                .fetch_optional(pool)
+                .await
+                .map_err(|e| PlatformError::Internal(e.to_string()))?
+                .flatten()
+                .unwrap_or_default(),
+                None => String::new(),
+            };
+            let service = state
+                .hooked_service
+                .clone()
+                .unwrap_or_else(|| Arc::new(dashboard_pg_service(pool, &state)));
+            let env = EnvSource::from_process_env().unwrap_or_default();
+            let transport = state
+                .security_connections
+                .as_ref()
+                .map(|conns| conns.transport());
+            let outcome = undo_containment_target(
+                &service,
+                &env,
+                state.config.is_billing_enabled,
+                project_uuid,
+                step_connection_id,
+                containment_action,
+                &released,
+                &case_number,
+                transport,
+            )
+            .await
+            .map_err(PlatformError::BadData)?;
+            (
+                undo_action.title().to_owned(),
+                containment_action.title().to_owned(),
+                outcome.detail,
+            )
+        } else {
+            let lowered = raw_action.to_ascii_lowercase();
+            let is_block_action = raw_action.is_empty()
+                || raw_action == "Block Address"
+                || lowered.contains("block")
+                || target.kind.eq_ignore_ascii_case("ip")
+                || target.kind.eq_ignore_ascii_case("ip address")
+                || parse_address_block(&released).is_some();
+
+            if !is_block_action {
+                return Err(PlatformError::BadData(format!(
+                    "Nothing undoes \"{raw_action}\": what it did cannot be taken back."
+                )));
+            }
+
             // Lift any active SecurityBlock matching this address/value and queue reconciler.
             let lifted = sqlx::query(
-                r#"UPDATE "SecurityBlock"
-                   SET "state" = 'Lifted',
-                       "liftedAt" = NOW(),
-                       "liftedByUserId" = COALESCE("liftedByUserId", $3),
-                       "liftReason" = 'Released by playbook undo',
-                       "updatedAt" = NOW(),
-                       "version" = "version" + 1
-                   WHERE "projectId" = $1
-                     AND lower("value") = lower($2)
-                     AND "state" = 'Active'
-                     AND "deletedAt" IS NULL"#,
-            )
-            .bind(project_uuid)
-            .bind(&released)
-            .bind(actor_uuid)
-            .execute(pool)
-            .await
-            .map_err(|e| PlatformError::Internal(e.to_string()))?;
+                    r#"UPDATE "SecurityBlock"
+                       SET "state" = 'Lifted',
+                           "liftedAt" = NOW(),
+                           "liftedByUserId" = COALESCE("liftedByUserId", $3),
+                           "liftReason" = 'Lift the block on the address, from the case''s playbook run.',
+                           "updatedAt" = NOW(),
+                           "version" = "version" + 1
+                       WHERE "projectId" = $1
+                         AND lower("value") = lower($2)
+                         AND "state" = 'Active'
+                         AND "deletedAt" IS NULL"#,
+                )
+                .bind(project_uuid)
+                .bind(&released)
+                .bind(actor_uuid)
+                .execute(pool)
+                .await
+                .map_err(|e| PlatformError::Internal(e.to_string()))?;
 
-            if lifted.rows_affected() > 0 {
+            let detail = if lifted.rows_affected() > 0 {
                 enqueue_platform_worker_job(
                     pool,
                     SECURITY_BLOCKLIST_RECONCILE_JOB,
@@ -2621,12 +2923,16 @@ async fn playbook_run_undo(
                     Some(format!("security-blocklist-reconcile-{project_id}")),
                 )
                 .await;
-            }
-        } else {
-            return Err(PlatformError::BadData(format!(
-                "Releasing {released} for step action \"{step_action}\" requires the external product connector, which cannot be undone automatically from this server yet. Release it in the source product."
-            )));
-        }
+                "block lifted".to_owned()
+            } else {
+                "was not blocked".to_owned()
+            };
+            (
+                "Lift the block on the address".to_owned(),
+                "Block the address".to_owned(),
+                detail,
+            )
+        };
 
         // Preserve every step & target field in raw JSONB via atomic CAS.
         for _ in 0..UNDO_WRITE_ATTEMPTS {
@@ -2676,6 +2982,7 @@ async fn playbook_run_undo(
                             if tv == wanted {
                                 tobj.insert("status".to_string(), json!("Undone"));
                                 tobj.insert("state".to_string(), json!("Undone"));
+                                tobj.insert("detail".to_string(), json!(undo_detail));
                                 tobj.insert("undoneAt".to_string(), json!(now_iso));
                                 tobj.insert("undoneByUserId".to_string(), json!(user_id));
                             }
@@ -2705,26 +3012,53 @@ async fn playbook_run_undo(
             .map_err(|e| PlatformError::Internal(e.to_string()))?;
 
             if res.rows_affected() == 1 {
-                if let Some(case_uuid) = run
-                    .security_case_id
-                    .as_deref()
-                    .and_then(|s| Uuid::parse_str(s).ok())
-                {
+                if let Some(messaging) = state.workspace_messaging.as_ref() {
+                    let messaging = Arc::clone(messaging);
+                    let (pid, rid) = (project_id.clone(), run_id.clone());
+                    tokio::spawn(async move {
+                        messaging.refresh_playbook_approvals(&pid, &rid).await;
+                    });
+                }
+                if let Some(case_uuid) = db_case_uuid {
+                    let step_num = (step_index + 1).to_string();
+                    let code_val = FeedMarkdown::code(&released);
+                    let timeline = FeedMarkdown::template(
+                        &[
+                            "↩️ ",
+                            ": ",
+                            " ",
+                            ", undoing step ",
+                            " (",
+                            ") of playbook **",
+                            "**.",
+                        ],
+                        &[
+                            MarkdownArg::Text(&undo_title),
+                            MarkdownArg::Markdown(&code_val),
+                            MarkdownArg::Text(&undo_detail),
+                            MarkdownArg::Text(&step_num),
+                            MarkdownArg::Text(&step_title),
+                            MarkdownArg::Text(&playbook_name),
+                        ],
+                    );
                     write_case_feed_pg(
                         pool,
                         project_uuid,
                         case_uuid,
                         "ResponseAction",
-                        &format!("Released `{released}` (playbook step `{step_id}` undone)."),
+                        timeline.as_str(),
                         actor_uuid,
                     )
                     .await;
+                    request_case_step_check(Some(pool), &project_id, &case_uuid.to_string()).await;
+                    nudge_ai_look_now(pool, project_uuid, case_uuid).await;
                 }
                 return Ok(Json(json!({
                     "runId": run_id,
                     "stepId": step_id,
                     "value": released,
                     "state": "Undone",
+                    "detail": undo_detail,
                 })));
             }
         }
@@ -3934,23 +4268,6 @@ pub(crate) const DS_AI_PROPOSAL: Unserved = data_security_route!(
     "ReadDataSecurityAiProposal",
 );
 
-/// `/data-security/:action`.
-static DATA_SECURITY_ACTIONS: [(&str, Unserved); 1] = [("audit-evidence", DS_READ_ISSUES)];
-
-/// `/data-security/audit-evidence/:action`.
-static AUDIT_EVIDENCE_ACTIONS: [(&str, Unserved); 2] =
-    [("draft", DS_WORK_ISSUES), ("edit", DS_WORK_ISSUES)];
-
-/// `/data-store/:id/impact-assessment/:action`.
-static IMPACT_ASSESSMENT_ACTIONS: [(&str, Unserved); 2] =
-    [("draft", DS_OPERATE), ("edit", DS_OPERATE)];
-
-/// `/data-store/:id/:action`.
-static DATA_STORE_ACTIONS: [(&str, Unserved); 2] = [
-    ("draft-record", DS_OPERATE),
-    ("impact-assessment", DS_READ_ISSUES),
-];
-
 /// `fix-with-ai` on a Data Security issue: starts a task in Code too.
 pub(crate) const DS_FIX_WITH_AI: Unserved = Unserved::thrown(
     &[
@@ -4055,7 +4372,7 @@ pub(crate) static DATA_SECURITY_ACTION_RUN: Unserved = Unserved::thrown(
 );
 
 /// `DataSecurityCustomDataTypeAPI`'s draft.
-static DESCRIBE_DATA_TYPE: Unserved = Unserved::thrown(
+pub(crate) const DESCRIBE_DATA_TYPE: Unserved = Unserved::thrown(
     &[
         Check::SignedIn,
         Check::ProductOn(ProductKey::DataSecurity),

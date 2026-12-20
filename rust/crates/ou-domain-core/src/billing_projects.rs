@@ -26,7 +26,9 @@ use ou_billing::{
 };
 use ou_cache::CacheBackend;
 use ou_db_pg::PlanType;
+use ou_notifications::operator_slack::ProjectDeletedNotice;
 use serde_json::{json, Map, Value};
+use sqlx::Row;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
@@ -548,6 +550,13 @@ async fn perform_change_plan(
                 "This project is already on that plan.".to_string(),
             ));
         }
+        let marketplace_seats = u64::try_from(
+            project
+                .payment_provider_subscription_seats
+                .unwrap_or(1)
+                .max(1),
+        )
+        .unwrap_or(1);
         if let Some(pool) = state.store.pg_pool() {
             sqlx::query(
                 r#"UPDATE "Project"
@@ -570,6 +579,19 @@ async fn perform_change_plan(
             state.store.upsert_project(project).await?;
         }
         state.auth.forget_current_plan(project_id).await;
+        if let Some(pool) = state.store.pg_pool() {
+            state
+                .saas_analytics
+                .on_plan_changed(
+                    pool,
+                    &state.subscription_plans,
+                    pid,
+                    from_plan_id.as_deref(),
+                    payment_provider_plan_id,
+                    marketplace_seats,
+                )
+                .await;
+        }
         // What every plan change tells people, then the marketplace billing in the Enterprise
         // Edition hears of it (Node's `changeMarketplaceBilledPlan`): on Vercel the resource's
         // plan follows.
@@ -806,6 +828,19 @@ async fn perform_change_plan(
     // The new plan applies to this server's next request (`forgetCurrentPlan`), and what a
     // plan change tells people is the Enterprise Edition's billing's to tell.
     state.auth.forget_current_plan(project_id).await;
+    if let Some(pool) = state.store.pg_pool() {
+        state
+            .saas_analytics
+            .on_plan_changed(
+                pool,
+                &state.subscription_plans,
+                pid,
+                from_plan_id.as_deref(),
+                payment_provider_plan_id,
+                seats.max(1),
+            )
+            .await;
+    }
     if let Some(hooks) = &state.project_billing_hooks {
         hooks
             .after_plan_change(&PlanChanged {
@@ -1615,6 +1650,85 @@ pub(crate) async fn delete_project(
         .await?
         .ok_or_else(|| DomainError::NotFound("Project not found.".to_string()))?;
 
+    // Snapshot metadata and live subscription status BEFORE cancelling subscriptions so the
+    // operator Slack notice shows what the customer was paying for (#14691).
+    let slack_notice = if state.config.operator_slack.on_deleted_project.is_some() {
+        let mut created_at: Option<DateTime<Utc>> = None;
+        let mut plan_name: Option<String> = Some(project.plan.as_str().to_owned());
+        let mut created_by_name: Option<String> = None;
+        let mut created_by_email: Option<String> = None;
+        if let (Some(pool), Ok(pid)) = (state.store.pg_pool(), Uuid::parse_str(&project_id)) {
+            if let Ok(Some(row)) = sqlx::query(
+                r#"SELECT p."createdAt", p."planName",
+                          COALESCE(u."name", p."createdOwnerName") AS "creatorName",
+                          COALESCE(u."email", p."createdOwnerEmail") AS "creatorEmail"
+                   FROM "Project" p
+                   LEFT JOIN "User" u ON u."_id" = p."createdByUserId" AND u."deletedAt" IS NULL
+                   WHERE p."_id" = $1"#,
+            )
+            .bind(pid)
+            .fetch_optional(pool)
+            .await
+            {
+                created_at = row
+                    .try_get::<Option<DateTime<Utc>>, _>("createdAt")
+                    .ok()
+                    .flatten();
+                if let Ok(Some(plan)) = row.try_get::<Option<String>, _>("planName") {
+                    if !plan.is_empty() {
+                        plan_name = Some(plan);
+                    }
+                }
+                created_by_name = row
+                    .try_get::<Option<String>, _>("creatorName")
+                    .ok()
+                    .flatten();
+                created_by_email = row
+                    .try_get::<Option<String>, _>("creatorEmail")
+                    .ok()
+                    .flatten();
+            }
+        }
+        let mut subscription_status = project.payment_provider_subscription_status.clone();
+        if state.config.billing_enabled {
+            if let (Some(provider), Some(sub_id)) = (
+                state.billing_service().provider_if_enabled(),
+                project
+                    .payment_provider_subscription_id
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty()),
+            ) {
+                match provider.get_subscription_status(sub_id).await {
+                    Ok(status) => {
+                        let s = status.as_str();
+                        if !s.is_empty() {
+                            subscription_status = Some(s.to_owned());
+                        }
+                    }
+                    Err(err) => {
+                        tracing::warn!(
+                            project_id = %project_id,
+                            error = %err,
+                            "Could not read the subscription status of deleted project for its Slack message"
+                        );
+                    }
+                }
+            }
+        }
+        Some(ProjectDeletedNotice {
+            project_id: Some(project_id.clone()),
+            project_name: (!project.name.is_empty()).then(|| project.name.clone()),
+            created_at,
+            plan_name,
+            subscription_status,
+            created_by_name,
+            created_by_email,
+            deletion_reason: deletion_reason.clone(),
+        })
+    } else {
+        None
+    };
+
     if state.config.billing_enabled {
         if let Some(provider) = state.billing_service().provider_if_enabled() {
             if let Some(sub_id) = project
@@ -1659,6 +1773,9 @@ pub(crate) async fn delete_project(
     } else {
         project.is_deleted = true;
         state.store.upsert_project(project).await?;
+    }
+    if let Some(notice) = slack_notice {
+        state.config.operator_slack.notify_project_deleted(&notice);
     }
     Ok(Json(json!({})))
 }

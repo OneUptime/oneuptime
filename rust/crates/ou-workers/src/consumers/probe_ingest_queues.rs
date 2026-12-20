@@ -7,14 +7,21 @@
 //! authenticating `probeId` so no probe can mutate another probe's resources.
 
 use crate::cron::{HandlerError, WorkerJobContext, WorkerJobHandler};
-use crate::executors::support::ExecutorDeps;
+use crate::executors::support::{ExecutorDeps, TelemetryImporter};
 use crate::queues::QueueName;
 use crate::WorkerRuntime;
 use async_trait::async_trait;
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use ou_data_classifier::data_type_catalog::built_in_data_type;
 use ou_model_hooks::packet_capture::{
     self, PacketCaptureDbError, PACKET_CAPTURE_MAX_UPLOAD_BASE64_LENGTH,
+};
+use ou_model_hooks::xcp_ng_events::{
+    assign_pools_to_connection_pg, find_pool_identifiers_read_by_connection_pg,
+    ingest_probe_events, normalize_pool_identifier, prepare_probe_metrics, prepare_stale_markers,
+    read_reported_pool_ids, read_reported_pools, PgXcpNgPoolEventsStore, PgXcpNgProbeEventsPools,
+    XcpNgEventSource, XcpNgEventsReport, XcpNgPoolMessage, XcpNgPoolState,
+    XcpNgProbeEventsIngestInput, XcpNgProbeEventsQueue,
 };
 use serde_json::{json, Value};
 use sqlx::Row;
@@ -200,18 +207,7 @@ impl ProbeIngestQueueConsumer {
                 .await
             }
             ProbeIngestQueueKind::XcpNgCollection => {
-                self.handle_agentless_collection(
-                    probe_id,
-                    body,
-                    CollectionTarget {
-                        table: "XcpNgConnection",
-                        id_field: "xcpNgConnectionId",
-                        error_col: "collectionError",
-                    },
-                )
-                .await?;
-                self.update_xcp_ng_token_expiry_from_collection(probe_id, body)
-                    .await
+                self.handle_xcp_ng_collection(probe_id, body).await
             }
             ProbeIngestQueueKind::StorageArrayCollection => {
                 self.handle_agentless_collection(
@@ -775,7 +771,7 @@ impl ProbeIngestQueueConsumer {
         Ok(())
     }
 
-    async fn update_xcp_ng_token_expiry_from_collection(
+    async fn handle_xcp_ng_collection(
         &self,
         probe_id: Uuid,
         body: &Value,
@@ -784,29 +780,370 @@ impl ProbeIngestQueueConsumer {
         let Some(connection_id) = parse_uuid_field(collection, "xcpNgConnectionId") else {
             return Ok(());
         };
-        let Some(reported_expires_at) = extract_xcp_ng_token_expires_at(collection) else {
-            return Ok(());
-        };
-        // Only allow the probe assigned to this connection to update its token expiry.
-        let owned: bool = sqlx::query_scalar(
-            r#"SELECT EXISTS(
-                   SELECT 1 FROM "XcpNgConnection"
-                   WHERE "_id" = $1
-                     AND "collectionProbeId" = $2
-                     AND "deletedAt" IS NULL
-               )"#,
+
+        let row = sqlx::query(
+            r#"SELECT c."projectId", c."name", c."connectionType",
+                      c."collectionSettingsVersion", c."isApiTokenSet",
+                      pr."isGlobalProbe", pr."projectId" AS "probeProjectId"
+               FROM "XcpNgConnection" c
+               INNER JOIN "Probe" pr ON c."collectionProbeId" = pr."_id"
+               WHERE c."_id" = $1
+                 AND c."collectionProbeId" = $2
+                 AND c."deletedAt" IS NULL
+                 AND pr."deletedAt" IS NULL"#,
         )
         .bind(connection_id)
         .bind(probe_id)
-        .fetch_one(&self.deps.pool)
+        .fetch_optional(&self.deps.pool)
         .await
         .map_err(db_err)?;
-        if !owned {
+
+        let Some(row) = row else {
+            return Ok(());
+        };
+
+        let project_id: Uuid = row.try_get("projectId").map_err(db_err)?;
+        let connection_name: String = row
+            .try_get::<Option<String>, _>("name")
+            .map_err(db_err)?
+            .unwrap_or_default();
+        let connection_type: String = row
+            .try_get::<Option<String>, _>("connectionType")
+            .map_err(db_err)?
+            .unwrap_or_else(|| "XenOrchestra".to_string());
+        let stored_settings_version: i32 = row
+            .try_get::<Option<i32>, _>("collectionSettingsVersion")
+            .map_err(db_err)?
+            .unwrap_or(0);
+        let is_api_token_set: bool = row
+            .try_get::<Option<bool>, _>("isApiTokenSet")
+            .map_err(db_err)?
+            .unwrap_or(false);
+        let is_global_probe: bool = row
+            .try_get::<Option<bool>, _>("isGlobalProbe")
+            .map_err(db_err)?
+            .unwrap_or(false);
+        let probe_project_id: Option<Uuid> = row.try_get("probeProjectId").map_err(db_err)?;
+
+        // Tenancy check matching XcpNgCollectionSettings.getProbeRefusal.
+        let allowed_probe = if is_global_probe {
+            !self.deps.billing_enabled
+        } else {
+            probe_project_id == Some(project_id)
+        };
+        if !allowed_probe {
             return Ok(());
         }
-        record_xcp_ng_token_expiry_in_pg(&self.deps.pool, connection_id, reported_expires_at)
+
+        let (status, counts_as_successful) =
+            resolve_agentless_collection_status(ProbeIngestQueueKind::XcpNgCollection, collection);
+        let is_success = status == "Succeeded";
+        let settings_version = collection
+            .get("settingsVersion")
+            .and_then(Value::as_i64)
+            .and_then(|v| i32::try_from(v).ok());
+        let is_current = settings_version.is_none_or(|v| v == stored_settings_version);
+        let collected_at = collection
+            .get("collectedAt")
+            .and_then(Value::as_str)
+            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+            .map_or_else(Utc::now, |dt| dt.with_timezone(&Utc));
+
+        let error_code = if is_success {
+            None
+        } else {
+            collection
+                .get("errorCode")
+                .and_then(Value::as_str)
+                .map(|s| clip_chars(s, 100))
+        };
+        let error_message = if is_success {
+            None
+        } else {
+            collection
+                .get("errorMessage")
+                .and_then(Value::as_str)
+                .map(|s| clip_chars(s, MAX_STATUS_MESSAGE_CHARS))
+        };
+        let is_cert_trust_error = matches!(
+            error_code.as_deref(),
+            Some("UntrustedCertificate" | "CertificateChanged" | "CertificateUntrusted")
+        );
+        let presented_cert: Option<Value> = if !is_success && is_cert_trust_error {
+            collection
+                .get("presentedCertificate")
+                .filter(|v| v.is_object())
+                .cloned()
+        } else {
+            None
+        };
+        let summary: Option<Value> =
+            collection
+                .get("summary")
+                .filter(|v| !v.is_null())
+                .map(|v| match v {
+                    Value::String(s) => {
+                        json!({ "message": clip_chars(s, MAX_STATUS_MESSAGE_CHARS) })
+                    }
+                    other => other.clone(),
+                });
+
+        let is_xapi = connection_type == "Xapi";
+        let xapi_account_kind = if is_success && is_xapi {
+            summary
+                .as_ref()
+                .and_then(|s| s.get("account"))
+                .and_then(|a| a.get("kind"))
+                .and_then(Value::as_str)
+                .map(|s| clip_chars(s, 100))
+        } else {
+            None
+        };
+        let xapi_pool_id = if is_success && is_xapi {
+            collection
+                .get("xapiPoolId")
+                .and_then(Value::as_str)
+                .map(normalize_pool_identifier)
+                .filter(|s| !s.is_empty())
+                .map(|s| clip_chars(&s, 100))
+        } else {
+            None
+        };
+        let xapi_master_address = if is_success && is_xapi {
+            collection
+                .get("xapiMasterAddress")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| s.len() >= 8 && s[..8].eq_ignore_ascii_case("https://"))
+                .map(|s| clip_chars(s, MAX_STATUS_MESSAGE_CHARS))
+        } else {
+            None
+        };
+        let xapi_pool_hosts = if is_success && is_xapi {
+            sanitize_xcp_ng_pool_hosts(collection.get("xapiPoolHosts"))
+        } else {
+            None
+        };
+        let xapi_watermark = if is_success && is_xapi {
+            sanitize_xcp_ng_watermark(collection.get("messageWatermark"))
+        } else {
+            None
+        };
+
+        if is_current {
+            sqlx::query(
+                r#"UPDATE "XcpNgConnection"
+                   SET "collectionStatus" = $3,
+                       "collectionErrorCode" = $4,
+                       "collectionError" = $5,
+                       "presentedCertificate" = $6,
+                       "collectionSummary" = COALESCE($7, "collectionSummary"),
+                       "lastCollectionAt" = $8,
+                       "lastSuccessfulCollectionAt" = CASE WHEN $9 THEN $8 ELSE "lastSuccessfulCollectionAt" END,
+                       "xapiAccountKind" = COALESCE($10, "xapiAccountKind"),
+                       "xapiPoolId" = COALESCE($11, "xapiPoolId"),
+                       "xapiMasterAddress" = COALESCE($12, "xapiMasterAddress"),
+                       "xapiPoolHosts" = COALESCE($13, "xapiPoolHosts"),
+                       "messageWatermark" = COALESCE($14, "messageWatermark"),
+                       "updatedAt" = NOW(),
+                       "version" = "version" + 1
+                   WHERE "_id" = $1
+                     AND "collectionProbeId" = $2
+                     AND "deletedAt" IS NULL"#,
+            )
+            .bind(connection_id)
+            .bind(probe_id)
+            .bind(status)
+            .bind(error_code)
+            .bind(error_message)
+            .bind(presented_cert)
+            .bind(summary)
+            .bind(collected_at)
+            .bind(counts_as_successful)
+            .bind(xapi_account_kind)
+            .bind(xapi_pool_id)
+            .bind(xapi_master_address)
+            .bind(xapi_pool_hosts)
+            .bind(xapi_watermark)
+            .execute(&self.deps.pool)
             .await
             .map_err(db_err)?;
+
+            if is_success && is_api_token_set {
+                if let Some(reported_expires_at) = extract_xcp_ng_token_expires_at(collection) {
+                    record_xcp_ng_token_expiry_in_pg(
+                        &self.deps.pool,
+                        connection_id,
+                        reported_expires_at,
+                    )
+                    .await
+                    .map_err(db_err)?;
+                }
+            }
+        } else {
+            sqlx::query(
+                r#"UPDATE "XcpNgConnection"
+                   SET "lastCollectionAt" = $3,
+                       "updatedAt" = NOW()
+                   WHERE "_id" = $1
+                     AND "collectionProbeId" = $2
+                     AND "deletedAt" IS NULL"#,
+            )
+            .bind(connection_id)
+            .bind(probe_id)
+            .bind(collected_at)
+            .execute(&self.deps.pool)
+            .await
+            .map_err(db_err)?;
+        }
+
+        let mut env_warnings = Vec::new();
+        let telemetry_disabled = self.deps.env.parse_switch(
+            "DISABLE_TELEMETRY_INGESTION",
+            false,
+            false,
+            &mut env_warnings,
+        );
+        if telemetry_disabled {
+            return Ok(());
+        }
+
+        let connection_source = if is_xapi {
+            XcpNgEventSource::Xapi
+        } else {
+            XcpNgEventSource::XenOrchestra
+        };
+        let xo_name_opt = (connection_source == XcpNgEventSource::XenOrchestra)
+            .then_some(connection_name.as_str());
+        let resource_metrics = collection
+            .get("resourceMetrics")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice);
+        let source_id = format!("probe-xcp-ng:{connection_id}");
+
+        if is_success {
+            let reported_pools = read_reported_pools(resource_metrics);
+            let assignment = assign_pools_to_connection_pg(
+                &self.deps.pool,
+                &self.deps.service,
+                project_id,
+                connection_id,
+                &connection_name,
+                connection_source,
+                &reported_pools,
+            )
+            .await
+            .map_err(HandlerError::Failed)?;
+
+            if is_current && !assignment.warnings.is_empty() {
+                append_xcp_ng_connection_warnings(
+                    &self.deps.pool,
+                    connection_id,
+                    &assignment.warnings,
+                )
+                .await
+                .map_err(db_err)?;
+            }
+
+            let metrics_payload =
+                prepare_probe_metrics(resource_metrics, xo_name_opt, &assignment.pool_ids_to_keep);
+            if metrics_payload.resource_count > 0 {
+                let Some(importer) = self.deps.telemetry_importer.as_deref() else {
+                    return Err(HandlerError::Failed(
+                        "XCP-ng metrics were not queued: telemetry importer is not configured"
+                            .to_string(),
+                    ));
+                };
+                importer
+                    .import_metrics(
+                        project_id,
+                        &source_id,
+                        &json!({ "resourceMetrics": metrics_payload.resource_metrics }),
+                    )
+                    .await
+                    .map_err(HandlerError::Failed)?;
+            }
+
+            let parsed_events: Option<XcpNgEventsReport> = collection
+                .get("events")
+                .filter(|v| v.is_object())
+                .and_then(|v| serde_json::from_value(v.clone()).ok());
+            let parsed_messages: Option<Vec<XcpNgPoolMessage>> = collection
+                .get("messages")
+                .filter(|v| v.is_array())
+                .and_then(|v| serde_json::from_value(v.clone()).ok());
+            let parsed_pool_states: Option<Vec<XcpNgPoolState>> = collection
+                .get("poolStates")
+                .filter(|v| v.is_array())
+                .and_then(|v| serde_json::from_value(v.clone()).ok());
+            let parsed_cleared: Option<Vec<String>> = collection
+                .get("xapiClearedMessageIds")
+                .filter(|v| v.is_array())
+                .and_then(|v| serde_json::from_value(v.clone()).ok());
+
+            let queue = XcpNgTelemetryImporterQueue {
+                importer: self.deps.telemetry_importer.as_deref(),
+                source_id: source_id.clone(),
+            };
+            let pg_pools = PgXcpNgProbeEventsPools::new(self.deps.pool.clone());
+            let pg_store = PgXcpNgPoolEventsStore::new(self.deps.pool.clone());
+            let outcome = ingest_probe_events(
+                XcpNgProbeEventsIngestInput {
+                    project_id,
+                    connection_type: connection_source,
+                    connection_name: xo_name_opt,
+                    events: parsed_events.as_ref(),
+                    xapi_messages: parsed_messages.as_deref(),
+                    xapi_pool_states: parsed_pool_states.as_deref(),
+                    xapi_cleared_message_ids: parsed_cleared.as_deref(),
+                    pool_ids_to_keep: &assignment.pool_ids_to_keep,
+                    now: collected_at,
+                },
+                &queue,
+                &pg_pools,
+                &pg_store,
+            )
+            .await
+            .map_err(HandlerError::Failed)?;
+
+            tracing::debug!(
+                xcp_ng_connection_id = %connection_id,
+                probe_id = %probe_id,
+                queued_resources = metrics_payload.resource_count,
+                delivered_records = outcome.record_count,
+                derived_pools = outcome.derived_pool_count,
+                "Processed XCP-ng collection report"
+            );
+        } else if is_current && resource_metrics.is_some_and(|m| !m.is_empty()) {
+            let reported_ids = read_reported_pool_ids(resource_metrics);
+            let pool_ids_to_keep = find_pool_identifiers_read_by_connection_pg(
+                &self.deps.pool,
+                project_id,
+                connection_id,
+                &reported_ids,
+            )
+            .await
+            .map_err(HandlerError::Failed)?;
+
+            let stale = prepare_stale_markers(resource_metrics, xo_name_opt, &pool_ids_to_keep);
+            if stale.resource_count > 0 {
+                let Some(importer) = self.deps.telemetry_importer.as_deref() else {
+                    return Err(HandlerError::Failed(
+                        "XCP-ng stale markers were not queued: telemetry importer is not configured"
+                            .to_string(),
+                    ));
+                };
+                importer
+                    .import_metrics(
+                        project_id,
+                        &source_id,
+                        &json!({ "resourceMetrics": stale.resource_metrics }),
+                    )
+                    .await
+                    .map_err(HandlerError::Failed)?;
+            }
+        }
+
         Ok(())
     }
 
@@ -1537,6 +1874,181 @@ async fn record_xcp_ng_token_expiry_in_pg(
         .await?;
     }
     Ok(true)
+}
+
+struct XcpNgTelemetryImporterQueue<'a> {
+    importer: Option<&'a dyn TelemetryImporter>,
+    source_id: String,
+}
+
+#[async_trait]
+impl XcpNgProbeEventsQueue for XcpNgTelemetryImporterQueue<'_> {
+    async fn queue_logs(&self, project_id: Uuid, resource_logs: &[Value]) -> Result<(), String> {
+        let Some(importer) = self.importer else {
+            return Err(
+                "XCP-ng event logs were not queued: telemetry importer is not configured"
+                    .to_string(),
+            );
+        };
+        importer
+            .import_logs(
+                project_id,
+                &self.source_id,
+                &json!({ "resourceLogs": resource_logs }),
+            )
+            .await
+            .map(|_| ())
+    }
+
+    async fn queue_metrics(
+        &self,
+        project_id: Uuid,
+        resource_metrics: &[Value],
+    ) -> Result<(), String> {
+        let Some(importer) = self.importer else {
+            return Err(
+                "XCP-ng derived metrics were not queued: telemetry importer is not configured"
+                    .to_string(),
+            );
+        };
+        importer
+            .import_metrics(
+                project_id,
+                &self.source_id,
+                &json!({ "resourceMetrics": resource_metrics }),
+            )
+            .await
+            .map(|_| ())
+    }
+}
+
+fn sanitize_xcp_ng_pool_hosts(value: Option<&Value>) -> Option<Value> {
+    let entries = value?.as_array()?;
+    let mut hosts = Vec::new();
+    for entry in entries.iter().take(128) {
+        let Some(obj) = entry.as_object() else {
+            continue;
+        };
+        let uuid = obj
+            .get("uuid")
+            .and_then(Value::as_str)
+            .map(normalize_pool_identifier)
+            .unwrap_or_default();
+        let address = obj
+            .get("address")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| clip_chars(s, 255));
+        let Some(address) = address else {
+            continue;
+        };
+        if uuid.is_empty() {
+            continue;
+        }
+        let name = obj
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .map(|s| clip_chars(s, 100))
+            .unwrap_or_default();
+        let fingerprint = obj
+            .get("certificateFingerprint")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .map(|s| clip_chars(s, 100))
+            .unwrap_or_default();
+        let is_master = obj
+            .get("isMaster")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        hosts.push(json!({
+            "uuid": uuid,
+            "name": name,
+            "address": address,
+            "certificateFingerprint": fingerprint,
+            "isMaster": is_master,
+        }));
+    }
+    (!hosts.is_empty()).then_some(Value::Array(hosts))
+}
+
+fn sanitize_xcp_ng_watermark(value: Option<&Value>) -> Option<Value> {
+    let obj = value?.as_object()?;
+    let read_until_raw = obj.get("readUntil").and_then(Value::as_str)?;
+    let parsed = DateTime::parse_from_rfc3339(read_until_raw.trim())
+        .ok()?
+        .with_timezone(&Utc);
+    let uuids: Vec<String> = obj
+        .get("uuidsAtReadUntil")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .filter(|s| !s.is_empty() && s.len() <= 64)
+                .take(500)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(json!({
+        "readUntil": parsed.to_rfc3339_opts(SecondsFormat::Millis, true),
+        "uuidsAtReadUntil": uuids,
+    }))
+}
+
+async fn append_xcp_ng_connection_warnings(
+    pool: &sqlx::PgPool,
+    connection_id: Uuid,
+    new_warnings: &[String],
+) -> Result<(), sqlx::Error> {
+    if new_warnings.is_empty() {
+        return Ok(());
+    }
+    let existing: Option<Option<Value>> = sqlx::query_scalar(
+        r#"SELECT "collectionSummary"
+           FROM "XcpNgConnection"
+           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(connection_id)
+    .fetch_optional(pool)
+    .await?;
+
+    let Some(Some(mut summary)) = existing else {
+        return Ok(());
+    };
+    let Some(summary_obj) = summary.as_object_mut() else {
+        return Ok(());
+    };
+    let mut warnings: Vec<String> = summary_obj
+        .get("warnings")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    for warning in new_warnings {
+        if !warnings.contains(warning) {
+            warnings.push(warning.clone());
+        }
+    }
+    warnings.truncate(40);
+    summary_obj.insert("warnings".to_string(), json!(warnings));
+
+    sqlx::query(
+        r#"UPDATE "XcpNgConnection"
+           SET "collectionSummary" = $2,
+               "updatedAt" = NOW()
+           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(connection_id)
+    .bind(summary)
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 fn db_err(err: sqlx::Error) -> HandlerError {

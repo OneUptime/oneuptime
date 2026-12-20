@@ -67,6 +67,7 @@ pub mod projects;
 pub mod projects_served_again;
 pub mod reauthentication;
 pub mod retired_cloud_metrics;
+pub mod saas_analytics;
 pub mod server_config;
 pub mod setup_checklist;
 pub mod shown_image_access;

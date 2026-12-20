@@ -52,7 +52,7 @@ use ou_analytics_api::telemetry_exception_ai::{
     build_telemetry_exception_ai_router, TelemetryExceptionAiState,
 };
 use ou_analytics_api::telemetry_exception_api::build_telemetry_exception_dashboard_summary_router;
-use ou_analytics_api::{analytics_router, AnalyticsApiState};
+use ou_analytics_api::{analytics_router, AnalyticsApiState, AnalyticsRealtimeEmitter};
 use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_auth::pg_store::PgIdentityStore;
 use ou_base_api::{
@@ -193,6 +193,8 @@ pub struct Context<'a> {
     /// The pending migrations, run as this server's start runs them, where
     /// it applies them as it starts.
     pub migrations: Option<&'a ou_admin::health_actions::MigrationsRunner>,
+    /// Shared incoming-request Valkey/in-memory stores (`#14207`).
+    pub incoming_request_stores: Option<&'a ingest::IncomingRequestStores>,
 }
 
 /// What the feature sets are built from, kept until the boot mounts them.
@@ -301,6 +303,8 @@ pub struct Started {
     /// The log levels raised from the Admin Dashboard, read now and every 10
     /// seconds from then on (Node's `RaisedLogLevelStore.start`).
     log_levels: OnceCell<Arc<DynamicLogLevelController>>,
+    /// Shared incoming-request Valkey/in-memory stores (`#14207`).
+    incoming_request_stores: OnceCell<ingest::IncomingRequestStores>,
 }
 
 impl Composition {
@@ -452,6 +456,13 @@ impl Composition {
                 }
             })
             .await?;
+        let incoming_request_stores = self
+            .started
+            .incoming_request_stores
+            .get_or_init(|| async {
+                ingest::IncomingRequestStores::for_datastores(&self.datastores)
+            })
+            .await;
         let background_jobs = self
             .started
             .workers
@@ -540,6 +551,7 @@ impl Composition {
             email_event_secrets,
             log_levels,
             migrations: self.migrations.as_ref(),
+            incoming_request_stores: Some(incoming_request_stores),
         };
         let _mqtt_broker = self
             .started
@@ -562,6 +574,17 @@ impl Composition {
     /// The raised log levels of this process ([`log_level_controller`]).
     fn log_level_controller(&self) -> DynamicLogLevelController {
         log_level_controller(&self.config, &self.env)
+    }
+
+    /// Shared incoming-request Valkey/in-memory stores (`#14207`).
+    pub(crate) async fn incoming_request_stores(&self) -> ingest::IncomingRequestStores {
+        self.started
+            .incoming_request_stores
+            .get_or_init(|| async {
+                ingest::IncomingRequestStores::for_datastores(&self.datastores)
+            })
+            .await
+            .clone()
     }
 
     /// The shared production [`OtlpIngestService`], once Telemetry has mounted
@@ -1877,6 +1900,8 @@ fn notification(context: &Context<'_>, builder: &mut Builder) {
         ),
         slack_client: Some(Arc::new(SlackClient::default())),
         slack_signing_secret: env.get_non_empty("SLACK_APP_SIGNING_SECRET"),
+        notification_slack_webhook_on_ai_feedback: env
+            .get_non_empty("NOTIFICATION_SLACK_WEBHOOK_ON_AI_FEEDBACK"),
         teams_client,
         teams_app,
         bot_verifier,
@@ -1888,6 +1913,16 @@ fn notification(context: &Context<'_>, builder: &mut Builder) {
                 context.database.service(),
             )
             .with_workspace_messaging(Arc::new(context.database.workspace_messaging())),
+        )),
+        // A press of an AI remediation fix's buttons in Slack or Microsoft Teams (#15545).
+        remediation_approvals: Some(Arc::new(
+            ou_ai::auto_remediation::chat_actions::AiRemediationApprovalPresses::new(
+                context.datastores.postgres.clone(),
+                context.database.service(),
+                Arc::new(context.database.workspace_messaging()),
+                Some(context.config.base_url().to_owned()),
+                None,
+            ),
         )),
         email_event_secrets: context.email_event_secrets.clone(),
         alt_callback_secrets,
@@ -2479,6 +2514,7 @@ fn ai(
     .with_log_store(log_store)
     .with_notifier(ai_core.notifier)
     .with_dashboard_url(ai_core.dashboard_url)
+    .with_workspace_messaging(Arc::new(context.database.workspace_messaging()))
     // What the project's plan holds Ask AI's setup actions to before their card is shown, as
     // a create of a monitor or a status page asks it on OneUptime Cloud (#15375).
     .with_plan_limits(ou_ai::setup_actions::plan_limits::PlanLimits {
@@ -2531,8 +2567,7 @@ fn ai(
         .with_server_products(products)
         .with_suggested_fixes(suggested_fixes)
         .with_code_tasks(Arc::clone(&code_state));
-    if let Some(ch_client) =
-        ai_clickhouse_query_client(context.env, context.datastores.clickhouse.database())
+    if let Some(ch_client) = ai_clickhouse_query_client(context.env, &context.datastores.clickhouse)
     {
         state_builder = state_builder.with_clickhouse_client(ch_client);
     }
@@ -2694,6 +2729,8 @@ fn approval_inbox_parts(context: &Context<'_>) -> crate::approval_inbox::Approva
             context.edition,
         ),
         products,
+        workspace_messaging: Arc::new(context.database.workspace_messaging()),
+        dashboard_url: Some(context.config.base_url().to_owned()),
     }
 }
 
@@ -2721,19 +2758,21 @@ pub fn external_mcp_access(
 }
 
 /// Builds the live HTTP ClickHouse query client used by AI toolbox queries
-/// (`query_logs`, `query_metrics`, `query_traces`, `query_exceptions`, `#14463` Finding 3).
+/// (`query_logs`, `query_metrics`, `query_traces`, `query_exceptions`, `query_feature_flag_impact`,
+/// `#14463` Finding 3, `#15566`).
 pub(crate) fn ai_clickhouse_query_client(
     env: &EnvSource,
-    active_database: &str,
+    native: &ou_db_ch::ClickHouseClient,
 ) -> Option<Arc<dyn ou_ai::ClickHouseQueryClient>> {
     let ch = DatastoreConfig::from_env(env).clickhouse;
+    let active_database = native.database();
     let database = if active_database.trim().is_empty() {
         ch.database.as_str()
     } else {
         active_database
     };
     match ou_ai::HttpClickHouseQueryClient::new(&ch.url, &ch.username, &ch.password, database) {
-        Ok(client) => Some(Arc::new(client)),
+        Ok(client) => Some(Arc::new(client.with_native_client(native.clone()))),
         Err(err) => {
             tracing::warn!(
                 error = %err,
@@ -2789,6 +2828,19 @@ impl ou_ai::pipelines::AiFirstResponderHoldReleaser for DomainAiFirstResponderHo
 /// What reads the telemetry in ClickHouse, its aggregates cached in Valkey (HA mode) or
 /// `LocalCacheBackend` (single-node mode) via `SnappedWindowCache`, for the callers `resolver`
 /// tells apart.
+/// Bridges `ou-analytics-api` row creates into the shared `ou-realtime` model-event emitter
+/// so ClickHouse models with `enableRealtimeEventsOn.create` (`ExceptionItemV3`) deliver live
+/// events to dashboard subscribers (#14120).
+#[derive(Debug)]
+struct RealtimeAnalyticsEmitterAdapter(Arc<ou_realtime::RealtimeModelEventEmitter>);
+
+impl AnalyticsRealtimeEmitter for RealtimeAnalyticsEmitterAdapter {
+    fn emit_create(&self, table: &str, tenant_id: &str, record_id: &str, owner_id: Option<&str>) {
+        self.0
+            .emit_analytics_create(table, tenant_id, record_id, owner_id);
+    }
+}
+
 fn analytics_state(
     context: &Context<'_>,
     resolver: Arc<dyn AuthResolver>,
@@ -2806,6 +2858,9 @@ fn analytics_state(
     for warning in &warnings {
         tracing::warn!(key = %warning.key, "{}", warning.message);
     }
+    let realtime_emitter = context.database.realtime_model_emitter().map(|emitter| {
+        Arc::new(RealtimeAnalyticsEmitterAdapter(emitter)) as Arc<dyn AnalyticsRealtimeEmitter>
+    });
     Arc::new(
         AnalyticsApiState::new(context.datastores.clickhouse.clone(), Arc::new(callers))
             .with_cache(SnappedWindowCache::new(context.datastores.cache_backend()))
@@ -2818,7 +2873,8 @@ fn analytics_state(
             .with_audit_log(crate::enterprise::audit_log_recorder(
                 context.edition.module(),
                 context.datastores,
-            )),
+            ))
+            .with_realtime_emitter(realtime_emitter),
     )
 }
 

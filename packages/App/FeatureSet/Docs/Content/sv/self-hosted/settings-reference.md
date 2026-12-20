@@ -780,6 +780,9 @@ På Kubernetes visas en inställning som är satt olika för olika delar av OneU
 | Setting | What it is for | Value | Default | Helm value | A change needs |
 | --- | --- | --- | --- | --- | --- |
 | `TELEMETRY_CONCURRENCY` | Concurrency settings Max number of telemetry jobs processed concurrently by OpenTelemetry Ingest worker | a whole number, 1 or more | `100` | `app.telemetryConcurrency`, `worker.telemetryConcurrency` | npm start / helm upgrade |
+| `INCOMING_REQUEST_MAX_PENDING_REQUESTS_PER_MONITOR` | Incoming Request monitors whose criteria group by a payload field evaluate every request they receive, in order. | a whole number, 10 to 100000 | `1000` | `incomingRequests.maxPendingRequestsPerMonitor` | npm start / helm upgrade |
+| `INCOMING_REQUEST_MAX_PENDING_MEGABYTES_PER_MONITOR` |  | a whole number, 1 to 512 | `16` | `incomingRequests.maxPendingMegabytesPerMonitor` | npm start / helm upgrade |
+| `INCOMING_REQUEST_MAX_REQUESTS_PER_JOB` |  | a whole number, 1 to 1000 | `100` | `incomingRequests.maxRequestsPerJob` | npm start / helm upgrade |
 | `NETWORK_DEVICE_POLL_FETCH_LIMIT` | The most NetworkDevices one probe is handed per fetch. | a whole number, 1 or more | `250` | `app.networkDevicePollFetchLimit` | npm start / helm upgrade |
 | `TELEMETRY_FANIN_MAX_BATCH_ROWS` | Fan-in telemetry writer (per container). | a whole number, 1 or more | `100000` | `app.telemetryFanInMaxBatchRows`, `worker.telemetryFanInMaxBatchRows`, `telemetryWriter.telemetryFanInMaxBatchRows` | npm start / helm upgrade |
 | `TELEMETRY_FANIN_MAX_WAIT_MS` | Longest a buffered row waits (in ms) before its table is flushed anyway. | a whole number of milliseconds, 1 or more | `5000` | `app.telemetryFanInMaxWaitMs`, `worker.telemetryFanInMaxWaitMs`, `telemetryWriter.telemetryFanInMaxWaitMs` | npm start / helm upgrade |
@@ -804,6 +807,7 @@ På Kubernetes visas en inställning som är satt olika för olika delar av OneU
 | `AI_INVESTIGATION_CONCURRENCY` | Max number of AI investigations one server runs at once. | a whole number, 1 or more | `10` | `app.aiInvestigationConcurrency`, `worker.aiInvestigationConcurrency` | npm start / helm upgrade |
 | `RECORD_CREATED_FOLLOW_UP_CONCURRENCY` | Max number of new incidents' and alerts' follow-up jobs one server runs at once. | a whole number, 1 or more | `20` | extraEnv | npm start / helm upgrade |
 | `AUDIT_LOG_WRITE_CONCURRENCY` | Max number of audit log jobs one server stores at once (Enterprise Edition). | a whole number, 1 or more | `50` | extraEnv | npm start / helm upgrade |
+| `AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT` | Percent of completed incident and alert investigations that keep a recording of what they saw (the context they started from, and every tool result), so... | a whole number, 0 to 100 | `0` | extraEnv | npm start / helm upgrade |
 | `DISABLE_QUEUE_WORKERS` | Role split (advanced, mainly for Kubernetes). | true or false | `false` |  | npm start / helm upgrade |
 | `WORKER_QUEUES` | The queues the app and worker containers take jobs from, separated by commas (#12914). | text |  |  | npm start / helm upgrade |
 | `WORKER_REPLICAS` | The tiers of the scale overlay (docker-compose.scale.yml). | text |  |  | npm start / helm upgrade |
@@ -819,8 +823,10 @@ På Kubernetes visas en inställning som är satt olika för olika delar av OneU
 | `CACHE_GENERATIONS_SHARED_READ_TTL_MS` | How long a server process goes by a cache generation it read from Valkey before it reads it again: how soon it sees a change another process made to an ingestion key or an API key's permissions. | a whole number of milliseconds, 100 or more | `1000` |  | npm start / helm upgrade |
 | `COMPATIBLE_QUERY_RATE_LIMIT_PER_MINUTE` | How many Prometheus- and Loki-compatible queries one project may send a minute, to each API; it may send ten times as many requests. A query over it is answered 429 until the minute ends. | a whole number, 1 or more | `1200` |  | npm start / helm upgrade |
 | `GRPC_MAX_CONCURRENT_STREAMS` | The HTTP/2 streams one OTLP/gRPC connection may have open at once. | a whole number, 1 or more | `256` |  | npm start / helm upgrade |
+| `INCOMING_REQUEST_INGEST_COALESCE_ENABLED` |  | true or false | `true` |  | npm start / helm upgrade |
 | `INGEST_SNAPSHOT_THROTTLE_MS` |  | text |  |  | npm start / helm upgrade |
 | `MONITOR_INGEST_CONCURRENCY` |  | a whole number, 1 or more | `100` |  | npm start / helm upgrade |
+| `MONITOR_SWEEP_INLINE_ONLY` |  | true or false | `false` |  | npm start / helm upgrade |
 | `MQTT_MAX_CONNECTIONS` |  | a whole number, 1 or more | `5000` |  | npm start / helm upgrade |
 | `PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS` | How long a product analytics batch id is remembered, so a batch a recorder sends again in that time is stored once. | a whole number of seconds, 1 or more | `600` |  | npm start / helm upgrade |
 | `RUNBOOK_CONCURRENCY` |  | a whole number, 1 or more | `25` |  | npm start / helm upgrade |
@@ -931,7 +937,13 @@ På Kubernetes visas en inställning som är satt olika för olika delar av OneU
 | `ANALYTICS_KEY` |  | text |  | `analytics.key` | npm start / helm upgrade |
 | `ANALYTICS_HOST` |  | text |  | `analytics.host` | npm start / helm upgrade |
 | `GOOGLE_TAG_MANAGER_ENABLED` | Google Tag Manager. | true or false | `true` | `analytics.googleTagManager.enabled` | npm start / helm upgrade |
+| `GOOGLE_ANALYTICS_MEASUREMENT_PROTOCOL_API_SECRET` | Google Analytics Measurement Protocol API secret (OneUptime Cloud only). | a secret |  | `analytics.googleAnalytics.measurementProtocolApiSecret` | npm start / helm upgrade |
+| `OPEN_SOURCE_DEPLOYMENT_WEBHOOK_URL` | Open Source Deployment Webhook This webhook is called when a new self-hosted open source deployment registers. | a secret |  | `openSourceDeployment.webhookUrl` | npm start / helm upgrade |
+| `NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_USER` | Notifications Webhook (Slack) This webhook notifies slack when the new user signs up or is created. | a secret |  | `notifications.webhooks.slack.onCreateUser` | npm start / helm upgrade |
+| `NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_PROJECT` | This webhook notifies slack when the new project is created. | a secret |  | `notifications.webhooks.slack.onCreateProject` | npm start / helm upgrade |
+| `NOTIFICATION_SLACK_WEBHOOK_ON_DELETED_PROJECT` | This webhook notifies slack when the project is deleted, with the feedback the customer gave for deleting it. | a secret |  | `notifications.webhooks.slack.onDeleteProject` | npm start / helm upgrade |
 | `NOTIFICATION_SLACK_WEBHOOK_ON_SUBSCRIPTION_UPDATE` | This webhook notifies slack when the subscription is updated, and when a project's SMS and call balance or AI balance is refilled or adjusted by a master admin. | a secret |  | `notifications.webhooks.slack.onSubscriptionUpdate` | npm start / helm upgrade |
+| `NOTIFICATION_SLACK_WEBHOOK_ON_AI_FEEDBACK` | This webhook notifies slack of each thumbs up or thumbs down people give an answer from OneUptime AI in Microsoft Teams, with what they wrote - reports of... | a secret |  | `notifications.webhooks.slack.onAiFeedback` | npm start / helm upgrade |
 | `AWS_MARKETPLACE_ACCESS_KEY_ID` | Cloud marketplaces (OneUptime Cloud only - billing must be enabled) Sell OneUptime on AWS Marketplace, Microsoft Marketplace (Azure) and Google Cloud... | a secret |  | `cloudMarketplace.aws.accessKeyId` | npm start / helm upgrade |
 | `AWS_MARKETPLACE_SECRET_ACCESS_KEY` |  | a secret |  | `cloudMarketplace.aws.secretAccessKey` | npm start / helm upgrade |
 | `AWS_MARKETPLACE_PRODUCT_CODE` |  | text |  | `cloudMarketplace.aws.productCode` | npm start / helm upgrade |
@@ -1099,7 +1111,6 @@ Nothing reads these any more, so they do nothing: delete them where you set them
 | --- | --- | --- | --- |
 | `AIRTABLE_API_KEY` | Nothing in OneUptime uses Airtable. |  | 18.7.0 |
 | `AIRTABLE_BASE_ID` | Nothing in OneUptime uses Airtable. |  | 18.7.0 |
-| `AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT` | OneUptime keeps no recordings of AI investigations, so there is nothing to sample. |  | 18.7.0 |
 | `APP_NODE_MAX_HEAP_MB` | OneUptime's services run no Node.js any more, so there is no heap to size. | `app.nodeMaxHeapMb`, `ingest.nodeMaxHeapMb`, `home.nodeMaxHeapMb` | 18.7.0 |
 | `AUDIT_LOG_WRITE_IN_QUEUE` | OneUptime writes each audit log entry to ClickHouse as the change is made, and queues it only when ClickHouse refuses it, so there is nothing to switch. |  | 18.7.0 |
 | `AVERAGE_EXCEPTION_ROW_SIZE_IN_BYTES` | OneUptime meters exception usage from ClickHouse's own size of each exception, so there is no average to set. | `billing.telemetry.averageExceptionRowSizeInBytes` | 18.7.0 |
@@ -1130,24 +1141,13 @@ Nothing reads these any more, so they do nothing: delete them where you set them
 | `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_DISK_BYTES` | Docker Compose's probe-2 has no browser runner, so it runs no browsers to cap. |  | 18.7.0 |
 | `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` | Docker Compose's probe-2 has no browser runner, so it runs no browsers to cap. |  | 18.7.0 |
 | `GLOBAL_RUNNER_NODE_MAX_HEAP_MB` | OneUptime's services run no Node.js any more, so there is no heap to size. | `globalRunner.nodeMaxHeapMb` | 18.7.0 |
-| `GOOGLE_ANALYTICS_MEASUREMENT_PROTOCOL_API_SECRET` | OneUptime does not send billing conversions to Google Analytics yet (#14695). | `analytics.googleAnalytics.measurementProtocolApiSecret`, `analytics.googleAnalytics.existingSecret.name` | 18.7.0 |
 | `INBOUND_EMAIL_PROVIDER` | SendGrid is the only inbound email provider OneUptime supports, so there is nothing to choose. | `inboundEmail.provider` | 18.7.0 |
-| `INCOMING_REQUEST_INGEST_COALESCE_ENABLED` | OneUptime queues each request an Incoming Request monitor receives as a job of its own, and does not coalesce a monitor's requests yet (#14207). |  | 18.7.0 |
-| `INCOMING_REQUEST_MAX_PENDING_MEGABYTES_PER_MONITOR` | OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so no requests wait per monitor to be bounded (#14207). | `incomingRequests.maxPendingMegabytesPerMonitor` | 18.7.0 |
-| `INCOMING_REQUEST_MAX_PENDING_REQUESTS_PER_MONITOR` | OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so no requests wait per monitor to be bounded (#14207). | `incomingRequests.maxPendingRequestsPerMonitor` | 18.7.0 |
-| `INCOMING_REQUEST_MAX_REQUESTS_PER_JOB` | OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so there is no job of many requests to bound (#14207). | `incomingRequests.maxRequestsPerJob` | 18.7.0 |
 | `INGRESS_NODE_MAX_HEAP_MB` | OneUptime's services run no Node.js any more, so there is no heap to size. | `nginx.nodeMaxHeapMb` | 18.7.0 |
 | `MONITOR_PROBE_LAST_LOG_PERSIST_INTERVAL_SECONDS` | OneUptime does not space out the writes of an unchanged probe result yet (#14693). |  | 18.7.0 |
-| `MONITOR_SWEEP_INLINE_ONLY` | OneUptime checks the monitors a sweep finds inside the sweep job itself, so there is no fan-out to turn off. |  | 18.7.0 |
 | `MQTT_BATCH_MAX_PENDING_MIB` | OneUptime hands each MQTT publish to its telemetry writer as it arrives, so no publishes wait in a batch (#14688). |  | 18.7.0 |
 | `MQTT_BATCH_MAX_WAIT_MS` | OneUptime hands each MQTT publish to its telemetry writer as it arrives, so no publishes wait in a batch (#14688). |  | 18.7.0 |
 | `NOTIFICATION_GLOBAL_CONFIG_CACHE_TTL_MS` | OneUptime reads the server's notification settings for each message it sends, and its email event webhook secrets once at start, so there is no cache to size. |  | 18.7.0 |
-| `NOTIFICATION_SLACK_WEBHOOK_ON_AI_FEEDBACK` | OneUptime does not post feedback on its AI answers to this Slack webhook yet (#14691). | `notifications.webhooks.slack.onAiFeedback` | 18.7.0 |
-| `NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_PROJECT` | OneUptime does not post new projects to this Slack webhook yet (#14691). | `notifications.webhooks.slack.onCreateProject` | 18.7.0 |
-| `NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_USER` | OneUptime does not post new users to this Slack webhook yet (#14691). | `notifications.webhooks.slack.onCreateUser` | 18.7.0 |
-| `NOTIFICATION_SLACK_WEBHOOK_ON_DELETED_PROJECT` | OneUptime does not post deleted projects to this Slack webhook yet (#14691). | `notifications.webhooks.slack.onDeleteProject` | 18.7.0 |
 | `OPENTELEMETRY_TRACE_PROPAGATION_HOSTS` | OneUptime's server sends no traces of its own, so there are no trace headers to propagate. |  | 18.7.0 |
-| `OPEN_SOURCE_DEPLOYMENT_WEBHOOK_URL` | OneUptime records the deployment reports self-hosted installations send, and does not forward them to this address yet (#14695). | `openSourceDeployment.webhookUrl` | 18.7.0 |
 | `PROBE_INGEST_SLOW_REQUEST_THRESHOLD_IN_MS` | OneUptime does not time the requests probes send yet, so it logs no slow ones (#14693). |  | 18.7.0 |
 | `PUBSUB_BATCH_MAX_PENDING_MIB` | OneUptime writes each Pub/Sub push to its telemetry writer as it arrives, and answers 503 when the writer is full, so no pushes wait in a batch. |  | 18.7.0 |
 | `RECORDING_RULE_CONCURRENCY` | OneUptime computes recording rules one at a time, and does not compute several at once yet (#14693). |  | 18.7.0 |

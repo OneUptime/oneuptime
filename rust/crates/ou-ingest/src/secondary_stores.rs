@@ -217,15 +217,83 @@ impl From<sqlx::Error> for FeedStoreError {
     }
 }
 
-/// What a dbt upload kept (`DbtIngest.ingest`): Node's answer, and the values
-/// its tests found as `oneuptime.data.check.value` rows for the `Metric` table.
+/// What a dbt upload kept (`DbtIngest.ingest`): Node's answer, the values
+/// its tests found as `oneuptime.data.check.value` rows, and the invocation's
+/// `oneuptime.data.pipeline.*` metric rows for the `Metric` table.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DbtIngestOutcome {
     /// `DbtIngestSummary`, as Node answers it.
     pub summary: Value,
     /// The metric rows of the test results that read a value.
     pub metric_rows: Vec<Value>,
+    /// The `oneuptime.data.pipeline.*` rows written when the invocation run ends.
+    pub pipeline_metric_rows: Vec<Value>,
 }
+
+/// What a pipeline ingest (`OpenLineage`, Fivetran, or Airbyte) kept: how many
+/// events were accepted and the `oneuptime.data.pipeline.*` rows emitted for
+/// runs that ended in this batch.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PipelineIngestOutcome {
+    /// Number of pipeline events recorded.
+    pub accepted: usize,
+    /// `oneuptime.data.pipeline.*` metric rows to write to `MetricItemV3`.
+    pub metric_rows: Vec<Value>,
+}
+
+/// Metric catalog definition for `oneuptime.data.pipeline.*` series (`DATA_PIPELINE_METRICS`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DataPipelineMetricDef {
+    /// Metric name.
+    pub name: &'static str,
+    /// Metric description.
+    pub description: &'static str,
+    /// Metric unit.
+    pub unit: &'static str,
+}
+
+/// 1 for a run that failed or was aborted (`DataPipelineMetricName.RunFailed`).
+pub const PIPELINE_RUN_FAILED_METRIC: &str = "oneuptime.data.pipeline.run_failed";
+/// How long a run took (`DataPipelineMetricName.RunDuration`).
+pub const PIPELINE_RUN_DURATION_METRIC: &str = "oneuptime.data.pipeline.run_duration";
+/// A run's duration over the typical one (`DataPipelineMetricName.RunDurationRatio`).
+pub const PIPELINE_RUN_DURATION_RATIO_METRIC: &str = "oneuptime.data.pipeline.run_duration_ratio";
+/// How long past its schedule the next run is (`DataPipelineMetricName.OverdueSeconds`).
+pub const PIPELINE_OVERDUE_SECONDS_METRIC: &str = "oneuptime.data.pipeline.overdue_seconds";
+/// 1 while the circuit breaker stopped the pipeline
+/// (`DataPipelineMetricName.CircuitBreakerStopped`).
+pub const PIPELINE_CIRCUIT_BREAKER_STOPPED_METRIC: &str =
+    "oneuptime.data.pipeline.circuit_breaker_stopped";
+
+/// The 5 metrics a data pipeline registers in the project's metric catalog
+/// (`DATA_PIPELINE_METRICS` in `Types/DataObservability/DataPipelineMetric.ts`).
+pub const DATA_PIPELINE_METRICS: [DataPipelineMetricDef; 5] = [
+    DataPipelineMetricDef {
+        name: PIPELINE_RUN_FAILED_METRIC,
+        description: "1 for a pipeline run that failed or was aborted, 0 for one that completed.",
+        unit: "",
+    },
+    DataPipelineMetricDef {
+        name: PIPELINE_RUN_DURATION_METRIC,
+        description: "How long a pipeline run took, in seconds.",
+        unit: "s",
+    },
+    DataPipelineMetricDef {
+        name: PIPELINE_RUN_DURATION_RATIO_METRIC,
+        description: "How long a pipeline run took, or has taken so far, over its typical run: the median of its last 20 completed runs, counted as at least a minute.",
+        unit: "",
+    },
+    DataPipelineMetricDef {
+        name: PIPELINE_OVERDUE_SECONDS_METRIC,
+        description: "How long past its schedule a pipeline's next run is, in seconds: 0 while it is on time.",
+        unit: "s",
+    },
+    DataPipelineMetricDef {
+        name: PIPELINE_CIRCUIT_BREAKER_STOPPED_METRIC,
+        description: "1 while the pipeline's circuit breaker has stopped it, 0 once it says go or a run starts: written as the circuit breaker answers, and every five minutes while its answer is kept.",
+        unit: "",
+    },
+];
 
 /// Async persistence backend for specialized telemetry feeds in `secondary.rs`.
 #[async_trait]
@@ -235,12 +303,12 @@ pub trait SecondaryFeedStore: Send + Sync + fmt::Debug {
         &self,
         project_id: &str,
         events: &[Value],
-    ) -> Result<usize, FeedStoreError>;
+    ) -> Result<PipelineIngestOutcome, FeedStoreError>;
 
     /// Persists dbt `manifest.json` and/or `run_results.json` artifacts: the project's
     /// pipeline and run, its watched tables, and its tests as checks with their results.
     /// `node_order` is the order dbt wrote the manifest's nodes in. Returns the response
-    /// summary and the metric rows of the tests' values.
+    /// summary and the metric rows of the tests' values and invocation run.
     async fn record_dbt_artifacts(
         &self,
         project_id: &str,
@@ -255,14 +323,14 @@ pub trait SecondaryFeedStore: Send + Sync + fmt::Debug {
         &self,
         project_id: &str,
         payload: &Value,
-    ) -> Result<(), FeedStoreError>;
+    ) -> Result<PipelineIngestOutcome, FeedStoreError>;
 
     /// Persists an Airbyte sync webhook delivery (`DataPipeline` + `DataPipelineRun`).
     async fn record_airbyte_webhook(
         &self,
         project_id: &str,
         payload: &Value,
-    ) -> Result<(), FeedStoreError>;
+    ) -> Result<PipelineIngestOutcome, FeedStoreError>;
 
     /// Answers one OpAMP `AgentToServer` of a host's supervisor: files the host, takes in what
     /// it reports, and answers with the config it should run when it needs it
@@ -295,6 +363,273 @@ const CANCEL_NOTICE_MINUTES: i64 = 60;
 const DEFAULT_LOG_SESSION_DURATION_MINUTES: i32 = 30;
 /// Stale grace window after a requested session expires or an active session ends (15 minutes).
 const STALE_SESSION_GRACE_MINUTES: i64 = 15;
+
+/// Minimum runs before expected interval or typical duration is learned (`MIN_RUNS_TO_LEARN`).
+const MIN_RUNS_TO_LEARN: usize = 5;
+/// Completed runs used to compute median typical duration (`RUNS_FOR_TYPICAL_DURATION`).
+const RUNS_FOR_TYPICAL_DURATION: usize = 20;
+/// Recent runs used to compute expected start interval (`RUNS_FOR_EXPECTED_INTERVAL`).
+const RUNS_FOR_EXPECTED_INTERVAL: usize = 50;
+/// Floor on typical duration used in `run_duration_ratio` (`MIN_TYPICAL_DURATION_IN_SECONDS`).
+const MIN_TYPICAL_DURATION_IN_SECONDS: i64 = 60;
+/// Minimum lateness slack past expected interval (`MIN_PIPELINE_LATENESS_SLACK_IN_SECONDS`).
+const MIN_PIPELINE_LATENESS_SLACK_IN_SECONDS: i64 = 15 * 60;
+/// Maximum allowed clock skew in the future for producer event timestamps (5 minutes).
+const MAX_FUTURE_EVENT_SKEW_MS: i64 = 5 * 60 * 1000;
+/// Maximum allowed age in the past for producer event timestamps (30 days).
+const MAX_PAST_EVENT_AGE_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+
+/// Snapshot of a `DataPipeline` row needed while recording runs, learning its
+/// schedule, clearing circuit-breaker stops, and emitting pipeline metrics.
+#[derive(Debug, Clone)]
+struct KeptPipeline {
+    id: Uuid,
+    job_namespace: String,
+    job_name: String,
+    run_count: i32,
+    last_run_id: Option<String>,
+    last_run_started_at: Option<DateTime<Utc>>,
+    typical_run_duration_in_seconds: Option<i64>,
+    expected_run_interval_in_seconds: Option<i64>,
+    circuit_breaker_stopped_at: Option<DateTime<Utc>>,
+}
+
+/// Optional run metadata extracted from producer facets/payloads.
+#[derive(Debug, Default)]
+struct PipelineRunMeta<'a> {
+    error_message: Option<&'a str>,
+    scheduled_at: Option<DateTime<Utc>>,
+    attempt_number: Option<i32>,
+    trace_id: Option<&'a str>,
+}
+
+/// Computes `expectedRunIntervalInSeconds` (`DataPipelineSchedule.getExpectedIntervalInSeconds`).
+fn expected_interval_in_seconds(start_times: &[DateTime<Utc>]) -> Option<i64> {
+    let mut starts: Vec<i64> = start_times.iter().map(DateTime::timestamp_millis).collect();
+    starts.sort_unstable_by(|a, b| b.cmp(a));
+    starts.truncate(RUNS_FOR_EXPECTED_INTERVAL);
+    if starts.len() < MIN_RUNS_TO_LEARN {
+        return None;
+    }
+    let mut gaps: Vec<i64> = starts.windows(2).map(|pair| pair[0] - pair[1]).collect();
+    gaps.sort_unstable_by(|a, b| b.cmp(a));
+    let interval_ms = gaps.get(1).copied().unwrap_or(0);
+    if interval_ms > 0 {
+        Some((interval_ms + 500) / 1000)
+    } else {
+        None
+    }
+}
+
+/// Computes `typicalRunDurationInSeconds` (`DataPipelineSchedule.getTypicalDurationInSeconds`).
+fn typical_duration_in_seconds(durations_in_seconds: &[i64]) -> Option<i64> {
+    let mut durations: Vec<i64> = durations_in_seconds
+        .iter()
+        .copied()
+        .filter(|duration| *duration >= 0)
+        .take(RUNS_FOR_TYPICAL_DURATION)
+        .collect();
+    if durations.len() < MIN_RUNS_TO_LEARN {
+        return None;
+    }
+    durations.sort_unstable();
+    let mid = durations.len() / 2;
+    Some(if durations.len() % 2 == 1 {
+        durations[mid]
+    } else {
+        (durations[mid - 1] + durations[mid] + 1) / 2
+    })
+}
+
+/// Computes `lateAt` (`DataPipelineSchedule.getDataPipelineLateAt`).
+fn data_pipeline_late_at(
+    last_run_started_at: Option<DateTime<Utc>>,
+    expected_run_interval_in_seconds: Option<i64>,
+) -> Option<DateTime<Utc>> {
+    let last_start = last_run_started_at?;
+    let interval = expected_run_interval_in_seconds.filter(|interval| *interval > 0)?;
+    let slack_ms = (interval * 250).max(MIN_PIPELINE_LATENESS_SLACK_IN_SECONDS * 1000);
+    Some(last_start + ChronoDuration::milliseconds(interval * 1000 + slack_ms))
+}
+
+/// Computes `run_duration_ratio` (`DataPipelineSchedule.getDurationRatio`).
+fn duration_ratio(
+    duration_in_seconds: i64,
+    typical_duration_in_seconds: Option<i64>,
+) -> Option<f64> {
+    let typical = typical_duration_in_seconds?;
+    if duration_in_seconds < 0 {
+        return None;
+    }
+    let typical = typical.max(MIN_TYPICAL_DURATION_IN_SECONDS) as f64;
+    Some((duration_in_seconds as f64 / typical * 100.0).round() / 100.0)
+}
+
+/// Whether a run starting at `run_started_at` clears an existing circuit-breaker stop
+/// (`OpenLineageIngest.isCircuitBreakerStopEndedBy`).
+fn is_circuit_breaker_stop_ended_by(
+    stopped_at: Option<DateTime<Utc>>,
+    run_started_at: DateTime<Utc>,
+) -> bool {
+    stopped_at.is_some_and(|stopped| run_started_at.timestamp_millis() > stopped.timestamp_millis())
+}
+
+/// Clamps an external producer timestamp to `[now - 30d, now + 5m]`, falling back to `now`
+/// when absent, unparseable, or far off (`OpenLineageEvent.ts` & `SyncWebhooks.ts`).
+fn clamp_event_time(raw: Option<&Value>, now: DateTime<Utc>) -> DateTime<Utc> {
+    let parsed = raw
+        .and_then(Value::as_str)
+        .and_then(|s| DateTime::parse_from_rfc3339(s.trim()).ok())
+        .map(|dt| dt.with_timezone(&Utc));
+    let now_ms = now.timestamp_millis();
+    parsed
+        .filter(|dt| {
+            let ms = dt.timestamp_millis();
+            ms <= now_ms + MAX_FUTURE_EVENT_SKEW_MS && ms >= now_ms - MAX_PAST_EVENT_AGE_MS
+        })
+        .unwrap_or(now)
+}
+
+/// Reads Airflow's `run.facets.airflow.taskInstance.try_number` (`readAttemptNumber`).
+fn read_openlineage_attempt_number(facets: Option<&Map<String, Value>>) -> Option<i32> {
+    let raw = facets?
+        .get("airflow")
+        .and_then(Value::as_object)?
+        .get("taskInstance")
+        .and_then(Value::as_object)?
+        .get("try_number")?;
+    let parsed: i64 = if let Some(v) = raw.as_i64() {
+        v
+    } else if let Some(v) = raw.as_u64() {
+        i64::try_from(v).ok()?
+    } else if let Some(v) = raw.as_f64() {
+        if v.is_finite() && v.fract() == 0.0 {
+            v as i64
+        } else {
+            return None;
+        }
+    } else {
+        raw.as_str()?.trim().parse::<i64>().ok()?
+    };
+    (parsed > 0 && parsed < 1000)
+        .then(|| i32::try_from(parsed).ok())
+        .flatten()
+}
+
+/// Reads `run.facets.nominalTime.nominalStartTime`, accepting backfills in the past
+/// and up to 5 minutes past `event_time` (`readOpenLineageEvent`).
+fn read_openlineage_scheduled_at(
+    facets: Option<&Map<String, Value>>,
+    event_time: DateTime<Utc>,
+) -> Option<DateTime<Utc>> {
+    let raw = facets?
+        .get("nominalTime")
+        .and_then(Value::as_object)?
+        .get("nominalStartTime")
+        .and_then(Value::as_str)?;
+    let dt = DateTime::parse_from_rfc3339(raw.trim())
+        .ok()?
+        .with_timezone(&Utc);
+    (dt.timestamp_millis() <= event_time.timestamp_millis() + MAX_FUTURE_EVENT_SKEW_MS)
+        .then_some(dt)
+}
+
+/// Reads an optional `traceId` carried on an OpenLineage event (`run.facets.trace.traceId`
+/// or top-level `traceId`).
+fn read_openlineage_trace_id(ev: &Value, facets: Option<&Map<String, Value>>) -> Option<String> {
+    facets
+        .and_then(|f| f.get("trace"))
+        .and_then(Value::as_object)
+        .and_then(|t| t.get("traceId"))
+        .or_else(|| ev.get("traceId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| truncate_chars(s, 100))
+}
+
+/// Builds a `MetricItemV3` JSON row for a data pipeline metric (`OpenLineageIngest.buildPipelineMetricRow`).
+fn build_pipeline_metric_row(
+    project_id: &str,
+    pipeline: &KeptPipeline,
+    metric_name: &str,
+    value: f64,
+    at: DateTime<Utc>,
+    retention_days: i64,
+) -> Value {
+    let time = at.format("%Y-%m-%d %H:%M:%S").to_string();
+    let retention_date = (at + ChronoDuration::days(retention_days))
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string();
+    let time_unix_nano = (i128::from(at.timestamp_millis()) * 1_000_000).to_string();
+    let mut attributes = Map::new();
+    attributes.insert(
+        "oneuptime.data.pipeline.id".to_string(),
+        Value::String(pipeline.id.to_string()),
+    );
+    attributes.insert(
+        "oneuptime.data.pipeline.name".to_string(),
+        Value::String(pipeline.job_name.clone()),
+    );
+    attributes.insert(
+        "oneuptime.data.pipeline.namespace".to_string(),
+        Value::String(pipeline.job_namespace.clone()),
+    );
+    let attribute_keys: Vec<Value> = attributes.keys().cloned().map(Value::String).collect();
+    let json_val = if !value.is_finite() {
+        Value::Null
+    } else if value.fract() == 0.0 && value.abs() < 9_007_199_254_740_992.0 {
+        Value::from(value as i64)
+    } else {
+        Value::from(value)
+    };
+    json!({
+        "_id": Uuid::now_v7().to_string(),
+        "createdAt": time,
+        "projectId": project_id,
+        "primaryEntityId": pipeline.id.to_string(),
+        "primaryEntityType": "DataPipeline",
+        "name": metric_name,
+        "aggregationTemporality": null,
+        "metricPointType": "Gauge",
+        "time": time,
+        "startTime": null,
+        "timeUnixNano": time_unix_nano,
+        "startTimeUnixNano": null,
+        "attributes": attributes,
+        "attributeKeys": attribute_keys,
+        "isMonotonic": null,
+        "count": null,
+        "sum": null,
+        "min": null,
+        "max": null,
+        "bucketCounts": [],
+        "explicitBounds": [],
+        "value": json_val,
+        "retentionDate": retention_date,
+    })
+}
+
+/// Watched tables belonging to `schema_name` (case-insensitive) when exactly one
+/// watched store has a schema of that name (`SyncWebhooks.findSchemaTables`).
+fn find_schema_tables(catalog: &ProjectCatalog, schema_name: &str) -> Vec<Uuid> {
+    let mut by_store: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
+    for (&asset_id, table) in &catalog.tables {
+        if table.schema_name.eq_ignore_ascii_case(schema_name) {
+            by_store
+                .entry(table.data_store_id)
+                .or_default()
+                .push(asset_id);
+        }
+    }
+    if by_store.len() != 1 {
+        return Vec::new();
+    }
+    let mut ids = by_store.into_values().next().unwrap_or_default();
+    ids.sort();
+    ids.truncate(MAX_DATASETS_KEPT);
+    ids
+}
 
 /// What a data pipeline OneUptime records for the first time is handed to: the app hands the
 /// store one that applies the project's data pipeline owner rules to it, as Node's
@@ -362,13 +697,23 @@ impl PgSecondaryFeedStore {
         inputs: &[String],
         outputs: &[String],
         at: DateTime<Utc>,
-    ) -> Result<Uuid, sqlx::Error> {
+    ) -> Result<KeptPipeline, sqlx::Error> {
         let pipeline_key = truncate_chars(&format!("{job_namespace}/{job_name}"), 500);
         let ns_trimmed = truncate_chars(job_namespace, 500);
         let name_trimmed = truncate_chars(job_name, 500);
 
         let existing = sqlx::query(
-            r#"SELECT "_id" AS id, "inputs" AS inputs, "outputs" AS outputs
+            r#"SELECT "_id" AS id,
+                      "jobNamespace" AS job_namespace,
+                      "jobName" AS job_name,
+                      "inputs" AS inputs,
+                      "outputs" AS outputs,
+                      "runCount" AS run_count,
+                      "lastRunId" AS last_run_id,
+                      "lastRunStartedAt" AS last_run_started_at,
+                      "typicalRunDurationInSeconds" AS typical_run_duration_in_seconds,
+                      "expectedRunIntervalInSeconds" AS expected_run_interval_in_seconds,
+                      "circuitBreakerStoppedAt" AS circuit_breaker_stopped_at
                FROM "DataPipeline"
                WHERE "projectId" = $1::uuid
                  AND "pipelineKey" = $2
@@ -403,7 +748,21 @@ impl PgSecondaryFeedStore {
             ))
             .execute(&self.pool)
             .await?;
-            return Ok(id);
+            return Ok(KeptPipeline {
+                id,
+                job_namespace: row.try_get("job_namespace")?,
+                job_name: row.try_get("job_name")?,
+                run_count: row.try_get::<Option<i32>, _>("run_count")?.unwrap_or(0),
+                last_run_id: row.try_get("last_run_id")?,
+                last_run_started_at: row.try_get("last_run_started_at")?,
+                typical_run_duration_in_seconds: row
+                    .try_get::<Option<i32>, _>("typical_run_duration_in_seconds")?
+                    .map(i64::from),
+                expected_run_interval_in_seconds: row
+                    .try_get::<Option<i32>, _>("expected_run_interval_in_seconds")?
+                    .map(i64::from),
+                circuit_breaker_stopped_at: row.try_get("circuit_breaker_stopped_at")?,
+            });
         }
 
         let new_id = Uuid::new_v4();
@@ -429,21 +788,71 @@ impl PgSecondaryFeedStore {
         .execute(&self.pool)
         .await?;
         self.pipeline_first_seen(project_id, new_id).await;
-        Ok(new_id)
+        Ok(KeptPipeline {
+            id: new_id,
+            job_namespace: ns_trimmed,
+            job_name: name_trimmed,
+            run_count: 0,
+            last_run_id: None,
+            last_run_started_at: None,
+            typical_run_duration_in_seconds: None,
+            expected_run_interval_in_seconds: None,
+            circuit_breaker_stopped_at: None,
+        })
+    }
+
+    async fn learn_expected_interval(
+        &self,
+        data_pipeline_id: Uuid,
+    ) -> Result<Option<i64>, sqlx::Error> {
+        type StartRow = (Option<DateTime<Utc>>, Option<DateTime<Utc>>);
+        let rows: Vec<StartRow> = sqlx::query_as(
+            r#"SELECT "startedAt", "scheduledAt" FROM "DataPipelineRun"
+               WHERE "dataPipelineId" = $1 AND "deletedAt" IS NULL
+               ORDER BY "startedAt" DESC LIMIT $2"#,
+        )
+        .bind(data_pipeline_id)
+        .bind(i64::try_from(RUNS_FOR_EXPECTED_INTERVAL).unwrap_or(50))
+        .fetch_all(&self.pool)
+        .await?;
+        let starts: Vec<DateTime<Utc>> = rows
+            .into_iter()
+            .filter_map(|(started_at, scheduled_at)| scheduled_at.or(started_at))
+            .collect();
+        Ok(expected_interval_in_seconds(&starts))
+    }
+
+    async fn learn_typical_duration(
+        &self,
+        data_pipeline_id: Uuid,
+    ) -> Result<Option<i64>, sqlx::Error> {
+        let rows: Vec<Option<i32>> = sqlx::query_scalar(
+            r#"SELECT "durationInSeconds" FROM "DataPipelineRun"
+               WHERE "dataPipelineId" = $1 AND "state" = 'COMPLETE' AND "deletedAt" IS NULL
+               ORDER BY "startedAt" DESC LIMIT $2"#,
+        )
+        .bind(data_pipeline_id)
+        .bind(i64::try_from(RUNS_FOR_TYPICAL_DURATION).unwrap_or(20))
+        .fetch_all(&self.pool)
+        .await?;
+        let durations: Vec<i64> = rows.into_iter().flatten().map(i64::from).collect();
+        Ok(typical_duration_in_seconds(&durations))
     }
 
     #[allow(clippy::too_many_arguments)]
     async fn record_pipeline_run(
         &self,
         project_id: &str,
-        pipeline_id: Uuid,
+        pipeline: &mut KeptPipeline,
         run_id: &str,
         event_state: &str,
         event_time: DateTime<Utc>,
-        error_message: Option<&str>,
+        meta: PipelineRunMeta<'_>,
         inputs: &[String],
         outputs: &[String],
         output_asset_ids: &[Uuid],
+        metric_rows: &mut Vec<Value>,
+        retention_days: i64,
     ) -> Result<(), sqlx::Error> {
         let run_id_trimmed = truncate_chars(run_id, 100);
         let state_upper = truncate_chars(&event_state.trim().to_ascii_uppercase(), 100);
@@ -454,6 +863,7 @@ impl PgSecondaryFeedStore {
             r#"SELECT "_id" AS id,
                       "state" AS state,
                       "startedAt" AS started_at,
+                      "scheduledAt" AS scheduled_at,
                       "endedAt" AS ended_at,
                       "inputs" AS inputs,
                       "outputs" AS outputs,
@@ -464,7 +874,7 @@ impl PgSecondaryFeedStore {
                  AND "deletedAt" IS NULL
                LIMIT 1"#,
         )
-        .bind(pipeline_id)
+        .bind(pipeline.id)
         .bind(&run_id_trimmed)
         .fetch_optional(&self.pool)
         .await?;
@@ -495,17 +905,24 @@ impl PgSecondaryFeedStore {
         } else {
             existing_ended
         };
-        let duration_secs: Option<i32> = ended_at.map(|end| {
-            let secs = (end - started_at).num_seconds().max(0);
-            i32::try_from(secs).unwrap_or(i32::MAX)
+        let duration_in_seconds: Option<i64> = ended_at.map(|end| {
+            let diff_ms = (end.timestamp_millis() - started_at.timestamp_millis()).max(0);
+            (diff_ms + 500) / 1000
         });
+        let duration_secs: Option<i32> =
+            duration_in_seconds.map(|d| i32::try_from(d).unwrap_or(i32::MAX));
         let stored_error: Option<String> = if is_failed || state_upper == "RESCHEDULED" {
-            error_message
+            meta.error_message
                 .map(|e| truncate_chars(e.trim(), MAX_ERROR_LENGTH))
                 .filter(|e| !e.is_empty())
         } else {
             None
         };
+        let stored_trace_id: Option<String> = meta
+            .trace_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| truncate_chars(s, 100));
 
         let existing_inputs: Option<Value> = existing
             .as_ref()
@@ -534,9 +951,12 @@ impl PgSecondaryFeedStore {
                        "endedAt" = $4,
                        "durationInSeconds" = $5,
                        "errorMessage" = COALESCE($6, "errorMessage"),
-                       "inputs" = $7,
-                       "outputs" = $8,
-                       "outputDataAssetIds" = $9,
+                       "scheduledAt" = COALESCE("scheduledAt", $7),
+                       "attemptNumber" = COALESCE($8, "attemptNumber"),
+                       "traceId" = COALESCE($9, "traceId"),
+                       "inputs" = $10,
+                       "outputs" = $11,
+                       "outputDataAssetIds" = $12,
                        "updatedAt" = now(),
                        "version" = "version" + 1
                    WHERE "_id" = $1"#,
@@ -547,6 +967,9 @@ impl PgSecondaryFeedStore {
             .bind(ended_at)
             .bind(duration_secs)
             .bind(&stored_error)
+            .bind(meta.scheduled_at)
+            .bind(meta.attempt_number)
+            .bind(&stored_trace_id)
             .bind(Value::Array(
                 merged_inputs.into_iter().map(Value::String).collect(),
             ))
@@ -562,18 +985,23 @@ impl PgSecondaryFeedStore {
             let new_run_id = Uuid::new_v4();
             sqlx::query(
                 r#"INSERT INTO "DataPipelineRun"
-                     ("_id", "projectId", "dataPipelineId", "runId", "state", "startedAt", "endedAt", "durationInSeconds", "errorMessage", "inputs", "outputs", "outputDataAssetIds", "version", "createdByActorType")
-                   VALUES ($1, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 1, 'System')"#,
+                     ("_id", "projectId", "dataPipelineId", "runId", "state", "startedAt", "endedAt",
+                      "durationInSeconds", "errorMessage", "scheduledAt", "attemptNumber", "traceId",
+                      "inputs", "outputs", "outputDataAssetIds", "version", "createdByActorType")
+                   VALUES ($1, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, 1, 'System')"#,
             )
             .bind(new_run_id)
             .bind(project_id)
-            .bind(pipeline_id)
+            .bind(pipeline.id)
             .bind(&run_id_trimmed)
             .bind(&final_state)
             .bind(started_at)
             .bind(ended_at)
             .bind(duration_secs)
             .bind(&stored_error)
+            .bind(meta.scheduled_at)
+            .bind(meta.attempt_number)
+            .bind(&stored_trace_id)
             .bind(Value::Array(
                 merged_inputs.into_iter().map(Value::String).collect(),
             ))
@@ -587,62 +1015,132 @@ impl PgSecondaryFeedStore {
             .await?;
         }
 
-        // Update pipeline's latest run summary and runCount.
-        let run_count_delta: i32 = if is_new_run { 1 } else { 0 };
-        let last_success_at: Option<DateTime<Utc>> =
-            if is_final && !was_final && state_upper == "COMPLETE" {
-                Some(event_time)
+        // Update pipeline's latest run summary, schedule learning, and circuit-breaker state.
+        let is_latest = pipeline.last_run_started_at.is_none()
+            || pipeline.last_run_id.as_deref() == Some(run_id_trimmed.as_str())
+            || pipeline
+                .last_run_started_at
+                .is_some_and(|prev| started_at >= prev);
+        let ends_now = is_final && !was_final;
+        let expected_interval = if is_new_run {
+            self.learn_expected_interval(pipeline.id).await?
+        } else {
+            None
+        };
+        let typical_duration = if ends_now && state_upper == "COMPLETE" {
+            self.learn_typical_duration(pipeline.id).await?
+        } else {
+            None
+        };
+        let is_late_at_moved = is_latest || expected_interval.is_some();
+        let late_at = data_pipeline_late_at(
+            if is_latest {
+                Some(started_at)
             } else {
-                None
-            };
-        let last_failure_at: Option<DateTime<Utc>> = if is_final && !was_final && is_failed {
-            Some(event_time)
-        } else {
-            None
-        };
-        let last_err = if last_failure_at.is_some() {
-            stored_error.clone()
-        } else {
-            None
-        };
+                pipeline.last_run_started_at
+            },
+            expected_interval.or(pipeline.expected_run_interval_in_seconds),
+        );
+        let ends_circuit_breaker_stop =
+            is_circuit_breaker_stop_ended_by(pipeline.circuit_breaker_stopped_at, started_at);
+
+        let run_count_delta: i32 = if is_new_run { 1 } else { 0 };
+        let expected_interval_i32 = expected_interval.map(|v| i32::try_from(v).unwrap_or(i32::MAX));
+        let typical_duration_i32 = typical_duration.map(|v| i32::try_from(v).unwrap_or(i32::MAX));
+        let record_success = ends_now && state_upper == "COMPLETE";
+        let record_failure = ends_now && is_failed;
 
         sqlx::query(
             r#"UPDATE "DataPipeline"
                SET "runCount" = COALESCE("runCount", 0) + $2,
-                   "lastRunId" = CASE
-                       WHEN "lastRunStartedAt" IS NULL OR "lastRunId" = $3 OR $5 >= "lastRunStartedAt"
-                       THEN $3 ELSE "lastRunId" END,
-                   "lastRunState" = CASE
-                       WHEN "lastRunStartedAt" IS NULL OR "lastRunId" = $3 OR $5 >= "lastRunStartedAt"
-                       THEN $4 ELSE "lastRunState" END,
-                   "lastRunStartedAt" = CASE
-                       WHEN "lastRunStartedAt" IS NULL OR "lastRunId" = $3 OR $5 >= "lastRunStartedAt"
-                       THEN $5 ELSE "lastRunStartedAt" END,
-                   "lastRunEndedAt" = CASE
-                       WHEN "lastRunStartedAt" IS NULL OR "lastRunId" = $3 OR $5 >= "lastRunStartedAt"
-                       THEN $6 ELSE "lastRunEndedAt" END,
-                   "lastRunDurationInSeconds" = CASE
-                       WHEN "lastRunStartedAt" IS NULL OR "lastRunId" = $3 OR $5 >= "lastRunStartedAt"
-                       THEN $7 ELSE "lastRunDurationInSeconds" END,
-                   "lastSuccessAt" = COALESCE($8, "lastSuccessAt"),
-                   "lastFailureAt" = COALESCE($9, "lastFailureAt"),
-                   "lastErrorMessage" = COALESCE($10, "lastErrorMessage"),
+                   "expectedRunIntervalInSeconds" = COALESCE($3, "expectedRunIntervalInSeconds"),
+                   "lateAt" = CASE WHEN $4 THEN $5 ELSE "lateAt" END,
+                   "typicalRunDurationInSeconds" = COALESCE($6, "typicalRunDurationInSeconds"),
+                   "lastRunId" = CASE WHEN $7 THEN $8 ELSE "lastRunId" END,
+                   "lastRunState" = CASE WHEN $7 THEN $9 ELSE "lastRunState" END,
+                   "lastRunStartedAt" = CASE WHEN $7 THEN $10 ELSE "lastRunStartedAt" END,
+                   "lastRunEndedAt" = CASE WHEN $7 THEN $11 ELSE "lastRunEndedAt" END,
+                   "lastRunDurationInSeconds" = CASE WHEN $7 THEN $12 ELSE "lastRunDurationInSeconds" END,
+                   "lastSuccessAt" = CASE WHEN $13 THEN $14 ELSE "lastSuccessAt" END,
+                   "lastFailureAt" = CASE WHEN $15 THEN $14 ELSE "lastFailureAt" END,
+                   "lastErrorMessage" = CASE WHEN $15 THEN $16 ELSE "lastErrorMessage" END,
+                   "circuitBreakerStoppedAt" = CASE WHEN $17 THEN NULL ELSE "circuitBreakerStoppedAt" END,
+                   "circuitBreakerReasons" = CASE WHEN $17 THEN NULL ELSE "circuitBreakerReasons" END,
                    "updatedAt" = now(),
                    "version" = "version" + 1
                WHERE "_id" = $1"#,
         )
-        .bind(pipeline_id)
+        .bind(pipeline.id)
         .bind(run_count_delta)
+        .bind(expected_interval_i32)
+        .bind(is_late_at_moved)
+        .bind(late_at)
+        .bind(typical_duration_i32)
+        .bind(is_latest)
         .bind(&run_id_trimmed)
         .bind(&final_state)
         .bind(started_at)
         .bind(ended_at)
         .bind(duration_secs)
-        .bind(last_success_at)
-        .bind(last_failure_at)
-        .bind(&last_err)
+        .bind(record_success)
+        .bind(event_time)
+        .bind(record_failure)
+        .bind(&stored_error)
+        .bind(ends_circuit_breaker_stop)
         .execute(&self.pool)
         .await?;
+
+        // Emit pipeline run metrics once, as the run ends (against typical duration BEFORE this run).
+        if ends_now {
+            metric_rows.push(build_pipeline_metric_row(
+                project_id,
+                pipeline,
+                PIPELINE_RUN_FAILED_METRIC,
+                if is_failed { 1.0 } else { 0.0 },
+                event_time,
+                retention_days,
+            ));
+            if let Some(duration) = duration_in_seconds.filter(|_| state_upper != "RESCHEDULED") {
+                metric_rows.push(build_pipeline_metric_row(
+                    project_id,
+                    pipeline,
+                    PIPELINE_RUN_DURATION_METRIC,
+                    duration as f64,
+                    event_time,
+                    retention_days,
+                ));
+                if let Some(ratio) =
+                    duration_ratio(duration, pipeline.typical_run_duration_in_seconds)
+                {
+                    metric_rows.push(build_pipeline_metric_row(
+                        project_id,
+                        pipeline,
+                        PIPELINE_RUN_DURATION_RATIO_METRIC,
+                        ratio,
+                        event_time,
+                        retention_days,
+                    ));
+                }
+            }
+        }
+
+        // Keep in-memory snapshot in sync for multi-event calls (e.g. START then COMPLETE).
+        if is_new_run {
+            pipeline.run_count = pipeline.run_count.saturating_add(1);
+        }
+        if let Some(interval) = expected_interval {
+            pipeline.expected_run_interval_in_seconds = Some(interval);
+        }
+        if let Some(typical) = typical_duration {
+            pipeline.typical_run_duration_in_seconds = Some(typical);
+        }
+        if is_latest {
+            pipeline.last_run_id = Some(run_id_trimmed);
+            pipeline.last_run_started_at = Some(started_at);
+        }
+        if ends_circuit_breaker_stop {
+            pipeline.circuit_breaker_stopped_at = None;
+        }
 
         Ok(())
     }
@@ -808,12 +1306,24 @@ impl SecondaryFeedStore for PgSecondaryFeedStore {
         &self,
         project_id: &str,
         events: &[Value],
-    ) -> Result<usize, FeedStoreError> {
+    ) -> Result<PipelineIngestOutcome, FeedStoreError> {
         let now = Utc::now();
         let catalog = self.load_project_catalog(project_id).await?;
-        let mut accepted = 0usize;
+        let retention_days = MonitorMetricRetention::shared()
+            .retention_days(&self.pool, now)
+            .await;
 
-        for ev in events {
+        // Sort events chronologically after clamping skewed producer clocks: START before COMPLETE.
+        let mut ordered: Vec<(DateTime<Utc>, &Value)> = events
+            .iter()
+            .map(|ev| (clamp_event_time(ev.get("eventTime"), now), ev))
+            .collect();
+        ordered.sort_by_key(|(at, _)| at.timestamp_millis());
+
+        let mut accepted = 0usize;
+        let mut metric_rows = Vec::new();
+
+        for (event_time, ev) in ordered {
             let Some(job) = ev.get("job").and_then(Value::as_object) else {
                 continue;
             };
@@ -834,13 +1344,6 @@ impl SecondaryFeedStore for PgSecondaryFeedStore {
                 continue;
             };
 
-            let event_time = ev
-                .get("eventTime")
-                .and_then(Value::as_str)
-                .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-                .map(|dt| dt.with_timezone(&Utc))
-                .unwrap_or(now);
-
             let input_datasets = extract_openlineage_datasets(ev.get("inputs"));
             let output_datasets = extract_openlineage_datasets(ev.get("outputs"));
             let input_labels: Vec<String> = input_datasets
@@ -852,7 +1355,7 @@ impl SecondaryFeedStore for PgSecondaryFeedStore {
                 .map(|(ns, name)| format!("{ns}/{name}"))
                 .collect();
 
-            let pipeline_id = self
+            let mut pipeline = self
                 .upsert_pipeline(
                     project_id,
                     job_namespace,
@@ -877,36 +1380,48 @@ impl SecondaryFeedStore for PgSecondaryFeedStore {
                     .get("eventType")
                     .and_then(Value::as_str)
                     .unwrap_or("OTHER");
-                let error_message = ev
+                let facets = ev
                     .get("run")
                     .and_then(|r| r.get("facets"))
+                    .and_then(Value::as_object);
+                let error_message = facets
                     .and_then(|f| f.get("errorMessage"))
                     .and_then(|em| em.get("message"))
                     .and_then(Value::as_str);
+                let scheduled_at = read_openlineage_scheduled_at(facets, event_time);
+                let attempt_number = read_openlineage_attempt_number(facets);
+                let trace_id = read_openlineage_trace_id(ev, facets);
 
                 self.record_pipeline_run(
                     project_id,
-                    pipeline_id,
+                    &mut pipeline,
                     run_id,
                     event_type,
                     event_time,
-                    error_message,
+                    PipelineRunMeta {
+                        error_message,
+                        scheduled_at,
+                        attempt_number,
+                        trace_id: trace_id.as_deref(),
+                    },
                     &input_labels,
                     &output_labels,
                     &output_asset_ids,
+                    &mut metric_rows,
+                    retention_days,
                 )
                 .await?;
             }
 
             // Upsert DataAssetLineage edges for matched watched tables.
             for &out_id in &output_asset_ids {
-                self.upsert_lineage_edge(project_id, pipeline_id, None, out_id, event_time)
+                self.upsert_lineage_edge(project_id, pipeline.id, None, out_id, event_time)
                     .await?;
                 for &in_id in &input_asset_ids {
                     if in_id != out_id {
                         self.upsert_lineage_edge(
                             project_id,
-                            pipeline_id,
+                            pipeline.id,
                             Some(in_id),
                             out_id,
                             event_time,
@@ -919,7 +1434,10 @@ impl SecondaryFeedStore for PgSecondaryFeedStore {
             accepted += 1;
         }
 
-        Ok(accepted)
+        Ok(PipelineIngestOutcome {
+            accepted,
+            metric_rows,
+        })
     }
 
     async fn record_dbt_artifacts(
@@ -954,10 +1472,14 @@ impl SecondaryFeedStore for PgSecondaryFeedStore {
         let pipeline_name = pipeline_name.as_str();
         // Read as it is now, once for the whole upload.
         let catalog = self.load_project_catalog(project_id).await?;
+        let retention_days = MonitorMetricRetention::shared()
+            .retention_days(&self.pool, now)
+            .await;
         let mut run_state: Option<&str> = None;
-        let pipeline_id = self
+        let mut pipeline = self
             .upsert_pipeline(project_id, "dbt", pipeline_name, &[], &[], now)
             .await?;
+        let mut pipeline_metric_rows = Vec::new();
 
         // The invocation as the run of the project's pipeline: its start, and its end
         // (`getDbtInvocationEvents`), for run results with dbt's invocation id.
@@ -966,26 +1488,33 @@ impl SecondaryFeedStore for PgSecondaryFeedStore {
                 let outcome = dbt_invocation_outcome(results);
                 self.record_pipeline_run(
                     project_id,
-                    pipeline_id,
+                    &mut pipeline,
                     invocation_id,
                     "START",
                     outcome.started_at,
-                    None,
+                    PipelineRunMeta::default(),
                     &[],
                     &[],
                     &[],
+                    &mut pipeline_metric_rows,
+                    retention_days,
                 )
                 .await?;
                 self.record_pipeline_run(
                     project_id,
-                    pipeline_id,
+                    &mut pipeline,
                     invocation_id,
                     outcome.state,
                     outcome.ended_at,
-                    outcome.error_message.as_deref(),
+                    PipelineRunMeta {
+                        error_message: outcome.error_message.as_deref(),
+                        ..PipelineRunMeta::default()
+                    },
                     &[],
                     &[],
                     &[],
+                    &mut pipeline_metric_rows,
+                    retention_days,
                 )
                 .await?;
                 run_state = Some(outcome.state);
@@ -1029,7 +1558,7 @@ impl SecondaryFeedStore for PgSecondaryFeedStore {
                 &matched,
                 &matched_by_uid,
                 &results,
-                pipeline_id,
+                pipeline.id,
                 now,
             )
             .await?;
@@ -1059,6 +1588,7 @@ impl SecondaryFeedStore for PgSecondaryFeedStore {
                 "run": run_state,
             }),
             metric_rows: tests.metric_rows,
+            pipeline_metric_rows,
         })
     }
 
@@ -1066,7 +1596,7 @@ impl SecondaryFeedStore for PgSecondaryFeedStore {
         &self,
         project_id: &str,
         payload: &Value,
-    ) -> Result<(), FeedStoreError> {
+    ) -> Result<PipelineIngestOutcome, FeedStoreError> {
         let now = Utc::now();
         let event = payload
             .get("event")
@@ -1075,7 +1605,7 @@ impl SecondaryFeedStore for PgSecondaryFeedStore {
             .unwrap_or_default();
         if event != "sync_start" && event != "sync_end" {
             // Non-sync events (e.g. webhook test ping, connector_created) are accepted no-ops.
-            return Ok(());
+            return Ok(PipelineIngestOutcome::default());
         }
 
         let connector_id = read_json_text(
@@ -1101,27 +1631,29 @@ impl SecondaryFeedStore for PgSecondaryFeedStore {
         let (Some(connector_id), Some(connector_name), Some(group_id)) =
             (connector_id, connector_name, destination_group_id)
         else {
-            return Ok(());
+            return Ok(PipelineIngestOutcome::default());
         };
 
-        let at = payload
-            .get("created")
-            .and_then(Value::as_str)
-            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-            .map(|dt| dt.with_timezone(&Utc))
-            .unwrap_or(now);
+        let at = clamp_event_time(payload.get("created"), now);
+        let retention_days = MonitorMetricRetention::shared()
+            .retention_days(&self.pool, now)
+            .await;
 
         let job_namespace = format!("fivetran://{group_id}");
-        let pipeline_id = self
+        let mut pipeline = self
             .upsert_pipeline(project_id, &job_namespace, &connector_name, &[], &[], at)
             .await?;
 
-        let raw_sync_id = read_json_text(payload.get("sync_id"), 200)
-            .unwrap_or_else(|| format!("fivetran:{group_id}:{connector_id}:{}", at.timestamp()));
+        let raw_sync_id = read_json_text(payload.get("sync_id"), 200).unwrap_or_else(|| {
+            format!(
+                "fivetran:{connector_id}:{}",
+                at.to_rfc3339_opts(SecondsFormat::Millis, true)
+            )
+        });
         let run_id = deterministic_run_id(&raw_sync_id);
 
         let data = payload.get("data");
-        let (state, error_message) = if event == "sync_start" {
+        let (state, error_message): (&str, Option<String>) = if event == "sync_start" {
             ("START", None)
         } else {
             let status = data
@@ -1131,34 +1663,79 @@ impl SecondaryFeedStore for PgSecondaryFeedStore {
                 .unwrap_or_default();
             let reason = data
                 .and_then(|d| d.get("reason").or_else(|| d.get("message")))
-                .and_then(Value::as_str);
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
             match status.as_str() {
                 "SUCCESSFUL" => ("COMPLETE", None),
-                "RESCHEDULED" => ("RESCHEDULED", reason),
-                _ => ("FAIL", reason.or(Some("Fivetran sync failed"))),
+                "RESCHEDULED" => (
+                    "RESCHEDULED",
+                    Some(match reason {
+                        Some(r) => format!("Rescheduled by Fivetran: {r}"),
+                        None => "Rescheduled by Fivetran.".to_string(),
+                    }),
+                ),
+                _ => (
+                    "FAIL",
+                    Some(match reason {
+                        Some(r) => r.to_string(),
+                        None => format!(
+                            "Fivetran ended the sync {}.",
+                            if status.is_empty() {
+                                "with no status".to_string()
+                            } else {
+                                status.to_ascii_lowercase()
+                            }
+                        ),
+                    }),
+                ),
             }
         };
 
+        // On `sync_end`, match watched tables in the connector's destination schema when
+        // exactly one watched store holds that schema (`SyncWebhooks.findSchemaTables`).
+        let output_asset_ids = if event == "sync_end" {
+            let catalog = self.load_project_catalog(project_id).await?;
+            find_schema_tables(&catalog, &connector_name)
+        } else {
+            Vec::new()
+        };
+
+        let mut metric_rows = Vec::new();
         self.record_pipeline_run(
             project_id,
-            pipeline_id,
+            &mut pipeline,
             &run_id,
             state,
             at,
-            error_message,
+            PipelineRunMeta {
+                error_message: error_message.as_deref(),
+                ..PipelineRunMeta::default()
+            },
             &[],
             &[],
-            &[],
+            &output_asset_ids,
+            &mut metric_rows,
+            retention_days,
         )
         .await?;
-        Ok(())
+
+        for &out_id in &output_asset_ids {
+            self.upsert_lineage_edge(project_id, pipeline.id, None, out_id, at)
+                .await?;
+        }
+
+        Ok(PipelineIngestOutcome {
+            accepted: 1,
+            metric_rows,
+        })
     }
 
     async fn record_airbyte_webhook(
         &self,
         project_id: &str,
         payload: &Value,
-    ) -> Result<(), FeedStoreError> {
+    ) -> Result<PipelineIngestOutcome, FeedStoreError> {
         let now = Utc::now();
         let data = payload.get("data").unwrap_or(payload);
         let workspace_id = read_json_text(
@@ -1169,33 +1746,48 @@ impl SecondaryFeedStore for PgSecondaryFeedStore {
             200,
         )
         .unwrap_or_else(|| "default".to_string());
+        let connection_id = read_json_text(
+            data.get("connection")
+                .and_then(|c| c.get("id"))
+                .or_else(|| data.get("connectionId"))
+                .or_else(|| data.get("connection_id")),
+            200,
+        );
         let connection_name = read_json_text(
             data.get("connection")
                 .and_then(|c| c.get("name"))
                 .or_else(|| data.get("connectionName"))
-                .or_else(|| data.get("connection_name"))
-                .or_else(|| data.get("connection").and_then(|c| c.get("id"))),
+                .or_else(|| data.get("connection_name")),
             500,
-        );
+        )
+        .or_else(|| connection_id.clone());
         let Some(connection_name) = connection_name else {
-            return Ok(());
+            return Ok(PipelineIngestOutcome::default());
         };
 
-        let started_at = data
-            .get("startedAt")
-            .and_then(Value::as_str)
-            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-            .map(|dt| dt.with_timezone(&Utc))
-            .unwrap_or(now);
-        let finished_at = data
-            .get("finishedAt")
-            .and_then(Value::as_str)
-            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-            .map(|dt| dt.with_timezone(&Utc))
-            .unwrap_or(now);
+        let finished_at = clamp_event_time(data.get("finishedAt"), now);
+        let started_at = if data.get("startedAt").is_some() {
+            clamp_event_time(data.get("startedAt"), now)
+        } else if let Some(dur_secs) = data
+            .get("durationInSeconds")
+            .and_then(Value::as_f64)
+            .filter(|d| d.is_finite() && *d >= 0.0)
+        {
+            let dur_ms = (dur_secs * 1000.0).round() as i64;
+            DateTime::<Utc>::from_timestamp_millis(finished_at.timestamp_millis() - dur_ms)
+                .unwrap_or(finished_at)
+        } else {
+            finished_at
+        };
+        // A start after its end is the clocks disagreeing: the end stands.
+        let started_at = started_at.min(finished_at);
+
+        let retention_days = MonitorMetricRetention::shared()
+            .retention_days(&self.pool, now)
+            .await;
 
         let job_namespace = format!("airbyte://{workspace_id}");
-        let pipeline_id = self
+        let mut pipeline = self
             .upsert_pipeline(
                 project_id,
                 &job_namespace,
@@ -1207,13 +1799,12 @@ impl SecondaryFeedStore for PgSecondaryFeedStore {
             .await?;
 
         let raw_job_id = read_json_text(data.get("jobId").or_else(|| data.get("job_id")), 200)
-            .unwrap_or_else(|| {
-                format!(
-                    "airbyte:{workspace_id}:{connection_name}:{}",
-                    finished_at.timestamp()
-                )
-            });
-        let run_id = deterministic_run_id(&raw_job_id);
+            .unwrap_or_else(|| finished_at.to_rfc3339_opts(SecondsFormat::Millis, true));
+        let run_seed = format!(
+            "airbyte:{}:{raw_job_id}",
+            connection_id.as_deref().unwrap_or(&connection_name)
+        );
+        let run_id = deterministic_run_id(&run_seed);
         let success = data
             .get("success")
             .and_then(Value::as_bool)
@@ -1222,36 +1813,66 @@ impl SecondaryFeedStore for PgSecondaryFeedStore {
                     s.eq_ignore_ascii_case("failed") || s.eq_ignore_ascii_case("error")
                 })
             });
-        let error_message = data
-            .get("errorMessage")
-            .or_else(|| data.get("error_message"))
-            .and_then(Value::as_str);
+        let error_message = if success {
+            None
+        } else {
+            let base = read_json_text(
+                data.get("errorMessage")
+                    .or_else(|| data.get("error_message")),
+                MAX_ERROR_LENGTH,
+            )
+            .unwrap_or_else(|| "The Airbyte sync failed.".to_string());
+            let details: Vec<String> = [
+                read_json_text(data.get("errorType"), 100),
+                read_json_text(data.get("errorOrigin"), 100),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            let full = if details.is_empty() {
+                base
+            } else {
+                format!("{base} ({})", details.join(", "))
+            };
+            Some(truncate_chars(&full, MAX_ERROR_LENGTH))
+        };
 
+        let mut metric_rows = Vec::new();
         self.record_pipeline_run(
             project_id,
-            pipeline_id,
+            &mut pipeline,
             &run_id,
             "START",
             started_at,
-            None,
+            PipelineRunMeta::default(),
             &[],
             &[],
             &[],
+            &mut metric_rows,
+            retention_days,
         )
         .await?;
         self.record_pipeline_run(
             project_id,
-            pipeline_id,
+            &mut pipeline,
             &run_id,
             if success { "COMPLETE" } else { "FAIL" },
             finished_at,
-            if success { None } else { error_message },
+            PipelineRunMeta {
+                error_message: error_message.as_deref(),
+                ..PipelineRunMeta::default()
+            },
             &[],
             &[],
             &[],
+            &mut metric_rows,
+            retention_days,
         )
         .await?;
-        Ok(())
+        Ok(PipelineIngestOutcome {
+            accepted: 1,
+            metric_rows,
+        })
     }
 
     async fn exchange_opamp(

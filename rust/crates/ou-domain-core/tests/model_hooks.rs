@@ -299,8 +299,10 @@ fn the_hooks_of_files_projects_and_views_register_once() -> Result<(), HookRegis
             "DatabaseServerEndpoint",
             "DeviceManagementConnection",
             "File",
+            "Incident",
             "IncomingRequestSecret",
             "LlmObservabilityConnection",
+            "Monitor",
             "MonitorGroup",
             "MonitorStatusTimeline",
             "MonitorTemplate",
@@ -309,11 +311,14 @@ fn the_hooks_of_files_projects_and_views_register_once() -> Result<(), HookRegis
             "NetworkSite",
             "NetworkSiteType",
             "NetworkSnmpCredentialProfile",
+            "OnCallDutyPolicy",
             "OpenStackProjectNotice",
             "Probe",
             "Project",
             "ProjectCallSMSConfig",
+            "ProjectMilestone",
             "ProjectSMTPConfig",
+            "StatusPage",
             "TableView",
             "TeamMember",
             "TeamPermission",
@@ -2150,6 +2155,7 @@ async fn project_hooks_run_saas_billing_lifecycle_on_create_and_delete() -> Test
         subscription_plans: plans,
         billing_provider: Some(Arc::clone(&billing) as Arc<dyn BillingProvider>),
         cache: Some(Arc::new(LocalCacheBackend::new(64))),
+        ..ProjectBillingConfig::default()
     };
 
     let mut hooks = PgHookRegistry::new();

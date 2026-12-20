@@ -24,7 +24,7 @@ use std::future::Future;
 use std::io::Write;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::task::Poll;
 use std::time::{Duration, Instant, SystemTime};
 use thiserror::Error;
@@ -1407,6 +1407,10 @@ fn compress_insert_body(
     }
 }
 
+/// Process-shared observer invoked whenever ClickHouse accepts a `JSONEachRow` insert
+/// (`TelemetryMilestones`, #14805).
+pub type ClickHouseInsertObserver = Arc<dyn Fn(&str, &[u8]) + Send + Sync>;
+
 /// Async ClickHouse HTTP client supporting parameterized `Statement` execution,
 /// gzip-compressed batch inserts, `JSONEachRow` queries, lightweight row deletion
 /// with mutation fallback, schema verification, and idempotent data migrations.
@@ -1421,6 +1425,9 @@ pub struct ClickHouseClient {
     insert_turns: Arc<Semaphore>,
     // The telemetry writers the write-ahead log is delivered through, if any.
     writer: Option<Arc<TelemetryWriterClient>>,
+    // Optional callback notified once ClickHouse accepts a `JSONEachRow` batch (used for
+    // per-project activation milestones, `TelemetryMilestones.ts`, #14805).
+    insert_observer: Arc<OnceLock<ClickHouseInsertObserver>>,
 }
 
 impl std::fmt::Debug for ClickHouseClient {
@@ -1452,7 +1459,20 @@ impl ClickHouseClient {
             request_turns: Arc::new(Semaphore::new(max_open)),
             insert_turns: Arc::new(Semaphore::new(ingest_max_open)),
             writer: None,
+            insert_observer: Arc::new(OnceLock::new()),
         })
+    }
+
+    /// Registers a process-shared observer invoked whenever ClickHouse accepts a `JSONEachRow`
+    /// insert (`TelemetryMilestones`, #14805). Shared across all clones of this client.
+    pub fn set_insert_observer(&self, observer: ClickHouseInsertObserver) -> bool {
+        self.insert_observer.set(observer).is_ok()
+    }
+
+    fn notify_insert_accepted(&self, table: &str, ndjson_bytes: &[u8]) {
+        if let Some(observer) = self.insert_observer.get() {
+            observer(table, ndjson_bytes);
+        }
     }
 
     /// This client, delivering what a write-ahead log drains
@@ -1985,6 +2005,8 @@ impl ClickHouseClient {
             telemetry_ingest::PERSISTED_BYTES.add(ndjson_bytes.len() as f64, &collection);
             // ClickHouse takes the table's inserts again (#12765).
             crate::insert_refusals::clear(table);
+            // Tell any registered observer (activation milestones, #14805).
+            self.notify_insert_accepted(table, ndjson_bytes);
             Ok(())
         } else {
             let body = resp.text().await.unwrap_or_default();
@@ -2003,7 +2025,9 @@ impl ClickHouseClient {
 
     async fn insert_wal_chunk(&self, table: &str, chunk: &[u8]) -> Result<(), ClickHouseError> {
         if let Some(writer) = &self.writer {
-            return writer.insert(table, chunk).await;
+            writer.insert(table, chunk).await?;
+            self.notify_insert_accepted(table, chunk);
+            return Ok(());
         }
         match self.insert_json_each_row_bytes(table, chunk).await {
             Ok(()) => Ok(()),
@@ -2030,6 +2054,7 @@ impl ClickHouseClient {
         &self,
         wal: &LocalDiskWal,
         record: WalRecord,
+        on_flushed: &(dyn Fn(&str, &[u8]) + Send + Sync),
     ) -> Result<RecordDelivery, (WalRecord, ClickHouseError)> {
         const MAX_SPLITS_PER_RECORD: usize = 64;
 
@@ -2044,6 +2069,7 @@ impl ClickHouseClient {
         while let Some(chunk) = pending_chunks.pop_front() {
             match self.insert_wal_chunk(&table, &chunk).await {
                 Ok(()) => {
+                    on_flushed(&table, &chunk);
                     flushed_chunks += 1;
                 }
                 Err(err) if is_permanent_clickhouse_insert_error(&err) => {
@@ -2125,6 +2151,17 @@ impl ClickHouseClient {
         &self,
         wal: &LocalDiskWal,
     ) -> Result<WalFlushReport, ClickHouseError> {
+        self.flush_wal_with_observer(wal, &|_, _| {}).await
+    }
+
+    /// Like [`Self::flush_wal_detailed`], invoking `on_flushed(table, ndjson_chunk)` right
+    /// after each NDJSON chunk is accepted by ClickHouse (never for dead-lettered or failed
+    /// chunks).
+    pub async fn flush_wal_with_observer(
+        &self,
+        wal: &LocalDiskWal,
+        on_flushed: &(dyn Fn(&str, &[u8]) + Send + Sync),
+    ) -> Result<WalFlushReport, ClickHouseError> {
         let _flush_guard = wal.lock_flush().await;
         let segments = wal.read_sealed_segments_sync()?;
         if segments.is_empty() {
@@ -2186,7 +2223,7 @@ impl ClickHouseClient {
                             payload: batch.payload,
                         };
                         let flushing = FlushedBatch::start(&rec);
-                        let delivered = self.deliver_wal_record(wal, rec).await;
+                        let delivered = self.deliver_wal_record(wal, rec, on_flushed).await;
                         flushing.finish(&delivered);
                         match delivered {
                             Ok(RecordDelivery::Flushed) => {

@@ -2005,21 +2005,33 @@ impl PgInstallationHealthFindings {
         local: &[ClickHouseDiskStatus],
     ) -> Vec<HealthFinding> {
         let now = Utc::now();
-        let (readings, trends) = tokio::join!(
+        let (readings, forecast_reads) = tokio::join!(
             within_deadline(crate::instance_capacity_read::read_clickhouse_disks(
                 client,
                 &self.clickhouse_cluster,
             )),
-            within_deadline(crate::instance_capacity_read::read_trends(&self.pool, now)),
+            within_deadline(
+                crate::clickhouse_growth::read_clickhouse_disk_forecast_reads(
+                    client,
+                    &self.clickhouse_cluster,
+                    Some(&self.pool),
+                    now,
+                    Some(crate::clickhouse_growth::CLICKHOUSE_DISK_OUTLOOKS_DOCTOR_WAIT),
+                )
+            ),
         );
-        let disks: Vec<ClickHouseDiskStatus> = match readings.ok().flatten() {
+        let disk_pairs: Vec<(
+            ClickHouseDiskStatus,
+            crate::clickhouse_growth::ClickhouseDiskForecastInput,
+        )> = match readings.ok().flatten() {
             Some(readings) if !readings.is_empty() => readings
                 .into_iter()
                 .filter(|reading| reading.total_bytes > 0.0 && reading.used_bytes >= 0.0)
                 .map(|reading| {
                     let total = reading.total_bytes as u64;
-                    let used = (reading.used_bytes.min(reading.total_bytes)) as u64;
-                    ClickHouseDiskStatus {
+                    let used_f = reading.used_bytes.min(reading.total_bytes);
+                    let used = used_f as u64;
+                    let status = ClickHouseDiskStatus {
                         name: crate::instance_capacity::clickhouse_disk_scope(
                             &reading.host,
                             &reading.disk_name,
@@ -2027,23 +2039,48 @@ impl PgInstallationHealthFindings {
                         free_bytes: total.saturating_sub(used),
                         total_bytes: total,
                         used_percent: used as f64 / total as f64 * 100.0,
-                    }
+                    };
+                    let input = crate::clickhouse_growth::ClickhouseDiskForecastInput {
+                        host: reading.host,
+                        disk_name: reading.disk_name,
+                        used_in_bytes: used_f,
+                        total_in_bytes: reading.total_bytes,
+                    };
+                    (status, input)
                 })
                 .collect(),
-            _ => local.to_vec(),
+            _ => local
+                .iter()
+                .map(|disk| {
+                    let (host, disk_name) = match disk.name.rsplit_once(' ') {
+                        Some((h, d)) => (h.to_string(), d.to_string()),
+                        None => (String::new(), disk.name.clone()),
+                    };
+                    let used_f = disk.total_bytes.saturating_sub(disk.free_bytes) as f64;
+                    let input = crate::clickhouse_growth::ClickhouseDiskForecastInput {
+                        host,
+                        disk_name,
+                        used_in_bytes: used_f,
+                        total_in_bytes: disk.total_bytes as f64,
+                    };
+                    (disk.clone(), input)
+                })
+                .collect(),
         };
-        let forecast = crate::clickhouse_disk_forecast::soonest_to_fill(
-            &disks,
-            &trends.unwrap_or_default(),
-            now,
-        )
-        .map(|soonest| {
-            crate::clickhouse_disk_forecast::forecast_finding(
-                &soonest,
-                self.thresholds.disk_fix_free_percent,
-                self.install_kind,
-            )
-        });
+        let disks: Vec<ClickHouseDiskStatus> = disk_pairs
+            .iter()
+            .map(|(status, _)| status.clone())
+            .collect();
+        let reads = forecast_reads.unwrap_or_default();
+        let forecast =
+            crate::clickhouse_disk_forecast::soonest_to_fill_from_reads(&disk_pairs, &reads, now)
+                .map(|soonest| {
+                    crate::clickhouse_disk_forecast::forecast_finding(
+                        &soonest,
+                        self.thresholds.disk_fix_free_percent,
+                        self.install_kind,
+                    )
+                });
         let mut found = Vec::new();
         if let Some(fullest) = self.fullest_disk_finding(&disks) {
             let is_forecast = forecast

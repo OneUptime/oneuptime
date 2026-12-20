@@ -120,6 +120,48 @@ impl McpCallPlan {
         })
     }
 
+    /// Serializes the plan to the JSON shape stored in `AutoRemediationSuggestion.mcpToolCallPlan`.
+    pub fn to_json(&self) -> Value {
+        let calls: Vec<Value> = self
+            .calls
+            .iter()
+            .map(|call| {
+                let mut obj = Map::new();
+                obj.insert("sequence".to_owned(), Value::from(call.sequence));
+                obj.insert("serverId".to_owned(), Value::String(call.server_id.clone()));
+                obj.insert(
+                    "serverNameSnapshot".to_owned(),
+                    Value::String(call.server_name_snapshot.clone()),
+                );
+                obj.insert("toolName".to_owned(), Value::String(call.tool_name.clone()));
+                obj.insert(
+                    "arguments".to_owned(),
+                    Value::Object(call.arguments.clone()),
+                );
+                obj.insert(
+                    "status".to_owned(),
+                    Value::String(call.status.as_str().to_owned()),
+                );
+                if let Some(started_at) = &call.started_at {
+                    obj.insert("startedAt".to_owned(), Value::String(started_at.clone()));
+                }
+                if let Some(completed_at) = &call.completed_at {
+                    obj.insert(
+                        "completedAt".to_owned(),
+                        Value::String(completed_at.clone()),
+                    );
+                }
+                Value::Object(obj)
+            })
+            .collect();
+        let mut out = Map::new();
+        out.insert("calls".to_owned(), Value::Array(calls));
+        if let Some(baseline) = &self.telemetry_verification_baseline {
+            out.insert("telemetryVerificationBaseline".to_owned(), baseline.clone());
+        }
+        Value::Object(out)
+    }
+
     /// How many of its calls were sent (`getSentCalls`).
     pub fn sent_calls(&self) -> usize {
         self.calls.iter().filter(|call| call.was_sent()).count()

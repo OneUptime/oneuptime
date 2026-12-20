@@ -402,7 +402,8 @@ impl Notice<'_> {
             title,
             format!("{summary} Tap to see the probe."),
             Some(&self.view_probe_link),
-        );
+        )
+        .with_tag("probe-major-release-behind");
         push.carry_data_in(&mut vars);
         // Every brace of the probe's name goes, so it never makes an expression of the subject,
         // which is compiled to name the product as the installation goes by.

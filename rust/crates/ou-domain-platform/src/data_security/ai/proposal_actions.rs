@@ -20,7 +20,15 @@
 use super::approval_steps::{
     approval_step, approval_step_changed_message, approvals_needed, is_same_approver, ApprovalStep,
 };
+use super::data_type_action::{
+    add_data_type_approve_refusal, add_data_type_undo_refusal, apply_add_data_type,
+    read_add_data_type_changes, undo_add_data_type,
+};
 use super::facts::sha256_hex;
+use super::finding_verdicts::{
+    apply_confirm_findings, confirm_findings_approve_refusal, confirm_findings_undo_refusal,
+    undo_confirm_findings,
+};
 use super::group_fix_actions::{
     apply_fix_group_in_cloud, apply_fix_group_in_code, fix_group_in_cloud_approve_refusal,
     fix_group_in_cloud_undo_refusal, fix_group_in_code_approve_refusal,
@@ -36,9 +44,17 @@ use super::owners::actions::{
 use super::owners::proposal::OwnerRef;
 use super::plan::ChangeSafety;
 use super::proposals::stable_json_text;
+use super::scan_tuning::{
+    add_scan_exclusion_refusal, apply_add_scan_exclusion, apply_turn_off_data_type,
+    turn_off_data_type_refusal, undo_add_scan_exclusion, undo_turn_off_data_type,
+};
 use super::scrub_action::{
     apply_scrub_telemetry, approve_refusal as scrub_approve_refusal,
     undo_refusal as scrub_undo_refusal, undo_scrub_telemetry,
+};
+use super::telemetry_fixes::{
+    apply_telemetry_leak_fix, read_telemetry_fix_changes, telemetry_fix_approve_refusal,
+    telemetry_fix_undo_refusal, undo_telemetry_leak_fix,
 };
 use crate::data_security::feed::{
     DATA_STORE_FEED, GRAY_500, GREEN_500, ISSUE_FEED, RED_500, YELLOW_500,
@@ -48,6 +64,7 @@ use crate::unserved::caller_holds_any;
 use chrono::{DateTime, Utc};
 use ou_ai::code_task::CodeTaskApiState;
 use ou_database_agent::js::{is_js_uuid, utf16_prefix};
+use ou_db_ch::ClickHouseClient;
 use ou_db_pg::{find_table, DbError, InteractionProps, PgService};
 use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_markdown::{FeedMarkdown, MarkdownArg};
@@ -135,13 +152,15 @@ pub struct Press<'a> {
     pub service: &'a PgService,
     /// The database.
     pub pool: &'a PgPool,
+    /// ClickHouse telemetry client, for actions that read telemetry records.
+    pub clickhouse: Option<&'a ClickHouseClient>,
     /// The person who pressed.
     pub props: &'a InteractionProps,
     /// The project.
     pub project_id: Uuid,
     /// Now.
     pub now: DateTime<Utc>,
-    /// Code tasks API state (for group PR proposals).
+    /// Code task engine, for actions that open pull requests in Code.
     pub code_tasks: Option<&'a CodeTaskApiState>,
     /// Cloud client (for group cloud proposals).
     pub clouds: Option<&'a Clouds>,
@@ -279,6 +298,11 @@ pub fn fingerprint_of(kind: &str, plan: Option<&Value>) -> String {
 enum Action {
     StoreOwners,
     OwnerRule,
+    ConfirmFindings,
+    TurnOffDataType,
+    AddScanExclusion,
+    AddDataType,
+    FixTelemetryLeaksInCode,
     ScrubTelemetry,
     FixIssueGroupInCode,
     FixIssueGroupInCloud,
@@ -290,6 +314,11 @@ fn action_of(proposal: &PersonProposal) -> Result<Action, DbError> {
     match proposal.kind.as_str() {
         "SetStoreOwners" => Ok(Action::StoreOwners),
         "CreateOwnerRule" => Ok(Action::OwnerRule),
+        "ConfirmFindings" => Ok(Action::ConfirmFindings),
+        "TurnOffDataType" => Ok(Action::TurnOffDataType),
+        "AddScanExclusion" => Ok(Action::AddScanExclusion),
+        "AddDataType" => Ok(Action::AddDataType),
+        "FixTelemetryLeaksInCode" => Ok(Action::FixTelemetryLeaksInCode),
         "ScrubTelemetry" => Ok(Action::ScrubTelemetry),
         "FixIssueGroupInCode" => Ok(Action::FixIssueGroupInCode),
         "FixIssueGroupInCloud" => Ok(Action::FixIssueGroupInCloud),
@@ -300,6 +329,8 @@ fn action_of(proposal: &PersonProposal) -> Result<Action, DbError> {
 /// Validated pre-approval edits for actions that allow changing what is approved.
 enum ApprovedChanges {
     Owners(Vec<OwnerRef>),
+    AddDataType(Uuid),
+    FixTelemetryLeaksInCode(Uuid),
     GroupCodeRepository(String),
     GroupCloudIncludeStores(Vec<String>),
 }
@@ -458,13 +489,23 @@ pub async fn approve(press: &Press<'_>, ask: &ApproveAsk) -> Result<Value, DbErr
             Action::StoreOwners => {
                 ApprovedChanges::Owners(read_store_owner_changes(&maker, asked).await?)
             }
+            Action::AddDataType => {
+                ApprovedChanges::AddDataType(read_add_data_type_changes(&maker, asked).await?)
+            }
+            Action::FixTelemetryLeaksInCode => {
+                ApprovedChanges::FixTelemetryLeaksInCode(read_telemetry_fix_changes(asked)?)
+            }
             Action::FixIssueGroupInCode => {
                 ApprovedChanges::GroupCodeRepository(read_fix_group_in_code_changes(asked)?)
             }
             Action::FixIssueGroupInCloud => {
                 ApprovedChanges::GroupCloudIncludeStores(read_fix_group_in_cloud_changes(asked)?)
             }
-            Action::OwnerRule | Action::ScrubTelemetry => {
+            Action::OwnerRule
+            | Action::ConfirmFindings
+            | Action::TurnOffDataType
+            | Action::AddScanExclusion
+            | Action::ScrubTelemetry => {
                 return Err(bad(PROPOSAL_TAKES_NO_CHANGES_MESSAGE));
             }
         });
@@ -478,6 +519,11 @@ pub async fn approve(press: &Press<'_>, ask: &ApproveAsk) -> Result<Value, DbErr
             store_owners_approve_refusal(press.props, proposal.plan.as_ref(), owner_changes)
         }
         Action::OwnerRule => owner_rule_approve_refusal(press.props, proposal.plan.as_ref()),
+        Action::ConfirmFindings => confirm_findings_approve_refusal(press.props),
+        Action::TurnOffDataType => turn_off_data_type_refusal(press.props),
+        Action::AddScanExclusion => add_scan_exclusion_refusal(press.props),
+        Action::AddDataType => add_data_type_approve_refusal(press.props),
+        Action::FixTelemetryLeaksInCode => telemetry_fix_approve_refusal(press.props),
         Action::ScrubTelemetry => scrub_approve_refusal(press.props, proposal.plan.as_ref()),
         Action::FixIssueGroupInCode => fix_group_in_code_approve_refusal(press.props),
         Action::FixIssueGroupInCloud => fix_group_in_cloud_approve_refusal(press.props),
@@ -632,6 +678,40 @@ pub async fn approve(press: &Press<'_>, ask: &ApproveAsk) -> Result<Value, DbErr
                 proposal.plan.as_ref(),
                 press.props,
                 include_stores,
+            )
+            .await
+            .map(|m| (m.result, m.summary_markdown, None))
+        }
+        Action::ConfirmFindings => apply_confirm_findings(&maker, proposal.plan.as_ref(), now)
+            .await
+            .map(|m| (m.result, m.summary_markdown, None)),
+        Action::TurnOffDataType => apply_turn_off_data_type(&maker, proposal.plan.as_ref())
+            .await
+            .map(|m| (m.result, m.summary_markdown, None)),
+        Action::AddScanExclusion => apply_add_scan_exclusion(&maker, proposal.plan.as_ref())
+            .await
+            .map(|m| (m.result, m.summary_markdown, None)),
+        Action::AddDataType => {
+            let custom_type_id = match &changes {
+                Some(ApprovedChanges::AddDataType(id)) => Some(*id),
+                _ => None,
+            };
+            apply_add_data_type(&maker, custom_type_id)
+                .await
+                .map(|m| (m.result, m.summary_markdown, None))
+        }
+        Action::FixTelemetryLeaksInCode => {
+            let picked_repo_id = match &changes {
+                Some(ApprovedChanges::FixTelemetryLeaksInCode(id)) => Some(*id),
+                _ => None,
+            };
+            apply_telemetry_leak_fix(
+                &maker,
+                press.clickhouse,
+                press.code_tasks,
+                proposal.plan.as_ref(),
+                picked_repo_id,
+                now,
             )
             .await
             .map(|m| (m.result, m.summary_markdown, None))
@@ -856,6 +936,11 @@ pub async fn undo(press: &Press<'_>, proposal_id: &Value) -> Result<Value, DbErr
     let refusal = match action {
         Action::StoreOwners => store_owners_undo_refusal(press.props, proposal.result.as_ref()),
         Action::OwnerRule => owner_rule_undo_refusal(press.props, proposal.result.as_ref()),
+        Action::ConfirmFindings => confirm_findings_undo_refusal(press.props),
+        Action::TurnOffDataType => turn_off_data_type_refusal(press.props),
+        Action::AddScanExclusion => add_scan_exclusion_refusal(press.props),
+        Action::AddDataType => add_data_type_undo_refusal(press.props),
+        Action::FixTelemetryLeaksInCode => Some(telemetry_fix_undo_refusal()),
         Action::ScrubTelemetry => scrub_undo_refusal(press.props, proposal.result.as_ref()),
         Action::FixIssueGroupInCode => Some(fix_group_in_code_undo_refusal().to_string()),
         Action::FixIssueGroupInCloud => Some(fix_group_in_cloud_undo_refusal().to_string()),
@@ -888,6 +973,13 @@ pub async fn undo(press: &Press<'_>, proposal_id: &Value) -> Result<Value, DbErr
     let undone = match action {
         Action::StoreOwners => undo_store_owners(&maker, proposal.result.as_ref()).await,
         Action::OwnerRule => undo_owner_rule(&maker, proposal.result.as_ref()).await,
+        Action::ConfirmFindings => undo_confirm_findings(&maker, proposal.result.as_ref()).await,
+        Action::TurnOffDataType => undo_turn_off_data_type(&maker, proposal.result.as_ref()).await,
+        Action::AddScanExclusion => {
+            undo_add_scan_exclusion(&maker, proposal.plan.as_ref(), proposal.result.as_ref()).await
+        }
+        Action::AddDataType => undo_add_data_type(&maker, proposal.result.as_ref()).await,
+        Action::FixTelemetryLeaksInCode => undo_telemetry_leak_fix(),
         Action::ScrubTelemetry => {
             undo_scrub_telemetry(
                 press.service,

@@ -258,7 +258,7 @@ async fn read_places(
 }
 
 /// `readAccess`: every grant on the store, the services seen in traces among them.
-async fn read_access(
+pub(crate) async fn read_access(
     pool: &PgPool,
     project_id: Uuid,
     store_id: Uuid,
@@ -296,7 +296,7 @@ async fn read_access(
 }
 
 /// `readCopies`: copies of the store's data, either way, with the other store's name.
-async fn read_copies(
+pub(crate) async fn read_copies(
     pool: &PgPool,
     project_id: Uuid,
     store_id: Uuid,
@@ -340,7 +340,7 @@ async fn read_copies(
     }
     let ids: Vec<Uuid> = copies.iter().map(|copy| copy.1).collect();
     let others = sqlx::query(
-        r#"SELECT "_id", "name", "kind", "environment" FROM "DataStore"
+        r#"SELECT "_id", "name", "kind", "region", "environment" FROM "DataStore"
            WHERE "projectId" = $1 AND "_id" = ANY($2) AND "deletedAt" IS NULL LIMIT $3"#,
     )
     .bind(project_id)
@@ -355,6 +355,7 @@ async fn read_copies(
             id: id.to_string(),
             name: row.try_get("name")?,
             kind: row.try_get("kind")?,
+            region: row.try_get("region")?,
             environment: row.try_get("environment")?,
         });
     }

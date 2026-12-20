@@ -12,6 +12,10 @@ use ou_data_classifier::content_fields::{DataStoreLocationKind, LocationFindings
 use ou_data_classifier::finding_tally::{MAX_COUNTED_DISTINCT_VALUES, MAX_MASKED_SAMPLES};
 use ou_data_classifier::fingerprint::FingerprintAccumulator;
 use ou_data_classifier::path_pattern::{object_extension, to_path_pattern};
+use ou_data_classifier::shadow_count::{merge_shadow_counts, ShadowCounts};
+use ou_data_classifier::unplaced_fields::{
+    UnplacedField, MAX_UNPLACED_FIELDS_PER_SCAN, MAX_UNPLACED_LOCATION_LENGTH,
+};
 use ou_data_classifier::FieldClassification;
 use ou_database_agent::rows::js_date_parse;
 use ou_domain_core::cloud_savings::aws::{error_code, send_aws_rest, sign_in};
@@ -540,6 +544,8 @@ pub async fn sample_object_store(
     let mut findings = FindingsAcc::new();
     let mut pattern_stats: HashMap<usize, (usize, f64)> = HashMap::new();
     let mut plaintext_password_fields: Vec<String> = Vec::new();
+    let mut unplaced_fields: Vec<UnplacedField> = Vec::new();
+    let mut shadow_counts = ShadowCounts::new();
     let mut read_now: HashMap<String, StateEntry> = HashMap::new();
     let total_picks = picks.len();
 
@@ -610,11 +616,13 @@ pub async fn sample_object_store(
         }
 
         let is_truncated = object.size_in_bytes > bytes.len() as u64;
+        let mut content_scan = ContentScan::new(&setup.scanner);
+        content_scan.shadow_detectors = &setup.shadow_detectors;
         let classification = classify_content(
             &object.key,
             &bytes,
             is_truncated,
-            &ContentScan::new(&setup.scanner),
+            &content_scan,
             &mut fingerprints,
         );
         let pattern = &ordered[group_idx].pattern;
@@ -623,6 +631,22 @@ pub async fn sample_object_store(
         }
         for loc in &classification.locations {
             findings.add(pattern, loc);
+        }
+        let prefix = format!("{pattern}{LOCATION_SEPARATOR}");
+        for unplaced in classification.unplaced_fields.unwrap_or_default() {
+            let path = format!("{prefix}{}", unplaced.location);
+            if unplaced_fields.len() < MAX_UNPLACED_FIELDS_PER_SCAN
+                && path.encode_utf16().count() <= MAX_UNPLACED_LOCATION_LENGTH
+                && !unplaced_fields.iter().any(|known| known.location == path)
+            {
+                unplaced_fields.push(UnplacedField {
+                    location: path,
+                    ..unplaced
+                });
+            }
+        }
+        if let Some(ref sc) = classification.shadow_counts {
+            merge_shadow_counts(&mut shadow_counts, sc, &prefix);
         }
         for field in classification.plaintext_password_fields {
             let path = format!("{pattern}{LOCATION_SEPARATOR}{field}");
@@ -652,6 +676,10 @@ pub async fn sample_object_store(
     }
 
     result.locations = findings.into_locations();
+    result.unplaced_fields = unplaced_fields;
+    if !setup.shadow_detectors.is_empty() {
+        result.shadow_counts = shadow_counts;
+    }
     result.fingerprints = fingerprints.fingerprints();
     result.plaintext_password_fields = plaintext_password_fields;
     result.warnings = warnings;
@@ -767,6 +795,20 @@ fn merge_into(target: &mut ContentScanResult, part: &ContentScanResult, prefix: 
         let mut cloned = loc.clone();
         cloned.location = format!("{prefix}{}", loc.location);
         target.locations.push(cloned);
+    }
+    for unplaced in &part.unplaced_fields {
+        if target.unplaced_fields.len() >= MAX_UNPLACED_FIELDS_PER_SCAN {
+            break;
+        }
+        let location = format!("{prefix}{}", unplaced.location);
+        if location.encode_utf16().count() <= MAX_UNPLACED_LOCATION_LENGTH {
+            let mut cloned = unplaced.clone();
+            cloned.location = location;
+            target.unplaced_fields.push(cloned);
+        }
+    }
+    if !part.shadow_counts.is_empty() {
+        merge_shadow_counts(&mut target.shadow_counts, &part.shadow_counts, prefix);
     }
     for entry in &part.read_log {
         if target.read_log.len() < MAX_READ_LOG_ENTRIES {

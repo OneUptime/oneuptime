@@ -5,8 +5,22 @@
 //! resource's own.
 
 use super::ai::ai_input::AiInput;
+use super::ai::audit_evidence::{
+    draft_framework_audit_evidence, edit_framework_audit_evidence, read_framework,
+    read_framework_audit_evidence, AuditEvidenceDesk,
+};
+use super::ai::call::Feature;
+use super::ai::data_types::draft_data_type_from_sentence;
+use super::ai::impact_assessment::{
+    draft_impact_assessment_for_person, edit_impact_assessment_part, read_impact_assessment,
+    ImpactAssessmentDesk,
+};
+use super::ai::record_draft::{draft_store_record, RecordDraftOutcome, RecordDraftRequest};
+use super::audit_evidence::read_audit_evidence_period;
 use super::compliance::ResourceRef;
+use super::data_type_proposal::to_custom_data_type_form_values;
 use super::declared_store_record::{describe, NOT_DECLARED, STORE_NOT_FOUND as UNREAD_STORE};
+use super::impact_assessment::is_impact_assessment_part;
 use super::issue_groups::{CodeFixState, IssueGroups};
 use super::jobs::{
     get_store_read_account_ids, queue_connection_read, queue_evaluation, queue_store_scan,
@@ -18,9 +32,12 @@ use super::record_writer::{apply_field_action, FieldPress};
 use super::resource_compliance::{ResourceCompliance, RESOURCE_NOT_FOUND};
 use super::scan_now::{scan_now_refusal, ScanFacts, ScanProbe};
 use super::similar_findings::{apply_to_similar, list_similar};
-use crate::security_data::{DS_OPERATE, DS_READ, DS_READ_ISSUES, DS_SIMILAR};
+use super::store_change_access::{assert_may_change, STORE_RECORD_CHANGE_REFUSED_MESSAGE};
+use crate::security_data::{
+    DESCRIBE_DATA_TYPE, DS_OPERATE, DS_READ, DS_READ_ISSUES, DS_SIMILAR, DS_WORK_ISSUES,
+};
 use crate::security_data_hooks::compliance_catalog::is_data_store_resource_kind;
-use crate::served_route::{route, Call};
+use crate::served_route::{ai_route, route, Call};
 use crate::state::PlatformDomainState;
 use axum::routing::post;
 use axum::Router;
@@ -441,6 +458,224 @@ route!(
     }
 );
 
+/// What the impact assessment routes read/write with, for a call.
+fn impact_assessment_desk(call: &Call) -> ImpactAssessmentDesk<'_> {
+    ImpactAssessmentDesk {
+        service: &call.service,
+        pool: &call.pool,
+        clickhouse: call.clickhouse.as_ref(),
+        dashboard: &call.dashboard,
+        project_id: call.project_id,
+        now: call.now,
+    }
+}
+
+/// What the audit evidence routes read/write with, for a call.
+fn audit_evidence_desk(call: &Call) -> AuditEvidenceDesk<'_> {
+    AuditEvidenceDesk {
+        service: &call.service,
+        pool: &call.pool,
+        clickhouse: call.clickhouse.as_ref(),
+        dashboard: &call.dashboard,
+        project_id: call.project_id,
+        now: call.now,
+    }
+}
+
+ai_route!(
+    /// `POST /data-store/:id/draft-record` (#10375): OneUptime AI's drafts of one store's record
+    /// of processing when a person asks on Review Drafts.
+    draft_store_record_route,
+    DS_OPERATE,
+    |call, llm| {
+        let data_store_id = call.path_id("Not found.")?;
+        // Caller's own read first: a store they may not read is not found.
+        record_reader(&call)
+            .read_row(call.project_id, &call.props, data_store_id, call.now)
+            .await?;
+        assert_may_change(
+            &call.service,
+            data_store_id,
+            &call.props,
+            STORE_RECORD_CHANGE_REFUSED_MESSAGE,
+        )
+        .await?;
+        let outcome = draft_store_record(
+            &call.service,
+            &call.pool,
+            llm.as_ref(),
+            RecordDraftRequest {
+                project_id: call.project_id,
+                data_store_id,
+                feature: Feature::DraftRecordOnRequest,
+                user_id: call.props.user_id.as_deref(),
+                force: call.body.get("force") == Some(&Value::Bool(true)),
+                llm_provider_id: "",
+                namer: None,
+                now: call.now,
+            },
+        )
+        .await?;
+        let row = record_reader(&call)
+            .read_row(call.project_id, &call.props, data_store_id, call.now)
+            .await?;
+        Ok(match outcome {
+            RecordDraftOutcome::Drafted {
+                drafted_fields,
+                proposed_fields,
+            } => json!({
+                "row": row,
+                "draftedFields": drafted_fields,
+                "proposedFields": proposed_fields,
+            }),
+            RecordDraftOutcome::Skipped(reason) => json!({
+                "row": row,
+                "draftedFields": [],
+                "proposedFields": [],
+                "nothingDraftedBecause": reason,
+            }),
+        })
+    }
+);
+
+route!(
+    /// `POST /data-store/:id/impact-assessment` (#10375): a store's data protection impact
+    /// assessment, for who may read the store and its issues.
+    read_store_impact_assessment_route,
+    DS_READ_ISSUES,
+    |call| {
+        let data_store_id = call.path_id("Not found.")?;
+        read_impact_assessment(&impact_assessment_desk(&call), data_store_id, &call.props).await
+    }
+);
+
+ai_route!(
+    /// `POST /data-store/:id/impact-assessment/draft` (#10375): OneUptime AI drafts unedited
+    /// parts of a store's impact assessment when a person asks.
+    draft_store_impact_assessment_route,
+    DS_OPERATE,
+    |call, llm| {
+        let data_store_id = call.path_id("Not found.")?;
+        draft_impact_assessment_for_person(
+            &impact_assessment_desk(&call),
+            llm.as_ref(),
+            data_store_id,
+            &call.props,
+        )
+        .await
+    }
+);
+
+route!(
+    /// `POST /data-store/:id/impact-assessment/edit` (#10375): one part of a store's impact
+    /// assessment saved in a person's own words (`{ part, markdown }`).
+    edit_store_impact_assessment_route,
+    DS_OPERATE,
+    |call| {
+        let part = call
+            .body
+            .get("part")
+            .and_then(Value::as_str)
+            .filter(|part| is_impact_assessment_part(part));
+        let markdown = call.body.get("markdown").and_then(Value::as_str);
+        let (Some(part), Some(markdown)) = (part, markdown) else {
+            return Err(DbError::BadData(
+                "Say which part of the assessment to save, and its words.".to_string(),
+            ));
+        };
+        let data_store_id = call.path_id("Not found.")?;
+        edit_impact_assessment_part(
+            &impact_assessment_desk(&call),
+            data_store_id,
+            &call.props,
+            part,
+            markdown,
+        )
+        .await
+    }
+);
+
+route!(
+    /// `POST /data-security/audit-evidence` (#10375): a framework's audit evidence over a period
+    /// (`{ framework, periodInDays }`).
+    read_audit_evidence_route,
+    DS_READ_ISSUES,
+    |call| {
+        let framework = read_framework(call.body.get("framework"))?;
+        let period = read_audit_evidence_period(call.body.get("periodInDays"));
+        read_framework_audit_evidence(&audit_evidence_desk(&call), framework, period, &call.props)
+            .await
+    }
+);
+
+ai_route!(
+    /// `POST /data-security/audit-evidence/draft` (#10375): OneUptime AI drafts unedited
+    /// requirement paragraphs of a framework's audit evidence.
+    draft_audit_evidence_route,
+    DS_WORK_ISSUES,
+    |call, llm| {
+        let framework = read_framework(call.body.get("framework"))?;
+        let period = read_audit_evidence_period(call.body.get("periodInDays"));
+        draft_framework_audit_evidence(
+            &audit_evidence_desk(&call),
+            llm.as_ref(),
+            framework,
+            period,
+            &call.props,
+        )
+        .await
+    }
+);
+
+route!(
+    /// `POST /data-security/audit-evidence/edit` (#10375): one requirement's paragraph saved in a
+    /// person's own words (`{ framework, periodInDays, requirement, text }`).
+    edit_audit_evidence_route,
+    DS_WORK_ISSUES,
+    |call| {
+        let requirement = call.body.get("requirement").and_then(Value::as_str);
+        let text = call.body.get("text").and_then(Value::as_str);
+        let (Some(requirement), Some(text)) = (requirement, text) else {
+            return Err(DbError::BadData(
+                "Say which requirement's paragraph to save, and its words.".to_string(),
+            ));
+        };
+        let framework = read_framework(call.body.get("framework"))?;
+        let period = read_audit_evidence_period(call.body.get("periodInDays"));
+        edit_framework_audit_evidence(
+            &audit_evidence_desk(&call),
+            framework,
+            period,
+            requirement,
+            text,
+            &call.props,
+        )
+        .await
+    }
+);
+
+ai_route!(
+    /// `POST /data-security-custom-data-type/draft-with-ai` (#10371): OneUptime AI drafts a custom
+    /// data type from a sentence and example shapes without saving it.
+    draft_custom_data_type_with_ai_route,
+    DESCRIBE_DATA_TYPE,
+    |call, llm| {
+        let described = draft_data_type_from_sentence(
+            &call.pool,
+            llm.as_ref(),
+            call.project_id,
+            call.props.user_id.as_deref(),
+            call.body.get("sentence"),
+            call.body.get("exampleShapes"),
+        )
+        .await?;
+        Ok(json!({
+            "dataType": to_custom_data_type_form_values(&described.draft),
+            "reason": described.reason,
+        }))
+    }
+);
+
 /// The routes this server serves of Data Security's.
 pub fn routes() -> Router<Arc<PlatformDomainState>> {
     Router::new()
@@ -461,6 +696,38 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
             post(read_record_of_processing),
         )
         .route("/data-store/{id}/record-field", post(apply_record_field))
+        .route(
+            "/data-store/{id}/draft-record",
+            post(draft_store_record_route),
+        )
+        .route(
+            "/data-store/{id}/impact-assessment",
+            post(read_store_impact_assessment_route),
+        )
+        .route(
+            "/data-store/{id}/impact-assessment/draft",
+            post(draft_store_impact_assessment_route),
+        )
+        .route(
+            "/data-store/{id}/impact-assessment/edit",
+            post(edit_store_impact_assessment_route),
+        )
+        .route(
+            "/data-security/audit-evidence",
+            post(read_audit_evidence_route),
+        )
+        .route(
+            "/data-security/audit-evidence/draft",
+            post(draft_audit_evidence_route),
+        )
+        .route(
+            "/data-security/audit-evidence/edit",
+            post(edit_audit_evidence_route),
+        )
+        .route(
+            "/data-security-custom-data-type/draft-with-ai",
+            post(draft_custom_data_type_with_ai_route),
+        )
         .route("/data-security/issue-groups", post(list_issue_groups))
         .route("/data-security/ai-input", post(read_ai_input))
         .route("/data-security/compliance", post(read_compliance))

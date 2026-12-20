@@ -16,12 +16,14 @@ use serde_json::Value;
 
 use crate::compose::compose;
 use crate::console::{listed, Console, WARN};
+use crate::doctor::finding::Finding;
 use crate::install::{compare_semver_strings, parse_release_version, Install};
 use crate::runner::{Command, Input, Runner};
 use crate::settings::{
     is_comment_line, last_assignment_of, split_line_ending, with_value_kept_quoted, Environment,
     Settings,
 };
+use crate::CONFIG_TEMPLATE;
 
 // ============================================================================
 // 1. BreakingChanges.js parity
@@ -256,6 +258,8 @@ struct ChangedDefaultSpec {
     migrate: MigrateMode,
     tell_when: TellCondition,
     tell_why: Option<&'static str>,
+    said_by: bool,
+    health_finding: Option<&'static str>,
 }
 
 const CHANGED_DEFAULTS: [ChangedDefaultSpec; 14] = [
@@ -269,6 +273,8 @@ const CHANGED_DEFAULTS: [ChangedDefaultSpec; 14] = [
         migrate: MigrateMode::Auto,
         tell_when: TellCondition::None,
         tell_why: None,
+        said_by: false,
+        health_finding: Some("telemetry-fire-and-forget"),
     },
     ChangedDefaultSpec {
         key: "LOG_LEVEL",
@@ -280,6 +286,8 @@ const CHANGED_DEFAULTS: [ChangedDefaultSpec; 14] = [
         migrate: MigrateMode::Auto,
         tell_when: TellCondition::None,
         tell_why: None,
+        said_by: true,
+        health_finding: None,
     },
     ChangedDefaultSpec {
         key: "VAPID_SUBJECT",
@@ -291,6 +299,8 @@ const CHANGED_DEFAULTS: [ChangedDefaultSpec; 14] = [
         migrate: MigrateMode::Auto,
         tell_when: TellCondition::None,
         tell_why: None,
+        said_by: false,
+        health_finding: None,
     },
     ChangedDefaultSpec {
         key: "DATABASE_BACKUP_PASSWORD",
@@ -302,6 +312,8 @@ const CHANGED_DEFAULTS: [ChangedDefaultSpec; 14] = [
         migrate: MigrateMode::Auto,
         tell_when: TellCondition::None,
         tell_why: None,
+        said_by: true,
+        health_finding: None,
     },
     ChangedDefaultSpec {
         key: "DATABASE_RESTORE_PASSWORD",
@@ -313,6 +325,8 @@ const CHANGED_DEFAULTS: [ChangedDefaultSpec; 14] = [
         migrate: MigrateMode::Auto,
         tell_when: TellCondition::None,
         tell_why: None,
+        said_by: true,
+        health_finding: None,
     },
     ChangedDefaultSpec {
         key: "SESSION_REPLAY_ENABLED_BY_DEFAULT",
@@ -324,6 +338,8 @@ const CHANGED_DEFAULTS: [ChangedDefaultSpec; 14] = [
         migrate: MigrateMode::Tell,
         tell_when: TellCondition::None,
         tell_why: None,
+        said_by: false,
+        health_finding: None,
     },
     ChangedDefaultSpec {
         key: "DATABASE_BACKUP_DIRECTORY",
@@ -335,6 +351,8 @@ const CHANGED_DEFAULTS: [ChangedDefaultSpec; 14] = [
         migrate: MigrateMode::Tell,
         tell_when: TellCondition::None,
         tell_why: None,
+        said_by: false,
+        health_finding: None,
     },
     ChangedDefaultSpec {
         key: "DATABASE_RESTORE_DIRECTORY",
@@ -346,6 +364,8 @@ const CHANGED_DEFAULTS: [ChangedDefaultSpec; 14] = [
         migrate: MigrateMode::Tell,
         tell_when: TellCondition::None,
         tell_why: None,
+        said_by: false,
+        health_finding: None,
     },
     ChangedDefaultSpec {
         key: "DATABASE_RESTORE_FILENAME",
@@ -357,6 +377,8 @@ const CHANGED_DEFAULTS: [ChangedDefaultSpec; 14] = [
         migrate: MigrateMode::Auto,
         tell_when: TellCondition::None,
         tell_why: None,
+        said_by: false,
+        health_finding: None,
     },
     ChangedDefaultSpec {
         key: "GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY",
@@ -368,6 +390,8 @@ const CHANGED_DEFAULTS: [ChangedDefaultSpec; 14] = [
         migrate: MigrateMode::Tell,
         tell_when: TellCondition::None,
         tell_why: None,
+        said_by: false,
+        health_finding: None,
     },
     ChangedDefaultSpec {
         key: "GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES",
@@ -379,6 +403,8 @@ const CHANGED_DEFAULTS: [ChangedDefaultSpec; 14] = [
         migrate: MigrateMode::Tell,
         tell_when: TellCondition::None,
         tell_why: None,
+        said_by: false,
+        health_finding: None,
     },
     ChangedDefaultSpec {
         key: "GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_CONCURRENCY",
@@ -390,6 +416,8 @@ const CHANGED_DEFAULTS: [ChangedDefaultSpec; 14] = [
         migrate: MigrateMode::Auto,
         tell_when: TellCondition::None,
         tell_why: None,
+        said_by: false,
+        health_finding: None,
     },
     ChangedDefaultSpec {
         key: "DATABASE_SSL_REJECT_UNAUTHORIZED",
@@ -403,6 +431,8 @@ const CHANGED_DEFAULTS: [ChangedDefaultSpec; 14] = [
         tell_why: Some(
             "config.env reaches PostgreSQL over TLS, and OneUptime would not connect to a server whose certificate does not pass: check that yours does first",
         ),
+        said_by: false,
+        health_finding: Some("database-tls-unverified"),
     },
     ChangedDefaultSpec {
         key: "VALKEY_HOST",
@@ -414,6 +444,8 @@ const CHANGED_DEFAULTS: [ChangedDefaultSpec; 14] = [
         migrate: MigrateMode::Auto,
         tell_when: TellCondition::UsesValkeyComposeProfile,
         tell_why: Some("config.env runs a Compose HA or scale profile that starts Valkey"),
+        said_by: false,
+        health_finding: None,
     },
 ];
 
@@ -803,6 +835,115 @@ pub fn apply_changed_defaults(
         contents: lines.join("\n"),
         said,
     }
+}
+
+/// Reads `config.example.env` from `folder`, or `None` when it is absent or unreadable.
+pub fn read_template_settings(folder: &Path) -> Option<Settings> {
+    fs::read_to_string(folder.join(CONFIG_TEMPLATE))
+        .ok()
+        .map(|text| Settings::parse(&text))
+}
+
+fn capitalize_first(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+        None => String::new(),
+    }
+}
+
+/// `ChangedDefaults.js`'s `changedDefaultFindings`: doctor warnings for
+/// settings in `config.env` still holding an old shipped default (not covered
+/// by `said_by` and not listed in `ONEUPTIME_KEEP_OLD_DEFAULTS`), plus a
+/// warning for unknown names in `ONEUPTIME_KEEP_OLD_DEFAULTS`.
+pub fn changed_default_findings(
+    contents: &str,
+    template_settings: Option<&Settings>,
+) -> Vec<Finding> {
+    let settings = Settings::parse(contents);
+    let kept_in_config = KeptOldDefaults::parse(settings.get(KEEP_OLD_DEFAULTS_SETTING));
+
+    let mut found: Vec<FoundOldDefault> = Vec::new();
+    for spec in CHANGED_DEFAULTS {
+        if spec.said_by || kept_in_config.contains(spec.key) {
+            continue;
+        }
+        if let Some(tpl) = template_settings {
+            if tpl.get(spec.key) != Some(spec.new_default) {
+                continue;
+            }
+        }
+        let Some(value) = settings.get(spec.key) else {
+            continue;
+        };
+        let is_old = spec.old_shipped.contains(&value);
+        let is_reads_as_old = !is_old
+            && spec
+                .reads_as_old
+                .contains(&value.trim().to_ascii_lowercase().as_str());
+        if !is_old && !is_reads_as_old {
+            continue;
+        }
+        found.push(FoundOldDefault {
+            spec,
+            value: value.to_string(),
+            reads_as_old: is_reads_as_old,
+            left_as: None,
+        });
+    }
+
+    let mut findings = Vec::new();
+    for group in group_old_defaults(&found) {
+        let mut covers = Vec::new();
+        for item in &group {
+            if let Some(health_finding) = item.spec.health_finding {
+                let id = health_finding.to_string();
+                if !covers.contains(&id) {
+                    covers.push(id);
+                }
+            }
+        }
+        let reads_note = if group[0].reads_as_old {
+            " npm run update changes only a value a release shipped."
+        } else {
+            ""
+        };
+        let mut entry = Finding::warn(
+            "setting-at-old-default",
+            stands_sentence(&group),
+            format!(
+                "{}, then run npm start.{reads_note} {}",
+                capitalize_first(&take_it(&group)),
+                keep_it(&group, &settings, "")
+            ),
+        );
+        entry.component = Some(group_keys(&group).join(", "));
+        entry.covers = covers;
+        findings.push(entry);
+    }
+
+    let known: Vec<&str> = CHANGED_DEFAULTS.iter().map(|spec| spec.key).collect();
+    let unknown: Vec<String> = kept_in_config
+        .keys
+        .iter()
+        .filter(|key| !known.contains(&key.as_str()))
+        .cloned()
+        .collect();
+    if !unknown.is_empty() {
+        let verb = if unknown.len() == 1 { "is" } else { "are" };
+        findings.push(Finding::warn(
+            "keep-old-defaults-unknown",
+            format!(
+                "{KEEP_OLD_DEFAULTS_SETTING} in config.env names {}, which {verb} no setting whose default OneUptime changed, so it keeps nothing there.",
+                listed(&unknown)
+            ),
+            format!(
+                "Name the settings npm run update or npm run doctor says are at an old default, separated by commas, or write {KEEP_OLD_DEFAULTS_SETTING}=true to keep every one."
+            ),
+        ));
+    }
+
+    findings
 }
 
 // ============================================================================

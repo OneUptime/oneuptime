@@ -99,46 +99,6 @@ pub const fn partial(job: &'static str, issue: u32, missing: &'static str) -> No
 /// The jobs this server does less of than Node did, sorted by name.
 pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     not_run(
-        "DataSecurity:DecideDataTypes",
-        14516,
-        "Queued custom data type discovery for projects with types to prove; nothing here discovers them.",
-    ),
-    not_run(
-        "DataSecurity:DiscoverDataTypes",
-        14516,
-        "Had OneUptime AI discover a project's custom data types; nothing here does.",
-    ),
-    not_run(
-        "DataSecurity:DraftRecords",
-        14516,
-        "Had OneUptime AI draft a project's records of processing; nothing here does.",
-    ),
-    not_run(
-        "DataSecurity:DraftRecordsOfProcessing",
-        14516,
-        "Queued record drafting for projects with automatic AI on; nothing here drafts them.",
-    ),
-    not_run(
-        "DataSecurity:JudgeFindings",
-        14516,
-        "Had OneUptime AI judge a store's findings; nothing here does.",
-    ),
-    not_run(
-        "DataSecurity:ProposeTelemetryFixes",
-        14516,
-        "Had OneUptime AI propose fixes for sensitive data found in telemetry; nothing here does.",
-    ),
-    not_run(
-        "DataSecurity:SuggestFieldTypes",
-        14516,
-        "Had OneUptime AI suggest field types for a store; nothing here does.",
-    ),
-    not_run(
-        "DataSecurity:TuneScans",
-        14516,
-        "Had OneUptime AI propose scan tuning for a project; nothing here does.",
-    ),
-    not_run(
         "SecurityCases:CheckResponseSteps",
         14511,
         "Checked whether each response step took hold and wrote step-check lines; nothing here checks a step.",
@@ -147,26 +107,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "SecurityCases:CheckResponseStepsNow",
         14511,
         "Checked one case's response steps right away; nothing here checks a step.",
-    ),
-    not_run(
-        "SecurityCases:SendAiWeeklyDigest",
-        14511,
-        "Emailed each project a weekly digest of the AI's case work; nothing here sends it.",
-    ),
-    partial(
-        "SecurityCases:SendNotification",
-        14511,
-        "Tells people of a case at their priority, an assignment, a playbook step awaiting approval, a response target about to be missed or missed, a task and an AI hand-off, but not of a Response Plan step that stopped holding or the end of OneUptime AI's hold; an approval's Slack and Microsoft Teams messages to a person carry no Approve or Reject buttons and its email no evidence, and its browser pushes neither stay on screen for a critical case nor replace the case's earlier one.",
-    ),
-    not_run(
-        "SecurityCases:WorkCasesWithAi",
-        14511,
-        "Handed due cases to the AI agent; nothing here does.",
-    ),
-    partial(
-        "SecurityPlaybooks:RunPlaybook",
-        14511,
-        "Takes the steps that change the case (assign, priority, status, note, labels, tasks), check threat intel, look up entity activity, page on-call (including OneUptime AI's hold of a page) and declare an incident (linked to the hosts, clusters, cloud resources, devices and services the case names), post a status page announcement, run a runbook, preserve evidence, fix with AI, email people, notify data store owners, post to Slack or Microsoft Teams, block or lift an address on the blocklist, send a webhook, run a workflow, and Stop, with approvals, conditions and continue-on-failure, and fails only external containment and undo steps saying it does not take them yet: Okta, CrowdStrike, Defender, NeuVector, Entra ID, Google Workspace and cloud data stores.",
     ),
 ];
 

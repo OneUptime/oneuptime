@@ -17,6 +17,7 @@ use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
 use parking_lot::Mutex;
+use serde_json::Value;
 
 /// The kind of record a workspace rule is about, and so the kind a message is about
 /// (`NotificationRuleEventType`).
@@ -476,6 +477,22 @@ pub enum WorkspaceMessageBlocks {
     /// The record's created card - what it is, its state, its actions - as each record's
     /// `*WorkspaceMessages.get*CreateMessageBlocks` draws it.
     CreatedCard,
+    /// A Markdown section under the message (`WorkspacePayloadMarkdown`), drawn in the
+    /// workspaces it names.
+    Markdown {
+        /// What it says, in Markdown.
+        text: String,
+        /// The workspaces it is drawn in.
+        workspaces: Vec<WorkspaceType>,
+    },
+    /// A quiet context line under the message (`WorkspacePayloadContext`), drawn in the
+    /// workspaces it names.
+    Context {
+        /// What it says, in Markdown.
+        text: String,
+        /// The workspaces it is drawn in.
+        workspaces: Vec<WorkspaceType>,
+    },
     /// A row of buttons under the message (`WorkspacePayloadButtons`), each drawn in the
     /// workspaces it names.
     Buttons(Vec<WorkspaceButton>),
@@ -719,6 +736,48 @@ pub struct PlaybookApproval {
     pub step_index: u32,
 }
 
+/// Plain-text evidence rows of a playbook step approval email (`SecurityPlaybookApprovalEmailEvidence`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlaybookApprovalEmailEvidence {
+    /// What the step will do and through which connection.
+    pub action: String,
+    /// Proposed targets, each with why it is one.
+    pub targets: Vec<String>,
+    /// Protected targets left alone.
+    pub left_alone: Vec<String>,
+    /// Evidence lines (request outcomes, threat intel, not protected, not own address).
+    pub evidence: Vec<String>,
+    /// Undo instructions.
+    pub undo: String,
+    /// Approval page URL on the case.
+    pub approval_url: String,
+}
+
+/// Interactive Slack / Microsoft Teams direct-message copy of a playbook approval
+/// (`WorkspaceSecurityPlaybookApproval.getMessage` + `keepDirectMessage`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlaybookApprovalDirectMessage {
+    /// Slack Block Kit JSON blocks (including signed Approve / Approve Some… / Reject / Open Case buttons).
+    pub slack_blocks: Vec<Value>,
+    /// Microsoft Teams Adaptive Card JSON (including signed Action.Submit / Action.OpenUrl buttons).
+    pub teams_card: Value,
+    /// Plain-text fallback / notification preview.
+    pub notification_text: String,
+    /// Live message key (`SecurityPlaybookApproval:{runId}:{stepIndex}`) for keeping/updating copies.
+    pub message_key: String,
+    /// Content hash stored in `WorkspaceLiveMessage.contentHash`.
+    pub content_hash: String,
+}
+
+/// Both the email evidence and the interactive Slack/Teams DM card of a waiting playbook step approval.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlaybookApprovalRendered {
+    /// Plain-text rows for the approval email.
+    pub email: PlaybookApprovalEmailEvidence,
+    /// Interactive blocks/card for Slack & Microsoft Teams direct messages.
+    pub dm: PlaybookApprovalDirectMessage,
+}
+
 /// What a record's hooks ask of the workspaces, where Node's services ask
 /// `WorkspaceNotificationRuleService` and the workspace utilities around it. No call fails the
 /// write that makes it: what cannot be posted is logged, as in Node.
@@ -822,9 +881,35 @@ pub trait WorkspaceMessaging: Send + Sync + fmt::Debug {
     /// (`WorkspaceSecurityPlaybookApprovalMessages.postToChannels`): how many were kept.
     async fn post_playbook_approval(&self, approval: &PlaybookApproval) -> usize;
 
+    /// Renders a playbook step's approval evidence (for email) and interactive Slack/Teams DM
+    /// cards (with signed Approve / Approve Some… / Reject buttons) so person notifications carry
+    /// the same evidence and interactive buttons as channel posts.
+    async fn render_playbook_approval(
+        &self,
+        _approval: &PlaybookApproval,
+    ) -> Option<PlaybookApprovalRendered> {
+        None
+    }
+
     /// Draws every kept copy of a playbook run's approval requests again, as each stands now
     /// (`WorkspaceSecurityPlaybookApprovalMessages.refreshRun`, `refreshInBackground`).
     async fn refresh_playbook_approvals(&self, project_id: &str, run_id: &str);
+
+    /// Starts the video calls that matching Slack and Microsoft Teams notification rules ask for
+    /// (`VideoCallRuleExecutor.startCallsForIncident` / `startCallsForAlert`). Never fails the
+    /// write that asks: failures are written to Notification Logs and the record's feed.
+    async fn start_video_calls_for_record(&self, _record: &WorkspaceRecord) {}
+
+    /// Edits every kept post stored under `message_key` (`WorkspaceLiveMessage`) in place,
+    /// keeping each post's `leadBlocks` and replacing what follows them with the matching
+    /// workspace's blocks from `blocks` (`RemediationChatMessage.refreshKeptMessages`).
+    async fn refresh_kept_message_blocks(
+        &self,
+        _project_id: &str,
+        _message_key: &str,
+        _blocks: &[WorkspaceMessageBlocks],
+    ) {
+    }
 }
 
 /// The operations this process has said are not ported yet.
@@ -918,6 +1003,10 @@ impl WorkspaceMessaging for NotPortedWorkspaceMessaging {
 
     async fn refresh_playbook_approvals(&self, _project_id: &str, _run_id: &str) {
         not_ported("refresh_playbook_approvals");
+    }
+
+    async fn start_video_calls_for_record(&self, _record: &WorkspaceRecord) {
+        not_ported("start_video_calls_for_record");
     }
 }
 
@@ -1051,9 +1140,31 @@ impl WorkspaceMessaging for WorkspaceMessagingRelay {
         self.target().post_playbook_approval(approval).await
     }
 
+    async fn render_playbook_approval(
+        &self,
+        approval: &PlaybookApproval,
+    ) -> Option<PlaybookApprovalRendered> {
+        self.target().render_playbook_approval(approval).await
+    }
+
     async fn refresh_playbook_approvals(&self, project_id: &str, run_id: &str) {
         self.target()
             .refresh_playbook_approvals(project_id, run_id)
+            .await;
+    }
+
+    async fn start_video_calls_for_record(&self, record: &WorkspaceRecord) {
+        self.target().start_video_calls_for_record(record).await;
+    }
+
+    async fn refresh_kept_message_blocks(
+        &self,
+        project_id: &str,
+        message_key: &str,
+        blocks: &[WorkspaceMessageBlocks],
+    ) {
+        self.target()
+            .refresh_kept_message_blocks(project_id, message_key, blocks)
             .await;
     }
 }
