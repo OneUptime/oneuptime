@@ -1,32 +1,30 @@
 //! What a connection's read no longer writes while a stream delivers it (Node's
 //! `CloudStreamedMetrics.withoutStreamedMetrics` and `CloudStream.getStreamedMetricKeys`).
 //!
-//! An Azure connection's event hubs deliver, a minute at a time, the key metrics a diagnostic
-//! setting exports, and the stream reader writes each as the read writes it
-//! ([`crate::cloud_streams::diagnostic_records`]), so a streamed metric and a read one are one
-//! series. So for each subscription, region and resource type the event hubs delivered in the
-//! last [`CLOUD_STREAM_ACTIVE_WINDOW_MS`], the read leaves out the key metrics the stream writes
-//! in its place: those it reads a minute at a time (`timegrain` PT1M) that a diagnostic setting
-//! exports ([`is_azure_streamed_key_metric`]). It keeps writing the rest, which no stream
-//! delivers:
+//! An AWS account's Firehose metric stream and an Azure connection's event hubs deliver key
+//! metrics a minute at a time in the exact shape a connection's read stores them. For each
+//! account/subscription, region, and namespace/type a stream delivered in the last
+//! [`CLOUD_STREAM_ACTIVE_WINDOW_MS`], the read leaves out the datapoints the stream writes in
+//! its place:
 //!
-//! - a metric read at a coarser grain: an hourly storage capacity;
-//! - one a diagnostic setting cannot export: a virtual machine's network totals, a Cosmos DB
-//!   account's requests;
-//! - every metric of a Service Bus or Event Hubs namespace, which the read splits by queue, topic
-//!   and event hub.
+//! - **AWS** (`aws_coverage`): key metrics the stream's stack carries (template version or
+//!   `everyMetric: true`), never daily/hourly metrics (`streamed_since == None`) or metrics
+//!   added in a newer template than the stack.
+//! - **Azure** (`streamed_keys`): `PT1M` key metrics that a diagnostic setting exports
+//!   ([`is_azure_streamed_key_metric`]), never coarser grains, metrics diagnostic settings cannot
+//!   export, or Service Bus / Event Hubs per-queue metrics.
 //!
 //! What the read leaves out still makes the resource's readings, which are read from the read's
-//! own payloads, so a resource's health reads the same whether its subscription streams or not.
-//! When a stream goes quiet the read writes everything again.
-//!
-//! Node's read also left an AWS account's key metrics to its metric stream. Here an AWS stream is
-//! not stored as the read stores them (#15723), so the read keeps writing them.
+//! own payloads (merged with the AWS stream's `CloudStreamReadings`), so a resource's health
+//! reads the same whether its account streams or not. When a stream goes quiet the read writes
+//! everything again.
 
+use super::aws_catalog::key_metric_of_stored_name;
 use super::azure_catalog::{key_metrics, stored_metric_name};
 use crate::cloud_streams::diagnostic_records::{is_azure_streamed_key_metric, STREAMED_TIME_GRAIN};
 use chrono::{DateTime, Utc};
 use ou_security::log_parsers::js::js_date_parse;
+use ou_telemetry::aws_stream_stack::{is_aws_key_metric_left_to_stream, AwsStreamCoverage};
 use serde_json::{Map, Value};
 use std::collections::HashSet;
 
@@ -164,13 +162,18 @@ fn string_attribute(attributes: Option<&Value>, key: &str) -> String {
 
 /// One read payload (`{ resourceMetrics: [...] }`) without the datapoints a stream writes in
 /// its place, and how many it left out (`withoutStreamedMetrics`): none to write when nothing
-/// is left. `streamed_keys` are the subscriptions, regions and resource types the connection's
-/// event hubs delivered lately ([`streamed_metric_keys`]).
+/// is left.
+///
+/// - `streamed_keys`: Azure subscriptions, regions and resource types delivered lately
+///   ([`streamed_metric_keys`]).
+/// - `aws_coverage`: AWS accounts and Regions delivered lately, with what each stack carries
+///   (`ou_telemetry::aws_stream_stack::aws_stream_coverage`).
 pub fn without_streamed_metrics(
     payload: &Value,
     streamed_keys: &HashSet<String>,
+    aws_coverage: &AwsStreamCoverage,
 ) -> (Option<Value>, usize) {
-    if streamed_keys.is_empty() {
+    if streamed_keys.is_empty() && aws_coverage.is_empty() {
         return (Some(payload.clone()), 0);
     }
     let mut left_out: usize = 0;
@@ -181,28 +184,42 @@ pub fn without_streamed_metrics(
         .into_iter()
         .flatten()
     {
-        let subscription_id = string_attribute(
-            resource_metrics
-                .get("resource")
-                .and_then(|resource| resource.get("attributes")),
-            AZURE_SUBSCRIPTION_ATTRIBUTE,
-        );
-        // Only an Azure resource's: an AWS key metric stays the read's here (#15723).
+        let resource_attributes = resource_metrics
+            .get("resource")
+            .and_then(|resource| resource.get("attributes"));
+        let account_id = string_attribute(resource_attributes, "cloud.account.id");
+        let region = string_attribute(resource_attributes, "cloud.region");
+        let subscription_id = string_attribute(resource_attributes, AZURE_SUBSCRIPTION_ATTRIBUTE);
         let is_streamed = |metric_name: &str, point: &Value| -> bool {
-            if subscription_id.is_empty() {
-                return false;
-            }
             let attributes = point.get("attributes");
-            let resource_type = string_attribute(attributes, "type");
-            let grain = string_attribute(attributes, "timegrain");
-            !resource_type.is_empty()
-                && grain.to_uppercase() == STREAMED_TIME_GRAIN
-                && is_azure_streamed_key_metric_stored_name(&resource_type, metric_name)
-                && streamed_keys.contains(&streamed_metric_key(
-                    &subscription_id,
-                    &string_attribute(attributes, "location"),
-                    &resource_type,
-                ))
+            if !subscription_id.is_empty() {
+                let resource_type = string_attribute(attributes, "type");
+                let grain = string_attribute(attributes, "timegrain");
+                return !resource_type.is_empty()
+                    && grain.to_uppercase() == STREAMED_TIME_GRAIN
+                    && is_azure_streamed_key_metric_stored_name(&resource_type, metric_name)
+                    && streamed_keys.contains(&streamed_metric_key(
+                        &subscription_id,
+                        &string_attribute(attributes, "location"),
+                        &resource_type,
+                    ));
+            }
+            let Some(stored) = key_metric_of_stored_name(metric_name) else {
+                return false;
+            };
+            let point_ns = string_attribute(attributes, "Namespace");
+            let namespace = if !point_ns.is_empty() {
+                point_ns.as_str()
+            } else {
+                stored.namespace
+            };
+            is_aws_key_metric_left_to_stream(
+                aws_coverage,
+                &account_id,
+                &region,
+                namespace,
+                stored.metric,
+            )
         };
         let mut kept_scopes: Vec<Value> = Vec::new();
         for scope in resource_metrics
@@ -307,11 +324,23 @@ mod tests {
     }
 
     fn names(payload: &Value) -> Vec<String> {
-        payload["resourceMetrics"][0]["scopeMetrics"][0]["metrics"]
+        payload["resourceMetrics"]
             .as_array()
             .map(Vec::as_slice)
             .unwrap_or_default()
             .iter()
+            .flat_map(|resource| {
+                resource["scopeMetrics"]
+                    .as_array()
+                    .map(Vec::as_slice)
+                    .unwrap_or_default()
+            })
+            .flat_map(|scope| {
+                scope["metrics"]
+                    .as_array()
+                    .map(Vec::as_slice)
+                    .unwrap_or_default()
+            })
             .filter_map(|metric| metric["name"].as_str().map(str::to_string))
             .collect()
     }
@@ -362,7 +391,8 @@ mod tests {
                 vec![point(4.0, "PT1M", "westeurope")],
             ),
         ]);
-        let (kept, left_out) = without_streamed_metrics(&read, &streaming(now));
+        let empty_aws = AwsStreamCoverage::new();
+        let (kept, left_out) = without_streamed_metrics(&read, &streaming(now), &empty_aws);
         assert_eq!(left_out, 1);
         // A diagnostic setting does not export a machine's network totals: still the read's.
         assert_eq!(
@@ -374,6 +404,7 @@ mod tests {
     #[test]
     fn a_coarser_grain_another_region_or_no_stream_is_still_written() {
         let now = time("2026-12-18T10:10:00Z");
+        let empty_aws = AwsStreamCoverage::new();
         let read = payload(vec![(
             "azure_percentage_cpu_average",
             vec![
@@ -382,7 +413,7 @@ mod tests {
                 point(3.0, "PT1M", "westeurope"),
             ],
         )]);
-        let (kept, left_out) = without_streamed_metrics(&read, &streaming(now));
+        let (kept, left_out) = without_streamed_metrics(&read, &streaming(now), &empty_aws);
         assert_eq!(left_out, 1);
         let kept = kept.unwrap_or_default();
         let values: Vec<f64> = kept["resourceMetrics"][0]["scopeMetrics"][0]["metrics"][0]["gauge"]
@@ -395,26 +426,132 @@ mod tests {
             .collect();
         assert_eq!(values, vec![1.0, 2.0]);
         // No stream lately: the payload as it is.
-        let (unchanged, none) = without_streamed_metrics(&read, &HashSet::new());
+        let (unchanged, none) = without_streamed_metrics(&read, &HashSet::new(), &empty_aws);
         assert_eq!((unchanged, none), (Some(read), 0));
     }
 
     #[test]
     fn a_payload_whose_every_point_is_streamed_is_none_and_another_cloud_s_is_kept() {
         let now = time("2026-12-18T10:10:00Z");
+        let empty_aws = AwsStreamCoverage::new();
         let read = payload(vec![(
             "azure_percentage_cpu_average",
             vec![point(12.5, "PT1M", "westeurope")],
         )]);
-        assert_eq!(without_streamed_metrics(&read, &streaming(now)), (None, 1));
-        // No subscription on the resource: an AWS or Google Cloud read's, kept whole.
+        assert_eq!(
+            without_streamed_metrics(&read, &streaming(now), &empty_aws),
+            (None, 1)
+        );
+        // No subscription on the resource: an AWS or Google Cloud read's, kept whole when no AWS
+        // coverage is active.
         let mut aws = read.clone();
         aws["resourceMetrics"][0]["resource"]["attributes"] = json!([
             { "key": "cloud.account.id", "value": { "stringValue": "123456789012" } },
         ]);
         assert_eq!(
-            without_streamed_metrics(&aws, &streaming(now)),
+            without_streamed_metrics(&aws, &streaming(now), &empty_aws),
             (Some(aws.clone()), 0)
+        );
+    }
+
+    #[test]
+    fn aws_stream_coverage_drops_carried_key_metrics_and_keeps_daily_and_other_regions() {
+        use ou_telemetry::aws_stream_stack::aws_stream_coverage;
+
+        let now = time("2026-11-19T12:00:00Z");
+        let aws_point = |ns: &str, value: f64| {
+            json!({
+                "timeUnixNano": "1792584000000000000",
+                "asDouble": value,
+                "attributes": [{ "key": "Namespace", "value": { "stringValue": ns } }],
+            })
+        };
+        let gauge = |name: &str, points: Vec<Value>| json!({ "name": name, "unit": "Percent", "gauge": { "dataPoints": points } });
+        let aws_payload = json!({
+            "resourceMetrics": [
+                {
+                    "resource": {
+                        "attributes": [
+                            { "key": "service.name", "value": { "stringValue": "Production AWS" } },
+                            { "key": "cloud.account.id", "value": { "stringValue": "123456789012" } },
+                            { "key": "cloud.region", "value": { "stringValue": "us-east-1" } },
+                        ],
+                    },
+                    "scopeMetrics": [{
+                        "scope": { "name": "oneuptime-cloud-connection" },
+                        "metrics": [
+                            gauge("amazonaws.com/AWS/EC2/CPUUtilization", vec![aws_point("AWS/EC2", 10.0), aws_point("AWS/EC2", 20.0)]),
+                            gauge("amazonaws.com/AWS/EC2/CPUCreditBalance", vec![aws_point("AWS/EC2", 144.0)]),
+                            gauge("amazonaws.com/AWS/RDS/CPUUtilization", vec![aws_point("AWS/RDS", 1.0)]),
+                            gauge("amazonaws.com/AWS/S3/BucketSizeBytes", vec![aws_point("AWS/S3", 1.0)]),
+                        ],
+                    }],
+                },
+                {
+                    "resource": {
+                        "attributes": [
+                            { "key": "service.name", "value": { "stringValue": "Production AWS" } },
+                            { "key": "cloud.account.id", "value": { "stringValue": "123456789012" } },
+                            { "key": "cloud.region", "value": { "stringValue": "eu-west-1" } },
+                        ],
+                    },
+                    "scopeMetrics": [{
+                        "scope": { "name": "oneuptime-cloud-connection" },
+                        "metrics": [
+                            gauge("amazonaws.com/AWS/EC2/CPUUtilization", vec![aws_point("AWS/EC2", 5.0)]),
+                        ],
+                    }],
+                },
+            ],
+        });
+
+        // Template 1 (unversioned): drops EC2 CPUUtilization (2 pts), keeps CPUCreditBalance, RDS, S3, eu-west-1.
+        let t1_cov = aws_stream_coverage(
+            Some(&json!({
+                "metricSources": [{
+                    "accountId": "123456789012",
+                    "region": "us-east-1",
+                    "namespaces": ["AWS/EC2"],
+                    "lastAt": "2026-11-19T11:59:00.000Z"
+                }]
+            })),
+            now,
+        );
+        let (kept_t1, left_t1) = without_streamed_metrics(&aws_payload, &HashSet::new(), &t1_cov);
+        assert_eq!(left_t1, 2);
+        assert_eq!(
+            names(&kept_t1.unwrap_or_default()),
+            vec![
+                "amazonaws.com/AWS/EC2/CPUCreditBalance",
+                "amazonaws.com/AWS/RDS/CPUUtilization",
+                "amazonaws.com/AWS/S3/BucketSizeBytes",
+                "amazonaws.com/AWS/EC2/CPUUtilization",
+            ]
+        );
+
+        // Template 2 + everyMetric across EC2/RDS/S3: drops EC2 (3) + RDS (1) = 4, keeps daily S3 and eu-west-1.
+        let every_cov = aws_stream_coverage(
+            Some(&json!({
+                "metricSources": [{
+                    "accountId": "123456789012",
+                    "region": "us-east-1",
+                    "namespaces": ["AWS/EC2", "AWS/RDS", "AWS/S3"],
+                    "lastAt": "2026-11-19T11:59:00.000Z",
+                    "templateVersion": 2,
+                    "everyMetric": true
+                }]
+            })),
+            now,
+        );
+        let (kept_all, left_all) =
+            without_streamed_metrics(&aws_payload, &HashSet::new(), &every_cov);
+        assert_eq!(left_all, 4);
+        assert_eq!(
+            names(&kept_all.unwrap_or_default()),
+            vec![
+                "amazonaws.com/AWS/S3/BucketSizeBytes",
+                "amazonaws.com/AWS/EC2/CPUUtilization",
+            ]
         );
     }
 

@@ -15,8 +15,7 @@
 //!   (`Condition`), active stream coverage (`Streamed`), and reporting cadence (`Cadence`).
 
 use super::aws_catalog::{
-    self, AwsKeyMetric, AwsNamespaceKeyMetrics, AWS_STREAM_TEMPLATE_UNVERSIONED,
-    DAILY_PERIOD_SECONDS, HOURLY_PERIOD_SECONDS,
+    self, AwsKeyMetric, AwsNamespaceKeyMetrics, DAILY_PERIOD_SECONDS, HOURLY_PERIOD_SECONDS,
 };
 use super::azure_catalog::{
     self, AzureKeyMetric, AZURE_FIVE_MINUTE_GRAIN, AZURE_FIVE_MINUTE_READ_MINUTES,
@@ -25,7 +24,7 @@ use super::azure_catalog::{
 use super::azure_metric_memory::{MetricNotRead, MetricStatus, ResourceFailed};
 use super::azure_metric_reads::NotReadKind;
 use super::gcp_catalog;
-use super::streamed::{streamed_metric_key, streamed_metric_keys, CLOUD_STREAM_ACTIVE_WINDOW_MS};
+use super::streamed::{streamed_metric_key, streamed_metric_keys};
 use crate::cloud_streams::diagnostic_records::is_azure_streamed_key_metric;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_db_ch::{
@@ -33,7 +32,7 @@ use ou_db_ch::{
     QuerySettings, Statement, TimeoutOverflowMode,
 };
 use ou_model_hooks::js;
-use ou_security::log_parsers::js::js_date_parse;
+use ou_telemetry::aws_stream_stack::{aws_stream_coverage, is_aws_key_metric_left_to_stream};
 use ou_telemetry::discovery::cloud_catalog::CLOUDWATCH_RULES;
 use serde::Serialize;
 use serde_json::Value;
@@ -58,18 +57,6 @@ const AZURE_MONITOR_RESOURCE_ID_ATTRIBUTE: &str = "azuremonitor.resource_id";
 /// Stored attribute key for an AWS resource's CloudWatch namespace
 /// (`AWS_CLOUDWATCH_NAMESPACE_ATTRIBUTE`).
 const AWS_CLOUDWATCH_NAMESPACE_ATTRIBUTE: &str = "Namespace";
-
-/// Longest name kept in a stream summary (`CLOUD_STREAM_MAX_NAME_LENGTH`).
-const CLOUD_STREAM_MAX_NAME_LENGTH: usize = 512;
-
-/// Maximum metric sources read from a stream summary (`CLOUD_STREAM_MAX_SOURCES`).
-const CLOUD_STREAM_MAX_SOURCES: usize = 200;
-
-/// Maximum namespaces read per stream source (`CLOUD_STREAM_MAX_NAMESPACES_PER_SOURCE`).
-const CLOUD_STREAM_MAX_NAMESPACES_PER_SOURCE: usize = 150;
-
-/// Maximum trusted stream template version (`CLOUD_STREAM_MAX_TEMPLATE_VERSION`).
-const CLOUD_STREAM_MAX_TEMPLATE_VERSION: i64 = 1000;
 
 /// Aggregations an Azure key metric may be stored under (`AZURE_AGGREGATIONS`).
 const AZURE_AGGREGATIONS: [&str; 5] = ["average", "total", "maximum", "minimum", "count"];
@@ -769,141 +756,6 @@ fn publication_of(
     (is_published, is_published_by_type)
 }
 
-/// An AWS stream stack as recorded on a stream summary source (`AwsStreamStack`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct AwsStreamStack {
-    template_version: i64,
-    every_metric: bool,
-}
-
-/// An AWS account and Region a stream delivered from lately (`AwsStreamedSource`).
-#[derive(Debug, Clone)]
-struct AwsStreamedSource {
-    namespaces: HashSet<String>,
-    stack: AwsStreamStack,
-}
-
-fn read_stream_name(value: Option<&Value>) -> String {
-    value
-        .and_then(Value::as_str)
-        .map(|name| {
-            js::trim(name)
-                .chars()
-                .take(CLOUD_STREAM_MAX_NAME_LENGTH)
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-/// `readTemplateVersion`: whole number in `1..=1000`.
-fn read_template_version(value: Option<&Value>) -> Option<i64> {
-    let number = match value? {
-        Value::Number(n) => n.as_f64()?,
-        Value::String(text) => {
-            let trimmed = js::trim(text);
-            if trimmed.is_empty() {
-                return None;
-            }
-            trimmed.parse::<f64>().ok()?
-        }
-        _ => return None,
-    };
-    if !number.is_finite() || number.fract() != 0.0 {
-        return None;
-    }
-    let version = number as i64;
-    (1..=CLOUD_STREAM_MAX_TEMPLATE_VERSION)
-        .contains(&version)
-        .then_some(version)
-}
-
-fn aws_place_key(account_id: &str, region: &str) -> String {
-    format!(
-        "{}|{}",
-        js::trim(account_id).to_lowercase(),
-        js::trim(region).to_lowercase()
-    )
-}
-
-/// `getAwsStreamCoverage` over `readCloudStreamSummary`.
-fn aws_stream_coverage(
-    summary: Option<&Value>,
-    now: DateTime<Utc>,
-) -> HashMap<String, AwsStreamedSource> {
-    let mut coverage = HashMap::new();
-    let since = now.timestamp_millis() - CLOUD_STREAM_ACTIVE_WINDOW_MS;
-    let sources = summary
-        .and_then(|summary| summary.get("metricSources"))
-        .and_then(Value::as_array);
-    let mut read = 0usize;
-    for source in sources.into_iter().flatten() {
-        let Some(source) = source.as_object() else {
-            continue;
-        };
-        let last_at = source
-            .get("lastAt")
-            .and_then(Value::as_str)
-            .filter(|last_at| !last_at.is_empty())
-            .and_then(js_date_parse);
-        let account_id = read_stream_name(source.get("accountId"));
-        let (Some(last_at), false) = (last_at, account_id.is_empty()) else {
-            continue;
-        };
-        if read >= CLOUD_STREAM_MAX_SOURCES {
-            break;
-        }
-        read += 1;
-        if last_at.timestamp_millis() < since {
-            continue;
-        }
-        let region = read_stream_name(source.get("region"));
-        let mut unique_namespaces: Vec<String> = Vec::new();
-        for item in source
-            .get("namespaces")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            let ns = read_stream_name(Some(item));
-            if !ns.is_empty() && !unique_namespaces.contains(&ns) {
-                unique_namespaces.push(ns);
-            }
-            if unique_namespaces.len() >= CLOUD_STREAM_MAX_NAMESPACES_PER_SOURCE {
-                break;
-            }
-        }
-        let stack = match read_template_version(source.get("templateVersion")) {
-            Some(template_version) => AwsStreamStack {
-                template_version,
-                every_metric: source.get("everyMetric").and_then(Value::as_bool) == Some(true),
-            },
-            None => AwsStreamStack {
-                template_version: AWS_STREAM_TEMPLATE_UNVERSIONED,
-                every_metric: false,
-            },
-        };
-        coverage.insert(
-            aws_place_key(&account_id, &region),
-            AwsStreamedSource {
-                namespaces: unique_namespaces
-                    .into_iter()
-                    .map(|ns| js::trim(&ns).to_lowercase())
-                    .collect(),
-                stack,
-            },
-        );
-    }
-    coverage
-}
-
-/// `doesAwsStreamStackCarry`.
-fn does_aws_stream_stack_carry(stack: AwsStreamStack, metric: &AwsKeyMetric) -> bool {
-    if !aws_catalog::is_key_metric_streamable(metric) {
-        return false;
-    }
-    stack.every_metric || aws_catalog::is_key_metric_in_template(metric, stack.template_version)
-}
-
 /// `CloudResourceMetrics.isLeftToStream`.
 fn is_left_to_stream(
     target: &UnreportedTarget,
@@ -927,14 +779,13 @@ fn is_left_to_stream(
                 return false;
             };
             let coverage = aws_stream_coverage(connection.stream_summary.as_ref(), now);
-            let Some(source) = coverage.get(&aws_place_key(&target.account_id, &target.region))
-            else {
-                return false;
-            };
-            source
-                .namespaces
-                .contains(&js::trim(namespace).to_lowercase())
-                && does_aws_stream_stack_carry(source.stack, key_metric)
+            is_aws_key_metric_left_to_stream(
+                &coverage,
+                &target.account_id,
+                &target.region,
+                namespace,
+                key_metric,
+            )
         }
         "azure" => {
             metric.interval_seconds.is_none()
