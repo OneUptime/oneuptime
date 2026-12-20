@@ -4,6 +4,7 @@
 //! All hooks in this module are registered via [`PgHookRegistry::register_additional`]
 //! so they layer cleanly alongside table-specific hooks owned by other crates.
 
+use crate::js;
 use crate::project_default_row::ProjectDefaultRow;
 use crate::ModelHookDeps;
 use async_trait::async_trait;
@@ -775,6 +776,72 @@ impl ModelHooks for VerificationCodeDefaultHooks {
     }
 }
 
+/// A custom notification channel's name, trimmed, refused when nothing is left
+/// (Node's `CustomNotificationChannelService.readName`).
+fn read_custom_channel_name(value: Option<&Value>) -> Result<String, DbError> {
+    let trimmed = value
+        .and_then(Value::as_str)
+        .map(js::trim)
+        .unwrap_or_default();
+    if trimmed.is_empty() {
+        return Err(DbError::BadData(
+            "A name is required: it is what people see in their notification methods and on-call rules."
+                .to_string(),
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Refuses a custom notification channel name already held by another channel, compared without
+/// regard to case and naming the holder where the caller may read it (Node's
+/// `CustomNotificationChannelService.assertNameIsFree`, `#15810`).
+async fn assert_custom_channel_name_is_free(
+    ctx: &HookContext<'_>,
+    name: &str,
+    except_ids: &[String],
+    props: &InteractionProps,
+) -> Result<(), DbError> {
+    let mut select = Map::new();
+    select.insert("_id".to_string(), Value::Bool(true));
+    select.insert("name".to_string(), Value::Bool(true));
+    let found = ctx
+        .service
+        .find_by(
+            ctx.table,
+            Map::new(),
+            Some(&select),
+            None,
+            0,
+            ou_wire::LIMIT_MAX,
+            &InteractionProps::root(),
+            false,
+        )
+        .await?;
+    let expected = name.to_lowercase();
+    let taken = found.rows.into_iter().find(|row| {
+        let row_id = row.get("_id").and_then(Value::as_str).unwrap_or_default();
+        let row_name = row.get("name").and_then(Value::as_str).unwrap_or_default();
+        !except_ids.iter().any(|id| id.eq_ignore_ascii_case(row_id))
+            && js::trim(row_name).to_lowercase() == expected
+    });
+    if let Some(taken) = taken {
+        let holder_id = taken
+            .get("_id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty());
+        let taken_by = ctx.service.taken_by(ctx.table, holder_id, false, props).await;
+        return Err(DbError::NameTaken {
+            message: format!(
+                "A custom channel named {name} already exists. Give this one another name, so people can tell them apart."
+            ),
+            key_columns: vec!["name".to_string()],
+            constraint: None,
+            taken_by: Some(Box::new(taken_by)),
+        });
+    }
+    Ok(())
+}
+
 #[derive(Debug, Default)]
 struct CustomNotificationChannelHooks;
 
@@ -782,9 +849,14 @@ struct CustomNotificationChannelHooks;
 impl ModelHooks for CustomNotificationChannelHooks {
     async fn on_before_create(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
+        let name = read_custom_channel_name(create_by.data.get("name"))?;
+        create_by
+            .data
+            .insert("name".to_string(), Value::String(name.clone()));
+        assert_custom_channel_name_is_free(&ctx, &name, &[], &create_by.props).await?;
         if is_missing_str(create_by.data.get("secret")) {
             create_by.data.insert(
                 "secret".to_string(),
@@ -792,6 +864,31 @@ impl ModelHooks for CustomNotificationChannelHooks {
             );
         }
         Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        if let Some(raw_name) = update_by.data.get("name").cloned() {
+            let mut select = Map::new();
+            select.insert("_id".to_string(), Value::Bool(true));
+            let rows = ctx
+                .service
+                .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
+                .await?;
+            let name = read_custom_channel_name(Some(&raw_name))?;
+            update_by
+                .data
+                .insert("name".to_string(), Value::String(name.clone()));
+            let except_ids: Vec<String> = rows
+                .iter()
+                .filter_map(|row| row.get("_id").and_then(Value::as_str).map(str::to_string))
+                .collect();
+            assert_custom_channel_name_is_free(&ctx, &name, &except_ids, &update_by.props).await?;
+        }
+        Ok(OnUpdate::new(update_by))
     }
 }
 
