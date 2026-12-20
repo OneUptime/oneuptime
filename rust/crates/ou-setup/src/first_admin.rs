@@ -71,8 +71,7 @@ pub fn read_configuration(settings: &FirstAdminSettings) -> FirstAdminConfigurat
     if email.is_empty() {
         return FirstAdminConfiguration::Problem("ONEUPTIME_FIRST_ADMIN_PASSWORD is set, but ONEUPTIME_FIRST_ADMIN_EMAIL is not, so OneUptime did not create the admin account. Set ONEUPTIME_FIRST_ADMIN_EMAIL to the admin's email address too, and restart OneUptime.".to_string());
     }
-    // `is_valid_email` trims what Rust calls white space; no address holds any.
-    if email.trim() != email || !ou_auth::oidc::is_valid_email(email) {
+    if !ou_config::js::is_valid_email_strict(email) {
         return FirstAdminConfiguration::Problem("ONEUPTIME_FIRST_ADMIN_EMAIL is not an email address, so OneUptime did not create the admin account. Set it to the admin's email address, and restart OneUptime.".to_string());
     }
     if password.is_empty() {

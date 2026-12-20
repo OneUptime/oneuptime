@@ -1946,15 +1946,9 @@ fn effective_user_id(
     }
 }
 
-/// Constant-time comparison of two strings via their fixed-length SHA-256 hex digests.
+/// Constant-time comparison of two strings via their fixed-length SHA-256 digests.
 fn constant_time_secret_eq(a: &str, b: &str) -> bool {
-    let da = sha256_hex(a);
-    let db = sha256_hex(b);
-    let mut diff: u8 = 0;
-    for (ba, bb) in da.as_bytes().iter().zip(db.as_bytes().iter()) {
-        diff |= std::hint::black_box(*ba ^ *bb);
-    }
-    std::hint::black_box(diff) == 0
+    ou_crypto::timing_safe_equal(a, b)
 }
 
 /// Verifies an AI agent key in constant time against a stored plaintext or SHA-256 hex key.

@@ -2,7 +2,7 @@
 
 /// JavaScript's white space (`String.prototype.trim`).
 fn is_js_space(character: char) -> bool {
-    character == '\u{feff}' || (character.is_whitespace() && character != '\u{85}')
+    ou_config::js::is_whitespace(character)
 }
 
 /// `String.prototype.trim`.

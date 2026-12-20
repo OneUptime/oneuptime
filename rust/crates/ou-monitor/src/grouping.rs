@@ -120,6 +120,14 @@ pub fn is_grouping_configured(criteria: &Map<String, Value>) -> bool {
         .is_some_and(|s| !s.trim().is_empty())
 }
 
+/// Whether any criteria instance inside `monitor_steps` configures
+/// `incidentGrouping.groupByJSONPath` (`MonitorStep.doesAnyCriteriaGroupIncidents`).
+pub fn steps_configure_grouping(monitor_steps: &Value) -> bool {
+    crate::records::criteria_of_steps(monitor_steps)
+        .into_iter()
+        .any(is_grouping_configured)
+}
+
 /// Parses `requestBody` of an `IncomingMonitorRequest` into a JSON object (if possible).
 pub fn request_body_object(request: &Value) -> Option<Map<String, Value>> {
     match request.get("requestBody")? {

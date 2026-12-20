@@ -73,12 +73,12 @@ old (none on file) or a day old (one on file).
 
 ### Google Analytics Measurement Protocol (OneUptime Cloud)
 
-The Rust server does not send conversions to Google Analytics yet (#14695), so
-it reads no `GOOGLE_ANALYTICS_MEASUREMENT_PROTOCOL_API_SECRET`: the rest of
-this section is what the Node.js server did, for when it does again.
+| Variable                                           | Helm                                                     |
+| -------------------------------------------------- | -------------------------------------------------------- |
+| `GOOGLE_ANALYTICS_MEASUREMENT_PROTOCOL_API_SECRET` | `analytics.googleAnalytics.measurementProtocolApiSecret` |
 
 A free trial that converts into a payment is the one purchase no browser can
-report, so the server sent it to Google Analytics itself. That needs an API
+report, so the server sends it to Google Analytics itself. That needs an API
 secret, which a maintainer creates in Google Analytics (Admin > Data streams >
 the web stream > Measurement Protocol API secrets) and sets here. **It does not
 exist until someone creates it**: while it is empty nothing is sent, and the

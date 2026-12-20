@@ -4395,7 +4395,7 @@ fn arg_limit(args: &Value, default_val: i64, max_val: i64) -> i64 {
 }
 
 fn ch_escape(raw: &str) -> String {
-    raw.replace('\\', "\\\\").replace('\'', "\\'")
+    ou_db_ch::escape_clickhouse_string(raw)
 }
 
 fn parse_feature_flag_time_range(args: &Value) -> Result<(DateTime<Utc>, DateTime<Utc>), String> {

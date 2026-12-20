@@ -42,6 +42,7 @@ use ou_cache::{CacheBackend, DistributedLock, LocalCacheBackend};
 use ou_config::{EnvSource, FreePlanLimits};
 use ou_db_pg::{AuditEmitter, HookRegistryError, PgHookRegistry};
 use ou_domain_core::billing_projects::ProjectBillingHooks as CoreProjectBillingHooks;
+use ou_domain_core::saas_analytics::SaasAnalytics;
 use ou_frontend_host::spa::ProductBranding;
 use ou_notifications::slack::SlackClient;
 use ou_workers::catalog::DomainExecutorRegistry;
@@ -60,7 +61,8 @@ use crate::cloud_marketplace_adapters::{CloudMarketplaceAdapters, CloudMarketpla
 use crate::governance::validate_branding_image_data_url;
 use crate::help_and_support::BrandingImageKind;
 use crate::license::{
-    LicenseInputsLoader, LicenseProvider, LicenseServerRateLimiter, TrustedLicenseKeyRing,
+    EnterpriseFeature, LicenseInputsLoader, LicenseProvider, LicenseServerRateLimiter,
+    TrustedLicenseKeyRing,
 };
 use crate::license_hooks::{
     register_model_hooks_with_marketing, LicenseMarketingSinkCell, PgMarketingEventSink,
@@ -68,7 +70,8 @@ use crate::license_hooks::{
 use crate::marketplace_api::{marketplace_http_client, MARKETPLACE_HTTP_TIMEOUT};
 use crate::pg_billing::{
     build_pg_billing_router, subscription_plans_from_env, BillingMailer, EnterpriseBillingProvider,
-    NotificationBillingMailer, PgBillingApiState, PgBillingStore,
+    MarketingEventSink, NotificationBillingMailer, PgBillingApiState, PgBillingStore,
+    SaasBillingMarketingSink,
 };
 use crate::pg_governance::{
     build_pg_admin_health_router, build_pg_audit_export_router, build_pg_custom_channel_router,
@@ -765,6 +768,15 @@ impl EnterpriseModule for OneUptimeEnterprise {
                             cache.clone(),
                             &dashboard_url,
                         ));
+                    let stripe = self.stripe_for(context.env, context.datastores);
+                    let plans = subscription_plans_from_env(context.env);
+                    let marketing_sink: Arc<dyn MarketingEventSink> =
+                        Arc::new(SaasBillingMarketingSink::new(
+                            context.datastores.postgres.clone(),
+                            plans.clone(),
+                            stripe_client(context.env),
+                            Arc::new(SaasAnalytics::from_env(context.env, true)),
+                        ));
                     let billing_state = Arc::new(
                         PgBillingApiState::new(
                             billing,
@@ -772,13 +784,14 @@ impl EnterpriseModule for OneUptimeEnterprise {
                                 .env
                                 .get_non_empty("BILLING_WEBHOOK_SECRET")
                                 .unwrap_or_default(),
-                            self.stripe_for(context.env, context.datastores),
+                            stripe,
                             Arc::new(PgBillingStore::new(context.datastores.postgres.clone())),
                         )
                         .with_cache(cache)
                         .with_semaphore(semaphore)
-                        .with_plans(subscription_plans_from_env(context.env))
+                        .with_plans(plans)
                         .with_mailer(Some(mailer))
+                        .with_marketing_events(marketing_sink)
                         .with_dashboard_url(dashboard_url),
                     );
                     build_pg_billing_router(billing_state, auth.clone())
@@ -859,9 +872,18 @@ impl EnterpriseModule for OneUptimeEnterprise {
     }
 
     async fn help_and_support_settings(&self) -> Result<Option<Value>, EnterpriseError> {
-        let Some(store) = self.governance_store.get() else {
+        let (Some(store), Some((_, license))) = (self.governance_store.get(), self.license.get())
+        else {
             return Ok(None);
         };
+        if !self.billing_enabled.load(Ordering::Relaxed)
+            && !license
+                .get_snapshot(Utc::now())
+                .await
+                .is_feature_active(EnterpriseFeature::HelpAndSupport)
+        {
+            return Ok(None);
+        }
         store
             .load_help_and_support()
             .await

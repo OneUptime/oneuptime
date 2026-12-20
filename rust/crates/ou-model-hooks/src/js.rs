@@ -2,47 +2,26 @@
 //! `String()`, `trim()`, a string's length and `slice()` in UTF-16 units, `Math.round()`,
 //! and which values are falsy. The hooks read requests' JSON the way Node's do with these.
 
-use serde_json::{Number, Value};
+use serde_json::Value;
 
-/// JavaScript's white space and line terminators, as `String.prototype.trim` and `\s` read
-/// them.
+/// JavaScript's white space and line terminators (`ou_config::js::is_whitespace`).
 pub fn is_space(c: char) -> bool {
-    matches!(
-        c,
-        '\u{9}'..='\u{d}'
-            | ' '
-            | '\u{a0}'
-            | '\u{1680}'
-            | '\u{2000}'..='\u{200a}'
-            | '\u{2028}'
-            | '\u{2029}'
-            | '\u{202f}'
-            | '\u{205f}'
-            | '\u{3000}'
-            | '\u{feff}'
-    )
+    ou_config::js::is_whitespace(c)
 }
 
-/// `text.trim()`.
+/// `text.trim()` (`ou_config::js::trim`).
 pub fn trim(text: &str) -> &str {
-    text.trim_matches(is_space)
+    ou_config::js::trim(text)
 }
 
-/// `text.length`: UTF-16 code units.
+/// `text.length`: UTF-16 code units (`ou_config::js::utf16_len`).
 pub fn length(text: &str) -> usize {
-    text.encode_utf16().count()
+    ou_config::js::utf16_len(text)
 }
 
 /// `text.slice(0, max)`: the longest start of `text` of at most `max` UTF-16 units.
 pub fn slice(text: &str, max: usize) -> &str {
-    let mut units = 0;
-    for (at, c) in text.char_indices() {
-        units += c.len_utf16();
-        if units > max {
-            return &text[..at];
-        }
-    }
-    text
+    ou_config::js::utf16_prefix(text, max)
 }
 
 /// As much of a refused value as its message repeats (`refusedValue`): 80 UTF-16 units, then
@@ -55,39 +34,12 @@ pub fn refused_value(text: &str) -> String {
 
 /// Whether JavaScript reads `value` as false: absent, `null`, `false`, `0`, `""`.
 pub fn is_falsy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) => true,
-        Some(Value::Bool(flag)) => !flag,
-        Some(Value::Number(n)) => n.as_f64().is_none_or(|n| n == 0.0 || n.is_nan()),
-        Some(Value::String(text)) => text.is_empty(),
-        Some(Value::Array(_) | Value::Object(_)) => false,
-    }
+    value.is_none_or(|v| !ou_config::js::truthy(v))
 }
 
-/// `String(value)` of a value a request sent.
+/// `String(value)` of a value a request sent (`ou_config::js::value_to_string`).
 pub fn to_string(value: &Value) -> String {
-    match value {
-        Value::Null => "null".to_string(),
-        Value::Bool(flag) => flag.to_string(),
-        Value::Number(n) => number_text(n),
-        Value::String(text) => text.clone(),
-        Value::Array(items) => items
-            .iter()
-            .map(|item| match item {
-                Value::Null => String::new(),
-                item => to_string(item),
-            })
-            .collect::<Vec<_>>()
-            .join(","),
-        Value::Object(_) => "[object Object]".to_string(),
-    }
-}
-
-fn number_text(n: &Number) -> String {
-    match n.as_f64() {
-        Some(f) if f.fract() == 0.0 && f.abs() < 1e21 => format!("{f:.0}"),
-        _ => n.to_string(),
-    }
+    ou_config::js::value_to_string(value)
 }
 
 /// `Number(value)` of a value a request sent.
@@ -102,62 +54,9 @@ pub fn to_number(value: &Value) -> f64 {
     }
 }
 
-/// `Number(text)`: a decimal, `Infinity`, or a `0x` / `0o` / `0b` integer, around white
-/// space; `0` for nothing; `NaN` otherwise.
+/// `Number(text)` (`ou_config::js::number`).
 pub fn string_to_number(text: &str) -> f64 {
-    let text = trim(text);
-    if text.is_empty() {
-        return 0.0;
-    }
-    let (sign, unsigned) = match text.as_bytes().first() {
-        Some(b'-') => (-1.0, &text[1..]),
-        Some(b'+') => (1.0, &text[1..]),
-        _ => (1.0, text),
-    };
-    if unsigned == "Infinity" {
-        return sign * f64::INFINITY;
-    }
-    let radix = match text.get(..2) {
-        Some("0x" | "0X") => Some(16),
-        Some("0o" | "0O") => Some(8),
-        Some("0b" | "0B") => Some(2),
-        _ => None,
-    };
-    if let Some(radix) = radix {
-        let digits = &text[2..];
-        if digits.is_empty() {
-            return f64::NAN;
-        }
-        return digits
-            .chars()
-            .try_fold(0.0, |total: f64, c| {
-                c.to_digit(radix)
-                    .map(|d| total * f64::from(radix) + f64::from(d))
-            })
-            .unwrap_or(f64::NAN);
-    }
-    if is_decimal(unsigned) {
-        unsigned.parse::<f64>().map_or(f64::NAN, |n| sign * n)
-    } else {
-        f64::NAN
-    }
-}
-
-/// `digits [. digits] [e [sign] digits]` or `. digits [...]`, with at least one digit.
-fn is_decimal(text: &str) -> bool {
-    let (mantissa, exponent) = match text.find(['e', 'E']) {
-        Some(at) => (&text[..at], Some(&text[at + 1..])),
-        None => (text, None),
-    };
-    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
-    let digits = |part: &str| part.bytes().all(|b| b.is_ascii_digit());
-    let mantissa_ok =
-        digits(whole) && digits(fraction) && !(whole.is_empty() && fraction.is_empty());
-    let exponent_ok = exponent.is_none_or(|exponent| {
-        let exponent = exponent.strip_prefix(['+', '-']).unwrap_or(exponent);
-        !exponent.is_empty() && digits(exponent)
-    });
-    mantissa_ok && exponent_ok
+    ou_config::js::number(text)
 }
 
 /// `Math.round(value)`: to the nearest whole number, halves up.
@@ -170,15 +69,9 @@ pub fn round(value: f64) -> f64 {
     }
 }
 
-/// A number as a JSON value, as `JSON.stringify` writes it: whole numbers without a
-/// fraction.
+/// A number as a JSON value (`ou_config::js::json_number`).
 pub fn number_value(value: f64) -> Value {
-    if value.fract() == 0.0 && value.abs() < 9_007_199_254_740_992.0 {
-        // Exact: a whole f64 below 2^53 is a whole i64.
-        Value::from(value as i64)
-    } else {
-        Number::from_f64(value).map_or(Value::Null, Value::Number)
-    }
+    ou_config::js::json_number(value)
 }
 
 #[cfg(test)]

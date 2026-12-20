@@ -898,7 +898,7 @@ pub struct RecordOwners {
 
 /// JavaScript's `trim()`.
 fn js_trim(text: &str) -> &str {
-    text.trim_matches(|c: char| c == '\u{feff}' || (c != '\u{85}' && c.is_whitespace()))
+    ou_config::js::trim(text)
 }
 
 /// `ObjectID.isValidUUID`.

@@ -9,7 +9,7 @@ use ou_db_pg::{DbError, InteractionProps};
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use uuid::Uuid;
 
-use crate::catalog::{is_js_whitespace, McpToolFailure, ToolExecutionContext};
+use crate::catalog::{McpToolFailure, ToolExecutionContext};
 use crate::telemetry_tools::credential_headers;
 
 /// What a read-only connection is told of a tool that makes changes (`resolveClosedLoopContext`).
@@ -224,7 +224,7 @@ pub(crate) fn parse_node_uuid(text: &str) -> Option<Uuid> {
 
 /// JavaScript's `String.prototype.trim`.
 pub(crate) fn js_trim(text: &str) -> &str {
-    text.trim_matches(is_js_whitespace)
+    ou_config::js::trim(text)
 }
 
 /// JavaScript's `encodeURIComponent`.

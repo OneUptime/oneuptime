@@ -1,0 +1,905 @@
+//! `IncidentEpisodeAPI`, `AlertAPI`, note attachments, and `PublicNoteApprovalRoutes` handlers.
+
+use super::*;
+
+// ============================================================================
+// IncidentEpisodeAPI, IncidentEpisodeMemberAPI, AlertAPI, AlertEpisodeMemberAPI
+// ============================================================================
+
+pub(super) async fn generate_episode_postmortem_from_ai(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+    Path(episode_id_raw): Path<String>,
+    body: Option<Json<Value>>,
+) -> Result<Response, DomainError> {
+    let body_map = parse_body_obj(body);
+    let props = authenticate_http(
+        state.auth_resolver.as_ref(),
+        &headers,
+        HashMap::new(),
+        HashMap::new(),
+        Some(body_map.clone()),
+    )
+    .await?;
+    require_credentials_while_on(&state, &props, "Incidents").await?;
+    // Node takes any text for the ID (`new ObjectID`) and its read then fails; this answers
+    // what Node's check of it says.
+    let episode_id = parse_uuid(&episode_id_raw, "Invalid Episode ID")?;
+    let project_id = assert_tenant_scoped(&props)?;
+
+    if !holds_any_permission(
+        &props,
+        &project_id,
+        &["ProjectOwner", "ProjectAdmin", "EditIncidentEpisode"],
+    ) {
+        return Err(DomainError::BadData(
+            "You do not have permission to generate postmortem for this episode. You need to have one of these permissions: Project Owner, Project Admin, Edit Incident Episode."
+                .to_string(),
+        ));
+    }
+
+    // `findOneById` with the caller's props.
+    INCIDENT_EPISODE_READ.assert_held(&props, &project_id, "read")?;
+    let episode = state
+        .incidents_store
+        .get_episode(EpisodeKind::Incident, &episode_id)
+        .await?
+        .filter(|e| e.project_id.eq_ignore_ascii_case(&project_id))
+        .ok_or_else(|| DomainError::NotFound("Episode not found".to_string()))?;
+    // A private episode the caller may not see is not found (`IncidentEpisodePrivacyFilter`).
+    let teams = caller_teams(&state, &props, &project_id).await;
+    if !can_access_related_record(&episode.privacy, &project_id, &props, &teams) {
+        return Err(DomainError::NotFound("Episode not found".to_string()));
+    }
+
+    assert_project_ai_enabled(&state, &project_id).await?;
+    let draft = state
+        .ai_provider
+        .generate_draft(&DraftRequest {
+            project_id,
+            kind: DraftKind::EpisodePostmortem,
+            record_id: episode_id,
+            record_title: episode.title,
+            template: template_in(&body_map),
+            reader: props,
+            llm_provider_id: None,
+        })
+        .await?;
+
+    Ok(json_no_cache(&json!({ "postmortemNote": draft })))
+}
+
+pub(super) async fn get_episode_public_note_reach(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+    body: Option<Json<Value>>,
+) -> Result<Response, DomainError> {
+    let body_map = parse_body_obj(body);
+    let props = authenticate_http(
+        state.auth_resolver.as_ref(),
+        &headers,
+        HashMap::new(),
+        HashMap::new(),
+        Some(body_map.clone()),
+    )
+    .await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_may_ask_public_note_reach(
+        &props,
+        &project_id,
+        INCIDENT_EPISODE_PUBLIC_NOTE_WRITE_PERMISSIONS,
+        "episode",
+    )?;
+    let episode_id = parse_public_note_event_id(&body_map)?;
+
+    let episode = state
+        .incidents_store
+        .get_episode(EpisodeKind::Incident, &episode_id)
+        .await?
+        .filter(|e| e.project_id.eq_ignore_ascii_case(&project_id))
+        .ok_or_else(|| DomainError::NotFound("Episode not found.".to_string()))?;
+    let teams = caller_teams(&state, &props, &project_id).await;
+    if !can_access_related_record(&episode.privacy, &project_id, &props, &teams) {
+        return Err(DomainError::NotFound("Episode not found.".to_string()));
+    }
+
+    let pages = state.incidents_store.list_status_pages(&project_id).await?;
+    let mut visible_pages = 0usize;
+    let mut notified = 0usize;
+    if episode.is_visible_on_status_page {
+        for sp in pages {
+            if episode
+                .status_page_ids
+                .iter()
+                .any(|id| id.eq_ignore_ascii_case(&sp.id))
+            {
+                visible_pages += 1;
+                if sp.enable_notifications {
+                    notified += sp.email_subscriber_count
+                        + sp.sms_subscriber_count
+                        + sp.webhook_subscriber_count;
+                }
+            }
+        }
+    }
+
+    Ok(json_no_cache(&json!({
+        "isVisibleOnStatusPage": episode.is_visible_on_status_page && visible_pages > 0,
+        "statusPageCount": visible_pages,
+        "notifiedSubscriberCount": notified,
+    })))
+}
+
+pub(super) async fn add_incidents_to_episode(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+    body: Option<Json<Value>>,
+) -> Result<Response, DomainError> {
+    add_records_to_episode(state, headers, body, EpisodeKind::Incident).await
+}
+
+pub(super) async fn add_alerts_to_episode(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+    body: Option<Json<Value>>,
+) -> Result<Response, DomainError> {
+    add_records_to_episode(state, headers, body, EpisodeKind::Alert).await
+}
+
+/// What differs between adding incidents and adding alerts to an episode
+/// (`IncidentEpisodeMemberService.addIncidentsToEpisode`, `AlertEpisodeMemberService`).
+#[derive(Debug)]
+pub(super) struct EpisodeMembers {
+    product: &'static str,
+    episode_key: &'static str,
+    ids_key: &'static str,
+    singular: &'static str,
+    plural: &'static str,
+    create_access: TableAccess,
+    not_found_reason: &'static str,
+    in_another_episode_reason: &'static str,
+}
+
+pub(super) const INCIDENT_EPISODE_MEMBERS: EpisodeMembers = EpisodeMembers {
+    product: "Incidents",
+    episode_key: "incidentEpisodeId",
+    ids_key: "incidentIds",
+    singular: "incident",
+    plural: "incidents",
+    create_access: TableAccess::from_ir(
+        ir_table_permissions::INCIDENT_EPISODE_MEMBER,
+        DatabaseRequestType::Create,
+    ),
+    not_found_reason:
+        "This incident does not exist in this project, or you do not have access to it.",
+    in_another_episode_reason:
+        "Already in another episode. An incident can be in only one episode in this project.",
+};
+
+pub(super) const ALERT_EPISODE_MEMBERS: EpisodeMembers = EpisodeMembers {
+    product: "Alerts",
+    episode_key: "alertEpisodeId",
+    ids_key: "alertIds",
+    singular: "alert",
+    plural: "alerts",
+    create_access: TableAccess::from_ir(
+        ir_table_permissions::ALERT_EPISODE_MEMBER,
+        DatabaseRequestType::Create,
+    ),
+    not_found_reason: "This alert does not exist in this project, or you do not have access to it.",
+    in_another_episode_reason:
+        "Already in another episode. An alert can be in only one episode in this project.",
+};
+
+/// `EpisodeMembersAdd.parseEpisodeId`.
+pub(super) fn parse_episode_id(value: Option<&Value>, key: &str) -> Result<String, DomainError> {
+    let message = format!("{key} must be the ID of the episode to add to.");
+    let raw = value
+        .and_then(Value::as_str)
+        .ok_or_else(|| DomainError::BadData(message.clone()))?;
+    parse_uuid(raw, &message)
+}
+
+/// `EpisodeMembersAdd.parseIds`: a list of ids, each named once, one to
+/// `MAX_EPISODE_MEMBERS_PER_ADD` of them.
+pub(super) fn parse_episode_member_ids(
+    value: Option<&Value>,
+    members: &EpisodeMembers,
+) -> Result<Vec<String>, DomainError> {
+    let (key, singular) = (members.ids_key, members.singular);
+    let items = value.and_then(Value::as_array).ok_or_else(|| {
+        DomainError::BadData(format!("{key} must be an array of {singular} IDs."))
+    })?;
+    let invalid = format!("{key} must only contain {singular} IDs.");
+    let mut seen = HashSet::new();
+    let mut ids = Vec::new();
+    for item in items {
+        let raw = item
+            .as_str()
+            .ok_or_else(|| DomainError::BadData(invalid.clone()))?;
+        let id = parse_uuid(raw, &invalid)?;
+        if seen.insert(id.clone()) {
+            ids.push(id);
+        }
+    }
+    if ids.is_empty() {
+        return Err(DomainError::BadData(format!(
+            "Please select at least one {singular} to add to the episode."
+        )));
+    }
+    if ids.len() > MAX_EPISODE_MEMBERS_PER_ADD {
+        return Err(DomainError::BadData(format!(
+            "You can add at most {MAX_EPISODE_MEMBERS_PER_ADD} {} to an episode at a time. {} were selected.",
+            members.plural,
+            ids.len()
+        )));
+    }
+    Ok(ids)
+}
+
+/// `addIncidentsToEpisode` / `addAlertsToEpisode`: each record is added, already in the
+/// episode, or not added with the reason Node gives.
+pub(super) async fn add_records_to_episode(
+    state: Arc<IncidentsDomainState>,
+    headers: HeaderMap,
+    body: Option<Json<Value>>,
+    kind: EpisodeKind,
+) -> Result<Response, DomainError> {
+    let body_map = parse_body_obj(body);
+    let props = authenticate_http(
+        state.auth_resolver.as_ref(),
+        &headers,
+        HashMap::new(),
+        HashMap::new(),
+        Some(body_map.clone()),
+    )
+    .await?;
+    let members = match kind {
+        EpisodeKind::Incident => &INCIDENT_EPISODE_MEMBERS,
+        EpisodeKind::Alert => &ALERT_EPISODE_MEMBERS,
+    };
+    require_credentials_while_on(&state, &props, members.product).await?;
+    let tenant_id = props.tenant_id.as_deref().map(str::to_lowercase);
+
+    let episode_id = parse_episode_id(body_map.get(members.episode_key), members.episode_key)?;
+    let record_ids = parse_episode_member_ids(body_map.get(members.ids_key), members)?;
+    let project_id = tenant_id.ok_or_else(|| {
+        DomainError::BadData(format!(
+            "A project is required to add {} to an episode.",
+            members.plural
+        ))
+    })?;
+    // `checkCallerMayAddMembers`: `ModelPermission.checkCreatePermissions` on the member.
+    assert_credential_can_write(&props)?;
+    members
+        .create_access
+        .assert_held(&props, &project_id, "create")?;
+
+    // The episode is read with the caller's props: a private one they may not see is not
+    // there for them (`IncidentEpisodePrivacyFilter`).
+    let teams = caller_teams(&state, &props, &project_id).await;
+    state
+        .incidents_store
+        .get_episode(kind, &episode_id)
+        .await?
+        .filter(|e| {
+            e.project_id.eq_ignore_ascii_case(&project_id)
+                && can_access_related_record(&e.privacy, &project_id, &props, &teams)
+        })
+        .ok_or_else(|| {
+            DomainError::BadData(format!(
+                "The episode to add the {} to does not exist in this project, or you do not have access to it.",
+                members.plural
+            ))
+        })?;
+
+    let existing_set: HashSet<String> = state
+        .incidents_store
+        .list_members_of_episode(kind, &episode_id)
+        .await?
+        .into_iter()
+        .map(|m| m.record_id.to_lowercase())
+        .collect();
+
+    let mut added = Vec::new();
+    let mut already_in_episode = Vec::new();
+    let mut not_added = Vec::new();
+    let now = state.clock.now();
+
+    for rec_id in record_ids {
+        // Read with the caller's props: a record of another project, or a private one the
+        // caller may not see, does not exist for them.
+        let privacy = match kind {
+            EpisodeKind::Incident => state
+                .incidents_store
+                .get_incident(&rec_id)
+                .await?
+                .filter(|i| i.project_id.eq_ignore_ascii_case(&project_id))
+                .map(|i| i.privacy),
+            EpisodeKind::Alert => state
+                .incidents_store
+                .get_alert(&rec_id)
+                .await?
+                .filter(|a| a.project_id.eq_ignore_ascii_case(&project_id))
+                .map(|a| a.privacy),
+        };
+        let is_visible = privacy.is_some_and(|privacy| {
+            can_access_related_record(&privacy, &project_id, &props, &teams)
+        });
+        if !is_visible {
+            not_added.push(json!({ "id": rec_id, "reason": members.not_found_reason }));
+            continue;
+        }
+        if existing_set.contains(&rec_id) {
+            already_in_episode.push(rec_id);
+            continue;
+        }
+        let membership = state
+            .grouping_engine
+            .assert_single_membership(&project_id, kind, &rec_id, &episode_id)
+            .await;
+        if matches!(membership, Err(DomainError::RecordInAnotherEpisode(_))) {
+            not_added.push(json!({ "id": rec_id, "reason": members.in_another_episode_reason }));
+            continue;
+        }
+        membership?;
+        state
+            .incidents_store
+            .add_episode_member(EpisodeMemberRecord {
+                id: Uuid::new_v4().to_string(),
+                project_id: project_id.clone(),
+                kind,
+                episode_id: episode_id.clone(),
+                record_id: rec_id.clone(),
+                added_at: now,
+            })
+            .await?;
+        added.push(rec_id);
+    }
+
+    if !added.is_empty() {
+        if let (Some(pool), Ok(proj_uuid), Ok(ep_uuid)) = (
+            state.incidents_store.pg_pool(),
+            Uuid::parse_str(&project_id),
+            Uuid::parse_str(&episode_id),
+        ) {
+            let is_incident = kind == EpisodeKind::Incident;
+            for rec_id in &added {
+                if let Ok(rec_uuid) = Uuid::parse_str(rec_id) {
+                    if let Err(err) = crate::hooks::sync_episode_after_member_change(
+                        pool,
+                        is_incident,
+                        proj_uuid,
+                        ep_uuid,
+                        Some(rec_uuid),
+                        true,
+                    )
+                    .await
+                    {
+                        tracing::error!(
+                            episode_id = %ep_uuid,
+                            record_id = %rec_uuid,
+                            error = %err,
+                            "Failed syncing episode severity/templates after add-members API call"
+                        );
+                    }
+                    if let Some(actor_uuid) = props
+                        .user_id
+                        .as_deref()
+                        .and_then(|s| Uuid::parse_str(s).ok())
+                    {
+                        let (member_table, ep_col, rec_col) = if is_incident {
+                            ("IncidentEpisodeMember", "incidentEpisodeId", "incidentId")
+                        } else {
+                            ("AlertEpisodeMember", "alertEpisodeId", "alertId")
+                        };
+                        if let Err(err) = sqlx::query(sqlx::AssertSqlSafe(format!(
+                            r#"UPDATE "{member_table}"
+                               SET "addedByUserId" = COALESCE("addedByUserId", $3),
+                                   "createdByUserId" = COALESCE("createdByUserId", $3)
+                               WHERE "{ep_col}" = $1 AND "{rec_col}" = $2 AND "deletedAt" IS NULL"#
+                        )))
+                        .bind(ep_uuid)
+                        .bind(rec_uuid)
+                        .bind(actor_uuid)
+                        .execute(pool)
+                        .await
+                        {
+                            tracing::warn!(
+                                episode_id = %ep_uuid,
+                                record_id = %rec_uuid,
+                                error = %err,
+                                "Failed stamping addedByUserId on episode member"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        let member_type = match kind {
+            EpisodeKind::Incident => "Incident",
+            EpisodeKind::Alert => "Alert",
+        };
+        crate::hooks::enqueue_episode_members_added_post(
+            state.incidents_store.pg_pool(),
+            &project_id,
+            member_type,
+            &episode_id,
+            &added,
+            props.user_id.as_deref(),
+        )
+        .await;
+    }
+
+    Ok(json_no_cache(&json!({
+        "added": added,
+        "alreadyInEpisode": already_in_episode,
+        "notAdded": not_added,
+    })))
+}
+
+pub(super) async fn generate_alert_note_from_ai(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+    Path(alert_id_raw): Path<String>,
+    body: Option<Json<Value>>,
+) -> Result<Response, DomainError> {
+    let body_map = parse_body_obj(body);
+    let props = authenticate_http(
+        state.auth_resolver.as_ref(),
+        &headers,
+        HashMap::new(),
+        HashMap::new(),
+        Some(body_map.clone()),
+    )
+    .await?;
+    require_credentials_while_on(&state, &props, "Alerts").await?;
+    // Node takes any text for the ID (`new ObjectID`) and its read then fails; this answers
+    // what Node's check of it says.
+    let alert_id = parse_uuid(&alert_id_raw, "Invalid Alert ID")?;
+    let project_id = assert_tenant_scoped(&props)?;
+
+    if !holds_any_permission(
+        &props,
+        &project_id,
+        &[
+            "ProjectOwner",
+            "ProjectAdmin",
+            "EditAlert",
+            "CreateAlertInternalNote",
+        ],
+    ) {
+        return Err(DomainError::BadData(
+            "You do not have permission to generate notes for this alert.".to_string(),
+        ));
+    }
+
+    // `findOneById` with the caller's props.
+    ALERT_READ.assert_held(&props, &project_id, "read")?;
+    let alert = state
+        .incidents_store
+        .get_alert(&alert_id)
+        .await?
+        .filter(|a| a.project_id.eq_ignore_ascii_case(&project_id))
+        .ok_or_else(|| DomainError::NotFound("Alert not found".to_string()))?;
+
+    let teams = caller_teams(&state, &props, &project_id).await;
+    if !can_access_related_record(&alert.privacy, &project_id, &props, &teams) {
+        return Err(DomainError::NotFound("Alert not found".to_string()));
+    }
+
+    assert_project_ai_enabled(&state, &project_id).await?;
+    let note = state
+        .ai_provider
+        .generate_draft(&DraftRequest {
+            project_id,
+            kind: DraftKind::AlertNote,
+            record_id: alert_id,
+            record_title: alert.title,
+            template: template_in(&body_map),
+            reader: props,
+            llm_provider_id: None,
+        })
+        .await?;
+
+    Ok(json_no_cache(&json!({ "note": note })))
+}
+
+/// `ScheduledMaintenanceAPI.generateNoteFromAI`: a public or internal note of a scheduled
+/// maintenance event, drafted by OneUptime AI from the event, its state timeline and its notes,
+/// for whoever may write one.
+pub(super) async fn generate_scheduled_maintenance_note_from_ai(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+    Path(scheduled_maintenance_id_raw): Path<String>,
+    body: Option<Json<Value>>,
+) -> Result<Response, DomainError> {
+    let body_map = parse_body_obj(body);
+    let props = authenticate_http(
+        state.auth_resolver.as_ref(),
+        &headers,
+        HashMap::new(),
+        HashMap::new(),
+        Some(body_map.clone()),
+    )
+    .await?;
+    require_credentials_while_on(&state, &props, "ScheduledMaintenance").await?;
+    let scheduled_maintenance_id = parse_uuid(
+        &scheduled_maintenance_id_raw,
+        "Invalid Scheduled Maintenance ID",
+    )?;
+    let project_id = assert_tenant_scoped(&props)?;
+
+    if !holds_any_permission(
+        &props,
+        &project_id,
+        &[
+            "ProjectOwner",
+            "ProjectAdmin",
+            "EditProjectScheduledMaintenance",
+            "CreateScheduledMaintenanceInternalNote",
+            "CreateScheduledMaintenancePublicNote",
+        ],
+    ) {
+        return Err(DomainError::BadData(
+            "You do not have permission to generate notes for this scheduled maintenance."
+                .to_string(),
+        ));
+    }
+
+    let audience = note_audience_in(&body_map)?;
+
+    // `findOneById` with the caller's props: their permissions, labels and ownership.
+    let not_found = || DomainError::NotFound("Scheduled Maintenance not found".to_string());
+    let pool = state.incidents_store.pg_pool().ok_or_else(not_found)?;
+    let table = find_table("ScheduledMaintenance").ok_or_else(|| {
+        DomainError::Internal("ScheduledMaintenance table metadata missing".to_string())
+    })?;
+    let mut query = Map::new();
+    query.insert("_id".to_string(), json!(scheduled_maintenance_id));
+    let mut select = Map::new();
+    select.insert("_id".to_string(), json!(true));
+    select.insert("projectId".to_string(), json!(true));
+    select.insert("title".to_string(), json!(true));
+    let found = active_incidents_pg_service(pool, &state)
+        .find_by(table, query, Some(&select), None, 0, 1, &props, false)
+        .await
+        .map_err(DomainError::from)?;
+    let maintenance = found.rows.first().ok_or_else(not_found)?;
+    let record_project_id = maintenance
+        .get("projectId")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .ok_or_else(not_found)?;
+    let title = maintenance
+        .get("title")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+
+    assert_project_ai_enabled(&state, &record_project_id).await?;
+    let note = state
+        .ai_provider
+        .generate_draft(&DraftRequest {
+            project_id: record_project_id,
+            kind: DraftKind::ScheduledMaintenanceNote(audience),
+            record_id: scheduled_maintenance_id,
+            record_title: title,
+            template: template_in(&body_map),
+            reader: props,
+            llm_provider_id: None,
+        })
+        .await?;
+
+    Ok(json_no_cache(&json!({ "note": note })))
+}
+
+// ============================================================================
+// Note Attachments & PublicNoteApprovalRoutes
+// ============================================================================
+
+/// The record a note is part of, which the note's service reads it through.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum NoteParent {
+    Incident,
+    Alert,
+    IncidentEpisode,
+}
+
+pub(super) async fn get_note_attachment_common(
+    state: Arc<IncidentsDomainState>,
+    headers: HeaderMap,
+    (project_id_raw, note_id_raw, file_id_raw): (String, String, String),
+    note_kind: NoteKind,
+    note_read: &TableAccess,
+    parent_kind: NoteParent,
+) -> Result<Response, DomainError> {
+    let project_id = parse_uuid(&project_id_raw, "Attachment not found")
+        .map_err(|_| DomainError::NotFound("Attachment not found".to_string()))?;
+    let note_id = parse_uuid(&note_id_raw, "Attachment not found")
+        .map_err(|_| DomainError::NotFound("Attachment not found".to_string()))?;
+    let file_id = parse_uuid(&file_id_raw, "Attachment not found")
+        .map_err(|_| DomainError::NotFound("Attachment not found".to_string()))?;
+
+    let mut path_params = HashMap::new();
+    path_params.insert("projectId".to_string(), project_id.clone());
+    let props = authenticate_http(
+        state.auth_resolver.as_ref(),
+        &headers,
+        path_params,
+        HashMap::new(),
+        None,
+    )
+    .await?;
+    // Read with the caller's props, as Node reads the note: a 401 without credentials, the
+    // database layer's refusal without read permission on the note's table.
+    assert_credentials_present(&props)?;
+    note_read.assert_held(&props, &project_id, "read")?;
+
+    let note = state
+        .incidents_store
+        .get_note(note_kind, &note_id)
+        .await?
+        .filter(|n| n.project_id.eq_ignore_ascii_case(&project_id))
+        .ok_or_else(|| DomainError::NotFound("Attachment not found".to_string()))?;
+
+    // The note is read as its service reads it (`applyIncidentRelatedRecordPrivacyFilter`,
+    // `applyAlertRelatedRecordPrivacyFilter`, `applyIncidentEpisodeRelatedRecordPrivacyFilter`):
+    // a note of a parent the caller may not see, or of one that is gone, is not found.
+    let teams = caller_teams(&state, &props, &project_id).await;
+    let parent = match parent_kind {
+        NoteParent::Incident => state
+            .incidents_store
+            .get_incident(&note.parent_id)
+            .await?
+            .map(|inc| inc.privacy),
+        NoteParent::Alert => state
+            .incidents_store
+            .get_alert(&note.parent_id)
+            .await?
+            .map(|alert| alert.privacy),
+        NoteParent::IncidentEpisode => state
+            .incidents_store
+            .get_episode(EpisodeKind::Incident, &note.parent_id)
+            .await?
+            .map(|episode| episode.privacy),
+    };
+    if !reaches_child_of(parent.as_ref(), &project_id, &props, &teams) {
+        return Err(DomainError::NotFound("Attachment not found".to_string()));
+    }
+
+    let file = find_project_attachment(
+        state.incidents_store.as_ref(),
+        &note.attachment_ids,
+        &file_id,
+        &note.project_id,
+    )
+    .await?;
+    Ok(file_response(file))
+}
+
+pub(super) async fn get_incident_public_note_attachment(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+    Path((p, n, f)): Path<(String, String, String)>,
+) -> Result<Response, DomainError> {
+    get_note_attachment_common(
+        state,
+        headers,
+        (p, n, f),
+        NoteKind::IncidentPublicNote,
+        &INCIDENT_PUBLIC_NOTE_READ,
+        NoteParent::Incident,
+    )
+    .await
+}
+
+pub(super) async fn get_incident_internal_note_attachment(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+    Path((p, n, f)): Path<(String, String, String)>,
+) -> Result<Response, DomainError> {
+    get_note_attachment_common(
+        state,
+        headers,
+        (p, n, f),
+        NoteKind::IncidentInternalNote,
+        &INCIDENT_INTERNAL_NOTE_READ,
+        NoteParent::Incident,
+    )
+    .await
+}
+
+pub(super) async fn get_incident_episode_public_note_attachment(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+    Path((p, n, f)): Path<(String, String, String)>,
+) -> Result<Response, DomainError> {
+    get_note_attachment_common(
+        state,
+        headers,
+        (p, n, f),
+        NoteKind::IncidentEpisodePublicNote,
+        &INCIDENT_EPISODE_PUBLIC_NOTE_READ,
+        NoteParent::IncidentEpisode,
+    )
+    .await
+}
+
+pub(super) async fn get_alert_internal_note_attachment(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+    Path((p, n, f)): Path<(String, String, String)>,
+) -> Result<Response, DomainError> {
+    get_note_attachment_common(
+        state,
+        headers,
+        (p, n, f),
+        NoteKind::AlertInternalNote,
+        &ALERT_INTERNAL_NOTE_READ,
+        NoteParent::Alert,
+    )
+    .await
+}
+
+/// The kind of public note a `PublicNoteApprovalRoutes` route is mounted for.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct PublicNoteRoute {
+    pub(super) note_kind: NoteKind,
+    pub(super) product: &'static str,
+}
+
+impl PublicNoteRoute {
+    /// `ServerProductRoutes.refuseWhileOff`: after the caller is read, before the route.
+    async fn refuse_while_off(
+        self,
+        state: &IncidentsDomainState,
+        props: &InteractionProps,
+    ) -> Result<(), DomainError> {
+        refuse_while_off(state, props, self.product).await
+    }
+}
+
+/// `POST <note path>/:noteId/approve` and `/reject`: the caller is a signed-in member of the
+/// project before the note ID and the comment (reason) are read.
+pub(super) async fn handle_public_note_decide(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+    Path(note_id_raw): Path<String>,
+    body: Option<Json<Value>>,
+    notes: PublicNoteRoute,
+    approve: bool,
+) -> Result<Response, DomainError> {
+    let body_map = parse_body_obj(body);
+    let props = authenticate_http(
+        state.auth_resolver.as_ref(),
+        &headers,
+        HashMap::new(),
+        HashMap::new(),
+        Some(body_map.clone()),
+    )
+    .await?;
+    notes.refuse_while_off(&state, &props).await?;
+    assert_authenticated_user(&props, PUBLIC_NOTE_DECIDER_NOT_A_PERSON)?;
+    let (project_id, _) = assert_authenticated_project_member(&props)?;
+    let note_id = parse_uuid(&note_id_raw, "A valid note ID is required.")?;
+
+    let text_key = if approve { "comment" } else { "reason" };
+    let text = match body_map.get(text_key) {
+        None | Some(Value::Null) => String::new(),
+        // `readText`'s trim and cut is `PublicNoteApproval.cleanText`, which `decide` asks.
+        Some(Value::String(s)) => s.clone(),
+        Some(_) => return Err(DomainError::BadData(format!("{text_key} must be text."))),
+    };
+
+    let teams = caller_teams(&state, &props, &project_id).await;
+    let outcome = state
+        .approval_engine
+        .decide(notes.note_kind, &note_id, approve, &text, &props, &teams)
+        .await?;
+    Ok(json_no_cache(&outcome))
+}
+
+/// `POST <note path>/:noteId/resubmit` and `/discard-edit`: the caller is a principal of the
+/// project before the note ID is read.
+pub(super) async fn handle_public_note_edit_action(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+    Path(note_id_raw): Path<String>,
+    notes: PublicNoteRoute,
+    discard: bool,
+) -> Result<Response, DomainError> {
+    let props = authenticate_http(
+        state.auth_resolver.as_ref(),
+        &headers,
+        HashMap::new(),
+        HashMap::new(),
+        None,
+    )
+    .await?;
+    notes.refuse_while_off(&state, &props).await?;
+    let project_id = assert_authenticated_project_principal(&props)?;
+    let note_id = parse_uuid(&note_id_raw, "A valid note ID is required.")?;
+    let teams = caller_teams(&state, &props, &project_id).await;
+    let outcome = if discard {
+        state
+            .approval_engine
+            .discard_edit(notes.note_kind, &note_id, &props, &teams)
+            .await?
+    } else {
+        state
+            .approval_engine
+            .resubmit(notes.note_kind, &note_id, &props, &teams)
+            .await?
+    };
+    Ok(json_no_cache(&outcome))
+}
+
+/// `POST <note path>/approval/notes`: the caller is a principal of the project before the
+/// note IDs are read.
+pub(super) async fn handle_public_note_approval_notes(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+    body: Option<Json<Value>>,
+    note_kind: NoteKind,
+) -> Result<Response, DomainError> {
+    let body_map = parse_body_obj(body);
+    let props = authenticate_http(
+        state.auth_resolver.as_ref(),
+        &headers,
+        HashMap::new(),
+        HashMap::new(),
+        Some(body_map.clone()),
+    )
+    .await?;
+    let project_id = assert_authenticated_project_principal(&props)?;
+    let raw_list = body_map
+        .get("noteIds")
+        .and_then(Value::as_array)
+        .ok_or_else(|| DomainError::BadData("noteIds must be a list of note IDs.".to_string()))?;
+    if raw_list.len() > PUBLIC_NOTE_APPROVAL_SUMMARY_LIMIT {
+        return Err(DomainError::BadData(format!(
+            "Ask about at most {PUBLIC_NOTE_APPROVAL_SUMMARY_LIMIT} notes at a time."
+        )));
+    }
+    // `readNoteIds`: each an ID as `ObjectID.isValidUUID` reads one, each once.
+    let mut ids = Vec::new();
+    for item in raw_list {
+        let id = item
+            .as_str()
+            .filter(|text| is_uuid_text(text))
+            .map(str::to_lowercase)
+            .ok_or_else(|| {
+                DomainError::BadData("noteIds must be a list of note IDs.".to_string())
+            })?;
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    let teams = caller_teams(&state, &props, &project_id).await;
+    let summaries = state
+        .approval_engine
+        .describe_notes(note_kind, &ids, &props, &teams)
+        .await?;
+    Ok(json_no_cache(&json!({ "notes": summaries })))
+}
+
+pub(super) async fn handle_public_note_approval_policy(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+    note_kind: NoteKind,
+) -> Result<Response, DomainError> {
+    let props = authenticate_http(
+        state.auth_resolver.as_ref(),
+        &headers,
+        HashMap::new(),
+        HashMap::new(),
+        None,
+    )
+    .await?;
+    let policy = state
+        .approval_engine
+        .describe_policy(note_kind, &props)
+        .await?;
+    Ok(json_no_cache(&policy))
+}

@@ -14,7 +14,7 @@ Or run directly without a global install:
 npx @oneuptime/cli --help
 ```
 
-On install, `@oneuptime/cli` downloads the prebuilt native `oneuptime-cli` binary for your platform from the matching GitHub Release and verifies its SHA-256 checksum against the digest embedded in this package.
+On install, npm installs the matching prebuilt native `oneuptime-cli` binary package for your platform directly from the npm registry via `optionalDependencies` (`@oneuptime/cli-linux-x64`, `@oneuptime/cli-linux-arm64`, `@oneuptime/cli-darwin-x64`, `@oneuptime/cli-darwin-arm64`, `@oneuptime/cli-win32-x64`, `@oneuptime/cli-win32-arm64`), so `npm install -g @oneuptime/cli --ignore-scripts` and npm mirrors work without downloading from GitHub. If the optional platform package was not installed (for example with `--no-optional`), `@oneuptime/cli` falls back to downloading the binary from the matching GitHub Release and verifying its SHA-256 checksum against the digest embedded in this package.
 
 ## Supported platforms
 

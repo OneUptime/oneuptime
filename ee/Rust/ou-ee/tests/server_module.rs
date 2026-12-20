@@ -128,7 +128,6 @@ async fn it_is_nodes_enterprise_module_and_readies_every_area() -> TestResult {
 fn a_failing_area_is_reported_in_nodes_words_and_stops_no_other() {
     let report = FaultIsolatedReport {
         executed_areas: ENTERPRISE_AREAS.to_vec(),
-        registered_jobs: Vec::new(),
         failures: vec![
             ("License", "the license could not be read".to_string()),
             ("Billing", "Stripe refused".to_string()),
@@ -435,7 +434,7 @@ async fn sessions_branding_and_help_are_read_from_global_config() -> TestResult 
     .execute(&pool)
     .await?;
 
-    let wl_module = OneUptimeEnterprise::with_license_key_ring(ring);
+    let wl_module = OneUptimeEnterprise::with_license_key_ring(ring.clone());
     assert_eq!(wl_module.init(&parts.context()).await, Ok(()));
     let branding = wl_module
         .product_branding()
@@ -451,6 +450,39 @@ async fn sessions_branding_and_help_are_read_from_global_config() -> TestResult 
         branding.favicon_url.as_deref(),
         Some("/api/branding/favicon")
     );
+    assert!(wl_module.help_and_support_settings().await?.is_some());
+
+    // Once the Enterprise license lapses past grace, help_and_support_settings() reverts to
+    // defaults (None), matching Node's EnterpriseEdition.getHelpAndSupportSettings() (#14825).
+    let (_, lapsed_token) = issue_license_token(
+        &kp,
+        LicenseTokenClaims {
+            iss: LICENSE_TOKEN_ISSUER.to_string(),
+            aud: LICENSE_TOKEN_AUDIENCE.to_string(),
+            sub: "lic-lapsed".to_string(),
+            license_key: "lapsed-key".to_string(),
+            company_name: "Acme".to_string(),
+            user_limit: Some(50),
+            is_evaluation: false,
+            features: vec!["*".to_string()],
+            exp: (now - ChronoDuration::days(30)).timestamp(),
+            iat: Some((now - ChronoDuration::days(60)).timestamp()),
+            instance_id: None,
+            environment: None,
+            can_be_white_labelled: Some(true),
+        },
+    )?;
+    sqlx::query(
+        r#"UPDATE "GlobalConfig"
+           SET "enterpriseLicenseToken" = $1
+           WHERE "_id" = '00000000-0000-0000-0000-000000000000'"#,
+    )
+    .bind(&lapsed_token)
+    .execute(&pool)
+    .await?;
+    let lapsed_module = OneUptimeEnterprise::with_license_key_ring(ring);
+    assert_eq!(lapsed_module.init(&parts.context()).await, Ok(()));
+    assert_eq!(lapsed_module.help_and_support_settings().await?, None);
     Ok(())
 }
 

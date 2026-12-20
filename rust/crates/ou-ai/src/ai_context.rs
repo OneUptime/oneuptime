@@ -200,9 +200,9 @@ impl AiContextActivity {
         )
     }
 
-    /// The run's activity line for what it read (`getAiContextEventSummary`): a warning when a
-    /// rule's notes had to be left out.
-    pub fn event_summary(&self) -> Value {
+    /// What the run read, as the JSON shape kept on activity events and investigation
+    /// recordings (`AiContextActivity`).
+    pub fn to_json(&self) -> Value {
         let parts: Vec<Value> = self
             .parts
             .iter()
@@ -236,10 +236,16 @@ impl AiContextActivity {
                 json!(self.left_out_rule_names),
             );
         }
+        Value::Object(activity)
+    }
+
+    /// The run's activity line for what it read (`getAiContextEventSummary`): a warning when a
+    /// rule's notes had to be left out.
+    pub fn event_summary(&self) -> Value {
         json!({
             "message": self.describe(),
             "severity": if self.left_out_rule_names.is_empty() { "Info" } else { "Warning" },
-            "aiContext": Value::Object(activity),
+            "aiContext": self.to_json(),
         })
     }
 

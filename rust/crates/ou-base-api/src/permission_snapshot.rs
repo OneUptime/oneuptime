@@ -27,7 +27,6 @@ use axum::{Json, Router};
 use ou_db_pg::{DbError, UserGlobalAccessPermission, UserTenantAccessPermission, UserType};
 use ou_wire::error::{build_error_response, ErrorField, ExceptionCode, WireErrorResponse};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -62,8 +61,7 @@ pub fn sha256_hex(value: &str) -> String {
     if value.is_empty() {
         return String::new();
     }
-    let digest = Sha256::digest(value.as_bytes());
-    hex::encode(digest)
+    ou_crypto::sha256_hex(value.as_bytes())
 }
 
 /// Serializes and hashes a user's global permissions snapshot.

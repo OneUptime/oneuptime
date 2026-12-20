@@ -50,6 +50,12 @@ fn aws_uri_encode(value: &str) -> String {
     encoded
 }
 
+/// Lower-case hex SHA-256 digest of `data`, as AWS SigV4 uses for
+/// `x-amz-content-sha256` and canonical-request hashing.
+pub fn sha256_hex(data: &[u8]) -> String {
+    hex::encode(Sha256::digest(data))
+}
+
 fn hmac_sha256(key: &[u8], data: &[u8]) -> lc_hmac::Tag {
     lc_hmac::sign(&lc_hmac::Key::new(lc_hmac::HMAC_SHA256, key), data)
 }
@@ -110,7 +116,7 @@ pub fn sign_aws_request(input: &AwsSignInput<'_>) -> Vec<(String, String)> {
             .collect::<Vec<_>>()
             .join("/")
     };
-    let payload_hash = hex::encode(Sha256::digest(input.body));
+    let payload_hash = sha256_hex(input.body);
     let canonical_request = [
         input.method,
         &canonical_uri,
@@ -125,7 +131,7 @@ pub fn sign_aws_request(input: &AwsSignInput<'_>) -> Vec<(String, String)> {
         "AWS4-HMAC-SHA256",
         &amz_date,
         &scope,
-        &hex::encode(Sha256::digest(canonical_request.as_bytes())),
+        &sha256_hex(canonical_request.as_bytes()),
     ]
     .join("\n");
     let k_date = hmac_sha256(
@@ -204,6 +210,146 @@ mod tests {
             headers[2].1,
             "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/iam/aws4_request, SignedHeaders=content-type;host;x-amz-date, Signature=5d672d79c15b13162d9279b0855cfba6789a8edb4c82c400e06b5924a6f2b5d7"
         );
+        Ok(())
+    }
+
+    fn header_value<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+        headers
+            .iter()
+            .find(|(header, _)| header.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
+
+    /// Reference values from botocore's `SigV4Auth`: POST with unsorted query parameters
+    /// (unreserved `- _ . ~` kept as-is, space encoded as `%20`) and `x-amz-content-sha256`.
+    #[test]
+    fn a_query_request_is_signed_as_the_aws_sdk_signs_it() -> Result<(), &'static str> {
+        let now = Utc
+            .with_ymd_and_hms(2015, 8, 30, 12, 36, 0)
+            .single()
+            .ok_or("time")?;
+        let payload_hash = sha256_hex(b"");
+        let headers = sign_aws_request(&AwsSignInput {
+            method: "POST",
+            host: "sns.us-east-1.amazonaws.com",
+            path: "/",
+            query: &[
+                ("Version", "2010-03-31"),
+                ("Filter", "a_b.c~d-e"),
+                ("Action", "ListTopics"),
+                ("Message", "hello world"),
+            ],
+            headers: &[("x-amz-content-sha256", payload_hash.as_str())],
+            body: b"",
+            access_key_id: "AKIDEXAMPLE",
+            secret_access_key: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
+            session_token: None,
+            region: "us-east-1",
+            service: "sns",
+            now,
+        });
+        assert_eq!(
+            header_value(&headers, "x-amz-date"),
+            Some("20150830T123600Z")
+        );
+        assert_eq!(header_value(&headers, "x-amz-security-token"), None);
+        assert_eq!(
+            header_value(&headers, "authorization"),
+            Some("AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/sns/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=6983c8658f0f6195dbff66e80d7ae3fd2c8c3184637b4a6f344f7cfd0eb55f4a")
+        );
+        Ok(())
+    }
+
+    /// Reference values from botocore's `SigV4Auth`: JSON body, path segments,
+    /// `x-amz-content-sha256`, and temporary session token.
+    #[test]
+    fn a_json_body_and_session_token_are_signed_as_the_aws_sdk_signs_it() -> Result<(), &'static str>
+    {
+        let now = Utc
+            .with_ymd_and_hms(2015, 8, 30, 12, 36, 0)
+            .single()
+            .ok_or("time")?;
+        let body = br#"{"a":1}"#;
+        let payload_hash = sha256_hex(body);
+        assert_eq!(
+            payload_hash,
+            "015abd7f5cc57a2dd94b7590f04ad8084273905ee33ec5cebeae62276a97f862"
+        );
+        let headers = sign_aws_request(&AwsSignInput {
+            method: "POST",
+            host: "email.eu-west-1.amazonaws.com",
+            path: "/v2/email/outbound-emails",
+            query: &[],
+            headers: &[("x-amz-content-sha256", payload_hash.as_str())],
+            body,
+            access_key_id: "AKIDEXAMPLE",
+            secret_access_key: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
+            session_token: Some("session-token-1"),
+            region: "eu-west-1",
+            service: "ses",
+            now,
+        });
+        assert_eq!(
+            header_value(&headers, "x-amz-security-token"),
+            Some("session-token-1")
+        );
+        assert_eq!(
+            header_value(&headers, "authorization"),
+            Some("AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/eu-west-1/ses/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date;x-amz-security-token, Signature=d5ff49691271077004564968ac1d7c7028cb5755b1d5643195c93d9a27fd1973")
+        );
+        Ok(())
+    }
+
+    /// JSON-RPC target header, empty path defaulting to `/`, and collapsing whitespace
+    /// in header values match AWS SigV4 canonicalization.
+    #[test]
+    fn json_rpc_target_headers_and_path_segments_are_canonicalized() -> Result<(), &'static str> {
+        let now = Utc
+            .with_ymd_and_hms(2015, 8, 30, 12, 36, 0)
+            .single()
+            .ok_or("time")?;
+        let base = sign_aws_request(&AwsSignInput {
+            method: "POST",
+            host: "metering.marketplace.us-east-1.amazonaws.com",
+            path: "",
+            query: &[],
+            headers: &[
+                ("content-type", "application/x-amz-json-1.1"),
+                ("x-amz-target", "AWSMPMeteringService.ResolveCustomer"),
+            ],
+            body: br#"{"RegistrationToken":"tok"}"#,
+            access_key_id: "AKIDEXAMPLE",
+            secret_access_key: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
+            session_token: Some(""),
+            region: "US-EAST-1",
+            service: "aws-marketplace",
+            now,
+        });
+        let spaced = sign_aws_request(&AwsSignInput {
+            method: "POST",
+            host: "metering.marketplace.us-east-1.amazonaws.com",
+            path: "/",
+            query: &[],
+            headers: &[
+                ("Content-Type", "  application/x-amz-json-1.1  "),
+                ("X-Amz-Target", "AWSMPMeteringService.ResolveCustomer"),
+            ],
+            body: br#"{"RegistrationToken":"tok"}"#,
+            access_key_id: "AKIDEXAMPLE",
+            secret_access_key: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
+            session_token: None,
+            region: "us-east-1",
+            service: "aws-marketplace",
+            now,
+        });
+        assert_eq!(
+            header_value(&base, "authorization"),
+            header_value(&spaced, "authorization")
+        );
+        assert!(header_value(&base, "authorization")
+            .unwrap_or_default()
+            .contains("SignedHeaders=content-type;host;x-amz-date;x-amz-target,"));
+        assert_eq!(header_value(&base, "x-amz-security-token"), None);
         Ok(())
     }
 }

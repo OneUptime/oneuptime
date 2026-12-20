@@ -845,7 +845,7 @@ fn serialized_output(
 }
 
 fn ch_escape(text: &str) -> String {
-    text.replace('\\', "\\\\").replace('\'', "\\'")
+    ou_db_ch::escape_clickhouse_string(text)
 }
 
 fn clickhouse_time(at: DateTime<Utc>) -> String {

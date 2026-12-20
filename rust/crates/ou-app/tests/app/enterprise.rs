@@ -246,6 +246,7 @@ impl EnterpriseModule for Bare {
 fn datastores() -> TestResult<Datastores> {
     Ok(Datastores {
         postgres: unreachable_pool()?,
+        postgres_waiters: ou_db_pg::PgPoolWaiters::new(),
         postgres_tls: PostgresTlsInfo::default(),
         read_replica: None,
         clickhouse: clickhouse_client(&ClickHouseSettings {
@@ -321,6 +322,7 @@ impl Parts {
             email_event_secrets: Default::default(),
             log_levels: &self.log_levels,
             migrations: None,
+            incoming_request_stores: None,
         }
     }
 

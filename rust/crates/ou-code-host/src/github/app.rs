@@ -26,6 +26,7 @@ use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{RsaKeyPair, RSA_PKCS1_SHA256};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
+use ou_http_kit::MeasuredRequestExt;
 use serde_json::{json, Map, Value};
 
 pub mod check_runs;
@@ -386,7 +387,7 @@ impl GitHubApp {
         let response = request
             .header("Accept", "application/vnd.github+json")
             .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
-            .send()
+            .send_measured()
             .await
             .map_err(|error| {
                 GitHubAppError::Failed(format!("{doing} GitHub could not be reached: {error}"))
@@ -447,6 +448,31 @@ impl GitHubApp {
                     "GitHub answered no token for installation {installation_id}."
                 ))
             })
+    }
+
+    /// A token of the whole installation `installation_id`, optionally narrowed to `permissions`
+    /// (`getInstallationAccessToken`).
+    pub async fn installation_access_token(
+        &self,
+        installation_id: &str,
+        permissions: Option<&[(&str, &str)]>,
+    ) -> Result<InstallationToken, GitHubAppError> {
+        let request = match permissions {
+            Some(permissions) if !permissions.is_empty() => {
+                let map: Map<String, Value> = permissions
+                    .iter()
+                    .map(|(name, access)| ((*name).to_string(), json!(access)))
+                    .collect();
+                json!({ "permissions": map })
+            }
+            _ => json!({}),
+        };
+        match self.mint(installation_id, &request).await? {
+            Minted::Token(token) => Ok(token),
+            Minted::Unprocessable(description) => Err(GitHubAppError::Failed(format!(
+                "GitHub refused a token for installation {installation_id}. {description}"
+            ))),
+        }
     }
 
     /// A token of the installation for the one repository `organization_name/repository_name`

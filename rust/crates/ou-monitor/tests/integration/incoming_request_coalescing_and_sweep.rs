@@ -1,0 +1,1074 @@
+//! Live PostgreSQL + Valkey + ClickHouse integration tests for Incoming Request
+//! coalescing, skipped-request logging, Valkey arrival tracking, restart grace,
+//! evaluation skip caching, lock renewal, and horizontal heartbeat sweep fan-out
+//! (#14140, #14207, #14216).
+
+use async_trait::async_trait;
+use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
+use fred::interfaces::KeysInterface;
+use ou_base_api::InMemoryAuthResolver;
+use ou_cache::{CacheBackend, DistributedLock, LocalCacheBackend, LockLease, ValkeyCacheBackend};
+use ou_config::EnvSource;
+use ou_crypto::{encrypt, legacy_hash_bare};
+use ou_db_ch::testing::fresh_clickhouse_tables;
+use ou_db_pg::testing::fresh_pool;
+use ou_db_pg::{
+    CreateBy, DbError, HookContext, ModelHooks, OnCreate, PgHookRegistry, PgRow, PgService,
+    PgServiceConfig, SqlxPgExecutor,
+};
+use ou_domain_core::{CoreDomainConfig, CoreDomainState, MonitorStore, PgCoreStore};
+use ou_jobs::PgJobQueue;
+use ou_monitor::edge::KnownKeys;
+use ou_monitor::evaluator::{
+    CoreStatusWriter, Evaluation, EvaluationError, MonitorStatusWriter, PgMonitorEvaluator,
+    StatusChange, StatusWrite,
+};
+use ou_monitor::incoming_jobs::{
+    CheckHeartbeat, IncomingRequestJob, IncomingRequestPendingJob, MonitorIngestQueueSink,
+    MonitorSweepEvaluationJob, PgMonitorIngestQueueSink, SweepOutcome, CHECK_HEARTBEAT,
+};
+use ou_monitor::incoming_request::INCOMING_REQUEST;
+use ou_monitor::incoming_request_stores::{
+    IncomingRequestLatestPayloadStore, IncomingRequestPendingStore, IncomingRequestReceivedAtStore,
+    PendingRequestLimits,
+};
+use ou_monitor::incoming_secrets::SecretGate;
+use ou_monitor::ingest_jobs::{jobs, register, IngestJob, QUEUE};
+use ou_monitor::lock_renewal::LockLeaseRenewer;
+use ou_monitor::monitor_keys::{KeySecrets, MonitorKeys};
+use ou_monitor::records::MonitorRecords;
+use ou_workers::cron::WorkerJobContext;
+use ou_workers::execution::{
+    InMemoryCronLeaseStore, InMemoryProcessRegistry, InMemoryRunRecorder, JobDeadline,
+    NoopBootMigrationHooks,
+};
+use ou_workers::owner_dispatch::{InMemoryOwnerProbeRunner, OwnerNotificationDispatcher};
+use ou_workers::queues::QueueName;
+use ou_workers::{JobProcessOutcome, PgQueueBackend, WorkerConfig, WorkerRuntime};
+use serde_json::{json, Value};
+use sqlx::PgPool;
+use std::error::Error;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+use uuid::Uuid;
+
+type TestResult = Result<(), Box<dyn Error>>;
+
+const DOWN: &str = "c0ffee00-0000-4000-8000-0000000000aa";
+const UP: &str = "c0ffee00-0000-4000-8000-0000000000bb";
+const OFFLINE_CRITERIA: &str = "c0ffee00-0000-4000-8000-000000000001";
+const ONLINE_CRITERIA: &str = "c0ffee00-0000-4000-8000-000000000002";
+
+fn id(text: &str) -> Uuid {
+    Uuid::parse_str(text).unwrap_or_default()
+}
+
+fn iso(at: DateTime<Utc>) -> String {
+    at.to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+async fn connect_valkey() -> Result<Option<Arc<ValkeyCacheBackend>>, Box<dyn Error>> {
+    let Some(url) = ou_testkit::service_url("OU_TEST_VALKEY_URL")? else {
+        return Ok(None);
+    };
+    Ok(Some(Arc::new(ValkeyCacheBackend::connect(&url).await?)))
+}
+
+async fn seed_project_with_statuses(pool: &PgPool) -> Result<(Uuid, Uuid, Uuid), sqlx::Error> {
+    let project = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'IR Test', $2)"#,
+    )
+    .bind(project)
+    .bind(format!("ir-test-{project}"))
+    .execute(pool)
+    .await?;
+
+    for (status_id, name, operational, priority) in
+        [(DOWN, "Offline", false, 2), (UP, "Operational", true, 1)]
+    {
+        sqlx::query(
+            r#"INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color", "priority", "isOperationalState")
+               VALUES ($1, 1, $2, $3, $3, '#00ff00', $4, $5)"#,
+        )
+        .bind(id(status_id))
+        .bind(project)
+        .bind(name)
+        .bind(priority)
+        .bind(operational)
+        .execute(pool)
+        .await?;
+    }
+
+    let severity = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ($1, 1, $2, 'Critical', 'critical', '#ff0000', 1)"#,
+    )
+    .bind(severity)
+    .bind(project)
+    .execute(pool)
+    .await?;
+
+    let incident_open = Uuid::new_v4();
+    let incident_resolved = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order", "isCreatedState", "isResolvedState")
+           VALUES ($1, 1, $3, 'Investigating', 'investigating', '#ff0000', 1, true, false),
+                  ($2, 1, $3, 'Resolved', 'resolved', '#00ff00', 2, false, true)"#,
+    )
+    .bind(incident_open)
+    .bind(incident_resolved)
+    .bind(project)
+    .execute(pool)
+    .await?;
+
+    Ok((project, severity, incident_resolved))
+}
+
+async fn seed_monitor_with_key(
+    pool: &PgPool,
+    project: Uuid,
+    steps: &Value,
+    status: &str,
+    encryption_secret: &str,
+) -> Result<(Uuid, String), sqlx::Error> {
+    let monitor = Uuid::new_v4();
+    let key = Uuid::new_v4().to_string();
+    sqlx::query(
+        r#"INSERT INTO "Monitor" (
+               "_id", "version", "projectId", "name", "slug", "monitorType",
+               "currentMonitorStatusId", "monitorSteps",
+               "incomingRequestSecretKey", "incomingRequestSecretKeyHash"
+           )
+           VALUES ($1, 1, $2, $3, $3, $4, $5, $6, $7, $8)"#,
+    )
+    .bind(monitor)
+    .bind(project)
+    .bind(format!("monitor-{monitor}"))
+    .bind(INCOMING_REQUEST)
+    .bind(id(status))
+    .bind(steps)
+    .bind(encrypt(&key, encryption_secret))
+    .bind(legacy_hash_bare(&key, encryption_secret))
+    .execute(pool)
+    .await?;
+    Ok((monitor, key))
+}
+
+fn heartbeat_steps(minutes: i64) -> Value {
+    json!({
+        "_type": "MonitorSteps",
+        "value": {
+            "monitorStepsInstanceArray": [{
+                "_type": "MonitorStep",
+                "value": {
+                    "id": "step-1",
+                    "monitorCriteria": {
+                        "_type": "MonitorCriteria",
+                        "value": {
+                            "monitorCriteriaInstanceArray": [
+                                {
+                                    "_type": "MonitorCriteriaInstance",
+                                    "value": {
+                                        "id": OFFLINE_CRITERIA,
+                                        "name": "Offline",
+                                        "filterCondition": "All",
+                                        "filters": [{
+                                            "checkOn": "Incoming Request",
+                                            "filterType": "Not Recieved In Minutes",
+                                            "value": minutes
+                                        }],
+                                        "changeMonitorStatus": true,
+                                        "monitorStatusId": DOWN
+                                    }
+                                },
+                                {
+                                    "_type": "MonitorCriteriaInstance",
+                                    "value": {
+                                        "id": ONLINE_CRITERIA,
+                                        "name": "Online",
+                                        "filterCondition": "All",
+                                        "filters": [{
+                                            "checkOn": "Incoming Request",
+                                            "filterType": "Recieved In Minutes",
+                                            "value": minutes
+                                        }],
+                                        "changeMonitorStatus": true,
+                                        "monitorStatusId": UP
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }]
+        }
+    })
+}
+
+fn ungrouped_body_steps() -> Value {
+    json!({
+        "_type": "MonitorSteps",
+        "value": {
+            "monitorStepsInstanceArray": [{
+                "_type": "MonitorStep",
+                "value": {
+                    "id": "step-1",
+                    "monitorCriteria": {
+                        "_type": "MonitorCriteria",
+                        "value": {
+                            "monitorCriteriaInstanceArray": [
+                                {
+                                    "_type": "MonitorCriteriaInstance",
+                                    "value": {
+                                        "id": OFFLINE_CRITERIA,
+                                        "name": "Body Says Down",
+                                        "filterCondition": "All",
+                                        "filters": [{
+                                            "checkOn": "Request Body",
+                                            "filterType": "Contains",
+                                            "value": "\"status\":\"down\""
+                                        }],
+                                        "changeMonitorStatus": true,
+                                        "monitorStatusId": DOWN
+                                    }
+                                },
+                                {
+                                    "_type": "MonitorCriteriaInstance",
+                                    "value": {
+                                        "id": ONLINE_CRITERIA,
+                                        "name": "Body Says Up",
+                                        "filterCondition": "All",
+                                        "filters": [{
+                                            "checkOn": "Request Body",
+                                            "filterType": "Contains",
+                                            "value": "\"status\":\"up\""
+                                        }],
+                                        "changeMonitorStatus": true,
+                                        "monitorStatusId": UP
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }]
+        }
+    })
+}
+
+fn grouped_alert_steps(severity_id: Uuid) -> Value {
+    json!({
+        "_type": "MonitorSteps",
+        "value": {
+            "monitorStepsInstanceArray": [{
+                "_type": "MonitorStep",
+                "value": {
+                    "id": "step-1",
+                    "monitorCriteria": {
+                        "_type": "MonitorCriteria",
+                        "value": {
+                            "monitorCriteriaInstanceArray": [
+                                {
+                                    "_type": "MonitorCriteriaInstance",
+                                    "value": {
+                                        "id": OFFLINE_CRITERIA,
+                                        "name": "Service Alert",
+                                        "filterCondition": "All",
+                                        "filters": [{
+                                            "checkOn": "Request Body",
+                                            "filterType": "Contains",
+                                            "value": "service"
+                                        }],
+                                        "changeMonitorStatus": true,
+                                        "monitorStatusId": DOWN,
+                                        "createIncidents": true,
+                                        "incidents": [{
+                                            "id": "inc-tpl-1",
+                                            "title": "Service {{service}} down",
+                                            "description": "Alert for {{service}}",
+                                            "incidentSeverityId": severity_id.to_string(),
+                                            "autoResolveIncident": true
+                                        }],
+                                        "incidentGrouping": {
+                                            "groupByJSONPath": "$.requestBody.service",
+                                            "recoveryPath": "$.requestBody.status",
+                                            "recoveryValue": "resolved"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }]
+        }
+    })
+}
+
+fn build_domain(pool: &PgPool) -> (Arc<PgCoreStore>, Arc<CoreDomainState>) {
+    let store = Arc::new(PgCoreStore::new(pool.clone()));
+    let resolver = Arc::new(InMemoryAuthResolver::new(concat!(
+        "ir-coalesce-",
+        "sweep-test"
+    )));
+    let state = Arc::new(CoreDomainState::with_in_memory_providers(
+        CoreDomainConfig::default(),
+        resolver,
+        store.clone(),
+    ));
+    (store, state)
+}
+
+struct IncidentStateHooks {
+    pool: PgPool,
+}
+
+#[async_trait]
+impl ModelHooks for IncidentStateHooks {
+    async fn on_before_create(
+        &self,
+        ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        if ctx.table.table_name == "Incident" {
+            let project_id = create_by
+                .data
+                .get("projectId")
+                .and_then(Value::as_str)
+                .and_then(|s| Uuid::parse_str(s).ok());
+            let created: Option<Uuid> = sqlx::query_scalar(
+                r#"SELECT "_id" FROM "IncidentState" WHERE "projectId" = $1 AND "isCreatedState" = true LIMIT 1"#,
+            )
+            .bind(project_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|e| DbError::Database(e.to_string()))?;
+            create_by
+                .data
+                .insert("currentIncidentStateId".to_string(), json!(created));
+        }
+        Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_create_success(
+        &self,
+        ctx: HookContext<'_>,
+        _on_create: &mut OnCreate,
+        created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        if ctx.table.table_name == "IncidentStateTimeline" {
+            let state_id = created
+                .get("incidentStateId")
+                .and_then(Value::as_str)
+                .and_then(|s| Uuid::parse_str(s).ok());
+            let inc_id = created
+                .get("incidentId")
+                .and_then(Value::as_str)
+                .and_then(|s| Uuid::parse_str(s).ok());
+            sqlx::query(r#"UPDATE "Incident" SET "currentIncidentStateId" = $1 WHERE "_id" = $2"#)
+                .bind(state_id)
+                .bind(inc_id)
+                .execute(&self.pool)
+                .await
+                .map_err(|e| DbError::Database(e.to_string()))?;
+        }
+        Ok(created)
+    }
+}
+
+fn build_evaluator(
+    pool: &PgPool,
+    status: Arc<dyn MonitorStatusWriter>,
+    cache: Option<Arc<dyn CacheBackend>>,
+) -> Result<PgMonitorEvaluator, Box<dyn Error>> {
+    let mut hooks = PgHookRegistry::new();
+    let hook_impl: Arc<dyn ModelHooks> = Arc::new(IncidentStateHooks { pool: pool.clone() });
+    hooks.register("Incident", Arc::clone(&hook_impl))?;
+    hooks.register("IncidentStateTimeline", hook_impl)?;
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    );
+    let records = MonitorRecords::new(pool.clone(), Arc::new(service), &EnvSource::new());
+    let mut eval = PgMonitorEvaluator::new(
+        pool.clone(),
+        status,
+        records,
+        Arc::new(LocalCacheBackend::new(1024)),
+    );
+    if let Some(cache) = cache {
+        eval = eval.with_cache(cache);
+    }
+    Ok(eval)
+}
+
+async fn build_worker_runtime(
+    pool: &PgPool,
+    jobs_to_register: &[Arc<dyn IngestJob>],
+) -> Result<WorkerRuntime, Box<dyn Error>> {
+    let config = WorkerConfig::from_env(&EnvSource::from_pairs([
+        ("APP_VERSION", "18.8.0"),
+        ("WORKER_QUEUES", "all"),
+    ]));
+    let queue = PgQueueBackend::new(pool.clone());
+    queue.ensure_schema().await?;
+    let runtime = WorkerRuntime::new(
+        config,
+        Arc::new(queue),
+        Arc::new(InMemoryCronLeaseStore::new()),
+        Arc::new(LocalCacheBackend::new(1024)),
+        Arc::new(InMemoryProcessRegistry::new()),
+        Arc::new(InMemoryRunRecorder::new()),
+        Arc::new(OwnerNotificationDispatcher::with_default_jobs(Arc::new(
+            InMemoryOwnerProbeRunner::new(),
+        ))),
+    );
+    runtime
+        .boot(true, true, &NoopBootMigrationHooks, &[])
+        .await?;
+    register(&runtime, jobs_to_register);
+    Ok(runtime)
+}
+
+async fn status_of(store: &PgCoreStore, monitor: Uuid) -> Result<String, Box<dyn Error>> {
+    Ok(store
+        .get_monitor(&monitor.to_string())
+        .await?
+        .ok_or("monitor row")?
+        .current_monitor_status_id)
+}
+
+fn sweep_context(deadline: JobDeadline) -> WorkerJobContext {
+    WorkerJobContext::new(
+        CHECK_HEARTBEAT,
+        QueueName::WorkerCritical,
+        json!({}),
+        deadline,
+    )
+}
+
+#[derive(Debug)]
+struct FailingStatusWriter {
+    should_fail: Arc<AtomicBool>,
+    inner: CoreStatusWriter,
+}
+
+#[async_trait]
+impl MonitorStatusWriter for FailingStatusWriter {
+    async fn current_status(&self, monitor_id: &str) -> Result<Option<String>, EvaluationError> {
+        self.inner.current_status(monitor_id).await
+    }
+
+    async fn last_status(&self, monitor_id: &str) -> Result<Option<String>, EvaluationError> {
+        self.inner.last_status(monitor_id).await
+    }
+
+    async fn change_status(&self, change: StatusChange) -> Result<StatusWrite, EvaluationError> {
+        if self.should_fail.load(Ordering::SeqCst) {
+            return Err(EvaluationError::Locked("injected status failure".into()));
+        }
+        self.inner.change_status(change).await
+    }
+}
+
+#[derive(Debug)]
+struct CountingRenewer {
+    calls: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl LockLeaseRenewer for CountingRenewer {
+    async fn renew(&self, _lease: &LockLease, _ttl: Duration) -> Result<bool, String> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(true)
+    }
+}
+
+#[tokio::test]
+async fn grouped_monitor_evaluates_fifo_logs_skipped_requests_and_caps_per_job() -> TestResult {
+    ou_testkit::trace_everything();
+    let Some((_pg_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let Some((_ch_db, ch_client)) = fresh_clickhouse_tables(&["MonitorLogV4"]).await? else {
+        return Ok(());
+    };
+    let Some(valkey) = connect_valkey().await? else {
+        return Ok(());
+    };
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+
+    let secret = format!("enc-{}", Uuid::new_v4());
+    let key_secrets = KeySecrets::new(secret.clone(), None);
+    let (project, severity, resolved_state) = seed_project_with_statuses(&pool).await?;
+    let (monitor_id, key) =
+        seed_monitor_with_key(&pool, project, &grouped_alert_steps(severity), UP, &secret).await?;
+
+    let (_, domain_state) = build_domain(&pool);
+    let evaluator = build_evaluator(
+        &pool,
+        Arc::new(CoreStatusWriter::new(domain_state)),
+        Some(Arc::clone(&valkey) as Arc<dyn CacheBackend>),
+    )?
+    .with_clickhouse(ch_client.clone());
+
+    let pending_store = IncomingRequestPendingStore::valkey(
+        valkey.client().clone(),
+        PendingRequestLimits::default(),
+    );
+    let received_at_store = IncomingRequestReceivedAtStore::valkey(valkey.client().clone());
+    let sink: Arc<dyn MonitorIngestQueueSink> =
+        Arc::new(PgMonitorIngestQueueSink::new(pool.clone()));
+
+    let single_job = IncomingRequestJob::new(
+        evaluator,
+        MonitorKeys::new(pool.clone(), key_secrets),
+        SecretGate::new(pool.clone(), KeySecrets::new(secret, None), None),
+    )
+    .with_known_keys(KnownKeys::new(Arc::clone(&valkey) as Arc<dyn CacheBackend>))
+    .with_received_at_store(received_at_store);
+    // Cap at 1 request per job so we also verify re-enqueueing remaining work!
+    let pending_job = Arc::new(
+        IncomingRequestPendingJob::new(
+            pool.clone(),
+            single_job,
+            pending_store.clone(),
+            Arc::clone(&sink),
+        )
+        .with_max_requests_per_job(1),
+    );
+
+    let now = Utc::now();
+    let limits = PendingRequestLimits {
+        max_requests: 2,
+        max_bytes: 16 * 1024 * 1024,
+    };
+
+    // Push 4 requests with max_requests=2:
+    //   req-1 (gamma firing)   -> head (always preserved so an active worker's peek stays intact)
+    //   req-2 (alpha firing)   -> evicted over request limit
+    //   req-3 (beta firing)    -> evicted over request limit
+    //   req-4 (gamma resolved) -> kept (tail)
+    for (idx, (service, status)) in [
+        ("gamma", "firing"),
+        ("alpha", "firing"),
+        ("beta", "firing"),
+        ("gamma", "resolved"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let payload = json!({
+            "secretKey": key,
+            "requestHeaders": { "content-type": "application/json" },
+            "requestBody": { "service": service, "status": status },
+            "requestMethod": "POST",
+            "ingestionTimestamp": iso(now + ChronoDuration::seconds(idx as i64)),
+            "presentedSecretHashes": [],
+        });
+        pending_store
+            .push(&key, &format!("req-{}", idx + 1), &payload, Some(limits))
+            .await?;
+    }
+
+    let hash = IncomingRequestPendingStore::get_secret_key_hash(&key);
+
+    // Run 1: evaluates req-3 ("gamma" firing), records skipped note for 2 evicted
+    // requests, and re-enqueues a deduplicated pending job for req-4!
+    let eval1: Option<Evaluation> = pending_job
+        .apply_with_context(&json!({ "secretKeyHash": hash }), false)
+        .await?;
+    assert!(eval1.is_some());
+
+    let queued_pending: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "ou_jobs" WHERE "queue" = 'MonitorIngest' AND "payload"->>'jobName' = $1 AND "status" = 'queued'"#,
+    )
+    .bind(jobs::INCOMING_REQUEST_PENDING)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        queued_pending, 1,
+        "max_requests_per_job=1 must re-enqueue the monitor's pending job for remaining requests"
+    );
+
+    // Verify gamma's incident is open (not resolved yet) and alpha/beta never opened.
+    let open_incidents: Vec<(String, Uuid)> = sqlx::query_as(
+        r#"SELECT "title", "currentIncidentStateId" FROM "Incident" WHERE "projectId" = $1 ORDER BY "createdAt" ASC"#,
+    )
+    .bind(project)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(
+        open_incidents.len(),
+        1,
+        "only gamma should have an incident"
+    );
+    assert!(
+        open_incidents[0].0.contains("gamma"),
+        "expected gamma incident, got {}",
+        open_incidents[0].0
+    );
+    assert_ne!(open_incidents[0].1, resolved_state);
+
+    // Run 2 via WorkerRuntime claiming the re-enqueued pending job: evaluates
+    // req-4 ("gamma" resolved) in FIFO order and auto-resolves gamma's incident!
+    let runtime = build_worker_runtime(&pool, &[pending_job as Arc<dyn IngestJob>]).await?;
+    let processed = runtime.process_next_job(QUEUE).await?;
+    assert!(matches!(
+        processed,
+        Some(JobProcessOutcome::OneOff {
+            ref job_name,
+            succeeded: true,
+            ..
+        }) if job_name == jobs::INCOMING_REQUEST_PENDING
+    ));
+
+    let final_incidents: Vec<(String, Uuid)> = sqlx::query_as(
+        r#"SELECT "title", "currentIncidentStateId" FROM "Incident" WHERE "projectId" = $1"#,
+    )
+    .bind(project)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(final_incidents.len(), 1);
+    assert_eq!(
+        final_incidents[0].1, resolved_state,
+        "FIFO order ensures req-4 resolves the incident opened by req-3"
+    );
+    assert!(!pending_store.has_pending(&hash).await?);
+
+    // Verify ClickHouse MonitorLogV4 recorded the skipped-requests note on req-3
+    // (and ONLY once — cleared before req-4!).
+    let rows: Vec<Value> = ch_client
+        .query_json_rows(&format!(
+            "SELECT logBody FROM MonitorLogV4 WHERE monitorId = '{monitor_id}' ORDER BY time ASC"
+        ))
+        .await?;
+    assert_eq!(
+        rows.len(),
+        2,
+        "expected 2 MonitorLogV4 entries (req-3 and req-4)"
+    );
+    let log_req3: Value = serde_json::from_str(rows[0]["logBody"].as_str().ok_or("logBody 0")?)?;
+    let log_req4: Value = serde_json::from_str(rows[1]["logBody"].as_str().ok_or("logBody 1")?)?;
+
+    let skipped_events_3: Vec<&Value> = log_req3["evaluationSummary"]["events"]
+        .as_array()
+        .ok_or("events 3")?
+        .iter()
+        .filter(|e| e["type"] == "requests-skipped")
+        .collect();
+    assert_eq!(
+        skipped_events_3.len(),
+        1,
+        "req-1 must report requests-skipped"
+    );
+    let title = skipped_events_3[0]["title"].as_str().unwrap_or_default();
+    let msg = skipped_events_3[0]["message"].as_str().unwrap_or_default();
+    assert_eq!(title, "Requests not evaluated: 2");
+    assert!(
+        msg.contains("More requests were waiting to be evaluated than the 2 this monitor keeps"),
+        "unexpected skipped message: {msg}"
+    );
+
+    let skipped_events_4: Vec<&Value> = log_req4["evaluationSummary"]["events"]
+        .as_array()
+        .ok_or("events 4")?
+        .iter()
+        .filter(|e| e["type"] == "requests-skipped")
+        .collect();
+    assert!(
+        skipped_events_4.is_empty(),
+        "skipped counter must be cleared after req-3 reports it"
+    );
+
+    // Cleanup Valkey keys.
+    let _: i64 = valkey
+        .client()
+        .del(vec![
+            IncomingRequestPendingStore::get_list_key(&hash),
+            IncomingRequestPendingStore::get_requests_key(&hash),
+        ])
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn ungrouped_evaluates_newest_only_and_supports_legacy_coalesced_and_failure_eviction(
+) -> TestResult {
+    ou_testkit::trace_everything();
+    let Some((_pg_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let Some((_ch_db, ch_client)) = fresh_clickhouse_tables(&["MonitorLogV4"]).await? else {
+        return Ok(());
+    };
+    let Some(valkey) = connect_valkey().await? else {
+        return Ok(());
+    };
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+
+    let secret = format!("enc-{}", Uuid::new_v4());
+    let key_secrets = KeySecrets::new(secret.clone(), None);
+    let (project, _, _) = seed_project_with_statuses(&pool).await?;
+    let (monitor_id, key) =
+        seed_monitor_with_key(&pool, project, &ungrouped_body_steps(), UP, &secret).await?;
+
+    let (store, domain_state) = build_domain(&pool);
+    let fail_flag = Arc::new(AtomicBool::new(false));
+    let status_writer = Arc::new(FailingStatusWriter {
+        should_fail: Arc::clone(&fail_flag),
+        inner: CoreStatusWriter::new(domain_state),
+    });
+    let evaluator = build_evaluator(
+        &pool,
+        status_writer,
+        Some(Arc::clone(&valkey) as Arc<dyn CacheBackend>),
+    )?
+    .with_clickhouse(ch_client.clone());
+
+    let pending_store = IncomingRequestPendingStore::valkey(
+        valkey.client().clone(),
+        PendingRequestLimits::default(),
+    );
+    let latest_payload_store = IncomingRequestLatestPayloadStore::valkey(valkey.client().clone());
+    let sink: Arc<dyn MonitorIngestQueueSink> =
+        Arc::new(PgMonitorIngestQueueSink::new(pool.clone()));
+
+    let single_job = IncomingRequestJob::new(
+        evaluator,
+        MonitorKeys::new(pool.clone(), key_secrets),
+        SecretGate::new(pool.clone(), KeySecrets::new(secret, None), None),
+    )
+    .with_latest_payload_store(latest_payload_store.clone());
+    let pending_job = Arc::new(IncomingRequestPendingJob::new(
+        pool.clone(),
+        single_job.clone(),
+        pending_store.clone(),
+        Arc::clone(&sink),
+    ));
+
+    let now = Utc::now();
+    // 1. Ungrouped monitor with 3 waiting requests (down, down, up):
+    //    must jump straight to req-3 ("up") via remove_through and ignore req-1 & req-2!
+    for (idx, status) in ["down", "down", "up"].into_iter().enumerate() {
+        let payload = json!({
+            "secretKey": key,
+            "requestHeaders": {},
+            "requestBody": { "status": status },
+            "requestMethod": "POST",
+            "ingestionTimestamp": iso(now + ChronoDuration::seconds(idx as i64)),
+            "presentedSecretHashes": [],
+        });
+        pending_store
+            .push(&key, &format!("u-{}", idx + 1), &payload, None)
+            .await?;
+    }
+
+    let hash = IncomingRequestPendingStore::get_secret_key_hash(&key);
+    pending_job
+        .apply_with_context(&json!({ "secretKeyHash": hash }), false)
+        .await?;
+    assert_eq!(status_of(&store, monitor_id).await?, UP);
+    assert!(!pending_store.has_pending(&hash).await?);
+
+    // Only 1 MonitorLogV4 row should have been written (req-3 only, never req-1 or req-2).
+    let rows: Vec<Value> = ch_client
+        .query_json_rows(&format!(
+            "SELECT logBody FROM MonitorLogV4 WHERE monitorId = '{monitor_id}'"
+        ))
+        .await?;
+    assert_eq!(
+        rows.len(),
+        1,
+        "ungrouped monitor must evaluate only the newest request"
+    );
+
+    // 2. Legacy coalescedPayloadId upgrade path reads from IncomingRequestLatestPayloadStore
+    //    and deletes the Valkey hash once consumed.
+    let legacy_id = Uuid::new_v4().to_string();
+    let legacy_payload = json!({
+        "secretKey": key,
+        "requestHeaders": {},
+        "requestBody": { "status": "down" },
+        "requestMethod": "POST",
+        "ingestionTimestamp": iso(now + ChronoDuration::seconds(10)),
+        "presentedSecretHashes": [],
+    });
+    latest_payload_store
+        .store(&key, &legacy_id, &legacy_payload)
+        .await?;
+    single_job
+        .apply(&json!({
+            "secretKey": key,
+            "coalescedPayloadId": legacy_id,
+        }))
+        .await?;
+    assert_eq!(status_of(&store, monitor_id).await?, DOWN);
+    assert!(
+        latest_payload_store.get_latest(&key).await?.is_none(),
+        "coalescedPayloadId hash must be cleared once evaluated"
+    );
+
+    // 3. Final-attempt failure queues a 60s delayed retry job so waiting requests are never stranded.
+    //    (Status is currently DOWN; push "up" so write_status runs and triggers injected failure.)
+    pending_store
+        .push(
+            &key,
+            "fail-req-1",
+            &json!({
+                "secretKey": key,
+                "requestHeaders": {},
+                "requestBody": { "status": "up" },
+                "requestMethod": "POST",
+                "ingestionTimestamp": iso(now + ChronoDuration::seconds(20)),
+                "presentedSecretHashes": [],
+            }),
+            None,
+        )
+        .await?;
+    fail_flag.store(true, Ordering::SeqCst);
+    let err = pending_job
+        .apply_with_context(&json!({ "secretKeyHash": hash }), true)
+        .await;
+    assert!(err.is_err(), "injected status failure must fail the job");
+    let delayed_delay_secs: f64 = sqlx::query_scalar(
+        r#"SELECT EXTRACT(EPOCH FROM ("available_at" - NOW()))::double precision
+           FROM "ou_jobs"
+           WHERE "queue" = 'MonitorIngest' AND "payload"->>'jobName' = $1 AND "status" = 'queued'
+           ORDER BY "id" DESC LIMIT 1"#,
+    )
+    .bind(jobs::INCOMING_REQUEST_PENDING)
+    .fetch_one(&pool)
+    .await?;
+    assert!(
+        delayed_delay_secs >= 45.0,
+        "final-attempt failure must schedule a ~60s delayed retry, got {delayed_delay_secs}s"
+    );
+
+    // Cleanup Valkey keys.
+    let _: i64 = valkey
+        .client()
+        .del(vec![
+            IncomingRequestPendingStore::get_list_key(&hash),
+            IncomingRequestPendingStore::get_requests_key(&hash),
+        ])
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn heartbeat_sweep_uses_valkey_arrivals_skip_cache_grace_lock_renewal_and_queue_fanout(
+) -> TestResult {
+    ou_testkit::trace_everything();
+    let Some((_pg_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let Some(valkey) = connect_valkey().await? else {
+        return Ok(());
+    };
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+
+    let secret = format!("enc-{}", Uuid::new_v4());
+    let key_secrets = KeySecrets::new(secret.clone(), None);
+    let (project, _, _) = seed_project_with_statuses(&pool).await?;
+    let steps = heartbeat_steps(1);
+
+    let now = Utc::now();
+    // Monitor A: PG looks silent (5 min ago), BUT Valkey received-at store recorded arrival 10s ago!
+    let (mon_a, key_a) = seed_monitor_with_key(&pool, project, &steps, UP, &secret).await?;
+    // Monitor B: Silent 5 min ago in PG AND no newer Valkey arrival -> should flip DOWN!
+    let (mon_b, key_b) = seed_monitor_with_key(&pool, project, &steps, UP, &secret).await?;
+    for mon in [mon_a, mon_b] {
+        sqlx::query(
+            r#"UPDATE "Monitor" SET "incomingMonitorRequestAsReceived" = $2 WHERE "_id" = $1"#,
+        )
+        .bind(mon)
+        .bind(json!({ "incomingRequestReceivedAt": iso(now - ChronoDuration::minutes(5)) }))
+        .execute(&pool)
+        .await?;
+    }
+
+    let received_at_store = IncomingRequestReceivedAtStore::valkey(valkey.client().clone());
+    // Seed keeping-since in the past (>1m ago) so restart grace is NOT active during the main check.
+    let old_keeping_since = now - ChronoDuration::minutes(10);
+    let _: () = valkey
+        .client()
+        .set(
+            "incoming-request-received-at-keeping-since",
+            old_keeping_since.timestamp_millis().to_string(),
+            None,
+            None,
+            false,
+        )
+        .await?;
+
+    // Track Monitor A and advance its edge arrival to 10s ago.
+    received_at_store
+        .track(Some(&key_a), now - ChronoDuration::minutes(5))
+        .await;
+    received_at_store
+        .advance_if_tracked(&key_a, now - ChronoDuration::seconds(10))
+        .await;
+
+    let (store, domain_state) = build_domain(&pool);
+    let cache: Arc<dyn CacheBackend> = Arc::clone(&valkey) as Arc<dyn CacheBackend>;
+    let lock: Arc<dyn DistributedLock> = Arc::clone(&valkey) as Arc<dyn DistributedLock>;
+    let evaluator = build_evaluator(
+        &pool,
+        Arc::new(CoreStatusWriter::new(domain_state)),
+        Some(Arc::clone(&cache)),
+    )?;
+    let renew_calls = Arc::new(AtomicUsize::new(0));
+    let sink: Arc<dyn MonitorIngestQueueSink> =
+        Arc::new(PgMonitorIngestQueueSink::new(pool.clone()));
+
+    let sweep_queued = CheckHeartbeat::new(
+        pool.clone(),
+        evaluator.clone(),
+        Arc::clone(&cache),
+        Arc::clone(&lock),
+    )
+    .with_known_keys(KnownKeys::new(Arc::clone(&cache)), key_secrets.clone())
+    .with_received_at_store(received_at_store.clone())
+    .with_sweep_queue(Arc::clone(&sink))
+    .with_lock_renewer(Arc::new(CountingRenewer {
+        calls: Arc::clone(&renew_calls),
+    }));
+
+    // 1. Bulk fan-out onto MonitorIngest (`inline_only = false`):
+    let ctx = sweep_context(JobDeadline::none());
+    let outcome = sweep_queued.sweep(&ctx, now).await?;
+    assert_eq!(
+        outcome,
+        SweepOutcome {
+            skipped: false,
+            judged: 2,
+            dispatched_to_queue: 2,
+        }
+    );
+
+    // Verify 2 deduplicated `monitor-sweep-evaluation` jobs sit on MonitorIngest.
+    let queued_rows: Vec<(String, Option<String>)> = sqlx::query_as(
+        r#"SELECT "payload"->>'jobName', "waiting_dedup_key" FROM "ou_jobs"
+           WHERE "queue" = 'MonitorIngest' AND "status" = 'queued' ORDER BY "id" ASC"#,
+    )
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(queued_rows.len(), 2);
+    assert!(queued_rows
+        .iter()
+        .all(|(name, dedup)| name == jobs::MONITOR_SWEEP_EVALUATION
+            && dedup
+                .as_deref()
+                .is_some_and(|k| k.starts_with("monitor-sweep-incoming-request-"))));
+
+    // Run both dispatched jobs via WorkerRuntime with MonitorSweepEvaluationJob!
+    let sweep_eval_job: Arc<dyn IngestJob> =
+        Arc::new(MonitorSweepEvaluationJob::new(evaluator.clone()));
+    let runtime = build_worker_runtime(&pool, &[sweep_eval_job]).await?;
+    for _ in 0..2 {
+        let processed = runtime.process_next_job(QUEUE).await?;
+        assert!(matches!(
+            processed,
+            Some(JobProcessOutcome::OneOff {
+                ref job_name,
+                succeeded: true,
+                ..
+            }) if job_name == jobs::MONITOR_SWEEP_EVALUATION
+        ));
+    }
+
+    // Monitor A stayed UP thanks to Valkey arrival 10s ago; Monitor B flipped DOWN!
+    assert_eq!(
+        status_of(&store, mon_a).await?,
+        UP,
+        "Valkey arrival 10s ago must keep Monitor A UP even though PG says 5m ago"
+    );
+    assert_eq!(
+        status_of(&store, mon_b).await?,
+        DOWN,
+        "Monitor B had no arrival in 5m and must flip DOWN via MonitorSweepEvaluationJob"
+    );
+
+    // 2. Immediate second sweep tick: MonitorHeartbeatState::can_skip_evaluation_batch
+    //    must skip Monitor A (evaluated with fresh arrival within 1m window), while
+    //    Monitor B (silent 5m >= 1m window) is still checked (judged == 1, NOT 2)!
+    let ctx2 = sweep_context(JobDeadline::none());
+    let outcome2 = sweep_queued
+        .sweep(&ctx2, now + ChronoDuration::seconds(15))
+        .await?;
+    assert_eq!(
+        outcome2,
+        SweepOutcome {
+            skipped: false,
+            judged: 1,
+            dispatched_to_queue: 1,
+        },
+        "second sweep 15s later must skip fresh Monitor A via can_skip_evaluation_batch"
+    );
+
+    // 3. MONITOR_SWEEP_INLINE_ONLY=true evaluates due monitors inline with 0 queue dispatch!
+    let (mon_c, key_c) = seed_monitor_with_key(&pool, project, &steps, UP, &secret).await?;
+    sqlx::query(r#"UPDATE "Monitor" SET "incomingMonitorRequestAsReceived" = $2 WHERE "_id" = $1"#)
+        .bind(mon_c)
+        .bind(json!({ "incomingRequestReceivedAt": iso(now - ChronoDuration::minutes(5)) }))
+        .execute(&pool)
+        .await?;
+
+    let sweep_inline = sweep_queued.clone().with_inline_only(true);
+    let ctx3 = sweep_context(JobDeadline::none());
+    let outcome3 = sweep_inline
+        .sweep(&ctx3, now + ChronoDuration::seconds(20))
+        .await?;
+    assert_eq!(outcome3.dispatched_to_queue, 0);
+    assert_eq!(
+        outcome3.judged, 2,
+        "mon_b and mon_c evaluated inline; mon_a skipped"
+    );
+    assert_eq!(status_of(&store, mon_c).await?, DOWN);
+
+    // 4. Arrival-store restart grace: if keeping-since is brand new (5s ago) and a silent
+    //    monitor's last arrival is older than keeping-since, CheckHeartbeat skips it!
+    let (mon_d, key_d) = seed_monitor_with_key(&pool, project, &steps, UP, &secret).await?;
+    sqlx::query(r#"UPDATE "Monitor" SET "incomingMonitorRequestAsReceived" = $2 WHERE "_id" = $1"#)
+        .bind(mon_d)
+        .bind(json!({ "incomingRequestReceivedAt": iso(now - ChronoDuration::minutes(5)) }))
+        .execute(&pool)
+        .await?;
+    let recent_keeping = now + ChronoDuration::seconds(25);
+    let _: () = valkey
+        .client()
+        .set(
+            "incoming-request-received-at-keeping-since",
+            recent_keeping.timestamp_millis().to_string(),
+            None,
+            None,
+            false,
+        )
+        .await?;
+    let ctx4 = sweep_context(JobDeadline::none());
+    let outcome4 = sweep_inline
+        .sweep(&ctx4, recent_keeping + ChronoDuration::seconds(5))
+        .await?;
+    assert_eq!(
+        outcome4.judged, 0,
+        "monitor older than recent keeping-since must be skipped during arrival-store restart grace"
+    );
+    assert_eq!(status_of(&store, mon_d).await?, UP);
+
+    // Clean up Valkey keys created by this test.
+    let del_keys: Vec<String> = [&key_a, &key_b, &key_c, &key_d]
+        .into_iter()
+        .filter_map(|k| IncomingRequestReceivedAtStore::redis_key(k))
+        .collect();
+    if !del_keys.is_empty() {
+        let _: i64 = valkey.client().del(del_keys).await?;
+    }
+    Ok(())
+}

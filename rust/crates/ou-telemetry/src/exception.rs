@@ -41,15 +41,11 @@ use crate::stack_trace_parser::{
 };
 use crate::swift_demangle::{js_trim, to_apple_symbol_display_name};
 use chrono::{DateTime, Utc};
-use hmac::{Hmac, Mac};
 use regex_automata::meta::Regex;
-use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, OnceLock};
 use uuid::Uuid;
-
-type HmacSha256 = Hmac<Sha256>;
 
 /// Log attribute set to `"true"` when no explicit severity keyword was parsed
 /// from the log body and the severity came only from a stream fallback.
@@ -753,7 +749,7 @@ pub fn grouping_text_v1(
 
 /// Plain SHA-256 lowercase hex digest (64 chars).
 pub fn sha256_hex(text: &str) -> String {
-    hex::encode(Sha256::digest(text.as_bytes()))
+    ou_crypto::sha256_hex(text.as_bytes())
 }
 
 /// Derives project-scoped HMAC key:
@@ -761,23 +757,13 @@ pub fn sha256_hex(text: &str) -> String {
 pub fn derive_project_fingerprint_key(secret: &str, project_id: &str) -> [u8; 32] {
     let id = project_id.trim().to_lowercase();
     let label = format!("{KEYED_FINGERPRINT_DERIVATION_LABEL}:{id}");
-    hmac_sha256(secret.as_bytes(), label.as_bytes()).unwrap_or([0u8; 32])
+    ou_crypto::hmac_sha256_bytes(secret.as_bytes(), label.as_bytes())
 }
 
 /// Computes HMAC-keyed fingerprint for v2/v3/v4 grouping text.
 pub fn keyed_fingerprint_of_text(secret: &str, project_id: &str, text: &str) -> String {
     let project_key = derive_project_fingerprint_key(secret, project_id);
-    hmac_sha256(&project_key, text.as_bytes())
-        .map(hex::encode)
-        .unwrap_or_default()
-}
-
-/// HMAC-SHA256 of `data` under `key`. HMAC takes a key of any length, so
-/// `new_from_slice`'s error - and this `None` - cannot happen.
-fn hmac_sha256(key: &[u8], data: &[u8]) -> Option<[u8; 32]> {
-    let mut mac = HmacSha256::new_from_slice(key).ok()?;
-    mac.update(data);
-    Some(mac.finalize().into_bytes().into())
+    ou_crypto::hmac_sha256_hex(&project_key, text.as_bytes())
 }
 
 /// Computes HMAC-keyed fingerprint for v1 grouping text (with `"grouping-v1\n"` prefix).

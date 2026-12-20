@@ -1,0 +1,861 @@
+//! Linear-Time Telemetry Pipelines, Drop Filters, Fail-Closed Scrub Rules,
+//! Metric Pipeline Rules, LLM Pricing Catalog & GenAI Extractor, and
+//! `ou-cache` + Pub/Sub Rule Caching (`pipelines.rs`).
+//!
+//! All regex evaluation uses `regex_automata::meta::Regex`, guaranteeing linear
+//! `O(n)` runtime immune to catastrophic backtracking even on 16 MiB single-line
+//! log payloads.
+
+mod log_trace_pipelines;
+mod metric_llm;
+mod scrub_rules;
+mod scrub_services;
+
+pub use log_trace_pipelines::*;
+pub use metric_llm::*;
+pub use scrub_rules::*;
+pub use scrub_services::*;
+
+pub(super) use crate::openstack_log_defaults::{
+    OPENSTACK_DEFAULTS_NAME_PREFIX, OPENSTACK_DEFAULT_DROP_FILTERS,
+};
+pub(super) use crate::otlp_codec::{
+    compute_is_entry_span, format_ch_datetime, LogItemV3, MetricItemV3, ScrubRuleValueCountV1,
+    SpanItemV3,
+};
+pub(super) use crate::scrub_built_in_patterns::{
+    does_key_name, utf16_ranges_to_bytes, BuiltInFinder,
+};
+pub(super) use crate::scrub_json_keys::{hide_under_sensitive_keys, JsonKeysRule};
+pub(super) use async_trait::async_trait;
+pub(super) use chrono::{DateTime, Timelike, Utc};
+pub(super) use ou_cache::{CacheBackend, PubSubBackend};
+pub(super) use ou_data_classifier::data_type_catalog::built_in_data_type;
+pub(super) use ou_data_classifier::detector::digits_only;
+pub(super) use ou_data_classifier::digit_readings::fold_digits;
+pub(super) use ou_data_classifier::digit_readings::has_digit_beyond_ascii;
+pub(super) use ou_data_classifier::field_name_hints::{
+    hinted_data_type_ids, MAX_FIELD_PATH_LENGTH,
+};
+pub(super) use ou_data_classifier::fullwidth_forms::{
+    fold_fullwidth_forms, fold_fullwidth_letters,
+};
+pub(super) use ou_data_classifier::fullwidth_forms::{
+    holds_fullwidth_form_of_a_number, holds_fullwidth_letters_of_a_value,
+};
+pub(super) use ou_data_classifier::js::JsString;
+pub(super) use ou_data_classifier::percent_decoded_text::PercentDecodedText;
+pub(super) use ou_data_classifier::plus_as_space_text::PlusAsSpaceText;
+pub(super) use ou_data_classifier::text_readings::{merge_ranges, ReadingNeeds, TextReadings};
+pub(super) use ou_data_classifier::text_scanner::{find_sensitive_values_with, TextScanOptions};
+pub(super) use ou_data_classifier::{classify_field, FieldValue, Scanner};
+pub(super) use ou_model_hooks::linear_pattern::{linear_regexp, JsRegExp};
+pub(super) use parking_lot::Mutex;
+pub(super) use regex_automata::meta::Regex;
+pub(super) use serde::{de::DeserializeOwned, Deserialize, Serialize};
+pub(super) use std::collections::{BTreeMap, HashMap, HashSet};
+pub(super) use std::net::IpAddr;
+pub(super) use std::sync::atomic::{AtomicU32, Ordering};
+pub(super) use std::sync::{Arc, OnceLock};
+pub(super) use std::time::Duration;
+pub(super) use thiserror::Error;
+
+/// Prefixes of OneUptime's own metric names: a metric that `RenameMetric`
+/// rules rename into one is dropped, as Node's `OtelMetricsIngestService`
+/// drops it (session replay budget, product analytics, Kubernetes cost,
+/// VMware swap rate, telemetry ingestion budget and telemetry usage).
+pub const RESERVED_METRIC_PREFIXES: &[&str] = &[
+    SESSION_REPLAY_METRIC_PREFIX,
+    "oneuptime.rum.product.",
+    "oneuptime.kubernetes.cost.",
+    "oneuptime.vmware.",
+    "oneuptime.telemetry.budget.",
+    "oneuptime.telemetry.usage.",
+];
+
+pub(super) const SESSION_REPLAY_METRIC_PREFIX: &str = "oneuptime.rum.session.replay.";
+
+/// Default redaction replacement string.
+pub const SCRUB_REDACTED_TEXT: &str = "[REDACTED]";
+/// Maximum stored length for `llmUserMessagePreview`.
+pub const LLM_USER_MESSAGE_PREVIEW_LEN: usize = 300;
+/// Key derivation label for scrub Hash tokens (`ScrubHashToken.ts`).
+pub const SCRUB_HASH_DERIVATION_LABEL: &str = "oneuptime-telemetry-scrub-hash";
+/// Pub/sub channel prefix for telemetry config invalidation.
+pub const CONFIG_INVALIDATE_CHANNEL_PREFIX: &str = "telemetry:config:invalidate:";
+
+/// Fail-closed error raised whenever a project's scrub rules cannot be loaded.
+/// Callers MUST return HTTP `503` / gRPC `UNAVAILABLE` and NEVER persist unscrubbed data.
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
+#[error("scrub rules unreadable for project {project_id} ({signal}): {reason}")]
+pub struct ScrubRulesUnreadableError {
+    /// Owning project ID.
+    pub project_id: String,
+    /// Signal (`"logs"` or `"traces"`).
+    pub signal: String,
+    /// Underlying store failure reason.
+    pub reason: String,
+}
+
+// ============================================================================
+// 1. Linear-Time Filter Query Compiler & Evaluator
+// ============================================================================
+
+/// Compiled boolean filter AST: a query as Node's `TelemetryFilterQuery`
+/// tokenizes and parses it and `LogFilterEvaluator` compiles it (`=`, `!=`,
+/// `LIKE`, `IN`, `AND`, `OR`, `NOT`, `()`). A query Node cannot parse - one
+/// using any other operator, say - never matches.
+#[derive(Debug)]
+pub enum CompiledFilter {
+    /// Always matches (used for pipeline with empty filter query).
+    AlwaysTrue,
+    /// Never matches (used for drop filter with empty filter query!).
+    AlwaysFalse,
+    /// Leaf comparison expression.
+    Comparison(FilterComparison),
+    /// Logical AND.
+    And(Box<CompiledFilter>, Box<CompiledFilter>),
+    /// Logical OR.
+    Or(Box<CompiledFilter>, Box<CompiledFilter>),
+    /// Logical NOT.
+    Not(Box<CompiledFilter>),
+}
+
+/// Leaf comparison predicate.
+#[derive(Debug)]
+pub struct FilterComparison {
+    /// Field name (`body`, `severityText`, `name`, `attributes.foo`, or bare attribute key).
+    pub field: String,
+    /// Operator.
+    pub op: FilterOp,
+}
+
+/// Filter comparison operator.
+#[derive(Debug)]
+pub enum FilterOp {
+    /// Exact equality (`=`).
+    Eq(String),
+    /// Inequality (`!=`).
+    Ne(String),
+    /// `LIKE` whose pattern has no `%`: a substring, compared lowercased (an
+    /// `_` in it is literal).
+    LikeSubstring(String),
+    /// `LIKE` whose pattern has a `%`: the whole value must match, `%` any run
+    /// and `_` any one character, neither crossing a line break, case aside.
+    /// The compiled pattern, and its text, which ClickHouse's `match` reads the
+    /// same way when a drop filter's matches are counted.
+    LikeRegex(Regex, String),
+    /// Membership (`IN (...)`).
+    In(HashSet<String>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum FilterOperator {
+    Eq,
+    Ne,
+    Like,
+    In,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Tok {
+    Field(String),
+    Operator(FilterOperator),
+    Value(String),
+    And,
+    Or,
+    Not,
+    LParen,
+    RParen,
+}
+
+/// JavaScript's `\s`: its white space and line terminators.
+pub(super) fn is_js_space(c: char) -> bool {
+    ou_config::js::is_whitespace(c)
+}
+
+/// JavaScript's `\w`, whose edges `\b` matches.
+pub(super) fn is_js_word(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+/// The keyword Node's `/^(AND|OR|NOT|LIKE|IN|!=)\b/i` finds at the start of
+/// `rest`, with its length. (Its `!=` gives the same token as the plain `!=`
+/// check after it, so it is left to that.)
+pub(super) fn keyword_at(rest: &[char]) -> Option<(Tok, usize)> {
+    [
+        ("AND", Tok::And),
+        ("OR", Tok::Or),
+        ("NOT", Tok::Not),
+        ("LIKE", Tok::Operator(FilterOperator::Like)),
+        ("IN", Tok::Operator(FilterOperator::In)),
+    ]
+    .into_iter()
+    .find(|(word, _)| {
+        rest.len() >= word.len()
+            && rest
+                .iter()
+                .zip(word.chars())
+                .all(|(c, w)| c.eq_ignore_ascii_case(&w))
+            && !rest.get(word.len()).copied().is_some_and(is_js_word)
+    })
+    .map(|(word, tok)| (tok, word.len()))
+}
+
+/// Tokens of `query` as Node's `tokenizeTelemetryFilterQuery` makes them: a
+/// word right after an operator is a value and any other word a field; a
+/// comma is part of a word. `None` for a `!` not followed by `=`, on which
+/// Node's loop stops advancing and never returns; here the query is then
+/// unparsable.
+pub(super) fn tokenize_filter(query: &str) -> Option<Vec<Tok>> {
+    let chars: Vec<char> = query.chars().collect();
+    let mut toks = Vec::new();
+    let mut i = 0usize;
+    while let Some(&c) = chars.get(i) {
+        if is_js_space(c) {
+            i += 1;
+        } else if c == '(' {
+            toks.push(Tok::LParen);
+            i += 1;
+        } else if c == ')' {
+            toks.push(Tok::RParen);
+            i += 1;
+        } else if let Some((tok, len)) = keyword_at(&chars[i..]) {
+            toks.push(tok);
+            i += len;
+        } else if c == '!' && chars.get(i + 1) == Some(&'=') {
+            toks.push(Tok::Operator(FilterOperator::Ne));
+            i += 2;
+        } else if c == '=' {
+            toks.push(Tok::Operator(FilterOperator::Eq));
+            i += 1;
+        } else if c == '\'' || c == '"' {
+            i += 1;
+            let mut val = String::new();
+            while let Some(&ch) = chars.get(i).filter(|&&ch| ch != c) {
+                // A backslash takes the next character as it is, unless the
+                // backslash ends the query.
+                if ch == '\\' && i + 1 < chars.len() {
+                    i += 1;
+                    val.push(chars[i]);
+                } else {
+                    val.push(ch);
+                }
+                i += 1;
+            }
+            i += 1;
+            toks.push(Tok::Value(val));
+        } else {
+            let start = i;
+            while chars
+                .get(i)
+                .is_some_and(|&ch| !is_js_space(ch) && !matches!(ch, '(' | ')' | '=' | '!'))
+            {
+                i += 1;
+            }
+            if i == start {
+                return None;
+            }
+            let word: String = chars[start..i].iter().collect();
+            toks.push(if matches!(toks.last(), Some(Tok::Operator(_))) {
+                Tok::Value(word)
+            } else {
+                Tok::Field(word)
+            });
+        }
+    }
+    Some(toks)
+}
+
+/// How deep a filter may nest in parentheses and `NOT`s.
+pub(super) const MAX_FILTER_DEPTH: usize = 128;
+
+/// How many comparisons a filter may chain with `AND` and `OR`.
+pub(super) const MAX_FILTER_COMPARISONS: usize = 1_000;
+
+/// Reads a filter one level at a time, as it is then evaluated and freed: one nested past
+/// [`MAX_FILTER_DEPTH`] or chained past [`MAX_FILTER_COMPARISONS`] would exhaust the stack, which
+/// ends the process. It is no filter, as where Node's parser throws.
+pub(super) struct FilterParser {
+    pub(super) toks: Vec<Tok>,
+    pub(super) pos: usize,
+    pub(super) depth: usize,
+    pub(super) comparisons: usize,
+}
+
+impl FilterParser {
+    pub(super) fn nested(
+        &mut self,
+        read: impl FnOnce(&mut Self) -> Option<CompiledFilter>,
+    ) -> Option<CompiledFilter> {
+        if self.depth >= MAX_FILTER_DEPTH {
+            return None;
+        }
+        self.depth += 1;
+        let filter = read(self);
+        self.depth -= 1;
+        filter
+    }
+
+    pub(super) fn next_is(&self, tok: &Tok) -> bool {
+        self.toks.get(self.pos) == Some(tok)
+    }
+
+    pub(super) fn parse_or(&mut self) -> Option<CompiledFilter> {
+        let mut left = self.parse_and()?;
+        while self.next_is(&Tok::Or) {
+            self.pos += 1;
+            let right = self.parse_and()?;
+            left = CompiledFilter::Or(Box::new(left), Box::new(right));
+        }
+        Some(left)
+    }
+
+    pub(super) fn parse_and(&mut self) -> Option<CompiledFilter> {
+        let mut left = self.parse_not()?;
+        while self.next_is(&Tok::And) {
+            self.pos += 1;
+            let right = self.parse_not()?;
+            left = CompiledFilter::And(Box::new(left), Box::new(right));
+        }
+        Some(left)
+    }
+
+    pub(super) fn parse_not(&mut self) -> Option<CompiledFilter> {
+        if self.next_is(&Tok::Not) {
+            self.pos += 1;
+            let inner = self.nested(Self::parse_not)?;
+            return Some(CompiledFilter::Not(Box::new(inner)));
+        }
+        self.parse_primary()
+    }
+
+    /// A parenthesized expression (its `)` optional) or `field operator
+    /// value`; `None` where Node's parser throws.
+    pub(super) fn parse_primary(&mut self) -> Option<CompiledFilter> {
+        if self.next_is(&Tok::LParen) {
+            self.pos += 1;
+            let inner = self.nested(Self::parse_or)?;
+            if self.next_is(&Tok::RParen) {
+                self.pos += 1;
+            }
+            return Some(inner);
+        }
+        let (Some(Tok::Field(field)), Some(Tok::Operator(operator))) =
+            (self.toks.get(self.pos), self.toks.get(self.pos + 1))
+        else {
+            return None;
+        };
+        let (field, operator) = (field.clone(), *operator);
+        self.pos += 2;
+        self.comparisons += 1;
+        if self.comparisons > MAX_FILTER_COMPARISONS {
+            return None;
+        }
+        let op = match operator {
+            FilterOperator::In => FilterOp::In(self.parse_in_values()),
+            FilterOperator::Eq => FilterOp::Eq(self.take_value()?),
+            FilterOperator::Ne => FilterOp::Ne(self.take_value()?),
+            FilterOperator::Like => like_op(self.take_value()?)?,
+        };
+        Some(CompiledFilter::Comparison(FilterComparison { field, op }))
+    }
+
+    pub(super) fn take_value(&mut self) -> Option<String> {
+        let Some(Tok::Value(value)) = self.toks.get(self.pos) else {
+            return None;
+        };
+        self.pos += 1;
+        Some(value.clone())
+    }
+
+    /// Node's `parseInValues`: an optional `(`, then every value token up to
+    /// the next `)`, passing over any other token - a word holding a comma,
+    /// or the `AND` of a list left unclosed.
+    pub(super) fn parse_in_values(&mut self) -> HashSet<String> {
+        if self.next_is(&Tok::LParen) {
+            self.pos += 1;
+        }
+        let mut values = HashSet::new();
+        while let Some(tok) = self.toks.get(self.pos) {
+            self.pos += 1;
+            match tok {
+                Tok::RParen => break,
+                Tok::Value(value) => {
+                    values.insert(value.clone());
+                }
+                _ => {}
+            }
+        }
+        values
+    }
+}
+
+/// JavaScript's `.` without the `s` flag: any character but a line break.
+pub(super) const JS_DOT: &str = r"[^\n\r\x{2028}\x{2029}]";
+
+/// Node's `compileExpr` for `LIKE`: a pattern without `%` is a lowercased
+/// substring; one with `%` an anchored, case-insensitive pattern in which `%`
+/// is any run and `_` any one character (one UTF-16 unit in Node).
+pub(super) fn like_op(raw: String) -> Option<FilterOp> {
+    if !raw.contains('%') {
+        return Some(FilterOp::LikeSubstring(raw.to_lowercase()));
+    }
+    let mut pat = String::from("(?i)^");
+    for ch in raw.chars() {
+        match ch {
+            '%' => {
+                pat.push_str(JS_DOT);
+                pat.push('*');
+            }
+            '_' => pat.push_str(JS_DOT),
+            c => push_regex_escaped(&mut pat, c),
+        }
+    }
+    pat.push('$');
+    let regex = Regex::new(&pat).ok()?;
+    Some(FilterOp::LikeRegex(regex, pat))
+}
+
+pub(super) fn push_regex_escaped(out: &mut String, ch: char) {
+    if matches!(
+        ch,
+        '\\' | '.' | '+' | '*' | '?' | '(' | ')' | '|' | '[' | ']' | '{' | '}' | '^' | '$'
+    ) {
+        out.push('\\');
+    }
+    out.push(ch);
+}
+
+/// Compiles a OneUptime telemetry filter query as Node's `compileFilter`
+/// does. Set `empty_query_matches = false` for drop filters (so an empty
+/// filter NEVER drops everything!).
+pub fn compile_filter(query: &str, empty_query_matches: bool) -> CompiledFilter {
+    let Some(toks) = tokenize_filter(query) else {
+        return CompiledFilter::AlwaysFalse;
+    };
+    if toks.is_empty() {
+        return if empty_query_matches {
+            CompiledFilter::AlwaysTrue
+        } else {
+            CompiledFilter::AlwaysFalse
+        };
+    }
+    let mut parser = FilterParser {
+        toks,
+        pos: 0,
+        depth: 0,
+        comparisons: 0,
+    };
+    parser.parse_or().unwrap_or(CompiledFilter::AlwaysFalse)
+}
+
+/// Field accessor abstraction shared across `LogItemV3` and `SpanItemV3`.
+pub trait RowFieldLookup {
+    /// Resolves `field` (`body`, `severityText`, `name`, `attributes.<k>`, or bare attribute key).
+    fn get_field(&self, field: &str) -> String;
+}
+
+pub(super) fn lookup_attr_with_resource_fallback(
+    attrs: &BTreeMap<String, String>,
+    key: &str,
+) -> String {
+    if let Some(v) = attrs.get(key) {
+        return v.clone();
+    }
+    if let Some(v) = attrs.get(&format!("resource.{key}")) {
+        return v.clone();
+    }
+    String::new()
+}
+
+impl RowFieldLookup for LogItemV3 {
+    fn get_field(&self, field: &str) -> String {
+        if let Some(attr_key) = field.strip_prefix("attributes.") {
+            return lookup_attr_with_resource_fallback(&self.attributes, attr_key);
+        }
+        match field {
+            "body" => self.body.clone().unwrap_or_default(),
+            "severityText" => self.severity_text.clone(),
+            "severityNumber" => self.severity_number.to_string(),
+            "traceId" => self.trace_id.clone().unwrap_or_default(),
+            "spanId" => self.span_id.clone().unwrap_or_default(),
+            "sessionId" => self.session_id.clone(),
+            other => lookup_attr_with_resource_fallback(&self.attributes, other),
+        }
+    }
+}
+
+impl RowFieldLookup for SpanItemV3 {
+    fn get_field(&self, field: &str) -> String {
+        if let Some(attr_key) = field.strip_prefix("attributes.") {
+            return lookup_attr_with_resource_fallback(&self.attributes, attr_key);
+        }
+        match field {
+            "name" => self.name.clone().unwrap_or_default(),
+            "kind" => self.kind.clone().unwrap_or_default(),
+            "statusCode" => self.status_code.map(|c| c.to_string()).unwrap_or_default(),
+            "statusMessage" => self.status_message.clone().unwrap_or_default(),
+            "traceId" => self.trace_id.clone(),
+            "spanId" => self.span_id.clone(),
+            "parentSpanId" => self.parent_span_id.clone().unwrap_or_default(),
+            "durationUnixNano" => self.duration_unix_nano.to_string(),
+            other => lookup_attr_with_resource_fallback(&self.attributes, other),
+        }
+    }
+}
+
+/// Evaluates a pre-compiled filter AST against a log or span row.
+pub fn evaluate_filter<R: RowFieldLookup>(row: &R, filter: &CompiledFilter) -> bool {
+    match filter {
+        CompiledFilter::AlwaysTrue => true,
+        CompiledFilter::AlwaysFalse => false,
+        CompiledFilter::And(l, r) => evaluate_filter(row, l) && evaluate_filter(row, r),
+        CompiledFilter::Or(l, r) => evaluate_filter(row, l) || evaluate_filter(row, r),
+        CompiledFilter::Not(inner) => !evaluate_filter(row, inner),
+        CompiledFilter::Comparison(cmp) => {
+            let val = row.get_field(&cmp.field);
+            match &cmp.op {
+                FilterOp::Eq(target) => &val == target,
+                FilterOp::Ne(target) => &val != target,
+                FilterOp::LikeSubstring(sub) => val.to_lowercase().contains(sub.as_str()),
+                FilterOp::LikeRegex(re, _) => re.is_match(&val),
+                FilterOp::In(set) => set.contains(&val),
+            }
+        }
+    }
+}
+
+// ============================================================================
+// 2. Drop Filters (`LogDropFilterService` & `TraceDropFilterService`)
+// ============================================================================
+
+/// Drop filter action (`Drop` or `Sample`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DropFilterAction {
+    /// Drop 100% of matching records.
+    Drop,
+    /// Keep `sample_percentage`% of matching records and drop the rest.
+    Sample,
+}
+
+impl DropFilterAction {
+    /// The action as Node names it (`LogDropFilterAction`): `drop` or `sample`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Drop => "drop",
+            Self::Sample => "sample",
+        }
+    }
+}
+
+/// Configured log or trace drop filter rule.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DropFilterRule {
+    /// Filter rule ID.
+    pub id: String,
+    /// Human-readable filter name.
+    pub name: String,
+    /// Filter query string (empty matches NOTHING!).
+    pub filter_query: String,
+    /// Action (`Drop` or `Sample`).
+    pub action: DropFilterAction,
+    /// Percentage to KEEP (`1..=99`); `None` / `<=0` / `>=100` fails safe to keep-all.
+    pub sample_percentage: Option<f64>,
+    /// Evaluation order ascending.
+    pub sort_order: i32,
+}
+
+/// Pre-compiled drop filter.
+#[derive(Debug)]
+pub struct CompiledDropFilter {
+    /// Underlying filter rule.
+    pub rule: DropFilterRule,
+    /// Pre-compiled filter AST (`empty_query_matches: false`).
+    pub compiled: CompiledFilter,
+    /// True when this is one of OneUptime's default OpenStack drop filters in a
+    /// project where Security Events reads logs (so security-prefilter lines are kept).
+    pub keeps_security_events_lines: bool,
+}
+
+/// Returns `true` when `rule` matches one of OneUptime's default OpenStack drop filters
+/// ([`crate::openstack_log_defaults::OPENSTACK_DEFAULT_DROP_FILTERS`]): its name and its query.
+pub fn is_openstack_default_drop_filter(rule: &DropFilterRule) -> bool {
+    let q = rule.filter_query.trim();
+    rule.name.starts_with(OPENSTACK_DEFAULTS_NAME_PREFIX)
+        && OPENSTACK_DEFAULT_DROP_FILTERS
+            .iter()
+            .any(|filter| filter.filter_query == q)
+}
+
+/// Fast security-log prefilter detector preserving security-relevant log lines
+/// (SSH/sudo/audit/WAF/CloudTrail/K8s audit/OpenStack audit/SQLi/traversal)
+/// against default OpenStack drop filters.
+pub fn matches_security_log_prefilter(body: &str) -> bool {
+    let lower = body.to_ascii_lowercase();
+    const MARKERS: &[&str] = &[
+        "failed password",
+        "accepted publickey",
+        "authentication failure",
+        "sudo:",
+        "cef:0|",
+        "leef:",
+        "audit.k8s.io/v1",
+        "cloudtrail",
+        "cadf:",
+        "keystone.auth",
+        "union select",
+        "../etc/passwd",
+        "access denied",
+        "unauthorized",
+    ];
+    MARKERS.iter().any(|m| lower.contains(m))
+}
+
+/// Shared fail-safe sampling decision (`DropFilterSampling.ts`):
+/// returns `true` when the record should be DROPPED.
+/// Any `sample_percentage` that is `None`, non-finite, `<= 0.0`, or `>= 100.0`
+/// resolves to keep-all (returns `false`).
+pub fn should_drop_by_sampling(sample_percentage: Option<f64>, random_unit: f64) -> bool {
+    let Some(pct) = sample_percentage else {
+        return false;
+    };
+    if !pct.is_finite() || pct <= 0.0 || pct >= 100.0 {
+        return false;
+    }
+    random_unit * 100.0 >= pct
+}
+
+/// Log drop filter evaluator.
+#[derive(Debug, Default)]
+pub struct LogDropFilterService;
+
+impl LogDropFilterService {
+    /// Compiles and sorts drop filters by `sort_order` ascending.
+    pub fn compile(
+        mut rules: Vec<DropFilterRule>,
+        security_events_reads_logs: bool,
+    ) -> Vec<CompiledDropFilter> {
+        rules.sort_by_key(|r| r.sort_order);
+        rules
+            .into_iter()
+            .map(|rule| {
+                let keeps_security =
+                    security_events_reads_logs && is_openstack_default_drop_filter(&rule);
+                let compiled = compile_filter(&rule.filter_query, false);
+                CompiledDropFilter {
+                    rule,
+                    compiled,
+                    keeps_security_events_lines: keeps_security,
+                }
+            })
+            .collect()
+    }
+
+    /// Returns `true` if `log` should be dropped, using an injectable `random_unit_fn` in `[0.0, 1.0)`.
+    pub fn should_drop_log<F: FnMut() -> f64>(
+        log: &LogItemV3,
+        filters: &[CompiledDropFilter],
+        mut random_unit_fn: F,
+    ) -> bool {
+        Self::dropping_filter_with(log, filters, &mut random_unit_fn).is_some()
+    }
+
+    /// The filter that drops `log`, if one does: what a drop is counted under, by project and
+    /// filter (`recordDrop`).
+    pub fn dropping_filter<'a, F: FnMut() -> f64>(
+        log: &LogItemV3,
+        filters: &'a [CompiledDropFilter],
+        mut random_unit_fn: F,
+    ) -> Option<&'a CompiledDropFilter> {
+        Self::dropping_filter_with(log, filters, &mut random_unit_fn)
+    }
+
+    pub(super) fn dropping_filter_with<'a>(
+        log: &LogItemV3,
+        filters: &'a [CompiledDropFilter],
+        random_unit_fn: &mut dyn FnMut() -> f64,
+    ) -> Option<&'a CompiledDropFilter> {
+        for f in filters {
+            if !evaluate_filter(log, &f.compiled) {
+                continue;
+            }
+            if f.keeps_security_events_lines
+                && matches_security_log_prefilter(log.body.as_deref().unwrap_or(""))
+            {
+                continue;
+            }
+            match f.rule.action {
+                DropFilterAction::Drop => return Some(f),
+                DropFilterAction::Sample => {
+                    if should_drop_by_sampling(f.rule.sample_percentage, random_unit_fn()) {
+                        return Some(f);
+                    }
+                }
+            }
+        }
+        None
+    }
+}
+
+/// Trace drop filter evaluator.
+#[derive(Debug, Default)]
+pub struct TraceDropFilterService;
+
+impl TraceDropFilterService {
+    /// Compiles and sorts trace drop filters by `sort_order` ascending.
+    pub fn compile(mut rules: Vec<DropFilterRule>) -> Vec<CompiledDropFilter> {
+        rules.sort_by_key(|r| r.sort_order);
+        rules
+            .into_iter()
+            .map(|rule| {
+                let compiled = compile_filter(&rule.filter_query, false);
+                CompiledDropFilter {
+                    rule,
+                    compiled,
+                    keeps_security_events_lines: false,
+                }
+            })
+            .collect()
+    }
+
+    /// Returns `true` if `span` should be dropped.
+    pub fn should_drop_span<F: FnMut() -> f64>(
+        span: &SpanItemV3,
+        filters: &[CompiledDropFilter],
+        mut random_unit_fn: F,
+    ) -> bool {
+        Self::dropping_filter_with(span, filters, &mut random_unit_fn).is_some()
+    }
+
+    /// The filter that drops `span`, if one does: what a drop is counted under, by project and
+    /// filter (`recordDrop`).
+    pub fn dropping_filter<'a, F: FnMut() -> f64>(
+        span: &SpanItemV3,
+        filters: &'a [CompiledDropFilter],
+        mut random_unit_fn: F,
+    ) -> Option<&'a CompiledDropFilter> {
+        Self::dropping_filter_with(span, filters, &mut random_unit_fn)
+    }
+
+    pub(super) fn dropping_filter_with<'a>(
+        span: &SpanItemV3,
+        filters: &'a [CompiledDropFilter],
+        random_unit_fn: &mut dyn FnMut() -> f64,
+    ) -> Option<&'a CompiledDropFilter> {
+        for f in filters {
+            if !evaluate_filter(span, &f.compiled) {
+                continue;
+            }
+            match f.rule.action {
+                DropFilterAction::Drop => return Some(f),
+                DropFilterAction::Sample => {
+                    if should_drop_by_sampling(f.rule.sample_percentage, random_unit_fn()) {
+                        return Some(f);
+                    }
+                }
+            }
+        }
+        None
+    }
+}
+
+// ============================================================================
+// 8. `ou-cache` + Pub/Sub Rule Set Cache with Invalidation Hooks
+// ============================================================================
+
+/// Generic project-keyed rule cache backed by `ou_cache::{CacheBackend, PubSubBackend}`
+/// with pub/sub invalidation hooks (`telemetry:config:invalidate:<kind>`).
+pub struct PipelineRuleCache<T> {
+    pub(super) kind: String,
+    pub(super) ttl: Duration,
+    pub(super) cache: Arc<dyn CacheBackend>,
+    pub(super) pubsub: Arc<dyn PubSubBackend>,
+    pub(super) _marker: std::marker::PhantomData<T>,
+}
+
+impl<T> std::fmt::Debug for PipelineRuleCache<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PipelineRuleCache")
+            .field("kind", &self.kind)
+            .field("ttl", &self.ttl)
+            .finish()
+    }
+}
+
+impl<T> PipelineRuleCache<T>
+where
+    T: Serialize + DeserializeOwned + Send + Sync + 'static,
+{
+    /// Creates a rule cache for `kind` (e.g. `"log-drop-filters"`, `"log-scrub-rules"`).
+    pub fn new(
+        kind: impl Into<String>,
+        ttl: Duration,
+        cache: Arc<dyn CacheBackend>,
+        pubsub: Arc<dyn PubSubBackend>,
+    ) -> Self {
+        Self {
+            kind: kind.into(),
+            ttl,
+            cache,
+            pubsub,
+            _marker: std::marker::PhantomData,
+        }
+    }
+
+    pub(super) fn cache_key(&self, project_id: &str) -> String {
+        format!("telemetry:rules:{}:{}", self.kind, project_id)
+    }
+
+    /// Pub/sub invalidation channel name.
+    pub fn invalidation_channel(&self) -> String {
+        format!("{CONFIG_INVALIDATE_CHANNEL_PREFIX}{}", self.kind)
+    }
+
+    /// Reads cached rules for `project_id`, or invokes `loader` and populates cache on miss.
+    pub async fn get_or_load<E, F, Fut>(&self, project_id: &str, loader: F) -> Result<T, E>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = Result<T, E>>,
+    {
+        let key = self.cache_key(project_id);
+        if let Ok(Some(json)) = self.cache.get(&key).await {
+            if let Ok(parsed) = serde_json::from_str::<T>(&json) {
+                return Ok(parsed);
+            }
+        }
+        let fresh = loader().await?;
+        if let Ok(serialized) = serde_json::to_string(&fresh) {
+            let _ = self.cache.set(&key, serialized, self.ttl).await;
+        }
+        Ok(fresh)
+    }
+
+    /// Invalidates `project_id` locally and publishes an invalidation event on pub/sub.
+    pub async fn invalidate_and_broadcast(&self, project_id: &str) {
+        let key = self.cache_key(project_id);
+        let _ = self.cache.delete(&key).await;
+        let _ = self
+            .pubsub
+            .publish(&self.invalidation_channel(), project_id.to_string())
+            .await;
+    }
+
+    /// Spawns a background pub/sub listener that evicts cached rule sets whenever
+    /// an invalidation message arrives for a project.
+    pub async fn spawn_invalidation_listener(
+        &self,
+    ) -> Result<tokio::task::JoinHandle<()>, ou_cache::CacheError> {
+        let mut rx = self.pubsub.subscribe(&self.invalidation_channel()).await?;
+        let cache = Arc::clone(&self.cache);
+        let kind = self.kind.clone();
+        Ok(tokio::spawn(async move {
+            while let Some(project_id) = rx.recv().await {
+                let key = format!("telemetry:rules:{kind}:{project_id}");
+                let _ = cache.delete(&key).await;
+            }
+        }))
+    }
+}

@@ -6,11 +6,215 @@ use crate::evaluation_summary::MonitorEvaluationSummary;
 use crate::evidence_redaction::{strip_agent_credentials, to_stored_check};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_cache::{AtomicCacheBackend, CacheBackend};
+use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
 use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
 use sqlx::PgPool;
-use std::fmt;
+use std::fmt::{self, Write as _};
+use std::sync::Arc;
+use std::time::Duration;
 use uuid::Uuid;
+
+/// Environment variable controlling how often identical steady-state probe responses
+/// rewrite `"MonitorProbe"."lastMonitoringLog"` (`MonitorProbeLastResults.ts`, `#14693`).
+pub const MONITOR_PROBE_LAST_LOG_PERSIST_INTERVAL_ENV: &str =
+    "MONITOR_PROBE_LAST_LOG_PERSIST_INTERVAL_SECONDS";
+/// Default interval in seconds between identical steady-state `lastMonitoringLog` rewrites
+/// (3 minutes; `0` disables throttling).
+pub const DEFAULT_LAST_LOG_PERSIST_INTERVAL_SECONDS: u64 = 180;
+/// Cache namespace for the `MonitorProbe.lastMonitoringLog` steady-state write fence.
+pub const LAST_LOG_PERSIST_FENCE_NAMESPACE: &str = "monitor-probe-last-log-persist-fence";
+
+/// Reads `MONITOR_PROBE_LAST_LOG_PERSIST_INTERVAL_SECONDS` (default 180 s; `0` disables).
+pub fn last_log_persist_interval(env: &EnvSource) -> Duration {
+    let mut warnings = Vec::new();
+    let secs = env.parse_int(
+        MONITOR_PROBE_LAST_LOG_PERSIST_INTERVAL_ENV,
+        DEFAULT_LAST_LOG_PERSIST_INTERVAL_SECONDS as i64,
+        Some(0),
+        None,
+        &mut warnings,
+    );
+    for warning in &warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
+    Duration::from_secs(u64::try_from(secs).unwrap_or(DEFAULT_LAST_LOG_PERSIST_INTERVAL_SECONDS))
+}
+
+/// Formats Node's `GlobalCache` fence key for `(monitor_id, probe_id, step_id)`.
+pub fn last_log_persist_fence_key(monitor_id: Uuid, probe_id: Uuid, step_id: &str) -> String {
+    format!(
+        "{LAST_LOG_PERSIST_FENCE_NAMESPACE}-{}:{}:{}",
+        monitor_id.to_string().to_ascii_lowercase(),
+        probe_id.to_string().to_ascii_lowercase(),
+        step_id.trim().to_ascii_lowercase(),
+    )
+}
+
+/// Compact 24-hex-char SHA-256 outcome fingerprint of a probe check response
+/// (Node's `MonitorProbeLastResults.computeStateFingerprint`, `#11746`, `#14693`).
+///
+/// Any change in online/timeout/status-code/failure/SSL/DNS/script outcome produces
+/// a new fingerprint and immediately persists to PostgreSQL.
+pub fn compute_probe_state_fingerprint(result: &Value) -> String {
+    let obj = result.as_object();
+    let get = |key: &str| obj.and_then(|m| m.get(key)).cloned().unwrap_or(Value::Null);
+    let ssl = obj
+        .and_then(|m| m.get("sslResponse"))
+        .and_then(Value::as_object);
+    let dns = obj
+        .and_then(|m| m.get("dnsResponse"))
+        .and_then(Value::as_object);
+    let custom_code = obj
+        .and_then(|m| m.get("customCodeMonitorResponse"))
+        .and_then(Value::as_object);
+    let synthetic_summary = obj
+        .and_then(|m| m.get("syntheticMonitorResponse"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            Value::Array(
+                arr.iter()
+                    .map(|entry| match entry.as_object() {
+                        Some(e) => Value::Array(vec![
+                            e.get("browserType").cloned().unwrap_or(Value::Null),
+                            e.get("screenSizeType").cloned().unwrap_or(Value::Null),
+                            e.get("scriptError").cloned().unwrap_or(Value::Null),
+                        ]),
+                        None => Value::Null,
+                    })
+                    .collect(),
+            )
+        })
+        .unwrap_or(Value::Null);
+
+    // Serialize fields in the exact canonical order Node's JSON.stringify produces.
+    let payload = format!(
+        r#"{{"isOnline":{},"isTimeout":{},"responseCode":{},"failureCause":{},"sslOnline":{},"sslSelfSigned":{},"sslExpiresAt":{},"dnsOnline":{},"dnsFailure":{},"customCodeError":{},"syntheticSummary":{}}}"#,
+        get("isOnline"),
+        get("isTimeout"),
+        get("responseCode"),
+        get("failureCause"),
+        ssl.and_then(|m| m.get("isOnline"))
+            .cloned()
+            .unwrap_or(Value::Null),
+        ssl.and_then(|m| m.get("isSelfSigned"))
+            .cloned()
+            .unwrap_or(Value::Null),
+        ssl.and_then(|m| m.get("expiresAt"))
+            .cloned()
+            .unwrap_or(Value::Null),
+        dns.and_then(|m| m.get("isOnline"))
+            .cloned()
+            .unwrap_or(Value::Null),
+        dns.and_then(|m| m.get("failureCause"))
+            .cloned()
+            .unwrap_or(Value::Null),
+        custom_code
+            .and_then(|m| m.get("scriptError"))
+            .cloned()
+            .unwrap_or(Value::Null),
+        synthetic_summary,
+    );
+
+    let digest = Sha256::digest(payload.as_bytes());
+    let mut hex = String::with_capacity(24);
+    for byte in &digest[..12] {
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
+}
+
+/// Atomic cache fence throttling redundant steady-state `"MonitorProbe"."lastMonitoringLog"`
+/// JSONB TOAST rewrites while immediately persisting any state or verdict change
+/// (Node's `MonitorProbeLastResults.shouldPersistLastMonitoringLog`, `#14693`).
+#[derive(Clone)]
+pub struct ProbeLastLogWriteFence {
+    cache: Arc<dyn CacheBackend>,
+    atomic: Arc<dyn AtomicCacheBackend>,
+    interval: Duration,
+}
+
+impl fmt::Debug for ProbeLastLogWriteFence {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ProbeLastLogWriteFence")
+            .field("interval", &self.interval)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ProbeLastLogWriteFence {
+    /// Creates a write fence with `interval` (`Duration::ZERO` disables throttling).
+    pub fn new(
+        cache: Arc<dyn CacheBackend>,
+        atomic: Arc<dyn AtomicCacheBackend>,
+        interval: Duration,
+    ) -> Self {
+        Self {
+            cache,
+            atomic,
+            interval,
+        }
+    }
+
+    /// Configured steady-state write interval (`Duration::ZERO` means every check persists).
+    pub fn interval(&self) -> Duration {
+        self.interval
+    }
+
+    /// Atomically checks whether `lastMonitoringLog` should be written for
+    /// `(monitor_id, probe_id, step_id)` given `fingerprint`.
+    ///
+    /// Returns `true` when throttling is disabled, on the first write, on any
+    /// fingerprint change, after `interval` expires, or on cache failure (fail-open).
+    pub async fn should_persist(
+        &self,
+        monitor_id: Uuid,
+        probe_id: Uuid,
+        step_id: &str,
+        fingerprint: &str,
+    ) -> bool {
+        if self.interval.is_zero() {
+            return true;
+        }
+        let key = last_log_persist_fence_key(monitor_id, probe_id, step_id);
+        match self
+            .atomic
+            .set_if_changed(&key, fingerprint.to_string(), self.interval)
+            .await
+        {
+            Ok(changed) => changed,
+            Err(err) => {
+                tracing::debug!(
+                    monitor_id = %monitor_id,
+                    probe_id = %probe_id,
+                    error = %err,
+                    "Could not evaluate MonitorProbe.lastMonitoringLog write fence; persisting to Postgres."
+                );
+                true
+            }
+        }
+    }
+
+    /// Best-effort refresh of the fence key after a verdict-change fallback flush.
+    pub async fn refresh(
+        &self,
+        monitor_id: Uuid,
+        probe_id: Uuid,
+        step_id: &str,
+        fingerprint: &str,
+    ) {
+        if self.interval.is_zero() {
+            return;
+        }
+        let key = last_log_persist_fence_key(monitor_id, probe_id, step_id);
+        let _ = self
+            .cache
+            .set(&key, fingerprint.to_string(), self.interval)
+            .await;
+    }
+}
 
 /// ClickHouse table storing monitor check & evaluation logs.
 pub const MONITOR_LOG_TABLE: &str = "MonitorLogV4";
@@ -316,4 +520,118 @@ pub async fn persist_incoming_email_request(
     .execute(pool)
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod fence_tests {
+    use super::*;
+    use ou_cache::LocalCacheBackend;
+
+    #[test]
+    fn last_log_persist_interval_reads_default_zero_override_and_rejects_negative() {
+        let empty = EnvSource::new();
+        assert_eq!(last_log_persist_interval(&empty), Duration::from_secs(180));
+
+        let mut disabled = EnvSource::new();
+        disabled.set(MONITOR_PROBE_LAST_LOG_PERSIST_INTERVAL_ENV, "0");
+        assert_eq!(last_log_persist_interval(&disabled), Duration::ZERO);
+
+        let mut custom = EnvSource::new();
+        custom.set(MONITOR_PROBE_LAST_LOG_PERSIST_INTERVAL_ENV, "45");
+        assert_eq!(last_log_persist_interval(&custom), Duration::from_secs(45));
+
+        let mut bad = EnvSource::new();
+        bad.set(MONITOR_PROBE_LAST_LOG_PERSIST_INTERVAL_ENV, "-10");
+        assert_eq!(last_log_persist_interval(&bad), Duration::from_secs(180));
+    }
+
+    #[test]
+    fn probe_state_fingerprint_detects_outcome_changes_and_ignores_noisy_fields() {
+        let base = json!({
+            "isOnline": true,
+            "isTimeout": false,
+            "responseCode": 200,
+            "responseTimeInMs": 42,
+            "responseBody": "hello"
+        });
+        let same_outcome = json!({
+            "isOnline": true,
+            "isTimeout": false,
+            "responseCode": 200,
+            "responseTimeInMs": 199,
+            "responseBody": "different body"
+        });
+        let status_changed = json!({
+            "isOnline": true,
+            "isTimeout": false,
+            "responseCode": 503
+        });
+        let fp1 = compute_probe_state_fingerprint(&base);
+        let fp2 = compute_probe_state_fingerprint(&same_outcome);
+        let fp3 = compute_probe_state_fingerprint(&status_changed);
+        assert_eq!(fp1.len(), 24);
+        assert_eq!(fp1, fp2);
+        assert_ne!(fp1, fp3);
+    }
+
+    #[tokio::test]
+    async fn write_fence_throttles_identical_fingerprints_busts_on_change_and_honors_zero() {
+        let backend = Arc::new(LocalCacheBackend::new(64));
+        let fence = ProbeLastLogWriteFence::new(
+            backend.clone(),
+            backend.clone(),
+            Duration::from_millis(80),
+        );
+        let monitor_id = Uuid::new_v4();
+        let probe_id = Uuid::new_v4();
+        let fp_ok =
+            compute_probe_state_fingerprint(&json!({"isOnline": true, "responseCode": 200}));
+        let fp_err =
+            compute_probe_state_fingerprint(&json!({"isOnline": false, "responseCode": 500}));
+
+        // First write passes, second identical write within interval is throttled.
+        assert!(
+            fence
+                .should_persist(monitor_id, probe_id, "step-1", &fp_ok)
+                .await
+        );
+        assert!(
+            !fence
+                .should_persist(monitor_id, probe_id, "step-1", &fp_ok)
+                .await
+        );
+
+        // State change busts the fence immediately.
+        assert!(
+            fence
+                .should_persist(monitor_id, probe_id, "step-1", &fp_err)
+                .await
+        );
+        assert!(
+            !fence
+                .should_persist(monitor_id, probe_id, "step-1", &fp_err)
+                .await
+        );
+
+        // Once interval elapses, steady-state refresh persists again.
+        tokio::time::sleep(Duration::from_millis(110)).await;
+        assert!(
+            fence
+                .should_persist(monitor_id, probe_id, "step-1", &fp_err)
+                .await
+        );
+
+        // Zero interval disables throttling completely.
+        let disabled = ProbeLastLogWriteFence::new(backend.clone(), backend, Duration::ZERO);
+        assert!(
+            disabled
+                .should_persist(monitor_id, probe_id, "step-1", &fp_err)
+                .await
+        );
+        assert!(
+            disabled
+                .should_persist(monitor_id, probe_id, "step-1", &fp_err)
+                .await
+        );
+    }
 }

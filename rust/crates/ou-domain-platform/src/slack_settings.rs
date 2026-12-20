@@ -22,9 +22,10 @@
 //!
 //! Each route asks its caller what Node's asked before this module is called
 //! (`dashboards_integrations`'s `workspace_callers`). A whole organization's
-//! workspaces are read as its connection stores them: this server does not
-//! list them again from Slack (`auth.teams.list`) as Node did when they were
-//! older than ten minutes or the page asked to (#14738).
+//! workspaces are listed again from Slack (`auth.teams.list`) when they are
+//! older than ten minutes, when `GET /slack/workspaces?refresh=true` asks for
+//! it, or when `PUT /slack/default-workspace` receives a workspace not yet in
+//! the cached list.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -458,7 +459,17 @@ pub(crate) async fn channels(state: &PlatformDomainState, headers: &RequestHeade
         Ok(connection) => connection,
         Err(refused) => return refused,
     };
-    let organization = connection.organization();
+    let slack = slack_client(state);
+    let organization = organization::get_of_connection(
+        pool,
+        &slack,
+        project,
+        &connection.workspace_project_id,
+        &connection.auth_token,
+        &connection.misc_data,
+        false,
+    )
+    .await;
     let mut channels =
         match read_all_channels(state, pool, project, &connection, organization.as_ref()).await {
             Ok(channels) => channels,
@@ -510,7 +521,17 @@ pub(crate) async fn channel_cache(
     };
     let mut misc_data = connection.misc_data.clone();
     if !is_truthy(misc_data.get("channelCache")) {
-        let organization = connection.organization();
+        let slack = slack_client(state);
+        let organization = organization::get_of_connection(
+            pool,
+            &slack,
+            project,
+            &connection.workspace_project_id,
+            &connection.auth_token,
+            &connection.misc_data,
+            false,
+        )
+        .await;
         if let Err(reason) =
             read_all_channels(state, pool, project, &connection, organization.as_ref()).await
         {
@@ -700,16 +721,30 @@ async fn enterprise_id_of_workspace(
 
 /// How the project is connected, as Project Settings and the rule form read
 /// it (`SlackAPI.describeConnection`): a whole organization's installation -
-/// its name, the workspaces OneUptime was added to with the default first,
-/// the default, and the workspaces it was removed from - or one workspace,
-/// and whether it is part of an organization, as its install recorded or, for
-/// one made before installs recorded it, as Slack says now.
+/// its name, the workspaces OneUptime was added to (refreshed when stale or
+/// asked with `refresh`), with the default first, the default, and the
+/// workspaces it was removed from - or one workspace, and whether it is part
+/// of an organization, as its install recorded or, for one made before
+/// installs recorded it, as Slack says now.
 async fn describe_connection(
     state: &PlatformDomainState,
     pool: &PgPool,
+    project: Uuid,
     connection: &Connection,
+    refresh: bool,
 ) -> Value {
-    if let Some(organization) = connection.organization() {
+    let slack = slack_client(state);
+    if let Some(organization) = organization::get_of_connection(
+        pool,
+        &slack,
+        project,
+        &connection.workspace_project_id,
+        &connection.auth_token,
+        &connection.misc_data,
+        refresh,
+    )
+    .await
+    {
         return json!({
             "isOrganization": true,
             "isInOrganization": true,
@@ -737,7 +772,11 @@ async fn describe_connection(
 }
 
 /// `GET /slack/workspaces`: how the project is connected to Slack.
-pub(crate) async fn workspaces(state: &PlatformDomainState, headers: &RequestHeaders) -> Response {
+pub(crate) async fn workspaces(
+    state: &PlatformDomainState,
+    headers: &RequestHeaders,
+    refresh: bool,
+) -> Response {
     let (project, _) = match caller_ids(headers) {
         Ok(ids) => ids,
         Err(refused) => return refused,
@@ -749,7 +788,7 @@ pub(crate) async fn workspaces(state: &PlatformDomainState, headers: &RequestHea
         Ok(connection) => connection,
         Err(refused) => return refused,
     };
-    Json(describe_connection(state, pool, &connection).await).into_response()
+    Json(describe_connection(state, pool, project, &connection, refresh).await).into_response()
 }
 
 /// `PUT /slack/default-workspace`: `{ workspaceId }` becomes the default
@@ -783,43 +822,63 @@ pub(crate) async fn set_default_workspace(
         Ok(connection) => connection,
         Err(refused) => return refused,
     };
-    let Some(organization) = connection.organization() else {
-        return json_error_response(StatusCode::BAD_REQUEST, ONE_WORKSPACE);
-    };
-    // Node listed the workspaces again from Slack once first (#14738).
-    if !organization
-        .workspaces
-        .iter()
-        .any(|workspace| workspace.id == workspace_id)
+    let slack = slack_client(state);
+    let mut organization = match organization::get_of_connection(
+        pool,
+        &slack,
+        project,
+        &connection.workspace_project_id,
+        &connection.auth_token,
+        &connection.misc_data,
+        false,
+    )
+    .await
     {
+        Some(organization) => organization,
+        None => return json_error_response(StatusCode::BAD_REQUEST, ONE_WORKSPACE),
+    };
+    let is_listed = |org: &OrganizationConnection| {
+        org.workspaces
+            .iter()
+            .any(|workspace| workspace.id == workspace_id)
+    };
+    // Added to it since Slack listed them: asked again, once.
+    if !is_listed(&organization) {
+        if let Some(refreshed) = organization::get_of_connection(
+            pool,
+            &slack,
+            project,
+            &connection.workspace_project_id,
+            &connection.auth_token,
+            &connection.misc_data,
+            true,
+        )
+        .await
+        {
+            organization = refreshed;
+        }
+    }
+    if !is_listed(&organization) {
         return json_error_response(StatusCode::BAD_REQUEST, WORKSPACE_NOT_ADDED);
     }
-    let misc_data = &connection.misc_data;
-    let mut fields = Map::new();
-    let is_other_default =
-        misc_data.get("defaultWorkspaceId").and_then(Value::as_str) != Some(workspace_id);
-    let cache = misc_data
-        .get("channelCache")
-        .and_then(Value::as_object)
-        .filter(|_| is_other_default);
-    if let Some(cache) = cache {
-        let kept: Map<String, Value> = cache
-            .iter()
-            .filter(|(_, entry)| {
-                let team = entry.get("teamId");
-                !is_truthy(team) || team.and_then(Value::as_str) == Some(workspace_id)
-            })
-            .map(|(name, entry)| (name.clone(), entry.clone()))
-            .collect();
-        fields.insert("channelCache".into(), Value::Object(kept));
-    }
-    fields.insert("defaultWorkspaceId".into(), json!(workspace_id));
-    if let Err(error) = set_misc_data(pool, &connection, fields).await {
+    let update = organization::SlackOrganizationUpdate {
+        default_workspace_id: Some(workspace_id.to_owned()),
+        ..organization::SlackOrganizationUpdate::default()
+    };
+    if let Err(error) = organization::update_slack_organization(
+        pool,
+        project,
+        &connection.workspace_project_id,
+        &update,
+    )
+    .await
+    {
         return unavailable(&error);
     }
     match read_connection(state, pool, project).await {
         Ok(Some(connection)) => {
-            Json(describe_connection(state, pool, &connection).await).into_response()
+            Json(describe_connection(state, pool, project, &connection, false).await)
+                .into_response()
         }
         Ok(None) => json_error_response(StatusCode::BAD_REQUEST, NOT_CONNECTED),
         Err(error) => unavailable(&error),

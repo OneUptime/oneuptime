@@ -8,6 +8,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+ou-config.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

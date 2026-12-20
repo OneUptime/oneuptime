@@ -89,6 +89,17 @@ impl TelemetryLeakSignal {
             _ => None,
         }
     }
+
+    pub const fn preview_word(self) -> &'static str {
+        match self {
+            Self::Logs | Self::RumLogs => "logs",
+            Self::Spans | Self::RumSpans => "spans",
+            Self::Exceptions => "exceptions",
+            Self::AiCalls => "AI calls",
+            Self::Metrics => "metrics",
+            Self::RumSessions => "sessions",
+        }
+    }
 }
 
 /// Whose code a fix changes (`TelemetryLeakFixOwnerKind`).

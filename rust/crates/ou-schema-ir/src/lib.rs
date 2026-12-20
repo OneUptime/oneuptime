@@ -758,6 +758,175 @@ pub fn is_after_create_column_kept_from_updates(
         && !AFTER_CREATE_COLUMNS_AN_UPDATE_SETS.contains(&(table_name, column.name))
 }
 
+/// Base columns written only by OneUptime (`BASE_SHARED_COLUMNS` / `AUTO_GENERATED_COLUMNS`).
+const BASE_AUTO_COLUMNS: &[&str] = &[
+    "_id",
+    "createdAt",
+    "updatedAt",
+    "deletedAt",
+    "version",
+    "createdByUserId",
+    "deletedByUserId",
+    "lastModifiedByUserId",
+    "lastModifiedAt",
+    "createdByActorType",
+    "createdByActorId",
+    "lastModifiedByActorType",
+    "lastModifiedByActorId",
+];
+
+/// Rule columns from `RuleBaseModel` whose permissions inherit the concrete rule's table ACL.
+const RULE_CRITERIA_COLUMN: &str = "criteria";
+const RULE_EMPTIED_LIMITS_COLUMN: &str = "emptiedLimits";
+
+/// On-call rule columns from `OnCallRuleBaseModel` whose permissions inherit the concrete rule's
+/// table ACL.
+const ON_CALL_RULE_COLUMNS: [&str; 6] = [
+    "whenToPage",
+    "workingHours",
+    "workingHoursTimezone",
+    "workingHoursHolidayCalendarId",
+    "aiHoldTimeInMinutes",
+    "pageAs",
+];
+
+fn is_rule_model(table: &PgTableDescriptor) -> bool {
+    table.find_column(RULE_CRITERIA_COLUMN).is_some()
+        && table.find_column(RULE_EMPTIED_LIMITS_COLUMN).is_some()
+}
+
+fn is_on_call_rule_model(table: &PgTableDescriptor) -> bool {
+    ON_CALL_RULE_COLUMNS
+        .iter()
+        .all(|name| table.find_column(name).is_some())
+}
+
+/// Returns `true` when an operation or field is excluded from the public API:
+/// no permissions, or only `Public` and `CurrentUser` (`OpenAPIUtil.shouldExcludeAPIForPermissions`).
+pub fn is_api_excluded_permissions(permissions: &[&str]) -> bool {
+    permissions.is_empty()
+        || permissions
+            .iter()
+            .all(|&p| p == "Public" || p == "CurrentUser")
+}
+
+/// Effective read permissions for a PostgreSQL column, inheriting table read permissions for
+/// `RuleBaseModel` and `OnCallRuleBaseModel` shared columns.
+pub fn effective_pg_column_read_permissions(
+    table: &PgTableDescriptor,
+    col: &PgColumnDescriptor,
+) -> &'static [&'static str] {
+    if (is_rule_model(table)
+        && (col.name == RULE_CRITERIA_COLUMN || col.name == RULE_EMPTIED_LIMITS_COLUMN))
+        || (is_on_call_rule_model(table) && ON_CALL_RULE_COLUMNS.contains(&col.name))
+    {
+        return table.read_permissions();
+    }
+    col.read_permissions()
+}
+
+/// Effective create permissions for a PostgreSQL column, inheriting table create permissions for
+/// `RuleBaseModel` and `OnCallRuleBaseModel` shared columns.
+pub fn effective_pg_column_create_permissions(
+    table: &PgTableDescriptor,
+    col: &PgColumnDescriptor,
+) -> &'static [&'static str] {
+    if (is_rule_model(table) && col.name == RULE_CRITERIA_COLUMN)
+        || (is_on_call_rule_model(table) && ON_CALL_RULE_COLUMNS.contains(&col.name))
+    {
+        return table.create_permissions();
+    }
+    if is_rule_model(table) && col.name == RULE_EMPTIED_LIMITS_COLUMN {
+        return &[];
+    }
+    col.create_permissions()
+}
+
+/// Effective update permissions for a PostgreSQL column, inheriting table update permissions for
+/// `RuleBaseModel` and `OnCallRuleBaseModel` shared columns.
+pub fn effective_pg_column_update_permissions(
+    table: &PgTableDescriptor,
+    col: &PgColumnDescriptor,
+) -> &'static [&'static str] {
+    if (is_rule_model(table) && col.name == RULE_CRITERIA_COLUMN)
+        || (is_on_call_rule_model(table) && ON_CALL_RULE_COLUMNS.contains(&col.name))
+    {
+        return table.update_permissions();
+    }
+    if is_rule_model(table) && col.name == RULE_EMPTIED_LIMITS_COLUMN {
+        return &[];
+    }
+    col.update_permissions()
+}
+
+/// Whether `col` is required in `table`'s public API create schema, matching Node's `ModelSchema`
+/// and `TerraformSchema.isColumnRequiredOnCreate`:
+/// - writable on create (not primary, computed, hidden in docs, `server_owned == "always"`,
+///   base auto column, or API-excluded by create permissions);
+/// - `col.required` is `true` and `!col.default_on_create` (covers both
+///   `@TableColumn({ isDefaultValueColumn: true })` and `@TableColumn({ defaultValue })`);
+/// - not `Slug`, `JSON`, `File`, or `Buffer` (Node's `ModelSchema` uses `z.any()` for the last
+///   three, which Zod marks optional, and auto-generates slugs);
+/// - not the project ID column (`projectId` or `Object ID` titled `"Project ID"`).
+pub fn is_pg_column_required_in_create_schema(
+    table: &PgTableDescriptor,
+    col: &PgColumnDescriptor,
+) -> bool {
+    if col.primary
+        || col.computed
+        || col.hide_column_in_documentation
+        || col.server_owned == Some("always")
+        || BASE_AUTO_COLUMNS.contains(&col.name)
+        || is_api_excluded_permissions(effective_pg_column_create_permissions(table, col))
+    {
+        return false;
+    }
+    let col_type = col.column_type.unwrap_or_default();
+    let is_project_id = col.name == "projectId"
+        || (col_type == "Object ID"
+            && col
+                .title
+                .is_some_and(|title| title.eq_ignore_ascii_case("project id")));
+    col.required
+        && !col.default_on_create
+        && !matches!(col_type, "Slug" | "JSON" | "File" | "Buffer")
+        && !is_project_id
+}
+
+/// Whether `rel` is required in its table's public API create schema, matching Node's `ModelSchema`:
+/// writable `many-to-many` (`EntityArray`) relations with `@TableColumn({ required: true })`.
+pub fn is_pg_relation_required_in_create_schema(rel: &PgRelationDescriptor) -> bool {
+    rel.relation_type == "many-to-many"
+        && !rel.read_only
+        && rel.server_owned != Some("always")
+        && rel.required
+        && !is_api_excluded_permissions(rel.create_permissions())
+}
+
+/// Every field name (column or many-to-many relation) required in `table`'s public API create
+/// schema, matching Node's `ModelSchema` / `TerraformSchema.getColumnsRequiredOnCreate`.
+/// Returns an empty list when `table` cannot be created over the public API.
+pub fn pg_fields_required_on_create(table: &PgTableDescriptor) -> Vec<&'static str> {
+    if !table.enable_documentation
+        || table.crud_api_path.is_none()
+        || is_api_excluded_permissions(table.create_permissions())
+    {
+        return Vec::new();
+    }
+    let mut required: Vec<&'static str> = table
+        .columns()
+        .iter()
+        .filter(|col| is_pg_column_required_in_create_schema(table, col))
+        .map(|col| col.name)
+        .collect();
+    for rel in table.relations() {
+        if is_pg_relation_required_in_create_schema(rel) && !required.contains(&rel.property_name) {
+            required.push(rel.property_name);
+        }
+    }
+    required
+}
+
 /// Returns summary counts and fingerprint of the compiled schema metadata.
 pub fn schema_summary() -> SchemaSummary {
     SchemaSummary {
@@ -1737,6 +1906,92 @@ mod tests {
                 .ok_or("Incident.monitors")?
                 .required
         );
+        Ok(())
+    }
+
+    #[test]
+    fn pg_fields_required_on_create_matches_node_model_schema_rules(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let req_of = |table_name: &str| -> Result<Vec<&'static str>, String> {
+            let table = find_pg_table(table_name).ok_or_else(|| format!("missing {table_name}"))?;
+            Ok(pg_fields_required_on_create(table))
+        };
+
+        // DetectionRule.isEnabled has default_on_create -> not required; name is required.
+        let det = req_of("DetectionRule")?;
+        assert!(det.contains(&"name"));
+        assert!(!det.contains(&"isEnabled"));
+
+        // Monitor: name & monitorType required; defaults, slug, projectId, server-defaulted state omitted.
+        let mon = req_of("Monitor")?;
+        assert!(mon.contains(&"name"));
+        assert!(mon.contains(&"monitorType"));
+        for omitted in [
+            "_id",
+            "projectId",
+            "slug",
+            "isArchived",
+            "disableActiveMonitoring",
+            "currentMonitorStatusId",
+        ] {
+            assert!(!mon.contains(&omitted), "Monitor must omit {omitted}");
+        }
+
+        // Columns with a DB @Column default but NO @TableColumn default (`default_on_create == false`):
+        // Node's ModelSchema requires them.
+        assert!(req_of("LogDropFilter")?.contains(&"action"));
+        assert!(req_of("TraceDropFilter")?.contains(&"action"));
+        assert!(req_of("AIAgentTaskPullRequest")?.contains(&"pullRequestState"));
+        assert!(req_of("InventoryItemRelationship")?.contains(&"source"));
+
+        // JSON / File / Buffer columns are z.any() in Node's ModelSchema -> optional.
+        let log_view = req_of("LogSavedView")?;
+        assert!(log_view.contains(&"name"));
+        assert!(!log_view.contains(&"columns"));
+        assert!(!log_view.contains(&"query"));
+        assert!(!req_of("Dashboard")?.contains(&"dashboardViewConfig"));
+        assert!(!req_of("File")?.contains(&"file"));
+
+        // Required many-to-many relations are included.
+        assert!(req_of("WorkspaceUserGroup")?.contains(&"onCallDutyPolicySchedules"));
+        let link_rule = req_of("NetworkDeviceLinkRule")?;
+        assert!(link_rule.contains(&"childDeviceLabels"));
+        assert!(link_rule.contains(&"parentDeviceLabels"));
+
+        // Non-creatable tables return empty.
+        assert!(req_of("User")?.is_empty());
+
+        // Global invariants across every PostgreSQL table.
+        for table in pg_tables() {
+            for field_name in pg_fields_required_on_create(table) {
+                assert_ne!(field_name, "projectId");
+                assert!(!BASE_AUTO_COLUMNS.contains(&field_name));
+                if let Some(col) = table.find_column(field_name) {
+                    assert!(col.required);
+                    assert!(!col.default_on_create);
+                    assert!(!col.hide_column_in_documentation);
+                    assert_ne!(col.server_owned, Some("always"));
+                    assert!(!matches!(
+                        col.column_type,
+                        Some("Slug" | "JSON" | "File" | "Buffer")
+                    ));
+                } else {
+                    let rel = table
+                        .relations()
+                        .iter()
+                        .find(|r| r.property_name == field_name)
+                        .ok_or_else(|| {
+                            format!(
+                                "{}.{field_name} not found as column or relation",
+                                table.table_name
+                            )
+                        })?;
+                    assert_eq!(rel.relation_type, "many-to-many");
+                    assert!(rel.required);
+                    assert!(!rel.read_only);
+                }
+            }
+        }
         Ok(())
     }
 }

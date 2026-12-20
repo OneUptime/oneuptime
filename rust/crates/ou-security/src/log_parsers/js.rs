@@ -60,34 +60,24 @@ pub(crate) fn js_suffix(text: &str, units: usize) -> &str {
     text.get(start..).unwrap_or("")
 }
 
-/// Whether JavaScript's `trim()` removes the character.
+/// Whether JavaScript's `trim()` removes the character (`ou_config::js::is_whitespace`).
 pub fn is_js_whitespace(character: char) -> bool {
-    matches!(
-        character,
-        '\u{9}' | '\u{a}' | '\u{b}' | '\u{c}' | '\u{d}' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'
-            ..='\u{200a}'
-                | '\u{2028}'
-                | '\u{2029}'
-                | '\u{202f}'
-                | '\u{205f}'
-                | '\u{3000}'
-                | '\u{feff}'
-    )
+    ou_config::js::is_whitespace(character)
 }
 
-/// `String.prototype.trim`.
+/// `String.prototype.trim` (`ou_config::js::trim`).
 pub fn js_trim(text: &str) -> &str {
-    text.trim_matches(is_js_whitespace)
+    ou_config::js::trim(text)
 }
 
-/// `String.prototype.trimStart`.
+/// `String.prototype.trimStart` (`ou_config::js::trim_start`).
 pub(crate) fn js_trim_start(text: &str) -> &str {
-    text.trim_start_matches(is_js_whitespace)
+    ou_config::js::trim_start(text)
 }
 
-/// `String.prototype.trimEnd`.
+/// `String.prototype.trimEnd` (`ou_config::js::trim_end`).
 pub(crate) fn js_trim_end(text: &str) -> &str {
-    text.trim_end_matches(is_js_whitespace)
+    ou_config::js::trim_end(text)
 }
 
 /// `String.prototype.toLowerCase`.
@@ -110,57 +100,9 @@ pub(crate) fn js_lower_index_of(text: &str, needle: &str) -> Option<usize> {
     })
 }
 
-/// `String(n)` for a number: JavaScript's shortest round-trip form (`1e+21`, `0.000001`,
-/// `1e-7`, `123.456`, `-0` as `0`).
+/// `String(n)` for a number (`ou_config::js::number_to_string`).
 pub fn js_number_to_string(value: f64) -> String {
-    if value.is_nan() {
-        return "NaN".to_owned();
-    }
-
-    if value == 0.0 {
-        return "0".to_owned();
-    }
-
-    if value.is_infinite() {
-        return if value > 0.0 { "Infinity" } else { "-Infinity" }.to_owned();
-    }
-
-    if value < 0.0 {
-        return format!("-{}", js_number_to_string(-value));
-    }
-
-    // Rust writes the shortest digits that read back as the same number, as JavaScript does.
-    let written = format!("{value:e}");
-    let (mantissa, exponent) = written.split_once('e').unwrap_or((written.as_str(), "0"));
-    let exponent: i64 = exponent.parse().unwrap_or(0);
-    let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
-    let k = digits.len() as i64;
-    let n = exponent + 1;
-
-    if k <= n && n <= 21 {
-        return format!("{digits}{}", "0".repeat((n - k) as usize));
-    }
-
-    if 0 < n && n <= 21 {
-        let (whole, fraction) = digits.split_at(n as usize);
-
-        return format!("{whole}.{fraction}");
-    }
-
-    if -6 < n && n <= 0 {
-        return format!("0.{}{digits}", "0".repeat((-n) as usize));
-    }
-
-    let sign = if n > 0 { "+" } else { "-" };
-    let power = (n - 1).abs();
-
-    if k == 1 {
-        return format!("{digits}e{sign}{power}");
-    }
-
-    let (first, rest) = digits.split_at(1);
-
-    format!("{first}.{rest}e{sign}{power}")
+    ou_config::js::number_to_string(value)
 }
 
 /// Whether the text is one or more ASCII digits.
@@ -168,103 +110,9 @@ pub fn is_ascii_digits(text: &str) -> bool {
     !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())
 }
 
-/// `Number(text)` for a text: JavaScript's ToNumber, `NaN` for anything it is not.
+/// `Number(text)` for a text (`ou_config::js::number`).
 pub fn js_string_to_number(text: &str) -> f64 {
-    let trimmed = js_trim(text);
-
-    if trimmed.is_empty() {
-        return 0.0;
-    }
-
-    for (prefix, radix) in [
-        ("0x", 16),
-        ("0X", 16),
-        ("0o", 8),
-        ("0O", 8),
-        ("0b", 2),
-        ("0B", 2),
-    ] {
-        if let Some(digits) = trimmed.strip_prefix(prefix) {
-            if digits.is_empty() || !digits.chars().all(|c| c.is_digit(radix)) {
-                return f64::NAN;
-            }
-
-            let mut value: f64 = 0.0;
-
-            for character in digits.chars() {
-                value =
-                    value * f64::from(radix) + f64::from(character.to_digit(radix).unwrap_or(0));
-            }
-
-            return value;
-        }
-    }
-
-    let (sign, unsigned) = match trimmed.as_bytes().first() {
-        Some(b'-') => (-1.0, &trimmed[1..]),
-        Some(b'+') => (1.0, &trimmed[1..]),
-        _ => (1.0, trimmed),
-    };
-
-    if unsigned == "Infinity" {
-        return sign * f64::INFINITY;
-    }
-
-    if !is_decimal_literal(unsigned) {
-        return f64::NAN;
-    }
-
-    unsigned
-        .parse::<f64>()
-        .map(|value| sign * value)
-        .unwrap_or(f64::NAN)
-}
-
-/// `digits [. digits] [e [+-] digits]` or `. digits [e ...]`, the decimal literal ToNumber reads.
-fn is_decimal_literal(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    let mut index = 0;
-    let mut whole = 0;
-
-    while index < bytes.len() && bytes[index].is_ascii_digit() {
-        index += 1;
-        whole += 1;
-    }
-
-    let mut fraction = 0;
-
-    if index < bytes.len() && bytes[index] == b'.' {
-        index += 1;
-
-        while index < bytes.len() && bytes[index].is_ascii_digit() {
-            index += 1;
-            fraction += 1;
-        }
-    }
-
-    if whole == 0 && fraction == 0 {
-        return false;
-    }
-
-    if index < bytes.len() && (bytes[index] == b'e' || bytes[index] == b'E') {
-        index += 1;
-
-        if index < bytes.len() && (bytes[index] == b'+' || bytes[index] == b'-') {
-            index += 1;
-        }
-
-        let start = index;
-
-        while index < bytes.len() && bytes[index].is_ascii_digit() {
-            index += 1;
-        }
-
-        if index == start {
-            return false;
-        }
-    }
-
-    index == bytes.len()
+    ou_config::js::number(text)
 }
 
 /// The largest time a JavaScript `Date` holds, in milliseconds either side of 1970.

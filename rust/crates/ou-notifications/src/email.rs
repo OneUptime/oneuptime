@@ -17,9 +17,10 @@ use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use ou_cache::CacheBackend;
+use ou_http_kit::aws_sigv4::sha256_hex;
 use ou_http_kit::{
-    parse_retry_after, trusting_process_roots, verify_standard_webhook, PinnedDnsResolver,
-    SsrfPolicy, TrustRoots, DEFAULT_TIMESTAMP_TOLERANCE_SECS,
+    parse_retry_after, sign_aws_request, trusting_process_roots, verify_standard_webhook,
+    AwsSignInput, PinnedDnsResolver, SsrfPolicy, TrustRoots, DEFAULT_TIMESTAMP_TOLERANCE_SECS,
 };
 use ou_markdown::{
     EmailInlineImage, EmailInlineImages, EmailOwnImage, EmailPlainText, EmailSize, MAX_EMAIL_BYTES,
@@ -37,7 +38,6 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::Arc;
 use std::time::Duration;
-use subtle::ConstantTimeEq;
 use thiserror::Error;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
@@ -2227,14 +2227,6 @@ impl SmtpTransport {
 // 5. AWS SigV4 + Remaining 6 HTTP Email Transports
 // ============================================================================
 
-/// What SigV4 percent-encodes in a canonical query: everything but the unreserved
-/// characters `A-Z a-z 0-9 - _ . ~` (AWS's `UriEncode`), so `2010-03-31` stays as it is.
-const AWS_URI_ENCODE_SET: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
-    .remove(b'-')
-    .remove(b'_')
-    .remove(b'.')
-    .remove(b'~');
-
 fn hmac_sha256(key: &[u8], data: &[u8]) -> lc_hmac::Tag {
     lc_hmac::sign(&lc_hmac::Key::new(lc_hmac::HMAC_SHA256, key), data)
 }
@@ -2297,30 +2289,27 @@ pub fn sign_aws_sigv4_with_headers(
         Some(p) => format!("{host}:{p}"),
         None => host.to_owned(),
     };
-    let canonical_uri = parsed.path();
-    let mut query_pairs: Vec<(String, String)> = parsed
+    let decoded_path = parsed
+        .path()
+        .split('/')
+        .map(|segment| percent_encoding::percent_decode_str(segment).decode_utf8_lossy())
+        .collect::<Vec<_>>()
+        .join("/");
+    let query_owned: Vec<(String, String)> = parsed
         .query_pairs()
         .map(|(k, v)| (k.into_owned(), v.into_owned()))
         .collect();
-    query_pairs.sort();
-    let canonical_query = query_pairs
+    let query: Vec<(&str, &str)> = query_owned
         .iter()
-        .map(|(k, v)| {
-            format!(
-                "{}={}",
-                percent_encoding::utf8_percent_encode(k, AWS_URI_ENCODE_SET),
-                percent_encoding::utf8_percent_encode(v, AWS_URI_ENCODE_SET),
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("&");
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
 
-    let amz_date = now.format("%Y%m%dT%H%M%SZ").to_string();
-    let date_stamp = now.format("%Y%m%d").to_string();
-    let payload_hash = hex::encode(Sha256::digest(body));
+    if let Some(tok) = session_token {
+        let _ = header_value(tok)?;
+    }
 
-    let mut signed_headers_map: BTreeMap<String, String> = BTreeMap::new();
-    let mut forwarded_headers: Vec<(HeaderName, HeaderValue)> = Vec::new();
+    let payload_hash = sha256_hex(body);
+    let mut extra_owned: Vec<(String, String)> = Vec::with_capacity(extra_headers.len() + 1);
     for (name, value) in extra_headers {
         let lower = name.trim().to_ascii_lowercase();
         if lower.is_empty()
@@ -2335,70 +2324,42 @@ pub fn sign_aws_sigv4_with_headers(
         {
             continue;
         }
-        let header_name = HeaderName::from_bytes(lower.as_bytes())
+        let _ = HeaderName::from_bytes(lower.as_bytes())
             .map_err(|e| EmailError::Validation(e.to_string()))?;
         let trimmed = value.trim();
-        forwarded_headers.push((header_name, header_value(trimmed)?));
-        signed_headers_map.insert(lower, trimmed.to_owned());
+        let _ = header_value(trimmed)?;
+        if let Some(existing) = extra_owned.iter_mut().find(|(n, _)| *n == lower) {
+            existing.1 = trimmed.to_owned();
+        } else {
+            extra_owned.push((lower, trimmed.to_owned()));
+        }
     }
-    signed_headers_map.insert("host".to_owned(), host_header.clone());
-    signed_headers_map.insert("x-amz-content-sha256".to_owned(), payload_hash.clone());
-    signed_headers_map.insert("x-amz-date".to_owned(), amz_date.clone());
-    if let Some(tok) = session_token {
-        signed_headers_map.insert("x-amz-security-token".to_owned(), tok.to_owned());
-    }
+    extra_owned.push(("x-amz-content-sha256".to_owned(), payload_hash));
+    let sign_headers: Vec<(&str, &str)> = extra_owned
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
 
-    let mut canonical_headers = String::new();
-    let mut signed_headers_list = Vec::new();
-    for (k, v) in &signed_headers_map {
-        canonical_headers.push_str(k);
-        canonical_headers.push(':');
-        canonical_headers.push_str(v.trim());
-        canonical_headers.push('\n');
-        signed_headers_list.push(k.as_str());
-    }
-    let signed_headers = signed_headers_list.join(";");
-
-    let canonical_request = format!(
-        "{method}\n{canonical_uri}\n{canonical_query}\n{canonical_headers}\n{signed_headers}\n{payload_hash}"
-    );
-    let credential_scope = format!("{date_stamp}/{region}/{service}/aws4_request");
-    let string_to_sign = format!(
-        "AWS4-HMAC-SHA256\n{amz_date}\n{credential_scope}\n{}",
-        hex::encode(Sha256::digest(canonical_request.as_bytes()))
-    );
-
-    let k_date = hmac_sha256(
-        format!("AWS4{secret_access_key}").as_bytes(),
-        date_stamp.as_bytes(),
-    );
-    let k_region = hmac_sha256(k_date.as_ref(), region.as_bytes());
-    let k_service = hmac_sha256(k_region.as_ref(), service.as_bytes());
-    let k_signing = hmac_sha256(k_service.as_ref(), b"aws4_request");
-    let signature = hex::encode(hmac_sha256(k_signing.as_ref(), string_to_sign.as_bytes()));
-
-    let auth_value = format!(
-        "AWS4-HMAC-SHA256 Credential={access_key_id}/{credential_scope}, SignedHeaders={signed_headers}, Signature={signature}"
-    );
+    let signed = sign_aws_request(&AwsSignInput {
+        method,
+        host: &host_header,
+        path: &decoded_path,
+        query: &query,
+        headers: &sign_headers,
+        body,
+        access_key_id,
+        secret_access_key,
+        session_token,
+        region,
+        service,
+        now,
+    });
 
     let mut headers = HeaderMap::new();
-    for (name, value) in forwarded_headers {
-        headers.insert(name, value);
-    }
-    headers.insert(
-        HeaderName::from_static("x-amz-date"),
-        header_value(&amz_date)?,
-    );
-    headers.insert(
-        HeaderName::from_static("x-amz-content-sha256"),
-        header_value(&payload_hash)?,
-    );
-    headers.insert(http::header::AUTHORIZATION, header_value(&auth_value)?);
-    if let Some(tok) = session_token {
-        headers.insert(
-            HeaderName::from_static("x-amz-security-token"),
-            header_value(tok)?,
-        );
+    for (name, value) in signed {
+        let header_name = HeaderName::from_bytes(name.to_ascii_lowercase().as_bytes())
+            .map_err(|e| EmailError::Validation(e.to_string()))?;
+        headers.insert(header_name, header_value(&value)?);
     }
     Ok(headers)
 }
@@ -2433,9 +2394,7 @@ impl EmailEventVerification {
 }
 
 fn ct_eq_secret(presented: &str, saved: &str) -> bool {
-    let a = Sha256::digest(presented.as_bytes());
-    let b = Sha256::digest(saved.as_bytes());
-    bool::from(a.as_slice().ct_eq(b.as_slice()))
+    ou_crypto::timing_safe_equal(presented, saved)
 }
 
 fn decode_pem_block(pem: &str, label_substr: &str) -> Result<Vec<u8>, EmailError> {
@@ -2598,7 +2557,7 @@ pub fn verify_mailgun_event(signing_key: &str, body: &Value) -> EmailEventVerifi
         signing_key.trim().as_bytes(),
         format!("{ts}{tok}").as_bytes(),
     );
-    if bool::from(presented.as_slice().ct_eq(expected.as_ref())) {
+    if ou_crypto::constant_time_eq_bytes(&presented, expected.as_ref()) {
         EmailEventVerification::ok()
     } else {
         EmailEventVerification::refused("Mailgun signature mismatch.")

@@ -3,22 +3,19 @@ import fs from "fs";
 import path from "path";
 
 /*
- * What the upgrade notes for 14 say about a database statement the app
- * stopped waiting for, as release 14 did it:
+ * What the upgrade notes and the Helm chart say about a database statement
+ * the app stops waiting for:
  *
- *   - the app cancelled it on the database and closed its connection, so a
- *     write it reported as failed was never committed by the next request
- *     to borrow that connection;
- *   - a caller waited a little longer, for the database to confirm the
- *     cancel;
+ *   - the app cancels it on the database and closes its connection, so a
+ *     write it reported as failed is never committed by the next request
+ *     to borrow that connection (ou-db-pg CancelOnTimeoutPool);
+ *   - a caller waits a little longer, for the database to confirm the
+ *     cancel (CANCEL_ANSWER_WAIT);
  *   - the chart's PgBouncer gives up on a statement still in its queue
- *     (pgbouncer.queryWaitTimeoutSeconds), and anyone running their own
- *     pooler is told to do the same;
- *   - the database role's statement_timeout still matters.
- *
- * And what the Helm chart says now, with no timeout of the app's own
- * (#14725): PgBouncer refuses a statement that waited too long in its
- * queue, and only the backend's own timeouts end a statement.
+ *     before the app does (pgbouncer.queryWaitTimeoutSeconds), and anyone
+ *     running their own pooler is told to do the same;
+ *   - the database role's statement_timeout still matters, for a cancel
+ *     that cannot reach the database.
  *
  * Markdown and YAML comments are not compiled, so nothing else notices a
  * note that falls behind.
@@ -72,17 +69,16 @@ describe("the upgrade notes for 14", () => {
 describe("the Helm chart's PgBouncer values", () => {
   const values: string = read("../HelmChart/Public/oneuptime/values.yaml");
 
-  it("keep a queued statement from starting long after it was sent, and say why", () => {
+  it("keep a queued statement's wait below the app's, and say why", () => {
     expect(values).toContain("queryWaitTimeoutSeconds: 30");
     expect(values).toContain(
-      "so no statement starts long after whoever sent it stopped waiting for it: pgbouncer does not cancel a statement still in its queue",
+      "so pgbouncer gives up on a queued statement before the app does: pgbouncer does not cancel a statement still in its queue",
     );
   });
 
-  it("say the app does not cut off a statement itself, so the backend's timeouts must", () => {
+  it("say what the app's own timeout does, and what it cannot reach", () => {
     expect(values).toContain(
-      "The app does not cut off a statement on its side (#15434): a statement runs until it ends or the backend's own timeouts end it, even one whose request went away",
+      "The app cancels a statement it stops waiting for, and closes its connection - pgbouncer passes the cancel on to the server connection the statement runs on - but a cancel cannot reach a backend whose connection is lost, nor a statement still in pgbouncer's queue (queryWaitTimeoutSeconds above).",
     );
-    expect(values).not.toContain("DATABASE_QUERY_TIMEOUT_MS");
   });
 });

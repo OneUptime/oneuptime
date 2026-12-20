@@ -2219,12 +2219,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ipnetwork"
-version = "0.21.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cf370abdafd54d13e54a620e8c3e1145f28e46cc9d704bc6d94414559df41763"
-
-[[package]]
 name = "is_terminal_polyfill"
 version = "1.70.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2544,18 +2538,6 @@ name = "matchit"
 version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
-
-[[package]]
-name = "maxminddb"
-version = "0.33.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "317d6b918ba3893345af072f52cb56bcfcb532a9d0ebcf861ab3c25b37a316ac"
-dependencies = [
- "ipnetwork",
- "memchr",
- "serde",
- "thiserror",
-]
 
 [[package]]
 name = "md-5"
@@ -3147,7 +3129,6 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "chrono",
- "crc32fast",
  "flate2",
  "hex",
  "hmac 0.12.1",
@@ -3199,6 +3180,7 @@ dependencies = [
  "aws-lc-rs",
  "axum",
  "base64 0.22.1",
+ "brotli",
  "bytes",
  "chrono",
  "fred",
@@ -3274,6 +3256,7 @@ dependencies = [
  "ou-base-api",
  "ou-cache",
  "ou-config",
+ "ou-crypto",
  "ou-databases",
  "ou-db-ch",
  "ou-db-pg",
@@ -3394,7 +3377,6 @@ dependencies = [
  "quick-xml",
  "rand 0.8.8",
  "regex-automata",
- "reqwest",
  "scrypt 0.11.0",
  "serde",
  "serde_json",
@@ -3428,8 +3410,10 @@ dependencies = [
  "http-body-util",
  "ou-auth",
  "ou-cache",
+ "ou-config",
  "ou-crypto",
  "ou-db-pg",
+ "ou-runtime",
  "ou-schema-ir",
  "ou-security",
  "ou-testkit",
@@ -3441,7 +3425,6 @@ dependencies = [
  "sha2 0.10.9",
  "sqlx",
  "subtle",
- "thiserror",
  "tokio",
  "tower",
  "tracing",
@@ -3512,6 +3495,7 @@ dependencies = [
  "ou-config",
  "ou-db-ch",
  "ou-db-pg",
+ "ou-dsym",
  "ou-http-kit",
  "ou-ops",
  "ou-runtime",
@@ -3523,7 +3507,6 @@ dependencies = [
  "serde_json",
  "sqlx",
  "tempfile",
- "thiserror",
  "tokio",
  "tokio-rustls",
  "url",
@@ -3570,6 +3553,7 @@ dependencies = [
  "http-body-util",
  "moka",
  "ou-mcp",
+ "ou-runtime",
  "ou-schema-ir",
  "serde",
  "serde_json",
@@ -3578,7 +3562,6 @@ dependencies = [
  "thiserror",
  "tokio",
  "tower",
- "tracing",
 ]
 
 [[package]]
@@ -3586,6 +3569,7 @@ name = "ou-command-redaction"
 version = "18.8.0"
 dependencies = [
  "fancy-regex",
+ "ou-config",
  "ou-resource-policy",
  "serde",
  "serde_json",
@@ -3626,6 +3610,7 @@ dependencies = [
  "flate2",
  "hmac 0.12.1",
  "icu_properties",
+ "ou-config",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -3637,6 +3622,7 @@ name = "ou-database-agent"
 version = "18.8.0"
 dependencies = [
  "chrono",
+ "ou-config",
  "ou-testkit",
  "serde",
  "serde_json",
@@ -3651,6 +3637,7 @@ version = "18.8.0"
 dependencies = [
  "chrono",
  "flate2",
+ "ou-config",
  "regex-automata",
  "serde_json",
 ]
@@ -3702,6 +3689,7 @@ dependencies = [
  "ou-config",
  "ou-crypto",
  "ou-db-pg",
+ "ou-runtime",
  "ou-schema-ir",
  "ou-testkit",
  "ou-wire",
@@ -3790,7 +3778,6 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "sqlx",
- "subtle",
  "thiserror",
  "tokio",
  "tokio-rustls",
@@ -3968,6 +3955,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-dsym"
+version = "18.8.0"
+dependencies = [
+ "flate2",
+ "ou-config",
+]
+
+[[package]]
 name = "ou-frontend-host"
 version = "18.8.0"
 dependencies = [
@@ -3982,8 +3977,6 @@ dependencies = [
  "hmac 0.12.1",
  "http",
  "http-body-util",
- "hyper",
- "hyper-util",
  "icu_properties",
  "minijinja",
  "moka",
@@ -3997,6 +3990,7 @@ dependencies = [
  "ou-frontend-host",
  "ou-http-kit",
  "ou-notifications",
+ "ou-runtime",
  "ou-schema-ir",
  "ou-security",
  "ou-testkit",
@@ -4015,41 +4009,11 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
- "tokio-rustls",
  "tower",
  "tracing",
  "unicode-normalization",
  "url",
  "uuid",
-]
-
-[[package]]
-name = "ou-geoip"
-version = "18.8.0"
-dependencies = [
- "maxminddb",
- "percent-encoding",
- "serde",
- "tempfile",
- "thiserror",
-]
-
-[[package]]
-name = "ou-harness"
-version = "18.8.0"
-dependencies = [
- "axum",
- "ou-db-ch",
- "ou-db-pg",
- "ou-runtime",
- "ou-testkit",
- "ou-wire",
- "reqwest",
- "serde",
- "serde_json",
- "sqlx",
- "tempfile",
- "tokio",
 ]
 
 [[package]]
@@ -4067,6 +4031,7 @@ dependencies = [
  "http-body-util",
  "md-5 0.10.6",
  "minijinja",
+ "ou-config",
  "ou-http-kit",
  "ou-markdown",
  "ou-runtime",
@@ -4101,7 +4066,11 @@ dependencies = [
  "hmac 0.12.1",
  "http",
  "hyper",
+ "ou-config",
+ "ou-crypto",
  "ou-http-kit",
+ "ou-runtime",
+ "parking_lot",
  "rcgen",
  "reqwest",
  "rustls",
@@ -4157,6 +4126,7 @@ dependencies = [
  "ou-crypto",
  "ou-db-ch",
  "ou-db-pg",
+ "ou-dsym",
  "ou-http-kit",
  "ou-jobs",
  "ou-model-hooks",
@@ -4210,7 +4180,6 @@ dependencies = [
  "reqwest",
  "rustix",
  "rustls",
- "rustls-pki-types",
  "serde_json",
  "sqlx",
  "tempfile",
@@ -4247,6 +4216,7 @@ dependencies = [
 name = "ou-kubectl-policy"
 version = "18.8.0"
 dependencies = [
+ "ou-config",
  "serde_json",
 ]
 
@@ -4255,6 +4225,7 @@ name = "ou-kubernetes"
 version = "18.8.0"
 dependencies = [
  "chrono",
+ "ou-config",
  "serde",
  "serde_json",
 ]
@@ -4263,6 +4234,7 @@ dependencies = [
 name = "ou-log-redaction"
 version = "18.8.0"
 dependencies = [
+ "ou-config",
  "regex-automata",
  "serde_json",
 ]
@@ -4272,6 +4244,7 @@ name = "ou-markdown"
 version = "18.8.0"
 dependencies = [
  "base64 0.22.1",
+ "ou-config",
  "pulldown-cmark",
  "serde",
  "serde_json",
@@ -4299,6 +4272,7 @@ dependencies = [
  "ou-base-api",
  "ou-cache",
  "ou-code-host",
+ "ou-config",
  "ou-crypto",
  "ou-db-ch",
  "ou-db-pg",
@@ -4319,7 +4293,6 @@ dependencies = [
  "parking_lot",
  "percent-encoding",
  "rand 0.8.8",
- "regex-automata",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -4337,6 +4310,7 @@ dependencies = [
 name = "ou-message-queues"
 version = "18.8.0"
 dependencies = [
+ "ou-config",
  "serde_json",
 ]
 
@@ -4443,6 +4417,7 @@ name = "ou-network-events"
 version = "18.8.0"
 dependencies = [
  "chrono",
+ "ou-config",
  "regex-automata",
  "serde",
  "serde_json",
@@ -4469,6 +4444,8 @@ dependencies = [
  "ou-base-api",
  "ou-billing",
  "ou-cache",
+ "ou-config",
+ "ou-crypto",
  "ou-db-pg",
  "ou-delivery-ledger",
  "ou-http-kit",
@@ -4517,6 +4494,7 @@ version = "18.8.0"
 dependencies = [
  "chrono",
  "flate2",
+ "ou-config",
  "ou-kubernetes",
  "ou-markdown",
  "ou-monitor-text",
@@ -4536,6 +4514,7 @@ dependencies = [
  "cbc 0.1.2",
  "chrono",
  "clap",
+ "flate2",
  "futures",
  "hex",
  "http",
@@ -4546,6 +4525,7 @@ dependencies = [
  "ou-config",
  "ou-crypto",
  "ou-http-kit",
+ "ou-log-redaction",
  "ou-schema-ir",
  "ou-testkit",
  "rand 0.8.8",
@@ -4554,7 +4534,6 @@ dependencies = [
  "reqwest",
  "rustls",
  "rustls-native-certs",
- "rustls-pki-types",
  "serde",
  "serde_json",
  "sqlx",
@@ -4661,6 +4640,7 @@ dependencies = [
 name = "ou-resource-policy"
 version = "18.8.0"
 dependencies = [
+ "ou-config",
  "serde",
  "serde_json",
 ]
@@ -4728,6 +4708,7 @@ dependencies = [
  "chrono",
  "http",
  "http-body-util",
+ "ou-config",
  "parking_lot",
  "serde",
  "serde_json",
@@ -4751,6 +4732,7 @@ dependencies = [
  "hmac 0.12.1",
  "http",
  "md-5 0.10.6",
+ "ou-config",
  "ou-http-kit",
  "parking_lot",
  "percent-encoding",
@@ -4989,6 +4971,7 @@ dependencies = [
  "hmac 0.12.1",
  "ou-cache",
  "ou-config",
+ "ou-crypto",
  "ou-databases",
  "ou-db-ch",
  "ou-db-pg",
@@ -5134,7 +5117,6 @@ dependencies = [
  "parking_lot",
  "percent-encoding",
  "regex-automata",
- "reqwest",
  "serde",
  "serde_json",
  "sha2 0.10.9",

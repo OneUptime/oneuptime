@@ -33,16 +33,9 @@ pub struct ParsedLabelName {
     pub value: Option<String>,
 }
 
-/// Whether JavaScript's `trim()` removes `ch`: its white space and line
-/// terminators, which are Unicode's White_Space less NEXT LINE, plus the byte
-/// order mark.
-fn is_js_whitespace(ch: char) -> bool {
-    ch == '\u{FEFF}' || (ch.is_whitespace() && ch != '\u{85}')
-}
-
-/// `text` as JavaScript's `trim()` leaves it.
+/// `text` as JavaScript's `trim()` leaves it (`ou_config::js::trim`).
 fn js_trim(text: &str) -> &str {
-    text.trim_matches(is_js_whitespace)
+    ou_config::js::trim(text)
 }
 
 /// Whether `ch` is ASCII but not a letter or a digit: a control character,

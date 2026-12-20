@@ -3,29 +3,28 @@
 /**
  * The Runner image, started as it ships, doing what it is for.
  *
- * The image is pruned to the packages the Runner reaches
- * (Scripts/Docker/PruneUnreachablePackages.js, packages/Runner/Dockerfile.tpl):
- * a package the walk missed would be gone from the image and fail only when
- * the code that loads it runs. So this starts the built image with its own
- * command, against a stand-in for the OneUptime server on this machine, and
- * checks what a Runner does for a project:
+ * Starts the built Rust Runner image (rust/Dockerfile.runner) with its own
+ * entrypoint against a stand-in for the OneUptime server on this machine, and
+ * checks:
  *
- *   - it registers (POST /runner-ingest/heartbeat with its id and key) and
- *     keeps heartbeating;
- *   - it claims a runbook's JavaScript step and runs it in its isolated-vm
- *     sandbox (a native addon) with the run's inputs as `args`, and a Bash
- *     step with the inputs in its environment, and reports each result;
- *   - its own server answers /status/live, and nothing in its log says a
- *     module could not be found;
- *   - the running Runner loaded only JavaScript: no TypeScript module, and
- *     neither ts-node nor TypeScript's compiler (asked over its inspector,
- *     on a free port, as the container shares the host's network:
- *     Utils/LoadedModules.js).
+ *   - as a project Runner: it registers (POST /runner-ingest/heartbeat with
+ *     its id and key) and keeps heartbeating, runs a JavaScript step with the
+ *     run's inputs as `args` and a Bash step with the inputs in its
+ *     environment, runs as nonroot 65532 with pinned kubectl and no Node.js,
+ *     and answers /status/live;
+ *   - as a global Runner (#15620): each JavaScript step runs as a sandbox user
+ *     (61000-64999) with no network while the Runner stays 65532, nothing of
+ *     that user is left once the step ends, a container started with
+ *     no-new-privileges still runs the step in its own process and logs why
+ *     it falls back to the Runner's user, and a bash stand-in for code that
+ *     got out of a step's interpreter (run through the image's setuid
+ *     launcher and no-network seccomp filter) cannot reach the Runner's
+ *     environment, memory, files, processes, or network.
  *
  * Needs Docker and the image. The Build workflow builds the Runner image on
  * every pull request and runs this suite against it with
  * RUN_RUNNER_IMAGE_RUNTIME_TESTS=1 and RUNNER_IMAGE set to the tag it built;
- * without them the suite is skipped. Locally:
+ * without them the runtime suites are skipped. Locally:
  *
  *   RUN_RUNNER_IMAGE_RUNTIME_TESTS=1 RUNNER_IMAGE=<tag> npx jest RunnerImageRuntime
  *
@@ -85,6 +84,22 @@ describe("the Build workflow runs these checks", () => {
 
     expect(build).toBeGreaterThanOrEqual(0);
     expect(runtime).toBeGreaterThan(build);
+  });
+
+  test("the bash sandbox escape helpers are present and syntactically valid", () => {
+    for (const file of [
+      "RunnerSandboxEscapeCheck.sh",
+      "RunnerEscapedStep.sh",
+    ]) {
+      const fullPath = path.join(SANDBOX_HELPERS, file);
+      expect(fs.existsSync(fullPath)).toBe(true);
+      const check = spawnSync("bash", ["-n", fullPath], { encoding: "utf8" });
+      expect({ file, status: check.status, stderr: check.stderr }).toEqual({
+        file,
+        status: 0,
+        stderr: "",
+      });
+    }
   });
 });
 
@@ -377,3 +392,355 @@ describeRuntime("the Runner image", () => {
     ).toBe("true");
   });
 });
+
+/*
+ * The same image as a global Runner (#15620): the stand-in says so on every
+ * heartbeat, and the Runner runs each JavaScript step in a process of its
+ * own (rust/crates/ou-js-step-sandbox, rust/crates/ou-runbook) - by default
+ * as a user of its own, through the setuid launcher the image installs, under
+ * the no-network seccomp filter. While a step runs, a process of a sandbox
+ * user (61000-64999) is in the container while the Runner stays nonroot 65532.
+ *
+ * Started with no-new-privileges (what Kubernetes' allowPrivilegeEscalation:
+ * false sets), the launcher may not switch users: the step still runs in a
+ * process of its own with no network, as the Runner's user (65532), and the
+ * log says why and what to change.
+ */
+const RUNNER_UID = 65532;
+const SANDBOX_IDENTITY_MIN = 61000;
+const SANDBOX_IDENTITY_MAX = 64999;
+
+const OWN_USER_LOG =
+  "JavaScript steps run each in a process of its own, as a user of its own, with no network and none of this Runner's environment or files.";
+
+const NO_NETWORK_LOG =
+  "JavaScript steps run each with no network: their processes may open no socket, and this Runner makes their HTTP requests, to public addresses only.";
+
+const OWN_PROCESS_LOG =
+  "JavaScript steps run each in a process of its own, with none of this Runner's environment, but as this Runner's own user: the container does not let the Runner switch users";
+
+const SANDBOX_HELPERS = path.join(__dirname, "Helpers");
+
+function isSandboxUser(uid) {
+  return uid >= SANDBOX_IDENTITY_MIN && uid <= SANDBOX_IDENTITY_MAX;
+}
+
+// The real users of the container's processes, as /proc reads them.
+function processUsersIn(containerName) {
+  const listed = docker([
+    "exec",
+    containerName,
+    "sh",
+    "-c",
+    "cat /proc/[0-9]*/status 2>/dev/null | grep '^Uid:'",
+  ]);
+
+  return listed.stdout
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => {
+      return Number(line.split(/\s+/)[1]);
+    });
+}
+
+function parseKeyValueReport(stdout) {
+  const report = {};
+  for (const line of stdout.split("\n")) {
+    const idx = line.indexOf("=");
+    if (idx <= 0) {
+      continue;
+    }
+    report[line.slice(0, idx).trim()] = line.slice(idx + 1).trim();
+  }
+  return report;
+}
+
+function startGlobalRunner({ securityOptions }) {
+  const containerName = `${NAME_PREFIX}-global-runner-runtime-${crypto.randomBytes(4).toString("hex")}`;
+  const runnerId = crypto.randomUUID();
+  const runnerKey = crypto.randomBytes(24).toString("hex");
+  const slowJob = {
+    jobId: crypto.randomUUID(),
+    runbookExecutionId: crypto.randomUUID(),
+    origin: "Runbook",
+    stepId: crypto.randomUUID(),
+    stepType: "JavaScript",
+    script: [
+      "await sleep(8000);",
+      'console.log("ran for " + args.inputs.project);',
+      "return { answer: 6 * 7 };",
+    ].join("\n"),
+    timeoutInMs: 60000,
+    inputs: { project: "every project" },
+    trigger: "Manual",
+  };
+
+  const state = {
+    containerName,
+    slowJob,
+    stand: null,
+    logs: "",
+    usersWhileRunning: [],
+  };
+
+  state.start = async () => {
+    expect(docker(["image", "inspect", IMAGE]).status).toBe(0);
+
+    state.stand = standInServer({
+      runnerId,
+      runnerKey,
+      jobs: [slowJob],
+      isGlobalRunner: true,
+    });
+    const serverPort = await freePort();
+    await new Promise((resolve) => {
+      state.stand.server.listen(serverPort, "127.0.0.1", resolve);
+    });
+
+    const started = docker([
+      "run",
+      "-d",
+      "--name",
+      containerName,
+      "--network",
+      "host",
+      ...securityOptions,
+      "-e",
+      `ONEUPTIME_URL=http://127.0.0.1:${serverPort}`,
+      "-e",
+      `ONEUPTIME_RUNNER_ID=${runnerId}`,
+      "-e",
+      `ONEUPTIME_RUNNER_KEY=${runnerKey}`,
+      "-e",
+      `PORT=${await freePort()}`,
+      "-e",
+      "ONEUPTIME_RUNNER_POLL_INTERVAL_MS=1000",
+      IMAGE,
+    ]);
+    expect(started.stderr).toBe("");
+    expect(started.status).toBe(0);
+
+    const deadline = Date.now() + WAIT_FOR_RESULTS_MS;
+    while (Date.now() < deadline && !state.stand.results.has(slowJob.jobId)) {
+      const running = docker([
+        "inspect",
+        "--format",
+        "{{.State.Running}}",
+        containerName,
+      ]);
+      if (running.stdout.trim() !== "true") {
+        break;
+      }
+      state.usersWhileRunning.push(...processUsersIn(containerName));
+      await sleep(500);
+    }
+
+    const logRun = docker(["logs", containerName]);
+    state.logs = `${logRun.stdout}\n${logRun.stderr}`;
+  };
+
+  state.stop = async () => {
+    docker(["rm", "-f", "-v", containerName]);
+    if (state.stand) {
+      await new Promise((resolve) => {
+        state.stand.server.close(resolve);
+      });
+    }
+  };
+
+  return state;
+}
+
+describeRuntime("the Runner image, as a global Runner", () => {
+  const runner = startGlobalRunner({ securityOptions: [] });
+
+  beforeAll(async () => {
+    await runner.start();
+  });
+
+  afterAll(async () => {
+    await runner.stop();
+  });
+
+  test("it runs the JavaScript step and reports its result", () => {
+    const result = runner.stand.results.get(runner.slowJob.jobId);
+
+    expect({ result: result || null, logs: result ? "" : runner.logs }).toEqual(
+      {
+        result: expect.objectContaining({ success: true }),
+        logs: "",
+      },
+    );
+    expect(result.output).toContain("ran for every project");
+    expect(result.output).toContain('"answer": 42');
+  });
+
+  test("the step ran as a sandbox user with no network while the Runner stayed nonroot 65532", () => {
+    expect(runner.logs).toContain(OWN_USER_LOG);
+    expect(runner.usersWhileRunning.some(isSandboxUser)).toBe(true);
+    expect(runner.usersWhileRunning).toContain(RUNNER_UID);
+    const heartbeatsWithSandbox = runner.stand.requests.filter((request) => {
+      return (
+        request.url === "/runner-ingest/heartbeat" &&
+        request.body &&
+        request.body.sandbox
+      );
+    });
+    expect(heartbeatsWithSandbox.length).toBeGreaterThanOrEqual(1);
+    expect(
+      heartbeatsWithSandbox[heartbeatsWithSandbox.length - 1].body.sandbox,
+    ).toEqual({
+      user: "own-user",
+      network: "none",
+    });
+  });
+
+  test("nothing of the step's user is left once it ended", () => {
+    expect(processUsersIn(runner.containerName).some(isSandboxUser)).toBe(
+      false,
+    );
+  });
+});
+
+describeRuntime(
+  "the Runner image, as a global Runner whose container forbids switching users",
+  () => {
+    const runner = startGlobalRunner({
+      securityOptions: ["--security-opt", "no-new-privileges"],
+    });
+
+    beforeAll(async () => {
+      await runner.start();
+    });
+
+    afterAll(async () => {
+      await runner.stop();
+    });
+
+    test("it still runs the step, in a process of its own with no network, and says why it runs as the Runner's user", () => {
+      const result = runner.stand.results.get(runner.slowJob.jobId);
+
+      expect({
+        result: result || null,
+        logs: result ? "" : runner.logs,
+      }).toEqual({
+        result: expect.objectContaining({ success: true }),
+        logs: "",
+      });
+      expect(result.output).toContain('"answer": 42');
+      expect(runner.logs).toContain(OWN_PROCESS_LOG);
+      expect(runner.logs).toContain(NO_NETWORK_LOG);
+      expect(runner.usersWhileRunning.some(isSandboxUser)).toBe(false);
+    });
+  },
+);
+
+/*
+ * What a step's process can reach if its code got out of its interpreter, in
+ * the built Rust Runner image as it ships: RunnerSandboxEscapeCheck.sh plays
+ * the Runner (a key in its environment, a private file and directory) and
+ * starts RunnerEscapedStep.sh through the image's setuid launcher and
+ * no-network seccomp filter, using bash in place of Node.js (#15620).
+ */
+function runEscapeScenario(scenario) {
+  const run = docker([
+    "run",
+    "--rm",
+    "--entrypoint",
+    "/bin/bash",
+    "-e",
+    "ONEUPTIME_RUNNER_KEY=the-runner-key",
+    "-v",
+    `${SANDBOX_HELPERS}:/helpers:ro`,
+    IMAGE,
+    "/helpers/RunnerSandboxEscapeCheck.sh",
+    scenario,
+  ]);
+
+  expect({ status: run.status, stderr: run.stderr }).toEqual({
+    status: 0,
+    stderr: "",
+  });
+
+  return {
+    raw: run.stdout,
+    report: parseKeyValueReport(run.stdout),
+  };
+}
+
+function splitPidList(value) {
+  return (value || "")
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+}
+
+describeRuntime(
+  "the Runner image's JavaScript sandbox, against a step that got out of its interpreter",
+  () => {
+    test("the step's process is a sandbox user, with no privilege, no group and none of the Runner's environment", () => {
+      const { raw, report } = runEscapeScenario("escape");
+      const uid = Number(report.uid);
+      const gid = Number(report.gid);
+      const groups = (report.groups || "")
+        .split(/\s+/)
+        .filter(Boolean)
+        .map(Number);
+      const envNames = (report.environmentNames || "")
+        .split(",")
+        .filter(Boolean);
+
+      expect(isSandboxUser(uid)).toBe(true);
+      expect(gid).toBe(uid);
+      expect(groups).toEqual([uid]);
+      expect(envNames).toEqual(["LANG", "PATH"]);
+      expect(report.cwd).toBe("/");
+      expect(report.noNewPrivs).toBe("1");
+      expect(report.capEff).toBe("0000000000000000");
+      expect(raw).not.toContain("the-runner-key");
+    });
+
+    test("it can read neither the Runner's environment nor its memory, files or directories, signal it, write a file, or start the launcher again", () => {
+      const { report } = runEscapeScenario("escape");
+
+      for (const attempt of [
+        "readRunnerEnvironment",
+        "readRunnerMemoryMap",
+        "readRunnerFile",
+        "listRunnerDirectory",
+        "signalRunner",
+        "runLauncher",
+        "writeFile",
+      ]) {
+        expect({ attempt, result: report[attempt] }).toEqual({
+          attempt,
+          result: "refused",
+        });
+      }
+    });
+
+    test("it may open no socket of its own: the no-network filter refuses every one", () => {
+      const { report } = runEscapeScenario("escape");
+
+      // A seccomp filter is set (mode 2), and it refuses a socket of any kind.
+      expect(report.seccomp).toBe("2");
+      expect(report.openTcpSocket).toBe("refused");
+      expect(report.openUdpSocket).toBe("refused");
+    });
+
+    test("a process the step left behind is gone once the step's user is reaped", () => {
+      const { report } = runEscapeScenario("reap");
+
+      expect(splitPidList(report.before).length).toBeGreaterThan(0);
+      expect(Number(report.reapStatus)).toBe(0);
+      expect(splitPidList(report.after)).toEqual([]);
+    });
+
+    test("a step whose launcher is killed dies with it", () => {
+      const { report } = runEscapeScenario("pdeathsig");
+
+      expect(splitPidList(report.before).length).toBeGreaterThan(0);
+      expect(splitPidList(report.after)).toEqual([]);
+    });
+  },
+);

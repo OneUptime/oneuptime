@@ -1,0 +1,740 @@
+//! Workflow queue and persistence traits, `PgWorkflowQueue`, `enqueue_workflow_run`,
+//! and in-memory test doubles.
+
+use crate::engine::{kept_trigger_values, WORKFLOW_TURNED_OFF_MESSAGE};
+use crate::principal::RunAsGrant;
+use crate::run_records::RunRecordRead;
+#[cfg(any(test, feature = "testing"))]
+use crate::template::OAuth2TokenRefresher;
+use crate::types::{
+    ExecuteWorkflowRequest, WorkflowDefinition, WorkflowError, WorkflowLogRecord, WorkflowStatus,
+    WorkflowVariable, WorkflowWebhookState,
+};
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use ou_db_pg::InteractionProps;
+use ou_schema_ir::PgTableDescriptor;
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Debug;
+use std::time::Duration;
+use uuid::Uuid;
+
+/// Job queued onto the `Workflow` durable queue (`ou-jobs` `"Workflow"` partition).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueuedWorkflowJob {
+    /// Target workflow request.
+    pub request: ExecuteWorkflowRequest,
+    /// Delay before execution becomes claimable (`Duration::ZERO` for immediate runs/approvals).
+    pub delay_ms: u64,
+    /// Optional deduplication key.
+    pub idempotency_key: Option<String>,
+}
+
+/// Queue abstraction decoupling `WorkflowEngine` from `PgJobQueue` vs in-memory queues.
+#[async_trait]
+pub trait WorkflowQueue: Send + Sync + Debug {
+    /// Enqueues a workflow run or delayed resume job onto the `"Workflow"` queue.
+    async fn enqueue(&self, job: QueuedWorkflowJob) -> Result<(), WorkflowError>;
+}
+
+/// Logical `ou_jobs` queue partition for workflow execution and delayed resumes.
+pub const WORKFLOW_QUEUE_NAME: &str = "Workflow";
+
+/// Production [`WorkflowQueue`] adapter backed directly by `ou_jobs::PgJobQueue`
+/// (`"Workflow"` queue partition, `max_attempts = 1` so failed workflows never auto-retry).
+#[derive(Debug, Clone)]
+pub struct PgWorkflowQueue {
+    pg_queue: ou_jobs::PgJobQueue,
+}
+
+impl PgWorkflowQueue {
+    /// Wraps an `ou_jobs::PgJobQueue`.
+    pub fn new(pg_queue: ou_jobs::PgJobQueue) -> Self {
+        Self { pg_queue }
+    }
+
+    /// Builds the `ou_jobs::EnqueueJob` descriptor for a `QueuedWorkflowJob`.
+    /// Wraps `job.request` in the `WorkerRuntime` job envelope (`jobName: "Workflow:Run"`)
+    /// matching `PgRunQueue::workflow_run_job` so `WorkerRuntime` dispatches it to
+    /// `WorkflowJobExecutor`.
+    pub fn build_enqueue_job(job: &QueuedWorkflowJob) -> ou_jobs::EnqueueJob {
+        // Text, flags and JSON values only, so the request always serializes.
+        let data = serde_json::to_value(&job.request).unwrap_or_default();
+        let delay_i64 = i64::try_from(job.delay_ms).unwrap_or(i64::MAX);
+        let due_at = Utc::now() + chrono::Duration::milliseconds(delay_i64);
+        let payload = serde_json::json!({
+            "jobName": crate::WORKFLOW_RUN_JOB_NAME,
+            "isScheduledRun": false,
+            "dueAt": due_at.to_rfc3339(),
+            "data": data,
+        });
+        let mut enq = ou_jobs::EnqueueJob::new(WORKFLOW_QUEUE_NAME, payload);
+        enq.max_attempts = 1;
+        enq.delay = Duration::from_millis(job.delay_ms);
+        enq.idempotency_key = job.idempotency_key.clone();
+        enq
+    }
+}
+
+#[async_trait]
+impl WorkflowQueue for PgWorkflowQueue {
+    async fn enqueue(&self, job: QueuedWorkflowJob) -> Result<(), WorkflowError> {
+        let enq = Self::build_enqueue_job(&job);
+        self.pg_queue
+            .enqueue(&enq)
+            .await
+            .map_err(|e| WorkflowError::Internal(format!("Failed to enqueue workflow job: {e}")))?;
+        Ok(())
+    }
+}
+
+/// In-memory `WorkflowQueue` recording all enqueued jobs (including delayed resumes).
+#[derive(Debug, Default)]
+pub struct InMemoryWorkflowQueue {
+    jobs: Mutex<Vec<QueuedWorkflowJob>>,
+}
+
+impl InMemoryWorkflowQueue {
+    /// Returns a snapshot of all queued jobs.
+    pub fn queued_jobs(&self) -> Vec<QueuedWorkflowJob> {
+        self.jobs.lock().clone()
+    }
+
+    /// Pops the next queued job if any.
+    pub fn pop_front(&self) -> Option<QueuedWorkflowJob> {
+        let mut guard = self.jobs.lock();
+        if guard.is_empty() {
+            None
+        } else {
+            Some(guard.remove(0))
+        }
+    }
+}
+
+#[async_trait]
+impl WorkflowQueue for InMemoryWorkflowQueue {
+    async fn enqueue(&self, job: QueuedWorkflowJob) -> Result<(), WorkflowError> {
+        self.jobs.lock().push(job);
+        Ok(())
+    }
+}
+
+/// Persistence interface for workflows, variables, and workflow logs (including atomic
+/// conditional status transitions without loading `logs` blobs for `TimeoutJobs`).
+#[async_trait]
+pub trait WorkflowStore: Send + Sync + Debug {
+    /// Loads a workflow definition by ID.
+    async fn get_workflow(
+        &self,
+        workflow_id: &str,
+    ) -> Result<Option<WorkflowDefinition>, WorkflowError>;
+
+    /// Looks up a workflow by its presented webhook secret key.
+    async fn find_workflow_by_webhook_key(
+        &self,
+        secret_key: &str,
+    ) -> Result<Option<WorkflowDefinition>, WorkflowError>;
+
+    /// Looks up a workflow by its presented incoming email secret key.
+    async fn find_workflow_by_incoming_email_key(
+        &self,
+        secret_key: &str,
+    ) -> Result<Option<WorkflowDefinition>, WorkflowError>;
+
+    /// Lists enabled, non-archived workflows in `project_id` matching any of `trigger_ids`.
+    async fn find_workflows_by_triggers(
+        &self,
+        project_id: &str,
+        trigger_ids: &[String],
+    ) -> Result<Vec<WorkflowDefinition>, WorkflowError>;
+
+    /// Loads fresh local + global variables for `(project_id, workflow_id)`.
+    async fn list_variables(
+        &self,
+        project_id: &str,
+        workflow_id: &str,
+    ) -> Result<Vec<WorkflowVariable>, WorkflowError>;
+
+    /// Creates or updates a `WorkflowLogRecord`.
+    async fn save_log(&self, log: WorkflowLogRecord) -> Result<(), WorkflowError>;
+
+    /// Fetches a `WorkflowLogRecord` by ID.
+    async fn get_log(&self, log_id: &str) -> Result<Option<WorkflowLogRecord>, WorkflowError>;
+
+    /// Lists recent logs for `workflow_id` (newest first, up to `limit`).
+    async fn list_logs_for_workflow(
+        &self,
+        workflow_id: &str,
+        limit: usize,
+    ) -> Result<Vec<WorkflowLogRecord>, WorkflowError>;
+
+    /// Cursor-paginated lookup of stuck log IDs for `Workflow:TimeoutJobs` without reading
+    /// `logs` TEXT blobs.
+    async fn find_stuck_log_ids(
+        &self,
+        status: WorkflowStatus,
+        cutoff: DateTime<Utc>,
+        after_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<String>, WorkflowError>;
+
+    /// Atomically ends a stuck run as Node's `markTimedOutWithoutSelectingLogs` does: from
+    /// `expected_status` to `Error`, with `log_line` appended, without loading `logs` upfront.
+    /// The sweeper sets `clear_resume_state` for runs that had started (`Waiting`, `Running`):
+    /// they also lose `resume_data` + `resume_at` and get `completed_at`; a `Scheduled` run
+    /// gets neither, as in Node.
+    async fn mark_timed_out_atomic(
+        &self,
+        log_id: &str,
+        expected_status: WorkflowStatus,
+        log_line: &str,
+        clear_resume_state: bool,
+        now: DateTime<Utc>,
+    ) -> Result<bool, WorkflowError>;
+
+    /// Records a verified incoming webhook delivery on the workflow row
+    /// (`lastWebhookRequestAt = at`, clearing `lastWebhookError` / `lastWebhookErrorAt`,
+    /// without bumping `updatedAt`).
+    async fn record_webhook_accepted(
+        &self,
+        _workflow_id: &str,
+        _at: DateTime<Utc>,
+    ) -> Result<(), WorkflowError> {
+        Ok(())
+    }
+
+    /// Records a refused incoming webhook error on the workflow row (`lastWebhookError`,
+    /// `lastWebhookErrorAt`, without bumping `updatedAt`), throttled to at most once every
+    /// 60 seconds for the same error message (`HUNTRESS_ERROR_RECORD_INTERVAL_MS`).
+    async fn record_webhook_error(
+        &self,
+        _workflow_id: &str,
+        _message: &str,
+        _at: DateTime<Utc>,
+    ) -> Result<(), WorkflowError> {
+        Ok(())
+    }
+
+    /// Reads the recorded webhook delivery state for a workflow (for diagnostics/tests).
+    async fn get_webhook_state(
+        &self,
+        _workflow_id: &str,
+    ) -> Result<WorkflowWebhookState, WorkflowError> {
+        Ok(WorkflowWebhookState::default())
+    }
+
+    /// Returns `true` when `project_id` has been blocked by a master admin.
+    async fn is_project_blocked(&self, _project_id: &str) -> Result<bool, WorkflowError> {
+        Ok(false)
+    }
+
+    /// Lists all enabled, non-archived workflows configured with `triggerId = 'schedule'`.
+    async fn list_scheduled_workflows(&self) -> Result<Vec<WorkflowDefinition>, WorkflowError> {
+        Ok(Vec::new())
+    }
+
+    /// Checks whether `project_id`'s subscription plan refuses a new workflow run right now
+    /// (`QueueWorkflow.checkPlan`), returning `Some(reason)` when refused.
+    async fn check_plan_refusal(&self, _project_id: &str) -> Result<Option<String>, WorkflowError> {
+        Ok(None)
+    }
+
+    /// Increments `project_id`'s cached rolling 30-day workflow run count after a run is
+    /// scheduled (`QueueWorkflow.incrementMonthlyWorkflowRunCount`, `#14693`).
+    async fn increment_monthly_workflow_run_count(&self, _project_id: &str) {}
+
+    /// Resolves the active [`RunAsGrant`] for `workflow` when a run starts or resumes
+    /// (`WorkflowRunAsAuthority.resolveForRun`).
+    async fn resolve_run_as_grant(
+        &self,
+        workflow: &WorkflowDefinition,
+    ) -> Result<RunAsGrant, WorkflowError> {
+        Ok(crate::run_as::grant_from_workflow_run_as(&workflow.run_as))
+    }
+
+    /// Whether the caller `access.props` stands for may start a run of `workflow` by hand - the
+    /// whole of it, again, or one step - past the permission the route asked first
+    /// (`WorkflowRunAccess.assertMayRunWorkflow`, `assertMayRunStep`): they hold what the
+    /// workflow runs as, and the workflow is one their grant reaches. Refused with
+    /// [`WorkflowError::NotAuthorized`]. A store with no database has nothing more to ask.
+    async fn assert_may_run_by_hand(
+        &self,
+        _workflow: &WorkflowDefinition,
+        _access: &RunByHand<'_>,
+    ) -> Result<(), WorkflowError> {
+        Ok(())
+    }
+
+    /// The rows of `table` that `read` asks for - its query in its project, with the caller's
+    /// own permissions (`props`, held to that project), newest first, at most `read.limit` of
+    /// them, held to `read.narrowed_by` - for Run Workflow to look up the record a run names
+    /// (`RunRecordSearch.read`). A read the caller may not make is
+    /// [`WorkflowError::NotAuthorized`]. A store with no database finds none.
+    async fn find_run_records(
+        &self,
+        _table: &'static PgTableDescriptor,
+        _read: &RunRecordRead,
+        _props: &InteractionProps,
+    ) -> Result<Vec<Map<String, Value>>, WorkflowError> {
+        Ok(Vec::new())
+    }
+}
+
+/// Who starts a run of a workflow by hand, and with which of their grants
+/// ([`WorkflowStore::assert_may_run_by_hand`]).
+#[derive(Debug, Clone, Copy)]
+pub struct RunByHand<'a> {
+    /// The caller, as the request's session read them.
+    pub props: &'a InteractionProps,
+    /// Whether they hold a permission that edits workflows (`WORKFLOW_EDIT_PERMISSIONS`).
+    pub may_edit: bool,
+    /// Whether they hold a permission that only runs them (`WORKFLOW_RUN_ONLY_PERMISSIONS`).
+    pub may_run_only: bool,
+    /// The run-only permissions, whose rows alone decide which workflows such a grant reaches.
+    pub run_only_permissions: &'a [&'a str],
+    /// One step on its own, which only an editor runs.
+    pub one_step: bool,
+    /// What a refusal says (`WORKFLOW_RUN_REFUSED_MESSAGE`, `WORKFLOW_STEP_RUN_REFUSED_MESSAGE`).
+    pub refusal: &'a str,
+}
+
+/// Outcome of queueing a new workflow run through [`enqueue_workflow_run`]
+/// (`QueueWorkflow.addWorkflowToQueue`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EnqueuedWorkflowRun {
+    /// A `Scheduled` `WorkflowLog` row was created and a `Workflow:Run` job was queued.
+    Scheduled {
+        /// Identifier of the newly created `WorkflowLog` row.
+        workflow_log_id: String,
+    },
+    /// The project's plan refused the run; a `Workflow Count Exceeded` log row was written.
+    RefusedByPlan {
+        /// Identifier of the `WorkflowLog` row recording the refusal.
+        workflow_log_id: String,
+        /// Human-readable refusal reason.
+        refusal: String,
+    },
+}
+
+/// Unified `QueueWorkflow.addWorkflowToQueue` entrypoint for manual, webhook, Huntress,
+/// incoming-email, model-trigger, child-workflow, and scheduled runs:
+/// validates archived / enabled / blocked-project / plan gates, creates the initial
+/// `WorkflowLog` row (`Scheduled` or `Workflow Count Exceeded`), and enqueues a `Workflow:Run`
+/// job carrying that `workflowLogId`.
+pub async fn enqueue_workflow_run(
+    store: &dyn WorkflowStore,
+    queue: &dyn WorkflowQueue,
+    mut request: ExecuteWorkflowRequest,
+    idempotency_key: Option<String>,
+) -> Result<EnqueuedWorkflowRun, WorkflowError> {
+    let wf = store
+        .get_workflow(&request.workflow_id)
+        .await?
+        .ok_or_else(|| WorkflowError::NotFound("Workflow not found".to_string()))?;
+
+    if wf.is_archived {
+        return Err(WorkflowError::BadData(
+            crate::run_queue::WORKFLOW_ARCHIVED_RUN_REFUSED_MESSAGE.to_string(),
+        ));
+    }
+    if !wf.is_enabled && !request.is_test_run {
+        return Err(WorkflowError::BadData(
+            WORKFLOW_TURNED_OFF_MESSAGE.to_string(),
+        ));
+    }
+    if store.is_project_blocked(&wf.project_id).await? {
+        return Err(WorkflowError::ProjectBlocked(
+            crate::run_queue::PROJECT_BLOCKED_MESSAGE.to_string(),
+        ));
+    }
+
+    let now = Utc::now();
+    let log_id = request
+        .workflow_log_id
+        .clone()
+        .unwrap_or_else(|| Uuid::new_v4().to_string());
+    let trigger_values = kept_trigger_values(&request);
+
+    if let Some(refusal) = store.check_plan_refusal(&wf.project_id).await? {
+        let log_line = format!("{}: {refusal}", crate::run_queue::run_log_time(now));
+        store
+            .save_log(WorkflowLogRecord {
+                id: log_id.clone(),
+                project_id: wf.project_id.clone(),
+                workflow_id: wf.id.clone(),
+                workflow_status: WorkflowStatus::WorkflowCountExceeded,
+                logs: log_line,
+                step_trace: Vec::new(),
+                trigger_values,
+                resume_data: None,
+                resume_at: None,
+                created_at: now,
+                started_at: None,
+                updated_at: now,
+                completed_at: Some(now),
+                started_by_user_id: request.started_by_user_id.clone(),
+                run_as: wf.run_as.clone(),
+                is_test_run: request.is_test_run,
+                is_dry_run: request.is_dry_run,
+            })
+            .await?;
+        return Ok(EnqueuedWorkflowRun::RefusedByPlan {
+            workflow_log_id: log_id,
+            refusal,
+        });
+    }
+
+    let scheduled_line = format!(
+        "{}: Workflow {} Scheduled.",
+        crate::run_queue::run_log_time(now),
+        wf.id
+    );
+    store
+        .save_log(WorkflowLogRecord {
+            id: log_id.clone(),
+            project_id: wf.project_id.clone(),
+            workflow_id: wf.id.clone(),
+            workflow_status: WorkflowStatus::Scheduled,
+            logs: scheduled_line,
+            step_trace: Vec::new(),
+            trigger_values,
+            resume_data: None,
+            resume_at: None,
+            created_at: now,
+            started_at: None,
+            updated_at: now,
+            completed_at: None,
+            started_by_user_id: request.started_by_user_id.clone(),
+            run_as: wf.run_as.clone(),
+            is_test_run: request.is_test_run,
+            is_dry_run: request.is_dry_run,
+        })
+        .await?;
+    store
+        .increment_monthly_workflow_run_count(&wf.project_id)
+        .await;
+
+    request.workflow_log_id = Some(log_id.clone());
+    queue
+        .enqueue(QueuedWorkflowJob {
+            request,
+            delay_ms: 0,
+            idempotency_key: idempotency_key.or_else(|| Some(log_id.clone())),
+        })
+        .await?;
+
+    Ok(EnqueuedWorkflowRun::Scheduled {
+        workflow_log_id: log_id,
+    })
+}
+
+/// Minimum interval between writes of the same webhook error reason
+/// (`HUNTRESS_ERROR_RECORD_INTERVAL_MS` = 60 seconds).
+pub const HUNTRESS_ERROR_RECORD_INTERVAL_MS: i64 = 60 * 1000;
+
+/// Thread-safe in-memory `WorkflowStore` suitable for unit, integration, and HTTP tests.
+#[derive(Debug, Default)]
+pub struct InMemoryWorkflowStore {
+    workflows: Mutex<BTreeMap<String, WorkflowDefinition>>,
+    variables: Mutex<Vec<WorkflowVariable>>,
+    logs: Mutex<BTreeMap<String, WorkflowLogRecord>>,
+    schedules: Mutex<BTreeMap<String, Option<String>>>,
+    webhook_states: Mutex<BTreeMap<String, WorkflowWebhookState>>,
+    blocked_projects: Mutex<BTreeSet<String>>,
+}
+
+impl InMemoryWorkflowStore {
+    /// Registers or updates a workflow definition.
+    pub fn upsert_workflow(&self, wf: WorkflowDefinition) {
+        self.workflows.lock().insert(wf.id.clone(), wf);
+    }
+
+    /// Marks `project_id` as blocked or unblocked (for tests).
+    pub fn set_project_blocked(&self, project_id: impl Into<String>, blocked: bool) {
+        let mut guard = self.blocked_projects.lock();
+        if blocked {
+            guard.insert(project_id.into());
+        } else {
+            guard.remove(&project_id.into());
+        }
+    }
+
+    /// Registers or replaces a workflow variable by ID.
+    pub fn upsert_variable(&self, var: WorkflowVariable) {
+        let mut guard = self.variables.lock();
+        if let Some(slot) = guard.iter_mut().find(|v| v.id == var.id) {
+            *slot = var;
+        } else {
+            guard.push(var);
+        }
+    }
+
+    /// Records the reconciled schedule cron string for a workflow.
+    pub fn set_reconciled_schedule(&self, workflow_id: &str, cron: Option<String>) {
+        self.schedules.lock().insert(workflow_id.to_string(), cron);
+    }
+
+    /// Reads the reconciled schedule cron string for a workflow.
+    pub fn reconciled_schedule(&self, workflow_id: &str) -> Option<Option<String>> {
+        self.schedules.lock().get(workflow_id).cloned()
+    }
+}
+
+#[async_trait]
+impl WorkflowStore for InMemoryWorkflowStore {
+    async fn get_workflow(
+        &self,
+        workflow_id: &str,
+    ) -> Result<Option<WorkflowDefinition>, WorkflowError> {
+        Ok(self.workflows.lock().get(workflow_id).cloned())
+    }
+
+    async fn find_workflow_by_webhook_key(
+        &self,
+        secret_key: &str,
+    ) -> Result<Option<WorkflowDefinition>, WorkflowError> {
+        Ok(self
+            .workflows
+            .lock()
+            .values()
+            .find(|wf| {
+                wf.webhook_secret_key
+                    .as_deref()
+                    .is_some_and(|k| ou_crypto::timing_safe_equal(k, secret_key))
+            })
+            .cloned())
+    }
+
+    async fn find_workflow_by_incoming_email_key(
+        &self,
+        secret_key: &str,
+    ) -> Result<Option<WorkflowDefinition>, WorkflowError> {
+        Ok(self
+            .workflows
+            .lock()
+            .values()
+            .find(|wf| {
+                wf.incoming_email_secret_key
+                    .as_deref()
+                    .is_some_and(|k| ou_crypto::timing_safe_equal(k, secret_key))
+            })
+            .cloned())
+    }
+
+    async fn find_workflows_by_triggers(
+        &self,
+        project_id: &str,
+        trigger_ids: &[String],
+    ) -> Result<Vec<WorkflowDefinition>, WorkflowError> {
+        Ok(self
+            .workflows
+            .lock()
+            .values()
+            .filter(|wf| {
+                wf.project_id == project_id
+                    && wf.is_enabled
+                    && !wf.is_archived
+                    && wf
+                        .trigger_id
+                        .as_ref()
+                        .is_some_and(|tid| trigger_ids.contains(tid))
+            })
+            .cloned()
+            .collect())
+    }
+
+    async fn list_variables(
+        &self,
+        project_id: &str,
+        workflow_id: &str,
+    ) -> Result<Vec<WorkflowVariable>, WorkflowError> {
+        Ok(self
+            .variables
+            .lock()
+            .iter()
+            .filter(|v| {
+                v.project_id == project_id
+                    && (v.workflow_id.is_none() || v.workflow_id.as_deref() == Some(workflow_id))
+            })
+            .cloned()
+            .collect())
+    }
+
+    async fn save_log(&self, log: WorkflowLogRecord) -> Result<(), WorkflowError> {
+        self.logs.lock().insert(log.id.clone(), log);
+        Ok(())
+    }
+
+    async fn get_log(&self, log_id: &str) -> Result<Option<WorkflowLogRecord>, WorkflowError> {
+        Ok(self.logs.lock().get(log_id).cloned())
+    }
+
+    async fn list_logs_for_workflow(
+        &self,
+        workflow_id: &str,
+        limit: usize,
+    ) -> Result<Vec<WorkflowLogRecord>, WorkflowError> {
+        let mut logs: Vec<WorkflowLogRecord> = self
+            .logs
+            .lock()
+            .values()
+            .filter(|l| l.workflow_id == workflow_id)
+            .cloned()
+            .collect();
+        logs.sort_by_key(|a| std::cmp::Reverse(a.created_at));
+        logs.truncate(limit);
+        Ok(logs)
+    }
+
+    async fn find_stuck_log_ids(
+        &self,
+        status: WorkflowStatus,
+        cutoff: DateTime<Utc>,
+        after_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<String>, WorkflowError> {
+        let guard = self.logs.lock();
+        let mut ids = Vec::new();
+        for (id, log) in guard.iter() {
+            if let Some(cursor) = after_id {
+                if id.as_str() <= cursor {
+                    continue;
+                }
+            }
+            if log.workflow_status != status {
+                continue;
+            }
+            let is_stuck = match status {
+                WorkflowStatus::Scheduled => log.created_at < cutoff,
+                WorkflowStatus::Waiting => log.resume_at.is_some_and(|r| r < cutoff),
+                // CRITICAL INVARIANT: Running zombie detection keys strictly off `updated_at`,
+                // NEVER `started_at` (resumed sleeps keep their original `started_at`!).
+                WorkflowStatus::Running => log.updated_at < cutoff,
+                _ => false,
+            };
+            if is_stuck {
+                ids.push(id.clone());
+                if ids.len() >= limit {
+                    break;
+                }
+            }
+        }
+        Ok(ids)
+    }
+
+    async fn mark_timed_out_atomic(
+        &self,
+        log_id: &str,
+        expected_status: WorkflowStatus,
+        log_line: &str,
+        clear_resume_state: bool,
+        now: DateTime<Utc>,
+    ) -> Result<bool, WorkflowError> {
+        let mut guard = self.logs.lock();
+        let Some(log) = guard.get_mut(log_id) else {
+            return Ok(false);
+        };
+        if log.workflow_status != expected_status {
+            return Ok(false);
+        }
+        log.workflow_status = WorkflowStatus::Error;
+        log.updated_at = now;
+        if clear_resume_state {
+            log.completed_at = Some(now);
+            log.resume_data = None;
+            log.resume_at = None;
+        }
+        if !log.logs.is_empty() {
+            log.logs.push('\n');
+        }
+        log.logs.push_str(log_line);
+        Ok(true)
+    }
+
+    async fn record_webhook_accepted(
+        &self,
+        workflow_id: &str,
+        at: DateTime<Utc>,
+    ) -> Result<(), WorkflowError> {
+        let mut states = self.webhook_states.lock();
+        let entry = states.entry(workflow_id.to_string()).or_default();
+        entry.last_webhook_request_at = Some(at);
+        entry.last_webhook_error = None;
+        entry.last_webhook_error_at = None;
+        Ok(())
+    }
+
+    async fn record_webhook_error(
+        &self,
+        workflow_id: &str,
+        message: &str,
+        at: DateTime<Utc>,
+    ) -> Result<(), WorkflowError> {
+        let mut states = self.webhook_states.lock();
+        let entry = states.entry(workflow_id.to_string()).or_default();
+        if entry.last_webhook_error.as_deref() == Some(message) {
+            if let Some(prev) = entry.last_webhook_error_at {
+                if (at - prev).num_milliseconds() < HUNTRESS_ERROR_RECORD_INTERVAL_MS {
+                    return Ok(());
+                }
+            }
+        }
+        entry.last_webhook_error = Some(message.to_string());
+        entry.last_webhook_error_at = Some(at);
+        Ok(())
+    }
+
+    async fn get_webhook_state(
+        &self,
+        workflow_id: &str,
+    ) -> Result<WorkflowWebhookState, WorkflowError> {
+        Ok(self
+            .webhook_states
+            .lock()
+            .get(workflow_id)
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    async fn is_project_blocked(&self, project_id: &str) -> Result<bool, WorkflowError> {
+        Ok(self.blocked_projects.lock().contains(project_id))
+    }
+
+    async fn list_scheduled_workflows(&self) -> Result<Vec<WorkflowDefinition>, WorkflowError> {
+        Ok(self
+            .workflows
+            .lock()
+            .values()
+            .filter(|wf| {
+                wf.is_enabled && !wf.is_archived && wf.trigger_id.as_deref() == Some("schedule")
+            })
+            .cloned()
+            .collect())
+    }
+}
+
+/// A stand-in OAuth 2.0 refresher for tests, failing every request: a production engine is
+/// built with [`crate::oauth2_token::PgOAuth2TokenRefresher`] ([`WorkflowEngine::new`]).
+#[cfg(any(test, feature = "testing"))]
+#[derive(Debug, Default, Clone, Copy)]
+pub struct NoopOAuth2Refresher;
+
+#[cfg(any(test, feature = "testing"))]
+#[async_trait]
+impl OAuth2TokenRefresher for NoopOAuth2Refresher {
+    async fn refresh_token(
+        &self,
+        variable: &WorkflowVariable,
+        _accept_token_refreshed_at_or_after: DateTime<Utc>,
+        _timeout: Duration,
+    ) -> Result<crate::template::OAuth2TokenUpdate, WorkflowError> {
+        Err(WorkflowError::BadData(format!(
+            "OAuth 2.0 token refresher not configured for variable '{}'",
+            variable.name
+        )))
+    }
+}

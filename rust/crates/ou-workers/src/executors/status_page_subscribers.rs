@@ -52,6 +52,8 @@ use chrono::{
     DateTime, Datelike, Days, Duration as ChronoDuration, NaiveDate, TimeZone, Timelike, Utc,
 };
 use futures::stream::{self, StreamExt};
+use ou_cache::redis_semaphore::{HeldPermit, PermitRequest, Semaphore};
+use ou_config::EnvSource;
 use ou_crypto::{decrypt_with_rotation, encrypt, ENCRYPTED_VALUE_PREFIX};
 use ou_delivery_ledger::{
     DeliveryChannel, DeliveryConfig, DeliveryDestination, DeliveryDispatch, DeliveryProvider,
@@ -82,6 +84,7 @@ use rand::RngCore;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex as TokioMutex;
@@ -90,6 +93,17 @@ use uuid::Uuid;
 const BATCH_LIMIT: i64 = 100;
 const SUBSCRIBER_BATCH_SIZE: i64 = 1000;
 const DEFAULT_SEND_CONCURRENCY: usize = 20;
+/// Environment variable bounding how many notifications of one project a subscriber
+/// notification job may send concurrently (`SubscriberNotificationRunLimit.ts`, `#14693`).
+pub const SUBSCRIBER_NOTIFICATION_MAX_CONCURRENT_SENDS_PER_PROJECT_ENV: &str =
+    "SUBSCRIBER_NOTIFICATION_MAX_CONCURRENT_SENDS_PER_PROJECT";
+/// Default maximum concurrent subscriber notification sends per project (`2`).
+pub const DEFAULT_MAX_CONCURRENT_SENDS_PER_PROJECT: usize = 2;
+/// Distributed semaphore namespace for per-project subscriber notification slots
+/// (matches Node's `SubscriberNotificationRunLimit.PROJECT_NAMESPACE`).
+pub const SUBSCRIBER_PROJECT_SLOT_NAMESPACE: &str = "subscriber-notification-project";
+/// TTL for a held per-project subscriber send slot (`PERMIT_TTL_IN_MS`, 2 minutes).
+pub const SUBSCRIBER_PROJECT_SLOT_TTL: Duration = Duration::from_secs(2 * 60);
 /// `SubscriberNotificationTiming.SEND_WINDOW_IN_MS` (20 minutes): stop starting
 /// new subscriber sends after 20 minutes so the 30-minute job settles cleanly.
 const SUBSCRIBER_SEND_WINDOW: Duration = Duration::from_secs(20 * 60);
@@ -156,6 +170,40 @@ struct JobMetadata {
 }
 
 impl SubscriberNotificationJobKind {
+    /// Canonical cron job name used as the per-project semaphore key prefix
+    /// (`SubscriberNotificationRunLimit.takeProjectSlot`).
+    pub const fn job_name(self) -> &'static str {
+        match self {
+            Self::IncidentCreated => "Incident:SendNotificationToSubscribers",
+            Self::IncidentPostmortemPublished => "Incident:SendPostmortemNotificationToSubscribers",
+            Self::IncidentNoteCreated => "IncidentPublicNote:SendNotificationToSubscribers",
+            Self::IncidentNoteUpdated => "IncidentPublicNote:SendUpdateNotificationToSubscribers",
+            Self::IncidentStateChanged => "IncidentStateTimeline:SendNotificationToSubscribers",
+            Self::EpisodeCreated => "IncidentEpisode:SendNotificationToSubscribers",
+            Self::EpisodeNoteCreated => "IncidentEpisodePublicNote:SendNotificationToSubscribers",
+            Self::EpisodeNoteUpdated => {
+                "IncidentEpisodePublicNote:SendUpdateNotificationToSubscribers"
+            }
+            Self::EpisodeStateChanged => {
+                "IncidentEpisodeStateTimeline:SendNotificationToSubscribers"
+            }
+            Self::ScheduledMaintenanceCreated => {
+                "ScheduledMaintenance:SendNotificationToSubscribers"
+            }
+            Self::ScheduledMaintenanceNoteCreated => {
+                "ScheduledMaintenancePublicNote:SendNotificationToSubscribers"
+            }
+            Self::ScheduledMaintenanceNoteUpdated => {
+                "ScheduledMaintenancePublicNote:SendUpdateNotificationToSubscribers"
+            }
+            Self::ScheduledMaintenanceStateChanged => {
+                "ScheduledMaintenanceStateTimeline:SendNotificationToSubscribers"
+            }
+            Self::AnnouncementCreated => "Announcement:SendNotificationToSubscribers",
+            Self::AnnouncementUpdated => "Announcement:SendUpdateNotificationToSubscribers",
+        }
+    }
+
     const fn meta(self) -> JobMetadata {
         match self {
             Self::IncidentCreated => JobMetadata {
@@ -754,8 +802,98 @@ fn normalize_phone_key(phone: &str) -> String {
     out
 }
 
+/// Reads `SUBSCRIBER_NOTIFICATION_MAX_CONCURRENT_SENDS_PER_PROJECT` (default `2`, min `1`,
+/// `#14693`).
+pub fn max_concurrent_sends_per_project_from_env(env: &EnvSource) -> usize {
+    let mut warnings = Vec::new();
+    let parsed = env.parse_int(
+        SUBSCRIBER_NOTIFICATION_MAX_CONCURRENT_SENDS_PER_PROJECT_ENV,
+        i64::try_from(DEFAULT_MAX_CONCURRENT_SENDS_PER_PROJECT).unwrap_or(2),
+        Some(1),
+        None,
+        &mut warnings,
+    );
+    for warning in &warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
+    usize::try_from(parsed)
+        .unwrap_or(DEFAULT_MAX_CONCURRENT_SENDS_PER_PROJECT)
+        .max(1)
+}
+
+/// Outcome of requesting one of a project's concurrent subscriber send slots
+/// (`SubscriberNotificationRunLimit.takeProjectSlot`, `#14693`).
+#[derive(Debug)]
+pub enum ProjectSlotOutcome {
+    /// A slot was acquired (or Valkey was unavailable so sending proceeds fail-open).
+    Acquired(Option<HeldPermit>),
+    /// The project already holds all `SUBSCRIBER_NOTIFICATION_MAX_CONCURRENT_SENDS_PER_PROJECT`
+    /// slots for this job; leave the notification Pending and move on to other projects.
+    Busy,
+}
+
+/// Requests one of `project_id`'s concurrent subscriber send slots for `job_name`.
+pub async fn take_project_slot(
+    semaphore: &Semaphore,
+    job_name: &str,
+    project_id: Uuid,
+    limit: usize,
+) -> ProjectSlotOutcome {
+    let limit_u32 = u32::try_from(limit.max(1)).unwrap_or(u32::MAX);
+    let key = format!("{job_name}:{}", project_id.to_string().to_ascii_lowercase());
+    let mut request = PermitRequest::new(SUBSCRIBER_PROJECT_SLOT_NAMESPACE, key, limit_u32);
+    request.lock_timeout = Some(SUBSCRIBER_PROJECT_SLOT_TTL);
+    request.acquire_attempts_limit = Some(1);
+    request.acquire_timeout = Some(Duration::from_secs(5));
+    request.retry_interval = Some(Duration::from_millis(50));
+
+    match semaphore.acquire_permit(request).await {
+        Ok(permit) => ProjectSlotOutcome::Acquired(Some(permit)),
+        Err(err) if err.is_timeout() => {
+            tracing::debug!(
+                job = job_name,
+                project_id = %project_id,
+                limit = limit_u32,
+                "{job_name}: project {project_id} already has {limit_u32} notification(s) being sent; leaving this one Pending."
+            );
+            ProjectSlotOutcome::Busy
+        }
+        Err(err) => {
+            tracing::warn!(
+                job = job_name,
+                project_id = %project_id,
+                error = %err,
+                "{job_name}: could not take a slot for project {project_id}; sending without one."
+            );
+            ProjectSlotOutcome::Acquired(None)
+        }
+    }
+}
+
+/// Releases a previously acquired per-project subscriber send slot.
+pub async fn release_project_slot(
+    semaphore: &Semaphore,
+    permit: Option<HeldPermit>,
+    job_name: &str,
+    project_id: Uuid,
+) {
+    let Some(permit) = permit else {
+        return;
+    };
+    if let Err(err) = semaphore.release_permit(&permit).await {
+        tracing::warn!(
+            job = job_name,
+            project_id = %project_id,
+            error = %err,
+            "{job_name}: could not release the slot of project {project_id}."
+        );
+    }
+}
+
 /// Runs one of the 15 event/update/note/timeline/postmortem/announcement/maintenance
-/// status page subscriber notification jobs (`#14049`).
+/// status page subscriber notification jobs (`#14049`), delivering notifications across
+/// projects concurrently while capping each project to
+/// `SUBSCRIBER_NOTIFICATION_MAX_CONCURRENT_SENDS_PER_PROJECT` (`#14693`).
 pub async fn run_subscriber_notification_job(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -868,139 +1006,208 @@ pub async fn run_subscriber_notification_job(
         .await
         .map_err(failed)?;
 
-    let mut processed = 0u64;
+    let processed = Arc::new(AtomicU64::new(0));
     let dispatcher = ChannelDispatcher::from_executor_deps(deps);
+    let max_per_project = max_concurrent_sends_per_project_from_env(&deps.env);
+    let batch_concurrency = max_per_project.saturating_add(2).max(4);
+    let semaphore = Semaphore::from_backend(deps.valkey.as_deref());
+    let job_name = kind.job_name();
+    let first_error: Arc<TokioMutex<Option<HandlerError>>> = Arc::new(TokioMutex::new(None));
 
-    for row in pending_rows {
-        if deadline.has_passed() {
-            break;
-        }
-        let id: Uuid = row.try_get("_id").map_err(failed)?;
-        let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
-        let version: i32 = row.try_get("version").unwrap_or(1);
-        let create_status: Option<String> = row.try_get("createStatus").ok().flatten();
-
-        // Update-vs-Create coordination (Jobs #4, #8, #13, #16).
-        if let Some(ref c_st) = create_status {
-            if c_st == "InProgress" {
-                // Leave Pending while original post is still sending.
-                continue;
-            }
-            if c_st == "Pending" {
-                let _ = settle_notification_status(
-                    &deps.pool,
-                    meta.table,
-                    id,
-                    meta.status_col,
-                    meta.msg_col,
-                    "Skipped",
-                    "Subscribers have not been notified about the original post yet.",
-                )
-                .await;
-                processed = processed.saturating_add(1);
-                continue;
-            }
-        }
-
-        // Load event payload and verify publication/visibility gates BEFORE claiming.
-        let payload_opt = match load_event_payload(&deps.pool, kind, id, project_id, now).await {
-            Ok(Some(p)) => p,
-            Ok(None) => {
-                // Hidden, private, unpublished postmortem, future announcement, or zero monitors.
-                let (should_wait, skip_msg) = check_wait_vs_skip(&deps.pool, kind, id, now).await;
-                if should_wait {
-                    continue;
+    stream::iter(pending_rows)
+        .for_each_concurrent(batch_concurrency, |row| {
+            let processed = Arc::clone(&processed);
+            let dispatcher = &dispatcher;
+            let semaphore = &semaphore;
+            let first_error = Arc::clone(&first_error);
+            async move {
+                if deadline.has_passed() {
+                    return;
                 }
-                let _ = settle_notification_status(
-                    &deps.pool,
-                    meta.table,
-                    id,
-                    meta.status_col,
-                    meta.msg_col,
-                    "Skipped",
-                    skip_msg,
+                let id: Uuid = match row.try_get("_id") {
+                    Ok(v) => v,
+                    Err(err) => {
+                        let mut slot = first_error.lock().await;
+                        if slot.is_none() {
+                            *slot = Some(failed(err));
+                        }
+                        return;
+                    }
+                };
+                let project_id: Uuid = match row.try_get("projectId") {
+                    Ok(v) => v,
+                    Err(err) => {
+                        let mut slot = first_error.lock().await;
+                        if slot.is_none() {
+                            *slot = Some(failed(err));
+                        }
+                        return;
+                    }
+                };
+                let version: i32 = row.try_get("version").unwrap_or(1);
+                let create_status: Option<String> = row.try_get("createStatus").ok().flatten();
+
+                // Update-vs-Create coordination (Jobs #4, #8, #13, #16).
+                if let Some(ref c_st) = create_status {
+                    if c_st == "InProgress" {
+                        // Leave Pending while original post is still sending.
+                        return;
+                    }
+                    if c_st == "Pending" {
+                        let _ = settle_notification_status(
+                            &deps.pool,
+                            meta.table,
+                            id,
+                            meta.status_col,
+                            meta.msg_col,
+                            "Skipped",
+                            "Subscribers have not been notified about the original post yet.",
+                        )
+                        .await;
+                        processed.fetch_add(1, Ordering::Relaxed);
+                        return;
+                    }
+                }
+
+                // Load event payload and verify publication/visibility gates BEFORE claiming.
+                let payload_opt =
+                    match load_event_payload(&deps.pool, kind, id, project_id, now).await {
+                        Ok(Some(p)) => p,
+                        Ok(None) => {
+                            // Hidden, private, unpublished postmortem, future announcement, or zero monitors.
+                            let (should_wait, skip_msg) =
+                                check_wait_vs_skip(&deps.pool, kind, id, now).await;
+                            if should_wait {
+                                return;
+                            }
+                            let _ = settle_notification_status(
+                                &deps.pool,
+                                meta.table,
+                                id,
+                                meta.status_col,
+                                meta.msg_col,
+                                "Skipped",
+                                skip_msg,
+                            )
+                            .await;
+                            processed.fetch_add(1, Ordering::Relaxed);
+                            return;
+                        }
+                        Err(err) => {
+                            tracing::warn!(job = ?kind, id = %id, "Failed to load subscriber event: {err}");
+                            return;
+                        }
+                    };
+
+                // Per-project fairness slot (`SubscriberNotificationRunLimit.takeProjectSlot`, #14693):
+                // at most SUBSCRIBER_NOTIFICATION_MAX_CONCURRENT_SENDS_PER_PROJECT notifications
+                // of one project are sent at once; excess notifications stay Pending while other
+                // projects proceed immediately.
+                let permit = match take_project_slot(semaphore, job_name, project_id, max_per_project)
+                    .await
+                {
+                    ProjectSlotOutcome::Acquired(permit) => permit,
+                    ProjectSlotOutcome::Busy => return,
+                };
+
+                // Atomic hook-free CAS claim: Pending -> InProgress (preserving version).
+                let claimed = match claim_pending_row(&deps.pool, meta, id, version, now).await {
+                    Ok(v) => v,
+                    Err(err) => {
+                        release_project_slot(semaphore, permit, job_name, project_id).await;
+                        let mut slot = first_error.lock().await;
+                        if slot.is_none() {
+                            *slot = Some(failed(err));
+                        }
+                        return;
+                    }
+                };
+                if !claimed {
+                    release_project_slot(semaphore, permit, job_name, project_id).await;
+                    return;
+                }
+
+                let outcome = deliver_event_to_subscribers(
+                    deps,
+                    dispatcher,
+                    kind,
+                    &payload_opt,
+                    deadline,
+                    false,
                 )
                 .await;
-                processed = processed.saturating_add(1);
-                continue;
-            }
-            Err(err) => {
-                tracing::warn!(job = ?kind, id = %id, "Failed to load subscriber event: {err}");
-                continue;
-            }
-        };
 
-        // Atomic hook-free CAS claim: Pending -> InProgress (preserving version).
-        let claimed = claim_pending_row(&deps.pool, meta, id, version, now)
-            .await
-            .map_err(failed)?;
-        if !claimed {
-            continue;
-        }
-
-        let outcome =
-            deliver_event_to_subscribers(deps, &dispatcher, kind, &payload_opt, deadline, false)
-                .await;
-
-        let (final_status, final_msg) = match outcome {
-            Ok(ref report) => {
-                if report.unreached > 0 {
-                    (
-                        "Failed",
-                        format!(
-                            "Send window ended after sending {} notification(s) ({} failed); {} subscriber(s) were not reached. Retry to finish sending.",
-                            report.total_sent, report.total_failed, report.unreached
-                        ),
-                    )
-                } else if report.total_failed > 0 {
-                    (
-                        "Failed",
-                        format!(
-                            "Sent {} notification(s), {} failed across {} status page(s).",
-                            report.total_sent, report.total_failed, report.pages_attempted
-                        ),
-                    )
-                } else if report.total_sent == 0 {
-                    (
-                        "Skipped",
-                        if report.pages_attempted == 0 {
-                            "No eligible status pages to notify.".to_string()
+                let (final_status, final_msg) = match outcome {
+                    Ok(ref report) => {
+                        if report.unreached > 0 {
+                            (
+                                "Failed",
+                                format!(
+                                    "Send window ended after sending {} notification(s) ({} failed); {} subscriber(s) were not reached. Retry to finish sending.",
+                                    report.total_sent, report.total_failed, report.unreached
+                                ),
+                            )
+                        } else if report.total_failed > 0 {
+                            (
+                                "Failed",
+                                format!(
+                                    "Sent {} notification(s), {} failed across {} status page(s).",
+                                    report.total_sent, report.total_failed, report.pages_attempted
+                                ),
+                            )
+                        } else if report.total_sent == 0 {
+                            (
+                                "Skipped",
+                                if report.pages_attempted == 0 {
+                                    "No eligible status pages to notify.".to_string()
+                                } else {
+                                    "No matching confirmed subscribers to notify.".to_string()
+                                },
+                            )
                         } else {
-                            "No matching confirmed subscribers to notify.".to_string()
-                        },
-                    )
-                } else {
-                    (
-                        "Success",
-                        format!(
-                            "Notified subscribers ({} sent) across {} status page(s).",
-                            report.total_sent, report.pages_attempted
-                        ),
-                    )
-                }
-            }
-            Err(ref err) => ("Failed", format!("Subscriber notification failed: {err}")),
-        };
+                            (
+                                "Success",
+                                format!(
+                                    "Notified subscribers ({} sent) across {} status page(s).",
+                                    report.total_sent, report.pages_attempted
+                                ),
+                            )
+                        }
+                    }
+                    Err(ref err) => ("Failed", format!("Subscriber notification failed: {err}")),
+                };
 
-        let _ = settle_notification_status(
-            &deps.pool,
-            meta.table,
-            id,
-            meta.status_col,
-            meta.msg_col,
-            final_status,
-            &final_msg,
-        )
+                let _ = settle_notification_status(
+                    &deps.pool,
+                    meta.table,
+                    id,
+                    meta.status_col,
+                    meta.msg_col,
+                    final_status,
+                    &final_msg,
+                )
+                .await;
+
+                // Write feed entry for incidents, episodes, and scheduled maintenance.
+                write_subscriber_notification_feed(
+                    &deps.pool,
+                    &payload_opt,
+                    final_status,
+                    &final_msg,
+                )
+                .await;
+
+                release_project_slot(semaphore, permit, job_name, project_id).await;
+                processed.fetch_add(1, Ordering::Relaxed);
+            }
+        })
         .await;
 
-        // Write feed entry for incidents, episodes, and scheduled maintenance.
-        write_subscriber_notification_feed(&deps.pool, &payload_opt, final_status, &final_msg)
-            .await;
-
-        processed = processed.saturating_add(1);
+    if let Some(err) = first_error.lock().await.take() {
+        return Err(err);
     }
 
-    Ok(processed)
+    Ok(processed.load(Ordering::Relaxed))
 }
 
 async fn check_wait_vs_skip(
@@ -8836,6 +9043,90 @@ mod tests {
         assert_eq!(contrast_text_color("#ffffff"), "#000000");
         assert_eq!(contrast_text_color("#fff"), "#000000");
         assert_eq!(contrast_text_color("#1e293b"), "#ffffff");
+    }
+
+    #[test]
+    fn max_concurrent_sends_per_project_reads_env_and_defaults_to_two() {
+        let empty = EnvSource::new();
+        assert_eq!(max_concurrent_sends_per_project_from_env(&empty), 2);
+
+        let mut custom = EnvSource::new();
+        custom.set(
+            SUBSCRIBER_NOTIFICATION_MAX_CONCURRENT_SENDS_PER_PROJECT_ENV,
+            "5",
+        );
+        assert_eq!(max_concurrent_sends_per_project_from_env(&custom), 5);
+
+        let mut zero = EnvSource::new();
+        zero.set(
+            SUBSCRIBER_NOTIFICATION_MAX_CONCURRENT_SENDS_PER_PROJECT_ENV,
+            "0",
+        );
+        assert_eq!(max_concurrent_sends_per_project_from_env(&zero), 2);
+
+        let mut bad = EnvSource::new();
+        bad.set(
+            SUBSCRIBER_NOTIFICATION_MAX_CONCURRENT_SENDS_PER_PROJECT_ENV,
+            "many",
+        );
+        assert_eq!(max_concurrent_sends_per_project_from_env(&bad), 2);
+    }
+
+    #[tokio::test]
+    async fn project_send_slots_cap_one_project_while_letting_other_projects_proceed(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        async fn verify_slots(semaphore: &Semaphore) -> Result<(), Box<dyn std::error::Error>> {
+            let job_name = SubscriberNotificationJobKind::IncidentCreated.job_name();
+            let project_a = Uuid::new_v4();
+            let project_b = Uuid::new_v4();
+
+            let ProjectSlotOutcome::Acquired(slot_a1) =
+                take_project_slot(semaphore, job_name, project_a, 2).await
+            else {
+                return Err("first slot for project A must be acquired".into());
+            };
+            let ProjectSlotOutcome::Acquired(slot_a2) =
+                take_project_slot(semaphore, job_name, project_a, 2).await
+            else {
+                return Err("second slot for project A must be acquired".into());
+            };
+
+            // Third concurrent send for project A sees project A busy.
+            assert!(matches!(
+                take_project_slot(semaphore, job_name, project_a, 2).await,
+                ProjectSlotOutcome::Busy
+            ));
+
+            // Project B is unaffected by project A's full slots.
+            let ProjectSlotOutcome::Acquired(slot_b1) =
+                take_project_slot(semaphore, job_name, project_b, 2).await
+            else {
+                return Err("project B must not be blocked by project A".into());
+            };
+
+            // Releasing one slot for project A immediately opens a slot for project A again.
+            release_project_slot(semaphore, slot_a1, job_name, project_a).await;
+            let ProjectSlotOutcome::Acquired(slot_a3) =
+                take_project_slot(semaphore, job_name, project_a, 2).await
+            else {
+                return Err("released slot for project A must be reusable".into());
+            };
+
+            release_project_slot(semaphore, slot_a2, job_name, project_a).await;
+            release_project_slot(semaphore, slot_a3, job_name, project_a).await;
+            release_project_slot(semaphore, slot_b1, job_name, project_b).await;
+            Ok(())
+        }
+
+        let in_process = Semaphore::in_process();
+        verify_slots(&in_process).await?;
+
+        if let Ok(url) = std::env::var("OU_TEST_VALKEY_URL") {
+            let valkey = ou_cache::ValkeyCacheBackend::connect(&url).await?;
+            let distributed = Semaphore::from_backend(Some(&valkey));
+            verify_slots(&distributed).await?;
+        }
+        Ok(())
     }
 }
 

@@ -1903,6 +1903,115 @@ async fn pg_license_http_routers_and_report_user_count_job() -> TestResult {
         StatusCode::TOO_MANY_REQUESTS
     );
 
+    // PublicMessageRateLimit (EnterpriseLicensePageLink): per-contact (Gmail dot/+tag
+    // normalized) and per-IP caps return 429 with Retry-After + Cache-Control: no-store,
+    // while invalid emails still return 200 (anti-enumeration, #14689).
+    let link_env = EnvSource::from_pairs([
+        (
+            "PUBLIC_MESSAGE_RATE_LIMIT_ENTERPRISE_LICENSE_PAGE_LINKS_PER_IP",
+            "3",
+        ),
+        (
+            "PUBLIC_MESSAGE_RATE_LIMIT_ENTERPRISE_LICENSE_PAGE_LINKS_PER_CONTACT",
+            "2",
+        ),
+    ]);
+    let link_limiter = Arc::new(LicenseServerRateLimiter::from_env(
+        Arc::new(LocalCacheBackend::new(64)),
+        &link_env,
+    ));
+    let link_app = build_pg_license_server_router(
+        Arc::new(PgLicenseApiState {
+            is_billing_enabled: true,
+            store: server_state.store.clone(),
+            provider: client_provider.clone(),
+            signing_key: None,
+            rate_limiter: link_limiter,
+        }),
+        ids.auth(),
+    );
+    let ask_link = |ip: &str, email: &str| {
+        let app = link_app.clone();
+        let ip = ip.to_string();
+        let email = email.to_string();
+        async move {
+            let req = axum::http::Request::builder()
+                .method("POST")
+                .uri("/enterprise-license-page/request-link")
+                .header(axum::http::header::CONTENT_TYPE, "application/json")
+                .header("x-forwarded-for", ip)
+                .body(axum::body::Body::from(
+                    json!({ "email": email }).to_string(),
+                ))?;
+            let resp = app.oneshot(req).await?;
+            let status = resp.status();
+            let retry_after = resp.headers().get(axum::http::header::RETRY_AFTER).cloned();
+            let cache_control = resp
+                .headers()
+                .get(axum::http::header::CACHE_CONTROL)
+                .cloned();
+            let bytes = http_body_util::BodyExt::collect(resp.into_body())
+                .await?
+                .to_bytes();
+            let body: serde_json::Value = serde_json::from_slice(&bytes)?;
+            Result::<_, Box<dyn std::error::Error>>::Ok((status, retry_after, cache_control, body))
+        }
+    };
+
+    assert_eq!(
+        ask_link("203.0.113.1", "a.d.a@gmail.com").await?.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        ask_link("203.0.113.2", "ada+work@gmail.com").await?.0,
+        StatusCode::OK
+    );
+    let (status, retry_after, cache_control, body) =
+        ask_link("203.0.113.3", "ada@gmail.com").await?;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(retry_after.is_some());
+    assert_eq!(
+        cache_control.as_ref().and_then(|v| v.to_str().ok()),
+        Some("no-store")
+    );
+    assert_eq!(
+        body["error"],
+        "Too many license page links asked for this email address in the last hour. Please use the link in the latest email, or try again later."
+    );
+
+    for addr in ["u1@example.com", "u2@example.com", "u3@example.com"] {
+        assert_eq!(ask_link("198.51.100.44", addr).await?.0, StatusCode::OK);
+    }
+    let (status, retry_after, cache_control, body) =
+        ask_link("198.51.100.44", "u4@example.com").await?;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(retry_after.is_some());
+    assert_eq!(
+        cache_control.as_ref().and_then(|v| v.to_str().ok()),
+        Some("no-store")
+    );
+    assert_eq!(
+        body["error"],
+        "Too many license page links asked for from your network. Please wait a few minutes and try again."
+    );
+    // Invalid email bypasses email counting and still returns 200.
+    assert_eq!(
+        ask_link("198.51.100.44", "not-an-email").await?.0,
+        StatusCode::OK
+    );
+    // Request with no X-Forwarded-For and no socket peer falls back to the shared "unknown" client.
+    let no_ip_req = axum::http::Request::builder()
+        .method("POST")
+        .uri("/enterprise-license-page/request-link")
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .body(axum::body::Body::from(
+            json!({ "email": "anon@example.com" }).to_string(),
+        ))?;
+    assert_eq!(
+        link_app.clone().oneshot(no_ip_req).await?.status(),
+        StatusCode::OK
+    );
+
     Ok(())
 }
 
@@ -2632,6 +2741,33 @@ async fn pg_license_mailer_legacy_reports_offline_env_and_downgrade_refusal() ->
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
+
+    // Exceeding EnterpriseLicensePageLink per-contact limit (default 5: 3 already sent above + 2 more)
+    // refuses the 6th request with 429 in Node's exact words (#14689).
+    for _ in 0..2 {
+        let (st, _) = send(
+            &server_app,
+            "POST",
+            "/enterprise-license-page/request-link",
+            &[],
+            Some(json!({ "email": "buyer@cloud.test" })),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK);
+    }
+    let (st, refusal_body) = send(
+        &server_app,
+        "POST",
+        "/enterprise-license-page/request-link",
+        &[],
+        Some(json!({ "email": "buyer@cloud.test" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        refusal_body["error"],
+        "Too many license page links asked for this email address in the last hour. Please use the link in the latest email, or try again later."
+    );
 
     // 4. ReportUserCount never-downgrade guard: installed +90d signed token is preserved when
     //    license server returns a shorter +10d signed token, while usage figures still persist.
