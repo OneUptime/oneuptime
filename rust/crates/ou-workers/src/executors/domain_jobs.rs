@@ -456,37 +456,6 @@ pub async fn run_data_security_job(
             }
             Ok(queued)
         }
-        "DataSecurity:ReadDueConnections" => {
-            let conns: Vec<(Uuid, Uuid)> = sqlx::query_as(
-                r#"SELECT "_id", "projectId"
-                   FROM "CloudConnection"
-                   WHERE "deletedAt" IS NULL
-                     AND "isEnabled" = TRUE
-                     AND ("nextPullAt" IS NULL OR "nextPullAt" <= $1)
-                   ORDER BY "_id" ASC
-                   LIMIT $2"#,
-            )
-            .bind(now)
-            .bind(BATCH_LIMIT)
-            .fetch_all(&deps.pool)
-            .await
-            .map_err(failed)?;
-            let mut queued = 0u64;
-            for (cid, pid) in conns {
-                if enqueue_named_one_off(
-                    &deps.pool,
-                    "Worker",
-                    "DataSecurity:ReadConnection",
-                    json!({ "cloudConnectionId": cid, "projectId": pid }),
-                    &format!("datasec:read-conn:{cid}:{bucket}"),
-                )
-                .await
-                {
-                    queued += 1;
-                }
-            }
-            Ok(queued)
-        }
         "DataSecurity:DecideDataTypes" => {
             let res = sqlx::query(
                 r#"UPDATE "DataSecurityCustomDataType"

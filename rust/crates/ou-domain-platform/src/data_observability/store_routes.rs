@@ -176,6 +176,9 @@ impl Call {
             seconds_since_stats_reset: None,
             lineage: None,
             is_view_lineage_complete: false,
+            spend: None,
+            skipped_tables: None,
+            unwatched_tables: None,
         };
         let ctx = IngestContext {
             pool: &self.pool,

@@ -15,10 +15,30 @@
 
 use crate::data_observability::asset_facts::{data_table_key, DataAssetColumn};
 use crate::data_observability::check_planner::{
-    PlannedDataCheck, PlannedFreshnessRead, PlannedSample,
+    CheckLimits, PlannedDataCheck, PlannedFreshnessRead, PlannedSample,
 };
 use crate::data_observability::collection::ApprovedHosts;
+use crate::data_observability::engines::athena::read_athena_connection;
+use crate::data_observability::engines::bigquery::read_bigquery_connection;
+use crate::data_observability::engines::clickhouse::read_clickhouse_connection;
+use crate::data_observability::engines::databricks::read_databricks_connection;
+use crate::data_observability::engines::dataverse::{
+    get_dataverse_organization, read_dataverse_connection,
+};
+use crate::data_observability::engines::http::DataCheckRestarts;
+use crate::data_observability::engines::mongodb::read_mongo_uri;
+use crate::data_observability::engines::oracle::read_oracle_connection;
+use crate::data_observability::engines::snowflake::{
+    get_snowflake_host, read_snowflake_connection,
+};
+use crate::data_observability::engines::sql_server::parse_sql_server_connection_string;
+use crate::data_observability::engines::{
+    open_engine_catalog, CatalogSession, RawColumn, RawTable, UnwatchedTable,
+};
 use crate::data_observability::failing_rows::mask_read_rows;
+use crate::data_observability::lineage::columns::ColumnMapping;
+use crate::data_observability::skipped_tables::SkippedTables;
+use crate::data_observability::spend_ingest::CollectedJobSpend;
 use chrono::{DateTime, Utc};
 use ou_database_agent::catalog::{
     is_busy, read_mysql_catalog, read_postgres_catalog, read_view_lineage_of, CatalogRead,
@@ -26,12 +46,15 @@ use ou_database_agent::catalog::{
 use ou_database_agent::rows::{assemble_tables, read_check_rows, read_freshness_age, CheckValue};
 use ou_database_agent::session::{Param, ReadOnlySession, SessionError};
 use ou_database_agent::work::DatabaseAgentLineageEdge;
+use ou_http_kit::outbound_user_agent;
+use ou_security_connectors::transport::{ConnectorTransport, GuardedTransport};
 use serde_json::{json, Map, Value};
 use sqlx::mysql::{MySqlConnectOptions, MySqlSslMode};
 use sqlx::postgres::PgConnectOptions;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 use std::str::FromStr;
+use std::sync::Arc;
 
 /// The most tables one collection reads.
 pub const MAX_TABLES_PER_COLLECTION: usize = 5_000;
@@ -129,6 +152,8 @@ pub struct CollectedLineageEdge {
     pub seconds_since_seen: Option<u64>,
     /// Whose queries moved it; none for a view.
     pub seen_by: Option<String>,
+    /// Column-to-column lineage mappings when known (Snowflake `ACCESS_HISTORY`, OpenLineage).
+    pub column_mappings: Vec<ColumnMapping>,
 }
 
 impl From<DatabaseAgentLineageEdge> for CollectedLineageEdge {
@@ -142,6 +167,7 @@ impl From<DatabaseAgentLineageEdge> for CollectedLineageEdge {
             downstream_table: edge.downstream_table,
             seconds_since_seen: edge.seconds_since_seen,
             seen_by: edge.seen_by,
+            column_mappings: Vec::new(),
         }
     }
 }
@@ -219,6 +245,12 @@ pub struct TableHealthSnapshot {
     pub lineage: Option<Vec<CollectedLineageEdge>>,
     /// Whether every view's definition was read.
     pub is_view_lineage_complete: bool,
+    /// Warehouse spend jobs collected from query history (Snowflake, BigQuery).
+    pub spend: Option<Vec<CollectedJobSpend>>,
+    /// Remembered refused tables to persist (`None` = unchanged, `Some(None)` = clear, `Some(Some(s))` = save).
+    pub skipped_tables: Option<Option<SkippedTables>>,
+    /// Tables still in the database that are no longer watched (Dataverse `#12552`).
+    pub unwatched_tables: Option<Vec<UnwatchedTable>>,
 }
 
 /// How a collection reads a store.
@@ -238,6 +270,20 @@ pub struct TableHealthCollectOptions {
     pub wait_when_busy: bool,
     /// How far back to read the query history; 0 reads no lineage.
     pub query_history_lookback_in_seconds: i64,
+    /// Tables the database refused at earlier collections (`tableHealthSkippedTables`).
+    pub skipped_tables: Option<SkippedTables>,
+    /// Tables explicitly named to watch on the store (`watchedTables`, Dataverse).
+    pub watched_tables: Vec<String>,
+}
+
+/// Normalizes scan exclusions for matching (`readExclusions`).
+pub fn read_exclusions(exclusions: &[String]) -> HashSet<String> {
+    ou_database_agent::rows::read_exclusions(exclusions)
+}
+
+/// Whether `schema.name` matches any scan exclusion (`isExcluded`).
+pub fn is_excluded(schema: &str, name: &str, excluded: &HashSet<String>) -> bool {
+    ou_database_agent::rows::is_table_excluded(schema, name, excluded)
 }
 
 impl TableHealthCollectOptions {
@@ -446,13 +492,108 @@ fn is_url(value: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'))
 }
 
-/// `readConnectionTarget` of a PostgreSQL, Redshift or MySQL connection string: its database,
-/// host and port, from its URL or libpq's `key=value` form.
+/// `readConnectionTarget` for all twelve Data Observability engines: its database, host and port,
+/// never a credential (`TableHealthTarget.ts`).
 pub fn read_connection_target(engine: &str, connection_string: &str) -> Option<TableHealthTarget> {
     let value = connection_string.trim();
     if value.is_empty() {
         return None;
     }
+
+    match engine {
+        "bigquery" => {
+            let bq = read_bigquery_connection(value).ok()?;
+            return Some(TableHealthTarget {
+                database_name: read_target_name(Some(&bq.project_id)),
+                host: None,
+                port: None,
+            });
+        }
+        "snowflake" => {
+            let sf = read_snowflake_connection(value).ok()?;
+            return Some(TableHealthTarget {
+                database_name: read_target_name(Some(&sf.database)),
+                host: read_target_name(Some(&get_snowflake_host(&sf.account))),
+                port: Some(443),
+            });
+        }
+        "clickhouse" => {
+            let ch = read_clickhouse_connection(value).ok()?;
+            return Some(TableHealthTarget {
+                database_name: read_target_name(ch.database.as_deref()),
+                host: read_target_name(Some(&ch.host)),
+                port: Some(ch.port).filter(|&p| p > 0),
+            });
+        }
+        "databricks" => {
+            let dbx = read_databricks_connection(value).ok()?;
+            return Some(TableHealthTarget {
+                database_name: read_target_name(Some(&dbx.catalog)),
+                host: read_target_name(Some(&dbx.host)),
+                port: Some(443),
+            });
+        }
+        "athena" => {
+            let ath = read_athena_connection(value).ok()?;
+            return Some(TableHealthTarget {
+                database_name: read_target_name(Some(&ath.database)),
+                host: read_target_name(Some(&format!("athena.{}.amazonaws.com", ath.region))),
+                port: Some(443),
+            });
+        }
+        "dataverse" => {
+            let dv = read_dataverse_connection(value).ok()?;
+            return Some(TableHealthTarget {
+                database_name: read_target_name(Some(get_dataverse_organization(&dv.host))),
+                host: read_target_name(Some(&dv.host)),
+                port: Some(443),
+            });
+        }
+        "mongodb" => {
+            let uri = read_mongo_uri(value)?;
+            let first = uri.hosts.first()?;
+            return Some(TableHealthTarget {
+                database_name: read_target_name(uri.database.as_deref()),
+                host: read_target_name(Some(&first.host)),
+                port: first.port,
+            });
+        }
+        "oracle" => {
+            let ora = read_oracle_connection(value).ok()?;
+            let stripped = ora
+                .connect_string
+                .strip_prefix("//")
+                .unwrap_or(&ora.connect_string);
+            let before_query = stripped.split('?').next().unwrap_or(stripped);
+            let (host_port, service) = match before_query.split_once('/') {
+                Some((hp, svc)) => (hp, Some(svc)),
+                None => (before_query, None),
+            };
+            let (host, port_str) = match host_port.split_once(':') {
+                Some((h, p)) => (h, Some(p)),
+                None => (host_port, None),
+            };
+            if host.is_empty() || host.contains('(') {
+                return None;
+            }
+            return Some(TableHealthTarget {
+                database_name: read_target_name(service),
+                host: read_target_name(Some(host)),
+                port: read_target_port(port_str.or(Some("1521"))),
+            });
+        }
+        "sqlserver" => {
+            let parsed = parse_sql_server_connection_string(value).ok()?;
+            let host_base = parsed.host.split('\\').next().unwrap_or(&parsed.host);
+            return Some(TableHealthTarget {
+                database_name: read_target_name(parsed.database.as_deref()),
+                host: read_target_name(Some(host_base)),
+                port: Some(parsed.port).filter(|&p| p > 0),
+            });
+        }
+        _ => {}
+    }
+
     if is_url(value) {
         let url = url::Url::parse(value).ok()?;
         let params: std::collections::HashMap<String, String> =
@@ -619,7 +760,38 @@ pub(crate) async fn open_session(
 
 /// Whether this server reads `engine`'s catalog itself.
 pub fn is_collected_here(engine: &str) -> bool {
-    matches!(engine, "postgresql" | "mysql")
+    matches!(
+        engine,
+        "postgresql"
+            | "mysql"
+            | "sqlserver"
+            | "redshift"
+            | "snowflake"
+            | "bigquery"
+            | "clickhouse"
+            | "databricks"
+            | "athena"
+            | "oracle"
+            | "mongodb"
+            | "dataverse"
+    )
+}
+
+/// Default guarded HTTP transport for collector HTTP engines when the caller supplies none.
+pub fn default_collector_transport() -> Arc<dyn ConnectorTransport> {
+    let env = ou_config::EnvSource::from_process_env().unwrap_or_default();
+    let mut warnings = Vec::new();
+    let block_private = env.parse_switch("BILLING_ENABLED", false, false, &mut warnings)
+        || env.parse_switch(
+            "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",
+            false,
+            false,
+            &mut warnings,
+        );
+    Arc::new(GuardedTransport::new(
+        block_private,
+        outbound_user_agent(&env.app_version()),
+    ))
 }
 
 fn params_of(params: &[String]) -> Vec<Param> {
@@ -674,16 +846,307 @@ pub async fn collect_table_health(
     approved: &ApprovedHosts,
     options: &TableHealthCollectOptions,
 ) -> Result<TableHealthSnapshot, String> {
+    collect_table_health_with_transport(
+        engine,
+        connection_string,
+        approved,
+        options,
+        default_collector_transport(),
+    )
+    .await
+}
+
+/// Like [`collect_table_health`], using an explicit [`ConnectorTransport`] for HTTP-based engines.
+pub async fn collect_table_health_with_transport(
+    engine: &str,
+    connection_string: &str,
+    approved: &ApprovedHosts,
+    options: &TableHealthCollectOptions,
+    transport: Arc<dyn ConnectorTransport>,
+) -> Result<TableHealthSnapshot, String> {
     let secrets = connection_secrets(connection_string);
     let sanitize = |message: &str| sanitize_error_message(message, &secrets);
-    let mut session = open_session(engine, connection_string, approved)
-        .await
-        .map_err(|e| sanitize(&e.0))?;
-    let result = collect_in_session(&mut session, engine, options, &sanitize).await;
-    session.close().await;
-    let mut snapshot = result.map_err(|e| sanitize(&e.0))?;
+    let mut snapshot = if matches!(engine, "postgresql" | "mysql") {
+        let mut session = open_session(engine, connection_string, approved)
+            .await
+            .map_err(|e| sanitize(&e.0))?;
+        let result = collect_in_session(&mut session, engine, options, &sanitize).await;
+        session.close().await;
+        result.map_err(|e| sanitize(&e.0))?
+    } else {
+        let mut session = open_engine_catalog(engine, connection_string, approved, transport)
+            .await
+            .map_err(|e| sanitize(&e.message))?;
+        let result = collect_in_engine_session(session.as_mut(), engine, options, &sanitize).await;
+        session.close().await;
+        result.map_err(|e| sanitize(&e))?
+    };
     snapshot.target = read_connection_target(engine, connection_string);
     Ok(snapshot)
+}
+
+fn assemble_raw_tables(
+    tables: Vec<RawTable>,
+    columns: Vec<RawColumn>,
+    max_tables: usize,
+    max_columns: usize,
+    exclusions: &[String],
+    columns_unknown: &HashSet<String>,
+) -> (Vec<CollectedTable>, Vec<String>) {
+    let excluded = read_exclusions(exclusions);
+    let mut warnings = Vec::new();
+    let mut by_table: HashMap<String, Vec<DataAssetColumn>> = HashMap::new();
+    for raw_col in &columns {
+        by_table
+            .entry(data_table_key(&raw_col.schema, &raw_col.table))
+            .or_default()
+            .push(raw_col.column.clone());
+    }
+    let columns_complete = columns.len() < max_columns;
+    if !columns_complete {
+        warnings.push(format!(
+            "Column limit of {max_columns} reached: column changes are skipped until fewer tables are watched."
+        ));
+    }
+    if tables.len() >= max_tables {
+        warnings.push(format!(
+            "Table limit of {max_tables} reached: add schemas to scan exclusions to watch the rest."
+        ));
+    }
+
+    let mut assembled = Vec::new();
+    for table in tables {
+        if is_excluded(&table.schema, &table.name, &excluded) {
+            continue;
+        }
+        let key = data_table_key(&table.schema, &table.name);
+        let cols = if columns_complete && !columns_unknown.contains(&key) {
+            Some(by_table.remove(&key).unwrap_or_default())
+        } else {
+            None
+        };
+        assembled.push(CollectedTable {
+            schema: table.schema,
+            name: table.name,
+            kind: table.kind,
+            estimated_rows: table.estimated_rows,
+            size_in_bytes: table.size_in_bytes,
+            write_count: table.write_count,
+            seconds_since_change: table.seconds_since_change,
+            read_count: table.read_count,
+            seconds_since_read: table.seconds_since_read,
+            columns: cols,
+            columns_are_inferred: table.columns_are_inferred,
+            is_change_time_from_data: table.is_change_time_from_data,
+            columns_not_read: table.columns_not_read,
+            entity_set_name: table.entity_set_name,
+        });
+    }
+    (assembled, warnings)
+}
+
+async fn failing_rows_of_engine(
+    session: &mut dyn CatalogSession,
+    sample: &PlannedSample,
+    values: &[CheckValue],
+) -> Option<Vec<Map<String, Value>>> {
+    if !values.iter().any(|value| value.value > 0.0) {
+        return Some(Vec::new());
+    }
+    session
+        .read_aggregate(&sample.sql, &sample.params, None)
+        .await
+        .ok()
+        .map(|rows| mask_read_rows(&rows, &sample.masked_columns))
+}
+
+async fn run_engine_check(
+    session: &mut dyn CatalogSession,
+    check: &PlannedDataCheck,
+    restarts: &mut DataCheckRestarts,
+    sanitize: &(dyn Fn(&str) -> String + Sync),
+) -> DataCheckRunResult {
+    let limits = check.max_bytes_scanned.map(|bytes| CheckLimits {
+        max_bytes_scanned: Some(bytes),
+    });
+    let outcome = match session
+        .read_aggregate(&check.sql, &check.params, limits.as_ref())
+        .await
+    {
+        Ok(rows) => Ok((rows, None)),
+        Err(first) => match restarts.begin_restart(&first).await {
+            None => Err(crate::data_observability::engines::http::CheckRunError {
+                message: first.into_message(),
+                restart_note: None,
+            }),
+            Some(wait_ms) => {
+                match session
+                    .read_aggregate(&check.sql, &check.params, limits.as_ref())
+                    .await
+                {
+                    Ok(rows) => Ok((rows, Some(DataCheckRestarts::finish_restart_ok(&first)))),
+                    Err(again) => Err(restarts.finish_restart_err(again, wait_ms)),
+                }
+            }
+        },
+    };
+    match outcome {
+        Ok((rows, restarted_after)) => {
+            let values = read_check_rows(&check.check_type, check.is_segmented, &rows);
+            let failing_rows = match &check.sample {
+                Some(sample) => failing_rows_of_engine(session, sample, &values).await,
+                None => None,
+            };
+            DataCheckRunResult {
+                check_id: check.check_id.clone(),
+                values,
+                error: None,
+                failing_rows,
+                restarted_after: restarted_after.map(|msg| sanitize(&msg)),
+            }
+        }
+        Err(err) => DataCheckRunResult::failed(
+            check.check_id.clone(),
+            err.describe(sanitize, MAX_CHECK_ERROR_LENGTH),
+        ),
+    }
+}
+
+async fn collect_in_engine_session(
+    session: &mut dyn CatalogSession,
+    engine: &str,
+    options: &TableHealthCollectOptions,
+    sanitize: &(dyn Fn(&str) -> String + Sync),
+) -> Result<TableHealthSnapshot, String> {
+    let collected_at = crate::data_observability::js::to_ms(Utc::now());
+    let read = session.read(options).await.map_err(|e| e.into_message())?;
+
+    let mut warnings: Vec<String> = read.warnings.clone();
+
+    let (lineage_edges, is_view_lineage_complete) = if options.query_history_lookback_in_seconds > 0
+    {
+        match session.read_lineage(options).await {
+            Ok(lin) => {
+                warnings.extend(lin.warnings);
+                let excluded = read_exclusions(&options.exclusions);
+                let filtered: Vec<CollectedLineageEdge> = lin
+                    .edges
+                    .into_iter()
+                    .filter(|edge| {
+                        !is_excluded(&edge.downstream_schema, &edge.downstream_table, &excluded)
+                            && !is_excluded(&edge.upstream_schema, &edge.upstream_table, &excluded)
+                    })
+                    .take(MAX_LINEAGE_EDGES_PER_COLLECTION)
+                    .collect();
+                (Some(filtered), lin.is_view_lineage_complete)
+            }
+            Err(err) => {
+                warnings.push(format!(
+                    "Lineage could not be read: {}",
+                    ou_database_agent::js::utf16_prefix(&err.message, 200)
+                ));
+                (None, false)
+            }
+        }
+    } else {
+        (None, false)
+    };
+
+    let spend = if options.query_history_lookback_in_seconds > 0 {
+        match session.read_spend(options).await {
+            Ok(sp) => {
+                warnings.extend(sp.warnings);
+                sp.is_read.then_some(sp.jobs)
+            }
+            Err(err) => {
+                warnings.push(format!(
+                    "Warehouse spend could not be read: {}",
+                    ou_database_agent::js::utf16_prefix(&err.message, 200)
+                ));
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    let has_reads = !options.checks.is_empty() || !options.freshness_reads.is_empty();
+    let waits = if has_reads && options.wait_when_busy {
+        session.is_busy().await.unwrap_or(false)
+    } else {
+        false
+    };
+
+    let mut check_results = Vec::new();
+    let mut restarts = DataCheckRestarts::new();
+    if !waits {
+        for check in &options.checks {
+            check_results.push(run_engine_check(session, check, &mut restarts, sanitize).await);
+        }
+    }
+
+    let mut freshness_ages: Vec<(String, Option<u64>)> = Vec::new();
+    if !waits {
+        for item in &options.freshness_reads {
+            let Some(sql) = &item.sql else {
+                freshness_ages.push((item.table_key.clone(), None));
+                continue;
+            };
+            match session.read_aggregate(sql, &item.params, None).await {
+                Ok(rows) => freshness_ages.push((
+                    item.table_key.clone(),
+                    rows.first()
+                        .and_then(|row| read_freshness_age(row.get("value"), collected_at)),
+                )),
+                Err(error) => warnings.push(format!(
+                    "The freshness column of {} could not be read: {}",
+                    item.table_key,
+                    ou_database_agent::js::utf16_prefix(&error.message, 200)
+                )),
+            }
+        }
+    }
+
+    if waits {
+        warnings.push(BUSY_DATABASE_WARNING.to_string());
+    }
+
+    let table_count = read.tables.len();
+    let (mut tables, assemble_warnings) = assemble_raw_tables(
+        read.tables,
+        read.columns,
+        options.max_tables,
+        options.max_columns,
+        &options.exclusions,
+        &read.columns_unknown,
+    );
+    for table in &mut tables {
+        let key = data_table_key(&table.schema, &table.name);
+        if let Some((_, age)) = freshness_ages.iter().find(|(k, _)| *k == key) {
+            table.seconds_since_change = *age;
+            table.is_change_time_from_data = true;
+        }
+    }
+
+    let mut all_warnings: Vec<String> = warnings.iter().map(|w| sanitize(w)).collect();
+    all_warnings.extend(assemble_warnings);
+    all_warnings.truncate(MAX_COLLECTION_WARNINGS);
+
+    Ok(TableHealthSnapshot {
+        engine: engine.to_string(),
+        collected_at,
+        tables,
+        is_complete: !read.is_table_list_partial && table_count < options.max_tables,
+        warnings: all_warnings,
+        target: None,
+        check_results: (!options.checks.is_empty() && !waits).then_some(check_results),
+        seconds_since_stats_reset: read.seconds_since_stats_reset,
+        lineage: lineage_edges,
+        is_view_lineage_complete,
+        spend,
+        skipped_tables: read.skipped_tables,
+        unwatched_tables: read.unwatched_tables,
+    })
 }
 
 async fn collect_in_session(
@@ -805,6 +1268,9 @@ async fn collect_in_session(
         seconds_since_stats_reset: read.seconds_since_stats_reset,
         lineage: lineage_edges,
         is_view_lineage_complete,
+        spend: None,
+        skipped_tables: None,
+        unwatched_tables: None,
     })
 }
 
@@ -835,20 +1301,51 @@ pub async fn read_check_values(
     approved: &ApprovedHosts,
     checks: &[PlannedDataCheck],
 ) -> Result<Vec<DataCheckRunResult>, String> {
+    read_check_values_with_transport(
+        engine,
+        connection_string,
+        approved,
+        checks,
+        default_collector_transport(),
+    )
+    .await
+}
+
+/// Like [`read_check_values`], using an explicit [`ConnectorTransport`] for HTTP-based engines.
+pub async fn read_check_values_with_transport(
+    engine: &str,
+    connection_string: &str,
+    approved: &ApprovedHosts,
+    checks: &[PlannedDataCheck],
+    transport: Arc<dyn ConnectorTransport>,
+) -> Result<Vec<DataCheckRunResult>, String> {
     if checks.is_empty() {
         return Ok(Vec::new());
     }
     let secrets = connection_secrets(connection_string);
     let sanitize = |message: &str| sanitize_error_message(message, &secrets);
-    let mut session = open_session(engine, connection_string, approved)
-        .await
-        .map_err(|e| sanitize(&e.0))?;
-    let mut results = Vec::with_capacity(checks.len());
-    for check in checks {
-        results.push(run_check(&mut session, check, &sanitize).await);
+    if matches!(engine, "postgresql" | "mysql") {
+        let mut session = open_session(engine, connection_string, approved)
+            .await
+            .map_err(|e| sanitize(&e.0))?;
+        let mut results = Vec::with_capacity(checks.len());
+        for check in checks {
+            results.push(run_check(&mut session, check, &sanitize).await);
+        }
+        session.close().await;
+        Ok(results)
+    } else {
+        let mut session = open_engine_catalog(engine, connection_string, approved, transport)
+            .await
+            .map_err(|e| sanitize(&e.message))?;
+        let mut results = Vec::with_capacity(checks.len());
+        let mut restarts = DataCheckRestarts::new();
+        for check in checks {
+            results.push(run_engine_check(session.as_mut(), check, &mut restarts, &sanitize).await);
+        }
+        session.close().await;
+        Ok(results)
     }
-    session.close().await;
-    Ok(results)
 }
 
 /// One check's aggregate, read-only; its failure the database's words, sanitized.

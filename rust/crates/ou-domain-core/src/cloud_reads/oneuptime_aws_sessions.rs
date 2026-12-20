@@ -24,10 +24,26 @@ use crate::cloud_savings::aws::role_session_name;
 use chrono::{DateTime, Utc};
 use ou_cache::CacheBackend;
 use ou_model_hooks::js;
+use ou_security::log_parsers::format::{SecurityLogFormat, SECURITY_LOG_FORMAT_ATTRIBUTE};
+use ou_security::log_parsers::js::js_date_parse;
+use ou_security::log_parsers::log_line::{cut_text, MAX_EVENT_MESSAGE_LENGTH};
+use ou_security::normalized_event::NormalizedEvent;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
+
+/// Who acted on a security event when it was OneUptime itself (`ONEUPTIME_ACTOR_ATTRIBUTE`).
+pub const ONEUPTIME_ACTOR_ATTRIBUTE: &str = "oneuptime.actor";
+/// The value stamped on [`ONEUPTIME_ACTOR_ATTRIBUTE`] (`ONEUPTIME_ACTOR_VALUE`).
+pub const ONEUPTIME_ACTOR_VALUE: &str = "oneuptime";
+/// The cloud connection whose session made the call (`ONEUPTIME_ACTOR_CONNECTION_ATTRIBUTE`).
+pub const ONEUPTIME_ACTOR_CONNECTION_ATTRIBUTE: &str = "oneuptime.actor.cloud_connection_id";
+/// Every key an arriving security event may not set itself (`ONEUPTIME_ACTOR_ATTRIBUTES`).
+pub const ONEUPTIME_ACTOR_ATTRIBUTES: [&str; 2] = [
+    ONEUPTIME_ACTOR_ATTRIBUTE,
+    ONEUPTIME_ACTOR_CONNECTION_ATTRIBUTE,
+];
 
 /// Cache namespace for remembered AWS temporary key IDs (`NAMESPACE`).
 pub const ONEUPTIME_AWS_SESSION_NAMESPACE: &str = "oneuptime-aws-session";
@@ -232,6 +248,46 @@ pub fn read_aws_caller_session_of_record(record: &Map<String, Value>) -> AwsCall
         invoked_by: text_of(identity.and_then(|id| id.get("invokedBy"))),
         on_behalf_of: text_of(on_behalf_of.and_then(|obj| obj.get("userId"))),
         web_identity_provider: text_of(web_id.and_then(|obj| obj.get("federatedProvider"))),
+    }
+}
+
+/// Extracts who signed a call from a security event's flattened attributes
+/// (`readAwsCallerSessionOfAttributes`).
+pub fn read_aws_caller_session_of_attributes(attributes: &Map<String, Value>) -> AwsCallerSession {
+    let read = |key: &str| text_of(attributes.get(key));
+
+    AwsCallerSession {
+        kind: read("userIdentity.type"),
+        arn: read("userIdentity.arn"),
+        account_id: read("userIdentity.accountId"),
+        principal_id: read("userIdentity.principalId"),
+        access_key_id: read("userIdentity.accessKeyId"),
+        issuer_arn: read("userIdentity.sessionContext.sessionIssuer.arn"),
+        source_identity: read("userIdentity.sessionContext.sourceIdentity"),
+        invoked_by: read("userIdentity.invokedBy"),
+        on_behalf_of: read("userIdentity.onBehalfOf.userId"),
+        web_identity_provider: read(
+            "userIdentity.sessionContext.webIdFederationData.federatedProvider",
+        ),
+    }
+}
+
+fn read_call_time(value: Option<&Value>) -> Option<DateTime<Utc>> {
+    let text = text_of(value);
+    if text.is_empty() {
+        return None;
+    }
+    js_date_parse(&text)
+}
+
+fn describe_own_call(attributes: &Map<String, Value>) -> &'static str {
+    let read_only = text_of(attributes.get("readOnly")).to_lowercase();
+    if read_only == "true" {
+        "OneUptime's own read"
+    } else if read_only == "false" {
+        "OneUptime's own change"
+    } else {
+        "OneUptime's own call"
     }
 }
 
@@ -560,6 +616,81 @@ pub async fn find_own_changes(
     }
 
     own
+}
+
+/// Marks CloudTrail security events OneUptime's own sessions made (`OneUptimeAwsSessions.markSecurityEvents`):
+/// strips any caller-supplied `oneuptime.actor*` keys from EVERY event first, then stamps
+/// `oneuptime.actor = "oneuptime"`, `oneuptime.actor.cloud_connection_id`, and prepends
+/// `"OneUptime's own read/change/call: "` (cut to [`MAX_EVENT_MESSAGE_LENGTH`]) on verified
+/// sessions. Returns how many events were marked. Never fails.
+pub async fn mark_security_events(
+    cache: Option<&dyn CacheBackend>,
+    project_id: &str,
+    events: &mut [NormalizedEvent],
+) -> usize {
+    let mut candidate_indices: Vec<(usize, AwsCallerSession)> = Vec::new();
+
+    for (index, event) in events.iter_mut().enumerate() {
+        for key in ONEUPTIME_ACTOR_ATTRIBUTES {
+            event.attributes.remove(key);
+        }
+
+        let is_cloudtrail = event
+            .attributes
+            .get(SECURITY_LOG_FORMAT_ATTRIBUTE)
+            .and_then(Value::as_str)
+            == Some(SecurityLogFormat::AwsCloudTrail.as_str());
+        if !is_cloudtrail {
+            continue;
+        }
+
+        let caller = read_aws_caller_session_of_attributes(&event.attributes);
+        if could_be_oneuptime_aws_session(&caller) {
+            candidate_indices.push((index, caller));
+        }
+    }
+
+    let Some(cache) = cache else {
+        return 0;
+    };
+    if candidate_indices.is_empty() {
+        return 0;
+    }
+
+    let key_ids: Vec<&str> = candidate_indices
+        .iter()
+        .map(|(_, caller)| caller.access_key_id.as_str())
+        .collect();
+    let remembered = recall(cache, project_id, &key_ids).await;
+    let mut marked = 0;
+
+    for (index, caller) in candidate_indices {
+        let Some(key) = remembered.get(&caller.access_key_id) else {
+            continue;
+        };
+        let event = &mut events[index];
+        // When the call was made, as the record says: not when it was read, or stored.
+        let called_at = read_call_time(event.attributes.get("eventTime"));
+        if !is_oneuptime_aws_session(&caller, Some(key), called_at) {
+            continue;
+        }
+        event.attributes.insert(
+            ONEUPTIME_ACTOR_ATTRIBUTE.to_string(),
+            Value::String(ONEUPTIME_ACTOR_VALUE.to_string()),
+        );
+        event.attributes.insert(
+            ONEUPTIME_ACTOR_CONNECTION_ATTRIBUTE.to_string(),
+            Value::String(key.connection_id.clone()),
+        );
+        let prefix = describe_own_call(&event.attributes);
+        event.message = cut_text(
+            &format!("{prefix}: {}", event.message),
+            MAX_EVENT_MESSAGE_LENGTH,
+        );
+        marked += 1;
+    }
+
+    marked
 }
 
 #[cfg(test)]
@@ -1095,5 +1226,99 @@ mod tests {
         let found_health = find_own_changes(Some(&rec), PROJECT_ID, &[&health]).await;
         assert!(found_health.is_empty());
         assert_eq!(*rec.get_calls.lock(), 0);
+    }
+
+    #[tokio::test]
+    async fn mark_security_events_strips_spoofed_actor_and_marks_verified_own_sessions() {
+        let cache = LocalCacheBackend::new(100);
+        let now = dt("2026-11-20T10:00:05Z");
+        remember(
+            &cache,
+            RememberAwsSession {
+                project_id: PROJECT_ID,
+                connection_id: CONNECTION_ID,
+                role_arn: ROLE_ARN,
+                purpose: AwsRolePurpose::CloudConnect,
+                access_key_id: SESSION_KEY,
+                issued_at_ms: issued_ms(),
+                expires_at_ms: expires_ms(),
+            },
+            now,
+        )
+        .await;
+
+        let mut own_change = NormalizedEvent {
+            message: "OneUptime called ModifyDBSnapshotAttribute on rds.amazonaws.com".to_string(),
+            ..NormalizedEvent::default()
+        };
+        own_change.attributes.insert(
+            SECURITY_LOG_FORMAT_ATTRIBUTE.to_string(),
+            Value::from(SecurityLogFormat::AwsCloudTrail.as_str()),
+        );
+        own_change
+            .attributes
+            .insert("eventTime".to_string(), Value::from("2026-11-20T10:01:14Z"));
+        own_change
+            .attributes
+            .insert("readOnly".to_string(), Value::from("false"));
+        own_change
+            .attributes
+            .insert("userIdentity.type".to_string(), Value::from("AssumedRole"));
+        own_change.attributes.insert(
+            "userIdentity.arn".to_string(),
+            Value::from(own_caller().arn),
+        );
+        own_change.attributes.insert(
+            "userIdentity.accountId".to_string(),
+            Value::from(ACCOUNT_ID),
+        );
+        own_change.attributes.insert(
+            "userIdentity.principalId".to_string(),
+            Value::from(format!("AROAX:{}", own_session_name())),
+        );
+        own_change.attributes.insert(
+            "userIdentity.accessKeyId".to_string(),
+            Value::from(SESSION_KEY),
+        );
+        own_change.attributes.insert(
+            "userIdentity.sessionContext.sessionIssuer.arn".to_string(),
+            Value::from(ROLE_ARN),
+        );
+
+        let mut spoofed = NormalizedEvent {
+            message: "alice called DeleteBucket on s3.amazonaws.com".to_string(),
+            ..NormalizedEvent::default()
+        };
+        spoofed.attributes.insert(
+            ONEUPTIME_ACTOR_ATTRIBUTE.to_string(),
+            Value::from(ONEUPTIME_ACTOR_VALUE),
+        );
+        spoofed.attributes.insert(
+            ONEUPTIME_ACTOR_CONNECTION_ATTRIBUTE.to_string(),
+            Value::from(CONNECTION_ID),
+        );
+
+        let mut events = vec![own_change, spoofed];
+        let marked = mark_security_events(Some(&cache), PROJECT_ID, &mut events).await;
+        assert_eq!(marked, 1);
+        assert_eq!(
+            events[0].attributes.get(ONEUPTIME_ACTOR_ATTRIBUTE),
+            Some(&Value::from(ONEUPTIME_ACTOR_VALUE))
+        );
+        assert_eq!(
+            events[0]
+                .attributes
+                .get(ONEUPTIME_ACTOR_CONNECTION_ATTRIBUTE),
+            Some(&Value::from(CONNECTION_ID))
+        );
+        assert_eq!(
+            events[0].message,
+            "OneUptime's own change: OneUptime called ModifyDBSnapshotAttribute on rds.amazonaws.com"
+        );
+        // Spoofed attributes were stripped even from non-CloudTrail events.
+        assert!(!events[1].attributes.contains_key(ONEUPTIME_ACTOR_ATTRIBUTE));
+        assert!(!events[1]
+            .attributes
+            .contains_key(ONEUPTIME_ACTOR_CONNECTION_ATTRIBUTE));
     }
 }

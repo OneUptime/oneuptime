@@ -871,10 +871,18 @@ impl ProbeApiClient {
         Ok(resp.json)
     }
 
-    /// Posts an agentless host collection report (`POST /probe/host/collection`).
+    /// Posts an agentless host collection report (`POST /probe/host/collection`), always
+    /// gzip-compressed with at least a 5-minute upload timeout (`HOST_REPORT_UPLOAD_TIMEOUT_IN_MS`).
     pub async fn ingest_host_collection(&self, report: Value) -> Result<Value, ProbeClientError> {
+        let timeout = self.request_timeout.max(COLLECTION_REPORT_UPLOAD_TIMEOUT);
         let resp = self
-            .post_authenticated_json("/probe/host/collection", report, true)
+            .post_authenticated_json_with_options(
+                "/probe/host/collection",
+                report,
+                true,
+                true,
+                Some(timeout),
+            )
             .await?;
         Ok(resp.json)
     }
@@ -1029,13 +1037,21 @@ impl ProbeApiClient {
         Ok(resp.json)
     }
 
-    /// Posts a storage array collection report (`POST /probe/storage-array/collection`).
+    /// Posts a storage array collection report (`POST /probe/storage-array/collection`), always
+    /// gzip-compressed with at least a 5-minute upload timeout (`REPORT_UPLOAD_TIMEOUT_IN_MS`).
     pub async fn ingest_storage_array_collection(
         &self,
         report: Value,
     ) -> Result<Value, ProbeClientError> {
+        let timeout = self.request_timeout.max(COLLECTION_REPORT_UPLOAD_TIMEOUT);
         let resp = self
-            .post_authenticated_json("/probe/storage-array/collection", report, true)
+            .post_authenticated_json_with_options(
+                "/probe/storage-array/collection",
+                report,
+                true,
+                true,
+                Some(timeout),
+            )
             .await?;
         Ok(resp.json)
     }
