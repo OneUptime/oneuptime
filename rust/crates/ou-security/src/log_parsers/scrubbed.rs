@@ -450,9 +450,9 @@ pub fn does_scrub_rule_reach(fields_to_scrub: &str, place: ScrubbedAddressPlace)
     }
 }
 
-/// `isIpAddressScrubRule`: whether `pattern_type` is `"ip_address"`.
+/// `isIpAddressScrubRule`: whether `pattern_type` is `LogScrubPatternType.IPAddress` (`"ipAddress"`).
 pub fn is_ip_address_scrub_rule(pattern_type: &str) -> bool {
-    js_trim(pattern_type) == "ip_address"
+    js_trim(pattern_type) == "ipAddress"
 }
 
 /// `doesScrubRuleApplyTo`: whether a rule scoped to `rule_service_id` applies to a record stored
@@ -528,6 +528,8 @@ pub struct HiddenAddress {
     pub value: String,
     /// Where in the record, when the event says.
     pub place: Option<ScrubbedAddressPlace>,
+    /// The rules of that place's record (`log` or `trace`), when `place` is known.
+    pub signal: Option<ScrubbedAddressSignal>,
     /// The project's rule that explains it, when the scan found one.
     pub rule_id: String,
     /// That rule's name.
@@ -564,12 +566,14 @@ pub fn read_hidden_address(
             kind: ScrubbedAddressKind::Redacted,
             value: SCRUB_REDACTED_VALUE.to_owned(),
         });
+    let place = ScrubbedAddressPlace::from_str(own_text(attributes, keys.scrubbed_in));
     let rule_id = own_text(attributes, keys.rule_id).to_owned();
 
     Some(HiddenAddress {
         kind: scrubbed.kind,
         value: scrubbed.value,
-        place: ScrubbedAddressPlace::from_str(own_text(attributes, keys.scrubbed_in)),
+        place,
+        signal: place.map(get_signal_of_scrubbed_address_place),
         rule_name: if rule_id.is_empty() {
             String::new()
         } else {
@@ -1081,5 +1085,34 @@ mod tests {
             find_hash_token("x [HASHED:3f9a1c0e7b2d4a68] y"),
             Some("[HASHED:3f9a1c0e7b2d4a68]")
         );
+    }
+
+    #[test]
+    fn finds_enabled_ip_address_scrub_rule_matching_place_action_and_service() {
+        let rules = vec![
+            AddressScrubRule {
+                id: "rule-other-service".to_owned(),
+                name: "Other Service".to_owned(),
+                pattern_type: "ipAddress".to_owned(),
+                scrub_action: "redact".to_owned(),
+                fields_to_scrub: "attributes".to_owned(),
+                service_id: Some("svc-b".to_owned()),
+            },
+            AddressScrubRule {
+                id: "rule-match".to_owned(),
+                name: "Scrub Trace IPs".to_owned(),
+                pattern_type: "ipAddress".to_owned(),
+                scrub_action: "redact".to_owned(),
+                fields_to_scrub: "all".to_owned(),
+                service_id: None,
+            },
+        ];
+        let found = find_scrub_rule_that_hid(
+            &rules,
+            ScrubbedAddressKind::Redacted,
+            ScrubbedAddressPlace::SpanAttributes,
+            Some("svc-a"),
+        );
+        assert_eq!(found.map(|r| r.id.as_str()), Some("rule-match"));
     }
 }
