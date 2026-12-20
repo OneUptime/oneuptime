@@ -128,5 +128,5 @@ pub fn is_hyphenated_uuid(text: &str) -> bool {
 /// JavaScript's `String.prototype.trim`: Unicode white space and the byte order
 /// mark, but not U+0085, which Rust's `trim` also takes.
 pub fn js_trim(text: &str) -> &str {
-    text.trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}')
+    ou_config::js::trim(text)
 }

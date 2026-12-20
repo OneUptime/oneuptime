@@ -1603,18 +1603,7 @@ pub(super) fn read_list_page(raw_query: Option<&str>) -> Result<(Value, Value), 
 
 /// JavaScript's `parseInt(text, 10)`: the leading whole number, `None` for `NaN`.
 pub(super) fn js_parse_int(text: &str) -> Option<i64> {
-    let text = text.trim_start();
-    let (negative, rest) = match text.as_bytes().first() {
-        Some(b'-') => (true, &text[1..]),
-        Some(b'+') => (false, &text[1..]),
-        _ => (false, text),
-    };
-    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-    if digits.is_empty() {
-        return None;
-    }
-    let magnitude = digits.parse::<i64>().unwrap_or(i64::MAX);
-    Some(if negative { -magnitude } else { magnitude })
+    ou_config::js::parse_int_i64(text)
 }
 
 /// A store without PostgreSQL (the test double) keeps the SLOs it was handed and no other

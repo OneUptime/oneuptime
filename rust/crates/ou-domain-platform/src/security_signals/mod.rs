@@ -8,11 +8,7 @@ pub mod entities;
 pub mod imported_alerts;
 pub mod matched_events;
 
-use hmac::{Hmac, Mac};
 use serde_json::{Map, Value};
-use sha2::{Digest, Sha256};
-
-type HmacSha256 = Hmac<Sha256>;
 
 /// `OcsfSeverity.Unknown`.
 pub const SEVERITY_UNKNOWN: &str = "Unknown";
@@ -198,15 +194,8 @@ pub struct DetectionFingerprints {
 const PROJECT_KEY_DERIVATION_LABEL: &str = "oneuptime-security-detection-fingerprint";
 const DETECTION_FINGERPRINT_HEX_LENGTH: usize = 16;
 
-fn hmac_sha256(key: &[u8], message: &[u8]) -> Vec<u8> {
-    match HmacSha256::new_from_slice(key) {
-        Ok(mut mac) => {
-            mac.update(message);
-            mac.finalize().into_bytes().to_vec()
-        }
-        // HMAC takes a key of any length; this is never reached.
-        Err(_) => Sha256::digest(message).to_vec(),
-    }
+fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
+    ou_crypto::hmac_sha256_bytes(key, message)
 }
 
 /// The first 16 hex characters of `digest_hex` that are not all digits, so the fingerprint is

@@ -778,7 +778,7 @@ pub(super) fn arg_limit(args: &Value, default_val: i64, max_val: i64) -> i64 {
 }
 
 pub(super) fn ch_escape(raw: &str) -> String {
-    raw.replace('\\', "\\\\").replace('\'', "\\'")
+    ou_db_ch::escape_clickhouse_string(raw)
 }
 
 pub(super) fn parse_feature_flag_time_range(

@@ -10,22 +10,12 @@ use http::HeaderMap;
 /// JavaScript's `\s`: the white space and line terminators a regular expression's `\s`
 /// matches, and `String.prototype.trim` takes off.
 fn is_js_space(c: char) -> bool {
-    matches!(
-        c,
-        '\t' | '\n' | '\u{0B}' | '\u{0C}' | '\r' | ' ' | '\u{A0}' | '\u{1680}' | '\u{2000}'
-            ..='\u{200A}'
-                | '\u{2028}'
-                | '\u{2029}'
-                | '\u{202F}'
-                | '\u{205F}'
-                | '\u{3000}'
-                | '\u{FEFF}'
-    )
+    ou_config::js::is_whitespace(c)
 }
 
 /// JavaScript's `String.prototype.trim`.
 fn js_trim(text: &str) -> &str {
-    text.trim_matches(is_js_space)
+    ou_config::js::trim(text)
 }
 
 /// One label of `Hostname`'s `HOST_REGEX`: `[a-zA-Z0-9_](?:[a-zA-Z0-9_-]{0,61}[a-zA-Z0-9_])?`.

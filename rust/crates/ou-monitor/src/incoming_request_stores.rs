@@ -23,9 +23,8 @@ use ou_config::{ConfigWarning, EnvSource};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
-use std::fmt::{self, Write as _};
+use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -119,12 +118,7 @@ pub fn monitor_sweep_inline_only(env: &EnvSource, warnings: &mut Vec<ConfigWarni
 }
 
 fn sha256_hex(input: &[u8]) -> String {
-    let digest = Sha256::digest(input);
-    let mut hex = String::with_capacity(64);
-    for b in digest {
-        let _ = write!(hex, "{b:02x}");
-    }
-    hex
+    ou_crypto::sha256_hex(input)
 }
 
 fn fred_value_to_string(value: &FredValue) -> Option<String> {

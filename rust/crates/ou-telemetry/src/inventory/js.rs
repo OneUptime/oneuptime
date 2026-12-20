@@ -2,198 +2,29 @@
 //! `String(number)` and `JSON.stringify(number)`, so a value an agent sends is read,
 //! compared and stored as Node read, compared and stored it.
 
-use crate::pipelines::trim_js;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, SubsecRound, Utc};
 use serde_json::Value;
 
-/// JavaScript's `Number(text)`: the text without its surrounding white space read as
-/// a decimal (`1e3`, `.5`, `-2`), `Infinity`, or an unsigned `0x` / `0o` / `0b`
-/// literal; empty text is `0`, anything else `NaN`.
+/// JavaScript's `Number(text)` (`ou_config::js::number`).
 pub fn js_number(text: &str) -> f64 {
-    let text = trim_js(text);
-    if text.is_empty() {
-        return 0.0;
-    }
-    if let Some(value) = radix_literal(text) {
-        return value;
-    }
-    let (sign, unsigned) = match text.as_bytes().first() {
-        Some(b'-') => (-1.0, &text[1..]),
-        Some(b'+') => (1.0, &text[1..]),
-        _ => (1.0, text),
-    };
-    if unsigned == "Infinity" {
-        return sign * f64::INFINITY;
-    }
-    if !is_decimal_literal(unsigned) {
-        return f64::NAN;
-    }
-    unsigned
-        .parse::<f64>()
-        .map(|value| sign * value)
-        .unwrap_or(f64::NAN)
+    ou_config::js::number(text)
 }
 
-// `0x1f`, `0o17`, `0b101`: `None` when the text is not one (and `Some(NaN)` when it
-// starts like one but has a digit its base does not).
-fn radix_literal(text: &str) -> Option<f64> {
-    let bytes = text.as_bytes();
-    if bytes.len() < 2 || bytes[0] != b'0' {
-        return None;
-    }
-    let radix = match bytes[1] {
-        b'x' | b'X' => 16,
-        b'o' | b'O' => 8,
-        b'b' | b'B' => 2,
-        _ => return None,
-    };
-    let digits = &text[2..];
-    if digits.is_empty() {
-        return Some(f64::NAN);
-    }
-    let mut value = 0.0f64;
-    for ch in digits.chars() {
-        match ch.to_digit(radix) {
-            Some(digit) => value = value * f64::from(radix) + f64::from(digit),
-            None => return Some(f64::NAN),
-        }
-    }
-    Some(value)
-}
-
-// `StrUnsignedDecimalLiteral`: digits with an optional fraction (at least one digit
-// in all), then an optional exponent.
-fn is_decimal_literal(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    let mut index = 0;
-    let mut digits = 0;
-    while index < bytes.len() && bytes[index].is_ascii_digit() {
-        index += 1;
-        digits += 1;
-    }
-    if index < bytes.len() && bytes[index] == b'.' {
-        index += 1;
-        while index < bytes.len() && bytes[index].is_ascii_digit() {
-            index += 1;
-            digits += 1;
-        }
-    }
-    if digits == 0 {
-        return false;
-    }
-    if index < bytes.len() && (bytes[index] == b'e' || bytes[index] == b'E') {
-        index += 1;
-        if index < bytes.len() && (bytes[index] == b'+' || bytes[index] == b'-') {
-            index += 1;
-        }
-        let exponent_start = index;
-        while index < bytes.len() && bytes[index].is_ascii_digit() {
-            index += 1;
-        }
-        if index == exponent_start {
-            return false;
-        }
-    }
-    index == bytes.len()
-}
-
-/// JavaScript's `parseInt(text, 10)`: leading white space skipped, an optional sign,
-/// then the decimal digits that follow; `None` (`NaN`) when there are none.
+/// JavaScript's `parseInt(text, 10)`: `None` (`NaN`) when there are no leading digits.
 pub fn js_parse_int(text: &str) -> Option<f64> {
-    let text = text.trim_start_matches(crate::pipelines::is_js_whitespace);
-    let (sign, unsigned) = match text.as_bytes().first() {
-        Some(b'-') => (-1.0, &text[1..]),
-        Some(b'+') => (1.0, &text[1..]),
-        _ => (1.0, text),
-    };
-    let digits: &str = &unsigned[..unsigned
-        .bytes()
-        .position(|b| !b.is_ascii_digit())
-        .unwrap_or(unsigned.len())];
-    if digits.is_empty() {
-        return None;
-    }
-    digits.parse::<f64>().ok().map(|value| sign * value)
+    let parsed = ou_config::js::parse_int(text, Some(10));
+    (!parsed.is_nan()).then_some(parsed)
 }
 
-/// JavaScript's `Number.parseFloat(text)`: leading white space skipped, then the longest
-/// decimal the text starts with (`12.5 GB` is `12.5`); `None` when it starts with none, or
-/// with one no number holds.
+/// JavaScript's `Number.parseFloat(text)`: finite result or `None`.
 pub fn js_parse_float(text: &str) -> Option<f64> {
-    let text = crate::pipelines::trim_js(text);
-    let bytes = text.as_bytes();
-    let digits_from = |from: usize| {
-        bytes
-            .get(from..)
-            .unwrap_or_default()
-            .iter()
-            .take_while(|byte| byte.is_ascii_digit())
-            .count()
-    };
-    let sign = usize::from(matches!(bytes.first(), Some(b'+' | b'-')));
-    let whole = digits_from(sign);
-    let mut end = sign + whole;
-    let mut fraction = 0;
-    if bytes.get(end) == Some(&b'.') {
-        fraction = digits_from(end + 1);
-        if whole + fraction > 0 {
-            end += 1 + fraction;
-        }
-    }
-    if whole + fraction == 0 {
-        return None;
-    }
-    if matches!(bytes.get(end), Some(b'e' | b'E')) {
-        let signed = usize::from(matches!(bytes.get(end + 1), Some(b'+' | b'-')));
-        let exponent = digits_from(end + 1 + signed);
-        if exponent > 0 {
-            end += 1 + signed + exponent;
-        }
-    }
-    text.get(..end)?
-        .parse::<f64>()
-        .ok()
-        .filter(|value| value.is_finite())
+    let parsed = ou_config::js::parse_float(text);
+    parsed.is_finite().then_some(parsed)
 }
 
-/// JavaScript's `String(number)`: `NaN`, `Infinity`, an integer without a fraction,
-/// and the shortest digits that read back as the same number, in exponent form
-/// below `1e-6` and from `1e21`.
+/// JavaScript's `String(number)` (`ou_config::js::number_to_string`).
 pub fn js_number_to_string(value: f64) -> String {
-    if value.is_nan() {
-        return "NaN".to_string();
-    }
-    if value.is_infinite() {
-        return if value > 0.0 { "Infinity" } else { "-Infinity" }.to_string();
-    }
-    if value == 0.0 {
-        return "0".to_string();
-    }
-    let sign = if value < 0.0 { "-" } else { "" };
-    // Rust's `{:e}` writes the shortest digits that read back as the same number.
-    let scientific = format!("{:e}", value.abs());
-    let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
-    let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
-    let exponent: i64 = exponent.parse().unwrap_or(0);
-    let k = digits.len() as i64;
-    let n = exponent + 1;
-    let body = if k <= n && n <= 21 {
-        format!("{digits}{}", "0".repeat((n - k) as usize))
-    } else if 0 < n && n <= 21 {
-        let (whole, fraction) = digits.split_at(n as usize);
-        format!("{whole}.{fraction}")
-    } else if -6 < n && n <= 0 {
-        format!("0.{}{digits}", "0".repeat((-n) as usize))
-    } else {
-        let exponent_sign = if n - 1 < 0 { "-" } else { "+" };
-        let (first, rest) = digits.split_at(1);
-        if rest.is_empty() {
-            format!("{first}e{exponent_sign}{}", (n - 1).abs())
-        } else {
-            format!("{first}.{rest}e{exponent_sign}{}", (n - 1).abs())
-        }
-    };
-    format!("{sign}{body}")
+    ou_config::js::number_to_string(value)
 }
 
 /// `JSON.stringify(number)`: [`js_number_to_string`], and `null` for `NaN` and the
@@ -206,16 +37,9 @@ pub fn js_number_to_json(value: f64) -> String {
     }
 }
 
-/// A JavaScript number as the JSON value Node stored: a whole number as an integer
-/// (`4`, not `4.0`), `null` for `NaN` and the infinities.
+/// A JavaScript number as the JSON value Node stored (`ou_config::js::json_number`).
 pub fn js_number_value(value: f64) -> Value {
-    if !value.is_finite() {
-        return Value::Null;
-    }
-    if value.fract() == 0.0 && value.abs() < 9_007_199_254_740_992.0 {
-        return Value::from(value as i64);
-    }
-    serde_json::Number::from_f64(value).map_or(Value::Null, Value::Number)
+    ou_config::js::json_number(value)
 }
 
 /// A `Date` as JavaScript holds one: to the millisecond.
@@ -229,7 +53,7 @@ pub fn js_date(at: DateTime<Utc>) -> DateTime<Utc> {
 /// without an offset is the server's: UTC. `None` for anything else (Node's
 /// invalid date).
 pub fn parse_js_date(text: &str) -> Option<DateTime<Utc>> {
-    let text = trim_js(text);
+    let text = ou_config::js::trim(text);
     if text.is_empty() {
         return None;
     }

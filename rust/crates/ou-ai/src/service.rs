@@ -228,6 +228,20 @@ pub trait ProjectLlm: Send + Sync + fmt::Debug {
         false
     }
 
+    /// The exact sentence naming which daily AI limit stopped `project_id`, when one is
+    /// reached (`getProjectDailyLimitMessage`), or `None` while there is room.
+    async fn reached_project_daily_limit_message(&self, _project_id: Uuid) -> Option<String> {
+        None
+    }
+
+    /// [`PROJECT_AI_CREDITS_USED_UP_MESSAGE`] when a billed AI call in `project_id` would be
+    /// refused for want of AI credits (`WorkspaceAiRefusal.getCreditsRefusal`), or `None` when
+    /// it may run. Fails open on transient read errors since `execute_with_logging` enforces
+    /// the balance gate again on the call.
+    async fn credits_refusal_message(&self, _project_id: Uuid) -> Option<String> {
+        None
+    }
+
     /// Makes the call (`executeWithLogging`): refused, with an AI Log saying why, when the
     /// project's AI is off, it has no provider, its AI credits are used up or a daily limit or
     /// lane budget is reached; else sent to the provider, logged, and billed when the provider
@@ -548,12 +562,12 @@ fn is_word_byte(byte: u8) -> bool {
 
 /// JavaScript white space (`\s`, what `trim` takes off): Unicode's, less U+0085, and U+FEFF.
 fn is_js_space(c: char) -> bool {
-    (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}'
+    ou_config::js::is_whitespace(c)
 }
 
 /// `text.trim()`.
 fn js_trim(text: &str) -> &str {
-    text.trim_matches(is_js_space)
+    ou_config::js::trim(text)
 }
 
 /// A project's AI calls over the stores (`AIService`).
@@ -1395,6 +1409,59 @@ impl ProjectLlm for AiService {
         AiService::reached_project_daily_limit(self, project_id, Utc::now())
             .await
             .is_some()
+    }
+
+    async fn reached_project_daily_limit_message(&self, project_id: Uuid) -> Option<String> {
+        AiService::reached_project_daily_limit(self, project_id, Utc::now())
+            .await
+            .map(|status| project_daily_limit_message(&status))
+    }
+
+    async fn credits_refusal_message(&self, project_id: Uuid) -> Option<String> {
+        let provider = match provider_for_project(self.providers.as_ref(), project_id).await {
+            Ok(provider) => provider,
+            Err(error) => {
+                tracing::error!(
+                    %project_id,
+                    %error,
+                    "AI: could not check LLM provider for chat AI credits pre-check; not stopping"
+                );
+                return None;
+            }
+        };
+        if !is_billed_on(provider.as_ref(), self.usage.is_billing_enabled()) {
+            return None;
+        }
+        let project = match self.projects.project_ai_row(project_id).await {
+            Ok(Some(project)) => project,
+            Ok(None) => return None,
+            Err(error) => {
+                tracing::error!(
+                    %project_id,
+                    %error,
+                    "AI: could not check project AI credits for chat pre-check; not stopping"
+                );
+                return None;
+            }
+        };
+        if project.ai_current_balance_in_usd_cents > 0 {
+            return None;
+        }
+        let auto_state = self.billing.auto_recharge_state(project_id, &project).await;
+        if auto_state == AutoRechargeState::Ready {
+            return None;
+        }
+        let is_auto_recharge_on = auto_recharge_settings(&project, None).is_set_up;
+        AiCreditsUsedUpOwnerNotice::notify_if_first(
+            self.projects.as_ref(),
+            self.notifier.as_ref(),
+            self.dashboard_url.as_deref(),
+            project_id,
+            is_auto_recharge_on,
+            project.low_ai_balance_notification_sent_to_owners,
+        )
+        .await;
+        Some(PROJECT_AI_CREDITS_USED_UP_MESSAGE.to_string())
     }
 
     async fn execute_with_logging(&self, request: AiLogRequest) -> Result<AiLogResponse, DbError> {

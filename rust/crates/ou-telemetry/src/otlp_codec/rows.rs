@@ -1,0 +1,1441 @@
+//! ClickHouse V3 row models and OTLP conversion helpers.
+
+use super::*;
+
+// ============================================================================
+// 6. Exact ClickHouse JSONEachRow Row Models (Schema-IR Compliant)
+// ============================================================================
+
+/// The 6 scalar denormalized entity key columns shared by every V3 telemetry table.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScalarEntityKeys {
+    /// Service entity key (16 hex chars or `""`).
+    pub service_entity_key: String,
+    /// Host entity key (16 hex chars or `""`).
+    pub host_entity_key: String,
+    /// Kubernetes Pod entity key (16 hex chars or `""`).
+    pub k8s_pod_entity_key: String,
+    /// Kubernetes Node entity key (16 hex chars or `""`).
+    pub k8s_node_entity_key: String,
+    /// Kubernetes Cluster entity key (16 hex chars or `""`).
+    pub k8s_cluster_entity_key: String,
+    /// Container entity key (16 hex chars or `""`).
+    pub container_entity_key: String,
+}
+
+/// Exact ClickHouse `LogItemV3` row (26 columns).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogItemV3 {
+    /// Row UUIDv7 (`_id`).
+    #[serde(rename = "_id")]
+    pub id: String,
+    /// Insertion timestamp.
+    pub created_at: String,
+    /// Tenant project ID.
+    pub project_id: String,
+    /// Primary entity ID.
+    pub primary_entity_id: String,
+    /// Primary entity discriminator.
+    pub primary_entity_type: Option<String>,
+    /// Log event timestamp (DateTime64).
+    pub time: String,
+    /// Log event timestamp in Unix nanoseconds.
+    pub time_unix_nano: u64,
+    /// Normalized severity text.
+    pub severity_text: String,
+    /// OTel severity number (0..=24).
+    pub severity_number: i32,
+    /// Flattened string-string attribute map.
+    pub attributes: BTreeMap<String, String>,
+    /// Sorted list of attribute keys.
+    pub attribute_keys: Vec<String>,
+    /// Membership entity keys.
+    pub entity_keys: Vec<String>,
+    /// 6 scalar entity key columns.
+    #[serde(flatten)]
+    pub scalar_entity_keys: ScalarEntityKeys,
+    /// Optional 32-char trace ID.
+    pub trace_id: Option<String>,
+    /// Optional 16-char span ID.
+    pub span_id: Option<String>,
+    /// Session replay correlation ID (`""` when absent).
+    pub session_id: String,
+    /// Log body text.
+    pub body: Option<String>,
+    /// Observed timestamp in Unix nanoseconds.
+    pub observed_time_unix_nano: Option<u64>,
+    /// Dropped attributes count.
+    pub dropped_attributes_count: Option<u32>,
+    /// W3C trace flags.
+    pub flags: Option<u32>,
+    /// TTL retention expiration timestamp.
+    pub retention_date: String,
+}
+
+/// Exact ClickHouse `MetricItemV3` row (41 columns).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MetricItemV3 {
+    /// Row UUIDv7 (`_id`).
+    #[serde(rename = "_id")]
+    pub id: String,
+    /// Insertion timestamp.
+    pub created_at: String,
+    /// Tenant project ID.
+    pub project_id: String,
+    /// Primary entity ID.
+    pub primary_entity_id: String,
+    /// Primary entity discriminator.
+    pub primary_entity_type: Option<String>,
+    /// Metric name.
+    pub name: String,
+    /// Aggregation temporality (`"Delta"`, `"Cumulative"`, or `None`).
+    pub aggregation_temporality: Option<String>,
+    /// Point type (`"Sum"`, `"Gauge"`, `"Histogram"`, `"ExponentialHistogram"`, `"Summary"`).
+    pub metric_point_type: Option<String>,
+    /// Point timestamp (DateTime64).
+    pub time: String,
+    /// Optional interval start timestamp (DateTime64).
+    pub start_time: Option<String>,
+    /// Point timestamp in Unix nanoseconds.
+    pub time_unix_nano: u64,
+    /// Optional interval start timestamp in Unix nanoseconds.
+    pub start_time_unix_nano: Option<u64>,
+    /// Flattened attribute map.
+    pub attributes: BTreeMap<String, String>,
+    /// Sorted list of attribute keys.
+    pub attribute_keys: Vec<String>,
+    /// Monitor step ID (`""` for OTLP metrics).
+    pub monitor_step_id: String,
+    /// Membership entity keys.
+    pub entity_keys: Vec<String>,
+    /// 6 scalar entity key columns.
+    #[serde(flatten)]
+    pub scalar_entity_keys: ScalarEntityKeys,
+    /// Monotonicity flag for Sums.
+    pub is_monotonic: Option<bool>,
+    /// Observation count (`None` on `FLAG_NO_RECORDED_VALUE` stale markers).
+    pub count: Option<u64>,
+    /// Observation sum (`None` on stale markers).
+    pub sum: Option<f64>,
+    /// Scalar gauge/sum value (`None` on stale markers).
+    pub value: Option<f64>,
+    /// Minimum observed value (`None` on stale markers).
+    pub min: Option<f64>,
+    /// Maximum observed value (`None` on stale markers).
+    pub max: Option<f64>,
+    /// Histogram bucket counts (`[]` on stale markers).
+    pub bucket_counts: Vec<u64>,
+    /// Histogram explicit upper bounds (kept on stale markers to name series).
+    pub explicit_bounds: Vec<f64>,
+    /// Exponential histogram scale.
+    pub scale: Option<i32>,
+    /// Exponential histogram zero bucket count (`0` on stale markers).
+    pub zero_count: Option<u64>,
+    /// Exponential histogram positive bucket offset.
+    pub positive_offset: Option<i32>,
+    /// Exponential histogram positive bucket counts (`[]` on stale markers).
+    pub positive_bucket_counts: Vec<u64>,
+    /// Exponential histogram negative bucket offset.
+    pub negative_offset: Option<i32>,
+    /// Exponential histogram negative bucket counts (`[]` on stale markers).
+    pub negative_bucket_counts: Vec<u64>,
+    /// Summary quantiles (kept on stale markers to name series).
+    pub summary_quantiles: Vec<f64>,
+    /// Summary values (`[]` on stale markers).
+    pub summary_values: Vec<f64>,
+    /// First exemplar trace ID.
+    pub trace_id: Option<String>,
+    /// First exemplar span ID.
+    pub span_id: Option<String>,
+    /// TTL retention expiration timestamp.
+    pub retention_date: String,
+}
+
+/// Exact ClickHouse `SpanItemV3` row (52 columns, including all 17 LLM columns).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpanItemV3 {
+    /// Row UUIDv7 (`_id`).
+    #[serde(rename = "_id")]
+    pub id: String,
+    /// Insertion timestamp.
+    pub created_at: String,
+    /// Tenant project ID.
+    pub project_id: String,
+    /// Primary entity ID.
+    pub primary_entity_id: String,
+    /// Primary entity discriminator.
+    pub primary_entity_type: Option<String>,
+    /// Span start time (DateTime64).
+    pub start_time: String,
+    /// Span end time (DateTime64).
+    pub end_time: String,
+    /// Span start time in Unix nanoseconds.
+    pub start_time_unix_nano: u64,
+    /// Span duration in nanoseconds.
+    pub duration_unix_nano: u64,
+    /// Span end time in Unix nanoseconds.
+    pub end_time_unix_nano: u64,
+    /// 32-char lowercase hex trace ID.
+    pub trace_id: String,
+    /// 16-char lowercase hex span ID.
+    pub span_id: String,
+    /// Session replay session ID (`""` when absent).
+    pub session_id: String,
+    /// Optional parent span ID.
+    pub parent_span_id: Option<String>,
+    /// Optional W3C trace state.
+    pub trace_state: Option<String>,
+    /// Flattened string-string attribute map.
+    pub attributes: BTreeMap<String, String>,
+    /// Sorted list of attribute keys.
+    pub attribute_keys: Vec<String>,
+    /// Membership entity keys.
+    pub entity_keys: Vec<String>,
+    /// 6 scalar entity key columns.
+    #[serde(flatten)]
+    pub scalar_entity_keys: ScalarEntityKeys,
+    /// Span events JSON array.
+    pub events: Vec<JsonValue>,
+    /// Span links JSON array.
+    pub links: Vec<JsonValue>,
+    /// Status code (0 = Unset, 1 = Ok, 2 = Error).
+    pub status_code: Option<i32>,
+    /// Status message.
+    pub status_message: Option<String>,
+    /// Span operation name.
+    pub name: Option<String>,
+    /// Span kind string (`SPAN_KIND_SERVER`, `SPAN_KIND_CLIENT`, ...).
+    pub kind: Option<String>,
+    /// Whether this span carries at least one `"exception"` event.
+    pub has_exception: bool,
+    /// Whether this span has no parent span ID.
+    pub is_root_span: bool,
+    /// Whether this span is a root, SERVER, or CONSUMER span.
+    pub is_entry_span: bool,
+    // --- All 17 GenAI / LLM columns ---
+    /// True when this span is an LLM/GenAI/agent operation.
+    pub is_llm_span: bool,
+    /// Normalized provider (`"openai"`, `"anthropic"`, `"azure.ai.openai"`, ...).
+    pub llm_system: Option<String>,
+    /// Operation (`"chat"`, `"embeddings"`, `"execute_tool"`, ...).
+    pub llm_operation: Option<String>,
+    /// Requested model ID.
+    pub llm_request_model: Option<String>,
+    /// Served response model ID.
+    pub llm_response_model: Option<String>,
+    /// Agent name.
+    pub llm_agent_name: Option<String>,
+    /// Tool name.
+    pub llm_tool_name: Option<String>,
+    /// Input token count (including cache read & write tokens).
+    pub llm_input_tokens: i32,
+    /// Output token count.
+    pub llm_output_tokens: i32,
+    /// Total token count.
+    pub llm_total_tokens: i32,
+    /// Call cost in USD (reported or catalog-estimated).
+    pub llm_cost: f64,
+    /// Conversation/session ID grouping LLM calls.
+    pub llm_conversation_id: String,
+    /// Internal employee user ID (never downstream customer!).
+    pub llm_user_id: Option<String>,
+    /// Internal employee user email.
+    pub llm_user_email: Option<String>,
+    /// Team / cost center.
+    pub llm_team: Option<String>,
+    /// Call classification (`"answer"`, `"agent"`, `"tool"`, `"embedding"`, `"retrieval"`, `"other"`, or `""`).
+    pub llm_call_kind: String,
+    /// Answer quality / failure issue tags (`["failed"]`, `["empty"]`, ...).
+    pub llm_issues: Vec<String>,
+    /// Post-scrub user message preview (max 300 chars).
+    pub llm_user_message_preview: String,
+    /// TTL retention expiration timestamp.
+    pub retention_date: String,
+}
+
+/// Exact ClickHouse `ProfileItemV3` row (29 columns).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileItemV3 {
+    /// Row UUIDv7 (`_id`).
+    #[serde(rename = "_id")]
+    pub id: String,
+    /// Insertion timestamp.
+    pub created_at: String,
+    /// Tenant project ID.
+    pub project_id: String,
+    /// Primary entity ID.
+    pub primary_entity_id: String,
+    /// Primary entity discriminator.
+    pub primary_entity_type: Option<String>,
+    /// Profile ID hex.
+    pub profile_id: String,
+    /// Linked trace ID.
+    pub trace_id: Option<String>,
+    /// Linked span ID.
+    pub span_id: Option<String>,
+    /// Profile start time.
+    pub start_time: String,
+    /// Profile end time.
+    pub end_time: String,
+    /// Profile start time in Unix nanoseconds.
+    pub start_time_unix_nano: u64,
+    /// Profile end time in Unix nanoseconds.
+    pub end_time_unix_nano: u64,
+    /// Duration in nanoseconds.
+    pub duration_nano: u64,
+    /// Profile sample type (e.g. `"cpu"`, `"samples"`).
+    pub profile_type: String,
+    /// Sample unit (e.g. `"nanoseconds"`, `"count"`).
+    pub unit: String,
+    /// Period type.
+    pub period_type: Option<String>,
+    /// Sampling period.
+    pub period: Option<u64>,
+    /// Attributes map.
+    pub attributes: BTreeMap<String, String>,
+    /// Sorted attribute keys.
+    pub attribute_keys: Vec<String>,
+    /// Membership entity keys.
+    pub entity_keys: Vec<String>,
+    /// 6 scalar entity key columns.
+    #[serde(flatten)]
+    pub scalar_entity_keys: ScalarEntityKeys,
+    /// Number of samples in this profile.
+    pub sample_count: u64,
+    /// Original payload format.
+    pub original_payload_format: Option<String>,
+    /// TTL retention expiration timestamp.
+    pub retention_date: String,
+}
+
+/// Exact ClickHouse `ProfileSampleItemV3` row (24 columns).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileSampleItemV3 {
+    /// Row UUIDv7 (`_id`).
+    #[serde(rename = "_id")]
+    pub id: String,
+    /// Insertion timestamp.
+    pub created_at: String,
+    /// Tenant project ID.
+    pub project_id: String,
+    /// Primary entity ID.
+    pub primary_entity_id: String,
+    /// Primary entity discriminator.
+    pub primary_entity_type: Option<String>,
+    /// Parent profile ID.
+    pub profile_id: String,
+    /// Optional trace ID.
+    pub trace_id: Option<String>,
+    /// Optional span ID.
+    pub span_id: Option<String>,
+    /// Sample timestamp.
+    pub time: String,
+    /// Sample timestamp in Unix nanoseconds.
+    pub time_unix_nano: u64,
+    /// Resolved frame strings (leaf to root).
+    pub stacktrace: Vec<String>,
+    /// SHA-256 hex digest of the stacktrace.
+    pub stacktrace_hash: String,
+    /// Frame type tags.
+    pub frame_types: Vec<String>,
+    /// Sample value.
+    pub value: u64,
+    /// Profile type.
+    pub profile_type: String,
+    /// Sample labels.
+    pub labels: BTreeMap<String, String>,
+    /// Membership entity keys.
+    pub entity_keys: Vec<String>,
+    /// 6 scalar entity key columns.
+    #[serde(flatten)]
+    pub scalar_entity_keys: ScalarEntityKeys,
+    /// TTL retention expiration timestamp.
+    pub retention_date: String,
+}
+
+/// Exact ClickHouse `ProfileStackV1` row (4 columns).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileStackV1 {
+    /// Tenant project ID.
+    pub project_id: String,
+    /// SHA-256 hex digest of `stacktrace`.
+    pub stacktrace_hash: String,
+    /// Resolved stack frames.
+    pub stacktrace: Vec<String>,
+    /// TTL retention expiration timestamp.
+    pub retention_date: String,
+}
+
+/// Exact ClickHouse `ExceptionItemV3` row (32 columns).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExceptionItemV3 {
+    /// Row UUIDv7 (`_id`).
+    #[serde(rename = "_id")]
+    pub id: String,
+    /// Insertion timestamp.
+    pub created_at: String,
+    /// Tenant project ID.
+    pub project_id: String,
+    /// Primary entity ID.
+    pub primary_entity_id: String,
+    /// Primary entity discriminator.
+    pub primary_entity_type: Option<String>,
+    /// Occurrence timestamp.
+    pub time: String,
+    /// Occurrence timestamp in Unix nanoseconds.
+    pub time_unix_nano: u64,
+    /// Exception class / type name.
+    pub exception_type: Option<String>,
+    /// Post-scrub stack trace text.
+    pub stack_trace: Option<String>,
+    /// Post-scrub exception message.
+    pub message: Option<String>,
+    /// Span status code if extracted from a span.
+    pub span_status_code: Option<i32>,
+    /// Whether the exception escaped the span scope.
+    pub escaped: Option<bool>,
+    /// Associated trace ID.
+    pub trace_id: Option<String>,
+    /// Associated span ID.
+    pub span_id: Option<String>,
+    /// Session replay session ID (`""` when absent).
+    pub session_id: String,
+    /// End-user ID (`""` when absent).
+    pub user_id: String,
+    /// Duplicate-of fingerprint (`""` when canonical).
+    pub duplicate_of: String,
+    /// Resolved group fingerprint (64 lowercase hex chars).
+    pub fingerprint: String,
+    /// Span name if extracted from a span.
+    pub span_name: Option<String>,
+    /// Service release / version.
+    pub release: Option<String>,
+    /// Deployment environment.
+    pub environment: Option<String>,
+    /// Optional serialized parsed frames JSON.
+    pub parsed_frames: Option<String>,
+    /// Attributes map.
+    pub attributes: BTreeMap<String, String>,
+    /// Sorted attribute keys.
+    pub attribute_keys: Vec<String>,
+    /// Membership entity keys.
+    pub entity_keys: Vec<String>,
+    /// 6 scalar entity key columns.
+    #[serde(flatten)]
+    pub scalar_entity_keys: ScalarEntityKeys,
+    /// TTL retention expiration timestamp.
+    pub retention_date: String,
+}
+
+/// Sidecar ClickHouse `SecurityAddressVaultV1` row (5 columns).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecurityAddressVaultV1 {
+    /// Project ID.
+    pub project_id: String,
+    /// Scrub hash token (`[HASHED:<16-hex>]`).
+    pub token: String,
+    /// Canonical IP address.
+    pub address: String,
+    /// First seen timestamp.
+    pub first_seen_at: String,
+    /// Last seen timestamp.
+    pub last_seen_at: String,
+}
+
+/// Sidecar ClickHouse `SecurityUserVaultV1` row (5 columns).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecurityUserVaultV1 {
+    /// Project ID.
+    pub project_id: String,
+    /// Scrub hash token (`[HASHED:<16-hex>]`).
+    pub token: String,
+    /// Original user value.
+    pub user_value: String,
+    /// First seen timestamp.
+    pub first_seen_at: String,
+    /// Last seen timestamp.
+    pub last_seen_at: String,
+}
+
+/// Sidecar ClickHouse `ScrubRuleValueCountV1` row (8 columns).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScrubRuleValueCountV1 {
+    /// Project ID.
+    pub project_id: String,
+    /// Scrub rule ID.
+    pub scrub_rule_id: String,
+    /// Signal (`"logs"` or `"traces"`).
+    pub signal: String,
+    /// Service / primary entity ID.
+    pub service_id: String,
+    /// Service version (`""` if absent).
+    pub service_version: String,
+    /// Truncated hour timestamp.
+    pub hour: String,
+    /// Number of values modified by the rule.
+    pub value_count: u64,
+    /// Timestamp of last modification.
+    pub last_changed_at: String,
+}
+
+// ============================================================================
+// 7. Conversion Helpers (OTLP -> ClickHouse V3 Rows)
+// ============================================================================
+
+/// Formats Unix nanoseconds into ClickHouse `DateTime64(6)` UTC string (`YYYY-MM-DD HH:MM:SS.ffffff`).
+pub fn format_ch_datetime64(unix_nano: u64, fallback: DateTime<Utc>) -> String {
+    let dt = if unix_nano == 0 {
+        fallback
+    } else {
+        let secs = i64::try_from(unix_nano / 1_000_000_000).unwrap_or(fallback.timestamp());
+        let nanos = (unix_nano % 1_000_000_000) as u32;
+        Utc.timestamp_opt(secs, nanos).single().unwrap_or(fallback)
+    };
+    dt.format("%Y-%m-%d %H:%M:%S%.6f").to_string()
+}
+
+/// Formats a `DateTime<Utc>` into ClickHouse `DateTime` UTC string (`YYYY-MM-DD HH:MM:SS`).
+pub fn format_ch_datetime(dt: DateTime<Utc>) -> String {
+    dt.format("%Y-%m-%d %H:%M:%S").to_string()
+}
+
+/// Computes ClickHouse `retentionDate` string (`now + retention_days`), at most the longest a
+/// retention may be set to.
+pub fn format_retention_date(now: DateTime<Utc>, retention_days: i64) -> String {
+    format_ch_datetime(
+        now + ChronoDuration::days(retention_days.clamp(
+            1,
+            crate::validation::TELEMETRY_RETENTION_MAX_CONFIGURABLE_DAYS,
+        )),
+    )
+}
+
+/// Maps OTLP SpanKind integer to ClickHouse stored enum string.
+pub fn span_kind_to_str(kind: i32) -> &'static str {
+    match kind {
+        2 => "SPAN_KIND_SERVER",
+        3 => "SPAN_KIND_CLIENT",
+        4 => "SPAN_KIND_PRODUCER",
+        5 => "SPAN_KIND_CONSUMER",
+        _ => "SPAN_KIND_INTERNAL",
+    }
+}
+
+/// Returns `true` if a span is an entry span (`isRootSpan || SERVER || CONSUMER`).
+pub fn compute_is_entry_span(is_root_span: bool, kind: Option<&str>) -> bool {
+    is_root_span || matches!(kind, Some("SPAN_KIND_SERVER" | "SPAN_KIND_CONSUMER"))
+}
+
+/// Maps OTLP `AggregationTemporality` integer to ClickHouse string.
+pub fn temporality_to_str(t: i32) -> Option<String> {
+    match t {
+        1 => Some("Delta".to_string()),
+        2 => Some("Cumulative".to_string()),
+        _ => None,
+    }
+}
+
+/// Maps an OTel `severity_number` (`0..=24`) to OneUptime's 7 canonical severity words.
+pub fn canonical_severity_text_for_number(severity_number: i32) -> &'static str {
+    match severity_number {
+        1..=4 => "Trace",
+        5..=8 => "Debug",
+        9..=12 => "Information",
+        13..=16 => "Warning",
+        17..=20 => "Error",
+        21..=24 => "Fatal",
+        _ => "Unspecified",
+    }
+}
+
+/// Resolves a log severity text string (any case/whitespace) to an OTel severity number (`0..=24`).
+pub fn log_severity_number_from_text(severity_text: &str) -> i32 {
+    let trimmed = severity_text.trim();
+    if trimmed.is_empty() {
+        return 0;
+    }
+    crate::pipelines::log_severity_number_from_text(&trimmed.to_ascii_uppercase())
+}
+
+/// Normalizes log severity to OneUptime's 7 canonical words (`Fatal`, `Error`,
+/// `Warning`, `Information`, `Debug`, `Trace`, `Unspecified`) and its OTel `severity_number`
+/// (matching `packages/Common/Types/Log/LogSeverity.ts` & `OtelLogsIngestService.ts`).
+///
+/// An explicit positive `severity_number` always wins over `severity_text`; when
+/// `severity_number <= 0`, `severity_text` is resolved through the full 35+ spelling +
+/// numbered-step + Go `slog` table (`log_severity_number_from_text`).
+pub fn normalize_severity_text(severity_text: &str, severity_number: i32) -> (String, i32) {
+    let resolved_num = if severity_number > 0 {
+        severity_number
+    } else {
+        log_severity_number_from_text(severity_text)
+    };
+    let canonical = canonical_severity_text_for_number(resolved_num);
+    (canonical.to_string(), resolved_num)
+}
+
+pub(super) fn insert_flattened_any_value(
+    map: &mut BTreeMap<String, String>,
+    key: String,
+    value: &AnyValue,
+    depth: usize,
+) {
+    const MAX_FLATTEN_DEPTH: usize = 8;
+    if let AnyValue::KvList(entries) = value {
+        // Keep GenAI structured message lists as JSON text so scrub rules & conversation readers reach them.
+        let bare_key = key
+            .strip_prefix("resource.")
+            .or_else(|| key.strip_prefix("scope."))
+            .unwrap_or(&key);
+        if depth < MAX_FLATTEN_DEPTH
+            && !entries.is_empty()
+            && !crate::special_logs::is_genai_json_text_attribute(bare_key)
+        {
+            for child in entries {
+                if child.key.is_empty() {
+                    continue;
+                }
+                let child_key = format!("{key}.{}", child.key);
+                insert_flattened_any_value(map, child_key, &child.value, depth + 1);
+            }
+            return;
+        }
+    }
+    map.insert(key, value.to_attr_string());
+}
+
+/// Flattens resource, scope, and record attributes into a single `BTreeMap<String, String>`
+/// with `resource.` and `scope.` prefixes and recursive dotted flattening of nested
+/// `KvList` maps matching OneUptime's ClickHouse storage convention (`Telemetry.ts:600-790`).
+pub fn flatten_attributes(
+    resource: Option<&OtlpResource>,
+    scope: Option<&InstrumentationScope>,
+    record_attrs: &[KeyValue],
+) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    if let Some(res) = resource {
+        for kv in &res.attributes {
+            insert_flattened_any_value(&mut map, format!("resource.{}", kv.key), &kv.value, 0);
+        }
+    }
+    if let Some(sc) = scope {
+        if !sc.name.is_empty() {
+            map.insert("scope.name".to_string(), sc.name.clone());
+        }
+        if !sc.version.is_empty() {
+            map.insert("scope.version".to_string(), sc.version.clone());
+        }
+        for kv in &sc.attributes {
+            insert_flattened_any_value(&mut map, format!("scope.{}", kv.key), &kv.value, 0);
+        }
+    }
+    for kv in record_attrs {
+        insert_flattened_any_value(&mut map, kv.key.clone(), &kv.value, 0);
+    }
+    map
+}
+
+pub(super) fn merge_resource_stamps(
+    attributes: &mut BTreeMap<String, String>,
+    stamps: &BTreeMap<String, String>,
+) {
+    for (k, v) in stamps {
+        if !k.is_empty() && !v.is_empty() {
+            attributes.insert(k.clone(), v.clone());
+        }
+    }
+}
+
+/// Extracts session replay correlation ID from flattened attributes.
+pub fn extract_session_id(attrs: &BTreeMap<String, String>) -> String {
+    for key in [
+        "session.id",
+        "resource.session.id",
+        "rum.session.id",
+        "resource.rum.session.id",
+    ] {
+        if let Some(val) = attrs.get(key) {
+            if !val.trim().is_empty() {
+                return val.trim().to_string();
+            }
+        }
+    }
+    String::new()
+}
+
+/// Extracts first non-empty exemplar `(trace_id, span_id)` pair.
+pub fn extract_exemplar_ids(exemplars: &[OtlpExemplar]) -> (Option<String>, Option<String>) {
+    for ex in exemplars {
+        if !ex.trace_id.is_empty() {
+            return (
+                Some(ex.trace_id.clone()),
+                if ex.span_id.is_empty() {
+                    None
+                } else {
+                    Some(ex.span_id.clone())
+                },
+            );
+        }
+    }
+    (None, None)
+}
+
+/// Context required to materialize ClickHouse rows for a resource block.
+#[derive(Debug, Clone)]
+pub struct RowMaterializeContext {
+    /// Owning project ID.
+    pub project_id: String,
+    /// Resolved primary entity ID.
+    pub primary_entity_id: String,
+    /// Primary entity type discriminator (Node's `ServiceType`, e.g. `"OpenTelemetry"`).
+    pub primary_entity_type: String,
+    /// Resource-level entity keys.
+    pub entity_keys: Vec<String>,
+    /// Resource-level scalar entity keys.
+    pub scalar_entity_keys: ScalarEntityKeys,
+    /// Cross-cutting OneUptime resource ID/name attributes (`oneuptime.service.*`,
+    /// `oneuptime.host.*`, `oneuptime.docker.host.*`, `oneuptime.podman.host.*`,
+    /// `oneuptime.kubernetes.cluster.*`, `oneuptime.database.server.*`) stamped
+    /// onto every row (`Telemetry.ts:525-596`).
+    pub resource_stamps: BTreeMap<String, String>,
+    /// Retention days for TTL calculation.
+    pub retention_days: i64,
+    /// Ingestion timestamp.
+    pub now: DateTime<Utc>,
+}
+
+/// Converts a single `OtlpLogRecord` to a `LogItemV3` row.
+pub fn log_record_to_row(
+    rec: &OtlpLogRecord,
+    resource: Option<&OtlpResource>,
+    scope: Option<&InstrumentationScope>,
+    ctx: &RowMaterializeContext,
+) -> LogItemV3 {
+    let mut attributes = flatten_attributes(resource, scope, &rec.attributes);
+    merge_resource_stamps(&mut attributes, &ctx.resource_stamps);
+    if !rec.event_name.is_empty() {
+        attributes
+            .entry("event.name".to_string())
+            .or_insert_with(|| rec.event_name.clone());
+    }
+    let attribute_keys: Vec<String> = attributes.keys().cloned().collect();
+    let session_id = extract_session_id(&attributes);
+    let ts_nano = if rec.time_unix_nano > 0 {
+        rec.time_unix_nano
+    } else if rec.observed_time_unix_nano > 0 {
+        rec.observed_time_unix_nano
+    } else {
+        ctx.now.timestamp_nanos_opt().unwrap_or(0) as u64
+    };
+    let (severity_text, severity_number) =
+        normalize_severity_text(&rec.severity_text, rec.severity_number);
+
+    LogItemV3 {
+        id: Uuid::now_v7().to_string(),
+        created_at: format_ch_datetime(ctx.now),
+        project_id: ctx.project_id.clone(),
+        primary_entity_id: ctx.primary_entity_id.clone(),
+        primary_entity_type: Some(ctx.primary_entity_type.clone()),
+        time: format_ch_datetime64(ts_nano, ctx.now),
+        time_unix_nano: ts_nano,
+        severity_text,
+        severity_number,
+        attributes,
+        attribute_keys,
+        entity_keys: ctx.entity_keys.clone(),
+        scalar_entity_keys: ctx.scalar_entity_keys.clone(),
+        trace_id: if rec.trace_id.is_empty() {
+            None
+        } else {
+            Some(rec.trace_id.clone())
+        },
+        span_id: if rec.span_id.is_empty() {
+            None
+        } else {
+            Some(rec.span_id.clone())
+        },
+        session_id,
+        body: rec
+            .body
+            .as_ref()
+            .map(crate::special_logs::log_body_to_stored_string),
+        observed_time_unix_nano: if rec.observed_time_unix_nano > 0 {
+            Some(rec.observed_time_unix_nano)
+        } else {
+            None
+        },
+        dropped_attributes_count: Some(rec.dropped_attributes_count),
+        flags: Some(rec.flags),
+        retention_date: format_retention_date(ctx.now, ctx.retention_days),
+    }
+}
+
+/// Converts a single `OtlpSpan` to a `SpanItemV3` row (before pipeline/LLM enrichment).
+pub fn span_to_row(
+    sp: &OtlpSpan,
+    resource: Option<&OtlpResource>,
+    scope: Option<&InstrumentationScope>,
+    ctx: &RowMaterializeContext,
+) -> SpanItemV3 {
+    let mut attributes = flatten_attributes(resource, scope, &sp.attributes);
+    merge_resource_stamps(&mut attributes, &ctx.resource_stamps);
+    let attribute_keys: Vec<String> = attributes.keys().cloned().collect();
+
+    // Parse & strip OneUptime's W3C `tracestate` member (`oneuptime=sid:...;p:...`):
+    // links backend spans to the browser replay session, blanks synthetic browser parent
+    // span IDs so entry spans become root spans, and removes `oneuptime=...` from traceState
+    // so the session ID lives ONLY in `sessionId` for GDPR erasure.
+    let parsed_ts = crate::span_repair::parse_session_trace_state(&sp.trace_state);
+    let mut session_id = extract_session_id(&attributes);
+    if session_id.is_empty() {
+        if let Some(ref st) = parsed_ts.session_trace_state {
+            session_id = st.session_id.clone();
+        }
+    }
+    let parent_is_synthetic = parsed_ts
+        .session_trace_state
+        .as_ref()
+        .and_then(|st| st.synthetic_parent_span_id.as_deref())
+        .is_some_and(|syn| {
+            !sp.parent_span_id.is_empty() && sp.parent_span_id.eq_ignore_ascii_case(syn)
+        });
+    let effective_parent_span_id = if sp.parent_span_id.is_empty() || parent_is_synthetic {
+        None
+    } else {
+        Some(sp.parent_span_id.clone())
+    };
+    let is_root_span = effective_parent_span_id.is_none();
+    let kind_str = span_kind_to_str(sp.kind);
+    let is_entry_span = compute_is_entry_span(is_root_span, Some(kind_str));
+    let duration_unix_nano = sp
+        .end_time_unix_nano
+        .saturating_sub(sp.start_time_unix_nano);
+
+    let events: Vec<JsonValue> = sp
+        .events
+        .iter()
+        .map(|ev| {
+            let ev_attrs: JsonMap<String, JsonValue> = ev
+                .attributes
+                .iter()
+                .map(|kv| (kv.key.clone(), kv.value.to_json_value()))
+                .collect();
+            serde_json::json!({
+                "name": ev.name,
+                "time": format_ch_datetime64(ev.time_unix_nano, ctx.now),
+                "timeUnixNano": ev.time_unix_nano,
+                "attributes": ev_attrs,
+            })
+        })
+        .collect();
+    // An exception its emitter declared no defect (`error.class`) is none (Node's
+    // `getSpanEvents`): the span files no Issue for it, and drop filters read it so.
+    let has_exception = events.iter().any(is_reported_exception_event);
+
+    let links: Vec<JsonValue> = sp
+        .links
+        .iter()
+        .map(|lk| {
+            let lk_attrs: JsonMap<String, JsonValue> = lk
+                .attributes
+                .iter()
+                .map(|kv| (kv.key.clone(), kv.value.to_json_value()))
+                .collect();
+            serde_json::json!({
+                "traceId": lk.trace_id,
+                "spanId": lk.span_id,
+                "attributes": lk_attrs,
+            })
+        })
+        .collect();
+
+    SpanItemV3 {
+        id: Uuid::now_v7().to_string(),
+        created_at: format_ch_datetime(ctx.now),
+        project_id: ctx.project_id.clone(),
+        primary_entity_id: ctx.primary_entity_id.clone(),
+        primary_entity_type: Some(ctx.primary_entity_type.clone()),
+        start_time: format_ch_datetime64(sp.start_time_unix_nano, ctx.now),
+        end_time: format_ch_datetime64(sp.end_time_unix_nano, ctx.now),
+        start_time_unix_nano: sp.start_time_unix_nano,
+        duration_unix_nano,
+        end_time_unix_nano: sp.end_time_unix_nano,
+        trace_id: sp.trace_id.clone(),
+        span_id: sp.span_id.clone(),
+        session_id,
+        parent_span_id: effective_parent_span_id,
+        trace_state: if parsed_ts.remaining_trace_state.is_empty() {
+            None
+        } else {
+            Some(parsed_ts.remaining_trace_state)
+        },
+        attributes,
+        attribute_keys,
+        entity_keys: ctx.entity_keys.clone(),
+        scalar_entity_keys: ctx.scalar_entity_keys.clone(),
+        events,
+        links,
+        status_code: Some(sp.status_code),
+        status_message: Some(sp.status_message.clone()),
+        name: Some(sp.name.clone()),
+        kind: Some(kind_str.to_string()),
+        has_exception,
+        is_root_span,
+        is_entry_span,
+        is_llm_span: false,
+        llm_system: None,
+        llm_operation: None,
+        llm_request_model: None,
+        llm_response_model: None,
+        llm_agent_name: None,
+        llm_tool_name: None,
+        llm_input_tokens: 0,
+        llm_output_tokens: 0,
+        llm_total_tokens: 0,
+        llm_cost: 0.0,
+        llm_conversation_id: String::new(),
+        llm_user_id: None,
+        llm_user_email: None,
+        llm_team: None,
+        llm_call_kind: String::new(),
+        llm_issues: Vec::new(),
+        llm_user_message_preview: String::new(),
+        retention_date: format_retention_date(ctx.now, ctx.retention_days),
+    }
+}
+
+/// Converts all datapoints of an `OtlpMetric` into `MetricItemV3` rows, handling
+/// `FLAG_NO_RECORDED_VALUE` stale markers cleanly across all 5 point types.
+pub fn metric_to_rows(
+    metric: &OtlpMetric,
+    resource: Option<&OtlpResource>,
+    scope: Option<&InstrumentationScope>,
+    ctx: &RowMaterializeContext,
+) -> Vec<MetricItemV3> {
+    let mut rows = Vec::new();
+    let retention_date = format_retention_date(ctx.now, ctx.retention_days);
+    let created_at = format_ch_datetime(ctx.now);
+
+    match &metric.data {
+        OtlpMetricData::Empty => {}
+        OtlpMetricData::Gauge(pts) => {
+            for dp in pts {
+                let stale = (dp.flags & FLAG_NO_RECORDED_VALUE) != 0;
+                let mut attrs = flatten_attributes(resource, scope, &dp.attributes);
+                merge_resource_stamps(&mut attrs, &ctx.resource_stamps);
+                let attr_keys = attrs.keys().cloned().collect();
+                let (trace_id, span_id) = extract_exemplar_ids(&dp.exemplars);
+                rows.push(MetricItemV3 {
+                    id: Uuid::now_v7().to_string(),
+                    created_at: created_at.clone(),
+                    project_id: ctx.project_id.clone(),
+                    primary_entity_id: ctx.primary_entity_id.clone(),
+                    primary_entity_type: Some(ctx.primary_entity_type.clone()),
+                    name: metric.name.clone(),
+                    aggregation_temporality: None,
+                    metric_point_type: Some("Gauge".to_string()),
+                    time: format_ch_datetime64(dp.time_unix_nano, ctx.now),
+                    start_time: (dp.start_time_unix_nano > 0)
+                        .then(|| format_ch_datetime64(dp.start_time_unix_nano, ctx.now)),
+                    time_unix_nano: dp.time_unix_nano,
+                    start_time_unix_nano: (dp.start_time_unix_nano > 0)
+                        .then_some(dp.start_time_unix_nano),
+                    attributes: attrs,
+                    attribute_keys: attr_keys,
+                    monitor_step_id: String::new(),
+                    entity_keys: ctx.entity_keys.clone(),
+                    scalar_entity_keys: ctx.scalar_entity_keys.clone(),
+                    is_monotonic: None,
+                    count: None,
+                    sum: None,
+                    value: if stale {
+                        None
+                    } else {
+                        dp.value.map(NumberValue::as_f64)
+                    },
+                    min: None,
+                    max: None,
+                    bucket_counts: Vec::new(),
+                    explicit_bounds: Vec::new(),
+                    scale: Some(0),
+                    zero_count: Some(0),
+                    positive_offset: Some(0),
+                    positive_bucket_counts: Vec::new(),
+                    negative_offset: Some(0),
+                    negative_bucket_counts: Vec::new(),
+                    summary_quantiles: Vec::new(),
+                    summary_values: Vec::new(),
+                    trace_id,
+                    span_id,
+                    retention_date: retention_date.clone(),
+                });
+            }
+        }
+        OtlpMetricData::Sum {
+            data_points,
+            aggregation_temporality,
+            is_monotonic,
+        } => {
+            for dp in data_points {
+                let stale = (dp.flags & FLAG_NO_RECORDED_VALUE) != 0;
+                let mut attrs = flatten_attributes(resource, scope, &dp.attributes);
+                merge_resource_stamps(&mut attrs, &ctx.resource_stamps);
+                let attr_keys = attrs.keys().cloned().collect();
+                let (trace_id, span_id) = extract_exemplar_ids(&dp.exemplars);
+                rows.push(MetricItemV3 {
+                    id: Uuid::now_v7().to_string(),
+                    created_at: created_at.clone(),
+                    project_id: ctx.project_id.clone(),
+                    primary_entity_id: ctx.primary_entity_id.clone(),
+                    primary_entity_type: Some(ctx.primary_entity_type.clone()),
+                    name: metric.name.clone(),
+                    aggregation_temporality: temporality_to_str(*aggregation_temporality),
+                    metric_point_type: Some("Sum".to_string()),
+                    time: format_ch_datetime64(dp.time_unix_nano, ctx.now),
+                    start_time: (dp.start_time_unix_nano > 0)
+                        .then(|| format_ch_datetime64(dp.start_time_unix_nano, ctx.now)),
+                    time_unix_nano: dp.time_unix_nano,
+                    start_time_unix_nano: (dp.start_time_unix_nano > 0)
+                        .then_some(dp.start_time_unix_nano),
+                    attributes: attrs,
+                    attribute_keys: attr_keys,
+                    monitor_step_id: String::new(),
+                    entity_keys: ctx.entity_keys.clone(),
+                    scalar_entity_keys: ctx.scalar_entity_keys.clone(),
+                    is_monotonic: Some(*is_monotonic),
+                    count: None,
+                    sum: None,
+                    value: if stale {
+                        None
+                    } else {
+                        dp.value.map(NumberValue::as_f64)
+                    },
+                    min: None,
+                    max: None,
+                    bucket_counts: Vec::new(),
+                    explicit_bounds: Vec::new(),
+                    scale: Some(0),
+                    zero_count: Some(0),
+                    positive_offset: Some(0),
+                    positive_bucket_counts: Vec::new(),
+                    negative_offset: Some(0),
+                    negative_bucket_counts: Vec::new(),
+                    summary_quantiles: Vec::new(),
+                    summary_values: Vec::new(),
+                    trace_id,
+                    span_id,
+                    retention_date: retention_date.clone(),
+                });
+            }
+        }
+        OtlpMetricData::Histogram {
+            data_points,
+            aggregation_temporality,
+        } => {
+            for dp in data_points {
+                let stale = (dp.flags & FLAG_NO_RECORDED_VALUE) != 0;
+                let mut attrs = flatten_attributes(resource, scope, &dp.attributes);
+                merge_resource_stamps(&mut attrs, &ctx.resource_stamps);
+                let attr_keys = attrs.keys().cloned().collect();
+                let (trace_id, span_id) = extract_exemplar_ids(&dp.exemplars);
+                rows.push(MetricItemV3 {
+                    id: Uuid::now_v7().to_string(),
+                    created_at: created_at.clone(),
+                    project_id: ctx.project_id.clone(),
+                    primary_entity_id: ctx.primary_entity_id.clone(),
+                    primary_entity_type: Some(ctx.primary_entity_type.clone()),
+                    name: metric.name.clone(),
+                    aggregation_temporality: temporality_to_str(*aggregation_temporality),
+                    metric_point_type: Some("Histogram".to_string()),
+                    time: format_ch_datetime64(dp.time_unix_nano, ctx.now),
+                    start_time: (dp.start_time_unix_nano > 0)
+                        .then(|| format_ch_datetime64(dp.start_time_unix_nano, ctx.now)),
+                    time_unix_nano: dp.time_unix_nano,
+                    start_time_unix_nano: (dp.start_time_unix_nano > 0)
+                        .then_some(dp.start_time_unix_nano),
+                    attributes: attrs,
+                    attribute_keys: attr_keys,
+                    monitor_step_id: String::new(),
+                    entity_keys: ctx.entity_keys.clone(),
+                    scalar_entity_keys: ctx.scalar_entity_keys.clone(),
+                    is_monotonic: None,
+                    count: if stale { None } else { Some(dp.count) },
+                    sum: if stale { None } else { dp.sum },
+                    value: if stale { None } else { dp.sum },
+                    min: if stale { None } else { dp.min },
+                    max: if stale { None } else { dp.max },
+                    bucket_counts: if stale {
+                        Vec::new()
+                    } else {
+                        dp.bucket_counts.clone()
+                    },
+                    explicit_bounds: dp.explicit_bounds.clone(),
+                    scale: Some(0),
+                    zero_count: Some(0),
+                    positive_offset: Some(0),
+                    positive_bucket_counts: Vec::new(),
+                    negative_offset: Some(0),
+                    negative_bucket_counts: Vec::new(),
+                    summary_quantiles: Vec::new(),
+                    summary_values: Vec::new(),
+                    trace_id,
+                    span_id,
+                    retention_date: retention_date.clone(),
+                });
+            }
+        }
+        OtlpMetricData::ExponentialHistogram {
+            data_points,
+            aggregation_temporality,
+        } => {
+            for dp in data_points {
+                let stale = (dp.flags & FLAG_NO_RECORDED_VALUE) != 0;
+                let mut attrs = flatten_attributes(resource, scope, &dp.attributes);
+                merge_resource_stamps(&mut attrs, &ctx.resource_stamps);
+                let attr_keys = attrs.keys().cloned().collect();
+                let (trace_id, span_id) = extract_exemplar_ids(&dp.exemplars);
+                rows.push(MetricItemV3 {
+                    id: Uuid::now_v7().to_string(),
+                    created_at: created_at.clone(),
+                    project_id: ctx.project_id.clone(),
+                    primary_entity_id: ctx.primary_entity_id.clone(),
+                    primary_entity_type: Some(ctx.primary_entity_type.clone()),
+                    name: metric.name.clone(),
+                    aggregation_temporality: temporality_to_str(*aggregation_temporality),
+                    metric_point_type: Some("ExponentialHistogram".to_string()),
+                    time: format_ch_datetime64(dp.time_unix_nano, ctx.now),
+                    start_time: (dp.start_time_unix_nano > 0)
+                        .then(|| format_ch_datetime64(dp.start_time_unix_nano, ctx.now)),
+                    time_unix_nano: dp.time_unix_nano,
+                    start_time_unix_nano: (dp.start_time_unix_nano > 0)
+                        .then_some(dp.start_time_unix_nano),
+                    attributes: attrs,
+                    attribute_keys: attr_keys,
+                    monitor_step_id: String::new(),
+                    entity_keys: ctx.entity_keys.clone(),
+                    scalar_entity_keys: ctx.scalar_entity_keys.clone(),
+                    is_monotonic: None,
+                    count: if stale { None } else { Some(dp.count) },
+                    sum: if stale { None } else { dp.sum },
+                    value: if stale { None } else { dp.sum },
+                    min: if stale { None } else { dp.min },
+                    max: if stale { None } else { dp.max },
+                    bucket_counts: Vec::new(),
+                    explicit_bounds: Vec::new(),
+                    scale: Some(dp.scale),
+                    zero_count: Some(if stale { 0 } else { dp.zero_count }),
+                    positive_offset: Some(dp.positive.offset),
+                    positive_bucket_counts: if stale {
+                        Vec::new()
+                    } else {
+                        dp.positive.bucket_counts.clone()
+                    },
+                    negative_offset: Some(dp.negative.offset),
+                    negative_bucket_counts: if stale {
+                        Vec::new()
+                    } else {
+                        dp.negative.bucket_counts.clone()
+                    },
+                    summary_quantiles: Vec::new(),
+                    summary_values: Vec::new(),
+                    trace_id,
+                    span_id,
+                    retention_date: retention_date.clone(),
+                });
+            }
+        }
+        OtlpMetricData::Summary(pts) => {
+            for dp in pts {
+                let stale = (dp.flags & FLAG_NO_RECORDED_VALUE) != 0;
+                let mut attrs = flatten_attributes(resource, scope, &dp.attributes);
+                merge_resource_stamps(&mut attrs, &ctx.resource_stamps);
+                let attr_keys = attrs.keys().cloned().collect();
+                let quantiles: Vec<f64> = dp.quantile_values.iter().map(|q| q.quantile).collect();
+                let values: Vec<f64> = if stale {
+                    Vec::new()
+                } else {
+                    dp.quantile_values.iter().map(|q| q.value).collect()
+                };
+                rows.push(MetricItemV3 {
+                    id: Uuid::now_v7().to_string(),
+                    created_at: created_at.clone(),
+                    project_id: ctx.project_id.clone(),
+                    primary_entity_id: ctx.primary_entity_id.clone(),
+                    primary_entity_type: Some(ctx.primary_entity_type.clone()),
+                    name: metric.name.clone(),
+                    aggregation_temporality: None,
+                    metric_point_type: Some("Summary".to_string()),
+                    time: format_ch_datetime64(dp.time_unix_nano, ctx.now),
+                    start_time: (dp.start_time_unix_nano > 0)
+                        .then(|| format_ch_datetime64(dp.start_time_unix_nano, ctx.now)),
+                    time_unix_nano: dp.time_unix_nano,
+                    start_time_unix_nano: (dp.start_time_unix_nano > 0)
+                        .then_some(dp.start_time_unix_nano),
+                    attributes: attrs,
+                    attribute_keys: attr_keys,
+                    monitor_step_id: String::new(),
+                    entity_keys: ctx.entity_keys.clone(),
+                    scalar_entity_keys: ctx.scalar_entity_keys.clone(),
+                    is_monotonic: None,
+                    count: if stale { None } else { Some(dp.count) },
+                    sum: if stale { None } else { Some(dp.sum) },
+                    value: if stale { None } else { Some(dp.sum) },
+                    min: None,
+                    max: None,
+                    bucket_counts: Vec::new(),
+                    explicit_bounds: Vec::new(),
+                    scale: Some(0),
+                    zero_count: Some(0),
+                    positive_offset: Some(0),
+                    positive_bucket_counts: Vec::new(),
+                    negative_offset: Some(0),
+                    negative_bucket_counts: Vec::new(),
+                    summary_quantiles: quantiles,
+                    summary_values: values,
+                    trace_id: None,
+                    span_id: None,
+                    retention_date: retention_date.clone(),
+                });
+            }
+        }
+    }
+
+    rows
+}
+
+/// Converts an `OtlpProfile` plus shared `ProfilesDictionary` into
+/// `(ProfileItemV3, Vec<ProfileSampleItemV3>, Vec<ProfileStackV1>)`.
+pub fn profile_to_rows(
+    prof: &OtlpProfile,
+    dict: &ProfilesDictionary,
+    resource: Option<&OtlpResource>,
+    scope: Option<&InstrumentationScope>,
+    ctx: &RowMaterializeContext,
+) -> (ProfileItemV3, Vec<ProfileSampleItemV3>, Vec<ProfileStackV1>) {
+    let str_at = |idx: i32| -> String {
+        usize::try_from(idx)
+            .ok()
+            .and_then(|i| dict.string_table.get(i))
+            .cloned()
+            .unwrap_or_default()
+    };
+
+    let mut attributes = flatten_attributes(resource, scope, &[]);
+    merge_resource_stamps(&mut attributes, &ctx.resource_stamps);
+    for &idx in &prof.attribute_indices {
+        if let Some(kv) = usize::try_from(idx)
+            .ok()
+            .and_then(|i| dict.attribute_table.get(i))
+        {
+            let k = str_at(kv.key_strindex);
+            if !k.is_empty() {
+                let v = kv
+                    .value
+                    .as_ref()
+                    .map(AnyValue::to_attr_string)
+                    .unwrap_or_default();
+                attributes.insert(k, v);
+            }
+        }
+    }
+    let attribute_keys: Vec<String> = attributes.keys().cloned().collect();
+
+    let profile_type = prof
+        .sample_type
+        .as_ref()
+        .map(|vt| str_at(vt.type_strindex))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "cpu".to_string());
+    let unit = prof
+        .sample_type
+        .as_ref()
+        .map(|vt| str_at(vt.unit_strindex))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "nanoseconds".to_string());
+    let period_type = prof
+        .period_type
+        .as_ref()
+        .map(|vt| str_at(vt.type_strindex))
+        .filter(|s| !s.is_empty());
+
+    let profile_id = if prof.profile_id.is_empty() {
+        Uuid::now_v7().simple().to_string()
+    } else {
+        prof.profile_id.clone()
+    };
+
+    let start_nano = if prof.time_unix_nano > 0 {
+        prof.time_unix_nano
+    } else {
+        ctx.now.timestamp_nanos_opt().unwrap_or(0) as u64
+    };
+    let end_nano = start_nano.saturating_add(prof.duration_nano);
+    let retention_date = format_retention_date(ctx.now, ctx.retention_days);
+    let created_at = format_ch_datetime(ctx.now);
+
+    let mut sample_rows = Vec::with_capacity(prof.samples.len());
+    let mut stack_rows = Vec::new();
+    let mut seen_stacks = std::collections::HashSet::new();
+    let mut first_trace_id: Option<String> = None;
+    let mut first_span_id: Option<String> = None;
+
+    for sample in &prof.samples {
+        let mut stacktrace = Vec::new();
+        let mut frame_types = Vec::new();
+        if let Some(stack) = usize::try_from(sample.stack_index)
+            .ok()
+            .and_then(|i| dict.stack_table.get(i))
+        {
+            for &loc_idx in &stack.location_indices {
+                if let Some(loc) = usize::try_from(loc_idx)
+                    .ok()
+                    .and_then(|i| dict.location_table.get(i))
+                {
+                    if loc.lines.is_empty() && loc.address > 0 {
+                        stacktrace.push(format!("0x{:x}", loc.address));
+                        frame_types.push("native".to_string());
+                    }
+                    for line in &loc.lines {
+                        let func_name = usize::try_from(line.function_index)
+                            .ok()
+                            .and_then(|fi| dict.function_table.get(fi))
+                            .map(|f| {
+                                let name = str_at(f.name_strindex);
+                                let file = str_at(f.filename_strindex);
+                                if file.is_empty() {
+                                    name
+                                } else {
+                                    format!("{name}@{file}:{}", line.line)
+                                }
+                            })
+                            .unwrap_or_else(|| format!("0x{:x}", loc.address));
+                        stacktrace.push(func_name);
+                        frame_types.push("native".to_string());
+                    }
+                }
+            }
+        }
+
+        let joined = stacktrace.join("\n");
+        let stacktrace_hash = hex::encode(Sha256::digest(joined.as_bytes()));
+        if seen_stacks.insert(stacktrace_hash.clone()) {
+            stack_rows.push(ProfileStackV1 {
+                project_id: ctx.project_id.clone(),
+                stacktrace_hash: stacktrace_hash.clone(),
+                stacktrace: stacktrace.clone(),
+                retention_date: retention_date.clone(),
+            });
+        }
+
+        let (trace_id, span_id) = usize::try_from(sample.link_index)
+            .ok()
+            .filter(|&i| i > 0)
+            .and_then(|i| dict.link_table.get(i))
+            .map(|l| {
+                (
+                    (!l.trace_id.is_empty()).then(|| l.trace_id.clone()),
+                    (!l.span_id.is_empty()).then(|| l.span_id.clone()),
+                )
+            })
+            .unwrap_or((None, None));
+        if first_trace_id.is_none() && trace_id.is_some() {
+            first_trace_id = trace_id.clone();
+            first_span_id = span_id.clone();
+        }
+
+        let mut labels = BTreeMap::new();
+        for &ai in &sample.attribute_indices {
+            if let Some(kv) = usize::try_from(ai)
+                .ok()
+                .and_then(|i| dict.attribute_table.get(i))
+            {
+                let k = str_at(kv.key_strindex);
+                if !k.is_empty() {
+                    labels.insert(
+                        k,
+                        kv.value
+                            .as_ref()
+                            .map(AnyValue::to_attr_string)
+                            .unwrap_or_default(),
+                    );
+                }
+            }
+        }
+
+        let sample_ts = sample
+            .timestamps_unix_nano
+            .first()
+            .copied()
+            .filter(|&t| t > 0)
+            .unwrap_or(start_nano);
+        let value = sample
+            .values
+            .first()
+            .copied()
+            .map(|v| v.max(0) as u64)
+            .unwrap_or(0);
+
+        sample_rows.push(ProfileSampleItemV3 {
+            id: Uuid::now_v7().to_string(),
+            created_at: created_at.clone(),
+            project_id: ctx.project_id.clone(),
+            primary_entity_id: ctx.primary_entity_id.clone(),
+            primary_entity_type: Some(ctx.primary_entity_type.clone()),
+            profile_id: profile_id.clone(),
+            trace_id,
+            span_id,
+            time: format_ch_datetime64(sample_ts, ctx.now),
+            time_unix_nano: sample_ts,
+            stacktrace,
+            stacktrace_hash,
+            frame_types,
+            value,
+            profile_type: profile_type.clone(),
+            labels,
+            entity_keys: ctx.entity_keys.clone(),
+            scalar_entity_keys: ctx.scalar_entity_keys.clone(),
+            retention_date: retention_date.clone(),
+        });
+    }
+
+    let profile_row = ProfileItemV3 {
+        id: Uuid::now_v7().to_string(),
+        created_at,
+        project_id: ctx.project_id.clone(),
+        primary_entity_id: ctx.primary_entity_id.clone(),
+        primary_entity_type: Some(ctx.primary_entity_type.clone()),
+        profile_id,
+        trace_id: first_trace_id,
+        span_id: first_span_id,
+        start_time: format_ch_datetime64(start_nano, ctx.now),
+        end_time: format_ch_datetime64(end_nano, ctx.now),
+        start_time_unix_nano: start_nano,
+        end_time_unix_nano: end_nano,
+        duration_nano: prof.duration_nano,
+        profile_type,
+        unit,
+        period_type,
+        period: (prof.period > 0).then_some(prof.period as u64),
+        attributes,
+        attribute_keys,
+        entity_keys: ctx.entity_keys.clone(),
+        scalar_entity_keys: ctx.scalar_entity_keys.clone(),
+        sample_count: sample_rows.len() as u64,
+        original_payload_format: (!prof.original_payload_format.is_empty())
+            .then(|| prof.original_payload_format.clone()),
+        retention_date,
+    };
+
+    (profile_row, sample_rows, stack_rows)
+}

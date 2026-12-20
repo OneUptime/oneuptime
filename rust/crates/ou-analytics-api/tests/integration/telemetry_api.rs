@@ -1,0 +1,2630 @@
+use crate::common::{
+    ndjson, owner_headers, send_json, send_json_with_headers, HeaderCallers, MockClickHouse,
+    TEST_TENANT_ID,
+};
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode};
+use axum::Router;
+use chrono::{Duration as ChronoDuration, SecondsFormat, Utc};
+use http_body_util::BodyExt;
+use ou_analytics_api::llm_conversations::{
+    build_transcript, normalize_preview_title, read_call_content, read_llm_call_person,
+    LlmCallKind, LlmConversationCall, LlmConversationKey, LlmConversationKeyKind,
+    LlmTranscriptStepType,
+};
+use ou_analytics_api::{analytics_router, AnalyticsApiState};
+use serde_json::{json, Value};
+use std::sync::Arc;
+use tower::ServiceExt;
+
+#[tokio::test]
+async fn telemetry_api_all_routes_succeed_with_parameterized_clickhouse_queries(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mock = MockClickHouse::start(|req| {
+        if req.contains("MISSING_PROFILE") {
+            return (200, String::new());
+        }
+        if req.contains("ProfileItemV3") {
+            return (
+                200,
+                ndjson(&[json!({
+                    "profileId": "prof-1",
+                    "profileType": "cpu",
+                    "unit": "nanoseconds",
+                    "periodType": "cpu",
+                    "period": 10000000,
+                    "startTime": "2026-05-01 10:00:00.000000000",
+                    "durationNano": 1000000000,
+                    "primaryEntityId": "svc-1"
+                })]),
+            );
+        }
+        if req.contains("ProfileSampleItemV3") && req.contains("stacktraceHash") {
+            return (
+                200,
+                ndjson(&[json!({
+                    "stacktrace": ["main@main.rs:10", "handleRequest@handler.rs:42"],
+                    "stacktraceHash": "",
+                    "value": 500,
+                    "frameTypes": ["native", "native"],
+                    "labels": {"env": "prod"},
+                    "projectId": TEST_TENANT_ID
+                })]),
+            );
+        }
+        if req.contains("sessionId") && req.contains("hasReplay") {
+            return (
+                200,
+                ndjson(&[json!({"sessionId": "sess-1", "hasReplay": 1})]),
+            );
+        }
+        if req.contains("arrayJoin(attributeKeys)") {
+            return (
+                200,
+                ndjson(&[
+                    json!({"attr": "http.method"}),
+                    json!({"attr": "service.name"}),
+                ]),
+            );
+        }
+        if req.contains("AS val") {
+            return (
+                200,
+                ndjson(&[json!({"val": "GET"}), json!({"val": "POST"})]),
+            );
+        }
+        if req.contains("AS total") || req.contains("AS count") || req.contains("AS cnt") {
+            return (
+                200,
+                ndjson(&[json!({
+                    "bucket": "2026-05-01 10:00:00",
+                    "timestamp": "2026-05-01 10:00:00",
+                    "key": "ERROR",
+                    "value": 12.5,
+                    "count": 10,
+                    "cnt": 10,
+                    "total": 100,
+                    "matched": 25,
+                    "errors": 2,
+                    "uniquePeople": 5,
+                    "sessions": 3,
+                    "sessionCount": 3,
+                    "callCount": 20,
+                    "errorCount": 1,
+                    "avgDurationNs": 1500000.0
+                })]),
+            );
+        }
+        (
+            200,
+            ndjson(&[json!({
+                "_id": "item-1",
+                "time": "2026-05-01 10:00:00",
+                "startTime": "2026-05-01 10:00:00",
+                "severityText": "ERROR",
+                "body": "db timeout",
+                "traceId": "trace-1",
+                "spanId": "span-1",
+                "sessionId": "sess-1",
+                "rumApplicationId": "11111111-1111-1111-1111-111111111111",
+                "tabId": "t1",
+                "serviceId": "svc-1",
+                "primaryEntityId": "svc-1",
+                "name": "GET /checkout",
+                "statusCode": 2,
+                "durationUnixNano": 2500000,
+                "functionName": "handleRequest",
+                "fileName": "handler.rs",
+                "selfValue": 500,
+                "totalValue": 1200,
+                "llmConversationId": "conv-1",
+                "llmRequestModel": "gpt-4o",
+                "llmTotalTokens": 120,
+                "llmCost": 0.02,
+                "stacktrace": "at handleRequest (handler.rs:42)",
+                "frameFunction": "handleRequest",
+                "personKey": "user-1",
+                "eventName": "checkout_completed",
+                "chunkIndex": 0,
+                "payloadEncoding": "identity",
+                "payload": "[]",
+                "data": "[]"
+            })]),
+        )
+    })
+    .await?;
+
+    let router = mock.router()?;
+    let hdrs = owner_headers();
+    let window = json!({
+        "startTime": "2026-05-01T10:00:00Z",
+        "endTime": "2026-05-01T11:00:00Z"
+    });
+
+    // 1. Attributes (11 routes)
+    for path in [
+        "/telemetry/logs/get-attributes",
+        "/telemetry/metrics/get-attributes",
+        "/telemetry/traces/get-attributes",
+        "/telemetry/exceptions/get-attributes",
+        "/telemetry/security-events/get-attributes",
+        "/telemetry/profiles/get-attributes",
+    ] {
+        let (st, body) =
+            send_json(&router, Method::POST, path, &hdrs, Some(window.clone())).await?;
+        assert_eq!(st, StatusCode::OK, "{path} failed: {body}");
+    }
+    for path in [
+        "/telemetry/logs/get-attribute-values",
+        "/telemetry/metrics/get-attribute-values",
+        "/telemetry/traces/get-attribute-values",
+        "/telemetry/exceptions/get-attribute-values",
+        "/telemetry/security-events/get-attribute-values",
+    ] {
+        let (st, body) = send_json(
+            &router,
+            Method::POST,
+            path,
+            &hdrs,
+            Some(json!({
+                "startTime": "2026-05-01T10:00:00Z",
+                "endTime": "2026-05-01T11:00:00Z",
+                "attributeKey": "http.method",
+                "search": "G"
+            })),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK, "{path} failed: {body}");
+    }
+
+    // 2. Logs (9 routes)
+    for (path, payload) in [
+        (
+            "/telemetry/logs/histogram",
+            json!({"startTime": "2026-05-01T10:00:00Z", "endTime": "2026-05-01T11:00:00Z", "groupBy": "severityText", "bucketSizeInMinutes": 5}),
+        ),
+        (
+            "/telemetry/logs/facets",
+            json!({"startTime": "2026-05-01T10:00:00Z", "endTime": "2026-05-01T11:00:00Z", "facetKeys": ["severityText", "http.method"]}),
+        ),
+        (
+            "/telemetry/logs/analytics",
+            json!({"startTime": "2026-05-01T10:00:00Z", "endTime": "2026-05-01T11:00:00Z", "aggregation": "count", "groupBy": "severityText"}),
+        ),
+        ("/telemetry/logs/error-patterns", window.clone()),
+        (
+            "/telemetry/logs/error-pattern-correlation",
+            json!({"startTime": "2026-05-01T10:00:00Z", "endTime": "2026-05-01T11:00:00Z", "pattern": "db timeout"}),
+        ),
+        (
+            "/telemetry/logs/export",
+            json!({"startTime": "2026-05-01T10:00:00Z", "endTime": "2026-05-01T11:00:00Z", "format": "csv", "limit": 50}),
+        ),
+        (
+            "/telemetry/logs/context",
+            json!({"time": "2026-05-01T10:00:00Z", "serviceId": "svc-1", "beforeCount": 5, "afterCount": 5}),
+        ),
+        (
+            "/telemetry/logs/drop-filter-estimate",
+            json!({"startTime": "2026-05-01T10:00:00Z", "endTime": "2026-05-01T11:00:00Z", "severityText": "DEBUG", "bodyContains": "health"}),
+        ),
+        (
+            "/telemetry/logs/monitor-preview",
+            json!({"startTime": "2026-05-01T10:00:00Z", "endTime": "2026-05-01T11:00:00Z", "severityText": "ERROR", "bodyContains": "timeout"}),
+        ),
+    ] {
+        let (st, body) = send_json(&router, Method::POST, path, &hdrs, Some(payload)).await?;
+        assert_eq!(st, StatusCode::OK, "{path} failed: {body}");
+    }
+    // JSON export format on /telemetry/logs/export too
+    let (st_lexp_json, _) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/logs/export",
+        &hdrs,
+        Some(json!({"startTime": "2026-05-01T10:00:00Z", "endTime": "2026-05-01T11:00:00Z", "format": "json"})),
+    )
+    .await?;
+    assert_eq!(st_lexp_json, StatusCode::OK);
+
+    // 3. Traces (6 routes)
+    for (path, payload) in [
+        ("/telemetry/traces/histogram", window.clone()),
+        ("/telemetry/traces/health", window.clone()),
+        (
+            "/telemetry/traces/facets",
+            json!({"startTime": "2026-05-01T10:00:00Z", "endTime": "2026-05-01T11:00:00Z", "facetKeys": ["name", "statusCode"]}),
+        ),
+        (
+            "/telemetry/traces/analytics",
+            json!({"startTime": "2026-05-01T10:00:00Z", "endTime": "2026-05-01T11:00:00Z", "aggregation": "p95", "measure": "durationUnixNano"}),
+        ),
+        ("/telemetry/traces/session-count", window.clone()),
+        ("/telemetry/traces/monitor-preview", window.clone()),
+    ] {
+        let (st, body) = send_json(&router, Method::POST, path, &hdrs, Some(payload)).await?;
+        assert_eq!(st, StatusCode::OK, "{path} failed: {body}");
+    }
+
+    // 4. LLM Observability (6 routes)
+    for (path, payload) in [
+        ("/telemetry/llm/conversations", window.clone()),
+        (
+            "/telemetry/llm/conversation",
+            json!({"key": "c:conv-1", "startTime": "2026-05-01T10:00:00Z", "endTime": "2026-05-01T11:00:00Z"}),
+        ),
+        ("/telemetry/llm/answer-stats", window.clone()),
+        ("/telemetry/llm/metric-usage", window.clone()),
+        ("/telemetry/llm/usage", window.clone()),
+        ("/telemetry/llm/setup-check", window.clone()),
+    ] {
+        let (st, body) = send_json(&router, Method::POST, path, &hdrs, Some(payload)).await?;
+        assert_eq!(st, StatusCode::OK, "{path} failed: {body}");
+    }
+
+    // 5. Metrics (3 routes)
+    for (path, payload) in [
+        ("/telemetry/metrics/facets", window.clone()),
+        (
+            "/telemetry/metrics/has-exemplars",
+            json!({"metricName": "http.server.duration", "startTime": "2026-05-01T10:00:00Z", "endTime": "2026-05-01T11:00:00Z"}),
+        ),
+        (
+            "/telemetry/metrics/for-trace",
+            json!({"traceId": "trace-1", "startTime": "2026-05-01T10:00:00Z", "endTime": "2026-05-01T11:00:00Z"}),
+        ),
+    ] {
+        let (st, body) = send_json(&router, Method::POST, path, &hdrs, Some(payload)).await?;
+        assert_eq!(st, StatusCode::OK, "{path} failed: {body}");
+    }
+
+    // 6. Exceptions (6 routes)
+    for (path, payload) in [
+        ("/telemetry/exceptions/histogram", window.clone()),
+        ("/telemetry/exceptions/facets", window.clone()),
+        ("/telemetry/exceptions/session-count", window.clone()),
+        (
+            "/telemetry/exceptions/resolve-stack-trace",
+            json!({
+                "serviceId": "00000000-0000-0000-0000-000000000001",
+                "serviceVersion": "1.0.0",
+                "frames": [{"functionName": "fn", "fileName": "app.js", "lineNumber": 10, "columnNumber": 5}]
+            }),
+        ),
+        ("/telemetry/exceptions/monitor-preview", window.clone()),
+        ("/telemetry/exceptions/monitor-preview/list", window.clone()),
+    ] {
+        let (st, body) = send_json(&router, Method::POST, path, &hdrs, Some(payload)).await?;
+        assert_eq!(st, StatusCode::OK, "{path} failed: {body}");
+    }
+
+    // 7. Profiles (12 routes incl. GET /{profileId}/pprof 200 & 404)
+    for (path, payload) in [
+        ("/telemetry/profiles/flamegraph", window.clone()),
+        ("/telemetry/profiles/function-list", window.clone()),
+        ("/telemetry/profiles/service-hot-spots", window.clone()),
+        ("/telemetry/profiles/service-activity", window.clone()),
+        (
+            "/telemetry/profiles/diff-flamegraph",
+            json!({
+                "baselineStartTime": "2026-05-01T08:00:00Z",
+                "baselineEndTime": "2026-05-01T09:00:00Z",
+                "comparisonStartTime": "2026-05-01T10:00:00Z",
+                "comparisonEndTime": "2026-05-01T11:00:00Z"
+            }),
+        ),
+        (
+            "/telemetry/profiles/function-focus",
+            json!({"functionName": "handleRequest", "startTime": "2026-05-01T10:00:00Z", "endTime": "2026-05-01T11:00:00Z"}),
+        ),
+        ("/telemetry/profiles/breakdown", window.clone()),
+        (
+            "/telemetry/profiles/function-comparison",
+            json!({"functionName": "handleRequest", "startTime": "2026-05-01T10:00:00Z", "endTime": "2026-05-01T11:00:00Z"}),
+        ),
+        ("/telemetry/profiles/profile-types", window.clone()),
+        ("/telemetry/profiles/monitor-preview", window.clone()),
+        (
+            "/telemetry/profiles/trace-presence",
+            json!({"traceIds": ["trace-1", "trace-2"]}),
+        ),
+    ] {
+        let (st, body) = send_json(&router, Method::POST, path, &hdrs, Some(payload)).await?;
+        assert_eq!(st, StatusCode::OK, "{path} failed: {body}");
+    }
+    let (st_pprof, pprof_hdrs, pprof_body) = send_json_with_headers(
+        &router,
+        Method::GET,
+        "/telemetry/profiles/prof-1/pprof",
+        &hdrs,
+        None,
+    )
+    .await?;
+    assert_eq!(st_pprof, StatusCode::OK);
+    assert_eq!(
+        pprof_hdrs
+            .get(axum::http::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("application/x-protobuf")
+    );
+    assert_eq!(
+        pprof_hdrs
+            .get(axum::http::header::CONTENT_DISPOSITION)
+            .and_then(|v| v.to_str().ok()),
+        Some("attachment; filename=profile-prof-1.pb.gz")
+    );
+    assert!(!pprof_body.is_empty());
+
+    let (st_pprof_400, pprof_missing_body) = send_json(
+        &router,
+        Method::GET,
+        "/telemetry/profiles/MISSING_PROFILE/pprof",
+        &hdrs,
+        None,
+    )
+    .await?;
+    assert_eq!(st_pprof_400, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        serde_json::from_str::<Value>(&pprof_missing_body)?["message"],
+        "Profile not found"
+    );
+
+    // 8. RUM Session Replay (9 routes)
+    for (path, payload) in [
+        ("/telemetry/rum/session-replay/list", window.clone()),
+        (
+            "/telemetry/rum/session-replay/summaries",
+            json!({"sessionIds": ["sess-1"]}),
+        ),
+        (
+            "/telemetry/rum/session-replay/resolve",
+            json!({"sessionId": "sess-1"}),
+        ),
+        ("/telemetry/rum/session-replay/users", window.clone()),
+        (
+            "/telemetry/rum/session-replay/user-flow",
+            json!({"userId": "user-1", "startTime": "2026-05-01T10:00:00Z", "endTime": "2026-05-01T11:00:00Z"}),
+        ),
+        (
+            "/telemetry/rum/session-replay/manifest",
+            json!({"sessionId": "sess-1"}),
+        ),
+        (
+            "/telemetry/rum/session-replay/chunks",
+            json!({"sessionId": "sess-1", "tabId": "t1", "chunkIndexes": [0]}),
+        ),
+        (
+            "/telemetry/rum/session-replay/heartbeat",
+            json!({"viewId": "00000000-0000-0000-0000-000000000001", "secondsWatched": 37}),
+        ),
+        (
+            "/telemetry/rum/session-replay/ingest-status",
+            window.clone(),
+        ),
+    ] {
+        let (st, body) = send_json(&router, Method::POST, path, &hdrs, Some(payload)).await?;
+        assert_eq!(st, StatusCode::OK, "{path} failed: {body}");
+    }
+
+    // 9. RUM Product Analytics (11 routes)
+    for (path, payload) in [
+        ("/telemetry/rum/product-analytics/summary", window.clone()),
+        ("/telemetry/rum/product-analytics/trend", window.clone()),
+        (
+            "/telemetry/rum/product-analytics/breakdown",
+            json!({"groupBy": "browser", "startTime": "2026-05-01T10:00:00Z", "endTime": "2026-05-01T11:00:00Z"}),
+        ),
+        ("/telemetry/rum/product-analytics/people", window.clone()),
+        (
+            "/telemetry/rum/product-analytics/person",
+            json!({"personKey": "user-1", "startTime": "2026-05-01T10:00:00Z", "endTime": "2026-05-01T11:00:00Z"}),
+        ),
+        (
+            "/telemetry/rum/product-analytics/event-names",
+            window.clone(),
+        ),
+        (
+            "/telemetry/rum/product-analytics/event-trend",
+            json!({"eventName": "checkout_completed", "startTime": "2026-05-01T10:00:00Z", "endTime": "2026-05-01T11:00:00Z"}),
+        ),
+        (
+            "/telemetry/rum/product-analytics/event-breakdown",
+            json!({"eventName": "checkout_completed", "property": "plan", "startTime": "2026-05-01T10:00:00Z", "endTime": "2026-05-01T11:00:00Z"}),
+        ),
+        (
+            "/telemetry/rum/product-analytics/event-properties",
+            json!({"eventName": "checkout_completed", "startTime": "2026-05-01T10:00:00Z", "endTime": "2026-05-01T11:00:00Z"}),
+        ),
+        (
+            "/telemetry/rum/product-analytics/funnel",
+            json!({"steps": ["visit", "add_to_cart", "checkout"], "startTime": "2026-05-01T10:00:00Z", "endTime": "2026-05-01T11:00:00Z"}),
+        ),
+        ("/telemetry/rum/product-analytics/retention", window.clone()),
+    ] {
+        let (st, body) = send_json(&router, Method::POST, path, &hdrs, Some(payload)).await?;
+        assert_eq!(st, StatusCode::OK, "{path} failed: {body}");
+    }
+
+    // The four Traffic routes read PostgreSQL too: `tests/network_traffic.rs` and
+    // `tests/wave4d_telemetry_and_exceptions.rs` ask them on real servers.
+
+    // Validation & scope edge cases
+    let (st_missing_key, _) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/logs/get-attribute-values",
+        &hdrs,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st_missing_key, StatusCode::BAD_REQUEST);
+
+    let (st_missing_conv, _) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/llm/conversation",
+        &hdrs,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st_missing_conv, StatusCode::BAD_REQUEST);
+
+    let (st_missing_trace, _) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/metrics/for-trace",
+        &hdrs,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st_missing_trace, StatusCode::BAD_REQUEST);
+
+    let (st_missing_sess, _) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/rum/session-replay/manifest",
+        &hdrs,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st_missing_sess, StatusCode::BAD_REQUEST);
+
+    // Extra coverage: all analytics aggregations (avg/sum/min/max/p50/p95/p99) and rum-pa breakdown variants
+    for agg in ["avg", "sum", "min", "max", "p50", "p99"] {
+        let (st, _) = send_json(
+            &router,
+            Method::POST,
+            "/telemetry/traces/analytics",
+            &hdrs,
+            Some(json!({
+                "startTime": "2026-05-01T10:00:00Z",
+                "endTime": "2026-05-01T11:00:00Z",
+                "aggregation": agg,
+                "measure": "durationUnixNano"
+            })),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK);
+    }
+    for by in ["os", "country", "device", "url", "referrer"] {
+        let (st, _) = send_json(
+            &router,
+            Method::POST,
+            "/telemetry/rum/product-analytics/breakdown",
+            &hdrs,
+            Some(json!({
+                "groupBy": by,
+                "startTime": "2026-05-01T10:00:00Z",
+                "endTime": "2026-05-01T11:00:00Z"
+            })),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK);
+    }
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_telemetry_read_that_names_no_project_is_refused_as_node_refuses_it(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mock = MockClickHouse::start(|_| (200, String::new())).await?;
+    let router = mock.router()?;
+    let path = "/telemetry/logs/histogram";
+    let refusal = |body: &str| -> Result<Value, serde_json::Error> {
+        Ok(serde_json::from_str::<Value>(body)?["message"].clone())
+    };
+
+    // A master admin passes Node's guard, and the handler refuses.
+    for admin in [("x-ou-is-master-admin", "true"), ("x-ou-is-root", "1")] {
+        let (status, body) =
+            send_json(&router, Method::POST, path, &[admin], Some(json!({}))).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(refusal(&body)?, "Invalid Project ID");
+    }
+
+    // Anyone else signed in, across projects or in none, is refused by the guard.
+    let member = [
+        ("x-ou-user-id", "u-1"),
+        ("x-ou-permissions", "ProjectOwner"),
+    ];
+    let across = [
+        ("x-ou-user-id", "u-1"),
+        ("x-ou-permissions", "ProjectOwner"),
+        ("is-multi-tenant-query", "true"),
+        ("x-ou-projects", TEST_TENANT_ID),
+    ];
+    for headers in [&member[..], &across[..]] {
+        let (status, body) =
+            send_json(&router, Method::POST, path, headers, Some(json!({}))).await?;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(
+            refusal(&body)?,
+            "Project ID is required to access this resource."
+        );
+    }
+
+    // The anonymous are asked who they are first, in Node's words.
+    let (status, body) = send_json(&router, Method::POST, path, &[], Some(json!({}))).await?;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        refusal(&body)?,
+        "Authentication required. Please sign in to access this resource."
+    );
+    let (status, body) = send_json(
+        &router,
+        Method::POST,
+        "/logs/get-list",
+        &[project_only()],
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    // A BaseAnalyticsAPI route has no guard: the analytics database asks,
+    // in its own words, and Node's next(err) answers in "error".
+    assert_eq!(
+        serde_json::from_str::<Value>(&body)?,
+        json!({ "error": "Authenticated user or a valid API key is needed to read record of Log." })
+    );
+    assert_eq!(mock.request_count(), 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_telemetry_read_without_the_signals_permission_is_refused_in_nodes_words(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mock = MockClickHouse::start(|_| (200, String::new())).await?;
+    let router = mock.router()?;
+    let user = ("x-ou-user-id", "u-1");
+    let project = ("tenantid", TEST_TENANT_ID);
+    for (headers, message) in [
+        (
+            vec![project, user],
+            "You do not have permission to access this project.",
+        ),
+        (
+            vec![project, user, ("x-ou-permissions", "ReadIncident")],
+            "You do not have the required permission to perform this action.",
+        ),
+        (
+            vec![
+                project,
+                user,
+                ("x-ou-permissions", "ProjectOwner"),
+                ("x-ou-blocked-permissions", "ProjectOwner"),
+            ],
+            "You do not have the required permission to perform this action.",
+        ),
+    ] {
+        let (status, body) = send_json(
+            &router,
+            Method::POST,
+            "/telemetry/traces/histogram",
+            &headers,
+            Some(json!({})),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(serde_json::from_str::<Value>(&body)?["message"], message);
+    }
+    assert_eq!(mock.request_count(), 0);
+    Ok(())
+}
+
+/// A project owner's read of `path`, its answer as JSON (or as text).
+async fn read(
+    router: &Router,
+    path: &str,
+    body: Value,
+) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
+    let (status, text) =
+        send_json(router, Method::POST, path, &owner_headers(), Some(body)).await?;
+    Ok((
+        status,
+        serde_json::from_str(&text).unwrap_or(Value::String(text)),
+    ))
+}
+
+#[tokio::test]
+async fn telemetry_reads_take_what_their_bodies_and_rows_hold(
+) -> Result<(), Box<dyn std::error::Error>> {
+    // ClickHouse quotes 64-bit counts in JSON.
+    let mock = MockClickHouse::start(|_| {
+        (
+            200,
+            ndjson(&[json!({
+                "count": "7",
+                "sessions": "3",
+                "spans": "5",
+                "callsRecently": "2",
+                "answersRecently": "1",
+                "answersWithContent": "1"
+            })]),
+        )
+    })
+    .await?;
+    let router = mock.router()?;
+    let sent = || mock.last_request().unwrap_or_default();
+
+    let (preview_status, preview_body) =
+        read(&router, "/telemetry/logs/monitor-preview", json!({})).await?;
+    assert_eq!(preview_status, StatusCode::OK);
+    assert!(preview_body["buckets"].is_array(), "{preview_body}");
+    assert!(preview_body["windowInSeconds"].as_u64().is_some());
+    assert!(preview_body["startTime"].as_str().is_some());
+    assert!(preview_body["endTime"].as_str().is_some());
+    assert_eq!(
+        read(&router, "/telemetry/traces/session-count", json!({})).await?,
+        (StatusCode::OK, json!({"sessions": 3, "spans": 5}))
+    );
+    let (status, setup) = read(&router, "/telemetry/llm/setup-check", json!({})).await?;
+    assert_eq!(
+        (
+            status,
+            &setup["apps"]["callsRecently"],
+            &setup["apps"]["answersRecently"]
+        ),
+        (StatusCode::OK, &json!(2), &json!(1))
+    );
+
+    // Each aggregation the analytics read takes; anything else counts.
+    for (aggregation, sql) in [
+        ("sum", "sum(severityNumber)"),
+        ("AVG", "avg(severityNumber)"),
+        ("min", "min(severityNumber)"),
+        ("max", "max(severityNumber)"),
+        ("p95", "quantile(0.95)(severityNumber)"),
+        ("p99", "quantile(0.99)(severityNumber)"),
+        ("median", "count()"),
+    ] {
+        let (status, _) = read(
+            &router,
+            "/telemetry/logs/analytics",
+            json!({"aggregationType": aggregation}),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK);
+        assert!(sent().contains(sql), "{aggregation}: {}", sent());
+    }
+
+    // Resources named by ObjectID objects, and attribute filters.
+    let (status, _) = read(
+        &router,
+        "/telemetry/logs/histogram",
+        json!({
+            "serviceIds": [{"_type": "ObjectID", "value": "svc-obj"}, {"value": 5}, ""],
+            "attributes": {"http.method": "GET"}
+        }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        sent().contains("svc-obj") && sent().contains("http.method"),
+        "{}",
+        sent()
+    );
+    let (status, refused) = read(
+        &router,
+        "/telemetry/logs/histogram",
+        json!({"attributes": {"": "x"}}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(refused["message"], "Invalid attribute key: \"\"");
+
+    // A search narrows only by what it is sent.
+    read(
+        &router,
+        "/telemetry/logs/error-pattern-correlation",
+        json!({}),
+    )
+    .await?;
+    assert!(!sent().contains("ILIKE"), "{}", sent());
+    for (by, sql) in [
+        ("osName", "max(osName) AS dimVal"),
+        ("browserName", "max(browserName) AS dimVal"),
+        ("countryCode", "max(countryCode) AS dimVal"),
+    ] {
+        read(
+            &router,
+            "/telemetry/rum/product-analytics/breakdown",
+            json!({"dimension": by}),
+        )
+        .await?;
+        assert!(sent().contains(sql), "{by}: {}", sent());
+    }
+
+    // The log export as CSV.
+    let (status, headers, csv) = send_json_with_headers(
+        &router,
+        Method::POST,
+        "/telemetry/logs/export",
+        &owner_headers(),
+        Some(json!({"format": "csv"})),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers.get("content-type").and_then(|v| v.to_str().ok()),
+        Some("text/csv; charset=utf-8")
+    );
+    assert!(
+        csv.starts_with(
+            "time,primaryEntityId,severityText,severityNumber,body,traceId,spanId,attributes\n"
+        ),
+        "{csv}"
+    );
+
+    // What a read needs, refused when missing.
+    for (path, body, message) in [
+        (
+            "/telemetry/logs/context",
+            json!({}),
+            "time is required for log context",
+        ),
+        (
+            "/telemetry/rum/session-replay/manifest",
+            json!({"sessionId": ""}),
+            "sessionId is required",
+        ),
+        (
+            "/telemetry/rum/session-replay/chunks",
+            json!({}),
+            "sessionId is required",
+        ),
+        (
+            "/telemetry/rum/session-replay/resolve",
+            json!({}),
+            "sessionId is required",
+        ),
+        (
+            "/telemetry/rum/product-analytics/person",
+            json!({}),
+            "personKey is required",
+        ),
+        (
+            "/telemetry/rum/product-analytics/funnel",
+            json!({"steps": []}),
+            "steps must contain between 1 and 6 items",
+        ),
+    ] {
+        let (status, answer) = read(&router, path, body).await?;
+        assert_eq!(
+            (status, &answer["message"]),
+            (StatusCode::BAD_REQUEST, &json!(message)),
+            "{path}"
+        );
+    }
+
+    // A read of nothing asks ClickHouse nothing; a stack trace resolves nothing.
+    let asked = mock.request_count();
+    assert_eq!(
+        read(
+            &router,
+            "/telemetry/profiles/trace-presence",
+            json!({"traceIds": []})
+        )
+        .await?,
+        (StatusCode::OK, json!({"sampleCount": 0, "traceIds": []}))
+    );
+    assert_eq!(
+        read(
+            &router,
+            "/telemetry/rum/session-replay/summaries",
+            json!({})
+        )
+        .await?,
+        (StatusCode::OK, json!({"summaries": []}))
+    );
+    assert_eq!(
+        read(
+            &router,
+            "/telemetry/exceptions/resolve-stack-trace",
+            json!({
+                "serviceId": "00000000-0000-0000-0000-000000000001",
+                "serviceVersion": "1.0.0",
+                "frames": [
+                    {"functionName": "a", "fileName": "x.js", "lineNumber": 1, "columnNumber": 2},
+                    {"functionName": "b", "fileName": "y.js", "lineNumber": 2}
+                ]
+            }),
+        )
+        .await?,
+        (
+            StatusCode::OK,
+            json!({
+                "frames": [
+                    {"functionName": "a", "fileName": "x.js", "lineNumber": 1, "columnNumber": 2, "inApp": false, "resolved": false},
+                    {"functionName": "b", "fileName": "y.js", "lineNumber": 2, "inApp": false, "resolved": false}
+                ],
+                "resolvedCount": 0,
+                "sourceMapCount": 0,
+                "sourceMapsSkippedForSize": 0
+            })
+        )
+    );
+    assert_eq!(mock.request_count(), asked);
+
+    // An answer of no rows reads as zeros (matching Node's exact response shapes).
+    mock.set_responder(|_| (200, String::new()));
+    let (st, drop_est) = read(&router, "/telemetry/logs/drop-filter-estimate", json!({})).await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(drop_est["totalLogs"], json!(0));
+    assert_eq!(drop_est["matchingLogs"], json!(0));
+    assert_eq!(drop_est["estimatedReductionPercent"], json!(0.0));
+
+    let (st, trace_health) = read(&router, "/telemetry/traces/health", json!({})).await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(trace_health["spanCount"], json!(0));
+    assert_eq!(trace_health["traceCount"], json!(0));
+    assert_eq!(trace_health["logCount"], json!(0));
+
+    let (st, pa_summary) = read(
+        &router,
+        "/telemetry/rum/product-analytics/summary",
+        json!({}),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(pa_summary["current"]["sessions"], json!(0));
+    assert_eq!(pa_summary["current"]["activeUsers"], json!(0));
+    assert_eq!(pa_summary["totalUsers"], json!(0));
+
+    let (st, mon_prev) = read(&router, "/telemetry/logs/monitor-preview", json!({})).await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(mon_prev["buckets"], json!([]));
+    let (answer_stats_status, answer_stats_body) =
+        read(&router, "/telemetry/llm/answer-stats", json!({})).await?;
+    assert_eq!(answer_stats_status, StatusCode::OK);
+    assert_eq!(answer_stats_body["answerCount"], json!(0));
+    assert_eq!(answer_stats_body["badAnswerCount"], json!(0));
+    assert_eq!(answer_stats_body["badAnswerPercent"], json!(0.0));
+    assert!(answer_stats_body["startTime"].is_string());
+    assert!(answer_stats_body["endTime"].is_string());
+    Ok(())
+}
+
+/// A request naming a project and nobody: a tenant header proves nothing.
+fn project_only() -> (&'static str, &'static str) {
+    ("tenantid", TEST_TENANT_ID)
+}
+
+/// One crash, counted once: an exceptions chart, facet, session count and
+/// rule preview read the occurrences that repeat none, as Node's
+/// `ExceptionAggregationService` and `ExceptionInstanceService` read them.
+/// The attribute keys read every occurrence, as Node's do, and no other
+/// signal is read so.
+#[tokio::test]
+async fn exception_reads_count_one_crash_once_as_node_does(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mock = MockClickHouse::start(|_| {
+        (
+            200,
+            ndjson(&[json!({"count": "1", "sessionCount": "1", "value": "a"})]),
+        )
+    })
+    .await?;
+    let router = mock.router()?;
+    let sent = || mock.last_request().unwrap_or_default();
+
+    for path in [
+        "/telemetry/exceptions/histogram",
+        "/telemetry/exceptions/facets",
+        "/telemetry/exceptions/session-count",
+        "/telemetry/exceptions/monitor-preview",
+        "/telemetry/exceptions/monitor-preview/list",
+    ] {
+        let (status, answer) = read(&router, path, json!({})).await?;
+        assert_eq!(status, StatusCode::OK, "{path}: {answer}");
+        assert!(
+            sent().contains(" AND duplicateOf = ''"),
+            "{path}: {}",
+            sent()
+        );
+    }
+    for path in [
+        "/telemetry/exceptions/get-attributes",
+        "/telemetry/logs/histogram",
+        "/telemetry/traces/session-count",
+    ] {
+        let (status, answer) = read(&router, path, json!({})).await?;
+        assert_eq!(status, StatusCode::OK, "{path}: {answer}");
+        assert!(!sent().contains("duplicateOf"), "{path}: {}", sent());
+    }
+    Ok(())
+}
+
+/// #15491: a mobile app's Overview (`MobileRumSignalData.ts`, `countInstalls: true`) counts the
+/// installs its spans and its crashes happened on as Node's `STORED_APP_INSTALL_SQL` reads them:
+/// the resource's `app.installation.id` (OpenTelemetry Android), else its `device.id`
+/// (opentelemetry-swift 2.x), both kept `resource.`-prefixed. A `device.id` the span or the
+/// exception sets itself names no install.
+#[tokio::test]
+async fn session_counts_read_the_installs_ingest_keeps_on_spans_and_exceptions(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (_ch_db, ch_client) = ou_testkit::or_skip!(
+        ou_db_ch::testing::fresh_clickhouse_tables(&["SpanItemV3", "ExceptionItemV3"]).await?
+    );
+
+    let app = "33333333-3333-4000-8000-0000000015a1";
+    let now = Utc::now();
+    let at = |seconds_ago: i64| now - ChronoDuration::seconds(seconds_ago);
+    let ch64 = |dt: chrono::DateTime<Utc>| dt.format("%Y-%m-%d %H:%M:%S%.9f").to_string();
+    let ch = |dt: chrono::DateTime<Utc>| dt.format("%Y-%m-%d %H:%M:%S").to_string();
+    let nanos = |dt: chrono::DateTime<Utc>| dt.timestamp_nanos_opt().unwrap_or(0).max(0) as u64;
+    let window = json!({
+        "startTime": (now - ChronoDuration::minutes(30)).to_rfc3339_opts(SecondsFormat::Secs, true),
+        "endTime": (now + ChronoDuration::minutes(5)).to_rfc3339_opts(SecondsFormat::Secs, true),
+    });
+
+    // An Android install's two sessions, an iOS 2.x device, an iOS 3.0 app naming both as one,
+    // a span that sets `device.id` itself, and a span of no session and no install.
+    let span = |id: &str, seconds_ago: i64, session: &str, attributes: Value| {
+        let start = at(seconds_ago);
+        json!({
+            "_id": id,
+            "projectId": TEST_TENANT_ID,
+            "primaryEntityId": app,
+            "primaryEntityType": "RealUserMonitor",
+            "startTime": ch64(start),
+            "endTime": ch64(start),
+            "startTimeUnixNano": nanos(start),
+            "endTimeUnixNano": nanos(start),
+            "durationUnixNano": 0,
+            "traceId": format!("{id:0>32}"),
+            "spanId": format!("{id:0>16}"),
+            "sessionId": session,
+            "attributes": attributes,
+            "events": "[]",
+            "links": "[]",
+            "name": "AppStart",
+            "kind": "SPAN_KIND_INTERNAL",
+            "retentionDate": "2099-01-01 00:00:00",
+            "createdAt": ch(start)
+        })
+    };
+    let spans = [
+        span(
+            "1",
+            600,
+            "sess-android-1",
+            json!({"resource.app.installation.id": "install-android-1"}),
+        ),
+        span(
+            "2",
+            500,
+            "sess-android-2",
+            json!({"resource.app.installation.id": "install-android-1"}),
+        ),
+        span(
+            "3",
+            400,
+            "sess-ios-2x",
+            json!({"resource.device.id": "idfv-ios-2x"}),
+        ),
+        span(
+            "4",
+            300,
+            "sess-ios-3",
+            json!({
+                "resource.app.installation.id": "idfv-ios-3",
+                "resource.device.id": "idfv-ios-3"
+            }),
+        ),
+        span(
+            "5",
+            200,
+            "sess-own-device",
+            json!({"device.id": "set-by-the-span"}),
+        ),
+        span("6", 100, "", json!({})),
+    ];
+    ch_client
+        .insert_json_each_row_bytes("SpanItemV3Local", ndjson(&spans).as_bytes())
+        .await?;
+
+    // The crashes, as ingest writes them (`withAppInstallationId`): one on the Android install,
+    // two on the iOS 2.x device, one whose `device.id` is its own, and a repeat of the first
+    // (`duplicateOf`), which is no occurrence of its own.
+    let exception = |id: &str, seconds_ago: i64, session: &str, attributes: Value, of: &str| {
+        let time = at(seconds_ago);
+        json!({
+            "_id": id,
+            "projectId": TEST_TENANT_ID,
+            "primaryEntityId": app,
+            "primaryEntityType": "RealUserMonitor",
+            "time": ch64(time),
+            "timeUnixNano": nanos(time),
+            "exceptionType": "java.lang.IllegalStateException",
+            "message": "crash",
+            "fingerprint": "fp-15491",
+            "sessionId": session,
+            "escaped": true,
+            "duplicateOf": of,
+            "attributes": attributes,
+            "retentionDate": "2099-01-01 00:00:00",
+            "createdAt": ch(time)
+        })
+    };
+    let exceptions = [
+        exception(
+            "ex-android",
+            590,
+            "sess-android-1",
+            json!({"exception.source": "span", "resource.app.installation.id": "install-android-1"}),
+            "",
+        ),
+        exception(
+            "ex-ios-a",
+            390,
+            "sess-ios-2x",
+            json!({"exception.source": "log", "resource.device.id": "idfv-ios-2x"}),
+            "",
+        ),
+        exception(
+            "ex-ios-b",
+            380,
+            "sess-ios-2x",
+            json!({"exception.source": "log", "resource.device.id": "idfv-ios-2x"}),
+            "",
+        ),
+        exception(
+            "ex-own-device",
+            190,
+            "sess-own-device",
+            json!({"exception.source": "span", "device.id": "set-by-the-span"}),
+            "",
+        ),
+        exception(
+            "ex-repeat",
+            580,
+            "sess-android-1",
+            json!({"exception.source": "span", "resource.app.installation.id": "install-android-1"}),
+            "ex-android",
+        ),
+    ];
+    ch_client
+        .insert_json_each_row_bytes("ExceptionItemV3Local", ndjson(&exceptions).as_bytes())
+        .await?;
+
+    let state = Arc::new(AnalyticsApiState::new(ch_client, Arc::new(HeaderCallers)));
+    let router = analytics_router(state);
+    let with_installs = |mut body: Value| {
+        body["countInstalls"] = json!(true);
+        body
+    };
+
+    // Five sessions, six spans, three installs: the Android one, the iOS 2.x device and the
+    // iOS 3.0 install (its two keys name the same one).
+    assert_eq!(
+        read(
+            &router,
+            "/telemetry/traces/session-count",
+            with_installs(window.clone())
+        )
+        .await?,
+        (
+            StatusCode::OK,
+            json!({"sessions": 5, "spans": 6, "installs": 3})
+        )
+    );
+    // Not asked, not counted.
+    assert_eq!(
+        read(&router, "/telemetry/traces/session-count", window.clone()).await?,
+        (StatusCode::OK, json!({"sessions": 5, "spans": 6}))
+    );
+
+    // Four occurrences in three sessions, on two installs; three of them name theirs.
+    assert_eq!(
+        read(
+            &router,
+            "/telemetry/exceptions/session-count",
+            with_installs(window.clone())
+        )
+        .await?,
+        (
+            StatusCode::OK,
+            json!({
+                "sessions": 3,
+                "occurrences": 4,
+                "installs": 2,
+                "occurrencesWithInstall": 3
+            })
+        )
+    );
+    assert_eq!(
+        read(&router, "/telemetry/exceptions/session-count", window).await?,
+        (StatusCode::OK, json!({"sessions": 3, "occurrences": 4}))
+    );
+    Ok(())
+}
+
+/// The PostgreSQL/Valkey-backed session replay and hashed-address search routes
+/// (`#14250`) are mounted and enforce authentication, project scoping, and input
+/// validation before touching downstream stores.
+#[tokio::test]
+async fn session_replay_views_targets_and_hashed_address_searches_enforce_guards_and_validation(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mock = MockClickHouse::start(|_| (200, String::new())).await?;
+    let router = mock.router()?;
+
+    for path in [
+        "/telemetry/rum/session-replay/views",
+        "/telemetry/rum/session-replay/for-exception",
+        "/telemetry/rum/session-replay/target",
+        "/telemetry/logs/hashed-address-search",
+        "/telemetry/traces/hashed-address-search",
+        "/telemetry/exceptions/hashed-address-search",
+    ] {
+        // Anonymous caller -> 401
+        let (st_anon, body_anon) =
+            send_json(&router, Method::POST, path, &[], Some(json!({}))).await?;
+        assert_eq!(
+            st_anon,
+            StatusCode::UNAUTHORIZED,
+            "{path} anonymous: {body_anon}"
+        );
+
+        // Missing project -> 422
+        let (st_noproj, body_noproj) = send_json(
+            &router,
+            Method::POST,
+            path,
+            &[
+                ("x-ou-user-id", "u-1"),
+                ("x-ou-permissions", "ProjectOwner"),
+            ],
+            Some(json!({})),
+        )
+        .await?;
+        assert_eq!(
+            st_noproj,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{path} missing project: {body_noproj}"
+        );
+    }
+
+    // Validated request errors on mounted routes (no 404s)
+    let (st_for_exc, body_for_exc) = read(
+        &router,
+        "/telemetry/rum/session-replay/for-exception",
+        json!({}),
+    )
+    .await?;
+    assert_eq!(st_for_exc, StatusCode::BAD_REQUEST, "{body_for_exc}");
+    assert_eq!(body_for_exc["message"], "fingerprint is required");
+
+    let (st_target, body_target) =
+        read(&router, "/telemetry/rum/session-replay/target", json!({})).await?;
+    assert_eq!(st_target, StatusCode::BAD_REQUEST, "{body_target}");
+    assert_eq!(body_target["message"], "rumApplicationId is required");
+
+    let (st_hash, body_hash) = read(
+        &router,
+        "/telemetry/logs/hashed-address-search",
+        json!({ "texts": ["no ip here"] }),
+    )
+    .await?;
+    assert_eq!(st_hash, StatusCode::OK, "{body_hash}");
+    assert_eq!(body_hash, json!({ "addresses": [] }));
+
+    assert_eq!(mock.request_count(), 0);
+    Ok(())
+}
+
+/// Comprehensive regression test for #14441: exercises all 9 Session Replay API routes
+/// (`list`, `manifest`, `chunks` binary framing, `heartbeat` 15s floor, `user-flow`
+/// journeys + cross-tab consecutive dedup, `ingest-status`, `summaries`, `resolve`, `users`).
+#[tokio::test]
+async fn session_replay_full_endpoints_parity_for_issue_14441(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let app_id = "11111111-1111-1111-1111-111111111111";
+    let payload_chunk_0 = r#"[{"type":2,"data":{"node":{"type":0}},"timestamp":1777629600000}]"#;
+    let payload_chunk_1 = r#"[{"type":3,"data":{"source":2},"timestamp":1777629605000}]"#;
+
+    let mock = MockClickHouse::start(move |req| {
+        if req.contains("SELECT chunkIndex, payload") {
+            return (
+                200,
+                ndjson(&[
+                    json!({
+                        "chunkIndex": 0,
+                        "payload": payload_chunk_0
+                    }),
+                    json!({
+                        "chunkIndex": 1,
+                        "payload": payload_chunk_1
+                    }),
+                ]),
+            );
+        }
+        if req.contains("RumSessionChunkV1") && req.contains("AS latestChunkAt") {
+            return (
+                200,
+                ndjson(&[json!({"latestChunkAt": "2026-05-01 10:05:00"})]),
+            );
+        }
+        if req.contains("RumSessionChunkV1") && req.contains("LIMIT 1 BY tabId, chunkIndex") {
+            return (
+                200,
+                ndjson(&[
+                    json!({
+                        "tabId": "tab-a",
+                        "chunkIndex": 0,
+                        "chunkStartOffsetMs": 0,
+                        "chunkEndOffsetMs": 5000,
+                        "chunkStartUnixMs": 1777629600000i64,
+                        "chunkEndUnixMs": 1777629605000i64,
+                        "eventCount": 4,
+                        "payloadBytes": 64,
+                        "hasFullSnapshot": true,
+                        "isFinal": false,
+                        "errorCount": 0,
+                        "url": "https://app.example.com/checkout",
+                        "rageClickCount": 0,
+                        "deadClickCount": 0,
+                        "errorClickCount": 1,
+                        "refreshRageCount": 0,
+                        "routeCount": 1,
+                        "clickCount": 2,
+                        "customSignalCount": 0,
+                        "customSignalFrustrationCount": 0,
+                        "createdAtUnixMs": 1777629605000i64
+                    }),
+                    json!({
+                        "tabId": "tab-a",
+                        "chunkIndex": 2,
+                        "chunkStartOffsetMs": 10000,
+                        "chunkEndOffsetMs": 15000,
+                        "chunkStartUnixMs": 1777629610000i64,
+                        "chunkEndUnixMs": 1777629615000i64,
+                        "eventCount": 3,
+                        "payloadBytes": 58,
+                        "hasFullSnapshot": false,
+                        "isFinal": true,
+                        "errorCount": 1,
+                        "url": "https://app.example.com/confirm",
+                        "rageClickCount": 1,
+                        "deadClickCount": 0,
+                        "errorClickCount": 0,
+                        "refreshRageCount": 0,
+                        "routeCount": 1,
+                        "clickCount": 1,
+                        "customSignalCount": 0,
+                        "customSignalFrustrationCount": 0,
+                        "createdAtUnixMs": 1777629615000i64
+                    }),
+                ]),
+            );
+        }
+        if req.contains("RumSessionChunkV1") {
+            return (
+                200,
+                ndjson(&[
+                    json!({
+                        "sessionId": "sess-1",
+                        "tabId": "tab-a",
+                        "chunkIndex": 0,
+                        "cStartMs": 1777629600000i64,
+                        "cEndMs": 1777629605000i64,
+                        "url": "https://app.example.com/cart",
+                        "routes": [
+                            "https://app.example.com/home",
+                            "https://app.example.com/home",
+                            "https://app.example.com/cart"
+                        ],
+                        "errorCount": 0,
+                        "frustrationCount": 0
+                    }),
+                    json!({
+                        "sessionId": "sess-1",
+                        "tabId": "tab-b",
+                        "chunkIndex": 0,
+                        "cStartMs": 1777629606000i64,
+                        "cEndMs": 1777629612000i64,
+                        "url": "https://app.example.com/checkout",
+                        "routes": [
+                            "https://app.example.com/cart",
+                            "https://app.example.com/checkout"
+                        ],
+                        "errorCount": 1,
+                        "frustrationCount": 2
+                    }),
+                ]),
+            );
+        }
+        if req.contains("sessionsLast24h") {
+            return (
+                200,
+                ndjson(&[json!({
+                    "sessionsLast24h": 12,
+                    "playableSessionsLast24h": 10,
+                    "lastSessionStartedAt": "2026-05-01 10:00:00"
+                })]),
+            );
+        }
+        if req.contains("SELECT rumApplicationId FROM") {
+            return (200, ndjson(&[json!({"rumApplicationId": app_id})]));
+        }
+        if req.contains("AS totalSessions") {
+            return (200, ndjson(&[json!({"totalSessions": 1})]));
+        }
+        if req.contains("AS flowStartUnixMs") {
+            return (
+                200,
+                ndjson(&[json!({
+                    "flowSessionId": "sess-1",
+                    "flowStartUnixMs": 1777629600000i64,
+                    "flowDurationMs": 12000,
+                    "flowDeviceType": "desktop",
+                    "flowBrowserName": "Chrome",
+                    "flowCountryCode": "US",
+                    "flowErrorCount": 1,
+                    "flowFrustrationCount": 2,
+                    "flowIsFinalized": true,
+                    "flowChunkCount": 2,
+                    "flowSealedReason": "ended",
+                    "flowEntryUrl": "https://app.example.com/home",
+                    "flowHeaderRoutes": ["/home", "/cart", "/checkout"],
+                    "flowHasError": true
+                })]),
+            );
+        }
+        if req.contains("uGroupKey") {
+            return (
+                200,
+                ndjson(&[json!({
+                    "uGroupKey": "id:hash-alice",
+                    "uKind": "identified",
+                    "uIdentifiedUserKey": "hash-alice",
+                    "uLabel": "Alice",
+                    "uTraits": {"role": "admin"},
+                    "uVisitorId": "vis-1",
+                    "uSessionCount": 3,
+                    "uLiveSessionCount": 0,
+                    "uFirstSeenUnixMs": 1777626000000i64,
+                    "uLastSeenUnixMs": 1777629600000i64,
+                    "uTotalDurationMs": 45000,
+                    "uErrorCount": 1,
+                    "uFrustrationCount": 2,
+                    "uErrorSessionCount": 1,
+                    "uPageCount": 5,
+                    "uLastSessionId": "sess-1",
+                    "uLastEntryUrl": "https://app.example.com/home",
+                    "uBrowserName": "Chrome",
+                    "uBrowserVersion": "125",
+                    "uOsName": "Linux",
+                    "uDeviceType": "desktop",
+                    "uCountryCode": "US"
+                })]),
+            );
+        }
+        let mut hdr_row = serde_json::Map::new();
+        for (k, v) in [
+            ("sessionId", json!("sess-1")),
+            ("rumApplicationId", json!(app_id)),
+            ("sRumApplicationId", json!(app_id)),
+            ("sStartTime", json!("2026-05-01 10:00:00")),
+            ("sEndTime", json!("2026-05-01 10:00:15")),
+            ("sClientReportedStartTime", json!("2026-05-01 10:00:00")),
+            ("sDurationMs", json!(15000)),
+            ("sIsFinalized", json!(true)),
+            ("sSealedReason", json!("ended")),
+            ("sChunkCount", json!(2)),
+            ("sTotalPayloadBytes", json!(122)),
+            ("sTabCount", json!(1)),
+            ("sEntryUrl", json!("https://app.example.com/checkout")),
+            ("sExitUrl", json!("https://app.example.com/confirm")),
+            ("sRoutes", json!(["/checkout", "/confirm"])),
+            ("sHasError", json!(true)),
+            ("sErrorCount", json!(1)),
+            ("sRageClickCount", json!(1)),
+            ("sDeadClickCount", json!(0)),
+            ("sErrorClickCount", json!(1)),
+            ("sRefreshRageCount", json!(0)),
+            ("sCustomSignalErrorCount", json!(0)),
+            ("sCustomSignalFrustrationCount", json!(0)),
+            ("sTriggerReasons", json!(["error"])),
+            ("sBrowserName", json!("Chrome")),
+            ("sBrowserVersion", json!("125")),
+            ("sOsName", json!("Linux")),
+            ("sOsVersion", json!("6.8")),
+            ("sDeviceType", json!("desktop")),
+            ("sViewportWidth", json!(1440)),
+            ("sViewportHeight", json!(900)),
+            ("sCountryCode", json!("US")),
+            ("sTags", json!({"plan": "enterprise"})),
+            ("sHasTraces", json!(false)),
+            ("sVisitorId", json!("vis-1")),
+            ("sIdentifiedUserKey", json!("hash-alice")),
+            ("sIdentifiedUserLabel", json!("Alice")),
+            ("sIdentifiedUserTraits", json!({"role": "admin"})),
+            ("sRetentionDate", json!("2026-05-08 10:00:00")),
+            ("sIsPinned", json!(false)),
+            ("sVersion", json!(2)),
+            ("sStartUnixMs", json!(1777629600000i64)),
+            ("sEndUnixMs", json!(1777629615000i64)),
+            ("sRetentionUnixMs", json!(1778234400000i64)),
+        ] {
+            hdr_row.insert(k.to_string(), v);
+        }
+        (200, ndjson(&[Value::Object(hdr_row)]))
+    })
+    .await?;
+
+    let router = mock.router()?;
+    let hdrs = owner_headers();
+
+    // 1. /list with filters (urlPrefix, hasError, sortBy)
+    let (st_list, body_list) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/rum/session-replay/list",
+        &hdrs,
+        Some(json!({
+            "startTime": "2026-05-01T09:00:00Z",
+            "endTime": "2026-05-01T11:00:00Z",
+            "filters": {"hasError": true, "urlPrefix": "/checkout"},
+            "sortBy": "startTime"
+        })),
+    )
+    .await?;
+    assert_eq!(st_list, StatusCode::OK, "list failed: {body_list}");
+    let list_val: Value = serde_json::from_str(&body_list)?;
+    assert_eq!(list_val["sessions"].as_array().map(Vec::len), Some(1));
+    assert_eq!(list_val["sessions"][0]["sessionId"], "sess-1");
+    assert_eq!(list_val["sessions"][0]["identifiedUserLabel"], "Alice");
+
+    // 2. /manifest returns tabs, gap detection (chunk 0 -> chunk 2 emits fromIndex=0, toIndex=2
+    // matching Node `ChunkMath.detectGaps` / `ReplayTimelineMath.ts`), no payload column.
+    let (st_man, body_man) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/rum/session-replay/manifest",
+        &hdrs,
+        Some(json!({"sessionId": "sess-1", "rumApplicationId": app_id})),
+    )
+    .await?;
+    assert_eq!(st_man, StatusCode::OK, "manifest failed: {body_man}");
+    let man_val: Value = serde_json::from_str(&body_man)?;
+    assert_eq!(man_val["header"]["sessionId"], "sess-1");
+    assert_eq!(man_val["tabs"].as_array().map(Vec::len), Some(1));
+    assert_eq!(man_val["tabs"][0]["tabId"], "tab-a");
+    assert_eq!(man_val["tabs"][0]["fullSnapshotChunkIndexes"], json!([0]));
+    assert_eq!(
+        man_val["tabs"][0]["gaps"],
+        json!([{"fromIndex": 0, "toIndex": 2, "missingMs": 5000}])
+    );
+
+    // 3. /chunks returns binary little-endian framed stream `[u32 idx][u32 len][UTF-8 bytes]`
+    let mut req_builder = Request::builder()
+        .method(Method::POST)
+        .uri("/telemetry/rum/session-replay/chunks")
+        .header("content-type", "application/json");
+    for (k, v) in &hdrs {
+        req_builder = req_builder.header(*k, *v);
+    }
+    let chunk_resp = router
+        .clone()
+        .oneshot(req_builder.body(Body::from(
+            json!({"sessionId": "sess-1", "tabId": "tab-a", "chunkIndexes": [0, 1]}).to_string(),
+        ))?)
+        .await?;
+    assert_eq!(chunk_resp.status(), StatusCode::OK);
+    assert_eq!(
+        chunk_resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok()),
+        Some("application/octet-stream")
+    );
+    assert_eq!(
+        chunk_resp
+            .headers()
+            .get("cache-control")
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store")
+    );
+    let raw_bytes = chunk_resp.into_body().collect().await?.to_bytes();
+    let mut cursor = 0usize;
+    let mut decoded: Vec<(u32, String)> = Vec::new();
+    while cursor + 8 <= raw_bytes.len() {
+        let idx = u32::from_le_bytes([
+            raw_bytes[cursor],
+            raw_bytes[cursor + 1],
+            raw_bytes[cursor + 2],
+            raw_bytes[cursor + 3],
+        ]);
+        let len = u32::from_le_bytes([
+            raw_bytes[cursor + 4],
+            raw_bytes[cursor + 5],
+            raw_bytes[cursor + 6],
+            raw_bytes[cursor + 7],
+        ]) as usize;
+        cursor += 8;
+        assert!(cursor + len <= raw_bytes.len());
+        let text = String::from_utf8(raw_bytes[cursor..cursor + len].to_vec())?;
+        decoded.push((idx, text));
+        cursor += len;
+    }
+    assert_eq!(cursor, raw_bytes.len());
+    assert_eq!(decoded.len(), 2);
+    assert_eq!(decoded[0].0, 0);
+    assert_eq!(decoded[0].1, payload_chunk_0);
+    assert_eq!(decoded[1].0, 1);
+    assert_eq!(decoded[1].1, payload_chunk_1);
+
+    // 4. /heartbeat floors `secondsWatched` to 15-second cadence
+    let (st_hb, body_hb) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/rum/session-replay/heartbeat",
+        &hdrs,
+        Some(json!({
+            "viewId": "00000000-0000-0000-0000-000000000001",
+            "secondsWatched": 44
+        })),
+    )
+    .await?;
+    assert_eq!(st_hb, StatusCode::OK, "heartbeat failed: {body_hb}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&body_hb)?["secondsWatched"],
+        30
+    );
+
+    // 5. /user-flow produces cross-tab consecutive-deduped UserFlowJourneysResponseDto
+    let (st_uf, body_uf) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/rum/session-replay/user-flow",
+        &hdrs,
+        Some(json!({
+            "startTime": "2026-05-01T09:00:00Z",
+            "endTime": "2026-05-01T11:00:00Z",
+            "rumApplicationId": app_id
+        })),
+    )
+    .await?;
+    assert_eq!(st_uf, StatusCode::OK, "user-flow failed: {body_uf}");
+    let uf_val: Value = serde_json::from_str(&body_uf)?;
+    let pages: Vec<&str> = uf_val["pages"]
+        .as_array()
+        .ok_or("pages array")?
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert_eq!(
+        pages,
+        vec![
+            "https://app.example.com/home",
+            "https://app.example.com/cart",
+            "https://app.example.com/checkout"
+        ]
+    );
+    assert_eq!(uf_val["sessions"][0]["pages"], json!([0, 1, 2]));
+    assert_eq!(uf_val["sessions"][0]["pageSignals"], json!([[2, 1, 2]]));
+    assert_eq!(uf_val["sessionsInWindow"], 1);
+
+    // 6. /ingest-status returns full SessionReplayIngestStatusResponseDto
+    let (st_is, body_is) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/rum/session-replay/ingest-status",
+        &hdrs,
+        Some(json!({"rumApplicationId": app_id})),
+    )
+    .await?;
+    assert_eq!(st_is, StatusCode::OK, "ingest-status failed: {body_is}");
+    let is_val: Value = serde_json::from_str(&body_is)?;
+    assert_eq!(is_val["sessionsLast24h"], 12);
+    assert_eq!(is_val["playableSessionsLast24h"], 10);
+    assert!(is_val["lastChunkReceivedAt"].is_string());
+
+    // 7. /resolve (batch `sessionIds`) & /users
+    let (st_res, body_res) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/rum/session-replay/resolve",
+        &hdrs,
+        Some(json!({"sessionIds": ["sess-1"]})),
+    )
+    .await?;
+    assert_eq!(st_res, StatusCode::OK, "resolve failed: {body_res}");
+    let res_val: Value = serde_json::from_str(&body_res)?;
+    assert_eq!(res_val["sessions"][0]["sessionId"], "sess-1");
+    assert_eq!(res_val["sessions"][0]["rumApplicationId"], app_id);
+
+    let (st_users, body_users) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/rum/session-replay/users",
+        &hdrs,
+        Some(json!({
+            "startTime": "2026-05-01T09:00:00Z",
+            "endTime": "2026-05-01T11:00:00Z"
+        })),
+    )
+    .await?;
+    assert_eq!(st_users, StatusCode::OK, "users failed: {body_users}");
+    let users_val: Value = serde_json::from_str(&body_users)?;
+    assert_eq!(users_val["users"][0]["groupKey"], "id:hash-alice");
+    assert_eq!(users_val["users"][0]["kind"], "identified");
+    assert_eq!(users_val["users"][0]["identifiedUserLabel"], "Alice");
+
+    Ok(())
+}
+
+#[test]
+fn llm_conversation_keys_preview_parsing_and_transcript_match_e2e_and_node(
+) -> Result<(), Box<dyn std::error::Error>> {
+    // 1. Key encode/decode parity with LlmConversationKeyUtil
+    let conv_key = LlmConversationKey::decode(Some("c:e2e-chat-may"))
+        .ok_or("expected valid conversation key")?;
+    assert_eq!(conv_key.kind, LlmConversationKeyKind::Conversation);
+    assert_eq!(conv_key.value, "e2e-chat-may");
+    assert_eq!(conv_key.encode(), "c:e2e-chat-may");
+
+    let req_key = LlmConversationKey::decode(Some("t:0123456789ABCDEF0123456789abcdef"))
+        .ok_or("expected valid request key")?;
+    assert_eq!(req_key.kind, LlmConversationKeyKind::Request);
+    assert_eq!(req_key.value, "0123456789abcdef0123456789abcdef");
+    assert_eq!(req_key.encode(), "t:0123456789abcdef0123456789abcdef");
+
+    for bad in [
+        None,
+        Some(""),
+        Some("conv-1"),
+        Some("c:"),
+        Some("t:not-a-32-hex-trace-id"),
+        Some("t:zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"),
+        Some("x:anything"),
+    ] {
+        assert!(
+            LlmConversationKey::decode(bad).is_none(),
+            "expected None for {bad:?}"
+        );
+    }
+
+    // 2. Preview title normalization cleans raw gen_ai.input.messages JSON and truncated JSON
+    let question = "Where should I travel in May, sunlit?";
+    let answer = "Lisbon is lovely in May, sunlit.";
+    let raw_input_json = json!([
+        {"role": "user", "parts": [{"type": "text", "content": question}]}
+    ])
+    .to_string();
+    assert_eq!(normalize_preview_title(&raw_input_json), question);
+    assert_eq!(
+        normalize_preview_title(
+            r#"[{"role":"user","parts":[{"type":"text","content":"Truncated prompt preview without closing quote"#
+        ),
+        "Truncated prompt preview without closing quote"
+    );
+    assert_eq!(
+        normalize_preview_title("[BUG] plain user prompt"),
+        "[BUG] plain user prompt"
+    );
+
+    // 3. Scrubbed identity collapsing (matches LlmCallIdentity.ts: prefers non-scrubbed email,
+    // falls back to non-scrubbed id, and collapses to [REDACTED] when only scrubbed values exist)
+    assert_eq!(
+        read_llm_call_person(Some("ada@example.com"), None),
+        "ada@example.com"
+    );
+    assert_eq!(
+        read_llm_call_person(Some("[REDACTED]"), Some("user-42")),
+        "user-42"
+    );
+    assert_eq!(
+        read_llm_call_person(Some("[REDACTED]"), Some("[HASHED:0123456789abcdef]")),
+        "[REDACTED]"
+    );
+    assert_eq!(
+        read_llm_call_person(Some("[HASHED:0123456789abcdef]"), None),
+        "[REDACTED]"
+    );
+    assert_eq!(read_llm_call_person(None, Some("user-42")), "user-42");
+
+    // 4. Exact Telemetry.spec.ts:217 OTLP payload -> transcript has 2 steps (question, answer)
+    let start_ms = 1_778_752_800_000i64;
+    let end_ms = start_ms + 5;
+    let raw_output_json = json!([
+        {
+            "role": "assistant",
+            "parts": [{"type": "text", "content": answer}],
+            "finish_reason": "stop"
+        }
+    ])
+    .to_string();
+    let e2e_call = LlmConversationCall {
+        span_id: "span-e2e-1".into(),
+        trace_id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+        parent_span_id: String::new(),
+        name: "chat e2e-model-sunlit".into(),
+        start_ms,
+        end_ms,
+        status_is_error: false,
+        status_message: String::new(),
+        kind: LlmCallKind::Answer,
+        model: "e2e-model-sunlit".into(),
+        provider: "openai".into(),
+        agent_name: String::new(),
+        tool_name: String::new(),
+        input_tokens: 18,
+        output_tokens: 9,
+        cost_usd: 0.0025,
+        issues: Vec::new(),
+        user_label: "ada@example.com".into(),
+        service_id: "svc-1".into(),
+        content: read_call_content(
+            Some(&json!({
+                "gen_ai.input.messages": raw_input_json,
+                "gen_ai.output.messages": raw_output_json,
+            })),
+            &[],
+        ),
+    };
+    let e2e_transcript = build_transcript(&[e2e_call]);
+    assert_eq!(e2e_transcript.title, question);
+    assert_eq!(e2e_transcript.users, vec!["ada@example.com".to_string()]);
+    assert_eq!(e2e_transcript.models, vec!["e2e-model-sunlit".to_string()]);
+    assert_eq!(e2e_transcript.call_count, 1);
+    assert_eq!(e2e_transcript.answer_count, 1);
+    assert_eq!(e2e_transcript.input_tokens, 18);
+    assert_eq!(e2e_transcript.output_tokens, 9);
+    assert!((e2e_transcript.cost_usd - 0.0025).abs() < 1e-9);
+    assert_eq!(e2e_transcript.steps.len(), 2);
+    assert_eq!(
+        e2e_transcript.steps[0].step_type,
+        LlmTranscriptStepType::UserMessage
+    );
+    assert_eq!(e2e_transcript.steps[0].text, question);
+    assert_eq!(e2e_transcript.steps[0].at_ms, start_ms);
+    assert_eq!(
+        e2e_transcript.steps[1].step_type,
+        LlmTranscriptStepType::AssistantMessage
+    );
+    assert_eq!(e2e_transcript.steps[1].text, answer);
+    assert_eq!(e2e_transcript.steps[1].at_ms, end_ms);
+
+    // 5. Multi-turn dedup + <think> reasoning + tool run + wrapper cost/token dedup
+    let wrapper = LlmConversationCall {
+        span_id: "span-wrap".into(),
+        trace_id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
+        parent_span_id: String::new(),
+        name: "invoke_agent travel-bot".into(),
+        start_ms: 1000,
+        end_ms: 3000,
+        status_is_error: false,
+        status_message: String::new(),
+        kind: LlmCallKind::Agent,
+        model: String::new(),
+        provider: "openai".into(),
+        agent_name: "travel-bot".into(),
+        tool_name: String::new(),
+        input_tokens: 100,
+        output_tokens: 50,
+        cost_usd: 0.05,
+        issues: Vec::new(),
+        user_label: "ada@example.com".into(),
+        service_id: "svc-1".into(),
+        content: read_call_content(None, &[]),
+    };
+    let turn1 = LlmConversationCall {
+        span_id: "span-t1".into(),
+        trace_id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
+        parent_span_id: "span-wrap".into(),
+        name: "chat gpt-4o".into(),
+        start_ms: 1100,
+        end_ms: 1500,
+        status_is_error: false,
+        status_message: String::new(),
+        kind: LlmCallKind::Answer,
+        model: "gpt-4o".into(),
+        provider: "openai".into(),
+        agent_name: String::new(),
+        tool_name: String::new(),
+        input_tokens: 40,
+        output_tokens: 20,
+        cost_usd: 0.02,
+        issues: Vec::new(),
+        user_label: "ada@example.com".into(),
+        service_id: "svc-1".into(),
+        content: read_call_content(
+            Some(&json!({
+                "gen_ai.input.messages": json!([
+                    {"role": "user", "parts": [{"type": "text", "content": "Check weather in Lisbon"}]}
+                ]).to_string(),
+                "gen_ai.output.messages": json!([
+                    {"role": "assistant", "parts": [{"type": "text", "content": "<think>Need forecast</think>Checking now."}]}
+                ]).to_string(),
+            })),
+            &[],
+        ),
+    };
+    let tool = LlmConversationCall {
+        span_id: "span-tool".into(),
+        trace_id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
+        parent_span_id: "span-wrap".into(),
+        name: "execute_tool get_weather".into(),
+        start_ms: 1600,
+        end_ms: 1800,
+        status_is_error: false,
+        status_message: String::new(),
+        kind: LlmCallKind::Tool,
+        model: String::new(),
+        provider: String::new(),
+        agent_name: String::new(),
+        tool_name: "get_weather".into(),
+        input_tokens: 0,
+        output_tokens: 0,
+        cost_usd: 0.0,
+        issues: Vec::new(),
+        user_label: "ada@example.com".into(),
+        service_id: "svc-1".into(),
+        content: read_call_content(
+            Some(&json!({
+                "gen_ai.tool.name": "get_weather",
+                "gen_ai.tool.call.id": "call-1",
+                "gen_ai.tool.call.arguments": "{\"city\":\"Lisbon\"}",
+                "gen_ai.tool.call.result": "{\"tempC\":22}"
+            })),
+            &[],
+        ),
+    };
+    let turn2 = LlmConversationCall {
+        span_id: "span-t2".into(),
+        trace_id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
+        parent_span_id: "span-wrap".into(),
+        name: "chat gpt-4o".into(),
+        start_ms: 1900,
+        end_ms: 2500,
+        status_is_error: false,
+        status_message: String::new(),
+        kind: LlmCallKind::Answer,
+        model: "gpt-4o".into(),
+        provider: "openai".into(),
+        agent_name: String::new(),
+        tool_name: String::new(),
+        input_tokens: 60,
+        output_tokens: 30,
+        cost_usd: 0.03,
+        issues: Vec::new(),
+        user_label: "ada@example.com".into(),
+        service_id: "svc-1".into(),
+        content: read_call_content(
+            Some(&json!({
+                "gen_ai.input.messages": json!([
+                    {"role": "user", "parts": [{"type": "text", "content": "Check weather in Lisbon"}]},
+                    {"role": "assistant", "parts": [{"type": "text", "content": "Checking now."}]},
+                    {"role": "user", "parts": [{"type": "text", "content": "Thanks, what should I pack?"}]}
+                ]).to_string(),
+                "gen_ai.output.messages": json!([
+                    {"role": "assistant", "parts": [{"type": "text", "content": "Pack light layers."}]}
+                ]).to_string(),
+            })),
+            &[],
+        ),
+    };
+
+    let multi = build_transcript(&[wrapper, turn1, tool, turn2]);
+    assert_eq!(multi.title, "Check weather in Lisbon");
+    // Wrapper totals are NOT double-counted on top of its child model calls.
+    assert_eq!(multi.input_tokens, 100);
+    assert_eq!(multi.output_tokens, 50);
+    assert!((multi.cost_usd - 0.05).abs() < 1e-9);
+    // Repeated turn1 user + assistant messages in turn2's history are deduplicated.
+    let user_texts: Vec<&str> = multi
+        .steps
+        .iter()
+        .filter(|s| s.step_type == LlmTranscriptStepType::UserMessage)
+        .map(|s| s.text.as_str())
+        .collect();
+    assert_eq!(
+        user_texts,
+        vec!["Check weather in Lisbon", "Thanks, what should I pack?"]
+    );
+    // Turn 1 assistant step splits <think>...</think> into reasoning + text.
+    let first_assistant = multi
+        .steps
+        .iter()
+        .find(|s| s.step_type == LlmTranscriptStepType::AssistantMessage)
+        .ok_or("expected assistant step")?;
+    assert_eq!(first_assistant.text, "Checking now.");
+    assert_eq!(first_assistant.reasoning, "Need forecast");
+    // Tool run steps are captured.
+    assert!(multi
+        .steps
+        .iter()
+        .any(|s| s.step_type == LlmTranscriptStepType::ToolCall && s.tool_name == "get_weather"));
+    assert!(multi
+        .steps
+        .iter()
+        .any(|s| s.step_type == LlmTranscriptStepType::ToolResult && s.tool_name == "get_weather"));
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn llm_conversations_http_endpoints_validation_log_fallback_and_answer_stats(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mock = MockClickHouse::start(|req| {
+        if req.contains("FROM") && req.contains("LogItemV3") {
+            return (
+                200,
+                ndjson(&[
+                    json!({
+                        "traceId": "0123456789abcdef0123456789abcdef",
+                        "spanId": "span-log-1",
+                        "timeUnixNano": "1778752800000000000",
+                        "observedTimeUnixNano": "1778752800000000000",
+                        "rowOffset": "0",
+                        "attributes": {"event.name": "gen_ai.user.message"},
+                        "body": "{\"content\":\"Question from log event\"}"
+                    }),
+                    json!({
+                        "traceId": "0123456789abcdef0123456789abcdef",
+                        "spanId": "span-log-1",
+                        "timeUnixNano": "1778752800050000000",
+                        "observedTimeUnixNano": "1778752800050000000",
+                        "rowOffset": "1",
+                        "attributes": {"event.name": "gen_ai.choice"},
+                        "body": "{\"message\":{\"role\":\"assistant\",\"content\":\"Answer from log event\"},\"finish_reason\":\"stop\"}"
+                    }),
+                ]),
+            );
+        }
+        if req.contains("answerLatencyNano") {
+            return (
+                200,
+                ndjson(&[json!({
+                    "conversationCount": "2",
+                    "callCount": "3",
+                    "answerCount": "2",
+                    "problemCallCount": "1",
+                    "problemConversationCount": "1",
+                    "failedCountConversations": "1",
+                    "truncatedCountConversations": "0",
+                    "wrongModelCountConversations": "0",
+                    "rejectedCountConversations": "0",
+                    "noAnswerCountConversations": "0",
+                    "costUsd": 0.04,
+                    "inputTokens": "100",
+                    "outputTokens": "40",
+                    "answerLatencyNano": [120000000.0, 250000000.0]
+                })]),
+            );
+        }
+        if req.contains("AS conversationKey") {
+            return (
+                200,
+                ndjson(&[json!({
+                    "conversationKey": "c:chat-1",
+                    "conversationId": "chat-1",
+                    "firstTraceId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "startedAtMs": "1778752800000",
+                    "endedAtMs": "1778752805000",
+                    "callCount": "1",
+                    "answerCount": "1",
+                    "costUsd": 0.01,
+                    "inputTokens": "20",
+                    "outputTokens": "10",
+                    "failedCount": "0",
+                    "truncatedCount": "0",
+                    "wrongModelCount": "0",
+                    "rejectedCount": "0",
+                    "noAnswerCount": "0",
+                    "slowestAnswerNano": 50000000.0,
+                    "title": "[{\"role\":\"user\",\"parts\":[{\"type\":\"text\",\"content\":\"Hello from raw JSON\"}]}]",
+                    "models": ["gpt-4o"],
+                    "people": ["ada@example.com"],
+                    "serviceIds": ["svc-1"],
+                    "agents": []
+                })]),
+            );
+        }
+        if req.contains("AS badAnswerCount") {
+            return (
+                200,
+                ndjson(&[json!({"answerCount": "3", "badAnswerCount": "1"})]),
+            );
+        }
+        // Conversation detail SpanItemV3 query (no inline attributes -> triggers log event read)
+        (
+            200,
+            ndjson(&[json!({
+                "spanId": "span-log-1",
+                "traceId": "0123456789abcdef0123456789abcdef",
+                "parentSpanId": "",
+                "name": "chat gpt-4o",
+                "startMs": "1778752800000",
+                "endMs": "1778752800100",
+                "statusCode": 1,
+                "statusMessage": "",
+                "llmCallKind": "answer",
+                "llmOperation": "chat",
+                "llmRequestModel": "gpt-4o",
+                "llmResponseModel": "gpt-4o",
+                "llmSystem": "openai",
+                "llmAgentName": "",
+                "llmToolName": "",
+                "llmInputTokens": 12,
+                "llmOutputTokens": 6,
+                "llmCost": 0.01,
+                "llmIssues": [],
+                "llmUserEmail": "ada@example.com",
+                "llmUserId": "",
+                "primaryEntityId": "svc-1",
+                "attributes": {},
+                "events": "[]"
+            })]),
+        )
+    })
+    .await?;
+    let router = mock.router()?;
+    let owner = owner_headers();
+
+    // 1. Invalid conversation keys return 400 "This is not a conversation."
+    for bad_body in [
+        json!({}),
+        json!({"key": "chat-1"}),
+        json!({"key": "t:short"}),
+    ] {
+        let (st, raw) = send_json(
+            &router,
+            Method::POST,
+            "/telemetry/llm/conversation",
+            &owner,
+            Some(bad_body),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{raw}");
+        let v: Value = serde_json::from_str(&raw)?;
+        assert_eq!(v["message"], "This is not a conversation.");
+    }
+
+    // 2. List with includeSummary returns Node-parity fields & cleans raw JSON title
+    let (st_list, raw_list) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/llm/conversations",
+        &owner,
+        Some(json!({
+            "startTime": "2026-05-14T09:00:00Z",
+            "endTime": "2026-05-14T11:00:00Z",
+            "includeSummary": true
+        })),
+    )
+    .await?;
+    assert_eq!(st_list, StatusCode::OK, "{raw_list}");
+    let list_val: Value = serde_json::from_str(&raw_list)?;
+    assert_eq!(list_val["hasMore"], false);
+    assert_eq!(list_val["conversations"][0]["key"], "c:chat-1");
+    assert_eq!(list_val["conversations"][0]["kind"], "conversation");
+    assert_eq!(list_val["conversations"][0]["title"], "Hello from raw JSON");
+    assert_eq!(
+        list_val["conversations"][0]["people"],
+        json!(["ada@example.com"])
+    );
+    assert_eq!(list_val["summary"]["conversationCount"], 2);
+    assert_eq!(list_val["summary"]["medianAnswerMs"], 120);
+    assert_eq!(list_val["summary"]["p95AnswerMs"], 250);
+    assert_eq!(list_val["summary"]["issueConversationCounts"]["failed"], 1);
+
+    // 3. Detail reads GenAI log events when permitted
+    let (st_det, raw_det) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/llm/conversation",
+        &owner,
+        Some(json!({"key": "t:0123456789abcdef0123456789abcdef"})),
+    )
+    .await?;
+    assert_eq!(st_det, StatusCode::OK, "{raw_det}");
+    let det_val: Value = serde_json::from_str(&raw_det)?;
+    assert_eq!(det_val["key"], "t:0123456789abcdef0123456789abcdef");
+    assert_eq!(det_val["kind"], "request");
+    assert_eq!(det_val["conversationId"], "");
+    assert_eq!(det_val["logEvents"], "read");
+    assert_eq!(det_val["transcript"]["title"], "Question from log event");
+    assert_eq!(det_val["transcript"]["steps"][0]["type"], "user");
+    assert_eq!(
+        det_val["transcript"]["steps"][0]["text"],
+        "Question from log event"
+    );
+    assert_eq!(det_val["transcript"]["steps"][1]["type"], "assistant");
+    assert_eq!(
+        det_val["transcript"]["steps"][1]["text"],
+        "Answer from log event"
+    );
+
+    // 4. Caller with trace permission but NO log permission gets logEvents = "notAllowed"
+    let trace_only_hdrs = [
+        ("tenantid", TEST_TENANT_ID),
+        ("x-ou-user-id", "22222222-2222-2222-2222-222222222222"),
+        ("x-ou-permissions", "ReadTelemetryServiceTraces"),
+    ];
+    let (st_no_log, raw_no_log) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/llm/conversation",
+        &trace_only_hdrs,
+        Some(json!({"key": "t:0123456789abcdef0123456789abcdef"})),
+    )
+    .await?;
+    assert_eq!(st_no_log, StatusCode::OK, "{raw_no_log}");
+    let no_log_val: Value = serde_json::from_str(&raw_no_log)?;
+    assert_eq!(no_log_val["logEvents"], "notAllowed");
+
+    // 5. /telemetry/llm/answer-stats computes badAnswerPercent rounded to 2 decimal places
+    let (st_as, raw_as) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/llm/answer-stats",
+        &owner,
+        Some(json!({
+            "lastXSecondsOfCalls": 900,
+            "issues": ["failed"],
+            "slowAnswerSeconds": 2.5,
+            "model": "gpt-4o"
+        })),
+    )
+    .await?;
+    assert_eq!(st_as, StatusCode::OK, "{raw_as}");
+    let as_val: Value = serde_json::from_str(&raw_as)?;
+    assert_eq!(as_val["answerCount"], 3);
+    assert_eq!(as_val["badAnswerCount"], 1);
+    assert_eq!(as_val["badAnswerPercent"], 33.33);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn live_llm_conversations_list_detail_log_events_and_answer_stats(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (_ch_db, ch_client) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+
+    let project_id = TEST_TENANT_ID;
+    let service_id = "33333333-3333-4000-8000-000000000001";
+    let question = "Where should I travel in May, live1?";
+    let answer = "Lisbon is lovely in May, live1.";
+    let input_messages = json!([
+        {"role": "user", "parts": [{"type": "text", "content": question}]}
+    ])
+    .to_string();
+    let output_messages = json!([
+        {
+            "role": "assistant",
+            "parts": [{"type": "text", "content": answer}],
+            "finish_reason": "stop"
+        }
+    ])
+    .to_string();
+
+    let log_trace_id = "0123456789abcdef0123456789abcdef";
+    let e2e_trace_id = "fedcba9876543210fedcba9876543210";
+
+    // Anchor live timestamps near Utc::now() so answer-stats (lastXSecondsOfCalls)
+    // and conversations/conversation windows all read the exact same live rows.
+    let now = Utc::now();
+    let t1 = now - ChronoDuration::seconds(120);
+    let t1_end = t1 + ChronoDuration::milliseconds(5);
+    let t2 = now - ChronoDuration::seconds(60);
+    let t2_end = t2 + ChronoDuration::seconds(2);
+    let log1_time = t2 + ChronoDuration::milliseconds(10);
+    let log2_time = t2 + ChronoDuration::milliseconds(1900);
+    let fmt_ch64 = |dt: chrono::DateTime<Utc>| dt.format("%Y-%m-%d %H:%M:%S%.9f").to_string();
+    let fmt_ch = |dt: chrono::DateTime<Utc>| dt.format("%Y-%m-%d %H:%M:%S").to_string();
+    let to_ns = |dt: chrono::DateTime<Utc>| dt.timestamp_nanos_opt().unwrap_or(0).max(0) as u64;
+    let win_start_iso =
+        (now - ChronoDuration::minutes(10)).to_rfc3339_opts(SecondsFormat::Secs, true);
+    let win_end_iso =
+        (now + ChronoDuration::minutes(10)).to_rfc3339_opts(SecondsFormat::Secs, true);
+
+    // Seed two LLM conversations in SpanItemV3Local:
+    // 1. Named conversation (c:e2e-chat-live1) matching Telemetry.spec.ts:217 (with raw JSON preview)
+    // 2. Trace-grouped failed conversation (t:<log_trace_id>) whose messages live in LogItemV3Local
+    let spans = [
+        json!({
+            "_id": "span-llm-e2e",
+            "projectId": project_id,
+            "primaryEntityId": service_id,
+            "primaryEntityType": "Service",
+            "startTime": fmt_ch64(t1),
+            "endTime": fmt_ch64(t1_end),
+            "startTimeUnixNano": to_ns(t1),
+            "endTimeUnixNano": to_ns(t1_end),
+            "durationUnixNano": 5000000i64,
+            "traceId": e2e_trace_id,
+            "spanId": "1111111111111111",
+            "attributes": {
+                "gen_ai.operation.name": "chat",
+                "gen_ai.provider.name": "openai",
+                "gen_ai.request.model": "e2e-model-live1",
+                "gen_ai.conversation.id": "e2e-chat-live1",
+                "gen_ai.input.messages": input_messages,
+                "gen_ai.output.messages": output_messages,
+                "user.email": "ada@example.com"
+            },
+            "events": "[]",
+            "links": "[]",
+            "statusCode": 1,
+            "name": "chat e2e-model-live1",
+            "kind": "SPAN_KIND_CLIENT",
+            "isRootSpan": true,
+            "isLlmSpan": true,
+            "llmSystem": "openai",
+            "llmOperation": "chat",
+            "llmRequestModel": "e2e-model-live1",
+            "llmResponseModel": "e2e-model-live1",
+            "llmInputTokens": 12,
+            "llmOutputTokens": 8,
+            "llmTotalTokens": 20,
+            "llmCost": 0.0042,
+            "llmConversationId": "e2e-chat-live1",
+            "llmUserEmail": "ada@example.com",
+            "llmCallKind": "answer",
+            "llmIssues": [],
+            "llmUserMessagePreview": input_messages,
+            "retentionDate": "2099-01-01 00:00:00",
+            "createdAt": fmt_ch(t1)
+        }),
+        json!({
+            "_id": "span-llm-log-only",
+            "projectId": project_id,
+            "primaryEntityId": service_id,
+            "primaryEntityType": "Service",
+            "startTime": fmt_ch64(t2),
+            "endTime": fmt_ch64(t2_end),
+            "startTimeUnixNano": to_ns(t2),
+            "endTimeUnixNano": to_ns(t2_end),
+            "durationUnixNano": 2000000000i64,
+            "traceId": log_trace_id,
+            "spanId": "2222222222222222",
+            "attributes": {
+                "gen_ai.operation.name": "chat",
+                "gen_ai.provider.name": "openai",
+                "gen_ai.request.model": "gpt-4o-mini"
+            },
+            "events": "[]",
+            "links": "[]",
+            "statusCode": 2,
+            "statusMessage": "rate limited",
+            "name": "chat gpt-4o-mini",
+            "kind": "SPAN_KIND_CLIENT",
+            "isRootSpan": true,
+            "isLlmSpan": true,
+            "llmSystem": "openai",
+            "llmOperation": "chat",
+            "llmRequestModel": "gpt-4o-mini",
+            "llmResponseModel": "gpt-4o-mini",
+            "llmInputTokens": 30,
+            "llmOutputTokens": 5,
+            "llmTotalTokens": 35,
+            "llmCost": 0.001,
+            "llmConversationId": "",
+            "llmUserId": "user-grace",
+            "llmCallKind": "answer",
+            "llmIssues": ["failed"],
+            "llmUserMessagePreview": "",
+            "retentionDate": "2099-01-01 00:00:00",
+            "createdAt": fmt_ch(t2)
+        }),
+    ];
+    let span_ndjson = spans
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    ch_client
+        .insert_json_each_row_bytes("SpanItemV3Local", span_ndjson.as_bytes())
+        .await?;
+
+    let logs = [
+        json!({
+            "_id": "log-genai-user",
+            "projectId": project_id,
+            "primaryEntityId": service_id,
+            "primaryEntityType": "Service",
+            "time": fmt_ch64(log1_time),
+            "timeUnixNano": to_ns(log1_time),
+            "observedTimeUnixNano": to_ns(log1_time),
+            "severityText": "INFO",
+            "severityNumber": 9,
+            "traceId": log_trace_id,
+            "spanId": "2222222222222222",
+            "sessionId": "",
+            "attributes": {"event.name": "gen_ai.user.message"},
+            "entityKeys": [],
+            "serviceEntityKey": "",
+            "hostEntityKey": "",
+            "k8sPodEntityKey": "",
+            "k8sNodeEntityKey": "",
+            "k8sClusterEntityKey": "",
+            "containerEntityKey": "",
+            "body": "{\"content\":\"Why did checkout fail?\"}",
+            "retentionDate": "2099-01-01 00:00:00",
+            "createdAt": fmt_ch(log1_time)
+        }),
+        json!({
+            "_id": "log-genai-choice",
+            "projectId": project_id,
+            "primaryEntityId": service_id,
+            "primaryEntityType": "Service",
+            "time": fmt_ch64(log2_time),
+            "timeUnixNano": to_ns(log2_time),
+            "observedTimeUnixNano": to_ns(log2_time),
+            "severityText": "INFO",
+            "severityNumber": 9,
+            "traceId": log_trace_id,
+            "spanId": "2222222222222222",
+            "sessionId": "",
+            "attributes": {"event.name": "gen_ai.choice"},
+            "entityKeys": [],
+            "serviceEntityKey": "",
+            "hostEntityKey": "",
+            "k8sPodEntityKey": "",
+            "k8sNodeEntityKey": "",
+            "k8sClusterEntityKey": "",
+            "containerEntityKey": "",
+            "body": "{\"message\":{\"role\":\"assistant\",\"content\":\"Upstream rate limit exceeded.\"},\"finish_reason\":\"error\"}",
+            "retentionDate": "2099-01-01 00:00:00",
+            "createdAt": fmt_ch(log2_time)
+        }),
+    ];
+    let log_ndjson = logs
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    ch_client
+        .insert_json_each_row_bytes("LogItemV3Local", log_ndjson.as_bytes())
+        .await?;
+
+    let state = Arc::new(AnalyticsApiState::new(ch_client, Arc::new(HeaderCallers)));
+    let router = analytics_router(state);
+    let hdrs = owner_headers();
+
+    // 1. List conversations with summary + log-event title backfill
+    let (st_list, raw_list) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/llm/conversations",
+        &hdrs,
+        Some(json!({
+            "startTime": win_start_iso,
+            "endTime": win_end_iso,
+            "includeSummary": true
+        })),
+    )
+    .await?;
+    assert_eq!(st_list, StatusCode::OK, "list failed: {raw_list}");
+    let list_val: Value = serde_json::from_str(&raw_list)?;
+    assert_eq!(list_val["hasMore"], false);
+    assert_eq!(list_val["summary"]["conversationCount"], 2);
+    assert_eq!(list_val["summary"]["answerCount"], 2);
+    assert_eq!(list_val["summary"]["problemConversationCount"], 1);
+    assert_eq!(list_val["summary"]["issueConversationCounts"]["failed"], 1);
+
+    let convs = list_val["conversations"]
+        .as_array()
+        .ok_or("conversations array")?;
+    assert_eq!(convs.len(), 2);
+
+    let e2e_row = convs
+        .iter()
+        .find(|c| c["key"] == "c:e2e-chat-live1")
+        .ok_or("missing c:e2e-chat-live1")?;
+    assert_eq!(e2e_row["kind"], "conversation");
+    assert_eq!(e2e_row["conversationId"], "e2e-chat-live1");
+    assert_eq!(e2e_row["title"], question);
+    assert_eq!(e2e_row["people"], json!(["ada@example.com"]));
+    assert_eq!(e2e_row["models"], json!(["e2e-model-live1"]));
+
+    let log_row = convs
+        .iter()
+        .find(|c| c["key"] == format!("t:{log_trace_id}"))
+        .ok_or("missing trace-grouped conversation")?;
+    assert_eq!(log_row["kind"], "request");
+    assert_eq!(log_row["title"], "Why did checkout fail?");
+    assert_eq!(log_row["people"], json!(["user-grace"]));
+    assert_eq!(log_row["issueCounts"]["failed"], 1);
+
+    // 2. Filters: search + person + model + issue
+    let (st_filt, raw_filt) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/llm/conversations",
+        &hdrs,
+        Some(json!({
+            "startTime": win_start_iso,
+            "endTime": win_end_iso,
+            "search": "travel in May",
+            "person": "ada@example.com",
+            "model": "e2e-model-live1"
+        })),
+    )
+    .await?;
+    assert_eq!(st_filt, StatusCode::OK, "filtered list failed: {raw_filt}");
+    let filt_val: Value = serde_json::from_str(&raw_filt)?;
+    assert_eq!(filt_val["conversations"].as_array().map(Vec::len), Some(1));
+    assert_eq!(filt_val["conversations"][0]["key"], "c:e2e-chat-live1");
+
+    // 3. Open named conversation (Telemetry.spec.ts:217 detail & replay contract)
+    let (st_e2e_det, raw_e2e_det) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/llm/conversation",
+        &hdrs,
+        Some(json!({
+            "key": "c:e2e-chat-live1",
+            "startTime": win_start_iso,
+            "endTime": win_end_iso
+        })),
+    )
+    .await?;
+    assert_eq!(
+        st_e2e_det,
+        StatusCode::OK,
+        "e2e detail failed: {raw_e2e_det}"
+    );
+    let e2e_det: Value = serde_json::from_str(&raw_e2e_det)?;
+    assert_eq!(e2e_det["key"], "c:e2e-chat-live1");
+    assert_eq!(e2e_det["kind"], "conversation");
+    assert_eq!(e2e_det["conversationId"], "e2e-chat-live1");
+    assert_eq!(e2e_det["truncated"], false);
+    assert_eq!(e2e_det["logEvents"], "notNeeded");
+    assert_eq!(e2e_det["transcript"]["title"], question);
+    assert_eq!(
+        e2e_det["transcript"]["steps"].as_array().map(Vec::len),
+        Some(2)
+    );
+    assert_eq!(e2e_det["transcript"]["steps"][0]["type"], "user");
+    assert_eq!(e2e_det["transcript"]["steps"][0]["text"], question);
+    assert_eq!(e2e_det["transcript"]["steps"][1]["type"], "assistant");
+    assert_eq!(e2e_det["transcript"]["steps"][1]["text"], answer);
+
+    // 4. Open trace-grouped conversation backed by LogItemV3 GenAI events
+    let (st_log_det, raw_log_det) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/llm/conversation",
+        &hdrs,
+        Some(json!({
+            "key": format!("t:{log_trace_id}"),
+            "startTime": win_start_iso,
+            "endTime": win_end_iso
+        })),
+    )
+    .await?;
+    assert_eq!(
+        st_log_det,
+        StatusCode::OK,
+        "log detail failed: {raw_log_det}"
+    );
+    let log_det: Value = serde_json::from_str(&raw_log_det)?;
+    assert_eq!(log_det["logEvents"], "read");
+    assert_eq!(log_det["transcript"]["title"], "Why did checkout fail?");
+    assert_eq!(
+        log_det["transcript"]["steps"][0]["text"],
+        "Why did checkout fail?"
+    );
+    assert_eq!(
+        log_det["transcript"]["steps"][1]["text"],
+        "Upstream rate limit exceeded."
+    );
+
+    // 5. Answer stats over live ClickHouse rows (including slowAnswerSeconds)
+    let (st_stats, raw_stats) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/llm/answer-stats",
+        &hdrs,
+        Some(json!({
+            "lastXSecondsOfCalls": 900,
+            "issues": ["failed"],
+            "slowAnswerSeconds": 1.0
+        })),
+    )
+    .await?;
+    assert_eq!(st_stats, StatusCode::OK, "answer-stats failed: {raw_stats}");
+    let stats_val: Value = serde_json::from_str(&raw_stats)?;
+    assert_eq!(stats_val["answerCount"], 2);
+    assert_eq!(stats_val["badAnswerCount"], 1);
+    assert_eq!(stats_val["badAnswerPercent"], 50.0);
+
+    Ok(())
+}
+
+/// Somebody who may list recordings but not view them (Read RUM Session Replay, without Read
+/// RUM Session Replay Payload) is refused a recording, its chunks and its playback heartbeat in
+/// Node's words before anything is read; with the payload permission the same reads go on.
+#[tokio::test]
+async fn a_recording_is_played_only_by_those_who_may_view_recordings(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mock = MockClickHouse::start(|_| (200, String::new())).await?;
+    let router = mock.router()?;
+    let caller = |permissions: &'static str| {
+        [
+            ("tenantid", TEST_TENANT_ID),
+            ("x-ou-user-id", "22222222-2222-2222-2222-222222222222"),
+            ("x-ou-permissions", permissions),
+        ]
+    };
+    let reads = [
+        (
+            "/telemetry/rum/session-replay/manifest",
+            json!({"sessionId": "sess-1"}),
+            "You do not have permission to view session replay recordings.",
+        ),
+        (
+            "/telemetry/rum/session-replay/chunks",
+            json!({"sessionId": "sess-1", "tabId": "t1", "chunkIndexes": [0]}),
+            "You do not have permission to view session replay recordings.",
+        ),
+        (
+            "/telemetry/rum/session-replay/heartbeat",
+            json!({"viewId": "00000000-0000-0000-0000-000000000001", "secondsWatched": 37}),
+            "You do not have permission to update session replay playback audit logs.",
+        ),
+    ];
+    for (path, body, words) in &reads {
+        let (status, answer) = send_json(
+            &router,
+            Method::POST,
+            path,
+            &caller("ReadRumSessionReplay"),
+            Some(body.clone()),
+        )
+        .await?;
+        assert_eq!(
+            (
+                status,
+                serde_json::from_str::<Value>(&answer)?["message"].clone()
+            ),
+            (StatusCode::UNPROCESSABLE_ENTITY, json!(words)),
+            "{path}"
+        );
+    }
+    assert_eq!(
+        mock.request_count(),
+        0,
+        "nothing is read for a refused caller"
+    );
+    for (path, body, words) in &reads {
+        let (status, answer) = send_json(
+            &router,
+            Method::POST,
+            path,
+            &caller("ReadRumSessionReplay,ReadRumSessionReplayPayload"),
+            Some(body.clone()),
+        )
+        .await?;
+        assert!(
+            status != StatusCode::UNPROCESSABLE_ENTITY && !answer.contains(words),
+            "{path}: {status} {answer}"
+        );
+    }
+    Ok(())
+}

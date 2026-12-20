@@ -65,7 +65,7 @@ impl IndicatorType {
 }
 
 /// What a destination does with what a block matches (`SecurityBlockAction`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Action {
     /// Turns it away.
     Block,

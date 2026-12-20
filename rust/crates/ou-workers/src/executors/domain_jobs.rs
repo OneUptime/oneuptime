@@ -780,7 +780,7 @@ pub async fn run_security_events_job(
             for (req_id, project_id, user_to_erase) in reqs {
                 if let (Some(ref ch), Some(user_ref)) = (&deps.clickhouse, user_to_erase.as_deref())
                 {
-                    let safe_user = user_ref.replace('\\', "\\\\").replace('\'', "\\'");
+                    let safe_user = ou_db_ch::escape_clickhouse_string(user_ref);
                     let sql = format!(
                         "ALTER TABLE SecurityEventItemV1 DELETE \
                          WHERE projectId = '{project_id}' AND principalUser = '{safe_user}'"

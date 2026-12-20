@@ -1936,9 +1936,10 @@ impl AppDatabase {
             realtime_emitter: Some(Arc::clone(&realtime_emitter)),
             hooks,
         };
-        let executor: Arc<dyn PgExecutor> = Arc::new(SqlxPgExecutor::new(
+        let executor: Arc<dyn PgExecutor> = Arc::new(SqlxPgExecutor::with_waiters(
             datastores.postgres.clone(),
             datastores.read_replica.clone(),
+            datastores.postgres_waiters.clone(),
         ));
         let analytics: Option<Arc<dyn MilestoneAnalyticsSink>> =
             crate::milestones::PostHogMilestoneAnalytics::from_env(
@@ -1985,12 +1986,15 @@ impl AppDatabase {
         let standing: Arc<dyn AuthResolver> = Arc::new(standing_resolver);
         let jobs: Arc<dyn WorkerQueueBackend> =
             Arc::new(PgQueueBackend::new(datastores.postgres.clone()));
-        let runs = Arc::new(PgRunQueue::new(
-            datastores.postgres.clone(),
-            runs_service,
-            standing,
-            jobs,
-        ));
+        let quota_cache = ou_workflow::WorkflowQuotaCache::new(
+            datastores.cache_backend(),
+            datastores.atomic_cache(),
+            ou_workflow::workflow_quota_cache_ttl(env),
+        );
+        let runs = Arc::new(
+            PgRunQueue::new(datastores.postgres.clone(), runs_service, standing, jobs)
+                .with_quota_cache(quota_cache),
+        );
         let workflow_emitter: Arc<dyn WorkflowTriggerEmitter> = Arc::new(
             PgWorkflowTriggerEmitter::new(datastores.postgres.clone(), runs),
         );

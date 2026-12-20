@@ -13,7 +13,6 @@ use super::limits::{
     MIN_EXTERNAL_MCP_TOOL_CALL_TIMEOUT_SECONDS,
 };
 use super::runner_proxy::{validate_runner_proxy_config, RUNNER_PROXY_METADATA_KEY};
-use crate::llm::is_js_white_space;
 
 /// How OneUptime signs in to an MCP server (`ExternalMcpServerAuthType`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,7 +47,7 @@ impl ExternalMcpServerAuthType {
 
 /// `text.trim()`, as JavaScript trims.
 pub(crate) fn js_trim(text: &str) -> &str {
-    text.trim_matches(is_js_white_space)
+    ou_config::js::trim(text)
 }
 
 /// The text of `value` when it is text with something in it.

@@ -455,17 +455,17 @@ pub fn pad_end(text: &str, width: usize) -> String {
 
 /// Whitespace as JavaScript's `\s` and `trim` know it.
 pub fn is_js_space(c: char) -> bool {
-    ou_database_agent::js::is_js_white_space(c)
+    ou_config::js::is_whitespace(c)
 }
 
 /// `text.trimEnd()`.
 pub fn js_trim_end(text: &str) -> &str {
-    text.trim_end_matches(is_js_space)
+    ou_config::js::trim_end(text)
 }
 
 /// `text.trim()`.
 pub fn js_trim(text: &str) -> &str {
-    text.trim_matches(is_js_space)
+    ou_config::js::trim(text)
 }
 
 /// `a < b` for two strings, as JavaScript compares them: by UTF-16 code unit (`Array.sort`).

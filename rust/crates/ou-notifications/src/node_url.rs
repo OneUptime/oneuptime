@@ -37,7 +37,7 @@ pub fn refused_value(text: &str) -> String {
 
 /// `text` with JavaScript's `trim` applied.
 fn js_trim(text: &str) -> &str {
-    text.trim_matches(is_js_space)
+    ou_config::js::trim(text)
 }
 
 /// What comes before the first `separator` in `text`, or all of it
@@ -53,20 +53,8 @@ fn before(text: &str, separator: char) -> &str {
 /// The number `Number.parseInt(text, 10)` reads: the decimal digits after any white
 /// space and sign, up to the first character that is not one. `None` is `NaN`.
 fn js_parse_int(text: &str) -> Option<f64> {
-    let text = text.trim_start_matches(is_js_space);
-    let (sign, unsigned) = match text.strip_prefix('-') {
-        Some(rest) => (-1.0, rest),
-        None => (1.0, text.strip_prefix('+').unwrap_or(text)),
-    };
-    let end = unsigned
-        .bytes()
-        .position(|b| !b.is_ascii_digit())
-        .unwrap_or(unsigned.len());
-    let digits = &unsigned[..end];
-    if digits.is_empty() {
-        return None;
-    }
-    digits.parse::<f64>().ok().map(|number| sign * number)
+    let parsed = ou_config::js::parse_int(text, Some(10));
+    (!parsed.is_nan()).then_some(parsed)
 }
 
 /// Whether Node's `Port.isValid` takes `text`: the number `parseInt` reads of it

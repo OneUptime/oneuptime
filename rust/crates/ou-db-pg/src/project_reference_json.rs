@@ -26,7 +26,7 @@ pub fn json_reference_reader(table: &str, column: &str) -> Option<JsonReferenceR
 
 /// JavaScript's `trim()`.
 fn js_trim(text: &str) -> &str {
-    text.trim_matches(|c: char| c == '\u{feff}' || (c != '\u{85}' && c.is_whitespace()))
+    ou_config::js::trim(text)
 }
 
 /// `ObjectID.isValidUUID`: a UUID in either case.

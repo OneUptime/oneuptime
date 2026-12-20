@@ -709,6 +709,7 @@ pub async fn approve(press: &Press<'_>, ask: &ApproveAsk) -> Result<Value, DbErr
                 &maker,
                 press.clickhouse,
                 press.code_tasks,
+                press.dashboard,
                 proposal.plan.as_ref(),
                 picked_repo_id,
                 now,

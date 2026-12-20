@@ -1274,7 +1274,7 @@ fn aggregation_sql(name: &str) -> Option<&'static str> {
 }
 
 fn ch_escape(raw: &str) -> String {
-    raw.replace('\\', "\\\\").replace('\'', "\\'")
+    ou_db_ch::escape_clickhouse_string(raw)
 }
 
 fn json_f64(value: Option<&Value>) -> Option<f64> {

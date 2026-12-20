@@ -1,0 +1,1487 @@
+//! GenAI log event correlation, call counting, and transcript building.
+
+use super::*;
+
+// ============================================================================
+// GenAI Log Events (LlmLogEvents.ts + LlmLogEventReader.ts)
+// ============================================================================
+
+#[derive(Debug, Clone)]
+pub(super) struct LlmLogEventRecord {
+    pub(super) trace_id: String,
+    pub(super) span_id: String,
+    pub(super) time_unix_nano: String,
+    pub(super) observed_time_unix_nano: String,
+    pub(super) row_offset: String,
+    pub(super) attributes: Map<String, Value>,
+    pub(super) body: String,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct LlmLogEventCall {
+    pub(super) span_id: String,
+    pub(super) trace_id: String,
+    pub(super) start_ms: i64,
+    pub(super) end_ms: i64,
+    pub(super) is_model_call: bool,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct LlmLogEventWindow {
+    pub(super) start_ms: i64,
+    pub(super) end_ms: i64,
+    pub(super) trace_ids: Vec<String>,
+}
+
+pub(super) fn is_empty_log_value(v: &Value) -> bool {
+    match v {
+        Value::Null => true,
+        Value::String(s) => matches!(s.trim(), "" | "[]" | "{}" | "\"\"" | "null"),
+        Value::Array(a) => a.is_empty(),
+        _ => false,
+    }
+}
+
+pub(super) fn to_nano_digits(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        return String::new();
+    }
+    let stripped = trimmed.trim_start_matches('0');
+    if stripped.is_empty() {
+        String::new()
+    } else {
+        stripped.to_string()
+    }
+}
+
+pub(super) fn compare_nano_digits(left: &str, right: &str) -> std::cmp::Ordering {
+    match (left.is_empty(), right.is_empty()) {
+        (true, true) => std::cmp::Ordering::Equal,
+        (true, false) => std::cmp::Ordering::Greater,
+        (false, true) => std::cmp::Ordering::Less,
+        (false, false) => left.len().cmp(&right.len()).then_with(|| left.cmp(right)),
+    }
+}
+
+pub(super) fn log_event_time_digits(rec: &LlmLogEventRecord) -> String {
+    let t = to_nano_digits(&rec.time_unix_nano);
+    let obs = to_nano_digits(&rec.observed_time_unix_nano);
+    if t.is_empty() {
+        return obs;
+    }
+    if obs.is_empty() {
+        return t;
+    }
+    if compare_nano_digits(&t, &obs) != std::cmp::Ordering::Greater {
+        t
+    } else {
+        obs
+    }
+}
+
+pub(super) fn log_event_time_ms(rec: &LlmLogEventRecord) -> Option<i64> {
+    let digits = log_event_time_digits(rec);
+    if digits.is_empty() {
+        return None;
+    }
+    let millis_str = if digits.len() > 6 {
+        &digits[..digits.len() - 6]
+    } else {
+        "0"
+    };
+    millis_str.parse::<i64>().ok()
+}
+
+pub(super) fn log_record_content_event_name(rec: &LlmLogEventRecord) -> Option<&'static str> {
+    if let Some(name) = rec
+        .attributes
+        .get(LLM_LOG_EVENT_NAME_ATTR)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return LLM_CONTENT_EVENT_NAMES.iter().copied().find(|&c| c == name);
+    }
+    let has_details_attr = LLM_INFERENCE_DETAILS_CONTENT_ATTRS.iter().any(|&k| {
+        rec.attributes
+            .get(k)
+            .is_some_and(|v| !is_empty_log_value(v))
+    });
+    has_details_attr.then_some(LLM_INFERENCE_DETAILS_EVENT_NAME)
+}
+
+pub(super) fn is_otlp_any_value(val: &Value) -> bool {
+    let Some(obj) = val.as_object() else {
+        return false;
+    };
+    if obj.is_empty() || (obj.len() == 1 && obj.contains_key("value")) {
+        return true;
+    }
+    const FIELDS: &[&str] = &[
+        "stringValue",
+        "string_value",
+        "boolValue",
+        "bool_value",
+        "intValue",
+        "int_value",
+        "doubleValue",
+        "double_value",
+        "arrayValue",
+        "array_value",
+        "kvlistValue",
+        "kvlist_value",
+        "bytesValue",
+        "bytes_value",
+    ];
+    FIELDS.iter().any(|&f| obj.contains_key(f))
+}
+
+pub(super) fn read_otlp_any_value(val: &Value, depth: usize) -> Option<Value> {
+    if depth > 32 {
+        return None;
+    }
+    let Some(obj) = val.as_object() else {
+        return Some(val.clone());
+    };
+    if let Some(v) = obj.get("stringValue").or_else(|| obj.get("string_value")) {
+        return Some(Value::String(scalar_to_string(v)));
+    }
+    if let Some(v) = obj.get("boolValue").or_else(|| obj.get("bool_value")) {
+        let b = v.as_bool().unwrap_or_else(|| v.as_str() == Some("true"));
+        return Some(Value::Bool(b));
+    }
+    if let Some(v) = obj.get("intValue").or_else(|| obj.get("int_value")) {
+        if let Some(n) = v.as_i64() {
+            return Some(Value::Number(n.into()));
+        }
+        if let Some(s) = v.as_str() {
+            if let Ok(n) = s.parse::<i64>() {
+                return Some(Value::Number(n.into()));
+            }
+            return Some(Value::String(s.to_string()));
+        }
+        return Some(v.clone());
+    }
+    if let Some(v) = obj.get("doubleValue").or_else(|| obj.get("double_value")) {
+        if let Some(n) = v
+            .as_f64()
+            .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+        {
+            return serde_json::Number::from_f64(n).map(Value::Number);
+        }
+        return None;
+    }
+    if let Some(list) = obj
+        .get("arrayValue")
+        .or_else(|| obj.get("array_value"))
+        .and_then(Value::as_object)
+    {
+        let vals = list
+            .get("values")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|el| read_otlp_any_value(el, depth + 1))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        return Some(Value::Array(vals));
+    }
+    if let Some(list) = obj
+        .get("kvlistValue")
+        .or_else(|| obj.get("kvlist_value"))
+        .and_then(Value::as_object)
+    {
+        let mut out = Map::new();
+        if let Some(arr) = list.get("values").and_then(Value::as_array) {
+            for entry in arr {
+                let Some(pair) = entry.as_object() else {
+                    continue;
+                };
+                let Some(k) = pair
+                    .get("key")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                else {
+                    continue;
+                };
+                if let Some(inner) = pair
+                    .get("value")
+                    .and_then(|v| read_otlp_any_value(v, depth + 1))
+                {
+                    out.insert(k.to_string(), inner);
+                }
+            }
+        }
+        return Some(Value::Object(out));
+    }
+    if let Some(v) = obj.get("bytesValue").or_else(|| obj.get("bytes_value")) {
+        return v.as_str().map(|s| Value::String(s.to_string()));
+    }
+    None
+}
+
+pub(super) fn read_log_body(body: &str) -> Option<Value> {
+    let trimmed = body.trim();
+    if trimmed.is_empty() || trimmed.len() > LLM_MESSAGE_MAX_JSON_LENGTH {
+        return None;
+    }
+    let first = trimmed.as_bytes()[0];
+    if !matches!(first, b'{' | b'[' | b'"') {
+        return Some(Value::String(body.to_string()));
+    }
+    let Ok(parsed) = serde_json::from_str::<Value>(trimmed) else {
+        return Some(Value::String(body.to_string()));
+    };
+    if let Value::String(s) = parsed {
+        return (!s.is_empty()).then_some(Value::String(s));
+    }
+    if is_otlp_any_value(&parsed) {
+        read_otlp_any_value(&parsed, 0)
+    } else {
+        Some(parsed)
+    }
+}
+
+pub(super) fn sort_log_records(records: &[LlmLogEventRecord]) -> Vec<&LlmLogEventRecord> {
+    let mut keyed: Vec<(String, String, String, usize, &LlmLogEventRecord)> = records
+        .iter()
+        .enumerate()
+        .map(|(i, r)| {
+            (
+                log_event_time_digits(r),
+                to_nano_digits(&r.observed_time_unix_nano),
+                to_nano_digits(&r.row_offset),
+                i,
+                r,
+            )
+        })
+        .collect();
+    keyed.sort_by(|a, b| {
+        compare_nano_digits(&a.0, &b.0)
+            .then_with(|| compare_nano_digits(&a.1, &b.1))
+            .then_with(|| compare_nano_digits(&a.2, &b.2))
+            .then_with(|| a.3.cmp(&b.3))
+    });
+    keyed.into_iter().map(|e| e.4).collect()
+}
+
+pub(super) fn log_records_to_events(records: &[LlmLogEventRecord]) -> Vec<Value> {
+    let mut prompts: Vec<Value> = Vec::new();
+    let mut choices: Vec<(i64, usize, Value)> = Vec::new();
+    let mut details: Option<Map<String, Value>> = None;
+
+    for (pos, rec) in sort_log_records(records).into_iter().enumerate() {
+        let Some(name) = log_record_content_event_name(rec) else {
+            continue;
+        };
+        let mut attrs = rec.attributes.clone();
+        attrs.remove(LLM_LOG_EVENT_NAME_ATTR);
+        let body = read_log_body(&rec.body);
+
+        if name == LLM_INFERENCE_DETAILS_EVENT_NAME {
+            let det = details.get_or_insert_with(Map::new);
+            for (k, v) in &attrs {
+                if !is_empty_log_value(v) && det.get(k).is_none_or(is_empty_log_value) {
+                    det.insert(k.clone(), v.clone());
+                }
+            }
+            if let Some(Value::Object(bo)) = body {
+                for (k, v) in bo {
+                    if !is_empty_log_value(&v) && det.get(&k).is_none_or(is_empty_log_value) {
+                        det.insert(k, v);
+                    }
+                }
+            }
+            continue;
+        }
+
+        let mut msg = attrs;
+        match body {
+            Some(Value::Object(bo)) => {
+                for (k, v) in bo {
+                    msg.insert(k, v);
+                }
+            }
+            Some(other) => {
+                msg.insert("content".into(), other);
+            }
+            None => {}
+        }
+
+        let choice_idx = msg
+            .get("index")
+            .and_then(|v| {
+                v.as_i64()
+                    .or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
+            })
+            .unwrap_or(i64::MAX);
+        let ev = json!({ "name": name, "attributes": Value::Object(msg) });
+        if LLM_COMPLETION_EVENT_NAMES.contains(&name) {
+            choices.push((choice_idx, pos, ev));
+        } else if LLM_PROMPT_EVENT_NAMES.contains(&name) {
+            prompts.push(ev);
+        }
+    }
+
+    choices.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    let mut events = prompts;
+    events.extend(choices.into_iter().map(|(_, _, ev)| ev));
+    if let Some(det) = details {
+        events.push(json!({
+            "name": LLM_INFERENCE_DETAILS_EVENT_NAME,
+            "attributes": Value::Object(det),
+        }));
+    }
+    events
+}
+
+pub(super) fn part_says_something(part: &LlmMessagePart) -> bool {
+    match part.part_type {
+        LlmMessagePartType::ToolCall => part
+            .arguments
+            .as_deref()
+            .is_some_and(|a| !a.trim().is_empty()),
+        LlmMessagePartType::Media => {
+            part.uri.as_deref().is_some_and(|u| !u.trim().is_empty())
+                || part
+                    .mime_type
+                    .as_deref()
+                    .is_some_and(|m| !m.trim().is_empty())
+                || !part.text.trim().is_empty()
+        }
+        _ => !part.text.trim().is_empty(),
+    }
+}
+
+pub(super) fn read_log_events_content(records: &[LlmLogEventRecord]) -> LlmCallContent {
+    let events = log_records_to_events(records);
+    let mut content = read_call_content(None, &events);
+    let filter_said = |msgs: Vec<LlmMessage>| -> Vec<LlmMessage> {
+        msgs.into_iter()
+            .filter_map(|mut m| {
+                m.parts.retain(part_says_something);
+                (!m.parts.is_empty()).then_some(m)
+            })
+            .collect()
+    };
+    content.input = filter_said(content.input);
+    content.output = filter_said(content.output);
+    content
+}
+
+pub(super) fn merge_call_content(span: LlmCallContent, logs: LlmCallContent) -> LlmCallContent {
+    LlmCallContent {
+        system_instructions: if !span.system_instructions.is_empty() {
+            span.system_instructions
+        } else {
+            logs.system_instructions
+        },
+        input: if !span.input.is_empty() {
+            span.input
+        } else {
+            logs.input
+        },
+        output: if !span.output.is_empty() {
+            span.output
+        } else {
+            logs.output
+        },
+        finish_reasons: if !span.finish_reasons.is_empty() {
+            span.finish_reasons
+        } else {
+            logs.finish_reasons
+        },
+        tool: span.tool.or(logs.tool),
+        evaluations: span.evaluations,
+        error_type: if !span.error_type.is_empty() {
+            span.error_type
+        } else {
+            logs.error_type
+        },
+    }
+}
+
+pub(super) fn call_lacks_content(content: &LlmCallContent) -> bool {
+    content.input.is_empty() || content.output.is_empty()
+}
+
+pub(super) fn assign_log_records_to_calls(
+    calls: &[LlmLogEventCall],
+    records: &[LlmLogEventRecord],
+) -> HashMap<String, Vec<LlmLogEventRecord>> {
+    let mut by_span: HashMap<String, &LlmLogEventCall> = HashMap::new();
+    let mut model_calls_by_trace: HashMap<String, Vec<&LlmLogEventCall>> = HashMap::new();
+
+    for call in calls {
+        let sid = call.span_id.to_ascii_lowercase();
+        if !sid.is_empty() {
+            by_span.insert(sid, call);
+        }
+        if call.is_model_call {
+            model_calls_by_trace
+                .entry(call.trace_id.to_ascii_lowercase())
+                .or_default()
+                .push(call);
+        }
+    }
+
+    let mut result: HashMap<String, Vec<LlmLogEventRecord>> = HashMap::new();
+    for rec in records {
+        if log_record_content_event_name(rec).is_none() {
+            continue;
+        }
+        let sid = rec.span_id.to_ascii_lowercase();
+        let tid = rec.trace_id.to_ascii_lowercase();
+        let matched = if !sid.is_empty() {
+            by_span
+                .get(&sid)
+                .copied()
+                .filter(|c| tid.is_empty() || c.trace_id.eq_ignore_ascii_case(&tid))
+        } else if !tid.is_empty() {
+            model_calls_by_trace.get(&tid).and_then(|cands| {
+                if cands.len() == 1 {
+                    return Some(cands[0]);
+                }
+                let at_ms = log_event_time_ms(rec)?;
+                let during: Vec<&LlmLogEventCall> = cands
+                    .iter()
+                    .copied()
+                    .filter(|c| c.start_ms <= at_ms && at_ms <= c.end_ms.max(c.start_ms))
+                    .collect();
+                (during.len() == 1).then(|| during[0])
+            })
+        } else {
+            None
+        };
+
+        if let Some(call) = matched {
+            result
+                .entry(call.span_id.clone())
+                .or_default()
+                .push(rec.clone());
+        }
+    }
+    result
+}
+
+pub(super) fn get_log_event_windows(
+    calls: &[LlmLogEventCall],
+    max_windows: usize,
+) -> Vec<LlmLogEventWindow> {
+    let mut by_trace: HashMap<String, (i64, i64)> = HashMap::new();
+    for call in calls {
+        let tid = call.trace_id.to_ascii_lowercase();
+        if tid.is_empty() {
+            continue;
+        }
+        let start = call.start_ms.saturating_sub(LLM_LOG_EVENT_BEFORE_CALL_MS);
+        let end = call
+            .end_ms
+            .max(call.start_ms)
+            .saturating_add(LLM_LOG_EVENT_AFTER_CALL_MS);
+        by_trace
+            .entry(tid)
+            .and_modify(|(s, e)| {
+                *s = (*s).min(start);
+                *e = (*e).max(end);
+            })
+            .or_insert((start, end));
+    }
+
+    let mut windows: Vec<LlmLogEventWindow> = by_trace
+        .into_iter()
+        .map(|(tid, (start_ms, end_ms))| LlmLogEventWindow {
+            start_ms,
+            end_ms,
+            trace_ids: vec![tid],
+        })
+        .collect();
+    windows.sort_by(|a, b| {
+        a.start_ms
+            .cmp(&b.start_ms)
+            .then_with(|| a.end_ms.cmp(&b.end_ms))
+    });
+
+    let mut merged: Vec<LlmLogEventWindow> = Vec::new();
+    for w in windows {
+        if let Some(last) = merged.last_mut() {
+            if w.start_ms <= last.end_ms {
+                last.end_ms = last.end_ms.max(w.end_ms);
+                last.trace_ids.extend(w.trace_ids);
+                continue;
+            }
+        }
+        merged.push(w);
+    }
+
+    let limit = max_windows.max(1);
+    while merged.len() > limit {
+        let mut closest = 0usize;
+        let mut smallest_gap = i64::MAX;
+        for idx in 0..merged.len().saturating_sub(1) {
+            let gap = merged[idx + 1].start_ms.saturating_sub(merged[idx].end_ms);
+            if gap < smallest_gap {
+                smallest_gap = gap;
+                closest = idx;
+            }
+        }
+        let right = merged.remove(closest + 1);
+        let left = &mut merged[closest];
+        left.start_ms = left.start_ms.min(right.start_ms);
+        left.end_ms = left.end_ms.max(right.end_ms);
+        left.trace_ids.extend(right.trace_ids);
+    }
+    merged
+}
+
+pub(super) fn to_preview(text: &str) -> String {
+    let mut out = String::new();
+    let mut count = 0usize;
+    let mut last_space = true;
+    for ch in text.chars() {
+        if count >= LLM_USER_MESSAGE_PREVIEW_LENGTH {
+            break;
+        }
+        let is_space = matches!(ch, ' ' | '\n' | '\t' | '\r');
+        if is_space {
+            if !last_space {
+                out.push(' ');
+                count += 1;
+            }
+            last_space = true;
+            continue;
+        }
+        out.push(ch);
+        count += 1;
+        last_space = false;
+    }
+    out.trim().to_string()
+}
+
+pub(super) fn title_from_log_records(records: &[LlmLogEventRecord]) -> String {
+    let mut by_span: BTreeMap<(usize, String), Vec<LlmLogEventRecord>> = BTreeMap::new();
+    let mut first_order: HashMap<String, usize> = HashMap::new();
+    for (idx, rec) in sort_log_records(records).into_iter().enumerate() {
+        let sid = rec.span_id.to_ascii_lowercase();
+        let ord = *first_order.entry(sid.clone()).or_insert(idx);
+        by_span.entry((ord, sid)).or_default().push(rec.clone());
+    }
+    for span_recs in by_span.values() {
+        let content = read_log_events_content(span_recs);
+        for msg in content.input.iter().rev() {
+            if msg.role != "user" {
+                continue;
+            }
+            let text = msg
+                .parts
+                .iter()
+                .filter(|p| p.part_type == LlmMessagePartType::Text)
+                .map(|p| p.text.as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let preview = to_preview(&text);
+            if !preview.is_empty() {
+                return preview;
+            }
+        }
+    }
+    String::new()
+}
+
+// ============================================================================
+// Call Counting (Common/Utils/Telemetry/LlmCallCounting.ts + LlmCountedCallsSql.ts)
+// ============================================================================
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct CountedFigures {
+    pub(super) tokens: bool,
+    pub(super) cost: bool,
+}
+
+pub(super) fn call_key(trace_id: &str, span_id: &str) -> String {
+    format!("{trace_id}/{span_id}")
+}
+
+pub(super) fn carries_tokens(call: &LlmConversationCall) -> bool {
+    call.input_tokens > 0 || call.output_tokens > 0
+}
+
+pub(super) fn carries_cost(call: &LlmConversationCall) -> bool {
+    call.cost_usd.is_finite() && call.cost_usd > 0.0
+}
+
+pub(super) fn compute_counted_figures(
+    calls: &[LlmConversationCall],
+) -> HashMap<String, CountedFigures> {
+    let mut parents_of_tokens: HashSet<String> = HashSet::new();
+    let mut parents_of_cost: HashSet<String> = HashSet::new();
+    let mut token_starts: HashMap<&str, Vec<i64>> = HashMap::new();
+    let mut cost_starts: HashMap<&str, Vec<i64>> = HashMap::new();
+
+    for call in calls {
+        let has_tokens = carries_tokens(call);
+        let has_cost = carries_cost(call);
+
+        if !call.parent_span_id.is_empty() && call.parent_span_id != call.span_id {
+            let parent = call_key(&call.trace_id, &call.parent_span_id);
+            if has_tokens {
+                parents_of_tokens.insert(parent.clone());
+            }
+            if has_cost {
+                parents_of_cost.insert(parent);
+            }
+        }
+        if call.kind != LlmCallKind::Agent {
+            if has_tokens {
+                token_starts
+                    .entry(&call.trace_id)
+                    .or_default()
+                    .push(call.start_ms);
+            }
+            if has_cost {
+                cost_starts
+                    .entry(&call.trace_id)
+                    .or_default()
+                    .push(call.start_ms);
+            }
+        }
+    }
+
+    let starts_within = |starts: Option<&Vec<i64>>, call: &LlmConversationCall| -> bool {
+        starts.is_some_and(|list| list.iter().any(|&s| s >= call.start_ms && s <= call.end_ms))
+    };
+
+    let mut out = HashMap::with_capacity(calls.len());
+    for call in calls {
+        let key = call_key(&call.trace_id, &call.span_id);
+        let is_agent = call.kind == LlmCallKind::Agent;
+        let tokens = !(parents_of_tokens.contains(&key)
+            || (is_agent && starts_within(token_starts.get(call.trace_id.as_str()), call)));
+        let cost = !(parents_of_cost.contains(&key)
+            || (is_agent && starts_within(cost_starts.get(call.trace_id.as_str()), call)));
+        out.insert(key, CountedFigures { tokens, cost });
+    }
+    out
+}
+
+// ============================================================================
+// Transcript Builder (Common/Utils/Telemetry/LlmConversationTranscript.ts)
+// ============================================================================
+
+pub(super) fn normalize_for_fingerprint(text: &str) -> String {
+    let mut normalized = String::new();
+    let mut norm_chars = 0usize;
+    let mut total_len = 0usize;
+    let mut last_space = true;
+    let mut pending_space = false;
+
+    for ch in text.chars() {
+        let is_space = matches!(ch, ' ' | '\n' | '\t' | '\r');
+        if is_space {
+            if !last_space {
+                pending_space = true;
+            }
+            last_space = true;
+            continue;
+        }
+        if pending_space {
+            total_len += 1;
+            if norm_chars < FINGERPRINT_TEXT_LENGTH {
+                normalized.push(' ');
+                norm_chars += 1;
+            }
+            pending_space = false;
+        }
+        total_len += 1;
+        if norm_chars < FINGERPRINT_TEXT_LENGTH {
+            normalized.push(ch);
+            norm_chars += 1;
+        }
+        last_space = false;
+    }
+
+    format!("{normalized}#{total_len}")
+}
+
+pub(super) fn fingerprint_message(msg: &LlmMessage) -> String {
+    let mut pieces: Vec<String> = Vec::with_capacity(msg.parts.len());
+    for part in &msg.parts {
+        match part.part_type {
+            LlmMessagePartType::Text | LlmMessagePartType::Refusal => {
+                pieces.push(format!("t:{}", normalize_for_fingerprint(&part.text)));
+            }
+            LlmMessagePartType::ToolCall => {
+                pieces.push(format!(
+                    "c:{}:{}:{}",
+                    part.tool_call_id.as_deref().unwrap_or(""),
+                    part.tool_name.as_deref().unwrap_or(""),
+                    normalize_for_fingerprint(part.arguments.as_deref().unwrap_or("")),
+                ));
+            }
+            LlmMessagePartType::ToolResult => {
+                pieces.push(format!(
+                    "r:{}:{}",
+                    part.tool_call_id.as_deref().unwrap_or(""),
+                    normalize_for_fingerprint(&part.text),
+                ));
+            }
+            LlmMessagePartType::Media => {
+                pieces.push(format!(
+                    "m:{}:{}",
+                    part.modality.as_deref().unwrap_or(""),
+                    part.uri.as_deref().unwrap_or(""),
+                ));
+            }
+            LlmMessagePartType::Other => {
+                pieces.push(format!("o:{}", normalize_for_fingerprint(&part.text)));
+            }
+            LlmMessagePartType::Reasoning => {}
+        }
+    }
+    format!("{}|{}", msg.role, pieces.join("¦"))
+}
+
+pub(super) fn collapse_whitespace(text: &str, limit: usize) -> String {
+    let mut out = String::new();
+    let mut count = 0usize;
+    let mut last_space = true;
+    for ch in text.chars() {
+        if count > limit {
+            break;
+        }
+        let is_space = matches!(ch, ' ' | '\n' | '\t' | '\r');
+        if is_space {
+            if !last_space {
+                out.push(' ');
+                count += 1;
+            }
+            last_space = true;
+            continue;
+        }
+        out.push(ch);
+        count += 1;
+        last_space = false;
+    }
+    out.trim_end().to_string()
+}
+
+/// Formats a one-line title (`LlmConversationTranscriptUtil.getTitle`).
+pub fn first_line_title(text: &str, limit: usize) -> String {
+    let collapsed = collapse_whitespace(text, limit + 1);
+    let char_count = collapsed.chars().count();
+    if char_count <= limit {
+        return collapsed;
+    }
+    let truncated: String = collapsed.chars().take(limit.saturating_sub(1)).collect();
+    format!("{}…", truncated.trim_end())
+}
+
+pub(super) fn is_question(msg: &LlmMessage) -> bool {
+    msg.role == "user"
+        && msg.parts.iter().any(|p| {
+            (p.part_type == LlmMessagePartType::Text && !p.text.trim().is_empty())
+                || p.part_type == LlmMessagePartType::Media
+        })
+}
+
+pub(super) const fn same_moment_rank(ty: LlmTranscriptStepType) -> u8 {
+    match ty {
+        LlmTranscriptStepType::Instructions => 0,
+        LlmTranscriptStepType::UserMessage => 1,
+        _ => 2,
+    }
+}
+
+pub(super) fn join_part_text(parts: &[LlmMessagePart], ty: LlmMessagePartType) -> String {
+    parts
+        .iter()
+        .filter(|p| p.part_type == ty && !p.text.trim().is_empty())
+        .map(|p| p.text.trim())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+pub(super) fn call_has_content(content: &LlmCallContent) -> bool {
+    !content.input.is_empty()
+        || !content.output.is_empty()
+        || !content.system_instructions.is_empty()
+        || content
+            .tool
+            .as_ref()
+            .is_some_and(|t| !t.arguments.is_empty() || !t.result.is_empty())
+}
+
+pub(super) fn add_unique(list: &mut Vec<String>, value: &str) {
+    let trimmed = value.trim();
+    if !trimmed.is_empty() && !list.iter().any(|existing| existing == trimmed) {
+        list.push(trimmed.to_string());
+    }
+}
+
+pub(super) fn make_call_meta(call: &LlmConversationCall) -> LlmTranscriptCallMeta {
+    let end_ms = call.end_ms.max(call.start_ms);
+    let error_message = if !call.status_message.trim().is_empty() {
+        call.status_message.trim().to_string()
+    } else {
+        call.content.error_type.trim().to_string()
+    };
+    LlmTranscriptCallMeta {
+        span_id: call.span_id.clone(),
+        trace_id: call.trace_id.clone(),
+        kind: call.kind,
+        name: call.name.clone(),
+        model: call.model.clone(),
+        provider: call.provider.clone(),
+        agent_name: call.agent_name.clone(),
+        start_ms: call.start_ms,
+        end_ms,
+        duration_ms: (call.end_ms - call.start_ms).max(0),
+        input_tokens: call.input_tokens,
+        output_tokens: call.output_tokens,
+        cost_usd: call.cost_usd,
+        finish_reasons: call.content.finish_reasons.clone(),
+        issues: call.issues.clone(),
+        evaluations: call.content.evaluations.clone(),
+        error_message,
+    }
+}
+
+#[derive(Default)]
+pub(super) struct TranscriptBuilder {
+    pub(super) steps: Vec<LlmTranscriptStep>,
+    pub(super) shown: HashMap<String, usize>,
+    pub(super) shown_tool_call_ids: HashSet<String>,
+    pub(super) shown_tool_result_ids: HashSet<String>,
+    pub(super) instructions_seen: HashSet<String>,
+    pub(super) instructions: String,
+    pub(super) step_counter: HashMap<String, usize>,
+}
+
+pub(super) struct NewStep {
+    pub(super) step_type: LlmTranscriptStepType,
+    pub(super) at_ms: i64,
+    pub(super) call: LlmTranscriptCallMeta,
+    pub(super) text: String,
+    pub(super) reasoning: String,
+    pub(super) media: Vec<LlmMessagePart>,
+    pub(super) tool_call_id: String,
+    pub(super) tool_name: String,
+    pub(super) tool_arguments: String,
+    pub(super) from_history: bool,
+}
+
+impl TranscriptBuilder {
+    pub(super) fn push_step(&mut self, data: NewStep) {
+        let count = {
+            let e = self
+                .step_counter
+                .entry(data.call.span_id.clone())
+                .or_insert(0);
+            *e += 1;
+            *e
+        };
+        self.steps.push(LlmTranscriptStep {
+            id: format!("{}:{count}", data.call.span_id),
+            step_type: data.step_type,
+            at_ms: data.at_ms,
+            call: data.call,
+            text: data.text,
+            reasoning: data.reasoning,
+            media: data.media,
+            tool_call_id: data.tool_call_id,
+            tool_name: data.tool_name,
+            tool_arguments: data.tool_arguments,
+            from_history: data.from_history,
+        });
+    }
+
+    pub(super) fn note_instructions(&mut self, text: &str, call: &LlmTranscriptCallMeta) {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let key = normalize_for_fingerprint(trimmed);
+        if !self.instructions_seen.insert(key) {
+            return;
+        }
+        if self.instructions.is_empty() {
+            self.instructions = trimmed.to_string();
+            return;
+        }
+        self.push_step(NewStep {
+            step_type: LlmTranscriptStepType::Instructions,
+            at_ms: call.start_ms,
+            call: call.clone(),
+            text: trimmed.to_string(),
+            reasoning: String::new(),
+            media: Vec::new(),
+            tool_call_id: String::new(),
+            tool_name: String::new(),
+            tool_arguments: String::new(),
+            from_history: false,
+        });
+    }
+
+    pub(super) fn take_if_new(
+        &mut self,
+        msg: &LlmMessage,
+        occurrences: &mut HashMap<String, usize>,
+    ) -> bool {
+        let key = fingerprint_message(msg);
+        let seen_in_call = {
+            let e = occurrences.entry(key.clone()).or_insert(0);
+            *e += 1;
+            *e
+        };
+        let shown_so_far = self.shown.get(&key).copied().unwrap_or(0);
+        if seen_in_call <= shown_so_far {
+            return false;
+        }
+        self.shown.insert(key, shown_so_far + 1);
+        true
+    }
+
+    pub(super) fn mark_shown(&mut self, msg: &LlmMessage) {
+        let key = fingerprint_message(msg);
+        *self.shown.entry(key).or_insert(0) += 1;
+    }
+
+    pub(super) fn has_shown_tool_call(&self, id: Option<&str>) -> bool {
+        id.filter(|s| !s.is_empty())
+            .is_some_and(|s| self.shown_tool_call_ids.contains(s))
+    }
+
+    pub(super) fn has_shown_tool_result(&self, id: Option<&str>) -> bool {
+        id.filter(|s| !s.is_empty())
+            .is_some_and(|s| self.shown_tool_result_ids.contains(s))
+    }
+
+    pub(super) fn tool_name_for(&self, id: Option<&str>) -> String {
+        let Some(id) = id.filter(|s| !s.is_empty()) else {
+            return String::new();
+        };
+        self.steps
+            .iter()
+            .find(|s| s.step_type == LlmTranscriptStepType::ToolCall && s.tool_call_id == id)
+            .map(|s| s.tool_name.clone())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn emit_message(
+        &mut self,
+        msg: &LlmMessage,
+        at_ms: i64,
+        call: &LlmTranscriptCallMeta,
+        is_answer: bool,
+    ) {
+        let parts: Vec<LlmMessagePart> = msg
+            .parts
+            .iter()
+            .filter(|p| match p.part_type {
+                LlmMessagePartType::ToolCall => {
+                    !self.has_shown_tool_call(p.tool_call_id.as_deref())
+                }
+                LlmMessagePartType::ToolResult => {
+                    !self.has_shown_tool_result(p.tool_call_id.as_deref())
+                }
+                _ => true,
+            })
+            .cloned()
+            .collect();
+
+        let text = [
+            join_part_text(&parts, LlmMessagePartType::Text),
+            join_part_text(&parts, LlmMessagePartType::Refusal),
+            join_part_text(&parts, LlmMessagePartType::Other),
+        ]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+        let reasoning = join_part_text(&parts, LlmMessagePartType::Reasoning);
+        let media: Vec<LlmMessagePart> = parts
+            .iter()
+            .filter(|p| p.part_type == LlmMessagePartType::Media)
+            .cloned()
+            .collect();
+
+        match msg.role.as_str() {
+            "system" => {
+                self.note_instructions(&text, call);
+                return;
+            }
+            "user" => {
+                if !text.is_empty() || !media.is_empty() {
+                    self.push_step(NewStep {
+                        step_type: LlmTranscriptStepType::UserMessage,
+                        at_ms,
+                        call: call.clone(),
+                        text,
+                        reasoning: String::new(),
+                        media,
+                        tool_call_id: String::new(),
+                        tool_name: String::new(),
+                        tool_arguments: String::new(),
+                        from_history: false,
+                    });
+                }
+            }
+            "tool" => {
+                if !text.is_empty()
+                    && !parts
+                        .iter()
+                        .any(|p| p.part_type == LlmMessagePartType::ToolResult)
+                {
+                    self.push_step(NewStep {
+                        step_type: LlmTranscriptStepType::ToolResult,
+                        at_ms,
+                        call: call.clone(),
+                        text,
+                        reasoning: String::new(),
+                        media: Vec::new(),
+                        tool_call_id: String::new(),
+                        tool_name: String::new(),
+                        tool_arguments: String::new(),
+                        from_history: false,
+                    });
+                }
+            }
+            _ => {
+                if !text.is_empty() || !reasoning.is_empty() || !media.is_empty() || is_answer {
+                    let has_tool_call = parts
+                        .iter()
+                        .any(|p| p.part_type == LlmMessagePartType::ToolCall);
+                    if !text.is_empty()
+                        || !reasoning.is_empty()
+                        || !media.is_empty()
+                        || !has_tool_call
+                    {
+                        self.push_step(NewStep {
+                            step_type: LlmTranscriptStepType::AssistantMessage,
+                            at_ms,
+                            call: call.clone(),
+                            text,
+                            reasoning,
+                            media,
+                            tool_call_id: String::new(),
+                            tool_name: String::new(),
+                            tool_arguments: String::new(),
+                            from_history: !is_answer,
+                        });
+                    }
+                }
+            }
+        }
+
+        for part in parts {
+            match part.part_type {
+                LlmMessagePartType::ToolCall => {
+                    if let Some(ref id) = part.tool_call_id {
+                        if !id.is_empty() {
+                            self.shown_tool_call_ids.insert(id.clone());
+                        }
+                    }
+                    self.push_step(NewStep {
+                        step_type: LlmTranscriptStepType::ToolCall,
+                        at_ms,
+                        call: call.clone(),
+                        text: String::new(),
+                        reasoning: String::new(),
+                        media: Vec::new(),
+                        tool_call_id: part.tool_call_id.unwrap_or_default(),
+                        tool_name: part.tool_name.unwrap_or_default(),
+                        tool_arguments: part.arguments.unwrap_or_default(),
+                        from_history: !is_answer,
+                    });
+                }
+                LlmMessagePartType::ToolResult => {
+                    if let Some(ref id) = part.tool_call_id {
+                        if !id.is_empty() {
+                            self.shown_tool_result_ids.insert(id.clone());
+                        }
+                    }
+                    let tool_name = part
+                        .tool_name
+                        .filter(|n| !n.is_empty())
+                        .unwrap_or_else(|| self.tool_name_for(part.tool_call_id.as_deref()));
+                    self.push_step(NewStep {
+                        step_type: LlmTranscriptStepType::ToolResult,
+                        at_ms,
+                        call: call.clone(),
+                        text: part.text,
+                        reasoning: String::new(),
+                        media: Vec::new(),
+                        tool_call_id: part.tool_call_id.unwrap_or_default(),
+                        tool_name,
+                        tool_arguments: String::new(),
+                        from_history: false,
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+
+    pub(super) fn emit_tool_run(
+        &mut self,
+        call: &LlmTranscriptCallMeta,
+        content: &LlmCallContent,
+        fallback_name: &str,
+    ) {
+        let id = content
+            .tool
+            .as_ref()
+            .map(|t| t.id.clone())
+            .unwrap_or_default();
+        let name = content
+            .tool
+            .as_ref()
+            .map(|t| t.name.clone())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| fallback_name.to_string());
+        let args = content
+            .tool
+            .as_ref()
+            .map(|t| t.arguments.clone())
+            .unwrap_or_default();
+        let result_text = content
+            .tool
+            .as_ref()
+            .map(|t| t.result.clone())
+            .unwrap_or_default();
+
+        if id.is_empty() || !self.has_shown_tool_call(Some(&id)) {
+            if !id.is_empty() {
+                self.shown_tool_call_ids.insert(id.clone());
+            }
+            self.push_step(NewStep {
+                step_type: LlmTranscriptStepType::ToolCall,
+                at_ms: call.start_ms,
+                call: call.clone(),
+                text: String::new(),
+                reasoning: String::new(),
+                media: Vec::new(),
+                tool_call_id: id.clone(),
+                tool_name: name.clone(),
+                tool_arguments: args,
+                from_history: false,
+            });
+        }
+
+        if call.issues.contains(&LlmAnswerIssue::Failed) {
+            self.push_step(NewStep {
+                step_type: LlmTranscriptStepType::Failure,
+                at_ms: call.end_ms,
+                call: call.clone(),
+                text: call.error_message.clone(),
+                reasoning: String::new(),
+                media: Vec::new(),
+                tool_call_id: id.clone(),
+                tool_name: name,
+                tool_arguments: String::new(),
+                from_history: false,
+            });
+            if !id.is_empty() {
+                self.shown_tool_result_ids.insert(id);
+            }
+            return;
+        }
+
+        if !id.is_empty() && self.has_shown_tool_result(Some(&id)) {
+            return;
+        }
+        if !id.is_empty() {
+            self.shown_tool_result_ids.insert(id.clone());
+        }
+        self.push_step(NewStep {
+            step_type: LlmTranscriptStepType::ToolResult,
+            at_ms: call.end_ms,
+            call: call.clone(),
+            text: result_text,
+            reasoning: String::new(),
+            media: Vec::new(),
+            tool_call_id: id,
+            tool_name: name,
+            tool_arguments: String::new(),
+            from_history: false,
+        });
+    }
+}
+
+/// Builds a deduplicated, chronologically ordered transcript from one conversation's
+/// calls (`LlmConversationTranscriptUtil.build`).
+pub fn build_transcript(calls_input: &[LlmConversationCall]) -> LlmTranscript {
+    let mut calls: Vec<LlmConversationCall> = calls_input.to_vec();
+    calls.sort_by(|a, b| {
+        a.start_ms
+            .cmp(&b.start_ms)
+            .then_with(|| b.end_ms.cmp(&a.end_ms))
+            .then_with(|| a.span_id.cmp(&b.span_id))
+    });
+
+    let mut request_start_ms: HashMap<String, i64> = HashMap::new();
+    for call in &calls {
+        request_start_ms
+            .entry(call.trace_id.clone())
+            .and_modify(|s| *s = (*s).min(call.start_ms))
+            .or_insert(call.start_ms);
+    }
+
+    let mut requests_with_question: HashSet<String> = HashSet::new();
+    let mut children_of: HashMap<String, Vec<usize>> = HashMap::new();
+    for (idx, call) in calls.iter().enumerate() {
+        if !call.parent_span_id.is_empty() {
+            children_of
+                .entry(call.parent_span_id.clone())
+                .or_default()
+                .push(idx);
+        }
+    }
+
+    let counted = compute_counted_figures(&calls);
+    let mut builder = TranscriptBuilder::default();
+    let mut issue_totals: HashMap<LlmAnswerIssue, i64> = HashMap::new();
+    let mut models = Vec::new();
+    let mut users = Vec::new();
+    let mut service_ids = Vec::new();
+    let mut cost_usd = 0.0f64;
+    let mut input_tokens = 0i64;
+    let mut output_tokens = 0i64;
+    let mut answer_count = 0usize;
+    let mut content_recorded = false;
+
+    for call in &calls {
+        let meta = make_call_meta(call);
+        let child_indices = children_of.get(&call.span_id);
+        let is_wrapper = child_indices.is_some_and(|v| !v.is_empty());
+        let children_have_content =
+            child_indices.is_some_and(|v| v.iter().any(|&ci| call_has_content(&calls[ci].content)));
+        let figures = counted
+            .get(&call_key(&call.trace_id, &call.span_id))
+            .copied()
+            .unwrap_or(CountedFigures {
+                tokens: true,
+                cost: true,
+            });
+
+        for &issue in &call.issues {
+            *issue_totals.entry(issue).or_insert(0) += 1;
+        }
+        add_unique(&mut models, &call.model);
+        add_unique(&mut users, &call.user_label);
+        add_unique(&mut service_ids, &call.service_id);
+
+        if figures.cost {
+            cost_usd += call.cost_usd;
+        }
+        if figures.tokens {
+            input_tokens += call.input_tokens;
+            output_tokens += call.output_tokens;
+        }
+        if call.kind == LlmCallKind::Answer {
+            answer_count += 1;
+        }
+
+        let recorded = call_has_content(&call.content);
+        content_recorded = content_recorded || recorded;
+
+        if is_wrapper && (children_have_content || !recorded) {
+            let child_failed = child_indices.is_some_and(|v| {
+                v.iter()
+                    .any(|&ci| calls[ci].issues.contains(&LlmAnswerIssue::Failed))
+            });
+            if call.issues.contains(&LlmAnswerIssue::Failed) && !child_failed {
+                builder.push_step(NewStep {
+                    step_type: LlmTranscriptStepType::Failure,
+                    at_ms: meta.end_ms,
+                    call: meta,
+                    text: call.status_message.trim().to_string(),
+                    reasoning: String::new(),
+                    media: Vec::new(),
+                    tool_call_id: String::new(),
+                    tool_name: String::new(),
+                    tool_arguments: String::new(),
+                    from_history: false,
+                });
+            }
+            continue;
+        }
+
+        if call.kind == LlmCallKind::Tool {
+            builder.emit_tool_run(&meta, &call.content, &call.tool_name);
+            continue;
+        }
+
+        if matches!(call.kind, LlmCallKind::Embedding | LlmCallKind::Retrieval) {
+            let is_failed = call.issues.contains(&LlmAnswerIssue::Failed);
+            let err_msg = if is_failed {
+                meta.error_message.clone()
+            } else {
+                String::new()
+            };
+            builder.push_step(NewStep {
+                step_type: if is_failed {
+                    LlmTranscriptStepType::Failure
+                } else {
+                    LlmTranscriptStepType::Activity
+                },
+                at_ms: meta.start_ms,
+                call: meta,
+                text: err_msg,
+                reasoning: String::new(),
+                media: Vec::new(),
+                tool_call_id: String::new(),
+                tool_name: String::new(),
+                tool_arguments: String::new(),
+                from_history: false,
+            });
+            continue;
+        }
+
+        if !call.content.system_instructions.is_empty() {
+            builder.note_instructions(&call.content.system_instructions, &meta);
+        }
+
+        let mut occurrences: HashMap<String, usize> = HashMap::new();
+        for msg in &call.content.input {
+            if builder.take_if_new(msg, &mut occurrences) {
+                let mut at_ms = meta.start_ms;
+                if !call.trace_id.is_empty()
+                    && is_question(msg)
+                    && !requests_with_question.contains(&call.trace_id)
+                {
+                    requests_with_question.insert(call.trace_id.clone());
+                    let req_start = request_start_ms
+                        .get(&call.trace_id)
+                        .copied()
+                        .unwrap_or(meta.start_ms);
+                    at_ms = at_ms.min(req_start);
+                }
+                builder.emit_message(msg, at_ms, &meta, false);
+            }
+        }
+
+        let answer = call.content.output.first();
+        if let Some(ans) = answer.filter(|a| !a.parts.is_empty()) {
+            builder.mark_shown(ans);
+            let mut normalized_ans = ans.clone();
+            if normalized_ans.role.is_empty() {
+                normalized_ans.role = "assistant".to_string();
+            }
+            builder.emit_message(&normalized_ans, meta.end_ms, &meta, true);
+        } else if call.issues.contains(&LlmAnswerIssue::Failed) {
+            builder.push_step(NewStep {
+                step_type: LlmTranscriptStepType::Failure,
+                at_ms: meta.end_ms,
+                call: meta.clone(),
+                text: meta.error_message.clone(),
+                reasoning: String::new(),
+                media: Vec::new(),
+                tool_call_id: String::new(),
+                tool_name: String::new(),
+                tool_arguments: String::new(),
+                from_history: false,
+            });
+        } else if !call.content.output.is_empty() {
+            builder.push_step(NewStep {
+                step_type: LlmTranscriptStepType::AssistantMessage,
+                at_ms: meta.end_ms,
+                call: meta.clone(),
+                text: String::new(),
+                reasoning: String::new(),
+                media: Vec::new(),
+                tool_call_id: String::new(),
+                tool_name: String::new(),
+                tool_arguments: String::new(),
+                from_history: false,
+            });
+        } else if matches!(
+            call.kind,
+            LlmCallKind::Answer | LlmCallKind::Other | LlmCallKind::Agent
+        ) {
+            builder.push_step(NewStep {
+                step_type: LlmTranscriptStepType::SilentAnswer,
+                at_ms: meta.end_ms,
+                call: meta.clone(),
+                text: String::new(),
+                reasoning: String::new(),
+                media: Vec::new(),
+                tool_call_id: String::new(),
+                tool_name: String::new(),
+                tool_arguments: String::new(),
+                from_history: false,
+            });
+        }
+
+        if let Some(ans) = answer.filter(|a| !a.parts.is_empty()) {
+            if call.issues.contains(&LlmAnswerIssue::Failed) && message_text(ans).is_empty() {
+                builder.push_step(NewStep {
+                    step_type: LlmTranscriptStepType::Failure,
+                    at_ms: meta.end_ms,
+                    call: meta.clone(),
+                    text: meta.error_message.clone(),
+                    reasoning: String::new(),
+                    media: Vec::new(),
+                    tool_call_id: String::new(),
+                    tool_name: String::new(),
+                    tool_arguments: String::new(),
+                    from_history: false,
+                });
+            }
+        }
+    }
+
+    let mut indexed_steps: Vec<(usize, LlmTranscriptStep)> =
+        builder.steps.into_iter().enumerate().collect();
+    indexed_steps.sort_by(|(li, ls), (ri, rs)| {
+        ls.at_ms
+            .cmp(&rs.at_ms)
+            .then_with(|| same_moment_rank(ls.step_type).cmp(&same_moment_rank(rs.step_type)))
+            .then_with(|| li.cmp(ri))
+    });
+    let steps: Vec<LlmTranscriptStep> = indexed_steps.into_iter().map(|(_, s)| s).collect();
+
+    let title = steps
+        .iter()
+        .find(|s| s.step_type == LlmTranscriptStepType::UserMessage && !s.text.trim().is_empty())
+        .map(|s| first_line_title(&s.text, LLM_TRANSCRIPT_TITLE_LENGTH))
+        .unwrap_or_default();
+
+    let start_ms = calls.iter().map(|c| c.start_ms).min().unwrap_or(0);
+    let end_ms = calls
+        .iter()
+        .map(|c| c.end_ms.max(c.start_ms))
+        .max()
+        .unwrap_or(0);
+    let user_message_count = steps
+        .iter()
+        .filter(|s| s.step_type == LlmTranscriptStepType::UserMessage)
+        .count();
+
+    let mut issue_counts = Map::new();
+    for issue in ALL_ISSUES {
+        let count = issue_totals.get(&issue).copied().unwrap_or(0);
+        issue_counts.insert(issue.as_str().to_string(), json!(count));
+    }
+
+    LlmTranscript {
+        steps,
+        instructions: builder.instructions,
+        title,
+        start_ms,
+        end_ms,
+        call_count: calls.len(),
+        answer_count,
+        user_message_count,
+        cost_usd,
+        input_tokens,
+        output_tokens,
+        issue_counts,
+        models,
+        users,
+        service_ids,
+        content_recorded,
+    }
+}

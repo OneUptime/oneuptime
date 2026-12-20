@@ -49,7 +49,7 @@ fn utf16_prefix(text: &str, units: usize) -> &str {
 
 /// JavaScript's `\s`: what `part.replace(/\s+/g, " ")` reads as white space.
 fn is_js_white_space(ch: char) -> bool {
-    (ch.is_whitespace() && ch != '\u{85}') || ch == '\u{feff}'
+    ou_config::js::is_whitespace(ch)
 }
 
 #[cfg(test)]

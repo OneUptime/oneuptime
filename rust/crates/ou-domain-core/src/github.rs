@@ -22,7 +22,6 @@ use axum::Json;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use chrono::Utc;
-use hmac::{Hmac, Mac};
 use ou_auth::HttpProtocol;
 use ou_code_host::github::app::{slugify_app_name, GitHubApp, GitHubAppError};
 use ou_code_host::webhooks::{self, WebhookRepository};
@@ -35,7 +34,6 @@ use ou_db_ch::{
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use sqlx::Row;
 use std::collections::HashMap;
 use std::time::Duration;
@@ -160,7 +158,7 @@ pub fn is_well_formed_token(value: &str) -> bool {
 
 /// SHA-256 hex digest of a token (state or browser-binding cookie).
 pub fn sha256_hex(value: &str) -> String {
-    hex::encode(Sha256::digest(value.as_bytes()))
+    ou_crypto::sha256_hex(value.as_bytes())
 }
 
 /// Extracts a named cookie value from request `Cookie` headers.
@@ -1365,9 +1363,7 @@ pub fn verify_gitlab_webhook_token(received: Option<&str>, secret: Option<&str>)
 
 /// Computes lowercase hex HMAC-SHA256 over exact raw webhook bytes.
 pub fn compute_code_host_hmac_sha256(raw_body: &[u8], secret: &str) -> Option<String> {
-    let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).ok()?;
-    mac.update(raw_body);
-    Some(hex::encode(mac.finalize().into_bytes()))
+    Some(ou_crypto::hmac_sha256_hex(secret.as_bytes(), raw_body))
 }
 
 /// Timing-safe verification of Forgejo/Gitea HMAC-SHA256 webhook signatures: every one the

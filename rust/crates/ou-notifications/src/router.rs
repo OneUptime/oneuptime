@@ -58,7 +58,6 @@ use std::collections::{BTreeMap, HashMap};
 use std::net::IpAddr;
 use std::sync::{Arc, OnceLock, RwLock};
 use std::time::Duration;
-use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
 pub mod admin_email;
@@ -262,6 +261,13 @@ pub struct NotificationRouterState {
     /// Dismiss in Slack and Microsoft Teams (`WorkspaceRemediationActions`, `#15545`).
     pub remediation_approvals:
         Option<Arc<dyn crate::remediation_approval::RemediationApprovalPresses>>,
+    /// Pluggable OneUptime AI responder for Slack (`/oneuptime ask`, `@mention`, DM) and
+    /// Microsoft Teams (`personal` chat, `groupChat`, `channel` mention) questions (`#15091`).
+    pub chat_ai: Option<Arc<dyn crate::chat_ai::ChatAiAnswerer>>,
+    /// Installation product name shown in chat AI notices (defaults to `"OneUptime"`).
+    pub product_name: Option<String>,
+    /// Optional shared cache for workspace conversation/answer project memory.
+    pub cache: Option<Arc<dyn CacheBackend>>,
     pub email_event_secrets: EmailEventSecrets,
     pub webhook_ssrf_policy: SsrfPolicy,
     pub webhook_retry_delays: [Duration; 2],
@@ -309,6 +315,9 @@ impl std::fmt::Debug for NotificationRouterState {
                 "has_remediation_approvals",
                 &self.remediation_approvals.is_some(),
             )
+            .field("has_chat_ai", &self.chat_ai.is_some())
+            .field("product_name", &self.product_name)
+            .field("has_cache", &self.cache.is_some())
             .field("has_project_sends", &self.project_sends.is_some())
             .finish()
     }
@@ -392,6 +401,9 @@ impl Default for NotificationRouterState {
             token_signing_key: None,
             playbook_approvals: None,
             remediation_approvals: None,
+            chat_ai: None,
+            product_name: None,
+            cache: None,
             email_event_secrets: EmailEventSecrets::default(),
             webhook_ssrf_policy: crate::custom_channel::webhook_ssrf_policy_from_process_env(),
             webhook_retry_delays: [Duration::from_secs(1), Duration::from_secs(2)],
@@ -477,7 +489,12 @@ impl NotificationRouterState {
             incoming_call::PgIncomingCallStore::new(pool.clone(), Arc::clone(&data_store)),
         );
         let replay_guard: Arc<dyn call_keypad::KeypadReplayGuard> = match keypad_replay_cache {
-            Some(cache) => Arc::new(call_keypad::CacheKeypadReplayGuard::new(cache, "")),
+            Some(cache) => {
+                if self.cache.is_none() {
+                    self.cache = Some(Arc::clone(&cache));
+                }
+                Arc::new(call_keypad::CacheKeypadReplayGuard::new(cache, ""))
+            }
             None => Arc::new(call_keypad::InMemoryKeypadReplayGuard::new()),
         };
         let keypad: Arc<dyn call_keypad::CallKeypadHandler> = Arc::new(
@@ -512,7 +529,7 @@ pub(crate) fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a s
 }
 
 pub(crate) fn constant_time_str_eq(a: &str, b: &str) -> bool {
-    a.as_bytes().ct_eq(b.as_bytes()).into()
+    ou_crypto::constant_time_eq_bytes(a.as_bytes(), b.as_bytes())
 }
 
 pub(crate) fn parse_form_params(body: &[u8]) -> BTreeMap<String, Vec<String>> {

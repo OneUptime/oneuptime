@@ -28,7 +28,6 @@ use axum::{
     Json, Router,
 };
 use chrono::{DateTime, Utc};
-use hmac::{Hmac, Mac};
 use ou_base_api::router::route_error_answer;
 use ou_base_api::{resolve_user_middleware, AuthRequestInput, AuthResolver};
 use ou_cache::DistributedLock;
@@ -40,7 +39,6 @@ use ou_security::ClusterKeyAuthorization;
 use parking_lot::Mutex;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
-use sha2::Sha256;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
@@ -2596,14 +2594,9 @@ fn decode_standard_webhook_secret(secret: &str) -> Option<Vec<u8>> {
     (16..=512).contains(&key.len()).then_some(key)
 }
 
-/// HMAC-SHA256 of `message` under `key` (any key length is one HMAC takes).
-fn hmac_sha256(key: &[u8], message: &[u8]) -> Vec<u8> {
-    Hmac::<Sha256>::new_from_slice(key)
-        .map(|mut mac| {
-            mac.update(message);
-            mac.finalize().into_bytes().to_vec()
-        })
-        .unwrap_or_default()
+/// HMAC-SHA256 of `message` under `key`.
+fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
+    ou_crypto::hmac_sha256_bytes(key, message)
 }
 
 // ============================================================================

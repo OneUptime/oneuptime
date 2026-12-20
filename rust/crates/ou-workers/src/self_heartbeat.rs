@@ -13,6 +13,7 @@
 use crate::executors::support::ExecutorDeps;
 use crate::queues::QueueName;
 use chrono::{DateTime, Utc};
+use ou_http_kit::MeasuredRequestExt;
 use ou_jobs::{PgJobQueue, QueueLivenessSnapshot, OVERDUE_SCHEDULED_JOB_AFTER};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -327,7 +328,7 @@ pub async fn send_self_heartbeat(
         .post(trimmed_url)
         .header(reqwest::header::CONTENT_TYPE, "application/json")
         .json(&json!({ "version": app_version }))
-        .send()
+        .send_measured()
         .await
     {
         Ok(resp) => {

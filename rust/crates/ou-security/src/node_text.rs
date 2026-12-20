@@ -4,12 +4,12 @@
 /// and line breaks and the byte-order mark, but not U+0085, which Rust's
 /// `char::is_whitespace` counts.
 pub(crate) fn is_javascript_space(c: char) -> bool {
-    (c.is_whitespace() && c != '\u{85}') || c == '\u{FEFF}'
+    ou_config::js::is_whitespace(c)
 }
 
 /// `String.prototype.trim`.
 pub(crate) fn js_trim(value: &str) -> &str {
-    value.trim_matches(is_javascript_space)
+    ou_config::js::trim(value)
 }
 
 /// `ObjectID.isValidUUID` (`Types/ObjectID.ts`): the hyphenated form only, hex

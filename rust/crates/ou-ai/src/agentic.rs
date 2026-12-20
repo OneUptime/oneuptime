@@ -448,7 +448,7 @@ struct JsonCandidate {
 }
 
 fn js_trim(text: &str) -> &str {
-    text.trim_matches(crate::llm::is_js_white_space)
+    ou_config::js::trim(text)
 }
 
 /// Node's `tryRepairedParse`.

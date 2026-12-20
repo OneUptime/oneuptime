@@ -23,11 +23,9 @@ use ou_security::{is_private_network_address, ClientIpResolver};
 use ou_telemetry::decompress::{decompress_payload_with_limit, ContentEncoding, DecompressError};
 use serde_json::{Map, Value};
 use sha1::Sha1;
-use sha2::{Digest, Sha256};
 use std::convert::Infallible;
 use std::io::Read;
 use std::net::{IpAddr, SocketAddr};
-use subtle::ConstantTimeEq;
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -1037,13 +1035,12 @@ pub fn client_address(
 
 /// Constant-time equality comparison on arbitrary byte slices.
 pub fn ct_eq_bytes(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len() && bool::from(a.ct_eq(b))
+    ou_crypto::constant_time_eq_bytes(a, b)
 }
 
 /// Lowercase hex-encoded SHA-256 digest of `bytes`.
 pub fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    hex::encode(digest)
+    ou_crypto::sha256_hex(bytes)
 }
 
 // HMAC takes a key of any length, so `new_from_slice` never fails for these:
@@ -1068,9 +1065,7 @@ pub fn verify_hmac_sha1_hex(secret: &[u8], payload: &[u8], presented_hex: &str) 
 
 /// Lowercase hex-encoded HMAC-SHA256 of `payload` keyed by `secret`.
 pub fn hmac_sha256_hex(secret: &[u8], payload: &[u8]) -> String {
-    Hmac::<Sha256>::new_from_slice(secret)
-        .map(|mac| hex::encode(mac.chain_update(payload).finalize().into_bytes()))
-        .unwrap_or_default()
+    ou_crypto::hmac_sha256_hex(secret, payload)
 }
 
 /// Constant-time verification of a hex-encoded HMAC-SHA256 signature (optional `sha256=` prefix).
@@ -1080,11 +1075,8 @@ pub fn verify_hmac_sha256_hex(secret: &[u8], payload: &[u8], presented_sig: &str
         .strip_prefix("sha256=")
         .or_else(|| cleaned.strip_prefix("SHA256="))
         .unwrap_or(cleaned);
-    let Ok(presented) = hex::decode(hex_part) else {
-        return false;
-    };
-    Hmac::<Sha256>::new_from_slice(secret)
-        .is_ok_and(|mac| mac.chain_update(payload).verify_slice(&presented).is_ok())
+    let expected = ou_crypto::hmac_sha256_bytes(secret, payload);
+    ou_crypto::constant_time_eq_hex_digest(hex_part, &expected)
 }
 
 // ============================================================================

@@ -102,7 +102,12 @@ pub use redaction::{
     DEFAULT_MAX_WORKFLOW_LOG_CHARS, MIN_CARRIED_PIECE_LENGTH, MIN_CARRIED_STRING_LENGTH,
     WORKFLOW_LOG_REDACTED_VALUE,
 };
-pub use run_queue::{PgRunQueue, QueuedRun, RunQueueError, RunRequest, WORKFLOW_RUN_JOB_NAME};
+pub use run_queue::{
+    count_30d_workflow_runs, workflow_quota_cache_key, workflow_quota_cache_ttl, PgRunQueue,
+    QueuedRun, RunQueueError, RunRequest, WorkflowQuotaCache,
+    DEFAULT_WORKFLOW_QUOTA_CACHE_TTL_SECONDS, WORKFLOW_QUOTA_CACHE_TTL_ENV,
+    WORKFLOW_QUOTA_KEY_PREFIX, WORKFLOW_RUN_JOB_NAME,
+};
 pub use scheduler::{
     ScheduleTickReport, WorkflowScheduler, WORKFLOW_SCHEDULE_JOB_NAME, WORKFLOW_TIMEOUT_JOB_NAME,
 };

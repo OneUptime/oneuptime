@@ -26,37 +26,19 @@ pub const ALLOWLIST_WILDCARD_TOKEN: &str = "*";
 /// Words a model writes out of shell habit that would change who runs the command.
 const PRIVILEGE_ESCALATION_PROGRAMS: &[&str] = &["sudo", "doas", "su", "pkexec"];
 
-/// JavaScript's `String.prototype.trim` whitespace: what Node trims a command of.
+/// JavaScript's `String.prototype.trim` whitespace (`ou_config::js::is_whitespace`).
 pub fn is_js_whitespace(c: char) -> bool {
-    matches!(
-        c,
-        '\u{0009}'
-            | '\u{000A}'
-            | '\u{000B}'
-            | '\u{000C}'
-            | '\u{000D}'
-            | '\u{0020}'
-            | '\u{00A0}'
-            | '\u{1680}'
-            | '\u{2000}'
-            ..='\u{200A}'
-                | '\u{2028}'
-                | '\u{2029}'
-                | '\u{202F}'
-                | '\u{205F}'
-                | '\u{3000}'
-                | '\u{FEFF}'
-    )
+    ou_config::js::is_whitespace(c)
 }
 
-/// `text.trim()` as JavaScript trims it.
+/// `text.trim()` as JavaScript trims it (`ou_config::js::trim`).
 pub fn js_trim(text: &str) -> &str {
-    text.trim_matches(is_js_whitespace)
+    ou_config::js::trim(text)
 }
 
-/// `text.length` as JavaScript counts it: UTF-16 code units.
+/// `text.length` as JavaScript counts it (`ou_config::js::utf16_len`).
 pub fn utf16_len(text: &str) -> usize {
-    text.encode_utf16().count()
+    ou_config::js::utf16_len(text)
 }
 
 /// The first `units` UTF-16 code units of `text` (`text.slice(0, units)`), never splitting a
