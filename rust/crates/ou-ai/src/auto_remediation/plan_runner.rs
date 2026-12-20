@@ -797,7 +797,7 @@ pub(super) async fn rule_ai_context(
 /// The project's MCP servers a fix's run may read (`McpInvestigationTools.forRemediationRule`):
 /// those its rule names - every enabled one when it names none - or every one for a fix no rule
 /// made. None when the rule cannot be read, or the servers cannot be offered.
-async fn mcp_servers(
+pub(super) async fn mcp_servers(
     services: &QueuedRunServices,
     project_id: Uuid,
     rule_id: Option<Uuid>,

@@ -69,7 +69,7 @@ pub enum Subject {
 }
 
 /// The columns [`Suggestion`] reads.
-pub(super) const COLUMNS: &str = r#"s."_id", s."projectId", s."incidentId", s."alertId",
+pub const COLUMNS: &str = r#"s."_id", s."projectId", s."incidentId", s."alertId",
     s."aiRunId", s."autoRemediationRuleId", s."ruleNameSnapshot", s."suggestionType",
     s."commandPlan", s."mcpToolCallPlan", s."verificationWindowMinutes", s."resourceType",
     s."resourceId", s."kubernetesClusterId", s."createdAt", s."updatedAt", s."approvedAt",
@@ -131,7 +131,7 @@ pub struct Suggestion {
 
 impl Suggestion {
     /// The fix `row` holds, read with [`COLUMNS`].
-    pub(super) fn of_row(row: &PgRow) -> Result<Self, sqlx::Error> {
+    pub fn of_row(row: &PgRow) -> Result<Self, sqlx::Error> {
         let suggestion_type: Option<String> = row.try_get("suggestionType")?;
         Ok(Self {
             id: row.try_get("_id")?,

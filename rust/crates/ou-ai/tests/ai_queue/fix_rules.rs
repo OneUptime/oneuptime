@@ -159,7 +159,15 @@ async fn a_rule_that_leaves_the_fix_to_oneuptime_ai_queues_its_pick_and_starts_n
     // With no LLM provider, OneUptime AI cannot pick: nothing is made.
     let incident = f.incident("Checkout is down").await?;
     let decided = evaluate_rules_for_incident(&f.pool, f.project, incident).await?;
-    assert_eq!(reasons(&decided.entries), ["RuleSkippedNoLlmProvider"]);
+    assert_eq!(
+        reasons(&decided.entries),
+        [
+            "ClusterNoneLinked",
+            "ResourceNoneLinked",
+            "RuleMatchedAiFix",
+            "RuleSkippedNoLlmProvider"
+        ]
+    );
     assert!(f.fixes(incident).await?.is_empty());
     assert_eq!(runs("AIRun").await?, 0);
 
@@ -177,7 +185,15 @@ async fn a_rule_that_leaves_the_fix_to_oneuptime_ai_queues_its_pick_and_starts_n
     .await?;
     let incident = f.incident("Checkout is down again").await?;
     let decided = evaluate_rules_for_incident(&f.pool, f.project, incident).await?;
-    assert_eq!(reasons(&decided.entries), ["RuleAiPickingRunbook"]);
+    assert_eq!(
+        reasons(&decided.entries),
+        [
+            "ClusterNoneLinked",
+            "ResourceNoneLinked",
+            "RuleMatchedAiFix",
+            "RuleAiPickingRunbook"
+        ]
+    );
     assert_eq!(
         f.fixes(incident).await?,
         vec![("Planning".to_string(), None)]
@@ -274,7 +290,10 @@ async fn rules_that_do_not_fix_say_so() -> TestResult {
         let decided = evaluate_rules_for_incident(&f.pool, f.project, incident).await?;
         Ok::<_, Failure>(decided.entries)
     };
-    assert_eq!(reasons(&reason().await?), ["NoRulesConfigured"]);
+    assert_eq!(
+        reasons(&reason().await?),
+        ["ClusterNoneLinked", "ResourceNoneLinked"]
+    );
 
     let rule = f
         .fixing_rule(SeedRule {

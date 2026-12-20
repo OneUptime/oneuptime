@@ -51,6 +51,13 @@ pub enum InvestigationTriggerOutcome {
         /// Its run.
         run_id: Uuid,
     },
+    /// It joined an existing in-flight investigation run covering the same monitor/episode.
+    Covered {
+        /// The covering run.
+        covering_run_id: Uuid,
+        /// The primary alert that started the covering run.
+        covering_alert_id: Uuid,
+    },
     /// An AI rule makes it wait until then, to see whether the record is still open.
     Waiting {
         /// When the wait ends.
@@ -68,9 +75,9 @@ pub enum InvestigationTriggerOutcome {
 }
 
 impl InvestigationTriggerOutcome {
-    /// Whether an investigation was queued.
+    /// Whether an investigation was queued (or covered by an in-flight investigation).
     pub const fn is_queued(&self) -> bool {
-        matches!(self, Self::Queued { .. })
+        matches!(self, Self::Queued { .. } | Self::Covered { .. })
     }
 }
 
@@ -556,6 +563,33 @@ impl InvestigationStarter<'_> {
             return Ok(self
                 .skip(run.entity, run.subject_id, skip.code, &details)
                 .await);
+        }
+        // Coalesce overlapping alert investigations (same monitor+criteria or same episode)
+        // when no rule wait applies and read audience is unrestricted.
+        if run.entity == RuleEntity::Alert && run.rule_wait_minutes.unwrap_or(0) <= 0 {
+            match crate::investigation_coverage::try_cover_alert(
+                self.pool,
+                run.project_id,
+                run.subject_id,
+                run.llm_provider_id,
+            )
+            .await
+            {
+                Ok(Some(covered)) => {
+                    return Ok(InvestigationTriggerOutcome::Covered {
+                        covering_run_id: covered.covering_run_id,
+                        covering_alert_id: covered.covering_alert_id,
+                    });
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::error!(
+                        subject_id = %run.subject_id,
+                        %error,
+                        "AI: investigation coverage check failed; queueing standalone investigation"
+                    );
+                }
+            }
         }
         match enqueue_investigation(self.pool, run).await {
             Ok(Some(run_id)) => Ok(InvestigationTriggerOutcome::Queued { run_id }),

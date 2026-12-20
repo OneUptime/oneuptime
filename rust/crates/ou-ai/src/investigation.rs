@@ -652,13 +652,21 @@ pub async fn run_agentic_investigation(
         Some(ai_context) => ai_context.with_prompt(&briefing.system),
         None => briefing.system,
     };
+    let mut question = briefing.question;
+    if subject_kind == "alert" {
+        if let Some(covered_section) =
+            crate::investigation_coverage::load_covered_alerts_prompt_section(
+                pool, project_id, run_id,
+            )
+            .await
+        {
+            question = format!("{question}\n\n{covered_section}");
+        }
+    }
     let mut step = AgenticStepRunRequest::new(
         project_id.to_string(),
         investigation_feature(subject_kind),
-        vec![
-            LLMMessage::system(system),
-            LLMMessage::user(briefing.question),
-        ],
+        vec![LLMMessage::system(system), LLMMessage::user(question)],
         services.provider_config.clone(),
     );
     step.temperature = Some(0.2);
@@ -846,6 +854,17 @@ pub async fn run_agentic_investigation(
     if let Some(subject) = subject {
         post_root_cause_feed(pool, project_id, subject, run_id, &posted, completed_at).await;
         post_internal_note(pool, project_id, subject, &posted).await;
+        if let InvestigationSubject::Alert(alert_id) = subject {
+            crate::investigation_coverage::post_report_to_covered_alerts(
+                pool,
+                project_id,
+                run_id,
+                alert_id,
+                &posted,
+                completed_at,
+            )
+            .await;
+        }
     }
     // Only once the report is posted is its fix pull request offered: when the classification
     // positively says a change in the code addresses the cause, with the posted report kept as
