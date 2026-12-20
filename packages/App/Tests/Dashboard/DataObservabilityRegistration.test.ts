@@ -236,7 +236,11 @@ describe("Data Observability registry wiring", () => {
       migrations.indexOf("AddDbtArtifacts1808991700000"),
     );
     expect(schema).toContain('CREATE TABLE public."DataAlert"');
-    expect(platformApi).toContain('"/data-observability/alerts/{id}/{action}"');
+    for (const action of ["explanation", "feedback"]) {
+      expect(dataObservabilityRoutes).toContain(
+        `.route("/data-observability/alerts/{id}/${action}",`,
+      );
+    }
     expect(
       readPackagesSquashed(
         "App/FeatureSet/Dashboard/src/Pages/Alerts/View/Index.tsx",
