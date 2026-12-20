@@ -1,15 +1,8 @@
 //! Text as the Node release reads it.
 
-/// Whether JavaScript's `String.prototype.trim` takes `c` off the ends of a
-/// string: its white space and line terminators. Rust's own white space has
-/// U+0085 too, and not U+FEFF, which JavaScript's has.
-fn is_js_space(c: char) -> bool {
-    (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}'
-}
-
-/// `value.trim()`, as JavaScript trims it.
+/// `value.trim()`, as JavaScript trims it (`ou_config::js::trim`).
 pub fn js_trim(value: &str) -> &str {
-    value.trim_matches(is_js_space)
+    ou_config::js::trim(value)
 }
 
 /// A domain as Node keeps one it reads: trimmed and in lower case

@@ -7,10 +7,7 @@ use crate::crypto_tokens::TokenSigningKey;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
-use hmac::digest::Key;
-use hmac::{Hmac, Mac};
 use serde_json::{json, Value};
-use sha2::Sha256;
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
@@ -254,15 +251,8 @@ fn is_token_text(part: &str) -> bool {
 /// The signature of a token's payload: HMAC-SHA256 over
 /// `<version>.<payload>`, with the key derived under `label`.
 fn sign(key: &TokenSigningKey, label: &str, version: &str, payload: &str) -> String {
-    // HMAC pads a key shorter than its block with zeros: the derived key,
-    // padded to the block, is the key Node's `createHmac` is given.
-    let mut block = Key::<Hmac<Sha256>>::default();
-    for (byte, derived) in block.iter_mut().zip(key.derive_key(label)) {
-        *byte = derived;
-    }
-    let mut mac = <Hmac<Sha256> as Mac>::new(&block);
-    mac.update(format!("{version}.{payload}").as_bytes());
-    URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes())
+    let derived = key.derive_key(label);
+    ou_crypto::hmac_sha256_base64url(&derived, format!("{version}.{payload}").as_bytes())
 }
 
 /// The number `value` holds, if JavaScript would take it as a safe integer

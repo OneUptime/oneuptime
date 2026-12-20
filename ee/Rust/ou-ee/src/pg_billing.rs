@@ -48,6 +48,11 @@ use ou_notifications::email_settings::{
 use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::{EmailEnvelope, EmailRenderSettings};
 use ou_notifications::smtp_egress::EgressPolicy;
+use ou_runtime::app_metrics::access::{
+    count_billing_metered_report, count_billing_metered_report_pass_started, count_billing_webhook,
+    record_billing_metered_report_pass_finished, set_billing_metered_report_pass_projects_left,
+    BillingWebhookOutcome,
+};
 use ou_telemetry_jobs::telemetry_usage::billed::UsageProduct;
 use ou_telemetry_jobs::telemetry_usage::staging::{UsageCost, UsageStaging};
 use parking_lot::Mutex as ParkingMutex;
@@ -4025,10 +4030,14 @@ impl PgBillingStore {
                 if let Some(write_pacer) = pacer {
                     write_pacer.before_write().await;
                 }
-                provider
+                let report_result = provider
                     .add_or_update_metered_pricing(&metered_sub_id, &plan, reported_qty, opts)
-                    .await
-                    .map_err(billing_err_str)?;
+                    .await;
+                count_billing_metered_report(
+                    ProductType::ActiveMonitoring.as_str(),
+                    report_result.is_ok(),
+                );
+                report_result.map_err(billing_err_str)?;
                 sqlx::query(
                     r#"UPDATE "Project"
                        SET "paymentProviderActiveMonitorsCount" = $2, "updatedAt" = NOW()
@@ -4182,26 +4191,36 @@ impl PgBillingStore {
                 .and_then(|raw| serde_json::from_str(&raw).ok()),
             None => None,
         };
-        let mut state = match existing {
+        let (mut state, started_new_pass) = match existing {
             Some(prev) if prev.completed_at.is_some() => {
                 if !start_pass_when_done && prev.started_at.date_naive() == now.date_naive() {
+                    set_billing_metered_report_pass_projects_left(0);
                     return Ok(0);
                 }
+                (
+                    MeteredReportPassState {
+                        started_at: now,
+                        after_project_id: None,
+                        completed_at: None,
+                        projects_reported: 0,
+                    },
+                    true,
+                )
+            }
+            Some(prev) => (prev, false),
+            None => (
                 MeteredReportPassState {
                     started_at: now,
                     after_project_id: None,
                     completed_at: None,
                     projects_reported: 0,
-                }
-            }
-            Some(prev) => prev,
-            None => MeteredReportPassState {
-                started_at: now,
-                after_project_id: None,
-                completed_at: None,
-                projects_reported: 0,
-            },
+                },
+                true,
+            ),
         };
+        if started_new_pass {
+            count_billing_metered_report_pass_started();
+        }
 
         let mut rows_reported = 0u64;
         let payment_check = PgMeteredPaymentCheck::new(payg, provider, now);
@@ -4225,6 +4244,10 @@ impl PgBillingStore {
             if page.is_empty() {
                 state.completed_at = Some(now);
                 self.save_metered_pass(cache, &state).await;
+                let duration_secs =
+                    (now - state.started_at).num_milliseconds().max(0) as f64 / 1000.0;
+                record_billing_metered_report_pass_finished(duration_secs);
+                set_billing_metered_report_pass_projects_left(0);
                 break;
             }
 
@@ -4297,6 +4320,14 @@ impl PgBillingStore {
                 }
             }
             self.save_metered_pass(cache, &state).await;
+            let remaining: i64 = sqlx::query_scalar(
+                r#"SELECT COUNT(*) FROM "Project" WHERE "deletedAt" IS NULL AND _id > $1"#,
+            )
+            .bind(state.after_project_id.unwrap_or_else(Uuid::nil))
+            .fetch_one(&self.pool)
+            .await
+            .unwrap_or(0);
+            set_billing_metered_report_pass_projects_left(u64::try_from(remaining).unwrap_or(0));
         }
         Ok(rows_reported)
     }
@@ -4536,10 +4567,11 @@ impl PgBillingStore {
             opts.idempotency_key = Some(&report_id_str);
             let plan = billing_service.metered_plan(product);
             pacer.before_write().await;
-            match provider
+            let write_result = provider
                 .add_or_update_metered_pricing(metered_sub_id, &plan, total_cents, opts)
-                .await
-            {
+                .await;
+            count_billing_metered_report(product.as_str(), write_result.is_ok());
+            match write_result {
                 Ok(()) => {
                     total_rows_reported += claimed.len() as u64;
                 }
@@ -5507,32 +5539,46 @@ async fn pg_billing_webhook(
         .report_stripe_webhook(&event, raw_created, project_id_for_event)
         .await;
 
-    match event.event_type.as_str() {
+    let outcome = match event.event_type.as_str() {
         t if SUBSCRIPTION_STATUS_WEBHOOK_EVENTS.contains(&t) => {
             if let Some(provider) = state.provider.as_deref() {
-                if let Err(err) = state
+                let sync_res = match state
                     .store
                     .sync_from_webhook_event(&event, provider, now)
                     .await
                 {
-                    let event_id = &event.id;
-                    tracing::error!("SubscriptionStatusSync database error for {event_id}: {err}");
-                    return unexplained(&headers);
-                }
+                    Ok(res) => res,
+                    Err(err) => {
+                        tracing::error!("SubscriptionStatusSync DB error for {}: {err}", event.id);
+                        count_billing_webhook(&event.event_type, BillingWebhookOutcome::Error);
+                        return unexplained(&headers);
+                    }
+                };
                 if matches!(t, "invoice.paid" | "invoice.payment_failed") {
                     if let Err(err) = state.store.apply_webhook_event(&event, now).await {
                         tracing::error!("Applying invoice row from webhook failed: {err}");
+                        count_billing_webhook(&event.event_type, BillingWebhookOutcome::Error);
                         return unexplained(&headers);
                     }
                 }
-            } else if let Err(err) = state.store.apply_webhook_event(&event, now).await {
-                tracing::error!("Applying Stripe webhook event to PostgreSQL failed: {err}");
-                return unexplained(&headers);
+                if sync_res.subscriptions_found > 0 {
+                    BillingWebhookOutcome::Processed
+                } else {
+                    BillingWebhookOutcome::Ignored
+                }
+            } else {
+                if let Err(err) = state.store.apply_webhook_event(&event, now).await {
+                    tracing::error!("Applying Stripe webhook event to PostgreSQL failed: {err}");
+                    count_billing_webhook(&event.event_type, BillingWebhookOutcome::Error);
+                    return unexplained(&headers);
+                }
+                BillingWebhookOutcome::Processed
             }
         }
         "payment_method.attached" | "payment_method.detached" => {
             if let Err(err) = state.store.apply_webhook_event(&event, now).await {
                 tracing::error!("Applying payment method webhook event failed: {err}");
+                count_billing_webhook(&event.event_type, BillingWebhookOutcome::Error);
                 return unexplained(&headers);
             }
             if let Some(cid) = webhook_customer_id {
@@ -5543,22 +5589,34 @@ async fn pg_billing_webhook(
                         .await
                     {
                         tracing::error!("Refreshing kept payment method failed for {cid}: {err}");
+                        BillingWebhookOutcome::Error
+                    } else {
+                        BillingWebhookOutcome::Processed
                     }
-                } else if let Some(pid) = project_id_for_event {
-                    state.payg().invalidate(pid).await;
+                } else {
+                    if let Some(pid) = project_id_for_event {
+                        state.payg().invalidate(pid).await;
+                    }
+                    BillingWebhookOutcome::Processed
                 }
+            } else {
+                BillingWebhookOutcome::Ignored
             }
         }
         "invoice.finalized" => {
             handle_invoice_finalized_webhook(&state, &event, now).await;
+            BillingWebhookOutcome::Processed
         }
         _ => {
             if let Err(err) = state.store.apply_webhook_event(&event, now).await {
                 tracing::error!("Applying Stripe webhook event to PostgreSQL failed: {err}");
+                count_billing_webhook(&event.event_type, BillingWebhookOutcome::Error);
                 return unexplained(&headers);
             }
+            BillingWebhookOutcome::Processed
         }
-    }
+    };
+    count_billing_webhook(&event.event_type, outcome);
 
     (StatusCode::OK, Json(json!({ "received": true }))).into_response()
 }

@@ -297,18 +297,7 @@ pub fn weekly_digest_lines(digest: &WeeklyDigestNumbers, ai_name: &str) -> Vec<S
 }
 
 fn escape_html(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for ch in text.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            _ => out.push(ch),
-        }
-    }
-    out
+    ou_config::escape::escape_html(text)
 }
 
 /// HTML body placed inside `SimpleMessage.hbs` (`getSecurityCaseAiWeeklyDigestHtml`).

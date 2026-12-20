@@ -1,0 +1,974 @@
+//! Paginated queries, relation loading, counting, and write-target reads.
+
+use super::*;
+use crate::heap_future::boxed;
+use crate::hooks::{
+    id_query, CountBy, DeleteBy, FindBy, HookContext, ModelHooks, OnFind, UpdateBy,
+};
+use crate::metadata::{
+    find_column, find_relation, find_table, is_count_by_group_column, join_table_columns,
+};
+use crate::project_references::{self};
+use crate::props::{DatabaseRequestType, DbError, InteractionProps, TakenBy};
+use crate::query::{
+    compile_capped_count, compile_count_by_group, compile_paged_find_with_sort_keys, extract_uuid,
+    PagedFindPlan, ScopePredicate, ScopedQueryBranch, SelectPlan, SelectedRelation,
+};
+use crate::rbac::RbacEngine;
+use crate::record_privacy::{relation_conditions, service_narrowing, ServiceRequest};
+use ou_schema_ir::PgTableDescriptor;
+use serde_json::{json, Map, Value};
+use std::collections::HashMap;
+use uuid::Uuid;
+
+impl PgService {
+    /// Queries paginated rows with full RBAC, `PagedFind`, decryption, M2M hydration,
+    /// per-record column withholding, and retired column null backfill.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn find_by(
+        &self,
+        table: &'static PgTableDescriptor,
+        raw_query: Map<String, Value>,
+        raw_select: Option<&Map<String, Value>>,
+        raw_sort: Option<&Map<String, Value>>,
+        skip: u64,
+        limit: u32,
+        props: &InteractionProps,
+        include_deleted: bool,
+    ) -> Result<FindResult, DbError> {
+        let mut find_by = FindBy::new(raw_query, props.clone());
+        find_by.select = raw_select.cloned();
+        find_by.sort = raw_sort.cloned();
+        find_by.skip = skip;
+        find_by.limit = limit;
+        find_by.include_deleted = include_deleted;
+        boxed(|| self.find_with(table, find_by)).await
+    }
+
+    /// Node's `findBy`: `find_by`, as a `FindBy` asks it, with the table's hooks run where
+    /// `DatabaseService` runs them (see `ModelHooks`).
+    pub async fn find_with(
+        &self,
+        table: &'static PgTableDescriptor,
+        find_by: FindBy,
+    ) -> Result<FindResult, DbError> {
+        let hooks = self.hooks_for(table.table_name);
+        let ctx = HookContext {
+            service: self,
+            table,
+        };
+        let result = boxed(|| self.find_pipeline(ctx, hooks, find_by)).await;
+        if let (Err(error), Some(hooks)) = (&result, hooks) {
+            hooks.on_find_error(ctx, error).await;
+        }
+        result
+    }
+
+    pub(super) async fn find_pipeline(
+        &self,
+        ctx: HookContext<'_>,
+        hooks: Option<&dyn ModelHooks>,
+        mut find_by: FindBy,
+    ) -> Result<FindResult, DbError> {
+        let table = ctx.table;
+        let privacy = service_narrowing(table.table_name, &find_by.props, ServiceRequest::Find);
+        find_by.narrowed_by.extend(privacy);
+        let hooks = hooks.filter(|_| !find_by.props.ignore_hooks);
+        let mut on_find = match hooks {
+            Some(hooks) => {
+                // Node's checkCallerBeforeHooks: no hook runs for a caller the read refuses
+                // whatever it asks.
+                self.config.rbac.check_public_and_credential_rules(
+                    table,
+                    &find_by.props,
+                    DatabaseRequestType::Read,
+                )?;
+                hooks.on_before_find(ctx, find_by).await?
+            }
+            None => OnFind::new(find_by),
+        };
+
+        let (rows, plan) = self.read_permitted(table, &on_find.find_by).await?;
+        let rows = match hooks {
+            Some(hooks) => hooks.on_find_success(ctx, &mut on_find, rows).await?,
+            None => rows,
+        };
+
+        Ok(FindResult {
+            rows,
+            strategy: plan.strategy,
+            retired_columns: plan.select_plan.retired_columns,
+        })
+    }
+
+    /// The rows `find_by` asks for, as its props may read them: only the columns it names,
+    /// each of which the caller must be allowed to read (see [`select_of_a_read`]).
+    pub(super) async fn read_permitted(
+        &self,
+        table: &'static PgTableDescriptor,
+        find_by: &FindBy,
+    ) -> Result<(Vec<PgRow>, PagedFindPlan), DbError> {
+        let select = select_of_a_read(find_by);
+        let select = select.as_deref();
+        let sort = find_by.sort.as_ref();
+        let props = &find_by.props;
+        let rbac_res = self.config.rbac.check_query_permissions(
+            table,
+            &find_by.query,
+            select,
+            sort,
+            props,
+            DatabaseRequestType::Read,
+            None,
+        )?;
+
+        let use_replica = self
+            .should_use_replica(props, table.table_name, false)
+            .await;
+        let (mut rows, plan) = self
+            .read_rows_with_sort_keys(
+                table,
+                narrowed(rbac_res.branches, &find_by.narrowed_by),
+                select,
+                sort,
+                find_by.sort_keys.as_deref(),
+                (find_by.skip, find_by.limit),
+                props,
+                find_by.include_deleted,
+                use_replica,
+            )
+            .await?;
+
+        // Per-record column withholding (labels / owners / @OwnerOnlyColumn)
+        if !rbac_res.withholding_by_tenant.is_empty() {
+            self.apply_withholding_by_tenant(
+                table,
+                &mut rows,
+                &rbac_res.withholding,
+                &rbac_res.withholding_by_tenant,
+            )
+            .await?;
+        } else {
+            let row_ids: Vec<Uuid> = rows
+                .iter()
+                .filter_map(|r| r.get("_id").and_then(|v| extract_uuid(v).ok()))
+                .collect();
+            if !rbac_res.withholding.is_empty() && !row_ids.is_empty() {
+                self.apply_withholding(table, &mut rows, &row_ids, &rbac_res.withholding)
+                    .await?;
+            }
+        }
+        // And the related records' columns their own read keeps from the caller.
+        self.withhold_related_columns(table, select, props, &mut rows)
+            .await?;
+        Ok((rows, plan))
+    }
+
+    /// The rows `branches` reach, a page of them, with the related records `raw_select`
+    /// selects, decrypted, and with retired columns backfilled as `null`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn read_rows(
+        &self,
+        table: &'static PgTableDescriptor,
+        branches: Vec<ScopedQueryBranch>,
+        raw_select: Option<&Map<String, Value>>,
+        raw_sort: Option<&Map<String, Value>>,
+        page: (u64, u32),
+        props: &InteractionProps,
+        include_deleted: bool,
+        use_read_replica: bool,
+    ) -> Result<(Vec<PgRow>, PagedFindPlan), DbError> {
+        self.read_rows_with_sort_keys(
+            table,
+            branches,
+            raw_select,
+            raw_sort,
+            None,
+            page,
+            props,
+            include_deleted,
+            use_read_replica,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn read_rows_with_sort_keys(
+        &self,
+        table: &'static PgTableDescriptor,
+        branches: Vec<ScopedQueryBranch>,
+        raw_select: Option<&Map<String, Value>>,
+        raw_sort: Option<&Map<String, Value>>,
+        sort_keys: Option<&[String]>,
+        (skip, limit): (u64, u32),
+        props: &InteractionProps,
+        include_deleted: bool,
+        use_read_replica: bool,
+    ) -> Result<(Vec<PgRow>, PagedFindPlan), DbError> {
+        let plan = compile_paged_find_with_sort_keys(
+            table,
+            &branches,
+            raw_select,
+            raw_sort,
+            sort_keys,
+            skip,
+            limit,
+            props,
+            include_deleted,
+        )?;
+        let mut rows = self
+            .executor
+            .find(&FindExecRequest {
+                table,
+                compiled: plan.primary_sql.clone(),
+                branches,
+                select_plan: plan.select_plan.clone(),
+                sort_items: plan.sort_items.clone(),
+                skip,
+                limit,
+                props: props.clone(),
+                include_deleted,
+                use_read_replica,
+            })
+            .await?;
+        self.load_relations(table, &mut rows, &plan.select_plan, props)
+            .await?;
+        for row in &mut rows {
+            self.decrypt_row(table, row);
+            for retired_col in &plan.select_plan.retired_columns {
+                row.insert(retired_col.clone(), Value::Null);
+            }
+        }
+        Ok((rows, plan))
+    }
+
+    /// Fills in the related records a read selects, each with the columns it selects of
+    /// them: a many-to-one relation as its row (`null` when there is none), a many-to-many
+    /// one as the list of its rows, in the order the join table gives them (Node: TypeORM's
+    /// relations, loaded with the read). A related row that is deleted is left out, as
+    /// TypeORM's join leaves it out, and the column holding a related row's id is only kept
+    /// when the read selects it as well. A related record that is, or is a part of, a private
+    /// record `props` does not see is left out too (`seen_related`).
+    async fn load_relations(
+        &self,
+        table: &PgTableDescriptor,
+        rows: &mut [PgRow],
+        plan: &SelectPlan,
+        props: &InteractionProps,
+    ) -> Result<(), DbError> {
+        let many_to_one = plan
+            .m2o_relations
+            .iter()
+            .filter_map(|rel| Some((rel, rel.join_column?, find_table(rel.target_table)?)));
+        for (rel, fk, target) in many_to_one {
+            let fk_of = |row: &PgRow| row.get(fk).and_then(|v| extract_uuid(v).ok());
+            let ids = rows.iter().filter_map(fk_of).collect();
+            let mut related = self.read_related(target, plan, rel, ids).await?;
+            self.seen_related(table, (rel, target), plan, props, &mut related)
+                .await?;
+            let keep_fk = plan.select_map.contains_key(fk);
+            for row in rows.iter_mut() {
+                let found = fk_of(row).and_then(|id| related.get(&id)).cloned();
+                row.insert(
+                    rel.property_name.to_string(),
+                    found.map_or(Value::Null, Value::Object),
+                );
+                if !keep_fk {
+                    row.remove(fk);
+                }
+            }
+        }
+
+        let row_ids: Vec<Uuid> = rows
+            .iter()
+            .filter_map(|r| r.get("_id").and_then(|v| extract_uuid(v).ok()))
+            .collect();
+        let many_to_many = plan.m2m_relations.iter().filter_map(|rel| {
+            let relation = find_relation(table, rel.property_name)?;
+            Some((
+                rel,
+                relation,
+                rel.join_table?,
+                find_table(rel.target_table)?,
+            ))
+        });
+        for (rel, relation, join_table, target) in many_to_many {
+            let (src_col, dst_col) = join_table_columns(table, relation);
+            let pairs = self
+                .executor
+                .read_m2m_pairs(join_table, &src_col, &dst_col, &row_ids)
+                .await?;
+            let ids = pairs.iter().map(|(_, dst)| *dst).collect();
+            let mut related = self.read_related(target, plan, rel, ids).await?;
+            self.seen_related(table, (rel, target), plan, props, &mut related)
+                .await?;
+            let mut lists: HashMap<Uuid, Vec<Value>> = HashMap::new();
+            for (src, dst) in pairs {
+                if let Some(found) = related.get(&dst) {
+                    lists
+                        .entry(src)
+                        .or_default()
+                        .push(Value::Object(found.clone()));
+                }
+            }
+            for row in rows.iter_mut() {
+                let list = row
+                    .get("_id")
+                    .and_then(|v| extract_uuid(v).ok())
+                    .and_then(|id| lists.remove(&id))
+                    .unwrap_or_default();
+                row.insert(rel.property_name.to_string(), Value::Array(list));
+            }
+        }
+        Ok(())
+    }
+
+    /// Of `related` - the records of `target` the relation `rel` of `table` reached - the ones
+    /// `props` sees (Node's `PrivateRecordReadFilter.keepSeenRelatedRecords`, #9102): through a
+    /// relation to records that are, or are parts of, private records, which the read selects
+    /// more of than the id, a record that is private, or a part of one, and that the caller
+    /// does not see is left out - unset, or out of the list. Who sees which is read as
+    /// OneUptime, deleted rows too, so that only the rule decides.
+    async fn seen_related(
+        &self,
+        table: &PgTableDescriptor,
+        (rel, target): (&SelectedRelation, &'static PgTableDescriptor),
+        plan: &SelectPlan,
+        props: &InteractionProps,
+        related: &mut HashMap<Uuid, PgRow>,
+    ) -> Result<(), DbError> {
+        let reads_beyond_id = plan
+            .select_map
+            .get(rel.property_name)
+            .and_then(Value::as_object)
+            .is_some_and(|select| {
+                select
+                    .iter()
+                    .any(|(key, wanted)| key != "_id" && project_references::is_truthy(wanted))
+            });
+        let seen = relation_conditions(table, rel.property_name, props, true);
+        if related.is_empty() || !reads_beyond_id || seen.is_empty() {
+            return Ok(());
+        }
+        let ids: Vec<Uuid> = related.keys().copied().collect();
+        let seen = self.read_seen_ids(target, ids, seen).await?;
+        related.retain(|id, _| seen.contains(id));
+        Ok(())
+    }
+
+    /// Of `ids`, the records of `target` that meet `seen`, read as OneUptime, deleted rows too.
+    pub(crate) fn read_seen_ids<'a>(
+        &'a self,
+        target: &'static PgTableDescriptor,
+        ids: Vec<Uuid>,
+        seen: Vec<ScopePredicate>,
+    ) -> SeenIds<'a> {
+        Box::pin(async move {
+            let wanted: Vec<String> = ids.iter().map(ToString::to_string).collect();
+            let mut query = Map::new();
+            query.insert(
+                "_id".to_string(),
+                json!({ "_type": "Includes", "value": wanted }),
+            );
+            let branch = ScopedQueryBranch {
+                query,
+                scope_predicates: seen,
+            };
+            let mut select = Map::new();
+            select.insert("_id".to_string(), Value::Bool(true));
+            let limit = u32::try_from(ids.len()).unwrap_or(u32::MAX);
+            let (rows, _) = self
+                .read_rows(
+                    target,
+                    vec![branch],
+                    Some(&select),
+                    None,
+                    (0, limit),
+                    &unhooked_root(),
+                    true,
+                    false,
+                )
+                .await?;
+            Ok(rows.iter().filter_map(|row| id_in(row, "_id")).collect())
+        })
+    }
+
+    /// The rows of `target` with the ids `ids` that are not deleted, read as root with the
+    /// columns (and their own related records) `plan` selects of `rel`, by id.
+    fn read_related<'a>(
+        &'a self,
+        target: &'static PgTableDescriptor,
+        plan: &'a SelectPlan,
+        rel: &'a SelectedRelation,
+        mut ids: Vec<Uuid>,
+    ) -> RelatedRows<'a> {
+        Box::pin(async move {
+            if ids.is_empty() {
+                return Ok(HashMap::new());
+            }
+            ids.sort_unstable();
+            ids.dedup();
+            let wanted: Vec<String> = ids.iter().map(ToString::to_string).collect();
+            let mut query = Map::new();
+            query.insert(
+                "_id".to_string(),
+                json!({ "_type": "Includes", "value": wanted }),
+            );
+            let branch = ScopedQueryBranch {
+                query,
+                scope_predicates: Vec::new(),
+            };
+            let mut root = InteractionProps::root();
+            root.ignore_hooks = true;
+            let select = plan
+                .select_map
+                .get(rel.property_name)
+                .and_then(Value::as_object);
+            let limit = u32::try_from(ids.len()).unwrap_or(u32::MAX);
+            let (rows, _) = self
+                .read_rows(
+                    target,
+                    vec![branch],
+                    select,
+                    None,
+                    (0, limit),
+                    &root,
+                    false,
+                    false,
+                )
+                .await?;
+            Ok(rows
+                .into_iter()
+                .filter_map(|row| Some((row.get("_id").and_then(|v| extract_uuid(v).ok())?, row)))
+                .collect())
+        })
+    }
+
+    /// Fetches a single record by primary key `_id` (falling back from replica to primary if absent).
+    /// `NameTakenBy.getHolder`: who holds a taken name or value - whether it is archived - with
+    /// its id where `props` may read it (`mayRead`: OneUptime itself may; anyone else when a read
+    /// of the record by its id, with their own props, finds it). A holder that cannot be read is
+    /// never named.
+    pub async fn taken_by(
+        &self,
+        table: &'static PgTableDescriptor,
+        id: Option<&str>,
+        is_archived: bool,
+        props: &InteractionProps,
+    ) -> TakenBy {
+        let readable = match id.and_then(|id| Uuid::parse_str(id).ok()) {
+            None => false,
+            Some(_) if props.is_root => true,
+            Some(uuid) => {
+                let select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
+                matches!(
+                    self.find_one_by_id(table, uuid, Some(&select), props).await,
+                    Ok(Some(_))
+                )
+            }
+        };
+        TakenBy {
+            is_archived,
+            id: id.filter(|_| readable).map(str::to_string),
+        }
+    }
+
+    pub async fn find_one_by_id(
+        &self,
+        table: &'static PgTableDescriptor,
+        id: Uuid,
+        raw_select: Option<&Map<String, Value>>,
+        props: &InteractionProps,
+    ) -> Result<Option<PgRow>, DbError> {
+        let mut query = Map::new();
+        query.insert("_id".to_string(), Value::String(id.to_string()));
+        let mut found = self
+            .find_by(table, query.clone(), raw_select, None, 0, 1, props, false)
+            .await?;
+        if found.rows.is_empty() && props.use_read_replica {
+            let mut primary_props = props.clone();
+            primary_props.use_read_replica = false;
+            found = self
+                .find_by(table, query, raw_select, None, 0, 1, &primary_props, false)
+                .await?;
+        }
+        Ok(found.rows.into_iter().next())
+    }
+
+    /// Exact or capped (`LIMIT up_to + 1`) count respecting full RBAC.
+    pub async fn count_by(
+        &self,
+        table: &'static PgTableDescriptor,
+        query: Map<String, Value>,
+        up_to: Option<u64>,
+        props: &InteractionProps,
+        include_deleted: bool,
+    ) -> Result<CountResult, DbError> {
+        boxed(|| {
+            self.count_with(
+                table,
+                CountBy::new(query, props.clone()),
+                up_to,
+                include_deleted,
+            )
+        })
+        .await
+    }
+
+    /// Node's `countBy`: `count_by`, as a `CountBy` asks it - held, beside the caller's
+    /// permissions and the table's own privacy filters, to what it is narrowed by
+    /// (`CountBy::narrowed_by`), as `find_with` holds a read. A count beside a read narrowed so
+    /// counts what the read reaches.
+    pub async fn count_with(
+        &self,
+        table: &'static PgTableDescriptor,
+        mut count_by: CountBy,
+        up_to: Option<u64>,
+        include_deleted: bool,
+    ) -> Result<CountResult, DbError> {
+        let privacy = service_narrowing(table.table_name, &count_by.props, ServiceRequest::Count);
+        count_by.narrowed_by.extend(privacy);
+        let count_by = self.count_as_hooks_leave_it(table, count_by).await?;
+        let props = &count_by.props;
+        let rbac_res = self.config.rbac.check_query_permissions(
+            table,
+            &count_by.query,
+            None,
+            None,
+            props,
+            DatabaseRequestType::Read,
+            None,
+        )?;
+        let branches = narrowed(rbac_res.branches, &count_by.narrowed_by);
+        let compiled = compile_capped_count(table, &branches, up_to, props, include_deleted)?;
+        let use_replica = self.should_use_replica(props, table.table_name, true).await;
+        let raw_count = self
+            .executor
+            .count(&CountExecRequest {
+                table,
+                compiled,
+                branches,
+                up_to,
+                props: props.clone(),
+                include_deleted,
+                use_read_replica: use_replica,
+            })
+            .await?;
+        if let Some(cap) = up_to {
+            if raw_count > cap {
+                return Ok(CountResult {
+                    count: cap,
+                    is_capped: true,
+                });
+            }
+        }
+        Ok(CountResult {
+            count: raw_count,
+            is_capped: false,
+        })
+    }
+
+    /// Grouped count (`1..=3` groupable columns, max `1000` groups, `hasMore`) enforcing read ACLs on every grouped column.
+    pub async fn count_by_group(
+        &self,
+        table: &'static PgTableDescriptor,
+        query: Map<String, Value>,
+        group_by: &[String],
+        props: &InteractionProps,
+        include_deleted: bool,
+    ) -> Result<CountByGroupResult, DbError> {
+        // What the count would count (Node's narrowGroupedCountQuery).
+        let mut count_by = CountBy::new(query, props.clone());
+        let privacy = service_narrowing(table.table_name, props, ServiceRequest::Count);
+        count_by.narrowed_by.extend(privacy);
+        let count_by = self.count_as_hooks_leave_it(table, count_by).await?;
+        let props = &count_by.props;
+        // Verify caller may read every column named in groupBy by passing them through SelectPermission!
+        let mut pseudo_select = Map::new();
+        for col in group_by {
+            pseudo_select.insert(col.clone(), Value::Bool(true));
+        }
+        let rbac_res = self.config.rbac.check_query_permissions(
+            table,
+            &count_by.query,
+            Some(&pseudo_select),
+            None,
+            props,
+            DatabaseRequestType::Read,
+            None,
+        )?;
+        let held = RbacEngine::held_permissions_for(props, props.normalized_tenant_id().as_deref());
+        // Nor by a column the caller reads only on the records they or their teams own: its groups
+        // would say what it holds on every other record, where a list leaves it out of them and an
+        // order by it is refused (Node's `countByGroup`, after the columns are found groupable).
+        let grouped = group_by
+            .iter()
+            .filter_map(|name| find_column(table, name))
+            .filter(|column| is_count_by_group_column(column));
+        if let Some(refusal) = crate::kept_columns::group_refusal(table, grouped, props, &held) {
+            return Err(DbError::NotAuthorized(refusal));
+        }
+        // A column grouped by that the caller reads on fewer of the records than the count
+        // reaches by labels counts only the records it is read on: its groups say what it holds
+        // (Node's `aggregateBy`, narrowed by the columns it reads).
+        let mut narrowed_by = count_by.narrowed_by.clone();
+        narrowed_by.extend(crate::kept_columns::query_narrowing(
+            table,
+            &pseudo_select,
+            props,
+            &held,
+        ));
+        let branches = narrowed(rbac_res.branches, &narrowed_by);
+        let compiled = compile_count_by_group(table, &branches, group_by, props, include_deleted)?;
+        let use_replica = self.should_use_replica(props, table.table_name, true).await;
+        self.executor
+            .count_by_group(&CountByGroupExecRequest {
+                table,
+                compiled,
+                branches,
+                group_by: group_by.to_vec(),
+                props: props.clone(),
+                include_deleted,
+                use_read_replica: use_replica,
+            })
+            .await
+    }
+
+    /// The count `count_by`, as the table's hooks leave it (`ModelHooks::on_before_count`): run
+    /// with `ignore_hooks` too, as a Node service's own `countBy` runs for every count, but for
+    /// no caller a read refuses whatever it asks.
+    async fn count_as_hooks_leave_it(
+        &self,
+        table: &'static PgTableDescriptor,
+        count_by: CountBy,
+    ) -> Result<CountBy, DbError> {
+        let Some(hooks) = self.hooks_for(table.table_name) else {
+            return Ok(count_by);
+        };
+        self.config.rbac.check_public_and_credential_rules(
+            table,
+            &count_by.props,
+            DatabaseRequestType::Read,
+        )?;
+        let ctx = HookContext {
+            service: self,
+            table,
+        };
+        hooks.on_before_count(ctx, count_by).await
+    }
+
+    /// The ids of the rows `branches` reach, a page of them: the rows deleted before too when
+    /// `include_deleted` (a delete for good, `DeleteBy::finds_deleted_rows`).
+    pub(super) async fn read_ids(
+        &self,
+        table: &'static PgTableDescriptor,
+        branches: &[ScopedQueryBranch],
+        props: &InteractionProps,
+        page: (u64, u32),
+        include_deleted: bool,
+    ) -> Result<Vec<Uuid>, DbError> {
+        let mut select = Map::new();
+        select.insert("_id".to_string(), Value::Bool(true));
+        let (rows, _) = self
+            .read_rows(
+                table,
+                branches.to_vec(),
+                Some(&select),
+                None,
+                page,
+                props,
+                include_deleted,
+                false,
+            )
+            .await?;
+        Ok(rows
+            .iter()
+            .filter_map(|row| row.get("_id").and_then(|id| extract_uuid(id).ok()))
+            .collect())
+    }
+
+    /// Node's `findRowsAndHoldUpdateToThem`, for a hook that checks the rows an update
+    /// writes: the rows `update_by` is about to write - those its props may write that its
+    /// query names, in its window - read with `select` and their ids, and the update held to
+    /// those very rows, so it writes no row the check did not see. With none read, it writes
+    /// none.
+    pub async fn find_rows_and_hold_update_to_them(
+        &self,
+        table: &'static PgTableDescriptor,
+        update_by: &mut UpdateBy,
+        select: &Map<String, Value>,
+    ) -> Result<Vec<PgRow>, DbError> {
+        let checked = self.config.rbac.check_query_permissions(
+            table,
+            &update_by.query,
+            None,
+            None,
+            &update_by.props,
+            DatabaseRequestType::Update,
+            Some(&update_by.data),
+        )?;
+        let page = (update_by.skip, update_by.limit);
+        let rows = self
+            .read_rows_of_write(
+                table,
+                narrowed(checked.branches, &update_by.narrowed_by),
+                select,
+                page,
+                (&update_by.props, false),
+            )
+            .await?;
+        update_by.limit = hold_query_to_rows(&mut update_by.query, &rows);
+        update_by.skip = 0;
+        Ok(rows)
+    }
+
+    /// Node's `findRowsAndHoldDeleteToThem`: as `find_rows_and_hold_update_to_them`, for the
+    /// rows a delete is about to remove, which its props may delete.
+    pub async fn find_rows_and_hold_delete_to_them(
+        &self,
+        table: &'static PgTableDescriptor,
+        delete_by: &mut DeleteBy,
+        select: &Map<String, Value>,
+    ) -> Result<Vec<PgRow>, DbError> {
+        let checked = self.config.rbac.check_query_permissions(
+            table,
+            &delete_by.query,
+            None,
+            None,
+            &delete_by.props,
+            DatabaseRequestType::Delete,
+            None,
+        )?;
+        let page = (delete_by.skip, delete_by.limit);
+        let rows = self
+            .read_rows_of_write(
+                table,
+                narrowed(checked.branches, &delete_by.narrowed_by),
+                select,
+                page,
+                (&delete_by.props, delete_by.finds_deleted_rows),
+            )
+            .await?;
+        delete_by.limit = hold_query_to_rows(&mut delete_by.query, &rows);
+        delete_by.skip = 0;
+        Ok(rows)
+    }
+
+    /// Node's `findOneRowAndHoldUpdateToIt`, for a check that applies only to an update of one
+    /// row: the row `update_by` writes, read as `find_rows_and_hold_update_to_them` reads its
+    /// rows, with the update held to it - or no row, and the update held to none, when it
+    /// writes none. An update of more than one row answers `writes_more` and no row, and is
+    /// left as it is, for the check to refuse it or let it be: two rows read tell, however many
+    /// it writes.
+    pub async fn find_one_row_and_hold_update_to_it(
+        &self,
+        table: &'static PgTableDescriptor,
+        update_by: &mut UpdateBy,
+        select: &Map<String, Value>,
+    ) -> Result<OneRowOfWrite, DbError> {
+        let checked = self.config.rbac.check_query_permissions(
+            table,
+            &update_by.query,
+            None,
+            None,
+            &update_by.props,
+            DatabaseRequestType::Update,
+            Some(&update_by.data),
+        )?;
+        let page = (update_by.skip, update_by.limit.min(2));
+        let mut rows = self
+            .read_rows_of_write(
+                table,
+                narrowed(checked.branches, &update_by.narrowed_by),
+                select,
+                page,
+                (&update_by.props, false),
+            )
+            .await?;
+        if rows.len() > 1 {
+            return Ok(OneRowOfWrite::MORE);
+        }
+        update_by.limit = hold_query_to_rows(&mut update_by.query, &rows);
+        update_by.skip = 0;
+        Ok(OneRowOfWrite {
+            row: rows.pop(),
+            writes_more: false,
+        })
+    }
+
+    /// Node's `findOneRowAndHoldDeleteToIt`, for a hook that acts on the one row a delete
+    /// removes: as `find_one_row_and_hold_update_to_it`, for the rows a delete is about to
+    /// remove, which its props may delete (`writes_more` is Node's `deletesMore`).
+    pub async fn find_one_row_and_hold_delete_to_it(
+        &self,
+        table: &'static PgTableDescriptor,
+        delete_by: &mut DeleteBy,
+        select: &Map<String, Value>,
+    ) -> Result<OneRowOfWrite, DbError> {
+        let checked = self.config.rbac.check_query_permissions(
+            table,
+            &delete_by.query,
+            None,
+            None,
+            &delete_by.props,
+            DatabaseRequestType::Delete,
+            None,
+        )?;
+        let page = (delete_by.skip, delete_by.limit.min(2));
+        let mut rows = self
+            .read_rows_of_write(
+                table,
+                narrowed(checked.branches, &delete_by.narrowed_by),
+                select,
+                page,
+                (&delete_by.props, delete_by.finds_deleted_rows),
+            )
+            .await?;
+        if rows.len() > 1 {
+            return Ok(OneRowOfWrite::MORE);
+        }
+        delete_by.limit = hold_query_to_rows(&mut delete_by.query, &rows);
+        delete_by.skip = 0;
+        Ok(OneRowOfWrite {
+            row: rows.pop(),
+            writes_more: false,
+        })
+    }
+
+    /// The rows `update_by` is about to write, of those `branches` reach, as they are now, read
+    /// with `select` and their ids.
+    pub(crate) async fn rows_an_update_writes(
+        &self,
+        table: &'static PgTableDescriptor,
+        update_by: &UpdateBy,
+        branches: &[ScopedQueryBranch],
+        select: &Map<String, Value>,
+    ) -> Result<Vec<PgRow>, DbError> {
+        let branches = narrowed(branches.to_vec(), &update_by.narrowed_by);
+        let page = (update_by.skip, update_by.limit);
+        self.read_rows_of_write(table, branches, select, page, (&update_by.props, false))
+            .await
+    }
+
+    /// Of `ids`, the records `join_table` links, each with what it is linked to: a record's labels.
+    pub(crate) async fn linked_ids(
+        &self,
+        join_table: &str,
+        source_fk: &str,
+        target_fk: &str,
+        ids: &[Uuid],
+    ) -> Result<Vec<(Uuid, Uuid)>, DbError> {
+        self.executor
+            .read_m2m_pairs(join_table, source_fk, target_fk, ids)
+            .await
+    }
+
+    /// The rows of a write `branches` reach, a page of them, with `select` and their ids.
+    pub(super) async fn read_rows_of_write(
+        &self,
+        table: &'static PgTableDescriptor,
+        branches: Vec<ScopedQueryBranch>,
+        select: &Map<String, Value>,
+        page: (u64, u32),
+        (props, include_deleted): (&InteractionProps, bool),
+    ) -> Result<Vec<PgRow>, DbError> {
+        let mut select = select.clone();
+        select.insert("_id".to_string(), Value::Bool(true));
+        let (rows, _) = self
+            .read_rows(
+                table,
+                branches,
+                Some(&select),
+                None,
+                page,
+                props,
+                include_deleted,
+                false,
+            )
+            .await?;
+        Ok(rows)
+    }
+
+    /// Node's `findOneUpdatableById`, for what a record's page offers (`RecordAccessBuilder`):
+    /// the row `id` of `table`, read with `select`, when an update of it by its id made with
+    /// `props` would write it, and `None` when that update would write nothing - asked by the
+    /// very checks `update_by` runs before it writes (`check_update_permission`: the table's
+    /// update and read permissions and blocks, a read-only credential, the labels and owners
+    /// the caller's grants reach, the record a part is read through) and the private record
+    /// rule it holds the write to (`privacy_narrowing`), without the table's hooks. An update
+    /// the caller may not make at all is refused as `update_by` refuses it. Nothing is written.
+    pub async fn find_one_updatable_by_id(
+        &self,
+        table: &'static PgTableDescriptor,
+        id: Uuid,
+        select: &Map<String, Value>,
+        props: &InteractionProps,
+    ) -> Result<Option<PgRow>, DbError> {
+        let checked =
+            self.config
+                .rbac
+                .check_update_permission(table, &id_query(id), &Map::new(), props)?;
+        let narrowing = privacy_narrowing(table, props, ServiceRequest::Update);
+        let branches = narrowed(checked.branches, &narrowing);
+        let rows = self
+            .read_rows_of_write(table, branches, select, (0, 1), (props, false))
+            .await?;
+        Ok(rows.into_iter().next())
+    }
+
+    /// Node's `findOneDeletableById`: `find_one_updatable_by_id`'s twin, asked of a delete by
+    /// id as `delete_by` asks it - the delete's own checks and the private record rule it holds
+    /// the delete to, without the table's hooks. Nothing is deleted.
+    pub async fn find_one_deletable_by_id(
+        &self,
+        table: &'static PgTableDescriptor,
+        id: Uuid,
+        select: &Map<String, Value>,
+        props: &InteractionProps,
+    ) -> Result<Option<PgRow>, DbError> {
+        let checked = self.config.rbac.check_query_permissions(
+            table,
+            &id_query(id),
+            None,
+            None,
+            props,
+            DatabaseRequestType::Delete,
+            None,
+        )?;
+        let narrowing = privacy_narrowing(table, props, ServiceRequest::Delete);
+        let branches = narrowed(checked.branches, &narrowing);
+        let rows = self
+            .read_rows_of_write(table, branches, select, (0, 1), (props, false))
+            .await?;
+        Ok(rows.into_iter().next())
+    }
+
+    /// Of `ids`, the records of `table` in the project `props` acts in (when it acts in one)
+    /// that meet `condition`, read as OneUptime (Node's `findIdsInProject`).
+    pub(crate) async fn find_ids_in_project(
+        &self,
+        table: &'static PgTableDescriptor,
+        ids: &[Uuid],
+        props: &InteractionProps,
+        condition: ScopePredicate,
+    ) -> Result<Vec<Uuid>, DbError> {
+        let wanted: Vec<String> = ids.iter().map(ToString::to_string).collect();
+        let mut query = Map::new();
+        query.insert(
+            "_id".to_string(),
+            json!({ "_type": "Includes", "value": wanted }),
+        );
+        let project = props
+            .tenant_id
+            .as_ref()
+            .filter(|_| find_column(table, "projectId").is_some());
+        query.extend(project.map(|project| ("projectId".to_string(), json!(project))));
+        let branch = ScopedQueryBranch {
+            query,
+            scope_predicates: vec![condition],
+        };
+        let limit = u32::try_from(ids.len()).unwrap_or(u32::MAX);
+        self.read_ids(table, &[branch], &unhooked_root(), (0, limit), false)
+            .await
+    }
+}

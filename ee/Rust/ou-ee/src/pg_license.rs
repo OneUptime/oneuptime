@@ -48,6 +48,7 @@ use ou_auth::AuthError;
 use ou_base_api::session_token::is_valid_email;
 use ou_config::EnvSource;
 use ou_db_pg::DbError;
+use ou_runtime::app_metrics::access::{count_license_sync, LicenseSyncOutcome};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -4075,6 +4076,24 @@ pub fn resolve_report_user_count_url(env: &EnvSource) -> Option<String> {
     ))
 }
 
+async fn fetch_license_report_response(
+    client: &reqwest::Client,
+    report_url: &str,
+    payload: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let resp = client
+        .post(report_url)
+        .header(header::CONTENT_TYPE, "application/json")
+        .json(payload)
+        .send()
+        .await
+        .map_err(lic_err_str)?;
+    if !resp.status().is_success() {
+        return Err(format!("license server returned HTTP {}", resp.status()));
+    }
+    resp.json().await.map_err(lic_err_str)
+}
+
 /// Executes the `EnterpriseLicense:ReportUserCount` job against PostgreSQL and
 /// the configured license server URL (defaulting to [`DEFAULT_ENTERPRISE_LICENSE_SERVER_URL`]).
 pub async fn run_report_user_count(
@@ -4133,17 +4152,9 @@ pub async fn run_report_user_count(
         "userEmailHashes": email_hashes,
         "masterAdminEmails": master_admin_emails,
     });
-    let resp = client
-        .post(&report_url)
-        .header(header::CONTENT_TYPE, "application/json")
-        .json(&payload)
-        .send()
+    let body = fetch_license_report_response(&client, &report_url, &payload)
         .await
-        .map_err(lic_err_str)?;
-    if !resp.status().is_success() {
-        return Err(format!("license server returned HTTP {}", resp.status()));
-    }
-    let body: serde_json::Value = resp.json().await.map_err(lic_err_str)?;
+        .inspect_err(|_| count_license_sync(LicenseSyncOutcome::Error))?;
     let aggregated = body["currentUserCount"]
         .as_u64()
         .or_else(|| body["aggregatedUserCount"].as_u64());
@@ -4204,11 +4215,12 @@ pub async fn run_report_user_count(
     }
     let current_snap = classify_license(&current_inputs, provider.key_ring(), now);
     let candidate_snap = classify_license(&candidate_inputs, provider.key_ring(), now);
-    if !license_may_replace(
+    let downgrade_refused = !license_may_replace(
         &current_snap,
         &candidate_snap,
         current_inputs.db_token == candidate_inputs.db_token,
-    ) {
+    );
+    if downgrade_refused {
         const DOWNGRADE_REFUSED: &str = "EnterpriseLicense:ReportUserCount refused license term downgrade; preserving installed license while saving usage figures.";
         tracing::warn!("{DOWNGRADE_REFUSED}");
         update.license_token = None;
@@ -4219,12 +4231,27 @@ pub async fn run_report_user_count(
         update.is_evaluation = None;
     }
 
+    let has_any_update = update.license_token.is_some()
+        || update.expires_at.is_some()
+        || update.company_name.is_some()
+        || update.update_user_limit
+        || update.is_evaluation.is_some()
+        || update.current_user_count.is_some()
+        || update.instances.is_some();
+
     store
         .apply_client_sync(&update)
         .await
         .map_err(lic_err_str)?;
     provider.invalidate();
     let _ = provider.get_snapshot(now).await;
+    count_license_sync(if downgrade_refused {
+        LicenseSyncOutcome::DowngradeRefused
+    } else if !has_any_update {
+        LicenseSyncOutcome::Empty
+    } else {
+        LicenseSyncOutcome::Success
+    });
     Ok(ReportUserCountOutcome {
         reported: true,
         local_user_count,

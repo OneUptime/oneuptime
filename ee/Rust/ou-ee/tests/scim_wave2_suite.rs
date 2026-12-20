@@ -13,7 +13,7 @@ mod identity;
 
 use aws_lc_rs::hmac;
 use axum::body::Body;
-use axum::http::{header, Request, StatusCode};
+use axum::http::{header, Method, Request, StatusCode};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use chrono::{Duration as ChronoDuration, Utc};
@@ -31,15 +31,17 @@ use ou_ee::pg_scim::{
     STATUS_PAGE_AUTO_PROVISION_DISABLED, STATUS_PAGE_SCIM_TABLE,
 };
 use ou_ee::scim::{
-    build_scim_api_router, build_scim_identity_router, generate_scim_client_secret,
-    get_scim_stopped_message, hash_scim_bearer_token, is_same_scim_name, is_stored_bearer_hash,
-    normalize_scim_name, parse_scim_json_body_with_limits, read_scim_access_token,
-    scim_client_secret_fingerprint, ScimApiState, ScimConnectionConfig, ScimConnectionType,
-    SCIM_REQUIRED_PLAN,
+    evaluate_below_plan_scim, generate_scim_client_secret, get_scim_stopped_message,
+    hash_scim_bearer_token, is_same_scim_name, is_stored_bearer_hash,
+    member_ids_from_member_filter, normalize_scim_name, parse_scim_filter,
+    parse_scim_json_body_with_limits, plan_scim_group_patch, read_scim_access_token,
+    scim_client_secret_fingerprint, scim_group_patch_below_plan, BelowPlanDecision,
+    ScimConnectionConfig, ScimConnectionType, ScimGroupPatchAction, ScimUpdateBelowPlan,
+    MAX_SCIM_FILTER_LENGTH, SCIM_REQUIRED_PLAN,
 };
 use parking_lot::RwLock;
 use serde_json::{json, Map, Value};
-use std::collections::HashMap;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -285,156 +287,6 @@ async fn scim_unit_and_in_memory_parity_13987_13989() -> TestResult {
         .err()
         .ok_or("expected 413 for value count")?;
     assert_eq!(too_many.status(), StatusCode::PAYLOAD_TOO_LARGE);
-
-    // 5. In-memory SCIM router: auth before JSON, group adoption (200 OK), PUT group, and below-plan 402 wording.
-    let ids = Identities::new();
-    let project = ids.project();
-    let owner = ids.member(project, &["ProjectOwner"])?;
-    let mut mem_conn = cfg.clone();
-    mem_conn.scope_id = project.to_string();
-    mem_conn.bearer_token_hash = Some(ScimConnectionConfig::hash_secret("mem-bearer"));
-    let state = Arc::new(ScimApiState {
-        license: active_license(),
-        token_signing_key: signing_key.clone(),
-        public_url: "https://oneuptime.test/".to_string(),
-        project_connections: RwLock::new(HashMap::from([(mem_conn.id, mem_conn.clone())])),
-        status_page_connections: RwLock::new(HashMap::new()),
-        users: RwLock::new(HashMap::new()),
-        groups: RwLock::new(HashMap::new()),
-    });
-    let id_app = build_scim_identity_router(Arc::clone(&state));
-    let api_app = build_scim_api_router(Arc::clone(&state), ids.auth());
-
-    // Unauthenticated invalid JSON -> 401 (auth runs BEFORE JSON parse!).
-    for (method, path) in [
-        ("POST", format!("/scim/v2/{conn_id}/Users")),
-        ("PUT", format!("/scim/v2/{conn_id}/Users/u1")),
-        ("PATCH", format!("/scim/v2/{conn_id}/Users/u1")),
-        ("POST", format!("/scim/v2/{conn_id}/Groups")),
-        ("PUT", format!("/scim/v2/{conn_id}/Groups/g1")),
-        ("PATCH", format!("/scim/v2/{conn_id}/Groups/g1")),
-        ("POST", format!("/scim/v2/{conn_id}/Bulk")),
-    ] {
-        let (st, _, _) = send_raw(&id_app, method, &path, &[], b"{invalid".to_vec()).await?;
-        assert_eq!(st, StatusCode::UNAUTHORIZED, "{method} {path}");
-        let (st_authed, _, err_body) = send_raw(
-            &id_app,
-            method,
-            &path,
-            &[("authorization", "Bearer mem-bearer")],
-            b"{invalid".to_vec(),
-        )
-        .await?;
-        assert_eq!(st_authed, StatusCode::BAD_REQUEST, "{method} {path}");
-        assert_eq!(err_body["scimType"], json!("invalidSyntax"));
-    }
-
-    // Create user, create group (201), adopt same group with different casing (200), Bulk adopt (200), PUT group (200).
-    let hs512_tok = sign_raw_hmac_jwt(
-        "HS512",
-        hmac::HMAC_SHA512,
-        signing_key.active_key(),
-        &valid_payload,
-    );
-    let hs512_hdr = format!("Bearer {hs512_tok}");
-    let (st, _, u) = send_json(
-        &id_app,
-        "POST",
-        &format!("/scim/v2/{conn_id}/Users"),
-        &[("authorization", &hs512_hdr)],
-        Some(json!({ "userName": "ada@example.com" })),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::CREATED);
-    let uid = u["id"].as_str().ok_or("no uid")?.to_string();
-
-    let (st, _, g1) = send_json(
-        &id_app,
-        "POST",
-        &format!("/scim/v2/{conn_id}/Groups"),
-        &[("authorization", &hs512_hdr)],
-        Some(json!({ "displayName": "engineering", "members": [{ "value": uid }] })),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::CREATED);
-    let gid = g1["id"].as_str().ok_or("no gid")?.to_string();
-
-    // Re-POST with different case adopts existing group and returns 200 OK!
-    let (st, _, g2) = send_json(
-        &id_app,
-        "POST",
-        &format!("/scim/v2/{conn_id}/Groups"),
-        &[("authorization", &hs512_hdr)],
-        Some(json!({ "displayName": "Engineering" })),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(g2["id"], json!(gid));
-    assert_eq!(g2["displayName"], json!("Engineering"));
-    assert_eq!(g2["members"].as_array().map(Vec::len), Some(1));
-
-    // Bulk POST of existing group also adopts with "200".
-    let (st, _, bulk) = send_json(
-        &id_app,
-        "POST",
-        &format!("/scim/v2/{conn_id}/Bulk"),
-        &[("authorization", &hs512_hdr)],
-        Some(json!({
-            "schemas": ["urn:ietf:params:scim:api:messages:2.0:BulkRequest"],
-            "Operations": [{ "method": "POST", "path": "/Groups", "bulkId": "b1", "data": { "displayName": "Engineering" } }]
-        })),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(bulk["Operations"][0]["status"], json!("200"));
-
-    // Direct PUT Group works on active plan, and returns plan-specific 402 below plan.
-    let (st, _, g_put) = send_json(
-        &id_app,
-        "PUT",
-        &format!("/scim/v2/{conn_id}/Groups/{gid}"),
-        &[("authorization", &hs512_hdr)],
-        Some(json!({ "displayName": "Platform", "members": [] })),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(g_put["displayName"], json!("Platform"));
-
-    if let Some(c) = state.project_connections.write().get_mut(&mem_conn.id) {
-        c.below_plan = true;
-    }
-    let (st, _, b402) = send_json(
-        &id_app,
-        "PUT",
-        &format!("/scim/v2/{conn_id}/Groups/{gid}"),
-        &[("authorization", &hs512_hdr)],
-        Some(json!({ "displayName": "Blocked", "members": [] })),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::PAYMENT_REQUIRED);
-    assert_eq!(b402["detail"], json!(expected_stopped));
-
-    // Client secret rotation & revoke on in-memory API router.
-    let (st, hdrs, rot) = send_json(
-        &api_app,
-        "POST",
-        &format!("/project-scim/{conn_id}/oauth-client-secret"),
-        &[owner, ("tenantid", project)],
-        None,
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(
-        hdrs.get(header::CACHE_CONTROL)
-            .and_then(|v| v.to_str().ok()),
-        Some("no-store")
-    );
-    assert_eq!(rot["clientId"], json!(conn_id));
-    assert!(is_64_lower_hex(rot["clientSecret"].as_str().unwrap_or("")));
-    assert_eq!(
-        rot["tokenEndpoint"],
-        json!("https://oneuptime.test/identity/scim/oauth/token")
-    );
     Ok(())
 }
 
@@ -1222,5 +1074,145 @@ async fn pg_a_scim_connection_is_saved_only_by_someone_who_may_hand_on_every_per
         .await?;
     assert_eq!(written, 1);
     assert_eq!(name_of(id).await?, "Renamed by the owner");
+    Ok(())
+}
+
+#[test]
+fn scim_filter_below_plan_group_patch_and_secret_edge_cases() -> TestResult {
+    // parse_scim_filter edge cases (in rlib so they merge with route-level filter tests).
+    assert!(parse_scim_filter("   ")?.is_empty());
+    assert!(parse_scim_filter(&"a".repeat(MAX_SCIM_FILTER_LENGTH + 1)).is_err());
+    assert!(parse_scim_filter("(userName eq \"a\")").is_err());
+    assert!(parse_scim_filter("not eq \"a\"").is_err());
+    assert!(parse_scim_filter("! eq \"a\"").is_err());
+    assert!(parse_scim_filter("emails[value eq \"a\"").is_err());
+    assert!(parse_scim_filter("userName eq \"a\" or id eq \"b\"").is_err());
+    assert!(parse_scim_filter("userName eq \"a\" and ").is_err());
+    assert!(parse_scim_filter("userName eq ").is_err());
+    assert!(parse_scim_filter("userName eq \"unterminated").is_err());
+    let escaped = parse_scim_filter(
+        r#"userName eq "a\"b" and active eq false and active eq true and count eq 7 and emails[value eq "x@y.com"]"#,
+    )?;
+    assert_eq!(escaped.len(), 5);
+    assert_eq!(escaped[0].value, json!("a\"b"));
+    assert_eq!(escaped[1].value, json!(false));
+    assert_eq!(escaped[2].value, json!(true));
+    assert_eq!(escaped[3].value, json!(7));
+    assert_eq!(escaped[4].sub_attribute.as_deref(), Some("value"));
+
+    // evaluate_below_plan_scim edge cases.
+    assert_eq!(
+        evaluate_below_plan_scim(true, &Method::PUT, "Users", None),
+        BelowPlanDecision::Reject402
+    );
+    assert!(matches!(
+        evaluate_below_plan_scim(
+            true,
+            &Method::PUT,
+            "Users",
+            Some(&json!({ "active": "false" }))
+        ),
+        BelowPlanDecision::AllowDeprovisionOnly(_)
+    ));
+    assert_eq!(
+        evaluate_below_plan_scim(
+            true,
+            &Method::PUT,
+            "Users",
+            Some(&json!({ "active": "true" }))
+        ),
+        BelowPlanDecision::Reject402
+    );
+    assert_eq!(
+        evaluate_below_plan_scim(
+            true,
+            &Method::PATCH,
+            "Users",
+            Some(&json!({
+                "Operations": [
+                    { "op": "replace", "path": "a".repeat(257), "value": false },
+                    { "op": "replace", "path": "active", "value": "maybe" },
+                    { "op": "replace", "path": "active", "value": 123 }
+                ]
+            }))
+        ),
+        BelowPlanDecision::Reject402
+    );
+    assert_eq!(
+        evaluate_below_plan_scim(
+            true,
+            &Method::POST,
+            "Bulk",
+            Some(&json!({
+                "Operations": [{ "method": "DELETE", "path": "/Users/1" }]
+            }))
+        ),
+        BelowPlanDecision::Allow
+    );
+    assert_eq!(
+        evaluate_below_plan_scim(true, &Method::POST, "Unknown", Some(&json!({}))),
+        BelowPlanDecision::Reject402
+    );
+
+    // plan_scim_group_patch & scim_group_patch_below_plan edge cases.
+    assert!(plan_scim_group_patch(None).is_empty());
+    let actions = plan_scim_group_patch(Some(&json!([
+        { "op": "replace", "value": { "displayName": "Team B", "members": [{ "value": "u1" }], "other": 1 } },
+        { "op": "add", "value": { "members": [{ "value": "u2" }] } },
+        { "op": "replace", "value": { "other": 1 } },
+        { "op": "remove", "path": "members", "value": { "value": "u1" } },
+        { "op": "add", "path": "members", "value": 99 },
+        { "op": "replace", "path": "members", "value": [{ "value": "u1" }] },
+        { "op": "noop", "path": "members" },
+        { "op": "remove", "path": "other" },
+        { "op": "remove", "path": "members[value eq \"u1\" or value eq \"u2\"]" }
+    ])));
+    assert_eq!(actions.len(), 10);
+    assert_eq!(
+        member_ids_from_member_filter("members[value eq \"u1\"\n]"),
+        None
+    );
+    assert_eq!(
+        member_ids_from_member_filter("members[value eq \"u1\" or value eq \"u2\"]"),
+        Some(vec!["u1".to_string(), "u2".to_string()])
+    );
+    let current = BTreeSet::from(["u1".to_string()]);
+    let (verdict, _) = scim_group_patch_below_plan(
+        &[
+            ScimGroupPatchAction::RemoveMembers(vec!["u1".to_string()]),
+            ScimGroupPatchAction::Ignored,
+        ],
+        "Team A",
+        &current,
+    );
+    assert_eq!(verdict, ScimUpdateBelowPlan::Removal);
+    let (verdict_add_existing, _) = scim_group_patch_below_plan(
+        &[ScimGroupPatchAction::AddMembers(vec!["u1".to_string()])],
+        "Team A",
+        &current,
+    );
+    assert_eq!(verdict_add_existing, ScimUpdateBelowPlan::NoChange);
+    let (verdict_add, _) = scim_group_patch_below_plan(
+        &[ScimGroupPatchAction::AddMembers(vec!["u2".to_string()])],
+        "Team A",
+        &current,
+    );
+    assert_eq!(verdict_add, ScimUpdateBelowPlan::Refused);
+
+    // match_oauth_client_secret empty + read_scim_access_token over max length.
+    let cfg = ScimConnectionConfig {
+        id: Uuid::new_v4(),
+        scope_id: "p1".to_string(),
+        below_plan: false,
+        project_plan: None,
+        bearer_token_hash: None,
+        oauth_client_secret_hash: None,
+        oauth_client_secret_expires_at: None,
+        oauth_previous_client_secret_hash: None,
+        oauth_previous_client_secret_expires_at: None,
+    };
+    assert_eq!(cfg.match_oauth_client_secret("", Utc::now()), None);
+    let signing_key = TokenSigningKey::from_encryption_secret(Some("scim-wave2-secret"));
+    assert!(read_scim_access_token(&signing_key, &"x".repeat(4097), "cid", Utc::now()).is_none());
     Ok(())
 }

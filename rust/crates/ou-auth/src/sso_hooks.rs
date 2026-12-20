@@ -396,7 +396,7 @@ fn is_oidc_issuer_url(value: &str) -> bool {
 
 /// JavaScript's white space and line terminators, as a regular expression's `\s` reads them.
 fn is_js_space(c: char) -> bool {
-    (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}'
+    ou_config::js::is_whitespace(c)
 }
 
 /// Fills an OIDC provider's defaults as it is made (`fillOidcProviderDefaults`): an issuer pasted

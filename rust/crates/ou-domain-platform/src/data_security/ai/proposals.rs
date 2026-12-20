@@ -582,17 +582,21 @@ where
                 .map(|made| (made.result, made.summary_markdown, None))
                 .map_err(|err| error_message_of(&err))
         }
-        ProposalKind::FixTelemetryLeaksInCode => apply_telemetry_leak_fix(
-            &maker,
-            clickhouse,
-            effective_code_tasks,
-            Some(&proposal.change.plan),
-            None,
-            proposal.now,
-        )
-        .await
-        .map(|made| (made.result, made.summary_markdown, None))
-        .map_err(|err| error_message_of(&err)),
+        ProposalKind::FixTelemetryLeaksInCode => {
+            let dashboard = DashboardUrl::from_env(&deps.env);
+            apply_telemetry_leak_fix(
+                &maker,
+                clickhouse,
+                effective_code_tasks,
+                &dashboard,
+                Some(&proposal.change.plan),
+                None,
+                proposal.now,
+            )
+            .await
+            .map(|made| (made.result, made.summary_markdown, None))
+            .map_err(|err| error_message_of(&err))
+        }
         ProposalKind::ScrubTelemetry => apply_scrub_telemetry(
             &deps.service,
             &deps.pool,

@@ -432,8 +432,6 @@ OneUptime のすべてのプロセスがこれらを記録します。Prometheus
 
 ### ヘルスチェック、ログ、障害
 
-This release records the answers to the status checks, the lines OneUptime logs and the errors it met. It sends no log lines over OTLP yet, so it records none of `otel.sdk.processor.log.processed`, `otel.sdk.processor.log.queue.size` and `otel.sdk.processor.log.queue.capacity`.
-
 | メトリクス | 種類 | 単位 | 属性 | 測るもの |
 | --- | --- | --- | --- | --- |
 | `status.check.success` | カウンター | `1` | — | `/status` への応答 |
@@ -602,8 +600,6 @@ This release records the workflow runs and components, the runbook runs and step
 | `oneuptime.mcp.tool.call.duration` | ヒストグラム | `ms` | `mcp.tool.name`, `outcome` | それぞれにかかった時間 |
 
 ### サインイン、制限、請求、連携
-
-This release records the sign-in attempts, the requests the rate limits refused and the integrations a minute's run left due for a read, and not yet `oneuptime.license.sync.count`, `oneuptime.billing.webhook.count`, `oneuptime.billing.metered_report.count`, `oneuptime.billing.metered_report.pass.count`, `oneuptime.billing.metered_report.pass.duration`, `oneuptime.billing.metered_report.pass.projects_left` and `oneuptime.marketplace.usage_report.count`.
 
 | メトリクス | 種類 | 単位 | 属性 | 測るもの |
 | --- | --- | --- | --- | --- |

@@ -483,7 +483,7 @@ impl NumberPrefixUtil {
 /// `String.prototype.trim`: JavaScript's white space and line terminators, which are Rust's
 /// `char::is_whitespace` less U+0085 (NEXT LINE) and plus U+FEFF (the byte order mark).
 fn js_trim(value: &str) -> &str {
-    value.trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}')
+    ou_config::js::trim(value)
 }
 
 /// Result of atomically allocating a record number on a project.

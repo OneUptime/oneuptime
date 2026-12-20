@@ -1335,9 +1335,8 @@ pub mod health {
         &LOG_QUEUE_CAPACITY,
     ];
 
-    /// Those this release does not record yet: the log lines it sends over OTLP, which it does
-    /// not send yet.
-    pub static NOT_RECORDED: [&Metric; 3] = [&LOG_PROCESSED, &LOG_QUEUE_SIZE, &LOG_QUEUE_CAPACITY];
+    /// Every health-check, log, fault and OTLP log export metric is recorded.
+    pub static NOT_RECORDED: [&Metric; 0] = [];
 
     /// A datastore `/status/...` checks (`dependency`).
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1381,6 +1380,39 @@ pub mod health {
             _ => "trace",
         };
         LOG_COUNT.add(1.0, &[("severity", severity)]);
+    }
+
+    /// Counts `count` log records processed by the OTLP log export queue
+    /// (`otel.sdk.processor.log.processed`): without `error.type` when sent, or with
+    /// `error.type` (`"queue_full"` or `"export_failed"`) when lost.
+    pub fn record_log_processed(count: usize, error_type: Option<&str>) {
+        if count == 0 {
+            return;
+        }
+        match error_type {
+            Some(reason) => LOG_PROCESSED.add(count as f64, &[("error.type", reason)]),
+            None => LOG_PROCESSED.add(count as f64, &[]),
+        }
+    }
+
+    /// Reads the OTLP log export queue's current `(size, capacity)` when active, or `None`
+    /// while no OTLP log exporter is exporting.
+    pub fn observe_log_export_queue<F>(read: F)
+    where
+        F: Fn() -> Option<(usize, usize)> + Send + Sync + 'static,
+    {
+        let read = std::sync::Arc::new(read);
+        let for_size = std::sync::Arc::clone(&read);
+        LOG_QUEUE_SIZE.observe(move || {
+            for_size()
+                .map(|(size, _)| vec![(size as f64, Vec::new())])
+                .unwrap_or_default()
+        });
+        LOG_QUEUE_CAPACITY.observe(move || {
+            read()
+                .map(|(_, capacity)| vec![(capacity as f64, Vec::new())])
+                .unwrap_or_default()
+        });
     }
 
     /// Fault domain of an error, matching Node's `Types/Telemetry/ErrorClass.ts`.
@@ -2703,16 +2735,9 @@ pub mod access {
         &MARKETPLACE_USAGE_REPORT_COUNT,
     ];
 
-    /// Those this release does not record yet: the license's, billing's and the marketplaces'.
-    pub static NOT_RECORDED: [&Metric; 7] = [
-        &LICENSE_SYNC_COUNT,
-        &BILLING_WEBHOOK_COUNT,
-        &BILLING_METERED_REPORT_COUNT,
-        &BILLING_METERED_REPORT_PASS_COUNT,
-        &BILLING_METERED_REPORT_PASS_DURATION,
-        &BILLING_METERED_REPORT_PASS_PROJECTS_LEFT,
-        &MARKETPLACE_USAGE_REPORT_COUNT,
-    ];
+    /// Every sign-in, rate-limit, integration-read, license, billing and marketplace metric
+    /// is recorded.
+    pub static NOT_RECORDED: [&Metric; 0] = [];
 
     /// How a sign-in attempt was made (`auth.method`, Node's `AuthMetricMethod`).
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2797,6 +2822,157 @@ pub mod access {
     /// (`ClientRateLimitCounter.recordUnavailable`).
     pub fn count_rate_limit_unavailable() {
         RATE_LIMIT_UNAVAILABLE_COUNT.add(1.0, &[]);
+    }
+
+    /// Outcome of an enterprise license user-count sync run (`oneuptime.license.sync.count`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum LicenseSyncOutcome {
+        Success,
+        Error,
+        DowngradeRefused,
+        Empty,
+    }
+
+    impl LicenseSyncOutcome {
+        /// The outcome label as Node's `ReportUserCount.ts` records it.
+        pub const fn as_str(self) -> &'static str {
+            match self {
+                Self::Success => "success",
+                Self::Error => "error",
+                Self::DowngradeRefused => "downgrade_refused",
+                Self::Empty => "empty",
+            }
+        }
+    }
+
+    /// Counts one enterprise license sync / user-count report run (`oneuptime.license.sync.count`).
+    pub fn count_license_sync(outcome: LicenseSyncOutcome) {
+        LICENSE_SYNC_COUNT.add(1.0, &[("outcome", outcome.as_str())]);
+    }
+
+    /// Outcome of processing a Stripe billing webhook event (`oneuptime.billing.webhook.count`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum BillingWebhookOutcome {
+        Processed,
+        Ignored,
+        Error,
+    }
+
+    impl BillingWebhookOutcome {
+        /// The outcome label as Node's `StripeBillingProvider.ts` records it.
+        pub const fn as_str(self) -> &'static str {
+            match self {
+                Self::Processed => "processed",
+                Self::Ignored => "ignored",
+                Self::Error => "error",
+            }
+        }
+    }
+
+    /// Counts one billing provider webhook event (`oneuptime.billing.webhook.count`).
+    pub fn count_billing_webhook(event_type: &str, outcome: BillingWebhookOutcome) {
+        let event_type = if event_type.trim().is_empty() {
+            "unknown"
+        } else {
+            event_type.trim()
+        };
+        BILLING_WEBHOOK_COUNT.add(
+            1.0,
+            &[
+                ("billing.event.type", event_type),
+                ("outcome", outcome.as_str()),
+            ],
+        );
+    }
+
+    /// Counts one metered billing usage submission per product (`oneuptime.billing.metered_report.count`).
+    pub fn count_billing_metered_report(product: &str, success: bool) {
+        let product = if product.trim().is_empty() {
+            "unknown"
+        } else {
+            product.trim()
+        };
+        let outcome = if success { "success" } else { "error" };
+        BILLING_METERED_REPORT_COUNT
+            .add(1.0, &[("billing.product", product), ("outcome", outcome)]);
+    }
+
+    /// Counts the start of a daily metered usage report pass (`oneuptime.billing.metered_report.pass.count`).
+    pub fn count_billing_metered_report_pass_started() {
+        BILLING_METERED_REPORT_PASS_COUNT.add(1.0, &[("event", "started")]);
+    }
+
+    /// Counts the completion of a daily metered usage report pass and records its total duration
+    /// in seconds (`oneuptime.billing.metered_report.pass.{count,duration}`).
+    pub fn record_billing_metered_report_pass_finished(duration_seconds: f64) {
+        BILLING_METERED_REPORT_PASS_COUNT.add(1.0, &[("event", "finished")]);
+        if duration_seconds.is_finite() {
+            BILLING_METERED_REPORT_PASS_DURATION.record(duration_seconds.max(0.0), &[]);
+        }
+    }
+
+    /// How long the last `projects_left` measurement stays reported (`PROJECTS_LEFT_REPORTED_FOR_MS`, 2h).
+    const METERED_PROJECTS_LEFT_TTL: std::time::Duration =
+        std::time::Duration::from_secs(2 * 60 * 60);
+
+    /// Records how many projects remain in the current metered usage report pass on this server
+    /// (`oneuptime.billing.metered_report.pass.projects_left`), staying observable for up to two
+    /// hours after the last run (matching `MeteredReportPass.ts`).
+    pub fn set_billing_metered_report_pass_projects_left(count: u64) {
+        static LAST_PROJECTS_LEFT: std::sync::OnceLock<
+            parking_lot::Mutex<Option<(u64, std::time::Instant)>>,
+        > = std::sync::OnceLock::new();
+        static REGISTERED: std::sync::Once = std::sync::Once::new();
+        let state = LAST_PROJECTS_LEFT.get_or_init(|| parking_lot::Mutex::new(None));
+        *state.lock() = Some((count, std::time::Instant::now()));
+        REGISTERED.call_once(|| {
+            BILLING_METERED_REPORT_PASS_PROJECTS_LEFT.observe(move || {
+                let Some((left, measured_at)) = *state.lock() else {
+                    return Vec::new();
+                };
+                if measured_at.elapsed() > METERED_PROJECTS_LEFT_TTL {
+                    return Vec::new();
+                }
+                vec![(left as f64, Vec::new())]
+            });
+        });
+    }
+
+    /// Outcome of dispatching one cloud marketplace usage report (`oneuptime.marketplace.usage_report.count`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum MarketplaceUsageReportOutcome {
+        Expired,
+        Accepted,
+        Retry,
+        Failed,
+    }
+
+    impl MarketplaceUsageReportOutcome {
+        /// The outcome label as Node's `MarketplaceUsageReporter.ts` records it.
+        pub const fn as_str(self) -> &'static str {
+            match self {
+                Self::Expired => "expired",
+                Self::Accepted => "accepted",
+                Self::Retry => "retry",
+                Self::Failed => "failed",
+            }
+        }
+    }
+
+    /// Counts one cloud marketplace usage report dispatch (`oneuptime.marketplace.usage_report.count`).
+    pub fn count_marketplace_usage_report(provider: &str, outcome: MarketplaceUsageReportOutcome) {
+        let provider = if provider.trim().is_empty() {
+            "unknown"
+        } else {
+            provider.trim()
+        };
+        MARKETPLACE_USAGE_REPORT_COUNT.add(
+            1.0,
+            &[
+                ("marketplace.provider", provider),
+                ("outcome", outcome.as_str()),
+            ],
+        );
     }
 }
 
@@ -4545,6 +4721,11 @@ mod tests {
                     .any(|not_recorded| not_recorded.name == metric.name);
                 assert_eq!(named, left_out, "{language}: {}\n{note}", metric.name);
             }
+            if access::NOT_RECORDED.is_empty() {
+                for leaves_out in ["This release", "not yet"] {
+                    assert!(!note.contains(leaves_out), "{language}: {note}");
+                }
+            }
         }
     }
 
@@ -5000,6 +5181,11 @@ mod tests {
                     .any(|not_recorded| not_recorded.name == metric.name);
                 assert_eq!(named, left_out, "{language}: {}\n{note}", metric.name);
             }
+            if health::NOT_RECORDED.is_empty() {
+                for leaves_out in ["This release", "not yet"] {
+                    assert!(!note.contains(leaves_out), "{language}: {note}");
+                }
+            }
         }
     }
 
@@ -5285,6 +5471,115 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn ee_access_and_otlp_log_queue_helpers_record_exact_attributes() {
+        access::count_license_sync(access::LicenseSyncOutcome::Success);
+        access::count_license_sync(access::LicenseSyncOutcome::DowngradeRefused);
+        access::count_license_sync(access::LicenseSyncOutcome::Empty);
+        access::count_license_sync(access::LicenseSyncOutcome::Error);
+        assert!(access::LICENSE_SYNC_COUNT.sum_of(&[("outcome", "success")]) >= 1.0);
+        assert!(access::LICENSE_SYNC_COUNT.sum_of(&[("outcome", "downgrade_refused")]) >= 1.0);
+        assert!(access::LICENSE_SYNC_COUNT.sum_of(&[("outcome", "empty")]) >= 1.0);
+        assert!(access::LICENSE_SYNC_COUNT.sum_of(&[("outcome", "error")]) >= 1.0);
+
+        access::count_billing_webhook("invoice.paid", access::BillingWebhookOutcome::Processed);
+        access::count_billing_webhook(" ", access::BillingWebhookOutcome::Ignored);
+        access::count_billing_webhook(
+            "customer.subscription.updated",
+            access::BillingWebhookOutcome::Error,
+        );
+        assert!(
+            access::BILLING_WEBHOOK_COUNT.sum_of(&[
+                ("billing.event.type", "invoice.paid"),
+                ("outcome", "processed")
+            ]) >= 1.0
+        );
+        assert!(
+            access::BILLING_WEBHOOK_COUNT
+                .sum_of(&[("billing.event.type", "unknown"), ("outcome", "ignored")])
+                >= 1.0
+        );
+        assert!(
+            access::BILLING_WEBHOOK_COUNT.sum_of(&[
+                ("billing.event.type", "customer.subscription.updated"),
+                ("outcome", "error"),
+            ]) >= 1.0
+        );
+
+        access::count_billing_metered_report("Logs", true);
+        access::count_billing_metered_report("", false);
+        assert!(
+            access::BILLING_METERED_REPORT_COUNT
+                .sum_of(&[("billing.product", "Logs"), ("outcome", "success")])
+                >= 1.0
+        );
+        assert!(
+            access::BILLING_METERED_REPORT_COUNT
+                .sum_of(&[("billing.product", "unknown"), ("outcome", "error")])
+                >= 1.0
+        );
+
+        access::count_billing_metered_report_pass_started();
+        access::record_billing_metered_report_pass_finished(42.5);
+        access::set_billing_metered_report_pass_projects_left(7);
+        assert!(access::BILLING_METERED_REPORT_PASS_COUNT.sum_of(&[("event", "started")]) >= 1.0);
+        assert!(access::BILLING_METERED_REPORT_PASS_COUNT.sum_of(&[("event", "finished")]) >= 1.0);
+        assert!(access::BILLING_METERED_REPORT_PASS_DURATION.count_of(&[]) >= 1);
+        assert_eq!(
+            access::BILLING_METERED_REPORT_PASS_PROJECTS_LEFT.read_now(),
+            vec![(7.0, Vec::new())]
+        );
+
+        access::count_marketplace_usage_report(
+            "AWS",
+            access::MarketplaceUsageReportOutcome::Accepted,
+        );
+        access::count_marketplace_usage_report(
+            "Azure",
+            access::MarketplaceUsageReportOutcome::Expired,
+        );
+        access::count_marketplace_usage_report("GCP", access::MarketplaceUsageReportOutcome::Retry);
+        access::count_marketplace_usage_report("", access::MarketplaceUsageReportOutcome::Failed);
+        assert!(
+            access::MARKETPLACE_USAGE_REPORT_COUNT
+                .sum_of(&[("marketplace.provider", "AWS"), ("outcome", "accepted")])
+                >= 1.0
+        );
+        assert!(
+            access::MARKETPLACE_USAGE_REPORT_COUNT
+                .sum_of(&[("marketplace.provider", "Azure"), ("outcome", "expired")])
+                >= 1.0
+        );
+        assert!(
+            access::MARKETPLACE_USAGE_REPORT_COUNT
+                .sum_of(&[("marketplace.provider", "GCP"), ("outcome", "retry")])
+                >= 1.0
+        );
+        assert!(
+            access::MARKETPLACE_USAGE_REPORT_COUNT
+                .sum_of(&[("marketplace.provider", "unknown"), ("outcome", "failed")])
+                >= 1.0
+        );
+
+        health::record_log_processed(3, None);
+        health::record_log_processed(2, Some("queue_full"));
+        health::record_log_processed(4, Some("export_failed"));
+        health::record_log_processed(0, None);
+        assert!(health::LOG_PROCESSED.sum_of(&[]) >= 3.0);
+        assert!(health::LOG_PROCESSED.sum_of(&[("error.type", "queue_full")]) >= 2.0);
+        assert!(health::LOG_PROCESSED.sum_of(&[("error.type", "export_failed")]) >= 4.0);
+
+        health::observe_log_export_queue(|| Some((5, 16_384)));
+        assert_eq!(health::LOG_QUEUE_SIZE.read_now(), vec![(5.0, Vec::new())]);
+        assert_eq!(
+            health::LOG_QUEUE_CAPACITY.read_now(),
+            vec![(16_384.0, Vec::new())]
+        );
+        health::observe_log_export_queue(|| None);
+        assert!(health::LOG_QUEUE_SIZE.read_now().is_empty());
+        assert!(health::LOG_QUEUE_CAPACITY.read_now().is_empty());
     }
 
     #[test]

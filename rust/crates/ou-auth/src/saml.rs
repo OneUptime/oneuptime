@@ -2659,18 +2659,7 @@ fn percent_decode(raw: &str) -> Result<String, AuthError> {
 }
 
 fn escape_xml(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for ch in input.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&apos;"),
-            c => out.push(c),
-        }
-    }
-    out
+    ou_config::escape::escape_xml(input)
 }
 
 /// Returns the PEM certificate stripped to raw base64 (useful for `<ds:X509Certificate>` fixtures).

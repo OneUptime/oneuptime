@@ -142,7 +142,7 @@ impl DomainJobExecutor for TelemetryExecutor {
 }
 
 fn escape_ch_lit(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('\'', "\\'")
+    ou_db_ch::escape_clickhouse_string(s)
 }
 
 /// Resolves ` ON CLUSTER '<name>'` when ClickHouse has the configured cluster,
@@ -438,7 +438,7 @@ async fn retire_former_fingerprints(
             }
             let fp_list: String = project_rows
                 .iter()
-                .map(|(_, fp)| format!("'{}'", fp.replace('\\', "\\\\").replace('\'', "''")))
+                .map(|(_, fp)| ou_db_ch::quote_clickhouse_string(fp))
                 .collect::<Vec<_>>()
                 .join(", ");
             if fp_list.is_empty() {

@@ -466,7 +466,7 @@ pub fn is_daily_partition_id(partition_id: &str) -> bool {
 }
 
 fn escape_ch_string_literal(value: &str) -> String {
-    value.replace('\'', "''")
+    ou_db_ch::escape_clickhouse_string(value)
 }
 
 fn quote_ch_identifier(value: &str) -> String {

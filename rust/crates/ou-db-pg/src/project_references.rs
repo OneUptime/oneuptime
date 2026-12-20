@@ -143,7 +143,7 @@ const MEMBERSHIP_LOOKUP_BATCH_SIZE: usize = 50;
 
 /// JavaScript's `trim()`.
 fn js_trim(text: &str) -> &str {
-    text.trim_matches(|c: char| c == '\u{feff}' || (c != '\u{85}' && c.is_whitespace()))
+    ou_config::js::trim(text)
 }
 
 /// Node's `normalizeId`: an id as it is compared.

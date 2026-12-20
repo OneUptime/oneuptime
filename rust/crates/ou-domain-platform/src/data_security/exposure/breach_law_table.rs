@@ -5,6 +5,11 @@
 //! holds them; [`super::breach_laws`] holds what is worked out of them. Every word a person reads
 //! is a key the Dashboard words in the reader's language, while a law's own name and provision
 //! stay as written. It is not legal advice.
+//!
+//! File length note (#14410): this file exceeds 2,000 lines because it is a single static,
+//! declarative statutory data table (jurisdiction enums and `pub const BREACH_LAWS: &[BreachLaw]`)
+//! kept together for row-for-row review and parity against the legal primary sources; all logic
+//! that evaluates the table lives in [`super::breach_laws`].
 
 /// `BREACH_LAWS_CHECKED_ON`.
 pub const BREACH_LAWS_CHECKED_ON: &str = "2026-11-24";

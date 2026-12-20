@@ -182,7 +182,7 @@ impl Default for DiffLimits {
 
 /// JavaScript's `trim`.
 fn js_trim(text: &str) -> &str {
-    text.trim_matches(crate::llm::is_js_white_space)
+    ou_config::js::trim(text)
 }
 
 /// `text` redacted as CI's output is (`sanitizeAndRedactText`).

@@ -169,7 +169,7 @@ fn is_line_terminator(c: char) -> bool {
 
 /// `String.prototype.trimEnd`.
 fn js_trim_end(text: &str) -> &str {
-    text.trim_end_matches(is_js_whitespace)
+    ou_config::js::trim_end(text)
 }
 
 /// commander's `Help.wrap`: wraps `text` to `width` characters a line, the lines after the

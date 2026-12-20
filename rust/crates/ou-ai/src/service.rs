@@ -562,12 +562,12 @@ fn is_word_byte(byte: u8) -> bool {
 
 /// JavaScript white space (`\s`, what `trim` takes off): Unicode's, less U+0085, and U+FEFF.
 fn is_js_space(c: char) -> bool {
-    (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}'
+    ou_config::js::is_whitespace(c)
 }
 
 /// `text.trim()`.
 fn js_trim(text: &str) -> &str {
-    text.trim_matches(is_js_space)
+    ou_config::js::trim(text)
 }
 
 /// A project's AI calls over the stores (`AIService`).

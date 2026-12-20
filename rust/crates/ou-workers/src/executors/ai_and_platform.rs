@@ -33,7 +33,6 @@ use ou_crypto::{decrypt_with_rotation, encrypt, legacy_hash_bare, ENCRYPTED_VALU
 use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_tz::Tz;
 use serde_json::{json, Map, Value};
-use sha2::{Digest, Sha256};
 use sqlx::Row;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -950,9 +949,7 @@ async fn protect_presented_keys_at_rest(
 }
 
 fn sha256_hex(input: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(input.as_bytes());
-    hex::encode(hasher.finalize())
+    ou_crypto::sha256_hex(input.as_bytes())
 }
 
 /// Marks timed-out `WorkflowLog` executions as `'Timeout'`.

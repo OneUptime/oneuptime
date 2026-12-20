@@ -32,7 +32,6 @@ use ou_crypto::{
 };
 use parking_lot::Mutex;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
 use std::collections::HashMap;
@@ -208,7 +207,7 @@ pub fn is_uuid(value: &str) -> bool {
 
 /// The lower-case hex SHA-256 of `value`.
 fn sha256_hex(value: &str) -> String {
-    hex::encode(Sha256::digest(value.as_bytes()))
+    ou_crypto::sha256_hex(value.as_bytes())
 }
 
 /// A secret's digest as Node's `SecretDigest.of` takes it: of the secret

@@ -30,7 +30,6 @@ use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use crate::code_task::utf16_prefix;
-use crate::llm::is_js_white_space;
 use crate::policy_gateway::types::{
     PolicyActionCategory, PolicyDecisionEffect, PolicyErrorBudgetFreezeStatus,
     PolicyErrorBudgetTighteningMode, PolicyEvaluationRequest,
@@ -290,7 +289,7 @@ const ENFORCE_FREEZE_ACTION_REQUIRED_LABELS: [&str; 8] = [
 
 /// JavaScript's `String.prototype.trim`.
 fn js_trim(text: &str) -> &str {
-    text.trim_matches(is_js_white_space)
+    ou_config::js::trim(text)
 }
 
 /// An id as ids are compared: trimmed and lower-cased; none when empty (`normalizeId`).

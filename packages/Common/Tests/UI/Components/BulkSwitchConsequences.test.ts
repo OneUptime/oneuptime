@@ -379,7 +379,7 @@ describe("BulkSwitchConsequences: what the sentences claim", () => {
 
   test("an unsubscribed subscriber gets nothing more, and stays in the list for its Edit form", () => {
     const subscribersWorker: string = readRepoSource(
-      "rust/crates/ou-workers/src/executors/status_page_subscribers.rs",
+      "rust/crates/ou-workers/src/executors/status_page_subscribers/delivery.rs",
     );
 
     expect(subscribersWorker).toContain(

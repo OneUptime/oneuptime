@@ -305,13 +305,8 @@ fn format_software_collection_version(engine: &str, digits: &str) -> String {
     }
 }
 
-/// JavaScript's `String.prototype.trim` white space.
-fn is_js_space(c: char) -> bool {
-    c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}')
-}
-
 fn js_trim(text: &str) -> &str {
-    text.trim_matches(is_js_space)
+    ou_config::js::trim(text)
 }
 
 /// `/-ubi\d*$/` removed.

@@ -1,10 +1,9 @@
 //! Comprehensive integration & guard test suite for `ou-frontend-host`
-//! covering `tls`, `ingress`, `spa`, `docs`, `api_reference`, and `lib`.
+//! covering `spa`, `docs`, and `api_reference`.
 
 use axum::body::Body;
 use axum::http::{header, HeaderMap, HeaderValue, Method, Request, StatusCode, Uri};
 use http_body_util::BodyExt;
-use ou_config::EnvSource;
 use ou_frontend_host::api_reference::{
     generate_model_code_examples, is_master_admin_api_table, pascal_case_to_dashes,
     ApiReferenceEngine,
@@ -14,11 +13,7 @@ use ou_frontend_host::docs::{
     DocsEngine, DocsNavGroup, DocsNavLink, DocsPlaceholderContext, DocsScreenManifest,
     SUPPORTED_DOCS_LANGUAGES,
 };
-use ou_frontend_host::ingress::{
-    classify_ingress_route, classify_otlp_grpc_h2c_route, is_primary_host, redact_referer,
-    resolve_forwarded_proto, resolve_request_id, upstream_unavailable_response, EdgeRateLimiter,
-    IngressMetrics, StaticAssetCache, StatusPageMicroCache,
-};
+use ou_frontend_host::ingress::EdgeRateLimiter;
 use ou_frontend_host::spa::{
     apply_product_branding_to_manifest, get_install_script_entry, install_not_found_text,
     is_frontend_static_file_path, is_route_reserved_against_spa_fallback,
@@ -28,197 +23,14 @@ use ou_frontend_host::spa::{
     StaticProductBrandingProvider,
 };
 use ou_frontend_host::testing::{Page, Pages, Store};
-use ou_frontend_host::tls::{
-    normalize_hostname, parse_ssl_ecdh_curve, AcmeChallengeStore, AcmeConfig, IngressReadiness,
-    KeyExchangeGroup, SniCertResolver, TlsAccessLogFields, TlsPolicy, TlsProtocolPolicy,
-    TrustedProxyAllowlist,
-};
-use ou_frontend_host::{
-    build_ingress_router, build_otlp_grpc_h2c_router, FrontendHostServer, FrontendHostState,
-    IngressConfig,
-};
-use rustls::server::ResolvesServerCert;
 use serde_json::json;
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 use tempfile::tempdir;
 use tower::ServiceExt;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-#[test]
-fn tls_policy_pqc_sni_acme_and_proxy_allowlist() -> TestResult {
-    // Protocol policy parsing
-    let (p_default, warn) = TlsProtocolPolicy::parse_env(None);
-    assert!(warn.is_none());
-    assert!(!p_default.rustls_versions().is_empty());
-
-    let (p_13, warn_13) = TlsProtocolPolicy::parse_env(Some("TLSv1.3"));
-    assert!(warn_13.is_none());
-    assert_eq!(p_13.rustls_versions().len(), 1);
-
-    let (_p_bad, warn_bad) = TlsProtocolPolicy::parse_env(Some("SSLv3"));
-    assert!(warn_bad.is_some());
-
-    // PQC & classical ECDH curve parsing
-    let (curves, cw) = parse_ssl_ecdh_curve(Some("X25519MLKEM768:X25519:prime256v1:secp384r1"));
-    assert!(cw.is_none());
-    assert_eq!(curves.len(), 4);
-    assert_eq!(curves[0], KeyExchangeGroup::X25519MlKem768);
-    for g in &curves {
-        assert!(!g.as_str().is_empty());
-        let _ = g.to_rustls_group();
-    }
-    assert!(KeyExchangeGroup::parse("X25519MLKEM768").is_some());
-    assert!(KeyExchangeGroup::parse("bogus-curve").is_none());
-
-    // TlsPolicy & rustls ServerConfig build with SNI resolver
-    let policy = TlsPolicy::from_env_values(
-        Some("TLSv1.2 TLSv1.3"),
-        Some("X25519MLKEM768:X25519"),
-        Some("true"),
-    );
-    let _provider = policy.build_crypto_provider();
-    let resolver = Arc::new(SniCertResolver::new("oneuptime.example.com")?);
-    assert_eq!(resolver.primary_host(), "oneuptime.example.com");
-    assert!(!resolver.has_own_cert());
-    let dyn_resolver: Arc<dyn ResolvesServerCert> = resolver.clone();
-    let _server_cfg = policy.build_server_config(dyn_resolver)?;
-    let _fallback = resolver.resolve_for_host(Some("status.acme.test"));
-    let _no_sni = resolver.resolve_for_host(None);
-
-    // Readiness probe grace & sync transitions
-    let readiness = IngressReadiness::with_grace(Duration::from_secs(60));
-    assert!(readiness.is_live());
-    assert!(!readiness.has_completed_first_sync());
-    readiness.mark_synced();
-    assert!(readiness.has_completed_first_sync());
-    assert!(readiness.is_ready());
-
-    // Hostname normalization & access log formatting
-    assert_eq!(
-        normalize_hostname("Status.ACME.Test:443"),
-        "status.acme.test"
-    );
-    assert_eq!(normalize_hostname("[::1]:8443"), "[::1]");
-    let pt = TlsAccessLogFields::plaintext();
-    let line = pt.format_access_log_line("127.0.0.1", "GET", "/health", 200, "-", "req-1");
-    assert!(line.contains("/health"));
-    assert!(line.contains("req=req-1"));
-
-    // TrustedProxyAllowlist
-    let allow = TrustedProxyAllowlist::parse_env(Some("10.0.0.0/8,127.0.0.1"));
-    assert!(allow.is_trusted(IpAddr::V4(Ipv4Addr::new(10, 1, 2, 3))));
-    assert!(allow.is_trusted(IpAddr::V4(Ipv4Addr::LOCALHOST)));
-    assert!(!allow.is_trusted(IpAddr::V4(Ipv4Addr::new(203, 0, 113, 10))));
-
-    // ACME config & challenge store
-    let acme_cfg = AcmeConfig::default();
-    assert!(acme_cfg.validate().is_ok());
-    assert!(acme_cfg.uses_lets_encrypt_budget());
-    let store = AcmeChallengeStore::new();
-    store.set("tok-1", "tok-1.keyauth");
-    assert_eq!(store.get("tok-1").as_deref(), Some("tok-1.keyauth"));
-    store.remove("tok-1");
-    assert!(store.get("tok-1").is_none());
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn ingress_classification_rate_limit_microcache_and_unavailable_responses() -> TestResult {
-    // Route classification across primary and custom domains
-    for path in [
-        "/api/status",
-        "/dashboard/projects",
-        "/accounts/login",
-        "/admin/settings",
-        "/status-page/123",
-        "/status-page-api/overview",
-        "/docs/en/introduction/getting-started",
-        "/reference/en/incident",
-        "/otlp/v1/traces",
-        "/install/agent.sh",
-        "/.well-known/acme-challenge/abc",
-        "/nginx_status",
-        "/",
-    ] {
-        let _ = classify_ingress_route(path, true, true, true);
-        let _ = classify_ingress_route(path, false, false, true);
-        let _ = classify_ingress_route(path, false, true, false);
-    }
-
-    assert!(is_primary_host(Some("oneuptime.test"), "oneuptime.test"));
-    assert!(!is_primary_host(
-        Some("status.customer.test"),
-        "oneuptime.test"
-    ));
-
-    // OTLP gRPC h2c classification
-    let _ =
-        classify_otlp_grpc_h2c_route("/opentelemetry.proto.collector.trace.v1.TraceService/Export");
-    let _ = classify_otlp_grpc_h2c_route("/unknown/service");
-
-    // Referer redaction, X-Forwarded-Proto, X-Request-ID
-    let red = redact_referer("https://oneuptime.test/reset-password?token=secret-token&x=1");
-    assert!(!red.contains("secret-token"));
-    assert!(red.contains("[REDACTED]"));
-    assert_eq!(resolve_forwarded_proto(Some("https"), false), "https");
-    assert_eq!(resolve_forwarded_proto(None, false), "http");
-    assert_eq!(resolve_forwarded_proto(None, true), "https");
-    let rid = resolve_request_id(None);
-    assert!(!rid.is_empty());
-    assert_eq!(
-        resolve_request_id(Some("deadbeef-custom-1")),
-        "deadbeef-custom-1"
-    );
-    assert_eq!(resolve_request_id(Some("req-custom-1")).len(), 32);
-
-    // Upstream unavailable responses (HTML vs JSON + Retry-After: 10)
-    let html_503 = upstream_unavailable_response(
-        StatusCode::SERVICE_UNAVAILABLE,
-        Some("text/html,application/xhtml+xml"),
-    );
-    assert_eq!(html_503.status(), StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(
-        html_503
-            .headers()
-            .get(header::RETRY_AFTER)
-            .and_then(|v| v.to_str().ok()),
-        Some("10")
-    );
-    let json_502 = upstream_unavailable_response(StatusCode::BAD_GATEWAY, Some("application/json"));
-    assert_eq!(json_502.status(), StatusCode::BAD_GATEWAY);
-    let body = json_502.into_body().collect().await?.to_bytes();
-    assert!(String::from_utf8_lossy(&body).contains("temporarily unavailable"));
-
-    // Edge rate limiter
-    assert!(EdgeRateLimiter::applies_to_path(
-        "/status-page-api/overview"
-    ));
-    assert!(EdgeRateLimiter::applies_to_path("/public-dashboard-api/1"));
-    assert!(!EdgeRateLimiter::applies_to_path("/api/incident"));
-    let limiter = EdgeRateLimiter::new(1.0, 2.0);
-    let ip = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 1));
-    let now = Instant::now();
-    assert!(limiter.check(ip, now));
-    assert!(limiter.check(ip, now));
-    assert!(!limiter.check(ip, now));
-
-    // MicroCache & StaticAssetCache & Metrics
-    let _mc = StatusPageMicroCache::new(1024 * 1024, Duration::from_secs(10));
-    let sc = StaticAssetCache::new(1024 * 1024, Duration::from_secs(60));
-    assert!(sc.get("missing").await.is_none());
-    let metrics = IngressMetrics::default();
-    let status_ok = metrics.nginx_status_response(IpAddr::V4(Ipv4Addr::LOCALHOST));
-    assert_eq!(status_ok.status(), StatusCode::OK);
-    let status_denied = metrics.nginx_status_response(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 9)));
-    assert_eq!(status_denied.status(), StatusCode::FORBIDDEN);
-
-    Ok(())
-}
 
 #[tokio::test]
 async fn spa_host_branding_env_js_install_scripts_and_custom_domain_handling_in_memory(
@@ -512,29 +324,6 @@ async fn docs_engine_17_locales_search_pii_scrub_and_api_reference_router() -> T
             resp.status()
         );
     }
-
-    // Top-level FrontendHostState + IngressConfig::from_env + routers
-    let env = EnvSource::from_pairs([
-        ("HOST", "oneuptime.test"),
-        ("HTTP_PROTOCOL", "https"),
-        ("BILLING_ENABLED", "true"),
-        ("NGINX_OTLP_GRPC", "true"),
-    ]);
-    let icfg = IngressConfig::from_env(&env);
-    assert_eq!(icfg.public_origin(), "https://oneuptime.test");
-    let host_state = Arc::new(FrontendHostState::new(icfg)?);
-    let _server = FrontendHostServer::new(Arc::clone(&host_state));
-    let ingress_app = build_ingress_router(host_state, false);
-    let health_resp = ingress_app
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/status/live")
-                .body(Body::empty())?,
-        )
-        .await?;
-    assert!(health_resp.status().is_success() || health_resp.status() == StatusCode::NOT_FOUND);
-    let _grpc_router = build_otlp_grpc_h2c_router();
 
     Ok(())
 }

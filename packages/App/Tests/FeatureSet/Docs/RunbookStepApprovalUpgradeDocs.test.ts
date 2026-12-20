@@ -212,7 +212,21 @@ describe("the note is true to the upgrade", () => {
   });
 
   it("stores a save as it was sent, so Terraform reads back what it wrote", () => {
-    expect(repoSource("rust/crates/ou-db-pg/src/service.rs")).not.toMatch(
+    const serviceDir: string = path.join(
+      REPO_ROOT,
+      "rust/crates/ou-db-pg/src/service",
+    );
+    const serviceSources: string = fs
+      .readdirSync(serviceDir)
+      .filter((name: string): boolean => {
+        return name.endsWith(".rs") && name !== "tests.rs";
+      })
+      .map((name: string): string => {
+        return fs.readFileSync(path.join(serviceDir, name), "utf8");
+      })
+      .join("\n");
+
+    expect(serviceSources).not.toMatch(
       /requireApproval|moveApprovalsBeforeTheirSteps/,
     );
   });

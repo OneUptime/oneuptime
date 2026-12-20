@@ -44,7 +44,7 @@ pub const MAX_ISSUE_FINDINGS_FOR_AI: usize = 20;
 /// The most one location takes (`MAX_FINDING_LOCATION_LENGTH`).
 pub const MAX_FINDING_LOCATION_LENGTH: usize = 300;
 /// The most a short word of the data takes: a location's kind, a TLS version.
-pub(crate) const MAX_WORD_LENGTH: usize = 100;
+pub const MAX_WORD_LENGTH: usize = 100;
 /// The most a cloud tag's key or value takes.
 pub(crate) const MAX_TAG_LENGTH: usize = 200;
 /// The most tags that go in.

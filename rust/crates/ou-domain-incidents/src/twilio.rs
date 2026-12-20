@@ -163,12 +163,12 @@ pub enum TwilioSignatureCheck {
 /// Whether `c` is whitespace to JavaScript's `String.prototype.trim`: Unicode's white space
 /// and the byte order mark, but not U+0085.
 pub(crate) fn is_js_whitespace(c: char) -> bool {
-    (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}'
+    ou_config::js::is_whitespace(c)
 }
 
 /// `text` without the whitespace around it, as JavaScript's `trim` takes it off.
 pub(crate) fn js_trim(text: &str) -> &str {
-    text.trim_matches(is_js_whitespace)
+    ou_config::js::trim(text)
 }
 
 /// The values posted, or sent in a query, under `name`, in order.
