@@ -888,14 +888,7 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
             "/data-store-finding/{id}/drop-metric-impact",
             post(crate::data_security::telemetry::routes::finding_drop_metric_impact),
         )
-        .route(
-            "/data-security-issue/{id}/{action}",
-            refusing_actions(MethodFilter::POST, &DATA_SECURITY_ISSUE_ACTIONS),
-        )
-        .route(
-            "/data-security-issue-group/{id}/{action}",
-            refusing_actions(MethodFilter::POST, &ISSUE_GROUP_ACTIONS),
-        )
+        .merge(crate::data_security::issue_ai_routes::routes())
         // OneUptime AI's proposals, approved, dismissed or undone by a person.
         .route(
             "/data-security-ai-proposal/{id}/{action}",
@@ -3886,7 +3879,7 @@ pub(crate) const DS_READ_ISSUES: Unserved = data_security_route!(
 );
 
 /// `DATA_SECURITY_ISSUE_PERMISSIONS`: who works the issues.
-const DS_WORK_ISSUES: Unserved = data_security_route!(
+pub(crate) const DS_WORK_ISSUES: Unserved = data_security_route!(
     "ProjectOwner",
     "ProjectAdmin",
     "SecurityAdmin",
@@ -3956,7 +3949,7 @@ static DATA_STORE_ACTIONS: [(&str, Unserved); 2] = [
 ];
 
 /// `fix-with-ai` on a Data Security issue: starts a task in Code too.
-const DS_FIX_WITH_AI: Unserved = Unserved::thrown(
+pub(crate) const DS_FIX_WITH_AI: Unserved = Unserved::thrown(
     &[
         Check::SignedIn,
         Check::ProductOn(ProductKey::DataSecurity),
@@ -3976,76 +3969,61 @@ const DS_FIX_WITH_AI: Unserved = Unserved::thrown(
     DATA_SECURITY_NOT_SERVED,
 );
 
-/// `/data-security-issue/:id/:action`.
-static DATA_SECURITY_ISSUE_ACTIONS: [(&str, Unserved); 5] = [
-    ("explain", DS_READ_ISSUES),
-    ("analysis", DS_READ_ISSUES),
-    ("code-fix", DS_READ_ISSUES),
-    ("fix-with-ai", DS_FIX_WITH_AI),
-    ("fix-plan", DS_WORK_ISSUES),
-];
-
 /// Who reads a Data Security issue (`ISSUE_GROUP_READ_PERMISSIONS`).
 const ISSUE_READERS: Permissions =
     Permissions::Of(Model::Table("DataSecurityIssue"), DatabaseRequestType::Read);
 
-/// `/data-security-issue-group/:id/:action`: a group's fix plan is for
-/// anyone who reads issues; its fix, for one who reads them across the
-/// whole project (`DataSecurityIssueGroups.canReadAny` and `canRead`).
-static ISSUE_GROUP_ACTIONS: [(&str, Unserved); 2] = [
-    (
-        "fix-plan",
-        Unserved::thrown(
-            &[
-                Check::SignedIn,
-                Check::ProductOn(ProductKey::DataSecurity),
-                Check::Member,
-                Check::Permitted(
-                    Permissions::Listed(&[
-                        "ProjectOwner",
-                        "ProjectAdmin",
-                        "SecurityAdmin",
-                        "SecurityMember",
-                        "SecurityViewer",
-                        "ReadDataSecurityIssue",
-                    ]),
-                    DATA_SECURITY_REFUSED,
-                ),
-                Check::Holds(
-                    Holding::AnyOf(ISSUE_READERS),
-                    "Groups of issues are for those who read Data Security issues.",
-                ),
-            ],
-            DATA_SECURITY_NOT_SERVED,
+/// `/data-security-issue-group/:id/fix-plan`: a group's fix plan is for
+/// anyone who reads issues (`DataSecurityIssueGroups.canReadAny`).
+pub(crate) const DS_GROUP_FIX_PLAN: Unserved = Unserved::thrown(
+    &[
+        Check::SignedIn,
+        Check::ProductOn(ProductKey::DataSecurity),
+        Check::Member,
+        Check::Permitted(
+            Permissions::Listed(&[
+                "ProjectOwner",
+                "ProjectAdmin",
+                "SecurityAdmin",
+                "SecurityMember",
+                "SecurityViewer",
+                "ReadDataSecurityIssue",
+            ]),
+            DATA_SECURITY_REFUSED,
         ),
-    ),
-    (
-        "fix",
-        Unserved::thrown(
-            &[
-                Check::SignedIn,
-                Check::ProductOn(ProductKey::DataSecurity),
-                Check::Member,
-                Check::Permitted(
-                    Permissions::Listed(&[
-                        "ProjectOwner",
-                        "ProjectAdmin",
-                        "SecurityAdmin",
-                        "SecurityMember",
-                        "EditDataSecurityIssue",
-                        "EditDataStore",
-                    ]),
-                    DATA_SECURITY_REFUSED,
-                ),
-                Check::Holds(
-                    Holding::AcrossProject(ISSUE_READERS),
-                    "Asking for a group's fix takes permission to read Data Security issues across the whole project.",
-                ),
-            ],
-            DATA_SECURITY_NOT_SERVED,
+        Check::Holds(
+            Holding::AnyOf(ISSUE_READERS),
+            "Groups of issues are for those who read Data Security issues.",
         ),
-    ),
-];
+    ],
+    DATA_SECURITY_NOT_SERVED,
+);
+
+/// `/data-security-issue-group/:id/fix`: asking for a group's fix is for one
+/// who reads issues across the whole project (`DataSecurityIssueGroups.canRead`).
+pub(crate) const DS_GROUP_FIX: Unserved = Unserved::thrown(
+    &[
+        Check::SignedIn,
+        Check::ProductOn(ProductKey::DataSecurity),
+        Check::Member,
+        Check::Permitted(
+            Permissions::Listed(&[
+                "ProjectOwner",
+                "ProjectAdmin",
+                "SecurityAdmin",
+                "SecurityMember",
+                "EditDataSecurityIssue",
+                "EditDataStore",
+            ]),
+            DATA_SECURITY_REFUSED,
+        ),
+        Check::Holds(
+            Holding::AcrossProject(ISSUE_READERS),
+            "Asking for a group's fix takes permission to read Data Security issues across the whole project.",
+        ),
+    ],
+    DATA_SECURITY_NOT_SERVED,
+);
 
 /// `EXPOSURE_ASSESSMENT_READ_PERMISSIONS`: `/security-case/:id/exposure-assessment`.
 pub(crate) static EXPOSURE_ASSESSMENT: Unserved = data_security_route!(
