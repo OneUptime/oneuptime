@@ -1452,11 +1452,13 @@ pub mod health {
             415 => Some((FaultClass::Infrastructure, "UnableToReachServerException")),
             422 => Some((FaultClass::ExpectedDenial, "NotAuthorizedException")),
             429 => Some((FaultClass::ExpectedDenial, "TooManyRequestsException")),
-            400..=499 => Some((FaultClass::UserError, "BadRequestException")),
             500 => Some((FaultClass::CodeFault, "ServerException")),
             502 | 503 => Some((FaultClass::Infrastructure, "ServiceUnavailableException")),
             504 => Some((FaultClass::Infrastructure, "QueryTimeoutException")),
-            500..=599 => Some((FaultClass::CodeFault, "ServerException")),
+            _ if matches!(status, 400..=499) => {
+                Some((FaultClass::UserError, "BadRequestException"))
+            }
+            _ if matches!(status, 500..=599) => Some((FaultClass::CodeFault, "ServerException")),
             _ => None,
         }
     }

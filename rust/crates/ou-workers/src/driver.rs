@@ -1241,10 +1241,9 @@ mod tests {
     async fn queue_job_slots_reports_running_and_waiting_connections() {
         let slots = Arc::new(QueueJobSlots::new(1));
         let slots_for_gauge = Arc::clone(&slots);
-        let _registration =
-            ou_runtime::app_metrics::database::observe_queue_job_connections(move || {
-                Some(slots_for_gauge.snapshot())
-            });
+        ou_runtime::app_metrics::database::observe_queue_job_connections(move || {
+            Some(slots_for_gauge.snapshot())
+        });
         let (_stop_tx, mut stop_rx) = watch::channel(None);
 
         assert_eq!(
